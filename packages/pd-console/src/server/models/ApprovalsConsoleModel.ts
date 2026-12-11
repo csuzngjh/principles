@@ -19,7 +19,6 @@ import {
   PromptWriter,
   DeferArchiveWriter,
   RuleHostWriter,
-  createProductionGateDeps,
   ApprovalCompletionService,
   ApprovalQueue,
   mapConfidenceToLabel,
@@ -35,7 +34,7 @@ import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import type { ApprovalWithContext, ActivationDecision, PIArtifactSnapshot } from '@principles/core/runtime';
 import { resolveLedgerPrincipleId } from './principle-id-resolution.js';
 import { createArtifactPrincipleResolutionDeps } from './artifact-principle-resolver.js';
-import { loadPdConfig, computeFlagsFromLoadResult, getPrinciplesOutputLanguage } from '../config/pd-config-store.js';
+import { loadPdConfig, getPrinciplesOutputLanguage } from '../config/pd-config-store.js';
 import { errorMessage } from '../utils/response.js';
 import {
   resolveWorkspaceHostToolSemantics,
@@ -910,9 +909,6 @@ export class ApprovalsConsoleModel {
     decidedBy: string,
     replacement?: { supersedeActivationId?: string; supersedeArtifactId?: string },
   ): Promise<ActivationDecision> {
-    const configResult = loadPdConfig(this.workspaceDir);
-    const pdFlags = computeFlagsFromLoadResult(configResult);
-
     const { connection } = this.createWriteContext();
     try {
       const piArtifactStore = new SqlitePIArtifactStore(connection);
@@ -959,18 +955,7 @@ export class ApprovalsConsoleModel {
         {
           writers: [
             new PromptWriter(),
-            new RuleHostWriter({
-              gateDeps: createProductionGateDeps({
-                projectDir: this.workspaceDir,
-                ...(toolSemantics.ok ? { toolSemantics: toolSemantics.registry } : {}),
-              }),
-              featureFlagProbe: (flagId) => pdFlags.flags[flagId]?.enabled === true,
-              projectDir: this.workspaceDir,
-              ...(toolSemantics.ok ? { toolSemantics: toolSemantics.registry } : {}),
-              // Provenance unresolvable → writer refuses at canActivate with
-              // the resolver reason (dispatcher maps it to a refused
-              // decision). Ordering note above: artifact-schema reasons win.
-            }),
+            new RuleHostWriter(),
             new DeferArchiveWriter(),
           ],
           approvalQueueStore,

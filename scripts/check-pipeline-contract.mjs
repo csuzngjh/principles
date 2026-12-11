@@ -46,15 +46,15 @@ const GROUPS = [
       'durable Pain identity stays traceable through the canonical ledger, artifact and active RuleHost; matching calls block, non-matching calls pass',
   },
   {
-    id: 'rulecode-owner-approval',
-    label: 'RuleCode Owner approval -> shared writer -> shadow evaluation (J1/J2)',
+    id: 'rule-policy-owner-approval',
+    label: 'RulePolicy Owner approval -> shared writer -> shadow evaluation (J1/J2)',
     pkgDir: 'packages/host-runtime',
     invariants: ['I1', 'I2', 'I5'],
     journeys: ['J1', 'J2'],
-    filters: ['tests/pipeline-spine-rulecode-canary.e2e.test.ts', 'tests/pain-inbox-three-host-loop.e2e.test.ts'],
+    filters: ['tests/production-rulehost-gate-rule-policy.test.ts', 'tests/pain-inbox-three-host-loop.e2e.test.ts'],
     timeoutMs: 420_000,
     expect:
-      'the live RuleCode writer refuses early activation and records Owner-approved shadow without denying; the three-host Pain Inbox admits one authorized diagnosis, preserves ledger lineage and exposes it only after Owner-approved prompt activation',
+      'the live RulePolicy writer refuses early activation and records Owner-approved shadow without denying; the three-host Pain Inbox admits one authorized diagnosis, preserves ledger lineage and exposes it only after Owner-approved prompt activation',
   },
   {
     id: 'cross-package-formation',

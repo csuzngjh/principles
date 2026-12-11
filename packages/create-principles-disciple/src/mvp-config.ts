@@ -40,8 +40,8 @@ export interface ComponentStatus {
 
 export interface VerificationResult {
   features: 'passed' | 'failed' | 'skipped';
-  storyA: 'passed' | 'failed' | 'skipped';
-  storyASkipReason?: string;
+  runtimeChain: 'passed' | 'failed' | 'skipped';
+  runtimeChainSkipReason?: string;
   manifestActivation?: 'verified' | 'missing_hook' | 'missing_setup_entry' | 'skipped';
 }
 

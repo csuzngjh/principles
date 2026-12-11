@@ -174,8 +174,8 @@ describe('install() — gateway restart failure rides the success result (PRI-72
     // existsSync mock answers `true` for every non-payload path, so the
     // planted file must really exist and really parse as ESM.
     realFs.writeFileSync(path.join(installedAuthorityDir, 'console-surface.js'), 'export {};\n');
-    // The installed pd-cli entry: the demo verification stats it (real
-    // statSync below) and really executes `node <entry> demo story-a --json`.
+    // The installed pd-cli entry: the runtime-chain verification stats it (real
+    // statSync below) and really executes `node <entry> config doctor --json --workspace <target>`.
     // An empty entry exits 0 — the CLI-chain integrity itself is covered by
     // the other installer suites; this test's subject is the gateway notice.
     const installedPdCliEntry = path.join(pdHome, '.pd', 'runtime', 'pd-cli', 'dist', 'index.js');
@@ -232,7 +232,7 @@ describe('install() — gateway restart failure rides the success result (PRI-72
       return JSON.stringify({ name: 'pd-cli', version: '1.74.1', openclaw: { setupEntry: './dist/bundle.js' } });
     });
     vi.mocked(fs.readdirSync).mockReturnValue([]);
-    // The demo verification calls statSync(entry).isFile() on the REALLY
+    // The runtime-chain verification calls statSync(entry).isFile() on the REALLY
     // planted pd-cli entry — delegate to the real fs instead of the
     // auto-mocked undefined.
     vi.mocked(fs.statSync).mockImplementation((value) => realFs.statSync(String(value)));

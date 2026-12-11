@@ -264,7 +264,7 @@ describe('toInstallJsonOutput — partial completion is machine-readable (A4 #7)
       configYamlPath: 'C',
       templatesCount: 0,
       components: { plugin: 'verified', cli: 'verified', console: 'configured' } as InstallResult['components'],
-      verification: { features: 'passed', storyA: 'passed' } as InstallResult['verification'],
+      verification: { features: 'passed', runtimeChain: 'passed' } as InstallResult['verification'],
       enabledChannels: [],
       nextAction: 'N',
       ...overrides,

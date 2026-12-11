@@ -172,14 +172,18 @@ export async function seedPolicy(connection: SqliteConnection, seed: PolicySeed)
   return { artifactId, activationId };
 }
 
-/** Arms an ordinary RuleCode rule (v1: no context requirement) so its output can be stubbed. */
-export async function seedCodeRule(connection: SqliteConnection, ruleId: string): Promise<void> {
+/** Arms a historical implementationCode row. It must never execute; tests use it only to prove read-only retirement behavior. */
+export async function seedCodeRule(connection: SqliteConnection, seed: string | { ruleId: string; implementationCode?: string }): Promise<void> {
+  const ruleId = typeof seed === 'string' ? seed : seed.ruleId;
+  const implementationCode = typeof seed === 'string'
+    ? 'function evaluate(){ return { decision: "allow", matched: false, reason: "ok" }; }'
+    : seed.implementationCode ?? 'function evaluate(){ return { decision: "allow", matched: false, reason: "ok" }; }';
   const artifactId = `art-${ruleId}`;
   const activationId = `act-${ruleId}`;
-  const row = artifactRow(artifactId, ruleId, JSON.stringify({ principleId: 'P-HAND-1', ruleId, implementationCode: 'function evaluate(){ return { decision: "allow", matched: false, reason: "ok" }; }' }));
+  const row = artifactRow(artifactId, ruleId, JSON.stringify({ principleId: 'P-HAND-1', ruleId, implementationCode }));
   insertArtifact(connection, row);
   await activate(connection, { activationId, artifactId, ruleId, action: 'code_tool_hook_live_activate' });
-  insertDecision(connection, { activationId, artifactId, digest: computeArtifactDigest(mapPiArtifactRow(row)), enforcement: null });
+  insertDecision(connection, { activationId, artifactId, digest: computeArtifactDigest(mapPiArtifactRow(row)), enforcement: null, action: 'code_tool_hook_live_activate' });
 }
 
 let nextFixtureToolCall = 1;

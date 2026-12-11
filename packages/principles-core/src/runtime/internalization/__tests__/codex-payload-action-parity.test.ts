@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildRuleHostAction, deriveToolHintsFromCanonicalKind } from '../rule-host-input-builder.js';
-import { createSyntheticRuleHostInput } from '../../golden-trace.js';
+import { createSyntheticRuleHostInput } from '../synthetic-rule-host-input.js';
 import { buildToolSemanticRegistry } from '../tool-semantic-registry.js';
 
 /**

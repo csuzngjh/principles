@@ -4,7 +4,6 @@
  * Property 15: shadow and challenger policies never change the live decision or advisory.
  * Property 16: a policy artifact is enforced if and only if neither the artifact nor the
  *              Owner's enforcement was altered; every rejection is a fault with reason + nextAction,
- *              and the RuleCode runtime is never started for a policy rule.
  *
  * Real state.db rows and the production gate run on every case; `fast-check` resolves from the
  * hoisted workspace root (see session-write-targets.property.test.ts).
@@ -14,7 +13,6 @@ import { describe, expect, it } from 'vitest';
 import type { HostEventResult } from '@principles/core/host';
 import { FACT_CATALOG_VERSION } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
-import type { RuleBatchEvaluation, RuleImplementationRuntime } from '../src/rule-implementation-runtime.js';
 import {
   createWorkspace,
   declareVerify,
@@ -32,26 +30,12 @@ const NUM_RUNS = 100;
 const TIMEOUT_MS = 120_000;
 const TRUSTED_PD = '/opt/pd-test/bin/pd';
 
-interface Gated {
-  gate: ReturnType<typeof createProductionRuleHostGate>;
-  runtimeBatches: () => number;
-}
-
-function gateFor(workspace: Workspace): Gated {
-  let batches = 0;
-  const implementationRuntime: RuleImplementationRuntime = {
-    evaluateBatch(rules): RuleBatchEvaluation {
-      batches += 1;
-      return { ok: true, results: rules.map(() => ({ ok: true, result: { decision: 'allow', matched: false, reason: 'ok' } })) };
-    },
-  };
-  const gate = createProductionRuleHostGate({
+function gateFor(workspace: Workspace) {
+  return createProductionRuleHostGate({
     hostKind: 'codex',
     projectDir: workspace.project,
-    implementationRuntime,
     rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' } },
   });
-  return { gate, runtimeBatches: () => batches };
 }
 
 function advisoryOf(result: HostEventResult): string | undefined {
@@ -123,7 +107,7 @@ async function judge(input: { specs: readonly { index: number; spec: PolicySpec 
       });
     }
     if (input.declared) declareVerify(workspace);
-    const { gate } = gateFor(workspace);
+    const gate = gateFor(workspace);
     const outcomes: Outcome[] = [];
     for (let call = 0; call < input.calls; call += 1) {
       const result = await gate(writeEvent(workspace));
@@ -226,12 +210,11 @@ describe('Property 16: policy artifact integrity', () => {
           const { dropEnforcement, ...overrides } = seedOverrides(mutation);
           await seedPolicy(workspace.connection, { ruleId, action: ACTION_OF.live, enforcement: dropEnforcement ? null : enforcement, label, ...overrides });
           if (mutation.kind === 'byte') tamperArtifactByte(workspace.connection, ruleId, mutation);
-          const { gate, runtimeBatches } = gateFor(workspace);
+          const gate = gateFor(workspace);
           const result = await gate(writeEvent(workspace));
           const enforced = result.metadata?.policyEvaluated === true;
           const faults = faultsOf(result);
 
-          expect(runtimeBatches(), 'a policy rule never starts the RuleCode runtime').toBe(0);
           expect(enforced).toBe(mutation.kind === 'none');
           if (mutation.kind === 'none') {
             expect(faults).toEqual([]);

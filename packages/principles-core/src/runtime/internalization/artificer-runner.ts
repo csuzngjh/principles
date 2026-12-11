@@ -34,7 +34,6 @@
  */
 import type { RunHandle } from '../runtime-protocol.js';
 import { RUNTIME_CONTRACT_SCHEMA_VERSION } from '../schema-version.js';
-import type { ArtificerValidator } from './artificer-output.js';
 import type { BehaviorExamplePack } from './behavior-example-pack.js';
 import { validateBehaviorExamplePack } from './behavior-example-pack.js';
 import type { TaskRecord } from '../task-status.js';
@@ -42,7 +41,7 @@ import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
 import { hydratePITaskRecord, mergePITaskMetadata, createPITaskDiagnosticJson, type HumanReviewContext, type RepairPayload, type LastValidatorErrors, parseLastValidatorErrors, parseSeedSourcePainId, isFreshForNextAttempt } from './pitask-metadata.js';
 import { extractIntentContract } from './intent-contract.js';
 import { assessIntentBasis, collectUpstreamNormalisedText, type ArtificerTrustedFactsPort } from './artificer-intent-preflight.js';
-import type { ArtificerDreamerContext, ArtificerHostSemanticContext } from './artificer-prompt-builder.js';
+import type { ArtificerDreamerContext, ArtificerHostSemanticContext } from './artificer-context.js';
 import { projectDreamerProposals, summarizeCandidateDifferences } from './formation-context.js';
 
 // PRI-741: the host semantic projection DTO travels with the runner options,
@@ -244,7 +243,6 @@ export interface ArtificerRunnerDeps extends PeerRunnerDeps {
   readonly ledgerIdentity?: CandidateIdentityPort;
   /** Durable Fact_Request write port. Production composition injects the state.db store. */
   readonly factRequests?: FactRequestRecorder;
-  readonly validator: ArtificerValidator;
   /**
    * PRI-780: v2-only generation. The pack stays optional at the type level
    * only because task-driven constructors (consumer cycle, run-once) have no
@@ -624,7 +622,6 @@ export interface ArtificerRunnerOptions extends PeerRunnerOptions {
 }
 
 export class ArtificerRunner extends BasePeerRunner<ArtificerContext, PolicyRunnerOutput> {
-  private readonly validator: ArtificerValidator;
   private readonly behaviorExamplePack: BehaviorExamplePack | undefined;
   /** SPEC-RULECODE-QUALITY-001 A1: defensive intent-basis guard's trusted-facts port. */
   private readonly trustedFacts: ArtificerTrustedFactsPort | undefined;
@@ -642,7 +639,6 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, PolicyRunn
       resultRefPrefix: 'artificer',
       effectiveConfig: options.effectiveConfig,
     });
-    this.validator = deps.validator;
     this.behaviorExamplePack = deps.behaviorExamplePack;
     this.trustedFacts = deps.trustedFacts;
     this.hostSemanticContext = options.hostSemanticContext;

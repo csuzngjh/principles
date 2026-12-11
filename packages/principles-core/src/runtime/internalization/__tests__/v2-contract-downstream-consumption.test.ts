@@ -9,7 +9,7 @@
  * strategic basis would die exactly where the behavior is executed.
  */
 import { describe, it, expect } from 'vitest';
-import { ArtificerPromptBuilder } from '../artificer-prompt-builder.js';
+import { buildPolicyGenerationInputPayload } from '../artificer-policy-generation.js';
 import { EvaluatorPromptBuilder } from '../evaluator-prompt-builder.js';
 import { extractIntentContract, type IntentContractV2 } from '../intent-contract.js';
 
@@ -63,15 +63,12 @@ describe('SIA v1.2 — V2 contract consumption downstream', () => {
   it('forwards the whole V2 contract into the Artificer prompt', () => {
     const intentContract = extractIntentContract(SCRIBE_ARTIFACT);
     if (intentContract === null) throw new Error('contract missing');
-    const { message } = new ArtificerPromptBuilder().buildPrompt({
-      taskId: 'artificer-task-sia',
-      contextHash: 'ctx-sia',
-      sourceScribeArtifactId: 'scribe-artifact-sia',
-      scribeArtifact: SCRIBE_ARTIFACT,
-      // The pack-exempt prompt channel keeps this test focused on contract
-      // forwarding instead of the RuleCode behavior-example pack.
-      channel: 'prompt',
+    const message = buildPolicyGenerationInputPayload({
+      principle: SCRIBE_ARTIFACT.principleDraft,
       intentContract,
+      sourcePainSummary: 'pain-1',
+      sourceCase: { id: 'source', origin: 'source', description: 'source', facts: {}, expect: 'trigger' },
+      strictness: 'medium',
     });
     const input = readPromptInput(message);
     expect(input.intentContract).toEqual(V2_CONTRACT);
@@ -103,13 +100,12 @@ describe('SIA v1.2 — V2 contract consumption downstream', () => {
     const artifact = { ...SCRIBE_ARTIFACT, intentContract: v1 };
     const intentContract = extractIntentContract(artifact);
     if (intentContract === null) throw new Error('contract missing');
-    const { message } = new ArtificerPromptBuilder().buildPrompt({
-      taskId: 'artificer-task-v1',
-      contextHash: 'ctx-v1',
-      sourceScribeArtifactId: 'scribe-artifact-v1',
-      scribeArtifact: artifact,
-      channel: 'prompt',
+    const message = buildPolicyGenerationInputPayload({
+      principle: artifact.principleDraft,
       intentContract,
+      sourcePainSummary: 'pain-1',
+      sourceCase: { id: 'source', origin: 'source', description: 'source', facts: {}, expect: 'trigger' },
+      strictness: 'medium',
     });
     const input = readPromptInput(message);
     expect(input.intentContract).toEqual(v1);

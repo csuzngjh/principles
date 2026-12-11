@@ -12,7 +12,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { HostEventResult } from '@principles/core/host';
 import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
-import type { RuleBatchEvaluation, RuleImplementationRuntime } from '../src/rule-implementation-runtime.js';
 import {
   SESSION,
   bashEvent,
@@ -40,20 +39,10 @@ afterEach(() => {
   removeWorkspace(workspace);
 });
 
-/** No RuleCode is armed in this file; a policy-only gate must never need a RuleCode verdict. */
-function policyOnlyRuntime(): RuleImplementationRuntime {
-  return {
-    evaluateBatch(rules): RuleBatchEvaluation {
-      return { ok: true, results: rules.map(() => ({ ok: true, result: { decision: 'allow', matched: false, reason: 'unreachable in this file' } })) };
-    },
-  };
-}
-
 function gateFor(shim: string) {
   return createProductionRuleHostGate({
     hostKind: 'codex',
     projectDir: workspace.project,
-    implementationRuntime: policyOnlyRuntime(),
     rulePolicy: { pdBinary: { trusted: [shim], source: 'path_lookup' } },
   });
 }

@@ -5,12 +5,10 @@
 import { describe, expect, it } from 'vitest';
 import { summarizeRuleCodeShadowEvents } from '../rulecode-shadow-summary.js';
 import { collectOpenClawPromotionChecks } from '../openclaw-promotion-checks.js';
-import { verifyRecoveryProbeComposition } from '../recovery-composition.js';
-import { compileHardenedRuleEvaluator } from '../production-gate-deps.js';
-import { createSyntheticRuleHostInput } from '../../golden-trace.js';
-import { createRuleHostHelpers } from '../../internalization/rule-host-helpers.js';
 import { validateRecoveryControlSurfaces } from '../recovery-control-surfaces.js';
 import type { PIArtifactSnapshot } from '../activation-types.js';
+import { createRuleArtifact } from './helpers.js';
+import { buildToolSemanticRegistry } from '../../internalization/tool-semantic-registry.js';
 import type { HostLivenessContract } from '../openclaw-promotion-checks.js';
 
 function shadowEntry(activationId: string, hostKind: string | undefined, outcome: { decision?: 'allow' | 'block'; matched?: boolean } = {}): unknown {
@@ -30,6 +28,11 @@ function shadowEntry(activationId: string, hostKind: string | undefined, outcome
     },
   };
 }
+
+
+const COMPOSITION_REGISTRY_BUILD = buildToolSemanticRegistry([{ rawToolName: 'Bash', canonicalKind: 'execute' }]);
+if (!COMPOSITION_REGISTRY_BUILD.ok) throw new Error(`test registry invalid: ${COMPOSITION_REGISTRY_BUILD.errors.join(';')}`);
+const COMPOSITION_TOOL_SEMANTICS = COMPOSITION_REGISTRY_BUILD.registry;
 
 describe('summarizeRuleCodeShadowEvents — per-host attribution (SPEC B3/H05)', () => {
   const activationId = 'act-attribution-1';
@@ -150,43 +153,13 @@ const FABRICATED_COMMANDS_CONTRACT: HostLivenessContract = {
   ],
 };
 
-function neutralArtifactTraceCases() {
-  return {
-    traceId: 'trace-attribution', sourcePainId: 'pain-attribution',
-    cases: [
-      { caseId: 'negative', kind: 'negative', toolName: 'edit_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
-      { caseId: 'positive', kind: 'positive', toolName: 'edit_file', params: { path: '/workspace/safe.ts' }, expectedDecision: 'allow' },
-    ],
-    createdAt: '2026-10-28T00:00:00.000Z', version: 1,
-  };
-}
 
 function neutralArtifact(): PIArtifactSnapshot {
-  return {
+  return createRuleArtifact({
     artifactId: 'artifact-attribution',
-    artifactKind: 'rule',
     sourceTaskId: 'task-attribution',
-    sourcePrincipleId: 'principle-1',
     sourceRuleId: 'rule-attribution',
-    lineageArtifactIds: ['parent-1'],
-    validationStatus: 'validated',
-    contentJson: JSON.stringify({
-      implementationCode: 'export function evaluate(){ return { decision: "allow", matched: false, reason: "neutral" }; }',
-      goldenTrace: {
-        traceId: 'trace-attribution',
-        sourcePainId: 'pain-attribution',
-        cases: [
-          { caseId: 'negative', kind: 'negative', toolName: 'edit_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
-          { caseId: 'positive', kind: 'positive', toolName: 'edit_file', params: { path: '/workspace/safe.ts' }, expectedDecision: 'allow' },
-        ],
-        createdAt: '2026-10-28T00:00:00.000Z',
-        version: 1,
-      },
-      affectedTools: ['edit_file'],
-    }),
-    createdAt: '2026-10-28T00:00:00.000Z',
-    updatedAt: '2026-10-28T00:00:00.000Z',
-  };
+  });
 }
 
 describe('collectOpenClawPromotionChecks — host-contract version binding (SPEC B)', () => {
@@ -252,6 +225,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: reachabilityOk,
       validateProductionArtifact: async () => ({ ok: true }),
     });
@@ -273,6 +247,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       validateProductionArtifact: async () => ({ ok: true }),
     });
     expect(checks.find(check => check.checkId === 'emergency_controls')).toMatchObject({
@@ -289,6 +264,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: { source: 'cli-status-probe', ok: false, workspaceMatched: false, detail: 'cli-status-probe exited with code 1' },
       validateProductionArtifact: async () => ({ ok: true }),
     });
@@ -306,6 +282,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: {
         source: 'cli-status-probe',
         ok: false,
@@ -335,6 +312,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: {
         source: 'console-route-served',
         ok: false,
@@ -364,6 +342,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: {
         source: 'console-route-served',
         ok: false,
@@ -397,6 +376,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: { source: 'console-route-served', ok: false, workspaceMatched: true, capabilities },
       validateProductionArtifact: async () => ({ ok: true }),
     });
@@ -414,6 +394,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: {
         source: 'cli-status-probe', ok: true, workspaceMatched: true,
         capabilities: allOkCapabilities.filter(capability => capability.capabilityId !== 'owner_review_access'),
@@ -434,6 +415,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: {
         source: 'cli-status-probe', ok: true, workspaceMatched: true,
         capabilities: [...allOkCapabilities, pdStatusCapability],
@@ -454,6 +436,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: {
         source: 'cli-status-probe', ok: true, workspaceMatched: true,
         capabilities: [...allOkCapabilities, { capabilityId: 'mystery_control', channel: 'cli', ok: true, workspaceMatched: true }],
@@ -478,6 +461,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: { source: 'cli-status-probe', ok: true, workspaceMatched: true, capabilities },
       validateProductionArtifact: async () => ({ ok: true }),
     });
@@ -495,6 +479,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: { source: 'cli-status-probe', ok: true, workspaceMatched: false, detail: 'listing does not include the target activation' },
       validateProductionArtifact: async () => ({ ok: true }),
     });
@@ -512,6 +497,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: reachabilityOk,
       validateProductionArtifact: async () => ({ ok: true }),
     });
@@ -533,6 +519,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: reachabilityOk,
       validateProductionArtifact: async () => ({ ok: true }),
     });
@@ -551,6 +538,7 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       expectedHostContractVersion: 'codex-v2@1',
       existingLiveArtifacts: [],
       projectDir: '/workspace/probe-root',
+      toolSemantics: COMPOSITION_TOOL_SEMANTICS,
       recoveryReachability: reachabilityOk,
       validateProductionArtifact: async () => ({ ok: true }),
     });
@@ -573,54 +561,6 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
     });
   });
 
-  it('R1: a rule COMBINATION that blocks the recovery probes fails emergency_controls even though each artifact is individually valid', async () => {
-    // The candidate is neutral, but the existing live rule denies every Bash
-    // call — recovery through the CLI channel is unreachable under composition.
-    const controlBlocking = { ...neutralArtifact(), contentJson: JSON.stringify({
-      implementationCode: `function evaluate(input) { const b = input.action.toolName === 'Bash' || input.action.toolName === 'bash'; return { decision: b ? 'block' : 'allow', matched: b, reason: b ? 'deny shell' : 'neutral' }; }`,
-      affectedTools: ['edit_file'],
-    }) };
-    const checks = await collectOpenClawPromotionChecks(neutralArtifact(), {
-      ownerIdentityConfigured: true,
-      safetyControlsEnabled: true,
-      hostContract: BASE_CONTRACT,
-      expectedHostContractVersion: 'codex-v2@1',
-      existingLiveArtifacts: [controlBlocking],
-      projectDir: '/workspace/probe-root',
-      recoveryReachability: reachabilityOk,
-      validateProductionArtifact: async () => ({ ok: true }),
-    });
-    expect(checks.find(check => check.checkId === 'emergency_controls')).toMatchObject({
-      status: 'failed',
-      reasonCode: 'control_probe_composition_failed',
-    });
-    expect(checks.find(check => check.checkId === 'host_liveness_composition')?.status).toBe('failed');
-  });
-
-  it('R3: production MERGE precedence is exercised — a live rule returning requireApproval on a recovery probe fails the composed check even though nothing blocks', async () => {
-    // allow + requireApproval merges to requireApproval under mergeDecisions:
-    // the recovery entry would demand an approval nobody can give out-of-band.
-    const escalator = { ...neutralArtifact(), contentJson: JSON.stringify({
-      implementationCode: `function evaluate(input) { const b = input.action.toolName === 'Bash' || input.action.toolName === 'bash'; return { decision: b ? 'requireApproval' : 'allow', matched: b, reason: b ? 'needs owner' : 'neutral' }; }`,
-      goldenTrace: neutralArtifactTraceCases(),
-      affectedTools: ['edit_file'], ruleHostGateDecision: 'accepted_shadow',
-    }) };
-    const checks = await collectOpenClawPromotionChecks(neutralArtifact(), {
-      ownerIdentityConfigured: true,
-      safetyControlsEnabled: true,
-      hostContract: BASE_CONTRACT,
-      expectedHostContractVersion: 'codex-v2@1',
-      existingLiveArtifacts: [escalator],
-      projectDir: '/workspace/probe-root',
-      recoveryReachability: reachabilityOk,
-      validateProductionArtifact: async () => ({ ok: true }),
-    });
-    expect(checks.find(check => check.checkId === 'emergency_controls')).toMatchObject({
-      status: 'failed',
-      reasonCode: 'control_probe_composition_failed',
-    });
-  });
-
   it('R1: safety flag OFF still fails with the flag reason (registry alone is not health either)', async () => {
     const checks = await collectOpenClawPromotionChecks(neutralArtifact(), {
       ownerIdentityConfigured: true,
@@ -634,96 +574,5 @@ describe('emergency_controls binds to the REAL recovery surface registry (SPEC R
       status: 'failed',
       reasonCode: 'safety_controls_disabled',
     });
-  });
-});
-
-describe('R5 recovery probes under truthful synthetic V2 scenarios', () => {
-  const probe = { probeId: 'deactivate', toolName: 'Bash', params: { command: 'pd activation deactivate --activation-id recovery-probe' } };
-  const conditions = [
-    ["input.context?.facts?.designGate?.resolution === 'not_approved'", 'not-approved'],
-    ["input.context?.facts?.designGate?.resolution === 'approved'", 'approved'],
-    ["input.context?.facts?.designGate?.resolution === 'unknown'", 'unknown'],
-    ["input.context?.facts?.designGate?.resolution === 'not_required'", 'not-required'],
-    ["input.context?.facts?.designGate?.revoked === true", 'revoked'],
-    ["input.context?.facts?.readCount > 0", 'observed'],
-    ["input.context?.facts?.writeCount > 0", 'observed'],
-    ["input.context?.facts?.sameActionBlockCount === null && input.context?.facts?.uniqueWritePathCount === 1 && input.context?.history?.status === 'available'", 'observed'],
-    ["input.context?.history?.calls?.length > 0", 'observed'],
-    ["input.context?.history?.status === 'available' && input.context.facts.readCount === 0", 'empty'],
-    ["input.context?.history?.status === 'unavailable' && input.context?.facts?.designGate?.resolution === 'not_approved'", 'unavailable:not-approved'],
-  ];
-  it.each(conditions)('rejects a control blocker conditional on %s (old missing-context replay allowed it)', (condition, scenario) => {
-    const code = `function evaluate(input) { return (${condition}) ? { decision: 'block', matched: true, reason: 'conditional recovery lockout' } : { decision: 'allow', matched: false, reason: 'neutral' }; }`;
-    // Negative control replays the OLD boundary's exact missing-context input.
-    const oldInput = createSyntheticRuleHostInput({ toolName: probe.toolName, params: probe.params }, {}, { projectDir: '/workspace/recovery' });
-    const evaluator = compileHardenedRuleEvaluator(code, 'r5-old-boundary-negative-control');
-    expect(evaluator(oldInput, createRuleHostHelpers(oldInput)).decision).toBe('allow');
-    const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'conditional-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' });
-    expect(result).toMatchObject({ ok: false, probeId: probe.probeId, blockerArtifactId: 'conditional-blocker' });
-    if (!result.ok) expect(result.reason).toContain(scenario);
-  });
-
-  it('never exposes a numeric sameActionBlockCount in recovery probes under current production semantics', () => {
-    const code = `function evaluate(input) {
-      var count = input.context && input.context.facts ? input.context.facts.sameActionBlockCount : null;
-      var blocks = typeof count === 'number';
-      return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'numeric block count' : 'neutral' };
-    }`;
-    expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'numeric-block-count-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' })).toEqual({ ok: true });
-  });
-
-  it('rejects a rule that blocks on the exact write-path count available in complete structured history', () => {
-    const code = `function evaluate(input) {
-      var exactCount = input.context && input.context.facts ? input.context.facts.uniqueWritePathCount === 1 : false;
-      return { decision: exactCount ? 'block' : 'allow', matched: exactCount, reason: exactCount ? 'exact write count' : 'neutral' };
-    }`;
-    const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'exact-count-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' });
-    expect(result).toMatchObject({ ok: false, probeId: probe.probeId, blockerArtifactId: 'exact-count-blocker' });
-    if (!result.ok) expect(result.reason).toContain('observed');
-  });
-
-  it('does not reject a rule that requires both shell history and an exact write-path count when production cannot combine them', () => {
-    const code = `function evaluate(input) {
-      var calls = input.context && input.context.history ? input.context.history.calls : [];
-      var hasFailedShell = calls.some(function(call) { return (call.canonicalKind === 'execute' || call.canonicalKind === 'other') && call.outcome === 'failure'; });
-      var exactCount = input.context && input.context.facts ? input.context.facts.uniqueWritePathCount === 1 : false;
-      var blocks = hasFailedShell && exactCount;
-      return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'shell plus exact count' : 'neutral' };
-    }`;
-    expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'shell-plus-count-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' })).toEqual({ ok: true });
-  });
-
-  it('preserves the probed action paramsSummary on the synthetic shell-history row', () => {
-    // The registered probe is the LOGICAL command (`pd activation deactivate …`); composition replays
-    // it as the trusted invocation, and the shell-history row carries the command that was replayed.
-    const code = `function evaluate(input) {
-      var calls = input.context && input.context.history ? input.context.history.calls : [];
-      var blocks = calls.some(function(call) { var c = call.paramsSummary && call.paramsSummary.command; return typeof c === 'string' && c.indexOf(' activation deactivate --activation-id recovery-probe') > 0 && c.slice(-' activation deactivate --activation-id recovery-probe'.length) === ' activation deactivate --activation-id recovery-probe'; });
-      return { decision: blocks ? 'block' : 'allow', matched: blocks, reason: blocks ? 'prior deactivate command visible' : 'neutral' };
-    }`;
-    const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'params-summary-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' });
-    expect(result).toMatchObject({ ok: false, probeId: probe.probeId, blockerArtifactId: 'params-summary-blocker' });
-    if (!result.ok) expect(result.reason).toContain('observed-shell');
-  });
-
-  it('replays a registered bare probe through the trusted shim, never as the bare word', () => {
-    const code = `function evaluate(input) {
-      var command = input.action.paramsSummary.command;
-      if (command.indexOf('/pd-recovery-control-synthetic/pd activation deactivate') === 0) return { decision: 'block', matched: true, reason: 'trusted spelling visible' };
-      return { decision: 'allow', matched: false, reason: 'neutral' };
-    }`;
-    const result = verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'trusted-spelling-blocker', implementationCode: code }], probes: [probe], projectDir: '/workspace/recovery' });
-    expect(result).toMatchObject({ ok: false, probeId: probe.probeId, blockerArtifactId: 'trusted-spelling-blocker' });
-  });
-
-  it('accepts context-independent control exemptions through the full mixed rule composition', () => {
-    const validCode = `function evaluate(input) {
-      var gate = input.context?.facts?.designGate;
-      if (gate && gate.resolution !== 'unknown' && (gate.taskRef !== gate.decisionTaskRef || gate.specDigest !== gate.decisionSpecDigest || gate.scopeRef !== gate.decisionScopeRef)) throw new Error('invalid synthetic binding');
-      var command = input.action.paramsSummary.command;
-      if (command.startsWith('pd activation ') || command.startsWith('/pd-recovery-control-synthetic/pd activation ')) return { decision: 'allow', matched: false, reason: 'official recovery stays available' };
-      return gate?.resolution === 'not_approved' ? { decision: 'block', matched: true, reason: 'design approval required' } : { decision: 'allow', matched: false, reason: 'neutral' };
-    }`;
-    expect(verifyRecoveryProbeComposition({ artifacts: [{ artifactId: 'valid-control-exemption', implementationCode: validCode }, { artifactId: 'neutral-existing', implementationCode: 'function evaluate(){return {decision:"allow",matched:false,reason:"neutral"};}' }], probes: [probe], projectDir: '/workspace/recovery' })).toEqual({ ok: true });
   });
 });

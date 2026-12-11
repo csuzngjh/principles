@@ -12,7 +12,6 @@ import { EvaluatorRunner } from '../evaluator-runner.js';
 import { ScribeRunner } from '../scribe-runner.js';
 import { DefaultScribeValidator } from '../scribe-output.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
-import { DefaultArtificerValidator } from '../artificer-output.js';
 import { DefaultEvaluatorValidator } from '../evaluator-output.js';
 import { verifyArtifactCandidateIdentity } from '../candidate-identity.js';
 import type { CandidatePrincipleIdentityResolution } from '../../types/rule-candidate-binding.js';
@@ -73,7 +72,7 @@ describe('candidate identity is verified before expensive model work', () => {
     const start = vi.spyOn(runtimeAdapter, 'startRun');
     const deps = { stateManager: handle.stateManager, artifactStore: artifacts, eventEmitter: new StoreEventEmitter(), runtimeAdapter, ledgerIdentity: ledger() };
     const options = { owner: 'test', runtimeKind: 'test-double', timeoutMs: 1000 };
-    const artificer = new ArtificerRunner({ ...deps, validator: new DefaultArtificerValidator() }, options);
+    const artificer = new ArtificerRunner(deps, options);
     const evaluator = new EvaluatorRunner({ ...deps, validator: new DefaultEvaluatorValidator() }, options);
     await expect(artificer.invokeRuntime('artificer', { contextHash: 'test', scribeArtifact: '{}', sourceScribeArtifactId: 'scribe-source', scribeDependencyTaskIds: [], channel: 'code_tool_hook', adversarialFeedback: null, repairFeedback: null })).rejects.toThrow('binding_revoked');
     await expect(evaluator.invokeRuntime('evaluator', { contextHash: 'test', scribeArtifact: '{}', sourceScribeArtifactId: 'scribe-source', artificerArtifact: '{}', sourceArtificerArtifactId: 'artificer-source' })).rejects.toThrow('binding_revoked');

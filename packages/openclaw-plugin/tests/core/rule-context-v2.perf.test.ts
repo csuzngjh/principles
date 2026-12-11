@@ -22,8 +22,9 @@ import { buildProductionRuleContext } from '../../src/core/rule-context-assemble
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { buildRuleContextIfEnabled, handleSharedRuleHostResult } from '../../src/hooks/gate.js';
 import { createOpenClawHostRuntime } from '../../src/host-runtime/openclaw-host-runtime.js';
-import { SqliteActivationStateStore, SqliteConnection } from '@principles/core/runtime';
+import { SqliteConnection } from '@principles/core/runtime';
 import { primeOpenclawTestDatabases } from '../test-utils.js';
+import { seedRulePolicy } from '../helpers/rule-policy-fixture.js';
 
 // ── Mocks (non-DB services only) ───────────────────────────────────────────
 
@@ -112,32 +113,24 @@ function formatMs(ms: number): string {
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 describe('PRI-486 Phase 7 — RuleContext v2 performance baseline (spec §10.3)', () => {
-  it('complete production hook including SQLite load and VM compilation stays within budget', async () => {
+  it('complete production hook including SQLite load and RulePolicy evaluation stays within budget', async () => {
     const connection = new SqliteConnection(tempWorkspaceDir);
-    const db = connection.getDb();
-    const now = new Date().toISOString();
-    // ERR-088 fix (PRI-494): rule blocks with a UNIQUE marker so the test
-    // can prove the rule actually executed, not just that timing was fast.
-    // A timing-only assertion could pass even if the rule was silently
-    // skipped (stale cache, flag off, action mismatch). The marker
-    // PERF_BASELINE_BLOCK is asserted in every iteration below.
+    // ERR-088 execution proof: the policy carries a unique label that must
+    // appear in every block reason. A timing-only test could pass even if the
+    // policy was silently skipped.
     const PERF_BASELINE_BLOCK = 'PERF_BASELINE_BLOCK';
-    db.prepare(`
-      INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run('perf-rule-artifact', 'rule', 'perf-task-perf-rule-artifact', 'perf-rule', '[]', 'validated', JSON.stringify({
-      ruleId: 'perf-rule', requiresContextVersion: 2, affectedTools: ['write'],
-      implementationCode: "function evaluate(input, helpers) { var p = input.action.normalizedPath || ''; if (p === '/etc/passwd') { return { decision: 'block', matched: true, reason: '" + PERF_BASELINE_BLOCK + "' }; } return { decision: 'allow', matched: false, reason: 'perf allow' }; } var meta = { name: 'perf', version: '1', ruleId: 'perf-rule', coversCondition: 'write' };",
-    }), now, now);
-    const store = new SqliteActivationStateStore(connection);
-    await store.recordActivation({
-      activationId: 'perf-activation', idempotencyKey: 'perf-rule-artifact::code_tool_hook', artifactId: 'perf-rule-artifact',
-      channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', targetRef: 'impl://perf-rule', activatedAt: now, deactivatedAt: null,
+    await seedRulePolicy(connection, {
+      artifactId: 'perf-rule-artifact',
+      activationId: 'perf-activation',
+      principleId: 'P_PERF_RULE',
+      ruleId: 'perf-rule',
+      label: PERF_BASELINE_BLOCK,
+      trigger: { anyUnder: { fact: 'action.targets' }, prefixes: ['protected/'] },
     });
     connection.close();
 
-    // Target /etc/passwd so the rule matches and blocks (ERR-088 execution proof)
-    const event = { toolName: 'write', params: { file_path: '/etc/passwd', content: 'x' } };
+    // Target a proven protected project path so the policy blocks (ERR-088 execution proof).
+    const event = { toolName: 'write', params: { file_path: path.join(tempWorkspaceDir, 'protected', 'passwd'), content: 'x' } };
     const hookContext = { workspaceDir: tempWorkspaceDir, sessionId: 'perf-hook-session', logger: { warn: () => {}, info: () => {}, error: () => {} } };
 
     // Production path (PR-1 RuleHost retirement): the SAME runtime object
@@ -182,7 +175,7 @@ describe('PRI-486 Phase 7 — RuleContext v2 performance baseline (spec §10.3)'
   min=${formatMs(timings[0])} p50=${formatMs(p50)} p95=${formatMs(p95)} p99=${formatMs(p99)} mean=${formatMs(mean)} max=${formatMs(timings[timings.length - 1])}`);
     // Spec §10.3 aspirational target: p95 < 50ms, p99 < 200ms (NOT enforced).
     // Contract threshold (PRI-496): see playbook §10.3. This test measures the
-    // production hook (SQLite load + VM compile + gate) and uses 500ms/1000ms
+    // production hook (SQLite load + RulePolicy evaluation + gate) and uses 500ms/1000ms
     // sanity bounds — same as the gate perf test's 500ms/1000ms contract
     // (both reflect full SQLite FS overhead on Windows / loaded CI runners).
     expect(p95).toBeLessThan(500); // 500ms contract threshold (see playbook §10.3)

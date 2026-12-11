@@ -24,6 +24,7 @@
  */
 import { buildRuleHostAction } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import { validateBehaviorExamplePack } from '@principles/core/runtime/internalization/behavior-example-pack';
+import type { GoldenTraceCaseInput } from '@principles/core/runtime/internalization/behavior-example-pack';
 // Factory lives in evidence-readiness.ts (the classification authority); it is
 // consumed through its registered LEAF subpath. A VALUE import of the
 // runtime barrel on this satellite path re-pulls the whole LLM graph and
@@ -33,7 +34,6 @@ import { createOwnerEvidenceScopeError } from '@principles/core/runtime/internal
 import type {
   RuleContextV2,
   BehaviorExamplePack,
-  GoldenTraceCaseInput,
 } from '@principles/core/runtime';
 import type {
   RuleHostEvidenceRow,

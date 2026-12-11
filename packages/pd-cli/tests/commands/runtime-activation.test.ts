@@ -6,7 +6,7 @@ import { vi as _vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const mockRuleHostWriterConfigs = vi.hoisted(() => [] as Array<{ featureFlagProbe?: (flagId: string) => boolean }>);
+const mockRuleHostWriterConfigs = vi.hoisted(() => [] as Array<Record<string, unknown> | undefined>);
 const mockFeatureFlags = vi.hoisted(() => ({
   flags: {
     rulecode_owner_live_decision: { id: 'rulecode_owner_live_decision', category: 'core' as const, enabled: false, since: '2026-08-21', description: 'test' },
@@ -161,7 +161,7 @@ describe('handleRuntimeActivationDispatch', () => {
     mockGetArtifactById.mockResolvedValue(makeArtifact());
   });
 
-  it('wires the effective workspace feature flags into RuleHostWriter', async () => {
+  it('constructs a policy-only RuleHostWriter without legacy feature or sandbox wiring', async () => {
     await handleRuntimeActivationDispatch({
       workspace: WS,
       artifactId: 'art-001',
@@ -170,7 +170,9 @@ describe('handleRuntimeActivationDispatch', () => {
     });
 
     expect(mockRuleHostWriterConfigs).toHaveLength(1);
-    expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe?.('rulecode_safety_controls')).toBe(true);
+    expect(mockRuleHostWriterConfigs[0]).toBeUndefined();
+    expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe).toBeUndefined();
+    expect(mockRuleHostWriterConfigs[0]?.gateDeps).toBeUndefined();
   });
 
   afterEach(() => {
@@ -1733,8 +1735,8 @@ describe('handleActivationApprove', () => {
   });
 
   // PRI-489 AP-08: The approve path must inject the real workspace
-  // feature flag probe into RuleHostWriter.
-  it('AP-08: wires the effective workspace feature flags into RuleHostWriter (ERR-024/ERR-089)', async () => {
+  // Policy-only writer boundary: approval completion must not resurrect feature/sandbox wiring.
+  it('AP-08: approval completion constructs RuleHostWriter without legacy feature or sandbox wiring', async () => {
     mockApprovalApprove.mockResolvedValue({
       ok: true,
       record: { approvalId: 'appr-001', artifactId: 'art-001', status: 'approved' },
@@ -1753,10 +1755,9 @@ describe('handleActivationApprove', () => {
     });
 
     expect(mockRuleHostWriterConfigs).toHaveLength(1);
-    expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe).toBeDefined();
-    expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe?.('rulecode_safety_controls')).toBe(true);
-    // Unknown flags must not be reported as enabled (rc-2-no-as-bypass).
-    expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe?.('nonexistent_flag')).toBe(false);
+    expect(mockRuleHostWriterConfigs[0]).toBeUndefined();
+    expect(mockRuleHostWriterConfigs[0]?.featureFlagProbe).toBeUndefined();
+    expect(mockRuleHostWriterConfigs[0]?.gateDeps).toBeUndefined();
   });
 });
 
@@ -2075,7 +2076,7 @@ describe('handleRuntimeActivationDispatch — PRI-634-F R2 host provenance refus
     expect(output.decision).not.toBe('refused');
   });
 
-  it('code_tool_hook dispatch threads the resolved registry into RuleHostWriter and gateDeps', async () => {
+  it('code_tool_hook dispatch does not thread replay registry or gateDeps into the policy-only writer', async () => {
     const registry = { version: 1, hasHostLayer: true, resolve: () => 'write', lookup: () => null, hasHostTool: () => true, hostMappings: () => [{ rawToolName: 'write', canonicalKind: 'write' as const }] };
     vi.mocked(resolveWorkspaceToolSemantics).mockReturnValueOnce({ ok: true, registry, hostKind: 'openclaw' });
     await handleRuntimeActivationDispatch({
@@ -2085,7 +2086,8 @@ describe('handleRuntimeActivationDispatch — PRI-634-F R2 host provenance refus
       json: true,
     });
     expect(mockRuleHostWriterConfigs).toHaveLength(1);
-    expect(mockRuleHostWriterConfigs[0]?.toolSemantics).toBe(registry);
-    expect(mockRuleHostWriterConfigs[0]?.gateDeps).toBeDefined();
+    expect(mockRuleHostWriterConfigs[0]).toBeUndefined();
+    expect(mockRuleHostWriterConfigs[0]?.toolSemantics).toBeUndefined();
+    expect(mockRuleHostWriterConfigs[0]?.gateDeps).toBeUndefined();
   });
 });

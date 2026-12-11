@@ -28,8 +28,6 @@ import {
   RolloutReviewerPromptBuilder,
   ROLLOUT_REVIEWER_PROMPT_CONTRACT_VERSION,
 } from '../rollout-reviewer-prompt-builder.js';
-import { ArtificerPromptBuilder, ARTIFICER_PROMPT_CONTRACT_VERSION } from '../artificer-prompt-builder.js';
-import type { BehaviorExamplePack } from '../behavior-example-pack.js';
 
 interface PeerBuilderCase {
   id: string;
@@ -65,27 +63,6 @@ interface PromptBuildResultLike {
   systemPrompt: string;
 }
 
-const validBehaviorExamplePack: BehaviorExamplePack = {
-  sourceNegativeCase: {
-    caseId: 'neg-1',
-    kind: 'negative',
-    toolName: 'write_file',
-    params: { path: '/system/file' },
-    expectedDecision: 'block',
-  },
-  ownerDesiredOutcome: 'block writes outside the workspace',
-  positiveCounterexamples: [
-    {
-      caseId: 'pos-1',
-      kind: 'positive',
-      toolName: 'write_file',
-      params: { path: '/workspace/file' },
-      expectedDecision: 'allow',
-    },
-  ],
-  evidenceRefs: ['pain://1'],
-  redactionNotes: [],
-};
 
 const CASES: PeerBuilderCase[] = [
   {
@@ -253,34 +230,6 @@ const CASES: PeerBuilderCase[] = [
     confidenceRegexes: [],
     copyDirectiveIncludes: [],
     contractVersion: () => ROLLOUT_REVIEWER_PROMPT_CONTRACT_VERSION,
-  },
-  {
-    id: 'ArtificerPromptBuilder',
-    makeBuilder: () => new ArtificerPromptBuilder() as never,
-    makeInput: () => ({
-      behaviorExamplePack: validBehaviorExamplePack,
-      taskId: 'artificer-task-001',
-      contextHash: 'ctx-abc123',
-      sourceScribeArtifactId: 'pi-art-scribe-001',
-      scribeArtifact: {
-        taskId: 'scribe-task-001',
-        principleDraft: { title: 'Test', statement: 'S', rationale: 'R', applicability: [], antiPatterns: [], confidence: 0.9 },
-      },
-    }),
-    taskId: 'artificer-task-001',
-    contextHash: 'ctx-abc123',
-    upstreamArtifactKey: 'scribeArtifact',
-    sourceIdKey: 'sourceScribeArtifactId',
-    sourceId: 'pi-art-scribe-001',
-    instructionKey: 'artificerInstruction',
-    jsonOnlyIncludes: ['ONLY valid JSON', 'no markdown', 'no code fences'],
-    jsonOnlyRegexes: [],
-    confidenceIncludes: [],
-    confidenceRegexes: [],
-    copyDirectiveIncludes: [
-      'sourceScribeArtifactId MUST be copied exactly from input.sourceScribeArtifactId',
-    ],
-    contractVersion: () => ARTIFICER_PROMPT_CONTRACT_VERSION,
   },
 ];
 

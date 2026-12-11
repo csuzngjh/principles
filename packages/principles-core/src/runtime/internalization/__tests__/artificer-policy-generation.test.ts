@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ArtificerRunner, type ArtificerRunnerDeps } from '../artificer-runner.js';
-import { DefaultArtificerValidator } from '../artificer-output.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
 import type { BehaviorExamplePack } from '../behavior-example-pack.js';
@@ -294,8 +293,7 @@ async function makeRunner(outputs: readonly unknown[]) {
     runtimeAdapter,
     eventEmitter: { emitTelemetry: vi.fn() },
     artifactStore,
-    validator: new DefaultArtificerValidator(),
-    behaviorExamplePack: pack(),
+        behaviorExamplePack: pack(),
     policyEvidence: evidenceProvider(),
     factRequests,
   };

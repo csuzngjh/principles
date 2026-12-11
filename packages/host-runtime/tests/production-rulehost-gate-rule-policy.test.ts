@@ -22,7 +22,6 @@ import {
 } from '@principles/core/runtime';
 import { readDegradedEnforcement } from '../src/degraded-enforcement-marker.js';
 import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
-import type { RuleBatchEvaluation, RuleImplementationRuntime } from '../src/rule-implementation-runtime.js';
 import {
   LABEL,
   SESSION,
@@ -47,35 +46,19 @@ const SHADOW = 'code_tool_hook_shadow_activate';
 const CHALLENGER = 'code_tool_hook_challenger_activate';
 
 let workspace: Workspace;
-let batches: number;
 
 beforeEach(() => {
   workspace = createWorkspace();
-  batches = 0;
 });
 
 afterEach(() => {
   removeWorkspace(workspace);
 });
 
-/** Counts RuleCode batches; returns a v1 rule output that carries an `advisory`. */
-function codeRuntime(): RuleImplementationRuntime {
-  return {
-    evaluateBatch(rules): RuleBatchEvaluation {
-      batches += 1;
-      return {
-        ok: true,
-        results: rules.map(() => ({ ok: true, result: { decision: 'allow', matched: false, reason: 'ok', advisory: 'CODE ADVISORY MUST NOT BE FORWARDED' } })),
-      };
-    },
-  };
-}
-
 function makeGate() {
   return createProductionRuleHostGate({
     hostKind: 'codex',
     projectDir: workspace.project,
-    implementationRuntime: codeRuntime(),
     rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' } },
   });
 }
@@ -117,7 +100,6 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(result.decision).toBe('allow');
     expect(result.metadata?.policyEvaluated).toBe(true);
     expect(advisoryOf(result)).toContain(LABEL);
-    expect(batches, 'a policy-only gate must not start the RuleCode runtime').toBe(0);
     const rows = decisions();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ ruleId: 'rule-remind', mode: 'live', conclusion: 'remind', advisoryDelivered: false, hostKind: 'codex' });
@@ -135,8 +117,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
       const gate = createProductionRuleHostGate({
         hostKind: 'workbuddy',
         projectDir: workspace.project,
-        implementationRuntime: codeRuntime(),
-        rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' }, advisoryChannelAvailable: false },
+            rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' }, advisoryChannelAvailable: false },
       });
       for (let call = 0; call < 3; call += 1) {
         const result = await run(gate);
@@ -204,8 +185,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     const gate = createProductionRuleHostGate({
       hostKind: 'codex',
       projectDir: workspace.project,
-      implementationRuntime: codeRuntime(),
-      rulePolicy: { pdBinary: { trusted: [], source: 'path_lookup' } },
+        rulePolicy: { pdBinary: { trusted: [], source: 'path_lookup' } },
     });
     const result = await run(gate);
     expect(result.decision).toBe('deny');
@@ -251,7 +231,6 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     const byMode = new Map(decisions().map((row) => [row.ruleId, row.mode]));
     expect(byMode.get('rule-shadow')).toBe('shadow');
     expect(byMode.get('rule-challenger')).toBe('challenger');
-    expect(batches).toBe(0);
   });
 
   it('collects advisory only from live policies, never from shadow policies or v1 code rules', async () => {
@@ -264,66 +243,19 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(advisory).toContain('Live reminder label');
     expect(advisory).not.toContain('Shadow reminder label');
     expect(advisory).not.toContain('CODE ADVISORY');
-    expect(batches, 'the code rule still ran in the RuleCode runtime').toBeGreaterThan(0);
-    expect(result.metadata?.evaluatedLiveRules).toBe(2);
+    expect(result.warnings?.join('\n')).toContain('legacy_rulecode_not_executable');
+    expect(result.metadata?.evaluatedLiveRules).toBe(1);
   });
 
-  it('never treats a plain RuleCode block as a policy verdict when the rule self-reports policyEvaluated (trust boundary, PR-2976 review)', async () => {
-    // The normalizer preserves valid rule output unchanged by design, so a v1 RuleCode CAN emit
-    // `diagnostics: { policyEvaluated: true }`. The marker must come from the gate's own reference
-    // identity — the winning object is one of the policy outcome objects — never from self-report.
-    await seedCodeRule(workspace.connection, 'code-rule-self-report');
-    const selfReportingRuntime: RuleImplementationRuntime = {
-      evaluateBatch(rules): RuleBatchEvaluation {
-        return {
-          ok: true,
-          results: rules.map(() => ({
-            ok: true,
-            result: {
-              decision: 'block',
-              matched: true,
-              reason: 'plain RuleCode block, not a policy',
-              diagnostics: { policyEvaluated: true },
-            },
-          })),
-        };
-      },
-    };
-    const gate = createProductionRuleHostGate({
-      hostKind: 'codex',
-      projectDir: workspace.project,
-      implementationRuntime: selfReportingRuntime,
-      rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' } },
+  it('never executes a historical implementationCode row even when it claims policyEvaluated', async () => {
+    await seedCodeRule(workspace.connection, {
+      ruleId: 'rule-code-self-report',
+      implementationCode: 'function evaluate() { return { decision: "block", matched: true, reason: "plain RuleCode block", policyEvaluated: true }; }',
     });
-    const result = await run(gate);
-    expect(result.decision).toBe('deny');
-    expect(result.reason).toContain('plain RuleCode block');
-    expect(result.metadata?.policyEvaluated, 'self-reported diagnostics must not forge the policy marker').toBeUndefined();
-  });
-
-  it('still marks the verdict as policyEvaluated when a live policy is the blocking winner while a self-reporting RuleCode also ran', async () => {
-    await seedCodeRule(workspace.connection, 'code-rule-allow');
-    await arm({ ruleId: 'rule-live-block', action: LIVE, enforcement: BLOCK });
-    const selfReportingAllowRuntime: RuleImplementationRuntime = {
-      evaluateBatch(rules): RuleBatchEvaluation {
-        return {
-          ok: true,
-          results: rules.map(() => ({
-            ok: true,
-            result: { decision: 'allow', matched: false, reason: 'ok', diagnostics: { policyEvaluated: true } },
-          })),
-        };
-      },
-    };
-    const gate = createProductionRuleHostGate({
-      hostKind: 'codex',
-      projectDir: workspace.project,
-      implementationRuntime: selfReportingAllowRuntime,
-      rulePolicy: { pdBinary: { trusted: [TRUSTED_PD], source: 'path_lookup' } },
-    });
-    const result = await run(gate);
-    expect(result.decision).toBe('deny');
-    expect(result.metadata?.policyEvaluated, 'the policy outcome object won the merge').toBe(true);
+    const result = await run(makeGate());
+    expect(result.decision).toBe('allow');
+    expect(result.warnings?.join('\n')).toContain('legacy_rulecode_not_executable');
+    expect(result.metadata?.policyEvaluated, 'self-reported diagnostics from dead code must never run').not.toBe(true);
   });
 
   it('does not break the gate when the ledger cannot be written', async () => {
@@ -388,8 +320,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
       const result = await run(makeGate());
       expect(result.decision).toBe('allow');
       expect(JSON.stringify(result.metadata?.evaluationFaults)).toContain('challenger_requires_rule_policy');
-      expect(batches).toBe(0);
-    });
+      });
   });
 
 
@@ -463,26 +394,6 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
   });
 
   describe('RuleCode batch isolation & Owner decision binding', () => {
-    it('still enforces an independent live RulePolicyV2 when legacy RuleCode batch fails', async () => {
-      await arm({ ruleId: 'rule-live-policy', action: LIVE, enforcement: BLOCK });
-      await seedCodeRule(workspace.connection, 'rule-legacy-code');
-      const failingGate = createProductionRuleHostGate({
-        hostKind: 'codex',
-        projectDir: workspace.project,
-        implementationRuntime: {
-          evaluateBatch: () => {
-            batches += 1;
-            return { ok: false, reason: 'rule_batch_failed', detail: 'simulated child crash' };
-          },
-        },
-        now: () => now,
-      });
-      const result = await run(failingGate);
-      expect(result.decision).toBe('deny');
-      expect(result.reason).toContain('Verify before editing');
-      expect(result.warnings?.some((w) => w.includes('rule_batch_failed'))).toBe(true);
-    });
-
     it('binds approved_artifact_digest and enforcement_json to the same latest configured_owner decision', async () => {
       await arm({ ruleId: 'rule-owner-bound', action: LIVE, enforcement: BLOCK });
       const activationId = 'act-rule-owner-bound';

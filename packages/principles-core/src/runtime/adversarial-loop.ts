@@ -240,11 +240,10 @@ export async function runAdversarialLoop(input: AdversarialLoopInput): Promise<A
 
     const artificerArtifactId = artificerResult.artifactId ?? null;
 
-    // ── Round N: Evaluator (code-review + adversarial replay) ──
-    // The unified ArtificerRuleOutput always carries implementationCode (PRI-439).
-    // If Artificer failed to produce valid code, ArtificerRunner.startRun throws
-    // PDRuntimeError and artificerResult.status !== 'succeeded' is caught above.
-    // There is no V1 plan-only degradation path.
+    // ── Round N: Evaluator (RulePolicy review + deterministic evidence) ──
+    // Current Artificer output is a RulePolicyV2 artifact or an explicit
+    // unsupported result. Invalid generation output fails in ArtificerRunner
+    // and is caught by the non-succeeded branch above.
     let resolvedEvaluatorTaskId = '';
     let evaluatorResult;
     try {

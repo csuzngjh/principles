@@ -28,7 +28,6 @@ import { SqliteConnection, SqliteActivationStateStore } from '@principles/core/r
 import type { HostEvent } from '@principles/core/host';
 import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
 import { markerPathFor } from '../src/degraded-enforcement-marker.js';
-import type { RuleImplementationRuntime, RuleBatchEvaluation } from '../src/rule-implementation-runtime.js';
 
 const ORPHAN_ARTIFACT_ID = 'art-orphan-001';
 const ORPHAN_ACTIVATION_ID = 'act_code_orphan-001';
@@ -82,21 +81,6 @@ function deleteArtifactRow(artifactId: string): void {
   sqliteConn.getDb().prepare('DELETE FROM pi_artifacts WHERE artifact_id = ?').run(artifactId);
 }
 
-function makeStubRuntime(calls: { rules: unknown }[]): RuleImplementationRuntime {
-  return {
-    evaluateBatch(rules: readonly unknown[]): RuleBatchEvaluation {
-      calls.push({ rules });
-      return {
-        ok: true,
-        results: (rules as readonly unknown[]).map(() => ({
-          ok: true,
-          result: { decision: 'block', matched: true, reason: 'HEALTHY_SIBLING_BLOCK' },
-        })),
-      };
-    },
-  };
-}
-
 function makeEvent(): HostEvent {
   return {
     kind: 'before_tool_call',
@@ -131,13 +115,11 @@ describe('production gate: active activation whose artifact row is missing', () 
     await insertShadowActivation(ORPHAN_ACTIVATION_ID, ORPHAN_ARTIFACT_ID, 'R_ORPHAN_PROBE');
     deleteArtifactRow(ORPHAN_ARTIFACT_ID);
 
-    const calls: { rules: unknown }[] = [];
-    const gate = createProductionRuleHostGate({ implementationRuntime: makeStubRuntime(calls) });
+    const gate = createProductionRuleHostGate();
     const result = await gate(makeEvent());
 
     // Availability posture is unchanged: fail open, nothing evaluated.
     expect(result.decision).toBe('allow');
-    expect(calls).toHaveLength(0);
     const evaluations = (result.metadata as { evaluations?: { decision?: string }[] } | undefined)?.evaluations;
     expect(evaluations?.[0]?.decision).toBe('no_rules_armed');
 
@@ -152,24 +134,5 @@ describe('production gate: active activation whose artifact row is missing', () 
     const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8')) as { reason?: string };
     expect(marker.reason).toContain('activation_artifact_missing');
     expect(marker.reason).toContain(ORPHAN_ACTIVATION_ID);
-  });
-
-  it('keeps a healthy sibling rule enforcing while reporting the orphaned activation', async () => {
-    insertArtifact(HEALTHY_ARTIFACT_ID, 'R_HEALTHY_001');
-    await insertShadowActivation(HEALTHY_ACTIVATION_ID, HEALTHY_ARTIFACT_ID, 'R_HEALTHY_001');
-    insertArtifact(ORPHAN_ARTIFACT_ID, 'R_ORPHAN_PROBE');
-    await insertShadowActivation(ORPHAN_ACTIVATION_ID, ORPHAN_ARTIFACT_ID, 'R_ORPHAN_PROBE');
-    deleteArtifactRow(ORPHAN_ARTIFACT_ID);
-
-    const calls: { rules: unknown }[] = [];
-    const gate = createProductionRuleHostGate({ implementationRuntime: makeStubRuntime(calls) });
-    const result = await gate(makeEvent());
-
-    // The healthy shadow activation still reaches the runtime.
-    expect(calls).toHaveLength(1);
-    expect(result.decision).toBe('allow');
-    const warnings = (result.warnings ?? []).join('\n');
-    expect(warnings).toContain('activation_artifact_missing');
-    expect(warnings).toContain(ORPHAN_ACTIVATION_ID);
   });
 });

@@ -1,25 +1,18 @@
 /**
  * PRI-483 Phase 4 — RuleContext v2 gate E2E test (ERR-025)
  *
- * PURPOSE: Verify the full production chain:
- *   recordToolCall → production shared gate (createProductionRuleHostGate)
- *   → TrajectoryDatabase query → buildProductionRuleContext
- *   → RuleHostInput.context → implementationRuntime.evaluateBatch
+ * The executable RuleCode engine is retired, so this suite no longer captures
+ * `implementationRuntime` input. It verifies the surviving production chain in
+ * two honest layers:
  *
- * PR-1 (RuleHost retirement): the entry point was `handleBeforeToolCall`, which
- * has no production wiring. The test now drives the SAME gate object that
- * src/index.ts assembles (`createProductionRuleHostGate` + the production
- * `buildRuleContextIfEnabled` provider) and captures the input handed to the
- * rule engine instead of RuleHost.evaluate.
+ *   1. real trajectory rows → real `buildRuleContextIfEnabled` → RuleContextV2
+ *      facts such as `priorReadOfTarget` (these facts are still assembled even
+ *      though the closed RulePolicy catalog does not expose them directly);
+ *   2. real trajectory rows → production shared gate → policy fact assembly →
+ *      a history-counting RulePolicy verdict.
  *
- * Uses REAL TrajectoryDatabase (production schema), REAL loadPdConfigForPlugin
- * (reads .pd/config.yaml from temp workspace), REAL buildProductionRuleContext.
- * Only the engine (`evaluateBatch`) is faked, to capture the engine input.
- *
- * ERR-025: at least one test must cover recordToolCall → before_tool_call
- * with a production-schema-initialized workspace.
- *
- * Spec: docs/archive/superpowers/specs/2026-06-27-rulecode-context-vision-design.md §6.3, §10.2 layer-4
+ * This preserves the recordToolCall → before_tool_call coverage without
+ * pretending that a retired executable engine still exists.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -28,16 +21,13 @@ import * as os from 'os';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { createProductionRuleHostGate } from '@principles/host-runtime';
-import type { RuleImplementationRuntime } from '@principles/host-runtime';
-import type { HostEvent } from '@principles/core/host';
-import { SqliteConnection, SqliteActivationStateStore } from '@principles/core/runtime';
-import type { RuleHostInput } from '@principles/core/runtime';
+import type { HostEvent, HostEventResult } from '@principles/core/host';
+import { SqliteConnection } from '@principles/core/runtime';
 import { buildRuleContextIfEnabled } from '../../src/hooks/gate.js';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../../src/constants/tool-semantics.js';
 import { primeOpenclawTestDatabases } from '../test-utils.js';
-
-// ── Mocks (only non-DB services) ───────────────────────────────────────────
+import { seedRulePolicy } from '../helpers/rule-policy-fixture.js';
 
 vi.mock('../../src/core/session-tracker.js', () => ({
   getSession: vi.fn(() => ({ currentGfi: 0 })),
@@ -46,23 +36,20 @@ vi.mock('../../src/core/session-tracker.js', () => ({
   setInjectedPrincipleIds: vi.fn(),
 }));
 
-const mockEventLogInstance = {
-  recordRuleHostEvaluated: vi.fn(),
-  recordRuleEnforced: vi.fn(),
-  recordRuleHostBlocked: vi.fn(),
-  recordRuleHostRequireApproval: vi.fn(),
-  recordRuleHostAutoCorrectProposed: vi.fn(),
-  recordRuleHostAutoCorrectApplied: vi.fn(),
-};
 vi.mock('../../src/core/event-log.js', () => ({
-  EventLogService: { get: vi.fn(() => mockEventLogInstance) },
+  EventLogService: { get: vi.fn(() => ({
+    recordRuleHostEvaluated: vi.fn(),
+    recordRuleEnforced: vi.fn(),
+    recordRuleHostBlocked: vi.fn(),
+    recordRuleHostRequireApproval: vi.fn(),
+    recordRuleHostAutoCorrectProposed: vi.fn(),
+    recordRuleHostAutoCorrectApplied: vi.fn(),
+  })) },
 }));
 
 vi.mock('../../src/core/principle-tree-ledger.js', () => ({
   loadLedger: vi.fn(),
 }));
-
-// ── Test setup ─────────────────────────────────────────────────────────────
 
 let tempWorkspaceDir: string;
 let sqliteConn: SqliteConnection;
@@ -85,50 +72,23 @@ function setupTempWorkspace(): void {
     internalAgents: { defaultRuntime: 'openclaw.default', agents: { diagnostician: { enabled: true } } },
     ui: { diagnostics: { mode: 'simple' } },
   };
-  fs.writeFileSync(
-    path.join(configDir, 'config.yaml'),
-    yaml.dump(config),
-    'utf8',
-  );
+  fs.writeFileSync(path.join(configDir, 'config.yaml'), yaml.dump(config), 'utf8');
 }
 
-/**
- * The shared gate only reaches the engine when `.pd/state.db` exists AND at
- * least one live activation is seeded, so each test arms one benign live rule.
- */
-async function seedLiveActivation(): Promise<void> {
+async function seedLivePolicy(): Promise<void> {
   sqliteConn = new SqliteConnection(tempWorkspaceDir);
-  const db = sqliteConn.getDb();
-  const now = new Date().toISOString();
-  const artifactId = 'artifact-e2e-ctx-v2';
-  db.prepare(`
-    INSERT INTO pi_artifacts (
-      artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id,
-      lineage_artifact_ids, validation_status, content_json, created_at, updated_at
-    ) VALUES (?, 'rule', 'task-e2e-ctx-v2', 'P_E2E_CTX', 'R_E2E_CTX', '[]', 'validated', ?, ?, ?)
-  `).run(artifactId, JSON.stringify({
+  sqliteConn.getDb();
+  await seedRulePolicy(sqliteConn, {
+    artifactId: 'artifact-e2e-ctx-v2',
+    activationId: 'act-e2e-ctx-v2',
     principleId: 'P_E2E_CTX',
     ruleId: 'R_E2E_CTX',
-    implementationCode: [
-      'function evaluate(input) {',
-      "  return { decision: 'allow', matched: false, reason: 'e2e context probe allow' };",
-      '}',
-      "var meta = { name: 'e2e-ctx-probe', version: '1', ruleId: 'R_E2E_CTX', coversCondition: 'all' };",
-    ].join('\n'),
-    goldenTrace: { traceId: 'trace-e2e-ctx', cases: [], createdAt: now, version: 1 },
-    ruleHostGateDecision: 'accepted_shadow',
-    affectedTools: ['write'],
-    painReasonSummary: 'rule context v2 e2e probe',
-  }), now, now);
-  await new SqliteActivationStateStore(sqliteConn).recordActivation({
-    activationId: 'act_code_R_E2E_CTX',
-    idempotencyKey: `${artifactId}::code_tool_hook`,
-    artifactId,
-    channel: 'code_tool_hook',
-    action: 'code_tool_hook_live_activate',
-    targetRef: 'impl://R_E2E_CTX',
-    activatedAt: now,
-    deactivatedAt: null,
+    label: 'E2E_CTX_HISTORY_BLOCK',
+    trigger: {
+      cmp: '>=',
+      left: { countHistory: { kind: ['read'] }, window: 10 },
+      right: { const: 1 },
+    },
   });
 }
 
@@ -145,12 +105,23 @@ function teardownTempWorkspace(): void {
 beforeEach(async () => {
   vi.clearAllMocks();
   setupTempWorkspace();
-  await seedLiveActivation();
+  await seedLivePolicy();
 });
 
 afterEach(() => {
   teardownTempWorkspace();
 });
+
+function hookWorkspace() {
+  return WorkspaceContext.fromHookContext({
+    workspaceDir: tempWorkspaceDir,
+    logger: { warn: () => {}, info: () => {}, error: () => {} },
+  });
+}
+
+function assembleContext(targetPath: string) {
+  return buildRuleContextIfEnabled(hookWorkspace(), targetPath, sessionId, undefined, 'structured_path');
+}
 
 function makeHostEvent(targetPath: string): HostEvent {
   return {
@@ -166,24 +137,10 @@ function makeHostEvent(targetPath: string): HostEvent {
   } as HostEvent;
 }
 
-/** Runs the production gate and returns the exact input the engine received. */
-async function runProductionGate(targetPath: string): Promise<RuleHostInput[]> {
-  const inputs: RuleHostInput[] = [];
-  const implementationRuntime: RuleImplementationRuntime = {
-    evaluateBatch(rules, input) {
-      inputs.push(input as RuleHostInput);
-      return {
-        ok: true,
-        results: rules.map(() => ({ ok: true as const, result: { decision: 'allow', matched: false, reason: 'e2e context probe allow' } })),
-      };
-    },
-  };
+async function runProductionGate(targetPath: string): Promise<HostEventResult> {
   const gate = createProductionRuleHostGate({
     hostKind: 'openclaw',
     toolSemantics: OPENCLAW_TOOL_SEMANTICS,
-    implementationRuntime,
-    // SAME provider function as src/index.ts (the OpenClaw adapter only rebinds
-    // its first two arguments to the native hook payload).
     ruleContextProvider: (request) => buildRuleContextIfEnabled(
       WorkspaceContext.fromHookContext({ workspaceDir: request.workspaceDir, sessionId: request.sessionId }),
       request.targetPath,
@@ -192,123 +149,92 @@ async function runProductionGate(targetPath: string): Promise<RuleHostInput[]> {
       request.targetEvidence,
     ),
   });
-  await gate(makeHostEvent(targetPath));
-  return inputs;
+  return gate(makeHostEvent(targetPath));
 }
 
-// ── Tests ──────────────────────────────────────────────────────────────────
+function recordRead(target = 'src/auth.ts', session = sessionId): void {
+  hookWorkspace().trajectory.recordToolCall({
+    sessionId: session,
+    toolName: 'read_file',
+    outcome: 'success',
+    paramsJson: { file_path: target },
+  });
+}
 
-describe('Gate RuleContext v2 E2E — recordToolCall → before_tool_call (ERR-025)', () => {
-  it('Test G: read recorded → write to same path → context.facts.priorReadOfTarget === "yes"', async () => {
-    // 1. Get real WorkspaceContext for the temp workspace
-    const wctx = WorkspaceContext.fromHookContext({
-      workspaceDir: tempWorkspaceDir,
-      logger: { warn: () => {}, info: () => {}, error: () => {} },
-    });
+describe('RuleContext v2 real assembly — recordToolCall → context facts', () => {
+  it('Test G: read recorded → write target same path → priorReadOfTarget is yes', () => {
+    recordRead('src/auth.ts');
 
-    // 2. Record a read tool call on the real trajectory DB
-    wctx.trajectory.recordToolCall({
-      sessionId,
-      toolName: 'read_file',
-      outcome: 'success',
-      paramsJson: { file_path: 'src/auth.ts' },
-    });
+    const context = assembleContext('src/auth.ts');
 
-    // 3. Run the production gate for a write to the SAME path
-    const inputs = await runProductionGate('src/auth.ts');
-
-    // 4. Assert the engine received context with the read in history
-    expect(inputs).toHaveLength(1);
-    const hostInput = inputs[0];
-
-    expect(hostInput.context).toBeDefined();
-    expect(hostInput.context?.version).toBe(2);
-    expect(hostInput.context?.history.status).toBe('available');
-    expect(hostInput.context?.history.calls).toHaveLength(1);
-
-    const call = hostInput.context?.history.calls[0];
-    expect(call?.toolName).toBe('read_file');
-    expect(call?.canonicalKind).toBe('read');
-    expect(call?.outcome).toBe('success');
-
-    // The read path must match the write target → priorReadOfTarget = 'yes'
-    expect(hostInput.context?.facts.priorReadOfTarget).toBe('yes');
-    expect(hostInput.context?.facts.readCount).toBe(1);
-    expect(hostInput.context?.facts.writeCount).toBe(0);
+    expect(context?.version).toBe(2);
+    expect(context?.history.status).toBe('available');
+    expect(context?.history.calls).toHaveLength(1);
+    expect(context?.history.calls[0]?.toolName).toBe('read_file');
+    expect(context?.history.calls[0]?.canonicalKind).toBe('read');
+    expect(context?.facts.priorReadOfTarget).toBe('yes');
+    expect(context?.facts.readCount).toBe(1);
+    expect(context?.facts.writeCount).toBe(0);
   });
 
-  it('Test H: read recorded → write to DIFFERENT path → context.facts.priorReadOfTarget === "no"', async () => {
-    const wctx = WorkspaceContext.fromHookContext({
-      workspaceDir: tempWorkspaceDir,
-      logger: { warn: () => {}, info: () => {}, error: () => {} },
-    });
+  it('Test H: read recorded → write target different path → priorReadOfTarget is no', () => {
+    recordRead('src/auth.ts');
 
-    // Record a read for src/auth.ts
-    wctx.trajectory.recordToolCall({
-      sessionId,
-      toolName: 'read_file',
-      outcome: 'success',
-      paramsJson: { file_path: 'src/auth.ts' },
-    });
+    const context = assembleContext('src/other.ts');
 
-    // Write to a DIFFERENT path
-    const inputs = await runProductionGate('src/other.ts');
-
-    expect(inputs).toHaveLength(1);
-    const hostInput = inputs[0];
-
-    expect(hostInput.context).toBeDefined();
-    expect(hostInput.context?.history.status).toBe('available');
-    expect(hostInput.context?.history.calls).toHaveLength(1);
-    expect(hostInput.context?.history.calls[0].canonicalKind).toBe('read');
-
-    // Different path → priorReadOfTarget = 'no'
-    expect(hostInput.context?.facts.priorReadOfTarget).toBe('no');
-    expect(hostInput.context?.facts.readCount).toBe(1);
+    expect(context?.history.status).toBe('available');
+    expect(context?.history.calls).toHaveLength(1);
+    expect(context?.facts.priorReadOfTarget).toBe('no');
+    expect(context?.facts.readCount).toBe(1);
   });
 
-  it('Test I: no prior tool calls → context.history.calls is empty, priorReadOfTarget === "no"', async () => {
-    // Don't record any tool calls — just run the gate directly.
-    // NOTE: priorReadOfTarget is 'no' (not 'unknown') because targetPath is non-null
-    // and history is available — we checked the (empty) history and the target was
-    // not read. 'unknown' only applies when targetPath is null or history is unavailable.
-    const inputs = await runProductionGate('src/new.ts');
+  it('Test I: no prior tool calls → empty available history and priorReadOfTarget is no', () => {
+    const context = assembleContext('src/new.ts');
 
-    expect(inputs).toHaveLength(1);
-    const hostInput = inputs[0];
-
-    expect(hostInput.context).toBeDefined();
-    expect(hostInput.context?.history.status).toBe('available');
-    expect(hostInput.context?.history.calls).toHaveLength(0);
-    expect(hostInput.context?.facts.priorReadOfTarget).toBe('no');
-    expect(hostInput.context?.facts.readCount).toBe(0);
+    expect(context?.history.status).toBe('available');
+    expect(context?.history.calls).toHaveLength(0);
+    expect(context?.facts.priorReadOfTarget).toBe('no');
+    expect(context?.facts.readCount).toBe(0);
   });
 
-  it('Test J: sessionId isolation — read in different session does not affect current', async () => {
-    const wctx = WorkspaceContext.fromHookContext({
-      workspaceDir: tempWorkspaceDir,
-      logger: { warn: () => {}, info: () => {}, error: () => {} },
-    });
+  it('Test J: sessionId isolation — a read in another session does not affect current context', () => {
+    recordRead('src/auth.ts', 'other-session');
 
-    // Record a read in a DIFFERENT session
-    wctx.trajectory.recordToolCall({
-      sessionId: 'other-session',
-      toolName: 'read_file',
-      outcome: 'success',
-      paramsJson: { file_path: 'src/auth.ts' },
-    });
+    const context = assembleContext('src/auth.ts');
 
-    // Write in the current session
-    const inputs = await runProductionGate('src/auth.ts');
+    expect(context?.history.status).toBe('available');
+    expect(context?.history.calls).toHaveLength(0);
+    expect(context?.facts.priorReadOfTarget).toBe('no');
+  });
+});
 
-    expect(inputs).toHaveLength(1);
-    const hostInput = inputs[0];
-    // Session identity crosses the production boundary unchanged.
-    expect(hostInput.session.sessionId).toBe(sessionId);
-    // Session isolation: the other-session read is NOT in current session's history.
-    // priorReadOfTarget is 'no' (not 'unknown') because targetPath is non-null and
-    // history is available — we checked the (empty for this session) history.
-    expect(hostInput.context?.history.calls).toHaveLength(0);
-    expect(hostInput.context?.facts.priorReadOfTarget).toBe('no');
+describe('RuleContext v2 production gate — trajectory history reaches RulePolicy evaluation', () => {
+  it('a read recorded in the current session triggers the history-counting policy', async () => {
+    recordRead('src/auth.ts');
+
+    const result = await runProductionGate('src/auth.ts');
+
+    expect(result.decision).toBe('deny');
+    expect(result.reason).toContain('E2E_CTX_HISTORY_BLOCK');
+    expect(result.metadata?.['ruleId']).toBe('R_E2E_CTX');
+    expect(result.metadata?.['policyEvaluated']).toBe(true);
+  });
+
+  it('an empty current-session history does not trigger the same policy', async () => {
+    const result = await runProductionGate('src/new.ts');
+
+    expect(result.decision).toBe('allow');
+    expect(result.metadata?.['evaluatedLiveRules']).toBe(1);
+    expect(result.metadata?.['policyEvaluated']).toBe(true);
+  });
+
+  it('a read recorded only in another session does not trigger the policy', async () => {
+    recordRead('src/auth.ts', 'other-session');
+
+    const result = await runProductionGate('src/auth.ts');
+
+    expect(result.decision).toBe('allow');
+    expect(result.metadata?.['evaluatedLiveRules']).toBe(1);
+    expect(result.metadata?.['policyEvaluated']).toBe(true);
   });
 });

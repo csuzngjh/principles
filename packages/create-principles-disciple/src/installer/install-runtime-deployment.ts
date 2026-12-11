@@ -15,7 +15,7 @@ import { findRecoveryPendingTransactionIds, writeRecoveryResolution } from '../u
 import { resolveProvisioningTargets, readManifestWorkspacesForProvisioning, mergeInstallManifestWorkspacesFor, writeInstallManifest, commitInstallerActiveRecord, persistReleaseMetadataSource } from './manifest-and-hosts.js';
 import type { UpgradeHostPlan } from './manifest-and-hosts.js';
 import { activeHostTarget, installsOpenClaw } from './host-target.js';
-import { STORY_A_VERIFICATION_TIMEOUT_MS } from './primitives.js';
+import { RUNTIME_CHAIN_VERIFICATION_TIMEOUT_MS } from './primitives.js';
 import { resolveBootstrapExecutorSourceDir, deliverBootstrapExecutor } from './bootstrap-and-repair.js';
 import { installBundledLayoutPackage, installLayoutDependencies } from './payload-dependencies.js';
 import { updateProgress } from './progress.js';
@@ -312,22 +312,18 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
     });
   } catch (err) {
     // rc-9: surface failure — do not silently swallow.
-    // Non-fatal: demo story-a and runtime hooks will surface DB issues.
+    // Non-fatal: the runtime-chain probe and runtime hooks will surface DB issues.
     const initWarn = err instanceof Error ? err.message : String(err);
     logger.warn(`pd runtime init failed (non-fatal): ${initWarn}`);
   }
   stepIndex++;
 
-  if (spinner) updateProgress(spinner, stepIndex, 'Verifying demo...');
+  if (spinner) updateProgress(spinner, stepIndex, 'Verifying runtime chain...');
   try {
-    // Demo isolation (2026-08-19): the install target already holds
-    // initialized PD state at this point (.pd/state.db, .principles/
-    // PROFILE.json), so the CLI's demo guard refuses to write demo data
-    // into it. Run WITHOUT --workspace — pd-cli provisions and cleans up
-    // its own throwaway temp workspace, exercising the same installed
-    // pd-cli + core chain without polluting the user's workspace.
-    // The entry path is boundary-checked before it is used as a
-    // subprocess target (canonical-path containment + existence).
+    // Probe the installed CLI/core configuration chain against the real target
+    // workspace. This is read-only: it verifies that the installed entry loads
+    // core, resolves the workspace, and evaluates the current configuration
+    // without writing demo data or activating rules.
     const pdCliRoot = path.resolve(getInstalledPdCliDir());
     const pdCliEntry = path.resolve(pdCliRoot, 'dist', 'index.js');
     if (pdCliEntry !== pdCliRoot && !pdCliEntry.startsWith(pdCliRoot + path.sep)) {
@@ -339,17 +335,16 @@ export async function executeInstallRuntimeDeployment(context: InstallRuntimeDep
     const { execFile } = await import('node:child_process');
     const { promisify } = await import('node:util');
     const execFileAsync = promisify(execFile);
-    await execFileAsync(process.execPath, [pdCliEntry, 'demo', 'story-a', '--json'], {
+    await execFileAsync(process.execPath, [pdCliEntry, 'config', 'doctor', '--json', '--workspace', options.workspaceDir], {
       windowsHide: true,
-      timeout: STORY_A_VERIFICATION_TIMEOUT_MS,
+      timeout: RUNTIME_CHAIN_VERIFICATION_TIMEOUT_MS,
       env: { ...process.env, PD_INVOCATION_SOURCE: 'installer' },
     });
-    verification.storyA = 'passed';
+    verification.runtimeChain = 'passed';
   } catch (e) {
-    // Same discipline as ConsoleVerifyError (review 2026-11-02): state the
-    // probe fact only — the actual rollback outcome is journaled and
-    // reported by the failure handler below, never pre-claimed here.
-    throw new Error(`Demo verification failed: ${e instanceof Error ? e.message : String(e)}. Installation was not activated.`, { cause: e });
+    // State the probe fact only; rollback outcome is journaled and reported by
+    // the failure handler below.
+    throw new Error(`Runtime-chain verification failed: ${e instanceof Error ? e.message : String(e)}. Installation was not activated.`, { cause: e });
   }
   stepIndex++;
 

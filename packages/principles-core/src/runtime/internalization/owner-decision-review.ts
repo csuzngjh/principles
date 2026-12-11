@@ -8,7 +8,6 @@ import {
   type OwnerDecisionFactStore,
 } from './owner-review.js';
 import { hydratePITaskRecord, type OwnerResolutionAction } from './pitask-metadata.js';
-import { assessArtificerCodeBearing } from './artificer-code-bearing.js';
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import { renderRulePolicyCard, rulePolicyCardHostFromArtifact } from './rule-policy/rule-policy-card.js';
 import {
@@ -201,6 +200,13 @@ function parseRecord(contentJson: string): Record<string, unknown> | null {
     return null;
   }
 }
+
+
+function hasHistoricalImplementationCode(contentJson: string): boolean {
+  const parsed = parseRecord(contentJson);
+  return parsed !== null && typeof parsed.implementationCode === 'string' && parsed.implementationCode.trim().length > 0;
+}
+
 
 function clamp(value: string): string {
   const trimmed = value.trim();
@@ -483,7 +489,7 @@ export async function buildOwnerDecisionReview(
   );
   const codeBearingArtificer = facts.task.taskKind === 'evaluator'
     && artificer !== null
-    && assessArtificerCodeBearing(artificer.contentJson).codeBearing;
+    && hasHistoricalImplementationCode(artificer.contentJson);
 
   const policyChecks = policyArtifact?.ok === true ? policyDeterministicChecks(artificerContent) : null;
   const checkStatus = deterministicStatus(decisionContent);

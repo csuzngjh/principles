@@ -30,6 +30,7 @@ import { SqlitePIArtifactStore } from '../../store/artifact/sqlite-pi-artifact-s
 import { storeEmitter } from '../../store/event-emitter.js';
 import { hydratePITaskRecord, createPITaskDiagnosticJson, mergePITaskMetadata } from '../pitask-metadata.js';
 import type { RolloutRevisionPayload } from '../pitask-metadata.js';
+import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
 
 let workspaceDir: string;
 let stateManager: RuntimeStateManager;
@@ -492,7 +493,7 @@ describe('P0 verdict drift — completion intent 是 recovery authority', () => 
 });
 
 describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => {
-  /** V2 (code-bearing) + adversarial passed 的 evaluator output */
+  /** Approved evaluator output used by the durable completion-effect tests. */
   function evaluatorV2Output(): unknown {
     return {
       taskId: EVAL_ID, sourceArtificerArtifactId: ARTIFICER_ART,
@@ -509,30 +510,14 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     };
   }
 
-  /** artificer 的 V2 产物 (implementationCode + ≥1 正例 + ≥1 负例 golden trace) */
+  /** Artificer RulePolicy artifact used by the durable completion-effect tests. */
   async function seedArtificerV2Artifact(): Promise<void> {
     const conn = new SqliteConnection(workspaceDir);
     const store = new SqlitePIArtifactStore(conn);
     await store.upsertArtifact({
       artifactId: ARTIFICER_ART, artifactKind: 'principle', sourceTaskId: ARTIFICER_ID,
       lineageArtifactIds: [], validationStatus: 'validated',
-      contentJson: JSON.stringify({
-        taskId: ARTIFICER_ID, sourceScribeArtifactId: SCRIBE_ART,
-        implementationCode: 'function evaluate(input) { return { decision: "allow", matched: true, reason: "ok" }; }',
-        requiresContextVersion: 2,
-        evidenceRefs: ['pain:d1'],
-        goldenTraceCases: [
-          { caseId: 'pos-1', kind: 'positive', toolName: 'write_file', params: { path: '/safe.txt' }, expectedDecision: 'allow' },
-          { caseId: 'neg-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
-        ],
-        ownerGoldenTraceCases: [
-          { caseId: 'pos-1', kind: 'positive', toolName: 'write_file', params: { path: '/safe.txt' }, expectedDecision: 'allow' },
-          { caseId: 'neg-1', kind: 'negative', toolName: 'write_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
-        ],
-        affectedTools: ['write_file'],
-        sourceTrace: { scribeArtifactId: SCRIBE_ART },
-        risks: [], generatedAt: new Date().toISOString(),
-      }),
+      contentJson: JSON.stringify(validPolicyArtifact()),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
     conn.close();
@@ -570,7 +555,7 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
       artifactId: expectedRuleId, artifactKind: 'rule', sourceTaskId: EVAL_ID,
       sourcePrincipleId: 'd1-p', sourceRuleId: `rule-${EVAL_ID}`,
       lineageArtifactIds: [], validationStatus: 'validated',
-      contentJson: JSON.stringify({ implementationCode: 'x', goldenTrace: { cases: [] }, goldenTraceCases: [], affectedTools: [], ruleHostGateDecision: 'accepted_shadow' }),
+      contentJson: JSON.stringify(validPolicyArtifact()),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
     conn.close();

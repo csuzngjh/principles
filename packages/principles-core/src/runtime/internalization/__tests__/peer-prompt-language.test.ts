@@ -21,7 +21,6 @@
 import { describe, it, expect } from 'vitest';
 import { EvaluatorPromptBuilder, EVALUATOR_PROTOCOL_INSTRUCTION } from '../evaluator-prompt-builder.js';
 import { RolloutReviewerPromptBuilder, ROLLOUT_REVIEWER_PROTOCOL_INSTRUCTION } from '../rollout-reviewer-prompt-builder.js';
-import { ArtificerPromptBuilder, ARTIFICER_PROTOCOL_INSTRUCTION } from '../artificer-prompt-builder.js';
 import { DreamerPromptBuilder, buildDreamerProtocolInstruction } from '../dreamer-prompt-builder.js';
 import { PhilosopherPromptBuilder, buildPhilosopherProtocolInstruction } from '../philosopher-prompt-builder.js';
 import { buildLanguageDirective } from '../../language-directive.js';
@@ -212,56 +211,6 @@ describe('RolloutReviewerPromptBuilder — outputLanguage (PRI-714)', () => {
     // PRI-633: the instruction left the payload for the system channel.
     const parsed = parsePromptJson(result.message);
     expect(parsed).not.toHaveProperty('rolloutReviewerInstruction');
-  });
-});
-
-// ── Artificer ────────────────────────────────────────────────────────────────
-
-describe('ArtificerPromptBuilder — outputLanguage (PRI-714)', () => {
-  const builder = new ArtificerPromptBuilder();
-  // PRI-780: v2-only contract — the pack is required input.
-  const ruleContext = {
-    version: 2 as const,
-    history: { status: 'available' as const, truncated: false, calls: [] },
-    facts: { priorReadOfTarget: 'unknown' as const, readCount: 0, writeCount: 0, uniqueWritePathCount: 0, sameActionBlockCount: null },
-  };
-  const input = {
-    behaviorExamplePack: {
-      sourceNegativeCase: { caseId: 'negative-1', kind: 'negative' as const, toolName: 'write_file', params: { path: 'unread' }, expectedDecision: 'block' as const, ruleContext },
-      ownerDesiredOutcome: 'Block unread writes.',
-      positiveCounterexamples: [{ caseId: 'positive-1', kind: 'positive' as const, toolName: 'write_file', params: { path: 'read' }, expectedDecision: 'allow' as const, ruleContext }],
-      evidenceRefs: ['pain:1'],
-      redactionNotes: [],
-    },
-    taskId: 'artificer-task-001',
-    contextHash: 'ctx-abc123',
-    sourceScribeArtifactId: 'pi-art-scribe-001',
-    scribeArtifact: { taskId: 'scribe-001' },
-  };
-
-  it('includes Chinese language directive naming implementation fields when zh-CN', () => {
-    const result = builder.buildPrompt({ ...input, outputLanguage: 'zh-CN' });
-    expect(result.systemPrompt).toContain('LANGUAGE DIRECTIVE');
-    expect(result.systemPrompt).toContain('Simplified Chinese');
-    // implementation-subject field list
-    expect(result.systemPrompt).toContain('implementationSummary');
-    expect(result.systemPrompt).not.toContain('requiredChanges');
-  });
-
-  it('directive appears after the context-mode block (PRI-780: v2 is the only block)', () => {
-    const result = builder.buildPrompt({
-      ...input,
-      outputLanguage: 'zh-CN',
-    });
-    expect(result.systemPrompt).toContain('CONTEXT MODE: v2');
-    expect(result.systemPrompt).toContain('LANGUAGE DIRECTIVE');
-  });
-
-  it('instruction is the base protocol + v2 context block with no language directive when outputLanguage is undefined', () => {
-    const result = builder.buildPrompt(input);
-    expect(result.systemPrompt.startsWith(ARTIFICER_PROTOCOL_INSTRUCTION)).toBe(true);
-    expect(result.systemPrompt).toContain('CONTEXT MODE: v2');
-    expect(result.systemPrompt).not.toContain('LANGUAGE DIRECTIVE');
   });
 });
 

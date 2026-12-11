@@ -9,7 +9,6 @@ import { StoreEventEmitter } from '../../store/event-emitter.js';
 import { SqliteConnection } from '../../store/sqlite-connection.js';
 import { SqlitePIArtifactStore } from '../../store/artifact/sqlite-pi-artifact-store.js';
 import { createPITaskDiagnosticJson } from '../pitask-metadata.js';
-import type { RefinerRuleHostGateDeps } from '../refiner-rulehost-gate.js';
 import type { PDRuntimeAdapter } from '../../runtime-protocol.js';
 import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
 import { resolveLedgerActivationId } from '../../activation/ledger-identity.js';
@@ -136,22 +135,14 @@ async function seed(): Promise<SqlitePIArtifactStore> {
 describe('EvaluatorRunner RulePolicy artifact branch', () => {
   it('approved policy strips model adversarialResult, skips implementationCode replay, and writes a validated rule artifact', async () => {
     const store = await seed();
-    const calls = { count: 0 };
-    const gateDeps: RefinerRuleHostGateDeps = {
-      evaluateInSandbox: () => {
-        calls.count += 1;
-        return { success: true, failedCases: [], executionTimeMs: 1, forbiddenPatternViolations: [] };
-      },
-    };
     const runner = new EvaluatorRunner(
       { stateManager, runtimeAdapter: scriptedAdapter(evaluatorOutput()), eventEmitter: new StoreEventEmitter(), artifactStore: store, validator: new DefaultEvaluatorValidator() },
-      { owner: 'policy-eval', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000, gateDeps },
+      { owner: 'policy-eval', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 },
     );
 
     const result = await runner.run(EVAL_ID);
 
     expect(result.status).toBe('succeeded');
-    expect(calls.count).toBe(0);
     const artifacts = await store.listBySourceTaskId(EVAL_ID);
     const principle = artifacts.find((artifact) => artifact.artifactKind === 'principle');
     const rule = artifacts.find((artifact) => artifact.artifactKind === 'rule');

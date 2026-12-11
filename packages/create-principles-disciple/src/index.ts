@@ -730,7 +730,7 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
       console.log();
       console.log(t('verification'));
       console.log(`  Configuration .................. ${result.verification.features}`);
-      console.log(`  Demo verification .............. ${result.verification.storyA}${result.verification.storyASkipReason ? ` (${result.verification.storyASkipReason})` : ''}`);
+      console.log(`  Runtime-chain verification .............. ${result.verification.runtimeChain}${result.verification.runtimeChainSkipReason ? ` (${result.verification.runtimeChainSkipReason})` : ''}`);
       // Fix-4: surface runtime profile status so the user knows whether LLM
       // features (diagnose, candidate intake, internalization) will work.
       // Round-3 remediation P1: the WorkBuddy host writes the profile into
@@ -792,7 +792,7 @@ async function runInstall(options: Record<string, unknown>): Promise<void> {
       console.log();
       console.log(t('verification'));
       console.log(`  Configuration .................. ${result.verification.features}`);
-      console.log(`  Demo verification .............. ${result.verification.storyA}${result.verification.storyASkipReason ? ` (${result.verification.storyASkipReason})` : ''}`);
+      console.log(`  Runtime-chain verification .............. ${result.verification.runtimeChain}${result.verification.runtimeChainSkipReason ? ` (${result.verification.runtimeChainSkipReason})` : ''}`);
       console.log();
       // Runtime-usable partial completions need the same truthful host/Pain
       // state as the success branch; a pending manual host step must not hide

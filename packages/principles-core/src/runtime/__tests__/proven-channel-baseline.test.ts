@@ -10,7 +10,6 @@ import {
   parseChannels,
   makePrincipleArtifact,
   makeRuleArtifact,
-  makeSandboxAlwaysPass,
   classifyLegacyDependency,
   MVP_CHANNELS,
 } from '../proven-channel-baseline.js';
@@ -130,7 +129,7 @@ describe('Proven Channel Baseline (PRI-240)', () => {
 
     it('returns queued_for_approval with proven evidence when dispatcher routes to approval queue', async () => {
       const artifact = makeRuleArtifact();
-      const writers: InstanceType<typeof RuleHostWriter>[] = [new RuleHostWriter({ gateDeps: makeSandboxAlwaysPass() })];
+      const writers: InstanceType<typeof RuleHostWriter>[] = [new RuleHostWriter()];
       const approvalStore = makeInMemoryApprovalQueueStoreForTest();
       const dispatcher = new ActivationDispatcher(
         { getArtifactById: async (id: string) => id === artifact.artifactId ? artifact : null },
@@ -193,13 +192,13 @@ describe('Proven Channel Baseline (PRI-240)', () => {
       }
     });
 
-    it('RuleHost fixture fails loud when artifact lacks implementationCode', async () => {
-      const gateDeps = makeSandboxAlwaysPass();
-      const writer = new RuleHostWriter({ gateDeps });
+    it('RuleHost fixture fails loud for a historical implementationCode artifact', async () => {
+      const writer = new RuleHostWriter();
       const badArtifact: ReturnType<typeof makeRuleArtifact> = {
         ...makeRuleArtifact(),
         contentJson: JSON.stringify({
           principleId: 'P_240',
+          implementationCode: 'function evaluate() { return { decision: "allow", matched: false, reason: "legacy" }; }',
           ruleHostGateDecision: 'accepted_shadow',
           requiresContextVersion: 2,
         }),
@@ -208,46 +207,10 @@ describe('Proven Channel Baseline (PRI-240)', () => {
 
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.reason).toBe('no_implementation_code');
+        expect(result.reason).toContain('legacy_rulecode_not_executable');
       }
     });
 
-    it('RuleHost fixture fails loud when gateDecision is not accepted_shadow', async () => {
-      const gateDeps = makeSandboxAlwaysPass();
-      const writer = new RuleHostWriter({ gateDeps });
-      const badArtifact: ReturnType<typeof makeRuleArtifact> = {
-        ...makeRuleArtifact(),
-        contentJson: JSON.stringify({
-          principleId: 'P_240',
-          implementationCode: 'function evaluate() { return "allow"; }',
-          // Fixture must pass validateGoldenTrace() so the test reaches the
-          // gateDecision check (the test's stated intent). Previously this
-          // used an invalid createdAt + no positive case, which silently
-          // slipped past the old extractGoldenTrace() `as` bypass but is now
-          // correctly rejected by validateGoldenTrace() before gateDecision.
-          goldenTrace: {
-            traceId: 't1',
-            cases: [
-              { caseId: 'c1', kind: 'negative', toolName: 'write', params: {}, expectedDecision: 'block' },
-              { caseId: 'c2', kind: 'positive', toolName: 'write', params: {}, expectedDecision: 'allow' },
-            ],
-            createdAt: '2026-01-01T00:00:00.000Z',
-            version: 1,
-          },
-          ruleHostGateDecision: 'rejected',
-          requiresContextVersion: 2,
-        }),
-      };
-      const result = await writer.canActivate(badArtifact);
-
-      expect(result.ok).toBe(false);
-      if (!result.ok) {
-        expect(result.reason).toBe('gate_decision_not_accepted_shadow');
-      }
-    });
-  });
-
-  describe('unsupported channels do not mix into MVP continuity result', () => {
     it('isMvpChannel returns false for skill', () => {
       expect(isMvpChannel('skill')).toBe(false);
     });
@@ -476,7 +439,7 @@ describe('Proven Channel Baseline (PRI-240)', () => {
       expect(art.sourcePrincipleId).toBe('b2400000-0000-4000-8000-000000000240');
     });
 
-    it('makeRuleArtifact produces consistent shape with goldenTrace', () => {
+    it('makeRuleArtifact produces a consistent RulePolicy shape', () => {
       const art = makeRuleArtifact();
       expect(art.artifactKind).toBe('rule');
       expect(art.validationStatus).toBe('validated');
@@ -484,28 +447,14 @@ describe('Proven Channel Baseline (PRI-240)', () => {
 
       const raw = JSON.parse(art.contentJson);
       expect(typeof raw === 'object' && raw !== null).toBe(true);
-      expect(Object.hasOwn(raw, 'implementationCode')).toBe(true);
-      expect(typeof raw.implementationCode).toBe('string');
-      expect(raw.implementationCode).toBeTruthy();
-
-      expect(Object.hasOwn(raw, 'goldenTrace')).toBe(true);
-      const trace = raw.goldenTrace;
-      expect(trace).not.toBeNull();
-      if (typeof trace === 'object' && trace !== null) {
-        expect(Array.isArray(trace.cases)).toBe(true);
-        expect(trace.cases.length).toBeGreaterThan(0);
-        expect(typeof trace.traceId).toBe('string');
-      }
-
-      expect(Object.hasOwn(raw, 'ruleHostGateDecision')).toBe(true);
-      expect(raw.ruleHostGateDecision).toBe('accepted_shadow');
+      expect(Object.hasOwn(raw, 'implementationCode')).toBe(false);
+      expect(Object.hasOwn(raw, 'goldenTrace')).toBe(false);
+      expect(Object.hasOwn(raw, 'ruleHostGateDecision')).toBe(false);
+      expect(Object.hasOwn(raw, 'rulePolicy')).toBe(true);
+      expect(raw.rulePolicy?.version).toBe(2);
+      expect(Array.isArray(raw.rulePolicy?.tests)).toBe(true);
     });
 
-    it('makeSandboxAlwaysPass produces passing sandbox result', () => {
-      const deps = makeSandboxAlwaysPass();
-      const result = deps.evaluateInSandbox('code', { traceId: 't', cases: [], createdAt: '', version: 1 });
-      expect(result.success).toBe(true);
-      expect(result.failedCases).toEqual([]);
-    });
+
   });
 });

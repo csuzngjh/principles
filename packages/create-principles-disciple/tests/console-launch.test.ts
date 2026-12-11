@@ -21,7 +21,7 @@ describe('Console auto-launch output (Task 8)', () => {
   };
   const passedVerification: VerificationResult = {
     features: 'passed',
-    storyA: 'passed',
+    runtimeChain: 'passed',
   };
   const channels: MvpChannel[] = ['prompt', 'defer_archive'];
 
@@ -63,7 +63,7 @@ describe('Console auto-launch output (Task 8)', () => {
       workspace: '/test/ws',
       components: { plugin: 'failed', cli: 'skipped', console: 'skipped' },
       channels,
-      verification: { features: 'skipped', storyA: 'skipped' },
+      verification: { features: 'skipped', runtimeChain: 'skipped' },
       consoleUrl: 'http://127.0.0.1:3100/#/welcome',
     });
     // 安装失败时不应该宣称 console 已就绪 (EP-03: fail loud, 不伪装成功)

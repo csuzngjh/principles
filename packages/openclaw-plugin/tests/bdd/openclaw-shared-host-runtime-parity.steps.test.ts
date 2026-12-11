@@ -18,6 +18,7 @@ import type { EvolutionLoopEvent } from '../../src/core/evolution-types.js';
 import { createStepRegistry, defineFeature } from '../../../../tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from '../../../../tests/bdd/support/repo-root.js';
 import { primeOpenclawTestDatabases } from '../test-utils.js';
+import { seedRulePolicy } from '../helpers/rule-policy-fixture.js';
 
 // The OpenClaw host config file lives outside a workspace. Keep that host-owned
 // boundary isolated while exercising the real plugin registration, dispatcher,
@@ -30,14 +31,6 @@ vi.mock('../../src/core/config-health.js', async (importOriginal) => {
 const PRINCIPLE_TEXT = 'When shared runtime correction, then follow the owner-approved shared runtime principle.';
 const BUDGET_TEXT = 'When budget omitted shared overlap, then preserve it through Runtime V2.';
 const RULE_REASON = 'SHARED_RUNTIME_DENY_523';
-const RULE_CODE = `
-function evaluate(input) {
-  var p = input.action.normalizedPath || '';
-  if (p.indexOf('/etc/') === 0) return { decision: 'block', matched: true, reason: '${RULE_REASON}' };
-  return { decision: 'allow', matched: false, reason: 'not matched' };
-}
-var meta = { name: 'shared-runtime-parity', version: '1', ruleId: 'R_SHARED_523', coversCondition: 'all' };
-`;
 
 type Hook = (...args: unknown[]) => unknown;
 const registry = createStepRegistry();
@@ -176,15 +169,17 @@ registry.then('the returned system context contains that activated principle', (
   }));
 });
 registry.given('an approved live RuleHost rule is active', async () => {
-  insertArtifact({ id: 'art-rule-523', kind: 'rule', principleId: 'P_RULE_523', ruleId: 'R_SHARED_523', content: {
-    principleId: 'P_RULE_523', ruleId: 'R_SHARED_523', implementationCode: RULE_CODE,
-    goldenTrace: { traceId: 'trace-523', cases: [], createdAt: new Date().toISOString(), version: 1 },
-    ruleHostGateDecision: 'accepted_shadow', affectedTools: ['write_file'], painReasonSummary: 'protect system paths',
-  } });
-  await activate({ id: 'art-rule-523', channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_SHARED_523' });
+  await seedRulePolicy(connection!, {
+    artifactId: 'art-rule-523',
+    activationId: 'act-art-rule-523',
+    principleId: 'P_RULE_523',
+    ruleId: 'R_SHARED_523',
+    label: RULE_REASON,
+    trigger: { anyUnder: { fact: 'action.targets' }, prefixes: ['protected/'] },
+  });
 });
-registry.when('OpenClaw checks a write to a protected system path', async () => {
-  result = await hooks.get('before_tool_call')!({ toolName: 'write_file', params: { file_path: '/etc/passwd', content: 'bad' } }, { workspaceDir, sessionId: 'session-gate-523', agentId: 'main' });
+registry.when('OpenClaw checks a write to a protected project path', async () => {
+  result = await hooks.get('before_tool_call')!({ toolName: 'write_file', params: { file_path: path.join(workspaceDir, 'protected', 'passwd'), content: 'bad' } }, { workspaceDir, sessionId: 'session-gate-523', agentId: 'main' });
 });
 registry.then('the tool call is denied with the rule reason', () => {
   expect(result, logMessages.join('\n')).toEqual(expect.objectContaining({ block: true, blockReason: expect.stringContaining(RULE_REASON) }));

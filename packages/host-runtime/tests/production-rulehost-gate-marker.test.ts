@@ -18,18 +18,9 @@ vi.mock('os', async () => {
 import type { HostEvent } from '@principles/core/host';
 import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
 import { markerPathFor } from '../src/degraded-enforcement-marker.js';
-import type { RuleImplementationRuntime, RuleBatchEvaluation } from '../src/rule-implementation-runtime.js';
 
 let tempWorkspaceDir: string;
 let testHome: string;
-
-function makeStubRuntime(): RuleImplementationRuntime {
-  return {
-    evaluateBatch(): RuleBatchEvaluation {
-      return { ok: true, results: [] };
-    },
-  };
-}
 
 describe('production gate: durable degraded-enforcement marker on missing state.db', () => {
   beforeEach(() => {
@@ -46,7 +37,7 @@ describe('production gate: durable degraded-enforcement marker on missing state.
 
   it('records the out-of-workspace marker when state.db is absent, and still fails open', async () => {
     // No state.db was created — the workspace has no governance store.
-    const gate = createProductionRuleHostGate({ implementationRuntime: makeStubRuntime() });
+    const gate = createProductionRuleHostGate();
     const event: HostEvent = {
       kind: 'before_tool_call',
       context: { workspaceDir: tempWorkspaceDir, sessionId: 'marker-test', toolName: 'write_file' },

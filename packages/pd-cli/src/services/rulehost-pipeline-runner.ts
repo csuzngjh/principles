@@ -16,10 +16,9 @@
  *     synchronous multi-round loop.
  *   - The artificer↔evaluator stage delegates to `runAdversarialLoop` (PRI-428),
  *     which never throws and degrades to { decision: 'rejected' } with a reason.
- *   - gateDeps (the sandbox adapter) is built from `compileDemoRule` +
- *     `evaluateInRefinerSandbox`. `compileDemoRule` delegates to the canonical
- *     hardened replay evaluator in @principles/core (PRI-809), so pre-activation
- *     replay crosses the same vm trust boundary as the production gate.
+ *   - Evaluator evidence generation uses the shared in-process RulePolicyV2
+ *     evaluator context. Historical executable RuleCode replay is retired:
+ *     policy tests, matrix checks, and replay are declarative data evaluation.
  *
  * @see docs/plans/rulehost-mvp-activation.md
  * @see runAdversarialLoop in @principles/core/runtime
@@ -34,7 +33,6 @@ import {
   ScribeRunner,
   DefaultScribeValidator,
   ArtificerRunner,
-  DefaultArtificerValidator,
   EvaluatorRunner,
   DefaultEvaluatorValidator,
   InternalizationOrchestrator,
@@ -48,7 +46,6 @@ import {
   parsePITaskMetadata,
   parseSeedSourcePainId,
   runAdversarialLoop,
-  evaluateInRefinerSandbox,
   DEFAULT_MAX_ROUNDS,
   SqliteApprovalQueueStore,
   getChannelRiskLevel,
@@ -67,7 +64,6 @@ import type {
   AdversarialLoopResult,
   PDRuntimeAdapter,
   PeerRunnerResult,
-  RefinerRuleHostGateDeps,
   PIArtifactStore,
   ApprovalRecord,
   BehaviorExamplePack,
@@ -87,7 +83,6 @@ import {
   createWorkspaceFactRequestRecorder,
 } from '@principles/host-runtime';
 /* eslint-disable @typescript-eslint/no-use-before-define -- helpers declared after main, matching codebase convention */
-import { compileDemoRule } from './demo-rule-compiler.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -229,31 +224,6 @@ export interface RuleHostPipelineResult {
    * requirements as uncovered (prompt.v10, four-way separation situation (c)).
    */
   readonly ownerRequirementGaps?: readonly string[];
-}
-
-// ── gateDeps builder ─────────────────────────────────────────────────────────
-
-/**
- * Build the sandbox gate deps for adversarial replay.
- *
- * `compileDemoRule` delegates to the canonical hardened replay evaluator in
- * @principles/core (PRI-809) — capability-identical across packages without a
- * duplicate vm implementation. See demo-rule-compiler.ts header comment.
- */
-export function createSandboxGateDeps(): RefinerRuleHostGateDeps {
-  return {
-    evaluateInSandbox: (code, goldenTrace, opts) => {
-      // compileDemoRule throws on bad code. The throw propagates out of
-      // evaluateInSandbox; EvaluatorRunner (and runAdversarialLoop's
-      // evaluator_run_threw catch) classifies it as a sandbox failure, so it
-      // surfaces as a rejected round rather than an uncaught exception.
-      // evaluateInRefinerSandbox separately catches its own runtime throws
-      // (from executing the evaluate function) and classifies them as
-      // validation_failed / runtime_error.
-      const evaluateCode = compileDemoRule(code, 'rulehost-pipeline');
-      return evaluateInRefinerSandbox(code, goldenTrace, { evaluateCode, ...opts });
-    },
-  };
 }
 
 // ── Pipeline ─────────────────────────────────────────────────────────────────
@@ -555,7 +525,7 @@ export async function runRuleHostPipeline(opts: RuleHostPipelineOptions): Promis
     const hostSemanticContext = buildArtificerHostSemanticContext(evaluatorContext.registry, evaluatorContext.hostKinds ?? []);
     const artificerRunner = new ArtificerRunner(
       {
-        stateManager, runtimeAdapter: capability.artificerAdapter, eventEmitter, validator: new DefaultArtificerValidator(), artifactStore,
+        stateManager, runtimeAdapter: capability.artificerAdapter, eventEmitter, artifactStore,
             ledgerIdentity: { resolveForCandidate: async (candidateId: string) => {
               const candidate = await stateManager.getCandidate(candidateId);
               return new PrincipleTreeLedgerAdapter({ stateDir: `${opts.workspaceDir}/.state` }).resolveCandidatePrincipleIdentity(candidateId, candidate?.rawRecommendationKind);
@@ -583,12 +553,11 @@ export async function runRuleHostPipeline(opts: RuleHostPipelineOptions): Promis
         workspaceDir: opts.workspaceDir,
       }),
       // PRI-661: production gate context (workspace root + host tool registry
-      // from durable provenance) — replaces the previous sandbox-only gate
+      // from durable provenance) — replaces the retired executable replay gate
       // deps so generation-time replay verdicts match the activation gate on
       // the same workspace. Options argument (2nd), never deps (1st).
       {
         ...runnerOptsFor(agentAdapters.evaluator),
-        gateDeps: evaluatorContext.gateDeps,
         // PRI-741: host-name parity replay case from the SAME registry
         // snapshot as the gateDeps above (single resolution).
         hostSemanticContext,

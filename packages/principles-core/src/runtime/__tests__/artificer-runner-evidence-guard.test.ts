@@ -35,7 +35,6 @@ import type { PIArtifactStore, PIArtifactRecord } from '../internalization/pi-ar
 import { MemoryPIArtifactStore } from '../internalization/pi-artifact-store.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../runtime-protocol.js';
 import type { StoreEventEmitter } from '../store/event-emitter.js';
-import { DefaultArtificerValidator } from '../internalization/artificer-output.js';
 import type { BehaviorExamplePack } from '../internalization/behavior-example-pack.js';
 import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.js';
 import type { TaskRecord } from '../task-status.js';
@@ -256,8 +255,7 @@ async function createHarness(depsOverrides: Partial<ArtificerRunnerDeps> = {}): 
       stateManager,
       runtimeAdapter,
       eventEmitter,
-      validator: new DefaultArtificerValidator(),
-      artifactStore,
+            artifactStore,
       policyEvidence: fixturePolicyEvidenceProvider(),
       ...depsOverrides,
     },

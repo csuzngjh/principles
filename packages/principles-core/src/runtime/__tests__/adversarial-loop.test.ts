@@ -20,7 +20,6 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { ArtificerRunner } from '../internalization/artificer-runner.js';
 import { EvaluatorRunner } from '../internalization/evaluator-runner.js';
-import { DefaultArtificerValidator } from '../internalization/artificer-output.js';
 import { DefaultEvaluatorValidator } from '../internalization/evaluator-output.js';
 import type { BehaviorExamplePack } from '../internalization/behavior-example-pack.js';
 import type { EvaluatorOutputV1, EvaluatorOutputV2 } from '../internalization/evaluator-output.js';
@@ -30,7 +29,6 @@ import { createPITaskDiagnosticJson, hydratePITaskRecord } from '../internalizat
 import { InternalizationOrchestrator } from '../internalization/internalization-orchestrator.js';
 import type { PIArtifactRecord, PIArtifactStore } from '../internalization/pi-artifact.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../runtime-protocol.js';
-import type { RefinerRuleHostGateDeps } from '../internalization/refiner-rulehost-gate.js';
 import { runAdversarialLoop } from '../adversarial-loop.js';
 import { createLogicalSuccessorTask } from '../internalization/successor-create.js';
 import { createRepairTask } from '../internalization/repair-create.js';
@@ -235,12 +233,6 @@ function makeEvaluatorNeedsRevision(taskId: string, artificerArtifactId: string,
   };
 }
 
-function makePassingGateDeps(): RefinerRuleHostGateDeps {
-  return {
-    evaluateInSandbox: () => ({ success: true, failedCases: [], executionTimeMs: 1, forbiddenPatternViolations: [] }),
-  };
-}
-
 // ── Harness ──────────────────────────────────────────────────────────────────
 
 interface Harness {
@@ -252,7 +244,7 @@ interface Harness {
   tmpDir: string;
 }
 
-async function makeHarness(opts: { gateDeps?: RefinerRuleHostGateDeps; retryPolicyConfig?: RetryPolicyConfig } = {}): Promise<Harness> {
+async function makeHarness(opts: { retryPolicyConfig?: RetryPolicyConfig } = {}): Promise<Harness> {
   const tmpDir = path.join(os.tmpdir(), `pd-loop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   fs.mkdirSync(tmpDir, { recursive: true });
   const stateManager = new RuntimeStateManager({
@@ -267,12 +259,12 @@ async function makeHarness(opts: { gateDeps?: RefinerRuleHostGateDeps; retryPoli
   adapter.taskKindResolver = async (taskId) => (await stateManager.getTask(taskId))?.taskKind;
 
   const artificerRunner = new ArtificerRunner(
-    { stateManager, runtimeAdapter: adapter as unknown as PDRuntimeAdapter, eventEmitter, validator: new DefaultArtificerValidator(), artifactStore, behaviorExamplePack: LOOP_TEST_PACK, policyEvidence: fixturePolicyEvidenceProvider() },
+    { stateManager, runtimeAdapter: adapter as unknown as PDRuntimeAdapter, eventEmitter,  artifactStore, behaviorExamplePack: LOOP_TEST_PACK, policyEvidence: fixturePolicyEvidenceProvider() },
     { owner: 'loop-test', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 1000 },
   );
   const evaluatorRunner = new EvaluatorRunner(
     { stateManager, runtimeAdapter: adapter as unknown as PDRuntimeAdapter, eventEmitter, validator: new DefaultEvaluatorValidator(), artifactStore },
-    { owner: 'loop-test', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 1000, gateDeps: opts.gateDeps },
+    { owner: 'loop-test', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 1000 },
   );
 
   await stateManager.createTask({
@@ -415,7 +407,7 @@ async function completeScribeRevision(h: Harness, revisionCauseId: string): Prom
 
 describe('runAdversarialLoop (PRI-428)', () => {
   let h: Harness;
-  beforeEach(async () => { h = await makeHarness({ gateDeps: makePassingGateDeps() }); });
+  beforeEach(async () => { h = await makeHarness(); });
   afterEach(() => { try { fs.rmSync(h.tmpDir, { recursive: true, force: true }); } catch { /* ignore */ } });
 
   it('Round 1 approved → 1 round, rule artifact written', async () => {
@@ -628,7 +620,6 @@ describe('runAdversarialLoop (PRI-428)', () => {
   it('recovers evaluator output after completion-intent terminal recovery without another model execution', async () => {
     const oldH = h;
     h = await makeHarness({
-      gateDeps: makePassingGateDeps(),
       retryPolicyConfig: { baseDelayMs: 1, maxDelayMs: 1, jitterFactor: 0 },
     });
     await oldH.stateManager.close();
@@ -741,7 +732,6 @@ describe('runAdversarialLoop (PRI-428)', () => {
   it('does not finalize a completion intent captured before an upstream artificer revision', async () => {
     const oldH = h;
     h = await makeHarness({
-      gateDeps: makePassingGateDeps(),
       retryPolicyConfig: { baseDelayMs: 1, maxDelayMs: 1, jitterFactor: 0 },
     });
     await oldH.stateManager.close();
@@ -1077,7 +1067,7 @@ describe('runAdversarialLoop (PRI-428)', () => {
         // real needs_human_review effect instead of a repair successor.
         isRepairLoopEnabled: () => true,
       },
-      { owner: 'loop-test', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 1000, gateDeps: makePassingGateDeps() },
+      { owner: 'loop-test', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 1000 },
     );
     h.adapter.queueEvaluator(makeEvaluatorNeedsRevision);
     const nhrRun = await reviewEvaluatorRunner.run(evaluatorTask.taskId);

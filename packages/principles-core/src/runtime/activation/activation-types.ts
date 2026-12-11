@@ -1,6 +1,6 @@
 import type { ApprovalReviewGuard } from './approval-review-guard.js';
 import type { InternalizationChannel, PIArtifactKind, PIArtifactValidationStatus } from '../internalization/peer-runner-contracts.js';
-import type { RuleReliabilityFailure } from '../internalization/rule-reliability-validation.js';
+import type { RuleReliabilityFailure } from '../internalization/failure-attribution.js';
 
 export type { InternalizationChannel, PIArtifactKind, PIArtifactValidationStatus };
 

@@ -2105,6 +2105,18 @@
       ],
       "whyNotInternal": "pd rule replay reports either fixed-matrix results or the named not-evaluable refusal; the discriminated shape crosses the core/pd-cli boundary so the CLI cannot mistake a refusal for an empty case list.",
       "alternativeConsidered": "Returning an empty case array with a parallel reason field was rejected: a discriminated union makes the refusal unrepresentable as a silent empty pass."
+    },
+    {
+      "entry": "./runtime/internalization/behavior-example-pack",
+      "symbol": "GoldenTraceCaseInput",
+      "kind": "type",
+      "addedIn": "PRI-1338",
+      "expiresAt": "2027-12-11",
+      "consumers": [
+        "packages/host-runtime/src/behavior-example-pack-assembler.ts"
+      ],
+      "whyNotInternal": "host-runtime assembles behavior evidence in a separate package and must type the exact case shape accepted by the core pack validator; a local copy would allow the evidence boundary to drift.",
+      "alternativeConsidered": "Depending on the wide runtime barrel for one type was rejected because this satellite path must stay dependency-leaf pure; the existing behavior-example-pack subpath is the narrow owning contract."
     }
   ],
   "removals": [
@@ -2803,6 +2815,480 @@
       "symbol": "buildArtificerL2Tools",
       "removedIn": "PRI-1338",
       "changeset": ".changeset/rule-policy-batch-b3-free-code-removal.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "DEFAULT_TIMEOUT_MS",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "DemoNarrativeInput",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "MAX_TIMEOUT_MS",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PainPattern",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RefinerRuleHostGateDecision",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RefinerRuleHostGateDeps",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RefinerRuleHostGateInput",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RefinerRuleHostGateResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RefinerSandboxDependencies",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RefinerSandboxErrorType",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RefinerSandboxFailedCase",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RefinerSandboxOptions",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RefinerSandboxResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RuleHostImplementationProvider",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "STORY_A_CHANNELS",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "StoryADemoChannelOutcome",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "StoryADemoInputValidationFailure",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "StoryADemoOptions",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "StoryADemoResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "StoryADemoStage",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "StoryADemoStageName",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ValidationResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "buildDemoNarrative",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "buildFollowUpObservation",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "checkForbiddenPatterns",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "checkMatchedFalseDecisions",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "checkReturnStatementsMissingFields",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "classifyReplayFailure",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "compileHardenedRuleEvaluator",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "computeDemoStatus",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "createDemoSandboxEvaluate",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "createProductionGateDeps",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "evaluateDemoGoldenTrace",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "evaluateInRefinerSandbox",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "evaluateRefinerRuleHostGate",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "generateFromTemplate",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "makePrincipleArtifactRecord",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "makeRuleArtifactRecord",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "makeRunId",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "makeSandboxAlwaysPass",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "validateDemoChannels",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerRuleOutput",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerRuleOutputSchema",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerSourceTrace",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerSourceTraceSchema",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerValidationResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ArtificerValidator",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "BuildGoldenTraceFromArtificerInput",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "BuildGoldenTraceResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "CompileResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "CorrectionApplicationMode",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "CorrectionApplicationModeSchema",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "DEFAULT_REPLAY_VALIDATOR_CONFIG",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "DefaultArtificerValidator",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "FailureLayer",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTrace",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceCase",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceCaseKind",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceCaseKindSchema",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceCaseSchema",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceDecision",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceDecisionSchema",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceFixtureInput",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceSchema",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "GoldenTraceValidationResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ReplayEvaluateFn",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ReplayValidatorCaseResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ReplayValidatorConfig",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ReplayValidatorResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RuleReliabilityFailure",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RuleReliabilityValidationInput",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RuleReliabilityValidationResult",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "buildGoldenTraceFromArtificer",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "createGoldenTraceFixture",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "diffParams",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "replayGoldenTrace",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "validateGoldenTrace",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "validateGoldenTraceCase",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "validateRuleReliability",
+      "removedIn": "PRI-1338",
+      "changeset": ".changeset/retire-rulecode-chain.md"
     }
   ]
 }

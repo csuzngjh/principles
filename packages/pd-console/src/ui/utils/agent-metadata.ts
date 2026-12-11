@@ -234,15 +234,15 @@ export const AGENT_METADATA: Record<InternalAgentName, AgentMeta> = {
     impactEn: 'Degraded mode. Falls back to prompt-only channel; principle text can still be internalized, but no RuleHost implementation code.',
     techDetailZh: {
       '输入': 'Scribe artifact（principleDraft）',
-      '输出': '`ArtificerRuleOutput` · implementationCode + goldenTraceCases + affectedTools',
+      '输出': '`RulePolicyV2` · trigger + obligation + tests + replay evidence',
       '信任边界': 'activation-capable，LLM 输出作 `unknown` 处理，validateOutput + lineage 通过才 commit',
       'L2 模式': '`rulehost-code-generation` flag 开启 write-test-fix 循环（沙盒回放 → 重试，最多 3 次）',
     },
     techDetailEn: {
       'Input': 'Scribe artifact (principleDraft)',
-      'Output': '`ArtificerRuleOutput` · implementationCode + goldenTraceCases + affectedTools',
+      'Output': '`RulePolicyV2` · trigger + obligation + tests + replay evidence',
       'Trust boundary': 'activation-capable; LLM output treated as `unknown`; commit only after validateOutput + lineage pass',
-      'L2 mode': '`rulehost-code-generation` flag enables write-test-fix loop (sandbox replay → retry, max 3)',
+      'L2 mode': 'RulePolicy generation loop (validation + tests + replay revision, max 3)',
     },
     isCore: true,
   },
@@ -264,12 +264,12 @@ export const AGENT_METADATA: Record<InternalAgentName, AgentMeta> = {
     techDetailZh: {
       '输入': 'Artificer artifact + Scribe artifact（反向溯源 principle 文本）',
       '输出': '`EvaluatorOutputV1/V2` · decision + score + strengths/concerns + codeReview',
-      'V2 模式': '运行 adversarial sandbox replay，通过则持久化 `artifactKind: "rule"` artifact',
+      'V2 模式': '评审 RulePolicy 与确定性测试/replay 证据，通过则持久化 `artifactKind: "rule"` artifact',
     },
     techDetailEn: {
       'Input': 'Artificer artifact + Scribe artifact (reverse-traces principle text)',
       'Output': '`EvaluatorOutputV1/V2` · decision + score + strengths/concerns + codeReview',
-      'V2 mode': 'Runs adversarial sandbox replay; on pass, persists `artifactKind: "rule"` artifact',
+      'V2 mode': 'Reviews the RulePolicy plus deterministic test/replay evidence; on pass, persists `artifactKind: "rule"` artifact',
     },
     isCore: true,
   },

@@ -334,42 +334,28 @@ export const TelemetryEventType = Type.Union([
   // evaluator_stage1_output_contract_violation) and the Layer 0
   // <kind>_artifact_summary_* members were removed together with their emit
   // sites when the dormant progressive-disclosure flags were retired.
-  // PRI-426: Evaluator single-round adversarial sandbox replay telemetry.
-  // - evaluator_adversarial_replay: emitted after each gate invocation with the
-  //   gate decision, case count, and failed-case count.
-  // - evaluator_adversarial_replay_skipped: emitted when replay is intentionally
-  //   skipped (passive review failed, no adversarial cases, no positive case to
-  //   merge, sandbox threw) with a structured reason.
-  Type.Literal('evaluator_adversarial_replay'),
-  Type.Literal('evaluator_adversarial_replay_skipped'),
+  // Executable RuleCode adversarial replay telemetry was retired with the RuleCode chain.
   // PRI-1015: legacy V2 artifacts without the system Owner-pack stamp route
   // through bounded Artificer regeneration; prompt-channel code is ignored.
-  Type.Literal('evaluator_artificer_owner_stamp_repair_required'),
   Type.Literal('evaluator_prompt_code_artifact_ignored'),
   // PRI-1015: no current host semantic proof, so no Codex V2 compatibility stamp.
-  Type.Literal('evaluator_rule_host_input_contract_skipped'),
   // PRI-741: emitted when the host-name parity replay case is intentionally
   // not generated (no host semantic projection, author name already host-real,
   // no host tool with the author's canonical kind) with a structured reason.
-  Type.Literal('evaluator_host_alias_case_skipped'),
   // PRI-634 R4: needs_revision diagnostic replay outcome (evidence only — the
   // verdict is never overridden). diagnostic_passed = the deterministic gate
   // passed despite needs_revision; diagnostic_failed = the replay ran but did
   // not fully pass (or could not produce a result).
-  Type.Literal('evaluator_adversarial_replay_diagnostic_passed'),
-  Type.Literal('evaluator_adversarial_replay_diagnostic_failed'),
   // PRI-634 PR-A: merged real trace case IDs must be unique before the sandbox
   // runs — a duplicate would silently overwrite evidence Maps. The approved
   // binding path turns this into a permanent fail via the R3 terminal-state
   // guard; the needs_revision diagnostic path records it observably.
-  Type.Literal('evaluator_adversarial_replay_case_id_conflict'),
   // PRI-427: Evaluator rule artifact assembly telemetry.
   // - evaluator_rule_assembled: emitted after a rule artifact is written AND
   //   marked validated (payload: artifactId, affectedTools, traceCaseCount).
   // - evaluator_rule_assembly_failed: emitted when assembly degrades (missing
   //   code/trace, write failure, validation-update failure) with a structured
   //   reason. Non-fatal — principle artifact is already written.
-  Type.Literal('evaluator_rule_assembled'),
   Type.Literal('evaluator_rule_assembly_failed'),
   // PRI-1146: the router context receipt must be reconstructible after a
   // restart, which requires the exact invocation message to be persisted. The
@@ -431,8 +417,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('scribe_diag_llm_rate_limit_degraded'),
   Type.Literal('scribe_lineage_echo_corrected'),
   // Evaluator runner (expanded surface)
-  Type.Literal('evaluator_adversarial_replay_error'),
-  Type.Literal('evaluator_adversarial_result_persist_failed'),
   Type.Literal('evaluator_agent_draft_insert_failed'),
   Type.Literal('evaluator_agent_draft_inserted'),
   Type.Literal('evaluator_artificer_dep_selected'),
@@ -469,7 +453,6 @@ export const TelemetryEventType = Type.Union([
   // PRI-861: the painReasonSummary echo degrades observably at rule assembly
   // (no dreamer lineage / no resolvable diagnosis summary) — the approval card
   // keeps its generic trigger reason (rc-9, never silent).
-  Type.Literal('evaluator_pain_reason_summary_skipped'),
   Type.Literal('evaluator_previous_evaluation_context_degraded'),
   Type.Literal('evaluator_principle_bearer_ambiguous'),
   // PRI-644: a prior-attempt validator rejection record existed but failed
@@ -492,7 +475,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('evaluator_source_validation_update_failed'),
   Type.Literal('evaluator_source_validation_update_not_found'),
   Type.Literal('evaluator_task_needs_human_review'),
-  Type.Literal('evaluator_v2_adversarial_cases_skipped'),
   // Diag router runner (PRI-625 split pipeline)
   Type.Literal('diag_router_agent_draft_insert_failed'),
   Type.Literal('diag_router_agent_draft_inserted'),

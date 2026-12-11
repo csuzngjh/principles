@@ -32,13 +32,8 @@ const REQUIRED_SOURCE_FILES = [
   'internalization/rule-context-v2.ts',
   // PRI-43
   'internalization/internalization-route.ts',
-  // PRI-44
-  'internalization/template-generator.ts',
-  'internalization/rule-code-validator.ts',
-  'internalization/compile-result.ts',
   // PRI-45
   'internalization/rule-host-evaluator.ts',
-  'internalization/rule-host-adapter.ts',
   // PRI-51
   'types/principle-enums.ts',
   'types/principle-schema.ts',
@@ -70,7 +65,6 @@ const REQUIRED_SOURCE_FILES = [
   'internalization/scribe-output.ts',
   'internalization/scribe-runner.ts',
   // PRI-111
-  'internalization/artificer-output.ts',
   'internalization/artificer-runner.ts',
   // PRI-EVAL
   'internalization/evaluator-output.ts',
@@ -89,17 +83,11 @@ const REQUIRED_SOURCE_FILES = [
   'internalization/pi-artifact.ts',
   'internalization/pi-artifact-store.ts',
   // PRI-115
-  'golden-trace-replay-validator.ts',
-  // PRI-172
-  'internalization/refiner-sandbox-wrapper.ts',
-  // PRI-173
-  'internalization/refiner-rulehost-gate.ts',
   // RuleHost MVP Activation (PRI-421..428, ADR-0014 Amendment 2026-06-17)
-  'internalization/adversarial-case.ts',
   'internalization/adversarial-feedback.ts',
   // PRI-485 Phase 6: v2 adversarial case generator (pure logic)
-  'internalization/v2-adversarial-cases.ts',
-  'internalization/artificer-prompt-builder.ts',
+  'internalization/artificer-context.ts',
+  'internalization/intent-execution-conditions.ts',
   'adversarial-loop.ts',
   // Phase 2 migration: evolution types (PRI-770 narrowed: dead Points/Tier
   // surface and the evolution/index.ts barrel removed; live loop types stay)
@@ -189,8 +177,6 @@ const REQUIRED_SOURCE_FILES = [
   // PRI-419: L2 agent loop tool contract + typebox output redeclaration (pure logic, no I/O)
   'tools/agent-tool-contract.ts',
   'tools/dreamer-output-typebox.ts',
-  // PRI-408: Production gate deps factory — canonical vm-based rule compilation
-  'activation/production-gate-deps.ts',
   // PRI-408: Formal approval-completion production service
   'activation/approval-completion-service.ts',
   // PRI-431: L2 principle reader (pure logic, extracted from pd-cli + plugin duplicates)
@@ -222,7 +208,6 @@ const REQUIRED_TEST_FILES = [
   // PRI-109
   'scribe-runner-vslice.test.ts',
   // PRI-111
-  'artificer-runner-vslice.test.ts',
   // PRI-EVAL
   'evaluator-runner-vslice.test.ts',
   // PRI-RR
@@ -233,7 +218,6 @@ const REQUIRED_TEST_FILES = [
   '../../prompt-builder/__tests__/focus-compression.test.ts',
   // PRI-76 test file deleted in GFI-COMPLETE-REMOVAL-001.
   // PRI-115
-  'golden-trace-replay-validator.test.ts',
   // PRI-140
   '../store/sqlite-connection-pragma.test.ts',
   // PRI-141
@@ -250,8 +234,6 @@ const REQUIRED_TEST_FILES = [
   // PRI-190
   'full-trace-contract.test.ts',
   // PRI-191/192/193 test files removed with their modules (PRI-770)
-  // PRI-173
-  '../internalization/__tests__/refiner-rulehost-gate.test.ts',
   // PRI-146
   '../activation/writers/__tests__/rule-host-writer.test.ts',
   // PRI-215
@@ -337,11 +319,7 @@ describe('runtime public API (index.ts barrel)', () => {
     'auditCandidateLedgerConsistency',
     // PRI-43
     'decideInternalizationRoute',
-    // PRI-44
-    'generateFromTemplate',
-    'checkForbiddenPatterns',
-    'checkReturnStatementsMissingFields',
-    // PRI-45
+      // PRI-45
     'mergeDecisions',
     // PRI-149 Tier 2
     'createRecoverySweepService',
@@ -437,28 +415,6 @@ describe('PRI-42 internalization boundary', () => {
   });
 });
 
-// ── PRI-44: Principle-compiler core boundary ──────────────────────────────────
-
-describe('PRI-44 principle-compiler core boundary', () => {
-  it('core template-generator.ts has zero infrastructure imports', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { resolve } = await import('node:path');
-    const src = readFileSync(resolve(__dirname, '..', 'internalization', 'template-generator.ts'), 'utf-8');
-    expect(src).not.toContain('node:vm');
-    expect(src).not.toContain('node:fs');
-    expect(src).not.toContain('openclaw-plugin');
-  });
-
-  it('core rule-code-validator.ts has zero infrastructure imports', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { resolve } = await import('node:path');
-    const src = readFileSync(resolve(__dirname, '..', 'internalization', 'rule-code-validator.ts'), 'utf-8');
-    expect(src).not.toContain('node:vm');
-    expect(src).not.toContain('node:fs');
-    expect(src).not.toContain('openclaw-plugin');
-  });
-});
-
 // ── PRI-45: RuleHost adapter boundary ────────────────────────────────────────
 
 describe('PRI-45 RuleHost adapter boundary', () => {
@@ -471,14 +427,6 @@ describe('PRI-45 RuleHost adapter boundary', () => {
     expect(src).not.toContain('openclaw-plugin');
   });
 
-  it('core rule-host-adapter.ts has zero infrastructure imports', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { resolve } = await import('node:path');
-    const src = readFileSync(resolve(__dirname, '..', 'internalization', 'rule-host-adapter.ts'), 'utf-8');
-    expect(src).not.toContain('node:vm');
-    expect(src).not.toContain('node:fs');
-    expect(src).not.toContain('openclaw-plugin');
-  });
 
 });
 
@@ -608,49 +556,6 @@ describe('PRI-114: correction-proposal boundary', () => {
   });
 });
 
-// ── PRI-172: Refiner Sandbox Wrapper boundary ────────────────────────────
-
-describe('PRI-172: refiner-sandbox-wrapper boundary', () => {
-  it('CORE_PURE: refiner-sandbox-wrapper.ts has zero infrastructure imports', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { resolve } = await import('node:path');
-    const src = readFileSync(resolve(__dirname, '..', 'internalization', 'refiner-sandbox-wrapper.ts'), 'utf-8');
-    const importLines = src.split('\n').filter((line) => line.trim().startsWith('import'));
-    const vmImports = importLines.filter((line) => line.includes('node:vm'));
-    expect(vmImports).toEqual([]);
-    const fsImports = importLines.filter((line) => line.includes('node:fs'));
-    expect(fsImports).toEqual([]);
-    expect(src).not.toContain('openclaw-plugin');
-    expect(src).not.toContain('eval(');
-    expect(src).not.toContain('new Function');
-  });
-
-  it('REUSES_FORBIDDEN: refiner-sandbox-wrapper.ts imports checkForbiddenPatterns from rule-code-validator', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { resolve } = await import('node:path');
-    const src = readFileSync(resolve(__dirname, '..', 'internalization', 'refiner-sandbox-wrapper.ts'), 'utf-8');
-    expect(src).toContain("from './rule-code-validator.js'");
-    expect(src).toContain('checkForbiddenPatterns');
-  });
-});
-
-// ── PRI-173: Refiner RuleHost Gate boundary ────────────────────────────
-
-describe('PRI-173: refiner-rulehost-gate boundary', () => {
-  it('CORE_PURE: refiner-rulehost-gate.ts has zero infrastructure imports', async () => {
-    const { readFileSync } = await import('node:fs');
-    const { resolve } = await import('node:path');
-    const src = readFileSync(resolve(__dirname, '..', 'internalization', 'refiner-rulehost-gate.ts'), 'utf-8');
-    expect(src).not.toContain('node:vm');
-    expect(src).not.toContain('node:fs');
-    expect(src).not.toContain('node:path');
-    expect(src).not.toContain('node:process');
-    expect(src).not.toContain('openclaw-plugin');
-    expect(src).not.toContain('eval(');
-    expect(src).not.toContain('new Function');
-  });
-});
-
 describe('PRI-146: RuleHostWriter shadow activation boundary', () => {
   it('CORE_PURE: rule-host-writer.ts has zero infrastructure imports', async () => {
     const { readFileSync } = await import('node:fs');
@@ -675,16 +580,20 @@ describe('PRI-146: RuleHostWriter shadow activation boundary', () => {
     // must never appear as a return value from activate(), only in comments
     // documenting the promote path.
     expect(src).toContain("action: 'code_tool_hook_shadow_activate'");
-    expect(src).toContain('accepted_shadow');
   });
 
-  it('USES_GATE: rule-host-writer.ts imports evaluateRefinerRuleHostGate', async () => {
+  it('POLICY_ONLY: rule-host-writer validates RulePolicyV2 data and never imports the retired execution gate', async () => {
     const { readFileSync } = await import('node:fs');
     const { resolve } = await import('node:path');
     const src = readFileSync(resolve(__dirname, '..', 'activation', 'writers', 'rule-host-writer.ts'), 'utf-8');
-    expect(src).toContain('evaluateRefinerRuleHostGate');
-    expect(src).toContain("from '../../internalization/refiner-rulehost-gate.js'");
+    expect(src).toContain('validateRulePolicyArtifactContent');
+    expect(src).not.toContain('evaluateRefinerRuleHostGate');
+    expect(src).not.toContain('refiner-rulehost-gate');
+    expect(src).toContain('legacy_rulecode_not_executable');
+    expect(src).not.toContain('evaluateInSandbox');
+    expect(src).not.toContain('gateDeps');
   });
+
 
   it('IMPLEMENTS_CHANNEL_WRITER: rule-host-writer.ts implements ChannelWriter interface', async () => {
     const { readFileSync } = await import('node:fs');
@@ -1291,40 +1200,75 @@ describe('SEC-BASE-1: supply chain provenance guards', () => {
 });
 
 // ===========================================================================
-// SEC-BASE-2: Sandbox Escape Regression Guards
-// Guards the vm sandbox layer declared in SECURITY_BASELINE.md §4.
-// Escape payload regression lives in
-// packages/openclaw-plugin/tests/core/sandbox-escape-regression.test.ts
+// SEC-BASE-2: retired executable-RuleCode non-reintroduction guards
 // ===========================================================================
-describe('SEC-BASE-2: sandbox escape regression guards', () => {
+describe('SEC-BASE-2: executable RuleCode retirement guards', () => {
   const REPO_ROOT = pathSync.resolve(__dirname, '../../../../..');
+  const RETIRED_FILES = [
+    'packages/principles-core/src/runtime/internalization/template-generator.ts',
+    'packages/principles-core/src/runtime/internalization/rule-code-validator.ts',
+    'packages/principles-core/src/runtime/internalization/rule-host-adapter.ts',
+    'packages/principles-core/src/runtime/internalization/refiner-sandbox-wrapper.ts',
+    'packages/principles-core/src/runtime/internalization/refiner-rulehost-gate.ts',
+    'packages/principles-core/src/runtime/internalization/evidence-semantics-scanner.ts',
+    'packages/principles-core/src/runtime/internalization/rulecode-verification-obligations.ts',
+    'packages/principles-core/src/runtime/internalization/artificer-code-bearing.ts',
+    'packages/principles-core/src/runtime/activation/production-gate-deps.ts',
+    'packages/host-runtime/src/rule-implementation-runtime.ts',
+    'packages/principles-core/src/runtime/internalization/artificer-output.ts',
+    'packages/principles-core/src/runtime/internalization/adversarial-case.ts',
+    'packages/principles-core/src/runtime/internalization/v2-adversarial-cases.ts',
+    'packages/principles-core/src/runtime/internalization/compile-result.ts',
+    'packages/principles-core/src/runtime/internalization/rule-reliability-validation.ts',
+    'packages/principles-core/src/runtime/golden-trace.ts',
+    'packages/principles-core/src/runtime/golden-trace-replay-validator.ts',
+  ] as const;
 
-  it('rule-code-validator forbids import.meta', async () => {
-    const { checkForbiddenPatterns } = await import('../internalization/rule-code-validator.js');
-    const labels = checkForbiddenPatterns('const u = import.meta.url;');
-    expect(labels).toContain('import.meta');
+  it('retired executable RuleCode modules are physically absent', () => {
+    const present = RETIRED_FILES.filter((file) => fsSync.existsSync(pathSync.join(REPO_ROOT, file)));
+    expect(present).toEqual([]);
   });
 
-  it('rule-code-validator forbids WeakRef / FinalizationRegistry', async () => {
-    const { checkForbiddenPatterns } = await import('../internalization/rule-code-validator.js');
-    expect(checkForbiddenPatterns('new WeakRef({});')).toContain('WeakRef');
-    expect(checkForbiddenPatterns('new FinalizationRegistry(() => {});')).toContain('FinalizationRegistry');
+  it('production sources do not compile or evaluate implementationCode', () => {
+    const gate = fsSync.readFileSync(pathSync.join(REPO_ROOT, 'packages/host-runtime/src/production-rulehost-gate.ts'), 'utf8');
+    expect(gate).not.toContain('evaluateBatch(');
+    expect(gate).not.toContain('createNodeRuleImplementationRuntime');
+    expect(gate).not.toContain('implementationRuntime');
+    expect(gate).toContain('legacy_rulecode_not_executable');
   });
 
-  it('rule-code-validator forbids SharedArrayBuffer / Atomics', async () => {
-    const { checkForbiddenPatterns } = await import('../internalization/rule-code-validator.js');
-    expect(checkForbiddenPatterns('new SharedArrayBuffer(8);')).toContain('SharedArrayBuffer');
-    expect(checkForbiddenPatterns('Atomics.load(new Int32Array(1), 0);')).toContain('Atomics');
+  it('production sources have zero references to retired executable RuleCode modules', () => {
+    const retiredModuleNames = RETIRED_FILES.map((file) => pathSync.basename(file, '.ts'));
+    const productionFiles: string[] = [];
+    const walk = (dir: string): void => {
+      for (const entry of fsSync.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          if (entry.name === '__tests__' || entry.name === 'node_modules') continue;
+          walk(pathSync.join(dir, entry.name));
+          continue;
+        }
+        if (!entry.name.endsWith('.ts') || entry.name.endsWith('.test.ts') || entry.name.endsWith('.d.ts')) continue;
+        productionFiles.push(pathSync.join(dir, entry.name));
+      }
+    };
+    for (const pkg of ['principles-core', 'host-runtime', 'pd-cli', 'pd-console', 'openclaw-plugin']) {
+      walk(pathSync.join(REPO_ROOT, 'packages', pkg, 'src'));
+    }
+    const offenders: string[] = [];
+    for (const file of productionFiles) {
+      const source = fsSync.readFileSync(file, 'utf8');
+      for (const moduleName of retiredModuleNames) {
+        if (source.includes(moduleName)) offenders.push(`${pathSync.relative(REPO_ROOT, file)} -> ${moduleName}`);
+      }
+    }
+    expect(offenders).toEqual([]);
   });
 
-  it('rule-implementation-runtime.ts uses spawnSync with bounded resources', () => {
-    const sourcePath = pathSync.join(REPO_ROOT, 'packages', 'host-runtime', 'src', 'rule-implementation-runtime.ts');
-    const source = fsSync.readFileSync(sourcePath, 'utf8');
-    expect(source).toContain('spawnSync');
-    expect(source).toContain('windowsHide: true');
-    expect(source).toContain('maxBuffer');
-    expect(source).toContain('--max-old-space-size');
-    expect(source).toMatch(/timeout:\s*\w+/);
+  it('pd rulecode command registration is absent', () => {
+    const program = fsSync.readFileSync(pathSync.join(REPO_ROOT, 'packages/pd-cli/src/program.ts'), 'utf8');
+    expect(program).not.toContain('commands/rulecode');
+    expect(program).not.toContain('rulecode-spec-text');
+    expect(program).not.toMatch(/\.command\(['"]rulecode['"]\)/);
   });
 });
 
@@ -2083,6 +2027,30 @@ describe('RulePolicyV2 legacy import constraint (Requirement 22.1)', () => {
       'host-runtime/src/session-write-targets.ts',
       'pd-cli/src/commands/mode.ts',
     ]));
+  });
+
+  it('Legacy_Code_Path module files are absent and must not be reintroduced', () => {
+    const repoRoot = pathSync.resolve(packagesDir, '..');
+    const retiredFiles = [
+      'packages/host-runtime/src/rule-implementation-runtime.ts',
+    'packages/principles-core/src/runtime/internalization/artificer-output.ts',
+    'packages/principles-core/src/runtime/internalization/adversarial-case.ts',
+    'packages/principles-core/src/runtime/internalization/v2-adversarial-cases.ts',
+    'packages/principles-core/src/runtime/internalization/compile-result.ts',
+    'packages/principles-core/src/runtime/internalization/rule-reliability-validation.ts',
+    'packages/principles-core/src/runtime/golden-trace.ts',
+    'packages/principles-core/src/runtime/golden-trace-replay-validator.ts',
+      'packages/principles-core/src/runtime/internalization/refiner-rulehost-gate.ts',
+      'packages/principles-core/src/runtime/internalization/refiner-sandbox-wrapper.ts',
+      'packages/principles-core/src/runtime/internalization/rule-code-validator.ts',
+      'packages/principles-core/src/runtime/internalization/evidence-semantics-scanner.ts',
+      'packages/principles-core/src/runtime/internalization/rulecode-verification-obligations.ts',
+      'packages/principles-core/src/runtime/internalization/template-generator.ts',
+      'packages/principles-core/src/runtime/internalization/rule-host-adapter.ts',
+      'packages/principles-core/src/runtime/internalization/artificer-code-bearing.ts',
+      'packages/principles-core/src/runtime/tools/artificer-l2-tool-contract.ts',
+    ];
+    expect(retiredFiles.filter((file) => fsSync.existsSync(pathSync.join(repoRoot, file)))).toEqual([]);
   });
 
   it('no RulePolicyV2 file imports a Legacy_Code_Path module', () => {

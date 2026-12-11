@@ -20,4 +20,4 @@ function resolveInstallTimeoutMs(): number {
 
 export const INSTALL_TIMEOUT_MS = resolveInstallTimeoutMs();
 
-export const STORY_A_VERIFICATION_TIMEOUT_MS = 30_000;
+export const RUNTIME_CHAIN_VERIFICATION_TIMEOUT_MS = 30_000;

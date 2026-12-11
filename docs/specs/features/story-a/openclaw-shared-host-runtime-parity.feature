@@ -19,7 +19,7 @@ Feature: OpenClaw shared host runtime preserves MVP behavior
 
   Scenario: A live RuleHost rule denies a protected write
     Given an approved live RuleHost rule is active
-    When OpenClaw checks a write to a protected system path
+    When OpenClaw checks a write to a protected project path
     Then the tool call is denied with the rule reason
 
   Scenario: A live RuleHost rule allows the safe control write

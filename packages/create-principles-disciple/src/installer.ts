@@ -67,7 +67,7 @@ function buildGatewayRefusalResult(
     configYamlPath: getConfigYamlPath(options.workspaceDir),
     templatesCount: 0,
     components: { plugin: 'skipped', cli: 'skipped', console: 'skipped' },
-    verification: { features: 'skipped', storyA: 'skipped' },
+    verification: { features: 'skipped', runtimeChain: 'skipped' },
     enabledChannels: options.channels,
     nextAction: detail.nextAction,
     reason: detail.reason,
@@ -131,7 +131,7 @@ export async function install(
         configYamlPath: getConfigYamlPath(options.workspaceDir),
         templatesCount: 0,
         components: { plugin: 'skipped', cli: 'skipped', console: 'skipped' },
-        verification: { features: 'skipped', storyA: 'skipped' },
+        verification: { features: 'skipped', runtimeChain: 'skipped' },
         enabledChannels: options.channels,
         nextAction: preflightError.nextAction,
         reason: preflightError.reason,
@@ -150,7 +150,7 @@ export async function install(
         configYamlPath: getConfigYamlPath(options.workspaceDir),
         templatesCount: 0,
         components: { plugin: 'skipped', cli: 'skipped', console: 'skipped' },
-        verification: { features: 'skipped', storyA: 'skipped' },
+        verification: { features: 'skipped', runtimeChain: 'skipped' },
         enabledChannels: options.channels,
         nextAction: 'The package is incomplete — reinstall it: npm cache clear --force && npx create-principles-disciple@latest. No changes were made.',
         reason: `npm_bundle_incomplete: missing ${missing.join(', ')}`,
@@ -195,7 +195,7 @@ export async function install(
         configYamlPath: getConfigYamlPath(options.workspaceDir),
         templatesCount: 0,
         components: { plugin: 'skipped', cli: 'skipped', console: 'skipped' },
-        verification: { features: 'skipped', storyA: 'skipped' },
+        verification: { features: 'skipped', runtimeChain: 'skipped' },
         enabledChannels: options.channels,
         nextAction: t('next_no_changes_other'),
         reason: `install_failed_before_mutation: ${message}`,
@@ -317,7 +317,7 @@ export async function install(
   let journal: InstallerJournal | null = null;
   let installManifestHosts: string[];
   const components: ComponentStatus = { plugin: 'skipped', cli: 'skipped', console: 'skipped' };
-  const verification: VerificationResult = { features: 'skipped', storyA: 'skipped' };
+  const verification: VerificationResult = { features: 'skipped', runtimeChain: 'skipped' };
   // P0-2 (review 2026-11-02 Major): probe children from earlier port attempts
   // whose exit could not be confirmed. They ride along until the terminal
   // join below — a later verified port never orphans them.

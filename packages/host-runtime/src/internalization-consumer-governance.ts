@@ -24,11 +24,8 @@ import {
   SqliteApprovalQueueStore,
   SqlitePIArtifactStore,
   PrincipleTreeLedgerAdapter,
-  createProductionGateDeps,
   createRepairTask,
   repairSeedErrorMessage,
-  computeFeatureFlagsFromConfig,
-  isFeatureEnabled,
   type PIArtifactSnapshot,
   type RolloutAutoDispatchInput,
   type RolloutAutoDispatchOutcome,
@@ -41,7 +38,6 @@ import {
 // PRI-1293 Phase 3: InternalizationOrchestrator.resolveAuthoritativeCorrelationId
 // 静态只读包装 — 跨包访问唯一血缘权威的授权通道 (core 内部模块不进 barrel)。
 import type { InternalizationOrchestrator } from '@principles/core/runtime';
-import { loadPdConfigForPlugin } from './pd-config.js';
 
 /** Structural logger port — PluginLogger satisfies this without adaptation. */
 export interface ConsumerGovernanceLogger {
@@ -62,13 +58,6 @@ function normalizeDecision(decision: ActivationDecision): RolloutAutoDispatchOut
   // refused / would_* 家族
   const reason = 'reason' in decision && typeof decision.reason === 'string' ? decision.reason : decision.decision;
   return { decision: decision.decision, reason };
-}
-
-function makeFlagProbe(workspaceDir: string): (flagId: string) => boolean {
-  const configResult = loadPdConfigForPlugin(workspaceDir);
-  if (!configResult.ok) return () => false;
-  const flags = computeFeatureFlagsFromConfig(configResult.effective);
-  return (flagId: string) => isFeatureEnabled(flags, flagId);
 }
 
 
@@ -101,8 +90,6 @@ export async function dispatchRolloutActivation(
     };
     const activationStateStore = new SqliteActivationStateStore(connection);
     const approvalQueueStore = new SqliteApprovalQueueStore(connection);
-
-    const flagProbe = makeFlagProbe(workspaceDir);
 
     // I3 upgrade (Owner review of PR #1856, P1): the production dispatch path
     // verifies ledger membership BEFORE the approval record and the activation
@@ -138,12 +125,7 @@ export async function dispatchRolloutActivation(
           // PRI-634-F: toolSemantics (host-declared) + the workspace root flow
           // into the activation writer — reliability validation + replay with
           // production-identical path normalization.
-          new RuleHostWriter({
-            gateDeps: createProductionGateDeps(options.toolSemantics ? { toolSemantics: options.toolSemantics } : {}),
-            featureFlagProbe: flagProbe,
-            ...(options.toolSemantics ? { toolSemantics: options.toolSemantics } : {}),
-            projectDir: workspaceDir,
-          }),
+          new RuleHostWriter(),
           new DeferArchiveWriter(),
         ],
         approvalQueueStore,
@@ -223,3 +205,4 @@ export function createRolloutGovernanceDeps(
     },
   };
 }
+

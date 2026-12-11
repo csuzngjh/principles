@@ -2,7 +2,7 @@
  * PRI-494 — Full-hook performance budget with ERR-088 execution proof
  *
  * PURPOSE: Verify that the complete PRODUCTION before_tool_call path
- * (real SQLite activation read → RuleContext v2 assembly → VM evaluate →
+ * (real SQLite activation read → RuleContext v2 assembly → in-process RulePolicy evaluation →
  * shared gate decision → shared-result handler) meets the perf budget:
  *   - p95 < 500ms
  *   - p99 < 1000ms
@@ -17,7 +17,7 @@
  * actually executed by asserting a UNIQUE block marker (`PERF_BUDGET_BLOCK`)
  * appears in the block reason. A test that only checked timing could pass
  * even if the rule was silently skipped (cache stale, flag off, action
- * mismatch). The unique marker guarantees the rule loaded + compiled +
+ * mismatch). The unique marker guarantees the rule loaded +
  * evaluated + returned a block decision.
  *
  * Test path (matches production wiring):
@@ -25,7 +25,7 @@
  *     → createProductionRuleHostGate
  *       → buildRuleContextIfEnabled (production v2 provider)
  *       → pi_artifacts + activation LEFT JOIN (real SQLite read)
- *       → evaluateBatch (real node:vm child process compile + evaluate)
+ *       → in-process RulePolicy evaluation
  *     → handleSharedRuleHostResult
  *
  * Spec: PRI-494 acceptance criteria
@@ -37,11 +37,12 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
-import { SqliteActivationStateStore, SqliteConnection } from '@principles/core/runtime';
+import { SqliteConnection } from '@principles/core/runtime';
 import { buildRuleContextIfEnabled, handleSharedRuleHostResult } from '../../src/hooks/gate.js';
 import { createOpenClawHostRuntime } from '../../src/host-runtime/openclaw-host-runtime.js';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { primeOpenclawTestDatabases } from '../test-utils.js';
+import { seedRulePolicy } from '../helpers/rule-policy-fixture.js';
 
 // ── Mocks (non-DB services only, matching rule-context-v2.perf.test.ts) ────
 
@@ -110,54 +111,14 @@ function teardownTempWorkspace(): void {
   try { fs.rmSync(tempWorkspaceDir, { recursive: true, force: true }); } catch { /* Windows */ }
 }
 
-function insertPerfRuleArtifact(connection: SqliteConnection): void {
-  const db = connection.getDb();
-  const now = new Date().toISOString();
-  // RuleCode blocks writes to /etc/passwd with a UNIQUE marker.
-  // The marker is the ERR-088 execution proof: if the rule executes,
-  // blockReason contains BLOCK_MARKER; if it doesn't, blockReason is
-  // missing or contains a different string.
-  const implCode = `
-function evaluate(input, helpers) {
-  var p = input.action.normalizedPath || '';
-  if (p === '/etc/passwd') {
-    return { decision: 'block', matched: true, reason: '${BLOCK_MARKER}' };
-  }
-  return { decision: 'allow', matched: false, reason: 'not matched' };
-}
-var meta = { name: 'perf-budget', version: '1', ruleId: '${RULE_ID}', coversCondition: 'all' };
-`;
-  const contentJson = {
+async function seedPerfPolicy(connection: SqliteConnection): Promise<void> {
+  await seedRulePolicy(connection, {
+    artifactId: ARTIFACT_ID,
+    activationId: ACTIVATION_ID,
     principleId: 'P_PERF_BUDGET',
     ruleId: RULE_ID,
-    requiresContextVersion: 2,
-    implementationCode: implCode,
-    goldenTrace: { traceId: 'trace-perf', cases: [], createdAt: now, version: 1 },
-    ruleHostGateDecision: 'accepted_shadow',
-    affectedTools: ['write'],
-    painReasonSummary: 'perf budget test',
-  };
-  db.prepare(`
-    INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    ARTIFACT_ID, 'rule', `task-${ARTIFACT_ID}`, 'P_PERF_BUDGET', RULE_ID,
-    '[]', 'validated', JSON.stringify(contentJson), now, now,
-  );
-}
-
-async function insertPerfActivation(connection: SqliteConnection): Promise<void> {
-  const store = new SqliteActivationStateStore(connection);
-  const now = new Date().toISOString();
-  await store.recordActivation({
-    activationId: ACTIVATION_ID,
-    idempotencyKey: `${ARTIFACT_ID}::code_tool_hook`,
-    artifactId: ARTIFACT_ID,
-    channel: 'code_tool_hook',
-    action: 'code_tool_hook_live_activate',
-    targetRef: `impl://${RULE_ID}`,
-    activatedAt: now,
-    deactivatedAt: null,
+    label: BLOCK_MARKER,
+    trigger: { anyUnder: { fact: 'action.targets' }, prefixes: ['protected/'] },
   });
 }
 
@@ -187,13 +148,12 @@ afterEach(() => {
 describe('PRI-494 — Full-hook perf budget with ERR-088 execution proof', () => {
   it('production before_tool_call steady-state meets p95<500ms p99<1000ms AND rule actually blocks (ERR-088)', async () => {
     const connection = new SqliteConnection(tempWorkspaceDir);
-    insertPerfRuleArtifact(connection);
-    await insertPerfActivation(connection);
+    await seedPerfPolicy(connection);
     connection.close();
 
     const event = {
       toolName: 'write',
-      params: { file_path: '/etc/passwd', content: 'x' },
+      params: { file_path: path.join(tempWorkspaceDir, 'protected', 'passwd'), content: 'x' },
     };
     const hookContext = {
       workspaceDir: tempWorkspaceDir,
@@ -227,7 +187,7 @@ describe('PRI-494 — Full-hook perf budget with ERR-088 execution proof', () =>
     expect(proofResult?.blockReason).toContain(BLOCK_MARKER);
 
     // Warm up: the first call also pays lazy workspace/service initialisation
-    // (config load, trajectory schema, VM subprocess start). Steady-state
+    // (config load, trajectory schema, service initialization). Steady-state
     // measurements below exclude that one-time cost.
     await runtime.dispatchBeforeToolCall(event, hookContext);
 
