@@ -101,9 +101,7 @@ function isNonEmptyString(value: unknown): boolean {
 
 /**
  * Validate a single GoldenTraceCaseInput structurally.
- * Mirrors the structural invariants of `validateGoldenTraceCase` in
- * golden-trace.ts and `validateGoldenTraceCasesInput` in artificer-output.ts,
- * but operates on a single case (not an array) and enforces `expectedKind`.
+ * Validates one behavior-example case structurally and enforces `expectedKind`.
  */
 function validateSingleCase(
   value: unknown,

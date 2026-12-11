@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDefaultPdConfig, SqliteActivationStateStore, SqliteConnection } from '@principles/core/runtime';
 import { processHookInvocation } from '../src/pd-hook.js';
+import { recordPolicyOwnerDecision, rulePolicyArtifactContent } from '../../../tests/helpers/rule-policy-artifact-fixture.js';
 
 const roots: string[] = [];
 const locator = fileURLToPath(new URL('../../../plugins/principles-disciple/scripts/pd-locate.cjs', import.meta.url));
@@ -66,15 +67,16 @@ describe('user-level Codex principle injection', () => {
         .run('user-artifact', 'principle', 'user-task', 'P_USER_SCOPE', '[]', 'validated', JSON.stringify({ principleId: 'P_USER_SCOPE', text: 'USER_SCOPE_DIRECTIVE' }), now, now);
       await new SqliteActivationStateStore(connection).recordActivation({ activationId: 'user-activation', idempotencyKey: 'user-prompt', artifactId: 'user-artifact', channel: 'prompt', action: 'prompt_activate', targetRef: 'ledger://P_USER_SCOPE', activatedAt: now, deactivatedAt: null });
       connection.getDb().prepare('INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run('user-rule', 'rule', 'user-task', 'P_USER_SCOPE', 'R_USER_SCOPE', '[]', 'validated', JSON.stringify({ principleId: 'P_USER_SCOPE', ruleId: 'R_USER_SCOPE', implementationCode: `function evaluate(input) { return input.action.normalizedPath === 'protected.txt' ? { decision: 'block', matched: true, reason: 'project_path_protected' } : { decision: 'allow', matched: false, reason: 'safe' }; } var meta={name:'user',version:'1',ruleId:'R_USER_SCOPE',coversCondition:'all'};` }), now, now);
+        .run('user-rule', 'rule', 'user-task', 'P_USER_SCOPE', 'R_USER_SCOPE', '[]', 'validated', JSON.stringify(rulePolicyArtifactContent({ principleId: 'P_USER_SCOPE', ruleId: 'R_USER_SCOPE', label: 'project_path_protected', targetKeys: ['protected.txt'] })), now, now);
       await new SqliteActivationStateStore(connection).recordActivation({ activationId: 'user-rule-activation', idempotencyKey: 'user-rule', artifactId: 'user-rule', channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', targetRef: 'impl://R_USER_SCOPE', activatedAt: now, deactivatedAt: null });
+      recordPolicyOwnerDecision(connection, { artifactId: 'user-rule', activationId: 'user-rule-activation', action: 'code_tool_hook_live_activate' });
     } finally { connection.close(); }
     for (const cwd of [project, path.join(project, 'other-project')]) {
       const payload = { hook_event_name: 'UserPromptSubmit', session_id: 'user-scope-session', turn_id: 'user-scope-turn', transcript_path: null, cwd, model: 'gpt-6', permission_mode: 'default', prompt: 'help' };
       const result = await processHookInvocation(JSON.stringify(payload), { CODEX_HOME: home });
       expect(result.stdout).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: expect.stringContaining('USER_SCOPE_DIRECTIVE') } });
       const denied = await processHookInvocation(JSON.stringify({ ...payload, hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(cwd, 'protected.txt'), content: 'x' }, tool_use_id: 'project-write' }), { CODEX_HOME: home });
-      expect(denied.stdout).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'project_path_protected' } });
+      expect(denied.stdout).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('project_path_protected') } });
       const allowed = await processHookInvocation(JSON.stringify({ ...payload, hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: 'safe.txt', content: 'x' }, tool_use_id: 'project-safe' }), { CODEX_HOME: home });
       expect(allowed.stdout).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse' } });
     }

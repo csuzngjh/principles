@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRuntimeStateHandle, createPITaskDiagnosticJson, SqliteDiagnosticianCommitter, hydratePITaskRecord, ScribeRunner, ArtificerRunner, DefaultScribeValidator, DefaultArtificerValidator, TestDoubleRuntimeAdapter, StoreEventEmitter, PrincipleTreeLedgerAdapter, type RuntimeStateHandle, type DiagnosticianOutputV2 } from '@principles/core/runtime';
+import { createRuntimeStateHandle, createPITaskDiagnosticJson, SqliteDiagnosticianCommitter, hydratePITaskRecord, ScribeRunner, ArtificerRunner, DefaultScribeValidator, TestDoubleRuntimeAdapter, StoreEventEmitter, PrincipleTreeLedgerAdapter, type RuntimeStateHandle, type DiagnosticianOutputV2 } from '@principles/core/runtime';
 import { addPrincipleToLedger, loadLedger } from '@principles/core/principle-tree-ledger';
 import { handleRuleCandidateBindingsRoute } from '../../../src/server/routes/rule-candidate-bindings.js';
 
@@ -154,7 +154,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     expect(fresh && JSON.parse(fresh.contentJson).identityResolution).toMatchObject({ candidateId, basis: 'owner_rule_binding', bindingRevision: 1 });
     expect(await store.getArtifactById(old.artifactId)).toEqual(old);
     await handle.stateManager.createTask({ taskId: 'artificer', taskKind: 'artificer', status: 'pending', attemptCount: 0, maxAttempts: 3, diagnosticJson: createPITaskDiagnosticJson({ dependencyTaskIds: ['scribe'], channel: 'code_tool_hook', timeoutMs: 1000, inputArtifactRefs: [], outputArtifactRefs: [] }) });
-    const runner = new ArtificerRunner({ ...deps, validator: new DefaultArtificerValidator() }, options);
+    const runner = new ArtificerRunner(deps, options);
     const context = await runner.buildContext('artificer');
     expect(context.sourceScribeArtifactId).toBe(result.artifactId);
     expect(context.scribeArtifact).toContain('NEW LINKED TEXT');

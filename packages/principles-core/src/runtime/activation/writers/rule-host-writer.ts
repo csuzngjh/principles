@@ -63,14 +63,17 @@ function parseContentJson(contentJson: string): Record<string, unknown> | null {
   }
 }
 
+function objectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function hasImplementationCode(parsed: Record<string, unknown>): boolean {
   return typeof parsed.implementationCode === 'string' && parsed.implementationCode.trim().length > 0;
 }
 
 function assessRiskLevel(parsed: Record<string, unknown>): ActivationRiskLevel {
-  const policy = isRulePolicyArtifactContent(parsed) && typeof parsed.rulePolicy === 'object' && parsed.rulePolicy !== null && !Array.isArray(parsed.rulePolicy)
-    ? (parsed.rulePolicy as Record<string, unknown>).appliesTo
-    : parsed.affectedTools;
+  const policyRecord = isRulePolicyArtifactContent(parsed) && objectRecord(parsed.rulePolicy) ? parsed.rulePolicy : null;
+  const policy = policyRecord !== null ? policyRecord.appliesTo : parsed.affectedTools;
   if (!Array.isArray(policy)) {
     return 'high';
   }
@@ -166,13 +169,13 @@ export class RuleHostWriter implements ChannelWriter {
     const painReasonSummary = typeof rawPainReason === 'string'
       ? rawPainReason.trim()
       : '';
-    const policyAppliesTo = parsed !== null && isRulePolicyArtifactContent(parsed) && typeof parsed.rulePolicy === 'object' && parsed.rulePolicy !== null && !Array.isArray(parsed.rulePolicy)
-      ? (parsed.rulePolicy as Record<string, unknown>).appliesTo
-      : undefined;
+    const policyRecord = parsed !== null && isRulePolicyArtifactContent(parsed) && objectRecord(parsed.rulePolicy) ? parsed.rulePolicy : null;
+    const policyAppliesTo = policyRecord?.appliesTo;
+    const legacyAffectedTools = parsed?.affectedTools;
     const affectedTools = Array.isArray(policyAppliesTo)
       ? policyAppliesTo.filter((t): t is string => typeof t === 'string')
-      : Array.isArray(parsed?.affectedTools)
-        ? (parsed.affectedTools as unknown[]).filter((t): t is string => typeof t === 'string')
+      : Array.isArray(legacyAffectedTools)
+        ? legacyAffectedTools.filter((t): t is string => typeof t === 'string')
         : [];
     const evidenceRefs = parsed ? extractEvidenceRefs(parsed) : null;
 

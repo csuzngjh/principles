@@ -46,8 +46,7 @@ const MAX_ACTIVE_RULES = 32;
  * PRI-1187 (Owner decision 2026-11-12): rules are NEVER filtered by
  * `affectedTools`. Over-blocking (a write-only rule also observing exec) is
  * accepted noise; under-blocking is not. `affectedTools` is the DECLARED
- * SCOPE used by activation (`validateRuleReliability`: golden-trace tool
- * families must be a subset of the declared families) and by approval/audit
+ * SCOPE used by activation/admission validation and by approval/audit
  * surfaces — it is NOT an execution bound.
  *
  * DO NOT re-add a runtime filter here. Three review rounds each found a way to

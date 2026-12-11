@@ -2,18 +2,19 @@
 /**
  * verify-pinned-runtime-capability.cjs — installed runtime cohort capability probe.
  *
- * Verifies behavior of the installed packages: Owner emergency control,
- * Codex RuleContextV2 suspension, and DesignGate fact validation.
+ * Verifies behavior of the installed packages: declarative RulePolicy
+ * enforcement, Owner emergency control, host fact-context degradation, and
+ * DesignGate fact validation.
  *
  * It runs against INSTALLED package bytes only — never monorepo source — by
  * resolving @principles/* from --runtime-dir/node_modules (the same layout
  * $pd-control setup produces). Scenarios:
  *
- *   S1 baseline            live eligible RuleCode enforces (deny)
+ *   S1 baseline            live eligible RulePolicy enforces (deny)
  *   S2 global pause        global_rulecode_pauses.status='paused' → allow + structured reason
  *   S3 safety isolation    activation_control_states.enforcement='safety_isolated' → allow + reason
  *   S5 control released    enforcement resumes (deny)
- *   S6 Codex V2            unavailable context suspends a V2 rule
+ *   S6 fact context        unavailable host facts degrade a fact-dependent policy without enforcing it
  *   S7 DesignGate fact     valid fact accepted; mismatched task binding rejected
  *   S8 DesignGate decision actionable not_approved fact is honored without history
  *
@@ -193,11 +194,13 @@ async function verifyPinnedRuntimeCapability(options = {}) {
   let SqliteConnection;
   let createProductionRuleHostGate;
   let validateRuleContextV2;
+  let computeArtifactDigest;
+  let mapPiArtifactRow;
   let coreRuntimeSubpath;
   const importErrors = [];
   try {
     const coreRuntime = requireFromRuntime('@principles/core/runtime');
-    ({ SqliteConnection, validateRuleContextV2 } = coreRuntime);
+    ({ SqliteConnection, validateRuleContextV2, computeArtifactDigest, mapPiArtifactRow } = coreRuntime);
     coreRuntimeSubpath = '@principles/core/runtime';
   } catch (error) {
     importErrors.push('@principles/core/runtime: ' + String(error && error.message).slice(0, 120));
@@ -210,8 +213,9 @@ async function verifyPinnedRuntimeCapability(options = {}) {
   if (!coreRuntimeSubpath || typeof createProductionRuleHostGate !== 'function') {
     fail('probe_import_failed:' + importErrors.join(' | '), 'verify the installed runtime layout matches $pd-control setup output');
   }
-  if (typeof createProductionRuleHostGate !== 'function' || typeof validateRuleContextV2 !== 'function') {
-    fail('probe_capability_not_exported', 'installed packages omit the production gate or RuleContextV2 validator required by this behavior probe');
+  if (typeof createProductionRuleHostGate !== 'function' || typeof validateRuleContextV2 !== 'function'
+      || typeof computeArtifactDigest !== 'function' || typeof mapPiArtifactRow !== 'function') {
+    fail('probe_capability_not_exported', 'installed packages omit the production gate, RuleContextV2 validator, or artifact digest helpers required by this behavior probe');
   }
 
   const workspaceDir = options.workspace || fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pin-probe-ws-'));
@@ -233,24 +237,84 @@ async function verifyPinnedRuntimeCapability(options = {}) {
   // deliberately not exercised here: this probe verifies the GATE's honoring
   // of control states, not the store's writing of them.
   const now = () => new Date().toISOString();
-  function activate(contentCode, options = {}) {
-    const contentJson = JSON.stringify({
-      implementationCode: contentCode, ruleId: 'R_PIN_PROBE', principleId: 'P_PIN_PROBE',
-      ...(options.requiresContextVersion === 2 ? { requiresContextVersion: 2 } : {}),
-      ...(options.ruleHostInputContract ? { ruleHostInputContract: options.ruleHostInputContract } : {}),
-    });
-    db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)`)
-      .run('art-pin-probe', 'rule', 'task-pin-probe', '[]', 'valid', contentJson, now(), now());
+  const BLOCK_ENFORCEMENT = { start: 'block', escalateAfterReminders: null, waiverQuota: 1 };
+  const protectedKey = 'protected-pin.txt';
+  const protectedPath = () => path.join(workspaceDir, protectedKey);
+  function policyTest(id, origin, targets, expectation, extraFacts) {
+    return {
+      id, origin, description: id,
+      facts: { 'action.targets': targets, ...(extraFacts || {}) },
+      expect: expectation,
+    };
+  }
+  function policyContent(input) {
+    const factDependent = input.factDependent === true;
+    const historyDependent = input.historyDependent === true;
+    const pathTrigger = { anyUnder: { fact: 'action.targets' }, prefixes: [protectedKey] };
+    const trigger = factDependent
+      ? { and: [pathTrigger, { cmp: '==', left: { fact: 'designGate.resolution' }, right: { const: 'not_approved' } }] }
+      : historyDependent
+        ? { and: [pathTrigger, { cmp: '>=', left: { countHistory: {} }, right: { const: 1 } }] }
+        : pathTrigger;
+    const historyRow = { kind: 'write', tool: 'edit', outcome: 'success', commandClasses: [], targets: ['safe.txt'] };
+    const positiveFacts = factDependent ? { 'designGate.resolution': 'not_approved' } : (historyDependent ? { history: [historyRow] } : {});
+    const negativeFacts = factDependent ? { 'designGate.resolution': 'approved' } : (historyDependent ? { history: [] } : {});
+    return {
+      ruleId: 'R_PIN_PROBE', ruleLineageId: 'lineage-pin-probe',
+      rulePolicy: {
+        version: 2,
+        principleId: 'P_PIN_PROBE',
+        appliesTo: ['write'],
+        trigger,
+        obligation: {
+          label: input.label,
+          acts: ['verify'], customChecks: [], freshAfter: 'session',
+          scope: { enforce: false }, requireEvidenceCrossCheck: false,
+        },
+        suggestedEnforcement: BLOCK_ENFORCEMENT,
+        extraExemptPrefixes: [],
+        messages: { why: 'Pinned-runtime capability probe fixture.' },
+        tests: [
+          policyTest('source-case', 'source', [protectedKey], 'trigger', positiveFacts),
+          policyTest('positive-one', 'positive', [protectedKey], 'trigger', positiveFacts),
+          policyTest('positive-two', 'positive', [protectedKey], 'trigger', positiveFacts),
+          policyTest('negative-one', 'negative', [], 'no_trigger', negativeFacts),
+          policyTest('negative-two', 'negative', ['safe.txt'], 'no_trigger', negativeFacts),
+        ],
+      },
+      factCatalogVersion: 1,
+      actRegistryVersion: 1,
+    };
+  }
+  function insertOwnerDecision(artifactId, activationId) {
+    const row = db.prepare(`SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at FROM pi_artifacts WHERE artifact_id = ?`).get(artifactId);
+    const digest = computeArtifactDigest(mapPiArtifactRow(row));
+    db.prepare(`INSERT INTO activation_decisions (
+      decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
+      decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, decided_at
+    ) VALUES (?, 'activation', ?, ?, ?, ?, ?, 'configured_owner', 'owner-probe', 'console_token', 'cred-probe', 'pin_probe_fixture', ?)`)
+      .run(`dec-${activationId}`, activationId, artifactId, digest, JSON.stringify(BLOCK_ENFORCEMENT), 'promote_live', now());
+  }
+  let probeSequence = 0;
+  let currentActivationId = 'act-pin-probe';
+  function activate(options = {}) {
+    probeSequence += 1;
+    const artifactId = `art-pin-probe-${probeSequence}`;
+    const activationId = `act-pin-probe-${probeSequence}`;
+    currentActivationId = activationId;
+    const contentJson = JSON.stringify(policyContent(options));
+    db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      .run(artifactId, 'rule', `task-pin-probe-${probeSequence}`, 'P_PIN_PROBE', 'R_PIN_PROBE', '[]', 'valid', contentJson, now(), now());
     db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at) VALUES (?,?,?,?,?,?,?)`)
-      .run('act-pin-probe', 'idem-pin-probe', 'art-pin-probe', 'code_tool_hook', 'code_tool_hook_live_activate', '/etc/passwd', now());
+      .run(activationId, `idem-${activationId}`, artifactId, 'code_tool_hook', 'code_tool_hook_live_activate', 'impl://R_PIN_PROBE', now());
+    insertOwnerDecision(artifactId, activationId);
     db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES (?,?,?,?)`)
-      .run('act-pin-probe', 'eligible', 1, now());
+      .run(activationId, 'eligible', 1, now());
   }
   function resetFixture() {
     db.prepare(`DELETE FROM activation_control_states`).run();
     db.prepare(`DELETE FROM global_rulecode_pauses`).run();
     db.prepare(`DELETE FROM activations`).run();
-    db.prepare(`DELETE FROM pi_artifacts`).run();
   }
   function setPause(status) {
     db.prepare(`DELETE FROM global_rulecode_pauses`).run();
@@ -260,32 +324,15 @@ async function verifyPinnedRuntimeCapability(options = {}) {
     }
   }
   function setEnforcement(value) {
-    db.prepare(`UPDATE activation_control_states SET enforcement = ?, updated_at = ? WHERE activation_id = 'act-pin-probe'`).run(value, now());
+    db.prepare(`UPDATE activation_control_states SET enforcement = ?, updated_at = ? WHERE activation_id = ?`).run(value, now(), currentActivationId);
   }
 
-  const RULE_BLOCK = `function evaluate(input, helpers) {
-  var p = input.action.paramsSummary;
-  if (p && p.filePath === '/etc/passwd') {
-    return { decision: 'block', matched: true, reason: 'system path blocked' };
-  }
-  return { decision: 'allow', matched: false, reason: 'safe path' };
-}`;
-  const RULE_V2_BLOCK = `function evaluate(input, helpers) {
-  return { decision: 'block', matched: true, reason: 'V2_CONTEXT_REQUIRED' };
-}`;
-  const RULE_DESIGN_GATE_BLOCK = `function evaluate(input, helpers) {
-  var fact = input.context && input.context.facts && input.context.facts.designGate;
-  if (fact && fact.resolution === 'not_approved' && fact.taskRef === 'task-probe') {
-    return { decision: 'block', matched: true, reason: 'DESIGN_GATE_NOT_APPROVED' };
-  }
-  return { decision: 'allow', matched: false, reason: 'DESIGN_GATE_NOT_MATCHED' };
-}`;
-
-  const gate = createProductionRuleHostGate();
+  const gate = createProductionRuleHostGate({ hostKind: 'codex' });
+  let dispatchSequence = 0;
   const dispatch = () => gate({
     source: 'before_tool_call',
-    context: { workspaceDir, sessionId: 'pin-probe', toolName: 'edit' },
-    rawPayload: { toolInput: { toolName: 'edit', params: { filePath: '/etc/passwd', content: 'x' } } },
+    context: { workspaceDir, sessionId: 'pin-probe', toolName: 'edit', toolCallId: `pin-probe-call-${++dispatchSequence}` },
+    rawPayload: { toolInput: { toolName: 'edit', params: { file_path: protectedPath(), content: 'x' } } },
   });
   const summarize = (r) => ({
     decision: r && r.decision,
@@ -295,33 +342,33 @@ async function verifyPinnedRuntimeCapability(options = {}) {
   const scenarios = [
     {
       name: 'S1 baseline live rule enforces',
-      setup: () => activate(RULE_BLOCK),
+      setup: () => activate({ label: 'PIN_PROBE_BLOCK' }),
       expect: (s) => s.decision === 'deny',
       nextAction: 'inspect the installed gate evaluation path',
     },
     {
       name: 'S2 Owner global pause is honored',
-      setup: () => { activate(RULE_BLOCK); setPause('paused'); },
+      setup: () => { activate({ label: 'PIN_PROBE_BLOCK' }); setPause('paused'); },
       expect: (s) => s.decision === 'allow' && s.warnings.some((w) => w.startsWith('global_rulecode_pause_active')),
       nextAction: 'the installed host-runtime ignores global_rulecode_pauses — select a published package version that passes this behavior probe',
     },
     {
       name: 'S3 safety isolation is honored',
-      setup: () => { activate(RULE_BLOCK); setEnforcement('safety_isolated'); },
+      setup: () => { activate({ label: 'PIN_PROBE_BLOCK' }); setEnforcement('safety_isolated'); },
       expect: (s) => s.decision === 'allow' && s.warnings.some((w) => w.startsWith('activation_safety_isolated')),
       nextAction: 'the installed host-runtime ignores activation_control_states — select a published package version that passes this behavior probe',
     },
     {
       name: 'S5 enforcement resumes after control release',
-      setup: () => activate(RULE_BLOCK),
+      setup: () => activate({ label: 'PIN_PROBE_BLOCK' }),
       expect: (s) => s.decision === 'deny',
       nextAction: 'inspect the installed gate evaluation path',
     },
     {
-      name: 'S6 Codex V2 rule suspends when context is unavailable',
-      setup: () => activate(RULE_V2_BLOCK, { requiresContextVersion: 2 }),
-      expect: (s) => s.decision === 'allow' && s.warnings.some((w) => w.startsWith('rule_context_v2_unavailable')),
-      nextAction: 'the installed host-runtime must suspend a V2 rule when its RuleContextV2 provider is unavailable',
+      name: 'S6 fact-dependent policy degrades when host facts are unavailable',
+      setup: () => activate({ label: 'PIN_PROBE_CONTEXT', historyDependent: true }),
+      expect: (s) => s.decision === 'allow' && s.warnings.some((w) => w.startsWith('policy_fact_unavailable')),
+      nextAction: 'the installed host-runtime must degrade, never context-blind enforce, a RulePolicy whose required host facts are unavailable',
     },
   ];
 
@@ -363,23 +410,23 @@ async function verifyPinnedRuntimeCapability(options = {}) {
   let badFactGateOutcome;
   try {
     resetFixture();
-    activate(RULE_V2_BLOCK, { requiresContextVersion: 2 });
-    badFactGateOutcome = summarize(await createProductionRuleHostGate({ ruleContextProvider: () => badDesignGateContext })({
+    activate({ label: 'PIN_PROBE_CONTEXT', factDependent: true });
+    badFactGateOutcome = summarize(await createProductionRuleHostGate({ hostKind: 'codex', ruleContextProvider: () => badDesignGateContext })({
       source: 'before_tool_call',
-      context: { workspaceDir, sessionId: 'pin-probe', toolName: 'edit' },
-      rawPayload: { toolInput: { toolName: 'edit', params: { filePath: '/etc/passwd', content: 'x' } } },
+      context: { workspaceDir, sessionId: 'pin-probe', toolName: 'edit', toolCallId: `pin-probe-call-${++dispatchSequence}` },
+      rawPayload: { toolInput: { toolName: 'edit', params: { file_path: protectedPath(), content: 'x' } } },
     }));
   } catch (error) {
     badFactGateOutcome = { decision: 'probe_threw', warnings: [String(error && error.message).slice(0, 200)] };
   }
   const designGateResult = {
-    name: 'S7 DesignGate fact binding is validated and an unbound fact cannot execute a V2 rule',
+    name: 'S7 DesignGate fact binding is validated and an unbound fact cannot reach policy evaluation',
     pass: validFact.valid === true && badFact.valid === false
       && badFact.errors.some((error) => error.includes('designGate'))
       && badFactGateOutcome.decision === 'allow'
       && badFactGateOutcome.warnings.some((warning) => warning.startsWith('rule_context_invalid:')),
     outcome: { validFact, badFact, gate: badFactGateOutcome },
-    nextActionOnFail: 'install core/host-runtime versions that validate DesignGateFact bindings and reject unbound facts before RuleCode evaluation',
+    nextActionOnFail: 'install core/host-runtime versions that validate DesignGateFact bindings and reject unbound facts before RulePolicy evaluation',
   };
   results.push(designGateResult);
   if (!designGateResult.pass) failures++;
@@ -387,14 +434,11 @@ async function verifyPinnedRuntimeCapability(options = {}) {
   let actionableDesignGateOutcome;
   try {
     resetFixture();
-    activate(RULE_DESIGN_GATE_BLOCK, {
-      requiresContextVersion: 2,
-      ruleHostInputContract: { version: 1, contextVersion: 2, requiredFactKinds: ['design_approval'] },
-    });
-    const result = await createProductionRuleHostGate({ ruleContextProvider: () => validDesignGateContext })({
+    activate({ label: 'PIN_PROBE_DESIGN_GATE', factDependent: true });
+    const result = await createProductionRuleHostGate({ hostKind: 'codex', ruleContextProvider: () => validDesignGateContext })({
       source: 'before_tool_call',
-      context: { workspaceDir, sessionId: 'pin-probe', toolName: 'edit' },
-      rawPayload: { toolInput: { toolName: 'edit', params: { filePath: '/etc/passwd', content: 'x' } } },
+      context: { workspaceDir, sessionId: 'pin-probe', toolName: 'edit', toolCallId: `pin-probe-call-${++dispatchSequence}` },
+      rawPayload: { toolInput: { toolName: 'edit', params: { file_path: protectedPath(), content: 'x' } } },
     });
     actionableDesignGateOutcome = {
       decision: result.decision,
@@ -424,7 +468,7 @@ async function verifyPinnedRuntimeCapability(options = {}) {
     // retries, that fact must be visible on the success path too.
     ...(installEvidence ? { installEvidence } : {}),
     result: failures === 0
-      ? 'installed runtime satisfies Owner-control, Codex V2, and DesignGate capability contracts'
+      ? 'installed runtime satisfies RulePolicy, Owner-control, fact-context, and DesignGate capability contracts'
       : failures + ' scenario(s) FAILED — installed packages do not satisfy the pinned capability contract',
   };
   return payload;

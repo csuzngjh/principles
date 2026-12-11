@@ -7,7 +7,7 @@ import { StoreEventEmitter, type TelemetryEvent } from '@principles/core/runtime
  * telemetry (host-neutral; PRI-624 Slice C final integration).
  *
  * 背景：`StoreEventEmitter`（进程内单例）生产装配零订阅者、零持久化 ——
- * `evaluator_adversarial_replay_skipped` 等关键事件发射即丢，事故（如
+ * 关键 runner 事件发射即丢，事故（如
  * 48371236 链）无法从日志取证。
  *
  * 为什么不是「给全局 storeEmitter 挂落盘订阅者」：singleton 的 telemetry
@@ -19,9 +19,7 @@ import { StoreEventEmitter, type TelemetryEvent } from '@principles/core/runtime
  * 持久化策略：**allowlist**，只落盘 critical events（与 telemetry-event
  * schema 枚举同源），不做全量 telemetry 无差别写盘（日志量 + 隐私审计面
  * 无谓扩大）：
- *   - evaluator_adversarial_replay_skipped
- *   - evaluator_adversarial_replay
- *   - evaluator_rule_assembled
+ *   - evaluator_prompt_code_artifact_ignored
  *   - evaluator_rule_assembly_failed
  *   - artificer_blocked_on_owner_evidence（PRI-982 / SPEC-PD-IAER-001
  *     FR-04：consumer evidence preflight 把任务原子转入 needs_human_review
@@ -53,9 +51,7 @@ import { StoreEventEmitter, type TelemetryEvent } from '@principles/core/runtime
  * SystemLogger，Service-Host 派生的 workspace worker 是自己的事件口）。
  */
 const CRITICAL_EVENT_ALLOWLIST: ReadonlySet<string> = new Set([
-  'evaluator_adversarial_replay_skipped',
-  'evaluator_adversarial_replay',
-  'evaluator_rule_assembled',
+  'evaluator_prompt_code_artifact_ignored',
   'evaluator_rule_assembly_failed',
   // PRI-982 (SPEC-PD-IAER-001 FR-04): Owner-recovery evidence for a task the
   // consumer evidence preflight just blocked into needs_human_review — stable

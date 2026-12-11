@@ -16,6 +16,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
 import { seedPainFlow } from './e2e-seed-pain-flow.js';
+import { rulePolicyArtifactContent, recordPolicyOwnerDecision } from '../../../tests/helpers/rule-policy-artifact-fixture.js';
 
 const workspaceDir = process.argv[2];
 const ownerIdentityEnabled = process.env.PD_CONSOLE_E2E_OWNER_IDENTITY === '1';
@@ -82,6 +83,8 @@ const HOOK_CANDIDATE_ID = 'e2e00000-0000-4000-8000-000000000104';
 const RESOLVED_CANDIDATE_ID = 'e2e00000-0000-4000-8000-000000000014';
 const BAD_TRACE_DREAMER_TASK_ID = `dreamer-${BAD_TRACE_CANDIDATE_ID}-code_tool_hook`;
 const BAD_TRACE_DREAMER_ARTIFACT_ID = 'artifact-dreamer-bad-trace';
+const HOOK_DREAMER_TASK_ID = `dreamer-${HOOK_CANDIDATE_ID}-code_tool_hook`;
+const HOOK_DREAMER_ARTIFACT_ID = 'artifact-dreamer-hook-root-cause';
 
 /** Minimal ledger principle entry for a seeded UUID identity. */
 function seededLedgerPrinciple(id: string, text: string, derivedFromPainIds: string[] = ['pain-e2e-1']) {
@@ -197,20 +200,32 @@ insertPiArtifact.run(
   'artifact-experience-1', 'principle', 'task-diag-exp', PRINCIPLE_IDS.experience,
   '[]', 'validated', JSON.stringify({ principleId: PRINCIPLE_IDS.experience, title: '治理体验快照验证原则', text: '治理体验快照验证原则：快照单独成对，保证串行运行确定性。' }), now, now,
 );
+stateDb.prepare(`
+  INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count, diagnostic_json)
+  VALUES (?, 'dreamer', 'succeeded', ?, ?, 1, ?)
+`).run(HOOK_DREAMER_TASK_ID, eightDaysAgo, eightDaysAgo, JSON.stringify({
+  ...JSON.parse(createPITaskDiagnosticJson({
+    dependencyTaskIds: [], channel: 'code_tool_hook', timeoutMs: 30_000,
+    inputArtifactRefs: [], outputArtifactRefs: [{ artifactType: 'principle', ref: HOOK_DREAMER_ARTIFACT_ID }],
+  })),
+  candidateId: HOOK_CANDIDATE_ID,
+}));
 insertPiArtifact.run(
-  'artifact-hook-1', 'principle', 'task-diag-2', PRINCIPLE_IDS.hookRootCause,
-  '[]', 'validated', JSON.stringify({
-    principleId: PRINCIPLE_IDS.hookRootCause,
-    title: '错误后必须分析根因',
-    text: '错误后必须分析根因：先定位根因，再做修复。',
-    // code_tool_hook approvals read their exact body from implementationCode
-    // (approval-review-material.ts). Without it the strict Owner reading can
-    // never approve the fixture.
-    implementationCode: 'function evaluate(input, helpers) { return { decision: "requireApproval", matched: true, reason: "analyze-root-cause" }; }',
-    // The Owner reading's semantic selector (scribe tier) needs the readable
-    // statement to satisfy the human_readable_subject gate.
-    principleDraft: { statement: '错误后必须分析根因：先定位根因，再做修复。' },
-  }), now, now,
+  HOOK_DREAMER_ARTIFACT_ID, 'principle', HOOK_DREAMER_TASK_ID, PRINCIPLE_IDS.hookRootCause,
+  '[]', 'validated', JSON.stringify({ candidateId: HOOK_CANDIDATE_ID, title: '错误后必须分析根因' }), eightDaysAgo, eightDaysAgo,
+);
+insertPiArtifact.run(
+  'artifact-hook-1', 'rule', 'task-diag-2', PRINCIPLE_IDS.hookRootCause,
+  JSON.stringify([HOOK_DREAMER_ARTIFACT_ID]), 'validated', JSON.stringify((() => {
+    const content = rulePolicyArtifactContent({
+      principleId: PRINCIPLE_IDS.hookRootCause,
+      ruleId: 'rule-hook-root-cause',
+      label: 'analyze-root-cause',
+      targetKeys: ['protected-root-cause.txt'],
+    });
+    content['sourceTrace'] = { dreamerArtifactId: HOOK_DREAMER_ARTIFACT_ID };
+    return content;
+  })()), now, now,
 );
 
 // Regression fixture for PR #1079: a rule artifact with an illegal
@@ -317,29 +332,14 @@ insertPiArtifact.run(
   now, now,
 );
 
-const safeRuleCode = 'function evaluate(input) { if (input.action.targetEvidence !== "structured_path") { return { decision: "allow", matched: false, reason: "target attribution unproven" }; } const risky = input.action.toolName === "edit_file" && input.action.normalizedPath === "/etc/passwd"; return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }';
 function ownerReviewRuleContent(ruleId: string, principleId: string = PRINCIPLE_IDS.rulecodeOwner) {
-  return JSON.stringify({
+  return JSON.stringify(rulePolicyArtifactContent({
     principleId,
     ruleId,
-    implementationCode: safeRuleCode,
-    goldenTrace: {
-      traceId: `trace-${ruleId}`,
-      sourcePainId: 'pain-e2e-1',
-      cases: [
-        { caseId: 'negative', kind: 'negative', toolName: 'edit_file', params: { path: '/etc/passwd' }, expectedDecision: 'block' },
-        { caseId: 'positive', kind: 'positive', toolName: 'edit_file', params: { path: '/workspace/safe.ts' }, expectedDecision: 'allow' },
-      ],
-      createdAt: eightDaysAgo,
-      version: 1,
-    },
-    ruleHostGateDecision: 'accepted_shadow',
-    affectedTools: ['edit_file'],
-    requiresContextVersion: 2,
-    evidenceRefs: ['pain:e2e-1'],
-  });
+    label: `owner-review-${ruleId}`,
+    targetKeys: ['protected-owner-review.txt'],
+  }));
 }
-
 insertPiArtifact.run(
   'artifact-rule-owner-shadow', 'rule', 'task-rule-owner-shadow', PRINCIPLE_IDS.rulecodeOwner,
   '["artifact-diag-output-1"]', 'validated', ownerReviewRuleContent('rule-owner-shadow'), now, now,
@@ -363,6 +363,8 @@ insertRuleActivation.run(
   'act-rule-live-e2e', 'idem-rule-live-e2e', 'artifact-rule-owner-live',
   'code_tool_hook_live_activate', 'impl://rule-owner-live', eightDaysAgo, eightDaysAgo,
 );
+recordPolicyOwnerDecision(stateConn, { artifactId: 'artifact-rule-owner-shadow', activationId: 'act-rule-shadow-e2e', action: 'code_tool_hook_shadow_activate' });
+recordPolicyOwnerDecision(stateConn, { artifactId: 'artifact-rule-owner-live', activationId: 'act-rule-live-e2e', action: 'code_tool_hook_live_activate' });
 // SPEC-PD-EXAMINER-001 v0.10.1 §7.2 browser-level negative: a live rulecode
 // activation bound to p-003 makes every Examiner study on p-003 refuse with
 // INTERVENTION_NOT_IDENTIFIABLE at creation time (runtime-sourced evidence).
@@ -374,6 +376,7 @@ insertRuleActivation.run(
   'act-rule-p003', 'idem-rule-p003', 'artifact-rule-p003',
   'code_tool_hook_live_activate', 'impl://rule-p003', eightDaysAgo, eightDaysAgo,
 );
+recordPolicyOwnerDecision(stateConn, { artifactId: 'artifact-rule-p003', activationId: 'act-rule-p003', action: 'code_tool_hook_live_activate' });
 stateDb.prepare(`
   INSERT INTO activation_control_states (activation_id, enforcement, isolation_decision_id, version, updated_at)
   VALUES (?, 'eligible', NULL, 1, ?)
@@ -391,6 +394,7 @@ if (ownerIdentityEnabled) {
     'act-rule-reject-e2e', 'idem-rule-reject-e2e', 'artifact-rule-owner-reject',
     'code_tool_hook_shadow_activate', 'impl://rule-owner-reject', eightDaysAgo, null,
   );
+  recordPolicyOwnerDecision(stateConn, { artifactId: 'artifact-rule-owner-reject', activationId: 'act-rule-reject-e2e', action: 'code_tool_hook_shadow_activate' });
   stateDb.prepare(`
     INSERT INTO activation_control_states (activation_id, enforcement, isolation_decision_id, version, updated_at)
     VALUES (?, 'eligible', NULL, 1, ?)

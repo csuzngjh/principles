@@ -7,6 +7,7 @@ import { applyTrajectorySchemaBase, getDefaultPdConfig, SqliteActivationStateSto
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { canonicalizeDeepestExisting, getWorkbuddyWorkspaceDir, isPathWithinRoot } from '@principles/install-layout';
 import { formatForwardObservationAuthorizationFixture } from '../../../../tests/helpers/forward-authorization-fixture.js';
+import { isRulePolicyArtifactContent, recordPolicyOwnerDecision } from '../../../../tests/helpers/rule-policy-artifact-fixture.js';
 
 /**
  * Shared workbench builders for the entry/production suites: a FAKE home (so
@@ -315,6 +316,13 @@ export async function activationArtifact(governance: string, input: ArtifactInpu
       activatedAt: now,
       deactivatedAt: null,
     });
+    if (input.channel === 'code_tool_hook' && isRulePolicyArtifactContent(input.content)) {
+      recordPolicyOwnerDecision(connection, {
+        artifactId: input.id,
+        activationId: `act-${input.id}`,
+        action: input.action as 'code_tool_hook_live_activate' | 'code_tool_hook_shadow_activate',
+      });
+    }
   } finally {
     connection.close();
   }

@@ -79,13 +79,13 @@ describe('RuleHostWriter policy-only activation boundary', () => {
   });
 
   it('activation always creates the shadow action; live promotion stays outside the writer', async () => {
-    const result = await writer().activate(input(), createRuleArtifact());
+    const result = await (await writer()).activate(input(), createRuleArtifact());
     expect(result.action).toBe('code_tool_hook_shadow_activate');
     expect(result.activationId).toMatch(/^act_code_rule-001_[a-f0-9]{64}$/);
   });
 
   it('approval context exposes policy scope and evidence without mentioning executable code', async () => {
-    const context = await writer().buildApprovalContext(input(), createRuleArtifact(), 0.88);
+    const context = (await writer()).buildApprovalContext(input(), createRuleArtifact(), 0.88);
     expect(context.triggerReason).toContain('RulePolicy candidate requires human approval');
     expect(context.confidenceExplanation).toContain('88%');
     expect(context.confidenceExplanation).toContain('deterministic policy validation');

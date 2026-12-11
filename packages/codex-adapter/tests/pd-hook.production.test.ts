@@ -11,6 +11,7 @@ import { createStepRegistry, defineFeature } from '../../../tests/bdd/support/vi
 import { resolveFeaturePath } from '../../../tests/bdd/support/repo-root.js';
 import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
 import { formatForwardObservationAuthorizationFixture } from '../../../tests/helpers/forward-authorization-fixture.js';
+import { isRulePolicyArtifactContent, recordPolicyOwnerDecision, rulePolicyArtifactContent } from '../../../tests/helpers/rule-policy-artifact-fixture.js';
 
 const dirs: string[] = [];
 function workspace(enabled = true): string {
@@ -54,6 +55,13 @@ async function artifact(root: string, input: { id: string; kind: 'principle' | '
     const now = new Date().toISOString();
     connection.getDb().prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(input.id, input.kind, `task-${input.id}`, input.principleId, input.ruleId ?? null, '[]', 'validated', JSON.stringify(input.content), now, now);
     await new SqliteActivationStateStore(connection).recordActivation({ activationId: `act-${input.id}`, idempotencyKey: `${input.id}::${input.channel}`, artifactId: input.id, channel: input.channel, action: input.action, targetRef: input.target, activatedAt: now, deactivatedAt: null });
+    if (input.channel === 'code_tool_hook' && isRulePolicyArtifactContent(input.content)) {
+      recordPolicyOwnerDecision(connection, {
+        artifactId: input.id,
+        activationId: `act-${input.id}`,
+        action: input.action as 'code_tool_hook_live_activate' | 'code_tool_hook_shadow_activate',
+      });
+    }
   } finally { connection.close(); }
 }
 function trajectory(root: string): void {
@@ -149,9 +157,9 @@ describe('pd-hook executable shared MVP paths', () => {
 
   it('denies a protected live RuleCode input and allows the safe control', async () => {
     const root = workspace();
-    await artifact(root, { id: 'art-rule-523', kind: 'rule', principleId: 'P_CODEX_RULE_523', ruleId: 'R_CODEX_RULE_523', content: { principleId: 'P_CODEX_RULE_523', ruleId: 'R_CODEX_RULE_523', implementationCode: `function evaluate(input) { if (input.action.normalizedPath.indexOf('forbidden-523') >= 0) return { decision: 'block', matched: true, reason: 'CODEX_RULE_DENY_523' }; return { decision: 'allow', matched: false, reason: 'safe' }; } var meta={name:'codex',version:'1',ruleId:'R_CODEX_RULE_523',coversCondition:'all'};` }, channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_RULE_523' });
+    await artifact(root, { id: 'art-rule-523', kind: 'rule', principleId: 'P_CODEX_RULE_523', ruleId: 'R_CODEX_RULE_523', content: rulePolicyArtifactContent({ principleId: 'P_CODEX_RULE_523', ruleId: 'R_CODEX_RULE_523', label: 'CODEX_RULE_DENY_523', targetKeys: ['forbidden-523.txt'] }), channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_RULE_523' });
     const denied = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'forbidden-523.txt'), content: 'x' }, tool_use_id: 'call-deny' });
-    expect(JSON.parse(denied.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'CODEX_RULE_DENY_523' } });
+    expect(JSON.parse(denied.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('CODEX_RULE_DENY_523') } });
     const allowed = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'safe.txt'), content: 'x' }, tool_use_id: 'call-safe' });
     expect(JSON.parse(allowed.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse' } });
 
@@ -318,106 +326,12 @@ describe('pd-hook executable shared MVP paths', () => {
   });
 });
 
-describe('PRI-780 Codex runtime context capability declaration (v2 rules)', () => {
-  const V2_DECL_RULE_CODE = `function evaluate(input) { if (input.action.normalizedPath.indexOf('ctxdecl-always-780') >= 0) return { decision: 'block', matched: true, reason: 'CODEX_V2_LOADED_780' }; return { decision: 'allow', matched: false, reason: 'not target' }; } var meta = { name: 'codex-v2-decl', version: '1', ruleId: 'R_CODEX_V2_DECL_780', coversCondition: 'all' };`;
-  function workspaceWithCodex(): string {
-    const root = workspace();
-    const config = getDefaultPdConfig();
-    config.features['host.codex'].enabled = true;
-    fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
-    return root;
-  }
-  async function v2Rule(root: string): Promise<void> {
-    await artifact(root, { id: 'art-rule-780', kind: 'rule', principleId: 'P_CODEX_V2_780', ruleId: 'R_CODEX_V2_DECL_780', content: { principleId: 'P_CODEX_V2_780', ruleId: 'R_CODEX_V2_DECL_780', requiresContextVersion: 2, implementationCode: V2_DECL_RULE_CODE }, channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_V2_DECL_780' });
-  }
-
-  it('PRI-780 (rev 2): a v2 rule stays SUSPENDED on Codex — never executed context-blind — with the structured unsupported warning', async () => {
-    // Historical artifacts have no system-stamped Codex context contract or
-    // matching Owner approval. Even though this code would deny if evaluated,
-    // the old activation remains ineligible after the provider is wired.
-    const root = workspaceWithCodex();
-    await v2Rule(root);
-    const suspended = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'ctxdecl-always-780.txt'), content: 'x' }, tool_use_id: 'call-suspended' });
-    expect(JSON.parse(suspended.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse' } });
-    expect(suspended.stderr).toContain('codex_rule_context_v2_unqualified');
-    expect(suspended.stderr).not.toContain('rule_context_v2_unavailable');
-  });
-
-  it('runs an Owner-approved, system-stamped Codex V2 shadow rule through the real hook with valid same-session history', async () => {
-    const root = workspaceWithCodex();
-    const config = getDefaultPdConfig();
-    config.features['host.codex'].enabled = true;
-    config.features.codex_conversation_ingestion.enabled = true;
-    fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
-    trajectory(root);
-    const target = path.join(root, 'qualified-context-1015.txt');
-    const ruleId = 'R_CODEX_V2_QUALIFIED_1015';
-    const artifactId = 'art-codex-v2-qualified-1015';
-    const code = `function evaluate(input) { if (input.context && input.context.history.status === 'available' && input.context.facts.writeCount > 0) return { decision: 'block', matched: true, reason: 'CODEX_V2_CONTEXT_LOADED_1015' }; return { decision: 'allow', matched: false, reason: 'context absent' }; } var meta={name:'codex-v2-qualified',version:'1',ruleId:'${ruleId}',coversCondition:'all'};`;
-    await artifact(root, {
-      id: artifactId,
-      kind: 'rule',
-      principleId: 'P_CODEX_V2_QUALIFIED_1015',
-      ruleId,
-      content: {
-        principleId: 'P_CODEX_V2_QUALIFIED_1015',
-        ruleId,
-        requiresContextVersion: 2,
-        ruleHostInputContract: { version: 1, contextVersion: 2, hostKinds: ['codex'] },
-        implementationCode: code,
-      },
-      channel: 'code_tool_hook',
-      action: 'code_tool_hook_shadow_activate',
-      target: `impl://${ruleId}`,
-    });
-    const connection = new SqliteConnection(root);
-    try {
-      const approvals = new SqliteApprovalQueueStore(connection);
-      const pending = await approvals.enqueue({ artifactId, channel: 'code_tool_hook', riskLevel: 'high' }, new Date().toISOString());
-      const approved = await approvals.approve(pending.approvalId, 'codex-v2-test-owner', 'qualified context integration fixture');
-      expect(approved.ok).toBe(true);
-    } finally { connection.close(); }
-
-    // The live failure candidate writes first, then the PostToolUse runtime
-    // sees the same tool_use_id and deduplicates. Its native cwd must survive
-    // admission so a same-project PreToolUse can safely consume the row.
-    const prior = invoke({
-      ...base(root),
-      hook_event_name: 'PostToolUse',
-      tool_name: 'apply_patch',
-      tool_input: { file_path: target, patch: 'fixture' },
-      tool_response: { exitCode: 1, error: 'EACCES: fixture failure' },
-      tool_use_id: 'codex-v2-prior-1015',
-    });
-    expect(prior.status).toBe(0);
-    const history = new Database(path.join(root, '.state', 'trajectory.db'), { readonly: true });
-    const priorRows = history.prepare('SELECT project_dir, outcome FROM tool_calls WHERE session_id = ? AND tool_use_id = ?')
-      .all('codex-session-523', 'codex-v2-prior-1015');
-    history.close();
-    expect(priorRows).toEqual([{ project_dir: root, outcome: 'failure' }]);
-    const result = invoke({
-      ...base(root),
-      hook_event_name: 'PreToolUse',
-      tool_name: 'apply_patch',
-      tool_input: { file_path: target, patch: 'next' },
-      tool_use_id: 'codex-v2-current-1015',
-    });
-    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse' } });
-    expect(readRuleHostEvaluated(root).some(row => row.data['activationId'] === `act-${artifactId}`
-      && row.data['activationMode'] === 'shadow'
-      && row.data['decision'] === 'block'
-      && row.data['matched'] === true)).toBe(true);
-    expect(result.stderr).not.toContain('codex_rule_context_v2_unqualified');
-    expect(result.stderr).not.toContain('rule_context_v2_unavailable');
-  });
-});
-
 describe('PRI-813 shared shadow evidence reconnection', () => {
   const SHADOW_RULE_CODE_813 = (ruleId: string, marker: string) => `function evaluate(input) { if (input.action.normalizedPath.indexOf('${marker}') >= 0) return { decision: 'block', matched: true, reason: 'CODEX_SHADOW_WOULD_BLOCK_813' }; return { decision: 'allow', matched: false, reason: 'safe' }; } var meta={name:'codex-shadow-813',version:'1',ruleId:'${ruleId}',coversCondition:'all'};`;
 
   it('records canonical shadow rulehost_evaluated evidence with the exact activationId while the host action stays allowed', async () => {
     const root = workspace();
-    await artifact(root, { id: 'art-shadow-813', kind: 'rule', principleId: 'P_CODEX_SHADOW_813', ruleId: 'R_CODEX_SHADOW_813', content: { principleId: 'P_CODEX_SHADOW_813', ruleId: 'R_CODEX_SHADOW_813', implementationCode: SHADOW_RULE_CODE_813('R_CODEX_SHADOW_813', 'shadow-blocked-813') }, channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', target: 'impl://R_CODEX_SHADOW_813' });
+    await artifact(root, { id: 'art-shadow-813', kind: 'rule', principleId: 'P_CODEX_SHADOW_813', ruleId: 'R_CODEX_SHADOW_813', content: rulePolicyArtifactContent({ principleId: 'P_CODEX_SHADOW_813', ruleId: 'R_CODEX_SHADOW_813', label: 'CODEX_SHADOW_WOULD_BLOCK_813', targetKeys: ['shadow-blocked-813.txt'] }), channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', target: 'impl://R_CODEX_SHADOW_813' });
     // The RuleCode returns block/matched for this path; shadow semantics mean
     // the evidence row MUST say block while the actual host outcome is allow.
     const result = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'shadow-blocked-813.txt'), content: 'x' }, tool_use_id: 'call-shadow-813' });
@@ -435,9 +349,9 @@ describe('PRI-813 shared shadow evidence reconnection', () => {
 
   it('records the live evaluation row with its exact activationId on a live deny', async () => {
     const root = workspace();
-    await artifact(root, { id: 'art-live-813', kind: 'rule', principleId: 'P_CODEX_LIVE_813', ruleId: 'R_CODEX_LIVE_813', content: { principleId: 'P_CODEX_LIVE_813', ruleId: 'R_CODEX_LIVE_813', implementationCode: SHADOW_RULE_CODE_813('R_CODEX_LIVE_813', 'live-blocked-813') }, channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_LIVE_813' });
+    await artifact(root, { id: 'art-live-813', kind: 'rule', principleId: 'P_CODEX_LIVE_813', ruleId: 'R_CODEX_LIVE_813', content: rulePolicyArtifactContent({ principleId: 'P_CODEX_LIVE_813', ruleId: 'R_CODEX_LIVE_813', label: 'CODEX_SHADOW_WOULD_BLOCK_813', targetKeys: ['live-blocked-813.txt'] }), channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_LIVE_813' });
     const result = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'live-blocked-813.txt'), content: 'x' }, tool_use_id: 'call-live-813' });
-    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'CODEX_SHADOW_WOULD_BLOCK_813' } });
+    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('CODEX_SHADOW_WOULD_BLOCK_813') } });
     const rows = readRuleHostEvaluated(root);
     expect(rows.some(row => row.data['activationMode'] === 'live'
       && row.data['activationId'] === 'act-art-live-813'
@@ -453,8 +367,9 @@ describe('PRI-813 shared shadow evidence reconnection', () => {
       connection.getDb().prepare(`
         INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
         VALUES ('art-blank-813', 'rule', 'task-blank-813', 'P_CODEX_BLANK_813', 'R_CODEX_BLANK_813', '[]', 'validated', ?, ?, ?)
-      `).run(JSON.stringify({ principleId: 'P_CODEX_BLANK_813', ruleId: 'R_CODEX_BLANK_813', implementationCode: SHADOW_RULE_CODE_813('R_CODEX_BLANK_813', 'blank-id-813') }), now, now);
+      `).run(JSON.stringify(rulePolicyArtifactContent({ principleId: 'P_CODEX_BLANK_813', ruleId: 'R_CODEX_BLANK_813', label: 'CODEX_SHADOW_WOULD_BLOCK_813', targetKeys: ['blank-id-813.txt'] })), now, now);
       await new SqliteActivationStateStore(connection).recordActivation({ activationId, idempotencyKey: 'blank::shadow', artifactId: 'art-blank-813', channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', targetRef: 'impl://R_CODEX_BLANK_813', activatedAt: now, deactivatedAt: null });
+      recordPolicyOwnerDecision(connection, { artifactId: 'art-blank-813', activationId, action: 'code_tool_hook_shadow_activate' });
     } finally { connection.close(); }
 
     const result = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'blank-id-813.txt'), content: 'x' }, tool_use_id: 'call-blank-813' });
@@ -465,7 +380,7 @@ describe('PRI-813 shared shadow evidence reconnection', () => {
 
   it('keeps the computed deny when telemetry persistence fails (CR-1): fs failure degrades to a diagnostic, never drops the decision', async () => {
     const root = workspace();
-    await artifact(root, { id: 'art-persist-813', kind: 'rule', principleId: 'P_CODEX_PERSIST_813', ruleId: 'R_CODEX_PERSIST_813', content: { principleId: 'P_CODEX_PERSIST_813', ruleId: 'R_CODEX_PERSIST_813', implementationCode: SHADOW_RULE_CODE_813('R_CODEX_PERSIST_813', 'persist-blocked-813') }, channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_PERSIST_813' });
+    await artifact(root, { id: 'art-persist-813', kind: 'rule', principleId: 'P_CODEX_PERSIST_813', ruleId: 'R_CODEX_PERSIST_813', content: rulePolicyArtifactContent({ principleId: 'P_CODEX_PERSIST_813', ruleId: 'R_CODEX_PERSIST_813', label: 'CODEX_SHADOW_WOULD_BLOCK_813', targetKeys: ['persist-blocked-813.txt'] }), channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_PERSIST_813' });
     // Real fs failure at the writer: the events file path is a DIRECTORY, so
     // appendFileSync throws. On the pre-CR-1 code this throw escaped
     // recordRuleHostEvaluations into processHookInvocation's fail-open catch,
@@ -477,23 +392,14 @@ describe('PRI-813 shared shadow evidence reconnection', () => {
     fs.mkdirSync(path.join(root, '.state', 'logs', `events_${today}.jsonl`), { recursive: true });
 
     const result = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'persist-blocked-813.txt'), content: 'x' }, tool_use_id: 'call-persist-813' });
-    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'CODEX_SHADOW_WOULD_BLOCK_813' } });
+    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('CODEX_SHADOW_WOULD_BLOCK_813') } });
     expect(result.stderr).toContain('rulehost_evaluation_persist_failed');
-  });
-
-  it('keeps a v2 shadow rule suspended: zero shadow evidence, structured warning (Codex v2 boundary extends to shadow)', async () => {
-    const root = workspace();
-    await artifact(root, { id: 'art-v2shadow-813', kind: 'rule', principleId: 'P_CODEX_V2SHADOW_813', ruleId: 'R_CODEX_V2SHADOW_813', content: { principleId: 'P_CODEX_V2SHADOW_813', ruleId: 'R_CODEX_V2SHADOW_813', requiresContextVersion: 2, implementationCode: SHADOW_RULE_CODE_813('R_CODEX_V2SHADOW_813', 'v2shadow-813') }, channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', target: 'impl://R_CODEX_V2SHADOW_813' });
-    const result = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'v2shadow-813.txt'), content: 'x' }, tool_use_id: 'call-v2shadow-813' });
-    expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse' } });
-    expect(result.stderr).toContain('codex_rule_context_v2_unqualified');
-    expect(readRuleHostEvaluated(root).filter(row => row.data['activationMode'] === 'shadow')).toEqual([]);
   });
 
   it('isolates two shadow activations into two exact-identity evidence rows the shadow summary can aggregate separately', async () => {
     const root = workspace();
-    await artifact(root, { id: 'art-shadow-a-813', kind: 'rule', principleId: 'P_CODEX_SHADOW_A_813', ruleId: 'R_CODEX_SHADOW_A_813', content: { principleId: 'P_CODEX_SHADOW_A_813', ruleId: 'R_CODEX_SHADOW_A_813', implementationCode: SHADOW_RULE_CODE_813('R_CODEX_SHADOW_A_813', 'shadow-iso-813') }, channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', target: 'impl://R_CODEX_SHADOW_A_813' });
-    await artifact(root, { id: 'art-shadow-b-813', kind: 'rule', principleId: 'P_CODEX_SHADOW_B_813', ruleId: 'R_CODEX_SHADOW_B_813', content: { principleId: 'P_CODEX_SHADOW_B_813', ruleId: 'R_CODEX_SHADOW_B_813', implementationCode: SHADOW_RULE_CODE_813('R_CODEX_SHADOW_B_813', 'shadow-iso-813') }, channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', target: 'impl://R_CODEX_SHADOW_B_813' });
+    await artifact(root, { id: 'art-shadow-a-813', kind: 'rule', principleId: 'P_CODEX_SHADOW_A_813', ruleId: 'R_CODEX_SHADOW_A_813', content: rulePolicyArtifactContent({ principleId: 'P_CODEX_SHADOW_A_813', ruleId: 'R_CODEX_SHADOW_A_813', label: 'CODEX_SHADOW_WOULD_BLOCK_813', targetKeys: ['shadow-iso-813.txt'] }), channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', target: 'impl://R_CODEX_SHADOW_A_813' });
+    await artifact(root, { id: 'art-shadow-b-813', kind: 'rule', principleId: 'P_CODEX_SHADOW_B_813', ruleId: 'R_CODEX_SHADOW_B_813', content: rulePolicyArtifactContent({ principleId: 'P_CODEX_SHADOW_B_813', ruleId: 'R_CODEX_SHADOW_B_813', label: 'CODEX_SHADOW_WOULD_BLOCK_813', targetKeys: ['shadow-iso-813.txt'] }), channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', target: 'impl://R_CODEX_SHADOW_B_813' });
     const result = invoke({ ...base(root), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(root, 'shadow-iso-813.txt'), content: 'x' }, tool_use_id: 'call-iso-813' });
     expect(JSON.parse(result.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse' } });
     const rows = readRuleHostEvaluated(root).filter(row => row.data['activationMode'] === 'shadow');
@@ -511,12 +417,12 @@ let bddResult: ReturnType<typeof invoke>;
 registry.given('an isolated Codex Workspace with host.codex enabled and approved behavior', async () => {
   bddRoot = workspace(); trajectory(bddRoot);
   await artifact(bddRoot, { id: 'art-bdd-prompt', kind: 'principle', principleId: 'P_CODEX_BDD_523', content: { principleId: 'P_CODEX_BDD_523', text: 'CODEX_BDD_PROMPT_523' }, channel: 'prompt', action: 'prompt_activate', target: 'ledger://P_CODEX_BDD_523' });
-  await artifact(bddRoot, { id: 'art-bdd-rule', kind: 'rule', principleId: 'P_CODEX_BDD_RULE', ruleId: 'R_CODEX_BDD_523', content: { principleId: 'P_CODEX_BDD_RULE', ruleId: 'R_CODEX_BDD_523', implementationCode: `function evaluate(input) { return input.action.normalizedPath.indexOf('blocked-bdd-523') >= 0 ? { decision:'block', matched:true, reason:'CODEX_BDD_DENY_523' } : { decision:'allow', matched:false, reason:'safe' }; } var meta={name:'bdd',version:'1',ruleId:'R_CODEX_BDD_523',coversCondition:'all'};` }, channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_BDD_523' });
+  await artifact(bddRoot, { id: 'art-bdd-rule', kind: 'rule', principleId: 'P_CODEX_BDD_RULE', ruleId: 'R_CODEX_BDD_523', content: rulePolicyArtifactContent({ principleId: 'P_CODEX_BDD_RULE', ruleId: 'R_CODEX_BDD_523', label: 'CODEX_BDD_DENY_523', targetKeys: ['blocked-bdd-523.txt'] }), channel: 'code_tool_hook', action: 'code_tool_hook_live_activate', target: 'impl://R_CODEX_BDD_523' });
 });
 registry.when('Codex submits a prompt through the production hook executable', () => { bddResult = invoke({ ...base(bddRoot), hook_event_name: 'UserPromptSubmit', prompt: 'help' }); });
 registry.then('the approved prompt directive is returned in the exact Codex schema', () => { expect(JSON.parse(bddResult.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: expect.stringContaining('CODEX_BDD_PROMPT_523') } }); });
 registry.when('Codex invokes a protected tool through the production hook executable', () => { bddResult = invoke({ ...base(bddRoot), hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(bddRoot, 'blocked-bdd-523.txt') }, tool_use_id: 'bdd-deny' }); });
-registry.then('the live owner-approved rule denies it with its exact reason', () => { expect(JSON.parse(bddResult.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'CODEX_BDD_DENY_523' } }); });
+registry.then('the live owner-approved rule denies it with its exact reason', () => { expect(JSON.parse(bddResult.stdout)).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: expect.stringContaining('CODEX_BDD_DENY_523') } }); });
 registry.when('Codex reports a failed tool through the production hook executable', () => { bddResult = invoke({ ...base(bddRoot), hook_event_name: 'PostToolUse', tool_name: 'write_file', tool_input: { file_path: path.join(bddRoot, 'failed.txt') }, tool_response: { exitCode: 1 }, tool_use_id: 'bdd-post' }); });
 registry.then('one tool evidence row is persisted in that Codex Workspace', () => { const db = new Database(path.join(bddRoot, '.state', 'trajectory.db'), { readonly: true }); const count = db.prepare('SELECT COUNT(*) AS count FROM tool_calls WHERE session_id = ?').get('codex-session-523'); db.close(); expect(count).toEqual({ count: 1 }); });
 

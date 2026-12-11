@@ -74,8 +74,7 @@ export interface AdversarialCase {
    * PRI-1326 trust boundary: the model-facing adversarial case contract does
    * NOT carry `actionTargetEvidence`. That provenance override is a reserved
    * system-replay field (target-evidence matrix) exercisable only through the
-   * internal trusted channel — see `SystemAdversarialCase` in
-   * adversarial-case.ts. The validator rejects it on model output, so a
+   * internal trusted channel. The validator rejects it on model output, so a
    * model-authored case can never inject target evidence the host did not
    * derive. On every model-authored case the action's evidence is derived
    * from params exactly as production derives it.

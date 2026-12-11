@@ -25,7 +25,6 @@ import {
   DefaultDreamerValidator,
   DefaultPhilosopherValidator,
   DefaultScribeValidator,
-  DefaultArtificerValidator,
   DefaultEvaluatorValidator,
   DefaultRolloutReviewerValidator,
   StoreEventEmitter,
@@ -274,9 +273,7 @@ describe('PRI-1293 Phase 2B — 六种 Peer Runner 装配等价性 (双入口 ×
     // run-once: 本 CLI 无 evidence 装配端口 — runner 绝不被无据构造出 pack。
     expect(runOnce.behaviorExamplePack).toBeUndefined();
     expect(runOnce.trustedFacts).toBeUndefined();
-    // 两入口的 validator / ledgerIdentity.resolveForCandidate 同契约。
-    expect(consumer.validator).toBeInstanceOf(DefaultArtificerValidator);
-    expect(runOnce.validator).toBeInstanceOf(DefaultArtificerValidator);
+    // 两入口的 ledgerIdentity.resolveForCandidate 同契约。
     expect(typeof (consumer.ledgerIdentity as Record<string, unknown>)?.resolveForCandidate).toBe('function');
     expect(typeof (runOnce.ledgerIdentity as Record<string, unknown>)?.resolveForCandidate).toBe('function');
     // Requirement 21: both production entries must assemble the durable Fact_Request write port;
