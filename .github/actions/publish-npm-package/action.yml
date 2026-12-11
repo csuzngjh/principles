@@ -443,10 +443,37 @@ runs:
         # NPM_TOKEN, published nothing (403 on a 2FA package) and no version
         # assertion could see it. The log line is the authentication proof.
         PUBLISH_LOG="$RUNNER_TEMP/npm-publish-${NAME//[^A-Za-z0-9._-]/_}-$VERSION.log"
-        set +e
-        npm publish "$CANDIDATE_TARBALL" --provenance --access public 2>&1 | tee "$PUBLISH_LOG"
-        CODE=${PIPESTATUS[0]}
-        set -e
+        # Sigstore/Rekor can refuse a provenance signature with a transient
+        # transparency-log 5xx after the artifact bytes were already verified.
+        # That class is safe to retry as a fresh `npm publish` invocation: npm
+        # versions are immutable, every attempt re-signs the SAME immutable
+        # tarball, and the post-failure registry reconciliation below still
+        # decides any ambiguous final outcome. Never retry non-tlog failures,
+        # and never weaken the signed-provenance requirement.
+        ATTEMPT=1
+        MAX_ATTEMPTS=4
+        CODE=1
+        while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
+          set +e
+          npm publish "$CANDIDATE_TARBALL" --provenance --access public 2>&1 | tee "$PUBLISH_LOG"
+          CODE=${PIPESTATUS[0]}
+          set -e
+          if [ "$CODE" -eq 0 ]; then
+            break
+          fi
+          if grep -Eq 'TLOG_CREATE_ENTRY_ERROR|error creating tlog entry' "$PUBLISH_LOG" && [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+            case "$ATTEMPT" in
+              1) RETRY_DELAY=15 ;;
+              2) RETRY_DELAY=45 ;;
+              *) RETRY_DELAY=120 ;;
+            esac
+            echo "::warning::npm publish for $NAME@$VERSION hit a transparency-log failure (attempt $ATTEMPT/$MAX_ATTEMPTS); retrying in ${RETRY_DELAY}s with a fresh provenance signature."
+            sleep "$RETRY_DELAY"
+            ATTEMPT=$((ATTEMPT + 1))
+            continue
+          fi
+          break
+        done
         if [ "$CODE" -ne 0 ]; then
           echo "::warning::npm publish exited $CODE for $NAME@$VERSION — re-verifying the registry exact state before deciding."
           node "$TOOLS_ABS/scripts/release/verify-publish-outcome.mjs" "$NAME" "$VERSION" --expect-git-head "$COHORT"
