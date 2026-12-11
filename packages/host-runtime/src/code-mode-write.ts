@@ -34,6 +34,12 @@ function asAst(value: unknown): Ast | null {
     : null;
 }
 
+
+function isProgramNode(value: unknown): value is Ast {
+  const node = asAst(value);
+  return node !== null && node.type === 'Program' && Array.isArray(node.body);
+}
+
 function keyName(key: unknown): string | null {
   const node = asAst(key);
   if (node === null) return null;
@@ -188,12 +194,14 @@ function analyzeProgram(code: unknown): { ok: true; state: AnalyzerState } | { o
   if (typeof code !== 'string' || code.length === 0 || utf8Length(code) > MAX_CODE_BYTES) return { ok: false };
   let program: Ast;
   try {
-    program = parse(code, {
+    const parsed: unknown = parse(code, {
       ecmaVersion: 2022,
       sourceType: 'script',
       allowAwaitOutsideFunction: true,
       allowReturnOutsideFunction: true,
-    }) as unknown as Ast;
+    });
+    if (!isProgramNode(parsed)) return { ok: false };
+    program = parsed;
   } catch {
     return { ok: false };
   }
