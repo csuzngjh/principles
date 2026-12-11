@@ -41,4 +41,11 @@ if (process.env.VITEST) {
   }
   process.env.HOME = sandboxHome;
   process.env.USERPROFILE = sandboxHome;
+  // Host config-root overrides outrank the home in production-mode resolution
+  // (resolvePdHome honors them), so an ambient value from the developer's shell
+  // would still point a test at the real host config. Suites that need one set it
+  // themselves per test.
+  for (const name of ['OPENCLAW_STATE_DIR', 'OPENCLAW_HOME', 'CODEX_HOME', 'WORKBUDDY_CONFIG_DIR']) {
+    delete process.env[name];
+  }
 }
