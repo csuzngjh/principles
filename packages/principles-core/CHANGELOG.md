@@ -1,5 +1,13 @@
 # Changelog
 
+## 13.1.2
+
+### Patch Changes
+
+- daec51b: Share the existing validator error-category check across Philosopher, Scribe and Evaluator. Invalid categories still fail before artifact or success writes, even if the validator reports success.
+- cf6b4b0: Close the generation-check loophole where a RulePolicy can pass every gate yet never trigger in production. Production evaluates `appliesTo` before the trigger expression (`action_kind_not_applicable`), so a test case whose facts prove `action.kind` outside `appliesTo` can never trigger regardless of the bare-expression result. Artifact tests and the replay source-case check now treat such trigger-positive cases as failures instead of passes. Evidence: WP-A production run artificer-c16cae24 produced `appliesTo: [write, execute, agent]` with a trigger requiring `action.kind == "communicate"` and passed 6/6 tests before this fix.
+- e124ed9: Approving a RulePolicy into shadow now records the Owner's digest-binding decision in the same transaction as the activation, so shadow rules are actually evaluated. Previously the approval path wrote only the activation row; the gate skipped every shadow rule with `policy_digest_unbound`. `pd runtime activation approve` and the Console approve route pass the authenticated Owner identity and refuse (rule approvals only, before any write) when none is registered. `pd activation list --json` now reports `evaluable` and, when false, `reason` for each rule activation.
+
 ## 13.1.1
 
 ### Patch Changes

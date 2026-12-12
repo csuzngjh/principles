@@ -1,5 +1,15 @@
 # @principles/host-runtime
 
+## 6.1.3
+
+### Patch Changes
+
+- e124ed9: Approving a RulePolicy into shadow now records the Owner's digest-binding decision in the same transaction as the activation, so shadow rules are actually evaluated. Previously the approval path wrote only the activation row; the gate skipped every shadow rule with `policy_digest_unbound`. `pd runtime activation approve` and the Console approve route pass the authenticated Owner identity and refuse (rule approvals only, before any write) when none is registered. `pd activation list --json` now reports `evaluable` and, when false, `reason` for each rule activation.
+- Updated dependencies [daec51b]
+- Updated dependencies [cf6b4b0]
+- Updated dependencies [e124ed9]
+  - @principles/core@13.1.2
+
 ## 6.1.2
 
 ### Patch Changes

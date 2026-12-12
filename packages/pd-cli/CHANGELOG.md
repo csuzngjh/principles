@@ -1,5 +1,18 @@
 # @principles/pd-cli
 
+## 5.0.2
+
+### Patch Changes
+
+- d84f798: Share admission-refusal formatting across candidate intake, review and repair without changing command output or exit status.
+- 0c835ad: Share service run-once refusal and lock-overlap handling across managed and dry-run modes without changing output or exit behavior.
+- e124ed9: Approving a RulePolicy into shadow now records the Owner's digest-binding decision in the same transaction as the activation, so shadow rules are actually evaluated. Previously the approval path wrote only the activation row; the gate skipped every shadow rule with `policy_digest_unbound`. `pd runtime activation approve` and the Console approve route pass the authenticated Owner identity and refuse (rule approvals only, before any write) when none is registered. `pd activation list --json` now reports `evaluable` and, when false, `reason` for each rule activation.
+- Updated dependencies [daec51b]
+- Updated dependencies [cf6b4b0]
+- Updated dependencies [e124ed9]
+  - @principles/core@13.1.2
+  - @principles/host-runtime@6.1.3
+
 ## 5.0.1
 
 ### Patch Changes
