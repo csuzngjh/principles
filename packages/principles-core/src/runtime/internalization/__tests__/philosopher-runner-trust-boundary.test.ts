@@ -16,6 +16,7 @@ import { DefaultPhilosopherValidator } from '../philosopher-output.js';
 import type { PIArtifactRecord } from '../pi-artifact.js';
 import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { fencedStateManager as fenced } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { checkValidatorCategory } from '../../__tests__/fixtures/validator-category.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../../runtime-protocol.js';
 import type { StoreEventEmitter } from '../../store/event-emitter.js';
 import type { TaskRecord } from '../../task-status.js';
@@ -471,6 +472,14 @@ describe('PhilosopherRunner trust boundary (PRI-new)', () => {
     const payloads = telemetryPayloadsFor(deps, 'philosopher_lineage_echo_corrected');
     expect(payloads).toHaveLength(1);
     expect(payloads[0]?.correctedFields).toEqual(['sourceDreamerArtifactId']);
+  });
+
+  checkValidatorCategory(PHILOSOPHER_TASK_ID, async (validator) => {
+    const store = new MemoryPIArtifactStore();
+    await store.upsertArtifact(makeDreamerArtifact());
+    const deps = createMockDeps({ artifactStore: store, validator });
+    const runner = new PhilosopherRunner(deps, { owner: 'test', runtimeKind: 'philosopher', pollIntervalMs: 10, timeoutMs: 1000 });
+    return { runner, deps };
   });
 
   it('invalid errorCategory from custom validator fails loud and does not leak through', async () => {

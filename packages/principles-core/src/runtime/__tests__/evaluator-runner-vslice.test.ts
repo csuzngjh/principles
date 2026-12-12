@@ -12,6 +12,7 @@ import type { TaskRecord } from '../task-status.js';
 import { TestDoubleRuntimeAdapter } from '../adapter/test-double-runtime-adapter.js';
 import { RunnerPhase } from '../runner/runner-phase.js';
 import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { checkValidatorCategory } from './fixtures/validator-category.js';
 
 const ARTIFICER_TASK_ID = 'artificer-001';
 const SCRIBE_TASK_ID = 'scribe-001';
@@ -341,6 +342,15 @@ describe('EvaluatorRunner (vertical slice)', () => {
       expect.objectContaining({ taskId: EVALUATOR_TASK_ID, owner: 'test', leaseGeneration: 1 }),
       'run-evaluator-001',
     );
+  });
+
+  checkValidatorCategory(EVALUATOR_TASK_ID, async (validator) => {
+    const store = new MemoryPIArtifactStore();
+    await store.upsertArtifact(makeArtificerArtifact());
+    await store.upsertArtifact(makeScribeArtifact());
+    const deps = createMockDeps({ artifactStore: store, validator });
+    const runner = new EvaluatorRunner(deps, { owner: 'test', runtimeKind: 'evaluator', pollIntervalMs: 10, timeoutMs: 1000 });
+    return { runner, deps };
   });
 
   it('invalid output does not write artifact', async () => {

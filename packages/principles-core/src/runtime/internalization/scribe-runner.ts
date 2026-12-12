@@ -32,7 +32,7 @@ import { RUNTIME_CONTRACT_SCHEMA_VERSION } from '../schema-version.js';
 import type { ScribeOutputV1, ScribeValidator } from './scribe-output.js';
 import { normalizeStringEncodedIntentContract } from './scribe-output.js';
 import type { TaskRecord } from '../task-status.js';
-import { PDRuntimeError, type PDErrorCategory, isPDErrorCategory } from '../error-categories.js';
+import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
 import { isIntentAnchoringEnabled } from '../config/pd-config-feature-flags.js';
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
 import { assembleIntentContractV2 } from './intent-contract.js';
@@ -46,7 +46,7 @@ import {
 import type { FormationContext, FormationTaskView } from './formation-context.js';
 import type { PIArtifactRecord } from './pi-artifact.js';
 import { collectUpstreamNormalisedText } from './artificer-intent-preflight.js';
-import { reconcileLineageEcho } from './peer-runner-contracts.js';
+import { normalizePeerValidationResult, reconcileLineageEcho } from './peer-runner-contracts.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
 import {
   candidateIdFromDreamerSeed,
@@ -959,28 +959,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     }
     const result = await this.validator.validate(output, taskId, context.sourcePhilosopherArtifactId, anchoring);
 
-    // Trust-boundary: validator is an injected dependency returning `string | undefined`
-    // for errorCategory. We must not `as`-cast; validate at runtime (ERR-001, ERR-005).
-    const rawCategory = result.errorCategory;
-    let errorCategory: PDErrorCategory | undefined;
-    if (rawCategory == null) {
-      errorCategory = undefined;
-    } else if (isPDErrorCategory(rawCategory)) {
-      errorCategory = rawCategory;
-    } else {
-      // Invalid errorCategory from validator — fail loud, do not pass through
-      return {
-        valid: false,
-        errors: [...result.errors, `invalid errorCategory: ${rawCategory}`],
-        errorCategory: 'output_invalid',
-      };
-    }
-
-    return {
-      valid: result.valid,
-      errors: result.errors,
-      errorCategory,
-    };
+    return normalizePeerValidationResult(result);
   }
 
   /**

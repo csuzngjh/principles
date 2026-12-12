@@ -16,10 +16,39 @@
 
 import type { TaskRecord } from '../task-status.js';
 import type { PIArtifactRecord } from './pi-artifact.js';
-import { PDRuntimeError } from '../error-categories.js';
+import { PDRuntimeError, type PDErrorCategory, isPDErrorCategory } from '../error-categories.js';
+import type { PeerRunnerValidationResult } from '../runner/peer-runner-types.js';
 import type { RepairPayload, RunnerDecision, RolloutRevisionPayload, RunnerCompletionIntent, HumanReviewContext, OwnerResolutionRecord, FailedTaskRecoveryAuditRecord, IntentBasisVerificationRecordV1, SourceFaultBackoffRecordV1, SourceCorrectionReceiptV1, ApprovedRuleRevisionReceiptV1 } from './pitask-metadata.js';
 import type { OwnerEvidenceSelection } from './evidence-readiness.js';
 import type { IntentSnapshot } from '../intent/intent-snapshot.js';
+
+/** ERR-001 / ERR-005: an injected validator's category must be checked even on success. */
+export function normalizePeerValidationResult(result: {
+  readonly valid: boolean;
+  readonly errors: readonly string[];
+  readonly errorCategory?: string | null;
+}): PeerRunnerValidationResult {
+  const rawCategory = result.errorCategory;
+  let errorCategory: PDErrorCategory | undefined;
+  if (rawCategory == null) {
+    errorCategory = undefined;
+  } else if (isPDErrorCategory(rawCategory)) {
+    errorCategory = rawCategory;
+  } else {
+    // Invalid errorCategory from validator — fail loud, do not pass through
+    return {
+      valid: false,
+      errors: [...result.errors, `invalid errorCategory: ${rawCategory}`],
+      errorCategory: 'output_invalid',
+    };
+  }
+
+  return {
+    valid: result.valid,
+    errors: result.errors,
+    errorCategory,
+  };
+}
 
 /** A revision consumes its successful run, never an earlier artifact kept for audit. */
 export function selectTaskRevisionArtifact(task: TaskRecord, artifacts: readonly PIArtifactRecord[], revisionCount: number): PIArtifactRecord | undefined {
