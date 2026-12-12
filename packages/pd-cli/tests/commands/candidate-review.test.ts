@@ -841,3 +841,68 @@ describe('PRI-917 v0.3.3 — review --decide vs the admission pre-check (R5 F4 t
     expect(candidateStatus(candidateId)).toBe('pending');
   });
 });
+
+// Use the real command tree and seeded state for both output modes. A returning
+// exit stub must not let a refused command continue into a governance write.
+describe('candidate admission refusal output', () => {
+  it.each(([
+    ['intake', 'full'],
+    ['intake', 'record'],
+    ['review', 'full'],
+    ['repair', 'full'],
+  ] as const).flatMap(([command, gate]) => [false, true].map(json => ({ command, gate, json }))))(
+    '$command / $gate gate / json=$json',
+    async ({ command, gate, json }) => {
+      const candidateId = await seedPrincipleCandidate({ confidence: 0.35 });
+      if (command === 'repair') {
+        const db = new Database(join(workspaceDir, '.pd', 'state.db'));
+        try {
+          db.prepare("UPDATE principle_candidates SET status='consumed', consumed_at=? WHERE candidate_id=?")
+            .run(new Date().toISOString(), candidateId);
+        } finally {
+          db.close();
+        }
+      }
+
+      vi.resetModules(); // Commander stores parsed options on the singleton.
+      const { buildPdProgram } = await import('../../src/program.js');
+      const { CandidateIntakeService, PrincipleTreeLedgerAdapter } = await import('@principles/core/runtime');
+      const full = vi.spyOn(await import('../../src/services/admission-write-gate.js'), 'enforceFullAdmissionForWrite');
+      const record = vi.spyOn(await import('../../src/commands/admission-gate.js'), 'checkAdmissionGate');
+      const intake = vi.spyOn(CandidateIntakeService.prototype, 'intake');
+      const repair = vi.spyOn(PrincipleTreeLedgerAdapter.prototype, 'existsForCandidate');
+      mockResolveOwnerIdentity.mockClear();
+      // Isolate the secondary check: the real full gate would refuse first.
+      if (gate === 'record') full.mockResolvedValueOnce(null);
+      try {
+        await buildPdProgram().parseAsync([
+          'candidate', command, '--candidate-id', candidateId, '--workspace', workspaceDir,
+          ...(command === 'review' ? ['--decide', 'create', '--reason', 'new principle'] : []),
+          ...(json ? ['--json'] : []),
+        ], { from: 'user' });
+
+        const reason = 'confidence_below_threshold:0.35<0.5'
+          + (gate === 'full' ? ' (revalidated against current material)' : '');
+        const nextAction = 'provide_additional_evidence_or_manual_review';
+        expect(consoleLogSpy.mock.calls).toEqual(json ? [[JSON.stringify({
+          candidateId, status: 'refused', admissionDecision: 'needs_evidence', reason, nextAction,
+        }, null, 2)]] : []);
+        expect(consoleErrorSpy.mock.calls).toEqual(json ? [] : [
+          [`Admission gate refused candidate ${candidateId}: needs_evidence`],
+          [`  Reason:      ${reason}`],
+          [`  Next Action: ${nextAction}`],
+        ]);
+        expect(exitSpy.mock.calls).toEqual([[1]]);
+        expect(full).toHaveBeenCalledTimes(1);
+        expect(record).toHaveBeenCalledTimes(gate === 'record' ? 1 : 0);
+        if (gate === 'record') expect(full).toHaveBeenCalledBefore(record);
+        expect(intake).not.toHaveBeenCalled();
+        expect(mockResolveOwnerIdentity).not.toHaveBeenCalled();
+        expect(repair).not.toHaveBeenCalled();
+        expect(candidateStatus(candidateId)).toBe(command === 'repair' ? 'consumed' : 'pending');
+      } finally {
+        for (const spy of [full, record, intake, repair]) spy.mockRestore();
+      }
+    },
+  );
+});
