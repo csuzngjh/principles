@@ -13,6 +13,7 @@ import { RunnerPhase } from '../runner/runner-phase.js';
 
 import { PDRuntimeError } from '../error-categories.js';
 import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { checkValidatorCategory } from './fixtures/validator-category.js';
 
 const PHILOSOPHER_TASK_ID = 'philosopher-001';
 const SCRIBE_TASK_ID = 'scribe-001';
@@ -649,6 +650,14 @@ describe('ScribeRunner (migrated to BasePeerRunner)', () => {
   });
 
   // ── NEW: invalid validator errorCategory runtime guard ─────────────────────
+
+  checkValidatorCategory(SCRIBE_TASK_ID, async (validator) => {
+    const store = new MemoryPIArtifactStore();
+    await store.upsertArtifact(makePhilosopherArtifact());
+    const deps = createMockDeps({ artifactStore: store, validator });
+    const runner = new ScribeRunner(deps, { owner: 'test', runtimeKind: 'scribe', pollIntervalMs: 10, timeoutMs: 1000 });
+    return { runner, deps };
+  });
 
   it('invalid validator errorCategory is runtime-guarded and does not pass through', async () => {
     const store = new MemoryPIArtifactStore();
