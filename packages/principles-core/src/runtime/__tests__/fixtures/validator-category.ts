@@ -16,12 +16,13 @@ export function checkValidatorCategory(
   it.each([
     { category: 'not_a_real_category', valid: true, rejected: true },
     { category: '', valid: true, rejected: true },
+    { category: 'invalid_without_errors', valid: true, rejected: true, empty: true },
     { category: null, valid: true, rejected: false },
     { category: undefined, valid: true, rejected: false },
     { category: 'input_invalid', valid: true, rejected: false },
     { category: 'input_invalid', valid: false, rejected: false },
-  ])('validator returns valid=$valid with errorCategory=$category', async ({ category, valid, rejected }) => {
-    const errors = Object.freeze(['second', 'first', 'second']);
+  ])('validator returns valid=$valid with errorCategory=$category', async ({ category, valid, rejected, empty }) => {
+    const errors = Object.freeze(empty ? [] : ['second', 'first', 'second']);
     // A runtime dependency can return null even though the static contract omits it.
     const validate = vi.fn().mockResolvedValue({ valid, errors, errorCategory: category });
     const { runner, deps } = await setup({ validate });
