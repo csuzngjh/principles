@@ -58,7 +58,7 @@ import { resolvePromptFullPipelineSeedMode } from '../services/pd-config-loader.
 import { createRemediationResult, remediationAction } from './remediation-output.js';
 import type { RemediationResult } from './remediation-output.js';
 import { checkAdmissionGate } from './admission-gate.js';
-import { enforceFullAdmissionForWrite } from '../services/admission-write-gate.js';
+import { enforceFullAdmissionForWrite, type AdmissionWriteGateRefusal } from '../services/admission-write-gate.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { createConsentLedgerSourceMaterialAuthorization } from '@principles/host-runtime';
 
@@ -1622,6 +1622,26 @@ function printDreamerReport(report: DreamerSeedReport): void {
   }
 }
 
+function printAdmissionRefusal(
+  opts: Pick<CandidateIntakeOptions, 'candidateId' | 'json'>,
+  gate: AdmissionWriteGateRefusal,
+): void {
+  const result = {
+    candidateId: opts.candidateId,
+    status: 'refused',
+    admissionDecision: gate.decision,
+    reason: gate.reason,
+    nextAction: gate.nextAction,
+  };
+  if (opts.json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    console.error(`Admission gate refused candidate ${opts.candidateId}: ${gate.decision}`);
+    console.error(`  Reason:      ${gate.reason}`);
+    console.error(`  Next Action: ${gate.nextAction}`);
+  }
+}
+
 /**
  * pd candidate intake --candidate-id <id> [--workspace <path>] [--json] [--dry-run]
  *
@@ -1665,39 +1685,13 @@ export async function handleCandidateIntake(opts: CandidateIntakeOptions): Promi
     // write permission; the partial record check below stays a fast pre-refusal.
     const fullGate = await enforceFullAdmissionForWrite(stateManager, opts.candidateId, { sourceMaterialAuthorization });
     if (fullGate !== null) {
-      const result = {
-        candidateId: opts.candidateId,
-        status: 'refused',
-        admissionDecision: fullGate.decision,
-        reason: fullGate.reason,
-        nextAction: fullGate.nextAction,
-      };
-      if (opts.json) {
-        console.log(JSON.stringify(result, null, 2));
-      } else {
-        console.error(`Admission gate refused candidate ${opts.candidateId}: ${fullGate.decision}`);
-        console.error(`  Reason:      ${fullGate.reason}`);
-        console.error(`  Next Action: ${fullGate.nextAction}`);
-      }
+      printAdmissionRefusal(opts, fullGate);
       process.exit(1);
       return;
     }
     const admissionBlock = checkAdmissionGate(candidate);
     if (admissionBlock) {
-      const result = {
-        candidateId: opts.candidateId,
-        status: 'refused',
-        admissionDecision: admissionBlock.decision,
-        reason: admissionBlock.reason,
-        nextAction: admissionBlock.nextAction,
-      };
-      if (opts.json) {
-        console.log(JSON.stringify(result, null, 2));
-      } else {
-        console.error(`Admission gate refused candidate ${opts.candidateId}: ${admissionBlock.decision}`);
-        console.error(`  Reason:      ${admissionBlock.reason}`);
-        console.error(`  Next Action: ${admissionBlock.nextAction}`);
-      }
+      printAdmissionRefusal(opts, admissionBlock);
       process.exit(1);
       return;
     }
@@ -1889,20 +1883,7 @@ export async function handleCandidateReview(opts: CandidateReviewOptions): Promi
         const createFullGate = await enforceFullAdmissionForWrite(stateManager, opts.candidateId, { sourceMaterialAuthorization });
         const admissionBlock = createFullGate ?? checkAdmissionGate(candidate);
         if (admissionBlock) {
-          const payload = {
-            candidateId: opts.candidateId,
-            status: 'refused',
-            admissionDecision: admissionBlock.decision,
-            reason: admissionBlock.reason,
-            nextAction: admissionBlock.nextAction,
-          };
-          if (opts.json) {
-            console.log(JSON.stringify(payload, null, 2));
-          } else {
-            console.error(`Admission gate refused candidate ${opts.candidateId}: ${admissionBlock.decision}`);
-            console.error(`  Reason:      ${admissionBlock.reason}`);
-            console.error(`  Next Action: ${admissionBlock.nextAction}`);
-          }
+          printAdmissionRefusal(opts, admissionBlock);
           process.exit(1);
           return;
         }
@@ -2210,20 +2191,7 @@ export async function handleCandidateRepair(opts: CandidateRepairOptions): Promi
     const repairFullGate = await enforceFullAdmissionForWrite(stateManager, opts.candidateId, { sourceMaterialAuthorization });
     const admissionBlock = repairFullGate ?? checkAdmissionGate(candidate);
     if (admissionBlock) {
-      const result = {
-        candidateId: opts.candidateId,
-        status: 'refused',
-        admissionDecision: admissionBlock.decision,
-        reason: admissionBlock.reason,
-        nextAction: admissionBlock.nextAction,
-      };
-      if (opts.json) {
-        console.log(JSON.stringify(result, null, 2));
-      } else {
-        console.error(`Admission gate refused candidate ${opts.candidateId}: ${admissionBlock.decision}`);
-        console.error(`  Reason:      ${admissionBlock.reason}`);
-        console.error(`  Next Action: ${admissionBlock.nextAction}`);
-      }
+      printAdmissionRefusal(opts, admissionBlock);
       process.exit(1);
       return;
     }
