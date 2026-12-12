@@ -41,7 +41,7 @@ import { canonicalLedgerPrincipleId } from '../activation/low-risk-writers.js';
 // PRI-634 A2 (authority migration): gate necessity derives from the durable
 // Artificer artifact, not from optional LLM output shape.
 import type { TaskRecord } from '../task-status.js';
-import { PDRuntimeError, type PDErrorCategory, isPDErrorCategory } from '../error-categories.js';
+import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
 import { hydratePITaskRecord, createPITaskDiagnosticJson, mergePITaskMetadata, artificerRepairTaskId, parseLastValidatorErrors, isFreshForNextAttempt, type RepairPayload, type PITaskMetadata, type RunnerDecision, type RunnerCompletionIntent, type HumanReviewContext, type LastValidatorErrors } from './pitask-metadata.js';
 import { resolveEvaluatorArtificerDependencyIdentity, verifyRepairTaskIdentity } from './repair-task-identity.js';
 import {
@@ -56,7 +56,7 @@ import { resolveFormationContext } from './formation-context.js';
 import type { FormationContext, FormationTaskView } from './formation-context.js';
 import type { OwnerEvidenceSelection } from './evidence-readiness.js';
 import type { ArtificerHostSemanticContext } from './artificer-context.js';
-import { reconcileLineageEcho, type InternalizationChannel, type PipelineTopologyMode, type ArtifactRef, type PITaskRecord } from './peer-runner-contracts.js';
+import { normalizePeerValidationResult, reconcileLineageEcho, type InternalizationChannel, type PipelineTopologyMode, type ArtifactRef, type PITaskRecord } from './peer-runner-contracts.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
 import type {
   PeerRunnerOptions,
@@ -851,28 +851,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       : undefined;
     const result = await this.validator.validate(output, taskId, context.sourceArtificerArtifactId ?? undefined, convergence);
 
-    // Trust-boundary: validator is an injected dependency returning `string | undefined`
-    // for errorCategory. We must not `as`-cast; validate at runtime (ERR-001, ERR-005).
-    const rawCategory = result.errorCategory;
-    let errorCategory: PDErrorCategory | undefined;
-    if (rawCategory == null) {
-      errorCategory = undefined;
-    } else if (isPDErrorCategory(rawCategory)) {
-      errorCategory = rawCategory;
-    } else {
-      // Invalid errorCategory from validator — fail loud, do not pass through
-      return {
-        valid: false,
-        errors: [...result.errors, `invalid errorCategory: ${rawCategory}`],
-        errorCategory: 'output_invalid',
-      };
-    }
-
-    return {
-      valid: result.valid,
-      errors: result.errors,
-      errorCategory,
-    };
+    return normalizePeerValidationResult(result);
   }
 
   /**
