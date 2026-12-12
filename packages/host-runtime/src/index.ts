@@ -651,3 +651,6 @@ export {
 export * from './rule-policy-active.js';
 export * from './rule-policy-challenger.js';
 export { createWorkspaceFactRequestRecorder } from './fact-request-recorder.js';
+// Operator view of "would the production gate evaluate this activation?" —
+// shares the gate's own decision join and digest check (pd activation list).
+export { evaluateRuleActivation, type RuleActivationEvaluability } from './rule-activation-evaluability.js';

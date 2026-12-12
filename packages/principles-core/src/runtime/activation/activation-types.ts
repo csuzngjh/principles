@@ -1,4 +1,5 @@
 import type { ApprovalReviewGuard } from './approval-review-guard.js';
+import type { ActivationDecisionRecord } from './activation-control-types.js';
 import type { InternalizationChannel, PIArtifactKind, PIArtifactValidationStatus } from '../internalization/peer-runner-contracts.js';
 import type { RuleReliabilityFailure } from '../internalization/failure-attribution.js';
 
@@ -22,6 +23,38 @@ export type ActivationActor =
   | { kind: 'agent'; agentId: string }
   | { kind: 'human'; userId: string };
 
+/**
+ * Owner identity for the shadow-approval digest binding. When the Owner
+ * approves a RulePolicy artifact into shadow (initial approval or an approved
+ * revision replacement), the activation commit must carry the Owner principal
+ * so the approving "continue_observing" decision row (artifact digest +
+ * approved enforcement) is written in the SAME transaction. Without it the
+ * production gate can never bind the artifact digest and the rule is silently
+ * skipped (policy_digest_unbound).
+ */
+export interface ShadowOwnerDecisionInput {
+  ownerId: string;
+  authenticationMethod: 'console_token' | 'cli_owner_credential' | 'local_owner_session';
+  credentialId: string;
+  note?: string | null;
+}
+/** The digest-binding decision row content, built by the dispatcher. */
+export interface ShadowOwnerBinding {
+  decisionId: string;
+  decisionIdempotencyKey: string;
+  artifactDigest: string;
+  enforcement: ActivationDecisionRecord['enforcement'];
+  ownerId: string;
+  authenticationMethod: ShadowOwnerDecisionInput['authenticationMethod'];
+  credentialId: string;
+  reasonCode: string;
+  note: string | null;
+  decidedAt: string;
+}
+/** Atomic commit input for the shadow-activation-with-owner-decision seam. */
+export interface ShadowActivationOwnerDecisionCommit extends ShadowOwnerBinding {
+  record: ActivationStatusRecord;
+}
 /**
  * Rollout activation decision from the rollout reviewer.
  * - 'auto_activate': reviewer recommends activation; the dispatcher routes it
@@ -63,6 +96,14 @@ export interface DispatchInput {
   supersedeArtifactId?: string;
   /** R-B3: the Owner actor recorded on the supersede decision row. */
   supersedeDecidedBy?: string;
+  /**
+   * Initial shadow-approval digest binding: required when the dispatched
+   * artifact activates as a code_tool_hook shadow. The approving decision row
+   * (digest binding + enforcement from the approved artifact) commits
+   * atomically with the activation; without it the gate can never evaluate
+   * the rule (policy_digest_unbound).
+   */
+  shadowOwnerDecision?: ShadowOwnerDecisionInput;
 }
 
 export type ActivationDecision =
@@ -123,6 +164,15 @@ export interface ActivationStateReadModel {
    * decision in ONE transaction. Absent on stores without the capability.
    */
   replaceRuleActivation?(input: ActivationReplacementCommit): Promise<ActivationReplacementOutcome>;
+  /**
+   * Shadow-approval digest binding (optional seam — real variation: initial
+   * Owner approval into shadow): commit the shadow activation AND the Owner's
+   * initial "continue_observing" decision (artifact digest binding + approved
+   * enforcement) in ONE transaction — no window where the activation exists
+   * without its digest binding, which the production gate requires before
+   * evaluation. Absent on stores without the capability (memory fakes).
+   */
+  recordShadowActivationWithOwnerDecision?(input: ShadowActivationOwnerDecisionCommit): Promise<{ decisionId: string }>;
 }
 
 /** R-B3: one-shot atomic replacement commit (see replacePromptActivation). */
@@ -140,7 +190,10 @@ export interface PromptReplacementCommit {
 }
 
 /** Same commit shape for the RuleCode channel; the store validates the channel. */
-export type ActivationReplacementCommit = PromptReplacementCommit;
+export interface ActivationReplacementCommit extends PromptReplacementCommit {
+  /** RuleCode only: the new shadow activation's digest-binding Owner decision, committed in the same transaction. */
+  newOwnerBinding?: ShadowOwnerBinding;
+}
 export type ActivationReplacementOutcome = PromptReplacementOutcome;
 
 export type PromptReplacementOutcome =

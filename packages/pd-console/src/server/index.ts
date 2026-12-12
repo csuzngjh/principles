@@ -519,7 +519,12 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       // GET /api/approvals, /api/approvals/:id, POST /api/approvals/:id/approve, /api/approvals/:id/reject
       if (routePath.startsWith('/api/approvals')) {
         const subPath = routePath.slice('/api/approvals'.length);
-        asyncHandler(() => handleApprovalsRoute(req, res, services.workspaceDir, subPath))(req, res);
+        // ADR-0022: the registered Owner identity (env > ~/.pd/owner.json) is the
+        // principal recorded on a RulePolicy shadow approval's digest binding.
+        const approvalsIdentity = resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir());
+        const approvalsOwner = approvalsIdentity.ownerId !== null && approvalsIdentity.credentialId !== null
+          ? { ownerId: approvalsIdentity.ownerId, credentialId: approvalsIdentity.credentialId } : null;
+        asyncHandler(() => handleApprovalsRoute(req, res, services.workspaceDir, subPath, approvalsOwner))(req, res);
         return;
       }
 

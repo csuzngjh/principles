@@ -16,7 +16,7 @@ import {
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
-import { saveHostToolDeclaration } from '@principles/host-runtime';
+import { evaluateRuleActivation, saveHostToolDeclaration } from '@principles/host-runtime';
 import { closeServices, handleRequest, initServices } from '../../src/server/index.js';
 import { validPolicyArtifact } from '../helpers/policy-artifact.js';
 
@@ -227,6 +227,72 @@ describe('RulePolicy first live promotion through the real Console HTTP route', 
     }
     await closeServices();
     if (workspaceDir !== '') fs.rmSync(workspaceDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it('the route approval itself wrote the digest-binding Owner decision, so the shadow rule is evaluable (no seeded decision rows)', async () => {
+    const readHandle = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+    try {
+      const db = readHandle.stateManager.connection.getDb();
+      const activation = (await new SqliteActivationStateStore(readHandle.stateManager.connection).listCodeToolHookActivations(true))
+        .find(record => record.action === 'code_tool_hook_shadow_activate' && record.deactivatedAt === null);
+      if (!activation) throw new Error('fixture shadow activation missing');
+      const rows = db.prepare(
+        'SELECT decision, principal_kind, owner_id, credential_id, authentication_method, reason_code, artifact_digest, enforcement_json FROM activation_decisions WHERE activation_id = ?',
+      ).all(activation.activationId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        decision: 'continue_observing',
+        principal_kind: 'configured_owner',
+        owner_id: 'owner-live-path-test',
+        credential_id: 'credential-live-path-test',
+        authentication_method: 'local_owner_session',
+        reason_code: 'initial_shadow_approval',
+      });
+      expect(String(Reflect.get(rows[0] as object, 'artifact_digest'))).toMatch(/^sha256:/);
+      expect(Reflect.get(rows[0] as object, 'enforcement_json')).not.toBeNull();
+      // The same verdict source the gate and `pd activation list` use.
+      expect(evaluateRuleActivation(db, activation.activationId, activation.artifactId)).toEqual({ evaluable: true });
+    } finally {
+      await readHandle.close();
+    }
+  });
+
+  it('refuses a rule approval with no registered Owner identity BEFORE any write: 403, approval stays pending, no activation', async () => {
+    const seedHandle = await createRuntimeStateHandle({ workspaceDir });
+    const artifactId = 'pi-art-rule-policy-no-owner';
+    const approvalId = await (async () => {
+      await seedHandle.stateManager.piArtifactStore.upsertArtifact({
+        artifactId, artifactKind: 'rule', sourceTaskId: 'scribe-no-owner', sourcePrincipleId: PRINCIPLE_ID, sourceRuleId: 'rule-policy-no-owner',
+        lineageArtifactIds: [], validationStatus: 'validated', contentJson: JSON.stringify(validPolicyArtifact()), createdAt: NOW, updatedAt: NOW,
+      });
+      const approval = await new SqliteApprovalQueueStore(seedHandle.stateManager.connection).enqueue({
+        artifactId, channel: 'code_tool_hook', riskLevel: 'high', confidence: 0.9, summary: 'no owner', triggerReason: 'no-owner regression',
+      }, NOW);
+      return approval.approvalId;
+    })();
+    await seedHandle.close();
+    const savedId = process.env.PD_OWNER_ID;
+    const savedCredential = process.env.PD_OWNER_CREDENTIAL_ID;
+    delete process.env.PD_OWNER_ID;
+    delete process.env.PD_OWNER_CREDENTIAL_ID;
+    try {
+      const response = await fetchJson(baseUrl, `/api/approvals/${encodeURIComponent(approvalId)}/approve`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: 'no owner' }),
+      });
+      expect(response.status, response.text).toBe(403);
+      expect(response.text).toContain('owner_identity_required');
+    } finally {
+      if (savedId !== undefined) process.env.PD_OWNER_ID = savedId;
+      if (savedCredential !== undefined) process.env.PD_OWNER_CREDENTIAL_ID = savedCredential;
+    }
+    const verifyHandle = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+    try {
+      const db = verifyHandle.stateManager.connection.getDb();
+      expect(db.prepare('SELECT status FROM approvals WHERE approval_id = ?').get(approvalId)).toEqual({ status: 'pending' });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM activations WHERE artifact_id = ?').get(artifactId)).toEqual({ n: 0 });
+    } finally {
+      await verifyHandle.close();
+    }
   });
 
   it('promotes a fresh approved shadow RulePolicy to live and persists ledger-derived evidence', { timeout: 30_000 }, async () => {

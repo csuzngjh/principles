@@ -28,6 +28,7 @@ import type {
   ActivationStateReadModel,
   ApprovalQueueStore,
   ApprovalRecord,
+  ShadowOwnerDecisionInput,
 } from './activation-types.js';
 import { makeIdempotencyKey } from './activation-types.js';
 import type { ActivationDispatcher } from './activation-dispatcher.js';
@@ -45,6 +46,14 @@ export interface ApprovalCompletionInput {
   supersedeActivationId?: string;
   supersedeArtifactId?: string;
   supersedeDecidedBy?: string;
+  /**
+   * The authenticated Owner principal for a RulePolicy shadow approval. The
+   * dispatcher commits the artifact-digest binding decision with the activation
+   * and refuses (`shadow_owner_decision_required`) when a code_tool_hook
+   * approval arrives without it. Never fabricated: callers pass the identity
+   * resolved by resolveOwnerIdentity.
+   */
+  shadowOwnerDecision?: ShadowOwnerDecisionInput;
 }
 
 export type ApprovalCompletionResult =
@@ -169,6 +178,7 @@ export class ApprovalCompletionService {
         actor: input.actor,
         now: input.now,
         confirm: true,
+        ...(input.shadowOwnerDecision !== undefined ? { shadowOwnerDecision: input.shadowOwnerDecision } : {}),
         ...(input.supersedeActivationId !== undefined ? { supersedeActivationId: input.supersedeActivationId } : {}),
         ...(input.supersedeArtifactId !== undefined ? { supersedeArtifactId: input.supersedeArtifactId } : {}),
         ...(input.supersedeActivationId !== undefined ? { supersedeDecidedBy: record.decidedBy ?? 'unknown' } : {}),

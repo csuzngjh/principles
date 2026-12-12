@@ -31,7 +31,8 @@ afterEach(() => {
 
 const RULE_ID = 'rule-evaluator-task-1-code_tool_hook';
 
-function seedRuleArtifact(connection: SqliteConnection, artifactId: string, taskId = 'evaluator-task-1', revisionEpoch = 0): void {
+function seedRuleArtifact(connection: SqliteConnection, artifactId: string, revision: { taskId?: string; revisionEpoch?: number } = {}): void {
+  const { taskId = 'evaluator-task-1', revisionEpoch = 0 } = revision;
   // The store keys artifacts by (task, kind, revision_epoch); a revision is a
   // NEW artifact of the same evaluator task, so it lands on a later epoch.
   connection.getDb().prepare(`
@@ -102,7 +103,7 @@ describe('SPEC-RULECODE-APPROVED-REVISION-001 §B: rule activation replacement',
     const connection = new SqliteConnection({ workspaceDir: dir });
     try {
       seedRuleArtifact(connection, 'art-old');
-      seedRuleArtifact(connection, 'art-new', 'evaluator-task-1', 1);
+      seedRuleArtifact(connection, 'art-new', { taskId: 'evaluator-task-1', revisionEpoch: 1 });
       const store = new SqliteActivationStateStore(connection);
       await seedShadow(store, 'act-old', 'art-old');
 
@@ -135,7 +136,7 @@ describe('SPEC-RULECODE-APPROVED-REVISION-001 §B: rule activation replacement',
     const connection = new SqliteConnection({ workspaceDir: dir });
     try {
       seedRuleArtifact(connection, 'art-old');
-      seedRuleArtifact(connection, 'art-new', 'evaluator-task-1', 1);
+      seedRuleArtifact(connection, 'art-new', { taskId: 'evaluator-task-1', revisionEpoch: 1 });
       const store = new SqliteActivationStateStore(connection);
       await seedShadow(store, 'act-old', 'art-old');
 
@@ -156,7 +157,7 @@ describe('SPEC-RULECODE-APPROVED-REVISION-001 §B: rule activation replacement',
     const connection = new SqliteConnection({ workspaceDir: dir });
     try {
       seedRuleArtifact(connection, 'art-old');
-      seedRuleArtifact(connection, 'art-new', 'evaluator-task-1', 1);
+      seedRuleArtifact(connection, 'art-new', { taskId: 'evaluator-task-1', revisionEpoch: 1 });
       const store = new SqliteActivationStateStore(connection);
       await seedShadow(store, 'act-old', 'art-old');
       connection.getDb().exec(
@@ -193,8 +194,8 @@ describe('SPEC-RULECODE-APPROVED-REVISION-001 §B: rule activation replacement',
     const connection = new SqliteConnection({ workspaceDir: dir });
     try {
       seedRuleArtifact(connection, 'art-old');
-      seedRuleArtifact(connection, 'art-new', 'evaluator-task-1', 1);
-      seedRuleArtifact(connection, 'art-other', 'evaluator-task-other', 0);
+      seedRuleArtifact(connection, 'art-new', { taskId: 'evaluator-task-1', revisionEpoch: 1 });
+      seedRuleArtifact(connection, 'art-other', { taskId: 'evaluator-task-other', revisionEpoch: 0 });
       const store = new SqliteActivationStateStore(connection);
       await seedShadow(store, 'act-old', 'art-old');
       await seedShadow(store, 'act-other', 'art-other');
@@ -213,6 +214,61 @@ describe('SPEC-RULECODE-APPROVED-REVISION-001 §B: rule activation replacement',
         listRuleActivations: () => store.listCodeToolHookActivations(),
       });
       expect(liveRefusal.ok).toBe(false);
+    } finally { connection.close(); }
+  });
+});
+
+describe('rule replacement commits the NEW shadow\'s digest-binding Owner decision in the same transaction', () => {
+  const binding = {
+    decisionId: 'dec-shadow-init-act-new',
+    decisionIdempotencyKey: 'shadow-initial:act-new',
+    artifactDigest: 'sha256:' + 'a'.repeat(64),
+    enforcement: undefined,
+    ownerId: 'owner-test',
+    authenticationMethod: 'cli_owner_credential' as const,
+    credentialId: 'cred-test',
+    reasonCode: 'initial_shadow_approval',
+    note: null,
+    decidedAt: '2026-11-01T01:00:00.000Z',
+  };
+  const bindingRows = (connection: SqliteConnection) => connection.getDb().prepare(
+    "SELECT activation_id, artifact_id, artifact_digest, decision, principal_kind, owner_id FROM activation_decisions WHERE decision = 'continue_observing'",
+  ).all();
+
+  it('writes the binding for the new activation next to the supersede row, and replay does not duplicate it', async () => {
+    const dir = tempWorkspace();
+    const connection = new SqliteConnection({ workspaceDir: dir });
+    try {
+      seedRuleArtifact(connection, 'art-old');
+      seedRuleArtifact(connection, 'art-new', { taskId: 'evaluator-task-1', revisionEpoch: 1 });
+      const store = new SqliteActivationStateStore(connection);
+      await seedShadow(store, 'act-old', 'art-old');
+
+      await store.replaceRuleActivation({ ...commit('art-new', 'act-new'), newOwnerBinding: binding });
+      await store.replaceRuleActivation({ ...commit('art-new', 'act-new'), newOwnerBinding: binding });
+
+      expect(bindingRows(connection)).toEqual([{
+        activation_id: 'act-new', artifact_id: 'art-new', artifact_digest: binding.artifactDigest,
+        decision: 'continue_observing', principal_kind: 'configured_owner', owner_id: 'owner-test',
+      }]);
+    } finally { connection.close(); }
+  });
+
+  it('rolls the binding back with the activation when the commit fails', async () => {
+    const dir = tempWorkspace();
+    const connection = new SqliteConnection({ workspaceDir: dir });
+    try {
+      seedRuleArtifact(connection, 'art-old');
+      seedRuleArtifact(connection, 'art-new', { taskId: 'evaluator-task-1', revisionEpoch: 1 });
+      const store = new SqliteActivationStateStore(connection);
+      await seedShadow(store, 'act-old', 'art-old');
+      connection.getDb().exec(
+        "CREATE TRIGGER fail_supersede BEFORE UPDATE ON activations WHEN NEW.deactivated_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'simulated crash'); END",
+      );
+
+      await expect(store.replaceRuleActivation({ ...commit('art-new', 'act-new'), newOwnerBinding: binding })).rejects.toThrow('simulated crash');
+
+      expect(bindingRows(connection)).toEqual([]);
     } finally { connection.close(); }
   });
 });

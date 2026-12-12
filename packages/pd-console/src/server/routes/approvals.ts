@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ApprovalStatus, InternalizationChannel } from '@principles/core/runtime';
 import { isApprovalReviewGuard, MVP_CHANNELS } from '@principles/core/runtime';
+import type { DispatchInput } from '@principles/core/runtime';
 import { ApprovalsConsoleModel, type ApproveWithActivationResult, type ReopenApprovalResult } from '../models/ApprovalsConsoleModel.js';
 import { sendSuccess, sendError, sendNotFound, sendBadRequest, errorMessage } from '../utils/response.js';
 import { parseQuery, readBody } from '../utils/request.js';
@@ -51,8 +52,14 @@ export async function handleApprovalsRoute(
   res: ServerResponse,
   workspaceDir: string,
   subPath: string,
+  /** Registered Owner identity (resolveOwnerIdentity), or null when none is registered. */
+  ownerIdentity: { ownerId: string; credentialId: string } | null = null,
 ): Promise<void> {
   const model = getModel(workspaceDir);
+  // The Console session on this machine is the Owner credential (ADR-0022): the
+  // registered identity is recorded on the shadow digest-binding decision.
+  const shadowOwnerDecision: DispatchInput['shadowOwnerDecision'] = ownerIdentity === null ? undefined
+    : { ownerId: ownerIdentity.ownerId, credentialId: ownerIdentity.credentialId, authenticationMethod: 'local_owner_session' };
 
   // GET /api/approvals - list all approvals (MVP proven channels only)
   if (req.method === 'GET' && (subPath === '' || subPath === '/')) {
@@ -174,9 +181,12 @@ export async function handleApprovalsRoute(
         ...(typeof parsed.reviewedArtifactId === 'string' ? { reviewedArtifactId: parsed.reviewedArtifactId } : {}),
         retryActivation: parsed.retryActivation === true,
         expectedReview: isApprovalReviewGuard(expectedReview) ? expectedReview : undefined,
+        ...(shadowOwnerDecision !== undefined ? { shadowOwnerDecision } : {}),
       });
       if (!result.ok) {
-        if (result.error === 'stale_review') {
+        if (result.error === 'owner_identity_required') {
+          sendError(res, 403, 'owner_identity_required', result.reason, { reason: 'owner_identity_required', nextAction: result.nextAction });
+        } else if (result.error === 'stale_review') {
           sendError(res, 409, 'stale_review', result.reason, { reason: 'stale_review', nextAction: result.nextAction });
         } else if (result.error === 'not_found') {
           sendNotFound(res, 'Approval ' + approvalId + ' not found');

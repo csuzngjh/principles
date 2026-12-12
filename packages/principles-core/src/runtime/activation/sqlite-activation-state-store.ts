@@ -1,4 +1,6 @@
 import type { ActivationReplacementCommit, ActivationReplacementOutcome, ActivationStateReadModel, ActivationStatusRecord, PromptReplacementCommit, PromptReplacementOutcome } from './activation-types.js';
+import type { ShadowActivationOwnerDecisionCommit } from './activation-types.js';
+import { insertShadowOwnerBindingRow } from './owner-activation-decision-row.js';
 import type { SqliteConnection } from '../store/sqlite-connection.js';
 import { createHash } from 'node:crypto';
 import { isArtifactRevisionOf, type ArtifactLineageIdentity } from './activation-types.js';
@@ -116,6 +118,49 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     }
   }
 
+  /**
+   * Shadow-approval digest binding seam: the shadow activation row, its control
+   * state, and the Owner's initial continue_observing decision (artifact digest
+   * + approved enforcement) commit in ONE transaction — there is no window in
+   * which an activation exists without the digest binding the production gate
+   * requires. The decision row is written through the single shared write
+   * logic (insertOwnerActivationDecisionRow), the same writer recordOwnerDecision uses.
+   */
+  async recordShadowActivationWithOwnerDecision(input: ShadowActivationOwnerDecisionCommit): Promise<{ decisionId: string }> {
+    const { record } = input;
+    if (record.channel !== 'code_tool_hook' || record.action !== 'code_tool_hook_shadow_activate') {
+      throw new Error('recordShadowActivationWithOwnerDecision requires a code_tool_hook shadow activation record');
+    }
+    const db = this.connection.getDb();
+    const artifactExists = db.prepare('SELECT 1 FROM pi_artifacts WHERE artifact_id = ?').get(record.artifactId);
+    if (!artifactExists) {
+      throw new Error(`activations.artifact_id references non-existent pi_artifact: ${record.artifactId}`);
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`
+        INSERT OR REPLACE INTO activations
+          (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
+        VALUES
+          (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        record.activationId, record.idempotencyKey, record.artifactId, record.channel, record.action,
+        record.targetRef, record.activatedAt, record.promotedAt ?? null, record.deactivatedAt,
+      );
+      db.prepare(`
+        INSERT OR IGNORE INTO activation_control_states
+          (activation_id, enforcement, isolation_decision_id, version, updated_at)
+        VALUES (?, 'eligible', NULL, 1, ?)
+      `).run(record.activationId, record.activatedAt);
+      insertShadowOwnerBindingRow(db, record, input);
+      db.exec('COMMIT');
+      return { decisionId: input.decisionId };
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* best effort */ }
+      throw error;
+    }
+  }
+
   async listPromptActivations(includeDeactivated = false): Promise<ActivationStatusRecord[]> {
     const db = this.connection.getDb();
     // PRI-904 SPEC §5.1: activation_id tie-break keeps the base order a total,
@@ -216,7 +261,7 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     });
   }
 
-  private replaceActivationAtomically(input: PromptReplacementCommit, cfg: {
+  private replaceActivationAtomically(input: ActivationReplacementCommit, cfg: {
     channel: ActivationStatusRecord['channel']; action: ActivationStatusRecord['action']; errorPrefix: string; approvalSource: string; liveDescription: string;
   }): PromptReplacementOutcome {    const db = this.connection.getDb();
     const { newRecord } = input;
@@ -300,6 +345,11 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
             VALUES (?, 'eligible', NULL, 1, ?)
           `).run(newRecord.activationId, newRecord.activatedAt);
         }
+      }
+      // The NEW rule shadow must be digest-bound in the same transaction (the
+      // supersede row below binds only the OLD activation). Idempotent on replay.
+      if (cfg.channel === 'code_tool_hook' && input.newOwnerBinding !== undefined) {
+        insertShadowOwnerBindingRow(db, newRecord, input.newOwnerBinding);
       }
       if (decision === undefined) {
         db.prepare(`

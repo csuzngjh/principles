@@ -46,6 +46,9 @@ import {
   seedArtifactToDb,
 } from './helpers.js';
 import type { TestWorkspace } from './helpers.js';
+// Production approval entries (Console/CLI) pass the authenticated Owner so the
+// shadow activation commits with its digest-binding decision.
+const OWNER_DECISION = { ownerId: 'owner-001', credentialId: 'cred-001', authenticationMethod: 'cli_owner_credential' as const };
 
 // ── Acceptance Tests ────────────────────────────────────────────────────────
 
@@ -167,6 +170,7 @@ describe('Story A Acceptance Test (PRI-408) — unsplippable production loop', (
         approvalId: enqueued.approvalId,
         actor: { kind: 'human', userId: 'owner-001' },
         now: '2026-06-18T01:00:00.000Z',
+        shadowOwnerDecision: OWNER_DECISION,
       });
 
       expect(completionResult.ok).toBe(true);
@@ -456,6 +460,7 @@ describe('Story A Acceptance Test (PRI-408) — unsplippable production loop', (
         approvalId: enqueued.approvalId,
         actor: { kind: 'human', userId: 'owner-001' },
         now: '2026-06-18T01:00:00.000Z',
+        shadowOwnerDecision: OWNER_DECISION,
       });
       expect(result.ok).toBe(true);
 

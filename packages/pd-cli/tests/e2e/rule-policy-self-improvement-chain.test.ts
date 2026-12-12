@@ -251,6 +251,9 @@ function makeWorkspace(): ChainWorkspace {
   return { gov, project, connection, ledger: new SqliteDecisionLedgerStore(connection) };
 }
 
+// Test-only SHORTCUT: pre-seeds the activation AND its approving decision row. It does not prove that the
+// approval path writes the digest binding; that is covered by the production-path tests
+// (host-runtime production-rulehost-gate-shadow-owner-approval, pd-cli runtime-activation-shadow-owner-binding).
 async function seedActivatedArtifact(
   workspace: ChainWorkspace,
   input: {
