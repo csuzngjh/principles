@@ -5,7 +5,8 @@
  * Contract under test:
  *   - targetPaths: complete set of normalized policy keys, or ABSENT when the
  *     full set cannot be proven. Never a partial list.
- *   - commandClasses: [] means "classified, no class"; ABSENT means "cannot classify".
+ *   - commandClasses: [] means "classified, no class"; ABSENT means "cannot classify"
+ *     and no positive commit/push proof survives the unparsed fallback.
  *   - calls that need neither field keep their pre-existing output byte for byte.
  */
 import { describe, expect, it } from 'vitest';
@@ -144,11 +145,15 @@ describe('action.commandClasses', () => {
     }
   });
 
-  it('is absent when the command cannot be classified or is not a string', () => {
-    for (const command of ['git commit -m x && $CMD', '$CMD push', undefined, 7]) {
+  it('is absent when the command has no positive vcs proof or is not a string', () => {
+    for (const command of ['$CMD push', 'echo $(git status', undefined, 7]) {
       const action = buildRuleHostAction('Bash', { command }, '/project', { canonicalKind: 'execute' });
       expect(Object.hasOwn(action, 'commandClasses'), String(command)).toBe(false);
     }
+  });
+
+  it('keeps positive proof that appears before an opaque tail', () => {
+    expect(classesOf('git commit -m x && $CMD')).toEqual(['vcs_commit']);
   });
 
   it('reads the args carrier like recoveryControl does', () => {
