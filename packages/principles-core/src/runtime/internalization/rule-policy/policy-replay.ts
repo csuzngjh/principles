@@ -12,6 +12,7 @@ import type { ModeStateFact } from '../rule-context-v2.js';
 import type { RuleHostInput } from '../rule-host-contracts.js';
 import { evaluatePolicy, type PolicyEnv, type PolicyEvaluation } from './policy-evaluator.js';
 import { explainTrace } from './policy-messages.js';
+import { testCaseKindProvenOutsideAppliesTo } from './policy-testing.js';
 import { evaluateExpression, type ExprFacts } from './rule-expression.js';
 import {
   foldPolicyPrefixes,
@@ -120,6 +121,10 @@ function sourceCase(policy: RulePolicyV2): { triggered: boolean; missingFactIds:
   for (const test of policy.tests.filter((entry) => entry.origin === 'source')) {
     const evaluation = evaluateExpression(folded.trigger, test.facts);
     if (evaluation.result !== 'true') triggered = false;
+    // Same production-applicability witness as the test runner: a source case whose
+    // facts prove a kind outside appliesTo can never trigger in production, so the
+    // bare expression result must not count as the source case triggering.
+    if (testCaseKindProvenOutsideAppliesTo(policy, test.facts)) triggered = false;
     for (const fact of evaluation.trace.unknownFacts) missing.add(fact.id);
   }
   return { triggered, missingFactIds: [...missing].sort() };

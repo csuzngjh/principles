@@ -28,6 +28,8 @@ export interface PolicyTestCaseResult {
   readonly actual: ExprResult;
   readonly pass: boolean;
   readonly unknownFactIds: readonly string[];
+  /** Present only when the case expects a trigger its own facts make impossible in production. */
+  readonly inapplicableInProduction?: true;
 }
 
 export interface PolicyTestReport {
@@ -37,15 +39,29 @@ export interface PolicyTestReport {
   readonly results: readonly PolicyTestCaseResult[];
 }
 
+/**
+ * Production applicability witness for a test case: production checks `appliesTo`
+ * before evaluating the trigger (`action_kind_not_applicable`), so a case whose
+ * facts prove `action.kind` outside `appliesTo` can never trigger in production
+ * regardless of what the expression says about the bare facts. Only a concrete
+ * string kind proves anything; an absent/unknown/structured kind stays undecided.
+ */
+export function testCaseKindProvenOutsideAppliesTo(policy: RulePolicyV2, facts: ExprFacts): boolean {
+  const kind = (facts as Record<string, unknown>)['action.kind'];
+  return typeof kind === 'string' && kind.length > 0 && !(policy.appliesTo as readonly string[]).includes(kind);
+}
+
 function oneTest(policy: RulePolicyV2, test: PolicyTestCase, env: PolicyEnv): PolicyTestCaseResult {
   const evaluation = evaluateExpression(foldPolicyPrefixes(policy, env.platform).trigger, test.facts);
+  const inapplicable = test.expect === 'trigger' && testCaseKindProvenOutsideAppliesTo(policy, test.facts);
   return {
     id: test.id,
     origin: test.origin,
     expected: test.expect,
     actual: evaluation.result,
-    pass: (evaluation.result === 'true') === (test.expect === 'trigger'),
+    pass: !inapplicable && (evaluation.result === 'true') === (test.expect === 'trigger'),
     unknownFactIds: evaluation.trace.unknownFacts.map((fact) => fact.id),
+    ...(inapplicable ? { inapplicableInProduction: true as const } : {}),
   };
 }
 
