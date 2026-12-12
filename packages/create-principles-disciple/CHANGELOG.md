@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.160.7
+
+### Patch Changes
+
+- 66cf5f4: Add optional `runtimeProfiles.*.outputPathStrategy` configuration for pi-ai profiles. The setting accepts exactly the existing PiAiRuntimeAdapter strategies (`tool_call_first`, `json_mode_first`, `free_form_only`), preserves the historical `tool_call_first` default when omitted, and is carried through production adapter construction and Console config writes.
+
 ## 1.160.6
 
 ### Patch Changes
