@@ -1,6 +1,6 @@
 {
   "name": "@principles/host-runtime",
-  "version": "6.1.1",
+  "version": "6.1.2",
   "description": "Shared host-neutral orchestration for Principles Disciple MVP-Core hook paths.",
   "type": "module",
   "main": "./dist/index.js",
@@ -63,7 +63,7 @@
     "lint": "eslint \"src/**/*.ts\""
   },
   "dependencies": {
-    "@principles/core": "^13.1.0",
+    "@principles/core": "^13.1.1",
     "@principles/install-layout": "^0.12.1",
     "acorn": "^8.16.0",
     "better-sqlite3": "^13.0.3",

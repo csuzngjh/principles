@@ -1,5 +1,15 @@
 # @principles/pd-cli
 
+## 5.0.1
+
+### Patch Changes
+
+- 66cf5f4: Add optional `runtimeProfiles.*.outputPathStrategy` configuration for pi-ai profiles. The setting accepts exactly the existing PiAiRuntimeAdapter strategies (`tool_call_first`, `json_mode_first`, `free_form_only`), preserves the historical `tool_call_first` default when omitted, and is carried through production adapter construction and Console config writes.
+- Updated dependencies [66cf5f4]
+  - @principles/core@13.1.1
+  - @principles/host-runtime@6.1.2
+  - principles-disciple@8.1.2
+
 ## 5.0.0
 
 ### Major Changes
