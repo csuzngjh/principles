@@ -16,6 +16,32 @@ import { PDRuntimeError } from '../../error-categories.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
 import type { TrajectoryLocator } from './trajectory-locator.js';
 
+function single(
+  query: TrajectoryLocateQuery,
+  trajectoryRef: string,
+  { confidence, reason }: { confidence: number; reason: string },
+): TrajectoryLocateResult {
+  const candidate: TrajectoryCandidate = {
+    trajectoryRef, confidence, reasons: [reason], sourceTypes: ['runs_table'],
+  };
+  return { query, candidates: [candidate] };
+}
+
+function matches(
+  query: TrajectoryLocateQuery,
+  rows: { task_id: string }[],
+  { confidence, reason, source = 'runs_table' }: { confidence: number; reason: string; source?: string },
+): TrajectoryLocateResult {
+  if (rows.length === 0) return { query, candidates: [] };
+  const candidates: TrajectoryCandidate[] = rows.map((row) => ({
+    trajectoryRef: row.task_id,
+    confidence,
+    reasons: [reason],
+    sourceTypes: [source],
+  }));
+  return { query, candidates };
+}
+
 export class SqliteTrajectoryLocator implements TrajectoryLocator {
   constructor(private readonly connection: SqliteConnection) {}
 
@@ -78,14 +104,7 @@ export class SqliteTrajectoryLocator implements TrajectoryLocator {
       return { query, candidates: [] };
     }
 
-    const candidate: TrajectoryCandidate = {
-      trajectoryRef: row.task_id,
-      confidence: 0.95, // Same query as locateByRunId → same confidence
-      reasons: ['run_alias_lookup'],
-      sourceTypes: ['runs_table'],
-    };
-
-    return { query, candidates: [candidate] };
+    return single(query, row.task_id, { confidence: 0.95, reason: 'run_alias_lookup' }); // Same query as locateByRunId → same confidence
   }
 
   private async locateByTaskId(
@@ -101,14 +120,7 @@ export class SqliteTrajectoryLocator implements TrajectoryLocator {
       return { query, candidates: [] };
     }
 
-    const candidate: TrajectoryCandidate = {
-      trajectoryRef: taskId,
-      confidence: 1.0,
-      reasons: ['task_id_lookup'],
-      sourceTypes: ['runs_table'],
-    };
-
-    return { query, candidates: [candidate] };
+    return single(query, taskId, { confidence: 1.0, reason: 'task_id_lookup' });
   }
 
   private async locateByRunId(
@@ -133,14 +145,7 @@ export class SqliteTrajectoryLocator implements TrajectoryLocator {
       return { query, candidates: [] };
     }
 
-    const candidate: TrajectoryCandidate = {
-      trajectoryRef: row.task_id,
-      confidence: 0.95,
-      reasons: ['run_id_to_task_id'],
-      sourceTypes: ['runs_table'],
-    };
-
-    return { query, candidates: [candidate] };
+    return single(query, row.task_id, { confidence: 0.95, reason: 'run_id_to_task_id' });
   }
 
   private async locateByTimeRange(
@@ -154,18 +159,7 @@ export class SqliteTrajectoryLocator implements TrajectoryLocator {
       )
       .all(timeRange.start, timeRange.end) as { task_id: string }[];
 
-    if (rows.length === 0) {
-      return { query, candidates: [] };
-    }
-
-    const candidates: TrajectoryCandidate[] = rows.map((row) => ({
-      trajectoryRef: row.task_id,
-      confidence: 0.7,
-      reasons: ['date_range_match'],
-      sourceTypes: ['runs_table'],
-    }));
-
-    return { query, candidates };
+    return matches(query, rows, { confidence: 0.7, reason: 'date_range_match' });
   }
 
   private async locateBySessionHint(
@@ -184,18 +178,9 @@ export class SqliteTrajectoryLocator implements TrajectoryLocator {
 
       // If sessionId is provided but no tasks match, return empty candidates
       // (do NOT fall back to returning all tasks — that was the bug)
-      if (rows.length === 0) {
-        return { query, candidates: [] };
-      }
-
-      const candidates: TrajectoryCandidate[] = rows.map((row) => ({
-        trajectoryRef: row.task_id,
-        confidence: 0.8,
-        reasons: ['session_id_json_extract'],
-        sourceTypes: ['tasks_table'],
-      }));
-
-      return { query, candidates };
+      return matches(query, rows, {
+        confidence: 0.8, reason: 'session_id_json_extract', source: 'tasks_table',
+      });
     }
 
     // Case B: sessionId absent, but timeRange is present — fall back to runs table
@@ -206,18 +191,7 @@ export class SqliteTrajectoryLocator implements TrajectoryLocator {
         )
         .all(query.timeRange.start, query.timeRange.end) as { task_id: string }[];
 
-      if (rows.length === 0) {
-        return { query, candidates: [] };
-      }
-
-      const candidates: TrajectoryCandidate[] = rows.map((row) => ({
-        trajectoryRef: row.task_id,
-        confidence: 0.7,
-        reasons: ['date_range_match'],
-        sourceTypes: ['runs_table'],
-      }));
-
-      return { query, candidates };
+      return matches(query, rows, { confidence: 0.7, reason: 'date_range_match' });
     }
 
     // No sessionId and no timeRange — nothing to filter on
@@ -233,17 +207,6 @@ export class SqliteTrajectoryLocator implements TrajectoryLocator {
       .prepare('SELECT DISTINCT task_id FROM runs WHERE execution_status = ?')
       .all(executionStatus) as { task_id: string }[];
 
-    if (rows.length === 0) {
-      return { query, candidates: [] };
-    }
-
-    const candidates: TrajectoryCandidate[] = rows.map((row) => ({
-      trajectoryRef: row.task_id,
-      confidence: 0.8,
-      reasons: ['status_filter'],
-      sourceTypes: ['runs_table'],
-    }));
-
-    return { query, candidates };
+    return matches(query, rows, { confidence: 0.8, reason: 'status_filter' });
   }
 }
