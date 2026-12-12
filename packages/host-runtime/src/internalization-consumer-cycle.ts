@@ -900,6 +900,7 @@ async function executeConsumerCycle(
           // PRI-758: profile reasoning level rides to pi-ai (thinking control
           // for always-thinking zai models, e.g. glm-5.3-flash).
           ...(taskRuntimeConfig.reasoning !== undefined ? { reasoning: taskRuntimeConfig.reasoning } : {}),
+          ...(taskRuntimeConfig.outputPathStrategy !== undefined ? { outputPathStrategy: taskRuntimeConfig.outputPathStrategy } : {}),
           // PRI-633: profile systemPrompt rides as the append layer.
           ...(taskRuntimeConfig.systemPrompt ? { systemPrompt: taskRuntimeConfig.systemPrompt } : {}),
         });

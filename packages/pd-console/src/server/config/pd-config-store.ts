@@ -26,6 +26,7 @@ import {
   resolveAgentRuntimeBinding,
   INTERNAL_AGENT_NAMES,
   VALID_PROFILE_TYPES,
+  VALID_PI_AI_OUTPUT_PATH_STRATEGIES,
 } from '@principles/core/runtime';
 import type {
   EffectivePdConfig,
@@ -1718,6 +1719,11 @@ function extractProfileFields(
     }
     if (Object.hasOwn(payload, 'reasoning') && isReasoningLevel(payload.reasoning)) {
       result.reasoning = payload.reasoning;
+    }
+    if (Object.hasOwn(payload, 'outputPathStrategy')
+      && typeof payload.outputPathStrategy === 'string'
+      && VALID_PI_AI_OUTPUT_PATH_STRATEGIES.some((strategy) => strategy === payload.outputPathStrategy)) {
+      result.outputPathStrategy = payload.outputPathStrategy;
     }
   }
   return result;

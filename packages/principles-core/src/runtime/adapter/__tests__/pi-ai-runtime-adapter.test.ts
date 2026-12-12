@@ -2494,6 +2494,26 @@ describe('PiAiRuntimeAdapter', () => {
       expect(output?.payload).toMatchObject({ diagnosisId: 'diag-test-1' });
     });
 
+    it('provider ignoring tool_choice: tool_call_first falls back while json_mode_first succeeds on the first production path', async () => {
+      // The fake provider never emits a tool call; it only returns valid JSON text.
+      // tool_call_first is a superset strategy, so the run still succeeds through
+      // JSON-mode fallback — the observable cost is the extra ignored tool-call round trip.
+      mockComplete.mockImplementation(async () => makeAssistantMessage(JSON.stringify(VALID_DIAGNOSIS)));
+
+      const toolFirst = makeAdapter({ outputPathStrategy: 'tool_call_first' });
+      const toolHandle = await toolFirst.startRun(makeToolCallInput());
+      const toolOutput = await toolFirst.fetchOutput(toolHandle.runId);
+      expect(toolOutput?.payload).toMatchObject({ diagnosisId: 'diag-test-1' });
+      expect(mockComplete).toHaveBeenCalledTimes(2);
+
+      mockComplete.mockClear();
+      const jsonFirst = makeAdapter({ outputPathStrategy: 'json_mode_first' });
+      const jsonHandle = await jsonFirst.startRun(makeToolCallInput());
+      const jsonOutput = await jsonFirst.fetchOutput(jsonHandle.runId);
+      expect(jsonOutput?.payload).toMatchObject({ diagnosisId: 'diag-test-1' });
+      expect(mockComplete).toHaveBeenCalledTimes(1);
+    });
+
     it('tool_call uses per-runner schema from registry, not hardcoded (PRI-284)', async () => {
       mockComplete.mockResolvedValueOnce(makeToolCallResponse(VALID_DIAGNOSIS));
 

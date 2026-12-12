@@ -22,6 +22,7 @@ import { createHash } from 'node:crypto';
 import { getModel, completeSimple } from '@earendil-works/pi-ai/compat';
 import { builtinPiAiProviderIds } from './pi-ai-catalog.js';
 import { resolveProviderApiKey } from '../config/pd-credentials.js';
+import type { PiAiOutputPathStrategy } from '../config/pd-config-types.js';
 import { getPiAiFetchForApi } from './pi-ai-http-transport.js';
 import type { Context, UserMessage, AssistantMessage, Model, SimpleStreamOptions, ToolCall, FetchFunction } from '@earendil-works/pi-ai';
 import { Value } from '@sinclair/typebox/value';
@@ -55,7 +56,7 @@ import type {
 } from '../runtime-protocol.js';
 
 /** Output path strategy for structured output (PRI-271 B3). */
-type OutputPathStrategy = 'tool_call_first' | 'json_mode_first' | 'free_form_only';
+export type OutputPathStrategy = PiAiOutputPathStrategy;
 
 /**
  * PRI-1011: ceiling pi-ai applies itself when no explicit max_tokens is sent

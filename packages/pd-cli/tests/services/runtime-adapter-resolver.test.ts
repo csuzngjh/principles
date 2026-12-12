@@ -115,6 +115,30 @@ describe('resolveRuntimeAdapterFromConfig — runtimeProfileId (capability path)
     }
   });
 
+  it('passes runtimeProfiles.*.outputPathStrategy into the constructed PiAiRuntimeAdapter', () => {
+    writeConfig(baseConfig({
+      runtimeProfiles: {
+        'pd.zai': {
+          type: 'pi-ai', provider: 'zai', model: 'glm-5.3-flash', apiKeyEnv: 'PD_RESOLVER_TEST_KEY',
+          baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', outputPathStrategy: 'json_mode_first',
+        },
+      },
+    }));
+    process.env.PD_RESOLVER_TEST_KEY = 'stub-sentinel-not-a-credential';
+    try {
+      const adapter = resolveRuntimeAdapterFromConfig({
+        runtimeKind: 'config',
+        workspaceDir,
+        runtimeProfileId: 'pd.zai',
+      });
+      expect(adapter).toBeInstanceOf(PiAiRuntimeAdapter);
+      const privateConfig = Reflect.get(adapter, 'config') as { outputPathStrategy?: string } | undefined;
+      expect(privateConfig?.outputPathStrategy).toBe('json_mode_first');
+    } finally {
+      delete process.env.PD_RESOLVER_TEST_KEY;
+    }
+  });
+
   it('fails closed on an unknown profile id', () => {
     writeConfig(baseConfig());
 
