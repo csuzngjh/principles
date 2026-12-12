@@ -228,6 +228,58 @@ function printHumanManagedUnlessQuiet(args: ServiceRunOnceArgs, result: Extract<
   printHumanManaged(result);
 }
 
+function finishRefusalOrOverlap(
+  args: ServiceRunOnceArgs,
+  result: Extract<ManagedRunResult | RunOnceResult, { outcome: 'refused' | 'already_running' }>,
+  dryRun: boolean,
+): void {
+  if (result.outcome === 'refused') {
+    if (args.json) {
+      const output: JsonOutput = {
+        schemaVersion: 'pd.service-run-status.v1',
+        outcome: 'refused',
+        dryRun,
+        runId: result.runId,
+        reason: result.reason,
+        nextAction: result.nextAction,
+        ...(result.statusWrite !== undefined ? { statusWrite: result.statusWrite } : {}),
+      };
+      emitRunOnceJson(args, output);
+    } else {
+      printHumanRefusalUnlessQuiet(args, result.reason, result.nextAction);
+      if (args.schedulerQuiet !== true && result.statusWrite !== undefined && !result.statusWrite.ok) {
+        console.error(`  status write FAILED: ${result.statusWrite.reason}`);
+      }
+    }
+    process.exitCode = 1;
+    exitSchedulerQuietProcess(args, 1);
+    return;
+  }
+
+  if (result.outcome === 'already_running') {
+    if (args.json) {
+      const output: JsonOutput = {
+        schemaVersion: 'pd.service-run-status.v1',
+        outcome: 'already_running',
+        dryRun,
+        runId: result.runId,
+        reason: result.reason,
+        nextAction: result.nextAction,
+      };
+      emitRunOnceJson(args, output);
+    } else if (args.schedulerQuiet !== true) {
+      const mode = dryRun ? '' : ' (managed)';
+      console.log(`pd service run-once${mode}: already running (lock held).`);
+      console.log(`  holder: ${result.holderBodyHash}`);
+      console.log(`  next:   ${result.nextAction}`);
+    }
+    // Overlap convergence worked as designed (AC-08) — not an error.
+    process.exitCode = 0;
+    exitSchedulerQuietProcess(args, 0);
+    return;
+  }
+}
+
 export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<void> {
   // Invalid --trigger value: fail closed before any mode runs (cli-6).
   if (args.invalidTrigger !== undefined) {
@@ -292,48 +344,8 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
       unwireOsSignals?.();
     }
 
-    if (result.outcome === 'refused') {
-      if (args.json) {
-        const output: JsonOutput = {
-          schemaVersion: 'pd.service-run-status.v1',
-          outcome: 'refused',
-          dryRun: false,
-          runId: result.runId,
-          reason: result.reason,
-          nextAction: result.nextAction,
-          ...(result.statusWrite !== undefined ? { statusWrite: result.statusWrite } : {}),
-        };
-        emitRunOnceJson(args, output);
-      } else {
-        printHumanRefusalUnlessQuiet(args, result.reason, result.nextAction);
-        if (args.schedulerQuiet !== true && result.statusWrite !== undefined && !result.statusWrite.ok) {
-          console.error(`  status write FAILED: ${result.statusWrite.reason}`);
-        }
-      }
-      process.exitCode = 1;
-      exitSchedulerQuietProcess(args, 1);
-      return;
-    }
-
-    if (result.outcome === 'already_running') {
-      if (args.json) {
-        const output: JsonOutput = {
-          schemaVersion: 'pd.service-run-status.v1',
-          outcome: 'already_running',
-          dryRun: false,
-          runId: result.runId,
-          reason: result.reason,
-          nextAction: result.nextAction,
-        };
-        emitRunOnceJson(args, output);
-      } else if (args.schedulerQuiet !== true) {
-        console.log(`pd service run-once (managed): already running (lock held).`);
-        console.log(`  holder: ${result.holderBodyHash}`);
-        console.log(`  next:   ${result.nextAction}`);
-      }
-      // Overlap convergence worked as designed (AC-08) — not an error.
-      process.exitCode = 0;
-      exitSchedulerQuietProcess(args, 0);
+    if (result.outcome === 'refused' || result.outcome === 'already_running') {
+      finishRefusalOrOverlap(args, result, false);
       return;
     }
 
@@ -382,48 +394,8 @@ export async function handleServiceRunOnce(args: ServiceRunOnceArgs): Promise<vo
     ...(args.pdHome !== undefined ? { trustedHomeDir: args.pdHome } : {}),
   });
 
-  if (result.outcome === 'refused') {
-    if (args.json) {
-      const output: JsonOutput = {
-        schemaVersion: 'pd.service-run-status.v1',
-        outcome: 'refused',
-        dryRun: true,
-        runId: result.runId,
-        reason: result.reason,
-        nextAction: result.nextAction,
-        ...(result.statusWrite !== undefined ? { statusWrite: result.statusWrite } : {}),
-      };
-      emitRunOnceJson(args, output);
-    } else {
-      printHumanRefusalUnlessQuiet(args, result.reason, result.nextAction);
-      if (args.schedulerQuiet !== true && result.statusWrite !== undefined && !result.statusWrite.ok) {
-        console.error(`  status write FAILED: ${result.statusWrite.reason}`);
-      }
-    }
-    process.exitCode = 1;
-    exitSchedulerQuietProcess(args, 1);
-    return;
-  }
-
-  if (result.outcome === 'already_running') {
-    if (args.json) {
-      const output: JsonOutput = {
-        schemaVersion: 'pd.service-run-status.v1',
-        outcome: 'already_running',
-        dryRun: true,
-        runId: result.runId,
-        reason: result.reason,
-        nextAction: result.nextAction,
-      };
-      emitRunOnceJson(args, output);
-    } else if (args.schedulerQuiet !== true) {
-      console.log(`pd service run-once: already running (lock held).`);
-      console.log(`  holder: ${result.holderBodyHash}`);
-      console.log(`  next:   ${result.nextAction}`);
-    }
-    // Mutual exclusion worked as designed — a normal outcome (AC-08), not an error.
-    process.exitCode = 0;
-    exitSchedulerQuietProcess(args, 0);
+  if (result.outcome === 'refused' || result.outcome === 'already_running') {
+    finishRefusalOrOverlap(args, result, true);
     return;
   }
 
