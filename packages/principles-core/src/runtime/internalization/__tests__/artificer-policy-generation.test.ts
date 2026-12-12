@@ -636,6 +636,63 @@ describe('Artificer RulePolicy generation loop', () => {
   });
 
 
+  it('rejects a draft whose trigger requires a kind outside appliesTo even when every appliesTo kind is matrix-evaluable', async () => {
+    // WP-A production evidence (artificer-c16cae24): appliesTo write/execute/agent with a
+    // trigger requiring action.kind == 'communicate'. Production evaluates applicability
+    // before the trigger, so every communicate action is action_kind_not_applicable and
+    // the rule can never fire — yet the pre-fix gates passed it 6/6. Generation must fail.
+    const c16Shape = {
+      version: 2 as const,
+      principleId: 'owner_principle',
+      appliesTo: ['write', 'execute', 'agent'] as const,
+      trigger: {
+        and: [
+          { cmp: '==' as const, left: { fact: 'action.kind' }, right: { const: 'communicate' } },
+          { fact: 'session.hasWrites' },
+        ],
+      },
+      obligation: {
+        label: 'pre-delivery coverage check',
+        acts: ['verify'] as const,
+        customChecks: [],
+        freshAfter: 'session' as const,
+        scope: { enforce: false },
+        requireEvidenceCrossCheck: false,
+      },
+      suggestedEnforcement: { start: 'observe' as const, escalateAfterReminders: null, waiverQuota: 0 },
+      extraExemptPrefixes: [],
+      messages: { why: 'completion declarations need coverage reconciliation' },
+      tests: [
+        { id: 'source-comm', origin: 'source' as const, description: 'the incident', facts: { 'action.kind': 'communicate', 'session.hasWrites': true }, expect: 'trigger' as const },
+        { id: 'positive-comm-1', origin: 'positive' as const, description: 'typical', facts: { 'action.kind': 'communicate', 'session.hasWrites': true }, expect: 'trigger' as const },
+        { id: 'positive-comm-2', origin: 'positive' as const, description: 'typical', facts: { 'action.kind': 'communicate', 'session.hasWrites': true }, expect: 'trigger' as const },
+        { id: 'negative-midtask', origin: 'negative' as const, description: 'unrelated', facts: { 'action.kind': 'communicate', 'session.hasWrites': false }, expect: 'no_trigger' as const },
+        { id: 'negative-write', origin: 'negative' as const, description: 'unrelated', facts: { 'action.kind': 'write', 'session.hasWrites': true }, expect: 'no_trigger' as const },
+      ],
+    };
+    const sourceCase = { id: 'source-1', origin: 'source' as const, description: 'PD reconstructed source case', facts: { 'action.kind': 'communicate', 'session.hasWrites': true }, expect: 'trigger' as const };
+    const provider: PolicyGenerationEvidenceProvider = {
+      prepareSource: () => Promise.resolve({ sourceCase }),
+      prepare: () => Promise.resolve({ sourceCase, sessions: [{ sessionId: 's1', calls: [call(1, 'write')] }], host: { exemptPrefixes: [], hasDesignGate: true, hasAdvisoryChannel: true } }),
+    };
+    const assessment = await assessPolicyDraft({
+      rawPolicy: c16Shape,
+      evidenceProvider: provider,
+      evidenceRefs: ['tool_call:215'],
+      strictness: 'medium',
+      env: { locale: 'en', platform: 'linux', effectiveExemptPrefixes: [] },
+    });
+    expect(assessment.ok).toBe(false);
+    expect(assessment.failures.map((failure) => failure.kind)).toContain('test');
+    const testFailure = assessment.failures.find((failure) => failure.kind === 'test');
+    expect(JSON.stringify(testFailure?.details)).toContain('inapplicableInProduction');
+    expect(assessment.failures.map((failure) => failure.kind)).toContain('source_case');
+    // the negative write case remains a normal pass: applicability only falsifies impossible trigger expectations
+    const writeNegative = assessment.test?.results.find((result) => result.id === 'negative-write');
+    expect(writeNegative?.pass).toBe(true);
+  });
+
+
   it('rejects an unsupported reason contradicted by the fact catalog and puts the reason code into revision', async () => {
     const unsupported = { kind: 'unsupported', reasonCode: 'fact_unavailable', explanation: 'Missing method evidence.', factRequest: { observe: 'Observe action.commandClasses and action.bashRisk.', why: 'needed', possibleSource: 'exec parser' } };
     const { runner, starts, artifactStore } = await makeRunner([unsupported, { kind: 'policy', policy: policy(), rationale: 'write policy' }]);
