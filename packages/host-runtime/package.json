@@ -65,6 +65,7 @@
   "dependencies": {
     "@principles/core": "^13.1.0",
     "@principles/install-layout": "^0.12.1",
+    "acorn": "^8.16.0",
     "better-sqlite3": "^13.0.3",
     "js-yaml": "^5.4.3"
   },

@@ -13,6 +13,7 @@ import {
   reconstructPolicySourceCaseFromRows,
   type PolicyReplayTrajectoryRow,
 } from '../src/rule-policy-replay-evidence.js';
+import { CAPTURED_CODE_MODE_DECLARATION_WRITE } from './helpers/captured-code-mode-declaration.js';
 
 const built = buildToolSemanticRegistry([{ rawToolName: 'write_file', canonicalKind: 'write' }]);
 if (!built.ok) throw new Error('test registry invalid');
@@ -107,6 +108,33 @@ describe('rule-policy replay evidence', () => {
     const report = simulatePolicyReplay(POLICY, timelines, ENV);
     expect(report.firstTriggers.map((trigger) => trigger.sequence)).toEqual([2]);
     expect(report.triggerShare).toBe(1);
+  });
+
+
+  it('reconstructs the captured OpenClaw Code Mode write with the production classification', () => {
+    const builtOpenClaw = buildToolSemanticRegistry([{ rawToolName: 'exec', canonicalKind: 'execute' }]);
+    if (!builtOpenClaw.ok) throw new Error('openclaw test registry invalid');
+    const projectDir = tempdir('pd-replay-project-');
+    const capturedRow = row({
+      id: 9,
+      projectDir,
+      target: '',
+      minute: 9,
+      over: {
+        toolName: 'exec',
+        hostKind: 'openclaw',
+        paramsJson: JSON.stringify({
+          awaitResults: true,
+          code: CAPTURED_CODE_MODE_DECLARATION_WRITE,
+          title: 'Write modes evidence JSON only',
+        }),
+      },
+    });
+    const timelines = buildPolicyReplaySessionTimelines([capturedRow], POLICY, { toolSemantics: builtOpenClaw.registry, platform: process.platform });
+    const action = timelines[0]?.calls[0]?.input.action;
+    expect(action?.canonicalKind).toBe('write');
+    expect(action?.normalizedPath).toBe('.principles/modes/execute-after-write-check-pd-post3.json');
+    expect(action?.targetPaths).toEqual(['.principles/modes/execute-after-write-check-pd-post3.json']);
   });
 
   it('reads trajectory rows read-only without changing db or wal bytes', () => {
