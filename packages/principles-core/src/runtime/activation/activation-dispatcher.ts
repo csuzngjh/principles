@@ -1,4 +1,6 @@
 import type { InternalizationChannel } from '../internalization/peer-runner-contracts.js';
+import { computeArtifactDigest } from './promotion-evidence-snapshot.js';
+import { validatePolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
 import type { StoreEventEmitter } from '../store/event-emitter.js';
 import type {
   ActivationArtifactReadModel,
@@ -10,6 +12,7 @@ import type {
   ChannelWriter,
   DispatchInput,
   PIArtifactSnapshot,
+  ShadowOwnerBinding,
   ActivationRiskLevel,
   ApprovalEnqueueInput,
   WriterInput,
@@ -294,6 +297,8 @@ export class ActivationDispatcher {
             channel: input.channel,
           };
         }
+        const recoveryBinding = this.buildShadowOwnerBinding(input, artifact, existingResult.decision);
+        if (recoveryBinding.refusal !== undefined) return recoveryBinding.refusal;
         try {
           // Call through the store: an unbound method reference loses `this`.
           const replace = input.channel === 'prompt' ? this.stateReadModel.replacePromptActivation : this.stateReadModel.replaceRuleActivation;
@@ -315,6 +320,7 @@ export class ActivationDispatcher {
             decidedAt: input.now,
             reasonCode: input.channel === 'prompt' ? 'prompt_revision_replacement' : 'rule_revision_replacement',
             note: `Superseded by ${existingResult.decision.activationId} (artifact ${input.artifactId}).`,
+            ...(recoveryBinding.binding === null ? {} : { newOwnerBinding: recoveryBinding.binding }),
           });
           return { ...existingResult.decision, supersededActivationId: outcome.supersededActivationId };
         } catch {
@@ -499,6 +505,8 @@ export class ActivationDispatcher {
             channel: input.channel,
           };
         }
+        const replacementBinding = this.buildShadowOwnerBinding(input, artifact, writerResult);
+        if (replacementBinding.refusal !== undefined) return replacementBinding.refusal;
         let outcome;
         try {
           const replace = input.channel === 'prompt' ? this.stateReadModel.replacePromptActivation : this.stateReadModel.replaceRuleActivation;
@@ -520,6 +528,7 @@ export class ActivationDispatcher {
             decidedAt: input.now,
             reasonCode: input.channel === 'prompt' ? 'prompt_revision_replacement' : 'rule_revision_replacement',
             note: `Superseded by ${writerResult.activationId} (artifact ${input.artifactId}).`,
+            ...(replacementBinding.binding === null ? {} : { newOwnerBinding: replacementBinding.binding }),
           });
         } catch (replacementError) {
           // The transaction already rolled back; carry WHY so the Owner/operator
@@ -535,7 +544,7 @@ export class ActivationDispatcher {
           supersededActivationId: outcome.supersededActivationId,
         };
       }
-      await this.stateReadModel.recordActivation({
+      const activationRecord = {
         activationId: writerResult.activationId,
         idempotencyKey,
         artifactId: input.artifactId,
@@ -544,7 +553,16 @@ export class ActivationDispatcher {
         targetRef: writerResult.targetRef,
         activatedAt: input.now,
         deactivatedAt: null,
-      });
+      };
+      const initialBinding = this.buildShadowOwnerBinding(input, artifact, writerResult);
+      if (initialBinding.refusal !== undefined) return initialBinding.refusal;
+      if (initialBinding.binding !== null && typeof this.stateReadModel.recordShadowActivationWithOwnerDecision === 'function') {
+        // The activation and its Owner-approved digest binding commit in ONE
+        // transaction (see buildShadowOwnerBinding for why).
+        await this.stateReadModel.recordShadowActivationWithOwnerDecision({ record: activationRecord, ...initialBinding.binding });
+      } else {
+        await this.stateReadModel.recordActivation(activationRecord);
+      }
     } catch {
       return { decision: 'refused', reason: 'activation_record_failed', channel: input.channel };
     }
@@ -631,6 +649,66 @@ export class ActivationDispatcher {
     return record.decidedBy ?? 'unknown';
   }
 
+  /**
+   * Digest-binding decision for a RulePolicy shadow activation (initial approval
+   * AND approved-revision replacement). The production gate evaluates a policy
+   * rule only when an Owner decision row binds the artifact digest; a shadow
+   * activation committed without it is skipped forever (policy_digest_unbound).
+   * So when the wired store can commit the binding atomically, the caller MUST
+   * carry the authenticated Owner principal — otherwise refuse fail-closed
+   * before any write. Returns binding=null when not applicable (other channels,
+   * non-shadow actions, stores without the seam).
+   */
+  private buildShadowOwnerBinding(
+    input: DispatchInput,
+    artifact: PIArtifactSnapshot,
+    activation: { activationId: string; action: string },
+  ): { binding: ShadowOwnerBinding | null; refusal?: ActivationDecision } {
+    const { activationId, action } = activation;
+    if (input.channel !== 'code_tool_hook' || action !== 'code_tool_hook_shadow_activate'
+      || typeof this.stateReadModel.recordShadowActivationWithOwnerDecision !== 'function') {
+      return { binding: null };
+    }
+    if (input.shadowOwnerDecision === undefined) {
+      return {
+        binding: null,
+        refusal: {
+          decision: 'refused',
+          reason: 'shadow_owner_decision_required',
+          channel: input.channel,
+          nextAction: 'the approving caller must pass shadowOwnerDecision (ownerId, credentialId, authenticationMethod) so the digest-binding decision commits atomically with the shadow activation',
+        },
+      };
+    }
+    let enforcement: ShadowOwnerBinding['enforcement'];
+    try {
+      const parsedContent: unknown = JSON.parse(artifact.contentJson);
+      const policy = isPlainObjectRecord(parsedContent) ? parsedContent.rulePolicy : undefined;
+      const validated = validatePolicyEnforcement(isPlainObjectRecord(policy) ? policy.suggestedEnforcement : undefined);
+      if (!validated.ok) {
+        return { binding: null, refusal: { decision: 'refused', reason: 'shadow_owner_decision_enforcement_unreadable', channel: input.channel,
+          nextAction: 'the artifact rulePolicy.suggestedEnforcement is missing or invalid; repair the artifact before approval' } };
+      }
+      ({ enforcement } = validated);
+    } catch {
+      return { binding: null, refusal: { decision: 'refused', reason: 'shadow_owner_decision_enforcement_unreadable', channel: input.channel,
+        nextAction: 'the artifact contentJson did not parse; repair the artifact before approval' } };
+    }
+    return {
+      binding: {
+        decisionId: `dec-shadow-init-${activationId}`,
+        decisionIdempotencyKey: `shadow-initial:${activationId}`,
+        artifactDigest: computeArtifactDigest(artifact),
+        enforcement,
+        ownerId: input.shadowOwnerDecision.ownerId,
+        authenticationMethod: input.shadowOwnerDecision.authenticationMethod,
+        credentialId: input.shadowOwnerDecision.credentialId,
+        reasonCode: 'initial_shadow_approval',
+        note: input.shadowOwnerDecision.note ?? null,
+        decidedAt: input.now,
+      },
+    };
+  }
   /** Which atomic-replacement seam (if any) the wired store offers for this channel. */
   private replacementCapability(channel: DispatchInput['channel']): 'prompt' | 'rule' | null {
     if (channel === 'prompt') return typeof this.stateReadModel.replacePromptActivation === 'function' ? 'prompt' : null;

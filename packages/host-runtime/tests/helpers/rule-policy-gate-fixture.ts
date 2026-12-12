@@ -133,12 +133,18 @@ function insertDecision(connection: SqliteConnection, input: { activationId: str
     `).run(`dec-${input.activationId}`, input.activationId, input.artifactId, input.digest, input.enforcement === null ? null : JSON.stringify(input.enforcement), '2026-12-05T00:00:01.000Z');
     return;
   }
+  // A shadow activation is bound by the row the production approval path writes
+  // (continue_observing / initial_shadow_approval, see
+  // production-rulehost-gate-shadow-owner-approval.test.ts which drives the real
+  // write path). A live activation is bound by the promotion decision.
+  const shadow = input.action === 'code_tool_hook_shadow_activate';
   connection.getDb().prepare(`
     INSERT INTO activation_decisions (
       decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
       decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, decided_at
-    ) VALUES (?, 'activation', ?, ?, ?, ?, 'promote_live', 'configured_owner', 'owner-test', 'console_token', 'cred-test', 'test_policy_gate', ?)
-  `).run(`dec-${input.activationId}`, input.activationId, input.artifactId, input.digest, input.enforcement === null ? null : JSON.stringify(input.enforcement), '2026-12-05T00:00:01.000Z');
+    ) VALUES (?, 'activation', ?, ?, ?, ?, ?, 'configured_owner', 'owner-test', 'console_token', 'cred-test', ?, ?)
+  `).run(`dec-${input.activationId}`, input.activationId, input.artifactId, input.digest, input.enforcement === null ? null : JSON.stringify(input.enforcement),
+    shadow ? 'continue_observing' : 'promote_live', shadow ? 'initial_shadow_approval' : 'test_policy_gate', '2026-12-05T00:00:01.000Z');
 }
 
 async function activate(connection: SqliteConnection, input: { activationId: string; artifactId: string; ruleId: string; action: SeedAction }): Promise<void> {
@@ -154,7 +160,12 @@ async function activate(connection: SqliteConnection, input: { activationId: str
   });
 }
 
-/** Arms a RulePolicyV2 the way the Owner flow would: artifact row, activation, and the approving decision. */
+/**
+ * Test-only SHORTCUT that pre-seeds the activation AND its approving decision row so a gate test can
+ * start from "an Owner-approved rule exists". It does NOT prove the production approval path writes
+ * that row (the original defect hid behind exactly this shortcut). Whether approval → shadow produces
+ * an evaluable rule is covered only by production-rulehost-gate-shadow-owner-approval.test.ts.
+ */
 export async function seedPolicy(connection: SqliteConnection, seed: PolicySeed): Promise<{ artifactId: string; activationId: string }> {
   const artifactId = `art-${seed.ruleId}`;
   const activationId = `act-${seed.ruleId}`;

@@ -5,6 +5,7 @@ import { verifyPiArtifactRowDigest } from './promotion-evidence-snapshot.js';
 import type { ActivationControlState, ActivationDecisionKind, ActivationDecisionRecord, GlobalRuleCodePause } from './activation-control-types.js';
 import type { PromotionCommitInput } from './rulecode-owner-decision-service.js';
 import { createHash } from 'node:crypto';
+import { insertOwnerActivationDecisionRow } from './owner-activation-decision-row.js';
 
 type Authentication = ActivationDecisionRecord['authentication'];
 type CredentialAuthentication = Extract<Authentication, { credentialId: string }>;
@@ -374,15 +375,23 @@ export class SqliteActivationSafetyStore {
       const subject: unknown = db.prepare(`SELECT COUNT(*) AS count FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_shadow_activate' AND deactivated_at IS NULL`)
         .get(decision.subject.activationId, decision.subject.artifactId);
       if (!isRecord(subject) || subject.count !== 1) throw new Error(`Continue observing requires exactly one active shadow activation: ${decision.subject.activationId}`);
-      db.prepare(`INSERT INTO activation_decisions
-        (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, decision,
-         principal_kind, owner_id, authentication_method, credential_id, operator_kind, operator_id,
-         reason_code, note, evidence_snapshot_id, decided_at)
-        VALUES (?, ?, 'activation', ?, ?, ?, 'continue_observing', 'configured_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(decision.decisionId, idempotencyKey, decision.subject.activationId, decision.subject.artifactId,
-          decision.subject.artifactDigest, decision.principal.ownerId, decision.authentication.method,
-          decision.authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null,
-          decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
+      insertOwnerActivationDecisionRow(db, {
+        decisionId: decision.decisionId,
+        idempotencyKey,
+        activationId: decision.subject.activationId,
+        artifactId: decision.subject.artifactId,
+        artifactDigest: decision.subject.artifactDigest,
+        enforcementJson: decision.enforcement === undefined ? null : JSON.stringify(decision.enforcement),
+        ownerId: decision.principal.ownerId,
+        authenticationMethod: decision.authentication.method,
+        credentialId: decision.authentication.credentialId,
+        operatorKind: decision.operator?.kind ?? null,
+        operatorId: decision.operator?.operatorId ?? null,
+        reasonCode: decision.reasonCode,
+        note: decision.note,
+        evidenceSnapshotId: decision.evidenceSnapshotId,
+        decidedAt: decision.decidedAt,
+      });
       db.exec('COMMIT'); return { decisionId: decision.decisionId };
     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* best effort */ } throw error; }
   }

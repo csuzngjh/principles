@@ -20,6 +20,7 @@ import type { RuleTargetEvidence } from '@principles/core/runtime/internalizatio
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
 import { assessRulePolicyProductionRoute } from './rule-policy-production-route.js';
+import { LATEST_APPROVED_DIGEST_DECISION_ROWID_SQL } from './rule-activation-evaluability.js';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import {
@@ -368,17 +369,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
         FROM activations a
         JOIN pi_artifacts p ON a.artifact_id = p.artifact_id
         LEFT JOIN activation_control_states c ON a.activation_id = c.activation_id
-        LEFT JOIN activation_decisions d ON d.rowid = (
-          SELECT d2.rowid FROM activation_decisions d2
-          WHERE d2.subject_kind = 'activation'
-            AND d2.activation_id = a.activation_id
-            AND d2.decision IN ('promote_live', 'continue_observing', 'recover_to_shadow')
-            AND (
-              (a.action = 'code_tool_hook_challenger_activate' AND d2.principal_kind = 'system_safety' AND d2.reason_code = 'policy_challenger_trial_start')
-              OR (a.action <> 'code_tool_hook_challenger_activate' AND d2.principal_kind = 'configured_owner')
-            )
-          ORDER BY d2.decided_at DESC, d2.rowid DESC LIMIT 1
-        )
+        LEFT JOIN activation_decisions d ON d.rowid = (${LATEST_APPROVED_DIGEST_DECISION_ROWID_SQL})
         WHERE a.channel = 'code_tool_hook' AND a.deactivated_at IS NULL
         ORDER BY a.activated_at ASC
         LIMIT ?

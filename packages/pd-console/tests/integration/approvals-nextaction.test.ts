@@ -113,7 +113,7 @@ describe('PRI-438: Approval API nextAction and error handling', () => {
         return;
       }
       const subPath = urlPath.slice('/api/approvals'.length);
-      asyncHandler(() => handleApprovalsRoute(req, res, tmpDir, subPath))(req, res);
+      asyncHandler(() => handleApprovalsRoute(req, res, tmpDir, subPath, { ownerId: 'owner-test', credentialId: 'cred-test' }))(req, res);
     });
 
     await new Promise<void>((resolve) => {

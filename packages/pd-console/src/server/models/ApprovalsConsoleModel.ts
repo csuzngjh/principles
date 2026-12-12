@@ -31,7 +31,7 @@ import {
   computeArtifactDigest,
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
-import type { ApprovalWithContext, ActivationDecision, PIArtifactSnapshot } from '@principles/core/runtime';
+import type { ApprovalWithContext, ActivationDecision, DispatchInput, PIArtifactSnapshot } from '@principles/core/runtime';
 import { resolveLedgerPrincipleId } from './principle-id-resolution.js';
 import { createArtifactPrincipleResolutionDeps } from './artifact-principle-resolver.js';
 import { loadPdConfig, getPrinciplesOutputLanguage } from '../config/pd-config-store.js';
@@ -134,6 +134,12 @@ export type ApproveWithActivationResult =
   | { ok: false; error: 'activation_failed'; reason: string; approvalRolledBack: boolean; nextAction?: string }
   | { ok: false; error: 'prompt_replacement_refused'; reason: string; nextAction: string }
   | { ok: false; error: 'rule_replacement_refused'; reason: string; nextAction: string }
+  /**
+   * A RulePolicy (code_tool_hook) approval needs the authenticated Owner
+   * principal so the activation commits with its digest-binding decision.
+   * Refused BEFORE any write; the approval stays pending.
+   */
+  | { ok: false; error: 'owner_identity_required'; reason: string; nextAction: string }
   /**
    * PD_PROMPT_CAPACITY_V1 R-B2: the prompt-channel write gate refused BEFORE
    * any governance write. The approval stays pending, the artifact stays
@@ -266,7 +272,7 @@ export class ApprovalsConsoleModel {
   async approve(
     approvalId: string,
     decidedBy: string,
-    options?: { note?: string; targetHost?: PromptInjectionTargetHost; intentReviewed?: boolean; reviewedArtifactId?: string; retryActivation?: boolean; expectedReview?: ApprovalReviewGuard },
+    options?: { note?: string; targetHost?: PromptInjectionTargetHost; intentReviewed?: boolean; reviewedArtifactId?: string; retryActivation?: boolean; expectedReview?: ApprovalReviewGuard; shadowOwnerDecision?: DispatchInput['shadowOwnerDecision'] },
   ): Promise<ApproveWithActivationResult> {
     const note = options?.note;
     const targetHost = options?.targetHost;
@@ -279,6 +285,18 @@ export class ApprovalsConsoleModel {
     if (options?.expectedReview && !Value.Equal(reviewed?.review.expectedReview, options?.expectedReview)) return { ok: false, error: 'stale_review', reason: 'The reviewed approval material changed.', nextAction: 'Reload this approval before deciding again.' };
     if (!MVP_PROVEN_CHANNELS.has(existing.channel)) {
       return { ok: false, error: 'unsupported_channel', channel: existing.channel };
+    }
+    // RulePolicy shadow approval: the activation must commit together with the
+    // Owner's digest-binding decision, which needs the authenticated Owner
+    // identity (resolveOwnerIdentity — never fabricated). Refuse BEFORE any
+    // write so the approval stays pending and no rollback is needed.
+    if (existing.channel === 'code_tool_hook' && existing.status === 'pending' && options?.shadowOwnerDecision === undefined) {
+      return {
+        ok: false,
+        error: 'owner_identity_required',
+        reason: 'owner_identity_required: approving a rule into shadow records the Owner decision that binds the approved artifact content, and no Owner identity is registered.',
+        nextAction: 'Register the Owner identity in Console Settings (or set PD_OWNER_ID and PD_OWNER_CREDENTIAL_ID), then approve again. The approval stays pending.',
+      };
     }
     // PD_PROMPT_CAPACITY_V1 R-B2/R-B3: for a PENDING prompt approval —
     // (1) the route-aware single-artifact capacity precheck BEFORE any
@@ -379,7 +397,7 @@ export class ApprovalsConsoleModel {
       return { ok: false, error: 'not_found' };
     }
 
-    const activation = await this.dispatchActivationAfterApproval(approvalResult.record, approvalResult.record.decidedBy ?? 'unknown', { supersedeActivationId, supersedeArtifactId });
+    const activation = await this.dispatchActivationAfterApproval(approvalResult.record, approvalResult.record.decidedBy ?? 'unknown', { supersedeActivationId, supersedeArtifactId, shadowOwnerDecision: options?.shadowOwnerDecision });
 
     // Prompt failures retain the Owner decision; other channels preserve their existing rollback contract.
     if (!isActivationSuccess(activation)) {
@@ -907,7 +925,7 @@ export class ApprovalsConsoleModel {
   private async dispatchActivationAfterApproval(
     existing: ApprovalRecord,
     decidedBy: string,
-    replacement?: { supersedeActivationId?: string; supersedeArtifactId?: string },
+    replacement?: { supersedeActivationId?: string; supersedeArtifactId?: string; shadowOwnerDecision?: DispatchInput['shadowOwnerDecision'] },
   ): Promise<ActivationDecision> {
     const { connection } = this.createWriteContext();
     try {
@@ -1000,7 +1018,10 @@ export class ApprovalsConsoleModel {
         approvalId: existing.approvalId,
         actor: { kind: 'human', userId: decidedBy },
         now: new Date().toISOString(),
-        ...(replacement?.supersedeActivationId !== undefined ? { ...replacement, supersedeDecidedBy: decidedBy } : {}),
+        ...(replacement?.shadowOwnerDecision !== undefined ? { shadowOwnerDecision: replacement.shadowOwnerDecision } : {}),
+        ...(replacement?.supersedeActivationId !== undefined
+          ? { supersedeActivationId: replacement.supersedeActivationId, supersedeArtifactId: replacement.supersedeArtifactId, supersedeDecidedBy: decidedBy }
+          : {}),
       });
 
       if (!completionResult.ok) {

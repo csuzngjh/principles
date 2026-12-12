@@ -40,7 +40,7 @@ import {
 import { evaluateDetailedThroughSharedGate, evaluateThroughSharedGate } from '../../../openclaw-plugin/tests/helpers/shared-gate-eval.js';
 import { OPENCLAW_TOOL_SEMANTIC_MAPPINGS } from '../../../openclaw-plugin/src/constants/tool-semantics.js';
 import { saveHostToolDeclaration } from '@principles/host-runtime';
-import { applyTrajectorySchemaBase, computeArtifactDigest, mapPiArtifactRow } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { CodeRuleCapability } from '../../src/services/rulehost-pipeline-runner.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus, PIArtifactStore, RuntimeCapabilities, RuntimeHealth, RuntimeArtifactRef, ContextItem, StructuredRunOutput, StartRunInput } from '@principles/core/runtime';
@@ -499,6 +499,7 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
       approvalId,
       actor: { kind: 'human', userId: 'owner-001' },
       now: new Date().toISOString(),
+      shadowOwnerDecision: { ownerId: 'owner-001', credentialId: 'cred-test', authenticationMethod: 'cli_owner_credential' },
     });
 
     expect(completionResult.ok).toBe(true);
@@ -527,27 +528,16 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
     expect(ourActivation!.deactivatedAt).toBeNull();
     expect(ourActivation!.action).toBe('code_tool_hook_shadow_activate');
 
-    // Task 21.2: policy activations are only evaluated when an Owner decision
-    // row binds the artifact digest + enforcement (policy_digest_unbound skip
-    // otherwise). The production binding is written by the Owner decision
-    // service at promote time; this test exercises the persistence layer
-    // directly, so it writes the same row shape the service would — digest
-    // recomputed from the persisted artifact row, enforcement as Owner-edited.
+    // Task 39: the approval path itself binds the approved artifact digest. The
+    // completion above carried the Owner principal, so the shadow activation
+    // committed together with its continue_observing decision row. This test no
+    // longer pre-seeds any decision row: were the production path to stop writing
+    // the binding, the policy below would be skipped as policy_digest_unbound.
     {
-      const artifactRow = sm2.connection.getDb().prepare(
-        'SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at FROM pi_artifacts WHERE artifact_id = ?',
-      ).get(revisedArtifactId) as Parameters<typeof mapPiArtifactRow>[0];
-      const digest = computeArtifactDigest(mapPiArtifactRow(artifactRow));
-      sm2.connection.getDb().prepare(`
-        INSERT INTO activation_decisions (
-          decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json,
-          decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, decided_at
-        ) VALUES (?, 'activation', ?, ?, ?, ?, 'promote_live', 'configured_owner', 'owner-001', 'console_token', 'cred-test', 'xpkg_policy_gate', ?)
-      `).run(
-        `dec-${activationRecord!.activationId}`, activationRecord!.activationId, revisedArtifactId, digest,
-        JSON.stringify({ start: 'block', escalateAfterReminders: null, waiverQuota: 0 }),
-        new Date().toISOString(),
-      );
+      const bound = sm2.connection.getDb().prepare(
+        'SELECT decision, principal_kind, reason_code FROM activation_decisions WHERE activation_id = ?',
+      ).all(activationRecord!.activationId);
+      expect(bound).toEqual([{ decision: 'continue_observing', principal_kind: 'configured_owner', reason_code: 'initial_shadow_approval' }]);
     }
 
     // ── Step 7a: Verify shadow activation does NOT block (PRI-489) ────────

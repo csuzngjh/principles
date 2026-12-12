@@ -77,7 +77,7 @@ import type {
   ApprovalCompletionResult,
 } from '@principles/core/runtime';
 import type { PIArtifactRecord, ActivationStatusRecord, PromotionEvidenceSnapshot, PromotionReadinessResult } from '@principles/core/runtime';
-import { resolvePromotionHostLiveness } from '@principles/host-runtime';
+import { evaluateRuleActivation, resolvePromotionHostLiveness } from '@principles/host-runtime';
 import { probeCliRecoveryReachability } from './recovery-reachability-probe.js';
 import { authorizeGovernanceAction, writeGovernanceAction } from 'principles-disciple/governance-audit';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
@@ -978,6 +978,10 @@ export async function handleRuntimeActivationList(opts: ActivationListOptions): 
       evidenceSummary?: string;
       nextAction?: string;
       warning?: string;
+      /** code_tool_hook only: would the production gate evaluate this rule right now? */
+      evaluable?: boolean;
+      /** Present when evaluable is false: the gate's own skip reason (e.g. policy_digest_unbound). */
+      reason?: string;
     }
     const annotated: AnnotatedActivation[] = filtered.map(r => {
       // Derive mode from action (shadow_activate -> shadow, live_activate -> live)
@@ -1015,6 +1019,16 @@ export async function handleRuntimeActivationList(opts: ActivationListOptions): 
       };
       if (danglingArtifactIds.has(r.artifactId)) {
         record.warning = `artifact_id "${r.artifactId}" does not exist in pi_artifacts - activation is orphaned`;
+      }
+      if (r.channel === 'code_tool_hook') {
+        // Same verdict source as the production gate (shared decision join +
+        // verifyPiArtifactRowDigest) — a rule that is armed but not evaluable
+        // must be visible here, not silently skipped at enforcement time.
+        const verdict = r.deactivatedAt === null
+          ? evaluateRuleActivation(stateManager.connection.getDb(), r.activationId, r.artifactId)
+          : { evaluable: false as const, reason: 'deactivated' };
+        record.evaluable = verdict.evaluable;
+        if (!verdict.evaluable) record.reason = verdict.reason;
       }
       return record;
     });
@@ -1064,6 +1078,9 @@ export async function handleRuntimeActivationList(opts: ActivationListOptions): 
           }
           if (r.nextAction) {
             console.log(`  nextAction: ${r.nextAction}`);
+          }
+          if (r.evaluable === false) {
+            console.log(`  evaluable: no (${r.reason ?? 'unknown'})`);
           }
           if (r.warning) {
             console.log(`  WARNING: ${r.warning}`);
@@ -1462,6 +1479,33 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
       process.exitCode = 1;
       return;
     }
+    // RulePolicy shadow approval: the activation commits together with the
+    // Owner's digest-binding decision, so the authenticated Owner identity
+    // (env > ~/.pd/owner.json, the same resolver as every other CLI Owner
+    // action) is required. Refuse BEFORE the approval write (cli-5): the
+    // approval stays pending and nothing is mutated.
+    let shadowOwnerDecision: { ownerId: string; credentialId: string; authenticationMethod: 'cli_owner_credential' } | undefined;
+    if (approvalChannel === 'code_tool_hook') {
+      const ownerIdentity = resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir());
+      if (ownerIdentity.ownerId !== null && ownerIdentity.credentialId !== null) {
+        shadowOwnerDecision = { ownerId: ownerIdentity.ownerId, credentialId: ownerIdentity.credentialId, authenticationMethod: 'cli_owner_credential' };
+      } else if (pendingApproval?.status === 'pending') {
+        const result: ApproveResult = {
+          ok: false,
+          approvalId: opts.approvalId,
+          reason: `owner_identity_required: approving a rule into shadow records the Owner decision that binds the approved artifact content, and no Owner identity is available (${ownerIdentity.error ?? ownerIdentity.source}).`,
+          nextAction: 'Register the Owner identity (Console Settings, or set PD_OWNER_ID and PD_OWNER_CREDENTIAL_ID), then re-run `pd runtime activation approve`. The approval stays pending.',
+        };
+        if (opts.json) {
+          console.log(JSON.stringify(result, null, 2));
+        } else {
+          console.error(`Error: ${result.reason}`);
+          console.error(`Next action: ${result.nextAction}`);
+        }
+        process.exitCode = 1;
+        return;
+      }
+    }
     // R-B3: set when the approved artifact is a revision of a live prompt
     // activation (version replacement); consumed by the completion service.
     let supersedeActivationId: string | undefined;
@@ -1652,6 +1696,7 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
         approvalId: opts.approvalId,
         actor: { kind: 'human', userId: decidedBy },
         now: new Date().toISOString(),
+        ...(shadowOwnerDecision !== undefined ? { shadowOwnerDecision } : {}),
         ...(supersedeActivationId !== undefined ? { supersedeActivationId, supersedeArtifactId, supersedeDecidedBy: approvalResult.record.decidedBy ?? 'unknown' } : {}),
       });
     } catch (err) {

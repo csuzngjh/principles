@@ -36,6 +36,7 @@ import {
 } from '@principles/core/runtime';
 import { ApprovalsConsoleModel } from '../../src/server/models/ApprovalsConsoleModel.js';
 import { resolveWorkspaceHostToolSemantics } from '@principles/host-runtime';
+const OWNER_DECISION = { ownerId: 'owner-test', credentialId: 'cred-test', authenticationMethod: 'local_owner_session' as const };
 
 let ws: string;
 let stateManager: RuntimeStateManager;
@@ -104,7 +105,7 @@ describe('CLI / Console tool-semantics parity (SPEC Test 1)', () => {
 
     // Console side — REAL resolver, REAL sqlite, no mocks:
     const model = new ApprovalsConsoleModel(ws);
-    const result = await model.approve(approvalId, 'owner-test');
+    const result = await model.approve(approvalId, 'owner-test', { shadowOwnerDecision: OWNER_DECISION });
 
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -141,7 +142,7 @@ describe('CLI / Console tool-semantics parity (SPEC Test 1)', () => {
     // on provenance: assert the refusal (if any) is not the provenance one.
     const approvalId2 = await seedCodeToolHookApproval();
     const model = new ApprovalsConsoleModel(ws);
-    const result = await model.approve(approvalId2, 'owner-test');
+    const result = await model.approve(approvalId2, 'owner-test', { shadowOwnerDecision: OWNER_DECISION });
     if (!result.ok && result.error === 'activation_failed') {
       expect(result.reason).not.toContain('host_tool_declaration_missing');
     }
