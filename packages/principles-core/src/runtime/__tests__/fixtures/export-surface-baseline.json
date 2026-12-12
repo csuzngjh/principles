@@ -377,7 +377,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1978,
+      "count": 1980,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -1319,6 +1319,7 @@
         "PhilosopherValidationResult",
         "PhilosopherValidator",
         "PiAiAdapterConfigResult",
+        "PiAiOutputPathStrategy",
         "PiAiRuntimeAdapter",
         "PiAiRuntimeAdapterConfig",
         "PiArtifactRow",
@@ -1862,6 +1863,7 @@
         "VALID_FEATURE_CATEGORIES",
         "VALID_MVP_CATEGORIES",
         "VALID_OUTPUT_LANGUAGES",
+        "VALID_PI_AI_OUTPUT_PATH_STRATEGIES",
         "VALID_PROFILE_TYPES",
         "VALID_SURFACE_KINDS",
         "ValidationError",

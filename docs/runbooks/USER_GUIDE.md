@@ -36,6 +36,11 @@ runtimeProfiles:
     provider: anthropic            # installer accepts openai | anthropic | deepseek
     model: claude-3-5-haiku-latest
     apiKeyEnv: ANTHROPIC_API_KEY   # NAME of the env var holding your key, not the key
+    # Optional structured-output path. Omit it for the historical default
+    # (tool_call_first). Supported values: tool_call_first, json_mode_first,
+    # free_form_only. Use json_mode_first for providers that do not reliably
+    # honor tool_choice but do honor OpenAI-compatible JSON-schema mode.
+    # outputPathStrategy: json_mode_first
 ```
 
 Pick them at install time instead, if you prefer:

@@ -17,6 +17,7 @@ import type {
   RuntimeProfile,
   PdLocalRuntimeProfile,
   OpenClawRuntimeProfile,
+  PiAiOutputPathStrategy,
 } from './pd-config-types.js';
 
 // ── Agent Runtime Binding Result ─────────────────────────────────────────────
@@ -65,6 +66,8 @@ export interface PiAiAdapterConfigResult {
   maxTokens?: number;
   /** Optional reasoning level (from profile, flows to PiAiRuntimeAdapter; PRI-758). */
   reasoning?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | false;
+  /** Optional structured-output path (from profile, flows to PiAiRuntimeAdapter). */
+  outputPathStrategy?: PiAiOutputPathStrategy;
   /** Optional system prompt (from profile, flows to PiAiRuntimeAdapter). */
   systemPrompt?: string;
   workspace: string;
@@ -278,6 +281,9 @@ export function createAdapterConfigFromProfile(
     }
     if (profile.reasoning !== undefined) {
       result.reasoning = profile.reasoning;
+    }
+    if (profile.outputPathStrategy !== undefined) {
+      result.outputPathStrategy = profile.outputPathStrategy;
     }
     if (profile.systemPrompt) {
       result.systemPrompt = profile.systemPrompt;

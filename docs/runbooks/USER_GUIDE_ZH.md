@@ -35,6 +35,11 @@ runtimeProfiles:
     provider: anthropic            # 安装器接受 openai | anthropic | deepseek
     model: claude-3-5-haiku-latest
     apiKeyEnv: ANTHROPIC_API_KEY   # 存放密钥的环境变量“名字”，不是密钥
+    # 可选的结构化输出路径。缺省时保持历史默认 tool_call_first。
+    # 支持值：tool_call_first、json_mode_first、free_form_only。
+    # 如果 provider 不能可靠遵守 tool_choice、但支持 OpenAI 兼容 JSON-schema 模式，
+    # 可设为 json_mode_first。
+    # outputPathStrategy: json_mode_first
 ```
 
 也可以在安装时就指定：

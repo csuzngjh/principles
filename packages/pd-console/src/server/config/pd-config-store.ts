@@ -26,6 +26,7 @@ import {
   resolveAgentRuntimeBinding,
   INTERNAL_AGENT_NAMES,
   VALID_PROFILE_TYPES,
+  VALID_PI_AI_OUTPUT_PATH_STRATEGIES,
 } from '@principles/core/runtime';
 import type {
   EffectivePdConfig,
@@ -36,6 +37,7 @@ import type {
   AgentRuntimeReadinessResult,
   RuntimeProfile,
   FeatureFlagsResult,
+  PiAiOutputPathStrategy,
 } from '@principles/core/runtime';
 import { errorMessage } from '../utils/response.js';
 
@@ -1679,6 +1681,11 @@ function isReasoningLevel(value: unknown): boolean {
   return value === false || (typeof value === 'string' && (VALID_REASONING_LEVELS as readonly string[]).includes(value));
 }
 
+function isPiAiOutputPathStrategy(value: unknown): value is PiAiOutputPathStrategy {
+  return typeof value === 'string'
+    && VALID_PI_AI_OUTPUT_PATH_STRATEGIES.some((strategy) => strategy === value);
+}
+
 /**
  * Extract only known, correctly-typed fields from a profile payload.
  * Prevents unknown fields from being persisted to .pd/config.yaml.
@@ -1718,6 +1725,9 @@ function extractProfileFields(
     }
     if (Object.hasOwn(payload, 'reasoning') && isReasoningLevel(payload.reasoning)) {
       result.reasoning = payload.reasoning;
+    }
+    if (Object.hasOwn(payload, 'outputPathStrategy') && isPiAiOutputPathStrategy(payload.outputPathStrategy)) {
+      result.outputPathStrategy = payload.outputPathStrategy;
     }
   }
   return result;

@@ -77,6 +77,7 @@ const FULL_PD_PROFILE: Required<PdLocalRuntimeProfile> = {
   maxRetries: 2,
   maxTokens: 4096,
   reasoning: 'low',
+  outputPathStrategy: 'json_mode_first',
   systemPrompt: 'You are a diagnostician.',
 };
 

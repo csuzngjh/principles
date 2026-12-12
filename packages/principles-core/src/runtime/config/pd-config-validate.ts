@@ -45,6 +45,7 @@ import {
   PROMPT_BUDGET_HOST_KINDS,
   type PromptBudgetConfig,
   type TrajectoryRetentionConfig,
+  VALID_PI_AI_OUTPUT_PATH_STRATEGIES,
 } from './pd-config-types.js';
 import { MIN_PLAUSIBLE_CONTEXT_WINDOW_TOKENS, MAX_PLAUSIBLE_CONTEXT_WINDOW_TOKENS } from '../activation/prompt-budget-policy.js';
 import { validateProfileConfig } from './pd-validate-profile.js';
@@ -104,8 +105,13 @@ const PROFILE_FIELDS: Record<keyof PdLocalRuntimeProfile, true> = {
   maxRetries: true,
   maxTokens: true,
   reasoning: true,
+  outputPathStrategy: true,
   systemPrompt: true,
 };
+
+function isPiAiOutputPathStrategy(value: unknown): value is NonNullable<PdLocalRuntimeProfile['outputPathStrategy']> {
+  return typeof value === 'string' && VALID_PI_AI_OUTPUT_PATH_STRATEGIES.some((strategy) => strategy === value);
+}
 
 /**
  * Fields intentionally NOT copied from the raw profile into the validated one.
@@ -366,6 +372,13 @@ function validatePdLocalProfile(
     errors.push(err(`${path}.reasoning`, `profile '${profileId}' reasoning must be one of: ${VALID_REASONING_LEVELS.join(', ')} or false, got ${safePreview(reasoning)}`, `Fix reasoning in profile '${profileId}'`));
   }
 
+  // Optional structured-output path. The values are exactly the
+  // PiAiRuntimeAdapter strategies; absent preserves the adapter default.
+  const outputPathStrategy = readOwn(raw, 'outputPathStrategy');
+  if (outputPathStrategy !== undefined && !isPiAiOutputPathStrategy(outputPathStrategy)) {
+    errors.push(err(`${path}.outputPathStrategy`, `profile '${profileId}' outputPathStrategy must be one of: ${VALID_PI_AI_OUTPUT_PATH_STRATEGIES.join(', ')}, got ${safePreview(outputPathStrategy)}`, `Fix outputPathStrategy in profile '${profileId}'`));
+  }
+
   // Optional profile-level system prompt (DPB-07: the system prompt belongs to
   // the agent profile). Consumed by createAdapterConfigFromProfile → adapter
   // config, so it must survive validation (incident 2026-11-10: it did not).
@@ -407,6 +420,7 @@ function validatePdLocalProfile(
   if (isNumber(maxRetries)) result.maxRetries = maxRetries;
   if (isNumber(maxTokens)) result.maxTokens = maxTokens;
   if (reasoning !== undefined) result.reasoning = reasoning as PdLocalRuntimeProfile['reasoning'];
+  if (isPiAiOutputPathStrategy(outputPathStrategy)) result.outputPathStrategy = outputPathStrategy;
   if (isString(systemPrompt)) result.systemPrompt = systemPrompt;
 
   // "Supplied ⊆ result" self-check. PROFILE_FIELDS is exhaustive over

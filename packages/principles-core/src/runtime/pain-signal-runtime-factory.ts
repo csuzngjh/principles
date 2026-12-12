@@ -49,7 +49,7 @@ import {
   checkAgentRuntimeReadiness,
   createAdapterConfigFromProfile,
 } from './config/pd-config-agent-binding.js';
-import type { EffectivePdConfig, InternalAgentName, RuntimeProfile } from './config/pd-config-types.js';
+import type { EffectivePdConfig, InternalAgentName, RuntimeProfile, PiAiOutputPathStrategy } from './config/pd-config-types.js';
 import {
   resolveDiagnosticianCapability,
   type DiagnosticianCapability,
@@ -141,6 +141,8 @@ export interface RuntimeConfig {
   reasoning?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | false;
   /** Custom base URL for OpenAI-compatible providers not in pi-ai's built-in registry. */
   baseUrl?: string;
+  /** Optional structured-output path (flows from profile to PiAiRuntimeAdapter). */
+  outputPathStrategy?: PiAiOutputPathStrategy;
   /** Optional system prompt (flows from profile to PiAiRuntimeAdapter). */
   systemPrompt?: string;
   /**
@@ -292,6 +294,7 @@ function resolveRuntimeConfigForProfileImpl(args: {
     // PRI-719: profile identity for run evidence (declared == executed).
     runtimeProfileId: profileId,
     ...(adapterConfig.reasoning !== undefined ? { reasoning: adapterConfig.reasoning } : {}),
+    ...(adapterConfig.outputPathStrategy !== undefined ? { outputPathStrategy: adapterConfig.outputPathStrategy } : {}),
     ...(adapterConfig.systemPrompt ? { systemPrompt: adapterConfig.systemPrompt } : {}),
   };
 }

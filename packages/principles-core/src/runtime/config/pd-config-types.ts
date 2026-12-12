@@ -65,6 +65,18 @@ export const VALID_PROFILE_TYPES = ['openclaw', 'pi-ai'] as const;
 export type RuntimeProfileType = (typeof VALID_PROFILE_TYPES)[number];
 
 /**
+ * Structured-output path strategies supported by PiAiRuntimeAdapter.
+ * This is the single config-side spelling of the adapter contract; the
+ * adapter aliases this type rather than maintaining a second union.
+ */
+export type PiAiOutputPathStrategy = 'tool_call_first' | 'json_mode_first' | 'free_form_only';
+export const VALID_PI_AI_OUTPUT_PATH_STRATEGIES: readonly PiAiOutputPathStrategy[] = [
+  'tool_call_first',
+  'json_mode_first',
+  'free_form_only',
+];
+
+/**
  * OpenClaw profile: references only, no secrets.
  * READ-ONLY LEGACY (ADR-0029) — retained so persisted configs parse; PD no
  * longer selects, seeds, or runs this profile type.
@@ -109,6 +121,11 @@ export interface PdLocalRuntimeProfile {
    * `false` explicitly disables reasoning for models that support it.
    */
   reasoning?: 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | false;
+  /**
+   * Optional structured-output path selection for PiAiRuntimeAdapter.
+   * Absent preserves the adapter's historical default ('tool_call_first').
+   */
+  outputPathStrategy?: PiAiOutputPathStrategy;
   /**
    * Optional system prompt passed to pi-ai Context.systemPrompt.
    * Enables Anthropic system-prompt caching and OpenAI developer-role priority.
