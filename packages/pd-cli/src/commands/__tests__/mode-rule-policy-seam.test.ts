@@ -75,8 +75,10 @@ async function seed(input: Seed): Promise<void> {
   });
   const enforcement = input.enforcement === undefined ? { start: 'block', escalateAfterReminders: null, waiverQuota: 2 } : input.enforcement;
   db.prepare(`INSERT INTO activation_decisions (decision_id, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, decided_at)
-    VALUES (?, 'activation', ?, ?, ?, ?, 'promote_live', 'configured_owner', 'owner-test', 'console_token', 'cred-test', 'test_seam', ?)`)
-    .run(`dec-${activationId}`, activationId, artifactId, computeArtifactDigest(mapPiArtifactRow(row)), enforcement === null ? null : JSON.stringify(enforcement), '2026-12-05T00:00:01.000Z');
+    VALUES (?, 'activation', ?, ?, ?, ?, ?, 'configured_owner', 'owner-test', 'console_token', 'cred-test', 'test_seam', ?)`)
+    // A shadow activation is bound by the row the approval path writes (continue_observing); live by promotion.
+    .run(`dec-${activationId}`, activationId, artifactId, computeArtifactDigest(mapPiArtifactRow(row)), enforcement === null ? null : JSON.stringify(enforcement),
+      input.action === 'code_tool_hook_shadow_activate' ? 'continue_observing' : 'promote_live', '2026-12-05T00:00:01.000Z');
   if (input.tamper === true) db.prepare('UPDATE pi_artifacts SET content_json = replace(content_json, ?, ?) WHERE artifact_id = ?').run('Verify before editing', 'Changed after approval', artifactId);
 }
 
