@@ -4,6 +4,30 @@
   "admissions": [
     {
       "entry": "./runtime",
+      "symbol": "VALID_PI_AI_OUTPUT_PATH_STRATEGIES",
+      "kind": "value",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-12",
+      "consumers": [
+        "packages/pd-console/src/server/config/pd-config-store.ts"
+      ],
+      "whyNotInternal": "pd-console runtime-profile config write-back must validate operator-supplied outputPathStrategy values against the exact adapter-supported set; keeping the value list core-internal would force the Console server to duplicate a contract that must not drift from config validation and PiAiRuntimeAdapter behavior.",
+      "alternativeConsidered": "Copying the three literals into pd-console was rejected because two independent lists can drift silently; deep-importing core config internals was rejected because it bypasses the package export contract."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PiAiOutputPathStrategy",
+      "kind": "type",
+      "addedIn": "PRI-1337",
+      "expiresAt": "2027-12-12",
+      "consumers": [
+        "packages/pd-console/src/server/config/pd-config-store.ts"
+      ],
+      "whyNotInternal": "pd-console uses this type in its write-boundary type guard so an accepted outputPathStrategy is narrowed to the same contract validated by core; without the public type the consumer would either lose compile-time coupling or duplicate the union locally.",
+      "alternativeConsidered": "A pd-console-local duplicate union was rejected as a second source of truth; relying only on structural inference was rejected because the write-boundary guard must name the exact contract it accepts."
+    },
+    {
+      "entry": "./runtime",
       "symbol": "readPolicyShadowSummary",
       "kind": "value",
       "addedIn": "PRI-1343",
