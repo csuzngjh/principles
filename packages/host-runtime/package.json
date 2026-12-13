@@ -43,6 +43,10 @@
       "types": "./dist/session-write-targets.d.ts",
       "default": "./dist/session-write-targets.js"
     },
+    "./turn-end-code-mode-write-recognizer": {
+      "types": "./dist/turn-end-code-mode-write-recognizer.d.ts",
+      "default": "./dist/turn-end-code-mode-write-recognizer.js"
+    },
     "./pd-config": {
       "types": "./dist/pd-config.d.ts",
       "default": "./dist/pd-config.js"

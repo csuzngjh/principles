@@ -9,9 +9,10 @@
  * (`FACT_CATALOG`, the expression checker, the minimal renderer, message builders)
  * stays core-internal.
  */
-export { evaluatePolicy, toRuleHostResult } from './policy-evaluator.js';
+export { evaluatePolicy, evaluateTurnEndPolicy, toRuleHostResult } from './policy-evaluator.js';
 export type { PolicyEnv, PolicyEvaluation, PolicyEvaluationRequest } from './policy-evaluator.js';
-export { createPolicyMessageRenderer, renderSituationGuidance } from './policy-messages.js';
+export { analyzeTurnEndMessages, turnHasWritesFactValue } from './turn-end.js';
+export { createPolicyMessageRenderer, renderSituationGuidance, renderTurnEndPushbackMessage } from './policy-messages.js';
 export type { SituationGuidanceArgs } from './policy-messages.js';
 export {
   validateRulePolicyV2,
