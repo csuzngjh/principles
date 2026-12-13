@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildToolSemanticRegistry } from '../tool-semantic-registry.js';
 import type { ModeStateFact } from '../rule-context-v2.js';
-import { analyzeTurnEndMessages, turnHasWritesFactValue } from '../rule-policy/turn-end.js';
+import { analyzeTurnEndMessages, turnHasWritesFactValue, type CodeModeWriteRecognizer } from '../rule-policy/turn-end.js';
 import { evaluateTurnEndPolicy, type PolicyEnv } from '../rule-policy/policy-evaluator.js';
 import { renderTurnEndPushbackMessage } from '../rule-policy/policy-messages.js';
 import { buildPolicyCaseMatrix, runPolicyCaseMatrix } from '../rule-policy/policy-testing.js';
@@ -29,7 +29,7 @@ function toolResult(id: string, name: string, isError = false): unknown {
   return { role: 'toolResult', toolCallId: id, toolName: name, content: [], isError, timestamp: 2 };
 }
 
-function analyze(messages: readonly unknown[], recognizeCodeModeWrite?: (code: unknown) => { ok: true; value: string } | { ok: false }) {
+function analyze(messages: readonly unknown[], recognizeCodeModeWrite?: CodeModeWriteRecognizer) {
   return analyzeTurnEndMessages({
     messages,
     toolSemantics: REGISTRY,
@@ -185,9 +185,54 @@ describe('turn.hasWrites fact computation', () => {
       assistant([toolCall('c1', 'exec', { code })]),
       toolResult('c1', 'exec'),
       textAssistant(),
-    ], (candidate) => candidate === code ? { ok: true, value: 'src/generated.ts' } : { ok: false });
+    ], (candidate) => candidate === code
+      ? { status: 'complete', writes: [{ kind: 'write', path: 'src/generated.ts', targetProven: true }] }
+      : { status: 'complete', writes: [] });
     expect(result.hasWrites).toBe('yes');
     expect(result.deliverableWrites[0]).toMatchObject({ toolName: 'exec', targetPaths: ['src/generated.ts'] });
+  });
+
+  it('handles multiple recognized write and edit calls independently', () => {
+    const result = analyze([
+      assistant([toolCall('c1', 'exec', { code: 'multiple' })]),
+      toolResult('c1', 'exec'),
+      textAssistant(),
+    ], () => ({
+      status: 'complete',
+      writes: [
+        { kind: 'write', path: 'src/a.ts', targetProven: true },
+        { kind: 'edit', path: 'memory/note.md', targetProven: true },
+      ],
+    }));
+    expect(result.hasWrites).toBe('yes');
+    expect(result.deliverableWrites).toHaveLength(1);
+    expect(result.deliverableWrites[0]).toMatchObject({ targetPaths: ['src/a.ts'] });
+    expect(result.successfulWriteCalls).toBe(2);
+  });
+
+  it('treats a recognized write with a non-literal path as deliverable but target-unproven', () => {
+    const result = analyze([
+      assistant([toolCall('c1', 'exec', { code: 'variable' })]),
+      toolResult('c1', 'exec'),
+      textAssistant(),
+    ], () => ({ status: 'complete', writes: [{ kind: 'write', targetProven: false }] }));
+    expect(result.hasWrites).toBe('yes');
+    expect(result.deliverableWrites[0]).toMatchObject({ targetProven: false });
+    expect(result.deliverableWrites[0]?.targetPaths).toBeUndefined();
+  });
+
+  it.each([
+    [{ status: 'incomplete', reason: 'parse_failed', writes: [] }, 'parse_failed'],
+    [{ status: 'incomplete', reason: 'size_limit_exceeded', writes: [] }, 'size_limit_exceeded'],
+  ] as const)('marks Code Mode evidence unknown when recognition is incomplete (%s)', (recognition, reason) => {
+    const result = analyze([
+      assistant([toolCall('c1', 'exec', { code: 'broken' })]),
+      toolResult('c1', 'exec'),
+      textAssistant(),
+    ], () => recognition);
+    expect(result.hasWrites).toBe('unknown');
+    expect(result.unavailableReason).toBe(reason);
+    expect(turnHasWritesFactValue(result)).toEqual({ unknown: true, reason });
   });
 
   it('marks the final assistant message when it still contains a tool call', () => {

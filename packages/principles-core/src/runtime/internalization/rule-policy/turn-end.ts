@@ -28,7 +28,27 @@ export interface TurnEndMessagesAnalysis {
   readonly unavailableReason: string | null;
 }
 
-export type CodeModeWriteRecognizer = (code: unknown) => { readonly ok: true; readonly value: string } | { readonly ok: false };
+export interface CodeModeRecognizedWrite {
+  readonly kind: 'write' | 'edit';
+  /** Literal target path when the recognizer proved one. */
+  readonly path?: string;
+  /** False means the program contains a write/edit call but its target is not a proven literal. */
+  readonly targetProven: boolean;
+}
+
+/**
+ * Structured projection of write/edit calls inside one Code Mode program.
+ * `complete` means the recognizer inspected the whole program; `incomplete`
+ * means parsing or a safety budget prevented a full inspection, so `reason`
+ * is part of the evidence contract rather than an implementation detail.
+ */
+export interface CodeModeWriteRecognition {
+  readonly status: 'complete' | 'incomplete';
+  readonly writes: readonly CodeModeRecognizedWrite[];
+  readonly reason?: string;
+}
+
+export type CodeModeWriteRecognizer = (code: unknown) => CodeModeWriteRecognition;
 
 function rec(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -116,52 +136,75 @@ export function analyzeTurnEndMessages(input: {
   let unprovenWriteExecutions = 0;
   let malformedWriteEvidence = success.malformed;
 
+  let incompleteRecognitionReason: string | null = null;
+
   for (const message of input.messages) {
     for (const call of toolCallsOf(message)) {
       const kind = input.toolSemantics.resolve(call.toolName);
-      let writeParams: Record<string, unknown> | null = null;
-      if (kind === 'write') writeParams = call.params;
+      const writeCandidates: { readonly params: Record<string, unknown>; readonly targetProven?: boolean }[] = [];
+      if (kind === 'write') writeCandidates.push({ params: call.params });
       if (kind === 'execute' && input.recognizeCodeModeWrite !== undefined) {
-        const recognized = input.recognizeCodeModeWrite(call.params.code);
-        if (recognized.ok) writeParams = { ...call.params, path: recognized.value };
+        let recognized: ReturnType<CodeModeWriteRecognizer>;
+        try {
+          recognized = input.recognizeCodeModeWrite(call.params.code);
+        } catch {
+          recognized = { status: 'incomplete', writes: [], reason: 'code_mode_write_recognizer_threw' };
+        }
+        if (recognized.status === 'incomplete') {
+          malformedWriteEvidence = true;
+          incompleteRecognitionReason ??= recognized.reason ?? 'code_mode_write_recognition_incomplete';
+        }
+        for (const write of recognized.writes) {
+          writeCandidates.push({
+            params: write.path === undefined ? call.params : { ...call.params, path: write.path },
+            targetProven: write.targetProven,
+          });
+        }
       }
-      if (writeParams === null) continue;
+      if (writeCandidates.length === 0) continue;
 
       const outcomeKnown = call.id !== null && success.byId.has(call.id);
       const successful = outcomeKnown && success.byId.get(call.id ?? '') === true;
       if (!successful) {
-        if (!outcomeKnown) unprovenWriteExecutions += 1;
+        if (!outcomeKnown) unprovenWriteExecutions += writeCandidates.length;
         continue;
       }
-      successfulWriteCalls += 1;
 
-      const action = buildRuleHostAction(call.toolName, writeParams, input.projectRoot, {
-        canonicalKind: 'write',
-        writePayloadFormat: input.toolSemantics.resolveWritePayloadFormat(call.toolName),
-        platform: input.platform ?? process.platform,
-      });
-      const targetProven = Array.isArray(action.targetPaths) && action.targetPaths.length > 0;
-      if (!targetProven || isExempt(action.targetPaths ?? [], input.effectiveExemptPrefixes) === false) {
-        deliverableWrites.push({
-          toolName: call.toolName,
-          targetProven,
-          ...(targetProven ? { targetPaths: action.targetPaths } : {}),
+      for (const candidate of writeCandidates) {
+        successfulWriteCalls += 1;
+        const action = buildRuleHostAction(call.toolName, candidate.params, input.projectRoot, {
+          canonicalKind: 'write',
+          writePayloadFormat: input.toolSemantics.resolveWritePayloadFormat(call.toolName),
+          platform: input.platform ?? process.platform,
         });
+        const targetProven = candidate.targetProven === false
+          ? false
+          : Array.isArray(action.targetPaths) && action.targetPaths.length > 0;
+        if (!targetProven || isExempt(action.targetPaths ?? [], input.effectiveExemptPrefixes) === false) {
+          deliverableWrites.push({
+            toolName: call.toolName,
+            targetProven,
+            ...(targetProven ? { targetPaths: action.targetPaths } : {}),
+          });
+        }
       }
       if (call.id === null || !success.byId.has(call.id)) malformedWriteEvidence = true;
     }
   }
 
-  const hasWrites: TurnEndWriteState = deliverableWrites.length > 0
-    ? 'yes'
-    : malformedWriteEvidence || unprovenWriteExecutions > 0 ? 'unknown' : 'no';
+  const evidenceIncomplete = malformedWriteEvidence || unprovenWriteExecutions > 0;
+  const hasWrites: TurnEndWriteState = evidenceIncomplete
+    ? 'unknown'
+    : deliverableWrites.length > 0 ? 'yes' : 'no';
   return {
     hasWrites,
     finalAssistantHasToolCall,
     deliverableWrites,
     successfulWriteCalls,
     unprovenWriteExecutions,
-    unavailableReason: malformedWriteEvidence && deliverableWrites.length === 0 ? 'write_execution_evidence_incomplete' : null,
+    unavailableReason: evidenceIncomplete
+      ? incompleteRecognitionReason ?? 'write_execution_evidence_incomplete'
+      : null,
   };
 }
 
