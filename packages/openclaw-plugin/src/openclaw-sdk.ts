@@ -179,6 +179,18 @@ export interface OpenClawPluginApi {
         durationMs?: number;
         reason?: string;
       }>;
+      /** OpenClaw 2026.12.10+: bind the current session generation before event admission. */
+      captureSessionEventTarget?: (agentId: string, sessionKey: string) => Promise<unknown> | unknown;
+      /** OpenClaw 2026.12.10+: admit one immediate session event; settlement is deliberately separate. */
+      enqueueSessionEvent?: (text: string, options: {
+        agentId: string;
+        sessionKey: string;
+        expectedTarget?: unknown;
+      }) => {
+        accepted?: Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+        settled?: Promise<unknown> | unknown;
+        cancel?: unknown;
+      };
     };
   };
   registerCommand: (cmd: PluginCommandDefinition) => void;
@@ -195,6 +207,12 @@ export interface OpenClawPluginApi {
     handler: (...args: any[]) => unknown,
     opts?: { priority?: number; timeoutMs?: number },
   ) => void;
+}
+
+export interface PluginHookAgentEndEvent {
+  success?: boolean;
+  messages?: unknown[];
+  runId?: string;
 }
 
 export interface PluginHookBeforePromptBuildEvent {

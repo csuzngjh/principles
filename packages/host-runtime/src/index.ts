@@ -649,6 +649,7 @@ export {
   type GovernanceCorrectionTrajectoryInput,
 } from './correction-trajectory-reader.js';
 export * from './rule-policy-active.js';
+export * from './turn-end-policy.js';
 export * from './rule-policy-challenger.js';
 export { createWorkspaceFactRequestRecorder } from './fact-request-recorder.js';
 // Operator view of "would the production gate evaluate this activation?" —

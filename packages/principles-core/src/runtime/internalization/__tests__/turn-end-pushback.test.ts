@@ -179,6 +179,16 @@ describe('turn.hasWrites fact computation', () => {
     expect(turnHasWritesFactValue(result)).toEqual({ unknown: true, reason: 'write_execution_evidence_incomplete' });
   });
 
+  it('returns the latest successful write completion time for freshAfter fact assembly', () => {
+    const result = analyze([
+      assistant([toolCall('c1', 'write', { path: 'src/a.ts' }), toolCall('c2', 'write', { path: 'src/b.ts' })]),
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'write', content: [], isError: false, timestamp: '2026-12-13T10:00:00.000Z' },
+      { role: 'toolResult', toolCallId: 'c2', toolName: 'write', content: [], isError: false, timestamp: '2026-12-13T10:02:00.000Z' },
+      textAssistant(),
+    ]);
+    expect(result.latestWriteCompletedAt).toBe('2026-12-13T10:02:00.000Z');
+  });
+
   it('uses the injected Code Mode write recognition before applying exemptions', () => {
     const code = 'await write({path:"src/generated.ts",content:"x"})';
     const result = analyze([

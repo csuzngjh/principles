@@ -2,6 +2,7 @@ import type {
   OpenClawPluginApi,
   PluginHookBeforePromptBuildEvent,
   PluginHookAgentContext,
+  PluginHookAgentEndEvent,
   PluginHookBeforePromptBuildResult,
   PluginHookBeforeToolCallEvent,
   PluginHookToolContext,
@@ -32,6 +33,7 @@ import { WorkspaceContext } from './core/workspace-context.js';
 import { ensureOpenClawLearningAuthorization } from './core/learning-authorization.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
 import { createAdaptivePriorityProviderForConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId, recordIdleAuditTurnCompleted,
+  evaluateTurnEndPolicies,
 } from '@principles/host-runtime';
 import { createAdaptiveHookRegistrationRecorder, setAdaptiveHookSet } from './core/adaptive-config-identity.js';
 import { buildOpenClawRuleInputEnrichment, buildRuleContextIfEnabled, handleSharedRuleHostResult } from './hooks/gate.js';
@@ -852,7 +854,7 @@ const plugin = {
     hookRegistrations.register(
       'hook:agent_end',
       'agent_end',
-      guardHook('hook:agent_end', api.logger, (_event: unknown, ctx: PluginHookAgentContext): void => {
+      guardHook('hook:agent_end', api.logger, async (event: PluginHookAgentEndEvent, ctx: PluginHookAgentContext): Promise<void> => {
         const wsResult = resolveHookWorkspaceDir(ctx, api, 'agent_end');
         if (!wsResult.ok || !ctx.sessionId) return;
         recordIdleAuditTurnCompleted({
@@ -862,6 +864,26 @@ const plugin = {
           turnEndSource: 'agent_end',
           hasActiveRun: false,
         });
+        try {
+          const result = await evaluateTurnEndPolicies({
+            workspaceDir: wsResult.workspaceDir,
+            projectRoot: wsResult.workspaceDir,
+            hostKind: 'openclaw',
+            hostSessionId: ctx.sessionId,
+            agentId: ctx.agentId ?? 'main',
+            sessionKey: ctx.sessionKey ?? ctx.sessionId,
+            event,
+            trigger: ctx.trigger,
+            toolSemantics: OPENCLAW_TOOL_SEMANTICS,
+            systemRuntime: api.runtime?.system,
+          });
+          for (const warning of result.warnings) api.logger.warn(`[PD:agent_end] ${warning}`);
+          if (result.status === 'unavailable') api.logger.warn(`[PD:agent_end] turn_end evaluation degraded: ${result.reason ?? 'unknown'}`);
+        } catch (error) {
+          // agent_end is observational. A pushback failure must never fail or
+          // alter completion of the already-finished agent turn.
+          api.logger.warn(`[PD:agent_end] turn_end evaluation failed safely: ${error instanceof Error ? error.message : String(error)}`);
+        }
       }),
       { timeoutMs: 5_000 },
     );

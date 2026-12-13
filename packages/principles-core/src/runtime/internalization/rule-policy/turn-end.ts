@@ -26,6 +26,8 @@ export interface TurnEndMessagesAnalysis {
   readonly successfulWriteCalls: number;
   readonly unprovenWriteExecutions: number;
   readonly unavailableReason: string | null;
+  /** Latest successful write/edit completion time observed in this run, ISO when the host timestamp is parseable. */
+  readonly latestWriteCompletedAt?: string;
 }
 
 export interface CodeModeRecognizedWrite {
@@ -78,8 +80,8 @@ function toolCallsOf(message: unknown): readonly ToolCallRecord[] {
   return calls;
 }
 
-function successByToolCall(messages: readonly unknown[]): { readonly byId: ReadonlyMap<string, boolean>; readonly malformed: boolean } {
-  const outcomes = new Map<string, boolean[]>();
+function successByToolCall(messages: readonly unknown[]): { readonly byId: ReadonlyMap<string, { readonly successful: boolean; readonly timestamp: unknown }>; readonly malformed: boolean } {
+  const outcomes = new Map<string, { readonly successful: boolean; readonly timestamp: unknown }[]>();
   let malformed = false;
   for (const message of messages) {
     if (!rec(message) || message.role !== 'toolResult') continue;
@@ -88,15 +90,24 @@ function successByToolCall(messages: readonly unknown[]): { readonly byId: Reado
       continue;
     }
     const existing = outcomes.get(message.toolCallId) ?? [];
-    existing.push(message.isError === false);
+    existing.push({ successful: message.isError === false, timestamp: message.timestamp });
     outcomes.set(message.toolCallId, existing);
   }
-  const byId = new Map<string, boolean>();
+  const byId = new Map<string, { readonly successful: boolean; readonly timestamp: unknown }>();
   for (const [id, values] of outcomes) {
-    if (values.length === 1 && values.every((value) => value === values[0])) byId.set(id, values[0] === true);
+    if (values.length === 1 && values.every((value) => value.successful === values[0]?.successful)) byId.set(id, values[0] as { readonly successful: boolean; readonly timestamp: unknown });
     else malformed = true;
   }
   return { byId, malformed };
+}
+
+function completionTime(value: unknown): string | null {
+  const date = typeof value === 'number' && Number.isFinite(value)
+    ? new Date(value)
+    : typeof value === 'string'
+      ? new Date(value)
+      : null;
+  return date !== null && Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
 function isExempt(targetPaths: readonly string[], prefixes: readonly string[]): boolean {
@@ -135,6 +146,7 @@ export function analyzeTurnEndMessages(input: {
   let successfulWriteCalls = 0;
   let unprovenWriteExecutions = 0;
   let malformedWriteEvidence = success.malformed;
+  let latestWriteCompletedAt: string | undefined;
 
   let incompleteRecognitionReason: string | null = null;
 
@@ -164,12 +176,15 @@ export function analyzeTurnEndMessages(input: {
       if (writeCandidates.length === 0) continue;
 
       const outcomeKnown = call.id !== null && success.byId.has(call.id);
-      const successful = outcomeKnown && success.byId.get(call.id ?? '') === true;
+      const outcome = call.id === null ? undefined : success.byId.get(call.id);
+      const successful = outcomeKnown && outcome?.successful === true;
       if (!successful) {
         if (!outcomeKnown) unprovenWriteExecutions += writeCandidates.length;
         continue;
       }
 
+      const completedAt = completionTime(outcome?.timestamp);
+      if (completedAt !== null && (latestWriteCompletedAt === undefined || completedAt > latestWriteCompletedAt)) latestWriteCompletedAt = completedAt;
       for (const candidate of writeCandidates) {
         successfulWriteCalls += 1;
         const action = buildRuleHostAction(call.toolName, candidate.params, input.projectRoot, {
@@ -205,6 +220,7 @@ export function analyzeTurnEndMessages(input: {
     unavailableReason: evidenceIncomplete
       ? incompleteRecognitionReason ?? 'write_execution_evidence_incomplete'
       : null,
+    ...(latestWriteCompletedAt === undefined ? {} : { latestWriteCompletedAt }),
   };
 }
 
