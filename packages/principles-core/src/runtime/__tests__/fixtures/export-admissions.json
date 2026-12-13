@@ -2165,6 +2165,54 @@
       ],
       "whyNotInternal": "host-runtime assembles behavior evidence in a separate package and must type the exact case shape accepted by the core pack validator; a local copy would allow the evidence boundary to drift.",
       "alternativeConsidered": "Depending on the wide runtime barrel for one type was rejected because this satellite path must stay dependency-leaf pure; the existing behavior-example-pack subpath is the narrow owning contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "analyzeTurnEndMessages",
+      "kind": "value",
+      "addedIn": "PRI-2576",
+      "expiresAt": "2027-12-13",
+      "consumers": [
+        "packages/host-runtime/src/turn-end-policy.ts"
+      ],
+      "whyNotInternal": "OpenClaw turn-end evaluation lives in host-runtime because it owns agent_end I/O, ledger connections and enqueueSessionEvent delivery, but the pure policy judgment and fixed P-13 rendering must remain the same core authority used by validation, replay and tests.",
+      "alternativeConsidered": "Duplicating the evaluator or renderer in host-runtime was rejected as a second source of truth; a separate narrow subpath was rejected because these symbols are parts of the existing rule-policy gate contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "evaluateTurnEndPolicy",
+      "kind": "value",
+      "addedIn": "PRI-2576",
+      "expiresAt": "2027-12-13",
+      "consumers": [
+        "packages/host-runtime/src/turn-end-policy.ts"
+      ],
+      "whyNotInternal": "OpenClaw turn-end evaluation lives in host-runtime because it owns agent_end I/O, ledger connections and enqueueSessionEvent delivery, but the pure policy judgment and fixed P-13 rendering must remain the same core authority used by validation, replay and tests.",
+      "alternativeConsidered": "Duplicating the evaluator or renderer in host-runtime was rejected as a second source of truth; a separate narrow subpath was rejected because these symbols are parts of the existing rule-policy gate contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "renderTurnEndPushbackMessage",
+      "kind": "value",
+      "addedIn": "PRI-2576",
+      "expiresAt": "2027-12-13",
+      "consumers": [
+        "packages/host-runtime/src/turn-end-policy.ts"
+      ],
+      "whyNotInternal": "OpenClaw turn-end evaluation lives in host-runtime because it owns agent_end I/O, ledger connections and enqueueSessionEvent delivery, but the pure policy judgment and fixed P-13 rendering must remain the same core authority used by validation, replay and tests.",
+      "alternativeConsidered": "Duplicating the evaluator or renderer in host-runtime was rejected as a second source of truth; a separate narrow subpath was rejected because these symbols are parts of the existing rule-policy gate contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "turnHasWritesFactValue",
+      "kind": "value",
+      "addedIn": "PRI-2576",
+      "expiresAt": "2027-12-13",
+      "consumers": [
+        "packages/host-runtime/src/turn-end-policy.ts"
+      ],
+      "whyNotInternal": "OpenClaw turn-end evaluation lives in host-runtime because it owns agent_end I/O, ledger connections and enqueueSessionEvent delivery, but the pure policy judgment and fixed P-13 rendering must remain the same core authority used by validation, replay and tests.",
+      "alternativeConsidered": "Duplicating the evaluator or renderer in host-runtime was rejected as a second source of truth; a separate narrow subpath was rejected because these symbols are parts of the existing rule-policy gate contract."
     }
   ],
   "removals": [

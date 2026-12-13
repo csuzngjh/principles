@@ -22,7 +22,7 @@ export const LABEL = 'Verify before editing';
 export type SeedAction = 'code_tool_hook_live_activate' | 'code_tool_hook_shadow_activate' | 'code_tool_hook_challenger_activate';
 
 export interface EnforcementSeed {
-  start: 'observe' | 'remind' | 'block';
+  start: 'observe' | 'remind' | 'block' | 'pushback';
   escalateAfterReminders: number | null;
   waiverQuota: number;
 }
