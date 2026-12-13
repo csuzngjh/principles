@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.160.10
+
+### Patch Changes
+
+- 638a1cb: Add core support for the OpenClaw turn_end policy evaluation point, conservative turn.hasWrites fact analysis, pushback enforcement semantics, matrix/replay support, and the P-13 pushback renderer. No live delivery path is wired in this change.
+
 ## 1.160.9
 
 ### Patch Changes
