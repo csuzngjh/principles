@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { TodayReading, useTodayOpening } from './TodayReading.js';
 import { DailyThoughtCard } from '../../components/focus/daily-thought-card.js';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { PageLoading } from '../../components/layout/page-loading.js';
@@ -37,9 +38,8 @@ function openSession(ordered: readonly ReviewItem[]): ReviewSession {
   };
 }
 
-export function TodayPage({ featureFlags }: TodayPageProps) {
+export function TodayPage(_props: TodayPageProps) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [result, setResult] = useState<ReviewLoadResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -47,7 +47,8 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
   const load = useCallback(async () => {
     setStatus('loading');
     try {
-      const loaded = await loadReviewData({ featureFlags, t });
+      // Navigation flags do not change the queue. Their late arrival must not restart this read.
+      const loaded = await loadReviewData({ t });
       if (loaded.fatal !== null) {
         setErrorMessage(loaded.fatal);
         setStatus('error');
@@ -59,7 +60,7 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
       setErrorMessage(error instanceof Error ? error.message : t('pages.today.error'));
       setStatus('error');
     }
-  }, [featureFlags, t]);
+  }, [t]);
 
   useEffect(() => {
     void load();
@@ -88,6 +89,12 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
     );
   }
 
+  return <TodaySpread result={result} retry={load} />;
+}
+
+function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () => Promise<void> }) {
+  const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
   const queue = splitReviewQueue(result.items);
   const storedSession = readReviewSession();
   const session = isSessionForToday(storedSession) ? storedSession : null;
@@ -123,6 +130,12 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
   const deferredItems = session === null
     ? []
     : queue.ordered.filter((item) => session.skippedIds.includes(item.id));
+  const first = session === null
+    ? orderedRemaining[0]
+    : unhandledItems.find(item => item.id === resumableIdList[0]);
+  const source = useTodayOpening(first, result.approvals);
+  const partial = result.unavailable.length > 0;
+  const elsewhere = !first && result.workbenchOnly;
   function writeAndGo(ordered: readonly ReviewItem[]): void {
     if (ordered.length === 0) return;
     const next = openSession(ordered);
@@ -143,19 +156,29 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
 
   return (
     <PageShell width="wide" className="today-spread">
-      <div className="min-w-0 [overflow-wrap:anywhere]">
-        <header className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 lg:mb-6">
-          <h1 className="text-subtitle font-semibold text-ink">{t('pages.today.heading')}</h1>
-          <Link to="/reflection" className="inline-flex min-h-11 items-center text-body text-gov underline underline-offset-4" data-testid="today-reflection">
-            {t('pages.reflection.entry')}
-          </Link>
+      <div className="today-page">
+        <header className="today-masthead">
+          <h1>{t('pages.today.heading')}</h1>
+          <time dateTime={localDateKey(result.generatedAt)}>{result.generatedAt.toLocaleDateString(i18n.language, {
+            month: 'long', day: 'numeric', weekday: 'long',
+          })}</time>
         </header>
 
+        {first && <TodayReading item={first} source={source} />}
+        {!first && (partial || elsewhere) && (
+          <section data-testid={partial ? 'today-partial' : 'today-workbench-only'}>
+            <p className="today-headline">{t(partial ? 'pages.today.partial' : 'pages.today.elsewhere')}</p>
+            {partial && <Button type="button" className="mt-4 min-h-11" onClick={() => { void retry(); }}>
+              {t('common.retry')}
+            </Button>}
+          </section>
+        )}
+
         {finishedToday && counts !== null ? (
-          <div data-testid="today-finished">
-            <p className="today-headline">
+          <div data-testid={partial || elsewhere ? 'today-session-recap' : 'today-finished'}>
+            {!partial && !elsewhere && <p className="today-headline">
               {t('pages.today.finished.title', { count: counts.approved + counts.rejected + counts.deferred })}
-            </p>
+            </p>}
             <p className="mt-2 text-body leading-relaxed text-ink-2">
               {[
                 counts.approved > 0 && t('pages.today.finished.approved', { count: counts.approved }),
@@ -164,13 +187,13 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
               ].filter(Boolean).join(t('pages.today.finished.separator'))}
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-5">
-              {counts.deferred > 0 && (
+              {deferredItems.length > 0 && (
                 <Button
                   type="button"
                   onClick={reviewDeferred}
                   className="min-h-11"
                 >
-                  {t('pages.today.finished.reviewDeferred', { count: counts.deferred })}
+                  {t('pages.today.finished.reviewDeferred', { count: deferredItems.length })}
                 </Button>
               )}
               <Link to="/activation" className="text-body text-gov underline underline-offset-4">
@@ -185,45 +208,41 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
           // `resume()` returned early on `session === null` — a button that could
           // be clicked and did nothing. A fresh day falls through to the start
           // entry below, which writes the session before navigating.
-          <div data-testid="today-resume">
-            <p className="today-headline">
-              {t('pages.today.remaining', { count: resumableIdList.length })}
-            </p>
+          <div className="today-actions" data-testid="today-resume">
+            <p className="today-count">{t('pages.today.remaining', { count: resumableIdList.length })}</p>
             <Button
               type="button"
               size="lg"
               data-testid="today-continue"
               onClick={resume}
-              className="mt-6 min-h-11"
+              className="today-begin min-h-11"
             >
               {t('pages.today.continue')}
             </Button>
           </div>
-        ) : queue.ordered.length === 0 ? (
+        ) : queue.ordered.length === 0 ? (partial || elsewhere ? null : (
           <div data-testid="today-empty">
             <p className="today-headline">{t('pages.today.empty')}</p>
             <Link to="/activation" className="mt-6 inline-block text-body text-gov underline underline-offset-4">
               {t('pages.today.activePrinciples')}
             </Link>
           </div>
-        ) : (
-          <div data-testid="today-entry">
-            <p className="today-headline">
+        )) : (
+          <div className="today-actions" data-testid="today-entry">
+            <p className="today-count">
               {todayRemaining.length > 0
                 ? t('pages.today.count', { count: todayRemaining.length })
                 : t('pages.today.leftoverOnly', { count: leftoverRemaining.length })}
             </p>
             {todayRemaining.length > 0 && leftoverRemaining.length > 0 && (
-              <p className="mt-1 text-body text-ink-3">
-                {t('pages.today.leftover', { count: leftoverRemaining.length })}
-              </p>
+              <span className="today-leftover">{t('pages.today.earlier', { count: leftoverRemaining.length })}</span>
             )}
             <Button
               type="button"
               size="lg"
               data-testid="today-start"
               onClick={() => writeAndGo(orderedRemaining)}
-              className="mt-6 min-h-11"
+              className="today-begin min-h-11"
             >
               {todayRemaining.length > 0 ? t('pages.today.start') : t('pages.today.resume')}
             </Button>
@@ -239,8 +258,12 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
           </details>
         )}
 
-        <footer className="mt-8 border-t border-line pt-4">
-          <Link to="/workbench" className="text-body text-ink-3 underline underline-offset-4 hover:text-ink">
+        <footer className="today-links">
+          <Link to="/reflection" data-testid="today-reflection"
+            state={source ? { item: first?.approval?.record.id } : undefined}>
+            {t(source ? 'pages.today.details' : 'pages.reflection.entry')}
+          </Link>
+          <Link to="/workbench">
             {t('pages.today.workbench')}
           </Link>
         </footer>

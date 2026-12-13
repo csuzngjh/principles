@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "../pages/reflection/reflection.css";
+@import "../pages/today/today.css";
 
 .governance-reading {
   overflow-wrap: anywhere;
@@ -561,17 +562,6 @@
   color: var(--color-amber);
 }
 
-.today-spread {
-  max-inline-size: 44rem;
-}
-.today-headline {
-  color: var(--color-ink);
-  font-size: clamp(1.75rem, 2.5vw, 3.5rem);
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: var(--tracking-tight);
-  text-wrap: balance;
-}
 .intent-illustration {
   display: block;
   inline-size: 100%;
@@ -604,54 +594,6 @@
   }
 }
 
-.today-artwork {
-  position: relative;
-  display: grid;
-  align-content: end;
-  min-block-size: clamp(19rem, 65vw, 27rem);
-  margin-block-start: 2.5rem;
-  overflow: hidden;
-  isolation: isolate;
-  border: 1px solid var(--color-line);
-  border-radius: 0.75rem;
-  background: var(--color-panel);
-}
-.today-artwork-image {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 36%;
-}
-[data-theme="dark"] .today-artwork-image {
-  filter: brightness(0.66) saturate(0.8);
-}
-.today-artwork-caption {
-  position: relative;
-  padding: 0.5rem clamp(1rem, 3vw, 2rem) clamp(1.25rem, 3vw, 2rem);
-  background: color-mix(in srgb, var(--color-panel) 94%, transparent);
-  overflow-wrap: anywhere;
-}
-.today-artwork-caption::before {
-  position: absolute;
-  inset-inline: 0;
-  inset-block-end: 100%;
-  block-size: 5rem;
-  background: linear-gradient(transparent, color-mix(in srgb, var(--color-panel) 94%, transparent));
-  pointer-events: none;
-  content: "";
-}
-.today-artwork-quote {
-  margin-block-start: 0.25rem;
-  color: var(--color-ink);
-  font-family: "Songti SC", "Noto Serif CJK SC", SimSun, Georgia, serif;
-  font-size: clamp(1.35rem, 2vw, 2.25rem);
-  font-weight: 700;
-  line-height: 1.4;
-  text-wrap: balance;
-}
 .evidence-artwork {
   display: none;
 }
@@ -683,18 +625,6 @@
   padding-block-start: 1rem;
 }
 @media (min-width: 80rem) {
-  .today-spread {
-    display: grid;
-    max-inline-size: 88rem;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-    align-items: center;
-    column-gap: clamp(2rem, 4vw, 6rem);
-    padding-block-start: clamp(4rem, 10vh, 8rem);
-  }
-  .today-artwork {
-    min-block-size: clamp(28rem, 32vw, 43rem);
-    margin-block-start: 0;
-  }
   .review-spread {
     max-inline-size: 72rem;
     padding-block-start: clamp(4rem, 10vh, 12rem);
@@ -713,26 +643,12 @@
   }
 }
 @media (min-width: 100rem) and (min-height: 56.25rem) {
-  .today-spread {
-    padding-block-start: clamp(6rem, 22vh, 28rem);
-  }
   .review-spread {
     padding-block-start: clamp(7rem, 18vh, 22rem);
   }
 }
-@media (min-width: 160rem) {
-  .today-spread {
-    max-inline-size: 110rem;
-  }
-}
 @media (forced-colors: active) {
-  .today-artwork-image,
-  .evidence-artwork {
-    display: none;
-  }
-  .today-artwork {
-    min-block-size: auto;
-  }
+  .evidence-artwork { display: none; }
 }
 
 .principle-library {

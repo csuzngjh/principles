@@ -10,12 +10,16 @@ import {
   fetchGovernanceExperience,
   fetchOwnerDecisions,
 } from '../../api.js';
+import type { ApprovalsGroupedData } from '../../utils/validators.js';
 import { describeApiError } from '../../utils/technical-detail.js';
 import { buildReviewItems, type ReviewItem } from './review-items.js';
 import type { Translate } from './review-narrative.js';
 
 export interface ReviewLoadResult {
   items: ReviewItem[];
+  /** Reuse the queue snapshot for the visible Today item, without re-fetching it. */
+  approvals?: ApprovalsGroupedData;
+  workbenchOnly?: boolean;
   /** Owner-facing reason a source could not be read (rc-9: never silent). */
   unavailable: string[];
   /** Non-null when nothing at all could be read. */
@@ -58,7 +62,15 @@ export async function loadReviewData(options: {
   if (!approvalsResult.success) {
     unavailable.push(t('pages.today.sources.approvals', { reason: ownerMessage(approvalsResult.error) }));
   }
-  const items = buildReviewItems(decisions, approvalsResult.success ? approvalsResult.data : null);
+  const approvals = approvalsResult.success ? approvalsResult.data : undefined;
+  if (approvals?.note?.trim() || (decisionsResult.success && decisionsResult.data.readIssues.length > 0)) {
+    unavailable.push(t('pages.today.partial'));
+  }
+  const items = buildReviewItems(decisions, approvals ?? null);
+  const workbenchOnly = decisions.some(decision => decision.kind === 'rulecode_decision'
+    || (decision.kind === 'activation_approval' && !items.some(item =>
+      item.approval && decision.reviewKey === `apr:${item.approval.record.id}`
+      && item.approval.record.artifactId === decision.expectedSourceArtifactId)));
 
   const fatal = !decisionsResult.success && !approvalsResult.success
     ? ownerMessage(decisionsResult.error)
@@ -74,5 +86,5 @@ export async function loadReviewData(options: {
     }
   }
 
-  return { items, unavailable, fatal, lockedReason, generatedAt: new Date() };
+  return { items, approvals, workbenchOnly, unavailable, fatal, lockedReason, generatedAt: new Date() };
 }

@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { createElement } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { TodayPage } from '../../src/ui/pages/today/TodayPage.js';
+import { localDateKey, writeReviewSession } from '../../src/ui/pages/review/review-session.js';
+
+const api = vi.hoisted(() => ({
+  fetchOwnerDecisions: vi.fn(), fetchApprovalsGrouped: vi.fn(), fetchGovernanceExperience: vi.fn(),
+  fetchEvidenceChain: vi.fn(), fetchApprovalReview: vi.fn(), fetchPrincipleDetail: vi.fn(),
+  fetchOwnerDecisionView: vi.fn(), fetchAssistantTurn: vi.fn(), fetchPainPerceptionConfig: vi.fn(),
+}));
+vi.mock('../../src/ui/api.js', () => api);
+const translate = (key: string) => key;
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate, i18n: { language: 'zh-CN' } }) }));
+
+const group = (id: string, offset = 0) => ({
+  principleId: 'principle-' + id, principleTitle: 'Proposed draft', status: 'pending',
+  records: [{ id, channel: 'prompt', status: 'pending', artifactId: 'artifact-' + id,
+    createdAt: new Date(Date.now() + offset).toISOString() }],
+});
+const episode = (id: string) => ({
+  id, hostKind: 'codex', canonicalPainId: 'pain-' + id, linkedTaskId: 'task-' + id,
+  linkMode: 'canonical', linkedPrincipleId: 'principle-' + id, observedAt: new Date().toISOString(),
+  correctionEvidence: { text: 'Original words ' + id, ownerManual: true, referencesAssistantTurnId: 2, sessionId: 'session' },
+});
+const ok = (data: unknown) => ({ success: true, data });
+async function renderToday() {
+  // Flush the mocked queue, source and candidate reads in React, not against
+  // Testing Library’s wall clock on a busy worker.
+  await act(async () => {
+    render(createElement(MemoryRouter, null, createElement(Routes, null,
+      createElement(Route, { path: '/', element: createElement(TodayPage) }),
+      createElement(Route, { path: '/review/:id', element: createElement('div', null, 'review') }))));
+  });
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  localStorage.clear();
+  api.fetchOwnerDecisions.mockResolvedValue(ok({ items: [], readIssues: [] }));
+  api.fetchGovernanceExperience.mockResolvedValue(ok({ readiness: { ownerIdentityConfiguration: 'configured' } }));
+  api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [group('last', 2000), group('first')] }));
+  api.fetchEvidenceChain.mockResolvedValue(ok({ records: [episode('last'), episode('first')] }));
+  api.fetchPrincipleDetail.mockImplementation(async (id: string) => ok({ principle: {
+    id, derivedFromPainIds: [id.replace('principle-', 'pain-')] } }));
+  api.fetchApprovalReview.mockImplementation(async (id: string) => ok({
+    expectedReview: { artifactState: 'present', approvalId: id, artifactId: 'artifact-' + id, channel: 'prompt' },
+    approval: { status: 'pending' }, material: { availability: 'available', exactBody: { kind: 'principle', text: 'Proposal ' + id } },
+  }));
+  api.fetchOwnerDecisionView.mockImplementation(async (principleId: string) => {
+    const id = principleId.replace('principle-', '');
+    return ok({ principleId, decisionSubjects: [{ key: id, channel: 'prompt', state: 'pending',
+      revisionArtifactId: { status: 'known', value: 'artifact-' + id }, materialGates: [],
+      targetRefs: [{ kind: 'approval', relation: 'exact_id', id }, { kind: 'pi_artifact', relation: 'exact_id', id: 'artifact-' + id }] }] });
+  });
+});
+afterEach(cleanup);
+
+describe('Today reads one moment without taking over the queue', () => {
+  it('starts on the oldest current card, not the latest reflection, with no session or assistant read', async () => {
+    await renderToday();
+    await screen.findByText('Original words first');
+    expect(screen.getByText('Proposal first')).toBeTruthy();
+    expect(screen.queryByText('Original words last')).toBeNull();
+    expect(api.fetchApprovalReview.mock.calls).toEqual([['first']]);
+    expect(api.fetchApprovalsGrouped).toHaveBeenCalledTimes(1);
+    expect(api.fetchAssistantTurn).not.toHaveBeenCalled();
+    expect(api.fetchPainPerceptionConfig).not.toHaveBeenCalled();
+    expect(localStorage.getItem('pd.review.session')).toBeNull();
+    fireEvent.click(screen.getByTestId('today-start'));
+    await screen.findByText('review');
+    expect(JSON.parse(localStorage.getItem('pd.review.session')!)).toMatchObject({ queueIds: ['a:first', 'a:last'] });
+  });
+  it('reflects the stored resume order, not server arrival order', async () => {
+    const now = new Date();
+    writeReviewSession({ date: localDateKey(now), queueIds: ['a:last', 'a:first'], currentIndex: 0, skippedIds: [],
+      decisions: [], lastSeenAt: now.toISOString() });
+    await renderToday();
+    await screen.findByText('Original words last');
+    expect(api.fetchApprovalReview.mock.calls).toEqual([['last']]);
+    expect(screen.getByTestId('today-continue')).toBeTruthy();
+  });
+  it('never fills a gap using another card’s evidence', async () => {
+    api.fetchEvidenceChain.mockResolvedValue(ok({ records: [episode('last')] }));
+    await renderToday();
+    await screen.findByTestId('today-source-gap');
+    expect(api.fetchApprovalReview).not.toHaveBeenCalled();
+    expect(screen.queryByText('Original words last')).toBeNull();
+    expect(screen.getByTestId('today-start')).toBeTruthy();
+  });
+  it('does not pair an old quote with an unverified version', async () => {
+    api.fetchOwnerDecisionView.mockResolvedValue(ok(null));
+    await renderToday();
+    await screen.findByTestId('today-source-gap');
+    expect(screen.queryByText('Original words first')).toBeNull();
+    expect(screen.queryByText('Proposal first')).toBeNull();
+  });
+  it('does not call a partial or unavailable store an empty day', async () => {
+    api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [], note: 'state.db not found' }));
+    await renderToday();
+    await screen.findByTestId('today-partial');
+    expect(screen.queryByTestId('today-empty')).toBeNull();
+    expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
+  });
+  it('leaves workbench-only decisions on their own surface', async () => {
+    api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [] }));
+    api.fetchOwnerDecisions.mockResolvedValue(ok({ items: [{ kind: 'rulecode_decision' }], readIssues: [] }));
+    await renderToday();
+    await screen.findByTestId('today-workbench-only');
+    expect(screen.queryByTestId('today-empty')).toBeNull();
+    expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
+  });
+});
+
+describe('No false empty state', () => {
+  it('does not treat a skipped shadow read as an empty day', async () => {
+    api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [] }));
+    api.fetchOwnerDecisions.mockResolvedValue(ok({ items: [], readIssues: [{ reason: 'shadow_scan_unavailable' }] }));
+    await renderToday();
+    await screen.findByTestId('today-partial');
+    expect(screen.queryByTestId('today-empty')).toBeNull();
+  });
+  it('keeps an unmatched approval visible even after a prior session', async () => {
+    const now = new Date();
+    writeReviewSession({ date: localDateKey(now), queueIds: ['a:held'], currentIndex: 0, skippedIds: ['a:held'],
+      decisions: [], lastSeenAt: now.toISOString() });
+    api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [group('held')] }));
+    api.fetchOwnerDecisions.mockResolvedValue(ok({ items: [{ kind: 'activation_approval', reviewKey: 'apr:different',
+      principleId: 'principle-held', expectedSourceArtifactId: 'artifact-held' }], readIssues: [] }));
+    await renderToday();
+    await screen.findByTestId('today-workbench-only');
+    expect(screen.queryByTestId('today-finished')).toBeNull();
+    expect(screen.getByText('pages.today.finished.reviewDeferred')).toBeTruthy();
+    expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
+  });
+  it('shows a genuinely empty day without an extra read', async () => {
+    api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [] }));
+    await renderToday();
+    await screen.findByTestId('today-empty');
+    expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
+  });
+});

@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { fetchApprovalsGrouped, fetchEvidenceChain, fetchGovernanceExperience, fetchOwnerDecisionView,
-  fetchPrincipleDetail, fetchApprovalReview, fetchAssistantTurn, fetchPainPerceptionConfig } from '../../api.js';
+import { fetchApprovalsGrouped, fetchEvidenceChain, fetchGovernanceExperience, fetchAssistantTurn, fetchPainPerceptionConfig } from '../../api.js';
 import type { EvidenceChainRecordData, AssistantTurnData } from '../../utils/validators/evidence-chain.js';
 import { truncateByCodePoints } from '../../utils/reading-layout.js';
 import { isObject } from '../../utils/validators/primitives.js';
 import { readReviewSession, isSessionForToday } from '../review/review-session.js';
 import { ApprovalSubjectReading } from '../focus/ApprovalSubjectReading.js';
 import { readReflectionReview, reflectionReviewMatches, reflectionReviewTarget } from '../focus/reflection-review.js';
-import { noReflectionReason, reflectionChoices, isEpisodeSource, sourceKey, exactPrompt, reflectionActions, exactSubject, ownerReady } from './reflection-source.js';
+import { readReflectionMaterial } from './reflection-material.js';
+import { noReflectionReason, reflectionChoices, sourceKey, reflectionActions, ownerReady } from './reflection-source.js';
 
 export function isReflectionPath({ pathname, search }: { pathname: string; search: string }) {
   return pathname === '/reflection' || (pathname === '/workbench' && new URLSearchParams(search).getAll('from').includes('reflection'));
@@ -37,13 +37,11 @@ async function loadReflection(location: ReturnType<typeof useLocation>) {
   const links = { previous: choices[idx - 1]?.record.id, next: choices[idx + 1]?.record.id };
   if (!episode) return { kind: chain.data.degradedReason?.trim() ? 'unavailable' : 'missing', ...links } as const;
   if (deciding && state.source !== sourceKey(episode)) return { kind: 'changed' } as const;
-  const [detail, candidate, view] = await Promise.all([fetchPrincipleDetail(group.principleId),
-    fetchApprovalReview(record.id), fetchOwnerDecisionView(group.principleId)]);
-  if (!detail.success || !candidate.success || !view.success) return { kind: 'unavailable', ...links } as const;
-  if (!isEpisodeSource(detail.data, episode)) return { kind: 'missing', ...links } as const;
-  if (!exactPrompt(candidate.data, record) || !exactSubject(view.data, group.principleId, record)
-    || !reflectionReviewMatches(pinned, record, candidate.data.expectedReview)) return { kind: 'changed' } as const;
-  const actions = reflectionActions(view.data, group.principleId, record);
+  const verified = await readReflectionMaterial(group.principleId, record, episode);
+  if (verified.kind !== 'ready') return { kind: verified.kind, ...links } as const;
+  const { candidate, view } = verified;
+  if (!reflectionReviewMatches(pinned, record, candidate.expectedReview)) return { kind: 'changed' } as const;
+  const actions = reflectionActions(view, group.principleId, record);
   const permitted = identity.success && ownerReady(identity.data)
     ? actions.filter(action => action === 'reject' || (action === 'approve' && !record.approveBlock))
     : [];
@@ -51,7 +49,7 @@ async function loadReflection(location: ReturnType<typeof useLocation>) {
   return {
     kind: 'ready', ...links, group, record, episode, held, canDecide, deciding, permitted,
     injection: queue.data.promptInjection,
-    material: candidate.data.material, target: reflectionReviewTarget(candidate.data.expectedReview),
+    material: candidate.material, target: reflectionReviewTarget(candidate.expectedReview),
   } as const;
 }
 
