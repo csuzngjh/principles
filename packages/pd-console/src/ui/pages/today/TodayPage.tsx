@@ -12,7 +12,7 @@ import { PageLoading } from '../../components/layout/page-loading.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
 import { Button } from '../../components/ui/button.js';
 import { loadReviewData, type ReviewLoadResult } from '../review/review-data.js';
-import { splitReviewQueue, type ReviewItem } from '../review/review-items.js';
+import { reviewItemPath, splitReviewQueue, type ReviewItem } from '../review/review-items.js';
 import {
   countDecisions,
   isSessionForToday,
@@ -140,13 +140,10 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
   // verified preview (including deferred items) read the exact approval
   // in the workbench instead of using an unversioned quick approval.
   function openItem(item: ReviewItem): void {
-    const record = item.approval?.record;
-    if (record?.channel !== 'prompt') {
-      navigate(`/review/${encodeURIComponent(item.id)}`);
-    } else if (item === first && source) {
+    if (item === first && source) {
       navigate(source.target.to, { state: source.target.state });
     } else {
-      navigate('/workbench?review=' + encodeURIComponent('approval:' + record.id));
+      navigate(reviewItemPath(item));
     }
   }
 

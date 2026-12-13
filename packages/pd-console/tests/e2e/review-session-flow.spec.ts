@@ -37,7 +37,9 @@ const GROUPED = {
         principleId: 'principle-second',
         principleTitle: '再处理这一条',
         status: 'pending',
-        records: [{ id: 'apr-session-second', artifactId: 'artifact-second', channel: 'prompt', createdAt: SECOND_AT, status: 'pending' }],
+        // This test specifically needs a second card on the same component.
+        // Prompt successors now use the versioned reader (see today-review.spec).
+        records: [{ id: 'apr-session-second', artifactId: 'artifact-second', channel: 'defer_archive', createdAt: SECOND_AT, status: 'pending' }],
       },
     ],
   },
@@ -88,7 +90,9 @@ async function installMocks(page: Page): Promise<void> {
 test.describe('review session: two cards in a row', () => {
   test('the next card keeps approve / reject / defer, and reload stays on it', async ({ page }) => {
     await installMocks(page);
+    // A saved deep link still opens the exact original prompt in place.
     await page.goto('/#/review/a%3Aapr-session-first');
+    await expect(page).toHaveURL(/#\/review\/a%3Aapr-session-first$/);
     await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:apr-session-first');
     await expect(page.getByTestId('review-approve')).toBeEnabled();
 

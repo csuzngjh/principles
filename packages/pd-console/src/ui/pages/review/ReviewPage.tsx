@@ -15,7 +15,7 @@ import { PageShell } from '../../components/layout/page-shell.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
 import { approveApproval, fetchOwnerDecisionView, rejectApproval, resolveOwnerDecision } from '../../api.js';
 import { loadReviewData, type ReviewLoadResult } from './review-data.js';
-import { findReviewItem, splitReviewQueue, type ReviewItem } from './review-items.js';
+import { findReviewItem, reviewItemPath, splitReviewQueue, type ReviewItem } from './review-items.js';
 import {
   rememberReviewAction,
   writeLastCompletedAt,
@@ -123,14 +123,14 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     if (feedback === null) return;
     const timer = window.setTimeout(() => {
       if (feedback.nextId !== null) {
-        navigate(`/review/${encodeURIComponent(feedback.nextId)}`, { replace: true });
+        navigate(reviewItemPath(findReviewItem(result?.items ?? [], feedback.nextId)), { replace: true });
       } else {
         writeLastCompletedAt();
         navigate('/focus', { replace: true });
       }
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [feedback, navigate]);
+  }, [feedback, navigate, result]);
 
   const queue = result !== null ? splitReviewQueue(result.items).ordered : [];
   const item = result !== null ? findReviewItem(result.items, id) : undefined;
@@ -289,7 +289,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           <p className="text-body leading-relaxed text-ink">{t('pages.review.alreadyHandled')}</p>
           <div className="mt-6 flex flex-wrap items-center gap-5">
             {stale.nextId !== null && (
-              <Link to={`/review/${encodeURIComponent(stale.nextId)}`} className="text-body text-gov underline underline-offset-4">
+              <Link to={reviewItemPath(findReviewItem(queue, stale.nextId))} className="text-body text-gov underline underline-offset-4">
                 {t('pages.review.nextOne')}
               </Link>
             )}
@@ -311,7 +311,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           <p className="text-body leading-relaxed text-ink">{t('pages.review.alreadyHandled')}</p>
           <div className="mt-6 flex flex-wrap items-center gap-5">
             {next !== undefined && (
-              <Link to={`/review/${encodeURIComponent(next.id)}`} className="text-body text-gov underline underline-offset-4">
+              <Link to={reviewItemPath(next)} className="text-body text-gov underline underline-offset-4">
                 {t('pages.review.nextOne')}
               </Link>
             )}

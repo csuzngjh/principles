@@ -126,6 +126,16 @@ export function findReviewItem(items: readonly ReviewItem[], id: string): Review
   return items.find((item) => item.id === id);
 }
 
+// Prompts opened without a verified preview must re-read the exact approval
+// in the workbench. Keep the existing card route for other daily decisions.
+export function reviewItemPath(item: ReviewItem | undefined): string {
+  if (!item) return '/focus';
+  const record = item.approval?.record;
+  return record?.channel === 'prompt'
+    ? '/workbench?review=' + encodeURIComponent('approval:' + record.id)
+    : '/review/' + encodeURIComponent(item.id);
+}
+
 /** Whole days an item has been waiting; 0 when the timestamp is unreadable. */
 export function daysWaiting(iso: string, now: Date = new Date()): number {
   const created = new Date(iso);
