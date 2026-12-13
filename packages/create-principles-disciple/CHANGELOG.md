@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.160.9
+
+### Patch Changes
+
+- 4542202: Recognize positively identifiable git commit and push invocations in Windows/PowerShell command text that the POSIX structural parser reports as unparsed, while preserving unknown rather than empty classification when no positive proof exists.
+
 ## 1.160.8
 
 ### Patch Changes
