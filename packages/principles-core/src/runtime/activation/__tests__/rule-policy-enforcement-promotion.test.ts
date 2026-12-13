@@ -41,9 +41,19 @@ describe('RulePolicy activation admission', () => {
     })));
     expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('policy_kind_not_evaluable:communicate') });
   });
+  it('rejects a schema-valid exact turn_end policy until the host evaluation path is wired', async () => {
+    const result = await writer.canActivate(artifact(content(value => {
+      const wrapper = value.rulePolicy as { appliesTo: string[]; trigger: unknown; suggestedEnforcement: { start: string }; tests: { id: string; facts: Record<string, unknown> }[] };
+      wrapper.appliesTo = ['turn_end'];
+      wrapper.trigger = { fact: 'turn.hasWrites' };
+      wrapper.suggestedEnforcement.start = 'observe';
+      for (const test of wrapper.tests) test.facts = { 'turn.hasWrites': test.id.startsWith('negative') ? false : true };
+    })));
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('policy_kind_not_evaluable:turn_end') });
+  });
   it('fails closed when an embedded policy test disagrees with the trigger', async () => {
     const result = await writer.canActivate(artifact(content(value => {
-      const wrapper = value.rulePolicy as { tests: { facts: Record<string, unknown> }[] };
+      const wrapper = value.rulePolicy as { tests: { id: string; facts: Record<string, unknown> }[] };
       const [first] = wrapper.tests; if (first !== undefined) first.facts = { 'session.writeTargets': 1 };
     })));
     expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('policy_tests_failed:source-case') });

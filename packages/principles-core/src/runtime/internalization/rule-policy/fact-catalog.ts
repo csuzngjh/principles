@@ -28,6 +28,7 @@ export type FactId =
   | 'action.isSensitivePath'
   | 'session.writeTargets'
   | 'session.hasWrites'
+  | 'turn.hasWrites'
   | 'session.lastWriteAt'
   | 'session.toolFailureStreak'
   | 'session.toolFailureStreakStartAt'
@@ -48,12 +49,12 @@ export interface FactDefinition {
   /** Plain-language label of each enum value (same keys as `enumValues`). */
   readonly enumLabels?: Readonly<Record<string, FactLabel>>;
   /** The fact only carries meaning on these action kinds. */
-  readonly appliesTo?: readonly ActionKind[];
+  readonly appliesTo?: readonly (ActionKind | 'turn_end')[];
   /** Numeric facts whose stored value is a lower bound rather than an exact count. */
   readonly numericBound?: 'lower';
 }
 
-export const FACT_CATALOG_VERSION = 2;
+export const FACT_CATALOG_VERSION = 3;
 
 export type FactValue = boolean | number | string | readonly string[] | { readonly unknown: true; readonly reason: string };
 
@@ -136,6 +137,12 @@ const CATALOG: Record<FactId, FactDefinition> = {
     numericBound: 'lower',
   },
   'session.hasWrites': { id: 'session.hasWrites', type: 'bool', label: label('本会话已修改过文件', 'files were modified in this session') },
+  'turn.hasWrites': {
+    id: 'turn.hasWrites',
+    type: 'bool',
+    label: label('本轮已有成功的交付性写入', 'the current run has successful deliverable writes'),
+    appliesTo: ['turn_end'],
+  },
   'session.lastWriteAt': { id: 'session.lastWriteAt', type: 'time', label: label('最近一次修改文件的时间', 'time of the latest file change') },
   'session.toolFailureStreak': { id: 'session.toolFailureStreak', type: 'number', label: label('该工具连续失败的次数', 'consecutive failures of this tool') },
   'session.toolFailureStreakStartAt': {

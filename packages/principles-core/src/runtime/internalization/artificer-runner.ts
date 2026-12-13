@@ -1237,6 +1237,7 @@ ${input.context.revisionFeedback}`}`;
           hostCapabilities: {
             hasDesignGate: assessment.host?.hasDesignGate === true,
             hasAdvisoryChannel: assessment.host?.hasAdvisoryChannel === true,
+            hasTurnEndPushback: assessment.host?.hasTurnEndPushback === true,
             exemptPrefixes: [...(assessment.host?.exemptPrefixes ?? [])],
           },
         },

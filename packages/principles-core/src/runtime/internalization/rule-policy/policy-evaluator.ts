@@ -34,7 +34,7 @@ import { matchesAnyPrefix } from './rule-policy-paths.js';
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
-export type PolicyConclusion = 'not_triggered' | 'unknown' | 'satisfied' | 'waived' | 'observe' | 'remind' | 'block';
+export type PolicyConclusion = 'not_triggered' | 'unknown' | 'satisfied' | 'waived' | 'observe' | 'remind' | 'block' | 'pushback';
 
 export interface PolicyEvaluation {
   readonly conclusion: PolicyConclusion;
@@ -64,14 +64,18 @@ export interface PolicyEnv {
   readonly designGateResolution?: string | undefined;
 }
 
-/** Everything one judgement reads. The same object is passed to `toRuleHostResult`. */
-export interface PolicyEvaluationRequest {
+/** Evaluation context shared by tool-action and turn-end evaluation points. */
+export interface PolicyEvaluationContext {
   readonly policy: RulePolicyV2;
   readonly enforcement: PolicyEnforcement;
-  readonly input: RuleHostInput;
   readonly facts: ExprFacts;
   readonly modeState: ModeStateFact | undefined;
   readonly env: PolicyEnv;
+}
+
+/** Everything one tool-action judgement reads. The same object is passed to `toRuleHostResult`. */
+export interface PolicyEvaluationRequest extends PolicyEvaluationContext {
+  readonly input: RuleHostInput;
 }
 
 /** What a message renderer may use besides the evaluation and the policy. */
@@ -173,7 +177,7 @@ function sinceAtOf(t0: number | null | undefined): string | null {
   return t0 === undefined || t0 === null ? null : new Date(t0).toISOString();
 }
 
-function conclude(request: PolicyEvaluationRequest, draft: Draft): PolicyEvaluation {
+function conclude(request: PolicyEvaluationContext, draft: Draft): PolicyEvaluation {
   const enforced = draft.conclusion === 'remind' || draft.conclusion === 'block';
   return {
     conclusion: draft.conclusion,
@@ -240,7 +244,7 @@ function resolveBase(policy: RulePolicyV2, facts: ExprFacts): Base {
 // ─── Judgement state shared by steps 5-8 ──────────────────────────────────────
 
 interface Judged {
-  readonly request: PolicyEvaluationRequest;
+  readonly request: PolicyEvaluationContext;
   readonly kind: PolicyActionKind;
   /** Write targets with exemptions removed; empty for other kinds. */
   readonly remaining: readonly string[];
@@ -336,12 +340,13 @@ function newerThan(times: readonly number[], t0: number | null): number {
 
 // ─── Steps 6-7: enforcement tier and scope ────────────────────────────────────
 
-type Tier = { readonly kind: 'tier'; readonly conclusion: 'observe' | 'remind' | 'block' } | { readonly kind: 'unknown'; readonly reason: string };
+type Tier = { readonly kind: 'tier'; readonly conclusion: 'observe' | 'remind' | 'block' | 'pushback' } | { readonly kind: 'unknown'; readonly reason: string };
 
 function enforcementTier(j: Judged, modeState: ModeStateFact): Tier {
   const { start, escalateAfterReminders } = j.request.enforcement;
   if (start === 'observe') return { kind: 'tier', conclusion: 'observe' };
   if (start === 'block') return { kind: 'tier', conclusion: 'block' };
+  if (start === 'pushback') return { kind: 'tier', conclusion: 'pushback' };
   if (escalateAfterReminders === null) return { kind: 'tier', conclusion: 'remind' };
   const reminders = timesFor(modeState.remindersByRule, j.request.env.ruleId);
   if (reminders === null) return { kind: 'unknown', reason: 'reminder_time_unparseable' };
@@ -400,11 +405,11 @@ function judgeObligation(j: Judged): PolicyEvaluation {
 
 // ─── Evaluation entry ─────────────────────────────────────────────────────────
 
-function notTriggered(request: PolicyEvaluationRequest, reason: string): PolicyEvaluation {
+function notTriggered(request: PolicyEvaluationContext, reason: string): PolicyEvaluation {
   return conclude(request, { conclusion: 'not_triggered', reason });
 }
 
-function evaluateTrigger(request: PolicyEvaluationRequest, facts: ExprFacts): ExprEvaluation {
+function evaluateTrigger(request: PolicyEvaluationContext, facts: ExprFacts): ExprEvaluation {
   const folded = foldPolicyPrefixes(request.policy, request.env.platform);
   return evaluateExpression(folded.trigger, facts);
 }
@@ -420,7 +425,7 @@ interface Prepared {
   readonly facts: ExprFacts;
 }
 
-function evaluateTriggered(request: PolicyEvaluationRequest, prepared: Prepared): PolicyEvaluation {
+function evaluateTriggered(request: PolicyEvaluationContext, prepared: Prepared): PolicyEvaluation {
   const { kind, remaining, facts } = prepared;
   const evaluation = evaluateTrigger(request, facts);
   const base = resolveBase(request.policy, facts);
@@ -471,6 +476,48 @@ export function evaluatePolicy(request: PolicyEvaluationRequest): PolicyEvaluati
   }
 }
 
+// ─── turn_end evaluation point ────────────────────────────────────────────────
+
+export interface TurnEndEvaluationState {
+  /** OpenClaw `agent_end.success`; only successful runs are turn-end evaluation points. */
+  readonly success: boolean;
+  /** The final assistant message contains no tool call. */
+  readonly finalAssistantHasToolCall: boolean;
+  /** PD-originated pushback launched this run; it is never evaluated again. */
+  readonly triggeredByPushback: boolean;
+}
+
+export interface TurnEndPolicyEvaluationRequest extends PolicyEvaluationContext {
+  readonly turn: TurnEndEvaluationState;
+}
+
+function evaluateTurnEndChecked(request: TurnEndPolicyEvaluationRequest): PolicyEvaluation {
+  if (!request.turn.success) return notTriggered(request, 'agent_end_not_success');
+  if (request.turn.finalAssistantHasToolCall) return notTriggered(request, 'final_assistant_has_tool_call');
+  if (request.turn.triggeredByPushback) return notTriggered(request, 'pushback_triggered_turn');
+  if (!request.policy.appliesTo.includes('turn_end')) return notTriggered(request, 'action_kind_not_applicable');
+  return evaluateTriggered(request, { kind: 'turn_end', remaining: [], facts: request.facts });
+}
+
+/** Judge one successful final assistant turn under one turn_end policy. Pure and total. */
+export function evaluateTurnEndPolicy(request: TurnEndPolicyEvaluationRequest): PolicyEvaluation {
+  try {
+    return evaluateTurnEndChecked(request);
+  } catch (error: unknown) {
+    const trace: ExprTrace = { conditions: [], unknownFacts: [], notes: [`internal_error: ${internalErrorNote(error)}`] };
+    return {
+      conclusion: 'unknown',
+      exprResult: 'unknown',
+      trace,
+      missing: NO_MISSING,
+      outOfScope: [],
+      reason: 'evaluator_internal_error',
+      sinceAt: null,
+      selfAssessmentMismatch: false,
+    };
+  }
+}
+
 // ─── Mapping to RuleHostResult ────────────────────────────────────────────────
 
 /**
@@ -484,7 +531,7 @@ export const MINIMAL_POLICY_MESSAGE_RENDERER: PolicyMessageRenderer = {
   scopeDrift: (e, policy) => `[PD rule] ${policy.obligation.label}: out of scope ${e.outOfScope.join(',')}`,
 };
 
-function renderContext(request: PolicyEvaluationRequest, e: PolicyEvaluation): PolicyRenderContext {
+function renderContext(request: PolicyEvaluationContext, e: PolicyEvaluation): PolicyRenderContext {
   const { modeState, enforcement, env } = request;
   const used = modeState === undefined ? 0 : (timesFor(modeState.waiversByRule, env.ruleId) ?? []).length;
   const reminders = modeState === undefined ? [] : (timesFor(modeState.remindersByRule, env.ruleId) ?? []);

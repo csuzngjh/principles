@@ -18,6 +18,7 @@ const EXPECTED_IDS: readonly FactId[] = [
   'action.isSensitivePath',
   'session.writeTargets',
   'session.hasWrites',
+  'turn.hasWrites',
   'session.lastWriteAt',
   'session.toolFailureStreak',
   'session.toolFailureStreakStartAt',
@@ -36,10 +37,10 @@ const DESIGN_GATE_VALUES: Record<DesignGateResolution, true> = {
 };
 
 describe('FACT_CATALOG', () => {
-  it('has the 15 first-version facts, keyed by their own id', () => {
+  it('has the 16 catalog facts, keyed by their own id', () => {
     expect(Object.keys(FACT_CATALOG).sort()).toEqual([...EXPECTED_IDS].sort());
     for (const id of EXPECTED_IDS) expect(FACT_CATALOG[id].id).toBe(id);
-    expect(FACT_CATALOG_VERSION).toBe(2);
+    expect(FACT_CATALOG_VERSION).toBe(3);
   });
 
   it('gives every fact a non-empty zh-CN and en label', () => {

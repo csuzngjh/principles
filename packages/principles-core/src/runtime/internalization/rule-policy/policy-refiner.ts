@@ -57,7 +57,7 @@ export interface PolicyRefinerLabelCase {
 
 export interface PolicyRefinerEvidence {
   readonly sessions: readonly SessionTimeline[];
-  readonly host: HostPolicyDefaults & { readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean };
+  readonly host: HostPolicyDefaults & { readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean; readonly hasTurnEndPushback?: boolean };
 }
 
 export interface PolicyRefinerEvidenceProvider {

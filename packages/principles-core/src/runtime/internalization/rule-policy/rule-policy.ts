@@ -34,12 +34,12 @@ import {
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-/** Action categories a policy may apply to (named apart from the catalog's `ActionKind`, which also has read/search/other). */
-export type PolicyActionKind = 'write' | 'execute' | 'agent' | 'communicate';
-export const POLICY_ACTION_KINDS: readonly PolicyActionKind[] = ['write', 'execute', 'agent', 'communicate'];
+/** Tool-action categories plus the turn_end evaluation point a policy may apply to (named apart from the catalog's `ActionKind`, which also has read/search/other). */
+export type PolicyActionKind = 'write' | 'execute' | 'agent' | 'communicate' | 'turn_end';
+export const POLICY_ACTION_KINDS: readonly PolicyActionKind[] = ['write', 'execute', 'agent', 'communicate', 'turn_end'];
 
-export type EnforcementStart = 'observe' | 'remind' | 'block';
-export const ENFORCEMENT_STARTS: readonly EnforcementStart[] = ['observe', 'remind', 'block'];
+export type EnforcementStart = 'observe' | 'remind' | 'block' | 'pushback';
+export const ENFORCEMENT_STARTS: readonly EnforcementStart[] = ['observe', 'remind', 'block', 'pushback'];
 
 export interface CustomCheck {
   readonly id: string;
@@ -663,6 +663,15 @@ export function validateRulePolicyV2(value: unknown): PolicyValidationResult {
   const complete =
     versionOk && principleId !== null && appliesTo !== null && trigger !== null && obligation !== null &&
     suggestedEnforcement !== null && extraExemptPrefixes !== null && messages !== null && tests !== null;
+  if (appliesTo !== null && suggestedEnforcement !== null) {
+    const turnEnd = appliesTo.includes('turn_end');
+    if (turnEnd && (suggestedEnforcement.start === 'remind' || suggestedEnforcement.start === 'block')) {
+      reader.add('suggestedEnforcement.start', 'must be "observe" or "pushback" when appliesTo includes "turn_end"');
+    }
+    if (suggestedEnforcement.start === 'pushback' && (!turnEnd || appliesTo.some((kind) => kind !== 'turn_end'))) {
+      reader.add('suggestedEnforcement.start', '"pushback" is only valid when appliesTo is exactly ["turn_end"]');
+    }
+  }
   if (!complete || reader.errors.length > 0) {
     if (reader.errors.length === 0) reader.add('$', 'policy is incomplete');
     return { ok: false, errors: reader.finish() };

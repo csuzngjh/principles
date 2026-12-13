@@ -81,10 +81,12 @@ function validReplayEntries(value: unknown, sample: boolean): boolean {
     && typeof entry.sequence === 'number'
     && Number.isSafeInteger(entry.sequence)
     && entry.sequence >= 1
-    && typeof entry.toolCallId === 'number'
-    && Number.isSafeInteger(entry.toolCallId)
+    && (entry.evaluationPoint === 'tool_call' || entry.evaluationPoint === 'turn_end')
+    && (entry.evaluationPoint === 'turn_end'
+      ? typeof entry.turnEndId === 'number' && Number.isSafeInteger(entry.turnEndId)
+      : typeof entry.toolCallId === 'number' && Number.isSafeInteger(entry.toolCallId))
     && (entry.cause === 'trigger' || entry.cause === 'scope')
-    && (entry.conclusion === 'observe' || entry.conclusion === 'remind' || entry.conclusion === 'block')
+    && (entry.conclusion === 'observe' || entry.conclusion === 'remind' || entry.conclusion === 'block' || entry.conclusion === 'pushback')
     && typeof entry.reason === 'string'
     && (!sample || stringArray(entry.explanation))
     && (sample ? typeof entry.sessionIdPrefix === 'string' : typeof entry.sessionId === 'string'));
