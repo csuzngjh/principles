@@ -87,8 +87,9 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   const narrative = (field: NarrativeField) => field.status === 'known' ? field.value.map(item => item.text).join('\n\n') : field.reason.ownerText;
   const reflectionRef = readReflectionReview(location.search, location.state);
   const reflecting = reflectionRef !== undefined;
+  const reviewRecord = { id: approvalId, artifactId };
   const allowedActions = reflecting
-    ? reflectionActions(view, principleId, approvalId, artifactId).filter(name => (!reflectionBlock || name !== 'approve')
+    ? reflectionActions(view, principleId, reviewRecord).filter(name => (!reflectionBlock || name !== 'approve')
       && (prescribedActions === undefined || prescribedActions.includes(name)))
     : prescribedActions;
   const subject = view?.decisionSubjects?.find?.(item => item?.key === approvalId && item.channel === channel
@@ -116,7 +117,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     allowedActions,
     sourceUnlinked: sourceUnlinked === true,
   });
-  const reflectionMismatch = !reflectionReviewMatches(reflectionRef, approvalId, artifactId, review?.expectedReview);
+  const reflectionMismatch = !reflectionReviewMatches(reflectionRef, reviewRecord, review?.expectedReview);
   const lockedReason = permissionLock ?? (reflectionMismatch && !loading ? t('pages.focus.workbench.reflectionVersionChanged') : undefined);
   const approveReady = readiness.approveReady;
   const may = (semantic: 'approve' | 'reject' | 'edit_approval') => allowedActions === undefined || allowedActions.includes(semantic);
@@ -146,7 +147,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     const fresh = await read();
     setBusy(false);
     if (reflecting && current + 1 !== epoch.current) return;
-    if (fresh && reflecting && !reflectionReviewMatches(reflectionRef, approvalId, artifactId, fresh.expectedReview)) {
+    if (fresh && reflecting && !reflectionReviewMatches(reflectionRef, reviewRecord, fresh.expectedReview)) {
       setError(t('pages.reflection.changedReview')); return;
     }
     if (!fresh) { setError(t('pages.focus.workbench.resultUnknown')); return; }

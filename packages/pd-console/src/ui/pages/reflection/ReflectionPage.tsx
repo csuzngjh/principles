@@ -41,9 +41,9 @@ async function loadReflection(location: ReturnType<typeof useLocation>) {
     fetchApprovalReview(record.id), fetchOwnerDecisionView(group.principleId)]);
   if (!detail.success || !candidate.success || !view.success) return { kind: 'unavailable', ...links } as const;
   if (!isEpisodeSource(detail.data, episode)) return { kind: 'missing', ...links } as const;
-  if (!exactPrompt(candidate.data, record) || !exactSubject(view.data, group.principleId, record.id, record.artifactId)
-    || !reflectionReviewMatches(pinned, record.id, record.artifactId, candidate.data.expectedReview)) return { kind: 'changed' } as const;
-  const actions = reflectionActions(view.data, group.principleId, record.id, record.artifactId);
+  if (!exactPrompt(candidate.data, record) || !exactSubject(view.data, group.principleId, record)
+    || !reflectionReviewMatches(pinned, record, candidate.data.expectedReview)) return { kind: 'changed' } as const;
+  const actions = reflectionActions(view.data, group.principleId, record);
   const permitted = identity.success && ownerReady(identity.data)
     ? actions.filter(action => action === 'reject' || (action === 'approve' && !record.approveBlock))
     : [];

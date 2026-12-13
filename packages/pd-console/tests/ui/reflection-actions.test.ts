@@ -20,7 +20,7 @@ function view(subjects: unknown[] = [subject], refs: unknown[] = target) {
     availableActions: ['approve', 'reject'].map(semantic => ({ semantic, channel: 'prompt', targetRefs: refs })),
   } as unknown as OwnerDecisionViewCore;
 }
-const actions = (snapshot: OwnerDecisionViewCore) => reflectionActions(snapshot, 'p1', 'a1', 'r1');
+const actions = (snapshot: OwnerDecisionViewCore) => reflectionActions(snapshot, 'p1', { id: 'a1', artifactId: 'r1' });
 
 describe('Reflection decisions are bound to a single source and exact action', () => {
   it('does not attach another version’s status or treat an unavailable result as active', () => {
@@ -58,7 +58,7 @@ describe('Reflection decisions are bound to a single source and exact action', (
       expect(actions(view([subject], refs))).toEqual([]);
       expect(actions(view([{ ...subject, targetRefs: refs }]))).toEqual([]);
     }
-    expect(exactSubject(view(), 'another-principle', 'a1', 'r1')).toBeUndefined();
+    expect(exactSubject(view(), 'another-principle', { id: 'a1', artifactId: 'r1' })).toBeUndefined();
   });
 
   it('requires a single pending prompt subject with a known exact revision', () => {

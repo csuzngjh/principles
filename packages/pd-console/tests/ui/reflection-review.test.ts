@@ -14,18 +14,18 @@ describe('Reflection exact-version review', () => {
   });
 
   it('preserves ordinary direct links when no Reflection marker is present', () => {
-    expect(reflectionReviewMatches(readReflectionReview('?review=a', null), 'another', 'another', undefined)).toBe(true);
+    expect(reflectionReviewMatches(readReflectionReview('?review=a', null), { id: 'another', artifactId: 'another' }, undefined)).toBe(true);
   });
 
   it('fails closed for a missing or inherited reference, and any different version or review', () => {
     expect(readReflectionReview('?from=other&from=reflection', null)).toBeNull();
     expect(readReflectionReview('?from=reflection', Object.create({reflectionReview:ref}))).toBeNull();
     expect(readReflectionReview('?from=reflection', {reflectionReview: Object.create(ref)})).toBeNull();
-    expect(reflectionReviewMatches(null, 'approval-1', 'artifact-1', actual)).toBe(false);
-    expect(reflectionReviewMatches(ref, 'approval-1', 'artifact-1', actual)).toBe(true);
-    expect(reflectionReviewMatches(ref, 'approval-1', 'artifact-1', {...actual, artifactDigest:'hash-2'})).toBe(false);
-    expect(reflectionReviewMatches(ref, 'approval-1', 'artifact-1', {...actual, approvalId:'approval-2'})).toBe(false);
-    expect(reflectionReviewMatches(ref, 'approval-1', 'artifact-2', actual)).toBe(false);
-    expect(reflectionReviewMatches(ref, 'approval-1', 'artifact-1', {...actual, artifactState:'missing'})).toBe(false);
+    expect(reflectionReviewMatches(null, { id: 'approval-1', artifactId: 'artifact-1' }, actual)).toBe(false);
+    expect(reflectionReviewMatches(ref, { id: 'approval-1', artifactId: 'artifact-1' }, actual)).toBe(true);
+    expect(reflectionReviewMatches(ref, { id: 'approval-1', artifactId: 'artifact-1' }, {...actual, artifactDigest:'hash-2'})).toBe(false);
+    expect(reflectionReviewMatches(ref, { id: 'approval-1', artifactId: 'artifact-1' }, {...actual, approvalId:'approval-2'})).toBe(false);
+    expect(reflectionReviewMatches(ref, { id: 'approval-1', artifactId: 'artifact-2' }, actual)).toBe(false);
+    expect(reflectionReviewMatches(ref, { id: 'approval-1', artifactId: 'artifact-1' }, {...actual, artifactState:'missing'})).toBe(false);
   });
 });

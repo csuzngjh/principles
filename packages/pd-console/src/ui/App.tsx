@@ -192,9 +192,7 @@ function AuthRoutes() {
                     <Route path="/focus" element={<TodayPage featureFlags={featureFlags ?? undefined} />} />
                     <Route path="/review/:id" element={<ReviewPage featureFlags={featureFlags ?? undefined} />} />
                     <Route path="/reflection" element={<ReflectionPage key={location.key} />} />
-                    <Route path="/workbench" element={isReflectionPath(location)
-                      ? <ReflectionPage key={location.key} />
-                      : <FocusPage featureFlags={featureFlags ?? undefined} />} />
+                    <Route path="/workbench" element={<FocusPage featureFlags={featureFlags ?? undefined} />} />
                     <Route path="/pain" element={<PainPage />} />
                     {/* PRI-641: static segment must be declared before /principles/:id */}
                     <Route path="/principles/core" element={<CorePrinciplesPage />} />

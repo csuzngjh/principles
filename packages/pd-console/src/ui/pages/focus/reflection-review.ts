@@ -1,3 +1,4 @@
+import type { ApprovalGroupRecordData } from '../../utils/validators.js';
 import type { ApprovalReviewGuard } from '../../utils/approval-review.js';
 
 /** The evidence page passes an exact server-issued reading reference in navigation state, never in the URL. */
@@ -21,9 +22,11 @@ export function readReflectionReview(search: string, state: unknown): Reflection
 }
 
 export function reflectionReviewMatches(
-  ref: ReflectionReviewRef | null | undefined, approvalId: string, artifactId: string,
+  ref: ReflectionReviewRef | null | undefined,
+  record: Pick<ApprovalGroupRecordData, 'id' | 'artifactId'>,
   actual: ApprovalReviewGuard | undefined,
 ): boolean {
+  const { id: approvalId, artifactId } = record;
   return ref === undefined || Boolean(ref && actual?.artifactState === 'present' && ref.approvalId === approvalId && actual.approvalId === approvalId
     && ref.artifactId === artifactId && ref.artifactId === actual.artifactId && ref.artifactDigest === actual.artifactDigest);
 }

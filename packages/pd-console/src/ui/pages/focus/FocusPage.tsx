@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
+import { ReflectionPage, isReflectionPath } from "../reflection/ReflectionPage.js";
 import { useTranslation } from "react-i18next";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
@@ -363,6 +364,11 @@ export interface FocusPageProps {
 }
 
 export function FocusPage(_props: FocusPageProps) {
+  const location = useLocation();
+  return isReflectionPath(location) ? <ReflectionPage key={location.key} /> : <FullWorkbench />;
+}
+
+function FullWorkbench() {
   const { t } = useTranslation();
   const [bindingQueue, setBindingQueue] = useState<RuleBindingQueueView | null>(null);
   const [bindingError, setBindingError] = useState<string | null>(null);

@@ -58,7 +58,7 @@ export function reviewedActivation(data: ActivationsData, principleId: string, a
   if (data.status !== 'ok' || !artifactId || !principleId) return null;
   const live = data.activations.filter(item => item.channel === 'prompt' && item.status === 'active' &&
     (item.principleId === principleId || item.artifactId === artifactId));
-  const row = live[0];
+  const [row] = live;
   return live.length === 1 && row && row.action === 'prompt_activate' && row.principleId === principleId
     && row.artifactId === artifactId && row.activationId.trim() && row.activatedAt && !row.warning
     && row.enforcement !== 'safety_isolated' ? row.activationId : null;
@@ -87,18 +87,20 @@ function exactPair(refs: unknown, approvalId: string, artifactId: string): boole
 }
 
 /** Never infer permission from a configured account or a sibling decision. */
-export function exactSubject(view: OwnerDecisionViewCore | null, principleId: string, approvalId: string, artifactId: string) {
+export function exactSubject(view: OwnerDecisionViewCore | null, principleId: string, record: Pick<ApprovalGroupRecordData, 'id' | 'artifactId'>) {
+  const { id: approvalId, artifactId } = record;
   if (!view || view.principleId !== principleId || !Array.isArray(view.decisionSubjects)) return undefined;
   const selected = view.decisionSubjects.filter(subject => subject?.key === approvalId);
-  const subject = selected[0];
+  const [subject] = selected;
   if (selected.length !== 1 || !subject || subject.channel !== 'prompt' || subject.state !== 'pending'
     || subject.revisionArtifactId?.status !== 'known' || subject.revisionArtifactId.value !== artifactId
     || !exactPair(subject.targetRefs, approvalId, artifactId) || !Array.isArray(subject.materialGates)) return undefined;
   return subject;
 }
 
-export function reflectionActions(view: OwnerDecisionViewCore | null, principleId: string, approvalId: string, artifactId: string): DecisionAction[] {
-  const subject = exactSubject(view, principleId, approvalId, artifactId);
+export function reflectionActions(view: OwnerDecisionViewCore | null, principleId: string, record: Pick<ApprovalGroupRecordData, 'id' | 'artifactId'>): DecisionAction[] {
+  const { id: approvalId, artifactId } = record;
+  const subject = exactSubject(view, principleId, record);
   if (!view || !subject || !Array.isArray(view.availableActions)) return [];
   return view.availableActions.filter(action => action?.channel === 'prompt' && exactPair(action.targetRefs, approvalId, artifactId))
     .map(action => action.semantic)
