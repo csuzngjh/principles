@@ -7,6 +7,10 @@ import { isRuleHostEvaluableKind } from '../../internalization/rule-host-input-b
 
 const DESTRUCTIVE_TOOL_PREFIXES: readonly string[] = ['edit', 'write', 'delete', 'bash', 'exec', 'remove'];
 
+function objectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /**
  * Validate a declarative RulePolicyV2 artifact for activation. The policy's
  * durable artifact is data: there is no executable implementation and no
@@ -20,10 +24,19 @@ function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): {
     return { policy: true, ok: false, reason: `policy_missing:${envelope.errors.slice(0, 3).join('; ')}` };
   }
   const { content } = envelope;
-  // turn_end is a valid policy evaluation point in core, but production activation stays
-  // closed until the host agent_end evaluation path exists (PR-2). Admitting it here
-  // would create a rule artifact that can never fire.
-  const notEvaluableKinds = content.rulePolicy.appliesTo.filter((kind) => kind === 'turn_end' || kind === 'communicate' || !isRuleHostEvaluableKind(kind));
+  const contractCapabilities = objectRecord(content.inputContract) && objectRecord(content.inputContract.hostCapabilities)
+    ? content.inputContract.hostCapabilities
+    : {};
+  const hasTurnEndPushback = contractCapabilities.hasTurnEndPushback === true;
+  const usesTurnEnd = content.rulePolicy.appliesTo.includes('turn_end');
+  if (usesTurnEnd && !hasTurnEndPushback) {
+    return {
+      policy: true,
+      ok: false,
+      reason: 'host_capability_unavailable:hasTurnEndPushback — turn_end activation requires a host with turn-end pushback delivery (currently OpenClaw)',
+    };
+  }
+  const notEvaluableKinds = content.rulePolicy.appliesTo.filter((kind) => kind !== 'turn_end' && (kind === 'communicate' || !isRuleHostEvaluableKind(kind)));
   if (notEvaluableKinds.length > 0) {
     return {
       policy: true,
@@ -42,7 +55,7 @@ function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): {
   if (failedTest !== undefined) {
     return { policy: true, ok: false, reason: `policy_tests_failed:${failedTest.id}` };
   }
-  const matrixBuild = buildPolicyCaseMatrix(content.rulePolicy, content.rulePolicy.suggestedEnforcement, { exemptPrefixes: env.effectiveExemptPrefixes });
+  const matrixBuild = buildPolicyCaseMatrix(content.rulePolicy, content.rulePolicy.suggestedEnforcement, { exemptPrefixes: env.effectiveExemptPrefixes, hasTurnEndPushback });
   if (!matrixBuild.evaluable) {
     return { policy: true, ok: false, reason: matrixBuild.reason };
   }
@@ -64,10 +77,6 @@ function parseContentJson(contentJson: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-}
-
-function objectRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function hasImplementationCode(parsed: Record<string, unknown>): boolean {
