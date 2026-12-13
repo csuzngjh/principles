@@ -416,16 +416,21 @@ export function ActivationFactCard({
   const [showConfirm, setShowConfirm] = useState(false);
   const neverActivated = record.activatedAt === null;
   const actionLabel = activationActionLabel(record.action, t);
-  const statusLabel = record.enforcement === "safety_isolated"
-    ? t("pages.activation.safetyIsolation")
-    : neverActivated
-      ? t("pages.activation.neverActivated")
-      : record.status === "active"
-        ? actionLabel
+  const statusLabel = record.status === "deactivated" && !neverActivated
+    ? t("pages.activation.statusDeactivated")
+    : record.enforcement === "safety_isolated"
+      ? t("pages.activation.safetyIsolation")
+      : neverActivated
+        ? t("pages.activation.neverActivated")
+        : record.status === "active"
+          ? actionLabel
         : t("pages.activation.statusInactive");
-  const title = (principle?.learnedPrinciple.status === 'known'
-    ? splitReadingTitleBody(principle.learnedPrinciple.text).title
-    : "") || (statusLabel === actionLabel ? actionLabel : getChannelLabel(record.channel, t));
+  const promptVersion = record.channel === 'prompt' && record.action === 'prompt_activate' && !neverActivated;
+  const familyTitle = principle?.learnedPrinciple.status === 'known'
+    ? splitReadingTitleBody(principle.learnedPrinciple.text).title : '';
+  const title = promptVersion
+    ? (!record.warning && record.reviewedPromptPreview) || t('pages.activation.versionNotVerified')
+    : familyTitle || (statusLabel === actionLabel ? actionLabel : getChannelLabel(record.channel, t));
   const reversible = isReversibleChannel(record.channel);
   // PD_PROMPT_CAPACITY_V1 R-B3: “修改为可注入版本”入口——只对 live prompt 激活开放。
   const canProposeRevision = record.channel === "prompt" && record.status === "active";
@@ -434,6 +439,11 @@ export function ActivationFactCard({
   const [revisionSubmitting, setRevisionSubmitting] = useState(false);
   const [revisionResult, setRevisionResult] = useState<ProposeRevisionData | null>(null);
 
+  const pendingRevision = revisionResult?.approvalId?.trim()
+    && revisionResult.newArtifactId?.trim()
+    && revisionResult.supersededActivationId === record.activationId
+    ? "/workbench?review=" + encodeURIComponent("approval:" + revisionResult.approvalId)
+    : null;
   const handleProposeRevision = async () => {
     if (!revisionText.trim() || revisionSubmitting) return;
     setRevisionSubmitting(true);
@@ -441,14 +451,11 @@ export function ActivationFactCard({
       const res = await proposePromptRevision(record.activationId, revisionText.trim());
       if (res.success) {
         if (res.data?.ok === true) {
+          // Proposing only queues a revision; it never changes an activation.
+          // Reloading the activation list here unmounts this card and loses
+          // the one receipt that can take the owner to the exact new draft.
           setRevisionResult(res.data);
           setShowRevisionInput(false);
-          toast.success(
-            res.data.alreadyPending
-              ? t("pages.activation.revisionAlreadyPending", { defaultValue: "该原则已有一个待审批的修改版本" })
-              : t("pages.activation.revisionQueued", { defaultValue: "新版本已创建并进入待审批，批准后将自动替换当前版本" }),
-          );
-          onChanged();
         } else {
           toast.error(
             t("pages.activation.revisionFailed", {
@@ -540,12 +547,17 @@ export function ActivationFactCard({
       <div className="pr-20">
         <Link
           to={`/principles/${encodeURIComponent(record.principleId)}`}
-          className="text-reading font-semibold text-ink hover:text-gov hover:underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
+          className="text-reading font-semibold text-ink hover:text-gov hover:underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2 [overflow-wrap:anywhere]"
           data-testid={`principle-link-${record.principleId}`}
         >
           {title}
         </Link>
-        {title !== statusLabel && <p className="mt-1 text-body text-ink-3">{statusLabel}</p>}
+        {title !== statusLabel && <p className="mt-1 text-body text-ink-3">
+          {statusLabel}
+          {promptVersion && record.activatedAt && !record.reviewedPromptPreview && (
+            <> · {formatDate(record.activatedAt, i18n.language, DATETIME_OPTS)}</>
+          )}
+        </p>}
       </div>
 
       {/* Feedback entry — pre-fills activationId + principleId into the draft */}
@@ -671,50 +683,58 @@ export function ActivationFactCard({
                 type="button"
                 onClick={() => { setShowRevisionInput(true); setRevisionText(""); }}
                 data-testid={`activation-revision-open-${record.activationId}`}
-                className="inline-flex items-center border border-line rounded-[3px] px-[10px] py-[4px] text-[12px] hover:border-line-2"
+                className="inline-flex min-h-11 items-center border border-line rounded-[4px] px-4 py-2 text-body hover:border-line-2"
               >
-                {t("pages.activation.revisionOpen", { defaultValue: "修改为可注入版本" })}
+                {t("pages.activation.revisionOpen")}
               </button>
             )}
             {showRevisionInput && (
               <div className="rounded-[3px] border border-line bg-surface/60 p-2">
                 <textarea
                   value={revisionText}
+                  aria-label={t("pages.activation.revisionOpen")}
+                  disabled={revisionSubmitting}
                   onChange={(e) => setRevisionText(e.target.value)}
                   rows={3}
                   className="w-full rounded-[2px] border border-line bg-panel px-2 py-1 text-caption"
-                  placeholder={t("pages.activation.revisionPlaceholder", { defaultValue: "输入新的原则正文（保留触发条件、必须动作和必要例外，尽量精简）" })}
+                  placeholder={t("pages.activation.revisionPlaceholder")}
                   data-testid={`activation-revision-input-${record.activationId}`}
                 />
                 <div className="mt-1 flex gap-2">
                   <Button variant="ghost" size="sm" onClick={handleProposeRevision} disabled={revisionSubmitting || revisionText.trim().length === 0} data-testid={`activation-revision-submit-${record.activationId}`}>
                     {revisionSubmitting ? t("common.loading") + "…" : t("pages.activation.revisionSubmit", { defaultValue: "创建待审批的新版本" })}
                   </Button>
-                  <Button variant="ghost" size="sm" onClick={() => setShowRevisionInput(false)}>
+                  <Button variant="ghost" size="sm" disabled={revisionSubmitting} onClick={() => setShowRevisionInput(false)}>
                     {t("common.cancel", { defaultValue: "取消" })}
                   </Button>
                 </div>
               </div>
             )}
             {revisionResult !== null && (
-              <div className="rounded-[3px] border border-gov/40 bg-gov/5 p-2 text-[12px] leading-relaxed" data-testid={`activation-revision-result-${record.activationId}`}>
+              <div role="status" className="rounded-[4px] border border-gov/40 bg-gov/5 p-4 text-body leading-relaxed" data-testid={`activation-revision-result-${record.activationId}`}>
                 <p>
-                  {t("pages.activation.revisionResultNote", {
-                    defaultValue: "新版本已进入待审批（审批号 {{approvalId}}）。批准后旧版本自动停用并由新版本替换；拒绝则旧版本继续生效。",
-                    approvalId: revisionResult.approvalId ?? "",
-                  })}
+                  {t(revisionResult.alreadyPending
+                    ? "pages.activation.revisionAlreadyPending"
+                    : "pages.activation.revisionResultNote")}
                 </p>
+                {revisionResult.alreadyPending && revisionText && (
+                  <blockquote className="mt-3 whitespace-pre-wrap break-words border-l-2 border-line pl-4 text-ink-2" data-testid="revision-unsaved-text">
+                    {revisionText}
+                  </blockquote>
+                )}
                 {typeof revisionResult.oldStatement === "string" && revisionResult.oldStatement.length > 0 && (
                   <details className="mt-1">
                     <summary className="cursor-pointer text-ink-3">{t("pages.activation.revisionDiff", { defaultValue: "查看正文差异" })}</summary>
-                    <div className="mt-1 grid gap-1">
-                      <div className="rounded-[2px] bg-amber/5 p-1 text-ink-2 line-through">{revisionResult.oldStatement}</div>
-                      <div className="rounded-[2px] bg-green/5 p-1 text-ink">{revisionResult.newStatement}</div>
-                    </div>
+                    <dl className="mt-3 space-y-3 leading-relaxed">
+                      <div><dt className="text-caption text-gov">{t("pages.reflection.previousWording")}</dt>
+                        <dd className="whitespace-pre-wrap break-words text-ink-2">{revisionResult.oldStatement}</dd></div>
+                      <div><dt className="text-caption text-gov">{t("pages.reflection.newWording")}</dt>
+                        <dd className="whitespace-pre-wrap break-words text-ink">{revisionResult.newStatement}</dd></div>
+                    </dl>
                   </details>
                 )}
-                <Link to="/" className="mt-1 inline-block text-gov hover:underline" data-testid={`activation-revision-goto-approve-${record.activationId}`}>
-                  {t("pages.activation.revisionGoApprove", { defaultValue: "前往治理焦点审批新版本" })}
+                <Link to={pendingRevision ?? "/workbench"} className="mt-1 inline-flex min-h-11 items-center text-body text-gov hover:underline" data-testid={`activation-revision-goto-approve-${record.activationId}`}>
+                  {t(pendingRevision ? "pages.activation.revisionGoApprove" : "pages.reflection.workbench")}
                 </Link>
               </div>
             )}
@@ -722,6 +742,7 @@ export function ActivationFactCard({
         )}
         {receiptCount !== undefined && (
           <p className="mt-2 text-body text-ink-2" data-testid={`activation-receipts-${record.activationId}`}>
+            {promptVersion && t("pages.activation.principleTotals")}
             {receiptCount?.effectCount
               ? t("pages.activation.observedEffects", { count: receiptCount.effectCount })
               : t("pages.activation.noObservedEffects")}
@@ -856,7 +877,7 @@ export function ActivationPage() {
     setReceiptDegraded(null);
     setReceiptCoverage(null);
 
-    const result = await fetchAllActivations();
+    const result = await fetchAllActivations(undefined, 'reviewed-prompts');
 
     if (!result.success) {
       setLoadingState("error");
@@ -986,7 +1007,7 @@ export function ActivationPage() {
         return {
           ...prev,
           activations: prev.activations.map((a) =>
-            a.activationId === record.activationId ? { ...a, status: "inactive" as const } : a
+            a.activationId === record.activationId ? { ...a, status: "deactivated" } : a
           ),
         };
       });
@@ -1051,7 +1072,7 @@ export function ActivationPage() {
   const pendingRuleCode = activeActivations.filter(record => record.action === 'code_tool_hook_shadow_activate' && record.enforcement !== 'safety_isolated');
   const safetyAlerts = activeActivations.filter(record => record.channel === 'code_tool_hook' && record.enforcement === 'safety_isolated');
   const ordinaryActive = activeActivations.filter(record => !pendingRuleCode.includes(record) && !safetyAlerts.includes(record));
-  const inactiveActivations = activations.filter((a) => a.status === "inactive");
+  const inactiveActivations = activations.filter((a) => a.status === "inactive" || a.status === "deactivated");
   const neverActivatedCount = activations.filter((a) => a.activatedAt === null).length;
   const principleFor = (id: string) => Object.hasOwn(library, id) ? library[id] : undefined;
 

@@ -17,6 +17,8 @@ import {
 import { saveHostToolDeclaration } from '@principles/host-runtime';
 import { handleApprovalsRoute, disposeApprovalsModels } from '../../src/server/routes/approvals.js';
 import { handleActivationsRoute, disposeActivationsModels } from '../../src/server/routes/activations.js';
+import { ActivationsConsoleModel } from '../../src/server/models/ActivationsConsoleModel.js';
+import { OwnerDecisionViewModel } from '../../src/server/models/OwnerDecisionViewModel.js';
 import { ApprovalsGroupedConsoleModel } from '../../src/server/models/ApprovalsGroupedConsoleModel.js';
 import { sendJson, sendNotFound } from '../../src/server/utils/response.js';
 
@@ -296,6 +298,37 @@ describe('PD_PROMPT_CAPACITY_V1 R-B3 — reviewable replacement (AC-11 matrix)',
     expect(approvalRow.status).toBe('approved');
   });
 
+  it('only an identified Owner gets the reviewed wording of this exact activated version', async () => {
+    const model = new ActivationsConsoleModel(tmpDir);
+    const owner = { principal: { kind: 'configured_owner', ownerId: 'synthetic-owner' },
+      authentication: { method: 'local_owner_session', credentialId: 'synthetic-credential' } } as const;
+    const forPrinciple = (data: Awaited<ReturnType<typeof model.getActivations>>) =>
+      data.activations.filter(row => row.principleId === SCENARIO_A.principle);
+    expect(forPrinciple(await model.getActivations()).every(row => !row.reviewedPromptPreview)).toBe(true);
+    const absent = getDataObject((await fetchJson('/api/activations?view=reviewed-prompts')).body);
+    expect(absent?.activations).toBeInstanceOf(Array);
+    expect(JSON.stringify(absent)).not.toContain('reviewedPromptPreview');
+    const approved = forPrinciple(await model.getActivations(undefined, owner));
+    const current = approved.find(row => row.status === 'active');
+    expect(current?.reviewedPromptPreview).toBe('保留触发条件、动作与例外的最短正文');
+    // This legacy history row has no recorded approval digest. Never borrow another version's title.
+    expect(approved.find(row => row.status === 'deactivated')?.reviewedPromptPreview).toBeUndefined();
+    expect(current?.artifactId).toBeTruthy();
+    if (!current) throw new Error('expected a live revision');
+    const db = sqliteConn.getDb();
+    const old = db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id=?').get(current.artifactId);
+    const content = getStringField(old, 'content_json');
+    if (!content) throw new Error('missing revision fixture');
+    const write = db.prepare('UPDATE pi_artifacts SET content_json=? WHERE artifact_id=?');
+    try {
+      write.run(content.replace('最短正文', '未审改写'), current.artifactId);
+      const changed = forPrinciple(await model.getActivations(undefined, owner));
+      expect(changed.find(row => row.artifactId === current.artifactId)?.reviewedPromptPreview).toBeUndefined();
+    } finally {
+      write.run(content, current.artifactId);
+    }
+  });
+
   it('AC-11 approve replay is refused as already decided (no double success)', async () => {
     const approvalId = (sqliteConn.getDb()
       .prepare("SELECT approval_id FROM approvals WHERE status = 'approved' AND channel = 'prompt' AND artifact_id LIKE 'pi-art-%' LIMIT 1")
@@ -543,6 +576,51 @@ it.each([
   const rejection = await fetchJson(`/api/approvals/${approvalId}/reject`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'New statement changes the retained intent.' }) });
   expect(rejection.status).toBe(200);
   expect(sqliteConn.getDb().prepare('SELECT deactivated_at FROM activations WHERE artifact_id = ?').get(artifactId)).toEqual({ deactivated_at: null });
+});
+
+it('a validated owner revision supplies its own wording, never the original or a sibling’s', async () => {
+  const principleId = crypto.randomUUID();
+  const activationId = `act_prompt_${principleId}`;
+  const oldArtifact = `art-source-${principleId}`;
+  const sourceTask = `task-source-${principleId}`;
+  const old = 'Review the document, then rewrite it.';
+  const statement = 'Review the document. Ask before rewriting it.';
+  seedLedgerPrinciple(principleId, old);
+  seedLiveOversizedActivation(activationId, oldArtifact, sourceTask, principleId, old);
+  const db = sqliteConn.getDb();
+  db.prepare(`INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count)
+    VALUES (?, 'scribe', 'succeeded', ?, ?, 1)`).run(sourceTask, new Date().toISOString(), new Date().toISOString());
+  const proposed = await fetchJson(`/api/activations/${activationId}/propose-revision`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ statement }),
+  });
+  expect(proposed.status).toBe(200);
+  const data = getDataObject(proposed.body);
+  const id = getStringField(data, 'newArtifactId');
+  const approval = getStringField(data, 'approvalId');
+  if (!id || !approval) throw new Error('Missing revision subject');
+  const view = new OwnerDecisionViewModel(tmpDir);
+  async function readSubject() {
+    const actual = await view.getView(principleId);
+    const subject = actual.decisionSubjects.find(entry => entry.key === approval);
+    const gate = subject?.materialGates.find(entry => entry.actionSemantic === 'approve');
+    return { status: gate?.status, text: JSON.stringify(subject?.decisionMaterial.learnedPrinciple) };
+  }
+  const initial = await readSubject();
+  expect(initial.status).toBe('ready');
+  expect(initial.text).toContain(statement);
+  expect(initial.text).not.toContain(old);
+  expect(db.prepare('SELECT status FROM approvals WHERE approval_id = ?').get(approval)).toEqual({ status: 'pending' });
+
+  // The approval is still pending and bound to the same principle in every
+  // case. None of that is sufficient to borrow the original statement.
+  db.prepare("UPDATE pi_artifacts SET validation_status = 'pending' WHERE artifact_id = ?").run(id);
+  expect((await readSubject()).status).toBe('blocked');
+  db.prepare("UPDATE pi_artifacts SET validation_status = 'validated', lineage_artifact_ids = '[]' WHERE artifact_id = ?").run(id);
+  expect((await readSubject()).status).toBe('blocked');
+  db.prepare('UPDATE pi_artifacts SET lineage_artifact_ids = ? WHERE artifact_id = ?').run(JSON.stringify([oldArtifact]), id);
+  expect((await readSubject()).status).toBe('ready');
+  db.prepare("UPDATE pi_artifacts SET content_json = json_set(content_json, '$.principleDraft.statement', '') WHERE artifact_id = ?").run(id);
+  expect((await readSubject()).status).toBe('blocked');
 });
 
 });

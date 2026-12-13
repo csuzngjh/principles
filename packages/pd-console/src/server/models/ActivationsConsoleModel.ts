@@ -2,6 +2,8 @@ import {
   SqliteConnection,
   SqliteActivationStateStore,
   SqlitePIArtifactStore,
+  computeArtifactDigest,
+  resolvePrincipleFromArtifact,
   extractPrincipleId,
   extractEvidenceRefs,
   PromotionReadinessReader,
@@ -70,6 +72,8 @@ function isTimestampInWindow(value: unknown, minimumTime: number, maximumTime: n
  * sees in `pd activation list`.
  */
 export interface ActivationRecord {
+  /** Bounded, reviewed wording of this specific prompt; not the Library family headline. */
+  reviewedPromptPreview?: string;
   activationId: string;
   artifactId: string;
   principleId: string;
@@ -227,6 +231,47 @@ function toSnapshot(record: PIArtifactRecord): PIArtifactSnapshot {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
+}
+
+// Use the same approved content binding and the same text selector as the
+// runtime. A title taken from the principle family can describe an older draft.
+function approvedPromptDigests(conn: SqliteConnection, actor?: OwnerPromotionActor): Map<string, string> {
+  const digests = new Map<string, string>();
+  if (actor?.principal.kind !== 'configured_owner'
+    || (actor.authentication.method !== 'local_owner_session' && actor.authentication.method !== 'console_token')) return digests;
+  try {
+    const rows: unknown[] = conn.getDb().prepare(`
+      SELECT artifact_id, MAX(artifact_digest) AS digest FROM approvals
+      WHERE channel = 'prompt' AND status = 'approved'
+        AND artifact_id IN (SELECT artifact_id FROM activations WHERE channel = 'prompt')
+      GROUP BY artifact_id HAVING COUNT(*) = 1
+    `).all();
+    for (const row of rows) {
+      if (isRecord(row) && typeof row.artifact_id === 'string' && typeof row.digest === 'string') {
+        digests.set(row.artifact_id, row.digest);
+      }
+    }
+  } catch {
+    // Older workspaces may lack the approval digest. Keep history and its
+    // controls available; never pass off the latest Library text as this version.
+    return new Map();
+  }
+  return digests;
+}
+
+function reviewedPromptPreview(record: ActivationStatusRecord, artifact: PIArtifactRecord): string | undefined {
+  if (record.channel !== 'prompt' || record.action !== 'prompt_activate' || !record.activatedAt
+    || record.artifactId !== artifact.artifactId || !artifact.sourcePrincipleId) return;
+  const resolved = resolvePrincipleFromArtifact({
+    artifact_id: artifact.artifactId, artifact_kind: artifact.artifactKind,
+    content_json: artifact.contentJson, validation_status: artifact.validationStatus,
+    source_principle_id: artifact.sourcePrincipleId,
+  }, record);
+  if (!resolved.ok || resolved.principle.identityKind !== 'ledger_uuid'
+    || resolved.principle.principleId !== artifact.sourcePrincipleId) return;
+  const words = Array.from(resolved.principle.text.trim());
+  if (!words.length) return;
+  return words.length > 120 ? words.slice(0, 119).join('') + '…' : words.join('');
 }
 
 function makeActivationDecision(value: { activation: ActivationStatusRecord; artifactDigest: string; decision: 'continue_observing' | 'reject_after_shadow' | 'emergency_deactivate'; input: OwnerMutationInput }): ActivationDecisionRecord {
@@ -413,7 +458,7 @@ export class ActivationsConsoleModel {
     } finally { await handle.close(); }
   }
 
-  async getActivations(targetHost?: PromptInjectionTargetHost): Promise<ActivationsResponse> {
+  async getActivations(targetHost?: PromptInjectionTargetHost, previewOwner?: OwnerPromotionActor): Promise<ActivationsResponse> {
     // PRI-1210: workspace-level fact, independent of the activation list — the
     // marker is read even when state.db is missing, because "the governance
     // store is unavailable" is exactly what produces the marker.
@@ -452,6 +497,8 @@ export class ActivationsConsoleModel {
       const artifactPrincipleMap = new Map<string, string | null>();
       const artifactMetadata = new Map<string, { contextVersion: 'v1' | 'v2'; evidenceRefs: string[] | null }>();
       const danglingArtifactIds = new Set<string>();
+      const digests = approvedPromptDigests(conn, previewOwner);
+      const reviewed = new Map<string, PIArtifactRecord>();
       for (const activation of allActivations) {
         if (!artifactPrincipleMap.has(activation.artifactId)) {
           try {
@@ -460,6 +507,8 @@ export class ActivationsConsoleModel {
               danglingArtifactIds.add(activation.artifactId);
               artifactPrincipleMap.set(activation.artifactId, null);
             } else {
+              const digest = digests.get(artifact.artifactId);
+              if (digest && computeArtifactDigest(artifact) === digest) reviewed.set(artifact.artifactId, artifact);
               const principleId = extractPrincipleId(toSnapshot(artifact));
               artifactPrincipleMap.set(activation.artifactId, principleId);
 
@@ -534,7 +583,10 @@ export class ActivationsConsoleModel {
           }
         }
 
+        const artifact = reviewed.get(record.artifactId);
+        const preview = artifact && reviewedPromptPreview(record, artifact);
         const enriched: ActivationRecord = {
+          ...(preview ? { reviewedPromptPreview: preview } : {}),
           activationId: record.activationId,
           artifactId: record.artifactId,
           principleId: artifactPrincipleMap.get(record.artifactId) ?? 'unlinked',

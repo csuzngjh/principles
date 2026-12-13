@@ -27,6 +27,7 @@ import {
 } from './prompt-injection.js';
 
 export interface ActivationRecordData {
+  reviewedPromptPreview?: string;
   activationId: string;
   artifactId: string;
   principleId: string;
@@ -97,6 +98,11 @@ function validateActivationRecord(v: unknown): ActivationRecordData | null {
     activationId: v.activationId, artifactId: v.artifactId, principleId: v.principleId,
     channel: v.channel, action: v.action, targetRef: v.targetRef,
     activatedAt: activatedAt.value,
+    ...(v.channel === 'prompt' && v.action === 'prompt_activate' && activatedAt.value
+      && Object.hasOwn(v, 'reviewedPromptPreview') && isString(v.reviewedPromptPreview)
+      && v.reviewedPromptPreview.trim() && v.reviewedPromptPreview.length <= 240
+      && Array.from(v.reviewedPromptPreview).length <= 120
+        ? { reviewedPromptPreview: v.reviewedPromptPreview.trim() } : {}),
     status: v.status,
     ...(enforcement ? { enforcement } : {}),
     ...(Object.hasOwn(v, 'legacyDecisionUnknown') && v.legacyDecisionUnknown === true ? { legacyDecisionUnknown: true } : {}),

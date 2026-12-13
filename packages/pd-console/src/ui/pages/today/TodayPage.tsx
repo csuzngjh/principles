@@ -144,8 +144,11 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
   return (
     <PageShell width="wide" className="today-spread">
       <div className="min-w-0 [overflow-wrap:anywhere]">
-        <header className="mb-4 flex flex-wrap items-baseline gap-x-4 gap-y-2 lg:mb-6">
+        <header className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2 lg:mb-6">
           <h1 className="text-subtitle font-semibold text-ink">{t('pages.today.heading')}</h1>
+          <Link to="/reflection" className="inline-flex min-h-11 items-center text-body text-gov underline underline-offset-4" data-testid="today-reflection">
+            {t('pages.reflection.entry')}
+          </Link>
         </header>
 
         {finishedToday && counts !== null ? (

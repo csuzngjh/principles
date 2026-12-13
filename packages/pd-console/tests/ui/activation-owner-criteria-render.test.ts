@@ -13,9 +13,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { validateActivations } from '../../src/ui/utils/validators/activation.js';
 import { ActivationFactCard } from '../../src/ui/pages/activation/ActivationPage.js';
 
-const { reviewFixture, fetchRuleCodeOwnerReviewMock } = vi.hoisted(() => ({
+const { reviewFixture, fetchRuleCodeOwnerReviewMock, releasePauseMock, proposePromptRevision } = vi.hoisted(() => ({
+  proposePromptRevision: vi.fn(),
+  releasePauseMock: vi.fn(),
   fetchRuleCodeOwnerReviewMock: vi.fn(),
   reviewFixture: {
     activation: { activationId: 'act-1', artifactId: 'artifact-1', action: 'code_tool_hook_shadow_activate' },
@@ -55,6 +58,7 @@ const { reviewFixture, fetchRuleCodeOwnerReviewMock } = vi.hoisted(() => ({
 }));
 
 beforeEach(() => {
+  releasePauseMock.mockReset();
   fetchRuleCodeOwnerReviewMock.mockReset();
   fetchRuleCodeOwnerReviewMock.mockResolvedValue({ success: true, data: reviewFixture });
 });
@@ -67,10 +71,10 @@ vi.mock('../../src/ui/api.js', () => ({
   fetchRuleCodeOwnerReview: fetchRuleCodeOwnerReviewMock,
   fetchApprovedRuleRevisionPreview: vi.fn(),
   reviseApprovedRuleOnce: vi.fn(),
-  proposePromptRevision: vi.fn(),
+  proposePromptRevision,
   ruleCodeDecision: vi.fn(),
   pauseAllRuleCode: vi.fn(),
-  releaseRuleCodePause: vi.fn(),
+  releaseRuleCodePause: releasePauseMock,
 }));
 
 // Resolve the REAL English dictionary so the test also proves the copy exists
@@ -184,4 +188,120 @@ describe('ActivationFactCard — promotion criteria (5B)', () => {
     expect(await screen.findByTestId('owner-review-act-1')).toBeTruthy();
   });
 
+});
+
+describe('ActivationFactCard — global pause recovery', () => {
+  function mountPausedCard(ownerDecisionEnabled: boolean) {
+    const onChanged = vi.fn();
+    fetchRuleCodeOwnerReviewMock.mockResolvedValue({
+      success: true,
+      data: { ...reviewFixture, ownerDecisionEnabled, globalPause: { pauseId: 'pause-current', status: 'paused', version: 7 } },
+    });
+    render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
+      record: makeRecord(), lifecycleData: null, onDisable: () => undefined, disabling: false, onChanged,
+    })));
+    return onChanged;
+  }
+
+  const releaseName = 'Release global pause (do not restore rules)';
+
+  it('releases the exact pause and version without restoring a rule', async () => {
+    const onChanged = mountPausedCard(true);
+    const button = await screen.findByRole('button', { name: releaseName });
+    expect(releasePauseMock).not.toHaveBeenCalled();
+    fetchRuleCodeOwnerReviewMock.mockResolvedValueOnce({ success: true, data: reviewFixture });
+    releasePauseMock.mockResolvedValueOnce({ success: true, data: {} });
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByRole('button', { name: releaseName })).toBeNull());
+    expect(releasePauseMock).toHaveBeenCalledExactlyOnceWith('pause-current', expect.objectContaining({
+      reasonCode: 'owner_releases_global_latch', expectedVersion: 7, idempotencyKey: expect.stringMatching(/^release-/),
+    }));
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /emergency deactivate/i })).toBeTruthy();
+  });
+
+  it('does not present recovery when the server disallows Owner decisions', async () => {
+    mountPausedCard(false);
+    await screen.findByTestId('owner-review-act-1');
+    expect(screen.queryByRole('button', { name: releaseName })).toBeNull();
+    expect(releasePauseMock).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /emergency deactivate/i })).toBeTruthy();
+  });
+
+  it('shows a rejected release without recording it as a successful change', async () => {
+    const onChanged = mountPausedCard(true);
+    releasePauseMock.mockResolvedValueOnce({ success: false, error: 'Pause changed; reload before releasing.' });
+    fireEvent.click(await screen.findByRole('button', { name: releaseName }));
+    await screen.findByText('Pause changed; reload before releasing.');
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(fetchRuleCodeOwnerReviewMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe('Activity history names the version, never a shared family headline', () => {
+  it('keeps the exact wording across validation, rejects malformed previews and preserves the library link', () => {
+    const row = { ...makeRecord(), channel: 'prompt', action: 'prompt_activate', status: 'deactivated',
+      reviewedPromptPreview: 'Ask who will read the contract before revising it.' };
+    const parse = (data: unknown) => validateActivations({ status: 'ok', activations: [data] })?.activations[0];
+    const checked = parse(row);
+    expect(checked?.reviewedPromptPreview).toBe(row.reviewedPromptPreview);
+    expect(parse({ ...row, reviewedPromptPreview: { text: 'injected' } })?.reviewedPromptPreview).toBeUndefined();
+    expect(parse({ ...row, reviewedPromptPreview: 'x'.repeat(2000) })?.reviewedPromptPreview).toBeUndefined();
+    expect(parse({ ...row, channel: 'code_tool_hook' })?.reviewedPromptPreview).toBeUndefined();
+    render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
+      record: checked, principle: { learnedPrinciple: { status: 'known', text: 'Family title from another version' } },
+      lifecycleData: null, onDisable: vi.fn(), disabling: false, onChanged: vi.fn(),
+    })));
+    const link = screen.getByTestId('principle-link-principle-1');
+    expect(link.textContent).toBe(row.reviewedPromptPreview);
+    expect(link.getAttribute('href')).toBe('/principles/principle-1');
+  });
+
+  it('never presents family wording as a verified version when the digest cannot be confirmed', () => {
+    render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
+      record: { ...makeRecord(), channel: 'prompt', action: 'prompt_activate' },
+      principle: { learnedPrinciple: { status: 'known', text: 'Old family title' } },
+      lifecycleData: null, onDisable: vi.fn(), disabling: false, onChanged: vi.fn(),
+    })));
+    expect(screen.getByTestId('principle-link-principle-1').textContent).not.toContain('Old family title');
+  });
+});
+
+describe('Prompt revision receipts remain attached to the activation', () => {
+  function mountRevision(payload: Record<string, unknown>) {
+    const reload = vi.fn();
+    proposePromptRevision.mockReset().mockResolvedValue({
+      success: true, data: { ok: true, ...payload },
+    });
+    render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
+      record: { ...makeRecord(), channel: 'prompt', action: 'prompt_activate' },
+      lifecycleData: null, onDisable: vi.fn(), disabling: false, onChanged: reload,
+    })));
+    fireEvent.click(screen.getByTestId('activation-revision-open-act-1'));
+    fireEvent.change(screen.getByTestId('activation-revision-input-act-1'), { target: { value: 'Ask before editing.' } });
+    fireEvent.click(screen.getByTestId('activation-revision-submit-act-1'));
+    return reload;
+  }
+
+  it('keeps the difference and opens only the reviewed replacement, not the homepage', async () => {
+    const reload = mountRevision({
+      approvalId: 'ap-1+new', newArtifactId: 'draft-2', supersededActivationId: 'act-1',
+      oldStatement: 'Edit immediately.', newStatement: 'Ask before editing.',
+    });
+    const link = await screen.findByTestId('activation-revision-goto-approve-act-1');
+    expect(link.getAttribute('href')).toBe('/workbench?review=approval%3Aap-1%2Bnew');
+    expect(screen.getByText('Ask before editing.')).toBeTruthy();
+    expect(screen.queryByText(/ap-1\+new/)).toBeNull();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('does not claim a duplicate edit was saved or link an unrelated revision', async () => {
+    mountRevision({ alreadyPending: true, approvalId: 'other', newArtifactId: 'draft-2', supersededActivationId: 'another-activation' });
+    const link = await screen.findByTestId('activation-revision-goto-approve-act-1');
+    expect(link.getAttribute('href')).toBe('/workbench');
+    expect(screen.getByText(/wording was not saved/)).toBeTruthy();
+    expect(screen.getByTestId('revision-unsaved-text').textContent).toBe('Ask before editing.');
+    expect(screen.queryByText(/New version saved/)).toBeNull();
+  });
 });

@@ -56,6 +56,9 @@ export interface EvidenceChainRecordData {
   state: EvidenceChainStateData;
   summary: string;
   admissionDecision?: string;
+  canonicalPainId?: string;
+  runtimeTaskId?: string;
+  linkMode?: 'canonical' | 'legacy';
   linkedPainId?: string;
   linkedTaskId?: string;
   linkedTaskStatus?: string;
@@ -94,6 +97,7 @@ export interface EvidenceChainRecordData {
 export interface CorrectionEvidenceData {
   /** Verbatim Owner correction text. Rendered as plain text, never as markdown. */
   text: string;
+  ownerManual?: boolean;
   sessionId?: string;
   turnIndex?: number;
   /** Assistant turn whose raw output can be shown side by side. */
@@ -105,6 +109,7 @@ function validateCorrectionEvidence(v: unknown): CorrectionEvidenceData | null {
   if (!isObject(v)) return null;
   if (!Object.hasOwn(v, 'text') || !isString(v.text) || v.text.trim() === '') return null;
   const result: CorrectionEvidenceData = { text: v.text };
+  if (Object.hasOwn(v, 'ownerManual') && typeof v.ownerManual === 'boolean') result.ownerManual = v.ownerManual;
   if (Object.hasOwn(v, 'sessionId') && isString(v.sessionId)) result.sessionId = v.sessionId;
   if (Object.hasOwn(v, 'turnIndex') && typeof v.turnIndex === 'number') result.turnIndex = v.turnIndex;
   if (Object.hasOwn(v, 'referencesAssistantTurnId') && typeof v.referencesAssistantTurnId === 'number') {
@@ -207,6 +212,9 @@ function validateEvidenceChainRecord(v: unknown): EvidenceChainRecordData | null
     if (!isString(v.admissionDecision)) return null;
     result.admissionDecision = v.admissionDecision;
   }
+  if (Object.hasOwn(v, 'canonicalPainId') && isString(v.canonicalPainId)) result.canonicalPainId = v.canonicalPainId;
+  if (Object.hasOwn(v, 'runtimeTaskId') && isString(v.runtimeTaskId)) result.runtimeTaskId = v.runtimeTaskId;
+  if (Object.hasOwn(v, 'linkMode') && (v.linkMode === 'canonical' || v.linkMode === 'legacy')) result.linkMode = v.linkMode;
   if (Object.hasOwn(v, 'linkedPainId')) {
     if (!isString(v.linkedPainId)) return null;
     result.linkedPainId = v.linkedPainId;

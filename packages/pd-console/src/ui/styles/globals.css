@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "../pages/reflection/reflection.css";
 
 .governance-reading {
   overflow-wrap: anywhere;

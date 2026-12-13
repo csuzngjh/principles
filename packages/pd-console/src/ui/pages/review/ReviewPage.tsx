@@ -17,9 +17,7 @@ import { approveApproval, fetchOwnerDecisionView, rejectApproval, resolveOwnerDe
 import { loadReviewData, type ReviewLoadResult } from './review-data.js';
 import { findReviewItem, splitReviewQueue, type ReviewItem } from './review-items.js';
 import {
-  isSessionForToday,
-  localDateKey,
-  readReviewSession,
+  rememberReviewAction,
   writeLastCompletedAt,
   writeReviewSession,
   type ReviewSession,
@@ -43,18 +41,6 @@ interface Feedback {
   kind: ActionKind;
   remaining: number;
   nextId: string | null;
-}
-
-function newSession(queueIds: readonly string[]): ReviewSession {
-  const now = new Date();
-  return {
-    date: localDateKey(now),
-    queueIds: [...queueIds],
-    currentIndex: 0,
-    skippedIds: [],
-    decisions: [],
-    lastSeenAt: now.toISOString(),
-  };
 }
 
 function handledIds(session: ReviewSession): Set<string> {
@@ -157,32 +143,11 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     setFeedback({ kind: action, remaining, nextId });
   }
 
-  function remember(action: ActionKind, targetId: string, queueIds: readonly string[]): ReviewSession {
-    const stored = readReviewSession();
-    const base = isSessionForToday(stored) ? stored : newSession(queueIds);
-    const now = new Date().toISOString();
-    const decisions = action === 'defer'
-      ? base.decisions.filter((entry) => entry.id !== targetId)
-      : [...base.decisions.filter((entry) => entry.id !== targetId), { id: targetId, action: action === 'approve' ? 'approve' as const : 'reject' as const, at: now }];
-    const skippedIds = action === 'defer'
-      ? [...new Set([...base.skippedIds, targetId])]
-      : base.skippedIds.filter((entry) => entry !== targetId);
-    const next: ReviewSession = {
-      ...base,
-      queueIds: base.queueIds.includes(targetId) ? base.queueIds : [...base.queueIds, targetId],
-      skippedIds,
-      decisions,
-      lastSeenAt: now,
-    };
-    writeReviewSession(next);
-    return next;
-  }
-
   function advance(action: ActionKind, target: ReviewItem): void {
     if (result === null) return;
     const available = new Set(queue.map((entry) => entry.id));
     const order = queue.map((entry) => entry.id);
-    const session = remember(action, target.id, order);
+    const session = rememberReviewAction(action, target.id, order).session;
     const next = nextIdAfter(target.id, order, session, available);
     if (next === null) {
       writeReviewSession({ ...session, currentIndex: order.length });
@@ -279,7 +244,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   function handleAlreadyHandled(target: ReviewItem): void {
     const available = new Set(queue.map((entry) => entry.id));
     const order = queue.map((entry) => entry.id);
-    const session = remember('defer', target.id, order);
+    const session = rememberReviewAction('defer', target.id, order).session;
     setStale({ nextId: nextIdAfter(target.id, order, session, available) });
   }
 
