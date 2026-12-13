@@ -131,6 +131,10 @@ function finalAssistantHasError(messages: readonly unknown[]): boolean {
   return finalAssistant(messages)?.stopReason === 'error';
 }
 
+function finalAssistantWasAborted(messages: readonly unknown[]): boolean {
+  return finalAssistant(messages)?.stopReason === 'aborted';
+}
+
 function exactTurnEndPolicy(active: ActivePolicy): boolean {
   return active.policy.appliesTo.length === 1 && active.policy.appliesTo[0] === 'turn_end';
 }
@@ -307,6 +311,7 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
     const messages = Array.isArray(input.event.messages) ? input.event.messages : [];
     if (lastUserText(messages).includes(PUSHBACK_LABEL_PREFIX)) return skipped('pushback_message_present', warnings);
     if (finalAssistantHasError(messages)) return skipped('final_assistant_error', warnings);
+    if (finalAssistantWasAborted(messages)) return skipped('final_assistant_aborted', warnings);
     if (finalAssistantHasToolCall(messages)) return skipped('final_assistant_has_tool_call', warnings);
     if (typeof input.event.runId !== 'string' || input.event.runId.trim().length === 0) return skipped('turn_end_run_id_missing', warnings);
 

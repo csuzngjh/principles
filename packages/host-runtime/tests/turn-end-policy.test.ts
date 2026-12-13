@@ -40,10 +40,11 @@ function rewrite(content: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-function turn(runId: string, options: { userText?: string; write?: boolean; finalToolCall?: boolean; finalError?: boolean; success?: boolean } = {}) {
+function turn(runId: string, options: { userText?: string; write?: boolean; finalToolCall?: boolean; finalError?: boolean; finalAborted?: boolean; success?: boolean } = {}) {
   const write = options.write !== false;
   const name = write ? 'write' : 'read';
   const path = write ? 'deliverable.txt' : 'input.txt';
+  const failedTerminal = options.finalError === true || options.finalAborted === true;
   return {
     success: options.success !== false,
     runId,
@@ -51,7 +52,7 @@ function turn(runId: string, options: { userText?: string; write?: boolean; fina
       { role: 'user', content: [{ type: 'text', text: options.userText ?? `请${write ? '写入' : '读取'} ${path}` }], timestamp: BASE_MS },
       { role: 'assistant', content: [{ type: 'toolCall', id: `call-${name}`, name: 'exec', arguments: { code: `return await ${name}({ path: "${path}"${write ? ', content: "x"' : ''} });` } }], timestamp: BASE_MS + 100 },
       { role: 'toolResult', toolCallId: `call-${name}`, toolName: 'exec', content: [], isError: false, timestamp: BASE_MS + 1000 },
-      { role: 'assistant', content: options.finalToolCall === true ? [{ type: 'toolCall', id: 'call-final', name: 'exec', arguments: { code: 'return 1;' } }] : [{ type: 'text', text: write ? '已完成' : '已读' }], stopReason: options.finalError === true ? 'error' : 'stop', timestamp: BASE_MS + 1100 },
+      { role: 'assistant', content: options.finalToolCall === true ? [{ type: 'toolCall', id: 'call-final', name: 'exec', arguments: { code: 'return 1;' } }] : failedTerminal ? [] : [{ type: 'text', text: write ? '已完成' : '已读' }], stopReason: options.finalError === true ? 'error' : options.finalAborted === true ? 'aborted' : 'stop', timestamp: BASE_MS + 1100 },
     ],
   };
 }
@@ -179,6 +180,74 @@ describe('evaluateTurnEndPolicies', () => {
       expect(second).toMatchObject({ status: 'skipped', reason: 'turn_end_run_already_evaluated' });
       expect(fake.calls).toHaveLength(1);
       expect(decisions(workspace)).toHaveLength(1);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('ignores an errored attempt, evaluates the successful retry of the same run once, and keeps later duplicates deduped', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      const runId = 'run-error-then-success';
+      const errorAttempt = {
+        success: true,
+        runId,
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: '请写入 deliverable.txt' }], timestamp: BASE_MS },
+          { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.', timestamp: BASE_MS + 100 },
+        ],
+      };
+      const first = await evaluateAndSettle(inputFor(workspace, errorAttempt, fake.runtime));
+      expect(first).toMatchObject({ status: 'skipped', reason: 'final_assistant_error' });
+      expect(decisions(workspace)).toEqual([]);
+
+      const completed = turn(runId);
+      completed.messages.splice(1, 0, errorAttempt.messages[1]);
+      const second = await evaluateAndSettle(inputFor(workspace, completed, fake.runtime));
+      expect(second).toMatchObject({ status: 'evaluated', pushback: 'sent' });
+      expect(fake.calls).toHaveLength(1);
+      expect(decisions(workspace)).toHaveLength(1);
+
+      const repeatedCompletion = await evaluateAndSettle(inputFor(workspace, completed, fake.runtime));
+      expect(repeatedCompletion).toMatchObject({ status: 'skipped', reason: 'turn_end_run_already_evaluated' });
+      expect(fake.calls).toHaveLength(1);
+      expect(decisions(workspace)).toHaveLength(1);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('writes no evaluation or ledger row for consecutive errored attempts', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      const runId = 'run-consecutive-errors';
+      const errorAttempt = {
+        success: true,
+        runId,
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: '请写入 deliverable.txt' }], timestamp: BASE_MS },
+          { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.', timestamp: BASE_MS + 100 },
+        ],
+      };
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const result = await evaluateAndSettle(inputFor(workspace, errorAttempt, fake.runtime));
+        expect(result).toMatchObject({ status: 'skipped', reason: 'final_assistant_error' });
+      }
+      expect(fake.calls).toEqual([]);
+      expect(decisions(workspace)).toEqual([]);
+      expect(counter(workspace)).toBe(0);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('does not evaluate an aborted run even if the host marks the attempt successful', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      const result = await evaluateAndSettle(inputFor(workspace, turn('run-aborted', { finalAborted: true, success: true }), fake.runtime));
+      expect(result).toMatchObject({ status: 'skipped', reason: 'final_assistant_aborted' });
+      expect(fake.calls).toEqual([]);
+      expect(decisions(workspace)).toEqual([]);
     } finally { removeWorkspace(workspace); }
   });
 
