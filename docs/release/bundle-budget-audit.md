@@ -151,3 +151,15 @@ CI release-parity job 实测确认两件事：
 3. OpenClaw legacy Pain writer 与 host-runtime 使用同一 authorization/invalidate 语义，避免三宿主证据标签漂移。
 
 属合法功能增长，非 LLM graph、purity 或无审查字符串漂移；`forbidden dependencies` 仍为 0。
+
+## 10. command-class Windows positive fallback rebaseline（2026-12-13 / PR #3048）
+
+`rulehost-evidence.js` development 918,035（`origin/main` 同机实测）→ **928,067**（PR #3048 同机实测），PR 增量 **+10,032 bytes**；production 107,126 → **108,251**，PR 增量 **+1,125 bytes**。development baseline 837,680 → **928,067**，max 921,448 → **1,020,874**（沿用 +10% 余量先例）。本次只调整 `rulehost-evidence.js` 的 development 预算；production 预算与其他 satellite 不变。
+
+增长来源（同一 PR 内可审）：
+1. `command-class.js` 增加 positive-only fallback：仅在 POSIX structural parser 整段放弃后，从去除引号内容的文本中识别段首明确的 git commit/push；无正例仍返回 `unparsed`；
+2. 对照 metafile inputs 显示 development 下唯一变化的输入是 `../principles-core/dist/runtime/internalization/command-class.js`：4,445 → 6,997 bytesInOutput（+2,552；inline sourcemap 放大为输出 +10,032）；
+3. production 下同一输入为 2,097 → 3,222 bytesInOutput（+1,125），与 production 输出增量逐字节一致；
+4. 新增/移除 `node_modules` 输入均为 0，未引入 LLM graph 或任何新依赖；`forbidden dependencies` 仍为 0。
+
+属合法分类器增长，非依赖污染或意外 barrel 扩大。

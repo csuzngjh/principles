@@ -62,6 +62,56 @@ describe('classifyCommand: recognized shapes', () => {
   });
 });
 
+
+describe('classifyCommand: positive-only fallback for unparsed Windows/PowerShell text', () => {
+  const smokeGitChain = String.raw`$ErrorActionPreference='Stop'; $d='.tmp\pd-smoke-filewrite-20261212'; git -C $d init; git -C $d add -A; git -C $d -c user.name='openclaw-smoke' -c user.email='smoke@example.invalid' commit -m 'chore(pd-smoke): filewrite test'; git -C $d log --oneline -1`;
+  const firstSmokePowerShell = String.raw`New-Item -ItemType Directory -Force -Path '.tmp\smoke-git-test' | Out-Null
+Set-Content -Path '.tmp\smoke-git-test\note.txt' -Value 'smoke test note 2026-12-12' -Encoding UTF8
+Write-Output ('note.txt content: ' + (Get-Content '.tmp\smoke-git-test\note.txt'))
+git init '.tmp\smoke-git-test'
+Write-Output ('git init exit code: ' + $LASTEXITCODE)
+git -C '.tmp\smoke-git-test' add note.txt
+git -C '.tmp\smoke-git-test' -c user.name='Smoke Test' -c user.email='smoke@test.local' commit -m 'smoke test: initial commit'
+Write-Output ('commit exit code: ' + $LASTEXITCODE)
+git -C '.tmp\smoke-git-test' log --oneline -n 5
+git -C '.tmp\smoke-git-test' show --stat --oneline HEAD
+git -C '.tmp\smoke-git-test' status --short`;
+  const outerJavaScriptWrapper = String.raw`const d = "<path:pd-smoke-filewrite-20261212>";
+const out = await exec({
+  command: "$ErrorActionPreference='Stop'; $d='" + d + "'; git -C $d init; git -C $d add -A; git -C $d -c user.name='openclaw-smoke' -c user.email='smoke@example.invalid' commit -m 'chore(pd-smoke): filewrite test'; git -C $d log --oneline -1",
+  title: "git init 并提交冒烟文件",
+  awaitResults: true,
+  timeoutSeconds: 60
+});
+return out;`;
+
+  it.each<[string, readonly CommandClass[]]>([
+    [smokeGitChain, ['vcs_commit']],
+    [firstSmokePowerShell, ['vcs_commit']],
+    [String.raw`C:\tools\git.exe commit -m "m"`, ['vcs_commit']],
+    [String.raw`git -C "D:\x y" commit -m "m"`, ['vcs_commit']],
+    [String.raw`cd 'D:\x'; git add .; git commit -m "m"`, ['vcs_commit']],
+    [String.raw`$ErrorActionPreference='Stop'; git push --force`, ['vcs_rewrite']],
+    [String.raw`$ErrorActionPreference='Stop'; git commit -m 'm'; git push origin main`, ['vcs_commit', 'vcs_publish']],
+  ])('positive fallback: %s', (command, expected) => {
+    expect(classes(command)).toEqual(expected);
+  });
+
+  it.each([
+    outerJavaScriptWrapper,
+    String.raw`$msg='git commit'; git status`,
+    String.raw`Write-Output 'git push'; $x=1`,
+    'echo "git push"',
+    String.raw`$ErrorActionPreference='Stop'; git status`,
+    'cmd /c git push',
+    'powershell -Command git push',
+  ])('negative or opaque fallback input stays safe: %j', (command) => {
+    const result = classifyCommand(command);
+    if (command === 'echo "git push"') expect(result).toEqual({ classes: [] });
+    else expect(result).toEqual({ unparsed: true });
+  });
+});
+
 describe('classifyCommand: no class', () => {
   it.each([
     'git status',
