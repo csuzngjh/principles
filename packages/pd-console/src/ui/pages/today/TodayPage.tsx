@@ -136,17 +136,31 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
   const source = useTodayOpening(first, result.approvals);
   const partial = result.unavailable.length > 0;
   const elsewhere = !first && result.workbenchOnly;
+  // Hand the same version to the existing decision reader. Without a
+  // verified preview (including deferred items) read the exact approval
+  // in the workbench instead of using an unversioned quick approval.
+  function openItem(item: ReviewItem): void {
+    const record = item.approval?.record;
+    if (record?.channel !== 'prompt') {
+      navigate(`/review/${encodeURIComponent(item.id)}`);
+    } else if (item === first && source) {
+      navigate(source.target.to, { state: source.target.state });
+    } else {
+      navigate('/workbench?review=' + encodeURIComponent('approval:' + record.id));
+    }
+  }
+
   function writeAndGo(ordered: readonly ReviewItem[]): void {
-    if (ordered.length === 0) return;
-    const next = openSession(ordered);
-    writeReviewSession(next);
-    navigate(`/review/${encodeURIComponent(next.queueIds[0]!)}`);
+    const [item] = ordered;
+    if (!item || source === undefined) return;
+    writeReviewSession(openSession(ordered));
+    openItem(item);
   }
 
   function resume(): void {
-    if (session === null || resumableIdList.length === 0) return;
+    if (session === null || !first || source === undefined) return;
     writeReviewSession({ ...session, lastSeenAt: new Date().toISOString() });
-    navigate(`/review/${encodeURIComponent(resumableIdList[0]!)}`);
+    openItem(first);
   }
 
   function reviewDeferred(): void {
@@ -214,6 +228,7 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
               type="button"
               size="lg"
               data-testid="today-continue"
+              disabled={source === undefined}
               onClick={resume}
               className="today-begin min-h-11"
             >
@@ -241,6 +256,7 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
               type="button"
               size="lg"
               data-testid="today-start"
+              disabled={source === undefined}
               onClick={() => writeAndGo(orderedRemaining)}
               className="today-begin min-h-11"
             >

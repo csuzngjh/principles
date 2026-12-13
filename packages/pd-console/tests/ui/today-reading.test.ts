@@ -2,7 +2,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { createElement } from 'react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { TodayPage } from '../../src/ui/pages/today/TodayPage.js';
 import { localDateKey, writeReviewSession } from '../../src/ui/pages/review/review-session.js';
 
@@ -26,13 +26,22 @@ const episode = (id: string) => ({
   correctionEvidence: { text: 'Original words ' + id, ownerManual: true, referencesAssistantTurnId: 2, sessionId: 'session' },
 });
 const ok = (data: unknown) => ({ success: true, data });
+function SelectedReview() {
+  const { pathname, search, state } = useLocation();
+  return createElement('div', null, 'review',
+    createElement('output', { 'data-testid': 'selection' }, JSON.stringify({ pathname, search, state })));
+}
+function selection() {
+  return JSON.parse(screen.getByTestId('selection').textContent!);
+}
 async function renderToday() {
   // Flush the mocked queue, source and candidate reads in React, not against
   // Testing Library’s wall clock on a busy worker.
   await act(async () => {
     render(createElement(MemoryRouter, null, createElement(Routes, null,
       createElement(Route, { path: '/', element: createElement(TodayPage) }),
-      createElement(Route, { path: '/review/:id', element: createElement('div', null, 'review') }))));
+      createElement(Route, { path: '/workbench', element: createElement(SelectedReview) }),
+      createElement(Route, { path: '/review/:id', element: createElement(SelectedReview) }))));
   });
 }
 
@@ -46,7 +55,7 @@ beforeEach(() => {
   api.fetchPrincipleDetail.mockImplementation(async (id: string) => ok({ principle: {
     id, derivedFromPainIds: [id.replace('principle-', 'pain-')] } }));
   api.fetchApprovalReview.mockImplementation(async (id: string) => ok({
-    expectedReview: { artifactState: 'present', approvalId: id, artifactId: 'artifact-' + id, channel: 'prompt' },
+    expectedReview: { artifactState: 'present', artifactDigest: 'digest-' + id, approvalId: id, artifactId: 'artifact-' + id, channel: 'prompt' },
     approval: { status: 'pending' }, material: { availability: 'available', exactBody: { kind: 'principle', text: 'Proposal ' + id } },
   }));
   api.fetchOwnerDecisionView.mockImplementation(async (principleId: string) => {
@@ -71,6 +80,11 @@ describe('Today reads one moment without taking over the queue', () => {
     expect(localStorage.getItem('pd.review.session')).toBeNull();
     fireEvent.click(screen.getByTestId('today-start'));
     await screen.findByText('review');
+    expect(selection()).toEqual({
+      pathname: '/workbench', search: '?review=approval%3Afirst&from=reflection',
+      state: { reflectionReview: { approvalId: 'first', artifactId: 'artifact-first', artifactDigest: 'digest-first' },
+        source: JSON.stringify(['principle-first', 'codex', 'first', 'pain-first', 'task-first']) },
+    });
     expect(JSON.parse(localStorage.getItem('pd.review.session')!)).toMatchObject({ queueIds: ['a:first', 'a:last'] });
   });
   it('reflects the stored resume order, not server arrival order', async () => {
@@ -81,6 +95,9 @@ describe('Today reads one moment without taking over the queue', () => {
     await screen.findByText('Original words last');
     expect(api.fetchApprovalReview.mock.calls).toEqual([['last']]);
     expect(screen.getByTestId('today-continue')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('today-continue'));
+    expect(selection()).toMatchObject({ search: '?review=approval%3Alast&from=reflection',
+      state: { reflectionReview: { approvalId: 'last', artifactDigest: 'digest-last' } } });
   });
   it('never fills a gap using another card’s evidence', async () => {
     api.fetchEvidenceChain.mockResolvedValue(ok({ records: [episode('last')] }));
@@ -89,6 +106,36 @@ describe('Today reads one moment without taking over the queue', () => {
     expect(api.fetchApprovalReview).not.toHaveBeenCalled();
     expect(screen.queryByText('Original words last')).toBeNull();
     expect(screen.getByTestId('today-start')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('today-start'));
+    expect(selection()).toEqual({ pathname: '/workbench', search: '?review=approval%3Afirst', state: null });
+  });
+  it('cannot start a decision while the exact version is still loading', async () => {
+    api.fetchEvidenceChain.mockReturnValue(new Promise(() => {}));
+    await renderToday();
+    const button = screen.getByTestId('today-start');
+    fireEvent.click(button);
+    expect(button.hasAttribute('disabled')).toBe(true);
+    expect(localStorage.getItem('pd.review.session')).toBeNull();
+    expect(screen.queryByTestId('selection')).toBeNull();
+  });
+  it('reopens a deferred prompt with the guarded workbench reader, not the legacy quick approval', async () => {
+    api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [group('first')] }));
+    const now = new Date();
+    writeReviewSession({ date: localDateKey(now), queueIds: ['a:first'], currentIndex: 1, skippedIds: ['a:first'],
+      decisions: [], lastSeenAt: now.toISOString() });
+    await renderToday();
+    fireEvent.click(screen.getByText('pages.today.finished.reviewDeferred'));
+    expect(selection()).toEqual({ pathname: '/workbench', search: '?review=approval%3Afirst', state: null });
+    expect(api.fetchApprovalReview).not.toHaveBeenCalled();
+  });
+  it('keeps a non-prompt item on its original session route', async () => {
+    const other = group('other');
+    other.records[0]!.channel = 'defer_archive';
+    api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [other] }));
+    await renderToday();
+    fireEvent.click(screen.getByTestId('today-start'));
+    expect(selection()).toMatchObject({ pathname: '/review/a%3Aother', search: '' });
+    expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
   });
   it('does not pair an old quote with an unverified version', async () => {
     api.fetchOwnerDecisionView.mockResolvedValue(ok(null));

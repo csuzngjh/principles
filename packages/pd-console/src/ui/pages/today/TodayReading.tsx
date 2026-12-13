@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { fetchEvidenceChain } from '../../api.js';
 import { truncateByCodePoints } from '../../utils/reading-layout.js';
 import type { ApprovalsGroupedData } from '../../utils/validators.js';
-import { reflectionChoices } from '../reflection/reflection-source.js';
+import { reflectionReviewTarget } from '../focus/reflection-review.js';
+import { reflectionChoices, sourceKey } from '../reflection/reflection-source.js';
 import { readReflectionMaterial } from '../reflection/reflection-material.js';
 import type { ReviewItem } from '../review/review-items.js';
 import { deriveReviewNarrative, looksTechnical } from '../review/review-narrative.js';
@@ -23,9 +24,11 @@ async function readOpening(item: ReviewItem, approvals: ApprovalsGroupedData, ac
   const verified = await readReflectionMaterial(group.principleId, record, episode);
   if (verified.kind !== 'ready') return null;
   const proposal = verified.candidate.material.exactBody?.text;
-  if (!proposal || looksTechnical(proposal)) return null;
+  const target = reflectionReviewTarget(verified.candidate.expectedReview);
+  if (!target || !proposal || looksTechnical(proposal)) return null;
   return {
     host: episode.hostKind, date: new Date(original.occurredAt || episode.observedAt),
+    target: { to: target.to, state: { ...target.state, source: sourceKey(episode) } },
     original, proposal, revision: group.revisionReview?.artifactId === record.artifactId,
   };
 }
