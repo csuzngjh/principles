@@ -40,7 +40,7 @@ function rewrite(content: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-function turn(runId: string, options: { userText?: string; write?: boolean; finalToolCall?: boolean; success?: boolean } = {}) {
+function turn(runId: string, options: { userText?: string; write?: boolean; finalToolCall?: boolean; finalError?: boolean; success?: boolean } = {}) {
   const write = options.write !== false;
   const name = write ? 'write' : 'read';
   const path = write ? 'deliverable.txt' : 'input.txt';
@@ -51,7 +51,7 @@ function turn(runId: string, options: { userText?: string; write?: boolean; fina
       { role: 'user', content: [{ type: 'text', text: options.userText ?? `请${write ? '写入' : '读取'} ${path}` }], timestamp: BASE_MS },
       { role: 'assistant', content: [{ type: 'toolCall', id: `call-${name}`, name: 'exec', arguments: { code: `return await ${name}({ path: "${path}"${write ? ', content: "x"' : ''} });` } }], timestamp: BASE_MS + 100 },
       { role: 'toolResult', toolCallId: `call-${name}`, toolName: 'exec', content: [], isError: false, timestamp: BASE_MS + 1000 },
-      { role: 'assistant', content: options.finalToolCall === true ? [{ type: 'toolCall', id: 'call-final', name: 'exec', arguments: { code: 'return 1;' } }] : [{ type: 'text', text: write ? '已完成' : '已读' }], timestamp: BASE_MS + 1100 },
+      { role: 'assistant', content: options.finalToolCall === true ? [{ type: 'toolCall', id: 'call-final', name: 'exec', arguments: { code: 'return 1;' } }] : [{ type: 'text', text: write ? '已完成' : '已读' }], stopReason: options.finalError === true ? 'error' : 'stop', timestamp: BASE_MS + 1100 },
     ],
   };
 }
@@ -187,6 +187,7 @@ describe('evaluateTurnEndPolicies', () => {
     ['fixed PD audit label', { userText: P13 }, 'pushback_message_present'],
     ['unsuccessful agent end', { success: false }, 'agent_end_not_success'],
     ['final assistant tool call', { finalToolCall: true }, 'final_assistant_has_tool_call'],
+    ['final assistant provider error', { finalError: true }, 'final_assistant_error'],
   ] as const)('does not evaluate on %s', async (_name, mutation, reason) => {
     const workspace = createWorkspace();
     try {

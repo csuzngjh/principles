@@ -114,13 +114,21 @@ function lastUserText(messages: readonly unknown[]): string {
   return '';
 }
 
-function finalAssistantHasToolCall(messages: readonly unknown[]): boolean {
+function finalAssistant(messages: readonly unknown[]): Record<string, unknown> | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (!isRecord(message) || message.role !== 'assistant') continue;
-    return Array.isArray(message.content) && message.content.some((block) => isRecord(block) && block.type === 'toolCall');
+    if (isRecord(message) && message.role === 'assistant') return message;
   }
-  return false;
+  return null;
+}
+
+function finalAssistantHasToolCall(messages: readonly unknown[]): boolean {
+  const message = finalAssistant(messages);
+  return message !== null && Array.isArray(message.content) && message.content.some((block) => isRecord(block) && block.type === 'toolCall');
+}
+
+function finalAssistantHasError(messages: readonly unknown[]): boolean {
+  return finalAssistant(messages)?.stopReason === 'error';
 }
 
 function exactTurnEndPolicy(active: ActivePolicy): boolean {
@@ -298,6 +306,7 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
     if (input.trigger === 'event') return skipped('pushback_triggered_turn', warnings);
     const messages = Array.isArray(input.event.messages) ? input.event.messages : [];
     if (lastUserText(messages).includes(PUSHBACK_LABEL_PREFIX)) return skipped('pushback_message_present', warnings);
+    if (finalAssistantHasError(messages)) return skipped('final_assistant_error', warnings);
     if (finalAssistantHasToolCall(messages)) return skipped('final_assistant_has_tool_call', warnings);
     if (typeof input.event.runId !== 'string' || input.event.runId.trim().length === 0) return skipped('turn_end_run_id_missing', warnings);
 
