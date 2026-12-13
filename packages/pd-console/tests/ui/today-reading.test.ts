@@ -107,7 +107,7 @@ describe('Today reads one moment without taking over the queue', () => {
     expect(screen.queryByText('Original words last')).toBeNull();
     expect(screen.getByTestId('today-start')).toBeTruthy();
     fireEvent.click(screen.getByTestId('today-start'));
-    expect(selection()).toEqual({ pathname: '/workbench', search: '?review=approval%3Afirst', state: null });
+    expect(selection()).toEqual({ pathname: '/workbench', search: '?review=approval%3Afirst', state: { todayReviewId: 'a:first' } });
   });
   it('cannot start a decision while the exact version is still loading', async () => {
     api.fetchEvidenceChain.mockReturnValue(new Promise(() => {}));
@@ -125,7 +125,7 @@ describe('Today reads one moment without taking over the queue', () => {
       decisions: [], lastSeenAt: now.toISOString() });
     await renderToday();
     fireEvent.click(screen.getByText('pages.today.finished.reviewDeferred'));
-    expect(selection()).toEqual({ pathname: '/workbench', search: '?review=approval%3Afirst', state: null });
+    expect(selection()).toEqual({ pathname: '/workbench', search: '?review=approval%3Afirst', state: { todayReviewId: 'a:first' } });
     expect(api.fetchApprovalReview).not.toHaveBeenCalled();
   });
   it('keeps a non-prompt item on its original session route', async () => {
@@ -134,7 +134,7 @@ describe('Today reads one moment without taking over the queue', () => {
     api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [other] }));
     await renderToday();
     fireEvent.click(screen.getByTestId('today-start'));
-    expect(selection()).toMatchObject({ pathname: '/review/a%3Aother', search: '' });
+    expect(selection()).toMatchObject({ pathname: '/review/a%3Aother', search: '', state: { todayReviewId: 'a:other' } });
     expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
   });
   it('does not pair an old quote with an unverified version', async () => {

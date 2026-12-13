@@ -143,7 +143,7 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
     if (item === first && source) {
       navigate(source.target.to, { state: source.target.state });
     } else {
-      navigate(reviewItemPath(item));
+      navigate(reviewItemPath(item), { state: { todayReviewId: item.id } });
     }
   }
 

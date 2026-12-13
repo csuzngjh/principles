@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { fetchApprovalReview, fetchOwnerDecisionView, approveApproval, rejectApproval, editApproval, fetchAllActivations } from '../../api.js';
-import { approvalRouteId } from '../review/review-items.js';
+import { approvalRouteId, isTodayReview } from '../review/review-items.js';
 import { reflectionActions, exactPrompt, reviewedActivation } from '../reflection/reflection-source.js';
 import { rememberReviewAction } from '../review/review-session.js';
 import { readReflectionReview, reflectionReviewMatches } from './reflection-review.js';
@@ -53,6 +53,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
 }) {
   const { t } = useTranslation();
   const location = useLocation();
+  const navigate = useNavigate();
   const [review, setReview] = useState<ApprovalReviewData | null>(null);
   const [view, setView] = useState<OwnerDecisionViewCore | null>(null);
   const [viewSettled, setViewSettled] = useState(false);
@@ -87,6 +88,10 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   const narrative = (field: NarrativeField) => field.status === 'known' ? field.value.map(item => item.text).join('\n\n') : field.reason.ownerText;
   const reflectionRef = readReflectionReview(location.search, location.state);
   const reflecting = reflectionRef !== undefined;
+  const dailyId = approvalRouteId(approvalId);
+  const fromToday = !reflecting && channel === 'prompt' && location.pathname === '/workbench'
+    && isTodayReview(location.state, dailyId) && new URLSearchParams(location.search).get('review') === 'approval:' + approvalId;
+  const trackDay = reflecting || fromToday;
   const reviewRecord = { id: approvalId, artifactId };
   const allowedActions = reflecting
     ? reflectionActions(view, principleId, reviewRecord).filter(name => (!reflectionBlock || name !== 'approve')
@@ -146,7 +151,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     if (current !== epoch.current) return;
     const fresh = await read();
     setBusy(false);
-    if (reflecting && current + 1 !== epoch.current) return;
+    if (trackDay && current + 1 !== epoch.current) return;
     if (fresh && reflecting && !reflectionReviewMatches(reflectionRef, reviewRecord, fresh.expectedReview)) {
       setError(t('pages.reflection.changedReview')); return;
     }
@@ -169,10 +174,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
         const warning = localizeApprovalWarning(result.data.warning, t);
         message += ` ${warning.title} ${warning.body ?? warning.detail}`;
       }
-      if (reflecting && ownOutcome) {
-        const id = approvalRouteId(approvalId);
-        rememberReviewAction(action, id, [id]);
-      }
+      if (trackDay && ownOutcome) rememberReviewAction(action, dailyId, [dailyId]);
       setResultText(message); onResolved?.(message); return;
     }
     if (!result.success) setError(t(result.status === undefined ? 'pages.focus.workbench.resultUnknown' : 'pages.focus.workbench.notRecorded') + ' ' + [result.error, result.nextAction].filter(Boolean).join(' '));
@@ -378,11 +380,12 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           {readiness.primary === 'reject' && <button type="button" disabled={primaryDisabled || !readiness.canReject} data-reflection-choice={reflecting || undefined} data-testid={`reject-btn-${principleId}`} onClick={startReject} className="rounded-[4px] border border-danger bg-danger px-4 py-2.5 text-body text-paper disabled:opacity-50">{t(reflecting ? 'pages.reflection.decline' : 'pages.focus.workbench.rejectOne')}</button>}
           <button type="button" disabled={!readiness.canApprove || busy || Boolean(lockedReason) || Boolean(revisionReview && !intentReviewed)} data-reflection-choice={reflecting || undefined} data-testid={`approve-btn-${principleId}`} onClick={() => { void submit('approve'); }} className={`rounded-[4px] px-4 py-2.5 text-body ${readiness.primary === 'approve' ? 'border border-gov bg-gov text-paper' : 'border border-line text-ink'} disabled:opacity-50`}>{t(reflecting ? 'pages.reflection.adopt' : channel === 'defer_archive' ? 'pages.focus.workbench.approveArchive' : 'pages.focus.workbench.approveOne')}</button>
           {readiness.primary !== 'reject' && <button type="button" disabled={busy || Boolean(lockedReason) || !readiness.canReject} data-reflection-choice={reflecting || undefined} data-testid={`reject-btn-${principleId}`} onClick={startReject} className="rounded-[4px] border border-line px-4 py-2.5 text-body text-ink disabled:opacity-50">{t(reflecting ? 'pages.reflection.decline' : 'pages.focus.workbench.rejectOne')}</button>}
-          {reflecting && <button type="button" disabled={busy} className="reflection-link" onClick={() => {
-            const id = approvalRouteId(approvalId);
-            setDeferred(rememberReviewAction('defer', id, [id]).saved ? 'saved' : 'unavailable');
+          {trackDay && !mode && <button type="button" disabled={busy} className="reflection-link" onClick={() => {
+            const { saved } = rememberReviewAction('defer', dailyId, [dailyId]);
+            if (fromToday && saved) navigate('/focus', { replace: true });
+            else setDeferred(saved ? 'saved' : 'unavailable');
           }}>{t('pages.reflection.later')}</button>}
-          {reflecting && deferred === 'unavailable' && <p role="status">{t('pages.focus.workbench.reflectionDeferUnavailable')}</p>}
+          {trackDay && deferred === 'unavailable' && <p role="status">{t('pages.focus.workbench.reflectionDeferUnavailable')}</p>}
           {!reflecting && <button type="button" data-testid={`edit-btn-${principleId}`} disabled={busy || Boolean(lockedReason) || !readiness.canEdit || review.expectedReview.artifactState === 'missing'} onClick={() => setMode('edit')} className="text-body text-gov underline disabled:opacity-50">{t('pages.focus.workbench.replaceOne')}</button>}
         </div>
         {!readiness.approveReady && <p className="mt-2 text-[12px] leading-relaxed text-ink-3" data-testid={`approve-blocked-${principleId}`}>{t('pages.focus.workbench.approveBlocked')}</p>}

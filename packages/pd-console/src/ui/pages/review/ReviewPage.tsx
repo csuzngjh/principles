@@ -9,13 +9,13 @@
  * the workbench already used, and "先放着" writes nothing to the server.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
 import { approveApproval, fetchOwnerDecisionView, rejectApproval, resolveOwnerDecision } from '../../api.js';
 import { loadReviewData, type ReviewLoadResult } from './review-data.js';
-import { findReviewItem, reviewItemPath, splitReviewQueue, type ReviewItem } from './review-items.js';
+import { findReviewItem, isTodayReview, reviewItemPath, splitReviewQueue, type ReviewItem } from './review-items.js';
 import {
   rememberReviewAction,
   writeLastCompletedAt,
@@ -62,6 +62,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   const { id: rawId } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const id = rawId ?? '';
+  const fromToday = isTodayReview(useLocation().state, id);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [result, setResult] = useState<ReviewLoadResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -123,14 +124,16 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     if (feedback === null) return;
     const timer = window.setTimeout(() => {
       if (feedback.nextId !== null) {
-        navigate(reviewItemPath(findReviewItem(result?.items ?? [], feedback.nextId)), { replace: true });
+        navigate(reviewItemPath(findReviewItem(result?.items ?? [], feedback.nextId)), {
+          replace: true, state: fromToday ? { todayReviewId: feedback.nextId } : null,
+        });
       } else {
         writeLastCompletedAt();
         navigate('/focus', { replace: true });
       }
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [feedback, navigate, result]);
+  }, [feedback, fromToday, navigate, result]);
 
   const queue = result !== null ? splitReviewQueue(result.items).ordered : [];
   const item = result !== null ? findReviewItem(result.items, id) : undefined;
@@ -289,7 +292,8 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           <p className="text-body leading-relaxed text-ink">{t('pages.review.alreadyHandled')}</p>
           <div className="mt-6 flex flex-wrap items-center gap-5">
             {stale.nextId !== null && (
-              <Link to={reviewItemPath(findReviewItem(queue, stale.nextId))} className="text-body text-gov underline underline-offset-4">
+              <Link to={reviewItemPath(findReviewItem(queue, stale.nextId))}
+                state={fromToday ? { todayReviewId: stale.nextId } : null} className="text-body text-gov underline underline-offset-4">
                 {t('pages.review.nextOne')}
               </Link>
             )}
@@ -311,7 +315,8 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           <p className="text-body leading-relaxed text-ink">{t('pages.review.alreadyHandled')}</p>
           <div className="mt-6 flex flex-wrap items-center gap-5">
             {next !== undefined && (
-              <Link to={reviewItemPath(next)} className="text-body text-gov underline underline-offset-4">
+              <Link to={reviewItemPath(next)} state={fromToday ? { todayReviewId: next.id } : null}
+                className="text-body text-gov underline underline-offset-4">
                 {t('pages.review.nextOne')}
               </Link>
             )}
