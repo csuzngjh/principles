@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.160.11
+
+### Patch Changes
+
+- 913094e: Wire OpenClaw turn_end policy evaluation and pushback delivery, including structured Code Mode write recognition, activation admission for turn-end-capable host contracts, ledgered shadow/live outcomes, dedupe and daily caps.
+
 ## 1.160.10
 
 ### Patch Changes

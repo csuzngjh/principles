@@ -1,5 +1,13 @@
 # @principles/host-runtime
 
+## 6.1.5
+
+### Patch Changes
+
+- 913094e: Wire OpenClaw turn_end policy evaluation and pushback delivery, including structured Code Mode write recognition, activation admission for turn-end-capable host contracts, ledgered shadow/live outcomes, dedupe and daily caps.
+- Updated dependencies [913094e]
+  - @principles/core@13.1.5
+
 ## 6.1.4
 
 ### Patch Changes
