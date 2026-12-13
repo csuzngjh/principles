@@ -38,6 +38,7 @@ export const FACT_TABLE: Readonly<Record<FactId, FactSpec>> = {
   'action.isSensitivePath': { kind: 'bool' },
   'session.writeTargets': { kind: 'number' },
   'session.hasWrites': { kind: 'bool' },
+  'turn.hasWrites': { kind: 'bool' },
   'session.lastWriteAt': { kind: 'time' },
   'session.toolFailureStreak': { kind: 'number' },
   'session.toolFailureStreakStartAt': { kind: 'time' },

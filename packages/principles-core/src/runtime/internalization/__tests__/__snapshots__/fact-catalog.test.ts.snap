@@ -264,5 +264,16 @@ exports[`FACT_CATALOG > keeps the plain-language wording stable 1`] = `
     "numericBound": "lower",
     "type": "number",
   },
+  "turn.hasWrites": {
+    "appliesTo": [
+      "turn_end",
+    ],
+    "id": "turn.hasWrites",
+    "label": {
+      "en": "the current run has successful deliverable writes",
+      "zh-CN": "本轮已有成功的交付性写入",
+    },
+    "type": "bool",
+  },
 }
 `;

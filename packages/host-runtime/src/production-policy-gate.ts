@@ -281,6 +281,8 @@ function ledgerRecordOf(
 ): LedgerRecordInput | null {
   const { active, evaluation } = outcome;
   if (evaluation.conclusion === 'not_triggered') return null;
+  // turn_end pushback is not a tool-call decision and is outside this production gate.
+  if (evaluation.conclusion === 'pushback') return null;
   const unknown = evaluation.conclusion === 'unknown';
   return {
     ruleId: active.ruleId,

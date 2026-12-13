@@ -139,7 +139,7 @@ describe('buildPolicyCaseMatrix derives cases from the policy shape', () => {
     if (!build.evaluable) return;
     expect(build.cases.map((entry) => entry.id)).not.toContain('mode-file-exempt');
     expect(build.cases.map((entry) => entry.id)).not.toContain('target-unproven');
-    expect(build.cases.every((entry) => entry.input.action.canonicalKind === 'execute')).toBe(true);
+    expect(build.cases.every((entry) => entry.turnEnd === undefined && entry.input.action.canonicalKind === 'execute')).toBe(true);
     expectWholeMatrixPasses(subject);
   });
 
@@ -217,7 +217,7 @@ describe('buildPolicyCaseMatrix derives cases from the policy shape', () => {
       ],
     });
     expect(policyKindNotEvaluableOf(subject)).toBe('communicate');
-    expect(MATRIX_EVALUABLE_KINDS).toEqual(['write', 'execute', 'agent']);
+    expect(MATRIX_EVALUABLE_KINDS).toEqual(['write', 'execute', 'agent', 'turn_end']);
     const build = buildPolicyCaseMatrix(subject, ENFORCEMENT, HOST);
     expect(build).toMatchObject({ evaluable: false, kind: 'communicate' });
     if (!build.evaluable) expect(build.reason).toContain('policy_kind_not_evaluable:communicate');

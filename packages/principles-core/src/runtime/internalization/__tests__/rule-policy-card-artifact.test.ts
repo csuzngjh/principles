@@ -85,6 +85,25 @@ describe('RulePolicy artifact envelope and P-8 card', () => {
     expect(en.details.join('\n')).toContain('no known host limitations');
   });
 
+  it('renders pushback as pushback and states a missing turn-end capability only for turn_end cards', () => {
+    const validated = validateRulePolicyArtifactContent(validPolicyArtifact());
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    const policy = {
+      ...validated.content.rulePolicy,
+      appliesTo: ['turn_end' as const],
+      trigger: { fact: 'turn.hasWrites' as const },
+      suggestedEnforcement: { start: 'pushback' as const, escalateAfterReminders: null, waiverQuota: 0 },
+    };
+    const withoutCapability = renderRulePolicyCard(policy, policy.suggestedEnforcement, { exemptPrefixes: [], hasDesignGate: true, hasAdvisoryChannel: true, hasTurnEndPushback: false }, 'zh-CN');
+    const text = withoutCapability.details.join('\n');
+    expect(text).toContain('推回核对');
+    expect(text).not.toContain('拦截');
+    expect(text).toContain('没有本轮结束推回能力');
+    const unrelated = renderRulePolicyCard(validated.content.rulePolicy, null, { exemptPrefixes: [], hasDesignGate: true, hasAdvisoryChannel: true, hasTurnEndPushback: false }, 'zh-CN');
+    expect(unrelated.details.join('\n')).not.toContain('没有本轮结束推回能力');
+  });
+
   it('lists host limitations automatically instead of hiding them', () => {
     const validated = validateRulePolicyArtifactContent(validPolicyArtifact());
     expect(validated.ok).toBe(true);

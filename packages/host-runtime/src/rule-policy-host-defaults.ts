@@ -32,21 +32,23 @@ export function defaultExemptPrefixes(hostKind: GovernanceHostKind): string[] {
 export interface RulePolicyHostCapabilities {
   readonly hasDesignGate: boolean;
   readonly hasAdvisoryChannel: boolean;
+  /** Turn-end pushback delivery exists on this host. */
+  readonly hasTurnEndPushback: boolean;
   readonly exemptPrefixes: readonly string[];
 }
 
-const HOST_CAPABILITIES: Readonly<Record<GovernanceHostKind, Readonly<{ hasDesignGate: boolean; hasAdvisoryChannel: boolean }>>> = Object.freeze({
+const HOST_CAPABILITIES: Readonly<Record<GovernanceHostKind, Readonly<{ hasDesignGate: boolean; hasAdvisoryChannel: boolean; hasTurnEndPushback: boolean }>>> = Object.freeze({
   // Codex owns the design-gate attestation reader and a verified allowing-hook additionalContext channel.
-  codex: Object.freeze({ hasDesignGate: true, hasAdvisoryChannel: true }),
+  codex: Object.freeze({ hasDesignGate: true, hasAdvisoryChannel: true, hasTurnEndPushback: false }),
   // Audit P0 #6 (2026-12-08, verified against D:\Code\openclaw agent-loop.ts / session-tool-result-guard.ts):
   // OpenClaw's `tool_result_persist` rewrite only reaches the persisted JSONL, never the in-memory
   // `state.context.messages` of the same turn, so a staged reminder is invisible to the model while it
   // would still be counted and escalated. Owner decision: until OpenClaw offers a truly model-visible
   // non-blocking channel, OpenClaw has NO advisory channel (remind degrades to observe,
   // `advisory_channel_unavailable`); `block` enforcement is unaffected.
-  openclaw: Object.freeze({ hasDesignGate: false, hasAdvisoryChannel: false }),
+  openclaw: Object.freeze({ hasDesignGate: false, hasAdvisoryChannel: false, hasTurnEndPushback: true }),
   // WorkBuddy has neither a design-gate attestation entry point nor a verified PreToolUse advisory channel.
-  workbuddy: Object.freeze({ hasDesignGate: false, hasAdvisoryChannel: false }),
+  workbuddy: Object.freeze({ hasDesignGate: false, hasAdvisoryChannel: false, hasTurnEndPushback: false }),
 });
 
 /** Built-in plus host-specific exemptions and proven host capability facts. Returns fresh array state. */
@@ -55,6 +57,7 @@ export function rulePolicyHostCapabilities(hostKind: GovernanceHostKind): RulePo
   return {
     hasDesignGate: caps.hasDesignGate,
     hasAdvisoryChannel: caps.hasAdvisoryChannel,
+    hasTurnEndPushback: caps.hasTurnEndPushback,
     exemptPrefixes: defaultExemptPrefixes(hostKind),
   };
 }

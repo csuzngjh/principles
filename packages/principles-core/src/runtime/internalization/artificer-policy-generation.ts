@@ -51,7 +51,7 @@ export type ArtificerPolicyGenerationOutput =
 export interface PolicyGenerationEvidence {
   readonly sourceCase: PolicyTestCase;
   readonly sessions: readonly SessionTimeline[];
-  readonly host: HostPolicyDefaults & { readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean };
+  readonly host: HostPolicyDefaults & { readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean; readonly hasTurnEndPushback?: boolean };
 }
 
 export interface PolicyGenerationSourceEvidence {

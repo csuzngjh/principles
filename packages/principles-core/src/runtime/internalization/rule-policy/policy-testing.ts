@@ -9,7 +9,7 @@
  */
 import type { ModeStateFact } from '../rule-context-v2.js';
 import type { RuleHostInput } from '../rule-host-contracts.js';
-import { evaluatePolicy, type PolicyEnv } from './policy-evaluator.js';
+import { evaluatePolicy, evaluateTurnEndPolicy, type PolicyEnv, type TurnEndEvaluationState } from './policy-evaluator.js';
 import { MODE_DECLARATION_EXEMPT_PREFIX } from './mode-declaration.js';
 import { evaluateExpression, type ExprFacts, type ExprResult } from './rule-expression.js';
 import {
@@ -71,7 +71,7 @@ function oneTest(policy: RulePolicyV2, test: PolicyTestCase, env: PolicyEnv): Po
  * whose `appliesTo` contains nothing else is NOT evaluable — every fixed case would be
  * answered `action_kind_not_applicable`, a vacuous pass that no honest gate may rely on.
  */
-export const MATRIX_EVALUABLE_KINDS: readonly string[] = ['write', 'execute', 'agent'];
+export const MATRIX_EVALUABLE_KINDS: readonly string[] = ['write', 'execute', 'agent', 'turn_end'];
 
 /**
  * The first `appliesTo` entry the fixed matrix cannot judge, or null when it can
@@ -103,22 +103,32 @@ export function runPolicyTests(
 export interface HostPolicyDefaults {
   /** Built-in plus host-specific exempt prefixes, as policy path keys. */
   readonly exemptPrefixes: readonly string[];
+  /** Host capability bit: turn-end pushback delivery exists (OpenClaw only today). */
+  readonly hasTurnEndPushback?: boolean;
 }
 
-export interface MatrixCase {
-  readonly id: string;
-  readonly behavior: string;
+interface MatrixCaseSeed {
   readonly policy: RulePolicyV2;
-  readonly enforcement: PolicyEnforcement;
-  readonly input: RuleHostInput;
   readonly facts: ExprFacts;
   readonly modeState: ModeStateFact;
   readonly env: PolicyEnv;
+}
+
+interface MatrixCaseCommon extends MatrixCaseSeed {
+  readonly id: string;
+  readonly behavior: string;
+  readonly enforcement: PolicyEnforcement;
   readonly expected: {
-    readonly conclusion: 'not_triggered' | 'unknown' | 'satisfied' | 'waived' | 'observe' | 'remind' | 'block';
+    readonly conclusion: 'not_triggered' | 'unknown' | 'satisfied' | 'waived' | 'observe' | 'remind' | 'block' | 'pushback';
     readonly reason?: string;
   };
 }
+
+/** One fixed-matrix case is either a tool-action judgement or a turn-end judgement, never both. */
+export type MatrixCase = MatrixCaseCommon & (
+  | { readonly input: RuleHostInput; readonly turnEnd?: undefined }
+  | { readonly turnEnd: TurnEndEvaluationState; readonly input?: undefined }
+);
 
 export interface MatrixCaseResult {
   readonly id: string;
@@ -231,6 +241,76 @@ function addCase(cases: MatrixCase[], testCase: MatrixCase): void {
   cases.push(testCase);
 }
 
+function satisfiedActs(policy: RulePolicyV2): ModeStateFact['acts'] {
+  const acts: Record<string, unknown> = {};
+  for (const act of policy.obligation.acts) {
+    if (act === 'escalate') continue;
+    acts[act] = {
+      recordedAt: NOW,
+      revision: 1,
+      customAnswerIds: policy.obligation.customChecks.filter((check) => check.act === act).map((check) => check.id),
+      ...(policy.obligation.requireEvidenceCrossCheck ? { crossCheck: { kind: 'reference', score: 1 } } : {}),
+    };
+  }
+  return acts;
+}
+
+function turnEndBase(policy: RulePolicyV2, facts: ExprFacts, env: PolicyEnv): MatrixCaseSeed & { readonly turnEnd: TurnEndEvaluationState } {
+  return {
+    policy,
+    facts,
+    modeState: absentModeState(),
+    env,
+    turnEnd: { success: true, finalAssistantHasToolCall: false, triggeredByPushback: false },
+  };
+}
+
+function buildTurnEndCases(policy: RulePolicyV2, enforcementDecision: PolicyEnforcement, host: HostPolicyDefaults): readonly MatrixCase[] {
+  const facts = matrixFacts(policy);
+  const env = matrixEnv('matrix-rule', host.exemptPrefixes);
+  const truePolicy = matrixPolicy(policy, { const: true });
+  const base = turnEndBase(truePolicy, facts, env);
+  const cases: MatrixCase[] = [];
+  const states: readonly [string, TurnEndEvaluationState, string][] = [
+    ['turn-end-not-success', { success: false, finalAssistantHasToolCall: false, triggeredByPushback: false }, 'agent_end_not_success'],
+    ['turn-end-final-tool-call', { success: true, finalAssistantHasToolCall: true, triggeredByPushback: false }, 'final_assistant_has_tool_call'],
+    ['turn-end-pushback-triggered', { success: true, finalAssistantHasToolCall: false, triggeredByPushback: true }, 'pushback_triggered_turn'],
+  ];
+  for (const [id, turnEnd, reason] of states) {
+    cases.push({ ...base, id, behavior: 'an inadmissible turn-end state is not evaluated', enforcement: enforcementDecision, turnEnd, expected: { conclusion: 'not_triggered', reason } });
+  }
+  cases.push({
+    ...base,
+    id: 'unknown-trigger',
+    behavior: 'an unknown turn-end trigger never becomes pushback',
+    policy: matrixPolicy(policy, { fact: 'turn.hasWrites' }),
+    enforcement: enforcement('pushback', null, 0),
+    facts: {},
+    expected: { conclusion: 'unknown', reason: 'trigger_unknown' },
+  });
+  for (const start of ['observe', 'pushback'] as const) {
+    cases.push({ ...base, id: `enforcement-${start}`, behavior: `an unmet turn-end obligation uses the ${start} tier`, enforcement: enforcement(start, null, 0), expected: { conclusion: start, reason: 'obligation_unmet' } });
+  }
+  cases.push({
+    ...base,
+    id: 'obligation-satisfied',
+    behavior: 'a verify registration after the last write satisfies the turn-end obligation',
+    enforcement: enforcementDecision,
+    modeState: declaredModeState({ acts: satisfiedActs(policy) }),
+    env: { ...env, designGateResolution: 'approved' },
+    expected: { conclusion: 'satisfied', reason: 'obligation_satisfied' },
+  });
+  cases.push({
+    ...base,
+    id: 'waiver-active',
+    behavior: 'a fresh waiver waives a turn-end judgement',
+    enforcement: enforcementDecision,
+    modeState: declaredModeState({ waiversByRule: { 'matrix-rule': [NOW] } }),
+    expected: { conclusion: 'waived', reason: 'waived' },
+  });
+  return cases;
+}
+
 /**
  * Build the fixed, rule-independent evaluator matrix. A triggering artifact case
  * supplies the base facts; the variations cover the evaluator branches listed in
@@ -249,6 +329,15 @@ export function buildPolicyCaseMatrix(policy: RulePolicyV2, enforcementDecision:
       kind: notEvaluableKind,
       reason: `policy_kind_not_evaluable:${notEvaluableKind} — canonical kind is admitted to the schema/replay vocabulary but no RuleHost input can carry it, so the fixed matrix has nothing to judge`,
     };
+  }
+  if (policy.appliesTo.includes('turn_end')) {
+    if (policy.appliesTo.length !== 1) {
+      return { evaluable: false, kind: 'turn_end', reason: 'policy_kind_not_evaluable:turn_end mixed with tool action kinds — the fixed matrix cannot judge both evaluation-point families in one policy' };
+    }
+    if (enforcementDecision.start === 'pushback' && host.hasTurnEndPushback !== true) {
+      return { evaluable: false, kind: 'turn_end', reason: 'host_capability_unavailable:hasTurnEndPushback — pushback is only available on a host with turn-end pushback delivery' };
+    }
+    return { evaluable: true, cases: buildTurnEndCases(policy, enforcementDecision, host) };
   }
   const facts = matrixFacts(policy);
   const kind = policy.appliesTo.includes('write') ? 'write' : policy.appliesTo[0] as 'write' | 'execute' | 'agent';
@@ -390,14 +479,16 @@ export function buildPolicyCaseMatrix(policy: RulePolicyV2, enforcementDecision:
 /** Evaluate the matrix. The caller supplies the same env used for the policy under review. */
 export function runPolicyCaseMatrix(cases: readonly MatrixCase[], env: PolicyEnv = matrixEnv('matrix-rule')): readonly MatrixCaseResult[] {
   return cases.map((testCase) => {
-    const evaluation = evaluatePolicy({
+    const common = {
       policy: testCase.policy,
       enforcement: testCase.enforcement,
-      input: testCase.input,
       facts: testCase.facts,
       modeState: testCase.modeState,
       env: { ...env, ...testCase.env },
-    });
+    };
+    const evaluation = testCase.turnEnd === undefined
+      ? evaluatePolicy({ ...common, input: testCase.input })
+      : evaluateTurnEndPolicy({ ...common, turn: testCase.turnEnd });
     const reasonPass = testCase.expected.reason === undefined || evaluation.reason === testCase.expected.reason;
     return {
       id: testCase.id,

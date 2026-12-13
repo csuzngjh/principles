@@ -20,7 +20,10 @@ function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): {
     return { policy: true, ok: false, reason: `policy_missing:${envelope.errors.slice(0, 3).join('; ')}` };
   }
   const { content } = envelope;
-  const notEvaluableKinds = content.rulePolicy.appliesTo.filter((kind) => !isRuleHostEvaluableKind(kind));
+  // turn_end is a valid policy evaluation point in core, but production activation stays
+  // closed until the host agent_end evaluation path exists (PR-2). Admitting it here
+  // would create a rule artifact that can never fire.
+  const notEvaluableKinds = content.rulePolicy.appliesTo.filter((kind) => kind === 'turn_end' || kind === 'communicate' || !isRuleHostEvaluableKind(kind));
   if (notEvaluableKinds.length > 0) {
     return {
       policy: true,

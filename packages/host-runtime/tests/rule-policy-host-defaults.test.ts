@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes } from '../src/rule-policy-host-defaults.js';
+import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes, rulePolicyHostCapabilities } from '../src/rule-policy-host-defaults.js';
 
 describe('rule-policy host default exempt prefixes (single declaration point)', () => {
   it('every host carries the built-in plan directory exemption', () => {
@@ -22,5 +22,13 @@ describe('rule-policy host default exempt prefixes (single declaration point)', 
     const first = [...defaultExemptPrefixes('openclaw')];
     (defaultExemptPrefixes('openclaw') as string[]).push('mutated/');
     expect(defaultExemptPrefixes('openclaw')).toEqual(first);
+  });
+});
+
+describe('rulePolicyHostCapabilities turn-end pushback bit', () => {
+  it('is true only for OpenClaw', () => {
+    expect(rulePolicyHostCapabilities('openclaw').hasTurnEndPushback).toBe(true);
+    expect(rulePolicyHostCapabilities('codex').hasTurnEndPushback).toBe(false);
+    expect(rulePolicyHostCapabilities('workbuddy').hasTurnEndPushback).toBe(false);
   });
 });
