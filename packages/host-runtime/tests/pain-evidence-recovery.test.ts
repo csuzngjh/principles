@@ -113,6 +113,58 @@ describe('readOpenclawTranscriptTurns', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // Production schema (read off the real OpenClaw store, 2026-12-14):
+  // `created_at` is INTEGER epoch milliseconds and `message_role` is NULL for
+  // non-message rows. A row-shape guard written from a TEXT/NULL fixture refused
+  // every real row and made the whole store read as unreadable.
+  it('reads a store with the real OpenClaw column types — INTEGER created_at and NULL message_role rows', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'agent.sqlite');
+      const db = new Database(dbPath);
+      db.exec(`CREATE TABLE transcript_events (
+        session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB,
+        message_role TEXT)`);
+      const insert = db.prepare('INSERT INTO transcript_events (session_id, seq, event_json, created_at, event_zstd, message_role) VALUES (?, ?, ?, ?, ?, ?)');
+      const epoch = Date.parse('2026-12-06T10:00:00Z');
+      insert.run('sess-real', 1, JSON.stringify({ type: 'message', timestamp: '2026-12-06T10:00:00Z', message: { role: 'user', content: 'owner turn' } }), epoch, null, 'user');
+      insert.run('sess-real', 2, null, epoch + 1000, zstdCompressSync(Buffer.from(assistantEvent('assistant reply', '2026-12-06T10:00:01Z'), 'utf8')), 'assistant');
+      // a non-message row (tool result, custom event): its role is NULL and it is not a turn
+      insert.run('sess-real', 3, JSON.stringify({ type: 'custom', customType: 'exec-notification' }), epoch + 2000, null, null);
+      db.close();
+
+      const result = readOpenclawTranscriptTurns({ agentDbPath: dbPath, sessionId: 'sess-real' });
+
+      expect(result.status).toBe('ok');
+      if (result.status !== 'ok') return;
+      expect(result.turns.map((t) => [t.role, t.text])).toEqual([['user', 'owner turn'], ['assistant', 'assistant reply']]);
+      expect(result.skippedRows).toBe(0);
+      expect(result.truncated).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses loudly — never drops — a session with a row whose stored value has an unexpected type', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'agent.sqlite');
+      const db = new Database(dbPath);
+      db.exec(`CREATE TABLE transcript_events (
+        session_id TEXT, seq INTEGER, event_json TEXT, event_zstd BLOB,
+        event_utf8_bytes INTEGER, message_role TEXT, created_at INTEGER)`);
+      // SQLite column affinity still accepts a text value in an INTEGER column
+      db.prepare('INSERT INTO transcript_events (session_id, seq, event_json, message_role, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('sess-odd', 'not-a-seq', userEvent('owner turn', '2026-12-06T10:00:00Z'), 'user', 1797147694705);
+      db.close();
+
+      expect(readOpenclawTranscriptTurns({ agentDbPath: dbPath, sessionId: 'sess-odd' }))
+        .toEqual({ status: 'db_unreadable', reason: expect.stringContaining('unexpected shape') });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('correlatePainSubmission', () => {

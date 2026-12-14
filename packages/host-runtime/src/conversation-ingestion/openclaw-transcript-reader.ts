@@ -46,6 +46,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Shape of one `transcript_events` row of the real OpenClaw store: `seq` and
+ *  `created_at` are INTEGER columns (`created_at` is epoch milliseconds),
+ *  `message_role` is nullable. */
+type TranscriptRow = { seq: number; event_json: string | null; event_zstd: Buffer | null; message_role: string; created_at: string | number | null };
+
+function isTranscriptRow(value: unknown): value is TranscriptRow {
+  return isRecord(value)
+    && typeof value.seq === 'number'
+    && (value.event_json === null || typeof value.event_json === 'string')
+    && (value.event_zstd === null || Buffer.isBuffer(value.event_zstd))
+    && typeof value.message_role === 'string'
+    && (value.created_at === null || typeof value.created_at === 'string' || typeof value.created_at === 'number');
+}
+
 /** Extract visible text from one validated message event, or null when the
  * event carries no user/assistant-visible text (tool results, customs). */
 function extractVisibleText(event: Record<string, unknown>): string | null {
@@ -112,14 +126,23 @@ export function readOpenclawTranscriptTurns(input: {
     // whole retry budget on a false terminal verdict. Each role now gets its
     // own window, Owner turns are admitted to the byte budget first, and the
     // merged result keeps transcript order.
-    type TranscriptRow = { seq: number; event_json: string | null; event_zstd: Buffer | null; message_role: string; created_at: string | null };
+    // Rows are untrusted (rc-1/rc-4): every element is shape-checked, and a
+    // row of an unexpected shape fails the read loudly instead of being
+    // dropped — a silently missing row would read as "the Owner never said it".
     const select = db.prepare(
       `SELECT seq, event_json, event_zstd, message_role, created_at FROM transcript_events
        WHERE session_id = ? AND message_role = ?
        ORDER BY seq ASC LIMIT ?`,
     );
-    const userRows = select.all(input.sessionId, 'user', maxRows + 1) as TranscriptRow[];
-    const assistantRows = select.all(input.sessionId, 'assistant', maxRows + 1) as TranscriptRow[];
+    const readRoleRows = (role: 'user' | 'assistant'): TranscriptRow[] | null => {
+      const rows: unknown[] = select.all(input.sessionId, role, maxRows + 1);
+      return rows.every(isTranscriptRow) ? rows : null;
+    };
+    const userRows = readRoleRows('user');
+    const assistantRows = readRoleRows('assistant');
+    if (userRows === null || assistantRows === null) {
+      return { status: 'db_unreadable', reason: `transcript_events rows of session ${input.sessionId.slice(0, 8)} have an unexpected shape` };
+    }
     if (userRows.length === 0 && assistantRows.length === 0) {
       return { status: 'session_not_found' };
     }

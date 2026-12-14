@@ -311,6 +311,12 @@ function isSentinelOrEmptySession(value: string | null): boolean {
   return value === null || value.trim().length === 0 || SENTINEL_SESSION_IDS.has(value.trim());
 }
 
+function isPainSessionRow(value: unknown): value is { session_id: string | null } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const sessionId: unknown = Reflect.get(value, 'session_id');
+  return sessionId === null || typeof sessionId === 'string';
+}
+
 export type PainCaptureBinding =
   | { readonly status: 'bound'; readonly sessionId: string }
   | { readonly status: 'unbound'; readonly reason: 'pain_row_not_found' | 'sentinel_session' | 'ambiguous_sessions' };
@@ -332,8 +338,9 @@ export function readPainCaptureBinding(trajectoryDbPath: string, painId: string)
     return { status: 'unbound', reason: 'pain_row_not_found' };
   }
   try {
-    const rows = db.prepare('SELECT session_id FROM pain_events WHERE canonical_pain_id = ?')
-      .all(painId) as { session_id: string | null }[];
+    const rows: unknown[] = db.prepare('SELECT session_id FROM pain_events WHERE canonical_pain_id = ?').all(painId);
+    // Rows are untrusted (rc-1/rc-4): a row of an unexpected shape is not a binding.
+    if (!rows.every(isPainSessionRow)) return { status: 'unbound', reason: 'pain_row_not_found' };
     if (rows.length === 0) return { status: 'unbound', reason: 'pain_row_not_found' };
     const sessions = new Set(
       rows.map((row) => row.session_id).filter((value): value is string => !isSentinelOrEmptySession(value)),
