@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.160.12
+
+### Patch Changes
+
+- 5ed9d00: The bundled PD Web console now lets owners revisit one correction from Today, compare the proposed wording with its source, and decide on the exact version they reviewed. The existing workbench stays available. Owner-requested history distinguishes replaced and manually deactivated prompts without showing their text in the general list.
+
 ## 1.160.11
 
 ### Patch Changes
