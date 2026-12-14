@@ -134,14 +134,15 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
     ? orderedRemaining[0]
     : unhandledItems.find(item => item.id === resumableIdList[0]);
   const source = useTodayOpening(first, result.approvals);
+  const readySource = source?.kind === 'ready' ? source : null;
   const partial = result.unavailable.length > 0;
   const elsewhere = !first && result.workbenchOnly;
   // Hand the same version to the existing decision reader. Without a
   // verified preview (including deferred items) read the exact approval
   // in the workbench instead of using an unversioned quick approval.
   function openItem(item: ReviewItem): void {
-    if (item === first && source) {
-      navigate(source.target.to, { state: source.target.state });
+    if (item === first && readySource) {
+      navigate(readySource.target.to, { state: readySource.target.state });
     } else {
       navigate(reviewItemPath(item), { state: { todayReviewId: item.id } });
     }
@@ -273,8 +274,8 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
 
         <footer className="today-links">
           <Link to="/reflection" data-testid="today-reflection"
-            state={source ? { item: first?.approval?.record.id } : undefined}>
-            {t(source ? 'pages.today.details' : 'pages.reflection.entry')}
+            state={readySource ? { item: first?.approval?.record.id } : undefined}>
+            {t(readySource ? 'pages.today.details' : 'pages.reflection.entry')}
           </Link>
           <Link to="/workbench">
             {t('pages.today.workbench')}

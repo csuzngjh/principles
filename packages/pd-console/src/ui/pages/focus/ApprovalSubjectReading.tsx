@@ -36,9 +36,12 @@ function ActivationReceipt({ principleId, artifactId }: { principleId: string; a
   </p>;
 }
 
-export function ApprovalSubjectReading({ principleId, approvalId, artifactId, channel, lockedReason: permissionLock, targetHost, onResolved, revisionReview, revisionReviewUnavailable, allowedActions: prescribedActions, reflectionCheck, reflectionBlock, visibleOwnerQuote, budgetNotice, promptInjection, sourceUnlinked, strategicConflict, showPrincipleLink = true }: {
+export function ApprovalSubjectReading({ principleId, approvalId, artifactId, channel, lockedReason: permissionLock, targetHost, onResolved, onDeferred, initialReview, initialView, revisionReview, revisionReviewUnavailable, allowedActions: prescribedActions, reflectionCheck, reflectionBlock, visibleOwnerQuote, budgetNotice, promptInjection, sourceUnlinked, strategicConflict, showPrincipleLink = true }: {
   principleId: string; approvalId: string; artifactId: string; channel: string; lockedReason?: string;
   targetHost?: 'openclaw' | 'codex' | 'workbuddy'; onResolved?: (message: string) => void;
+  onDeferred?: () => void;
+  initialReview?: ApprovalReviewData;
+  initialView?: OwnerDecisionViewCore;
   revisionReview?: { artifactId?: string; artifactDigest?: string; oldStatement: string; newStatement: string; intentFields: Record<string, string> };
   revisionReviewUnavailable?: boolean;
   reflectionCheck?: (action: 'approve' | 'reject') => Promise<boolean>;
@@ -79,12 +82,26 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     return null;
   }, [approvalId]);
   useEffect(() => {
-    setDeferred(null); setError(''); setResultText(''); setView(null); setViewSettled(false); setMode(null); setReason(''); setNewArtifact(''); setApproveNote('');
+    setDeferred(null); setError(''); setResultText(''); setMode(null); setReason(''); setNewArtifact(''); setApproveNote(''); setIntentReviewed(false);
     let current = true;
-    void read();
-    void fetchOwnerDecisionView(principleId).then(result => { if (current) { setView(result.success ? result.data : null); setViewSettled(true); } });
+    const reuseReview = initialReview && initialReview.expectedReview.approvalId === approvalId;
+    if (reuseReview) {
+      setReview(initialReview);
+      setLoading(false);
+    } else {
+      void read();
+    }
+    const reuseView = initialView && initialView.principleId === principleId;
+    if (reuseView) {
+      setView(initialView);
+      setViewSettled(true);
+    } else {
+      setView(null);
+      setViewSettled(false);
+      void fetchOwnerDecisionView(principleId).then(result => { if (current) { setView(result.success ? result.data : null); setViewSettled(true); } });
+    }
     return () => { current = false; epoch.current++; };
-  }, [principleId, approvalId, artifactId, channel, read]);
+  }, [principleId, approvalId, artifactId, channel, read, initialReview, initialView]);
   const narrative = (field: NarrativeField) => field.status === 'known' ? field.value.map(item => item.text).join('\n\n') : field.reason.ownerText;
   const reflectionRef = readReflectionReview(location.search, location.state);
   const reflecting = reflectionRef !== undefined;
@@ -383,7 +400,10 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           {trackDay && !mode && <button type="button" disabled={busy} className="reflection-link" onClick={() => {
             const { saved } = rememberReviewAction('defer', dailyId, [dailyId]);
             if (fromToday && saved) navigate('/focus', { replace: true });
-            else setDeferred(saved ? 'saved' : 'unavailable');
+            else {
+              setDeferred(saved ? 'saved' : 'unavailable');
+              if (saved) onDeferred?.();
+            }
           }}>{t('pages.reflection.later')}</button>}
           {trackDay && deferred === 'unavailable' && <p role="status">{t('pages.focus.workbench.reflectionDeferUnavailable')}</p>}
           {!reflecting && <button type="button" data-testid={`edit-btn-${principleId}`} disabled={busy || Boolean(lockedReason) || !readiness.canEdit || review.expectedReview.artifactState === 'missing'} onClick={() => setMode('edit')} className="text-body text-gov underline disabled:opacity-50">{t('pages.focus.workbench.replaceOne')}</button>}

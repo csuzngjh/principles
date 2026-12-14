@@ -162,6 +162,7 @@
       "reading": "正在核对当时的记录…",
       "summary": "接下来要看的事",
       "noSource": "暂时没找到能核对的原话。",
+      "technicalSource": "这条记录包含代码或路径细节，请在完整工作台核对原文。",
       "partial": "有些记录暂时没读到。",
       "elsewhere": "还有事项需要在工作台查看。",
       "earlier": "更早 {{count}} 条",

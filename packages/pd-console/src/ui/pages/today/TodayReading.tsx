@@ -20,13 +20,16 @@ async function readOpening(item: ReviewItem, approvals: ApprovalsGroupedData, ac
   if (matches.length !== 1 || !choice?.episode || choice.record !== item.approval?.record) return null;
   const { group, record, episode } = choice;
   const original = episode.correctionEvidence;
-  if (!original || looksTechnical(original.text)) return null;
+  if (!original) return null;
+  if (looksTechnical(original.text)) return { kind: 'technical' as const };
   const verified = await readReflectionMaterial(group.principleId, record, episode);
   if (verified.kind !== 'ready') return null;
   const proposal = verified.candidate.material.exactBody?.text;
   const target = reflectionReviewTarget(verified.candidate.expectedReview);
-  if (!target || !proposal || looksTechnical(proposal)) return null;
+  if (!target || !proposal) return null;
+  if (looksTechnical(proposal)) return { kind: 'technical' as const };
   return {
+    kind: 'ready' as const,
     host: episode.hostKind, date: new Date(original.occurredAt || episode.observedAt),
     target: { to: target.to, state: { ...target.state, source: sourceKey(episode) } },
     original, proposal, revision: group.revisionReview?.artifactId === record.artifactId,
@@ -57,13 +60,13 @@ export function TodayReading({ item, source }: { item: ReviewItem; source: Openi
   if (source === undefined) {
     return <p role="status" className="today-loading">{t('pages.today.reading')}</p>;
   }
-  if (!source) {
+  if (!source || source.kind === 'technical') {
     const summary = deriveReviewNarrative(item, t, i18n.language);
     return <section className="today-summary" data-testid="today-source-gap">
       <h2 className="today-kicker">{t('pages.today.summary')}</h2>
       <p className="today-statement">{summary.heading}</p>
       {item.approval?.record.channel === 'prompt' && <p className="text-body text-ink-3">
-        {t('pages.today.noSource')}
+        {t(source?.kind === 'technical' ? 'pages.today.technicalSource' : 'pages.today.noSource')}
       </p>}
     </section>;
   }

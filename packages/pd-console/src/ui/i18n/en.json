@@ -162,6 +162,7 @@
       "reading": "Reading the original moment…",
       "summary": "Up next",
       "noSource": "No verified wording from this moment.",
+      "technicalSource": "This record includes code or path details; review the exact wording in the workbench.",
       "partial": "Some of today’s records couldn’t be read.",
       "elsewhere": "There are decisions in the full workbench.",
       "earlier": "Earlier: {{count}}",

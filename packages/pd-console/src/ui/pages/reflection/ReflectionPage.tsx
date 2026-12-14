@@ -49,6 +49,7 @@ async function loadReflection(location: ReturnType<typeof useLocation>) {
   return {
     kind: 'ready', ...links, group, record, episode, held, canDecide, deciding, permitted,
     injection: queue.data.promptInjection,
+    candidate, view,
     material: candidate.material, target: reflectionReviewTarget(candidate.expectedReview),
   } as const;
 }
@@ -122,7 +123,7 @@ function Incident({ row }: { row: EvidenceChainRecordData }) {
   </section>;
 }
 
-function ReflectionReading({ reading, onResolved }: { reading: Extract<Reading, { kind: 'ready' }>; onResolved: () => void }) {
+function ReflectionReading({ reading, onResolved, onDeferred }: { reading: Extract<Reading, { kind: 'ready' }>; onResolved: () => void; onDeferred: () => void }) {
   const { t } = useTranslation();
   const location = useLocation();
   const { group, record, target, episode, canDecide, deciding, held, injection } = reading;
@@ -164,7 +165,8 @@ function ReflectionReading({ reading, onResolved }: { reading: Extract<Reading, 
       visibleOwnerQuote={episode.correctionEvidence?.ownerManual
         && truncateByCodePoints(episode.correctionEvidence.text, QUOTE_LENGTH) === episode.correctionEvidence.text
         ? episode.correctionEvidence.text : undefined}
-      onResolved={onResolved} reflectionCheck={recheck} reflectionBlock={record.approveBlock}
+      onResolved={onResolved} onDeferred={onDeferred} initialReview={reading.candidate} initialView={reading.view}
+      reflectionCheck={recheck} reflectionBlock={record.approveBlock}
       revisionReview={oneRevision ? group.revisionReview : undefined}
       revisionReviewUnavailable={record.revisionReviewUnavailable === true || group.revisionReviewUnavailable === true
         || (!oneRevision && group.revisionReview !== undefined)}
@@ -179,10 +181,12 @@ export function ReflectionPage() {
   const [reading, setReading] = useState<Reading | null>(null);
   const [retry, setRetry] = useState(0);
   const [resolved, setResolved] = useState(false);
+  const [deferred, setDeferred] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, [location.key]);
   const deciding = location.pathname === '/workbench';
-  const returnToItem = deciding && !resolved;
+  const done = resolved || deferred;
+  const returnToItem = deciding && !done;
   useEffect(() => {
     let current = true;
     setReading(null);
@@ -199,7 +203,7 @@ export function ReflectionPage() {
       </Link>
     </header>
     {!reading ? <p role="status">{t('common.loading')}</p>
-      : reading.kind === 'ready' ? <ReflectionReading reading={reading} onResolved={() => setResolved(true)} />
+      : reading.kind === 'ready' ? <ReflectionReading reading={reading} onResolved={() => setResolved(true)} onDeferred={() => setDeferred(true)} />
       : <section data-testid={'reflection-' + reading.kind} className="py-9">
           <p role="status" className="text-reading leading-relaxed">{t('pages.reflection.' + reading.kind)}</p>
           {reading.kind === 'unavailable' && <button type="button" className="reflection-link" onClick={() => setRetry(retry + 1)}>
@@ -209,7 +213,7 @@ export function ReflectionPage() {
         </section>}
     <footer className="flex flex-wrap items-center gap-5 border-t border-line pt-3">
       <Link to="/workbench" data-testid="reflection-workbench" className="reflection-link">{t('pages.reflection.workbench')}</Link>
-      {resolved && <Link className="reflection-link ml-auto" to="/reflection">{t('pages.reflection.another')}</Link>}
+      {done && <Link className="reflection-link ml-auto" to="/reflection">{t('pages.reflection.another')}</Link>}
       {!deciding && reading && 'previous' in reading && <nav className="ml-auto flex gap-5">
         {reading.previous && <Link className="reflection-link" to="/reflection" state={{ item: reading.previous }}>{t('pages.reflection.previous')}</Link>}
         {reading.next && <Link className="reflection-link" to="/reflection" state={{ item: reading.next }}>{t('pages.reflection.next')}</Link>}

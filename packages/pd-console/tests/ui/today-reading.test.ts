@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { createElement } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { TodayPage } from '../../src/ui/pages/today/TodayPage.js';
+import { ReflectionPage } from '../../src/ui/pages/reflection/ReflectionPage.js';
 import { localDateKey, writeReviewSession } from '../../src/ui/pages/review/review-session.js';
 
 const api = vi.hoisted(() => ({
@@ -187,5 +188,62 @@ describe('No false empty state', () => {
     await renderToday();
     await screen.findByTestId('today-empty');
     expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
+  });
+  it('distinguishes technical-filtered notes from missing source on Today', async () => {
+    const tech = episode('first');
+    tech.correctionEvidence.text = 'Do not edit packages/pd-console/src/ui/App.tsx directly';
+    api.fetchEvidenceChain.mockResolvedValue(ok({ records: [tech] }));
+    await renderToday();
+    await screen.findByTestId('today-source-gap');
+    expect(screen.getByText('pages.today.technicalSource')).toBeTruthy();
+    expect(screen.queryByText('pages.today.noSource')).toBeNull();
+  });
+  it('exposes Today and next-reflection exits after deferring in ReflectionPage without duplicate initial reads', async () => {
+    api.fetchApprovalReview.mockImplementation(async (id: string) => ok({
+      expectedReview: { artifactState: 'present', artifactDigest: 'digest-' + id, approvalId: id, artifactId: 'artifact-' + id, channel: 'prompt' },
+      approval: { status: 'pending' },
+      material: { availability: 'available', exactBody: { kind: 'principle', text: 'Proposal ' + id }, scope: [], risks: [] },
+    }));
+    api.fetchGovernanceExperience.mockResolvedValue(ok({
+      readiness: {
+        ownerIdentityConfiguration: 'configured',
+        governanceActions: [{ kind: 'principle_approval', status: 'entry_conditions_met' }],
+      },
+    }));
+    api.fetchOwnerDecisionView.mockImplementation(async (principleId: string) => {
+      const id = principleId.replace('principle-', '');
+      const refs = [{ kind: 'approval', relation: 'exact_id', id }, { kind: 'pi_artifact', relation: 'exact_id', id: 'artifact-' + id }];
+      return ok({
+        principleId,
+        decisionSubjects: [{
+          key: id, channel: 'prompt', state: 'pending',
+          revisionArtifactId: { status: 'known', value: 'artifact-' + id },
+          materialGates: ['approve', 'reject'].map(actionSemantic => ({
+            actionSemantic, status: 'ready', requiredItems: [{ key: 'target_identity', status: 'satisfied' }],
+          })),
+          targetRefs: refs,
+        }],
+        availableActions: ['approve', 'reject'].map(semantic => ({ semantic, channel: 'prompt', targetRefs: refs })),
+      });
+    });
+    const entry = {
+      pathname: '/workbench',
+      search: '?review=approval%3Afirst&from=reflection',
+      state: {
+        reflectionReview: { approvalId: 'first', artifactId: 'artifact-first', artifactDigest: 'digest-first' },
+        source: JSON.stringify(['principle-first', 'codex', 'first', 'pain-first', 'task-first']),
+      },
+    };
+    await act(async () => {
+      render(createElement(MemoryRouter, { initialEntries: [entry] }, createElement(Routes, null,
+        createElement(Route, { path: '/workbench', element: createElement(ReflectionPage) }))));
+    });
+    await screen.findByTestId('reflection-proposal');
+    expect(api.fetchApprovalReview).toHaveBeenCalledTimes(1);
+    expect(api.fetchOwnerDecisionView).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('pages.reflection.later'));
+    await screen.findByTestId('reflection-held');
+    expect(screen.getByText('pages.today.heading').closest('a')?.getAttribute('href')).toBe('/focus');
+    expect(screen.getByText('pages.reflection.another').closest('a')?.getAttribute('href')).toBe('/reflection');
   });
 });
