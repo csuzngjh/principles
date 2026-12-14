@@ -112,6 +112,11 @@ export interface OpenClawWorkerCycleOptions {
   readonly ownership?: () => WorkspaceBackgroundOwnership;
   /** Test seam: undefined = production auditor resolution; null = unavailable. */
   readonly idleTurnAuditor?: IdleTurnAuditor | null;
+  /** Test seam: transcript-store discovery for the evidence-recovery patrol
+   *  (production uses discoverOpenclawAgentDbs). Same real variation axis as
+   *  the recovery runner's seam: the store locations are machine-local state
+   *  no test may depend on — or write to. */
+  readonly openclawAgentDbs?: readonly string[];
 }
 
 // ─── Liveness (worker-owned runtime state, CR-08 §9.3 pattern) ──────────────
@@ -593,6 +598,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
     if (fs.existsSync(trajectoryDbPath)) {
       const attempts = readRecoveryAttempts(workspaceDir);
       const pains = scanRecentPipelinePains(trajectoryDbPath, 30);
+      const agentDbs = options.openclawAgentDbs ?? discoverOpenclawAgentDbs();
       patrolReport.scanned = pains.length;
       let executedThisCycle = false;
       // Review P1/P2 (PR #2968): the patrol consults and writes AUTHORITATIVE
@@ -642,7 +648,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
         let transcriptUserTurnCount: number | null = null;
         if (binding !== null && binding !== 'cli'
           && readSourceMaterialAuthorization({ workspaceDir, hostKind: 'openclaw' }).status === 'authorized') {
-          for (const dbPath of discoverOpenclawAgentDbs()) {
+          for (const dbPath of agentDbs) {
             const count = countOpenclawTranscriptUserTurns(dbPath, binding);
             if (count !== null) {
               transcriptUserTurnCount = count;
@@ -686,7 +692,10 @@ export async function runOpenClawWorkspaceWorkerCycle(
         }
 
         executedThisCycle = true;
-        const outcome = await runPainEvidenceRecovery({ workspaceDir, painId: pain.painId, mode: 'execute' });
+        const outcome = await runPainEvidenceRecovery({
+          workspaceDir, painId: pain.painId, mode: 'execute',
+          ...(options.openclawAgentDbs !== undefined ? { openclawAgentDbs: options.openclawAgentDbs } : {}),
+        });
         if (outcome.status === 'recovered') {
           writeRecoveryAttempt(workspaceDir, pain.painId, {
             attempts: (prior?.attempts ?? 0) + 1,
@@ -698,6 +707,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
             painId: pain.painId,
             sessionId: outcome.sessionId,
             userTurnsFilled: outcome.userTurnsFilled,
+            userTurnsInserted: outcome.userTurnsInserted,
             assistantTurnsInserted: outcome.assistantTurnsInserted,
             reopened: outcome.reopened,
             alreadyRecovered: outcome.alreadyRecovered,
@@ -710,7 +720,9 @@ export async function runOpenClawWorkspaceWorkerCycle(
             patrolReport.skipped = (patrolReport.skipped as number) + 1;
             emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId: pain.painId, reason: outcome.reason }));
           } else {
-            const permanent = outcome.reason === 'submission_row_not_found' || outcome.reason === 'session_not_in_host_transcript';
+            const permanent = outcome.reason === 'binding_anchor_not_found'
+              || outcome.reason === 'binding_conflict'
+              || outcome.reason === 'session_not_in_host_transcript';
             const attemptsNow = (prior?.attempts ?? 0) + 1;
             writeRecoveryAttempt(workspaceDir, pain.painId, {
               attempts: attemptsNow,

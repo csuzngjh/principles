@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { RuntimeStateManager } from '@principles/core/runtime';
 import { readSourceMaterialAuthorization } from '../source-material-authorization.js';
-import { correlatePainSubmission, backfillSessionTurns, classifyPainSessionAnchor, applyPainSessionReanchor } from './pain-evidence-backfill.js';
+import { correlatePainSubmission, readPainCaptureBinding, backfillSessionTurns, classifyPainSessionAnchor, applyPainSessionReanchor } from './pain-evidence-backfill.js';
 import type { PainSessionAnchorDecision } from './pain-evidence-backfill.js';
 import { readOpenclawTranscriptTurns } from './openclaw-transcript-reader.js';
 
@@ -192,9 +192,78 @@ export type PainSessionReanchorOutcome =
 
 export type PainRecoveryOutcome =
   | { readonly status: 'preview'; readonly sessionId: string; readonly recoverableUserTurns: number; readonly recoverableAssistantTurns: number; readonly skippedRows: number; readonly truncated: boolean; readonly transcriptDb: string; readonly painSessionReanchor: PainSessionAnchorDecision }
-  | { readonly status: 'recovered'; readonly sessionId: string; readonly userTurnsFilled: number; readonly assistantTurnsInserted: number; readonly auditEntries: number; readonly reopened: boolean; readonly alreadyRecovered: boolean; readonly painSessionReanchor: PainSessionReanchorOutcome }
+  | { readonly status: 'recovered'; readonly sessionId: string; readonly userTurnsFilled: number; readonly userTurnsInserted: number; readonly assistantTurnsInserted: number; readonly auditEntries: number; readonly reopened: boolean; readonly alreadyRecovered: boolean; readonly painSessionReanchor: PainSessionReanchorOutcome }
   | { readonly status: 'partial_lease_conflict'; readonly sessionId: string; readonly leased: readonly string[] }
   | { readonly status: 'refused'; readonly reason: string; readonly message: string; readonly nextAction: string };
+
+/** Which first-party record supplied the session a recovery works in. */
+type RecoveryBindingAnchor = 'submit_tool_row' | 'capture_record';
+
+type RecoveryAnchor =
+  | { readonly status: 'ok'; readonly bindingAnchor: RecoveryBindingAnchor; readonly sessionId: string; readonly turnId: string | null }
+  | { readonly status: 'refused'; readonly reason: string; readonly message: string; readonly nextAction: string };
+
+/**
+ * The sessions the task payload already vouches for: the verified ingress
+ * binding and the top-level session hint. Untrusted JSON — shape-checked.
+ */
+function readPayloadSessionBindings(diagnosticJson: string | undefined): string[] {
+  if (typeof diagnosticJson !== 'string' || diagnosticJson.length === 0) return [];
+  try {
+    const parsed: unknown = JSON.parse(diagnosticJson);
+    if (!isPlainRecord(parsed)) return [];
+    const ingress = isPlainRecord(parsed.painIngress) ? parsed.painIngress : null;
+    const verified = ingress !== null && isPlainRecord(ingress.verifiedHostSession) ? ingress.verifiedHostSession : null;
+    return [verified !== null ? verified.sessionId : undefined, parsed.sessionIdHint]
+      .filter((value): value is string => typeof value === 'string' && value.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The session a recovery works in. First choice is the pain's own submit tool
+ * row (an MCP submission: the row carries session, turn and tool-use identity).
+ * A pain with no submit row falls back to the session PD's capture bound it to
+ * — host-detected and Owner-approved Inbox pains, which never pass through the
+ * submit tool. That fallback must agree with every session the task payload
+ * vouches for: a disagreement is surfaced as a conflict, never settled by
+ * picking a side (rc-6-lineage-consistency). A sentinel capture row (an
+ * unverified MCP claim) is not a binding and stays unrecoverable here.
+ */
+function resolveRecoveryAnchor(trajectoryDbPath: string, painId: string, taskDiagnosticJson: string | undefined): RecoveryAnchor {
+  const submission = correlatePainSubmission(trajectoryDbPath, painId);
+  if (submission.status === 'ok') {
+    return { status: 'ok', bindingAnchor: 'submit_tool_row', sessionId: submission.sessionId, turnId: submission.turnId };
+  }
+  const capture = readPainCaptureBinding(trajectoryDbPath, painId);
+  if (capture.status === 'unbound') {
+    if (capture.reason === 'ambiguous_sessions') {
+      return {
+        status: 'refused',
+        reason: 'binding_conflict',
+        message: `Pain ${painId} is recorded against more than one real session.`,
+        nextAction: 'Review the pain in the Owner Console; recovery never picks between conflicting bindings.',
+      };
+    }
+    return {
+      status: 'refused',
+      reason: 'binding_anchor_not_found',
+      message: 'No submit_pain tool_call row carries this pain id and its capture record holds no real session - binding cannot be recovered first-party.',
+      nextAction: 'A pain whose host session was never verified is evidence-unrecoverable without falsifying provenance.',
+    };
+  }
+  const conflicting = readPayloadSessionBindings(taskDiagnosticJson).find((sessionId) => sessionId !== capture.sessionId);
+  if (conflicting !== undefined) {
+    return {
+      status: 'refused',
+      reason: 'binding_conflict',
+      message: `Capture record binds pain ${painId} to session ${capture.sessionId} but the task payload claims ${conflicting}.`,
+      nextAction: 'Review the pain in the Owner Console; recovery never picks between conflicting bindings.',
+    };
+  }
+  return { status: 'ok', bindingAnchor: 'capture_record', sessionId: capture.sessionId, turnId: null };
+}
 
 export async function runPainEvidenceRecovery(input: {
   readonly workspaceDir: string;
@@ -227,10 +296,13 @@ export async function runPainEvidenceRecovery(input: {
     if (!existsSync(trajectoryDbPath)) {
       return { status: 'refused', reason: 'trajectory_db_missing', message: `No trajectory store at ${trajectoryDbPath}.`, nextAction: 'Run the host in this workspace first.' };
     }
-    const correlation = correlatePainSubmission(trajectoryDbPath, input.painId);
-    if (correlation.status !== 'ok') {
-      return { status: 'refused', reason: 'submission_row_not_found', message: 'No submit_pain tool_call row carries this pain id — binding cannot be recovered first-party.', nextAction: 'A pre-capture-era pain without a submit row is evidence-unrecoverable without falsifying provenance.' };
+    const anchor = resolveRecoveryAnchor(trajectoryDbPath, input.painId, task.diagnosticJson);
+    if (anchor.status === 'refused') {
+      return { status: 'refused', reason: anchor.reason, message: anchor.message, nextAction: anchor.nextAction };
     }
+    // The recovery body reads one binding — the session, and for a submit row
+    // also the turn. Which anchor supplied it is recorded on every mutation.
+    const correlation = anchor;
 
     const auditPath = join(workspaceDir, '.state', 'recovery_actions.jsonl');
     let auditLedgerFailed = false;
@@ -258,7 +330,7 @@ export async function runPainEvidenceRecovery(input: {
               action: 'pain_session_reanchor',
               painId: input.painId,
               taskId,
-              source: 'submit_row_correlation',
+              source: correlation.bindingAnchor === 'submit_tool_row' ? 'submit_row_correlation' : 'capture_record_binding',
               sessionId: correlation.sessionId,
               rowsUpdated: applied.rowsUpdated,
               recoveredAt: nowIso,
@@ -314,7 +386,11 @@ export async function runPainEvidenceRecovery(input: {
       return { status: 'refused', reason: 'backfill_failed', message: `Trajectory backfill failed: ${backfill.reason}`, nextAction: 'Inspect the trajectory store; the write is transactional.' };
     }
 
-    const alreadyRecovered = backfill.userTurnsFilled === 0 && backfill.assistantTurnsInserted === 0;
+    // Never-skeletoned Owner turns (D1(b)) are evidence too: a run that only
+    // inserted them DID change the material, so it must not report otherwise.
+    const alreadyRecovered = backfill.userTurnsFilled === 0
+      && backfill.userTurnsInserted === 0
+      && backfill.assistantTurnsInserted === 0;
 
     // audit ledger — one entry per row, with provenance
     try {
@@ -367,6 +443,7 @@ export async function runPainEvidenceRecovery(input: {
         status: 'recovered',
         sessionId: correlation.sessionId,
         userTurnsFilled: backfill.userTurnsFilled,
+        userTurnsInserted: backfill.userTurnsInserted,
         assistantTurnsInserted: backfill.assistantTurnsInserted,
         auditEntries,
         reopened: false,
@@ -396,8 +473,10 @@ export async function runPainEvidenceRecovery(input: {
     payloadParsed.evidenceRecovery = {
       recoveredAt: nowIso,
       source: 'openclaw_transcript',
+      bindingAnchor: correlation.bindingAnchor,
       sessionId: correlation.sessionId,
       userTurnsFilled: backfill.userTurnsFilled,
+      userTurnsInserted: backfill.userTurnsInserted,
       assistantTurnsInserted: backfill.assistantTurnsInserted,
     };
     const patchedJson = JSON.stringify(payloadParsed);
@@ -443,6 +522,7 @@ export async function runPainEvidenceRecovery(input: {
       status: 'recovered',
       sessionId: correlation.sessionId,
       userTurnsFilled: backfill.userTurnsFilled,
+      userTurnsInserted: backfill.userTurnsInserted,
       assistantTurnsInserted: backfill.assistantTurnsInserted,
       auditEntries,
       reopened,

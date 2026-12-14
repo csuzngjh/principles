@@ -85,6 +85,7 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
     sessionId: outcome.sessionId,
     mutations: {
       userTurnsFilled: outcome.userTurnsFilled,
+      userTurnsInserted: outcome.userTurnsInserted,
       assistantTurnsInserted: outcome.assistantTurnsInserted,
       auditEntries: outcome.auditEntries,
     },
@@ -93,7 +94,7 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
     painSessionReanchor: outcome.painSessionReanchor,
     message: outcome.alreadyRecovered
       ? `Turn evidence already complete — no turns recovered.${reanchorNote.length > 0 ? reanchorNote : ' (idempotent no-op)'}`
-      : `Recovered ${outcome.userTurnsFilled} user turns + ${outcome.assistantTurnsInserted} assistant turns into the evidence store; binding written; ${outcome.reopened ? 'diagnosis family re-opened' : 'payload patched (family not terminal)'}.${reanchorNote}`,
+      : `Recovered ${outcome.userTurnsFilled} skeleton user turn(s) + ${outcome.userTurnsInserted} previously uncaptured user turn(s) + ${outcome.assistantTurnsInserted} assistant turn(s) into the evidence store; binding written; ${outcome.reopened ? 'diagnosis family re-opened' : 'payload patched (family not terminal)'}.${reanchorNote}`,
     nextAction: outcome.reopened
       ? 'Run the diagnosis with the recovered evidence: pd diagnose run --task-id diagnosis_' + opts.painId + ' -w <workspace> (the re-opened family is pending, not retryable)'
       : 'Run the diagnosis: pd diagnose run --task-id diagnosis_' + opts.painId + ' -w <workspace>',

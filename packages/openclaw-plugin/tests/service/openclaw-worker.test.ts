@@ -665,3 +665,157 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
     }
   });
 });
+
+// Real workspace 2026-12-14: every host-detected and Owner-approved Inbox pain
+// (no submit_pain tool row) was parked `unrecoverable` by the patrol on its
+// first attempt, while Owner turns the hook missed stayed missing. The pain's
+// own capture record is the second first-party anchor.
+describe('pain evidence recovery patrol — capture-record anchor', () => {
+  const SESSION = 'oc-session-capture-bound';
+  const PAIN_ID = 'pain_host_capture-bound-1';
+  const TASK_ID = `diagnosis_${PAIN_ID}`;
+
+  beforeEach(() => {
+    primeWorkspaceDatabases();
+    const consent = recordConversationIngestionConsent(workspaceDir, 'openclaw', {
+      decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'test-v1', evidenceRef: 'capture-anchor-test',
+    });
+    expect(consent.ok).toBe(true);
+  });
+
+  function seedCaptureBoundPain(sessionId: string): void {
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      db.prepare('INSERT INTO pain_events (session_id, source, score, canonical_pain_id, runtime_task_id, host_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(sessionId, 'user_correction', 70, PAIN_ID, TASK_ID, 'openclaw', new Date().toISOString());
+    } finally {
+      db.close();
+    }
+  }
+
+  async function seedPendingDiagnosis(): Promise<void> {
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: true });
+    try {
+      await handle.stateManager.createTask({
+        taskId: TASK_ID,
+        taskKind: 'diagnostician',
+        status: 'pending',
+        attemptCount: 0,
+        maxAttempts: 3,
+        inputRef: PAIN_ID,
+        diagnosticJson: JSON.stringify({
+          sourcePainId: PAIN_ID, provenance: 'automatic_hook', evidence: [], sessionIdHint: SESSION,
+          painIngress: {
+            version: 'v1',
+            origin: { kind: 'automatic_hook', source: 'openclaw:pain_inbox' },
+            correlation: { status: 'bound', hostKind: 'openclaw', sessionId: SESSION },
+          },
+        }),
+      });
+    } finally {
+      await handle.close();
+    }
+  }
+
+  /** A host transcript store inside the TEST workspace — never under the real ~/.openclaw. */
+  function makeTranscriptStore(sessionId: string, events: readonly [role: 'user' | 'assistant', text: string, timestamp: string][]): string {
+    const dbPath = path.join(workspaceDir, 'transcript.db');
+    const db = new Database(dbPath);
+    db.exec(`CREATE TABLE transcript_events (
+      session_id TEXT, seq INTEGER, event_json TEXT, event_zstd BLOB,
+      event_utf8_bytes INTEGER, message_role TEXT, created_at TEXT)`);
+    const insert = db.prepare('INSERT INTO transcript_events (session_id, seq, event_json, event_zstd, message_role) VALUES (?, ?, ?, ?, ?)');
+    events.forEach(([role, text, timestamp], index) => {
+      const content = role === 'user' ? text : [{ type: 'text', text }];
+      insert.run(sessionId, index + 1, JSON.stringify({ type: 'message', timestamp, message: { role, content } }), null, role);
+    });
+    db.close();
+    return dbPath;
+  }
+
+  const readUserTurns = (): (string | null)[] => {
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      return (db.prepare('SELECT raw_text FROM user_turns WHERE session_id = ? ORDER BY turn_index').all(SESSION) as { raw_text: string | null }[]).map((row) => row.raw_text);
+    } finally {
+      db.close();
+    }
+  };
+
+  const readAttempts = (): Record<string, { attempts: number; terminalReason: string | null }> => {
+    return JSON.parse(fs.readFileSync(path.join(workspaceDir, '.state', 'pain-evidence-recovery-attempts.json'), 'utf8')) as Record<string, { attempts: number; terminalReason: string | null }>;
+  };
+
+  async function readTaskPayload(): Promise<Record<string, any>> {
+    const verify = await createRuntimeStateHandle({ workspaceDir, readonly: true });
+    try {
+      const task = await verify.stateManager.getTask(TASK_ID);
+      return JSON.parse(task?.diagnosticJson ?? '{}') as Record<string, any>;
+    } finally {
+      await verify.close();
+    }
+  }
+
+  const cycleEvents: Record<string, unknown>[] = [];
+  const runCycle = (): Promise<unknown> => runOpenClawWorkspaceWorkerCycle({
+    workspaceDir,
+    logger,
+    ownership: ownership(SERVICE_HOST_OWNED),
+    idleTurnAuditor: null,
+    emitEvent: (event, payloadJson) => { cycleEvents.push({ event, ...JSON.parse(payloadJson) as Record<string, unknown> }); },
+    openclawAgentDbs: [path.join(workspaceDir, 'transcript.db')],
+  });
+
+  it('recovers an Owner turn the capture missed through the real cycle, reports the insert, and converges on the next cycle', async () => {
+    const traj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run(SESSION, 0, 'first owner turn', '2026-12-13T07:00:00Z');
+    traj.close();
+    seedCaptureBoundPain(SESSION);
+    await seedPendingDiagnosis();
+    // the host holds a second Owner turn the hook never captured
+    makeTranscriptStore(SESSION, [
+      ['user', 'first owner turn', '2026-12-13T07:00:00Z'],
+      ['assistant', 'first reply of the run', '2026-12-13T07:00:10Z'],
+      ['user', 'second owner turn never captured', '2026-12-13T07:58:04Z'],
+    ]);
+
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    const result = await runCycle();
+    expect(result).toMatchObject({ mode: 'ready' });
+
+    expect(readUserTurns()).toEqual(['first owner turn', 'second owner turn never captured']);
+    expect(cycleEvents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ event: 'OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', painId: PAIN_ID, userTurnsFilled: 0, userTurnsInserted: 1, reopened: false }),
+    ]));
+    expect(readAttempts()[PAIN_ID]).toMatchObject({ attempts: 1, terminalReason: null });
+    expect(await readTaskPayload()).toEqual(expect.objectContaining({
+      sessionIdHint: SESSION,
+      evidenceRecovery: expect.objectContaining({ bindingAnchor: 'capture_record', userTurnsInserted: 1 }),
+    }));
+
+    // evidence is complete now: the next cycle executes nothing and burns no budget
+    const executedBefore = cycleEvents.filter((entry) => entry.event === 'OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED').length;
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    await runCycle();
+    expect(cycleEvents.filter((entry) => entry.event === 'OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED').length).toBe(executedBefore);
+    expect(readAttempts()[PAIN_ID]).toMatchObject({ attempts: 1, terminalReason: null });
+  });
+
+  it('goes terminal with binding_anchor_not_found — never a submit-row verdict — when the capture row holds only a sentinel session', async () => {
+    seedCaptureBoundPain('cli');
+    await seedPendingDiagnosis();
+    makeTranscriptStore(SESSION, [['user', 'an owner turn of the session the payload claims', '2026-12-13T07:00:00Z']]);
+
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    await runCycle();
+
+    expect(readUserTurns()).toEqual([]);
+    expect(readAttempts()[PAIN_ID]).toMatchObject({ attempts: 1, terminalReason: 'binding_anchor_not_found' });
+    expect(cycleEvents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ event: 'OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', painId: PAIN_ID, reason: 'binding_anchor_not_found' }),
+    ]));
+    expect(await readTaskPayload()).toEqual(expect.objectContaining({
+      evidenceRecovery: expect.objectContaining({ unrecoverable: expect.objectContaining({ reason: 'binding_anchor_not_found' }) }),
+    }));
+  });
+});

@@ -104,39 +104,53 @@ export function readOpenclawTranscriptTurns(input: {
     return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }
   try {
-    const rows = db.prepare(
+    // Owner turns are the evidence recovery exists for and a session holds few
+    // of them; assistant rows outnumber them many times over. Reading both
+    // roles under ONE row window let assistant rows push later Owner turns out
+    // of it — on a real 1670-row session only 17 of 32 Owner messages were
+    // reachable, so recovery could never converge and the patrol spent its
+    // whole retry budget on a false terminal verdict. Each role now gets its
+    // own window, Owner turns are admitted to the byte budget first, and the
+    // merged result keeps transcript order.
+    type TranscriptRow = { seq: number; event_json: string | null; event_zstd: Buffer | null; message_role: string; created_at: string | null };
+    const select = db.prepare(
       `SELECT seq, event_json, event_zstd, message_role, created_at FROM transcript_events
-       WHERE session_id = ? AND message_role IN ('user', 'assistant')
+       WHERE session_id = ? AND message_role = ?
        ORDER BY seq ASC LIMIT ?`,
-    ).all(input.sessionId, maxRows + 1) as { seq: number; event_json: string | null; event_zstd: Buffer | null; message_role: string; created_at: string | null }[];
-    if (rows.length === 0) {
+    );
+    const userRows = select.all(input.sessionId, 'user', maxRows + 1) as TranscriptRow[];
+    const assistantRows = select.all(input.sessionId, 'assistant', maxRows + 1) as TranscriptRow[];
+    if (userRows.length === 0 && assistantRows.length === 0) {
       return { status: 'session_not_found' };
     }
-    const truncated = rows.length > maxRows;
+    const truncated = userRows.length > maxRows || assistantRows.length > maxRows;
     const turns: RecoveredTranscriptTurn[] = [];
     let skippedRows = 0;
     let textBytes = 0;
-    for (const row of rows.slice(0, maxRows)) {
-      const event = decodeEvent(row);
-      if (event === null) {
-        skippedRows += 1;
-        continue;
+    for (const rows of [userRows.slice(0, maxRows), assistantRows.slice(0, maxRows)]) {
+      for (const row of rows) {
+        const event = decodeEvent(row);
+        if (event === null) {
+          skippedRows += 1;
+          continue;
+        }
+        const text = extractVisibleText(event);
+        if (text === null) {
+          skippedRows += 1;
+          continue;
+        }
+        if (textBytes + text.length > maxTextBytes) break;
+        const timestamp = typeof event.timestamp === 'string' ? event.timestamp : (typeof row.created_at === 'string' ? row.created_at : null);
+        turns.push({
+          role: row.message_role === 'user' ? 'user' : 'assistant',
+          seq: row.seq,
+          timestamp,
+          text: text.slice(0, MAX_SINGLE_TURN_CHARS),
+        });
+        textBytes += text.length;
       }
-      const text = extractVisibleText(event);
-      if (text === null) {
-        skippedRows += 1;
-        continue;
-      }
-      if (textBytes + text.length > maxTextBytes) break;
-      const timestamp = typeof event.timestamp === 'string' ? event.timestamp : (typeof row.created_at === 'string' ? row.created_at : null);
-      turns.push({
-        role: row.message_role === 'user' ? 'user' : 'assistant',
-        seq: row.seq,
-        timestamp,
-        text: text.slice(0, MAX_SINGLE_TURN_CHARS),
-      });
-      textBytes += text.length;
     }
+    turns.sort((a, b) => a.seq - b.seq);
     return { status: 'ok', turns, skippedRows, truncated };
   } catch (err) {
     return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
