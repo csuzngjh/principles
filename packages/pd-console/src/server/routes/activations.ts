@@ -104,7 +104,9 @@ export async function handleActivationsRoute(
     }
     const model = getModel(workspaceDir);
     try {
-      const result = await model.getActivations(targetHost);
+      const previewOwner = url.searchParams.get('view') === 'reviewed-prompts'
+        ? authority?.ownerActor ?? undefined : undefined;
+      const result = await model.getActivations(targetHost, previewOwner);
       sendSuccess(res, result);
     } catch (err: unknown) {
       const message = errorMessage(err);

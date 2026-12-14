@@ -1,0 +1,201 @@
+/* A reading spread: at desktop sizes the extra space belongs to the print
+   and the margins, not to the measure of the text. */
+.today-spread {
+  --today-serif: "Songti SC", "Noto Serif CJK SC", SimSun, Georgia, serif;
+  --today-space: clamp(1.5rem, 3vw, 3.5rem);
+  max-inline-size: 46rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--today-space);
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+.today-page {
+  min-inline-size: 0;
+  width: 100%;
+  max-inline-size: 47rem;
+}
+.today-masthead,
+.today-byline,
+.today-actions,
+.today-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1rem;
+}
+.today-masthead {
+  margin-block-end: var(--today-space);
+  padding-block-end: 1rem;
+  border-block-end: 1px solid var(--color-line-2);
+  color: var(--color-ink-3);
+  font-size: var(--text-body);
+}
+.today-masthead h1 {
+  margin-inline-end: auto;
+  font: 600 1.375rem/1.35 var(--today-serif);
+  color: var(--color-ink);
+}
+.today-masthead h1::before {
+  content: "";
+  display: inline-block;
+  vertical-align: .05em;
+  width: .68em;
+  height: .68em;
+  margin-inline-end: .55em;
+  border-radius: 50%;
+  background: linear-gradient(0deg, transparent 37%, var(--color-amber) 37%);
+  border: 1px solid var(--color-amber);
+}
+.today-byline {
+  font-size: var(--text-body);
+  color: var(--color-ink-3);
+  gap: .5rem .75rem;
+}
+.today-kicker {
+  font-size: var(--text-reading);
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--color-gov);
+}
+.today-byline .today-kicker { margin-inline-end: auto; }
+.today-headline,
+.today-statement {
+  font: 500 clamp(1.5rem, 2.35vw, 2.875rem)/1.58 var(--today-serif);
+  color: var(--color-ink);
+  text-wrap: balance;
+  white-space: pre-wrap;
+}
+.today-statement { margin-block: 1rem var(--today-space); }
+.today-loading { min-block-size: 12rem; color: var(--color-ink-3); }
+.today-proposal {
+  padding-inline-start: 1.25rem;
+  border-inline-start: 2px solid var(--color-amber);
+}
+.today-proposal p {
+  margin-block-start: .5rem;
+  color: var(--color-ink-2);
+  font-size: clamp(1rem, 1.2vw, 1.375rem);
+  white-space: pre-wrap;
+  text-wrap: balance;
+  line-height: 1.85;
+}
+.today-actions { margin-block-start: var(--today-space); gap: .5rem 1.25rem; }
+.today-count, .today-leftover { color: var(--color-ink-3); font-size: var(--text-body); }
+.today-actions .today-begin {
+  order: -1;
+  gap: 1.5rem;
+  font-size: var(--text-reading);
+  min-height: 3rem;
+  padding-inline: 1.5rem;
+}
+.today-begin::after {
+  content: "";
+  width: .45em;
+  height: .45em;
+  transform: rotate(45deg);
+  border-block-start: 1.5px solid currentColor;
+  border-inline-end: 1.5px solid currentColor;
+}
+.today-links {
+  justify-content: space-between;
+  border-block-start: 1px solid var(--color-line);
+  margin-block-start: var(--today-space);
+  padding-block-start: .5rem;
+}
+.today-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--color-gov);
+  font-size: var(--text-body);
+}
+.today-links a:last-child { color: var(--color-ink-3); }
+.today-links a:hover { text-decoration: underline; text-underline-offset: .25rem; }
+.today-spread :is(summary, a, button):focus-visible {
+  outline: 2px solid var(--color-gov);
+  outline-offset: 4px;
+}
+.today-artwork { min-inline-size: 0; width: 100%; align-self: center; }
+.today-print {
+  position: relative;
+  isolation: isolate;
+  margin-inline: auto;
+  width: 100%;
+  aspect-ratio: 1.45;
+  overflow: hidden;
+  border-radius: 50% 50% 0 0 / 72% 72% 0 0;
+}
+.today-print::after {
+  content: "";
+  position: absolute;
+  inset: .75rem;
+  border: 1px solid color-mix(in srgb, var(--color-surface) 72%, transparent);
+  border-radius: inherit;
+  pointer-events: none;
+}
+.today-artwork-image { width: 100%; height: 100%; object-fit: cover; object-position: center 52%; }
+[data-theme="dark"] .today-artwork-image { filter: brightness(.67) saturate(.8); }
+.today-artwork-caption {
+  margin: .75rem auto 0;
+  max-inline-size: 39rem;
+  text-align: center;
+}
+.today-artwork-quote {
+  font: 500 clamp(1.125rem, 1.5vw, 1.75rem)/1.6 var(--today-serif);
+  color: var(--color-ink-2);
+  text-wrap: balance;
+}
+.today-artwork-note {
+  font-size: var(--text-body);
+  line-height: 1.75;
+  color: var(--color-ink-3);
+}
+.today-artwork-note summary {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--color-gov);
+}
+.today-artwork-note summary::after { content: "+"; margin-inline-start: .5rem; }
+.today-artwork-note[open] summary::after { content: "−"; }
+@media (max-width: 40rem) {
+  .today-spread { padding-block-start: 1.25rem; gap: .5rem; }
+  .today-masthead { padding-block-end: .875rem; }
+  .today-statement { margin-block-start: .75rem; }
+  .today-actions { gap: .5rem .75rem; }
+  .today-actions .today-begin { width: 100%; margin-block-end: .5rem; }
+  .today-links { margin-block-start: .875rem; padding-block-start: .25rem; }
+  .today-byline { font-size: .8125rem; }
+}
+@media (min-width: 80rem) {
+  .today-spread {
+    max-inline-size: 96rem;
+    grid-template-columns: minmax(0, 1.23fr) minmax(0, 1fr);
+    gap: clamp(3rem, 6vw, 9rem);
+    align-items: center;
+    justify-items: center;
+    min-block-size: 100svh;
+  }
+  .today-print {
+    aspect-ratio: 1;
+    border-radius: 50% 50% 0 0 / 50% 50% 0 0;
+  }
+  .today-artwork-caption { margin-inline: 1rem; }
+}
+@media (min-width: 160rem) {
+  .today-spread {
+    max-inline-size: 133rem;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  }
+  .today-print { aspect-ratio: 1.15; border-radius: 50% 50% 0 0 / 57.5% 57.5% 0 0; }
+  .today-artwork-caption { margin: 1rem auto 0; }
+  .today-artwork-caption :is(span, button, p, summary) { font-size: var(--text-reading); }
+  .today-byline, .today-masthead, .today-count, .today-leftover, .today-links a { font-size: 1rem; }
+  .today-kicker, .today-actions .today-begin { font-size: 1.125rem; }
+  .today-actions .today-begin { min-height: 3.5rem; }
+}
+@media (forced-colors: active) {
+  .today-print, .today-masthead h1::before { display: none; }
+}

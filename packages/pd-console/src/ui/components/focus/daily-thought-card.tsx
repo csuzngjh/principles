@@ -17,15 +17,17 @@ export function DailyThoughtCard() {
 
   return (
     <article className="today-artwork" aria-label={t("pages.focus.dailyThought.ariaLabel")}>
-      <img
-        className="today-artwork-image"
-        src={`/assets/today-art-${artwork + 1}.webp`}
-        alt=""
-        decoding="async"
-      />
+      <div className="today-print">
+        <img
+          className="today-artwork-image"
+          src={`/assets/today-art-${artwork + 1}.webp`}
+          alt=""
+          decoding="async"
+        />
+      </div>
       <div className="today-artwork-caption">
         <div className="flex flex-wrap items-center justify-between gap-x-3">
-          <span className="font-mono text-caption text-ink-3">
+          <span className="text-caption text-ink-3">
             {t("pages.focus.dailyThought.eyebrow")}
           </span>
           <button
@@ -50,7 +52,10 @@ export function DailyThoughtCard() {
               </a>
             ) : content.author}
           </p>
-          <p className="mt-3 max-w-prose text-body leading-relaxed text-ink-2">{content.note}</p>
+          <details key={thought.id} className="today-artwork-note">
+            <summary>{t("pages.today.thought")}</summary>
+            <p>{content.note}</p>
+          </details>
         </div>
       </div>
     </article>

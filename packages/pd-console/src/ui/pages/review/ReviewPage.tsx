@@ -9,17 +9,15 @@
  * the workbench already used, and "先放着" writes nothing to the server.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
 import { approveApproval, fetchOwnerDecisionView, rejectApproval, resolveOwnerDecision } from '../../api.js';
 import { loadReviewData, type ReviewLoadResult } from './review-data.js';
-import { findReviewItem, splitReviewQueue, type ReviewItem } from './review-items.js';
+import { findReviewItem, isTodayReview, reviewItemPath, splitReviewQueue, type ReviewItem } from './review-items.js';
 import {
-  isSessionForToday,
-  localDateKey,
-  readReviewSession,
+  rememberReviewAction,
   writeLastCompletedAt,
   writeReviewSession,
   type ReviewSession,
@@ -45,18 +43,6 @@ interface Feedback {
   nextId: string | null;
 }
 
-function newSession(queueIds: readonly string[]): ReviewSession {
-  const now = new Date();
-  return {
-    date: localDateKey(now),
-    queueIds: [...queueIds],
-    currentIndex: 0,
-    skippedIds: [],
-    decisions: [],
-    lastSeenAt: now.toISOString(),
-  };
-}
-
 function handledIds(session: ReviewSession): Set<string> {
   return new Set([...session.skippedIds, ...session.decisions.map((entry) => entry.id)]);
 }
@@ -76,6 +62,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   const { id: rawId } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const id = rawId ?? '';
+  const fromToday = isTodayReview(useLocation().state, id);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [result, setResult] = useState<ReviewLoadResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -137,14 +124,16 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     if (feedback === null) return;
     const timer = window.setTimeout(() => {
       if (feedback.nextId !== null) {
-        navigate(`/review/${encodeURIComponent(feedback.nextId)}`, { replace: true });
+        navigate(reviewItemPath(findReviewItem(result?.items ?? [], feedback.nextId)), {
+          replace: true, state: fromToday ? { todayReviewId: feedback.nextId } : null,
+        });
       } else {
         writeLastCompletedAt();
         navigate('/focus', { replace: true });
       }
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [feedback, navigate]);
+  }, [feedback, fromToday, navigate, result]);
 
   const queue = result !== null ? splitReviewQueue(result.items).ordered : [];
   const item = result !== null ? findReviewItem(result.items, id) : undefined;
@@ -157,32 +146,11 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     setFeedback({ kind: action, remaining, nextId });
   }
 
-  function remember(action: ActionKind, targetId: string, queueIds: readonly string[]): ReviewSession {
-    const stored = readReviewSession();
-    const base = isSessionForToday(stored) ? stored : newSession(queueIds);
-    const now = new Date().toISOString();
-    const decisions = action === 'defer'
-      ? base.decisions.filter((entry) => entry.id !== targetId)
-      : [...base.decisions.filter((entry) => entry.id !== targetId), { id: targetId, action: action === 'approve' ? 'approve' as const : 'reject' as const, at: now }];
-    const skippedIds = action === 'defer'
-      ? [...new Set([...base.skippedIds, targetId])]
-      : base.skippedIds.filter((entry) => entry !== targetId);
-    const next: ReviewSession = {
-      ...base,
-      queueIds: base.queueIds.includes(targetId) ? base.queueIds : [...base.queueIds, targetId],
-      skippedIds,
-      decisions,
-      lastSeenAt: now,
-    };
-    writeReviewSession(next);
-    return next;
-  }
-
   function advance(action: ActionKind, target: ReviewItem): void {
     if (result === null) return;
     const available = new Set(queue.map((entry) => entry.id));
     const order = queue.map((entry) => entry.id);
-    const session = remember(action, target.id, order);
+    const session = rememberReviewAction(action, target.id, order).session;
     const next = nextIdAfter(target.id, order, session, available);
     if (next === null) {
       writeReviewSession({ ...session, currentIndex: order.length });
@@ -279,7 +247,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   function handleAlreadyHandled(target: ReviewItem): void {
     const available = new Set(queue.map((entry) => entry.id));
     const order = queue.map((entry) => entry.id);
-    const session = remember('defer', target.id, order);
+    const session = rememberReviewAction('defer', target.id, order).session;
     setStale({ nextId: nextIdAfter(target.id, order, session, available) });
   }
 
@@ -324,7 +292,8 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           <p className="text-body leading-relaxed text-ink">{t('pages.review.alreadyHandled')}</p>
           <div className="mt-6 flex flex-wrap items-center gap-5">
             {stale.nextId !== null && (
-              <Link to={`/review/${encodeURIComponent(stale.nextId)}`} className="text-body text-gov underline underline-offset-4">
+              <Link to={reviewItemPath(findReviewItem(queue, stale.nextId))}
+                state={fromToday ? { todayReviewId: stale.nextId } : null} className="text-body text-gov underline underline-offset-4">
                 {t('pages.review.nextOne')}
               </Link>
             )}
@@ -346,7 +315,8 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           <p className="text-body leading-relaxed text-ink">{t('pages.review.alreadyHandled')}</p>
           <div className="mt-6 flex flex-wrap items-center gap-5">
             {next !== undefined && (
-              <Link to={`/review/${encodeURIComponent(next.id)}`} className="text-body text-gov underline underline-offset-4">
+              <Link to={reviewItemPath(next)} state={fromToday ? { todayReviewId: next.id } : null}
+                className="text-body text-gov underline underline-offset-4">
                 {t('pages.review.nextOne')}
               </Link>
             )}

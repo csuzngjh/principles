@@ -126,6 +126,23 @@ export function findReviewItem(items: readonly ReviewItem[], id: string): Review
   return items.find((item) => item.id === id);
 }
 
+// Router state only identifies a daily reading session. This is not
+// evidence, a review guard or authorization to make a decision.
+export function isTodayReview(state: unknown, id: string): boolean {
+  return !!state && typeof state === 'object' && Object.hasOwn(state, 'todayReviewId')
+    && 'todayReviewId' in state && state.todayReviewId === id;
+}
+
+// Prompts opened without a verified preview must re-read the exact approval
+// in the workbench. Keep the existing card route for other daily decisions.
+export function reviewItemPath(item: ReviewItem | undefined): string {
+  if (!item) return '/focus';
+  const record = item.approval?.record;
+  return record?.channel === 'prompt'
+    ? '/workbench?review=' + encodeURIComponent('approval:' + record.id)
+    : '/review/' + encodeURIComponent(item.id);
+}
+
 /** Whole days an item has been waiting; 0 when the timestamp is unreadable. */
 export function daysWaiting(iso: string, now: Date = new Date()): number {
   const created = new Date(iso);

@@ -1233,8 +1233,11 @@ async function fetchApprovalsGrouped(targetHost?: 'openclaw' | 'codex' | 'workbu
   return request<ApprovalsGroupedData>(`/api/approvals/grouped${query}`, undefined, validateApprovalsGrouped);
 }
 
-async function fetchAllActivations(targetHost?: 'openclaw' | 'codex' | 'workbuddy'): Promise<ApiResponse<ActivationsData>> {
-  const query = targetHost !== undefined ? `?host=${targetHost}` : '';
+async function fetchAllActivations(targetHost?: 'openclaw' | 'codex' | 'workbuddy', view?: 'reviewed-prompts'): Promise<ApiResponse<ActivationsData>> {
+  const params = new URLSearchParams();
+  if (targetHost) params.set('host', targetHost);
+  if (view) params.set('view', view);
+  const query = params.size ? `?${params.toString()}` : '';
   return request<ActivationsData>(`/api/activations${query}`, undefined, validateActivations);
 }
 
