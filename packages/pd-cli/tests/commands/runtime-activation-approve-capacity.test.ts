@@ -274,6 +274,80 @@ describe('pd activation approve — prompt capacity write gate (B1/AC-07, real w
     expect(output.decision).toBe('activated');
     expect(process.exitCode).toBe(0);
   });
+
+  // ── Post-activation ledger upgrade: the CLI entry must leave the SAME
+  // governance state as the Console entry (ApprovalsConsoleModel
+  // upgradeLedgerPrinciple) — a committed activation AND an 'active' ledger
+  // principle. Found on a real workspace: two CLI approvals left
+  // principle_training_state.json at 'candidate' while `activations` said live.
+  function readLedgerEntry(principleId: string): { status: string } {
+    const ledger = JSON.parse(fs.readFileSync(path.join(tmpDir, '.state', 'principle_training_state.json'), 'utf8')) as {
+      _tree: { principles: Record<string, { status: string }> };
+    };
+    const entry = ledger._tree.principles[principleId];
+    if (!entry) throw new Error(`ledger principle ${principleId} missing`);
+    return entry;
+  }
+
+  function writeLedgerStatus(principleId: string, status: string): void {
+    const file = path.join(tmpDir, '.state', 'principle_training_state.json');
+    const ledger = JSON.parse(fs.readFileSync(file, 'utf8')) as {
+      _tree: { principles: Record<string, { status: string }> };
+    };
+    ledger._tree.principles[principleId].status = status;
+    fs.writeFileSync(file, JSON.stringify(ledger), 'utf8');
+  }
+
+  it('upgrades the ledger principle to active after a successful approval — the post-step the Console entry already performs', async () => {
+    const principleId = newPrincipleId();
+    seedLedgerPrinciple(principleId, 'Search available information channels before escalating.');
+    await seedArtifact('art-cli-ledger', principleId, 'Search available information channels before escalating.');
+    await seedPendingApproval('apr-cli-ledger', 'art-cli-ledger');
+    expect(readLedgerEntry(principleId).status).toBe('candidate');
+
+    await handleActivationApprove({ workspace: tmpDir, approvalId: 'apr-cli-ledger', json: true });
+
+    const output = JSON.parse(consoleLogSpy.mock.calls[0][0] as string) as { ok: boolean; decision?: string; ledgerWarning?: string };
+    expect(output.ok).toBe(true);
+    expect(output.decision).toBe('activated');
+    expect(output.ledgerWarning).toBeUndefined();
+    expect(readLedgerEntry(principleId).status).toBe('active');
+  });
+
+  it('a retry on an already-approved activation repairs a ledger left behind, without a second activation', async () => {
+    const principleId = newPrincipleId();
+    seedLedgerPrinciple(principleId, 'Verify the capability boundary before a consequential change.');
+    await seedArtifact('art-cli-repair', principleId, 'Verify the capability boundary before a consequential change.');
+    await seedPendingApproval('apr-cli-repair', 'art-cli-repair');
+    await handleActivationApprove({ workspace: tmpDir, approvalId: 'apr-cli-repair', json: true });
+    consoleLogSpy.mockClear();
+    // Reproduce the pre-fix end state: activation committed, ledger still a candidate.
+    writeLedgerStatus(principleId, 'candidate');
+    expect(readLedgerEntry(principleId).status).toBe('candidate');
+
+    await parseApprove('--approval-id', 'apr-cli-repair', '--retry-activation');
+
+    const output = JSON.parse(consoleLogSpy.mock.calls[0][0] as string) as { ok: boolean; decision?: string };
+    expect(output.ok).toBe(true);
+    expect(output.decision).toBe('already_activated');
+    expect(readLedgerEntry(principleId).status).toBe('active');
+    const activationCount = sqliteConn.getDb()
+      .prepare('SELECT COUNT(*) AS n FROM activations WHERE artifact_id = ?')
+      .get('art-cli-repair') as { n: number };
+    expect(activationCount.n).toBe(1);
+  });
+
+  it('control: a refused approval leaves the ledger principle a candidate — the upgrade runs only after a committed activation', async () => {
+    const principleId = newPrincipleId();
+    seedLedgerPrinciple(principleId, 'O'.repeat(34000));
+    await seedArtifact('art-cli-ledger-oversize', principleId, 'O'.repeat(34000));
+    await seedPendingApproval('apr-cli-ledger-oversize', 'art-cli-ledger-oversize');
+
+    await handleActivationApprove({ workspace: tmpDir, approvalId: 'apr-cli-ledger-oversize', json: true });
+
+    expect(process.exitCode).toBe(1);
+    expect(readLedgerEntry(principleId).status).toBe('candidate');
+  });
 });
 
 async function parseApprove(...args: string[]): Promise<void> {
