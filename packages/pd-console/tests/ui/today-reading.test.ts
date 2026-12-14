@@ -191,7 +191,7 @@ describe('No false empty state', () => {
   });
   it('distinguishes technical-filtered notes from missing source on Today', async () => {
     const tech = episode('first');
-    tech.correctionEvidence.text = 'Do not edit packages/pd-console/src/ui/App.tsx directly';
+    tech.correctionEvidence.text = 'Do not edit /packages/pd-console/src/ui/App.tsx directly';
     api.fetchEvidenceChain.mockResolvedValue(ok({ records: [tech] }));
     await renderToday();
     await screen.findByTestId('today-source-gap');
