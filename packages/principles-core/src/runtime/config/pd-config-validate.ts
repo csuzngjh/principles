@@ -1184,9 +1184,14 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
       let apiKeyEnvValid: boolean;
       let resolvedApiKeyEnv: string | undefined;
       if (catalogMode) {
-        // Explicit env name wins; otherwise the catalog default fills in.
-        // No catalog default for this provider = hard error, never a guess.
-        if (apiKeyEnvIsString) {
+        // Explicit env name wins; an ABSENT apiKeyEnv falls back to the
+        // catalog default; a PRESENT-but-invalid one is a hard error —
+        // silently substituting the default would violate the fail-loud
+        // bar this validator applies everywhere else (and in legacy mode).
+        if (apiKeyEnvRaw !== undefined && !apiKeyEnvIsString) {
+          apiKeyEnvValid = false;
+          errors.push(err('adaptiveActivation.apiKeyEnv', `apiKeyEnv must be a non-empty string when present, got ${safePreview(apiKeyEnvRaw)}; omit it to use the pi-ai catalog default for this provider`, 'Set adaptiveActivation.apiKeyEnv to the environment VARIABLE NAME holding the key, or remove it to use the catalog default'));
+        } else if (apiKeyEnvIsString) {
           resolvedApiKeyEnv = apiKeyEnvRaw;
           apiKeyEnvValid = true;
         } else {
@@ -1200,11 +1205,14 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
           }
         }
       } else {
-        apiKeyEnvValid = apiKeyEnvIsString;
-        if (!apiKeyEnvValid) {
-          errors.push(err('adaptiveActivation.apiKeyEnv', `apiKeyEnv must be a non-empty string, got ${safePreview(apiKeyEnvRaw)}`, 'Set adaptiveActivation.apiKeyEnv to the environment VARIABLE NAME holding the key'));
+        if (apiKeyEnvIsString) {
+          apiKeyEnvValid = true;
+          // Alias-narrowed to string by the apiKeyEnvIsString typeof check;
+          // no cast needed (review P3-3).
+          resolvedApiKeyEnv = apiKeyEnvRaw;
         } else {
-          resolvedApiKeyEnv = apiKeyEnvRaw as string;
+          apiKeyEnvValid = false;
+          errors.push(err('adaptiveActivation.apiKeyEnv', `apiKeyEnv must be a non-empty string, got ${safePreview(apiKeyEnvRaw)}`, 'Set adaptiveActivation.apiKeyEnv to the environment VARIABLE NAME holding the key'));
         }
       }
       const providerRaw = readOwn(adaptiveRaw, 'provider');

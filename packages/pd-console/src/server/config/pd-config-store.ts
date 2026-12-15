@@ -1431,8 +1431,15 @@ export function updateAdaptiveActivationSettings(
     const existingSectionRaw = Object.hasOwn(rawConfig, 'adaptiveActivation') && isRecord(rawConfig.adaptiveActivation)
       ? rawConfig.adaptiveActivation
       : {};
+    // The service preset writes the LEGACY triplet (endpoint + model +
+    // apiKeyEnv). `catalogProvider` must not survive this write: endpoint +
+    // catalogProvider is a hard validation conflict, which would strand
+    // catalog-mode workspaces with a permanent 400 from the Console.
+    const legacyBase = Object.fromEntries(
+      Object.entries(existingSectionRaw).filter(([key]) => key !== 'catalogProvider'),
+    );
     rawConfig.adaptiveActivation = {
-      ...existingSectionRaw,
+      ...legacyBase,
       endpoint: ADAPTIVE_ACTIVATION_SERVICE_PRESET.endpoint,
       model: ADAPTIVE_ACTIVATION_SERVICE_PRESET.model,
       apiKeyEnv: ADAPTIVE_ACTIVATION_SERVICE_PRESET.apiKeyEnv,

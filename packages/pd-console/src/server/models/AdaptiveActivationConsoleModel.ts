@@ -233,7 +233,11 @@ export class AdaptiveActivationConsoleModel {
         : undefined;
     const serviceConfigured = section !== undefined
       && (catalogProvider !== undefined
-        ? typeof section.model === 'string' && section.model.length > 0
+        ? // A catalog section is configured only when the provider/model pair
+          // actually HITS the catalog — a miss fails loud in the validator
+          // and the resolver, so the console must not claim it is ready
+          // (review P3-4).
+          catalogHit !== undefined
           && ((typeof section.apiKeyEnv === 'string' && section.apiKeyEnv.length > 0)
             || pdProviderCatalog.classifierDefaultApiKeyEnv(catalogProvider) !== undefined)
         : typeof section.endpoint === 'string' && section.endpoint.length > 0

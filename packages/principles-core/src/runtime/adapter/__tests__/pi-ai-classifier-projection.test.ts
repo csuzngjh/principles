@@ -17,6 +17,7 @@ import {
   listClassifierModels,
   findClassifierModel,
   classifierDefaultApiKeyEnv,
+  CLASSIFIER_DEFAULT_API_KEY_ENV,
   pdProviderCatalog,
 } from '../pi-ai-catalog.js';
 
@@ -82,5 +83,25 @@ describe('classifier catalog projection', () => {
     expect(typeof pdProviderCatalog.findClassifier).toBe('function');
     expect(typeof pdProviderCatalog.classifierDefaultApiKeyEnv).toBe('function');
     expect(pdProviderCatalog.findClassifier('openrouter', 'respan/span-01-lite:free')).toBeDefined();
+  });
+
+  it('keeps the credential-env mirror table aligned with the pi-ai catalog in BOTH directions', async () => {
+    // Review P3-2: the static mirror can drift from pi-ai in three ways;
+    // none of them may be silent. (a) stale/misspelled provider names in
+    // the table; (b) a FUTURE pi-ai provider shipping a typesafe-system-one
+    // catalog without a table entry (would fail loud at validation — but
+    // this test catches the drift before it ships).
+    const piCompat = await import('@earendil-works/pi-ai/compat');
+    const piAll = await import('@earendil-works/pi-ai/providers/all');
+    const providers = piCompat.getProviders();
+    for (const key of Object.keys(CLASSIFIER_DEFAULT_API_KEY_ENV)) {
+      expect(providers).toContain(key);
+    }
+    for (const provider of providers) {
+      const models = piAll.getBuiltinClassifierModels(provider as never) as readonly { api: string }[];
+      if (models.some((entry) => entry.api === 'typesafe-system-one')) {
+        expect(classifierDefaultApiKeyEnv(provider)).toBeDefined();
+      }
+    }
   });
 });

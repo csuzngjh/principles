@@ -137,7 +137,10 @@ export interface ClassifierModelProjection {
  * exist in env, so the "apiKeyEnv omitted" fallback lives here as a static
  * table instead of a runtime lookup.
  */
-const CLASSIFIER_DEFAULT_API_KEY_ENV: Readonly<Record<string, string>> = {
+export const CLASSIFIER_DEFAULT_API_KEY_ENV: Readonly<Record<string, string>> = {
+  // Exported for the drift-guard test: the mirror table must stay aligned
+  // with the pi-ai catalog in BOTH directions (no stale names; no future
+  // system-one provider missing a credential variable).
   baseten: 'BASETEN_API_KEY',
   'cloudflare-workers-ai': 'CLOUDFLARE_API_KEY',
   'github-copilot': 'COPILOT_GITHUB_TOKEN',
@@ -207,7 +210,13 @@ typesafe-system-one classifier catalog. Pure synchronous generated-table
  * reads — no network, no I/O. Entries failing the https/placeholder bar or
  * the api filter are dropped, never silently repaired.
  */
+// The pi-ai generated catalog is immutable at runtime (the same guarantee
+// the prompt-catalog memo below relies on), so the projection is built once
+// and reused; every entry still passes the projection bar at build time.
+let classifierModelsMemo: ClassifierModelProjection[] | undefined;
+
 export function listClassifierModels(): ClassifierModelProjection[] {
+  if (classifierModelsMemo !== undefined) return classifierModelsMemo;
   const projected: ClassifierModelProjection[] = [];
   for (const provider of getProviders()) {
     // Runtime provider strings cannot satisfy the generated literal generics
@@ -218,7 +227,8 @@ export function listClassifierModels(): ClassifierModelProjection[] {
       if (p !== undefined) projected.push(p);
     }
   }
-  return projected;
+  classifierModelsMemo = projected;
+  return classifierModelsMemo;
 }
 
 /**

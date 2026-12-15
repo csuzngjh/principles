@@ -100,6 +100,34 @@ describe('updateAdaptiveActivationSettings', () => {
     expect(configB.ok && configB.effective.config.adaptiveActivation).toBeUndefined();
   });
 
+  it('switches a catalog-mode workspace to the legacy preset without stranding a conflict', () => {
+    // Review P2-1: the preset write produces the LEGACY triplet. A surviving
+    // catalogProvider would make endpoint+catalogProvider a hard validation
+    // conflict → a permanent 400 for every catalog-mode workspace using the
+    // Console. The write must drop the catalog key.
+    const workspace = makeWorkspace('catalog-switch');
+    writeConfig(workspace, (config) => {
+      config.adaptiveActivation = {
+        catalogProvider: 'openrouter',
+        model: 'respan/span-01-lite:free',
+      };
+    });
+    const saved = updateAdaptiveActivationSettings(workspace, {
+      service: ADAPTIVE_ACTIVATION_SERVICE_PRESET.id,
+    });
+    expect(saved.ok).toBe(true);
+    const config = loadPdConfig(workspace);
+    expect(config.ok).toBe(true);
+    if (!config.ok) return;
+    const section = config.effective.config.adaptiveActivation;
+    expect(section).toMatchObject({
+      endpoint: ADAPTIVE_ACTIVATION_SERVICE_PRESET.endpoint,
+      model: ADAPTIVE_ACTIVATION_SERVICE_PRESET.model,
+      apiKeyEnv: ADAPTIVE_ACTIVATION_SERVICE_PRESET.apiKeyEnv,
+    });
+    expect(section).not.toHaveProperty('catalogProvider');
+  });
+
   it('enables the existing Codex flag only when a complete section exists', () => {
     const workspace = makeWorkspace('enable-guard');
     writeConfig(workspace);

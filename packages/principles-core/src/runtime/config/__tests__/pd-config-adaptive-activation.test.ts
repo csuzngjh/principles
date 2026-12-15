@@ -378,4 +378,45 @@ describe('adaptiveActivation.catalogProvider — pi-ai catalog borrowing mode', 
       apiKeyEnv: 'OPENROUTER_API_KEY',
     });
   });
+
+  it('hard-errors a present-but-empty apiKeyEnv instead of silently substituting the catalog default', () => {
+    // Review P2-2: an EXPLICIT empty value is a typo, not an absence —
+    // silently filling the catalog default would violate the fail-loud bar
+    // legacy mode applies to the same input.
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 'openrouter',
+        model: 'respan/span-01-lite:free',
+        apiKeyEnv: '',
+      },
+    }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.errors.some((error) => error.path === 'adaptiveActivation.apiKeyEnv')).toBe(true);
+  });
+
+  it('hard-errors a present-but-non-string apiKeyEnv in catalog mode', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 'openrouter',
+        model: 'respan/span-01-lite:free',
+        apiKeyEnv: 1,
+      },
+    }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.errors.some((error) => error.path === 'adaptiveActivation.apiKeyEnv')).toBe(true);
+  });
+
+  it('treats a whitespace-only catalogProvider as invalid, not silently absent', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: ' ',
+        model: 'respan/span-01-lite:free',
+      },
+    }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.errors.some((error) => error.path === 'adaptiveActivation.catalogProvider')).toBe(true);
+  });
 });

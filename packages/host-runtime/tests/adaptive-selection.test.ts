@@ -238,6 +238,24 @@ describe('configuration faults stay distinguishable from transport failure', () 
     expect(resolved.reason).toContain('does not ship decision model');
   });
 
+  it('fails loud when a catalog-mode explicit apiKeyEnv names a variable that does not exist', () => {
+    // Review P3-5: the credential-resolution path is shared by both modes;
+    // pin it for catalog mode so a renamed/missing variable never degrades
+    // silently into a native fallback.
+    const resolved = resolveAdaptiveSelectionModel(
+      configWith({
+        catalogProvider: 'openrouter',
+        model: 'respan/span-01-lite:free',
+        apiKeyEnv: 'PD_REVIEW_FIX_PROBE_MISSING_KEY',
+      }),
+      credentialIsolationEnv(),
+    );
+    expect(resolved.ok).toBe(false);
+    if (resolved.ok) throw new Error('expected needs_setup');
+    expect(resolved.readiness).toBe('needs_setup');
+    expect(resolved.reason).toContain(`No API key for 'PD_REVIEW_FIX_PROBE_MISSING_KEY'`);
+  });
+
   it('keeps legacy mode resolving end-to-end (backward compatibility)', () => {
     const resolved = resolveAdaptiveSelectionModel(
       configWith({endpoint, model, apiKeyEnv, provider: 'Respan'}),
