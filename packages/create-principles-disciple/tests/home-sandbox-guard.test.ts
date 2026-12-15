@@ -61,6 +61,27 @@ describe('real-home write sentinel', () => {
     expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/transactions/);
   });
 
+  it('fails when a new top-level backup entry appears in the watched backup boundary', () => {
+    const before = snapshotRealHomeState();
+    fs.mkdirSync(path.join(watchedHome, '.pd', 'backups', 'principles-disciple.backup.1'), { recursive: true });
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/backups/);
+  });
+
+  it('fails when a new top-level component appears in the watched runtime boundary', () => {
+    const before = snapshotRealHomeState();
+    fs.mkdirSync(path.join(watchedHome, '.pd', 'runtime', 'fixture-component'), { recursive: true });
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/runtime/);
+  });
+
+  it('fails when the installed runtime MCP binding is rewritten', () => {
+    const binding = path.join(watchedHome, '.pd', 'runtime', 'plugin', 'mcp-binding.json');
+    fs.mkdirSync(path.dirname(binding), { recursive: true });
+    fs.writeFileSync(binding, '{"workspace":"real-workspace"}\n');
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(binding, '{"workspace":"vitest-temp-workspace"}\n');
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/mcp-binding\.json/);
+  });
+
   it('fails when an install manifest changes', () => {
     const manifest = path.join(watchedHome, '.pd', 'install.json');
     fs.writeFileSync(manifest, '{}\n');
@@ -108,12 +129,193 @@ describe('real-home write sentinel', () => {
     }
   });
 
+  it('fails on a write to an explicit OPENCLAW_CONFIG_PATH outside every home', () => {
+    const external = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-openclaw-explicit-'));
+    const explicitConfig = path.join(external, 'custom-openclaw-config.json');
+    const previous = process.env.OPENCLAW_CONFIG_PATH;
+    process.env.OPENCLAW_CONFIG_PATH = explicitConfig;
+    try {
+      fs.writeFileSync(explicitConfig, '{}\n');
+      const before = snapshotRealHomeState();
+      fs.writeFileSync(explicitConfig, '{"mcp":{}}\n');
+      expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/custom-openclaw-config\.json/);
+    } finally {
+      if (previous === undefined) delete process.env.OPENCLAW_CONFIG_PATH;
+      else process.env.OPENCLAW_CONFIG_PATH = previous;
+      fs.rmSync(external, { recursive: true, force: true });
+    }
+  });
+
+  it('fails on a write to the host-effective profile config selected by OPENCLAW_PROFILE', () => {
+    const profileConfig = path.join(watchedHome, '.openclaw-client-a', 'openclaw.json');
+    const previous = process.env.OPENCLAW_PROFILE;
+    process.env.OPENCLAW_PROFILE = 'client-a';
+    try {
+      fs.mkdirSync(path.dirname(profileConfig), { recursive: true });
+      fs.writeFileSync(profileConfig, '{}\n');
+      const before = snapshotRealHomeState();
+      fs.writeFileSync(profileConfig, '{"mcp":{}}\n');
+      expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/openclaw\.json/);
+    } finally {
+      if (previous === undefined) delete process.env.OPENCLAW_PROFILE;
+      else process.env.OPENCLAW_PROFILE = previous;
+    }
+  });
+
+  it('fails on a write under OPENCLAW_HOME interpreted as the host home substitute', () => {
+    const hostHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-openclaw-home-root-'));
+    const hostConfig = path.join(hostHome, '.openclaw', 'openclaw.json');
+    const previous = process.env.OPENCLAW_HOME;
+    process.env.OPENCLAW_HOME = hostHome;
+    try {
+      fs.mkdirSync(path.dirname(hostConfig), { recursive: true });
+      fs.writeFileSync(hostConfig, '{}\n');
+      const before = snapshotRealHomeState();
+      fs.writeFileSync(hostConfig, '{"mcp":{}}\n');
+      expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/openclaw\.json/);
+    } finally {
+      if (previous === undefined) delete process.env.OPENCLAW_HOME;
+      else process.env.OPENCLAW_HOME = previous;
+      fs.rmSync(hostHome, { recursive: true, force: true });
+    }
+  });
+
+  it('fails when a file inside the guarded OpenClaw extension payload is rewritten under the same name', () => {
+    const payloadFile = path.join(watchedHome, '.openclaw', 'extensions', 'principles-disciple', 'dist', 'payload.js');
+    fs.mkdirSync(path.dirname(payloadFile), { recursive: true });
+    fs.writeFileSync(payloadFile, 'original payload\n');
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(payloadFile, 'rewritten payload\n');
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/extensions[\\/]principles-disciple/);
+  });
+
+  it('fails when the WorkBuddy PD marketplace cache payload is rewritten under the same name', () => {
+    const payloadFile = path.join(
+      watchedHome,
+      '.workbuddy',
+      'plugins',
+      'cache',
+      'principles-disciple-market',
+      'principles-disciple',
+      'payload.js',
+    );
+    fs.mkdirSync(path.dirname(payloadFile), { recursive: true });
+    fs.writeFileSync(payloadFile, 'original payload\n');
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(payloadFile, 'rewritten payload\n');
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/principles-disciple-market/);
+  });
+
+  it('fails when the PD-home WorkBuddy marketplace payload is rewritten under the same name', () => {
+    const payloadFile = path.join(
+      watchedHome,
+      '.pd',
+      'workbuddy-marketplace',
+      'principles-disciple',
+      'payload.js',
+    );
+    fs.mkdirSync(path.dirname(payloadFile), { recursive: true });
+    fs.writeFileSync(payloadFile, 'original payload\n');
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(payloadFile, 'rewritten payload\n');
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/workbuddy-marketplace/);
+  });
+
+  it('does not fail on WorkBuddy runtime in-use markers inside the marketplace cache', () => {
+    const payloadRoot = path.join(
+      watchedHome,
+      '.workbuddy',
+      'plugins',
+      'cache',
+      'principles-disciple-market',
+      'principles-disciple',
+      '0.2.2',
+    );
+    fs.mkdirSync(payloadRoot, { recursive: true });
+    const before = snapshotRealHomeState();
+    const marker = path.join(payloadRoot, '.in_use', String(process.pid));
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, `${JSON.stringify({ pid: process.pid })}\n`);
+    expect(() => assertRealHomeStateUnchanged(before, 'host in-use marker churn')).not.toThrow();
+  });
+
   it('fails and names config.toml when a fixture overwrites the Codex host config', () => {
     const hostConfig = path.join(watchedHome, '.codex', 'config.toml');
     fs.mkdirSync(path.dirname(hostConfig), { recursive: true });
     fs.writeFileSync(hostConfig, '[features]\n');
     const before = snapshotRealHomeState();
     fs.writeFileSync(hostConfig, '[mcp_servers.pd-recall]\ncommand = "node"\n');
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/config\.toml/);
+  });
+
+  const realisticCodexConfig = [
+    'model = "gpt-original"',
+    '',
+    '[features]',
+    'unified_exec = true',
+    '',
+    '[mcp_servers.context7]',
+    'url = "https://mcp.context7.com/mcp"',
+    '',
+    '[mcp_servers.exa]',
+    'url = "https://mcp.exa.ai/mcp"',
+    '',
+    '[projects.real-project]',
+    'trust_level = "trusted"',
+    '',
+    '[[skills.config]]',
+    'name = "existing-skill"',
+    'enabled = true',
+    '',
+  ].join('\n');
+
+  it('does not fail when the live Codex host rewrites values or appends entries under the existing config structure', () => {
+    const hostConfig = path.join(watchedHome, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(hostConfig), { recursive: true });
+    fs.writeFileSync(hostConfig, realisticCodexConfig);
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(
+      hostConfig,
+      realisticCodexConfig
+        .replace('gpt-original', 'gpt-live-host-update')
+        .concat('[[skills.config]]\nname = "host-added-skill"\nenabled = false\n'),
+    );
+    expect(() => assertRealHomeStateUnchanged(before, 'live Codex host rewrite')).not.toThrow();
+  });
+
+  it('still fails when a fixture merges an MCP registration into an otherwise live-looking Codex config', () => {
+    const hostConfig = path.join(watchedHome, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(hostConfig), { recursive: true });
+    fs.writeFileSync(hostConfig, realisticCodexConfig);
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(
+      hostConfig,
+      realisticCodexConfig.concat('[mcp_servers.pd-recall]\ncommand = "node"\nargs = ["launcher.cjs"]\n'),
+    );
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/config\.toml/);
+  });
+
+  it('still fails when a small fixture replaces a structured Codex config', () => {
+    const hostConfig = path.join(watchedHome, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(hostConfig), { recursive: true });
+    fs.writeFileSync(hostConfig, realisticCodexConfig);
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(hostConfig, '[features]\n[mcp_servers.pd-recall]\ncommand = "node"\n');
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/config\.toml/);
+  });
+
+  it('fails when a rewritten Codex config introduces test-artifact paths even if the table structure survives', () => {
+    const hostConfig = path.join(watchedHome, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(hostConfig), { recursive: true });
+    fs.writeFileSync(hostConfig, realisticCodexConfig);
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(
+      hostConfig,
+      realisticCodexConfig.replace(
+        'url = "https://mcp.context7.com/mcp"',
+        'command = "D:\\\\Code\\\\.pd-tmp\\\\principles\\\\test-runs\\\\vitest-20261215-fixture\\\\launcher.cjs"',
+      ),
+    );
     expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/config\.toml/);
   });
 
@@ -141,11 +343,35 @@ describe('real-home write sentinel', () => {
     expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/config\.yaml/);
   });
 
-  it('fails when trajectory.db is overwritten', () => {
+  it('fails when trajectory.db is overwritten by a non-SQLite fixture', () => {
     fs.mkdirSync(path.dirname(governanceFile('.state', 'trajectory.db')), { recursive: true });
-    fs.writeFileSync(governanceFile('.state', 'trajectory.db'), 'sqlite-governance-data');
+    const sqliteBytes = Buffer.alloc(100);
+    Buffer.from('SQLite format 3\0', 'utf8').copy(sqliteBytes, 0);
+    fs.writeFileSync(governanceFile('.state', 'trajectory.db'), sqliteBytes);
     const before = snapshotRealHomeState();
     fs.writeFileSync(governanceFile('.state', 'trajectory.db'), 'overwritten');
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/trajectory\.db/);
+  });
+
+  it('does not fail on ordinary SQLite content churn while the stable header is unchanged', () => {
+    fs.mkdirSync(path.dirname(governanceFile('.state', 'trajectory.db')), { recursive: true });
+    const sqliteBytes = Buffer.alloc(100);
+    Buffer.from('SQLite format 3\0', 'utf8').copy(sqliteBytes, 0);
+    fs.writeFileSync(governanceFile('.state', 'trajectory.db'), sqliteBytes);
+    const before = snapshotRealHomeState();
+    sqliteBytes[24] = 1;
+    fs.writeFileSync(governanceFile('.state', 'trajectory.db'), sqliteBytes);
+    expect(() => assertRealHomeStateUnchanged(before, 'sqlite live-write churn')).not.toThrow();
+  });
+
+  it('fails when a replacement SQLite database changes the stable schema/identity header', () => {
+    fs.mkdirSync(path.dirname(governanceFile('.state', 'trajectory.db')), { recursive: true });
+    const sqliteBytes = Buffer.alloc(100);
+    Buffer.from('SQLite format 3\0', 'utf8').copy(sqliteBytes, 0);
+    fs.writeFileSync(governanceFile('.state', 'trajectory.db'), sqliteBytes);
+    const before = snapshotRealHomeState();
+    sqliteBytes[40] = 1;
+    fs.writeFileSync(governanceFile('.state', 'trajectory.db'), sqliteBytes);
     expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/trajectory\.db/);
   });
 
@@ -163,6 +389,29 @@ describe('real-home write sentinel', () => {
     expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/\.workbuddy/);
   });
 
+  it('does not fail on live-daemon telemetry churn inside the governance workspace', () => {
+    fs.mkdirSync(governanceFile('.pd'), { recursive: true });
+    const before = snapshotRealHomeState();
+    fs.mkdirSync(governanceFile('.pd', 'telemetry'), { recursive: true });
+    fs.writeFileSync(governanceFile('.pd', 'telemetry', 'runtime.jsonl'), '{"event":"host"}\n');
+    expect(() => assertRealHomeStateUnchanged(before, 'host telemetry churn')).not.toThrow();
+  });
+
+  it('does not fail when sqlite hot journals appear or disappear', () => {
+    fs.mkdirSync(governanceFile('.state'), { recursive: true });
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(governanceFile('.state', 'state.db-wal'), 'hot journal bytes');
+    fs.writeFileSync(path.join(watchedHome, '.workbuddy', 'workbuddy.db-wal'), 'host hot journal bytes');
+    expect(() => assertRealHomeStateUnchanged(before, 'sqlite hot journals')).not.toThrow();
+  });
+
+  it('still fails when an unexpected non-runtime file appears inside the governance workspace', () => {
+    fs.mkdirSync(governanceFile('.pd'), { recursive: true });
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(governanceFile('fixture-leak.txt'), 'installer fixture escaped\n');
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/fixture-leak|pd-workspace|\.workbuddy/);
+  });
+
   it('pinInstallerSandboxTo removes ambient workspace/host overrides while pinned and restores their raw values', () => {
     const outer = new Map<string, string | undefined>();
     const absentKey = 'PD_EXPERIMENT_ROOT';
@@ -176,7 +425,11 @@ describe('real-home write sentinel', () => {
 
       pin = pinInstallerSandboxTo(watchedHome);
       for (const key of INSTALLER_SANDBOX_ENV_KEYS) {
-        expect(process.env[key], `${key} must not leak into the sandbox`).toBeUndefined();
+        if (key === 'XDG_CACHE_HOME') {
+          expect(process.env[key], 'XDG_CACHE_HOME must stay inside the sandbox').toBe(path.join(watchedHome, '.cache'));
+        } else {
+          expect(process.env[key], `${key} must not leak into the sandbox`).toBeUndefined();
+        }
       }
 
       pin.restore();
