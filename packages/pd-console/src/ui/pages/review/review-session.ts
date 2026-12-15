@@ -158,9 +158,9 @@ export function rememberReviewAction(action: ReviewDecisionRecord['action'] | 'd
   const decisions = action === 'defer'
     ? base.decisions.filter((entry) => entry.id !== targetId)
     : [...base.decisions.filter((entry) => entry.id !== targetId), { id: targetId, action: action === 'approve' ? 'approve' as const : 'reject' as const, at: now }];
-  const skippedIds = action === 'defer'
-    ? [...new Set([...base.skippedIds, targetId])]
-    : base.skippedIds.filter((entry) => entry !== targetId);
+  const skippedIds = base.skippedIds.filter((entry) => entry !== targetId);
+  const wasDeferred = skippedIds.length !== base.skippedIds.length;
+  if (action === 'defer') skippedIds.push(targetId);
   const next: ReviewSession = {
     ...base,
     queueIds: base.queueIds.includes(targetId) ? base.queueIds : [...base.queueIds, targetId],
@@ -168,5 +168,5 @@ export function rememberReviewAction(action: ReviewDecisionRecord['action'] | 'd
     decisions,
     lastSeenAt: now,
   };
-  return { session: next, saved: writeReviewSession(next) };
+  return { session: next, saved: writeReviewSession(next), wasDeferred };
 }

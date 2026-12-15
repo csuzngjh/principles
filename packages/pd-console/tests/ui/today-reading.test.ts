@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { TodayPage } from '../../src/ui/pages/today/TodayPage.js';
 import { ReflectionPage } from '../../src/ui/pages/reflection/ReflectionPage.js';
-import { localDateKey, writeReviewSession } from '../../src/ui/pages/review/review-session.js';
+import { localDateKey, readReviewSession, rememberReviewAction, writeReviewSession } from '../../src/ui/pages/review/review-session.js';
 
 const api = vi.hoisted(() => ({
   fetchOwnerDecisions: vi.fn(), fetchApprovalsGrouped: vi.fn(), fetchGovernanceExperience: vi.fn(),
@@ -128,6 +128,21 @@ describe('Today reads one moment without taking over the queue', () => {
     fireEvent.click(screen.getByText('pages.today.finished.reviewDeferred'));
     expect(selection()).toEqual({ pathname: '/workbench', search: '?review=approval%3Afirst', state: { todayReviewId: 'a:first' } });
     expect(api.fetchApprovalReview).not.toHaveBeenCalled();
+  });
+  it('keeps the same-day recap when revisiting and only counts the latest explicit choice', async () => {
+    const ids = ['a:done', 'a:removed', 'a:first', 'a:last'];
+    rememberReviewAction('approve', 'a:done', ids);
+    rememberReviewAction('defer', 'a:removed', ids);
+    rememberReviewAction('defer', 'a:first', ids);
+    const before = rememberReviewAction('defer', 'a:last', ids).session;
+    await renderToday();
+    fireEvent.click(screen.getByText('pages.today.finished.reviewDeferred'));
+    expect(selection().state).toEqual({ todayReviewId: 'a:first' });
+    expect(readReviewSession()).toEqual(before);
+    expect(rememberReviewAction('defer', 'a:first', ids).session.skippedIds).toEqual(['a:removed', 'a:last', 'a:first']);
+    const after = rememberReviewAction('reject', 'a:first', ids).session;
+    expect(after.skippedIds).toEqual(['a:removed', 'a:last']);
+    expect(after.decisions.map(item => [item.id, item.action])).toEqual([['a:done', 'approve'], ['a:first', 'reject']]);
   });
   it('keeps a non-prompt item on its original session route', async () => {
     const other = group('other');

@@ -127,9 +127,11 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
   const todayRemaining = queue.today.filter((item) => unhandledIds.has(item.id));
   const leftoverRemaining = queue.leftover.filter((item) => unhandledIds.has(item.id));
   const orderedRemaining = [...todayRemaining, ...leftoverRemaining];
-  const deferredItems = session === null
-    ? []
-    : queue.ordered.filter((item) => session.skippedIds.includes(item.id));
+  // A re-parked prompt returns here instead of auto-advancing. Put it
+  // behind the other parked cards, but only offer items still on the server.
+  const parkedOrder = new Map(session?.skippedIds.map((id, index) => [id, index]));
+  const deferredItems = queue.ordered.filter(item => parkedOrder.has(item.id))
+    .sort((a, b) => parkedOrder.get(a.id)! - parkedOrder.get(b.id)!);
   const first = session === null
     ? orderedRemaining[0]
     : unhandledItems.find(item => item.id === resumableIdList[0]);
@@ -162,8 +164,10 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
   }
 
   function reviewDeferred(): void {
-    if (session === null || counts === null) return;
-    writeAndGo(deferredItems);
+    // Looking again isn't a new session or a decision. Keep today's recap
+    // intact even if the Owner backs out or the reader fails to load.
+    const [item] = deferredItems;
+    if (item) openItem(item);
   }
 
   return (
