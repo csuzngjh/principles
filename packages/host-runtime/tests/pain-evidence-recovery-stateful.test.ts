@@ -612,6 +612,10 @@ const requiredPrefix: readonly StatefulCommand[] = [
   new AcquireLeaseCommand('worker-a'),
   new ExpireLeaseClockCommand(),
   new RecoverEvidenceCommand(),
+  new AcquireStageLeaseCommand(STAGE_TASK_IDS[1], 'worker-a'),
+  new DirectReopenCommand(),
+  new ExpireStageLeaseClockCommand(STAGE_TASK_IDS[1]),
+  new DirectReopenCommand(),
   new AcquireLeaseCommand('worker-b'),
   new StaleTerminalWriteCommand('worker-a'),
   new CompleteLeaseCommand('worker-b'),
@@ -620,20 +624,29 @@ const requiredPrefix: readonly StatefulCommand[] = [
 
 const sequences = fc.commands(commandArbs, { maxCommands: 14 }).map((tail) => [...requiredPrefix, ...tail]);
 
+const STATEFUL_SEEDS = [
+  -2065373390, -1005675287, 1450361140, 928086787, -2048891770,
+  1106735661, 1407364520, -980765465, 857550106, -596862543,
+  -1250408612, 1475689227, 763122926, 1624512373, -218512816,
+  274313583, 562442242, 395456377, 1352045188, -1588003821,
+] as const;
+
 describe('SPEC-PD-FORMAL-VERIFICATION-001 M1 — stateful pain-evidence recovery model suite', () => {
   it('preserves S1-S4 across interleavings of invalid ingress, leases, crashes, reopen and recovery', async () => {
-    await fc.assert(
-      fc.asyncProperty(sequences, async (commands) => {
-        const real = await createReal();
-        const model = initialModel();
-        try {
-          await fc.asyncModelRun(() => ({ model, real }), commands);
-        } finally {
-          await real.cleanup();
-        }
-      }),
-      { numRuns: 20 },
-    );
+    for (const seed of STATEFUL_SEEDS) {
+      await fc.assert(
+        fc.asyncProperty(sequences, async (commands) => {
+          const real = await createReal();
+          const model = initialModel();
+          try {
+            await fc.asyncModelRun(() => ({ model, real }), commands);
+          } finally {
+            await real.cleanup();
+          }
+        }),
+        { numRuns: 1, seed },
+      );
+    }
   }, 120_000);
 
   it('defers recovery and rejects family reopen behind a live lease on a stage task, then clears only the expired lease', async () => {

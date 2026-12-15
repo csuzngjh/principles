@@ -20,7 +20,7 @@ Three concrete gaps remain in current verification:
 ## 2. Goals & Non-Goals
 
 ### Goals
-- **Fix live recovery atomicity bugs first** and verify invariants **S1–S4** directly against production TypeScript and real in-memory SQLite using `fast-check` stateful model-based testing (`fc.commands` / `fc.modelRun`).
+- **Fix live recovery atomicity bugs first** and verify invariants **S1–S4** directly against production TypeScript and ephemeral file-backed SQLite workspaces using `fast-check` stateful model-based testing (`fc.commands` / `fc.modelRun`).
 - **Harden the policy evaluation kernel** by extending existing in-repo TypeScript reference oracles (`referenceJudge`, `referenceEvaluate`), adding exhaustive decision-matrix tests for the 8-step evaluator and `toRuleHostResult` degradation paths, and enforcing runtime purity/boundary checks (**T1–T8**).
 - **Zero new foreign toolchains or CI overhead**: run all verification inside the existing Node.js / Vitest / ESLint CI pipeline without Lean 4, Lake, binary JSON IPC, or JVM/Apalache gates.
 
@@ -37,7 +37,7 @@ Rather than duplicating logic in an external theorem prover, PD verifies **produ
 
 | Layer | Target Modules (Repo-Relative) | Verification Method | Rationale |
 | :--- | :--- | :--- | :--- |
-| **Phase 1 (Immediate): Recovery Pipeline & Atomicity** | `packages/principles-core/src/runtime/pain-signal-bridge.ts`<br>`packages/host-runtime/src/conversation-ingestion/pain-evidence-recovery-runner.ts`<br>`packages/principles-core/src/runtime/store/runtime-state-manager.ts`<br>`packages/principles-core/src/runtime/store/lifecycle/recovery-sweep.ts`<br>`packages/principles-core/src/runtime/store/sqlite-family-reopen.ts`<br>`packages/principles-core/src/runtime/store/task-status.ts` | **Bug fixes + `fast-check` stateful testing (`fc.commands` / `fc.modelRun`) over real TS + in-memory SQLite** | Directly targets the active production incident surface and catches real SQLite CAS, lease, and file-atomicity races with zero spec–code drift. |
+| **Phase 1 (Immediate): Recovery Pipeline & Atomicity** | `packages/principles-core/src/runtime/pain-signal-bridge.ts`<br>`packages/host-runtime/src/conversation-ingestion/pain-evidence-recovery-runner.ts`<br>`packages/principles-core/src/runtime/store/runtime-state-manager.ts`<br>`packages/principles-core/src/runtime/store/lifecycle/recovery-sweep.ts`<br>`packages/principles-core/src/runtime/store/task-status.ts` | **Bug fixes + `fast-check` stateful testing (`fc.commands` / `fc.modelRun`) over real TS + ephemeral file-backed SQLite workspaces** | Directly targets the active production incident surface and catches real SQLite CAS, lease, and file-atomicity races with zero spec–code drift. |
 | **Phase 2: Policy Evaluation Kernel & Contracts** | `packages/principles-core/src/runtime/internalization/rule-policy/` (`rule-policy-paths.ts`, `rule-expression.ts`, `policy-evaluator.ts`, `rule-policy.ts`, `fact-catalog.ts`) + direct contract imports (`../rule-host-contracts.ts`, `../rule-context-v2.ts`, `../command-class.ts`) | **Extended TS reference oracles (`referenceJudge`, `referenceEvaluate`) + exhaustive decision-matrix tests + AST purity lint + multi-`TZ` / `realpath` boundary tests** | Reuses existing zero-internal-import TS oracles, covers all 12 `Expr` shapes / `win32` / `history`, and checks actual V8/Node runtime semantics. |
 | **Activation Governance (Separate Scope)** | `packages/principles-core/src/runtime/activation/activation-dispatcher.ts`<br>`packages/principles-core/src/runtime/activation/activation-types.ts` | **Dedicated unit & contract tests (S5)** | Kept separate from recovery state-machine testing to avoid state-space coupling; PRI-811 Phase B already removed auto-activation. |
 
@@ -71,7 +71,7 @@ Modeled over `PD_TASK_STATUSES` (`pending | leased | succeeded | retry_wait | fa
 | ID | Invariant | Formal Condition | Verification Method |
 | :--- | :--- | :--- | :--- |
 | **S1** | Bounded Invalid-Fact Transition (PR #2980 Guard) | When a leased task carries persisted facts failing `validatePersistedIngressFacts` (including unparseable JSON), the worker transitions it to `needs_human_review` within 1 cycle; the scheduler never re-leases `needs_human_review` until an authorized reopen transitions it to `pending`. | `fc.commands` interleaving + regression test on `pain-signal-bridge.ts` |
-| **S2** | Recoverable `needs_human_review` | For any `needs_human_review` task with authorized OpenClaw host evidence, first-party `submit_pain` correlation in `trajectory.db`, and no active lease in its family (per S3), `runPainEvidenceRecovery` transitions the task to `pending` and clears `validationFailure` without returning `nothingChanged`. | `fc.commands` + in-memory SQLite & mock `trajectory.db` |
+| **S2** | Recoverable `needs_human_review` | For any `needs_human_review` task with authorized OpenClaw host evidence, first-party `submit_pain` correlation in `trajectory.db`, and no active lease in its family (per S3), `runPainEvidenceRecovery` transitions the task to `pending` and clears `validationFailure` without returning `nothingChanged`. | `fc.commands` + ephemeral file-backed SQLite workspaces & mock `trajectory.db` |
 | **S3** | Atomic Family Reopen | `reopenDiagnosticianFamilyAtomic` rejects the reopen if any member of the family (parent or `diag_rootcause / diag_distiller / diag_router` stage tasks) holds an unexpired `leased` status. | Concurrent lease + reopen command sequences |
 | **S4** | Idempotent Zero-Change Recovery | Re-running `runPainEvidenceRecovery` on a `succeeded` family (with or without `painIngress`) never regresses its status from `succeeded` to `pending`. | `fc.commands` repeated-recovery sequences |
 
@@ -92,12 +92,20 @@ Pre-work TS asymmetries to reconcile before locking boundary tests:
 - Explicitly decide whether `trigger === 'false'` + unparseable `t0` + `scope_drift` (`policy-evaluator.ts:424–428`) should fail-safe to `unknown` or remain `scope_drift`, and whether one corrupt sibling entry in `waiversByRule[ruleId]` should poison valid newer waivers (`timesFor`, `L317–329`).
 - Fix `Property 12` generator weights in `policy-evaluator-generators.ts` so `remind` is sampled organically without relying solely on a pinned seed.
 
+Implementation decisions locked by the v0.3 tests:
+
+- Strict time facts are host-timezone-independent: strings must be full ISO datetimes with an explicit `Z` or `±HH:MM` offset, impossible calendar dates are rejected, and epoch milliseconds are bounded by `8.64e15`. The same rule governs policy validation and evaluation.
+- `trigger === 'false'` plus unparseable `t0` plus proven scope drift remains enforcement with reason `scope_drift`: containment evidence is independent of the missing freshness base. Without scope drift, the false trigger still short-circuits to `not_triggered` before later corrupt facts are consulted.
+- One corrupt sibling entry in a waiver or reminder list poisons that list (`unknown`) instead of letting the evaluator silently select a valid neighboring entry.
+- Registered scope keys fold case on `win32`; `linux` and `darwin` remain case-sensitive because the kernel consumes already-normalized post-realpath policy keys and must not add filesystem probing I/O.
+- `countHistory` charges the rows it scans without the former extra initial step. `anyUnder` / `allUnder` charge their worst-case runtime `target × prefix` scan to the expression budget; when that scan cannot fit the remaining budget the result degrades to `unknown` with `step_budget_exceeded` rather than truncating evidence or performing unbounded work.
+
 ### 5.2 Mandatory Kernel Invariants (T1–T8, Calibrated to Code)
 
 | ID | Invariant | Calibrated Condition & Guarantee | Verification Method |
 | :--- | :--- | :--- | :--- |
 | **T1** | Post-Realpath Path Containment & No Root Wildcard | For already-resolved paths, `toPolicyPathKey` returns either `null` or a normalized relative key with no `.`/`..`/empty segments, rejecting `\0` and `\\?\UNC\` on `win32`; for every string `k`, `isWithinPrefix(k, "") = false` and `isWithinPrefix(k, "///") = false`. *(Symlink/junction `realpathSync` remains tested in `host-runtime`.)* | `fast-check` property suite in `rule-policy-paths.test.ts` (Linux + `win32`) |
-| **T2** | Bounded Expression Evaluation & Kleene K3 Laws | Every `Expr` accepted by `checkExpression` terminates within default `maxSteps = countNodes(expr) * 100` without `step_budget_exceeded`; under non-exhausted budgets, `.result` satisfies Kleene K3 absorption and De Morgan laws for `and`, `or`, `not`. | Extended `rule-expression.property.test.ts` + `referenceEvaluate` |
+| **T2** | Bounded Expression Evaluation & Kleene K3 Laws | Every `Expr` accepted by `checkExpression` terminates within default `maxSteps = countNodes(expr) * 100`; runtime facts whose worst-case scan fits that budget evaluate without `step_budget_exceeded`, while an oversized scan degrades fail-safe to `unknown` instead of truncating evidence. Under non-exhausted budgets, `.result` satisfies Kleene K3 absorption and De Morgan laws for `and`, `or`, `not`. | Extended `rule-expression.property.test.ts` + `referenceEvaluate` |
 | **T3** | Recovery & Exemption Non-Interference | Whenever `input.action.recoveryControl` is set, action kind is outside `appliesTo`, `targetPaths = []` (`no_targets`), or `targetPaths` is proven non-empty and all write targets are exempt (`exempt`), `evaluatePolicy` returns `not_triggered` and `toRuleHostResult` returns `{ decision: 'allow', matched: false, advisory: undefined }`. | Exhaustive decision-matrix + `referenceJudge` |
 | **T4** | Fail-Safe Unknown | When T3 short-circuits and `trigger === 'false'` do not apply, `target_unproven`, `trigger === 'unknown'`, unparseable `t0`, `mode_state_unavailable`, `obligation.unknownReason`, `waiver_time_unparseable`, `reminder_time_unparseable`, or `evaluator_internal_error` yields `conclusion = 'unknown'`; unconditionally, `conclusion = 'unknown'` maps to `decision = 'allow'` and `advisory = undefined`. | Exhaustive decision-matrix + `referenceJudge` |
 | **T5** | Conclusion–Host-Action Equivalence | `toRuleHostResult.decision = 'block'` iff `conclusion = 'block'`; `toRuleHostResult.advisory` is non-empty iff `conclusion = 'remind'`, `PolicyMessageRenderer` succeeds with non-empty text, and `RULE_HOST_ADVISORY_MAX > 0` (otherwise `remindResult` degrades to `decision: 'allow'`, `policy_remind_render_failed`). | `toRuleHostResult` unit + renderer fault-injection tests |
@@ -141,8 +149,8 @@ Extend `policy-evaluator-generators.ts` to cover:
   - `packages/principles-core/src/runtime/pain-signal-bridge.ts`
   - `packages/host-runtime/src/conversation-ingestion/pain-evidence-recovery-runner.ts`
   - `packages/principles-core/src/runtime/store/lifecycle/recovery-sweep.ts`
-  - `packages/principles-core/src/runtime/store/sqlite-family-reopen.ts`
-  - New/updated Vitest stateful tests under `packages/principles-core/tests/` and `packages/host-runtime/tests/`
+  - `packages/principles-core/src/runtime/store/runtime-state-manager.ts` (current atomic family-reopen owner)
+  - New/updated Vitest stateful and regression tests under `packages/principles-core/src/runtime/**/__tests__/` and `packages/host-runtime/tests/`
 - **Modify (Phase 2 Kernel Hardening & Tests)**:
   - `packages/principles-core/src/runtime/internalization/rule-policy/policy-evaluator.ts` (reconcile `MAX_TIME_MS` / `win32` `scopePaths` / `t0` fail-safe decision)
   - `packages/principles-core/src/runtime/internalization/rule-policy/rule-expression.ts` (fix `countHistory` step budget accounting)
@@ -156,5 +164,5 @@ Extend `policy-evaluator-generators.ts` to cover:
 | Milestone | Deliverable | Acceptance Criteria |
 | :--- | :--- | :--- |
 | **M0: Recovery Atomicity Fixes** | Fix §4.1 defects (1–6) with targeted Vitest regression tests | All 6 regression tests pass; `npm run lint` and `test-principles-core` / `test-host-runtime` green. |
-| **M1: Stateful Recovery Suite** | `fc.commands` / `fc.modelRun` suite over real TS + in-memory SQLite verifying **S1–S4** | 0 invariant violations across seeded command sequences (including simulated crashes, lease expiry, concurrent reopen); reproduces pre-fix `pain-signal-bridge.ts` spin bug when fix is reverted. |
+| **M1: Stateful Recovery Suite** | `fc.commands` / `fc.modelRun` suite over real TS + ephemeral file-backed SQLite workspaces verifying **S1–S4** | 0 invariant violations across seeded command sequences (including simulated crashes, lease expiry, concurrent reopen); reproduces pre-fix `pain-signal-bridge.ts` spin bug when fix is reverted. |
 | **M2: Policy Kernel Hardening** | Reconcile §5.1 asymmetries, extend generators (12 `Expr`s, `win32`, `history`), add exhaustive matrix + **T1–T8** purity/multi-`TZ` tests | 0 discrepancies against `referenceJudge` / `referenceEvaluate`; `Property 12` hits `remind` without seed pinning; multi-`TZ` (`UTC` vs `UTC+8`) and `Object.freeze` checks pass in CI. |
