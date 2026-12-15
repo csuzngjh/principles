@@ -69,6 +69,63 @@ describe('real-home write sentinel', () => {
     expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/install\.json/);
   });
 
+  // ── OpenClaw host-file coverage (2026-12-15 owner-machine incident) ────
+  // Fixture writes replaced the real ~/.openclaw/openclaw.json wholesale and
+  // pointed ~/.openclaw/principles-disciple.json at a deleted vitest workspace.
+  // Those host files are guarded directly rather than relying on incidental
+  // coverage of the extension directory.
+
+  it('fails and names openclaw.json when a fixture overwrites the OpenClaw host config', () => {
+    const hostConfig = path.join(watchedHome, '.openclaw', 'openclaw.json');
+    fs.mkdirSync(path.dirname(hostConfig), { recursive: true });
+    fs.writeFileSync(hostConfig, `${JSON.stringify({ gateway: {}, mcp: {} }, null, 2)}\n`);
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(hostConfig, `${JSON.stringify({ mcp: { servers: { 'pd-recall': {} } } }, null, 2)}\n`);
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/openclaw\.json/);
+  });
+
+  it('fails and names principles-disciple.json when a fixture overwrites the workspace declaration', () => {
+    const declaration = path.join(watchedHome, '.openclaw', 'principles-disciple.json');
+    fs.mkdirSync(path.dirname(declaration), { recursive: true });
+    fs.writeFileSync(declaration, `${JSON.stringify({ workspace: 'real-workspace' }, null, 2)}\n`);
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(declaration, `${JSON.stringify({ workspace: 'vitest-temp-workspace' }, null, 2)}\n`);
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/principles-disciple\.json/);
+  });
+
+  it('fails on an openclaw.json write under an ambient OPENCLAW_STATE_DIR outside every home', () => {
+    const external = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-openclaw-external-'));
+    const previous = process.env.OPENCLAW_STATE_DIR;
+    process.env.OPENCLAW_STATE_DIR = external;
+    try {
+      const before = snapshotRealHomeState();
+      fs.writeFileSync(path.join(external, 'openclaw.json'), '{}\n');
+      expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/openclaw\.json/);
+    } finally {
+      if (previous === undefined) delete process.env.OPENCLAW_STATE_DIR;
+      else process.env.OPENCLAW_STATE_DIR = previous;
+      fs.rmSync(external, { recursive: true, force: true });
+    }
+  });
+
+  it('fails and names config.toml when a fixture overwrites the Codex host config', () => {
+    const hostConfig = path.join(watchedHome, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(hostConfig), { recursive: true });
+    fs.writeFileSync(hostConfig, '[features]\n');
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(hostConfig, '[mcp_servers.pd-recall]\ncommand = "node"\n');
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/config\.toml/);
+  });
+
+  it('fails and names mcp.json when a fixture rewrites WorkBuddy MCP content in place', () => {
+    const hostConfig = path.join(watchedHome, '.workbuddy', 'mcp.json');
+    fs.mkdirSync(path.dirname(hostConfig), { recursive: true });
+    fs.writeFileSync(hostConfig, '{"mcpServers":{}}\n');
+    const before = snapshotRealHomeState();
+    fs.writeFileSync(hostConfig, '{"mcpServers":{"pd-recall":{"command":"node"}}}\n');
+    expect(() => assertRealHomeStateUnchanged(before, 'simulated leak')).toThrow(/mcp\.json/);
+  });
+
   // ── WorkBuddy governance workspace coverage (2026-11-22 incident) ──────
   // The watched home doubles as the "real" profile: pinning makes
   // `<watchedHome>/.workbuddy/pd-workspace/...` a guarded target.

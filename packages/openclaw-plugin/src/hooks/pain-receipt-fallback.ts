@@ -49,7 +49,7 @@
  * gateway private memory, session stores or look-alike strings (SPEC TD §1.3).
  */
 import * as path from 'node:path';
-import { createConsentLedgerSourceMaterialAuthorization, readSourceMaterialAuthorization, listGovernanceConversationTextsForHostTurn, listPluginTurnTexts, loadPdConfigForPlugin } from '@principles/host-runtime';
+import { createConsentLedgerSourceMaterialAuthorization, readSourceMaterialAuthorization, listGovernanceConversationTextsForHostTurn, listPluginTurnTexts, loadPdConfigForPlugin, recordPainSubmissionRefusal } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig, isSentinelSessionId } from '@principles/core/runtime';
 import type { TargetTurnEvidenceRead } from '@principles/core/runtime';
 import {
@@ -59,6 +59,7 @@ import {
 } from '@principles/core/runtime';
 import type { PluginHookAfterToolCallEvent, PluginHookToolContext } from '../openclaw-sdk.js';
 import { resolveOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
+import { SystemLogger } from '../core/system-logger.js';
 
 /** The exact materialized tool name this fallback processes (audit §2.5).
  * Exact equality — no substring, no regex, no second spelling. */
@@ -431,6 +432,40 @@ export async function runAfterToolCallReceiptFallback(input: {
       sessionId: input.ctx.sessionId,
       runId: input.event.runId,
     });
+  }
+  // PRI-1347: a refused submission must never be a stderr-only event — the
+  // agent sees the refusal in its tool result, but if it does not retry, the
+  // Owner's pain silently never existed (the 2026-12-15 incident survived
+  // only because the agent retried on its own initiative). Persist a
+  // metadata-only durable witness the console can surface. When the receipt
+  // itself parsed as a structured refusal, its own error code (e.g.
+  // anchor_invalid) is far more diagnostic than the fallback's generic
+  // rejection code, so it joins the record; the refusal MESSAGE never does
+  // (bounded shape, but not worth content risk on a metadata-only witness).
+  if (fallback.status === 'attempted' && fallback.outcome.status === 'rejected') {
+    let refusalCode: string | undefined;
+    let painId: string | undefined;
+    const envelope = extractOpenclawReceipt(input.event.result);
+    if (envelope.ok && typeof envelope.receipt === 'object' && envelope.receipt !== null && !Array.isArray(envelope.receipt)) {
+      const receiptRecord = envelope.receipt as Record<string, unknown>;
+      const receiptError = receiptRecord.error;
+      if (typeof receiptError === 'object' && receiptError !== null && !Array.isArray(receiptError)) {
+        const code = (receiptError as Record<string, unknown>).code;
+        if (typeof code === 'string' && code.length > 0 && code.length <= 120) refusalCode = code;
+      }
+      if (typeof receiptRecord.painId === 'string' && receiptRecord.painId.length > 0 && receiptRecord.painId.length <= 200) {
+        painId = receiptRecord.painId;
+      }
+    }
+    recordPainSubmissionRefusal(input.workspaceDir, {
+      refusedAt: new Date().toISOString(),
+      reasonCode: fallback.outcome.reasonCode,
+      ...(refusalCode !== undefined ? { refusalCode } : {}),
+      sessionId: input.ctx.sessionId,
+      ...(toolCallId !== undefined ? { toolCallId } : {}),
+      ...(typeof input.event.runId === 'string' && input.event.runId.length > 0 ? { runId: input.event.runId } : {}),
+      ...(painId !== undefined ? { painId } : {}),
+    }, (message) => SystemLogger.log(input.workspaceDir, 'PAIN_REFUSAL_WITNESS_FAIL', message));
   }
   return { line: painReceiptFallbackDiagnostic(fallback) };
 }

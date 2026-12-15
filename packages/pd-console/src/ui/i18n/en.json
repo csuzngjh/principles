@@ -3591,7 +3591,35 @@
       "stateEnabled": "Enabled",
       "stateDisabled": "Disabled",
       "flowDegraded": "flow state unknown",
-      "flowDegradedBody": "Some flow metrics are unavailable because the local evidence store could not be read. Zeroes below are not proof of a healthy empty state. Reason: {{reason}}"
+      "flowDegradedBody": "Some flow metrics are unavailable because the local evidence store could not be read. Zeroes below are not proof of a healthy empty state. Reason: {{reason}}",
+      "stuckPains": {
+        "title": "{{count}} pain signal(s) stuck undiagnosed",
+        "hint": "These pains were admitted but have not entered diagnosis for over 30 minutes. This is not normal queueing — check the worker or recovery state.",
+        "age": "waiting {{minutes}} min",
+        "state": {
+          "waiting_for_receipt": "Confirming which message caused this",
+          "waiting_for_target_evidence": "Gathering evidence",
+          "ready_for_diagnosis": "Ready for diagnosis"
+        },
+        "reason": {
+          "target_turn_identity_unavailable": "the exact message is not located yet",
+          "target_turn_recovered_from_host_transcript": "recovered from the chat transcript"
+        }
+      },
+      "refusals": {
+        "title": "{{count}} pain submission(s) refused by the system",
+        "hint": "These submissions never entered the system. If the agent did not fix the format and retry at the time, the pain was never recorded.",
+        "reason": {
+          "anchor_invalid": "the submission was missing required linkage",
+          "receipt_status_not_recoverable": "the submission was turned away and cannot be recovered"
+        }
+      },
+      "detection": {
+        "title": "Detection health",
+        "queuePending": "{{count}} message(s) queued for classification",
+        "abandoned": "{{count}} abandoned in the last 7 days",
+        "todayStats": "Today: {{invocations}} classified · {{confirmed}} confirmed · {{skipped}} deferred by budget"
+      }
     },
     "rulePolicy": {
       "title": "Rule policy governance",

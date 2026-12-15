@@ -157,15 +157,40 @@ function captureOpenclawTargetTurnForRun(input: {
     return;
   }
   const text = resolveOriginalUserMessageForTargetEvidence(input.event, input.resolvedMessage);
-  if (text === undefined) return;
   const nativeTurnId = getOwnValue(input.event, 'currentUserMessageId');
   const fallbackHostTurnId = `user-turn-row:${input.userTurnRowid}`;
-  const targetTurnId = typeof nativeTurnId === 'string'
+  const validNativeTurnId = typeof nativeTurnId === 'string'
     && nativeTurnId.length > 0
     && nativeTurnId.length <= 200
     && nativeTurnId.trim() === nativeTurnId
     ? nativeTurnId
-    : fallbackHostTurnId;
+    : undefined;
+
+  if (text === undefined) {
+    // PRI-1319 follow-through (production incident 2026-12-15): the embedded
+    // OpenClaw runtime exposes no byte-exact message snapshot, so the proof
+    // above declines — and before this fix the run→turn correlation was never
+    // registered either, wedging every MCP-submitted pain of the run into
+    // waiting_for_receipt with no exit. The correlation is id-only in-memory
+    // metadata, not body material; and `user-turn-row:<rowid>` is exact BY
+    // CONSTRUCTION — the row was persisted by detectSync from THIS run's own
+    // resolved input on this same hook stack. The governance body capture
+    // below remains proof-gated; only the correlation registration is
+    // decoupled. A native id is NOT trusted here: without the byte-exact
+    // cross-check we cannot prove it names this message, while the rowid
+    // always does.
+    if (input.runId !== undefined && input.resolvedMessage.length > 0) {
+      rememberOpenclawRunTurnCorrelation({
+        workspaceDir: input.workspaceDir,
+        sessionId: input.sessionId,
+        runId: input.runId,
+        targetTurnId: fallbackHostTurnId,
+        message: input.resolvedMessage,
+      });
+    }
+    return;
+  }
+  const targetTurnId = validNativeTurnId ?? fallbackHostTurnId;
 
   captureOpenclawUserTurnForTargetEvidence({
     workspaceDir: input.workspaceDir,

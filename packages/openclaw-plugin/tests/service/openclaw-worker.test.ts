@@ -21,6 +21,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   computeOpenClawWorkerReadiness,
   openclawWorkerCycleDriver,
+  painNeedsRecoveryAttempt,
+  patrolRecoveryEligibility,
+  RECOVERY_ATTEMPT_MIN_INTERVAL_MS,
+  RECOVERY_TERMINAL_RETRY_COOLDOWN_MS,
   readOpenClawWorkerLiveness,
   runOpenClawWorkspaceWorkerCycle,
 } from '../../src/openclaw-worker.js';
@@ -99,6 +103,66 @@ function primeWorkspaceDatabases(): void {
   applyTrajectorySchemaBase(trajectory, { views: true });
   trajectory.close();
 }
+
+describe('painNeedsRecoveryAttempt — the 2026-12-15 wedge guard', () => {
+  it('never skips a waiting_for_receipt task even when evidence classifies complete', () => {
+    // The exact production trap: binding + turn evidence complete, recovery
+    // still waiting — skipping here made the wedge permanent.
+    expect(painNeedsRecoveryAttempt('complete', true)).toBe(true);
+  });
+
+  it('skips only a genuinely complete AND non-waiting pain', () => {
+    expect(painNeedsRecoveryAttempt('complete', false)).toBe(false);
+  });
+
+  it('always attempts incomplete evidence regardless of waiting state', () => {
+    expect(painNeedsRecoveryAttempt('incomplete_empty_skeletons', false)).toBe(true);
+    expect(painNeedsRecoveryAttempt('incomplete_unbound_but_correlatable', true)).toBe(true);
+    expect(painNeedsRecoveryAttempt('unrecoverable_no_correlation', false)).toBe(true);
+  });
+});
+
+describe('patrolRecoveryEligibility — retry scheduling (PRI-1347)', () => {
+  const NOW = Date.parse('2026-12-15T12:00:00Z');
+  const iso = (ms: number): string => new Date(ms).toISOString();
+
+  it('a pain with no prior record is immediately eligible', () => {
+    expect(patrolRecoveryEligibility(undefined, NOW)).toEqual({ eligible: true, cooldownRetry: false });
+  });
+
+  it('permanent terminal verdicts are never retried', () => {
+    for (const reason of ['unrecoverable_no_correlation', 'binding_anchor_not_found', 'binding_conflict', 'session_not_in_host_transcript']) {
+      expect(patrolRecoveryEligibility({ attempts: 1, lastAttemptAt: iso(NOW - 7 * 24 * 3600_000), terminalReason: reason }, NOW))
+        .toEqual({ eligible: false, reason: 'terminal_permanent' });
+    }
+  });
+
+  it('budget-exhausted terminal waits for the cooldown, then re-examines exactly once', () => {
+    const exhausted = { attempts: 3, lastAttemptAt: iso(NOW - 2 * 3600_000), terminalReason: 'recovery_budget_exhausted' };
+    expect(patrolRecoveryEligibility(exhausted, NOW))
+      .toEqual({ eligible: false, reason: 'terminal_cooldown_wait' });
+    const cooledDown = { ...exhausted, lastAttemptAt: iso(NOW - RECOVERY_TERMINAL_RETRY_COOLDOWN_MS - 1000) };
+    expect(patrolRecoveryEligibility(cooledDown, NOW))
+      .toEqual({ eligible: true, cooldownRetry: true });
+  });
+
+  it('non-terminal attempts are spaced so transient gaps can close', () => {
+    // the incident failure mode: 3 attempts inside 4 minutes convicted a
+    // transient gap as permanent death. A retry inside the spacing window
+    // waits; after it, the attempt proceeds.
+    const recent = { attempts: 1, lastAttemptAt: iso(NOW - 5 * 60_000) };
+    expect(patrolRecoveryEligibility(recent, NOW))
+      .toEqual({ eligible: false, reason: 'attempt_spacing_wait' });
+    const spaced = { attempts: 1, lastAttemptAt: iso(NOW - RECOVERY_ATTEMPT_MIN_INTERVAL_MS - 1000) };
+    expect(patrolRecoveryEligibility(spaced, NOW))
+      .toEqual({ eligible: true, cooldownRetry: false });
+  });
+
+  it('an unparseable timestamp never wedges scheduling (treated as long ago)', () => {
+    expect(patrolRecoveryEligibility({ attempts: 1, lastAttemptAt: 'not-a-date' }, NOW))
+      .toEqual({ eligible: true, cooldownRetry: false });
+  });
+});
 
 describe('runOpenClawWorkspaceWorkerCycle — ownership gate', () => {
   it('refuses a legacy-owned workspace (manual invocation cannot create a double consumer)', async () => {
@@ -464,7 +528,7 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
     }
   });
 
-  it('embedded-shaped before_prompt_build events without native message identity write no evidence', () => {
+  it('embedded-shaped events without byte-exact proof write no governance body, but DO register the exact user-turn-row correlation (incident 2026-12-15)', () => {
     grantOpenclawConsent();
     const ordinal = prepareOpenClawPromptRound({
       // OpenClaw 2026.11.1 embedded producer shape documented in
@@ -481,8 +545,18 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
       logger,
     });
     expect(Number.isInteger(ordinal)).toBe(true);
+    // Body capture stays proof-gated: without a byte-exact snapshot no
+    // governance observation may be written.
     expect(countGovernanceObservations()).toBe(0);
-    expect(resolveOpenclawRunTurnCorrelation({ workspaceDir, sessionId: 'oc-embedded-no-native-id', runId: 'run-embedded-no-native-id' })).toBeUndefined();
+    // But the correlation is id-only in-memory metadata, exact BY CONSTRUCTION
+    // (the rowid came from this run's own persisted input). Decoupling it from
+    // the body proof is the fix for the waiting_for_receipt wedge — before
+    // it, every MCP-submitted pain of such a run had no exit.
+    const row = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true })
+      .prepare('SELECT id FROM user_turns WHERE session_id = ? ORDER BY id DESC LIMIT 1')
+      .get('oc-embedded-no-native-id') as { id: number } | undefined;
+    expect(row?.id).toEqual(expect.any(Number));
+    expect(resolveOpenclawRunTurnCorrelation({ workspaceDir, sessionId: 'oc-embedded-no-native-id', runId: 'run-embedded-no-native-id', consume: false })).toBe(`user-turn-row:${row?.id}`);
   });
 
   it('a native id without an explicit original currentUserMessage never uses rebuilt prompt text as evidence', () => {
