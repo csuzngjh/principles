@@ -113,6 +113,24 @@ function readRunId(event: Record<string, unknown>): string | null {
   return typeof runId === 'string' && runId.length > 0 && runId !== 'unknown' ? runId : null;
 }
 
+/**
+ * When the host recorded one message event. The event's own `timestamp` is
+ * the authority; when the event carries none, the row's `created_at` stands
+ * in — epoch milliseconds in the real store (see TranscriptRow). A time that
+ * cannot be read yields null, and the backfill then stamps the turn with the
+ * recovery time instead, which places a recovered mid-session turn AFTER the
+ * turns that followed it (review finding on PR #3065).
+ */
+function readTurnTimestamp(event: Record<string, unknown>, createdAt: string | number | null): string | null {
+  if (typeof event.timestamp === 'string' && event.timestamp.length > 0) return event.timestamp;
+  if (typeof createdAt === 'string' && createdAt.length > 0) return createdAt;
+  if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return null;
+  const date = new Date(createdAt);
+  // A row time before 2000 is not a real recording time (another unit or a
+  // placeholder); falling back to null keeps the old behaviour for it.
+  return Number.isNaN(date.getTime()) || date.getUTCFullYear() < 2000 ? null : date.toISOString();
+}
+
 function decodeEvent(row: { event_json: string | null; event_zstd: Buffer | null }): Record<string, unknown> | null {
   let raw: string | null = null;
   if (typeof row.event_json === 'string' && row.event_json.length > 0) {
@@ -196,7 +214,7 @@ export function readOpenclawTranscriptTurns(input: {
           continue;
         }
         if (textBytes + text.length > maxTextBytes) break;
-        const timestamp = typeof event.timestamp === 'string' ? event.timestamp : (typeof row.created_at === 'string' ? row.created_at : null);
+        const timestamp = readTurnTimestamp(event, row.created_at);
         turns.push({
           role: row.message_role === 'user' ? 'user' : 'assistant',
           seq: row.seq,
@@ -221,8 +239,17 @@ export function readOpenclawTranscriptTurns(input: {
  * one session. No content extraction, no decoding — used by the evidence-
  * completeness classifier to detect turns that were never even skeletoned
  * (SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001 D1(b)). Returns null when the store
- * is unreadable or the query fails — the caller treats null as "probe
- * unavailable", never as zero.
+ * is unreadable, the query fails, or the store holds no row of the session at
+ * all — the caller treats null as "this store cannot answer", never as zero,
+ * and asks the next store.
+ *
+ * "No row of the session" must not read as zero (review finding on PR #3065):
+ * COUNT(*) answers 0 for a session the store has never seen, and with several
+ * agent stores the first readable one ended the probe. A session that lives
+ * in a later store then counted as 0, every local row made it look complete,
+ * and its missing turns never reached recovery. The recovery's own lookup
+ * (`readOpenclawTranscriptTurns`) stops at the first store that holds the
+ * session; the probe now follows the same rule.
  */
 export function countOpenclawTranscriptUserTurns(agentDbPath: string, sessionId: string): number | null {
   let db: Database.Database;
@@ -233,9 +260,11 @@ export function countOpenclawTranscriptUserTurns(agentDbPath: string, sessionId:
   }
   try {
     const row = db.prepare(
-      `SELECT COUNT(*) AS n FROM transcript_events WHERE session_id = ? AND message_role = 'user'`,
-    ).get(sessionId) as { n: number };
-    return row.n;
+      `SELECT COUNT(*) AS total, SUM(CASE WHEN message_role = 'user' THEN 1 ELSE 0 END) AS users
+       FROM transcript_events WHERE session_id = ?`,
+    ).get(sessionId) as { total: number; users: number | null };
+    if (row.total === 0) return null;
+    return row.users ?? 0;
   } catch {
     return null;
   } finally {

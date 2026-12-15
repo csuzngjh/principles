@@ -745,8 +745,9 @@ export async function runOpenClawWorkspaceWorkerCycle(
         // Authoritative binding first; the capture-time event row is only a
         // fallback hint for never-recovered pains.
         const binding = (await authoritativeBinding(pain.painId)) ?? pain.sessionId;
-        // D1(b) count-only probe: consent-gated, no content extraction. Probe
-        // failure degrades to null = "unknown", never zero.
+        // D1(b) count-only probe: consent-gated, no content extraction. A store
+        // that cannot answer — unreadable, or it holds no row of the session —
+        // yields null and the probe asks the next store; null never reads as zero.
         let transcriptUserTurnCount: number | null = null;
         if (binding !== null && binding !== 'cli'
           && readSourceMaterialAuthorization({ workspaceDir, hostKind: 'openclaw' }).status === 'authorized') {

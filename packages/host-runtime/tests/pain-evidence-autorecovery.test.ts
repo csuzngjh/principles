@@ -6,9 +6,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LockAcquisitionError } from '@principles/core/principle-tree-ledger';
 import {
   classifyPainEvidenceCompleteness,
   scanRecentPipelinePains,
@@ -164,6 +165,48 @@ describe('recovery attempt budget persistence', () => {
         'pain-9': { attempts: 1, lastAttemptAt: '2026-12-07T00:00:00Z', terminalReason: null, reopenPending: 'yes' },
       }));
       expect(readRecoveryAttempts(dir)).toEqual({});
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review finding on PR #3065: the ledger is one JSON file that the patrol
+  // and `pd pain recover-evidence --confirm` read-modify-replace from two
+  // processes. Without mutual exclusion a reopen request written between the
+  // patrol's read and its replace vanished with the older snapshot (37 to 39
+  // of 60 written requests lost per run, reproduced with two real processes).
+  // Every write now holds the cross-process lock for the whole read-modify-
+  // write: while another process holds it, the write waits a bounded time,
+  // then fails loud — it never writes past the lock.
+  it('never writes past a ledger lock another process holds — it waits, fails loud, and leaves the ledger as the holder wrote it', () => {
+    const dir = makeTempDir();
+    try {
+      mkdirSync(join(dir, '.state'), { recursive: true });
+      const ledger = join(dir, '.state', 'pain-evidence-recovery-attempts.json');
+      const lockPath = `${ledger}.lock`;
+      // a reopen request the CLI left behind
+      writeRecoveryAttempt(dir, 'pain-cli', { attempts: 0, lastAttemptAt: '2026-12-15T03:00:00Z', terminalReason: null, reopenPending: true });
+
+      // another process holds the ledger lock: the lock file names a live holder
+      writeFileSync(lockPath, String(process.pid));
+      const startedAt = Date.now();
+      expect(() => writeRecoveryAttempt(dir, 'pain-worker', { attempts: 1, lastAttemptAt: '2026-12-15T03:00:01Z', terminalReason: null }))
+        .toThrow(LockAcquisitionError);
+      expect(Date.now() - startedAt).toBeGreaterThan(1000);
+      // the patrol's write did not happen, and the request is exactly as the CLI left it
+      expect(readRecoveryAttempts(dir)).toEqual({
+        'pain-cli': { attempts: 0, lastAttemptAt: '2026-12-15T03:00:00Z', terminalReason: null, reopenPending: true },
+      });
+      expect(existsSync(lockPath)).toBe(true);
+
+      // the lock is gone: the same write goes through and keeps the request
+      rmSync(lockPath);
+      writeRecoveryAttempt(dir, 'pain-worker', { attempts: 1, lastAttemptAt: '2026-12-15T03:00:01Z', terminalReason: null });
+      expect(readRecoveryAttempts(dir)).toEqual({
+        'pain-cli': { attempts: 0, lastAttemptAt: '2026-12-15T03:00:00Z', terminalReason: null, reopenPending: true },
+        'pain-worker': { attempts: 1, lastAttemptAt: '2026-12-15T03:00:01Z', terminalReason: null },
+      });
+      expect(existsSync(lockPath)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

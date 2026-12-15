@@ -720,8 +720,8 @@ describe('pain evidence recovery patrol — capture-record anchor', () => {
   }
 
   /** A host transcript store inside the TEST workspace — never under the real ~/.openclaw. */
-  function makeTranscriptStore(sessionId: string, events: readonly [role: 'user' | 'assistant', text: string, timestamp: string][]): string {
-    const dbPath = path.join(workspaceDir, 'transcript.db');
+  function makeTranscriptStore(sessionId: string, events: readonly [role: 'user' | 'assistant', text: string, timestamp: string][], fileName: string = 'transcript.db'): string {
+    const dbPath = path.join(workspaceDir, fileName);
     const db = new Database(dbPath);
     db.exec(`CREATE TABLE transcript_events (
       session_id TEXT, seq INTEGER, event_json TEXT, event_zstd BLOB,
@@ -801,6 +801,41 @@ describe('pain evidence recovery patrol — capture-record anchor', () => {
     await runCycle();
     expect(cycleEvents.filter((entry) => entry.event === 'OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED').length).toBe(executedBefore);
     expect(readAttempts()[PAIN_ID]).toMatchObject({ attempts: 1, terminalReason: null });
+  });
+
+  // Review of PR #3065: the count probe stopped at the first readable store.
+  // COUNT(*) answers 0 for a session a store has never seen, so with several
+  // agent stores a session living in a later one counted as 0, the local rows
+  // looked complete, and its missing Owner turns never reached recovery.
+  it('counts the store that holds the session — a session living in a later agent store is still recovered', async () => {
+    const traj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run(SESSION, 0, 'first owner turn', '2026-12-13T07:00:00Z');
+    traj.close();
+    seedCaptureBoundPain(SESSION);
+    await seedPendingDiagnosis();
+    // the first store belongs to another agent and has never seen this session
+    makeTranscriptStore('other-agent-session', [['user', 'someone else', '2026-12-13T07:00:00Z']], 'transcript-a.db');
+    // the second store holds the session and an Owner turn the hook never captured
+    makeTranscriptStore(SESSION, [
+      ['user', 'first owner turn', '2026-12-13T07:00:00Z'],
+      ['assistant', 'first reply of the run', '2026-12-13T07:00:10Z'],
+      ['user', 'second owner turn never captured', '2026-12-13T07:58:04Z'],
+    ], 'transcript-b.db');
+
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    await runOpenClawWorkspaceWorkerCycle({
+      workspaceDir,
+      logger,
+      ownership: ownership(SERVICE_HOST_OWNED),
+      idleTurnAuditor: null,
+      emitEvent: (event, payloadJson) => { cycleEvents.push({ event, ...JSON.parse(payloadJson) as Record<string, unknown> }); },
+      openclawAgentDbs: [path.join(workspaceDir, 'transcript-a.db'), path.join(workspaceDir, 'transcript-b.db')],
+    });
+
+    expect(readUserTurns()).toEqual(['first owner turn', 'second owner turn never captured']);
+    expect(cycleEvents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ event: 'OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', painId: PAIN_ID, userTurnsInserted: 1 }),
+    ]));
   });
 
   it('goes terminal with binding_anchor_not_found — never a submit-row verdict — when the capture row holds only a sentinel session', async () => {

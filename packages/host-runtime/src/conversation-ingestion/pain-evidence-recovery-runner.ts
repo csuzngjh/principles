@@ -20,6 +20,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { RuntimeStateManager } from '@principles/core/runtime';
+import { withLock } from '@principles/core/principle-tree-ledger';
 import { readSourceMaterialAuthorization } from '../source-material-authorization.js';
 import { correlatePainSubmission, readPainCaptureBinding, backfillSessionTurns, classifyPainSessionAnchor, applyPainSessionReanchor } from './pain-evidence-backfill.js';
 import type { PainSessionAnchorDecision } from './pain-evidence-backfill.js';
@@ -158,8 +159,12 @@ function isRecoveryAttemptRecord(value: unknown): value is RecoveryAttemptRecord
     && (value.reopenPending === undefined || typeof value.reopenPending === 'boolean');
 }
 
+function recoveryAttemptsPath(workspaceDir: string): string {
+  return join(workspaceDir, '.state', RECOVERY_ATTEMPTS_FILE);
+}
+
 export function readRecoveryAttempts(workspaceDir: string): Record<string, RecoveryAttemptRecord> {
-  const path = join(workspaceDir, '.state', RECOVERY_ATTEMPTS_FILE);
+  const path = recoveryAttemptsPath(workspaceDir);
   try {
     if (!existsSync(path)) return {};
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
@@ -177,21 +182,43 @@ export function readRecoveryAttempts(workspaceDir: string): Record<string, Recov
   }
 }
 
-/** Write one pain's record exactly as given (atomic replace of the file). */
-function storeRecoveryRecord(workspaceDir: string, painId: string, record: RecoveryAttemptRecord): void {
-  const stateDir = join(workspaceDir, '.state');
-  mkdirSync(stateDir, { recursive: true });
-  const all = readRecoveryAttempts(workspaceDir);
-  all[painId] = record;
-  const targetPath = join(stateDir, RECOVERY_ATTEMPTS_FILE);
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    writeFileSync(tmpPath, `${JSON.stringify(all, null, 2)}\n`, 'utf8');
-    renameSync(tmpPath, targetPath);
-  } catch (err) {
-    try { unlinkSync(tmpPath); } catch { /* ignore cleanup error */ }
-    throw err;
-  }
+/** Bounded wait for the ledger lock. The critical section is one small file
+ *  write (milliseconds); a waiter that still cannot get in after this budget
+ *  is facing a stuck holder — it fails loud and the next patrol cycle reads
+ *  and writes again. */
+const RECOVERY_LEDGER_LOCK_OPTIONS: Parameters<typeof withLock>[2] = { maxRetries: 14, baseRetryDelayMs: 10, maxRetryDelayMs: 100 };
+
+/**
+ * One read-modify-write of the ledger, under the cross-process lock — the
+ * primitive the Principle Ledger uses for the same reason (PRI-459).
+ *
+ * The worker patrol and `pd pain recover-evidence --confirm` run in different
+ * processes and both write this file. An atomic replace only keeps ONE write
+ * whole; it does not keep two writes from losing each other. A `reopenPending`
+ * the CLI wrote between the patrol's read and its replace vanished with the
+ * patrol's older snapshot: the recovered evidence stayed behind a finished
+ * diagnosis with nothing left to re-open it, and on Windows the concurrent
+ * replace itself failed with EPERM (review finding on PR #3065; reproduced
+ * with two real processes — 37 to 39 of 60 written requests lost per run).
+ *
+ * `update` reads the current records under the lock and returns whether it
+ * changed anything; an unchanged ledger is not rewritten.
+ */
+function updateRecoveryLedger(workspaceDir: string, update: (all: Record<string, RecoveryAttemptRecord>) => boolean): void {
+  const targetPath = recoveryAttemptsPath(workspaceDir);
+  withLock(targetPath, () => {
+    const all = readRecoveryAttempts(workspaceDir);
+    if (!update(all)) return;
+    mkdirSync(join(workspaceDir, '.state'), { recursive: true });
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+      writeFileSync(tmpPath, `${JSON.stringify(all, null, 2)}\n`, 'utf8');
+      renameSync(tmpPath, targetPath);
+    } catch (err) {
+      try { unlinkSync(tmpPath); } catch { /* ignore cleanup error */ }
+      throw err;
+    }
+  }, RECOVERY_LEDGER_LOCK_OPTIONS);
 }
 
 /**
@@ -201,14 +228,17 @@ function storeRecoveryRecord(workspaceDir: string, painId: string, record: Recov
  * pain the Owner must look at has no automatic follow-up left to owe.
  */
 export function writeRecoveryAttempt(workspaceDir: string, painId: string, record: RecoveryAttemptRecord): void {
-  const prior = readRecoveryAttempts(workspaceDir)[painId];
-  const pending = record.reopenPending === true
-    || (prior?.reopenPending === true && record.terminalReason === null);
-  storeRecoveryRecord(workspaceDir, painId, {
-    attempts: record.attempts,
-    lastAttemptAt: record.lastAttemptAt,
-    terminalReason: record.terminalReason,
-    ...(pending ? { reopenPending: true } : {}),
+  updateRecoveryLedger(workspaceDir, (all) => {
+    const prior = all[painId];
+    const pending = record.reopenPending === true
+      || (prior?.reopenPending === true && record.terminalReason === null);
+    all[painId] = {
+      attempts: record.attempts,
+      lastAttemptAt: record.lastAttemptAt,
+      terminalReason: record.terminalReason,
+      ...(pending ? { reopenPending: true } : {}),
+    };
+    return true;
   });
 }
 
@@ -218,12 +248,15 @@ export function writeRecoveryAttempt(workspaceDir: string, painId: string, recor
  * keeps the pain's existing bookkeeping and adds the flag.
  */
 function requestFamilyReopen(workspaceDir: string, painId: string, nowIso: string): void {
-  const prior = readRecoveryAttempts(workspaceDir)[painId];
-  storeRecoveryRecord(workspaceDir, painId, {
-    attempts: prior?.attempts ?? 0,
-    lastAttemptAt: prior?.lastAttemptAt ?? nowIso,
-    terminalReason: prior?.terminalReason ?? null,
-    reopenPending: true,
+  updateRecoveryLedger(workspaceDir, (all) => {
+    const prior = all[painId];
+    all[painId] = {
+      attempts: prior?.attempts ?? 0,
+      lastAttemptAt: prior?.lastAttemptAt ?? nowIso,
+      terminalReason: prior?.terminalReason ?? null,
+      reopenPending: true,
+    };
+    return true;
   });
 }
 
@@ -234,10 +267,11 @@ function requestFamilyReopen(workspaceDir: string, painId: string, nowIso: strin
  * completed recovery (see `answerReopenRequest`).
  */
 function releaseFamilyReopen(workspaceDir: string, painId: string): void {
-  const prior = readRecoveryAttempts(workspaceDir)[painId];
-  if (prior === undefined || prior.reopenPending !== true) return;
-  storeRecoveryRecord(workspaceDir, painId, {
-    attempts: prior.attempts, lastAttemptAt: prior.lastAttemptAt, terminalReason: prior.terminalReason,
+  updateRecoveryLedger(workspaceDir, (all) => {
+    const prior = all[painId];
+    if (prior === undefined || prior.reopenPending !== true) return false;
+    all[painId] = { attempts: prior.attempts, lastAttemptAt: prior.lastAttemptAt, terminalReason: prior.terminalReason };
+    return true;
   });
 }
 

@@ -12,7 +12,7 @@ import { zstdCompressSync } from 'node:zlib';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readOpenclawTranscriptTurns } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
+import { readOpenclawTranscriptTurns, countOpenclawTranscriptUserTurns } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
 import type { RecoveredTranscriptTurn } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
 import { correlatePainSubmission, backfillSessionTurns, readPainCaptureBinding } from '../src/conversation-ingestion/pain-evidence-backfill.js';
 import { runPainEvidenceRecovery, classifyPainEvidenceCompleteness, readRecoveryAttempts, writeRecoveryAttempt } from '../src/conversation-ingestion/pain-evidence-recovery-runner.js';
@@ -105,6 +105,29 @@ describe('readOpenclawTranscriptTurns', () => {
       createTranscriptDb(dbPath);
       expect(readOpenclawTranscriptTurns({ agentDbPath: dbPath, sessionId: 'nope' }).status).toBe('session_not_found');
       expect(readOpenclawTranscriptTurns({ agentDbPath: join(dir, 'missing.sqlite'), sessionId: 'sess-1' }).status).toBe('db_unreadable');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review of PR #3065: COUNT(*) answers 0 for a session a store has never
+  // seen. With several agent stores the probe stopped at the first readable
+  // one, a session living in a later store counted as 0, and its missing
+  // turns never reached recovery.
+  it('counts the store that holds the session, and says "not here" for a store that has never seen it', () => {
+    const dir = makeTempDir();
+    try {
+      const withSession = makeTranscriptStoreWith(dir, [
+        ['user', 'owner turn', '2026-12-06T10:00:00Z'],
+        ['assistant', 'assistant reply', '2026-12-06T10:01:00Z'],
+        ['user', 'follow-up', '2026-12-06T10:02:00Z'],
+      ]);
+      expect(countOpenclawTranscriptUserTurns(withSession, 'sess-1')).toBe(2);
+      expect(countOpenclawTranscriptUserTurns(withSession, 'never-seen')).toBeNull();
+      // a session the store holds without a single Owner turn does count as zero
+      const assistantsOnly = makeTranscriptStoreWith(dir, [['assistant', 'reply', '2026-12-06T10:01:00Z']]);
+      expect(countOpenclawTranscriptUserTurns(assistantsOnly, 'sess-1')).toBe(0);
+      expect(countOpenclawTranscriptUserTurns(join(dir, 'missing.sqlite'), 'sess-1')).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -220,6 +243,39 @@ describe('readOpenclawTranscriptTurns', () => {
       const result = readOpenclawTranscriptTurns({ agentDbPath: store, sessionId: 'sess-1' });
       if (result.status !== 'ok') throw new Error(`store unreadable: ${result.status}`);
       expect(result.turns.map((t) => t.runId)).toEqual([null, 'run-a', null, null, null, null, null]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review of PR #3065: a message event without a `timestamp` of its own read
+  // as "no time" although the row carries one — epoch milliseconds in the
+  // real store. The backfill then stamped the recovered turn with the recovery
+  // time, and a reader that orders a session by event time presented it after
+  // the turns that followed it.
+  it('carries the row time — epoch milliseconds — of an event that has no timestamp of its own', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'agent.sqlite');
+      const db = new Database(dbPath);
+      db.exec(`CREATE TABLE transcript_events (
+        session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, message_role TEXT)`);
+      const insert = db.prepare('INSERT INTO transcript_events (session_id, seq, event_json, created_at, event_zstd, message_role) VALUES (?, ?, ?, ?, ?, ?)');
+      const epoch = Date.parse('2026-12-06T10:00:00Z');
+      // no timestamp inside the event: the row time is all there is
+      insert.run('sess-ts', 1, JSON.stringify({ type: 'message', message: { role: 'user', content: 'first turn' } }), epoch, null, 'user');
+      insert.run('sess-ts', 2, JSON.stringify({ type: 'message', message: { role: 'user', content: 'second turn' } }), epoch + 61_000, null, 'user');
+      // the event's own timestamp wins over the row time
+      insert.run('sess-ts', 3, JSON.stringify({ type: 'message', timestamp: '2026-12-06T10:05:00.000Z', message: { role: 'user', content: 'third turn' } }), epoch + 120_000, null, 'user');
+      // a row time that is no real recording time yields no time rather than a wrong one
+      insert.run('sess-ts', 4, JSON.stringify({ type: 'message', message: { role: 'user', content: 'fourth turn' } }), 0, null, 'user');
+      db.close();
+
+      const result = readOpenclawTranscriptTurns({ agentDbPath: dbPath, sessionId: 'sess-ts' });
+      if (result.status !== 'ok') throw new Error(`store unreadable: ${result.status}`);
+      expect(result.turns.map((t) => t.timestamp)).toEqual([
+        '2026-12-06T10:00:00.000Z', '2026-12-06T10:01:01.000Z', '2026-12-06T10:05:00.000Z', null,
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -404,6 +460,52 @@ describe('backfillSessionTurns', () => {
       // the local count now equals the host count — the completeness classifier converges
       const second = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-gap', turns, nowIso: '2026-12-14T01:00:00Z' });
       expect(second).toEqual(expect.objectContaining({ status: 'ok', userTurnsFilled: 0, userTurnsInserted: 0 }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review of PR #3065: with host events that carry no timestamp of their own
+  // (the row time is all there is), a recovered mid-session turn was stamped
+  // with the recovery time and a reader ordering by event time presented it
+  // after the turns that followed it: A → C → B instead of A → B → C.
+  it('inserts a mid-session turn that has no in-event timestamp at its host time, where a reader orders by event time', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const local = new Database(dbPath);
+      const insertUser = local.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)');
+      insertUser.run('sess-order', 0, 'A: the original request', '2026-12-13T07:00:00.500Z');
+      insertUser.run('sess-order', 1, 'C: a later request', '2026-12-13T07:10:00.750Z');
+      local.close();
+
+      // the host store in its real shape: INTEGER row times, no timestamp inside the events
+      const hostPath = join(dir, 'agent.sqlite');
+      const host = new Database(hostPath);
+      host.exec(`CREATE TABLE transcript_events (
+        session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT, created_at INTEGER NOT NULL, event_zstd BLOB, message_role TEXT)`);
+      const insertHost = host.prepare('INSERT INTO transcript_events (session_id, seq, event_json, created_at, event_zstd, message_role) VALUES (?, ?, ?, ?, ?, ?)');
+      const userRow = (seq: number, text: string, iso: string): void => {
+        insertHost.run('sess-order', seq, JSON.stringify({ type: 'message', message: { role: 'user', content: text } }), Date.parse(iso), null, 'user');
+      };
+      userRow(1, 'A: the original request', '2026-12-13T07:00:00.500Z');
+      userRow(2, 'B: the correction live capture missed', '2026-12-13T07:05:00.250Z');
+      userRow(3, 'C: a later request', '2026-12-13T07:10:00.750Z');
+      host.close();
+
+      const read = readOpenclawTranscriptTurns({ agentDbPath: hostPath, sessionId: 'sess-order' });
+      if (read.status !== 'ok') throw new Error(`store unreadable: ${read.status}`);
+      expect(backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-order', turns: read.turns, nowIso: '2026-12-15T03:00:00.000Z' }))
+        .toEqual(expect.objectContaining({ status: 'ok', userTurnsInserted: 1 }));
+
+      const check = new Database(dbPath, { readonly: true });
+      const byTime = check.prepare('SELECT raw_text FROM user_turns WHERE session_id = ? ORDER BY created_at ASC').all('sess-order') as { raw_text: string | null }[];
+      check.close();
+      // A → B → C, the order the Owner spoke in
+      expect(byTime.map((row) => row.raw_text)).toEqual([
+        'A: the original request', 'B: the correction live capture missed', 'C: a later request',
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
