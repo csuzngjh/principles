@@ -634,7 +634,8 @@ function ReviewCard(props: {
                     ? t('pages.review.rejected', { count: feedback.remaining })
                     : t('pages.review.deferred', { count: feedback.remaining })}
               </p>
-              <JudgmentContinuation next={nextAfterDecision} nextState={nextState} />
+              {/* Back must not reopen a finished decision from this reader's cached queue. */}
+              <JudgmentContinuation next={nextAfterDecision} nextState={nextState} replaceNext={feedback.kind !== 'defer'} />
               </div>
             ) : rejectOpen ? (
               <div data-testid="review-reject-panel">

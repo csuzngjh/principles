@@ -48,11 +48,13 @@ export function JudgmentSectionTitle({ cue, children }: { cue: keyof typeof read
   </h2>;
 }
 
-export function JudgmentContinuation({ next, nextState }: { next?: string; nextState?: { todayReviewId: string } }) {
+export function JudgmentContinuation({ next, nextState, replaceNext = false }: {
+  next?: string; nextState?: { todayReviewId: string }; replaceNext?: boolean;
+}) {
   const { t } = useTranslation();
   return <nav className="judgment-continuation" aria-label={t('pages.judgment.afterDecision')}>
     <Link to="/focus" className="reflection-link">{t('pages.judgment.stop')}</Link>
-    {next && <Link to={next} state={next === '/focus' ? { nextJudgment: true } : nextState} className="reflection-link">
+    {next && <Link to={next} replace={replaceNext} state={next === '/focus' ? { nextJudgment: true } : nextState} className="reflection-link">
       {t('pages.judgment.next')}
     </Link>}
   </nav>;

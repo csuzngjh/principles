@@ -4,10 +4,10 @@
  *
  * Every card is a route change on the same component instance. Before the fix,
  * `advance()` left `feedback` set and the next card rendered the previous
- * card's confirmation, so approve / reject / defer disappeared. This test
- * walks two cards with mocked reads (no dependency on seed mutation order) and
- * then reloads to prove the session resumes on the same card with the same
- * progress count.
+ * card's confirmation, so approve / reject / defer disappeared. Now the
+ * receipt stays until the Owner chooses to continue. Walk two cards with
+ * mocked reads; prove Back cannot reopen a decided card for another submit,
+ * and reload resumes at the right position with the same progress count.
  */
 import { test, expect, type Page } from '@playwright/test';
 
@@ -89,23 +89,50 @@ async function installMocks(page: Page): Promise<void> {
 
 test.describe('review session: two cards in a row', () => {
   test('the next card keeps approve / reject / defer, and reload stays on it', async ({ page }) => {
+    const approvalWrites: string[] = [];
+    page.on('request', request => {
+      if (request.method() === 'POST' && /\/api\/approvals\/[^/]+\/approve$/.test(new URL(request.url()).pathname)) {
+        approvalWrites.push(new URL(request.url()).pathname);
+      }
+    });
+    await page.clock.install({ time: NOW });
     await installMocks(page);
+    // Keep a known prior page so Back tests app history, not about:blank.
+    await page.goto('/#/focus');
+    await page.evaluate(() => { window.location.hash = '/review/a%3Aapr-session-first'; });
     // A saved deep link still opens the exact original prompt in place.
-    await page.goto('/#/review/a%3Aapr-session-first');
     await expect(page).toHaveURL(/#\/review\/a%3Aapr-session-first$/);
     await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:apr-session-first');
     await expect(page.getByTestId('review-approve')).toBeEnabled();
 
     await page.getByTestId('review-approve').click();
 
-    // The confirmation is transient; after it the same route must render the
-    // next card's full action area instead of an empty/stale one.
-    await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:apr-session-second', { timeout: 5000 });
+    // The receipt is the outcome. It must not disappear on a timer, or
+    // resubmit the first decision while the user is reading it.
+    const receipt = page.getByTestId('review-feedback');
+    await expect(receipt).toHaveText(/已批准。还剩 1 条。|Approved\. 1 left\./);
+    await page.clock.runFor(1_500);
+    await expect(page).toHaveURL(/#\/review\/a%3Aapr-session-first$/);
+    await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:apr-session-first');
+    await expect(receipt).toBeVisible();
+    await expect(page.getByTestId('review-approve')).toHaveCount(0);
+    expect(approvalWrites).toEqual(['/api/approvals/apr-session-first/approve']);
+
+    await page.getByRole('link', { name: /^(看下一条|Read the next one)$/ }).click();
+    // The same component must show the next card's full action area.
+    await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:apr-session-second');
     await expect(page.getByTestId('review-feedback')).toHaveCount(0);
     await expect(page.getByTestId('review-approve')).toBeVisible();
     await expect(page.getByTestId('review-reject')).toBeVisible();
     await expect(page.getByTestId('review-defer')).toBeVisible();
     await expect(page.getByTestId('review-approve')).toBeEnabled();
+
+    await page.goBack();
+    await expect(page).toHaveURL(/#\/focus$/);
+    await expect(page.getByTestId('review-card')).toHaveCount(0);
+    expect(approvalWrites).toEqual(['/api/approvals/apr-session-first/approve']);
+    await page.goForward();
+    await expect(page).toHaveURL(/#\/review\/a%3Aapr-session-second$/);
 
     // Refresh: the session resumes on the same card and the progress count
     // matches the queue the server is serving.
@@ -113,5 +140,8 @@ test.describe('review session: two cards in a row', () => {
     await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:apr-session-second');
     await expect(page.getByTestId('review-progress')).toHaveText(/第 2 条 \/ 共 2 条|2 of 2/);
     await expect(page.getByTestId('review-approve')).toBeVisible();
+    const decisions = await page.evaluate(() => JSON.parse(localStorage.getItem('pd.review.session') ?? 'null')?.decisions);
+    expect(decisions).toEqual([expect.objectContaining({ id: 'a:apr-session-first', action: 'approve' })]);
+    expect(approvalWrites).toEqual(['/api/approvals/apr-session-first/approve']);
   });
 });
