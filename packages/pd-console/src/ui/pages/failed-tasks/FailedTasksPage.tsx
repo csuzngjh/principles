@@ -25,6 +25,7 @@
  * - rc-5: `Object.hasOwn()` for untrusted object keys
  * - rc-9: every error/disabled path surfaces a reason + next action
  */
+import { BehaviorEvidenceReview } from './BehaviorEvidenceReview.js';
 import { useState, useEffect, useCallback, useRef, Fragment } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -131,6 +132,7 @@ interface StageMetricsView {
 }
 
 interface PipelineMetricsView {
+  outcomes: { pendingCandidates: number; pendingApprovals: number; runs: number; labels: number; reviewed: number; cohort: string[]; queue: string[]; lines: string[] } | null;
   windowHours: number;
   queue: {
     painQueueDepth: number;
@@ -317,6 +319,41 @@ function readStageMetrics(v: unknown): StageMetricsView | null {
  * block rejects the whole payload; optional unavailable metrics must still carry
  * their `available` flag so the UI can explain the gap.
  */
+function readOutcomes(value: unknown): PipelineMetricsView["outcomes"] {
+  if (!isObject(value) || !Array.isArray(value.decisions) || !Array.isArray(value.queue)) return null;
+  const pendingCandidates = readNumber(value, "pendingCandidates");
+  const pendingApprovals = readNumber(value, "pendingApprovals");
+  const runs = readNumber(value, "runs");
+  const labels = readNumber(value, "labels");
+  if (pendingCandidates === null || pendingApprovals === null || runs === null || labels === null) return null;
+  const reviewed = readNumber(value, "reviewedApprovals");
+  if (reviewed === null || !Array.isArray(value.cohort)) return null;
+  const cohort: string[] = [];
+  for (const row of value.cohort) {
+    if (!isObject(row) || typeof row.kind !== "string") return null;
+    const fields = ["succeeded", "total", "failed", "waiting", "retries", "measuredWaits"].map(k => readNumber(row, k));
+    if (fields.some(n => n === null || n < 0 || !Number.isSafeInteger(n))) return null;
+    const durations = ["meanWaitMs", "meanTimeToSuccessMs"].map(k => row[k] === null ? "—" : readNumber(row, k));
+    if (durations.includes(null)) return null;
+    cohort.push([row.kind, fields.join(" / "), durations.join(" / ")].join(" · "));
+  }
+  const queue: string[] = [];
+  for (const row of value.queue) {
+    if (!isObject(row) || typeof row.kind !== "string" || typeof row.status !== "string"
+      || typeof row.oldest !== "string" || typeof row.lastChange !== "string"
+      || readNumber(row, "count") === null || readNumber(row, "attempts") === null) return null;
+    queue.push([row.kind, row.status, row.count, row.attempts, row.oldest, row.lastChange].join(" · "));
+  }
+  const lines: string[] = [];
+  for (const row of value.decisions) {
+    if (!isObject(row) || typeof row.host !== "string" || typeof row.rule !== "string" || typeof row.mode !== "string" || typeof row.activation !== "string") return null;
+    const fields = ["observations", "triggered", "unknown", "delivered", "blockVerdicts", "waived", "accepted", "settled"].map(key => readNumber(row, key));
+    if (fields.includes(null)) return null;
+    lines.push([row.host, row.rule, row.activation, row.mode, fields.join(" / ")].join(" · "));
+  }
+  return { pendingCandidates, pendingApprovals, runs, labels, reviewed, cohort, queue, lines };
+}
+
 function validatePipelineMetricsData(v: unknown): PipelineMetricsView | null {
   if (!isObject(v)) return null;
   const windowHours = readNumber(v, "windowHours");
@@ -370,6 +407,7 @@ function validatePipelineMetricsData(v: unknown): PipelineMetricsView | null {
   }
 
   return {
+    outcomes: readOutcomes(v.outcomes),
     windowHours,
     queue: {
       painQueueDepth,
@@ -919,6 +957,25 @@ function PipelineMetricsCard({
         />
       </div>
 
+      <details className="mt-3 break-words text-caption">
+        <summary>{t("pages.failedTasks.outcomes.title")}</summary>
+        {metrics.outcomes === null ? unavailableLabel : <>
+          <p>{t("pages.failedTasks.outcomes.inventory")} · {[metrics.outcomes.pendingCandidates, metrics.outcomes.pendingApprovals, metrics.outcomes.runs, metrics.outcomes.labels].join(" / ")}</p>
+          <p>{t("pages.failedTasks.outcomes.reviewed")} · {metrics.outcomes.reviewed}</p>
+          {metrics.outcomes.cohort.length > 0 && <details>
+            <summary>{t("pages.failedTasks.outcomes.cohort")}</summary>
+            {metrics.outcomes.cohort.map((line, i) => <p className="break-all" key={i}>{line}</p>)}
+          </details>}
+          {metrics.outcomes.queue.length > 0 && <details>
+            <summary>{t("pages.failedTasks.outcomes.queue")}</summary>
+            {metrics.outcomes.queue.map((line, i) => <p className="break-all" key={i}>{line}</p>)}
+          </details>}
+          <p>{t("pages.failedTasks.outcomes.legend")}</p>
+          {metrics.outcomes.lines.length === 0 && <p>{t("pages.failedTasks.outcomes.empty")}</p>}
+          {metrics.outcomes.lines.map((line, i) => <p className="break-all" key={i}>{line}</p>)}
+          <p>{t("pages.failedTasks.outcomes.limit")}</p>
+        </>}
+      </details>
       <p className="text-caption text-ink-4 mt-3">
         {lineage.available
           ? `${t("pages.failedTasks.metrics.lineageRecent")}: ${lineage.count}`
@@ -1341,6 +1398,9 @@ function TaskDetailPanel({ state, taskId, onRetry, t }: TaskDetailPanelProps) {
       {/* P1-3: five facts the Owner needs to act — failed stage, error type,
           latest error, attempt usage, and whether the retry budget is spent. */}
       <FailureSummaryPanel data={data} t={t} />
+      {data.taskKind === "artificer" && data.status === "needs_human_review" &&
+        data.diagnostics?.humanReview?.reasonCode?.startsWith("owner_behavior_examples_") &&
+        <BehaviorEvidenceReview key={taskId} taskId={taskId} t={t} />}
 
       {/* Full task record (the list truncates ids and error category) */}
       <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 font-mono text-[12px]">

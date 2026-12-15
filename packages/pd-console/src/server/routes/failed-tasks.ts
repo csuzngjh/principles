@@ -37,6 +37,7 @@ import {
   sendBadRequest,
   errorMessage,
 } from '../utils/response.js';
+import { handleEvidence } from './owner-evidence.js';
 import { readBody } from '../utils/request.js';
 import { OwnerDecisionConsoleModel } from '../models/OwnerDecisionConsoleModel.js';
 
@@ -658,6 +659,15 @@ export async function handleFailedTasksRoute(
 ): Promise<void> {
   const { workspaceDir, subPath } = ctx;
   const method = req.method ?? 'GET';
+
+  const evidence = /^\/([^/]+)\/evidence$/.exec(subPath);
+  if (evidence) {
+    const taskId = decodeTaskIdSegment(evidence[1] ?? '');
+    if (!taskId.ok || !taskId.value) return sendBadRequest(res, 'Invalid task id');
+    if (!stateDbExists(workspaceDir)) return sendNotFound(res);
+    await handleEvidence(req, res, { workspaceDir, taskId: taskId.value });
+    return;
+  }
 
   // Collection: GET /api/failed-tasks
   if (subPath === '' || subPath === '/') {

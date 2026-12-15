@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase, ARTIFICER_EVIDENCE_NHR_SOURCE_RUN_ID } from '@principles/core/runtime';
+import { recordConversationIngestionConsent, saveHostToolDeclaration } from '@principles/host-runtime';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -744,6 +747,56 @@ describe('handleFailedTasksRoute', () => {
       });
       return req;
     }
+
+    it('reviews an actual scoped example pair and resumes once without approving anything', async () => {
+      const manager = new RuntimeStateManager({ workspaceDir });
+      await manager.initialize();
+      try {
+        const metadata = { channel: 'code_tool_hook' as const, timeoutMs: 300000, inputArtifactRefs: [], outputArtifactRefs: [] };
+        await manager.createTask({ taskId: 'origin', taskKind: 'scribe', status: 'succeeded', attemptCount: 1, maxAttempts: 3,
+          diagnosticJson: JSON.stringify({ sourcePainId: 'p1', pi_metadata: { ...metadata, dependencyTaskIds: [] } }) });
+        await manager.createTask({ taskId: 'waiting', taskKind: 'artificer', status: 'needs_human_review', attemptCount: 1, maxAttempts: 3,
+          diagnosticJson: createPITaskDiagnosticJson({ ...metadata, dependencyTaskIds: ['origin'], humanReviewContext: {
+            reasonCode: 'owner_behavior_examples_required', sourceRunId: ARTIFICER_EVIDENCE_NHR_SOURCE_RUN_ID,
+            revisionEpoch: 0, detail: 'missing', createdAt: new Date().toISOString(),
+          } }) });
+        const now = new Date().toISOString();
+        expect(saveHostToolDeclaration(workspaceDir, { version: 1, hostKind: 'codex', mappings: [{ rawToolName: 'Bash', canonicalKind: 'execute' }], declaredAt: now }).ok).toBe(true);
+        expect(recordConversationIngestionConsent(workspaceDir, 'codex', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'fixture-v1' }).ok).toBe(true);
+        fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+        const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+        try {
+          applyTrajectorySchemaBase(db);
+          db.prepare("INSERT INTO sessions (session_id,started_at,updated_at) VALUES ('s',?,?)").run(now, now);
+          db.prepare("INSERT INTO pain_events (session_id,source,score,canonical_pain_id,created_at,host_kind) VALUES ('s','manual',5,'p1',?,'codex')").run(now);
+          for (const command of ['git status', 'git commit']) {
+            db.prepare("INSERT INTO tool_calls (session_id,tool_name,outcome,params_json,created_at,project_dir,host_kind) VALUES ('s','Bash','success',?,?,?,'codex')")
+              .run(JSON.stringify({ command }), now, path.join(workspaceDir, 'project'));
+          }
+        } finally { db.close(); }
+        const subPath = '/waiting/evidence';
+        async function call(payload?: object) {
+          const res = createMockResponse();
+          await handleFailedTasksRoute(payload ? createMockPostRequest(subPath, JSON.stringify(payload)) : createMockRequest('GET', subPath), res, { workspaceDir, subPath });
+          return res;
+        }
+        const view = okEnvelope<{ examples: unknown[] }>(await call());
+        expect(view.examples).toHaveLength(2);
+        expect(JSON.stringify(view)).not.toContain('git commit');
+        const choice = { revision: 0, negative: 2, positives: [1], outcome: 'verify before delivery' };
+        const preview = okEnvelope<{ digest: string }>(await call({ ...choice, action: 'preview', confirm: false }));
+        const attach = { ...choice, action: 'attach', confirm: true, digest: preview.digest };
+        expect((await call({ ...attach, digest: 'changed' })).statusCode).toBe(409);
+        expect(okEnvelope(await call(attach))).toMatchObject({ status: 'attached', revision: 1 });
+        expect((await call(attach)).statusCode).toBe(409);
+        expect((await manager.getTask('waiting'))?.status).toBe('needs_human_review');
+        const resume = { action: 'resume', confirm: true, revision: 1 };
+        expect(okEnvelope(await call(resume))).toMatchObject({ status: 'resumed' });
+        expect((await call(resume)).statusCode).toBe(409);
+        expect((await manager.getTask('waiting'))?.status).toBe('pending');
+        expect(manager.connection.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({ n: 0 });
+      } finally { await manager.close(); }
+    });
 
     async function seedTask(opts: {
       taskId: string;

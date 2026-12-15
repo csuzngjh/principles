@@ -877,7 +877,11 @@ const plugin = {
             toolSemantics: OPENCLAW_TOOL_SEMANTICS,
             systemRuntime: api.runtime?.system,
           });
+          const reported = result.warnings.length;
           for (const warning of result.warnings) api.logger.warn(`[PD:agent_end] ${warning}`);
+          void result.background.then(() => {
+            for (const warning of result.warnings.slice(reported)) api.logger.warn(`[PD:agent_end] ${warning}`);
+          }).catch(() => api.logger.warn('[PD:agent_end] turn_end settlement unavailable'));
           if (result.status === 'unavailable') api.logger.warn(`[PD:agent_end] turn_end evaluation degraded: ${result.reason ?? 'unknown'}`);
         } catch (error) {
           // agent_end is observational. A pushback failure must never fail or

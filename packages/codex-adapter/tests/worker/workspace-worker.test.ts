@@ -805,12 +805,13 @@ describe('worker cycle — downstream reuse (shared executor)', () => {
     config.internalAgents.agents.artificer.runtimeProfile = 'test-artificer';
     fs.writeFileSync(path.join(ws.root, '.pd', 'config.yaml'), JSON.stringify(config));
     const db = new Database(path.join(ws.root, '.state', 'trajectory.db'));
-    db.prepare('INSERT INTO sessions (session_id,started_at,updated_at) VALUES (?,?,?)').run('pri992-session', 'now', 'now');
+    db.prepare('INSERT INTO sessions (session_id,started_at,updated_at) VALUES (?,?,?)').run('pri992-session', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
     for (const [id, command] of [[991, 'git status'], [992, 'git commit']]) {
-      db.prepare('INSERT INTO tool_calls (id,session_id,tool_name,outcome,params_json,created_at) VALUES (?,?,?,?,?,?)').run(id, 'pri992-session', 'Bash', 'success', JSON.stringify({ command }), 'now');
+      db.prepare('INSERT INTO tool_calls (id,session_id,tool_name,outcome,params_json,created_at,host_kind,project_dir) VALUES (?,?,?,?,?,?,?,?)').run(id, 'pri992-session', 'Bash', 'success', JSON.stringify({ command }), '2026-01-01T00:00:00.000Z', 'codex', ws.root);
     }
-    db.prepare('INSERT INTO pain_events (session_id,source,score,canonical_pain_id,created_at) VALUES (?,?,?,?,?)').run('pri992-session', 'manual', 5, 'pri992-pain', 'now');
+    db.prepare('INSERT INTO pain_events (session_id,source,score,canonical_pain_id,created_at,host_kind) VALUES (?,?,?,?,?,?)').run('pri992-session', 'manual', 5, 'pri992-pain', '2026-01-02T00:00:00.000Z', 'codex');
     db.close();
+    writeGrantedCodexConsent(ws.root);
     const handle = await createRuntimeStateHandle({ workspaceDir: ws.root, readonly: false });
     try {
       // SPEC-RULECODE-QUALITY-001 A1: the code channel requires a complete
