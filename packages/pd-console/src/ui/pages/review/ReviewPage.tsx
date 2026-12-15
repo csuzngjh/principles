@@ -9,11 +9,12 @@
  * the workbench already used, and "先放着" writes nothing to the server.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
 import { approveApproval, fetchOwnerDecisionView, rejectApproval, resolveOwnerDecision } from '../../api.js';
+import { JudgmentContinuation } from '../reflection/JudgmentSheet.js';
 import { loadReviewData, type ReviewLoadResult } from './review-data.js';
 import { findReviewItem, isTodayReview, reviewItemPath, splitReviewQueue, type ReviewItem } from './review-items.js';
 import {
@@ -58,7 +59,6 @@ function progressAfter(currentId: string, order: readonly string[], fromToday: b
 export function ReviewPage({ featureFlags }: ReviewPageProps) {
   const { t, i18n } = useTranslation();
   const { id: rawId } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const id = rawId ?? '';
   const fromToday = isTodayReview(useLocation().state, id);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -117,22 +117,6 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     setBusy(null);
   }, [id]);
 
-  // In-place confirmation, then the next card. 600ms only; no toast, no modal.
-  useEffect(() => {
-    if (feedback === null) return;
-    const timer = window.setTimeout(() => {
-      if (feedback.nextId !== null) {
-        navigate(reviewItemPath(findReviewItem(result?.items ?? [], feedback.nextId)), {
-          replace: true, state: fromToday ? { todayReviewId: feedback.nextId } : null,
-        });
-      } else {
-        writeLastCompletedAt();
-        navigate('/focus', { replace: true });
-      }
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [feedback, fromToday, navigate, result]);
-
   const queue = result !== null ? splitReviewQueue(result.items).ordered : [];
   const item = result !== null ? findReviewItem(result.items, id) : undefined;
   const progress = (() => {
@@ -151,6 +135,7 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     const { nextId, remaining } = progressAfter(target.id, order, fromToday, recorded);
     if (nextId === null) {
       writeReviewSession({ ...recorded.session, currentIndex: order.length });
+      writeLastCompletedAt();
     }
     commit(action, nextId, remaining);
   }
@@ -337,6 +322,8 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
       progress={progress}
       lockedReason={result.lockedReason}
       feedback={feedback}
+      nextAfterDecision={feedback?.nextId ? reviewItemPath(findReviewItem(result.items, feedback.nextId)) : undefined}
+      nextState={fromToday && feedback?.nextId ? { todayReviewId: feedback.nextId } : undefined}
       busy={busy}
       actionError={actionError}
       rejectOpen={rejectOpen}
@@ -373,6 +360,8 @@ function ReviewCard(props: {
   progress: { index: number; total: number } | null;
   lockedReason: string | null;
   feedback: Feedback | null;
+  nextAfterDecision?: string;
+  nextState?: { todayReviewId: string };
   busy: ActionKind | null;
   actionError: string | null;
   rejectOpen: boolean;
@@ -389,7 +378,7 @@ function ReviewCard(props: {
   t: (key: string, options?: Record<string, unknown>) => string;
 }) {
   const {
-    item, progress, lockedReason, feedback, busy, actionError, rejectOpen, reason,
+    item, progress, lockedReason, feedback, nextAfterDecision, nextState, busy, actionError, rejectOpen, reason,
     acknowledged, onReason, onAcknowledged, onOpenReject, onCloseReject,
     onApprove, onConfirmReject, onDefer, language, t,
   } = props;
@@ -637,6 +626,7 @@ function ReviewCard(props: {
 
           <div className="mt-6 border-t border-line pt-4" data-testid="review-actions">
             {feedback !== null ? (
+              <div>
               <p className="text-body text-ink" role="status" data-testid="review-feedback">
                 {feedback.kind === 'approve'
                   ? t('pages.review.approved', { count: feedback.remaining })
@@ -644,6 +634,8 @@ function ReviewCard(props: {
                     ? t('pages.review.rejected', { count: feedback.remaining })
                     : t('pages.review.deferred', { count: feedback.remaining })}
               </p>
+              <JudgmentContinuation next={nextAfterDecision} nextState={nextState} />
+              </div>
             ) : rejectOpen ? (
               <div data-testid="review-reject-panel">
                 <fieldset disabled={busy !== null}>

@@ -4,6 +4,12 @@ import { validateApprovalReview } from '../../src/ui/utils/approval-review.js';
 const principleId = 'e2e00000-0000-4000-8000-000000000008';
 const approvalId = 'apr-click-approve';
 const endpoint = '/api/approvals/' + approvalId;
+async function readRevisionMaterials(page: Page) {
+  const materials = page.getByTestId('judgment-material');
+  await expect(materials).toBeVisible();
+  if (await materials.getAttribute('open') === null) await materials.locator('summary').click();
+  await expect(materials).toHaveAttribute('open', '');
+}
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -96,6 +102,7 @@ test('Today preserves the displayed version and requires an explicit revision re
   await expect(confirm).toBeVisible();
   await expect(confirm).not.toBeChecked();
   await expect(adopt).toBeDisabled();
+  await readRevisionMaterials(page);
   await confirm.check();
   await expect(adopt).toBeEnabled();
   expect(writes).toEqual([]);
@@ -114,13 +121,15 @@ test('deferring an archive in Today opens the next prompt in the versioned reade
   await page.getByTestId('today-start').click();
   await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:archive-first');
   await page.getByTestId('review-defer').click();
-  await expect(page).toHaveURL(/#\/workbench\?review=approval%3Aapr-click-approve$/);
+  await page.getByRole('link', { name: '看下一条' }).click();
+  await expect(page).toHaveURL(/#\/workbench\?review=approval%3Aapr-click-approve(?:&from=reflection)?$/);
   await expect(page.getByTestId('review-approve')).toHaveCount(0);
   const adopt = page.getByTestId('approve-btn-' + principleId);
   const confirm = page.getByRole('checkbox', { name: /我已核对/ });
   await expect(confirm).toBeVisible();
   await expect(confirm).not.toBeChecked();
   await expect(adopt).toBeDisabled();
+  await readRevisionMaterials(page);
   await confirm.check();
   await expect(adopt).toBeEnabled();
   expect(writes).toEqual([]);
@@ -131,15 +140,19 @@ test('deferring an archive in Today opens the next prompt in the versioned reade
   expect(writes[0]).toMatchObject({ expectedReview: guard, intentReviewed: true, reviewedArtifactId: guard.artifactId });
   await expect(page.getByText(/这次决定尚未完成/)).toBeVisible();
   await page.getByRole('button', { name: '今天先放放', exact: true }).click();
+  await page.getByRole('link', { name: '今天到这' }).click();
   await page.getByTestId('today-continue').click();
   await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:tool-last');
   await page.getByTestId('review-defer').click();
+  await page.getByRole('link', { name: '今天到这' }).click();
   await expect(page.getByTestId('today-finished')).toContainText('先放着 3 条');
   await page.getByRole('button', { name: '回去看那 3 条' }).click();
   await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:archive-first');
   await page.getByTestId('review-defer').click();
-  await expect(page).toHaveURL(/#\/workbench\?review=approval%3Aapr-click-approve$/);
+  await page.getByRole('link', { name: '看下一条' }).click();
+  await expect(page).toHaveURL(/#\/workbench\?review=approval%3Aapr-click-approve(?:&from=reflection)?$/);
   await page.getByRole('button', { name: '今天先放放', exact: true }).click();
+  await page.getByRole('link', { name: '今天到这' }).click();
   await expect(page.getByTestId('today-finished')).toContainText('先放着 3 条');
   await page.getByRole('button', { name: '回去看那 3 条' }).click();
   await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:tool-last');
@@ -149,13 +162,15 @@ test('deferring an archive in Today opens the next prompt in the versioned reade
 test('a saved revision opens the exact reader before any decision', async ({ page, request }) => {
   const { writes, guard } = await installRevision(page, request);
   await page.goto('/#/review/a%3Aapr-click-approve');
-  await expect(page).toHaveURL(/#\/workbench\?review=approval%3Aapr-click-approve$/);
+  await expect(page).toHaveURL(/#\/workbench\?review=approval%3Aapr-click-approve(?:&from=reflection)?$/);
   await expect(page.getByTestId('review-approve')).toHaveCount(0);
+  await readRevisionMaterials(page);
   await expect(page.getByTestId('approval-comparison')).toContainText('不要直接修改。');
   const approve = page.getByTestId('approve-btn-' + principleId);
   const confirm = page.getByRole('checkbox', { name: /我已核对/ });
   await expect(confirm).not.toBeChecked();
   await expect(approve).toBeDisabled();
+  await readRevisionMaterials(page);
   await confirm.check();
   await expect(approve).toBeEnabled();
   expect(writes).toEqual([]);
@@ -190,6 +205,7 @@ test('reopening a parked prompt restores the exact quote and review without deci
   await reopen.click();
   await expect(incident).toContainText('没有问过我，不要直接改。');
   expect(writes).toEqual([]);
+  await readRevisionMaterials(page);
   await page.getByRole('checkbox', { name: /我已核对/ }).check();
   await adopt.click();
   await expect(page.getByTestId('reflection-receipt')).toBeVisible();
@@ -208,18 +224,20 @@ test('only Today carries deferral and decision counts into an unsourced approval
   const adopt = page.getByTestId('approve-btn-' + principleId);
   const later = page.getByRole('button', { name: '今天先放放', exact: true });
   await page.goto('/#/workbench?review=approval%3Aapr-click-approve');
-  await expect(adopt).toBeVisible();
+  await expect(page.getByTestId('judgment-blocked')).toContainText('暂时没有能核对的现场记录');
+  await expect(adopt).toHaveCount(0);
   await expect(later).toHaveCount(0);
 
   await page.goto('/#/focus');
   await expect(page.getByTestId('today-source-gap')).toBeVisible();
   await page.getByTestId('today-start').click();
-  const status = page.getByTestId('approval-recommendation');
-  await expect(status).toContainText('这里没有核对当时的原话');
-  await expect(status).not.toContainText(/材料齐全|建议批准/);
-  await expect(page.getByTestId('approval-comparison').getByText('不要直接修改。')).toBeVisible();
+  await expect(page.getByTestId('judgment-blocked')).toContainText('现在还不能采用');
+  await expect(adopt).toHaveCount(0);
+  await readRevisionMaterials(page);
+  await expect(page.getByTestId('approval-comparison')).toContainText('不要直接修改。');
   await expect(page.getByTestId('approval-comparison').locator('dd').filter({ hasText: '先说明后果，让我决定。' })).toBeVisible();
   await later.click();
+  await page.getByRole('link', { name: '今天到这' }).click();
   await expect(page.getByTestId('today-finished')).toContainText('先放着 1 条');
   expect(writes).toEqual([]);
   await page.getByRole('button', { name: '回去看那 1 条' }).click();
@@ -227,6 +245,9 @@ test('only Today carries deferral and decision counts into an unsourced approval
   await page.goBack();
   await expect(page.getByTestId('today-finished')).toContainText('先放着 1 条');
   await page.getByRole('button', { name: '回去看那 1 条' }).click();
+  await expect(adopt).toHaveCount(0);
+  await readRevisionMaterials(page);
+  await page.getByRole('link', { name: '去完整工作台核对或修订' }).click();
   await expect(adopt).toBeDisabled();
   await page.getByRole('checkbox', { name: /我已核对/ }).check();
   await adopt.click();
@@ -247,6 +268,8 @@ test('opening a parked card retains the recap until an actual decision', async (
   await page.getByTestId('today-start').click();
   await expect(card).toHaveAttribute('data-review-id', 'a:archive-first');
   await page.getByTestId('review-defer').click();
+  await page.getByRole('link', { name: '看下一条' }).click();
+  await readRevisionMaterials(page);
   await page.getByRole('checkbox', { name: /我已核对/ }).check();
   await page.getByTestId('approve-btn-' + principleId).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('pd.review.session'))).toContain('"action":"approve"');
@@ -254,6 +277,7 @@ test('opening a parked card retains the recap until an actual decision', async (
   await page.getByTestId('today-continue').click();
   await expect(card).toHaveAttribute('data-review-id', 'a:tool-last');
   await page.getByTestId('review-defer').click();
+  await page.getByRole('link', { name: '今天到这' }).click();
   await expect(recap).toContainText('批准 1 条 · 先放着 2 条');
 
   await reopen.click();
@@ -265,8 +289,34 @@ test('opening a parked card retains the recap until an actual decision', async (
   await expect(recap).toContainText('批准 1 条 · 先放着 2 条');
   await reopen.click();
   await page.getByTestId('review-defer').click();
+  await page.getByRole('link', { name: '看下一条' }).click();
   await expect(card).toHaveAttribute('data-review-id', 'a:tool-last');
   await page.getByTestId('review-defer').click();
+  await page.getByRole('link', { name: '今天到这' }).click();
   await expect(recap).toContainText('批准 1 条 · 先放着 2 条');
   expect(writes).toHaveLength(1);
+});
+
+test('a bookmarked rule with incomplete material stays readable and quiet at 4K and on a phone', async ({ page }) => {
+  const id = 'apr-hook-bad-trace';
+  const actions: string[] = [];
+  page.on('request', request => { if (request.method() === 'POST') actions.push(request.url()); });
+  for (const viewport of [{ width: 3840, height: 2160 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/#/workbench?review=' + encodeURIComponent('approval:' + id));
+    await expect(page.getByTestId('judgment-blocked')).toContainText('现在还不能采用');
+    await expect(page.getByTestId('reflection-proposal')).toContainText('采用方案不等于正式启用');
+    await expect(page.getByTestId('owner-work-item')).toHaveCount(0);
+    await expect(page.getByTestId('focus-pain-notice')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '采用', exact: true })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
+    await page.getByTestId('judgment-material').locator('summary').press('Enter');
+    await page.getByRole('link', { name: '去完整工作台核对或修订' }).click();
+    await expect(page.locator('[data-item-key="approval:apr-hook-bad-trace"]')).toBeAttached();
+    expect(await page.getByTestId('owner-work-item').count()).toBeGreaterThanOrEqual(6);
+    await expect(page.getByTestId('owner-work-reading')).toBeVisible();
+    await page.goBack();
+    await expect(page.getByTestId('judgment-blocked')).toBeVisible();
+  }
+  expect(actions).toEqual([]);
 });

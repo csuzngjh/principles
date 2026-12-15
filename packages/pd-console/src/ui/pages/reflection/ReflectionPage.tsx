@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { fetchApprovalsGrouped, fetchEvidenceChain, fetchGovernanceExperience, fetchAssistantTurn, fetchPainPerceptionConfig } from '../../api.js';
@@ -8,6 +8,8 @@ import { isObject } from '../../utils/validators/primitives.js';
 import { readReviewSession, isSessionForToday } from '../review/review-session.js';
 import { ApprovalSubjectReading } from '../focus/ApprovalSubjectReading.js';
 import { readReflectionReview, reflectionReviewMatches, reflectionReviewTarget } from '../focus/reflection-review.js';
+import { fullMaterialsPath, JudgmentContinuation, JudgmentSheet } from './JudgmentSheet.js';
+import { approvalRouteId } from '../review/review-items.js';
 import { readReflectionMaterial } from './reflection-material.js';
 import { noReflectionReason, reflectionChoices, sourceKey, reflectionActions, ownerReady } from './reflection-source.js';
 
@@ -87,7 +89,7 @@ function Reply({ row }: { row: EvidenceChainRecordData }) {
   </div>;
 }
 
-const QUOTE_LENGTH = 200;
+const QUOTE_LENGTH = 160;
 function Excerpt({ text }: { text: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -108,11 +110,12 @@ function Incident({ row }: { row: EvidenceChainRecordData }) {
   const time = Number.isNaN(date.getTime()) ? null : date.toLocaleString(i18n.language, {
     year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
   });
-  return <section className="reflection-incident" data-testid="reflection-incident">
-    <div className="text-body text-ink-3">{t('pages.ingestionStatus.host.' + row.hostKind)}
+  return <section className="reflection-incident judgment-panel" data-testid="reflection-incident">
+    <h2>{t('pages.judgment.incident')}</h2>
+    <div className="mt-2 text-caption text-ink-3">{t('pages.ingestionStatus.host.' + row.hostKind)}
       {time && <> · <time dateTime={date.toISOString()}>{time}</time></>}
     </div>
-    <h2 className="mt-6 mb-3 text-body font-medium text-gov">{t(correction.ownerManual ? 'pages.reflection.you' : 'pages.reflection.record')}</h2>
+    <p className="mt-3 mb-1 text-caption text-ink-3">{t(correction.ownerManual ? 'pages.reflection.you' : 'pages.reflection.record')}</p>
     <Excerpt text={correction.text} />
     {correction.sessionId && correction.referencesAssistantTurnId !== undefined && (
       <details className="mt-3 text-body leading-relaxed" onToggle={event => setOpen(event.currentTarget.open)}>
@@ -182,11 +185,8 @@ export function ReflectionPage() {
   const [retry, setRetry] = useState(0);
   const [resolved, setResolved] = useState(false);
   const [deferred, setDeferred] = useState(false);
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { heading.current?.focus(); }, [location.key]);
   const deciding = location.pathname === '/workbench';
   const done = resolved || deferred;
-  const returnToItem = deciding && !done;
   useEffect(() => {
     let current = true;
     setReading(null);
@@ -194,14 +194,25 @@ export function ReflectionPage() {
       () => { if (current) setReading({ kind: 'unavailable' }); });
     return () => { current = false; };
   }, [location, retry]);
-  const item = readReflectionReview(location.search, location.state)?.approvalId;
-  return <article className="reflection-sheet" data-testid="reflection-sheet">
-    <header className="flex flex-wrap items-center justify-between gap-4">
-      <h1 ref={heading} tabIndex={-1} className="reflection-heading focus:outline-none">{t(resolved ? 'pages.reflection.outcome' : deciding ? 'pages.reflection.decide' : 'pages.reflection.heading')}</h1>
-      <Link className="reflection-link" to={returnToItem ? '/reflection' : '/focus'} state={returnToItem ? { item } : undefined}>
-        {t(returnToItem ? 'pages.reflection.back' : 'pages.today.heading')}
-      </Link>
-    </header>
+  const selectedApproval = readReflectionReview(location.search, location.state)?.approvalId;
+  const session = readReviewSession();
+  const remainingInSession = isSessionForToday(session) && session.queueIds.some(key =>
+    key !== approvalRouteId(selectedApproval ?? '') && !session.skippedIds.includes(key)
+    && !session.decisions.some(record => record.id === key));
+  const pendingNext = remainingInSession || (reading?.kind === 'ready' && reading.next !== undefined
+    && (!isSessionForToday(session) || !session.skippedIds.includes(approvalRouteId(reading.next))));
+  return <JudgmentSheet label={t(done ? 'pages.judgment.receiptTitle' : deciding ? 'pages.judgment.title' : 'pages.reflection.heading')}
+    footer={done ? <JudgmentContinuation next={pendingNext ? '/focus' : undefined} />
+      : !deciding && reading && 'previous' in reading ? <>
+        <Link to={fullMaterialsPath()} data-testid="reflection-workbench" className="reflection-link">{t('pages.reflection.workbench')}</Link>
+        <nav className="ml-auto flex gap-5">
+          {reading.previous && <Link className="reflection-link" to="/reflection" state={{ item: reading.previous }}>{t('pages.reflection.previous')}</Link>}
+          {reading.next && <Link className="reflection-link" to="/reflection" state={{ item: reading.next }}>{t('pages.reflection.next')}</Link>}
+        </nav>
+      </> : reading?.kind !== 'ready' || !reading.canDecide
+        ? <Link to={fullMaterialsPath(selectedApproval ? 'approval:' + selectedApproval : undefined)}
+            data-testid="reflection-workbench" className="reflection-link">{t('pages.judgment.materials')}</Link>
+        : undefined}>
     {!reading ? <p role="status">{t('common.loading')}</p>
       : reading.kind === 'ready' ? <ReflectionReading reading={reading} onResolved={() => setResolved(true)} onDeferred={() => setDeferred(true)} />
       : <section data-testid={'reflection-' + reading.kind} className="py-9">
@@ -211,13 +222,5 @@ export function ReflectionPage() {
           </button>}
           {reading.kind === 'changed' && <Link className="reflection-link" to="/reflection">{t('pages.reflection.entry')}</Link>}
         </section>}
-    <footer className="flex flex-wrap items-center gap-5 border-t border-line pt-3">
-      <Link to="/workbench" data-testid="reflection-workbench" className="reflection-link">{t('pages.reflection.workbench')}</Link>
-      {done && <Link className="reflection-link ml-auto" to="/reflection">{t('pages.reflection.another')}</Link>}
-      {!deciding && reading && 'previous' in reading && <nav className="ml-auto flex gap-5">
-        {reading.previous && <Link className="reflection-link" to="/reflection" state={{ item: reading.previous }}>{t('pages.reflection.previous')}</Link>}
-        {reading.next && <Link className="reflection-link" to="/reflection" state={{ item: reading.next }}>{t('pages.reflection.next')}</Link>}
-      </nav>}
-    </footer>
-  </article>;
+  </JudgmentSheet>;
 }

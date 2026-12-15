@@ -72,7 +72,8 @@ describe('Today reads one moment without taking over the queue', () => {
   it('starts on the oldest current card, not the latest reflection, with no session or assistant read', async () => {
     await renderToday();
     await screen.findByText('Original words first');
-    expect(screen.getByText('Proposal first')).toBeTruthy();
+    expect(screen.queryByText('Proposal first')).toBeNull();
+    expect(screen.queryByTestId('today-reflection')).toBeNull();
     expect(screen.queryByText('Original words last')).toBeNull();
     expect(api.fetchApprovalReview.mock.calls).toEqual([['first']]);
     expect(api.fetchApprovalsGrouped).toHaveBeenCalledTimes(1);
@@ -269,6 +270,7 @@ describe('No false empty state', () => {
     fireEvent.click(screen.getByText('pages.reflection.later'));
     await screen.findByTestId('reflection-held');
     expect(screen.getByText('pages.today.heading').closest('a')?.getAttribute('href')).toBe('/focus');
-    expect(screen.getByText('pages.reflection.another').closest('a')?.getAttribute('href')).toBe('/reflection');
+    expect(screen.getByText('pages.judgment.stop').closest('a')?.getAttribute('href')).toBe('/focus');
+    expect(screen.queryByText('pages.judgment.next')).toBeNull();
   });
 });

@@ -130,3 +130,96 @@ details[open] > summary.reflection-link::before { content: '−'; }
   .reflection-sheet .text-\[12px\] { font-size: var(--text-caption); }
   .reflection-sheet :is(button, .reflection-link, .reflection-primary) { min-height: 2.75em; }
 }
+
+/* One reading measure on phone, a balanced evidence/decision spread on PC.
+   No fixed action rail: a long story expands on demand, not over the choices. */
+.judgment-sheet {
+  padding-block: clamp(1.25rem, 6svh, 6.75rem);
+  row-gap: clamp(.9rem, 2.8vh, 2.5rem);
+}
+.judgment-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block-end: clamp(.6rem, 1.6vh, 1.5rem);
+  border-bottom: 1px solid var(--color-line);
+}
+.judgment-kicker,
+.judgment-panel h2 {
+  color: var(--color-gov);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  line-height: 1.45;
+}
+.judgment-kicker { margin-block-end: .375rem; }
+.judgment-head h1:focus { outline: none; }
+.judgment-sheet .judgment-panel {
+  min-width: 0;
+  padding-block-start: .35rem;
+  font-size: var(--text-body);
+  line-height: 1.65;
+}
+.judgment-sheet .judgment-panel.reflection-incident {
+  border: 0;
+}
+.judgment-lead, .judgment-sheet .reflection-quote {
+  margin-block-start: .35rem;
+  font-size: var(--text-reading);
+  line-height: 1.55;
+  color: var(--color-ink);
+  text-wrap: pretty;
+}
+.judgment-sheet .judgment-proposal {
+  padding-inline: clamp(.9rem, 2vw, 1.75rem);
+  padding-block: clamp(.9rem, 2vh, 1.75rem);
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  border-radius: .6rem;
+}
+.judgment-gap {
+  margin-block-start: .65rem;
+  padding-inline-start: .65rem;
+  border-inline-start: 2px solid var(--color-amber);
+  color: var(--color-ink-2);
+}
+.judgment-check {
+  display: flex;
+  gap: .55rem;
+  align-items: start;
+  margin-bottom: .65rem;
+}
+.judgment-check input { margin-block-start: .25rem; }
+.judgment-actions button[data-reflection-choice] {
+  background: transparent;
+  border: 1px solid var(--color-line);
+  border-radius: .375rem;
+  color: var(--color-ink);
+  padding-inline: 1em;
+}
+.judgment-actions button[data-reflection-choice]:disabled { opacity: .6; }
+.judgment-material {
+  border-top: 1px solid var(--color-line);
+  padding-block-start: .375rem;
+  color: var(--color-ink-2);
+}
+.judgment-material h3 { margin-block-end: .25rem; font-weight: 600; }
+.judgment-foot, .judgment-continuation { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; }
+.judgment-foot { border-block-start: 1px solid var(--color-line); }
+@media (min-width: 64rem) {
+  .judgment-sheet:has(> .judgment-panel.reflection-incident) {
+    width: min(100%, 100rem);
+    display: grid;
+    grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr);
+    column-gap: clamp(2.75rem, 5vw, 7rem);
+  }
+  .judgment-sheet > :is(header, footer) { grid-column: 1 / -1; }
+  .judgment-sheet:has(> .judgment-panel.reflection-incident) > :is(.judgment-actions, .judgment-material) { grid-column: 2; }
+  .judgment-sheet > .judgment-panel.reflection-incident { align-self: start; }
+}
+@media (max-width: 39rem) {
+  .judgment-sheet { gap: .875rem; padding-inline: .95rem; }
+  .judgment-sheet .reflection-quote { font-size: 1.2rem; }
+  .judgment-sheet .judgment-lead { font-size: 1.15rem; }
+  .judgment-sheet .judgment-head .reflection-link { font-size: .875rem; }
+}
