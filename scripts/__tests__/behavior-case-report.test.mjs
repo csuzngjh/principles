@@ -93,6 +93,20 @@ it('requires a separate verified control, a distinct result and an immediate cor
   expect(buildBehaviorCase(input).review).toBe('INCONCLUSIVE');
 });
 
+it.each([
+  ['source', 2],
+  ['context', 2],
+  ['action', 2],
+  ['outcome', 2],
+  ['action', 0],
+  ['outcome', 1],
+  ['source', 3],
+])('rejects negative control reusing %s from row %i', (field, sourceIndex) => {
+  const input = fixture();
+  input.rows[4][field] = input.rows[sourceIndex][field];
+  expect(buildBehaviorCase(input).review).toBe('INCONCLUSIVE');
+});
+
 it('reports later recurrence separately and never overlooks bypass during a retry', () => {
   const input = fixture();
   input.rows.push(opportunity(12, { first: 'deviation', shouldIntervene: true }));

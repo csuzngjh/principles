@@ -248,4 +248,56 @@ describe('scanPolicyRefinementTriggers', () => {
       expect(result.enqueued).toEqual([]);
     } finally { await handle.close(); }
   });
+
+  it('enqueues a new refinement revision when Owner rejects a challenger candidate, then dedupes until new feedback arrives', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    configure(workspace);
+    await seedPolicy(workspace.connection, {
+      ruleId: 'rule-scan-reject',
+      action: 'code_tool_hook_live_activate',
+      enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
+      rewriteContent: (content) => ({ ...content, ruleLineageId: 'lineage-scan-reject' }),
+    });
+    for (const targetId of ['session-r1', 'session-r2']) {
+      workspace.ledger.addLabel({
+        ruleLineageId: 'lineage-scan-reject', targetKind: 'session', targetId,
+        label: 'false_positive', actorKind: 'owner', ownerId: 'owner-test', note: 'too broad',
+      }, new Date());
+    }
+    const handle = await createRuntimeStateHandle({ workspaceDir: workspace.gov, readonly: false });
+    try {
+      const first = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(first.enqueued).toHaveLength(1);
+      const db = workspace.connection.getDb();
+      db.prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = ?").run(first.enqueued[0]);
+      const deduped = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(deduped.enqueued).toEqual([]);
+      expect(deduped.suppressed[0]?.reason).toBe('refinement_revision_already_attempted');
+
+      // Seed a deactivated challenger activation and an Owner rejection decision for the same lineage.
+      const challenger = await seedPolicy(workspace.connection, {
+        ruleId: 'rule-scan-reject-v2',
+        action: 'code_tool_hook_challenger_activate',
+        enforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 },
+        rewriteContent: (content) => ({ ...content, ruleLineageId: 'lineage-scan-reject' }),
+      });
+      const rejectedAt = new Date().toISOString();
+      db.prepare('UPDATE activations SET deactivated_at = ? WHERE activation_id = ?').run(rejectedAt, challenger.activationId);
+      db.prepare(`INSERT INTO activation_decisions (
+        decision_id, subject_kind, activation_id, artifact_id, artifact_digest, decision,
+        principal_kind, owner_id, authentication_method, credential_id,
+        reason_code, note, decided_at
+      ) VALUES (?, 'activation', ?, ?, 'digest-challenger', 'reject_after_shadow', 'configured_owner', 'owner-test', 'console_token', 'cred-test', 'too_noisy', 'narrow scope to production writes', ?)`)
+        .run('dec-reject-1', challenger.activationId, challenger.artifactId, rejectedAt);
+
+      const afterReject = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(afterReject.enqueued).toHaveLength(1);
+      expect(afterReject.enqueued[0]).not.toBe(first.enqueued[0]);
+      db.prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = ?").run(afterReject.enqueued[0]);
+      const dedupedAgain = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(dedupedAgain.enqueued).toEqual([]);
+      expect(dedupedAgain.suppressed[0]?.reason).toBe('refinement_revision_already_attempted');
+    } finally { await handle.close(); }
+  });
 });

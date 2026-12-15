@@ -19,6 +19,7 @@ import {
 import { loadActivePolicies } from './rule-policy-active.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import { readPolicyAppealsInWindow } from './rule-policy-appeals.js';
+import { readOwnerRejectionReasons } from './rule-policy-refiner-evidence.js';
 
 export interface PolicyRefinementScanResult {
   readonly scanned: number;
@@ -122,10 +123,12 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
       if (!decision.refine) continue;
       // A calendar tick is not new evidence. A terminal failure remains stopped until
       // a changed binding or reviewed evidence can justify another bounded attempt.
+      const rejections = readOwnerRejectionReasons(connection, active.ruleLineageId);
       const revision = JSON.stringify([
         active.artifactId, strictness, binding, decision.reasons,
         [...new Set(labels.map(label => JSON.stringify([label.targetKind, label.targetId, label.label])))].sort(),
         [...new Set(appeals.map(appeal => JSON.stringify([appeal.hostKind, appeal.projectWorkspacePath, appeal.hostSessionId, appeal.appealedAt])))].sort(),
+        rejections,
       ]);
       const taskId = `${prefix}${createHash('sha256').update(revision).digest('hex').slice(0, 24)}`;
       const created = await stateManager.withWriteTransaction(async () => {

@@ -147,4 +147,58 @@ describe('readPolicyShadowSummary', () => {
     expect(summary).toMatchObject({ observed: 0, applicableJudgments: 0, matched: 0, neutralControl: 0, triggerRate: 0, unknownRate: 0 });
     expect(summary.unavailableReason).toBeUndefined();
   });
+
+  it('does not let retention pruning of a prior shadow activation block a restored shadow activation in the same session', () => {
+    const connection = seedActivation(workspaceDir);
+    const db = connection.getDb();
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    const nowMs = Date.now();
+    const oldActivatedAt = new Date(nowMs - 20 * 86400000).toISOString();
+    const oldDecisionAt = new Date(nowMs - 19 * 86400000);
+    const oldDeactivatedAt = new Date(nowMs - 18 * 86400000).toISOString();
+    const restoredActivatedAt = new Date(nowMs - 600000).toISOString();
+    const newDecisionAt = new Date(nowMs - 300000);
+    const brokenBumpAt = new Date(nowMs - 120000);
+    const readAt = new Date(nowMs).toISOString();
+
+    db.prepare('UPDATE activations SET activated_at = ?, deactivated_at = ? WHERE activation_id = ?')
+      .run(oldActivatedAt, oldDeactivatedAt, ACTIVATION_ID);
+    ledger.recordApplicable({
+      ruleId: RULE_ID, ruleLineageId: 'lineage-policy-eval', artifactId: ARTIFACT_ID,
+      activationId: ACTIVATION_ID, mode: 'shadow', hostKind: 'openclaw',
+      projectWorkspacePath: workspaceDir, hostSessionId: 'reused-session', toolCallId: 'old-call-1',
+      exprResult: 'true', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: {}, advisoryDelivered: false,
+    }, oldDecisionAt);
+    const restoredId = 'act-policy-summary-restored';
+    db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
+      VALUES (?, 'idem-policy-summary-restored', ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-policy-eval', ?, NULL)`)
+      .run(restoredId, ARTIFACT_ID, restoredActivatedAt);
+    // Exercise the real retention purge on the prior activation's decision row while the session counter remains.
+    expect(ledger.purgeDecisionsOlderThan(new Date(nowMs - 10 * 86400000))).toBe(1);
+
+    ledger.recordApplicable({
+      ruleId: RULE_ID, ruleLineageId: 'lineage-policy-eval', artifactId: ARTIFACT_ID,
+      activationId: restoredId, mode: 'shadow', hostKind: 'openclaw',
+      projectWorkspacePath: workspaceDir, hostSessionId: 'reused-session', toolCallId: 'new-call-1',
+      exprResult: 'false', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: ['policy_conclusion:not_triggered'] }, facts: {}, advisoryDelivered: false,
+    }, newDecisionAt);
+    connection.close();
+
+    const summary = readPolicyShadowSummary({ workspaceDir, activationId: restoredId, now: readAt });
+    expect(summary).toMatchObject({ observed: 1, applicableJudgments: 1, matched: 0, neutralControl: 1 });
+    expect(summary.unavailableReason).toBeUndefined();
+
+    // If the restored activation itself gains a counter-only bump without a decision row, still fail closed.
+    const conn2 = new SqliteConnection({ workspaceDir, readonly: false });
+    new SqliteDecisionLedgerStore(conn2).bumpApplicable(
+      { ruleId: RULE_ID, mode: 'shadow', hostSessionId: 'reused-session' },
+      brokenBumpAt,
+    );
+    conn2.close();
+    const broken = readPolicyShadowSummary({ workspaceDir, activationId: restoredId, now: readAt });
+    expect(broken.observed).toBeNull();
+    expect(broken.unavailableReason).toBe('policy_shadow_aggregate_only');
+  });
 });

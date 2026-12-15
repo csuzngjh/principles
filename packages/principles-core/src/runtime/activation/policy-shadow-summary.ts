@@ -46,15 +46,42 @@ export function readPolicyShadowSummary(input: {
     const since = new Date(activation.activated_at).toISOString();
     const now = new Date(input.now ?? Date.now()).toISOString();
     const until = typeof activation.deactivated_at === 'string' ? new Date(activation.deactivated_at).toISOString() : null;
-    // Any missing per-event history (including retention loss) precludes exact reconstruction.
+    const upper = until !== null && until < now ? until : now;
+    const hasPriorShadowActivation = db.prepare(`
+      SELECT 1 FROM activations
+      WHERE artifact_id = ? AND activation_id <> ?
+        AND action = 'code_tool_hook_shadow_activate' AND activated_at < ?
+      LIMIT 1
+    `).get(activation.artifact_id, input.activationId, since) !== undefined;
+    // Any missing per-event history in this activation precludes exact reconstruction,
+    // while retention pruning of a prior shadow activation must not block a fresh one.
     const gap = db.prepare(`
       SELECT 1 FROM policy_session_counters c
       WHERE c.rule_id = ? AND c.mode = 'shadow' AND c.last_at >= ? AND c.first_at <= ?
-        AND c.applicable_count > (
-          SELECT COUNT(*) FROM policy_decisions d WHERE d.rule_id = c.rule_id
-            AND d.mode = c.mode AND d.host_session_id = c.host_session_id
+        AND (
+          (
+            (c.first_at >= ? OR ? = 0)
+            AND c.applicable_count > (
+              SELECT COUNT(*) FROM policy_decisions d WHERE d.rule_id = c.rule_id
+                AND d.mode = c.mode AND d.host_session_id = c.host_session_id
+                AND (c.first_at < ? OR d.decided_at >= ?)
+            )
+          )
+          OR (
+            c.first_at < ? AND ? = 1 AND c.last_at <= ?
+            AND NOT EXISTS (
+              SELECT 1 FROM policy_decisions d WHERE d.activation_id = ? AND d.artifact_id = ?
+                AND d.rule_id = c.rule_id AND d.mode = c.mode AND d.host_session_id = c.host_session_id
+                AND d.decided_at = c.last_at
+            )
+          )
         ) LIMIT 1
-    `).get(ruleId, since, now);
+    `).get(
+      ruleId, since, upper,
+      since, hasPriorShadowActivation ? 1 : 0, since, since,
+      since, hasPriorShadowActivation ? 1 : 0, upper,
+      input.activationId, activation.artifact_id,
+    );
     if (gap !== undefined) return unavailable('policy_shadow_aggregate_only');
     const row: unknown = db.prepare(`
       SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE expr_result = 'true') AS matched,

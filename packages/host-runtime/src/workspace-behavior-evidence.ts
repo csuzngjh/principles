@@ -49,9 +49,12 @@ function evidenceScope(db: Database.Database, workspaceDir: string, painId: stri
   if (authorization.status !== 'authorized') throw createOwnerEvidenceScopeError('evidence_source_error', authorization.reason);
   // User-level PD stores receive many projects. Resolve only from the Pain's
   // own pre-cutoff host/session, never from the governance workspace path.
+  // Ignore unscoped NULL-project backfill rows (e.g. verified outcome ingestion)
+  // so they do not poison a session with a single proven project_dir; selected
+  // rows and context queries still enforce project_dir = scope.project.
   const projects: unknown[] = db.prepare(`
     SELECT DISTINCT project_dir FROM tool_calls WHERE host_kind = ? AND session_id = ?
-    AND julianday(created_at) <= julianday(?) LIMIT 2
+    AND project_dir IS NOT NULL AND julianday(created_at) <= julianday(?) LIMIT 2
   `).all(pain.host_kind, pain.session_id, pain.created_at);
   const [project] = projects;
   if (projects.length !== 1 || !record(project) || typeof project.project_dir !== 'string' || !path.isAbsolute(project.project_dir)) {

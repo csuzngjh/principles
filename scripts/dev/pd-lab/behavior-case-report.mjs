@@ -109,12 +109,16 @@ export function buildBehaviorCase(input) {
     && pair.some(row => row.object !== correction.object)
     && ['source', 'context', 'action'].every(key => unique([correction, ...pair].map(row => row[key])) === 3)
     && unique([correction, ...pair].map(row => row.outcome)) === 3;
-  const baseline = b0.some(row => row.deviation && row.pains.length && ref(row.event) && ref(row.outcome) && row.action !== row.outcome
+  const baselineRows = b0.filter(row => row.deviation && row.pains.length && ref(row.event) && ref(row.outcome) && row.action !== row.outcome
     && [correction, ...pair].every(other => !other || ['source', 'action', 'outcome'].every(key => other[key] !== row[key])));
+  const baseline = baselineRows.length > 0;
+  const controlEvidenceKeys = ['source', 'context', 'action', 'outcome'];
   const supported = baseline && independent && correction.corrected === true && !unknownEligibility
     && pair.every(row => row.proactive && row.verified && row.shouldIntervene === false)
     && controls.some(row => row.applicable === false && row.intervention === 'none' && row.verified
-      && row.deviation === false && row.immediate === false && row.action !== row.outcome)
+      && row.deviation === false && row.immediate === false && row.action !== row.outcome
+      && [correction, ...pair].every(other => !other || controlEvidenceKeys.every(key => other[key] !== row[key]))
+      && baselineRows.some(base => controlEvidenceKeys.every(key => base[key] !== row[key])))
     && allControls.every(row => row.intervention !== 'unknown' && !row.attempted)
     && !during.some(row => row.result === 'bypassed');
   const failed = harmed || during.some(row => row.result === 'bypassed')

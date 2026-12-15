@@ -123,6 +123,19 @@ describe('PRI-992 real trajectory evidence port', () => {
     expect(() => port.assemble(selection)).toThrow(/consent/);
     expect(() => listWorkspaceBehaviorExamples(root, 'original-pain')).toThrow(/consent/);
   });
+  it('ignores unscoped NULL-project backfill rows when resolving session project scope while still rejecting selection of NULL rows', async () => {
+    const root = setup();
+    const db = new Database(path.join(root, '.state', 'trajectory.db'));
+    db.prepare('INSERT INTO tool_calls (id,session_id,tool_name,outcome,params_json,created_at,host_kind,project_dir) VALUES (?,?,?,?,?,?,?,?)')
+      .run(5, 's1', 'Bash', 'success', JSON.stringify({ command: 'echo backfill' }), '2026-01-01T00:00:01.000Z', 'codex', null);
+    db.close();
+    const examples = listWorkspaceBehaviorExamples(root, 'original-pain');
+    expect(examples.map((row) => row.id)).toEqual([1, 3, 2]);
+    const port = createWorkspaceBehaviorEvidencePort(root, semantics);
+    const pack = await port.assemble(selection);
+    expect(validateBehaviorExamplePack(pack).valid).toBe(true);
+    expect(() => port.assemble({ ...selection, positiveToolCallIds: [5] })).toThrow('tool_scope_or_cutoff_mismatch');
+  });
   it('uses explicit labels, historical prefix and real Codex semantics without inferring labels from success', async () => {
     const root = setup(); const pack = await createWorkspaceBehaviorEvidencePort(root, semantics).assemble(selection);
     expect(validateBehaviorExamplePack(pack).valid).toBe(true);
