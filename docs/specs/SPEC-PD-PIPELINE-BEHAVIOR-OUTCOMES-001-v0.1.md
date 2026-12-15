@@ -288,7 +288,7 @@
 
 ## 6. 首轮工程实施与验收记录
 
-**2026-12-15，基线 `16bd8bfb5`。** 包含 #3065 后续修复。Owner 已确认 §5.3 首项。首发在本次生效期内持续累计，Challenger 按试验窗和预算统计，只剩聚合记录时标明不可精算。审批主体、普通阈值、受控例外与保留期限均不变。其余真实试点决策待定。
+**2026-12-15，基线 `16bd8bfb5`。** 包含 #3065 后续修复。Owner 已确认 §5.3 首项。首发在本次生效期内持续累计，Challenger 按试验窗和预算统计，只剩聚合记录时标明不可精算。审批主体、普通阈值、受控例外与保留期限均不变。本轮交付为工程开发、合成验收和草稿 PR。真实宿主试点另行授权。
 
 ### 6.1 工程验收范围
 
@@ -298,7 +298,7 @@
 |---|---|---|
 | S0-A | 合成通过 | `behavior-case-report.test.mjs` 按事件归并 Pain，保留不适用、首次合格、未知、无 Pain 和安全停止。输入是复核记录，不能自行判断原始材料完整性 |
 | S0-B | 回归通过 | `pain-evidence-recovery`、`pain-evidence-autorecovery`、`pain-recover-evidence`、`runtime-activation` 覆盖恢复与审批入口。未对真实历史记录补写 |
-| S0-C | 部分通过 | `GET /api/pipeline-health` 的 `outcomes` 分开输出当前积压、窗口内任务和运行、产物来源、判决与标签。缺历史分母、独立事件或费用时无法计算全量转化率和成本 |
+| S0-C | 部分通过 | `GET /api/pipeline-health` 的 `outcomes` 分开输出当前积压、窗口内任务和运行、产物来源、判决与标签。按任务创建时间分组列出成功、失败、重试、等待和成功耗时，缺少计费依据时调用量和成本为未知。缺历史分母、独立事件或费用时无法计算全量转化率和成本 |
 | S1-A | 通过 | `production-rulehost-gate*.test.ts`、`rule-host-writer.test.ts` 覆盖损坏和超限隔离、Live 优先、截断前同目标冲突。超过 32 项只报告部分覆盖，仍需减少在效项 |
 | S1-B/C | 通过 | 重投一百次仍为 19/19/0，增加真实中性调用才到 20/19/1。首发含第八天，试验最多七天或前 50 次。旧汇总与明细有缺口时拒绝精算，保留清理造成的缺失同样处理 |
 | S1-D/E | 部分通过 | `sqlite-decision-ledger-store.test.ts`、`policy-shadow-summary.test.ts`、Console 跨读模型及晋级路由、CLI Shadow 测试。计数失败回滚，同一物理身份冲突可见。未做跨进程强杀穷举。相同宿主、项目、会话、规则、模式及物理 ID 跨期复用仍会报冲突，不能补造第二个样本 |
@@ -307,10 +307,10 @@
 | S2-D | 通过 | `turn-end-policy.test.ts` 验证同回合去重、每日五次、无结算、异步失败和超时。OpenClaw 在后台完成后再次读告警。写账失败见现有执行健康标记。接收、成功结算和宿主行为分别计量 |
 | S3-A | 历史复核未执行 | D02 两项缺标注走补证，另两项缺事实须先验证能力，一项无法表达保留人工处理。未重新读取这五项或擅改状态 |
 | S3-B/D | 工程通过 | `internalization-consumer-cycle-artificer-evidence`、`workspace-behavior-evidence`、`owner-evidence-recovery`、`runtime-internalization-evidence`、`failed-tasks.test.ts`。Console 仅对等待行为样例的任务显示入口，最多列出同项目、宿主、会话且截至 Pain 的 12 个候选。预览、校验摘要、绑定、恢复分步执行。暂缓只放弃本次选择。手机和桌面浏览器测试模拟接口，服务端单独用 SQLite 验证 |
-| S3-C | 分段通过 | `c2-live-runner-chain` 验证 code_tool_hook 真实调度与模拟阶段输出，`mvp-core-loop-journeys` 验证修订、缺审拒绝和待审批。尚无同一自然案例从头到尾自动形成并被批准的证据 |
+| S3-C | 分段通过 | `c2-live-runner-chain` 验证 code_tool_hook 真实调度与模拟阶段输出，`mvp-core-loop-journeys` 验证修订、缺审拒绝和待审批。`rulehost-pipeline-runner.test.ts` 从合成的 Pain 关联任务经模拟模型、真实产物落库和审批处理器进入生产门，核对同一产物 Shadow 命中且放行。尚无同一自然案例从头到尾自动形成并被批准的证据 |
 | S4-A/B/C | 真实验收受阻 | 生成来源、审批摘要、正常 Shadow、持续时间及同一规则身份须在授权环境逐一匹配。手工样本不能补足这些条件 |
 | S4-D/E | 沙箱通过，原生受阻 | `production-rulehost-gate-rule-policy.test.ts` 的 paired synthetic host 用真实生产门及本地文件验证无规则写入、Live 拒绝且文件不存在、声明后可写、停用后可写。测试程序按判决执行写入。声明不证明跑过验证，不能证明原生拒绝或主动遵守 |
-| S5-A/B | 部分通过 | `policy-refinement-scan`、`internalization-consumer-policy-automation`、`policy-metrics`。同修订失败后不按日重投，重复及冲突标注不扩充独立样本。修订取决于产物、绑定、严格度、触发原因和反馈。原三项未重试，依赖级探测和同名凭据轮换尚无自动恢复证明 |
+| S5-A/B | 部分通过 | `policy-refinement-scan`、`internalization-consumer-policy-automation`、`policy-metrics`。同修订失败后不按日重投，重复及冲突标注不扩充独立样本。修订取决于产物、绑定、严格度、触发原因和反馈。运行时不可用时暂停，绑定变化后只放行一次单尝试任务探测。输入错误隔离到产物。原三项未重试，同名凭据轮换需人工恢复 |
 | S5-C/D | 机制通过，效果未测 | `policy-challenger`、`rule-policy-challenger-governance`。同物理调用配对，列已复核、冲突、误拦保留和正确拦截缺失。缺有效标签显示未知。拒绝、批准替换、回退均走既有治理，达到预算不会自动批准。无独立效果与延迟比较 |
 | S6-A/B/C | 部分通过 | Console「失败任务」中的规则与行为证据及已有执行健康视图。按生效编号和宿主展示判决、未知、工具提醒送达、回合提醒接收和成功结算。无法从判决单独推断原生副作用，也不从 ready 推断有任务 |
 | S6-D | 合成通过，真实未执行 | §6.3 提供可重算样例。真实个案 INCONCLUSIVE，正式实验 NOT_RUN |

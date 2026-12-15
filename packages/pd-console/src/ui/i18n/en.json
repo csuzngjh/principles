@@ -3390,6 +3390,8 @@
       "noRuns": "No run records for this task.",
       "outcomes": {
         "title": "Policy and behavior evidence",
+        "reviewed": "Attributed approval decisions in window (model calls and costs unknown)",
+        "cohort": "Tasks created in window · succeeded / total / failed / awaiting review / retries / measured waits · mean wait / mean time to success (ms)",
         "inventory": "Pending candidates / approvals now · runs / labels in window",
         "queue": "Stage · status · tasks · attempts · oldest creation · last update",
         "legend": "Host · rule · activation · mode · decisions / triggered / unknown / tool reminders delivered / block verdicts / waived / pushbacks accepted / pushbacks completed",

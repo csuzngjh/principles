@@ -134,6 +134,8 @@ describe('handlePipelineHealthRoute', () => {
     await handlePipelineHealthRoute(createMockRequest('GET', '/api/pipeline-health?window=6'), res, { workspaceDir });
     expect(body<unknown>(res)).toMatchObject({ outcomes: {
       queue: expect.arrayContaining([expect.objectContaining({ kind: 'diagnostician', status: 'retry_wait', count: 1, attempts: 1 })]),
+      cohort: expect.arrayContaining([expect.objectContaining({ kind: 'diagnostician', total: 2, succeeded: 0, successRate: 0, measuredWaits: 0, meanWaitMs: null })]),
+      modelCalls: null, modelCost: null, reviewedApprovals: 0,
       decisions: [], hostOutcome: 'INCONCLUSIVE', labels: 0,
     } });
     expect(res.statusCode).toBe(200);

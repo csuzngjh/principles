@@ -13,6 +13,12 @@ function key(value: unknown) {
   return value;
 }
 
+function elapsed(value: unknown) {
+  if (value === null) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error('invalid_duration');
+  return Math.round(value);
+}
+
 /** Derived at read time. Task inventory and event windows have different units. */
 export function readPipelineOutcomes(connection: SqliteConnection, since: string, until: string) {
   const db = connection.getDb();
@@ -26,6 +32,33 @@ export function readPipelineOutcomes(connection: SqliteConnection, since: string
       if (!record(row)) throw new Error('invalid_task_row');
       return { kind: key(row.task_kind), status: key(row.status), count: count(row.n), attempts: count(row.attempts),
         oldest: key(row.oldest), lastChange: key(row.last_change) };
+    });
+    // Fixed creation cohort. Do not divide unrelated stage totals, retries or
+    // backlog across different windows. Pending tasks stay in the denominator.
+    const cohort = db.prepare(`
+      WITH first_runs AS (
+        SELECT task_id, MIN(started_at) AS first_run FROM runs WHERE started_at <= ? GROUP BY task_id
+      )
+      SELECT t.task_kind, COUNT(*) AS total,
+        COUNT(*) FILTER (WHERE t.status='succeeded') AS successes,
+        COUNT(*) FILTER (WHERE t.status='failed') AS failures,
+        COUNT(*) FILTER (WHERE t.status='needs_human_review') AS waiting,
+        SUM(MAX(0,t.attempt_count-1)) AS retries,
+        COUNT(*) FILTER (WHERE r.first_run >= t.created_at) AS measured,
+        AVG(CASE WHEN r.first_run >= t.created_at THEN
+          (julianday(r.first_run)-julianday(t.created_at))*86400000 END) AS wait_ms,
+        AVG(CASE WHEN t.status='succeeded' AND t.updated_at >= t.created_at THEN
+          (julianday(t.updated_at)-julianday(t.created_at))*86400000 END) AS completion_ms
+      FROM tasks t LEFT JOIN first_runs r ON t.task_id=r.task_id
+      WHERE t.created_at BETWEEN ? AND ? AND t.updated_at <= ?
+      GROUP BY t.task_kind ORDER BY t.task_kind
+    `).all(until, since, until, until).map((row: unknown) => {
+      if (!record(row)) throw new Error('invalid_cohort');
+      const total = count(row.total);
+      const succeeded = count(row.successes);
+      return { kind: key(row.task_kind), total, succeeded, failed: count(row.failures), waiting: count(row.waiting),
+        successRate: succeeded / total, retries: count(row.retries), measuredWaits: count(row.measured),
+        meanWaitMs: elapsed(row.wait_ms), meanTimeToSuccessMs: elapsed(row.completion_ms) };
     });
     const artifacts = db.prepare(`
       SELECT p.artifact_kind, p.validation_status, t.task_kind, COUNT(*) AS n
@@ -69,12 +102,14 @@ export function readPipelineOutcomes(connection: SqliteConnection, since: string
     const inventory: unknown = db.prepare(`
       SELECT (SELECT COUNT(*) FROM principle_candidates WHERE status='pending') AS candidates,
         (SELECT COUNT(*) FROM approvals WHERE status='pending') AS approvals,
+        (SELECT COUNT(*) FROM approvals WHERE decided_at BETWEEN ? AND ? AND decided_by IS NOT NULL) AS reviewed,
         (SELECT COUNT(*) FROM runs WHERE started_at BETWEEN ? AND ?) AS runs,
         (SELECT COUNT(*) FROM policy_labels WHERE created_at BETWEEN ? AND ?) AS labels
-    `).get(since, until, since, until);
+    `).get(since, until, since, until, since, until);
     if (!record(inventory)) throw new Error('invalid_pipeline_inventory');
     return {
-      since, until, queue, artifacts, decisions, pendingCandidates: count(inventory.candidates),
+      since, until, queue, cohort, artifacts, decisions, reviewedApprovals: count(inventory.reviewed),
+      modelCalls: null, modelCost: null, costUnavailableReason: 'run_records_do_not_identify_billable_requests', pendingCandidates: count(inventory.candidates),
       pendingApprovals: count(inventory.approvals), runs: count(inventory.runs), labels: count(inventory.labels),
       hostOutcome: 'INCONCLUSIVE', reason: 'independent_task_and_host_receipts_required',
     };

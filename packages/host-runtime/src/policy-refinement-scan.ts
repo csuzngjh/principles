@@ -1,4 +1,5 @@
 /** RulePolicy refinement trigger scan: derives queue work from the decision ledger; never activates output. */
+// Refiner retries are scoped to the resolved model binding.
 import { createHash } from 'node:crypto';
 import {
   SqliteConnection,
@@ -25,6 +26,51 @@ export interface PolicyRefinementScanResult {
   readonly suppressed: readonly { readonly ruleLineageId: string; readonly reason: string }[];
 }
 
+// Derive the hold from the last classified failure in the task ledger. An
+// Owner retry on the same task updates that record; no second health store.
+function dependencyHold(manager: RuntimeStateManager, prefix: string, artifact: string): string | null | 1 {
+  const db = manager.connection.getDb();
+  const row: unknown = db.prepare(`
+    WITH history AS (
+      SELECT t.status, t.task_id, t.updated_at, t.rowid AS seq,
+        COALESCE((SELECT error_category FROM runs WHERE task_id=t.task_id
+          ORDER BY started_at DESC, rowid DESC LIMIT 1),
+          CASE WHEN json_valid(t.diagnostic_json) THEN json_extract(t.diagnostic_json,'$.terminal_failure.errorCategory') END,
+          t.last_error) AS category
+      FROM tasks t WHERE t.task_kind='policy_refiner'
+    )
+    SELECT status, task_id, EXISTS (
+      SELECT 1 FROM tasks p WHERE p.task_kind='policy_refiner' AND p.task_id GLOB ?
+        AND (p.rowid > history.seq OR p.status IN ('pending','leased','retry_wait'))
+    ) AS probe_exists FROM history
+    WHERE status='succeeded' OR (status='failed' AND category IN ('runtime_unavailable','provider_auth'))
+    ORDER BY updated_at DESC, seq DESC LIMIT 1
+  `).get(prefix + '*');
+  // Each workspace has a single configured Refiner binding. After repair,
+  // use one ordinary task with one attempt as the probe, never a second paid call.
+  let probe = false;
+  if (row !== undefined) {
+    if (!row || typeof row !== 'object' || !Object.hasOwn(row, 'status') || !Object.hasOwn(row, 'task_id')) {
+      throw new Error('invalid_refiner_dependency_state');
+    }
+    const id: unknown = Reflect.get(row, 'task_id');
+    if (typeof id !== 'string') throw new Error('invalid_refiner_task_id');
+    if (Reflect.get(row, 'status') === 'failed') {
+      if (id.startsWith(prefix)) return 'refiner_runtime_repair_required';
+      if (Reflect.get(row, 'probe_exists') === 1) return 'refiner_repair_probe_pending_or_failed';
+      probe = true;
+    }
+  }
+  const invalid = db.prepare(`
+    SELECT 1 FROM tasks t WHERE task_kind='policy_refiner' AND input_ref=? AND status='failed'
+      AND task_id GLOB ? AND COALESCE((SELECT error_category FROM runs WHERE task_id=t.task_id
+        ORDER BY started_at DESC, rowid DESC LIMIT 1),
+        CASE WHEN json_valid(diagnostic_json) THEN json_extract(diagnostic_json,'$.terminal_failure.errorCategory') END,
+        last_error)='input_invalid' LIMIT 1
+  `).get(artifact, prefix + '*');
+  return invalid ? 'refiner_input_repair_required' : probe ? 1 : null;
+}
+
 /** Scan active live policies and enqueue one pending refiner task per triggered lineage. */
 export async function scanPolicyRefinementTriggers(workspaceDir: string, stateManager: RuntimeStateManager): Promise<PolicyRefinementScanResult> {
   const connection = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
@@ -38,8 +84,13 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
       ignoreAgentEnabled: true, getEnvVar: name => process.env[name],
     });
     // Configuration identity is non-secret. Never persist credential values or provider messages.
-    const binding = isRuntimeConfigError(runtime) ? [runtime.reason]
-      : [runtime.runtimeProfileId, runtime.provider, runtime.model, runtime.baseUrl, runtime.apiKeyEnv];
+    if (isRuntimeConfigError(runtime)) {
+      return { scanned: activePolicies.length, enqueued: [], suppressed: activePolicies.map(active => ({
+        ruleLineageId: active.ruleLineageId, reason: 'refiner_runtime_' + runtime.reason,
+      })) };
+    }
+    const binding = [runtime.runtimeProfileId, runtime.provider, runtime.model, runtime.baseUrl, runtime.apiKeyEnv];
+    const prefix = 'policy-refiner-' + createHash('sha256').update(JSON.stringify(binding)).digest('hex').slice(0, 20) + '-';
     const now = new Date();
     const since = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
     const existing = await stateManager.listTasks({ taskKind: 'policy_refiner', statuses: ['pending', 'leased', 'retry_wait'], limit: 1000 });
@@ -76,8 +127,10 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
         [...new Set(labels.map(label => JSON.stringify([label.targetKind, label.targetId, label.label])))].sort(),
         [...new Set(appeals.map(appeal => JSON.stringify([appeal.hostKind, appeal.projectWorkspacePath, appeal.hostSessionId, appeal.appealedAt])))].sort(),
       ]);
-      const taskId = `policy-refiner-${createHash('sha256').update(revision).digest('hex').slice(0, 24)}`;
+      const taskId = `${prefix}${createHash('sha256').update(revision).digest('hex').slice(0, 24)}`;
       const created = await stateManager.withWriteTransaction(async () => {
+        const hold = dependencyHold(stateManager, prefix, active.artifactId);
+        if (typeof hold === 'string') return hold;
         if (await stateManager.getTask(taskId) !== null) return false;
         const inflight = await stateManager.listTasks({ taskKind: 'policy_refiner', statuses: ['pending', 'leased', 'retry_wait'], limit: 1000 });
         if (inflight.some(task => task.inputRef === active.artifactId)) return false;
@@ -87,7 +140,7 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
           inputRef: active.artifactId,
           status: 'pending',
           attemptCount: 0,
-          maxAttempts: 3,
+          maxAttempts: hold === 1 ? 1 : 3,
           diagnosticJson: createPITaskDiagnosticJson({
             dependencyTaskIds: [],
             channel: 'code_tool_hook',
@@ -98,6 +151,10 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
         });
         return true;
       });
+      if (typeof created === 'string') {
+        suppressed.push({ ruleLineageId: active.ruleLineageId, reason: created });
+        continue;
+      }
       if (!created) {
         suppressed.push({ ruleLineageId: active.ruleLineageId, reason: 'refinement_revision_already_attempted' });
         continue;

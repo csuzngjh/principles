@@ -1,15 +1,25 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { createRuntimeStateHandle, hydratePITaskRecord } from '@principles/core/runtime';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getDefaultPdConfig, createRuntimeStateHandle, hydratePITaskRecord } from '@principles/core/runtime';
 import { scanPolicyRefinementTriggers } from '../src/policy-refinement-scan.js';
 import { createWorkspace, removeWorkspace, seedPolicy, type Workspace } from './helpers/rule-policy-gate-fixture.js';
 
 const workspaces: Workspace[] = [];
-afterEach(() => { for (const workspace of workspaces.splice(0)) removeWorkspace(workspace); });
+function configure(workspace: Workspace, model = 'model-a') {
+  const config = getDefaultPdConfig();
+  config.runtimeProfiles['fixture'] = { type: 'pi-ai', provider: 'openai', model, apiKeyEnv: 'PD_REFINER_TEST_KEY' };
+  config.internalAgents.defaultRuntime = 'fixture';
+  vi.stubEnv('PD_REFINER_TEST_KEY', 'fixture-key');
+  fs.writeFileSync(path.join(workspace.gov, '.pd', 'config.yaml'), JSON.stringify(config));
+}
+afterEach(() => { vi.unstubAllEnvs(); for (const workspace of workspaces.splice(0)) removeWorkspace(workspace); });
 
 describe('scanPolicyRefinementTriggers', () => {
   it('enqueues one executable refiner task for a live policy over the false-positive threshold, then dedupes', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);
+    configure(workspace);
     await seedPolicy(workspace.connection, {
       ruleId: 'rule-scan',
       action: 'code_tool_hook_live_activate',
@@ -24,6 +34,11 @@ describe('scanPolicyRefinementTriggers', () => {
     }
     const handle = await createRuntimeStateHandle({ workspaceDir: workspace.gov, readonly: false });
     try {
+      vi.stubEnv('PD_REFINER_TEST_KEY', '');
+      const unavailable = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(unavailable.enqueued).toEqual([]);
+      expect(unavailable.suppressed[0]?.reason).toMatch(/^refiner_runtime_/);
+      configure(workspace);
       const first = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
       expect(first.scanned).toBe(1);
       expect(first.enqueued).toHaveLength(1);
@@ -46,15 +61,31 @@ describe('scanPolicyRefinementTriggers', () => {
         ruleLineageId: 'lineage-scan', targetKind: 'session', targetId: 'session-c',
         label: 'missed', actorKind: 'owner', ownerId: 'owner-test',
       }, new Date());
+      const db = workspace.connection.getDb();
+      const terminal = db.prepare("UPDATE tasks SET last_error=? WHERE task_id=?");
+      for (const [failure, reason] of [['runtime_unavailable', 'refiner_runtime_repair_required'], ['input_invalid', 'refiner_input_repair_required']]) {
+        terminal.run(failure, first.enqueued[0]);
+        const paused = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+        expect(paused.enqueued).toEqual([]);
+        expect(paused.suppressed[0]?.reason).toBe(reason);
+      }
+      terminal.run('timeout', first.enqueued[0]);
       const revised = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
       expect(revised.enqueued).toHaveLength(1);
       expect(revised.enqueued).not.toEqual(first.enqueued);
+      db.prepare("UPDATE tasks SET status='failed', last_error='runtime_unavailable' WHERE task_id=?").run(revised.enqueued[0]);
+      configure(workspace, 'model-b');
+      const probe = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(probe.enqueued).toHaveLength(1);
+      expect((await handle.stateManager.getTask(probe.enqueued[0] ?? ''))?.maxAttempts).toBe(1);
+      expect((await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager)).enqueued).toEqual([]);
     } finally { await handle.close(); }
   });
 
   it('uses the complete live window and a session-deduped trigger numerator even when newer shadow rows exceed 1000', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);
+    configure(workspace);
     const seeded = await seedPolicy(workspace.connection, {
       ruleId: 'rule-scan-window',
       action: 'code_tool_hook_live_activate',
@@ -106,6 +137,7 @@ describe('scanPolicyRefinementTriggers', () => {
   it('uses the complete label window even when more than 1000 newer non-triggering labels exist', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);
+    configure(workspace);
     await seedPolicy(workspace.connection, {
       ruleId: 'rule-scan-label-window',
       action: 'code_tool_hook_live_activate',
@@ -134,6 +166,7 @@ describe('scanPolicyRefinementTriggers', () => {
   it('does not count a previous version\'s same-lineage decisions toward the current ruleId trigger rate', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);
+    configure(workspace);
     const seeded = await seedPolicy(workspace.connection, {
       ruleId: 'rule-scan-v2',
       action: 'code_tool_hook_live_activate',
@@ -174,6 +207,7 @@ describe('scanPolicyRefinementTriggers', () => {
   it('suppresses refinement while a challenger activation exists for the same lineage', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);
+    configure(workspace);
     await seedPolicy(workspace.connection, {
       ruleId: 'rule-live', action: 'code_tool_hook_live_activate',
       enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
@@ -201,6 +235,7 @@ describe('scanPolicyRefinementTriggers', () => {
   it('does not enqueue for shadow-only policies or below-threshold live policies', async () => {
     const workspace = createWorkspace();
     workspaces.push(workspace);
+    configure(workspace);
     await seedPolicy(workspace.connection, {
       ruleId: 'rule-shadow', action: 'code_tool_hook_shadow_activate',
       enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },

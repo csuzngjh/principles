@@ -132,7 +132,7 @@ interface StageMetricsView {
 }
 
 interface PipelineMetricsView {
-  outcomes: { pendingCandidates: number; pendingApprovals: number; runs: number; labels: number; queue: string[]; lines: string[] } | null;
+  outcomes: { pendingCandidates: number; pendingApprovals: number; runs: number; labels: number; reviewed: number; cohort: string[]; queue: string[]; lines: string[] } | null;
   windowHours: number;
   queue: {
     painQueueDepth: number;
@@ -326,6 +326,17 @@ function readOutcomes(value: unknown): PipelineMetricsView["outcomes"] {
   const runs = readNumber(value, "runs");
   const labels = readNumber(value, "labels");
   if (pendingCandidates === null || pendingApprovals === null || runs === null || labels === null) return null;
+  const reviewed = readNumber(value, "reviewedApprovals");
+  if (reviewed === null || !Array.isArray(value.cohort)) return null;
+  const cohort: string[] = [];
+  for (const row of value.cohort) {
+    if (!isObject(row) || typeof row.kind !== "string") return null;
+    const fields = ["succeeded", "total", "failed", "waiting", "retries", "measuredWaits"].map(k => readNumber(row, k));
+    if (fields.some(n => n === null || n < 0 || !Number.isSafeInteger(n))) return null;
+    const durations = ["meanWaitMs", "meanTimeToSuccessMs"].map(k => row[k] === null ? "—" : readNumber(row, k));
+    if (durations.includes(null)) return null;
+    cohort.push([row.kind, fields.join(" / "), durations.join(" / ")].join(" · "));
+  }
   const queue: string[] = [];
   for (const row of value.queue) {
     if (!isObject(row) || typeof row.kind !== "string" || typeof row.status !== "string"
@@ -340,7 +351,7 @@ function readOutcomes(value: unknown): PipelineMetricsView["outcomes"] {
     if (fields.includes(null)) return null;
     lines.push([row.host, row.rule, row.activation, row.mode, fields.join(" / ")].join(" · "));
   }
-  return { pendingCandidates, pendingApprovals, runs, labels, queue, lines };
+  return { pendingCandidates, pendingApprovals, runs, labels, reviewed, cohort, queue, lines };
 }
 
 function validatePipelineMetricsData(v: unknown): PipelineMetricsView | null {
@@ -950,6 +961,11 @@ function PipelineMetricsCard({
         <summary>{t("pages.failedTasks.outcomes.title")}</summary>
         {metrics.outcomes === null ? unavailableLabel : <>
           <p>{t("pages.failedTasks.outcomes.inventory")} · {[metrics.outcomes.pendingCandidates, metrics.outcomes.pendingApprovals, metrics.outcomes.runs, metrics.outcomes.labels].join(" / ")}</p>
+          <p>{t("pages.failedTasks.outcomes.reviewed")} · {metrics.outcomes.reviewed}</p>
+          {metrics.outcomes.cohort.length > 0 && <details>
+            <summary>{t("pages.failedTasks.outcomes.cohort")}</summary>
+            {metrics.outcomes.cohort.map((line, i) => <p className="break-all" key={i}>{line}</p>)}
+          </details>}
           {metrics.outcomes.queue.length > 0 && <details>
             <summary>{t("pages.failedTasks.outcomes.queue")}</summary>
             {metrics.outcomes.queue.map((line, i) => <p className="break-all" key={i}>{line}</p>)}
