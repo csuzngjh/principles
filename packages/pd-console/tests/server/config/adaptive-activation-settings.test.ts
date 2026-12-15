@@ -554,8 +554,8 @@ describe('AdaptiveActivationConsoleModel', () => {
     const result = updateAdaptiveActivationSettings(workspace, { enabled: true });
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error).toBe('adaptive_activation_not_configured');
-      expect(result.statusCode).toBe(400);
+      expect(result.error).toBe('conflict');
+      expect(result.statusCode).toBe(409);
     }
   });
 

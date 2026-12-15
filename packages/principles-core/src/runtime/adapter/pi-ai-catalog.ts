@@ -153,6 +153,17 @@ export const CLASSIFIER_DEFAULT_API_KEY_ENV: Readonly<Record<string, string>> = 
   'vercel-ai-gateway': 'AI_GATEWAY_API_KEY',
 };
 
+/**
+ * PRI-1066 exact-key normalization: host-supplied model ids reach PD as
+ * arbitrary strings (hooks, configs, wrappers). Trim + case-fold is a
+ * DETERMINISTIC exact-key normalization, not a fuzzy match — it only makes
+ * `GLM-5.3-Flash ` and `glm-5.3-flash` resolve to the SAME catalog entry,
+ * never to a different model. Provider ids are normalized the same way.
+ */
+function normalizeCatalogKey(value: string): string {
+  return value.trim().toLowerCase();
+}
+
 /** Default credential env-var name for a provider with classifier models. */
 export function classifierDefaultApiKeyEnv(provider: string): string | undefined {
   const key = normalizeCatalogKey(provider);
@@ -235,17 +246,6 @@ export function listClassifierModels(): ClassifierModelProjection[] {
   }
   classifierModelsMemo = projected;
   return classifierModelsMemo;
-}
-
-/**
- * PRI-1066 exact-key normalization: host-supplied model ids reach PD as
- * arbitrary strings (hooks, configs, wrappers). Trim + case-fold is a
- * DETERMINISTIC exact-key normalization, not a fuzzy match — it only makes
- * `GLM-5.3-Flash ` and `glm-5.3-flash` resolve to the SAME catalog entry,
- * never to a different model. Provider ids are normalized the same way.
- */
-function normalizeCatalogKey(value: string): string {
-  return value.trim().toLowerCase();
 }
 
 /** Look up one borrowed decision model by provider + exact catalog model id. */
