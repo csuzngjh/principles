@@ -186,6 +186,19 @@ describe('step 2: write targets', () => {
     const facts: ExprFacts = { 'action.targets': { unknown: true, reason: 'targets_limit_exceeded' } };
     expect(run({ policy, facts })).toMatchObject({ conclusion: 'unknown', reason: 'trigger_unknown' });
   });
+
+  it('a large write inside the input cap still triggers — big actions must not escape enforcement', () => {
+    // PR #3079 review regression: a targets x prefixes scan charged to the AST step
+    // budget degraded this exact shape to `unknown` (41 targets x 5 prefixes costs 205
+    // against a 200-step budget), so the largest writes — the riskiest ones — silently
+    // escaped every rule whose trigger scans the target list.
+    const prefixes = ['src/', 'docs/', 'scripts/', 'packages/', 'test/'];
+    const policy = makePolicy({ trigger: { anyUnder: { fact: 'action.targets' }, prefixes } });
+    const targets = ['src/x.ts', ...Array.from({ length: 40 }, (_, i) => `misc/file${i}.md`)];
+    const input = makeInput({ targetPaths: targets });
+    const facts: ExprFacts = { 'action.targets': targets };
+    expect(run({ policy, input, facts })).toMatchObject({ conclusion: 'block', exprResult: 'true' });
+  });
 });
 
 // ─── Step 3: trigger ──────────────────────────────────────────────────────────

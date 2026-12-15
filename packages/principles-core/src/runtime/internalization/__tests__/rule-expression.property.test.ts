@@ -440,24 +440,34 @@ describe('Rule_Expression: two open questions from the 12.1 notes', () => {
     expect(evaluate(accept({ anyUnder: { fact: 'action.targets' }, prefixes: ['src/'] }), slots(['src/a.ts'])).result).toBe('true');
   });
 
-  it('anyUnder target x prefix scan is charged to the step budget and oversized scans degrade to unknown', () => {
-    const expr = accept({ anyUnder: { fact: 'action.targets' }, prefixes: Array.from({ length: 50 }, (_, i) => `dir${i}`) });
-    const small = evaluate(expr, slots(['zzz/a']));
-    expect(small.result).toBe('false');
-    expect(small.steps).toBe(52); // boolean node + fact operand + 1 target x 50 prefixes
+  it('in-cap large scans evaluate decisively — a big action must never silently un-enforce a rule', () => {
+    // PR #3079 review regression: charging targets x prefixes to the AST step budget
+    // degraded legitimate large actions (41 targets x 5 prefixes) to `unknown`, which
+    // silently un-enforces every rule whose trigger or scope check scans the target list.
+    // The scan cost is bounded by construction — at most maxPathList targets x maxList
+    // prefixes — so it needs no budget charge.
+    const fivePrefixes = accept({ anyUnder: { fact: 'action.targets' }, prefixes: Array.from({ length: 5 }, (_, i) => `dir${i}`) });
+    const medium = Array.from({ length: 41 }, (_, i) => `zzz/file${i}`);
+    const mediumOut = evaluate(fivePrefixes, slots(medium));
+    expect(mediumOut.result).toBe('false');
+    expect(mediumOut.trace.notes).not.toContain('step_budget_exceeded');
 
-    const bounded = evaluate(expr, slots(['zzz/a', 'zzz/b']));
-    expect(bounded.result).toBe('false');
-    expect(bounded.steps).toBe(102);
-    expect(bounded.trace.notes).not.toContain('step_budget_exceeded');
-
-    const targets = Array.from({ length: 100_000 }, (_, i) => `zzz/file${i}`);
+    // Worst case the input contract admits: maxPathList targets x maxList prefixes, with a hit.
+    const worst = Array.from({ length: EXPRESSION_LIMITS.maxPathList - 1 }, (_, i) => `zzz/file${i}`);
+    const maxPrefixes = accept({ anyUnder: { fact: 'action.targets' }, prefixes: Array.from({ length: EXPRESSION_LIMITS.maxList }, (_, i) => `dir${i}`) });
     const started = performance.now();
-    const large = evaluate(expr, slots(targets));
+    const hit = evaluate(maxPrefixes, slots([...worst, 'dir0/x']));
     const elapsed = performance.now() - started;
-    expect(large.result).toBe('unknown');
-    expect(large.steps).toBeLessThanOrEqual(200);
-    expect(large.trace.notes).toContain('step_budget_exceeded');
+    expect(hit.result).toBe('true');
+    expect(hit.trace.notes).not.toContain('step_budget_exceeded');
     expect(elapsed).toBeLessThan(5000);
+  });
+
+  it('a pathlist fact longer than maxPathList degrades to unknown at fact coercion, not mid-scan', () => {
+    const over = Array.from({ length: EXPRESSION_LIMITS.maxPathList + 1 }, (_, i) => `zzz/file${i}`);
+    const expr = accept({ anyUnder: { fact: 'action.targets' }, prefixes: ['zzz'] });
+    const out = evaluate(expr, slots(over));
+    expect(out.result).toBe('unknown');
+    expect(out.trace.unknownFacts.map((fact) => [fact.id, fact.reason])).toEqual([['action.targets', 'targets_limit_exceeded']]);
   });
 });

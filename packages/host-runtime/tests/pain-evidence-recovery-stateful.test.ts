@@ -525,6 +525,8 @@ class RecoverEvidenceCommand extends StatefulCommand {
       return row != null && liveLease(row.status, row.leaseExpiresAt ?? null);
     });
     const beforeAuditEntries = countAuditEntries(r.workspaceDir);
+    const payloadHealedBefore = m.payloadHealed;
+    const reopenWasOwed = readRecoveryAttempts(r.workspaceDir)[PAIN_ID]?.reopenPending === true;
     const outcome = await runPainEvidenceRecovery({
       workspaceDir: r.workspaceDir,
       painId: PAIN_ID,
@@ -544,10 +546,23 @@ class RecoverEvidenceCommand extends StatefulCommand {
       m.evidenceRecovered = true;
       expect(skeletonUserRows(r.workspaceDir)).toBe(0);
       const beforeLeaseExpired = beforeTask?.status === 'leased'
-        && beforeTask.leaseExpiresAt !== undefined
+        && beforeTask.leaseExpiresAt != null
         && Date.parse(beforeTask.leaseExpiresAt) <= Date.now();
-      if (beforeLeaseExpired) {
-        expect(outcome.reopened).toBe(true);
+      if (beforeLeaseExpired && !reopenWasOwed) {
+        if (payloadHealedBefore && outcome.alreadyRecovered) {
+          // Nothing changed — no new evidence, the payload is already healed.
+          // The expired lease is the recovery sweep's job, not a family reopen:
+          // a reopen would reset the epoch-local attempt accounting (silently
+          // unbounding total retries) and discard completed stage progress, the
+          // exact destruction the 2026-12-07 incident pinned against.
+          expect(outcome.reopened).toBe(false);
+          const familyAfter = await Promise.all(familyIds.map((taskId) => manager.getTask(taskId)));
+          expect(familyAfter).toEqual(familyBefore);
+        } else {
+          // New evidence (or an unhealed payload) behind a dead lease: the reopen
+          // is owed — this is the pre-existing correct path, not the sweep's job.
+          expect(outcome.reopened).toBe(true);
+        }
       }
       if (outcome.reopened) {
         const parent = await r.managers['worker-a'].getTask(TASK_ID);
@@ -566,6 +581,46 @@ class RecoverEvidenceCommand extends StatefulCommand {
 
   toString(): string {
     return 'recover-evidence(S2/S4)';
+  }
+}
+
+class RunRecoverySweepCommand extends StatefulCommand {
+  async run(m: RecoveryModel, r: RealSystem): Promise<void> {
+    const manager = r.managers['worker-a'];
+    const familyIds = [TASK_ID, ...STAGE_TASK_IDS];
+    const beforeRows = await Promise.all(familyIds.map((taskId) => manager.getTask(taskId)));
+    const result = await manager.runRecoverySweep();
+    expect(result.errors).toEqual([]);
+    const afterRows = await Promise.all(familyIds.map((taskId) => manager.getTask(taskId)));
+    for (const [index, before] of beforeRows.entries()) {
+      const after = afterRows[index];
+      expect(before).not.toBeNull();
+      expect(after).not.toBeNull();
+      if (before == null || after == null) continue;
+      const expired = before.status === 'leased'
+        && before.leaseExpiresAt != null
+        && Date.parse(before.leaseExpiresAt) < Date.now();
+      if (!expired) {
+        // The sweep never touches a live lease or a non-leased row.
+        expect(after.status).toBe(before.status);
+        expect(after.attemptCount).toBe(before.attemptCount);
+      } else {
+        // The sweep — and only the sweep — owns expired leases. It reschedules
+        // or fails the task WITHOUT erasing the epoch-local attempt accounting
+        // that bounds total retries, and it never drags the rest of the family
+        // back to pending the way a family reopen would.
+        expect(['retry_wait', 'failed']).toContain(after.status);
+        expect(after.attemptCount).toBe(before.attemptCount);
+        expect(after.attemptCount).toBeGreaterThan(0);
+        expect(after.leaseOwner ?? null).toBeNull();
+        expect(after.leaseGeneration ?? 0).toBeGreaterThan(before.leaseGeneration ?? 0);
+      }
+    }
+    await this.finish(m, r);
+  }
+
+  toString(): string {
+    return 'run-recovery-sweep(lease-reaper)';
   }
 }
 
@@ -603,6 +658,7 @@ const commandArbs = [
   stageTaskArb.map((stageTaskId) => new ExpireStageLeaseClockCommand(stageTaskId)),
   fc.constant(new DirectReopenCommand()),
   fc.constant(new RecoverEvidenceCommand()),
+  fc.constant(new RunRecoverySweepCommand()),
   fc.constant(new PatrolBookkeepingCommand()),
 ];
 
@@ -612,6 +668,7 @@ const requiredPrefix: readonly StatefulCommand[] = [
   new AcquireLeaseCommand('worker-a'),
   new ExpireLeaseClockCommand(),
   new RecoverEvidenceCommand(),
+  new RunRecoverySweepCommand(),
   new AcquireStageLeaseCommand(STAGE_TASK_IDS[1], 'worker-a'),
   new DirectReopenCommand(),
   new ExpireStageLeaseClockCommand(STAGE_TASK_IDS[1]),

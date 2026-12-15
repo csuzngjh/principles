@@ -699,9 +699,15 @@ export async function runPainEvidenceRecovery(input: {
     // a completed family, and the worker stall hid it for hours).
     const priorIngress = isPlainRecord(payloadParsed.painIngress) ? payloadParsed.painIngress : undefined;
     const priorVerified = isPlainRecord(priorIngress?.verifiedHostSession) ? priorIngress.verifiedHostSession : undefined;
+    // An expired `leased` row is deliberately NOT excluded here: reclaiming it
+    // is the recovery sweep's single-owned job. Reopening it from this path
+    // would reset the epoch-local attempt accounting (unbounding total retries)
+    // and discard completed stage progress even though nothing changed — the
+    // destruction the 2026-12-07 incident pinned against. When new evidence DID
+    // land, `shouldReopen` below already covers `leased` and clears the stale
+    // lease with the reopen.
     const nothingChanged = alreadyRecovered
       && task.status !== 'needs_human_review'
-      && task.status !== 'leased'
       && payloadParsed.sessionIdHint === correlation.sessionId
       && (!priorIngress || priorVerified?.sessionId === correlation.sessionId);
     if (nothingChanged) {

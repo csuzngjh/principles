@@ -75,6 +75,15 @@ export const EXPRESSION_LIMITS = Object.freeze({
   minWindow: 1,
   maxWindow: 100,
   maxPrefix: 200,
+  /**
+   * Longest pathlist fact the kernel evaluates. Runtime input is not part of the
+   * AST limits, so an unbounded caller-supplied list would otherwise multiply the
+   * `anyUnder`/`allUnder` scan cost without bound. The host's own assembly cap
+   * (`MAX_ACTION_TARGETS` in fact-assembler) must never exceed this — pinned by
+   * a host-runtime test — and both degrade with the same `targets_limit_exceeded`
+   * reason instead of truncating (a truncated list would silently un-enforce).
+   */
+  maxPathList: 500,
 });
 
 /** Largest absolute epoch millisecond value representable as a valid JavaScript Date. */
@@ -869,7 +878,11 @@ function coerceFact(id: FactId, raw: unknown): Coerced {
   if (type === 'bool') return typeof raw === 'boolean' ? { ok: true, value: raw, raw, time: false } : mismatch;
   if (type === 'number') return typeof raw === 'number' && Number.isFinite(raw) ? { ok: true, value: raw, raw, time: false } : mismatch;
   if (type === 'text') return typeof raw === 'string' ? { ok: true, value: raw, raw, time: false } : mismatch;
-  if (type === 'textlist' || type === 'pathlist') return isStringList(raw) ? { ok: true, value: raw, raw, time: false } : mismatch;
+  if (type === 'textlist' || type === 'pathlist') {
+    if (!isStringList(raw)) return mismatch;
+    if (type === 'pathlist' && raw.length > EXPRESSION_LIMITS.maxPathList) return { ok: false, reason: 'targets_limit_exceeded' };
+    return { ok: true, value: raw, raw, time: false };
+  }
   if (type === 'time') {
     const millis = parseTimeMs(raw);
     if (millis === null) return { ok: false, reason: typeof raw === 'number' || typeof raw === 'string' ? 'time_unparseable' : 'type_mismatch' };
@@ -1025,10 +1038,10 @@ function evalUnder(ctx: EvalCtx, operandExpr: Expr, spec: { readonly prefixes: r
   }
   const { prefixes } = spec;
   const { facts } = operand;
-  // A path-list fact is runtime input, not part of the AST limits. Charge the
-  // worst-case target x prefix scan before performing it so a hostile list cannot
-  // hide unbounded work behind one expression node.
-  if (!spend(ctx, targets.length * prefixes.length)) return unknownOutcome([]);
+  // No budget charge for the scan itself: the cost is bounded by construction
+  // (at most EXPRESSION_LIMITS.maxPathList targets x maxList prefixes), and
+  // charging it against the AST step budget degraded legitimate large actions
+  // to `unknown` — silently un-enforcing the rule for exactly the biggest writes.
   if (!spec.all) {
     const hits = targets.filter((target) => matchesAnyPrefix(target, prefixes));
     const [first] = hits;
