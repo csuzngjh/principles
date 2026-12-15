@@ -685,11 +685,11 @@ describe('pain evidence recovery patrol — capture-record anchor', () => {
     expect(consent.ok).toBe(true);
   });
 
-  function seedCaptureBoundPain(sessionId: string): void {
+  function seedCaptureBoundPain(sessionId: string, createdAt: string = new Date().toISOString()): void {
     const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     try {
       db.prepare('INSERT INTO pain_events (session_id, source, score, canonical_pain_id, runtime_task_id, host_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(sessionId, 'user_correction', 70, PAIN_ID, TASK_ID, 'openclaw', new Date().toISOString());
+        .run(sessionId, 'user_correction', 70, PAIN_ID, TASK_ID, 'openclaw', createdAt);
     } finally {
       db.close();
     }
@@ -939,6 +939,78 @@ describe('pain evidence recovery patrol — capture-record anchor', () => {
     ]));
     expect(cycleEvents.some((entry) => entry.event === 'OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL')).toBe(false);
     expect(readAttempts()[PAIN_ID]).toEqual({ attempts: 4, lastAttemptAt: expect.any(String), terminalReason: null });
+    const after = new Database(statePath, { readonly: true });
+    try {
+      expect(after.prepare('SELECT status FROM tasks WHERE task_id = ?').get(TASK_ID)).toEqual({ status: 'pending' });
+    } finally {
+      after.close();
+    }
+  });
+
+  // Review finding (PR #3065, third pass): the patrol classified a pain with a
+  // pending request before fulfilling it, and an `unrecoverable_no_correlation`
+  // verdict written on the way ended the request — the re-open was never
+  // handed off. The runner now answers a pending request before any verdict.
+  it('fulfills a durable reopen request before classifying — no verdict can end it before the re-open was handed off', async () => {
+    cycleEvents.length = 0;
+    const traj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run(SESSION, 0, 'first owner turn', '2026-12-13T07:00:00Z');
+    traj.close();
+    seedCaptureBoundPain(SESSION);
+    await seedPendingDiagnosis();
+    makeTranscriptStore(SESSION, [['user', 'first owner turn', '2026-12-13T07:00:00Z']]);
+    const statePath = path.join(workspaceDir, '.pd', 'state.db');
+    const state = new Database(statePath);
+    state.prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = ?").run(TASK_ID);
+    state.close();
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'pain-evidence-recovery-attempts.json'), JSON.stringify({
+      [PAIN_ID]: { attempts: 0, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null, reopenPending: true },
+    }));
+    // had the patrol classified first, this verdict would have been written as a terminal record
+    vi.mocked(classifyPainEvidenceCompleteness).mockReturnValueOnce({ status: 'unrecoverable_no_correlation' });
+
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    await runCycle();
+
+    expect(classifyPainEvidenceCompleteness).not.toHaveBeenCalled();
+    expect(cycleEvents.some((entry) => entry.event === 'OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL')).toBe(false);
+    expect(cycleEvents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ event: 'OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', painId: PAIN_ID, reopened: true }),
+    ]));
+    const after = new Database(statePath, { readonly: true });
+    try {
+      expect(after.prepare('SELECT status FROM tasks WHERE task_id = ?').get(TASK_ID)).toEqual({ status: 'pending' });
+    } finally {
+      after.close();
+    }
+  });
+
+  // Review finding (PR #3065, third pass): the patrol only scans the last 30
+  // days and 100 rows of pain_events, but `pd pain recover-evidence --confirm`
+  // can record a request for a pain outside that window. Pending requests are
+  // enumerated from the record itself.
+  it('enumerates pending requests itself — a pain outside the 30-day scan window is still re-opened', async () => {
+    cycleEvents.length = 0;
+    const traj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run(SESSION, 0, 'first owner turn', '2026-12-13T07:00:00Z');
+    traj.close();
+    seedCaptureBoundPain(SESSION, '2026-01-01T00:00:00Z'); // far outside the window
+    await seedPendingDiagnosis();
+    makeTranscriptStore(SESSION, [['user', 'first owner turn', '2026-12-13T07:00:00Z']]);
+    const statePath = path.join(workspaceDir, '.pd', 'state.db');
+    const state = new Database(statePath);
+    state.prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = ?").run(TASK_ID);
+    state.close();
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'pain-evidence-recovery-attempts.json'), JSON.stringify({
+      [PAIN_ID]: { attempts: 1, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null, reopenPending: true },
+    }));
+
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    await runCycle();
+
+    expect(cycleEvents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ event: 'OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', painId: PAIN_ID, reopened: true }),
+    ]));
     const after = new Database(statePath, { readonly: true });
     try {
       expect(after.prepare('SELECT status FROM tasks WHERE task_id = ?').get(TASK_ID)).toEqual({ status: 'pending' });

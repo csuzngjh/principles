@@ -598,6 +598,16 @@ export async function runOpenClawWorkspaceWorkerCycle(
     if (fs.existsSync(trajectoryDbPath)) {
       const attempts = readRecoveryAttempts(workspaceDir);
       const pains = scanRecentPipelinePains(trajectoryDbPath, 30);
+      // A durable reopen request outlives the scan window. It is written when
+      // a diagnosis wins the race for a family AFTER recovered evidence landed,
+      // and `pd pain recover-evidence --confirm` can produce that for a pain
+      // older than the window or beyond its row limit. Every pending request
+      // is enumerated here, whatever the scan returned.
+      for (const [painId, record] of Object.entries(attempts)) {
+        if (record.reopenPending === true && !pains.some((pain) => pain.painId === painId)) {
+          pains.push({ painId, sessionId: null, createdAt: '' });
+        }
+      }
       const agentDbs = options.openclawAgentDbs ?? discoverOpenclawAgentDbs();
       patrolReport.scanned = pains.length;
       let executedThisCycle = false;
@@ -636,16 +646,93 @@ export async function runOpenClawWorkspaceWorkerCycle(
           await patrolHandle.stateManager.updateTaskDiagnosticJson(taskId, JSON.stringify(payload));
         } catch { /* terminal marking is best-effort; the sidecar record remains authoritative for patrol skipping */ }
       };
+      // One recovery run and its bookkeeping. A pain reaches the runner two
+      // ways — through the classification below, or through a pending reopen
+      // request — and both settle the outcome the same way.
+      const runAndSettle = async (painId: string): Promise<void> => {
+        const prior = attempts[painId];
+        executedThisCycle = true;
+        const outcome = await runPainEvidenceRecovery({
+          workspaceDir, painId, mode: 'execute',
+          ...(options.openclawAgentDbs !== undefined ? { openclawAgentDbs: options.openclawAgentDbs } : {}),
+        });
+        if (outcome.status === 'recovered') {
+          writeRecoveryAttempt(workspaceDir, painId, {
+            attempts: (prior?.attempts ?? 0) + 1,
+            lastAttemptAt: new Date().toISOString(),
+            terminalReason: null,
+          });
+          patrolReport.recovered = (patrolReport.recovered as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', JSON.stringify({
+            painId,
+            sessionId: outcome.sessionId,
+            userTurnsFilled: outcome.userTurnsFilled,
+            userTurnsInserted: outcome.userTurnsInserted,
+            assistantTurnsInserted: outcome.assistantTurnsInserted,
+            reopened: outcome.reopened,
+            alreadyRecovered: outcome.alreadyRecovered,
+          }));
+        } else if (outcome.status === 'refused') {
+          // Consent-class refusals are the Owner's explicit choice — never
+          // burn retry budget on them. Permanent evidence-loss refusals go
+          // terminal immediately; transient ones consume budget.
+          if (outcome.reason === 'consent_not_granted') {
+            patrolReport.skipped = (patrolReport.skipped as number) + 1;
+            emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId, reason: outcome.reason }));
+          } else {
+            const permanent = outcome.reason === 'binding_anchor_not_found'
+              || outcome.reason === 'binding_conflict'
+              || outcome.reason === 'session_not_in_host_transcript';
+            const attemptsNow = (prior?.attempts ?? 0) + 1;
+            writeRecoveryAttempt(workspaceDir, painId, {
+              attempts: attemptsNow,
+              lastAttemptAt: new Date().toISOString(),
+              terminalReason: permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS ? outcome.reason : null,
+            });
+            if (permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS) {
+              await writeTerminalToTask(painId, outcome.reason);
+              patrolReport.terminal = (patrolReport.terminal as number) + 1;
+              emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', JSON.stringify({ painId, reason: outcome.reason }));
+            } else {
+              (patrolReport.errors as string[]).push(`recovery_refused:${painId}:${outcome.reason}`);
+            }
+          }
+        } else if (outcome.status === 'deferred') {
+          // The diagnosis of this pain is running right now; recovery wrote
+          // nothing and waits for it — evidence landing behind a running
+          // diagnosis would never be re-opened. Retry next cycle without
+          // burning budget; the skip is reported, not silent (rc-9).
+          patrolReport.skipped = (patrolReport.skipped as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId, reason: outcome.reason, leased: outcome.leased }));
+        } else if (outcome.status === 'partial_lease_conflict') {
+          // A diagnosis leased the family between the runner's in-flight check
+          // and its handoff. Recovered evidence keeps a durable reopen request
+          // that the runner fulfills next cycle once nothing is in flight —
+          // until then the family is progressing on its own and no budget is
+          // burnt. Reported, not silent (rc-9).
+          patrolReport.skipped = (patrolReport.skipped as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({
+            painId, reason: outcome.status, leased: outcome.leased, reopenPending: outcome.reopenPending,
+          }));
+        }
+      };
       try {
       for (const pain of pains) {
         const prior = attempts[pain.painId];
         // A durable reopen request means recovered evidence sits in the store
-        // with no diagnosis owning it. It is owed regardless of what the
-        // counts say (they are complete — the evidence landed), of the retry
-        // budget (the work was already paid for) and of a terminal verdict
-        // recorded since; the runner fulfills it before anything else.
-        const reopenPending = prior?.reopenPending === true;
-        if (prior?.terminalReason && !reopenPending) continue;
+        // with no diagnosis owning it. The runner fulfills it before anything
+        // is classified: the counts say "complete" (the evidence landed), the
+        // budget may be spent, a terminal verdict may have been recorded since
+        // — and a verdict written now would END the request before the re-open
+        // was handed off. Only the runner answers the request: fulfilled, or
+        // refused for good.
+        if (prior?.reopenPending === true) {
+          patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
+          if (executedThisCycle) continue;
+          await runAndSettle(pain.painId);
+          continue;
+        }
+        if (prior?.terminalReason) continue;
         // Authoritative binding first; the capture-time event row is only a
         // fallback hint for never-recovered pains.
         const binding = (await authoritativeBinding(pain.painId)) ?? pain.sessionId;
@@ -675,7 +762,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
           (patrolReport.errors as string[]).push(`evidence_classification_failed:${pain.painId}:${classification.reason}`);
           continue;
         }
-        if (classification.status === 'complete' && !reopenPending) continue;
+        if (classification.status === 'complete') continue;
         patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
 
         if (classification.status === 'unrecoverable_no_correlation') {
@@ -692,7 +779,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
           continue;
         }
         if (executedThisCycle) continue;
-        if (!reopenPending && (prior?.attempts ?? 0) >= RECOVERY_MAX_ATTEMPTS) {
+        if ((prior?.attempts ?? 0) >= RECOVERY_MAX_ATTEMPTS) {
           writeRecoveryAttempt(workspaceDir, pain.painId, {
             attempts: prior?.attempts ?? 0,
             lastAttemptAt: prior?.lastAttemptAt ?? new Date().toISOString(),
@@ -704,70 +791,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
           continue;
         }
 
-        executedThisCycle = true;
-        const outcome = await runPainEvidenceRecovery({
-          workspaceDir, painId: pain.painId, mode: 'execute',
-          ...(options.openclawAgentDbs !== undefined ? { openclawAgentDbs: options.openclawAgentDbs } : {}),
-        });
-        if (outcome.status === 'recovered') {
-          writeRecoveryAttempt(workspaceDir, pain.painId, {
-            attempts: (prior?.attempts ?? 0) + 1,
-            lastAttemptAt: new Date().toISOString(),
-            terminalReason: null,
-          });
-          patrolReport.recovered = (patrolReport.recovered as number) + 1;
-          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', JSON.stringify({
-            painId: pain.painId,
-            sessionId: outcome.sessionId,
-            userTurnsFilled: outcome.userTurnsFilled,
-            userTurnsInserted: outcome.userTurnsInserted,
-            assistantTurnsInserted: outcome.assistantTurnsInserted,
-            reopened: outcome.reopened,
-            alreadyRecovered: outcome.alreadyRecovered,
-          }));
-        } else if (outcome.status === 'refused') {
-          // Consent-class refusals are the Owner's explicit choice — never
-          // burn retry budget on them. Permanent evidence-loss refusals go
-          // terminal immediately; transient ones consume budget.
-          if (outcome.reason === 'consent_not_granted') {
-            patrolReport.skipped = (patrolReport.skipped as number) + 1;
-            emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId: pain.painId, reason: outcome.reason }));
-          } else {
-            const permanent = outcome.reason === 'binding_anchor_not_found'
-              || outcome.reason === 'binding_conflict'
-              || outcome.reason === 'session_not_in_host_transcript';
-            const attemptsNow = (prior?.attempts ?? 0) + 1;
-            writeRecoveryAttempt(workspaceDir, pain.painId, {
-              attempts: attemptsNow,
-              lastAttemptAt: new Date().toISOString(),
-              terminalReason: permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS ? outcome.reason : null,
-            });
-            if (permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS) {
-              await writeTerminalToTask(pain.painId, outcome.reason);
-              patrolReport.terminal = (patrolReport.terminal as number) + 1;
-              emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', JSON.stringify({ painId: pain.painId, reason: outcome.reason }));
-            } else {
-              (patrolReport.errors as string[]).push(`recovery_refused:${pain.painId}:${outcome.reason}`);
-            }
-          }
-        } else if (outcome.status === 'deferred') {
-          // The diagnosis of this pain is running right now; recovery wrote
-          // nothing and waits for it — evidence landing behind a running
-          // diagnosis would never be re-opened. Retry next cycle without
-          // burning budget; the skip is reported, not silent (rc-9).
-          patrolReport.skipped = (patrolReport.skipped as number) + 1;
-          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId: pain.painId, reason: outcome.reason, leased: outcome.leased }));
-        } else if (outcome.status === 'partial_lease_conflict') {
-          // A diagnosis leased the family between the runner's in-flight check
-          // and its handoff. Recovered evidence keeps a durable reopen request
-          // that the runner fulfills next cycle once nothing is in flight —
-          // until then the family is progressing on its own and no budget is
-          // burnt. Reported, not silent (rc-9).
-          patrolReport.skipped = (patrolReport.skipped as number) + 1;
-          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({
-            painId: pain.painId, reason: outcome.status, leased: outcome.leased, reopenPending: outcome.reopenPending,
-          }));
-        }
+        await runAndSettle(pain.painId);
       }
       } finally {
         await patrolHandle.close().catch(() => undefined);

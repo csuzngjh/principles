@@ -13,13 +13,13 @@
  *    session, not only at its tail) are inserted as fresh rows; every visible
  *    host turn is accounted against the local rows by text, so a message the
  *    host recorded twice is recovered twice. Identity is the FULL text: the
- *    reader returns every message live capture could have inlined uncut, so a
- *    captured message can never reach here as a prefix of the copy PD already
- *    holds — two messages that merely share a prefix stay two messages;
+ *    reader returns every message live capture could have inlined uncut, and
+ *    caps a longer one at one character MORE than any inlined message can
+ *    have — so a captured message never reaches here as a prefix of another
+ *    one, and a capped copy never equals a captured message;
  *  - assistant turns: rows that never existed are inserted fresh with
  *    explicit backfill provenance markers (run_id `pd-backfill`), idempotent
- *    per row via (session_id, created_at) dedupe on the ORIGINAL event
- *    timestamp. A chunk is present only inside a reply of its OWN run: live
+ *    by exact text. A chunk is present only inside a reply of its OWN run: live
  *    capture stores one full-text row per run carrying the host run id, and
  *    the transcript event carries the same id. Containment by any other row
  *    (a derived backfill row, an earlier reply that happens to contain the
@@ -236,11 +236,8 @@ export function backfillSessionTurns(input: {
         });
       }
 
-      // --- assistant turns: insert fresh rows, idempotent with or without timestamp ---
+      // --- assistant turns: insert fresh rows, idempotent by exact text ---
       const transcriptAssistants = input.turns.filter((t) => t.role === 'assistant');
-      const existsWithTsStmt = db.prepare(
-        `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND ((run_id = ? AND created_at = ?) OR raw_text = ?)`,
-      );
       const existsByTextStmt = db.prepare(
         `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND raw_text = ?`,
       );
@@ -260,7 +257,7 @@ export function backfillSessionTurns(input: {
       // backfill derived) swallowed such an independent reply as "already
       // present" and lost its own point in time (review findings on PR
       // #3065). The second arm is this backfill's own earlier insert of the
-      // very chunk (run-id and timestamp idempotency).
+      // very chunk (run-id, timestamp and text together).
       const existsInOwnRunStmt = db.prepare(
         `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND (
            (run_id = ? AND run_id <> ? AND (instr(sanitized_text, ?) > 0 OR instr(COALESCE(raw_text, ''), ?) > 0))
@@ -272,12 +269,11 @@ export function backfillSessionTurns(input: {
       );
       for (const turn of transcriptAssistants) {
         // Without a run identity nothing can prove that a containing reply and
-        // the chunk belong to the same run, so only an equal text is presence.
+        // the chunk belong to the same run, so only an EQUAL text is presence —
+        // never a same-timestamp row with a different text.
         const present = turn.runId !== null
           ? (existsInOwnRunStmt.get(input.sessionId, turn.runId, BACKFILL_RUN_ID, turn.text, turn.text, BACKFILL_RUN_ID, turn.timestamp, turn.timestamp, turn.text) as { n: number }).n > 0
-          : turn.timestamp !== null
-            ? (existsWithTsStmt.get(input.sessionId, BACKFILL_RUN_ID, turn.timestamp, turn.text) as { n: number }).n > 0
-            : (existsByTextStmt.get(input.sessionId, turn.text) as { n: number }).n > 0;
+          : (existsByTextStmt.get(input.sessionId, turn.text) as { n: number }).n > 0;
         if (present) {
           alreadyAssistant += 1;
           continue;

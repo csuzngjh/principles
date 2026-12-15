@@ -26,9 +26,9 @@ export interface RecoveredTranscriptTurn {
   readonly seq: number;
   readonly timestamp: string | null;
   /** Visible text, capped at the single-turn limit. For every message live
-   *  capture could have inlined this is the FULL text (the cap equals live
-   *  capture's inline limit), so equality of two such texts is full-text
-   *  identity — a capped copy is never mistaken for a complete one. */
+   *  capture could have inlined this is the FULL text, so equality of two such
+   *  texts is full-text identity; a capped text is always one character longer
+   *  than any inlined message can be, so it is never mistaken for one. */
   readonly text: string;
   /** The host run the message belongs to (`message.__openclaw.runId` — the
    *  same id live capture stores as `assistant_turns.run_id`), or null when
@@ -49,13 +49,17 @@ export type OpenclawTranscriptReadResult =
 
 const DEFAULT_MAX_ROWS = 400;
 const DEFAULT_MAX_TEXT_BYTES = 256 * 1024;
-/** Equals live capture's inline threshold (16 KiB of UTF-8, see
- *  `TrajectoryDatabase`). A message live capture inlined has at most this many
- *  characters, so it always reaches the caller in full; only a message live
- *  capture blobbed is capped. An 8000-character cap let a message between the
- *  two limits arrive as a prefix of the copy PD already held (review finding on
- *  PR #3065). */
-const MAX_SINGLE_TURN_CHARS = 16 * 1024;
+/** Live capture's inline limit (16 KiB of UTF-8, see `TrajectoryDatabase`) plus
+ *  one character. Two properties follow from that exact value:
+ *  - a message live capture could have inlined has at most 16 KiB
+ *    characters, so it always reaches the caller in full;
+ *  - a message that IS capped has exactly this many characters — one more than
+ *    any inlined message can have — so a capped copy can never equal a complete
+ *    captured message and be mistaken for it (review findings on PR #3065: an
+ *    8000-character cap let a captured message arrive as a prefix; a cap equal
+ *    to the inline limit let a missed message's capped copy coincide with a
+ *    captured one). */
+const MAX_SINGLE_TURN_CHARS = 16 * 1024 + 1;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

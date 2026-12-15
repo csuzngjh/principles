@@ -228,10 +228,11 @@ describe('readOpenclawTranscriptTurns', () => {
   // Review finding (PR #3065, second pass): live capture inlines a message of
   // up to 16 KiB while the reader capped a turn at 8000 characters, so a
   // captured message between the two limits reached the reconciliation as a
-  // prefix of the copy PD held. The cap now equals the inline limit: every
-  // message live capture could have inlined is read in full, which makes text
+  // prefix of the copy PD held. The cap now sits one character past the inline
+  // limit: every message live capture could have inlined is read in full, and
+  // a capped copy is longer than any inlined message can be — which makes text
   // equality full-text identity.
-  it('returns every message live capture could have inlined in full, and caps a longer one at the inline limit', () => {
+  it('returns every message live capture could have inlined in full, and caps a longer one one character past the inline limit', () => {
     const dir = makeTempDir();
     try {
       const inlined = 'x'.repeat(12_000);
@@ -243,7 +244,7 @@ describe('readOpenclawTranscriptTurns', () => {
       const result = readOpenclawTranscriptTurns({ agentDbPath: store, sessionId: 'sess-1' });
       if (result.status !== 'ok') throw new Error(`store unreadable: ${result.status}`);
       expect(result.turns[0]?.text).toBe(inlined);
-      expect(result.turns[1]?.text).toHaveLength(16 * 1024);
+      expect(result.turns[1]?.text).toHaveLength(16 * 1024 + 1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -639,6 +640,78 @@ describe('backfillSessionTurns', () => {
     }
   });
 
+  // Review finding (PR #3065, third pass): at the cap boundary a missed
+  // message's capped copy could still coincide with a captured one — the host
+  // records a missed message just past the limit and then a captured message
+  // of exactly the limit. With the cap one character past the limit a capped
+  // copy is always longer than any captured message, so it can never equal one.
+  it('never lets a missed message just past the inline limit settle a captured message of exactly the limit', () => {
+    const dir = makeTempDir();
+    try {
+      const missed = `${'x'.repeat(16 * 1024)}!`; // 16 KiB + 1 characters — read in full
+      const captured = 'x'.repeat(16 * 1024); // 16 KiB — the most live capture can inline
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const db = new Database(dbPath);
+      db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-1', 0, captured, '2026-12-13T07:05:00Z');
+      db.close();
+
+      const store = makeTranscriptStoreWith(dir, [
+        ['user', missed, '2026-12-13T07:00:00Z'],
+        ['user', captured, '2026-12-13T07:05:00Z'],
+      ]);
+      const read = readOpenclawTranscriptTurns({ agentDbPath: store, sessionId: 'sess-1' });
+      if (read.status !== 'ok') throw new Error(`store unreadable: ${read.status}`);
+      expect(read.turns[0]?.text).toBe(missed);
+      const result = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-1', turns: read.turns, nowIso: '2026-12-14T00:00:00Z' });
+      expect(result).toEqual(expect.objectContaining({ status: 'ok', userTurnsInserted: 1, userTurnsAlreadyPresent: 1 }));
+
+      const check = new Database(dbPath, { readonly: true });
+      try {
+        const rows = check.prepare('SELECT raw_text FROM user_turns WHERE session_id = ? ORDER BY turn_index').all('sess-1') as { raw_text: string }[];
+        expect(rows.map((row) => row.raw_text)).toEqual([captured, missed]);
+      } finally {
+        check.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never mistakes the capped copy of a longer missed message for a captured message it happens to start like', () => {
+    const dir = makeTempDir();
+    try {
+      const missed = `${'y'.repeat(16 * 1024)}-and-more`; // capped to 16 KiB + 1 characters
+      const captured = 'y'.repeat(16 * 1024);
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const db = new Database(dbPath);
+      db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-1', 0, captured, '2026-12-13T07:05:00Z');
+      db.close();
+
+      const store = makeTranscriptStoreWith(dir, [
+        ['user', missed, '2026-12-13T07:00:00Z'],
+        ['user', captured, '2026-12-13T07:05:00Z'],
+      ]);
+      const read = readOpenclawTranscriptTurns({ agentDbPath: store, sessionId: 'sess-1' });
+      if (read.status !== 'ok') throw new Error(`store unreadable: ${read.status}`);
+      expect(read.turns[0]?.text).toHaveLength(16 * 1024 + 1);
+      const result = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-1', turns: read.turns, nowIso: '2026-12-14T00:00:00Z' });
+      expect(result).toEqual(expect.objectContaining({ status: 'ok', userTurnsInserted: 1, userTurnsAlreadyPresent: 1 }));
+
+      const check = new Database(dbPath, { readonly: true });
+      try {
+        const rows = check.prepare('SELECT raw_text FROM user_turns WHERE session_id = ? ORDER BY turn_index').all('sess-1') as { raw_text: string }[];
+        // the captured message is not duplicated; the missed one arrives as its capped copy
+        expect(rows.map((row) => row.raw_text?.length)).toEqual([16 * 1024, 16 * 1024 + 1]);
+      } finally {
+        check.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // Review finding (PR #3065): a row this backfill derived is one message of a
   // run, never a complete reply. Letting it vouch for containment swallowed a
   // LATER independent reply whose text it happened to contain. It is never a
@@ -659,6 +732,33 @@ describe('backfillSessionTurns', () => {
       // a second run finds both by identity — nothing is inserted twice
       const second = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-swallow', turns, nowIso: '2026-12-14T01:00:00Z' });
       expect(second).toEqual(expect.objectContaining({ status: 'ok', assistantTurnsInserted: 0, assistantTurnsAlreadyPresent: 2 }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review finding (PR #3065, third pass): without a run identity presence is
+  // an equal text — nothing else. A backfill row that merely shares the
+  // timestamp used to count as presence and swallowed a different message.
+  it('never counts a same-timestamp backfill row with a different text as presence for a chunk without run identity', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const at = '2026-12-13T13:14:31.906Z';
+      const first = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-same-ms', nowIso: '2026-12-14T00:00:00Z', turns: [turn('assistant', 41, at, 'One reply recorded in that millisecond.')] });
+      expect(first).toEqual(expect.objectContaining({ status: 'ok', assistantTurnsInserted: 1 }));
+
+      // another message the host stamped with the very same timestamp
+      const turns = [
+        turn('assistant', 41, at, 'One reply recorded in that millisecond.'),
+        turn('assistant', 42, at, 'A different reply recorded in the same millisecond.'),
+      ];
+      const second = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-same-ms', nowIso: '2026-12-14T01:00:00Z', turns });
+      expect(second).toEqual(expect.objectContaining({ status: 'ok', assistantTurnsInserted: 1, assistantTurnsAlreadyPresent: 1 }));
+      // and the second run is idempotent for both
+      const third = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-same-ms', nowIso: '2026-12-14T02:00:00Z', turns });
+      expect(third).toEqual(expect.objectContaining({ status: 'ok', assistantTurnsInserted: 0, assistantTurnsAlreadyPresent: 2 }));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
