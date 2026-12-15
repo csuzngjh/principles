@@ -554,3 +554,18 @@ describe("Activation page: PRI-1017 budget observation note contract", () => {
     }
   });
 });
+
+describe('global pause wire contract', () => {
+  const read = (globalPause: unknown) => validateActivations({ status: 'ok', activations: [], globalPause })?.globalPause;
+  it('retains only the exact release binding and never treats a malformed read as clear', () => {
+    const release = { pauseId: 'pause-current', version: 7 };
+    expect(read({ status: 'paused', release: { ...release, affectedActivationIds: ['other'] } })).toEqual({ status: 'paused', release });
+    expect(read({ status: 'paused', release: null })).toEqual({ status: 'paused', release: null });
+    for (const invalid of [null, '7', 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(read({ status: 'paused', release: { ...release, version: invalid } })).toEqual({ status: 'unknown', canPause: false });
+    }
+    expect(read({ status: 'paused', release: { ...release, pauseId: '  ' } })).toEqual({ status: 'unknown', canPause: false });
+    expect(read({ status: 'clear', canPause: 'true' })).toEqual({ status: 'unknown', canPause: false });
+    expect(read({ status: 'paused', release: Object.create(release) })).toEqual({ status: 'unknown', canPause: false });
+  });
+});
