@@ -3535,7 +3535,12 @@
       "stateEnabled": "已开启",
       "stateDisabled": "已暂停",
       "flowDegraded": "流转状态未知",
-      "flowDegradedBody": "本地证据库无法读取，部分流转指标未知。下面的零值不代表健康空状态。原因：{{reason}}"
+      "flowDegradedBody": "本地证据库无法读取，部分流转指标未知。下面的零值不代表健康空状态。原因：{{reason}}",
+      "stuckPains": {
+        "title": "{{count}} 条痛苦信号卡住未诊断",
+        "hint": "这些痛苦信号已被接收，但超过 30 分钟仍未进入诊断。这不是正常排队——请检查 worker 或 recovery 状态。",
+        "age": "已等待 {{minutes}} 分钟"
+      }
     },
     "rulePolicy": {
       "title": "规则治理",

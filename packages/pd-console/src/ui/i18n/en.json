@@ -3535,7 +3535,12 @@
       "stateEnabled": "Enabled",
       "stateDisabled": "Disabled",
       "flowDegraded": "flow state unknown",
-      "flowDegradedBody": "Some flow metrics are unavailable because the local evidence store could not be read. Zeroes below are not proof of a healthy empty state. Reason: {{reason}}"
+      "flowDegradedBody": "Some flow metrics are unavailable because the local evidence store could not be read. Zeroes below are not proof of a healthy empty state. Reason: {{reason}}",
+      "stuckPains": {
+        "title": "{{count}} pain signal(s) stuck undiagnosed",
+        "hint": "These pains were admitted but have not entered diagnosis for over 30 minutes. This is not normal queueing — check the worker or recovery state.",
+        "age": "waiting {{minutes}} min"
+      }
     },
     "rulePolicy": {
       "title": "Rule policy governance",

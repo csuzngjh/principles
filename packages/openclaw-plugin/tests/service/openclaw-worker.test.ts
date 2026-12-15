@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   computeOpenClawWorkerReadiness,
   openclawWorkerCycleDriver,
+  painNeedsRecoveryAttempt,
   readOpenClawWorkerLiveness,
   runOpenClawWorkspaceWorkerCycle,
 } from '../../src/openclaw-worker.js';
@@ -99,6 +100,24 @@ function primeWorkspaceDatabases(): void {
   applyTrajectorySchemaBase(trajectory, { views: true });
   trajectory.close();
 }
+
+describe('painNeedsRecoveryAttempt — the 2026-12-15 wedge guard', () => {
+  it('never skips a waiting_for_receipt task even when evidence classifies complete', () => {
+    // The exact production trap: binding + turn evidence complete, recovery
+    // still waiting — skipping here made the wedge permanent.
+    expect(painNeedsRecoveryAttempt('complete', true)).toBe(true);
+  });
+
+  it('skips only a genuinely complete AND non-waiting pain', () => {
+    expect(painNeedsRecoveryAttempt('complete', false)).toBe(false);
+  });
+
+  it('always attempts incomplete evidence regardless of waiting state', () => {
+    expect(painNeedsRecoveryAttempt('incomplete_empty_skeletons', false)).toBe(true);
+    expect(painNeedsRecoveryAttempt('incomplete_unbound_but_correlatable', true)).toBe(true);
+    expect(painNeedsRecoveryAttempt('unrecoverable_no_correlation', false)).toBe(true);
+  });
+});
 
 describe('runOpenClawWorkspaceWorkerCycle — ownership gate', () => {
   it('refuses a legacy-owned workspace (manual invocation cannot create a double consumer)', async () => {
@@ -464,7 +483,7 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
     }
   });
 
-  it('embedded-shaped before_prompt_build events without native message identity write no evidence', () => {
+  it('embedded-shaped events without byte-exact proof write no governance body, but DO register the exact user-turn-row correlation (incident 2026-12-15)', () => {
     grantOpenclawConsent();
     const ordinal = prepareOpenClawPromptRound({
       // OpenClaw 2026.11.1 embedded producer shape documented in
@@ -481,8 +500,18 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
       logger,
     });
     expect(Number.isInteger(ordinal)).toBe(true);
+    // Body capture stays proof-gated: without a byte-exact snapshot no
+    // governance observation may be written.
     expect(countGovernanceObservations()).toBe(0);
-    expect(resolveOpenclawRunTurnCorrelation({ workspaceDir, sessionId: 'oc-embedded-no-native-id', runId: 'run-embedded-no-native-id' })).toBeUndefined();
+    // But the correlation is id-only in-memory metadata, exact BY CONSTRUCTION
+    // (the rowid came from this run's own persisted input). Decoupling it from
+    // the body proof is the fix for the waiting_for_receipt wedge — before
+    // it, every MCP-submitted pain of such a run had no exit.
+    const row = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true })
+      .prepare('SELECT id FROM user_turns WHERE session_id = ? ORDER BY id DESC LIMIT 1')
+      .get('oc-embedded-no-native-id') as { id: number } | undefined;
+    expect(row?.id).toEqual(expect.any(Number));
+    expect(resolveOpenclawRunTurnCorrelation({ workspaceDir, sessionId: 'oc-embedded-no-native-id', runId: 'run-embedded-no-native-id', consume: false })).toBe(`user-turn-row:${row?.id}`);
   });
 
   it('a native id without an explicit original currentUserMessage never uses rebuilt prompt text as evidence', () => {

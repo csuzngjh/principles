@@ -132,4 +132,86 @@ describe('computeIngestionFlowStatus (R3)', () => {
     expect(result.degraded).toBe(true);
     expect(result.degradationReason).toContain('trajectory_db_unreadable');
   });
+
+  // Incident 2026-12-15: a pain admitted but never diagnosed sat invisible in
+  // waiting_for_receipt for hours. The stuck-pain read model must surface
+  // pending-over-threshold diagnostician tasks with their recovery state,
+  // and must stay empty for fresh, progressing, or completed tasks.
+  it('surfaces pending diagnostician tasks older than the threshold with recovery state, never fresh or finished ones', () => {
+    const workspaceDir = createWorkspace();
+    const now = new Date('2026-12-15T12:00:00.000Z');
+    const stateDbPath = path.join(workspaceDir, '.pd', 'state.db');
+    const db = new Database(stateDbPath);
+    try {
+      db.exec(`CREATE TABLE tasks (
+        task_id TEXT PRIMARY KEY,
+        task_kind TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 3,
+        last_error TEXT,
+        input_ref TEXT,
+        result_ref TEXT,
+        diagnostic_json TEXT,
+        lease_generation INTEGER NOT NULL DEFAULT 0
+      )`);
+      const insert = db.prepare(
+        `INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, input_ref, diagnostic_json) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      // the wedged production shape: pending for hours, waiting_for_receipt
+      insert.run(
+        'diagnosis_pain-wedged', 'diagnostician', 'pending',
+        '2026-12-15T05:27:12.730Z', '2026-12-15T05:33:48.745Z', 'pain-wedged',
+        JSON.stringify({ recovery: { schemaVersion: 1, state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable' } }),
+      );
+      // fresh pending task — still within normal queueing, NOT stuck
+      insert.run(
+        'diagnosis_pain-fresh', 'diagnostician', 'pending',
+        '2026-12-15T11:50:00.000Z', '2026-12-15T11:50:00.000Z', 'pain-fresh',
+        '{}',
+      );
+      // old but finished — diagnosed, never stuck
+      insert.run(
+        'diagnosis_pain-done', 'diagnostician', 'succeeded',
+        '2026-12-15T04:00:00.000Z', '2026-12-15T04:05:00.000Z', 'pain-done',
+        '{}',
+      );
+      // malformed payload must not break the witness surface
+      insert.run(
+        'diagnosis_pain-malformed', 'diagnostician', 'pending',
+        '2026-12-15T03:00:00.000Z', '2026-12-15T03:00:00.000Z', 'pain-malformed',
+        'not-json{{{',
+      );
+    } finally {
+      db.close();
+    }
+
+    const result = computeIngestionFlowStatus(workspaceDir, now);
+    expect(result.stuckPains.map((item) => item.painId)).toEqual(['pain-malformed', 'pain-wedged']);
+    const wedged = result.stuckPains.find((item) => item.painId === 'pain-wedged');
+    expect(wedged?.recoveryState).toBe('waiting_for_receipt');
+    expect(wedged?.recoveryReasonCode).toBe('target_turn_identity_unavailable');
+    expect(wedged?.ageMinutes).toBe(392);
+    const malformed = result.stuckPains.find((item) => item.painId === 'pain-malformed');
+    expect(malformed?.recoveryState).toBeNull();
+  });
+
+  it('returns an empty stuck-pain list when state.db does not exist', () => {
+    const workspaceDir = createWorkspace();
+    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-15T12:00:00.000Z'));
+    expect(result.stuckPains).toEqual([]);
+  });
+
+  it('an unreadable state.db degrades the view instead of reporting a healthy empty witness list', () => {
+    const workspaceDir = createWorkspace();
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'state.db'), 'not a sqlite database');
+    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-15T12:00:00.000Z'));
+    expect(result.stuckPains).toEqual([]);
+    expect(result.degraded).toBe(true);
+    expect(result.degradationReason).toContain('state_db_unreadable');
+  });
 });

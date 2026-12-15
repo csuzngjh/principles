@@ -138,6 +138,24 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * Patrol skip decision (production incident 2026-12-15).
+ *
+ * Evidence completeness alone is NOT sufficient proof that a pain is
+ * progressing: a task can hold a full session binding and complete turn
+ * evidence while `recovery.state` stays `waiting_for_receipt` because the
+ * exact target-turn identity was never joined — the wedge that silently
+ * killed the 2026-12-15 PR-template pain. A still-waiting task is never
+ * complete, so the patrol must keep attempting recovery for it (the runner
+ * owns the bounded exact derivation; the retry budget bounds the cost).
+ */
+export function painNeedsRecoveryAttempt(
+  classificationStatus: string,
+  waitingForReceipt: boolean,
+): boolean {
+  return classificationStatus !== 'complete' || waitingForReceipt;
+}
+
+/**
  * Attribution contract (PRI-1264 / TD §5.2 F13) — PRODUCER side only.
  *
  * PRI-1278 (service-host-only consolidation): the Companion runtime never
@@ -772,7 +790,23 @@ export async function runOpenClawWorkspaceWorkerCycle(
           (patrolReport.errors as string[]).push(`evidence_classification_failed:${pain.painId}:${classification.reason}`);
           continue;
         }
-        if (classification.status === 'complete') continue;
+        // A still-waiting task is never complete — see painNeedsRecoveryAttempt
+        // (the complete-skip below is subsumed by that decision; a waiting
+        // task must fall through to recovery even when evidence is complete).
+        let waitingForReceipt = false;
+        try {
+          const task = await patrolHandle.stateManager.getTask(`diagnosis_${pain.painId}`);
+          if (task?.diagnosticJson) {
+            const parsed: unknown = JSON.parse(task.diagnosticJson);
+            if (isPlainRecord(parsed) && isPlainRecord(parsed.recovery) && parsed.recovery.state === 'waiting_for_receipt') {
+              waitingForReceipt = true;
+            }
+          }
+        } catch { /* unreadable task state degrades to the evidence classification */ }
+        if (!painNeedsRecoveryAttempt(classification.status, waitingForReceipt)) continue;
+        if (classification.status === 'complete' && waitingForReceipt) {
+          patrolReport.waitingReceipt = ((patrolReport.waitingReceipt as number | undefined) ?? 0) + 1;
+        }
         patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
 
         if (classification.status === 'unrecoverable_no_correlation') {

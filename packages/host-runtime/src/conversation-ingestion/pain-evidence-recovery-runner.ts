@@ -22,9 +22,9 @@ import Database from 'better-sqlite3';
 import { RuntimeStateManager } from '@principles/core/runtime';
 import { withLock } from '@principles/core/principle-tree-ledger';
 import { readSourceMaterialAuthorization } from '../source-material-authorization.js';
-import { correlatePainSubmission, readPainCaptureBinding, backfillSessionTurns, classifyPainSessionAnchor, applyPainSessionReanchor } from './pain-evidence-backfill.js';
+import { correlatePainSubmission, readPainCaptureBinding, backfillSessionTurns, classifyPainSessionAnchor, applyPainSessionReanchor, matchExactUserTurnRow } from './pain-evidence-backfill.js';
 import type { PainSessionAnchorDecision } from './pain-evidence-backfill.js';
-import { readOpenclawTranscriptTurns } from './openclaw-transcript-reader.js';
+import { readOpenclawTranscriptTurns, findOpenclawTranscriptUserTurnByIdempotencyKey } from './openclaw-transcript-reader.js';
 
 const RECOVERY_ATTEMPTS_FILE = 'pain-evidence-recovery-attempts.json';
 export const RECOVERY_MAX_ATTEMPTS = 3;
@@ -279,6 +279,67 @@ function releaseFamilyReopen(workspaceDir: string, painId: string): void {
  *  reopen request re-opens. `pending` / `retry_wait` read the store as it is
  *  when they run, so for them the request is already answered. */
 const REOPEN_REQUEST_STATUSES: ReadonlySet<string> = new Set(['succeeded', 'failed', 'needs_human_review', 'leased']);
+
+
+// ── Exact target-turn derivation (production incident 2026-12-15) ───────────
+//
+// A `waiting_for_receipt` task wedged because the same-process run→turn
+// correlation never reached after_tool_call (embedded OpenClaw exposes no
+// byte-exact message snapshot, and before the write-side fix the correlation
+// was never registered). The exact join still exists, split across two
+// first-party stores:
+//   1. tool_calls.turn_id carries the submission RUN id (exact Turn→ToolCall
+//      association written by the plugin's own after_tool_call path);
+//   2. OpenClaw's transcript stamps the user message that admitted that run
+//      with `message.idempotencyKey === '<runId>:user'`.
+// The admitted message text is then matched byte-identically against PD's own
+// user_turns rows — the SAME rows the live `user-turn-row:<rowid>` fallback
+// identity addresses. Only a unique match binds; every other outcome is a
+// structured miss, never a positional/recency guess.
+
+export type ExactTargetTurnDerivation =
+  | { readonly status: 'derived'; readonly rowId: number; readonly text: string; readonly seq: number }
+  | { readonly status: 'unresolved'; readonly reason: string };
+
+export function deriveExactTargetTurnFromTranscript(input: {
+  readonly transcriptDbPath: string;
+  readonly sessionId: string;
+  /** tool_calls.turn_id of the submission — the host RUN id, never a turn id. */
+  readonly runId: string | null;
+  readonly trajectoryDbPath: string;
+}): ExactTargetTurnDerivation {
+  if (input.runId === null || input.runId.length === 0) {
+    return { status: 'unresolved', reason: 'submission_run_id_missing' };
+  }
+  const lookup = findOpenclawTranscriptUserTurnByIdempotencyKey({
+    agentDbPath: input.transcriptDbPath,
+    sessionId: input.sessionId,
+    idempotencyKey: `${input.runId}:user`,
+  });
+  if (lookup.status === 'db_unreadable') {
+    return { status: 'unresolved', reason: `transcript_unreadable:${lookup.reason.slice(0, 80)}` };
+  }
+  if (lookup.status === 'session_not_found') {
+    return { status: 'unresolved', reason: 'session_not_in_host_transcript' };
+  }
+  if (lookup.status === 'ambiguous') {
+    return { status: 'unresolved', reason: 'host_admission_key_ambiguous' };
+  }
+  if (lookup.status === 'not_found') {
+    return { status: 'unresolved', reason: 'host_admission_turn_not_found' };
+  }
+  const match = matchExactUserTurnRow(input.trajectoryDbPath, input.sessionId, lookup.text);
+  if (match.status === 'unique') {
+    return { status: 'derived', rowId: match.rowId, text: lookup.text, seq: lookup.seq };
+  }
+  if (match.status === 'ambiguous') {
+    return { status: 'unresolved', reason: 'admitted_turn_text_not_unique' };
+  }
+  if (match.status === 'db_unreadable') {
+    return { status: 'unresolved', reason: `trajectory_unreadable:${match.reason.slice(0, 80)}` };
+  }
+  return { status: 'unresolved', reason: 'admitted_turn_not_in_user_turns' };
+}
 
 // ── The recovery runner ─────────────────────────────────────────────────────
 
@@ -699,8 +760,16 @@ export async function runPainEvidenceRecovery(input: {
     // a completed family, and the worker stall hid it for hours).
     const priorIngress = isPlainRecord(payloadParsed.painIngress) ? payloadParsed.painIngress : undefined;
     const priorVerified = isPlainRecord(priorIngress?.verifiedHostSession) ? priorIngress.verifiedHostSession : undefined;
+    const existingRecoveryBlock = isPlainRecord(payloadParsed.recovery) ? payloadParsed.recovery : undefined;
+    // A task still wedged in waiting_for_receipt is NEVER "nothing changed":
+    // the exact-target derivation below is its only exit, and the early return
+    // would skip it on every pass after the first (production incident
+    // 2026-12-15 — the second patrol pass returned here and the wedge became
+    // permanent).
+    const stillWaitingForReceipt = existingRecoveryBlock?.state === 'waiting_for_receipt';
     const nothingChanged = alreadyRecovered
       && task.status !== 'needs_human_review'
+      && !stillWaitingForReceipt
       && payloadParsed.sessionIdHint === correlation.sessionId
       && (!priorIngress || priorVerified?.sessionId === correlation.sessionId);
     if (nothingChanged) {
@@ -720,7 +789,84 @@ export async function runPainEvidenceRecovery(input: {
     }
     payloadParsed.sessionIdHint = correlation.sessionId;
     payloadParsed.hostKind = 'openclaw';
-    if (correlation.turnId !== null) payloadParsed.targetTurnId = correlation.turnId;
+    // Production incident 2026-12-15: `correlation.turnId` is the submission
+    // RUN id (tool_calls.turn_id == the host run that admitted the turn), NOT
+    // a user-turn identity. Writing it into `targetTurnId` fabricated a turn
+    // reference no evidence reader could ever resolve; the field is removed
+    // and the exact target turn is derived below instead.
+    delete payloadParsed.targetTurnId;
+    // ── waiting_for_receipt exit (same incident): a task wedged because the
+    // same-process run→turn correlation never reached after_tool_call gets ONE
+    // exact, host-native re-derivation here. The submission run id joins to
+    // the transcript's own admission key `<runId>:user`; the admitted text is
+    // then matched byte-identically against PD's user_turns rows. Only a
+    // UNIQUE match binds — zero/multiple matches stay waiting and the outcome
+    // is recorded structurally, never guessed. ──
+    let targetDerivationUnresolved: { readonly reason: string } | null = null;
+    if (stillWaitingForReceipt && isPlainRecord(payloadParsed.painIngress)) {
+      const derivation = deriveExactTargetTurnFromTranscript({
+        transcriptDbPath,
+        sessionId: correlation.sessionId,
+        runId: correlation.turnId,
+        trajectoryDbPath,
+      });
+      if (derivation.status === 'derived') {
+        const targetTurnId = `user-turn-row:${derivation.rowId}`;
+        const priorVerifiedBlock = isPlainRecord(payloadParsed.painIngress.verifiedHostSession)
+          ? payloadParsed.painIngress.verifiedHostSession
+          : {};
+        const existingEvidence = Array.isArray(payloadParsed.evidence) ? payloadParsed.evidence : [];
+        const backfillEvidence = existingEvidence.length === 0;
+        const ingressBase: Record<string, unknown> = isPlainRecord(payloadParsed.painIngress) ? payloadParsed.painIngress : {};
+        payloadParsed.painIngress = {
+          ...ingressBase,
+          verifiedHostSession: {
+            ...priorVerifiedBlock,
+            status: 'verified',
+            sessionId: correlation.sessionId,
+            targetTurnId,
+          },
+          ...(backfillEvidence ? { evidenceClass: { status: 'available', entryCount: 1 } } : {}),
+        };
+        if (backfillEvidence) {
+          payloadParsed.evidence = [{
+            sourceRef: `plugin_trajectory:openclaw|${correlation.sessionId}|${targetTurnId}|user`,
+            // Code-point bounding (ERR EP-11): Owner text is never cut by
+            // UTF-16 units — a split surrogate pair renders as U+FFFD.
+            note: Array.from(derivation.text).slice(0, 2000).join(''),
+          }];
+        }
+        const attemptCount = typeof existingRecoveryBlock.attemptCount === 'number' && Number.isInteger(existingRecoveryBlock.attemptCount)
+          ? existingRecoveryBlock.attemptCount
+          : 0;
+        const { receiptRef } = existingRecoveryBlock;
+        payloadParsed.recovery = {
+          schemaVersion: existingRecoveryBlock.schemaVersion,
+          state: 'ready_for_diagnosis',
+          reasonCode: 'target_turn_recovered_from_host_transcript',
+          attemptCount: attemptCount + 1,
+          lastCheckedAt: nowIso,
+          resolvedAt: nowIso,
+          ...(isPlainRecord(receiptRef) ? { receiptRef } : {}),
+        };
+        try {
+          appendFileSync(auditPath, `${JSON.stringify({
+            action: 'pain_target_turn_derived',
+            painId: input.painId,
+            taskId,
+            source: 'openclaw_transcript_idempotency_key',
+            sessionId: correlation.sessionId,
+            targetTurnId,
+            transcriptSeq: derivation.seq,
+            recoveredAt: nowIso,
+          })}\n`, 'utf8');
+        } catch {
+          auditLedgerFailed = true;
+        }
+      } else {
+        targetDerivationUnresolved = { reason: derivation.reason };
+      }
+    }
     // Ingress consistency invariant: an unbound v1 block must not coexist with
     // a top-level session hint — the persisted-facts validator hard-rejects that
     // combination (ingress_payload_mismatch:unbound_session_hint) on every
@@ -729,9 +875,16 @@ export async function runPainEvidenceRecovery(input: {
     // schema's verifiedHostSession channel is the honest carrier — writing it
     // also HEALS payloads already in the contradictory state.
     if (isPlainRecord(payloadParsed.painIngress)) {
+      // Merge, never replace: the exact-target derivation above may already
+      // have written verifiedHostSession.targetTurnId — overwriting the whole
+      // block here would silently strip it (production incident 2026-12-15
+      // family).
+      const existingVerified = isPlainRecord(payloadParsed.painIngress.verifiedHostSession)
+        ? payloadParsed.painIngress.verifiedHostSession
+        : {};
       payloadParsed.painIngress = {
         ...payloadParsed.painIngress,
-        verifiedHostSession: { status: 'verified', sessionId: correlation.sessionId },
+        verifiedHostSession: { ...existingVerified, status: 'verified', sessionId: correlation.sessionId },
       };
     }
     // Clear any stale validationFailure recorded prior to recovery so the
@@ -745,6 +898,12 @@ export async function runPainEvidenceRecovery(input: {
       userTurnsFilled: backfill.userTurnsFilled,
       userTurnsInserted: backfill.userTurnsInserted,
       assistantTurnsInserted: backfill.assistantTurnsInserted,
+      // No silent middle state: when the exact target turn could not be
+      // derived, the miss and its reason are part of the task's persisted
+      // truth so the patrol/operator can see WHY the task still waits.
+      ...(targetDerivationUnresolved !== null
+        ? { targetTurnDerivation: { status: 'unresolved', reason: targetDerivationUnresolved.reason, checkedAt: nowIso } }
+        : {}),
     };
     const patchedJson = JSON.stringify(payloadParsed);
 

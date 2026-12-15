@@ -2344,6 +2344,15 @@ export interface IngestionFlowCountsData {
   readonly painEventsLast7d: number;
 }
 
+export interface StuckPainItemData {
+  readonly painId: string;
+  readonly taskId: string;
+  readonly createdAt: string;
+  readonly ageMinutes: number;
+  readonly recoveryState: string | null;
+  readonly recoveryReasonCode: string | null;
+}
+
 export interface IngestionFlowStatusData {
   readonly generatedAt: string;
   readonly trajectoryDbPresent: boolean;
@@ -2353,6 +2362,7 @@ export interface IngestionFlowStatusData {
   readonly hasConfirmableCandidates: boolean;
   readonly counts: IngestionFlowCountsData;
   readonly perception: PainPerceptionData;
+  readonly stuckPains: StuckPainItemData[];
 }
 
 export interface PainInboxItemData {
@@ -2474,6 +2484,31 @@ function parsePainPerception(raw: unknown): PainPerceptionData | null {
   };
 }
 
+function parseStuckPains(raw: unknown): StuckPainItemData[] {
+  if (!Array.isArray(raw)) return [];
+  const items: StuckPainItemData[] = [];
+  for (const entry of raw) {
+    if (!isPlainRecord(entry)) continue;
+    if (
+      typeof entry.painId !== 'string' ||
+      typeof entry.taskId !== 'string' ||
+      typeof entry.createdAt !== 'string' ||
+      typeof entry.ageMinutes !== 'number'
+    ) {
+      continue;
+    }
+    items.push({
+      painId: entry.painId,
+      taskId: entry.taskId,
+      createdAt: entry.createdAt,
+      ageMinutes: entry.ageMinutes,
+      recoveryState: typeof entry.recoveryState === 'string' ? entry.recoveryState : null,
+      recoveryReasonCode: typeof entry.recoveryReasonCode === 'string' ? entry.recoveryReasonCode : null,
+    });
+  }
+  return items;
+}
+
 function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null {
   if (!isPlainRecord(raw)) return null;
   if (
@@ -2530,8 +2565,10 @@ function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null 
       painEventsLast7d: c.painEventsLast7d,
     },
     perception,
+    stuckPains: parseStuckPains(raw.stuckPains),
   };
 }
+
 
 function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
   if (!isPlainRecord(raw)) return null;

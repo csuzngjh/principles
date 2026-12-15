@@ -1669,12 +1669,14 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
   });
 });
 
-describe('buildDefaultKeywordStore shared 32-word store unification', () => {
+describe('buildDefaultKeywordStore shared store unification', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('delegates to buildSharedSeedKeywordStore (identical terms and version, 32 unique seeds)', () => {
+  it('delegates to buildSharedSeedKeywordStore (identical terms and version, 43 unique seeds after the 2026-12-15 enrichment)', () => {
     expect(buildDefaultKeywordStore()).toEqual(buildSharedSeedKeywordStore());
-    expect(Object.keys(buildDefaultKeywordStore().terms)).toHaveLength(32);
+    // Change-detector count: 32 pre-incident seeds + 11 interrogative/
+    // comprehension cues added for incident 2026-12-15. Update deliberately.
+    expect(Object.keys(buildDefaultKeywordStore().terms)).toHaveLength(43);
   });
 
   it('English seed term absent from the retired v1 store reaches Stage-2 as a candidate (no Pain without confirmation)', async () => {

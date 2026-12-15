@@ -232,6 +232,36 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
         </div>
       </div>
 
+      {/* Stuck-pain witness (incident 2026-12-15): a pain admitted but not
+          diagnosed beyond the threshold must never be invisible again. */}
+      {data.stuckPains.length > 0 && (
+        <div className="p-4 border border-amber/30 bg-amber/5 rounded-[var(--radius-md)] space-y-2" role="alert">
+          <div className="flex items-center gap-2">
+            <CircleAlert size={16} className="text-amber" aria-hidden />
+            <h3 className="text-sm font-semibold text-ink">
+              {t('pages.painPerception.stuckPains.title', { count: data.stuckPains.length })}
+            </h3>
+          </div>
+          <p className="text-xs text-ink-3">{t('pages.painPerception.stuckPains.hint')}</p>
+          <ul className="space-y-1">
+            {data.stuckPains.map((item) => (
+              <li key={item.taskId} className="text-xs text-ink flex flex-wrap gap-x-3 gap-y-1">
+                <span className="font-mono">{item.painId}</span>
+                <span className="text-ink-3">
+                  {t('pages.painPerception.stuckPains.age', { minutes: item.ageMinutes })}
+                </span>
+                {item.recoveryState !== null && (
+                  <span className="text-amber font-mono">
+                    {item.recoveryState}
+                    {item.recoveryReasonCode !== null ? ` / ${item.recoveryReasonCode}` : ''}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {/* 3-Host 6-Dimensional Honest Health Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {HOST_ORDER.map((hostKey) => {

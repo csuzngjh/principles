@@ -90,6 +90,47 @@ export function correlatePainSubmission(trajectoryDbPath: string, painId: string
   }
 }
 
+/**
+ * Exact user_turn row match by byte-identical text inside ONE session
+ * (production incident 2026-12-15). Used to join a host-transcript admission
+ * turn onto PD's own persisted user_turns row so the pain's target identity
+ * becomes `user-turn-row:<rowid>` — an exact identity, never a positional or
+ * recency guess. Zero matches and multiple matches are both a miss: a
+ * repeated identical message is genuinely ambiguous and must not be pinned.
+ */
+export type ExactUserTurnRowMatch =
+  | { readonly status: 'unique'; readonly rowId: number }
+  | { readonly status: 'none' }
+  | { readonly status: 'ambiguous'; readonly matches: number }
+  | { readonly status: 'db_unreadable'; readonly reason: string };
+
+export function matchExactUserTurnRow(
+  trajectoryDbPath: string,
+  sessionId: string,
+  text: string,
+): ExactUserTurnRowMatch {
+  let db: Database.Database;
+  try {
+    db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
+  } catch (err) {
+    return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  }
+  try {
+    const rows = db.prepare(
+      `SELECT id FROM user_turns WHERE session_id = ? AND raw_text = ? ORDER BY id ASC LIMIT 3`,
+    ).all(sessionId, text) as { id: number }[];
+    if (rows.length === 0) return { status: 'none' };
+    if (rows.length > 1) return { status: 'ambiguous', matches: rows.length };
+    const [only] = rows;
+    if (only === undefined) return { status: 'none' };
+    return { status: 'unique', rowId: only.id };
+  } catch (err) {
+    return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  } finally {
+    try { db.close(); } catch { /* readonly close failure immaterial */ }
+  }
+}
+
 export interface BackfillWitness {
   readonly kind: 'user_turn_filled' | 'user_turn_inserted' | 'assistant_turn_inserted' | 'user_turn_already_present' | 'assistant_turn_already_present';
   readonly sessionId: string;

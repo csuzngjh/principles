@@ -235,6 +235,69 @@ export function readOpenclawTranscriptTurns(input: {
 }
 
 /**
+ * Exact-turn lookup by the host's own admission identity (production incident
+ * 2026-12-15). OpenClaw stamps the user message that ADMITTED a run with
+ * `message.idempotencyKey === '<runId>:user'` inside the transcript event
+ * itself. PD's own tool_calls rows carry the same runId as `turn_id` (the
+ * exact Turn→ToolCall association), so a pain's submission run can be joined
+ * to the ONE host user message that triggered it — never a positional or
+ * recency guess.
+ *
+ * Read-only, bounded, never throws. Returns the full visible text of the
+ * matching user turn (subject to the same single-turn bound as the bulk
+ * reader) or a structured miss.
+ */
+export type OpenclawIdempotencyTurnLookup =
+  | { readonly status: 'found'; readonly seq: number; readonly text: string }
+  | { readonly status: 'not_found' }
+  | { readonly status: 'ambiguous'; readonly matches: number }
+  | { readonly status: 'db_unreadable'; readonly reason: string }
+  | { readonly status: 'session_not_found' };
+
+export function findOpenclawTranscriptUserTurnByIdempotencyKey(input: {
+  readonly agentDbPath: string;
+  readonly sessionId: string;
+  readonly idempotencyKey: string;
+  readonly maxRows?: number;
+}): OpenclawIdempotencyTurnLookup {
+  const maxRows = Math.max(1, Math.min(input.maxRows ?? DEFAULT_MAX_ROWS, 2000));
+  let db: Database.Database;
+  try {
+    db = new Database(input.agentDbPath, { readonly: true, fileMustExist: true });
+  } catch (err) {
+    return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  }
+  try {
+    const rows = db.prepare(
+      `SELECT seq, event_json, event_zstd FROM transcript_events
+       WHERE session_id = ? AND message_role = 'user'
+       ORDER BY seq ASC LIMIT ?`,
+    ).all(input.sessionId, maxRows) as { seq: number; event_json: string | null; event_zstd: Buffer | null }[];
+    if (rows.length === 0) {
+      return { status: 'session_not_found' };
+    }
+    const matches: { seq: number; text: string }[] = [];
+    for (const row of rows) {
+      const event = decodeEvent(row);
+      if (event === null || !isRecord(event.message)) continue;
+      if (event.message.idempotencyKey !== input.idempotencyKey) continue;
+      const text = extractVisibleText(event);
+      if (text === null) continue;
+      matches.push({ seq: row.seq, text: text.slice(0, MAX_SINGLE_TURN_CHARS) });
+    }
+    if (matches.length === 0) return { status: 'not_found' };
+    if (matches.length > 1) return { status: 'ambiguous', matches: matches.length };
+    const [only] = matches;
+    if (only === undefined) return { status: 'not_found' };
+    return { status: 'found', seq: only.seq, text: only.text };
+  } catch (err) {
+    return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  } finally {
+    try { db.close(); } catch { /* readonly close failure immaterial */ }
+  }
+}
+
+/**
  * Count-only probe: how many user messages does the host transcript hold for
  * one session. No content extraction, no decoding — used by the evidence-
  * completeness classifier to detect turns that were never even skeletoned

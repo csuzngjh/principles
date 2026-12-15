@@ -152,6 +152,22 @@ export const AMBIGUOUS_CORRECTION_OVERLAY: readonly (readonly [string, number])[
   ['先别执行', 0.6],
   ['没有依据', 0.5],
   ['这不是我要求的', 0.7],
+  // 2026-12-15 生产事故词库扩充：两条真实 Owner 纠正零命中漏检——
+  // 「为什么你没有使用项目要求的PR的模板，自己随意写了一套，你有去查看PR的模板
+  // 要求嘛」（疑问式质问）与「我没看懂」。疑问/反问句式是中文 Owner 纠正的
+  // 高频形态，但同样大量出现在普通提问中，因此全部只作 ambiguous 候选，
+  // 由 Stage2 LLM 结合会话上下文判定，绝不直达 STRONG。
+  ['为什么你', 0.5],
+  ['你怎么', 0.5],
+  ['看不懂', 0.5],
+  ['我让你', 0.6],
+  ['你有没有', 0.4],
+  ['又忘', 0.6],
+  ['随意', 0.4],
+  ['i told you', 0.6],
+  ['why did you', 0.5],
+  ["you didn't", 0.5],
+  ['not what i asked', 0.7],
 ];
 
 interface LearnedKeywordShape {
