@@ -34,10 +34,22 @@ export function under(key: string, prefix: string): boolean {
   return key === trimmed || key.startsWith(`${trimmed}/`);
 }
 
+const REFERENCE_MAX_TIME_MS = 8.64e15;
+const ISO_TIME_WITH_ZONE = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/i;
+
+function possibleCalendarDay(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return day <= ([31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0);
+}
+
 export function timeMillis(value: unknown): number {
-  if (typeof value === 'number') return value;
-  if (typeof value === 'string') return Date.parse(value);
-  return Number.NaN;
+  if (typeof value === 'string') {
+    const match = ISO_TIME_WITH_ZONE.exec(value);
+    if (match === null || !possibleCalendarDay(Number(match[1]), Number(match[2]), Number(match[3]))) return Number.NaN;
+  }
+  const ms = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(ms) && Math.abs(ms) <= REFERENCE_MAX_TIME_MS ? ms : Number.NaN;
 }
 
 interface Ref {

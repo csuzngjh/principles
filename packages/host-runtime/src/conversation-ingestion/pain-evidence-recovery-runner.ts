@@ -701,6 +701,7 @@ export async function runPainEvidenceRecovery(input: {
     const priorVerified = isPlainRecord(priorIngress?.verifiedHostSession) ? priorIngress.verifiedHostSession : undefined;
     const nothingChanged = alreadyRecovered
       && task.status !== 'needs_human_review'
+      && task.status !== 'leased'
       && payloadParsed.sessionIdHint === correlation.sessionId
       && (!priorIngress || priorVerified?.sessionId === correlation.sessionId);
     if (nothingChanged) {

@@ -27,6 +27,7 @@ import {
   COMMAND_CLASSES,
   HISTORY_OUTCOMES,
   checkExpression,
+  parseTimeMs,
   type Expr,
   type ExprFacts,
   type HistoryRow,
@@ -414,9 +415,8 @@ class Reader extends Sink {
   }
 
   timeFact(raw: unknown, path: string): number | string | null {
-    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
-    if (typeof raw === 'string' && Number.isFinite(Date.parse(raw))) return raw;
-    return this.fail(path, 'must be a parseable time (ISO string or epoch milliseconds)');
+    if ((typeof raw === 'number' || typeof raw === 'string') && parseTimeMs(raw) !== null) return raw;
+    return this.fail(path, 'must be a parseable time (ISO string with explicit timezone or epoch milliseconds)');
   }
 
   historyRow(raw: unknown, path: string): HistoryRow | null {

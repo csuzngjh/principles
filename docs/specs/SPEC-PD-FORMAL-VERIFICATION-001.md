@@ -1,6 +1,6 @@
 # SPEC-PD-FORMAL-VERIFICATION-001 — PD Core Invariant & Stateful Verification Hardening
 
-- **Status**: DRAFT v0.2 (2026-12-08, revised per EGM review of PR #2994)
+- **Status**: DRAFT v0.3 (2026-12-15, implementation-reconciled)
 - **Depends on**: [SPEC-PD-RULE-POLICY-001-v0.4](SPEC-PD-RULE-POLICY-001-v0.4.md), [SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001](SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001.md)
 
 ---
@@ -55,6 +55,14 @@ Code audit against `main@72fd45afb` identified concrete defects that violate rec
 4. **Premature `trajectory.db` mutation (`pain-evidence-recovery-runner.ts:240–265`)**: `applyPainSessionReanchor` mutates `trajectory.db` before verifying transcript availability, leaving partial writes on `refused` outcomes.
 5. **Unrecovered `succeeded` family regression (`pain-evidence-recovery-runner.ts:351–368`)**: A `succeeded` family carrying `painIngress` that was never previously recovered (`verifiedHostSession` absent) evaluates `nothingChanged === false` and regresses `succeeded → pending`.
 6. **Lease generation & expired-lease reopen (`recovery-sweep.ts:78–144`, `sqlite-family-reopen.ts:29`)**: `DefaultRecoverySweep.atomicRecover` does not check or increment `lease_generation`; `sqlite-family-reopen.ts` rejects expired `leased` rows if sweep has not run first.
+
+### 4.1.1 Implementation reconciliation (2026-12-15)
+
+Two v0.2 assumptions are calibrated against the later authoritative implementation evidence instead of being silently re-implemented:
+
+- **Item 4 is superseded as stated.** PR #2989 records Owner decision 2026-12-08 (option A): sentinel capture-row re-anchoring deliberately runs immediately after first-party correlation and before transcript-dependent steps. The mutation is a single provenance-guarded `UPDATE`, idempotent, and witnessed in `recovery_actions.jsonl`; a later transcript refusal therefore does not leave a partial or unwitnessed write. The regression oracle is the existing production-path test “re-anchors even when the host transcript is unavailable,” not a no-mutation-on-refusal assertion.
+- **The M1 store substrate is production-shaped.** The stateful suite uses real file-backed SQLite inside disposable workspaces rather than adding a public in-memory state-database seam. This preserves §7's “no new public interface” complexity cap and matches production WAL/file locking more closely; v0.2's “in-memory SQLite” wording is therefore interpreted as ephemeral real SQLite for verification, not as a production runtime option.
+- **`sqlite-family-reopen.ts` is a historical path, not current implementation truth.** In this checkout the atomic family-reopen owner is `RuntimeStateManager.reopenDiagnosticianFamilyAtomic`; verification targets that production method and the runner path that consumes it.
 
 ### 4.2 Mandatory Pipeline Invariants (S1–S4)
 

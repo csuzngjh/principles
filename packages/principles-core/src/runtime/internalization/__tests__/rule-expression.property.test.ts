@@ -306,6 +306,35 @@ describe('Property 22: three-valued logic is sound', () => {
     }
     expect(evaluate(accept(later), slots({ kind: 'value', value: '2026-12-06T00:00:00.000Z' })).result).toBe('true');
   });
+
+  it('satisfies the Kleene K3 absorption and De Morgan laws for every truth-value pair', () => {
+    const byValue = {
+      true: accept({ const: true }),
+      false: accept({ const: false }),
+      unknown: accept({ cmp: '>', left: { fact: 'session.writeTargets' }, right: { const: 0 } }),
+    } as const;
+    expect(evaluateExpression(byValue.unknown, {}).result).toBe('unknown');
+
+    for (const aValue of RESULTS) {
+      for (const bValue of RESULTS) {
+        const a = byValue[aValue as keyof typeof byValue];
+        const b = byValue[bValue as keyof typeof byValue];
+        const equivalences: readonly (readonly [Expr, Expr])[] = [
+          [{ and: [a, { or: [a, b] }] }, a],
+          [{ or: [a, { and: [a, b] }] }, a],
+          [{ not: { and: [a, b] } }, { or: [{ not: a }, { not: b }] }],
+          [{ not: { or: [a, b] } }, { and: [{ not: a }, { not: b }] }],
+        ];
+        for (const [left, right] of equivalences) {
+          const leftEvaluation = evaluateExpression(accept(left), {});
+          const rightEvaluation = evaluateExpression(accept(right), {});
+          expect(leftEvaluation.result, `${aValue},${bValue}: ${JSON.stringify(left)}`).toBe(rightEvaluation.result);
+          expect(leftEvaluation.trace.notes).not.toContain('step_budget_exceeded');
+          expect(rightEvaluation.trace.notes).not.toContain('step_budget_exceeded');
+        }
+      }
+    }
+  });
 });
 
 // ─── Property 23 ──────────────────────────────────────────────────────────────
@@ -411,18 +440,24 @@ describe('Rule_Expression: two open questions from the 12.1 notes', () => {
     expect(evaluate(accept({ anyUnder: { fact: 'action.targets' }, prefixes: ['src/'] }), slots(['src/a.ts'])).result).toBe('true');
   });
 
-  it('anyUnder cost grows with the target list but the step count does not', () => {
+  it('anyUnder target x prefix scan is charged to the step budget and oversized scans degrade to unknown', () => {
     const expr = accept({ anyUnder: { fact: 'action.targets' }, prefixes: Array.from({ length: 50 }, (_, i) => `dir${i}`) });
     const small = evaluate(expr, slots(['zzz/a']));
+    expect(small.result).toBe('false');
+    expect(small.steps).toBe(52); // boolean node + fact operand + 1 target x 50 prefixes
+
+    const bounded = evaluate(expr, slots(['zzz/a', 'zzz/b']));
+    expect(bounded.result).toBe('false');
+    expect(bounded.steps).toBe(102);
+    expect(bounded.trace.notes).not.toContain('step_budget_exceeded');
+
     const targets = Array.from({ length: 100_000 }, (_, i) => `zzz/file${i}`);
     const started = performance.now();
     const large = evaluate(expr, slots(targets));
     const elapsed = performance.now() - started;
-    expect(large.result).toBe('false');
-    expect(large.steps).toBe(small.steps);
-    // Finding (measured, 2026-12-05): the scan is real work the step budget does not see. One node over 100000
-    // targets x 50 prefixes takes ~60 ms; 80 such nodes (181-node expression) take ~2.9 s at 100000 targets and
-    // ~63 s at 1000000. The bound therefore has to come from capping `action.targets` where facts are assembled.
+    expect(large.result).toBe('unknown');
+    expect(large.steps).toBeLessThanOrEqual(200);
+    expect(large.trace.notes).toContain('step_budget_exceeded');
     expect(elapsed).toBeLessThan(5000);
   });
 });

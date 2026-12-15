@@ -514,6 +514,15 @@ describe('win32 prefix folding', () => {
     expect(run({ input, env: { platform: 'win32', ...exempt } })).toMatchObject({ conclusion: 'not_triggered', reason: 'exempt' });
     expect(run({ input, env: { platform: 'linux', ...exempt } }).conclusion).toBe('block');
   });
+
+  it('a mixed-case registered scope covers the lower-case key on win32, while linux and darwin stay case-sensitive', () => {
+    const scoped = makePolicy({ trigger: { const: false }, scopeEnforce: true });
+    const modeState = makeModeState({ scopePaths: ['Src/'], scopeRevision: 1 });
+    expect(run({ policy: scoped, input, modeState, env: { platform: 'win32' } })).toMatchObject({ conclusion: 'not_triggered', reason: 'trigger_false' });
+    for (const platform of ['linux', 'darwin']) {
+      expect(run({ policy: scoped, input, modeState, env: { platform } })).toMatchObject({ conclusion: 'block', reason: 'scope_drift' });
+    }
+  });
 });
 
 // ─── Robustness ───────────────────────────────────────────────────────────────
