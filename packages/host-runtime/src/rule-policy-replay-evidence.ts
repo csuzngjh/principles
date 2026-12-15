@@ -270,7 +270,7 @@ function replayCall(context: ReplayCallContext): ReplayTimelineCall | string {
 export function buildPolicyReplaySessionTimelines(
   rows: readonly PolicyReplayTrajectoryRow[],
   policy: RulePolicyV2,
-  options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string; readonly neededFactIds?: ReadonlySet<FactId>; readonly sourceToolCallId?: number; readonly onSkipped?: (reason: string) => void },
+  options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string; readonly neededFactIds?: ReadonlySet<FactId>; readonly sourceToolCallId?: number; readonly onSkipped?: (reason: string) => void; readonly allowNonAdmittedRoute?: boolean },
 ): readonly SessionTimeline[] {
   const platform = options.platform ?? process.platform;
   const groups = new Map<string, PolicyReplayTrajectoryRow[]>();
@@ -287,7 +287,7 @@ export function buildPolicyReplaySessionTimelines(
     if (first === undefined) continue;
     const calls: ReplayTimelineCall[] = [];
     for (const [index, row] of ordered.entries()) {
-      const call = replayCall({ rows: ordered, row, sequence: index + 1, policy, toolSemantics: options.toolSemantics, platform, neededFactIds: options.neededFactIds });
+      const call = replayCall({ rows: ordered, row, sequence: index + 1, policy, toolSemantics: options.toolSemantics, platform, neededFactIds: options.neededFactIds, ...(options.allowNonAdmittedRoute === true ? { allowNonAdmittedRoute: true } : {}) });
       if (typeof call === 'string') options.onSkipped?.(call);
       else calls.push(call);
     }
