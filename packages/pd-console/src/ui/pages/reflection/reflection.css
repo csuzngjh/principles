@@ -186,7 +186,6 @@ details[open] > summary.reflection-link::before { content: '−'; }
   line-height: 1.19;
 }
 .judgment-head h1:focus { outline: none; }
-.judgment-reading-print { display: none; }
 .judgment-section-title {
   display: flex;
   align-items: center;
@@ -296,18 +295,26 @@ details[open] > summary.reflection-link::before { content: '−'; }
   .judgment-actions .reflection-decisions .reflection-link { margin-inline-start: .5em; }
 }
 @media (min-width: 80rem) and (forced-colors: none) {
-  /* The evidence woodcut is decoration, never a source or a hero. Do not
-     retrieve it for compact reading, sparse material, or receipt screens. */
-  .judgment-sheet:has(> .judgment-panel[data-evidence='available']):has(> .judgment-proposal) .judgment-reading-print {
-    display: block;
-    flex: 0 0 clamp(6.5rem, 6.8vw, 14rem);
-    block-size: clamp(3.5rem, 5svh, 6rem);
-    margin-inline-start: auto;
-    border: 1px solid var(--color-line);
-    border-radius: .375rem;
-    background: var(--color-paper) url("/assets/principle-grove.jpg") center 54% / cover no-repeat;
+  /* A marginal illustration lives in the evidence column's open space.
+     It follows the source in flow, including when the original is opened. */
+  .judgment-sheet:has(> .judgment-proposal):has(> .judgment-actions) > .judgment-panel[data-evidence='available'] {
+    grid-column: 1;
+    grid-row: 2 / span 3;
   }
-  [data-theme="dark"] .judgment-reading-print { filter: brightness(.76); }
+  .judgment-sheet:has(> .judgment-proposal):has(> .judgment-actions) > .judgment-panel[data-evidence='available']::after {
+    content: "";
+    display: block;
+    inline-size: min(100%, 45rem);
+    block-size: clamp(9rem, 12.5svh, 17rem);
+    margin-block-start: clamp(1rem, 2.25svh, 2.75rem);
+    background: url("/assets/judgment-margin-art.webp") 12% center / contain no-repeat;
+    mask-image: radial-gradient(ellipse 65% 76% at 50% 49%, var(--color-ink) 44%, transparent 96%);
+    pointer-events: none;
+  }
+  [data-theme="dark"] .judgment-sheet > .judgment-panel[data-evidence='available']::after {
+    filter: invert(1) hue-rotate(180deg);
+    opacity: .7;
+  }
 }
 @media (max-width: 39rem) {
   .judgment-sheet {

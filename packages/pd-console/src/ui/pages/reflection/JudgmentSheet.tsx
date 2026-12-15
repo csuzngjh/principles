@@ -31,7 +31,6 @@ export function JudgmentSheet({ label, children, footer, back = '/focus' }: {
         <p className="judgment-kicker">{t('pages.judgment.eyebrow')}</p>
         <h1 ref={heading} tabIndex={-1} className="reflection-heading">{label}</h1>
       </div>
-      <span className="judgment-reading-print" aria-hidden="true" />
       <Link to={back} className="reflection-link">{t('pages.today.heading')}</Link>
     </header>
     {children}
