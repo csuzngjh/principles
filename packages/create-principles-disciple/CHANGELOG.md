@@ -1,5 +1,28 @@
 # create-principles-disciple
 
+## 1.160.13
+
+### Patch Changes
+
+- c4c22a5: `pd activation approve` now upgrades the ledger principle behind the approved artifact to `active`, the same post-activation step the Console approve entry performs. Before, a CLI approval left `principle_training_state.json` at `candidate` while `activations` said live; a retry on an already-approved activation repairs such a ledger. A retry only repairs a ledger still waiting for that activation: if the Owner archived or deprecated the principle since, that later decision is kept and reported as a `ledgerWarning` instead of being silently overwritten. The ledger's `updatePrinciple` gained an optional `onlyFromStatus` precondition that is evaluated inside the single-writer lock, and the ledger adapter exposes it as `completeActivation`.
+- 6c822b5: Keep the global pause visible in the Web console even when the last active rule has been disabled. Owners can release that pause without re-enabling disabled rules, and optional statistics no longer delay emergency controls.
+- bc8ddbd: Bump i18next 26.5.6 to 26.7.2 in pd-console (installer payload source); ships inside the assembled console bundle via create-principles-disciple.
+- c4c22a5: Pain evidence recovery: pains detected by the host hook or approved from the Pain Inbox (no `submit_pain` tool row) were refused on their first patrol attempt and parked unrecoverable. They now recover through the session PD's own capture bound them to; transcript reading admits every Owner turn of a long session; backfill recovers an Owner turn missed in the middle of a session and a message the host recorded twice; assistant chunks already contained in a captured reply are no longer re-inserted as new evidence (which re-opened completed diagnosis families). `pd pain recover-evidence` and the worker event report the recovered Owner turns.
+  
+  Review hardening of the same paths: a long captured message is matched by its full text (the reader returns every message live capture could have inlined uncut) and is no longer re-inserted as a copy; an assistant chunk counts as present only inside the reply of its own host run, so an independent reply — a later one, or one that merely repeats earlier text — keeps its own row and point in time; session turn lists present a recovered mid-session turn in event order; an unreadable store is retried on the next patrol cycle instead of being parked as a permanent verdict; and recovery no longer writes evidence behind a running diagnosis — it is deferred to the next cycle, and when a diagnosis wins the race for the family after evidence landed, a durable reopen request makes the next patrol cycle re-open the family over the recovered evidence. The patrol serves pending requests before every other pain, and recovery honors such a request before it resolves the session binding — a binding that has become unreadable on a later cycle no longer ends the request unfulfilled, and a request whose family is still in flight waits instead of being refused. The recovery ledger itself is written under the same cross-process lock the Principle Ledger uses, so a patrol bookkeeping write can no longer lose a reopen request the CLI just wrote. A message event without a timestamp of its own takes its time from the row (epoch milliseconds), so a recovered mid-session turn keeps its place in the evidence timeline; and with several agent stores the completeness probe asks every store for the session instead of taking the first store's zero for an answer.
+- 3ae53e5: Open saved console revisions in the version-checked reviewer, show both versions up front, and avoid recommending approval when the original incident has not been verified.
+- c1e29d1: 在宽屏上并排呈现复盘原话和待决定的原则，放大关键文字；手机和普通桌面继续使用单栏阅读。
+- 68aa328: Sync the console release-lock for the @radix-ui/react-dialog 1.3.4 bump (PR #3061): the dependabot bump updated the root lockfile and the pd-console manifest, but the per-component release-lock still resolved react-dialog 1.3.3 and was missing its transitive deps (@radix-ui/react-compose-refs, @radix-ui/react-context, @radix-ui/react-dismissable-layer, @radix-ui/react-focus-guards), so the packaged-install smoke `npm ci` failed. Regenerated the console lock from the payload-shaped manifest; the change is confined to the radix-ui subtree plus the autoprefixer spec-sync.
+- 0c6fd3b: 重新查看“先放着”的内容再返回，今天已做的决定和暂放数量不再被重置。
+- 86fcc90: chore(deps): sync typebox to 1.4.9 across release-locks
+  
+  Dependabot bumped typebox to ^1.4.9 in create-principles-disciple and
+  principles-core, but the pre-generated component release locks still
+  pinned typebox@1.4.8, which broke `npm ci` in the packaged-install
+  smoke test. This regenerates the pinned typebox entries (version,
+  resolved URL, integrity) in all eight release-locks so they satisfy
+  the ^1.4.9 range declared by both packages.
+
 ## 1.160.12
 
 ### Patch Changes

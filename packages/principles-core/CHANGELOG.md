@@ -1,5 +1,19 @@
 # Changelog
 
+## 13.1.6
+
+### Patch Changes
+
+- c4c22a5: `pd activation approve` now upgrades the ledger principle behind the approved artifact to `active`, the same post-activation step the Console approve entry performs. Before, a CLI approval left `principle_training_state.json` at `candidate` while `activations` said live; a retry on an already-approved activation repairs such a ledger. A retry only repairs a ledger still waiting for that activation: if the Owner archived or deprecated the principle since, that later decision is kept and reported as a `ledgerWarning` instead of being silently overwritten. The ledger's `updatePrinciple` gained an optional `onlyFromStatus` precondition that is evaluated inside the single-writer lock, and the ledger adapter exposes it as `completeActivation`.
+- 86fcc90: chore(deps): sync typebox to 1.4.9 across release-locks
+  
+  Dependabot bumped typebox to ^1.4.9 in create-principles-disciple and
+  principles-core, but the pre-generated component release locks still
+  pinned typebox@1.4.8, which broke `npm ci` in the packaged-install
+  smoke test. This regenerates the pinned typebox entries (version,
+  resolved URL, integrity) in all eight release-locks so they satisfy
+  the ^1.4.9 range declared by both packages.
+
 ## 13.1.5
 
 ### Patch Changes
