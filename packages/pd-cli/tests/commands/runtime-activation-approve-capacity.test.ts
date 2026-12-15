@@ -337,6 +337,35 @@ describe('pd activation approve — prompt capacity write gate (B1/AC-07, real w
     expect(activationCount.n).toBe(1);
   });
 
+  // Review finding (PR #3065): the retry path re-runs the ledger upgrade for
+  // an activation committed EARLIER. If the Owner archived the principle in
+  // the Console since, an unconditional upgrade silently un-archived it.
+  it('a retry never overrides a later Owner decision: activate → archive → retry keeps the archive and reports ledgerWarning', async () => {
+    const principleId = newPrincipleId();
+    seedLedgerPrinciple(principleId, 'Read the current state before rewriting a governed file.');
+    await seedArtifact('art-cli-archive', principleId, 'Read the current state before rewriting a governed file.');
+    await seedPendingApproval('apr-cli-archive', 'art-cli-archive');
+    await handleActivationApprove({ workspace: tmpDir, approvalId: 'apr-cli-archive', json: true });
+    expect(readLedgerEntry(principleId).status).toBe('active');
+    consoleLogSpy.mockClear();
+
+    // the Owner archives the principle in the Console afterwards (that entry writes the ledger only)
+    writeLedgerStatus(principleId, 'archived');
+    expect(readLedgerEntry(principleId).status).toBe('archived');
+
+    await parseApprove('--approval-id', 'apr-cli-archive', '--retry-activation');
+
+    const output = JSON.parse(consoleLogSpy.mock.calls[0][0] as string) as { ok: boolean; decision?: string; ledgerWarning?: string };
+    expect(output.ok).toBe(true);
+    expect(output.decision).toBe('already_activated');
+    expect(output.ledgerWarning).toContain('archived');
+    expect(readLedgerEntry(principleId).status).toBe('archived');
+    const activationCount = sqliteConn.getDb()
+      .prepare('SELECT COUNT(*) AS n FROM activations WHERE artifact_id = ?')
+      .get('art-cli-archive') as { n: number };
+    expect(activationCount.n).toBe(1);
+  });
+
   it('control: a refused approval leaves the ledger principle a candidate — the upgrade runs only after a committed activation', async () => {
     const principleId = newPrincipleId();
     seedLedgerPrinciple(principleId, 'O'.repeat(34000));

@@ -25,7 +25,12 @@ export interface RecoveredTranscriptTurn {
   readonly role: 'user' | 'assistant';
   readonly seq: number;
   readonly timestamp: string | null;
+  /** Visible text, capped at the single-turn limit. */
   readonly text: string;
+  /** Length of the full visible text BEFORE the cap. Identity for a message
+   *  longer than `text`: live capture inlines up to 16 KiB, so the copy PD
+   *  already holds may be longer than the capped one read here. */
+  readonly fullTextLength: number;
 }
 
 export type OpenclawTranscriptReadResult =
@@ -169,6 +174,7 @@ export function readOpenclawTranscriptTurns(input: {
           seq: row.seq,
           timestamp,
           text: text.slice(0, MAX_SINGLE_TURN_CHARS),
+          fullTextLength: text.length,
         });
         textBytes += text.length;
       }

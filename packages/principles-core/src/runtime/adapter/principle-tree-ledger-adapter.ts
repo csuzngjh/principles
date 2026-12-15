@@ -590,6 +590,41 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
       return { ok: false, reason: `ledger_activate_failed: ${message}` };
     }
   }
+
+  /**
+   * Complete the ledger side of an activation that was ALREADY committed — a
+   * retry of an approved activation. Nothing was decided just now, so the
+   * ledger may only be repaired from a state still waiting for that
+   * activation (candidate / probation); `active` is an idempotent no-op.
+   * `archived` / `deprecated` are a LATER Owner lifecycle decision: kept, and
+   * reported as `{ ok: false, reason }` so the caller surfaces a warning
+   * (rc-9) instead of a silent success. The write re-checks the status inside
+   * the ledger's single-writer lock, so an archive landing between this read
+   * and the write is preserved too. Never throws.
+   */
+  completeActivation(principleId: string): { ok: true; outcome: 'activated' | 'already_active' } | { ok: false; reason: string } {
+    try {
+      const state = readLedgerFileState(this.#stateDir);
+      if (state.availability.status === 'unreadable') {
+        throw new Error(`ledger_${state.availability.corrupt ? 'corrupt' : 'unavailable'}`);
+      }
+      const current = Object.hasOwn(state.ledger.tree.principles, principleId)
+        ? state.ledger.tree.principles[principleId]
+        : undefined;
+      if (!current) throw new Error(`Cannot update missing principle "${principleId}".`);
+      if (current.status === 'active') return { ok: true, outcome: 'already_active' };
+      if (current.status !== 'candidate' && current.status !== 'probation') {
+        return { ok: false, reason: `ledger_activate_skipped: principle ${principleId} is ${current.status} — the Owner's later decision is preserved` };
+      }
+      updatePrinciple(this.#stateDir, principleId,
+        { status: 'active', updatedAt: new Date().toISOString() },
+        { onlyFromStatus: ['candidate', 'probation'] });
+      return { ok: true, outcome: 'activated' };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { ok: false, reason: `ledger_activate_failed: ${message}` };
+    }
+  }
 }
 export type { CandidatePrincipleIdentityResolution } from '../types/rule-candidate-binding.js';
 export { validateCandidateIdentityReceipt } from '../principle-tree/rule-candidate-binding.js';

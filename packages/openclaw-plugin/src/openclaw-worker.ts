@@ -662,6 +662,13 @@ export async function runOpenClawWorkspaceWorkerCycle(
           boundSessionId: binding,
           transcriptUserTurnCount,
         });
+        if (classification.status === 'unclassified') {
+          // Could not read the store is neither "complete" nor "unrecoverable":
+          // skip this cycle with a structured reason — no terminal verdict, no
+          // budget (rc-9). The next cycle reads again.
+          (patrolReport.errors as string[]).push(`evidence_classification_failed:${pain.painId}:${classification.reason}`);
+          continue;
+        }
         if (classification.status === 'complete') continue;
         patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
 
@@ -737,6 +744,13 @@ export async function runOpenClawWorkspaceWorkerCycle(
               (patrolReport.errors as string[]).push(`recovery_refused:${pain.painId}:${outcome.reason}`);
             }
           }
+        } else if (outcome.status === 'deferred') {
+          // The diagnosis of this pain is running right now; recovery wrote
+          // nothing and waits for it — evidence landing behind a running
+          // diagnosis would never be re-opened. Retry next cycle without
+          // burning budget; the skip is reported, not silent (rc-9).
+          patrolReport.skipped = (patrolReport.skipped as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId: pain.painId, reason: outcome.reason, leased: outcome.leased }));
         } else if (outcome.status === 'partial_lease_conflict') {
           // A live lease means the pain is actively progressing — the
           // never-suspended invariant is already satisfied; retry next cycle

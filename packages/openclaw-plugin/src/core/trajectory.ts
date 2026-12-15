@@ -1057,9 +1057,15 @@ export class TrajectoryDatabase {
   }
 
   /**
-   * List user turns for a session.
+   * List user turns for a session in EVENT order.
    * Returns bounded fields — `rawExcerpt` is the stored ≤200-char excerpt
    * (persisted per user_turn), not the full raw text.
+   *
+   * Ordered by the turn's own time, not by insertion: evidence backfill
+   * inserts a turn recovered from the middle of a session with the next free
+   * `turn_index` but its ORIGINAL `created_at`. By `turn_index` the Owner's
+   * earlier message would read as the latest one — and "the last correction"
+   * is picked from this sequence.
    */
   listUserTurnsForSession(sessionId: string): {
     id: number;
@@ -1073,7 +1079,7 @@ export class TrajectoryDatabase {
       SELECT id, turn_index, raw_excerpt, correction_detected, correction_cue, created_at
       FROM user_turns
       WHERE session_id = ?
-      ORDER BY turn_index ASC
+      ORDER BY created_at ASC, turn_index ASC
     `).all(sessionId) as Record<string, unknown>[];
 
     return rows.map((row) => ({

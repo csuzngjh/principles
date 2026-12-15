@@ -12,12 +12,16 @@
  *  - user turns never even skeletoned (a capture gap anywhere in the
  *    session, not only at its tail) are inserted as fresh rows; every visible
  *    host turn is accounted against the local rows by text, so a message the
- *    host recorded twice is recovered twice;
+ *    host recorded twice is recovered twice. Identity is the FULL text, not
+ *    the reader's capped copy: live capture inlines up to 16 KiB, so a long
+ *    message reaches here as a prefix of the copy PD already holds and must
+ *    not be inserted again beside it;
  *  - assistant turns: rows that never existed are inserted fresh with
  *    explicit backfill provenance markers (run_id `pd-backfill`), idempotent
  *    per row via (session_id, created_at) dedupe on the ORIGINAL event
- *    timestamp; a chunk already contained in a captured run's text is
- *    present, not new;
+ *    timestamp; a chunk already contained in a run that live capture stored
+ *    is present, not new — but only a live-captured row may vouch: a row this
+ *    backfill derived is itself one message of a run, never a complete reply;
  *  - binding correlation is first-party: the pain's own submit tool_calls
  *    row carries session_id / turn_id / tool_use_id — no host data needed
  *    for identity.
@@ -111,6 +115,33 @@ export type BackfillResult =
   | { readonly status: 'db_unwritable'; readonly reason: string };
 
 /**
+ * Account one visible host turn against the local rows by text, consuming a
+ * local row at most once. Live capture inlines up to 16 KiB while the reader
+ * caps one turn at 8000 characters, so a long captured message reaches the
+ * reconciliation as a prefix of the copy PD already holds. A capped turn
+ * therefore also matches a longer local row that starts with it and is no
+ * longer than the host's full text; anything else is a different message.
+ * (A long message whose full text lives in blob storage is reached by the
+ * positional skeleton fill, not by this reconciliation.)
+ */
+function consumeLocalTurn(localTextRemaining: Map<string, number>, turn: RecoveredTranscriptTurn): boolean {
+  const remaining = localTextRemaining.get(turn.text) ?? 0;
+  if (remaining > 0) {
+    localTextRemaining.set(turn.text, remaining - 1);
+    return true;
+  }
+  if (turn.fullTextLength <= turn.text.length) return false;
+  for (const [localText, count] of localTextRemaining) {
+    if (count > 0 && localText.length > turn.text.length && localText.length <= turn.fullTextLength
+      && localText.startsWith(turn.text)) {
+      localTextRemaining.set(localText, count - 1);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Backfill one session's turns into trajectory.db. Idempotent: a second run
  * fills nothing and reports the already-present witnesses. Never throws.
  */
@@ -184,7 +215,8 @@ export function backfillSessionTurns(input: {
       // carries its text, otherwise it is inserted. Positional zip-filling above
       // is only exact when skeletons form a prefix of the transcript sequence
       // (documented limitation); these inserts carry their own original
-      // timestamps, so downstream consumers see honest provenance either way.
+      // timestamps, so a reader that orders a session by event time presents
+      // them where the Owner said them.
       const localTextRemaining = new Map<string, number>();
       for (const row of skeletons) {
         if (row.raw_text !== null && row.raw_text.length > 0) {
@@ -200,10 +232,9 @@ export function backfillSessionTurns(input: {
       );
       for (let i = 0; i < transcriptUsers.length; i += 1) {
         if (filledFrom.has(i)) continue;
-        const turn = transcriptUsers[i] as { role: 'user' | 'assistant'; seq: number; timestamp: string | null; text: string };
-        const remaining = localTextRemaining.get(turn.text) ?? 0;
-        if (remaining > 0) {
-          localTextRemaining.set(turn.text, remaining - 1);
+        const turn = transcriptUsers[i];
+        if (turn === undefined) continue;
+        if (consumeLocalTurn(localTextRemaining, turn)) {
           // Only a turn beyond the local skeleton count is witnessed: inside it,
           // presence is the normal captured state, not a recovery observation.
           if (i >= skeletons.length) {
@@ -239,8 +270,13 @@ export function backfillSessionTurns(input: {
       // that re-opened a completed diagnosis family (real workspace 2026-12-14:
       // 319 of 320 chunks already contained in 27 captured rows). A chunk of
       // substance already contained in a captured row's text is present.
+      // Only a row PD captured live may vouch for containment. A row this
+      // backfill derived is one message of a run, not a complete reply: let
+      // it vouch and a LATER independent reply whose text it happens to
+      // contain is swallowed as "already present" and its own point in time
+      // is lost (review finding on PR #3065).
       const existsByContainmentStmt = db.prepare(
-        `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND (instr(sanitized_text, ?) > 0 OR instr(COALESCE(raw_text, ''), ?) > 0)`,
+        `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND run_id <> ? AND (instr(sanitized_text, ?) > 0 OR instr(COALESCE(raw_text, ''), ?) > 0)`,
       );
       const insertStmt = db.prepare(
         `INSERT INTO assistant_turns (session_id, run_id, provider, model, raw_text, sanitized_text, usage_json, empathy_signal_json, raw_excerpt, created_at)
@@ -252,7 +288,7 @@ export function backfillSessionTurns(input: {
           : existsByTextStmt.get(input.sessionId, turn.text) as { n: number };
         let present = existing.n > 0;
         if (!present && turn.text.length >= CONTAINED_CHUNK_MIN_CHARS) {
-          present = (existsByContainmentStmt.get(input.sessionId, turn.text, turn.text) as { n: number }).n > 0;
+          present = (existsByContainmentStmt.get(input.sessionId, BACKFILL_RUN_ID, turn.text, turn.text) as { n: number }).n > 0;
         }
         if (present) {
           alreadyAssistant += 1;
@@ -319,7 +355,11 @@ function isPainSessionRow(value: unknown): value is { session_id: string | null 
 
 export type PainCaptureBinding =
   | { readonly status: 'bound'; readonly sessionId: string }
-  | { readonly status: 'unbound'; readonly reason: 'pain_row_not_found' | 'sentinel_session' | 'ambiguous_sessions' };
+  | { readonly status: 'unbound'; readonly reason: 'pain_row_not_found' | 'sentinel_session' | 'ambiguous_sessions' }
+  /** The store could not be read or a row could not be classified — neither
+   *  a binding nor proof that none exists (rc-9). The caller must retry, never
+   *  record a permanent verdict on it. */
+  | { readonly status: 'unreadable'; readonly reason: string };
 
 /**
  * Read the session PD's OWN capture bound a pain to (`pain_events.session_id`
@@ -329,18 +369,23 @@ export type PainCaptureBinding =
  * store the sentinel spelling; those stay unbound here and still need the
  * submit-row correlation. Every row must agree: a pain recorded against two
  * different real sessions is provenance to surface, never a binding to pick.
+ *
+ * A failed read is NOT "no row": one transient store error would otherwise
+ * end as a permanent `binding_anchor_not_found` and the patrol would skip a
+ * recoverable pain forever.
  */
 export function readPainCaptureBinding(trajectoryDbPath: string, painId: string): PainCaptureBinding {
   let db: Database.Database;
   try {
     db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
-  } catch {
-    return { status: 'unbound', reason: 'pain_row_not_found' };
+  } catch (err) {
+    return { status: 'unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }
   try {
     const rows: unknown[] = db.prepare('SELECT session_id FROM pain_events WHERE canonical_pain_id = ?').all(painId);
-    // Rows are untrusted (rc-1/rc-4): a row of an unexpected shape is not a binding.
-    if (!rows.every(isPainSessionRow)) return { status: 'unbound', reason: 'pain_row_not_found' };
+    // Rows are untrusted (rc-1/rc-4): a row of an unexpected shape is not a
+    // binding — and not evidence of absence either.
+    if (!rows.every(isPainSessionRow)) return { status: 'unreadable', reason: 'a pain_events row has an unexpected shape' };
     if (rows.length === 0) return { status: 'unbound', reason: 'pain_row_not_found' };
     const sessions = new Set(
       rows.map((row) => row.session_id).filter((value): value is string => !isSentinelOrEmptySession(value)),
@@ -348,8 +393,8 @@ export function readPainCaptureBinding(trajectoryDbPath: string, painId: string)
     if (sessions.size === 0) return { status: 'unbound', reason: 'sentinel_session' };
     if (sessions.size > 1) return { status: 'unbound', reason: 'ambiguous_sessions' };
     return { status: 'bound', sessionId: [...sessions][0] as string };
-  } catch {
-    return { status: 'unbound', reason: 'pain_row_not_found' };
+  } catch (err) {
+    return { status: 'unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   } finally {
     try { db.close(); } catch { /* readonly close failure immaterial */ }
   }

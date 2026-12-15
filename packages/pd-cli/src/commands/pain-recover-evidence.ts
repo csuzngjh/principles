@@ -58,6 +58,17 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
     }, 0);
     return;
   }
+  if (outcome.status === 'deferred') {
+    emit(opts, {
+      status: 'deferred',
+      painId: opts.painId,
+      reason: outcome.reason,
+      leased: outcome.leased,
+      message: outcome.message,
+      nextAction: outcome.nextAction,
+    }, 1);
+    return;
+  }
   if (outcome.status === 'partial_lease_conflict') {
     emit(opts, {
       status: 'partial',

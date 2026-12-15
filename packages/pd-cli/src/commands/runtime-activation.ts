@@ -81,12 +81,19 @@ function buildLedgerIdentityDeps(
  *
  * Non-fatal by contract: the activation is already committed, so a failure is
  * returned as an observable warning (rc-9) instead of thrown or rolled back.
+ *
+ * `activationAlreadyCommitted` marks a RETRY: the dispatcher committed this
+ * activation in an earlier run, so nothing was decided just now and the
+ * ledger may only be repaired from a state still waiting for it. Whatever
+ * the Owner decided since — an archive, a deprecation — is kept and reported;
+ * the pre-PR CLI preserved it by never touching the ledger at all.
  */
 async function upgradeLedgerPrincipleAfterActivation(input: {
   workspaceDir: string;
   connection: SqliteConnection;
   getArtifactById: (artifactId: string) => Promise<PIArtifactSnapshot | null>;
   artifactId: string;
+  activationAlreadyCommitted: boolean;
 }): Promise<string | undefined> {
   try {
     const artifact = await input.getArtifactById(input.artifactId);
@@ -99,7 +106,9 @@ async function upgradeLedgerPrincipleAfterActivation(input: {
       return `ledger_activate_skipped: artifact ${input.artifactId} - ${resolution.reason}`;
     }
     const ledger = new PrincipleTreeLedgerAdapter({ stateDir: `${input.workspaceDir}/.state` });
-    const result = ledger.activatePrinciple(resolution.principleId);
+    const result = input.activationAlreadyCommitted
+      ? ledger.completeActivation(resolution.principleId)
+      : ledger.activatePrinciple(resolution.principleId);
     return result.ok ? undefined : result.reason;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -1808,12 +1817,14 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
     // Step 3: success — surface activation result. The ledger upgrade uses the
     // post-approve record's artifactId (the source of truth after an edit), and
     // also runs on a retry of an already-committed activation so it repairs a
-    // ledger left at 'candidate' by an earlier approval.
+    // ledger left at 'candidate' by an earlier approval — without overriding a
+    // lifecycle decision the Owner made since.
     const ledgerWarning = await upgradeLedgerPrincipleAfterActivation({
       workspaceDir,
       connection: sqliteConn,
       getArtifactById: artifactReadModel.getArtifactById,
       artifactId: approvalResult.record.artifactId,
+      activationAlreadyCommitted: completionResult.decision.decision === 'already_activated',
     });
     const result: ApproveResult = {
       ok: true,

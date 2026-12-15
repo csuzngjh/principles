@@ -117,4 +117,31 @@ describe('pd pain recover-evidence', () => {
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0] ?? '')).toMatchObject({ status: 'dry_run', recoverableUserTurns: 3, recoverableAssistantTurns: 7 });
   });
+
+  // Review finding (PR #3065): recovery no longer writes evidence behind a
+  // running diagnosis. The operator must see that nothing happened and why.
+  it('--confirm while the diagnosis is running: one deferred JSON document, exit 1, nothing claimed recovered', async () => {
+    mockRunPainEvidenceRecovery.mockResolvedValueOnce({
+      status: 'deferred', reason: 'diagnosis_in_flight', sessionId: 'sess-1', leased: ['diagnosis_pain-1'],
+      message: 'Nothing was mutated: the diagnosis of pain pain-1 is running right now.', nextAction: 'The worker patrol retries by itself next cycle.',
+    });
+    const stdout = captureStdout();
+    let exitCode = 0;
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      exitCode = code ?? 0;
+      return undefined as never;
+    }) as typeof process.exit);
+    try {
+      await createTestProgram().parseAsync(['node', 'pd', 'pain', 'recover-evidence', '-p', 'pain-1', '-w', 'D:\\ws', '--confirm', '--json']);
+    } finally {
+      stdout.stop();
+      exitSpy.mockRestore();
+    }
+    const lines = stdout.output().trim().split('\n');
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0] ?? '')).toMatchObject({
+      status: 'deferred', painId: 'pain-1', reason: 'diagnosis_in_flight', leased: ['diagnosis_pain-1'],
+    });
+    expect(exitCode).toBe(1);
+  });
 });
