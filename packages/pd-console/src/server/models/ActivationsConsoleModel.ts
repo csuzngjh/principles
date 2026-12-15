@@ -464,7 +464,7 @@ export class ActivationsConsoleModel {
     const owner = actor?.principal.kind === 'configured_owner'
       && (actor.authentication.method === 'console_token' || actor.authentication.method === 'local_owner_session');
     const canPause = owner || (actor?.principal.kind === 'break_glass' && actor.authentication.method === 'local_break_glass');
-    let current: GlobalRuleCodePause | null = null;
+    let current: GlobalRuleCodePause | null;
     try {
       current = await store.getActiveGlobalPause();
     } catch {
