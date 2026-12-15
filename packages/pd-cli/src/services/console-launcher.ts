@@ -169,6 +169,9 @@ export interface ConsoleInstanceInfo {
   pid: number | null;
   serverEntry: string | null;
   webIndexExists: boolean | null;
+  /** The workspace the answering console is bound to (added 2026-12-15 —
+   * absent on older consoles, which therefore can never be silently reused). */
+  workspaceDir?: string | null;
 }
 
 /** Probe a port to see if it serves a healthy PD Console. */
@@ -218,6 +221,7 @@ export async function probeConsoleHealth(opts: HealthProbeOptions): Promise<Cons
                       pid: typeof rawInstance.pid === 'number' ? rawInstance.pid : null,
                       serverEntry: typeof rawInstance.serverEntry === 'string' ? rawInstance.serverEntry : null,
                       webIndexExists: typeof rawInstance.webIndexExists === 'boolean' ? rawInstance.webIndexExists : null,
+                      workspaceDir: typeof rawInstance.workspaceDir === 'string' ? rawInstance.workspaceDir : null,
                     }
                   : undefined;
                 resolve({
@@ -748,6 +752,24 @@ export interface OrchestratorInput {
   host?: string;
 }
 
+/**
+ * Comparison-only workspace path identity check (incident 2026-12-15). This
+ * never feeds a filesystem operation — the console's own binding is the
+ * authority; this function only answers "is the console answering on this
+ * port the console FOR THE WORKSPACE THE CALLER ASKED ABOUT". Separator and
+ * drive-letter-case spellings differ without the identity differing.
+ */
+export function workspacesMatch(reported: string, requested: string): boolean {
+  const simplify = (p: string): string => {
+    const forward = p.replace(/\\/g, '/');
+    const noTrailing = forward.replace(/\/+$/, '');
+    return process.platform === 'win32' ? noTrailing.toLowerCase() : noTrailing;
+  };
+  const a = simplify(reported);
+  const b = simplify(requested);
+  return a.length > 0 && a === b;
+}
+
 export async function planConsoleLaunch(input: OrchestratorInput): Promise<OrchestratorResult> {
   if (Object.hasOwn(globalThis, '__mockPlanConsoleLaunch')) {
     const mock = Reflect.get(globalThis, '__mockPlanConsoleLaunch') as (
@@ -774,35 +796,49 @@ export async function planConsoleLaunch(input: OrchestratorInput): Promise<Orche
   // Step 1: Is there already a healthy console on the preferred port?
   const health = await probeConsoleHealth({ host, port: preferredPort });
   let staleHolder: StaleConsoleVerdict | null = null;
+  let workspaceMismatch: { reported: string | null } | null = null;
   if (health.healthy) {
     const stale = classifyStaleConsoleInstance(health.instance);
     if (stale === null) {
-      return {
-        status: 'reused',
-        url: buildConsoleUrl(host, preferredPort),
-        port: preferredPort,
-        host,
-        reused: true,
-      };
+      // A healthy console is only reusable when it is PROVABLY bound to the
+      // workspace the caller asked for. Incident 2026-12-15: the Owner's
+      // desktop app silently displayed an empty codex workspace console for
+      // two months because reuse triggered on port health alone. A console
+      // that reports no workspaceDir (pre-fix version) or a different one
+      // must never be silently reused — treat the port as occupied and bind
+      // a correct console on a fallback port instead. The mismatched console
+      // is left running: it may legitimately serve its own workspace.
+      const reportedWorkspace = health.instance?.workspaceDir;
+      if (typeof reportedWorkspace === 'string' && workspacesMatch(reportedWorkspace, input.workspaceDir)) {
+        return {
+          status: 'reused',
+          url: buildConsoleUrl(host, preferredPort),
+          port: preferredPort,
+          host,
+          reused: true,
+        };
+      }
+      workspaceMismatch = { reported: typeof reportedWorkspace === 'string' ? reportedWorkspace : null };
+    } else {
+      // Stale PD console: provably broken deployment (its entry file is gone or
+      // its web bundle is missing) — it can only ever serve 404s, so evict it
+      // and let the caller bind a healthy console on the preferred port.
+      if (await evictStaleConsole(host, preferredPort, stale)) {
+        return {
+          status: 'started',
+          url: buildConsoleUrl(host, preferredPort),
+          port: preferredPort,
+          host,
+          reused: false,
+          replacedStale: stale,
+          reason: `replaced stale console process pid ${stale.pid} (${stale.kind})`,
+        };
+      }
+      // Eviction failed (identity unverifiable or port refused to free) — the
+      // holder must still be named in the outcome, then fall through to the
+      // busy-port path rather than reusing a console that can only return 404.
+      staleHolder = stale;
     }
-    // Stale PD console: provably broken deployment (its entry file is gone or
-    // its web bundle is missing) — it can only ever serve 404s, so evict it
-    // and let the caller bind a healthy console on the preferred port.
-    if (await evictStaleConsole(host, preferredPort, stale)) {
-      return {
-        status: 'started',
-        url: buildConsoleUrl(host, preferredPort),
-        port: preferredPort,
-        host,
-        reused: false,
-        replacedStale: stale,
-        reason: `replaced stale console process pid ${stale.pid} (${stale.kind})`,
-      };
-    }
-    // Eviction failed (identity unverifiable or port refused to free) — the
-    // holder must still be named in the outcome, then fall through to the
-    // busy-port path rather than reusing a console that can only return 404.
-    staleHolder = stale;
   }
 
   // Step 2: Is the preferred port simply occupied by something else?
@@ -813,6 +849,13 @@ export async function planConsoleLaunch(input: OrchestratorInput): Promise<Orche
     const staleNote = holder !== null
       ? `stale console process pid ${holder.pid} (${holder.kind}) holds port ${preferredPort} and resisted automatic termination`
       : null;
+    const mismatchNote = workspaceMismatch !== null
+      ? workspaceMismatch.reported !== null
+        ? `port ${preferredPort} serves a console bound to workspace '${workspaceMismatch.reported}' — not the requested '${input.workspaceDir}' — so it cannot be reused`
+        : `port ${preferredPort} serves a console that cannot prove which workspace it is bound to (pre-workspace-identity build) — it cannot be reused for '${input.workspaceDir}'`
+      : null;
+    const blockerNotes = [staleNote, mismatchNote].filter((n): n is string => n !== null);
+    const blockerNote = blockerNotes.length > 0 ? blockerNotes.join('; ') : null;
     // Try to find a free port in the fallback range.
     const freePort = await findAvailablePort(host, preferredPort + 1, PORT_FALLBACK_LIMIT - 1);
     if (freePort === null) {
@@ -822,8 +865,8 @@ export async function planConsoleLaunch(input: OrchestratorInput): Promise<Orche
         port: preferredPort,
         host,
         reused: false,
-        reason: staleNote !== null
-          ? `${staleNote}; no available port in ${preferredPort + 1}..${preferredPort + PORT_FALLBACK_LIMIT}`
+        reason: blockerNote !== null
+          ? `${blockerNote}; no available port in ${preferredPort + 1}..${preferredPort + PORT_FALLBACK_LIMIT}`
           : `No available port in ${preferredPort + 1}..${preferredPort + PORT_FALLBACK_LIMIT}`,
         nextAction: holder !== null
           ? `Stop the stale console manually (kill pid ${holder.pid}) or free a port in the fallback range.`
@@ -836,8 +879,8 @@ export async function planConsoleLaunch(input: OrchestratorInput): Promise<Orche
       port: freePort,
       host,
       reused: false,
-      reason: staleNote !== null
-        ? `${staleNote}; using ${freePort} instead`
+      reason: blockerNote !== null
+        ? `${blockerNote}; using ${freePort} instead`
         : `Preferred port ${preferredPort} was busy; using ${freePort} instead`,
       ...(holder !== null
         ? { nextAction: `Stop the stale console manually (kill pid ${holder.pid}) to reclaim port ${preferredPort}.` }

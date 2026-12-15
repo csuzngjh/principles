@@ -3797,7 +3797,9 @@
       "switchLanguage": "Switch language",
       "openMenu": "Open navigation menu",
       "navigation": "Main navigation",
-      "navigationDescription": "Navigate the console pages; the drawer closes after a selection."
+      "navigationDescription": "Navigate the console pages; the drawer closes after a selection.",
+      "workspaceLabel": "Current workspace",
+      "workspaceEmptyHint": "This workspace has no conversation records yet. If you cannot see the data you expect, check whether this is the workspace you meant to view."
     },
     "approvalCard": {
       "confidence": {

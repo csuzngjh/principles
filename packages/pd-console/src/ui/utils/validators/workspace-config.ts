@@ -192,6 +192,15 @@ function validateConfigSource(v: unknown): ConfigSource | null {
   }
 }
 
+export interface ConfigSummaryWorkspaceIdentity {
+  /** Absolute path of the workspace this console is bound to — the answer to
+   * "which room am I in" (incident 2026-12-15). */
+  dir: string;
+  name: string;
+  /** true = conversations observed; false = provably none; null = cannot tell. */
+  hasConversationActivity: boolean | null;
+}
+
 export interface ConfigSummaryData {
   version: number;
   source: ConfigSource;
@@ -202,6 +211,7 @@ export interface ConfigSummaryData {
   ui: { diagnostics: { mode: string } };
   warnings: string[];
   errors?: ConfigErrorData[];
+  workspace?: ConfigSummaryWorkspaceIdentity;
 }
 
 export function validateConfigSummary(v: unknown): ConfigSummaryData | null {
@@ -236,11 +246,33 @@ export function validateConfigSummary(v: unknown): ConfigSummaryData | null {
     errors = validateArray(v.errors, validateConfigError) ?? undefined;
   }
 
+  // Workspace identity is optional on the wire: the field was added after the
+  // summary contract and a degraded identity read must never take the whole
+  // summary (and with it feature flags) down — the shell degrades to hiding
+  // the badge instead.
+  let workspace: ConfigSummaryWorkspaceIdentity | undefined;
+  if (Object.hasOwn(v, 'workspace') && isObject(v.workspace)) {
+    const w = v.workspace;
+    const activity: unknown = w.hasConversationActivity;
+    if (
+      Object.hasOwn(w, 'dir') && isString(w.dir) &&
+      Object.hasOwn(w, 'name') && isString(w.name) &&
+      (isBoolean(activity) || activity === null)
+    ) {
+      workspace = {
+        dir: w.dir,
+        name: w.name,
+        hasConversationActivity: activity,
+      };
+    }
+  }
+
   return {
     version: v.version, source, features, runtimeProfiles,
     defaultRuntime: v.defaultRuntime, agents,
     ui: { diagnostics: { mode: ui.diagnostics.mode } },
     warnings, errors,
+    ...(workspace !== undefined ? { workspace } : {}),
   };
 }
 
