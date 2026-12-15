@@ -27,6 +27,7 @@ const PRE_BUILD_TASKS = [
   { name: 'check-docs-structure', cmd: nodeCmd, args: ['scripts/check-docs-structure.cjs'] },
   { name: 'check-security-baseline', cmd: nodeCmd, args: ['scripts/check-security-baseline.js'] },
   { name: 'test:guard-contracts', cmd: npmCmd, args: ['run', 'test:guard-contracts'] },
+  { name: 'release-target-matrix', cmd: npmCmd, args: ['test', '--workspace=create-principles-disciple', '--', '--run', 'tests/release-target-matrix.test.ts'] },
   { name: 'check-runtime-writers', cmd: nodeCmd, args: ['scripts/check-runtime-writers.mjs'] },
   { name: 'check-naming-policy', cmd: nodeCmd, args: ['scripts/check-naming-policy.mjs', '--strict'] },
   { name: 'check-tool-semantics-authority', cmd: nodeCmd, args: ['scripts/check-tool-semantics-authority.mjs'] },
@@ -38,7 +39,6 @@ const POST_BUILD_LIGHT_TASKS = [
   // `npm run clean` does not wipe packages/install-layout/dist while sibling
   // post-build tests (e.g. pd-mcp-server) import from it.
   { name: 'test:install-layout', cmd: npmCmd, args: ['exec', '--workspace=@principles/install-layout', '--', 'vitest', 'run'] },
-  { name: 'release-target-matrix', cmd: npmCmd, args: ['test', '--workspace=create-principles-disciple', '--', '--run', 'tests/release-target-matrix.test.ts'] },
   { name: 'test:website', cmd: npmCmd, args: ['run', 'test:website'] },
   { name: 'test:pd-mcp-server', cmd: npmCmd, args: ['run', 'test:unit', '--workspace=@principles/pd-mcp-server'] },
   { name: 'check-pipeline-contract', cmd: nodeCmd, args: ['scripts/check-pipeline-contract.mjs'] },

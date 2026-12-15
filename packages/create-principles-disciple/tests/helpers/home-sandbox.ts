@@ -30,7 +30,6 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { resolveOpenClawConfigPath } from '@principles/install-layout';
 import {
   SANDBOX_HOST_ENV_OVERRIDE_KEYS,
   SANDBOX_PINNED_ENV_KEYS,
@@ -218,39 +217,67 @@ function identityTargets(root: string): WatchTargetInput[] {
  * Two related but different path meanings are both guarded:
  *  - PD install-layout's legacy OPENCLAW_HOME meaning (the `.openclaw`
  *    directory itself), which is where installer declarations are written;
- *  - OpenClaw's effective config authority, where OPENCLAW_CONFIG_PATH wins,
- *    OPENCLAW_HOME is a HOME substitute, and OPENCLAW_PROFILE selects a
- *    `.openclaw-<profile>` directory.
- * Watching only the first interpretation can miss the config the host actually
- * loads; watching only the second can miss the installer declaration root.
+ *  - OpenClaw's effective config shape, where OPENCLAW_CONFIG_PATH can name a
+ *    file, OPENCLAW_HOME can be a HOME substitute, and OPENCLAW_PROFILE can
+ *    select a `.openclaw-<profile>` directory.
+ *
+ * This is a conservative watch set, not a second effective-config resolver:
+ * it may watch a non-winning candidate alongside the winning one. That is safe
+ * for a read-only sentinel and keeps this setup helper independent of
+ * `@principles/install-layout`. Importing that package here would load it
+ * before test-file `vi.mock('node:os')` hooks run, breaking installer tests
+ * that mock home fallback resolution (install-layout-mock-ordering.test.ts).
  */
+const OPENCLAW_PROFILE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+
+function openClawProfileForWatch(): string | null {
+  const trimmed = process.env.OPENCLAW_PROFILE?.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'default' || !OPENCLAW_PROFILE_NAME_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function expandUserSuppliedHostPath(value: string, homeDir: string): string {
+  const trimmed = value.trim();
+  let expanded = trimmed;
+  if ((trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) && homeDir) {
+    expanded = homeDir + trimmed.slice(1);
+  }
+  return path.resolve(process.cwd(), expanded);
+}
+
 function openClawHostFileTargets(): string[] {
   const declarationRoots = new Set<string>();
-  const effectiveConfigFiles = new Set<string>();
+  const explicitConfigFiles = new Set<string>();
   const roots = realHomeRoots();
+  const profile = openClawProfileForWatch();
 
   for (const root of roots) {
     declarationRoots.add(path.join(root, '.openclaw'));
-    const effective = resolveOpenClawConfigPath(process.env, root);
-    if (effective.ok) {
-      effectiveConfigFiles.add(path.resolve(effective.path));
-      if (effective.source !== 'config_path') {
-        declarationRoots.add(path.dirname(path.resolve(effective.path)));
+    if (profile) declarationRoots.add(path.join(root, `.openclaw-${profile}`));
+
+    for (const key of ['OPENCLAW_STATE_DIR', 'OPENCLAW_HOME']) {
+      const value = process.env[key]?.trim();
+      if (value === undefined || value.length === 0) continue;
+      const expanded = expandUserSuppliedHostPath(value, root);
+      // resolvePdHome()'s legacy installer meaning: the override names the
+      // OpenClaw state/config directory itself. For OPENCLAW_STATE_DIR this is
+      // also the host's effective state directory.
+      declarationRoots.add(expanded);
+      if (key === 'OPENCLAW_HOME') {
+        // OpenClaw's host meaning: OPENCLAW_HOME substitutes for the home
+        // directory, so the config lives one `.openclaw[-profile]` level down.
+        declarationRoots.add(path.join(expanded, '.openclaw'));
+        if (profile) declarationRoots.add(path.join(expanded, `.openclaw-${profile}`));
       }
     }
-  }
 
-  for (const key of ['OPENCLAW_STATE_DIR', 'OPENCLAW_HOME']) {
-    const value = process.env[key]?.trim();
-    if (value !== undefined && value.length > 0) {
-      // resolvePdHome()'s legacy installer meaning: the override names the
-      // OpenClaw state/config directory itself. The host-home-substitute
-      // interpretation is covered through resolveOpenClawConfigPath above.
-      declarationRoots.add(path.resolve(value));
+    const explicitConfig = process.env.OPENCLAW_CONFIG_PATH?.trim();
+    if (explicitConfig !== undefined && explicitConfig.length > 0) {
+      explicitConfigFiles.add(expandUserSuppliedHostPath(explicitConfig, root));
     }
   }
 
-  const targets: string[] = [...effectiveConfigFiles];
+  const targets: string[] = [...explicitConfigFiles];
   for (const openClawRoot of [...declarationRoots].sort()) {
     targets.push(
       path.join(openClawRoot, 'openclaw.json'),
