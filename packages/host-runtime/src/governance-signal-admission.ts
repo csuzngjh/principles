@@ -160,6 +160,7 @@ export const AMBIGUOUS_CORRECTION_OVERLAY: readonly (readonly [string, number])[
   ['为什么你', 0.5],
   ['你怎么', 0.5],
   ['看不懂', 0.5],
+  ['没看懂', 0.5],
   ['我让你', 0.6],
   ['你有没有', 0.4],
   ['又忘', 0.6],

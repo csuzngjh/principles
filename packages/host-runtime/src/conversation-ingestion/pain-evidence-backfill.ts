@@ -40,6 +40,10 @@ import { SENTINEL_SESSION_IDS } from '@principles/core/runtime';
 import type { RecoveredTranscriptTurn } from './openclaw-transcript-reader.js';
 
 const BACKFILL_RUN_ID = 'pd-backfill';
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 const EXCERPT_CHARS = 500;
 
 export type PainSubmissionCorrelation =
@@ -116,9 +120,14 @@ export function matchExactUserTurnRow(
     return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }
   try {
-    const rows = db.prepare(
+    // Rows are untrusted (rc-1/rc-4): validate the shape instead of asserting
+    // it — a row of unexpected shape is a read failure, never silent absence.
+    const rows: unknown[] = db.prepare(
       `SELECT id FROM user_turns WHERE session_id = ? AND raw_text = ? ORDER BY id ASC LIMIT 3`,
-    ).all(sessionId, text) as { id: number }[];
+    ).all(sessionId, text);
+    if (!rows.every((row): row is { id: number } => isPlainRecord(row) && typeof row.id === 'number')) {
+      return { status: 'db_unreadable', reason: 'user_turns rows have an unexpected shape' };
+    }
     if (rows.length === 0) return { status: 'none' };
     if (rows.length > 1) return { status: 'ambiguous', matches: rows.length };
     const [only] = rows;

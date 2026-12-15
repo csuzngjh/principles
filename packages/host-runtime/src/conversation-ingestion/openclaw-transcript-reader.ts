@@ -268,11 +268,21 @@ export function findOpenclawTranscriptUserTurnByIdempotencyKey(input: {
     return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }
   try {
-    const rows = db.prepare(
-      `SELECT seq, event_json, event_zstd FROM transcript_events
+    // Newest-first (P1-A review finding 2026-12-15): the admission key belongs
+    // to the run whose pain is being recovered — close to the session's TAIL,
+    // not its start. Scanning oldest-first silently missed every admission in
+    // real long sessions (production holds sessions with 800-1600+ user events
+    // against a 400-row window), reproducing the exact wedge this lookup
+    // exists to exit. Rows are untrusted (rc-1/rc-4): shape-checked like the
+    // bulk reader above instead of asserted.
+    const rows: unknown[] = db.prepare(
+      `SELECT seq, event_json, event_zstd, message_role, created_at FROM transcript_events
        WHERE session_id = ? AND message_role = 'user'
-       ORDER BY seq ASC LIMIT ?`,
-    ).all(input.sessionId, maxRows) as { seq: number; event_json: string | null; event_zstd: Buffer | null }[];
+       ORDER BY seq DESC LIMIT ?`,
+    ).all(input.sessionId, maxRows);
+    if (!rows.every(isTranscriptRow)) {
+      return { status: 'db_unreadable', reason: `transcript_events rows of session ${input.sessionId.slice(0, 8)} have an unexpected shape` };
+    }
     if (rows.length === 0) {
       return { status: 'session_not_found' };
     }

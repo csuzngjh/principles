@@ -45,7 +45,10 @@ function makeMockWctx() {
   return {
     workspaceDir: '/tmp/test-ws-incident',
     stateDir: '/tmp/test-ws-incident/.state',
-    trajectory: { recordUserTurn: vi.fn(() => 1) },
+    trajectory: {
+      recordUserTurn: vi.fn(() => 1),
+      enqueueSignalConfirmation: vi.fn(() => 'conf-id-1'),
+    },
   };
 }
 
@@ -141,10 +144,21 @@ describe('enriched correction cues bypass the discovery budget (incident 2026-12
     expect(classifier).toHaveBeenCalledTimes(1);
   });
 
-  it('"我没看懂" hits the comprehension cue', async () => {
-    const { host, classifier } = makeHost();
+  it('"我没看懂" hits the comprehension cue — proven by the persisted cue, not merely by a classifier call', async () => {
+    // PR review 2026-12-15: the previous version of this test asserted ONLY
+    // that the classifier ran — which zero-hit discovery also produces while
+    // the budget lasts. It was green even when no cue matched at all (the
+    // seed term '看不懂' does not substring-match '没看懂'). The honest proof
+    // is the persisted correctionCue, plus exhaustion-independence below.
+    // NB: rate-limit config 0 means UNLIMITED in the limiter, so exhaustion
+    // cannot be simulated that way — the cue proof is the persisted cue; the
+    // generic exhaustion-independence proof is the third test below.
+    const { host, wctx, classifier } = makeHost();
     host.detectSync('详细描述下这个问题，我没看懂，最好给个截图', 'sess-c2', 'user', { captureAuthorized: true });
     await flushAsync();
+    expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledWith(expect.objectContaining({
+      correctionCue: expect.stringContaining('没看懂'),
+    }));
     expect(classifier).toHaveBeenCalledTimes(1);
   });
 
@@ -162,5 +176,39 @@ describe('enriched correction cues bypass the discovery budget (incident 2026-12
     host.detectSync('为什么你没有使用项目要求的PR的模板，自己随意写了一套', 'sess-c3', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(classifier).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('discovery budget exhaustion queues instead of dropping (P1-B review finding)', () => {
+  it('a zero-hit owner message over budget is persisted for batch confirmation, never silently dropped', async () => {
+    const { host, wctx, classifier } = makeHost({ discoveryRateLimitPerSessionPerHour: 1 });
+    // spend the per-session budget of 1 with an ordinary zero-hit request
+    host.detectSync('帮我把这个页面的颜色调一下', 'sess-q1', 'user', { captureAuthorized: true });
+    await flushAsync();
+    expect(classifier).toHaveBeenCalledTimes(1);
+
+    // budget exhausted: the next zero-hit message must NOT reach the realtime
+    // classifier, but MUST land in the durable batch-confirmation queue with
+    // its excerpt intact — the exact drop that killed owner corrections.
+    host.detectSync('你这个说法完全没有道理，重来', 'sess-q1', 'user', { captureAuthorized: true });
+    await flushAsync();
+    expect(classifier).toHaveBeenCalledTimes(1);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess-q1',
+      userTurnRowid: 1,
+      excerpt: '你这个说法完全没有道理，重来'.slice(0, 400),
+    }));
+  });
+
+  it('the pre-fix behavior dropped the message entirely (negative control: nothing queued within budget)', async () => {
+    // Positive control for the queue path: while budget remains, discovery
+    // classifications happen realtime and NOTHING is batch-queued — so the
+    // enqueue assertion above cannot pass vacuously.
+    const { host, wctx, classifier } = makeHost();
+    host.detectSync('帮我把这个页面的颜色调一下', 'sess-q2', 'user', { captureAuthorized: true });
+    await flushAsync();
+    expect(classifier).toHaveBeenCalledTimes(1);
+    expect(wctx.trajectory.enqueueSignalConfirmation).not.toHaveBeenCalled();
   });
 });

@@ -1672,11 +1672,11 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
 describe('buildDefaultKeywordStore shared store unification', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('delegates to buildSharedSeedKeywordStore (identical terms and version, 43 unique seeds after the 2026-12-15 enrichment)', () => {
+  it('delegates to buildSharedSeedKeywordStore (identical terms and version, 44 unique seeds after the 2026-12-15 enrichment)', () => {
     expect(buildDefaultKeywordStore()).toEqual(buildSharedSeedKeywordStore());
     // Change-detector count: 32 pre-incident seeds + 11 interrogative/
     // comprehension cues added for incident 2026-12-15. Update deliberately.
-    expect(Object.keys(buildDefaultKeywordStore().terms)).toHaveLength(43);
+    expect(Object.keys(buildDefaultKeywordStore().terms)).toHaveLength(44);
   });
 
   it('English seed term absent from the retired v1 store reaches Stage-2 as a candidate (no Pain without confirmation)', async () => {

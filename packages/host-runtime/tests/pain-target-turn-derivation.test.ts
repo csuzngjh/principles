@@ -27,6 +27,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPainEvidenceRecovery } from '../src/conversation-ingestion/pain-evidence-recovery-runner.js';
+import { findOpenclawTranscriptUserTurnByIdempotencyKey } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
 import { createRuntimeStateHandle } from '@principles/core/runtime';
 
 const RUN_ID = 'run-abc-123';
@@ -137,6 +138,44 @@ async function readTaskPayload(workspaceDir: string): Promise<Record<string, unk
     await handle.close();
   }
 }
+
+describe('transcript admission-key lookup — long-session window (P1-A review finding)', () => {
+  it('finds the admission key near the TAIL of a session with more user events than the scan window', () => {
+    // Production shape (PR review 2026-12-15): real sessions hold 800-1600+
+    // user events while the scan window defaults to 400. An admission key in
+    // the recent tail must be found — newest-first, because recovery always
+    // runs shortly after the submission, not the session start.
+    const dir = makeTempDir();
+    try {
+      const transcriptDb = join(dir, 'transcript-long.db');
+      const db = new Database(transcriptDb);
+      db.exec(`CREATE TABLE transcript_events (
+        session_id TEXT, seq INTEGER, event_json TEXT, event_zstd BLOB,
+        event_utf8_bytes INTEGER, message_role TEXT, created_at TEXT)`);
+      const insert = db.prepare('INSERT INTO transcript_events (session_id, seq, event_json, event_zstd, message_role) VALUES (?, ?, ?, ?, ?)');
+      // 450 filler user events FIRST, the admission key at the tail (seq 451)
+      for (let seq = 1; seq <= 450; seq += 1) {
+        insert.run(SESSION, seq, JSON.stringify({
+          type: 'message', timestamp: '2026-12-15T05:00:00Z',
+          message: { role: 'user', content: `filler owner message ${seq}`, idempotencyKey: `other-run-${seq}:user` },
+        }), null, 'user');
+      }
+      insert.run(SESSION, 451, userEventWithKey(OWNER_TEXT, '2026-12-15T05:23:24Z', `${RUN_ID}:user`), null, 'user');
+      db.close();
+
+      const lookup = findOpenclawTranscriptUserTurnByIdempotencyKey({
+        agentDbPath: transcriptDb, sessionId: SESSION, idempotencyKey: `${RUN_ID}:user`,
+      });
+      expect(lookup.status).toBe('found');
+      if (lookup.status === 'found') {
+        expect(lookup.seq).toBe(451);
+        expect(lookup.text).toBe(OWNER_TEXT);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('waiting_for_receipt exit — exact host-native target-turn derivation', () => {
   it('derives user-turn-row target from the transcript admission key even when binding+evidence are already complete (the production trap)', async () => {
