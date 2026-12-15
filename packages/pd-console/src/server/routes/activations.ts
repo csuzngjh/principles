@@ -104,9 +104,11 @@ export async function handleActivationsRoute(
     }
     const model = getModel(workspaceDir);
     try {
-      const previewOwner = url.searchParams.get('view') === 'reviewed-prompts'
-        ? authority?.ownerActor ?? undefined : undefined;
-      const result = await model.getActivations(targetHost, previewOwner);
+      // Actor comes only from the server. Null indicates a read-only Console;
+      // undefined keeps the regular activation list free of Console controls.
+      const consoleActor = url.searchParams.get('view') === 'reviewed-prompts'
+        ? authority?.ownerActor ?? authority?.breakGlassActor ?? null : undefined;
+      const result = await model.getActivations(targetHost, consoleActor);
       sendSuccess(res, result);
     } catch (err: unknown) {
       const message = errorMessage(err);

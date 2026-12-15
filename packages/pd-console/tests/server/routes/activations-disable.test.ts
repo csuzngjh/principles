@@ -254,13 +254,66 @@ describe('Activation disable route', () => {
       expect(parseResponseBody<{ error: string; nextAction: string }>(res)).toMatchObject({ error: 'owner_authentication_required', nextAction: expect.any(String) });
     });
 
-    it('allows local break-glass global pause without fabricating Owner identity', async () => {
+    function seedLiveRule() {
       const conn = new SqliteConnection({ workspaceDir: tempDir, readonly: false });
       const now = '2026-08-21T06:00:00.000Z'; const db = conn.getDb();
       db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-pause', 'diagnosis', 'pending', ?, ?)").run(now, now);
       db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at) VALUES ('artifact-pause', 'rule', 'task-pause', '[]', 'validated', '{}', ?, ?)`).run(now, now);
       db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at) VALUES ('act-pause', 'idem-pause-source', 'artifact-pause', 'code_tool_hook', 'code_tool_hook_live_activate', 'impl://rule-pause', ?, NULL)`).run(now);
       db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-pause', 'eligible', 1, ?)`).run(now); conn.close();
+    }
+
+    it.each(['no rules', 'last rule disabled'])('keeps the pause visible and requires an exact Owner release: %s', async scenario => {
+      if (scenario === 'no rules') {
+        const db = new SqliteConnection({ workspaceDir: tempDir, readonly: false });
+        db.getDb();
+        db.close();
+      } else seedLiveRule();
+      const emergency = {
+        ownerActor: null,
+        breakGlassActor: { principal: { kind: 'break_glass', reason: 'local_no_auth_emergency' }, authentication: { method: 'local_break_glass' } },
+      } as const;
+      const owner = {
+        ...emergency,
+        ownerActor: { principal: { kind: 'configured_owner', ownerId: 'owner' }, authentication: { method: 'local_owner_session', credentialId: 'owner-local' } },
+      } as const;
+      const read = async (authority?: typeof emergency | typeof owner) => {
+        const res = createMockResponse();
+        await handleActivationsRoute(createMockRequest('GET', { subPath: '?view=reviewed-prompts' }), res, tempDir, '', authority);
+        expect(res.statusCode).toBe(200);
+        return parseResponseBody<{ data: { activations: unknown[]; globalPause: unknown } }>(res).data;
+      };
+      const post = async (subPath: string, authority: typeof emergency | typeof owner, idempotencyKey: string, expectedVersion?: number) => {
+        const body = { idempotencyKey, reasonCode: 'containment', expectedVersion };
+        const res = createMockResponse();
+        await handleActivationsRoute(createMockRequest('POST', { subPath, body }), res, tempDir, subPath, authority);
+        return res;
+      };
+
+      expect((await read()).globalPause).toEqual({ status: 'clear', canPause: false });
+      expect((await read(emergency)).globalPause).toEqual({ status: 'clear', canPause: true });
+      const paused = await post('/emergency-pause', emergency, 'pause-empty');
+      expect(paused.statusCode).toBe(200);
+      const { pauseId, version } = parseResponseBody<{ data: { pauseId: string; version: number } }>(paused).data;
+      const releasePath = '/emergency-pause/' + encodeURIComponent(pauseId) + '/release';
+      const pausedView = { status: 'paused', release: { pauseId, version } };
+      if (scenario === 'last rule disabled') {
+        expect((await post('/act-pause/emergency-deactivate', owner, 'stop-one')).statusCode).toBe(200);
+      }
+      const activations = scenario === 'no rules' ? [] : [{ activationId: 'act-pause', status: 'deactivated' }];
+      expect(await read(owner)).toMatchObject({ activations, globalPause: pausedView });
+      expect((await read(emergency)).globalPause).toEqual({ status: 'paused', release: null });
+      expect((await read()).globalPause).toEqual({ status: 'paused', release: null });
+      expect((await post(releasePath, emergency, 'not-owner', version)).statusCode).toBe(403);
+      expect((await post(releasePath, owner, 'stale', version + 1)).statusCode).toBe(409);
+      expect((await post('/emergency-pause/different/release', owner, 'wrong-id', version)).statusCode).toBe(409);
+      expect((await read(owner)).globalPause).toEqual(pausedView);
+      expect((await post(releasePath, owner, 'release', version)).statusCode).toBe(200);
+      expect(await read(owner)).toMatchObject({ activations, globalPause: { status: 'clear', canPause: true } });
+    });
+
+    it('allows local break-glass global pause without fabricating Owner identity', async () => {
+      seedLiveRule();
       const req = createMockRequest('POST', { subPath: '/emergency-pause', body: { idempotencyKey: 'pause-request-1', reasonCode: 'host_unusable' } });
       const res = createMockResponse();
       await handleActivationsRoute(req, res, tempDir, '/emergency-pause', {

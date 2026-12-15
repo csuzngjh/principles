@@ -12,8 +12,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { fetchReceiptCounts, fetchLifecycleMetrics, releaseRuleCodePause, pauseAllRuleCode, ruleCodeDecision } from '../../src/ui/api.js';
 import { ActivationPage } from '../../src/ui/pages/activation/ActivationPage.js';
 import type { ActivationRecordData } from '../../src/ui/api.js';
 
@@ -75,6 +76,7 @@ afterEach(cleanup);
 
 beforeEach(() => {
   mockFetchAllActivations.mockReset();
+  vi.clearAllMocks();
   // jsdom ships no `matchMedia`; ShinyText calls it inside an effect.
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -190,5 +192,70 @@ describe('ActivationPage — F.5 能力边界声明常显', () => {
     const declaration = screen.getByRole('note', { name: 'Capability boundary' });
     expect(declaration.textContent).toContain('retention-bounded');
     expect(declaration.closest('section')).toBeNull();
+  });
+});
+
+describe('ActivationPage — global pause belongs to the workspace', () => {
+  const live = activationRecord({ action: 'code_tool_hook_live_activate', channel: 'code_tool_hook' });
+  const release = { pauseId: 'current', version: 3 };
+  const paused = { status: 'paused', release };
+  const clear = { status: 'clear', canPause: true };
+  const payload = (globalPause: unknown, activations: ActivationRecordData[] = []) => ({
+    success: true, data: { status: 'ok', globalPause, activations },
+  });
+  const mount = () => render(createElement(MemoryRouter, null, createElement(ActivationPage)));
+
+  it('releases the current pause after the last activation was disabled, without reactivating it', async () => {
+    const disabled = { ...live, status: 'deactivated' };
+    mockFetchAllActivations.mockResolvedValueOnce(payload(paused, [disabled])).mockResolvedValue(payload(clear, [disabled]));
+    vi.mocked(releaseRuleCodePause).mockResolvedValueOnce({ success: true, data: { status: 'released', pauseId: 'current', version: 4 } });
+    vi.mocked(fetchReceiptCounts).mockReturnValueOnce(new Promise<never>(() => {}));
+    mount();
+    const button = await screen.findByTestId('activation-release-global');
+    expect(screen.queryByTestId('activation-pause-all')).toBeNull();
+    expect(releaseRuleCodePause).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(mockFetchAllActivations).toHaveBeenCalledTimes(2));
+    expect(releaseRuleCodePause).toHaveBeenCalledExactlyOnceWith('current', expect.objectContaining({
+      expectedVersion: 3, reasonCode: 'owner_releases_global_latch', idempotencyKey: expect.stringMatching(/^release-/),
+    }));
+    await screen.findByTestId('activation-card-act-1');
+    expect(screen.queryByTestId('activation-release-global')).toBeNull();
+    expect(ruleCodeDecision).not.toHaveBeenCalled();
+  });
+
+  it('offers emergency containment before receipt and lifecycle statistics resolve', async () => {
+    mockFetchAllActivations.mockResolvedValueOnce(payload(clear, [live])).mockResolvedValue(payload({ status: 'paused', release: null }, [live]));
+    vi.mocked(fetchReceiptCounts).mockReturnValueOnce(new Promise<never>(() => {}));
+    vi.mocked(fetchLifecycleMetrics).mockReturnValueOnce(new Promise<never>(() => {}));
+    vi.mocked(pauseAllRuleCode).mockResolvedValueOnce({ success: true, data: { status: 'paused' } });
+    mount();
+    fireEvent.click(await screen.findByTestId('activation-pause-all'));
+    expect(pauseAllRuleCode).toHaveBeenCalledTimes(1);
+    expect(fetchReceiptCounts).toHaveBeenCalled();
+    expect(fetchLifecycleMetrics).toHaveBeenCalled();
+    await screen.findByTestId('activation-global-paused');
+    expect(screen.queryByTestId('activation-release-global')).toBeNull();
+    expect(screen.queryByTestId('activation-pause-all')).toBeNull();
+  });
+
+  it('does not offer emergency writes to a read-only viewer', async () => {
+    mockFetchAllActivations.mockResolvedValue(payload({ status: 'clear', canPause: false }, [live]));
+    mount();
+    await screen.findByTestId('activation-card-act-1');
+    expect(screen.queryByTestId('activation-pause-all')).toBeNull();
+  });
+
+  it('requires a fresh read on conflict, never retrying or releasing a replacement pause', async () => {
+    mockFetchAllActivations.mockResolvedValueOnce(payload(paused)).mockResolvedValue(payload({
+      status: 'paused', release: { pauseId: 'replacement', version: 1 },
+    }));
+    vi.mocked(releaseRuleCodePause).mockResolvedValueOnce({ success: false, error: 'conflict' });
+    mount();
+    fireEvent.click(await screen.findByTestId('activation-release-global'));
+    fireEvent.click(await screen.findByTestId('activation-pause-reload'));
+    await screen.findByTestId('activation-release-global');
+    expect(releaseRuleCodePause).toHaveBeenCalledTimes(1);
+    expect(mockFetchAllActivations).toHaveBeenCalledTimes(2);
   });
 });
