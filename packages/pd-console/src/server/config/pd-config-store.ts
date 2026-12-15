@@ -1171,18 +1171,19 @@ function isConfiguredSection(
     | undefined,
 ): boolean {
   if (section === undefined) return false;
-  const modelOk = typeof section.model === 'string' && section.model.length > 0;
-  if (!modelOk) return false;
-  // Catalog mode: catalogProvider + model, with the credential env either
-  // explicit or the pi-ai catalog default for that provider. Endpoint and
-  // apiKeyEnv are derived, not hand-written — the config validator is the
-  // authority on catalog misses; this gate only asks "is there a usable
-  // service definition here?".
+  if (typeof section.model !== 'string' || section.model.length === 0) return false;
+  // Catalog mode: catalogProvider + model must hit the pi-ai classifier catalog
+  // (matching AdaptiveActivationConsoleModel's serviceConfigured bar) and resolve
+  // a credential env either explicitly or via the catalog default.
   if (typeof section.catalogProvider === 'string' && section.catalogProvider.trim() !== '') {
+    const catalogProvider = section.catalogProvider.trim();
+    if (pdProviderCatalog.findClassifier(catalogProvider, section.model) === undefined) {
+      return false;
+    }
     const apiKeyEnv =
       typeof section.apiKeyEnv === 'string' && section.apiKeyEnv.trim() !== ''
         ? section.apiKeyEnv
-        : pdProviderCatalog.classifierDefaultApiKeyEnv(section.catalogProvider.trim());
+        : pdProviderCatalog.classifierDefaultApiKeyEnv(catalogProvider);
     return typeof apiKeyEnv === 'string' && apiKeyEnv.length > 0;
   }
   // Legacy mode: the historical endpoint/model/apiKeyEnv triple.

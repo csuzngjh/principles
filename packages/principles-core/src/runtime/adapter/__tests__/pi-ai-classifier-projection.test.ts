@@ -51,6 +51,14 @@ describe('classifier catalog projection', () => {
     expect(entry.api).toBe('typesafe-system-one');
   });
 
+  it('derives GitHub Copilot classifier endpoints under /v1/systemone', () => {
+    const copilotEntries = listClassifierModels().filter((entry) => entry.provider === 'github-copilot');
+    expect(copilotEntries.length).toBeGreaterThan(0);
+    for (const entry of copilotEntries) {
+      expect(entry.endpoint.endsWith('/v1/systemone')).toBe(true);
+    }
+  });
+
   it('resolves differently-cased provider/model pairs to the same entry', () => {
     const canonical = findClassifierModel('openrouter', 'respan/span-01-lite:free');
     expect(canonical).toBeDefined();
@@ -69,6 +77,9 @@ describe('classifier catalog projection', () => {
     expect(classifierDefaultApiKeyEnv('openai')).toBe('OPENAI_API_KEY');
     expect(classifierDefaultApiKeyEnv('typesafe')).toBe('TYPESAFE_API_KEY');
     expect(classifierDefaultApiKeyEnv('vercel-ai-gateway')).toBe('AI_GATEWAY_API_KEY');
+    // Exact-key normalization (trim + case-fold) matches findClassifierModel.
+    expect(classifierDefaultApiKeyEnv('OpenRouter')).toBe('OPENROUTER_API_KEY');
+    expect(classifierDefaultApiKeyEnv(' GitHub-Copilot ')).toBe('COPILOT_GITHUB_TOKEN');
     // Unknown providers get NO guess — the caller fails loud instead.
     expect(classifierDefaultApiKeyEnv('some-random-provider')).toBeUndefined();
     // Every projected provider has a default (the table mirrors the catalog).

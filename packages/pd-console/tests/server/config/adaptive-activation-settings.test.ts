@@ -542,6 +542,23 @@ describe('AdaptiveActivationConsoleModel', () => {
     expect(view.otherHostAaEnabled).toEqual(['openclaw', 'workbuddy']);
   });
 
+  it('refuses to enable Adaptive Activation when catalogProvider/model misses the pi-ai catalog', () => {
+    const workspace = makeWorkspace('catalog-miss-enable');
+    writeConfig(workspace, (config) => {
+      config.adaptiveActivation = {
+        catalogProvider: 'openrouter',
+        model: 'respan/does-not-exist-in-catalog',
+      };
+    });
+
+    const result = updateAdaptiveActivationSettings(workspace, { enabled: true });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBe('adaptive_activation_not_configured');
+      expect(result.statusCode).toBe(400);
+    }
+  });
+
   it('reports read_failed for a zero-candidate read that still produced a warning', async () => {
     const workspace = makeWorkspace('zero-with-warning');
     writeConfig(workspace);

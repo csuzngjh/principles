@@ -408,6 +408,22 @@ describe('adaptiveActivation.catalogProvider — pi-ai catalog borrowing mode', 
     expect(validated.errors.some((error) => error.path === 'adaptiveActivation.apiKeyEnv')).toBe(true);
   });
 
+  it('resolves default apiKeyEnv case-insensitively when catalogProvider is mixed-case', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 'OpenRouter',
+        model: 'respan/span-01-lite:free',
+      },
+    }));
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(computeEffectivePdConfig(validated.value).config.adaptiveActivation).toEqual({
+      catalogProvider: 'OpenRouter',
+      model: 'respan/span-01-lite:free',
+      apiKeyEnv: 'OPENROUTER_API_KEY',
+    });
+  });
+
   it('treats a whitespace-only catalogProvider as invalid, not silently absent', () => {
     const validated = validatePdConfig(raw({
       adaptiveActivation: {
