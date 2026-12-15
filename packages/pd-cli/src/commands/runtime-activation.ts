@@ -660,6 +660,7 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
     if (opts.json) console.log(JSON.stringify(result));
     else {
       console.error(`Promotion refused: ${reason}`);
+      if (details?.summary) console.error(details.summary);
       if (details?.criteria && details.criteria.length > 0) {
         console.error('Criteria:');
         for (const line of formatPromotionCriteria(details.criteria)) console.error(line);
@@ -726,7 +727,14 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
         try {
           const content: unknown = JSON.parse(preflightArtifact.contentJson);
           if (isRulePolicyArtifactContent(content)) {
-            refuse('console_promotion_required', '请在 Console 激活页完成上线');
+            const policy = isRecord(content) && isRecord(content.rulePolicy) ? content.rulePolicy : null;
+            const suggestion = policy && isRecord(policy.suggestedEnforcement) ? policy.suggestedEnforcement.start : undefined;
+            const suggested = suggestion === 'remind' || suggestion === 'observe' || suggestion === 'block' ? suggestion : 'unknown';
+            const choice = opts.enforcementStart;
+            const selected = choice === 'remind' || choice === 'block' || choice === 'observe' ? choice : 'unset';
+            refuse('console_promotion_required', '请在 Console 激活页完成上线', {
+              summary: `策略建议 ${suggested}，本次输入 ${selected}。以 Console 确认为准。工具前 remind 在 Codex 可提交至上下文，在 OpenClaw 和 WorkBuddy 仅 observe，不累计升级。`,
+            });
             return;
           }
         } catch { /* malformed artifacts are handled by readiness validation below */ }

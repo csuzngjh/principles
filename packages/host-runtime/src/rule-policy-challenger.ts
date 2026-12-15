@@ -15,6 +15,8 @@ import {
 } from '@principles/core/runtime';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import {
+  CHALLENGER_TRIAL_WINDOW_MS,
+  CHALLENGER_TRIAL_APPLICABLE_BUDGET,
   compareChallengerDecisions,
   describePolicyChallengerRuleDiff,
   evaluateChallengerTrial,
@@ -109,9 +111,19 @@ function readActiveChallengers(connection: SqliteConnection): readonly { activat
   return rows.filter(isRecord).map((row) => ({ activationId: String(row.activation_id), artifactId: String(row.artifact_id), activatedAt: String(row.activated_at) }));
 }
 
-function countApplicableJudgments(connection: SqliteConnection, policy: ActivePolicy): number {
-  const row: unknown = connection.getDb().prepare(`SELECT COALESCE(SUM(applicable_count),0) AS n FROM policy_session_counters WHERE rule_id = ? AND mode = 'challenger'`).get(policy.ruleId);
-  return isRecord(row) && typeof row.n === 'number' ? row.n : 0;
+/** Same bounded cohort for readiness and display. Trial end is exclusive, now inclusive. */
+function trialRows(ledger: SqliteDecisionLedgerStore, policy: ActivePolicy, { activatedAt, now }: { activatedAt: string; now: string }) {
+  const since = new Date(activatedAt);
+  const end = since.getTime() + CHALLENGER_TRIAL_WINDOW_MS;
+  const cutoff = Date.parse(now);
+  if (!Number.isFinite(cutoff)) throw new Error('challenger_clock_invalid');
+  const rows = ledger.listDecisionsForRuleLineageInWindow(policy.ruleLineageId, since)
+    .filter(row => Date.parse(row.decidedAt) < end && Date.parse(row.decidedAt) <= cutoff)
+    .reverse();
+  const candidate = rows.filter(row => row.mode === 'challenger' && row.activationId === policy.activationId
+    && row.artifactId === policy.artifactId && row.ruleId === policy.ruleId).slice(0, CHALLENGER_TRIAL_APPLICABLE_BUDGET);
+  const last = candidate.length === CHALLENGER_TRIAL_APPLICABLE_BUDGET ? candidate.at(-1)?.decidedAt : undefined;
+  return { candidate, live: rows.filter(row => row.mode === 'live' && (last === undefined || row.decidedAt <= last)) };
 }
 
 /** Read the active challenger trials and their same-call live/challenger comparison. */
@@ -124,8 +136,7 @@ export function readPolicyChallengerStatuses(workspaceDir: string, now = new Dat
     for (const row of readActiveChallengers(connection)) {
       const policy = active.find((item) => item.activationId === row.activationId && item.mode === 'challenger');
       if (policy === undefined) continue;
-      const since = new Date(Date.parse(row.activatedAt));
-      const decisions = ledger.listDecisionsForRuleLineageInWindow(policy.ruleLineageId, since).filter((decision) => decision.mode === 'live' || decision.mode === 'challenger');
+      const cohort = trialRows(ledger, policy, { activatedAt: row.activatedAt, now });
       const artifactRow: unknown = connection.getDb().prepare(`
         SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id,
                lineage_artifact_ids, validation_status, content_json, created_at, updated_at
@@ -154,8 +165,12 @@ export function readPolicyChallengerStatuses(workspaceDir: string, now = new Dat
         currentLive: currentLive === undefined ? null : { activationId: currentLive.activationId, artifactId: currentLive.artifactId, enforcement: currentLive.enforcement },
         changeSummary: text(contract.changeSummary),
         ruleDiff: currentLive === undefined ? null : describePolicyChallengerRuleDiff(currentLive.policy, validated.content.rulePolicy, 'en'),
-        trial: evaluateChallengerTrial({ activatedAt: row.activatedAt, now, applicableJudgments: countApplicableJudgments(connection, policy) }),
-        comparison: compareChallengerDecisions(decisions),
+        trial: evaluateChallengerTrial({ activatedAt: row.activatedAt, now, applicableJudgments: cohort.candidate.length }),
+        comparison: compareChallengerDecisions(
+          [...cohort.live.filter(item => item.artifactId === currentLive?.artifactId && item.activationId === currentLive.activationId), ...cohort.candidate],
+          ledger.listLabelsForRuleInWindow(policy.ruleLineageId, new Date(row.activatedAt))
+            .filter(label => Date.parse(label.createdAt) <= Date.parse(now)),
+        ),
       });
     }
     return statuses;
@@ -283,7 +298,7 @@ export async function evaluatePolicyChallengerPromotionReadiness(
       const trial = evaluateChallengerTrial({
         activatedAt,
         now: input.now ?? new Date().toISOString(),
-        applicableJudgments: countApplicableJudgments(connection, challenger),
+        applicableJudgments: trialRows(new SqliteDecisionLedgerStore(connection), challenger, { activatedAt, now: input.now ?? new Date().toISOString() }).candidate.length,
       });
       pushCheck(checks, 'challenger_trial_complete', trial.complete, 'challenger_trial_incomplete');
     } else {

@@ -30,7 +30,7 @@ function recordEvidence(store: SqliteDecisionLedgerStore, workspaceDir: string):
   for (let index = 0; index < 5; index += 1) {
     store.bumpApplicable({ ruleId: RULE_ID, mode: 'shadow', hostSessionId: 'session-policy-summary' }, new Date(base + index));
   }
-  const decision = (input: { toolCallId: string; offset: number; exprResult: 'true' | 'unknown'; hostKind?: 'openclaw' | 'codex' }) => store.recordDecision({
+  const decision = (input: { toolCallId: string; offset: number; exprResult: 'true' | 'false' | 'unknown'; hostKind?: 'openclaw' | 'codex' }) => store.recordDecision({
     ruleId: RULE_ID,
     ruleLineageId: 'lineage-policy-eval',
     artifactId: ARTIFACT_ID,
@@ -43,10 +43,12 @@ function recordEvidence(store: SqliteDecisionLedgerStore, workspaceDir: string):
     exprResult: input.exprResult,
     conclusion: input.exprResult === 'unknown' ? 'unknown' : 'observe',
     missing: { acts: [], customChecks: [] },
-    trace: { conditions: [], unknownFacts: [], notes: [] },
+    trace: { conditions: [], unknownFacts: [], notes: input.exprResult === 'false' ? ['policy_conclusion:not_triggered'] : [] },
     facts: {},
     advisoryDelivered: false,
   }, new Date(base + input.offset));
+  decision({ toolCallId: 'neutral-0', offset: 0, exprResult: 'false' });
+  decision({ toolCallId: 'neutral-4', offset: 4, exprResult: 'false' });
   decision({ toolCallId: 'tool-policy-1', offset: 1, exprResult: 'true' });
   decision({ toolCallId: 'tool-policy-2', offset: 2, exprResult: 'true', hostKind: 'codex' });
   decision({ toolCallId: 'tool-policy-3', offset: 3, exprResult: 'unknown' });
@@ -83,17 +85,11 @@ describe('readPolicyShadowSummary', () => {
       lastObservedAt: '2026-12-09T00:00:00.004Z',
     });
     expect(summary.unavailableReason).toBeUndefined();
-    expect(summary.trial).toMatchObject({ complete: false, applicableJudgments: 5 });
-
-    // The measurements are not the same row count by design: counters count every
-    // applicable judgment (including not_triggered judgments the ledger deliberately
-    // does not persist); the three decision rows are the non-not_triggered evidence
-    // used for trigger/unknown numerators. The rates therefore share the broader
-    // applicable-judgment denominator rather than claiming row-count equality.
+    expect(summary.trial).toBeUndefined();
     const verify = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
     try {
       const rows = verify.getDb().prepare("SELECT COUNT(*) AS n FROM policy_decisions WHERE activation_id = ? AND mode = 'shadow'").get(ACTIVATION_ID) as { n: number };
-      expect(rows.n).toBe(3);
+      expect(rows.n).toBe(5);
       expect(summary.applicableJudgments).toBe(5);
     } finally {
       verify.close();
@@ -121,13 +117,25 @@ describe('readPolicyShadowSummary', () => {
 
     const summary = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-09T00:00:02.000Z' });
 
-    // The same `(rule_id, mode, host_session_id)` aggregate row overlaps the
-    // activation boundary. It has no per-judgment timestamps or activation id,
-    // so the reader can only include the whole row; it must not fabricate a
-    // fractional in-window count. This is a documented measurement limitation,
-    // not proof that both judgments happened after activation.
-    expect(summary.applicableJudgments).toBe(2);
-    expect(summary.firstObservedAt).toBe('2026-12-08T23:59:59.000Z');
+    expect(summary.observed).toBeNull();
+    expect(summary.unavailableReason).toBe('policy_shadow_aggregate_only');
+  });
+
+  it('keeps the eighth day in first promotion evidence and excludes future calls', () => {
+    const connection = seedActivation(workspaceDir);
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    for (const day of [0, 1, 7, 8]) {
+      ledger.recordApplicable({
+        ruleId: RULE_ID, ruleLineageId: 'lineage-policy-eval', artifactId: ARTIFACT_ID,
+        activationId: ACTIVATION_ID, mode: 'shadow', hostKind: 'openclaw',
+        projectWorkspacePath: workspaceDir, hostSessionId: 'one-session', toolCallId: 'call-' + day,
+        exprResult: 'true', conclusion: 'block', missing: { acts: [], customChecks: [] },
+        trace: { conditions: [], unknownFacts: [], notes: [] }, facts: {}, advisoryDelivered: false,
+      }, new Date(Date.parse(ACTIVATED_AT) + day * 86400000));
+    }
+    connection.close();
+    expect(readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-16T12:00:00.000Z' }))
+      .toMatchObject({ observed: 3, matched: 3, neutralControl: 0 });
   });
 
   it('returns a measured zero summary for a fresh activation with no evidence', () => {

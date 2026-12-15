@@ -10,8 +10,7 @@
  * - window: rolling `windowDays` ending at `now`; default 14 days. Records outside
  *   the window are ignored, so callers may pass unfiltered rows.
  * - trigger rate: applicable judgements whose expression evaluated `true`,
- *   divided by the applicable-judgement denominator the session counters
- *   accumulate. `null` when the rule was never applicable in the window — a rule
+ *   divided by all applicable judgments in the same time window. `null` when the rule was never applicable in the window — a rule
  *   that never ran has no measurable trigger behavior, and 0 would falsely read
  *   as "never blocks".
  * - compliance rate: among sessions with at least one remind/block/waived decision,
@@ -28,6 +27,9 @@ export const POLICY_METRICS_DEFAULT_WINDOW_DAYS = 14;
 /** Minimal structural shape of one ledger decision row; store records satisfy it unchanged. */
 export interface MetricsDecisionInput {
   readonly hostSessionId: string;
+  readonly projectWorkspacePath?: string;
+  readonly hostKind?: string;
+  readonly advisoryDelivered?: boolean;
   readonly decidedAt: string;
   readonly exprResult: 'true' | 'false' | 'unknown';
   readonly conclusion: 'unknown' | 'satisfied' | 'waived' | 'observe' | 'remind' | 'block';
@@ -35,6 +37,8 @@ export interface MetricsDecisionInput {
 
 /** Minimal structural shape of one label row; only the fields the metrics read. */
 export interface MetricsLabelInput {
+  readonly targetKind?: string;
+  readonly targetId?: string;
   readonly label: 'correct_block' | 'false_positive' | 'missed' | 'substantive' | 'perfunctory' | 'unclear';
   readonly createdAt: string;
 }
@@ -46,7 +50,7 @@ export interface MetricsAppealInput {
 
 export interface PolicyMetricsInput {
   readonly decisions: readonly MetricsDecisionInput[];
-  /** Applicable-evaluation denominator accumulated by the session counters inside the window. */
+  /** Count of applicable ledger events inside the same time window. */
   readonly applicableCount: number;
   readonly labels: readonly MetricsLabelInput[];
   readonly appeals: readonly MetricsAppealInput[];
@@ -84,24 +88,37 @@ export function computePolicyMetrics(input: PolicyMetricsInput): PolicyMetrics {
 
   const decisions = input.decisions.filter((decision) => inWindow(decision.decidedAt, windowStartMs, nowMs));
   const labels = input.labels.filter((label) => inWindow(label.createdAt, windowStartMs, nowMs));
+  // Repeated submissions for one physical decision must not create a second
+  // independent example. Count only unambiguous labels for an identified target.
+  const votes = new Map<string, Set<MetricsLabelInput['label']>>();
+  labels.forEach((item, index) => {
+    const key = item.targetId === undefined ? String(index) : JSON.stringify([item.targetKind, item.targetId]);
+    const values = votes.get(key) ?? new Set<MetricsLabelInput['label']>();
+    values.add(item.label);
+    votes.set(key, values);
+  });
+  const countLabels = (label: MetricsLabelInput['label']) =>
+    [...votes.values()].filter(values => values.size === 1 && values.has(label)).length;
   const appeals = input.appeals.filter((appeal) => inWindow(appeal.appealedAt, windowStartMs, nowMs));
 
   const triggeredCount = decisions.filter((decision) => decision.exprResult === 'true').length;
   const triggerRate = input.applicableCount === 0 ? null : triggeredCount / input.applicableCount;
 
   // Compliance: per session, a satisfied decision strictly after the first blocking conclusion.
+  const sessionKey = (decision: MetricsDecisionInput) =>
+    JSON.stringify([decision.hostKind, decision.projectWorkspacePath, decision.hostSessionId]);
   const firstBlockingAt = new Map<string, number>();
   for (const decision of decisions) {
-    if (!BLOCKING.has(decision.conclusion)) continue;
+    if (!BLOCKING.has(decision.conclusion) || (decision.conclusion === 'remind' && decision.advisoryDelivered === false)) continue;
     const ms = Date.parse(decision.decidedAt);
-    const current = firstBlockingAt.get(decision.hostSessionId);
-    if (current === undefined || ms < current) firstBlockingAt.set(decision.hostSessionId, ms);
+    const current = firstBlockingAt.get(sessionKey(decision));
+    if (current === undefined || ms < current) firstBlockingAt.set(sessionKey(decision), ms);
   }
   const remindedSessionCount = firstBlockingAt.size;
   let compliantSessionCount = 0;
   for (const [sessionId, blockingMs] of firstBlockingAt) {
     const satisfied = decisions.some(
-      (decision) => decision.hostSessionId === sessionId
+      (decision) => sessionKey(decision) === sessionId
         && decision.conclusion === 'satisfied'
         && Date.parse(decision.decidedAt) > blockingMs,
     );
@@ -123,8 +140,8 @@ export function computePolicyMetrics(input: PolicyMetricsInput): PolicyMetrics {
     appealCount: appeals.length,
     appealEligibleCount,
     appealRate,
-    falsePositiveCount: labels.filter((label) => label.label === 'false_positive').length,
-    missedCount: labels.filter((label) => label.label === 'missed').length,
+    falsePositiveCount: countLabels('false_positive'),
+    missedCount: countLabels('missed'),
   };
 }
 

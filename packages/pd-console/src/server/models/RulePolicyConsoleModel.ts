@@ -215,7 +215,7 @@ export class RulePolicyConsoleModel {
       const waivers = modeStore.listWaiversForRuleSince(ruleId, since);
       const metrics = computePolicyMetrics({
         decisions,
-        applicableCount: ledger.countApplicableJudgements(ruleId, 'live', since),
+        applicableCount: ledger.countApplicableJudgements(ruleId, 'live', { since, until: now }),
         labels,
         appeals: waivers.map((waiver) => ({ appealedAt: waiver.recordedAt })),
         now,

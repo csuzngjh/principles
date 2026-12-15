@@ -38,6 +38,17 @@ describe('scanPolicyRefinementTriggers', () => {
       const second = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
       expect(second.enqueued).toEqual([]);
       expect(second.suppressed.some((item) => item.reason === 'refinement_already_queued')).toBe(true);
+      workspace.connection.getDb().prepare("UPDATE tasks SET status = 'failed' WHERE task_id = ?").run(first.enqueued[0]);
+      const repeat = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(repeat.enqueued).toEqual([]);
+      expect(repeat.suppressed[0]?.reason).toBe('refinement_revision_already_attempted');
+      workspace.ledger.addLabel({
+        ruleLineageId: 'lineage-scan', targetKind: 'session', targetId: 'session-c',
+        label: 'missed', actorKind: 'owner', ownerId: 'owner-test',
+      }, new Date());
+      const revised = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(revised.enqueued).toHaveLength(1);
+      expect(revised.enqueued).not.toEqual(first.enqueued);
     } finally { await handle.close(); }
   });
 

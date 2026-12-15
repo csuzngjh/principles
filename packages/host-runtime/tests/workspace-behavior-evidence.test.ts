@@ -5,7 +5,8 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase, buildToolSemanticRegistry, computeBehaviorFacts, validateBehaviorExamplePack } from '@principles/core/runtime';
 import type { HostEvent } from '@principles/core/host';
-import { createWorkspaceBehaviorEvidencePort, readWorkspaceRuleContextRowsBefore } from '../src/workspace-behavior-evidence.js';
+import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
+import { listWorkspaceBehaviorExamples, createWorkspaceBehaviorEvidencePort, readWorkspaceRuleContextRowsBefore } from '../src/workspace-behavior-evidence.js';
 import { saveHostToolDeclaration } from '../src/host-tool-declaration.js';
 import { recordVerifiedToolOutcomes } from '../src/production-pain-evidence.js';
 import { createProductionHostRuntime } from '../src/index.js';
@@ -25,14 +26,16 @@ function setup() {
   db.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?)').run('s1', 'now', 'now');
   db.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?)').run('s2', 'now', 'now');
   for (const [id, sessionId, name, params] of [[1, 's1', 'apply_patch', { path: '/project/a' }], [2, 's1', 'Bash', { command: 'git status' }], [3, 's1', 'Bash', { command: 'git commit' }], [4, 's2', 'Bash', { command: 'other' }]]) {
-    // Deliberately invert id and created_at order for rows 1/2: the example
-    // pack expectation [1,2] below pins that this evidence-port path orders by
-    // insertion row id, unlike the RuleContext reader's created_at ordering.
+    // Row 1 was inserted earlier but belongs to the future of row 3.
     const createdAt = id === 1 ? '2026-01-02T00:00:00.000Z' : '2026-01-01T00:00:00.000Z';
     db.prepare('INSERT INTO tool_calls (id,session_id,tool_name,outcome,params_json,created_at) VALUES (?,?,?,?,?,?)').run(id, sessionId, name, 'success', JSON.stringify(params), createdAt);
   }
   db.prepare('INSERT INTO pain_events (session_id,source,score,canonical_pain_id,created_at) VALUES (?,?,?,?,?)').run('s1', 'manual', 5, 'original-pain', 'now');
-  db.close(); return root;
+  db.prepare("UPDATE pain_events SET host_kind='codex', created_at='2026-01-03T00:00:00.000Z'").run();
+  db.prepare("UPDATE tool_calls SET host_kind='codex', project_dir=?").run(path.join(root, 'separate-project'));
+  db.close();
+  recordConversationIngestionConsent(root, 'codex', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'fixture-v1' });
+  return root;
 }
 
 function setupOrderingWorkspace(): { root: string; projectDir: string } {
@@ -105,20 +108,35 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 describe('PRI-992 real trajectory evidence port', () => {
+  it('rechecks consent and rejects a different project at each evidence read', () => {
+    const root = setup();
+    const port = createWorkspaceBehaviorEvidencePort(root, semantics);
+    const examples = listWorkspaceBehaviorExamples(root, 'original-pain');
+    expect(examples).toHaveLength(3);
+    expect(examples.find(row => row.id === 3)?.classes).toEqual(['vcs_commit']);
+    expect(JSON.stringify(examples)).not.toContain('git commit');
+    const db = new Database(path.join(root, '.state', 'trajectory.db'));
+    db.prepare("UPDATE tool_calls SET project_dir='elsewhere' WHERE id=3").run();
+    db.close();
+    expect(() => port.assemble(selection)).toThrow('tool_scope_or_cutoff_mismatch');
+    recordConversationIngestionConsent(root, 'codex', { decision: 'revoked', decidedVia: 'pd_console', disclosureVersion: 'fixture-v1' });
+    expect(() => port.assemble(selection)).toThrow(/consent/);
+    expect(() => listWorkspaceBehaviorExamples(root, 'original-pain')).toThrow(/consent/);
+  });
   it('uses explicit labels, historical prefix and real Codex semantics without inferring labels from success', async () => {
     const root = setup(); const pack = await createWorkspaceBehaviorEvidencePort(root, semantics).assemble(selection);
     expect(validateBehaviorExamplePack(pack).valid).toBe(true);
     expect(pack.sourceNegativeCase.expectedDecision).toBe('block');
     expect(pack.positiveCounterexamples[0]?.expectedDecision).toBe('allow');
-    expect(pack.sourceNegativeCase.ruleContext?.history.calls.map((r) => r.canonicalKind)).toEqual(['write', 'execute']);
-    expect(pack.sourceNegativeCase.ruleContext?.history.calls.map((r) => r.sequenceId)).toEqual([1, 2]);
+    expect(pack.sourceNegativeCase.ruleContext?.history.calls.map((r) => r.canonicalKind)).toEqual(['execute']);
+    expect(pack.sourceNegativeCase.ruleContext?.history.calls.map((r) => r.sequenceId)).toEqual([2]);
     expect(pack.evidenceRefs).toEqual(['pain:1', 'tool_call:3', 'tool_call:2']);
   });
   it('CLI resolves persisted Codex declarations through the same port', async () => {
     const root = setup();
     expect(saveHostToolDeclaration(root, { version: 1, hostKind: 'codex', mappings: [{ rawToolName: 'Bash', canonicalKind: 'execute' }, { rawToolName: 'apply_patch', canonicalKind: 'write' }], declaredAt: new Date().toISOString() }).ok).toBe(true);
     const pack = await createWorkspaceBehaviorEvidencePort(root).assemble(selection);
-    expect(pack.sourceNegativeCase.ruleContext?.history.calls[1]?.canonicalKind).toBe('execute');
+    expect(pack.sourceNegativeCase.ruleContext?.history.calls[0]?.canonicalKind).toBe('execute');
   });
   it('unknown host is an observable source fault rather than an OpenClaw guess', () => {
     const root = setup();
