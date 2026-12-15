@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { RuntimeStateManager, listEvidenceWaitingTasks, attachOwnerEvidence, resumeOwnerEvidenceTask, storeEmitter } from '@principles/core/runtime';
-import { createWorkspaceBehaviorEvidencePort, listWorkspaceBehaviorExamples } from '@principles/host-runtime';
+import { createWorkspaceBehaviorEvidencePort, listWorkspaceBehaviorExamples, readWorkspaceBehaviorExampleDetail } from '@principles/host-runtime';
 import { readBody } from '../utils/request.js';
 import { sendBadRequest, sendError, sendSuccess, sendMethodNotAllowed } from '../utils/response.js';
 
@@ -28,8 +28,18 @@ export async function handleEvidence(req: IncomingMessage, res: ServerResponse, 
     await manager.initialize();
     const task = (await listEvidenceWaitingTasks(manager)).find(item => item.taskId === taskId);
     if (!task?.painId) return sendError(res, 409, 'evidence_lineage_unavailable');
+    const { painId } = task;
     if (!record(body)) {
-      return sendSuccess(res, { revision: task.evidenceRevision, examples: listWorkspaceBehaviorExamples(workspaceDir, task.painId) });
+      const rawToolCallId = new URL(req.url ?? '/', 'http://localhost').searchParams.get('toolCallId');
+      if (rawToolCallId !== null) {
+        if (!/^[1-9]\d{0,14}$/.test(rawToolCallId)) return sendBadRequest(res, 'Invalid toolCallId');
+        const toolCallId = Number.parseInt(rawToolCallId, 10);
+        if (!positiveId(toolCallId)) return sendBadRequest(res, 'Invalid toolCallId');
+        const choices = listWorkspaceBehaviorExamples(workspaceDir, painId);
+        if (!choices.some(item => item.id === toolCallId)) return sendError(res, 409, 'evidence_selection_changed');
+        return sendSuccess(res, { detail: readWorkspaceBehaviorExampleDetail(workspaceDir, painId, toolCallId) });
+      }
+      return sendSuccess(res, { revision: task.evidenceRevision, examples: listWorkspaceBehaviorExamples(workspaceDir, painId) });
     }
     if (body.revision !== task.evidenceRevision) return sendError(res, 409, 'evidence_revision_changed');
     const common = {
@@ -46,14 +56,23 @@ export async function handleEvidence(req: IncomingMessage, res: ServerResponse, 
       || !positives.every(positiveId) || new Set([negative, ...positives]).size !== positives.length + 1
       || typeof outcome !== 'string' || !outcome.trim() || outcome.length > 1000
       || (body.action === 'attach' && (typeof digest !== 'string' || !digest))) return sendBadRequest(res, 'Invalid evidence selection');
-    const choices = listWorkspaceBehaviorExamples(workspaceDir, task.painId);
+    const choices = listWorkspaceBehaviorExamples(workspaceDir, painId);
     if (![negative, ...positives].every(id => choices.some(item => item.id === id))) return sendError(res, 409, 'evidence_selection_changed');
     const result = await attachOwnerEvidence(manager, {
       ...common, mode: body.action === 'preview' ? 'dry_run' : 'confirm',
       ...(typeof digest === 'string' ? { expectedDigest: digest } : {}),
-      selection: { sourcePainId: task.painId, sourceNegativeToolCallId: negative, positiveToolCallIds: positives, ownerDesiredOutcome: outcome.trim() },
+      selection: { sourcePainId: painId, sourceNegativeToolCallId: negative, positiveToolCallIds: positives, ownerDesiredOutcome: outcome.trim() },
     });
-    if (result.status === 'dry_run') return sendSuccess(res, { status: result.status, digest: result.wouldPersist.contentDigest });
+    if (result.status === 'dry_run') {
+      return sendSuccess(res, {
+        status: result.status,
+        digest: result.wouldPersist.contentDigest,
+        review: {
+          negative: readWorkspaceBehaviorExampleDetail(workspaceDir, painId, negative),
+          positives: positives.map(id => readWorkspaceBehaviorExampleDetail(workspaceDir, painId, id)),
+        },
+      });
+    }
     if (result.status === 'attached') return sendSuccess(res, { status: result.status, revision: result.revision });
     return sendError(res, 409, result.status === 'refused' ? result.reason : result.status);
   } catch {

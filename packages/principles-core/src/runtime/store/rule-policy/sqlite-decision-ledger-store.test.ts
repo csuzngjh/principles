@@ -272,6 +272,21 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(store.countDecisionSessions('r1', 'live', { since: day(3), conclusions: ['remind', 'block'] })).toBe(1);
       expect(storeError(() => store.countDecisionSessions('r1', 'live', { since: day(0), conclusions: [] })).code).toBe('invalid_input');
     });
+
+    it('returns null from countApplicableJudgements when retention pruning leaves the requested window incomplete', () => {
+      const nowMs = Date.now();
+      const tenDaysAgo = new Date(nowMs - 10 * DAY_MS);
+      const oneDayAgo = new Date(nowMs - 1 * DAY_MS);
+      const fourteenDaysAgo = new Date(nowMs - 14 * DAY_MS);
+      store.recordApplicable(decisionInput({ ruleId: 'r-pruned', mode: 'live', hostSessionId: 'old-s', exprResult: 'false', conclusion: 'observe', advisoryDelivered: false }), tenDaysAgo);
+      store.recordApplicable(decisionInput({ ruleId: 'r-pruned', mode: 'live', hostSessionId: 'new-s', exprResult: 'true', conclusion: 'remind', advisoryDelivered: true }), oneDayAgo);
+      expect(store.countApplicableJudgements('r-pruned', 'live', { since: fourteenDaysAgo, until: new Date(nowMs) })).toBe(2);
+      expect(store.purgeDecisionsOlderThan(new Date(nowMs - 8 * DAY_MS))).toBe(1);
+      // The 14-day window overlaps the pruned 10-day-old session counter -> unavailable (null).
+      expect(store.countApplicableJudgements('r-pruned', 'live', { since: fourteenDaysAgo, until: new Date(nowMs) })).toBeNull();
+      // A 7-day window that does not overlap the pruned counter remains intact.
+      expect(store.countApplicableJudgements('r-pruned', 'live', { since: new Date(nowMs - 7 * DAY_MS), until: new Date(nowMs) })).toBe(1);
+    });
   });
 
   describe('reminders', () => {

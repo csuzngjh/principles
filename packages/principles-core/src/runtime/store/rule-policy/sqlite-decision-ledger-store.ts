@@ -923,13 +923,31 @@ export class SqliteDecisionLedgerStore {
     return rows.map(parseDecisionRow);
   }
 
-  /** Count physical judgments by event time. Aggregate session counters cannot be windowed. */
-  countApplicableJudgements(ruleId: string, mode: PolicyDecisionMode, { since, until }: { since: Date; until: Date }): number {
+  /**
+   * Count physical judgments by event time. Returns `null` when session counters
+   * overlapping the window prove per-event history is incomplete (e.g., retention
+   * pruning deleted rows inside the requested window), so callers never divide by
+   * a truncated subset or fall back to unwindowed aggregate counters.
+   */
+  countApplicableJudgements(ruleId: string, mode: PolicyDecisionMode, { since, until }: { since: Date; until: Date }): number | null {
     const rule = checkId(ruleId, 'ruleId');
     if (!isOneOf(MODES, mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
-    const row: unknown = this.connection.getDb().prepare(`
+    const from = checkClock(since);
+    const to = checkClock(until);
+    const db = this.connection.getDb();
+    const incomplete = db.prepare(`
+      SELECT 1 FROM policy_session_counters c
+      WHERE c.rule_id = ? AND c.mode = ? AND c.last_at >= ? AND c.first_at <= ?
+        AND c.applicable_count > (
+          SELECT COUNT(*) FROM policy_decisions d
+          WHERE d.rule_id = c.rule_id AND d.mode = c.mode AND d.host_session_id = c.host_session_id
+        )
+      LIMIT 1
+    `).get(rule, mode, from, to);
+    if (incomplete !== undefined) return null;
+    const row: unknown = db.prepare(`
       SELECT COUNT(*) AS n FROM policy_decisions WHERE rule_id = ? AND mode = ? AND decided_at >= ? AND decided_at <= ?
-    `).get(rule, mode, checkClock(since), checkClock(until));
+    `).get(rule, mode, from, to);
     return readCount(row, 'n');
   }
 

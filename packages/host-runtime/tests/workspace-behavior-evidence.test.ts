@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase, buildToolSemanticRegistry, computeBehaviorFacts, validateBehaviorExamplePack } from '@principles/core/runtime';
 import type { HostEvent } from '@principles/core/host';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
-import { listWorkspaceBehaviorExamples, createWorkspaceBehaviorEvidencePort, readWorkspaceRuleContextRowsBefore } from '../src/workspace-behavior-evidence.js';
+import { listWorkspaceBehaviorExamples, readWorkspaceBehaviorExampleDetail, createWorkspaceBehaviorEvidencePort, readWorkspaceRuleContextRowsBefore } from '../src/workspace-behavior-evidence.js';
 import { saveHostToolDeclaration } from '../src/host-tool-declaration.js';
 import { recordVerifiedToolOutcomes } from '../src/production-pain-evidence.js';
 import { createProductionHostRuntime } from '../src/index.js';
@@ -135,6 +135,26 @@ describe('PRI-992 real trajectory evidence port', () => {
     const pack = await port.assemble(selection);
     expect(validateBehaviorExamplePack(pack).valid).toBe(true);
     expect(() => port.assemble({ ...selection, positiveToolCallIds: [5] })).toThrow('tool_scope_or_cutoff_mismatch');
+  });
+  it('provides authorized redacted on-demand details and prior context so same-second calls can be distinguished', () => {
+    const root = setup();
+    const projectDir = path.join(root, 'separate-project');
+    const db = new Database(path.join(root, '.state', 'trajectory.db'));
+    db.prepare('INSERT INTO tool_calls (id,session_id,tool_name,outcome,params_json,created_at,host_kind,project_dir) VALUES (?,?,?,?,?,?,?,?)')
+      .run(10, 's1', 'apply_patch', 'success', JSON.stringify({ path: path.join(projectDir, 'a.ts'), token: 'sk-1234567890abcdef1234567890' }), '2026-01-01T12:00:00.000Z', 'codex', projectDir);
+    db.prepare('INSERT INTO tool_calls (id,session_id,tool_name,outcome,params_json,created_at,host_kind,project_dir) VALUES (?,?,?,?,?,?,?,?)')
+      .run(11, 's1', 'apply_patch', 'success', JSON.stringify({ path: path.join(projectDir, 'b.ts') }), '2026-01-01T12:00:00.000Z', 'codex', projectDir);
+    db.close();
+
+    const detailA = readWorkspaceBehaviorExampleDetail(root, 'original-pain', 10);
+    const detailB = readWorkspaceBehaviorExampleDetail(root, 'original-pain', 11);
+    expect(detailA.paramsPreview).toContain('a.ts');
+    expect(detailA.paramsPreview).not.toContain('sk-1234567890abcdef1234567890');
+    expect(detailB.paramsPreview).toContain('b.ts');
+    expect(detailB.priorContext.map(item => item.id)).toContain(10);
+    expect(() => readWorkspaceBehaviorExampleDetail(root, 'original-pain', 4)).toThrow('tool_scope_or_cutoff_mismatch');
+    recordConversationIngestionConsent(root, 'codex', { decision: 'revoked', decidedVia: 'pd_console', disclosureVersion: 'fixture-v1' });
+    expect(() => readWorkspaceBehaviorExampleDetail(root, 'original-pain', 10)).toThrow(/consent/);
   });
   it('uses explicit labels, historical prefix and real Codex semantics without inferring labels from success', async () => {
     const root = setup(); const pack = await createWorkspaceBehaviorEvidencePort(root, semantics).assemble(selection);

@@ -123,8 +123,24 @@ describe('scanPolicyRefinementTriggers', () => {
     for (let index = 0; index < 1000; index += 1) {
       record({ mode: 'shadow', session: `shadow-${index}`, toolCallId: `shadow-call-${index}`, offsetMs: 3000 + index });
     }
-    for (const hostSessionId of ['triggered-a', 'triggered-b', 'applicable-c', 'applicable-d']) {
-      workspace.ledger.bumpApplicable({ ruleId: 'rule-scan-window', mode: 'live', hostSessionId }, new Date());
+    for (const [idx, hostSessionId] of ['applicable-c', 'applicable-d'].entries()) {
+      workspace.ledger.recordApplicable({
+        ruleId: 'rule-scan-window',
+        ruleLineageId: 'lineage-scan-window',
+        artifactId: seeded.artifactId,
+        activationId: seeded.activationId,
+        mode: 'live',
+        hostKind: 'codex',
+        projectWorkspacePath: workspace.project,
+        hostSessionId,
+        toolCallId: `live-non-trigger-${idx}`,
+        exprResult: 'false',
+        conclusion: 'observe',
+        missing: { acts: [], customChecks: [] },
+        trace: { conditions: [], unknownFacts: [], notes: [] },
+        facts: { 'action.kind': 'read' },
+        advisoryDelivered: false,
+      }, new Date(baseMs + 5000 + idx));
     }
 
     const handle = await createRuntimeStateHandle({ workspaceDir: workspace.gov, readonly: false });
@@ -298,6 +314,47 @@ describe('scanPolicyRefinementTriggers', () => {
       const dedupedAgain = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
       expect(dedupedAgain.enqueued).toEqual([]);
       expect(dedupedAgain.suppressed[0]?.reason).toBe('refinement_revision_already_attempted');
+    } finally { await handle.close(); }
+  });
+
+  it('does not trigger a distorted trigger_rate refinement when retention pruning deleted part of the 14-day window', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    configure(workspace);
+    const seeded = await seedPolicy(workspace.connection, {
+      ruleId: 'rule-scan-pruned',
+      action: 'code_tool_hook_live_activate',
+      enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
+      rewriteContent: (content) => ({ ...content, ruleLineageId: 'lineage-scan-pruned' }),
+    });
+    const nowMs = Date.now();
+    const tenDaysAgo = new Date(nowMs - 10 * 24 * 60 * 60 * 1000);
+    const oneDayAgo = new Date(nowMs - 1 * 24 * 60 * 60 * 1000);
+    for (let i = 0; i < 10; i += 1) {
+      workspace.ledger.recordApplicable({
+        ruleId: 'rule-scan-pruned', ruleLineageId: 'lineage-scan-pruned',
+        artifactId: seeded.artifactId, activationId: seeded.activationId,
+        mode: 'live', hostKind: 'codex', projectWorkspacePath: workspace.project,
+        hostSessionId: 'old-clean-session', toolCallId: `old-ok-${i}`,
+        exprResult: 'false', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+        trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'read' }, advisoryDelivered: false,
+      }, new Date(tenDaysAgo.getTime() + i));
+    }
+    workspace.ledger.recordApplicable({
+      ruleId: 'rule-scan-pruned', ruleLineageId: 'lineage-scan-pruned',
+      artifactId: seeded.artifactId, activationId: seeded.activationId,
+      mode: 'live', hostKind: 'codex', projectWorkspacePath: workspace.project,
+      hostSessionId: 'recent-triggered', toolCallId: 'recent-1',
+      exprResult: 'true', conclusion: 'remind', missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: true,
+    }, oneDayAgo);
+    expect(workspace.ledger.purgeDecisionsOlderThan(new Date(nowMs - 8 * 24 * 60 * 60 * 1000))).toBe(10);
+
+    const handle = await createRuntimeStateHandle({ workspaceDir: workspace.gov, readonly: false });
+    try {
+      const result = await scanPolicyRefinementTriggers(workspace.gov, handle.stateManager);
+      expect(result.enqueued).toEqual([]);
+      expect(result.suppressed).toContainEqual({ ruleLineageId: 'lineage-scan-pruned', reason: 'policy_metrics_history_incomplete' });
     } finally { await handle.close(); }
   });
 });

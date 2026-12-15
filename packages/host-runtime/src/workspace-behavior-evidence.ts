@@ -4,7 +4,7 @@ import { classifiedCommandHints } from './fact-assembler.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import Database from 'better-sqlite3';
-import { SqliteConnection } from '@principles/core/runtime';
+import { SqliteConnection, sanitizeToolParams } from '@principles/core/runtime';
 import { createOwnerEvidenceScopeError } from '@principles/core/runtime/internalization/evidence-readiness';
 import type { BehaviorEvidencePort, ToolSemanticRegistry } from '@principles/core/runtime';
 import type { RuleHostEvidenceRow, RuleHostContextRow } from '@principles/core/trajectory-types';
@@ -87,6 +87,91 @@ export function listWorkspaceBehaviorExamples(workspaceDir: string, painId: stri
           || typeof row.created_at !== 'string' || !Number.isFinite(Date.parse(row.created_at))) throw new Error('invalid_evidence_row');
         return { id: row.id, classes: commandHints(row.params_json), tool: row.tool_name, at: row.created_at, result: row.outcome === 'success' ? 'success' : 'other' };
       });
+    })();
+  } finally { db.close(); }
+}
+
+const MAX_DETAIL_PREVIEW_CHARS = 512;
+
+export interface WorkspaceBehaviorExampleDetailItem {
+  readonly id: number;
+  readonly tool: string;
+  readonly at: string;
+  readonly result: 'success' | 'other';
+  readonly classes: readonly string[];
+  readonly paramsPreview: string;
+}
+
+export interface WorkspaceBehaviorExampleDetail extends WorkspaceBehaviorExampleDetailItem {
+  readonly priorContext: readonly WorkspaceBehaviorExampleDetailItem[];
+}
+
+function redactedParamsPreview(paramsJson: unknown, projectDir: string): string {
+  if (typeof paramsJson !== 'string' || paramsJson.length === 0) return '{}';
+  if (paramsJson.length > 65536) return '[truncated]';
+  const parsed: unknown = JSON.parse(paramsJson);
+  if (!record(parsed)) throw new Error('invalid_evidence_row');
+  if (Object.keys(parsed).some((key) => key === '__proto__' || key === 'constructor' || key === 'prototype')) {
+    throw new Error('invalid_evidence_row');
+  }
+  const sanitized = sanitizeToolParams(parsed, projectDir);
+  const serialized = JSON.stringify(sanitized);
+  return serialized.length > MAX_DETAIL_PREVIEW_CHARS
+    ? `${serialized.slice(0, MAX_DETAIL_PREVIEW_CHARS - 1)}…`
+    : serialized;
+}
+
+function formatDetailItem(row: unknown, projectDir: string): WorkspaceBehaviorExampleDetailItem {
+  if (!record(row) || typeof row.id !== 'number' || !Number.isSafeInteger(row.id)
+    || typeof row.tool_name !== 'string' || !/^[a-zA-Z0-9_.:-]{1,100}$/.test(row.tool_name)
+    || typeof row.created_at !== 'string' || !Number.isFinite(Date.parse(row.created_at))) {
+    throw new Error('invalid_evidence_row');
+  }
+  return {
+    id: row.id,
+    tool: row.tool_name,
+    at: row.created_at,
+    result: row.outcome === 'success' ? 'success' : 'other',
+    classes: commandHints(row.params_json),
+    paramsPreview: redactedParamsPreview(row.params_json, projectDir),
+  };
+}
+
+/**
+ * Authorized, redacted on-demand detail for a single candidate tool call and its
+ * immediate preceding context in the Pain's proven host/project/session scope.
+ */
+export function readWorkspaceBehaviorExampleDetail(
+  workspaceDir: string,
+  painId: string,
+  toolCallId: number,
+): WorkspaceBehaviorExampleDetail {
+  if (!Number.isSafeInteger(toolCallId) || toolCallId <= 0) {
+    throw createOwnerEvidenceScopeError('session_mismatch', 'tool_scope_or_cutoff_mismatch');
+  }
+  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  try {
+    return db.transaction(() => {
+      const scope = evidenceScope(db, workspaceDir, painId);
+      const row: unknown = db.prepare(`
+        SELECT id, session_id, host_kind, project_dir, tool_name, created_at, outcome, params_json
+        FROM tool_calls WHERE id = ? LIMIT 1
+      `).get(toolCallId);
+      if (!record(row) || row.session_id !== scope.session || row.host_kind !== scope.host
+        || row.project_dir !== scope.project || typeof row.created_at !== 'string'
+        || !Number.isFinite(Date.parse(row.created_at)) || Date.parse(row.created_at) > Date.parse(scope.cutoff)) {
+        throw createOwnerEvidenceScopeError('session_mismatch', 'tool_scope_or_cutoff_mismatch');
+      }
+      const priorRows: unknown[] = db.prepare(`
+        SELECT id, tool_name, created_at, outcome, params_json FROM tool_calls
+        WHERE session_id = ? AND host_kind = ? AND project_dir = ? AND id < ?
+          AND julianday(created_at) <= julianday(?)
+        ORDER BY julianday(created_at) DESC, id DESC LIMIT 5
+      `).all(scope.session, scope.host, scope.project, toolCallId, row.created_at);
+      return {
+        ...formatDetailItem(row, scope.project),
+        priorContext: priorRows.reverse().map((item) => formatDetailItem(item, scope.project)),
+      };
     })();
   } finally { db.close(); }
 }

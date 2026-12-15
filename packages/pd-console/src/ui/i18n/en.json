@@ -3471,7 +3471,13 @@
         "attached": "Examples saved. Resume to continue this task.",
         "resumed": "Resumed. Refresh the task list.",
         "success": "Tool succeeded",
-        "other": "Other tool result"
+        "other": "Other tool result",
+        "inspect": "Inspect redacted details",
+        "hide": "Hide details",
+        "params": "Redacted parameters",
+        "context": "Preceding context",
+        "noContext": "No earlier calls recorded in this session.",
+        "reviewDiff": "Selected behavior comparison (redacted)"
       },
       "failureSummaryTitle": "Failure diagnosis",
       "failureStage": "Failed stage",

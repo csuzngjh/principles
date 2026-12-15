@@ -3471,7 +3471,13 @@
         "attached": "样本已保存。恢复后将继续处理此任务。",
         "resumed": "已恢复。请刷新任务列表。",
         "success": "工具执行成功",
-        "other": "其他工具结果"
+        "other": "其他工具结果",
+        "inspect": "查看脱敏详情",
+        "hide": "收起详情",
+        "params": "脱敏参数",
+        "context": "前序上下文",
+        "noContext": "该会话此前无更早工具调用记录。",
+        "reviewDiff": "已选正负样本脱敏对比"
       },
       "failureSummaryTitle": "失败诊断",
       "failureStage": "失败阶段",

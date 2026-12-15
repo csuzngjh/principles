@@ -50,8 +50,8 @@ export interface MetricsAppealInput {
 
 export interface PolicyMetricsInput {
   readonly decisions: readonly MetricsDecisionInput[];
-  /** Count of applicable ledger events inside the same time window. */
-  readonly applicableCount: number;
+  /** Count of applicable ledger events inside the same time window, or `null` when history is incomplete. */
+  readonly applicableCount: number | null;
   readonly labels: readonly MetricsLabelInput[];
   readonly appeals: readonly MetricsAppealInput[];
   readonly now: Date;
@@ -60,7 +60,7 @@ export interface PolicyMetricsInput {
 
 export interface PolicyMetrics {
   readonly windowDays: number;
-  readonly applicableCount: number;
+  readonly applicableCount: number | null;
   readonly triggeredCount: number;
   readonly triggerRate: number | null;
   readonly remindedSessionCount: number;
@@ -102,7 +102,7 @@ export function computePolicyMetrics(input: PolicyMetricsInput): PolicyMetrics {
   const appeals = input.appeals.filter((appeal) => inWindow(appeal.appealedAt, windowStartMs, nowMs));
 
   const triggeredCount = decisions.filter((decision) => decision.exprResult === 'true').length;
-  const triggerRate = input.applicableCount === 0 ? null : triggeredCount / input.applicableCount;
+  const triggerRate = input.applicableCount === null || input.applicableCount === 0 ? null : triggeredCount / input.applicableCount;
 
   // Compliance: per session, a satisfied decision strictly after the first blocking conclusion.
   const sessionKey = (decision: MetricsDecisionInput) =>

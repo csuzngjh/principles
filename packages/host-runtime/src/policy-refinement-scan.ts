@@ -111,16 +111,22 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
       const decisions = ledger.listDecisionsForRuleVersionInWindow(active.ruleId, 'live', since);
       const labels = ledger.listLabelsForRuleInWindow(active.ruleLineageId, since);
       const appeals = readPolicyAppealsInWindow(connection, active.ruleId, since);
+      const applicableCount = ledger.countApplicableJudgements(active.ruleId, active.mode, { since, until: now });
       const metrics = computePolicyMetrics({
         decisions,
-        applicableCount: ledger.countApplicableJudgements(active.ruleId, active.mode, { since, until: now }),
+        applicableCount,
         labels,
         appeals,
         now,
       });
       const challengerActive = allActivePolicies.some((policy) => policy.mode === 'challenger' && policy.ruleLineageId === active.ruleLineageId);
       const decision: ShouldRefineResult = shouldRefine({ metrics, strictnessBudget: STRICTNESS_TRIGGER_BUDGETS[strictness], challengerActive });
-      if (!decision.refine) continue;
+      if (!decision.refine) {
+        if (applicableCount === null) {
+          suppressed.push({ ruleLineageId: active.ruleLineageId, reason: 'policy_metrics_history_incomplete' });
+        }
+        continue;
+      }
       // A calendar tick is not new evidence. A terminal failure remains stopped until
       // a changed binding or reviewed evidence can justify another bounded attempt.
       const rejections = readOwnerRejectionReasons(connection, active.ruleLineageId);
