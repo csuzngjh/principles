@@ -40,9 +40,14 @@ export function openCorrectionTrajectory(workspaceDir: string): CorrectionTrajec
       });
     },
     listUserTurnsForSession(sessionId) {
+      // Event order, not insertion order: a turn the evidence backfill recovers
+      // from the middle of a session is inserted with the next free turn_index
+      // but carries its ORIGINAL created_at. Ordering by turn_index would read
+      // the Owner's earlier message after a later one, and the observer's tail
+      // window is cut from this sequence.
       return db.prepare(`
         SELECT raw_excerpt, correction_detected, correction_cue, created_at FROM user_turns
-        WHERE session_id = ? ORDER BY turn_index ASC
+        WHERE session_id = ? ORDER BY created_at ASC, turn_index ASC
       `).all(sessionId).map((value) => {
         const row = value as Record<string, unknown>;
         return {

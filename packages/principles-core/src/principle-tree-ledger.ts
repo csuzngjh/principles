@@ -36,7 +36,7 @@ import type {
 import { TREE_NAMESPACE } from './runtime/types/ledger-store.js';
 import { normalizePrincipleText } from './principle-text-normalization.js';
 // PRI-459: lifecycle enum is the core SSOT (values match the transition table)
-import type { ImplementationLifecycleState } from './runtime/types/principle-enums.js';
+import type { ImplementationLifecycleState, PrincipleStatus } from './runtime/types/principle-enums.js';
 // PRI-917 PR3B: reuse evidence contract lives with the Principle schema SSOT
 import type { ReuseEvidenceActor, ReuseEvidenceEntry } from './runtime/types/principle-schema.js';
 
@@ -363,13 +363,28 @@ export function addPrincipleToLedger(stateDir: string, principle: LedgerPrincipl
   });
 }
 
-export function updatePrinciple(stateDir: string, principleId: string, updates: Partial<LedgerPrinciple>): LedgerPrinciple {
+// `onlyFromStatus` names the lifecycle states the update may upgrade FROM. It
+// is evaluated on the state read INSIDE the single-writer lock, so a caller
+// that must not override what another writer decided since it last looked
+// (an activation committed earlier, retried after the Owner archived the
+// principle) states those states here and the decision is preserved even when
+// it lands between the caller's own read and this write.
+// eslint-disable-next-line @typescript-eslint/max-params -- the optional precondition extends the existing exported signature; a dedicated export would widen the frozen core surface
+export function updatePrinciple(
+  stateDir: string,
+  principleId: string,
+  updates: Partial<LedgerPrinciple>,
+  options?: { readonly onlyFromStatus?: readonly PrincipleStatus[] },
+): LedgerPrinciple {
   return mutateLedger(stateDir, (store) => {
     if (RESERVED_PRINCIPLE_KEYS.has(principleId)) {
       throw new Error(`Cannot update principle with reserved id "${principleId}".`);
     }
     const existing = store.tree.principles[principleId];
     if (!existing) throw new Error(`Cannot update missing principle "${principleId}".`);
+    if (options?.onlyFromStatus !== undefined && !options.onlyFromStatus.includes(existing.status)) {
+      throw new Error(`Cannot update principle "${principleId}" from status "${existing.status}": only ${options.onlyFromStatus.join(', ')} may be updated.`);
+    }
     const next: LedgerPrinciple = {
       ...existing,
       ...updates,

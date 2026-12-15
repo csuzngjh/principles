@@ -29,6 +29,26 @@ describe('TrajectoryDatabase', () => {
     db.dispose();
   });
 
+  // Review finding (PR #3065): evidence backfill inserts a turn recovered from
+  // the middle of a session with the next free turn_index but its ORIGINAL
+  // created_at. By turn_index the Owner's earlier correction read as the
+  // latest one — and "the last correction" is picked from this sequence.
+  it('lists a session\'s user turns in event order, so a mid-session turn recovered by backfill reads where the Owner said it', () => {
+    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
+    const db = new TrajectoryDatabase({ workspaceDir });
+    db.recordUserTurn({ sessionId: 's-order', turnIndex: 0, rawText: 'first owner turn', correctionDetected: false, createdAt: '2026-12-13T07:00:00Z' });
+    db.recordUserTurn({ sessionId: 's-order', turnIndex: 1, rawText: 'a later correction', correctionDetected: true, correctionCue: 'later', createdAt: '2026-12-13T11:00:00Z' });
+    // the row evidence backfill writes: next free turn_index, original time
+    db.recordUserTurn({ sessionId: 's-order', turnIndex: 2, rawText: 'the earlier correction', correctionDetected: true, correctionCue: 'earlier', createdAt: '2026-12-13T07:58:04Z' });
+
+    expect(db.listUserTurnsForSession('s-order').map((turn) => [turn.turnIndex, turn.rawExcerpt, turn.createdAt])).toEqual([
+      [0, 'first owner turn', '2026-12-13T07:00:00Z'],
+      [2, 'the earlier correction', '2026-12-13T07:58:04Z'],
+      [1, 'a later correction', '2026-12-13T11:00:00Z'],
+    ]);
+    db.dispose();
+  });
+
   it('does not implicitly create trajectory.db when bootstrapIfMissing is false', () => {
     workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
     expect(() => new TrajectoryDatabase({ workspaceDir, bootstrapIfMissing: false })).toThrow(/will not create it implicitly/);

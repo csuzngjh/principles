@@ -58,13 +58,29 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
     }, 0);
     return;
   }
+  if (outcome.status === 'deferred') {
+    emit(opts, {
+      status: 'deferred',
+      painId: opts.painId,
+      reason: outcome.reason,
+      leased: outcome.leased,
+      message: outcome.message,
+      nextAction: outcome.nextAction,
+    }, 1);
+    return;
+  }
   if (outcome.status === 'partial_lease_conflict') {
     emit(opts, {
       status: 'partial',
       painId: opts.painId,
       reason: 'recovery_lease_conflict',
-      message: `Evidence was recovered, but the family re-open was refused — live lease on: ${outcome.leased.join(', ')}.`,
-      nextAction: `Wait for the running diagnosis to finish, then re-run this command (idempotent): pd pain recover-evidence --pain-id ${opts.painId} --confirm`,
+      reopenPending: outcome.reopenPending,
+      message: outcome.reopenPending
+        ? `Evidence was recovered, but a diagnosis leased the family before the hand-off — live lease on: ${outcome.leased.join(', ')}.`
+        : `Nothing new was recovered; the family was leased before the payload could be updated — live lease on: ${outcome.leased.join(', ')}.`,
+      nextAction: outcome.reopenPending
+        ? 'A durable reopen request is recorded: the worker patrol re-opens the family by itself once the running diagnosis finishes. Re-running this command after it finishes is harmless (idempotent).'
+        : 'No re-open is owed. The running diagnosis proceeds on its own.',
     }, 1);
     return;
   }
@@ -85,6 +101,7 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
     sessionId: outcome.sessionId,
     mutations: {
       userTurnsFilled: outcome.userTurnsFilled,
+      userTurnsInserted: outcome.userTurnsInserted,
       assistantTurnsInserted: outcome.assistantTurnsInserted,
       auditEntries: outcome.auditEntries,
     },
@@ -93,7 +110,7 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
     painSessionReanchor: outcome.painSessionReanchor,
     message: outcome.alreadyRecovered
       ? `Turn evidence already complete — no turns recovered.${reanchorNote.length > 0 ? reanchorNote : ' (idempotent no-op)'}`
-      : `Recovered ${outcome.userTurnsFilled} user turns + ${outcome.assistantTurnsInserted} assistant turns into the evidence store; binding written; ${outcome.reopened ? 'diagnosis family re-opened' : 'payload patched (family not terminal)'}.${reanchorNote}`,
+      : `Recovered ${outcome.userTurnsFilled} skeleton user turn(s) + ${outcome.userTurnsInserted} previously uncaptured user turn(s) + ${outcome.assistantTurnsInserted} assistant turn(s) into the evidence store; binding written; ${outcome.reopened ? 'diagnosis family re-opened' : 'payload patched (family not terminal)'}.${reanchorNote}`,
     nextAction: outcome.reopened
       ? 'Run the diagnosis with the recovered evidence: pd diagnose run --task-id diagnosis_' + opts.painId + ' -w <workspace> (the re-opened family is pending, not retryable)'
       : 'Run the diagnosis: pd diagnose run --task-id diagnosis_' + opts.painId + ' -w <workspace>',
