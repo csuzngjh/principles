@@ -103,6 +103,62 @@
     }
   },
   "pages": {
+    "judgment": {
+      "eyebrow": "一天的回看",
+      "title": "只看这一件事",
+      "receiptTitle": "这件事已看完",
+      "receipt": "这次的决定",
+      "afterDecision": "接下来",
+      "stop": "今天到这",
+      "next": "看下一条",
+      "open": "回看这件事",
+      "continue": "接着回看",
+      "incident": "当时发生了什么",
+      "sourceSummary": "以上是对事件的记录，不是对话原话。",
+      "behavior": "下次希望助手怎么做",
+      "effect": "采用后会怎样",
+      "materials": "查看完整材料",
+      "workbench": "去完整工作台核对或修订",
+      "blocked": "现在还不能采用",
+      "adopt": "采用",
+      "decline": "不采用",
+      "exactVersion": "这一版的原文",
+      "hasRisks": "这一版有已记录的风险，请先核对完整材料。",
+      "unavailable": "暂时读不到材料，请先放着，或去工作台重试。",
+      "mustRead": "采用前，先打开完整材料核对这一版。",
+      "term": {
+        "owner": "项目负责人",
+        "agent": "助手",
+        "prompt": "给助手的提醒"
+      },
+      "effects": {
+        "prompt": "PD 会在合适的时候用这条原则提醒助手，不会强制拦截。",
+        "rule": "采用方案不等于正式启用。观察和是否开始强制拦截，需要分别核对。",
+        "archive": "这条建议会暂缓或归档，不会改变助手的行为。",
+        "unknown": "目前无法确认采用后的影响，请先核对完整材料。"
+      },
+      "gap": {
+        "source": "暂时没有能核对的现场记录，不用凭记忆决定。",
+        "wording": "还没有能看明白的行为说明。",
+        "subject": "还没有确认这是要决定的那一版。",
+        "artifact": "这一版暂时无法读取。",
+        "body": "缺少这一版的完整内容。",
+        "material": "还缺本次决定需要的材料。",
+        "revision": "这一版已变化，需要重新核对。",
+        "revision_review": "暂时无法对照新旧两版。",
+        "source_unlinked": "还没确认这条建议来自哪件事。",
+        "gate": "这条建议还有一项必须满足的条件。"
+      },
+      "specialized": {
+        "promotion": "是否让这条规则开始实际拦截",
+        "binding": "这条规则应该归到哪个原则",
+        "revision": "是否采用改过的原则",
+        "validation": "先检查验证结果",
+        "archive": "是否只保留记录",
+        "other": "这件事需要核对材料",
+        "detail": "这项与日常原则不同。它的准确影响和可用操作在完整材料里，这里不会替你决定。"
+      }
+    },
     "reflection": {
       "entry": "回看一件事",
       "heading": "回看",
@@ -3565,7 +3621,35 @@
       "stateEnabled": "已开启",
       "stateDisabled": "已暂停",
       "flowDegraded": "流转状态未知",
-      "flowDegradedBody": "本地证据库无法读取，部分流转指标未知。下面的零值不代表健康空状态。原因：{{reason}}"
+      "flowDegradedBody": "本地证据库无法读取，部分流转指标未知。下面的零值不代表健康空状态。原因：{{reason}}",
+      "stuckPains": {
+        "title": "{{count}} 条痛苦信号卡住未诊断",
+        "hint": "这些痛苦信号已被接收，但超过 30 分钟仍未进入诊断。这不是正常排队——请检查 worker 或 recovery 状态。",
+        "age": "已等待 {{minutes}} 分钟",
+        "state": {
+          "waiting_for_receipt": "正在确认问题对应哪句发言",
+          "waiting_for_target_evidence": "正在补齐证据",
+          "ready_for_diagnosis": "已准备好，等待诊断"
+        },
+        "reason": {
+          "target_turn_identity_unavailable": "还没定位到具体是哪句话",
+          "target_turn_recovered_from_host_transcript": "已从对话记录中找回"
+        }
+      },
+      "refusals": {
+        "title": "有 {{count}} 次痛苦提交被系统拒绝",
+        "hint": "这些提交没有进入系统。如果当时 AI 没有改对格式重新提交，对应的痛苦就从未被记录。",
+        "reason": {
+          "anchor_invalid": "提交缺少必要的关联信息",
+          "receipt_status_not_recoverable": "提交被退回，无法恢复"
+        }
+      },
+      "detection": {
+        "title": "识别健康度",
+        "queuePending": "{{count}} 条发言排队等待判断",
+        "abandoned": "近 7 天放弃 {{count}} 条",
+        "todayStats": "今天：判断 {{invocations}} 次 · 确认纠正 {{confirmed}} 次 · 因额度推迟 {{skipped}} 次"
+      }
     },
     "rulePolicy": {
       "title": "规则治理",

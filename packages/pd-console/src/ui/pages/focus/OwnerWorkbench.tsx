@@ -63,7 +63,11 @@ export function OwnerWorkbench({ items, completed, uncertain }: { items: OwnerWo
   function choose(key: string) {
     if (!key && selectedKey) { lastSelected.current = selectedKey; listScroll.current = list.current?.scrollTop ?? 0; }
     const next = new URLSearchParams(params);
-    if (key) next.set('review', key); else next.delete('review');
+    if (key) {
+      // Choosing inside the explicitly opened workbench retains this view.
+      next.set('review', key);
+      next.set('view', 'full');
+    } else next.delete('review');
     setParams(next, { preventScrollReset: true });
   }
   const completedHere = completed?.key === selectedKey ? completed : null;

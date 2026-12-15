@@ -52,6 +52,7 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
 import { captureOpenclawUserTurnForTargetEvidence } from '../../src/hooks/openclaw-target-turn-capture.js';
 import { clearOpenclawRunTurnCorrelationsForTest, rememberOpenclawRunTurnCorrelation, resolveOpenclawRunTurnCorrelation } from '../../src/hooks/openclaw-run-turn-correlation.js';
 import { primeOpenclawTestDatabases } from '../test-utils.js';
+import { readPainSubmissionRefusals } from '@principles/host-runtime';
 import {
   OPENCLAW_PAIN_SUBMIT_SERVER_ID,
   attemptPainReceiptFallback,
@@ -452,6 +453,65 @@ describe('runAfterToolCallReceiptFallback — exact same-run target-turn associa
       runId,
       consume: false,
     })).toBeUndefined();
+  });
+
+  it('writes a durable metadata-only witness for a refused submission (PRI-1347)', async () => {
+    const ws = workspace({ minimalMetadata: true });
+    const sessionId = EVENT_IDENTITY.sessionId;
+    // The 2026-12-15 silent-loss class: the submission is refused, the agent
+    // sees the refusal in its tool result — but if it never retries, nothing
+    // anywhere records that the Owner's pain was ever attempted.
+    const rejected = await runAfterToolCallReceiptFallback({
+      workspaceDir: ws,
+      event: {
+        toolName: 'pd-recall__pd_submit_pain',
+        runId: 'openclaw-run-refusal-witness',
+        toolCallId: 'call_refused_once',
+        result: openclawEnvelope({ note: 'Pain submitted successfully.' }),
+      },
+      ctx: { sessionId },
+    });
+    expect(rejected.line).toContain('pain_receipt_rejected:');
+    const witness = readPainSubmissionRefusals(ws);
+    expect(witness.status).toBe('ok');
+    expect(witness.total).toBe(1);
+    expect(witness.recent[0]).toMatchObject({
+      reasonCode: expect.stringMatching(/^receipt_/),
+      sessionId,
+      toolCallId: 'call_refused_once',
+      runId: 'openclaw-run-refusal-witness',
+    });
+    // metadata-only contract: nothing content-shaped may ride the witness
+    const recordKeys = Object.keys(witness.recent[0] as Record<string, unknown>).sort();
+    expect(recordKeys).toEqual(['reasonCode', 'refusedAt', 'runId', 'sessionId', 'toolCallId']);
+  });
+
+  it('surfaces the structured refusal own error code (anchor_invalid) on the witness', async () => {
+    const ws = workspace({ minimalMetadata: true });
+    const sessionId = EVENT_IDENTITY.sessionId;
+    const painId = 'mcp_1764000000033_cc000033';
+    // A well-formed REFUSAL receipt: the capability refused the submission
+    // (e.g. principle_deviation without deviationAnchor) and said so in a
+    // structured envelope. The fallback cannot recover a refusal, but the
+    // witness must carry the refusal's OWN code — 'receipt_status_not_recoverable'
+    // alone tells the Owner nothing actionable.
+    const refused = await runAfterToolCallReceiptFallback({
+      workspaceDir: ws,
+      event: {
+        toolName: 'pd-recall__pd_submit_pain',
+        runId: 'openclaw-run-refusal-coded',
+        toolCallId: 'call_refused_coded',
+        result: envelopeForReceipt(painId, ws, {
+          status: 'refused',
+          error: { code: 'anchor_invalid', message: 'principle_deviation requires deviationAnchor' },
+        }),
+      },
+      ctx: { sessionId },
+    });
+    expect(refused.line).toContain('pain_receipt_rejected:');
+    const witness = readPainSubmissionRefusals(ws);
+    expect(witness.total).toBe(1);
+    expect(witness.recent[0]).toMatchObject({ refusalCode: 'anchor_invalid', painId });
   });
 
   it('keeps a task out of READY without a turn mapping, then recovers the same task when a target-bearing retry arrives', async () => {

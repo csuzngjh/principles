@@ -72,7 +72,8 @@ describe('Today reads one moment without taking over the queue', () => {
   it('starts on the oldest current card, not the latest reflection, with no session or assistant read', async () => {
     await renderToday();
     await screen.findByText('Original words first');
-    expect(screen.getByText('Proposal first')).toBeTruthy();
+    expect(screen.queryByText('Proposal first')).toBeNull();
+    expect(screen.queryByTestId('today-reflection')).toBeNull();
     expect(screen.queryByText('Original words last')).toBeNull();
     expect(api.fetchApprovalReview.mock.calls).toEqual([['first']]);
     expect(api.fetchApprovalsGrouped).toHaveBeenCalledTimes(1);
@@ -119,13 +120,16 @@ describe('Today reads one moment without taking over the queue', () => {
     expect(localStorage.getItem('pd.review.session')).toBeNull();
     expect(screen.queryByTestId('selection')).toBeNull();
   });
-  it('reopens a deferred prompt with the guarded workbench reader, not the legacy quick approval', async () => {
+  it('reopens an unsourced deferred prompt with the guarded workbench reader, never another card’s quote', async () => {
+    api.fetchEvidenceChain.mockResolvedValue(ok({ records: [episode('last')] }));
     api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [group('first')] }));
     const now = new Date();
     writeReviewSession({ date: localDateKey(now), queueIds: ['a:first'], currentIndex: 1, skippedIds: ['a:first'],
       decisions: [], lastSeenAt: now.toISOString() });
     await renderToday();
+    expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('pages.today.finished.reviewDeferred'));
+    await screen.findByText('review');
     expect(selection()).toEqual({ pathname: '/workbench', search: '?review=approval%3Afirst', state: { todayReviewId: 'a:first' } });
     expect(api.fetchApprovalReview).not.toHaveBeenCalled();
   });
@@ -136,8 +140,15 @@ describe('Today reads one moment without taking over the queue', () => {
     rememberReviewAction('defer', 'a:first', ids);
     const before = rememberReviewAction('defer', 'a:last', ids).session;
     await renderToday();
+    expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('pages.today.finished.reviewDeferred'));
-    expect(selection().state).toEqual({ todayReviewId: 'a:first' });
+    await screen.findByText('review');
+    expect(selection()).toEqual({
+      pathname: '/workbench', search: '?review=approval%3Afirst&from=reflection',
+      state: { reflectionReview: { approvalId: 'first', artifactId: 'artifact-first', artifactDigest: 'digest-first' },
+        source: JSON.stringify(['principle-first', 'codex', 'first', 'pain-first', 'task-first']) },
+    });
+    expect(api.fetchApprovalReview.mock.calls).toEqual([['first']]);
     expect(readReviewSession()).toEqual(before);
     expect(rememberReviewAction('defer', 'a:first', ids).session.skippedIds).toEqual(['a:removed', 'a:last', 'a:first']);
     const after = rememberReviewAction('reject', 'a:first', ids).session;
@@ -259,6 +270,7 @@ describe('No false empty state', () => {
     fireEvent.click(screen.getByText('pages.reflection.later'));
     await screen.findByTestId('reflection-held');
     expect(screen.getByText('pages.today.heading').closest('a')?.getAttribute('href')).toBe('/focus');
-    expect(screen.getByText('pages.reflection.another').closest('a')?.getAttribute('href')).toBe('/reflection');
+    expect(screen.getByText('pages.judgment.stop').closest('a')?.getAttribute('href')).toBe('/focus');
+    expect(screen.queryByText('pages.judgment.next')).toBeNull();
   });
 });

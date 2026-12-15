@@ -3,8 +3,9 @@
  *
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { fullMaterialsPath } from '../reflection/JudgmentSheet.js';
 import { TodayReading, useTodayOpening } from './TodayReading.js';
 import { DailyThoughtCard } from '../../components/focus/daily-thought-card.js';
 import { PageShell } from '../../components/layout/page-shell.js';
@@ -95,6 +96,7 @@ export function TodayPage(_props: TodayPageProps) {
 function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () => Promise<void> }) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
+  const location = useLocation();
   const queue = splitReviewQueue(result.items);
   const storedSession = readReviewSession();
   const session = isSessionForToday(storedSession) ? storedSession : null;
@@ -135,20 +137,39 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
   const first = session === null
     ? orderedRemaining[0]
     : unhandledItems.find(item => item.id === resumableIdList[0]);
-  const source = useTodayOpening(first, result.approvals);
+  // Read only after the Owner asks to reopen. Stay with the exact parked
+  // record, even if a different item is now first in the evidence chain.
+  const [requested, setRequested] = useState<ReviewItem>();
+  const reopening = finishedToday && requested === deferredItems[0] ? requested : undefined;
+  const opening = first ?? reopening;
+  const source = useTodayOpening(opening, result.approvals);
   const readySource = source?.kind === 'ready' ? source : null;
   const partial = result.unavailable.length > 0;
   const elsewhere = !first && result.workbenchOnly;
   // Hand the same version to the existing decision reader. Without a
   // verified preview (including deferred items) read the exact approval
   // in the workbench instead of using an unversioned quick approval.
-  function openItem(item: ReviewItem): void {
-    if (item === first && readySource) {
-      navigate(readySource.target.to, { state: readySource.target.state });
+  const openItem = useCallback((item: ReviewItem, replace = false) => {
+    if (item === opening && readySource) {
+      navigate(readySource.target.to, { state: readySource.target.state, replace });
     } else {
-      navigate(reviewItemPath(item), { state: { todayReviewId: item.id } });
+      navigate(reviewItemPath(item), { state: { todayReviewId: item.id }, replace });
     }
-  }
+  }, [navigate, opening, readySource]);
+
+  // Reopening does not start a session, clear the recap or make a decision.
+  useEffect(() => {
+    if (reopening && source !== undefined) openItem(reopening);
+  }, [reopening, source, openItem]);
+
+  // “Next” is an explicit request; resolve it from the same still-pending queue,
+  // never from a stale link or from a second independently ordered list.
+  useEffect(() => {
+    if (location.state?.nextJudgment !== true) return;
+    if (first && source === undefined) return;
+    if (first) openItem(first, true);
+    else navigate('/focus', { replace: true });
+  }, [first, location.state, navigate, openItem, source]);
 
   function writeAndGo(ordered: readonly ReviewItem[]): void {
     const [item] = ordered;
@@ -161,13 +182,6 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
     if (session === null || !first || source === undefined) return;
     writeReviewSession({ ...session, lastSeenAt: new Date().toISOString() });
     openItem(first);
-  }
-
-  function reviewDeferred(): void {
-    // Looking again isn't a new session or a decision. Keep today's recap
-    // intact even if the Owner backs out or the reader fails to load.
-    const [item] = deferredItems;
-    if (item) openItem(item);
   }
 
   return (
@@ -190,6 +204,15 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
           </section>
         )}
 
+        {counts && !finishedToday && handledCount > 0 && (
+          <p className="mt-4 text-caption text-ink-3" data-testid="today-progress">
+            {[
+              counts.approved > 0 && t('pages.today.finished.approved', { count: counts.approved }),
+              counts.rejected > 0 && t('pages.today.finished.rejected', { count: counts.rejected }),
+              counts.deferred > 0 && t('pages.today.finished.deferred', { count: counts.deferred }),
+            ].filter(Boolean).join(t('pages.today.finished.separator'))}
+          </p>
+        )}
         {finishedToday && counts !== null ? (
           <div data-testid={partial || elsewhere ? 'today-session-recap' : 'today-finished'}>
             {!partial && !elsewhere && <p className="today-headline">
@@ -206,10 +229,12 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
               {deferredItems.length > 0 && (
                 <Button
                   type="button"
-                  onClick={reviewDeferred}
+                  onClick={() => setRequested(deferredItems[0])}
+                  disabled={!!reopening}
+                  aria-busy={!!reopening}
                   className="min-h-11"
                 >
-                  {t('pages.today.finished.reviewDeferred', { count: deferredItems.length })}
+                  {reopening ? t('pages.today.reading') : t('pages.today.finished.reviewDeferred', { count: deferredItems.length })}
                 </Button>
               )}
               <Link to="/activation" className="text-body text-gov underline underline-offset-4">
@@ -234,7 +259,7 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
               onClick={resume}
               className="today-begin min-h-11"
             >
-              {t('pages.today.continue')}
+              {t('pages.judgment.continue')}
             </Button>
           </div>
         ) : queue.ordered.length === 0 ? (partial || elsewhere ? null : (
@@ -262,7 +287,7 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
               onClick={() => writeAndGo(orderedRemaining)}
               className="today-begin min-h-11"
             >
-              {todayRemaining.length > 0 ? t('pages.today.start') : t('pages.today.resume')}
+              {t('pages.judgment.open')}
             </Button>
           </div>
         )}
@@ -277,11 +302,7 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
         )}
 
         <footer className="today-links">
-          <Link to="/reflection" data-testid="today-reflection"
-            state={readySource ? { item: first?.approval?.record.id } : undefined}>
-            {t(readySource ? 'pages.today.details' : 'pages.reflection.entry')}
-          </Link>
-          <Link to="/workbench">
+          <Link to={fullMaterialsPath()}>
             {t('pages.today.workbench')}
           </Link>
         </footer>

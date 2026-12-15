@@ -33,7 +33,7 @@ import {
 } from '../src/installers/mcp-registration-conflict.js';
 import { OpenClawHostInstaller } from '../src/installers/openclaw-host-installer.js';
 import { WorkBuddyHostInstaller, WORKBUDDY_PLUGIN_NAME, WORKBUDDY_MARKETPLACE_NAME } from '../src/installers/workbuddy-host-installer.js';
-import { pinHomeTo, type HomePin } from './helpers/home-sandbox.js';
+import { pinInstallerSandboxTo, type HomePin } from './helpers/home-sandbox.js';
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, '..', '..');
@@ -82,7 +82,15 @@ function writeForeignLauncherAt(root: string): string {
 }
 
 function writeHostRegistration(host: FixtureHost, launcher: string): string {
-  const configPath = resolveMcpRegistrationConfigPath(host, { homeDir: home });
+  // Fixture writes must target the test sandbox directly. Routing them through
+  // resolveMcpRegistrationConfigPath() would let the resolver under test choose
+  // the destination — exactly how a resolution bug can turn fixture setup into
+  // a real-host overwrite before the assertion ever runs.
+  const configPath = host === 'codex'
+    ? path.join(home, '.codex', 'config.toml')
+    : host === 'openclaw'
+      ? path.join(home, '.openclaw', 'openclaw.json')
+      : path.join(home, '.workbuddy', 'mcp.json');
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   if (host === 'codex') {
     fs.writeFileSync(configPath, `[mcp_servers.pd-recall]\ncommand = "node"\nargs = ["${tomlPath(launcher)}"]\n`);
@@ -98,31 +106,24 @@ function tomlPath(file: string): string {
   return file.replace(/\\/g, '\\\\');
 }
 
-let previousWorkbuddyConfigDir: string | undefined;
 let homePin: HomePin | undefined;
 
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-mcp-conflict-'));
   state.home = home;
-  // Phase-0 isolation recipe (same one workbuddy-host-installer.test.ts uses).
-  // PRI-1249 root cause: the ambient WorkBuddy root is exported by the desktop
-  // host, and resolveWorkbuddyPaths() prefers it over homeDir — so these
-  // sandboxed installs silently targeted the REAL host config and registered a
-  // temp payload's launcher into the user's ~/.workbuddy/mcp.json.
-  previousWorkbuddyConfigDir = process.env.WORKBUDDY_CONFIG_DIR;
+  // Pin both home authorities AND remove every ambient host/workspace override
+  // before resolving or writing anything. Hosts can export overrides such as
+  // WORKBUDDY_CONFIG_DIR or OPENCLAW_STATE_DIR into child shells; leaving one
+  // in place makes a "sandboxed" install target the real host config.
+  homePin = pinInstallerSandboxTo(home);
+  // This key is itself part of the WorkBuddy behavior under test, so point it
+  // at the sandbox explicitly AFTER the pin has captured and removed ambient
+  // host state.
   process.env.WORKBUDDY_CONFIG_DIR = path.join(home, '.workbuddy');
-  // BOTH home authorities: the PD Home authority resolves through
-  // install-layout, which imports `node:os` (outside the 'os' mock above).
-  // HOME alone leaves USERPROFILE consumers on the REAL profile — the exact
-  // leak class that put a fixture version into ~/.pd/active.json.
-  homePin = pinHomeTo(home);
 });
 
 afterEach(() => {
   state.home = '';
-  if (previousWorkbuddyConfigDir === undefined) delete process.env.WORKBUDDY_CONFIG_DIR;
-  else process.env.WORKBUDDY_CONFIG_DIR = previousWorkbuddyConfigDir;
-  previousWorkbuddyConfigDir = undefined;
   homePin?.restore();
   homePin = undefined;
   fs.rmSync(home, { recursive: true, force: true });
@@ -310,6 +311,20 @@ describe('checkMcpRegistrationConflict — WorkBuddy mcp.json', () => {
 });
 
 describe('host-scoped launcher identity', () => {
+  it('fixture registration never follows an ambient host config override', () => {
+    const external = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-openclaw-override-'));
+    process.env.OPENCLAW_STATE_DIR = external;
+    try {
+      const launcher = writeForeignLauncherAt(path.join(home, 'other-product'));
+      const configPath = writeHostRegistration('openclaw', launcher);
+      expect(configPath).toBe(path.join(home, '.openclaw', 'openclaw.json'));
+      expect(fs.existsSync(path.join(external, 'openclaw.json'))).toBe(false);
+    } finally {
+      delete process.env.OPENCLAW_STATE_DIR;
+      fs.rmSync(external, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ['codex', 'openclaw'],
     ['codex', 'workbuddy'],

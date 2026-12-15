@@ -39,7 +39,7 @@ function makeView(overrides: Partial<AdaptiveActivationViewData> = {}): Adaptive
     codex: { enabled: false, serviceConfigured: false, saved: false, timing: 'sync' },
     service: {
       presetId: 'decisions-openrouter-respan',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
+      endpoint: 'https://openrouter.ai/api/v1/systemone',
       model: 'respan/span-01-lite:free',
       provider: 'Respan',
       responseModels: [],

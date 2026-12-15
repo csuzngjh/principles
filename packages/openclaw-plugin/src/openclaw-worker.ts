@@ -138,6 +138,77 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * Patrol skip decision (production incident 2026-12-15).
+ *
+ * Evidence completeness alone is NOT sufficient proof that a pain is
+ * progressing: a task can hold a full session binding and complete turn
+ * evidence while `recovery.state` stays `waiting_for_receipt` because the
+ * exact target-turn identity was never joined — the wedge that silently
+ * killed the 2026-12-15 PR-template pain. A still-waiting task is never
+ * complete, so the patrol must keep attempting recovery for it (the runner
+ * owns the bounded exact derivation; the retry budget bounds the cost).
+ */
+export function painNeedsRecoveryAttempt(
+  classificationStatus: string,
+  waitingForReceipt: boolean,
+): boolean {
+  return classificationStatus !== 'complete' || waitingForReceipt;
+}
+
+/**
+ * Retry scheduling for the evidence-recovery patrol (PRI-1347 review item).
+ *
+ * Before this contract the patrol spent its whole budget in minutes: one
+ * attempt per cycle back-to-back, 3 strikes inside ~4 minutes, then a
+ * terminal verdict that was never revisited — a TRANSIENT gap (transcript
+ * not yet flushed, a locked store) was convicted as permanent death. Two
+ * bounds replace that:
+ *  - attempts are spaced (transient gaps need time to close; the common
+ *    first-attempt success path is unaffected);
+ *  - a `recovery_budget_exhausted` terminal verdict is re-examined once per
+ *    cooldown — budget exhaustion means "we never found out", not "it can
+ *    never be fixed". Genuinely permanent verdicts (no correlation anchor,
+ *    binding conflict, session absent from the host transcript) are never
+ *    retried: no new evidence can change them.
+ * Every decision is derivable from the persisted record; scheduling waits
+ * are routine, not verdicts, and the record's own timestamps are the truth.
+ */
+export const RECOVERY_ATTEMPT_MIN_INTERVAL_MS = 15 * 60 * 1000;
+export const RECOVERY_TERMINAL_RETRY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+export interface PatrolRecoveryPrior {
+  readonly attempts?: number;
+  readonly lastAttemptAt?: string;
+  readonly terminalReason?: string | null;
+}
+
+export type PatrolRecoveryEligibility =
+  | { readonly eligible: true; readonly cooldownRetry: boolean }
+  | { readonly eligible: false; readonly reason: 'terminal_permanent' | 'terminal_cooldown_wait' | 'attempt_spacing_wait' };
+
+export function patrolRecoveryEligibility(
+  prior: PatrolRecoveryPrior | undefined,
+  nowMs: number,
+): PatrolRecoveryEligibility {
+  if (prior === undefined) return { eligible: true, cooldownRetry: false };
+  const lastMs = typeof prior.lastAttemptAt === 'string' ? Date.parse(prior.lastAttemptAt) : Number.NaN;
+  const sinceLast = Number.isFinite(lastMs) ? nowMs - lastMs : Number.POSITIVE_INFINITY;
+  if (prior.terminalReason != null) {
+    if (prior.terminalReason !== 'recovery_budget_exhausted') {
+      return { eligible: false, reason: 'terminal_permanent' };
+    }
+    if (sinceLast < RECOVERY_TERMINAL_RETRY_COOLDOWN_MS) {
+      return { eligible: false, reason: 'terminal_cooldown_wait' };
+    }
+    return { eligible: true, cooldownRetry: true };
+  }
+  if ((prior.attempts ?? 0) > 0 && sinceLast < RECOVERY_ATTEMPT_MIN_INTERVAL_MS) {
+    return { eligible: false, reason: 'attempt_spacing_wait' };
+  }
+  return { eligible: true, cooldownRetry: false };
+}
+
+/**
  * Attribution contract (PRI-1264 / TD §5.2 F13) — PRODUCER side only.
  *
  * PRI-1278 (service-host-only consolidation): the Companion runtime never
@@ -741,7 +812,17 @@ export async function runOpenClawWorkspaceWorkerCycle(
           await runAndSettle(pain.painId);
           continue;
         }
-        if (prior?.terminalReason) continue;
+        // Retry scheduling (PRI-1347): permanent verdicts never retry,
+        // budget-exhaustion re-examines once per cooldown, attempts are spaced
+        // so a transient gap has time to close instead of convicting the pain
+        // inside minutes. Scheduling waits count as deferred, not skipped.
+        const eligibility = patrolRecoveryEligibility(prior, Date.now());
+        if (!eligibility.eligible) {
+          if (eligibility.reason !== 'terminal_permanent') {
+            patrolReport.deferredRetry = ((patrolReport.deferredRetry as number | undefined) ?? 0) + 1;
+          }
+          continue;
+        }
         // Authoritative binding first; the capture-time event row is only a
         // fallback hint for never-recovered pains.
         const binding = (await authoritativeBinding(pain.painId)) ?? pain.sessionId;
@@ -772,7 +853,23 @@ export async function runOpenClawWorkspaceWorkerCycle(
           (patrolReport.errors as string[]).push(`evidence_classification_failed:${pain.painId}:${classification.reason}`);
           continue;
         }
-        if (classification.status === 'complete') continue;
+        // A still-waiting task is never complete — see painNeedsRecoveryAttempt
+        // (the complete-skip below is subsumed by that decision; a waiting
+        // task must fall through to recovery even when evidence is complete).
+        let waitingForReceipt = false;
+        try {
+          const task = await patrolHandle.stateManager.getTask(`diagnosis_${pain.painId}`);
+          if (task?.diagnosticJson) {
+            const parsed: unknown = JSON.parse(task.diagnosticJson);
+            if (isPlainRecord(parsed) && isPlainRecord(parsed.recovery) && parsed.recovery.state === 'waiting_for_receipt') {
+              waitingForReceipt = true;
+            }
+          }
+        } catch { /* unreadable task state degrades to the evidence classification */ }
+        if (!painNeedsRecoveryAttempt(classification.status, waitingForReceipt)) continue;
+        if (classification.status === 'complete' && waitingForReceipt) {
+          patrolReport.waitingReceipt = ((patrolReport.waitingReceipt as number | undefined) ?? 0) + 1;
+        }
         patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
 
         if (classification.status === 'unrecoverable_no_correlation') {
@@ -789,7 +886,10 @@ export async function runOpenClawWorkspaceWorkerCycle(
           continue;
         }
         if (executedThisCycle) continue;
-        if ((prior?.attempts ?? 0) >= RECOVERY_MAX_ATTEMPTS) {
+        // A cooldown re-examination is exactly the decision to spend one more
+        // attempt — the spent budget must not pre-empt it (the verdict is
+        // rewritten from the fresh outcome, never carried silently).
+        if (!eligibility.cooldownRetry && (prior?.attempts ?? 0) >= RECOVERY_MAX_ATTEMPTS) {
           writeRecoveryAttempt(workspaceDir, pain.painId, {
             attempts: prior?.attempts ?? 0,
             lastAttemptAt: prior?.lastAttemptAt ?? new Date().toISOString(),

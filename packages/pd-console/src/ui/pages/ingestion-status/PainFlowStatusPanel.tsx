@@ -52,6 +52,25 @@ const DATE_OPTS: Intl.DateTimeFormatOptions = {
   minute: '2-digit',
 };
 
+/**
+ * Owner-facing plain-language rendering of internal recovery codes
+ * (PRI-1347 review item): internal state/reason identifiers are diagnostic
+ * detail, not Owner vocabulary. Known codes map to i18n phrases; unknown
+ * codes fall back to the raw string — hiding them would make a NEW state
+ * invisible, which is the failure class this panel exists to prevent.
+ */
+function humanizeRecoveryCode(
+  kind: 'state' | 'reason' | 'refusal',
+  code: string,
+  t: (key: string) => string,
+): string {
+  const key = kind === 'refusal'
+    ? `pages.painPerception.refusals.reason.${code}`
+    : `pages.painPerception.stuckPains.${kind}.${code}`;
+  const translated = t(key);
+  return translated === key ? code : translated;
+}
+
 function ConsentBadge({ decision }: { readonly decision: string }) {
   const { t } = useTranslation();
   if (decision === 'granted') {
@@ -231,6 +250,88 @@ export function PainFlowStatusPanel({ showFlowSummary = true }: PainFlowStatusPa
           </Button>
         </div>
       </div>
+
+      {/* Stuck-pain witness (incident 2026-12-15): a pain admitted but not
+          diagnosed beyond the threshold must never be invisible again. */}
+      {data.stuckPains.length > 0 && (
+        <div className="p-4 border border-amber/30 bg-amber/5 rounded-[var(--radius-md)] space-y-2" role="alert">
+          <div className="flex items-center gap-2">
+            <CircleAlert size={16} className="text-amber" aria-hidden />
+            <h3 className="text-sm font-semibold text-ink">
+              {t('pages.painPerception.stuckPains.title', { count: data.stuckPains.length })}
+            </h3>
+          </div>
+          <p className="text-xs text-ink-3">{t('pages.painPerception.stuckPains.hint')}</p>
+          <ul className="space-y-1">
+            {data.stuckPains.map((item) => (
+              <li key={item.taskId} className="text-xs text-ink flex flex-wrap gap-x-3 gap-y-1">
+                <span className="font-mono">{item.painId}</span>
+                <span className="text-ink-3">
+                  {t('pages.painPerception.stuckPains.age', { minutes: item.ageMinutes })}
+                </span>
+                {item.recoveryState !== null && (
+                  <span className="text-amber">
+                    {humanizeRecoveryCode('state', item.recoveryState, t)}
+                    {item.recoveryReasonCode !== null
+                      ? ` — ${humanizeRecoveryCode('reason', item.recoveryReasonCode, t)}`
+                      : ''}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Refused pain submissions (PRI-1347): a refused submission creates no
+          task — without this surface the Owner could never know one was attempted. */}
+      {data.submissionRefusals !== null && data.submissionRefusals.total > 0 && (
+        <div className="p-4 bg-amber/5 border border-amber/30 rounded-[var(--radius-md)] space-y-2">
+          <div className="flex items-center gap-2">
+            <CircleAlert size={15} className="text-amber" aria-hidden />
+            <h3 className="text-sm font-semibold text-ink">
+              {t('pages.painPerception.refusals.title', { count: data.submissionRefusals.total })}
+            </h3>
+          </div>
+          <p className="text-xs text-ink-3">{t('pages.painPerception.refusals.hint')}</p>
+          <ul className="space-y-1">
+            {data.submissionRefusals.recent.map((item, index) => (
+              <li key={`${item.refusedAt}-${index}`} className="text-xs text-ink flex flex-wrap gap-x-3 gap-y-1">
+                <span className="text-ink-3">{formatDate(item.refusedAt, i18n.language, DATE_OPTS)}</span>
+                <span className="text-amber">
+                  {item.refusalCode !== null
+                    ? humanizeRecoveryCode('refusal', item.refusalCode, t)
+                    : humanizeRecoveryCode('refusal', item.reasonCode, t)}
+                </span>
+                {item.painId !== null && <span className="font-mono text-ink-3">{item.painId}</span>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Detection health strip (PRI-1347): the standing answer to "is the
+          system still hearing me" — queue depth, abandonments, today's counts. */}
+      {(data.signalHealth !== null || data.signalQueuePending !== null) && (
+        <div className="p-3 bg-panel border border-line rounded-[var(--radius-md)] flex flex-wrap gap-x-5 gap-y-1 text-xs text-ink-3">
+          <span className="font-semibold text-ink">{t('pages.painPerception.detection.title')}</span>
+          {data.signalQueuePending !== null && data.signalQueuePending > 0 && (
+            <span className="text-amber">{t('pages.painPerception.detection.queuePending', { count: data.signalQueuePending })}</span>
+          )}
+          {data.signalQueueAbandonedLast7d !== null && data.signalQueueAbandonedLast7d > 0 && (
+            <span className="text-amber">{t('pages.painPerception.detection.abandoned', { count: data.signalQueueAbandonedLast7d })}</span>
+          )}
+          {data.signalHealth !== null && (
+            <span>
+              {t('pages.painPerception.detection.todayStats', {
+                invocations: data.signalHealth.stage2Invocations,
+                confirmed: data.signalHealth.stage2Confirmed,
+                skipped: data.signalHealth.stage2DiscoverySkipped,
+              })}
+            </span>
+          )}
+        </div>
+      )}
 
       {/* 3-Host 6-Dimensional Honest Health Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

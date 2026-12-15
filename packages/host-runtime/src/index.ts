@@ -631,6 +631,12 @@ export {
 } from './correction-cue-learner.js';
 export { readSignalHealth, updateSignalHealth, type SignalHealthState, type SignalHealthWriteError } from './signal-health.js';
 export {
+  recordPainSubmissionRefusal,
+  readPainSubmissionRefusals,
+  type PainSubmissionRefusalRecord,
+  type PainSubmissionRefusalRead,
+} from './pain-submission-refusal-witness.js';
+export {
   KeywordOptimizationService,
   type CorrectionObserverLogger,
   type KeywordOptimizationPorts,
