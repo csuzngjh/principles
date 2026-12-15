@@ -295,7 +295,10 @@ describe('planConsoleLaunch — reused (healthy console on preferred port)', () 
     const server = http.createServer((req, res) => {
       if (req.url === '/api/health') {
         res.statusCode = 200;
-        res.end(JSON.stringify({ success: true }));
+        res.end(JSON.stringify({
+          success: true,
+          instance: { pid: 1, serverEntry: null, webIndexExists: true, workspaceDir: '/tmp/anywhere' },
+        }));
         return;
       }
       res.statusCode = 404;
@@ -321,7 +324,13 @@ describe('planConsoleLaunch — reused (healthy console on preferred port)', () 
   it('reuses a healthy Console for a caller without credentials', async () => {
     const server = http.createServer((_req, res) => {
       res.statusCode = 200;
-      res.end(JSON.stringify({ success: true, data: { overall: 'healthy' } }));
+      res.end(JSON.stringify({
+        success: true,
+        data: {
+          overall: 'healthy',
+          instance: { pid: 1, serverEntry: null, webIndexExists: true, workspaceDir: '/tmp/anywhere' },
+        },
+      }));
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const addr = server.address();
@@ -694,7 +703,13 @@ describe('CLI command wiring (pd console open)', () => {
     const server = http.createServer((req, res) => {
       if (req.url === '/api/health') {
         res.statusCode = 200;
-        res.end(JSON.stringify({ success: true, data: { authenticationMode: 'no_auth' } }));
+        res.end(JSON.stringify({
+          success: true,
+          data: {
+            authenticationMode: 'no_auth',
+            instance: { pid: 1, serverEntry: null, webIndexExists: true, workspaceDir: tmp },
+          },
+        }));
         return;
       }
       res.statusCode = 404;
@@ -740,7 +755,17 @@ describe('CLI command wiring (pd console open)', () => {
     const server = http.createServer((req, res) => {
       if (req.url === '/api/health') {
         res.statusCode = 200;
-        res.end(JSON.stringify({ success: true, data: { authenticationMode: 'no_auth' } }));
+        // The reuse-before-integrity contract now also requires the workspace
+        // identity proof (incident 2026-12-15): the fixture reports the same
+        // workspace the CLI is invoked with, exactly like a real console bound
+        // to it would.
+        res.end(JSON.stringify({
+          success: true,
+          data: {
+            authenticationMode: 'no_auth',
+            instance: { pid: 1, serverEntry: null, webIndexExists: true, workspaceDir: tmp },
+          },
+        }));
         return;
       }
       res.statusCode = 404;
@@ -1437,18 +1462,43 @@ describe('planConsoleLaunch — stale console eviction', () => {
     }
   });
 
-  it('still reuses a healthy console whose instance proves an intact deployment', async () => {
+  it('still reuses a healthy console whose instance proves an intact deployment AND the same workspace', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-stale-ok-'));
     const entry = path.join(dir, 'pd-console', 'dist', 'server.js');
     fs.mkdirSync(path.dirname(entry), { recursive: true });
     fs.writeFileSync(entry, '// fixture');
     const { server, port } = await serveStaleHealthyConsole({
-      pid: 424244, serverEntry: entry, webIndexExists: true,
+      pid: 424244, serverEntry: entry, webIndexExists: true, workspaceDir: '/tmp/w',
     });
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
     try {
       const result = await planConsoleLaunch({ workspaceDir: '/tmp/w', preferredPort: port, host: '127.0.0.1' });
       expect(result.status).toBe('reused');
+      expect(result.replacedStale).toBeUndefined();
+      expect(killSpy).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never evicts nor reuses an intact console bound to a DIFFERENT workspace', async () => {
+    // Incident 2026-12-15: an intact healthy console serving another workspace
+    // must be left completely alone — not evicted (it is healthy for its own
+    // owner), not reused (it cannot show this caller's data).
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-stale-other-'));
+    const entry = path.join(dir, 'pd-console', 'dist', 'server.js');
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    fs.writeFileSync(entry, '// fixture');
+    const { server, port } = await serveStaleHealthyConsole({
+      pid: 424245, serverEntry: entry, webIndexExists: true, workspaceDir: '/tmp/other-workspace',
+    });
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      const result = await planConsoleLaunch({ workspaceDir: '/tmp/w', preferredPort: port, host: '127.0.0.1' });
+      expect(result.status).toBe('started');
+      expect(result.reused).toBe(false);
+      expect(result.port).not.toBe(port);
       expect(result.replacedStale).toBeUndefined();
       expect(killSpy).not.toHaveBeenCalled();
     } finally {
@@ -1634,7 +1684,12 @@ describe('sanitizeProcCwd', () => {
 
 describe('probeConsoleHealth — instance block', () => {
   it('surfaces the responder-reported instance identity', async () => {
-    const instance = { pid: 7, serverEntry: '/x/.pd/runtime/console/dist/server.js', webIndexExists: false };
+    const instance = {
+      pid: 7,
+      serverEntry: '/x/.pd/runtime/console/dist/server.js',
+      webIndexExists: false,
+      workspaceDir: '/x/workspace',
+    };
     const server = http.createServer((_req, res) => {
       res.statusCode = 200;
       res.end(JSON.stringify({ success: true, data: { instance } }));
@@ -1646,6 +1701,24 @@ describe('probeConsoleHealth — instance block', () => {
       const h = await probeConsoleHealth({ host: '127.0.0.1', port: addr.port });
       expect(h.healthy).toBe(true);
       expect(h.instance).toEqual(instance);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('parses a missing workspaceDir to null — never reuse-provable (pre-identity builds)', async () => {
+    const instance = { pid: 7, serverEntry: '/x/.pd/runtime/console/dist/server.js', webIndexExists: false };
+    const server = http.createServer((_req, res) => {
+      res.statusCode = 200;
+      res.end(JSON.stringify({ success: true, data: { instance } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    if (typeof addr !== 'object' || !addr) throw new Error('no addr');
+    try {
+      const h = await probeConsoleHealth({ host: '127.0.0.1', port: addr.port });
+      expect(h.healthy).toBe(true);
+      expect(h.instance).toEqual({ ...instance, workspaceDir: null });
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

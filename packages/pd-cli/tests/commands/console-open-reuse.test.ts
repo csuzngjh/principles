@@ -10,10 +10,15 @@ const HOST = '127.0.0.1';
 let PORT = 33101;
 let fakeConsole: ChildProcess | undefined;
 
-/** Write and spawn a minimal Console look-alike that answers /api/health. */
-async function startFakeConsole(port: number): Promise<void> {
+/** Write and spawn a minimal Console look-alike that answers /api/health.
+ * `workspaceDir` controls the instance payload exactly like the real console:
+ * a string reports that binding, undefined omits the field (pre-identity build). */
+async function startFakeConsole(port: number, workspaceDir?: string): Promise<void> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-fake-console-'));
   const entry = path.join(dir, 'fake-console.cjs');
+  const instancePayload = workspaceDir === undefined
+    ? '{ pid: process.pid, serverEntry: null, webIndexExists: true }'
+    : `{ pid: process.pid, serverEntry: null, webIndexExists: true, workspaceDir: ${JSON.stringify(workspaceDir)} }`;
   fs.writeFileSync(
     entry,
     [
@@ -21,7 +26,7 @@ async function startFakeConsole(port: number): Promise<void> {
       'const server = http.createServer((req, res) => {',
       '  if (req.url === "/api/health") {',
       '    res.writeHead(200, { "Content-Type": "application/json" });',
-      '    res.end(JSON.stringify({ healthy: true }));',
+      `    res.end(JSON.stringify({ healthy: true, instance: ${instancePayload} }));`,
       '  } else { res.writeHead(404); res.end(); }',
       '});',
       `server.listen(${port}, "127.0.0.1");`,
@@ -148,15 +153,70 @@ describe('pd console open — port reuse semantics (PRI-1012 P1 regression)', ()
     PORT += 1;
   });
 
-  it('reports reused when a healthy console already holds the port', async () => {
-    await startFakeConsole(PORT);
+  it('reports reused when the answering console is bound to the SAME workspace', async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ws-'));
+    await startFakeConsole(PORT, workspaceDir);
     const result = await planConsoleLaunch({
-      workspaceDir: fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ws-')),
+      workspaceDir,
       preferredPort: PORT,
       host: HOST,
     });
     expect(result.status).toBe('reused');
     expect(result.reused).toBe(true);
+    expect(result.port).toBe(PORT);
+    await stopFakeConsole();
+  });
+
+  it('never reuses a console bound to a DIFFERENT workspace (incident 2026-12-15)', async () => {
+    // Regression test for the two-month invisible-data incident: the Owner's
+    // desktop app silently displayed an empty codex workspace because reuse
+    // triggered on port health alone. A mismatched console must be left
+    // running untouched while the caller binds a correct console elsewhere.
+    const otherWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ws-other-'));
+    const requestedWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ws-requested-'));
+    await startFakeConsole(PORT, otherWorkspace);
+    const result = await planConsoleLaunch({
+      workspaceDir: requestedWorkspace,
+      preferredPort: PORT,
+      host: HOST,
+    });
+    expect(result.status).toBe('started');
+    expect(result.reused).toBe(false);
+    expect(result.port).not.toBe(PORT);
+    expect(result.reason).toContain(otherWorkspace);
+    expect(result.reason).toContain('cannot be reused');
+    await stopFakeConsole();
+  });
+
+  it('never reuses a console that cannot prove its workspace (pre-identity build)', async () => {
+    await startFakeConsole(PORT); // no workspaceDir in the instance payload
+    const result = await planConsoleLaunch({
+      workspaceDir: fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ws-')),
+      preferredPort: PORT,
+      host: HOST,
+    });
+    expect(result.status).toBe('started');
+    expect(result.reused).toBe(false);
+    expect(result.port).not.toBe(PORT);
+    expect(result.reason).toContain('cannot prove which workspace');
+    await stopFakeConsole();
+  });
+
+  it('reuses across path spelling differences (separators, trailing slash)', async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ws-'));
+    // The console reports the path with the spelling the server bound; the
+    // caller may spell the same identity with different separators or a
+    // trailing slash. (Case folding only applies on win32.)
+    const respelled = process.platform === 'win32'
+      ? workspaceDir.split('/').join('\\').toLowerCase()
+      : `${workspaceDir}/`;
+    await startFakeConsole(PORT, respelled);
+    const result = await planConsoleLaunch({
+      workspaceDir,
+      preferredPort: PORT,
+      host: HOST,
+    });
+    expect(result.status).toBe('reused');
     expect(result.port).toBe(PORT);
     await stopFakeConsole();
   });

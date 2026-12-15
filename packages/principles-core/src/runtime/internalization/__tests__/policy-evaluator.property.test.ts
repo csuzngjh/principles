@@ -166,12 +166,10 @@ describe('Property 11: the built-in exemption cannot be removed', () => {
 describe('Property 12: structural properties of the judgement', () => {
   // Validates: Requirements 10.1, 10.2, 10.3, 10.4, 10.6, 10.7, 10.9
   it('Property 12: matches the reference model, maps to RuleHostResult as specified and is repeatable', () => {
-    const conclusions = counter();
     fc.assert(
       fc.property(requestArb(GENERAL), (request) => {
         const snapshot = JSON.stringify(request);
         const e = evaluatePolicy(request);
-        conclusions.note(e.conclusion);
         const reference = referenceJudge(request);
         expect({ conclusion: e.conclusion, reason: e.reason, missing: e.missing }).toEqual(reference);
 
@@ -196,6 +194,23 @@ describe('Property 12: structural properties of the judgement', () => {
         expect(JSON.stringify(request)).toBe(snapshot);
       }),
       { numRuns: 600 },
+    );
+  });
+
+  // Generator-collapse guard. The random exploration above must not silently
+  // degenerate into a single conclusion class (the oracle comparison would go
+  // vacuous). Coverage of the rare conclusions (satisfied/remind ≈ 0.6% per
+  // draw) over random seeds is probabilistic — measured ≈2.5–5% flake per CI
+  // run — so the guard replays a FIXED seed instead: deterministic per commit,
+  // and loud when a generator change collapses coverage (pick a fresh seed
+  // after verifying the generator still reaches every class).
+  it('Property 12 coverage: the generator reaches every conclusion class (seeded, deterministic)', () => {
+    const conclusions = counter();
+    fc.assert(
+      fc.property(requestArb(GENERAL), (request) => {
+        conclusions.note(evaluatePolicy(request).conclusion);
+      }),
+      { numRuns: 600, seed: 1 },
     );
     const all: readonly PolicyConclusion[] = ['not_triggered', 'unknown', 'satisfied', 'waived', 'observe', 'remind', 'block'];
     for (const conclusion of all) expect(conclusions.seen.get(conclusion) ?? 0, `generator never produced ${conclusion}`).toBeGreaterThan(0);

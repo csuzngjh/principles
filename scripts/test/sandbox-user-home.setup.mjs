@@ -32,10 +32,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { SANDBOX_HOST_ENV_OVERRIDE_KEYS, sandboxPinnedEnvValues } from './host-env-overrides.mjs';
 
 if (process.env.VITEST) {
   const sandboxHome = path.join(os.tmpdir(), 'pd-sandbox-user-home');
+  const sandboxCacheHome = path.join(sandboxHome, '.cache');
   fs.mkdirSync(sandboxHome, { recursive: true });
+  fs.mkdirSync(sandboxCacheHome, { recursive: true });
   // Windows resolves the shell known folders (LocalApplicationData, ...) from
   // USERPROFILE; when the profile lacks them, a spawned powershell.exe gets an
   // empty path and writes its module cache (Microsoft\Windows\PowerShell)
@@ -46,18 +49,16 @@ if (process.env.VITEST) {
   }
   process.env.HOME = sandboxHome;
   process.env.USERPROFILE = sandboxHome;
+  // OpenClaw consults XDG_CACHE_HOME before falling back to the platform cache
+  // root. Pin it explicitly; deleting it on Windows would fall through to the
+  // real LOCALAPPDATA tree rather than the sandbox home.
+  for (const [name, value] of Object.entries(sandboxPinnedEnvValues(sandboxHome))) {
+    process.env[name] = value;
+  }
   // Host config-root/workspace overrides outrank the home in production-mode
   // resolution, so an ambient value from the developer's shell would still point
   // a test at real host state. Suites that need one set it themselves per test.
-  for (const name of [
-    'PD_WORKSPACE_DIR',
-    'OPENCLAW_WORKSPACE',
-    'OPENCLAW_STATE_DIR',
-    'OPENCLAW_HOME',
-    'CODEX_HOME',
-    'WORKBUDDY_CONFIG_DIR',
-    'CODEBUDDY_CONFIG_DIR',
-  ]) {
+  for (const name of SANDBOX_HOST_ENV_OVERRIDE_KEYS) {
     delete process.env[name];
   }
 }
