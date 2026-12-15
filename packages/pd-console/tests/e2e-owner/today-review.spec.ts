@@ -45,7 +45,7 @@ async function installRevision(page: Page, request: APIRequestContext, options: 
   let recorded = false;
   const accepted = { success: true, data: { ...approval.data, status: 'approved' } };
   await page.route('**/api/approvals/grouped*', route => route.fulfill({
-    json: { success: true, data: { generatedAt, groups: recorded ? [] : groups } },
+    json: { success: true, data: { generatedAt, groups: recorded ? groups.filter(item => item !== revision) : groups } },
   }));
   await page.route('**/api/governance/owner-decisions*', route => route.fulfill({
     json: { success: true, data: { generatedAt, items: [], readIssues: [], total: 0 } },
@@ -137,6 +137,12 @@ test('deferring an archive in Today opens the next prompt in the versioned reade
   await expect(page.getByTestId('today-finished')).toContainText('先放着 3 条');
   await page.getByRole('button', { name: '回去看那 3 条' }).click();
   await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:archive-first');
+  await page.getByTestId('review-defer').click();
+  await expect(page).toHaveURL(/#\/workbench\?review=approval%3Aapr-click-approve$/);
+  await page.getByRole('button', { name: '今天先放放', exact: true }).click();
+  await expect(page.getByTestId('today-finished')).toContainText('先放着 3 条');
+  await page.getByRole('button', { name: '回去看那 3 条' }).click();
+  await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:tool-last');
   expect(writes).toHaveLength(1);
 });
 
@@ -187,6 +193,9 @@ test('only Today carries deferral and decision counts into an unsourced approval
   expect(writes).toEqual([]);
   await page.getByRole('button', { name: '回去看那 1 条' }).click();
   await expect(later).toBeVisible();
+  await page.goBack();
+  await expect(page.getByTestId('today-finished')).toContainText('先放着 1 条');
+  await page.getByRole('button', { name: '回去看那 1 条' }).click();
   await expect(adopt).toBeDisabled();
   await page.getByRole('checkbox', { name: /我已核对/ }).check();
   await adopt.click();
@@ -195,4 +204,38 @@ test('only Today carries deferral and decision counts into an unsourced approval
   expect(writes[0]).toMatchObject({ expectedReview: guard, intentReviewed: true, reviewedArtifactId: guard.artifactId });
   await page.goto('/#/focus');
   await expect(page.getByTestId('today-finished')).toContainText('批准 1 条');
+  await expect(page.getByTestId('today-finished')).not.toContainText('先放着');
+});
+
+test('opening a parked card retains the recap until an actual decision', async ({ page, request }, testInfo) => {
+  const { writes } = await installRevision(page, request, { mixed: true, simulateApproval: true });
+  await page.goto('/#/focus');
+  const card = page.getByTestId('review-card');
+  const recap = page.getByTestId('today-finished');
+  const reopen = page.getByRole('button', { name: '回去看那 2 条' });
+  await page.getByTestId('today-start').click();
+  await expect(card).toHaveAttribute('data-review-id', 'a:archive-first');
+  await page.getByTestId('review-defer').click();
+  await page.getByRole('checkbox', { name: /我已核对/ }).check();
+  await page.getByTestId('approve-btn-' + principleId).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('pd.review.session'))).toContain('"action":"approve"');
+  await page.goto('/#/focus');
+  await page.getByTestId('today-continue').click();
+  await expect(card).toHaveAttribute('data-review-id', 'a:tool-last');
+  await page.getByTestId('review-defer').click();
+  await expect(recap).toContainText('批准 1 条 · 先放着 2 条');
+
+  await reopen.click();
+  await expect(card).toHaveAttribute('data-review-id', 'a:archive-first');
+  await page.goBack();
+  await expect(recap).toContainText('批准 1 条 · 先放着 2 条');
+  await page.screenshot({ path: testInfo.outputPath('return-to-today.png'), fullPage: true });
+  await page.reload();
+  await expect(recap).toContainText('批准 1 条 · 先放着 2 条');
+  await reopen.click();
+  await page.getByTestId('review-defer').click();
+  await expect(card).toHaveAttribute('data-review-id', 'a:tool-last');
+  await page.getByTestId('review-defer').click();
+  await expect(recap).toContainText('批准 1 条 · 先放着 2 条');
+  expect(writes).toHaveLength(1);
 });
