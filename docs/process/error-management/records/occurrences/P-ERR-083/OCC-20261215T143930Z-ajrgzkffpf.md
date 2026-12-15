@@ -16,4 +16,4 @@
 }
 -->
 
-The hardened real-home sentinel imported @principles/install-layout from a package setup file, so the shared setup loaded the module before test-file vi.mock(
+The hardened real-home sentinel imported `@principles/install-layout` from a package setup file, so the shared setup loaded the module before test-file `vi.mock('node:os')` hooks ran. The resolver retained the real `os.homedir()` binding, and the Linux CI HOME-deletion fallback test resolved `/home/runner/.pd` instead of the mocked temporary home. The fix removes install-layout from the setup module graph and uses a conservative read-only watch-candidate set, guarded by `packages/create-principles-disciple/tests/install-layout-mock-ordering.test.ts`.
