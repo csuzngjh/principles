@@ -19,7 +19,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { pinHomeTo, type HomePin } from './helpers/home-sandbox.js';
+import { pinInstallerSandboxTo, type HomePin } from './helpers/home-sandbox.js';
 
 const state = vi.hoisted(() => ({ home: '' }));
 
@@ -83,10 +83,14 @@ let homePin: HomePin | undefined;
 beforeEach(() => {
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-installs-json-test-'));
   state.home = tmpHome;
-  // The 'os' mock only covers `import 'os'`; install-layout imports
-  // `node:os`, whose os.homedir() reads the REAL USERPROFILE on Windows.
-  // Pin BOTH authorities so no consumer can reach the real profile.
-  homePin = pinHomeTo(tmpHome);
+  // Full sandbox pin: both home authorities (the 'os' mock only covers
+  // `import 'os'`; install-layout imports `node:os`, whose os.homedir()
+  // reads the REAL USERPROFILE on Windows) PLUS every ambient host override
+  // (OPENCLAW_STATE_DIR & co — the OpenClaw gateway injects them into child
+  // shells, and the installer's getOpenClawDir() honors them over the pinned
+  // home). A HOME/USERPROFILE-only pin left install() resolving host configs
+  // on the REAL profile.
+  homePin = pinInstallerSandboxTo(tmpHome);
   fs.mkdirSync(openclawDir(), { recursive: true });
 });
 

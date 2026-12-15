@@ -158,6 +158,13 @@ function identityTargets(root: string): string[] {
     path.join(pd, 'transactions'),
     path.join(pd, 'backups'),
     path.join(root, '.openclaw', 'extensions', 'principles-disciple'),
+    // The OpenClaw PD config declares the workspace pd-recall serves. 2026-12-15:
+    // a host-injected OPENCLAW_STATE_DIR override sent a HOME/USERPROFILE-pinned
+    // test's install() config write to the REAL profile, silently derailing every
+    // later install test's preflight with a "DIFFERENT workspace" refusal — the
+    // sentinel had no target for this file, so the leak only surfaced as
+    // cross-test interference instead of a loud, attributed violation.
+    path.join(root, '.openclaw', 'principles-disciple.json'),
   ];
 }
 

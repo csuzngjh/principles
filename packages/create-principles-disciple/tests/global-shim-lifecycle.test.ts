@@ -32,6 +32,7 @@ import { setLanguage } from '../src/i18n.js';
 import { logger } from '../src/utils/logger.js';
 import type { InstallOptions } from '../src/prompts.js';
 import { stampPayloadIdentity } from './helpers/payload-identity.js';
+import { pinInstallerSandboxTo, type HomePin } from './helpers/home-sandbox.js';
 
 vi.mock('fs');
 vi.mock('child_process', () => ({
@@ -65,6 +66,7 @@ const SHIM_BASENAMES = process.platform === 'win32' ? ['pd.cmd', 'pd.ps1', 'pd']
 
 describe('PRI-697 review P1: global pd shim transaction lifecycle', () => {
   let savedEnv: Record<string, string | undefined>;
+  let homeSandboxPin: HomePin | undefined;
   let sandboxRoot: string;
   let globalBinDir: string;
   let fixtureDir: string;
@@ -98,11 +100,12 @@ describe('PRI-697 review P1: global pd shim transaction lifecycle', () => {
     realFs.mkdirSync(globalBinDir, { recursive: true });
     realFs.mkdirSync(workspaceDir, { recursive: true });
 
-    // HOME redirect: every installed path (~/.pd, ~/.openclaw) now resolves
-    // INSIDE the sandbox — the precondition that makes real-fs delegation
-    // safe. Both vars, matching getHomeDir()'s lookup order (and Windows).
-    process.env.HOME = sandboxRoot;
-    process.env.USERPROFILE = sandboxRoot;
+    // Full sandbox pin: every installed path (~/.pd, ~/.openclaw) resolves
+    // INSIDE the sandbox — the precondition that makes real-fs delegation safe.
+    // Both home authorities AND every ambient host override (OPENCLAW_STATE_DIR
+    // & co — the OpenClaw gateway injects them into child shells): a
+    // HOME/USERPROFILE-only pin left requirePdHome() pointed at the real profile.
+    homeSandboxPin = pinInstallerSandboxTo(sandboxRoot);
     // npm-distributed payload shape (registry-resolved deps + global shim),
     // no smoke skip envs — the global write is the subject.
     delete process.env.PD_ALLOW_LEGACY_NPM_INSTALL;
@@ -172,6 +175,8 @@ describe('PRI-697 review P1: global pd shim transaction lifecycle', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    homeSandboxPin?.restore();
+    homeSandboxPin = undefined;
     for (const [name, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;

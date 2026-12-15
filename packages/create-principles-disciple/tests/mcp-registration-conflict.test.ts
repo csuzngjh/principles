@@ -33,7 +33,7 @@ import {
 } from '../src/installers/mcp-registration-conflict.js';
 import { OpenClawHostInstaller } from '../src/installers/openclaw-host-installer.js';
 import { WorkBuddyHostInstaller, WORKBUDDY_PLUGIN_NAME, WORKBUDDY_MARKETPLACE_NAME } from '../src/installers/workbuddy-host-installer.js';
-import { pinHomeTo, type HomePin } from './helpers/home-sandbox.js';
+import { pinInstallerSandboxTo, type HomePin } from './helpers/home-sandbox.js';
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, '..', '..');
@@ -109,13 +109,17 @@ beforeEach(() => {
   // host, and resolveWorkbuddyPaths() prefers it over homeDir — so these
   // sandboxed installs silently targeted the REAL host config and registered a
   // temp payload's launcher into the user's ~/.workbuddy/mcp.json.
+  // Full sandbox pin FIRST (both home authorities + every ambient host override
+  // such as OPENCLAW_STATE_DIR, which the OpenClaw gateway injects into child
+  // shells): install-layout imports `node:os` (outside the 'os' mock above),
+  // and the installer's getOpenClawDir() honors OPENCLAW_STATE_DIR over the
+  // pinned home — a HOME/USERPROFILE-only pin left the installer resolving
+  // host configs on the REAL profile (the 2026-11-19 leak class, one step
+  // further: host-injected overrides). The pin's restore() runs last in
+  // afterEach, so the manual WORKBUDDY_CONFIG_DIR below settles correctly.
+  homePin = pinInstallerSandboxTo(home);
   previousWorkbuddyConfigDir = process.env.WORKBUDDY_CONFIG_DIR;
   process.env.WORKBUDDY_CONFIG_DIR = path.join(home, '.workbuddy');
-  // BOTH home authorities: the PD Home authority resolves through
-  // install-layout, which imports `node:os` (outside the 'os' mock above).
-  // HOME alone leaves USERPROFILE consumers on the REAL profile — the exact
-  // leak class that put a fixture version into ~/.pd/active.json.
-  homePin = pinHomeTo(home);
 });
 
 afterEach(() => {

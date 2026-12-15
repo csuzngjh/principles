@@ -25,6 +25,7 @@ import { setLanguage } from '../src/i18n.js';
 import type { InstallOptions } from '../src/prompts.js';
 import { appendJournalTransition } from '../src/update/transaction-journal.js';
 import { productIdentityStampJson } from './helpers/payload-identity.js';
+import { pinInstallerSandboxTo, type HomePin } from './helpers/home-sandbox.js';
 
 vi.mock('fs');
 vi.mock('child_process', () => ({
@@ -82,6 +83,7 @@ describe('install() release-manager dependency install + authority import smoke 
   let savedLegacyNpmInstall: string | undefined;
   let savedHome: string | undefined;
   let savedUserProfile: string | undefined;
+  let homeSandboxPin: HomePin | undefined;
   let tempHome = '';
   let realFs: typeof fs;
 
@@ -99,8 +101,13 @@ describe('install() release-manager dependency install + authority import smoke 
     savedHome = process.env.HOME;
     savedUserProfile = process.env.USERPROFILE;
     tempHome = realFs.realpathSync.native(realFs.mkdtempSync(path.join(os.tmpdir(), 'pd-pri822-smoke-home-')));
-    process.env.HOME = tempHome;
-    process.env.USERPROFILE = tempHome;
+    // Full sandbox pin: both home authorities PLUS every ambient host override
+    // (OPENCLAW_STATE_DIR & co — the OpenClaw gateway injects them into child
+    // shells). getPluginExtDir()/getPdRuntimeDir() resolve through requirePdHome(),
+    // which honors those overrides FIRST: a HOME/USERPROFILE-only pin left them
+    // pointed at the real profile, and the PRI-1102 ghost-junction fixture then
+    // landed a dangling junction on the REAL extensions directory.
+    homeSandboxPin = pinInstallerSandboxTo(tempHome);
     homeRef.value = tempHome;
     vi.mocked(checkOpenClawGateway).mockResolvedValue({ isRunning: false });
     vi.mocked(stopOpenClawGateway).mockResolvedValue({ ok: true });
@@ -204,6 +211,8 @@ describe('install() release-manager dependency install + authority import smoke 
 
   afterEach(() => {
     vi.restoreAllMocks();
+    homeSandboxPin?.restore();
+    homeSandboxPin = undefined;
     vi.mocked(fs.existsSync).mockReset();
     vi.mocked(fs.readFileSync).mockReset();
     vi.mocked(fs.readdirSync).mockReset();

@@ -31,6 +31,7 @@ import { checkOpenClawGateway, stopOpenClawGateway, restartOpenClawGateway } fro
 import { setLanguage } from '../src/i18n.js';
 import type { InstallOptions } from '../src/prompts.js';
 import { stampPayloadIdentity } from './helpers/payload-identity.js';
+import { pinInstallerSandboxTo, type HomePin } from './helpers/home-sandbox.js';
 
 vi.mock('fs');
 vi.mock('child_process', async (importOriginal) => {
@@ -95,6 +96,7 @@ const PAYLOAD_VERSION = '9.9.9';
 
 describe('PRI-920 settled-install topology invariants', () => {
   let savedEnv: Record<string, string | undefined>;
+  let homeSandboxPin: HomePin | undefined;
   let sandboxRoot: string;
   let fixtureDir: string;
   let workspaceDir: string;
@@ -127,12 +129,14 @@ describe('PRI-920 settled-install topology invariants', () => {
     realFs.mkdirSync(globalBinDir, { recursive: true });
     realFs.mkdirSync(workspaceDir, { recursive: true });
 
-    // Both must be pinned: the installer's getHomeDir() reads HOME, but the
-    // bootstrap-executor module dynamically imported during delivery resolves
-    // home via os.homedir(), which on Windows consults USERPROFILE — a HOME-only
-    // redirect let one install run write the REAL ~/.pd (install.json + executor.staging).
-    process.env.HOME = sandboxRoot;
-    process.env.USERPROFILE = sandboxRoot;
+    // Full sandbox pin: both home authorities (getHomeDir() reads HOME; the
+    // bootstrap-executor's os.homedir() consults USERPROFILE on Windows) PLUS
+    // every ambient host override that would point requirePdHome() back at the
+    // real profile. The OpenClaw gateway injects OPENCLAW_STATE_DIR /
+    // PD_WORKSPACE_DIR & co into child shells — a HOME/USERPROFILE-only pin let
+    // one install run write the REAL ~/.pd (install.json + executor.staging),
+    // and sent the install's OpenClaw config write to the real profile too.
+    homeSandboxPin = pinInstallerSandboxTo(sandboxRoot);
     delete process.env.PD_ALLOW_LEGACY_NPM_INSTALL;
     delete process.env.PD_SKIP_GLOBAL_SHIM;
     delete process.env.PD_SKIP_NPM_UPGRADE;
@@ -227,6 +231,8 @@ describe('PRI-920 settled-install topology invariants', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    homeSandboxPin?.restore();
+    homeSandboxPin = undefined;
     for (const [name, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
