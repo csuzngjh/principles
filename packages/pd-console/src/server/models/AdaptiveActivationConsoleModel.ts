@@ -21,7 +21,7 @@ import {
   type AdaptiveInjectionRecord,
   type PromptActivationCandidates,
 } from '@principles/host-runtime';
-import { pdProviderCredentials } from '@principles/core/runtime';
+import { pdProviderCredentials, pdProviderCatalog } from '@principles/core/runtime';
 import {
   loadPdConfig,
   ADAPTIVE_ACTIVATION_SERVICE_PRESET,
@@ -220,12 +220,35 @@ export class AdaptiveActivationConsoleModel {
     const hostFlag = ADAPTIVE_ACTIVATION_HOST_FLAGS[this.hostKind];
     const hostEnabled = flags[hostFlag]?.enabled === true;
     const codexEnabled = flags['host.codex.adaptive_activation']?.enabled === true;
+    // Catalog mode (pi-ai catalog borrowing): `catalogProvider` + model is a
+    // complete service definition — endpoint and credential env are derived.
+    // Legacy mode keeps the historical endpoint/model/apiKeyEnv triple.
+    const catalogProvider =
+      typeof section?.catalogProvider === 'string' && section.catalogProvider.trim() !== ''
+        ? section.catalogProvider.trim()
+        : undefined;
+    const catalogHit =
+      catalogProvider !== undefined && typeof section?.model === 'string' && section.model !== ''
+        ? pdProviderCatalog.findClassifier(catalogProvider, section.model)
+        : undefined;
     const serviceConfigured = section !== undefined
-      && typeof section.endpoint === 'string' && section.endpoint.length > 0
-      && typeof section.model === 'string' && section.model.length > 0
-      && typeof section.apiKeyEnv === 'string' && section.apiKeyEnv.length > 0;
+      && (catalogProvider !== undefined
+        ? // A catalog section is configured only when the provider/model pair
+          // actually HITS the catalog — a miss fails loud in the validator
+          // and the resolver, so the console must not claim it is ready
+          // (review P3-4).
+          catalogHit !== undefined
+          && ((typeof section.apiKeyEnv === 'string' && section.apiKeyEnv.length > 0)
+            || pdProviderCatalog.classifierDefaultApiKeyEnv(catalogProvider) !== undefined)
+        : typeof section.endpoint === 'string' && section.endpoint.length > 0
+          && typeof section.model === 'string' && section.model.length > 0
+          && typeof section.apiKeyEnv === 'string' && section.apiKeyEnv.length > 0);
     const replaceableActivationIds = section?.replaceableActivationIds ?? [];
-    const apiKeyEnv = section?.apiKeyEnv ?? ADAPTIVE_ACTIVATION_SERVICE_PRESET.apiKeyEnv;
+    const apiKeyEnv = section?.apiKeyEnv
+      ?? (catalogProvider !== undefined ? pdProviderCatalog.classifierDefaultApiKeyEnv(catalogProvider) : undefined)
+      ?? ADAPTIVE_ACTIVATION_SERVICE_PRESET.apiKeyEnv;
+    // Catalog mode displays the DERIVED endpoint, never the preset's.
+    const endpoint = section?.endpoint ?? (catalogHit !== undefined ? catalogHit.endpoint : undefined) ?? ADAPTIVE_ACTIVATION_SERVICE_PRESET.endpoint;
 
     let candidates: PromptActivationCandidates;
     try {
@@ -290,7 +313,7 @@ export class AdaptiveActivationConsoleModel {
       },
       service: {
         presetId: ADAPTIVE_ACTIVATION_SERVICE_PRESET.id,
-        endpoint: section?.endpoint ?? ADAPTIVE_ACTIVATION_SERVICE_PRESET.endpoint,
+        endpoint,
         model: section?.model ?? ADAPTIVE_ACTIVATION_SERVICE_PRESET.model,
         provider: section?.provider ?? null,
         responseModels: section?.responseModels ?? [],

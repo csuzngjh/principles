@@ -17,7 +17,7 @@ const binding = {
   isolatedConfigSha256: 'd'.repeat(64),
   buildArtifactsSha256: 'f'.repeat(64),
   route: {
-    endpoint: 'https://openrouter.ai/api/alpha/decisions',
+    endpoint: 'https://openrouter.ai/api/v1/systemone',
     model: 'respan/span-01-lite:free',
     provider: 'Respan',
     responseModels: ['respan/span-01-lite:free', 'respan/span-01-lite-20260925'],

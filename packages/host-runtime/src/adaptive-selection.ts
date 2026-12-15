@@ -49,7 +49,7 @@ export const ADAPTIVE_SELECTION_LIMITS = {
 } as const;
 
 export type AdaptiveSelectionModel = {
-  /** Exact Decisions endpoint (for example https://openrouter.ai/api/alpha/decisions). */
+  /** Exact Decisions endpoint (for example https://openrouter.ai/api/v1/systemone). */
   readonly endpoint: string;
   readonly model: string;
   readonly apiKeyEnv: string;
