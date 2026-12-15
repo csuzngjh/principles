@@ -116,4 +116,38 @@ describe('vitest home isolation gate', () => {
     expect(result.stderr).toContain('[create-principles-disciple]');
     expect(result.stderr).toContain('before the sandboxed user home');
   });
+
+  it('requires the installer package to keep the real-home sentinel as a detection layer', () => {
+    const noSentinel = `export default { test: { globalSetup: ['../../scripts/test/temp-lifecycle.mjs'], setupFiles: ['../../scripts/test/production-pd-home.setup.mjs', '../../scripts/test/sandbox-user-home.setup.mjs'] } };\n`;
+    const result = runGate(makeFixture({ 'create-principles-disciple': { config: noSentinel, script: 'vitest run' } }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('[create-principles-disciple]');
+    expect(result.stderr).toContain('home-write-sentinel.setup.ts');
+  });
+
+  it('rejects parallel setup files when sentinel ordering matters', () => {
+    const parallel = `export default { test: { sequence: { setupFiles: 'parallel' }, globalSetup: ['../../scripts/test/temp-lifecycle.mjs'], setupFiles: ['../../scripts/test/production-pd-home.setup.mjs', 'tests/helpers/home-write-sentinel.setup.ts', '../../scripts/test/sandbox-user-home.setup.mjs'] } };\n`;
+    const result = runGate(makeFixture({ 'create-principles-disciple': { config: parallel, script: 'vitest run' } }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('[create-principles-disciple]');
+    expect(result.stderr).toContain('parallel');
+  });
+
+  it('requires the repository root config to pin the sandboxed user home for documented root-level invocation', () => {
+    const root = makeFixture({ good: { config: ISOLATED_CONFIG, script: 'vitest run' } });
+    fs.writeFileSync(
+      path.join(root, 'vitest.config.mjs'),
+      `export default { test: { globalSetup: ['scripts/test/temp-lifecycle.mjs'] } };\n`,
+    );
+    const result = runGate(root);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('[(repository root)]');
+    expect(result.stderr).toContain('root-level vitest invocation');
+
+    fs.writeFileSync(
+      path.join(root, 'vitest.config.mjs'),
+      `export default { test: { globalSetup: ['scripts/test/temp-lifecycle.mjs'], setupFiles: ['scripts/test/sandbox-user-home.setup.mjs'] } };\n`,
+    );
+    expect(runGate(root).code).toBe(0);
+  });
 });
