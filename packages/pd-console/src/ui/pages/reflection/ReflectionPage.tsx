@@ -110,7 +110,7 @@ function Incident({ row }: { row: EvidenceChainRecordData }) {
   const time = Number.isNaN(date.getTime()) ? null : date.toLocaleString(i18n.language, {
     year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
   });
-  return <section className="reflection-incident judgment-panel" data-testid="reflection-incident">
+  return <section className="reflection-incident judgment-panel" data-evidence="available" data-testid="reflection-incident">
     <h2>{t('pages.judgment.incident')}</h2>
     <div className="mt-2 text-caption text-ink-3">{t('pages.ingestionStatus.host.' + row.hostKind)}
       {time && <> · <time dateTime={date.toISOString()}>{time}</time></>}

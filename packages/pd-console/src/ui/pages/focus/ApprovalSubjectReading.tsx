@@ -274,7 +274,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     const materials = fullMaterialsPath('approval:' + approvalId);
     const targetBehavior = review.material.targetBehavior;
     return <>
-      {!reflecting && <section className="judgment-panel reflection-incident" data-testid="judgment-evidence">
+      {!reflecting && <section className="judgment-panel reflection-incident" data-evidence={summary ? 'available' : 'missing'} data-testid="judgment-evidence">
         <h2>{t('pages.judgment.incident')}</h2>
         <p className="judgment-lead">{summary ? truncateByCodePoints(summary, 180) : t('pages.judgment.gap.source')}</p>
         {summary && <p className="text-caption text-ink-3">{t('pages.judgment.sourceSummary')}</p>}
