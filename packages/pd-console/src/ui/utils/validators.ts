@@ -81,6 +81,7 @@ export type {
   RedactedAgentSummaryData,
   ConfigSource,
   ConfigSummaryData,
+  ConfigSummaryWorkspaceIdentity,
   ConfigCatalogData,
   AgentBindingUpdateData,
   FeatureFlagUpdateData,
