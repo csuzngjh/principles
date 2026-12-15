@@ -983,6 +983,11 @@ describe('pain evidence recovery patrol — capture-record anchor', () => {
     } finally {
       after.close();
     }
+    // The queued verdict was never consumed — that is the assertion above.
+    // Drain it here: an unconsumed one-shot return value would otherwise leak
+    // into the next test's first classification.
+    vi.mocked(classifyPainEvidenceCompleteness)({ trajectoryDbPath: path.join(workspaceDir, '.state', 'trajectory.db'), painId: PAIN_ID, boundSessionId: null });
+    vi.mocked(classifyPainEvidenceCompleteness).mockClear();
   });
 
   // Review finding (PR #3065, third pass): the patrol only scans the last 30
@@ -1017,5 +1022,135 @@ describe('pain evidence recovery patrol — capture-record anchor', () => {
     } finally {
       after.close();
     }
+  });
+
+  // Review finding (PR #3065, fourth pass): one recovery runs per cycle. A
+  // pending request queued behind the scanned pains could wait behind each of
+  // them every cycle, and a pain that keeps deferring (its family stays
+  // leased) took the cycle's single execution every time. Requests are now
+  // served first, and a deferral does not use up the execution.
+  const OUTSIDE_PAIN = 'pain_host_outside-window-1';
+  const OUTSIDE_TASK = `diagnosis_${OUTSIDE_PAIN}`;
+  const OUTSIDE_SESSION = 'oc-session-outside-window';
+  const executedEvents = (): Record<string, unknown>[] => cycleEvents.filter((entry) => entry.event === 'OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED');
+
+  /** A second pain far outside the scan window, its evidence complete and its family finished. */
+  async function seedOutsidePain(): Promise<void> {
+    const traj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      traj.prepare('INSERT INTO pain_events (session_id, source, score, canonical_pain_id, runtime_task_id, host_kind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(OUTSIDE_SESSION, 'user_correction', 70, OUTSIDE_PAIN, OUTSIDE_TASK, 'openclaw', '2026-01-01T00:00:00Z');
+      traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run(OUTSIDE_SESSION, 0, 'an owner turn of the outside session', '2026-12-13T07:00:00Z');
+    } finally {
+      traj.close();
+    }
+    const store = new Database(path.join(workspaceDir, 'transcript.db'));
+    try {
+      store.prepare('INSERT INTO transcript_events (session_id, seq, event_json, event_zstd, message_role) VALUES (?, ?, ?, ?, ?)')
+        .run(OUTSIDE_SESSION, 1, JSON.stringify({ type: 'message', timestamp: '2026-12-13T07:00:00Z', message: { role: 'user', content: 'an owner turn of the outside session' } }), null, 'user');
+    } finally {
+      store.close();
+    }
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: true });
+    try {
+      await handle.stateManager.createTask({
+        taskId: OUTSIDE_TASK,
+        taskKind: 'diagnostician',
+        status: 'succeeded',
+        attemptCount: 1,
+        maxAttempts: 3,
+        inputRef: OUTSIDE_PAIN,
+        diagnosticJson: JSON.stringify({
+          sourcePainId: OUTSIDE_PAIN, provenance: 'automatic_hook', evidence: [], sessionIdHint: OUTSIDE_SESSION,
+          painIngress: {
+            version: 'v1',
+            origin: { kind: 'automatic_hook', source: 'openclaw:pain_inbox' },
+            correlation: { status: 'bound', hostKind: 'openclaw', sessionId: OUTSIDE_SESSION },
+          },
+        }),
+      });
+    } finally {
+      await handle.close();
+    }
+  }
+
+  const taskStatus = (statePath: string, taskId: string): string => {
+    const state = new Database(statePath, { readonly: true });
+    try {
+      return (state.prepare('SELECT status FROM tasks WHERE task_id = ?').get(taskId) as { status: string }).status;
+    } finally {
+      state.close();
+    }
+  };
+
+  it('serves a pending reopen request before the scanned pains — an incomplete pain ahead of it does not take the cycle', async () => {
+    cycleEvents.length = 0;
+    // an ordinary recovery candidate inside the window: its capture missed a turn
+    const traj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run(SESSION, 0, 'first owner turn', '2026-12-13T07:00:00Z');
+    traj.close();
+    seedCaptureBoundPain(SESSION);
+    await seedPendingDiagnosis();
+    makeTranscriptStore(SESSION, [
+      ['user', 'first owner turn', '2026-12-13T07:00:00Z'],
+      ['user', 'second owner turn never captured', '2026-12-13T07:58:04Z'],
+    ]);
+    await seedOutsidePain();
+    const attemptsPath = path.join(workspaceDir, '.state', 'pain-evidence-recovery-attempts.json');
+    const statePath = path.join(workspaceDir, '.pd', 'state.db');
+    fs.writeFileSync(attemptsPath, JSON.stringify({
+      [OUTSIDE_PAIN]: { attempts: 1, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null, reopenPending: true },
+    }));
+
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    await runCycle();
+
+    // one recovery per cycle, and the request wins it
+    expect(executedEvents()).toEqual([expect.objectContaining({ painId: OUTSIDE_PAIN, reopened: true })]);
+    expect(taskStatus(statePath, OUTSIDE_TASK)).toBe('pending');
+    expect(readUserTurns()).toEqual(['first owner turn']);
+
+    // the next cycle serves the ordinary candidate
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    await runCycle();
+    expect(executedEvents()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ painId: PAIN_ID, userTurnsInserted: 1 }),
+    ]));
+    expect(readUserTurns()).toEqual(['first owner turn', 'second owner turn never captured']);
+  });
+
+  it('a deferral does not use up the cycle — a requested pain whose family stays leased does not starve the request behind it', async () => {
+    cycleEvents.length = 0;
+    // the first pain holds a request too, but its family is leased right now
+    const traj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run(SESSION, 0, 'first owner turn', '2026-12-13T07:00:00Z');
+    traj.close();
+    seedCaptureBoundPain(SESSION);
+    await seedPendingDiagnosis();
+    makeTranscriptStore(SESSION, [['user', 'first owner turn', '2026-12-13T07:00:00Z']]);
+    await seedOutsidePain();
+    const statePath = path.join(workspaceDir, '.pd', 'state.db');
+    const state = new Database(statePath);
+    state.prepare("UPDATE tasks SET status = 'leased', lease_owner = 'diagnostician', lease_expires_at = ?, lease_generation = COALESCE(lease_generation, 0) + 1 WHERE task_id = ?")
+      .run(new Date(Date.now() + 60_000).toISOString(), TASK_ID);
+    state.close();
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'pain-evidence-recovery-attempts.json'), JSON.stringify({
+      [PAIN_ID]: { attempts: 1, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null, reopenPending: true },
+      [OUTSIDE_PAIN]: { attempts: 1, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null, reopenPending: true },
+    }));
+
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    await runCycle();
+
+    expect(cycleEvents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ event: 'OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', painId: PAIN_ID, reason: 'diagnosis_in_flight' }),
+      expect.objectContaining({ event: 'OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', painId: OUTSIDE_PAIN, reopened: true }),
+    ]));
+    // the leased family is untouched and its request waits; the one behind it is answered
+    expect(taskStatus(statePath, TASK_ID)).toBe('leased');
+    expect(taskStatus(statePath, OUTSIDE_TASK)).toBe('pending');
+    expect(readAttempts()[PAIN_ID]).toMatchObject({ reopenPending: true });
+    expect(readAttempts()[OUTSIDE_PAIN]).toMatchObject({ attempts: 2, terminalReason: null });
+    expect(readAttempts()[OUTSIDE_PAIN]).not.toHaveProperty('reopenPending');
   });
 });

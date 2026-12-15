@@ -601,13 +601,18 @@ export async function runOpenClawWorkspaceWorkerCycle(
       // A durable reopen request outlives the scan window. It is written when
       // a diagnosis wins the race for a family AFTER recovered evidence landed,
       // and `pd pain recover-evidence --confirm` can produce that for a pain
-      // older than the window or beyond its row limit. Every pending request
-      // is enumerated here, whatever the scan returned.
+      // older than the window or beyond its row limit. Every pending request is
+      // enumerated here, whatever the scan returned — and served FIRST: one
+      // recovery runs per cycle, so a request queued behind the scanned pains
+      // could wait behind each of them every cycle.
+      const isRequested = (painId: string): boolean => attempts[painId]?.reopenPending === true;
+      const requested: typeof pains = pains.filter((pain) => isRequested(pain.painId));
       for (const [painId, record] of Object.entries(attempts)) {
         if (record.reopenPending === true && !pains.some((pain) => pain.painId === painId)) {
-          pains.push({ painId, sessionId: null, createdAt: '' });
+          requested.push({ painId, sessionId: null, createdAt: '' });
         }
       }
+      pains.splice(0, pains.length, ...requested, ...pains.filter((pain) => !isRequested(pain.painId)));
       const agentDbs = options.openclawAgentDbs ?? discoverOpenclawAgentDbs();
       patrolReport.scanned = pains.length;
       let executedThisCycle = false;
@@ -651,11 +656,15 @@ export async function runOpenClawWorkspaceWorkerCycle(
       // request — and both settle the outcome the same way.
       const runAndSettle = async (painId: string): Promise<void> => {
         const prior = attempts[painId];
-        executedThisCycle = true;
         const outcome = await runPainEvidenceRecovery({
           workspaceDir, painId, mode: 'execute',
           ...(options.openclawAgentDbs !== undefined ? { openclawAgentDbs: options.openclawAgentDbs } : {}),
         });
+        // One recovery runs per cycle. A deferral ran nothing (the family is
+        // in flight) and must not use up that execution: a diagnosis that stays
+        // leased over several cycles would otherwise take the slot every time
+        // and starve every pain behind it — a pending reopen request included.
+        if (outcome.status !== 'deferred') executedThisCycle = true;
         if (outcome.status === 'recovered') {
           writeRecoveryAttempt(workspaceDir, painId, {
             attempts: (prior?.attempts ?? 0) + 1,
