@@ -9,7 +9,7 @@
  * the workbench already used, and "先放着" writes nothing to the server.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
@@ -327,6 +327,14 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
         </div>
       </PageShell>
     );
+  }
+
+  // A saved link can skip Today. Prompt replacements need the exact version
+  // and explicit intent check; keep blocked cards' explanations and exits.
+  const approval = item.approval;
+  if (approval?.record.channel === 'prompt' && !approval.record.approveBlock
+    && (approval.group.revisionReview || approval.group.revisionReviewUnavailable || approval.record.revisionReviewUnavailable)) {
+    return <Navigate replace to={reviewItemPath(item)} state={fromToday ? { todayReviewId: id } : null} />;
   }
 
   return (
