@@ -65,7 +65,7 @@ export type Slot =
   | { readonly kind: 'marker'; readonly reason: string }
   | { readonly kind: 'missing' }
   | { readonly kind: 'mistyped' }
-  | { readonly kind: 'badTime' };
+  | { readonly kind: 'badTime'; readonly value?: 'unparseable' | 'timezoneless' | 'dateOnly' | 'impossibleDate' };
 
 export type Slots = Readonly<Record<FactId, Slot>>;
 
@@ -114,7 +114,17 @@ function slotArb(id: FactId): fc.Arbitrary<Slot> {
     { weight: 1, arbitrary: fc.constant<Slot>({ kind: 'missing' }) },
     { weight: 1, arbitrary: fc.constant<Slot>({ kind: 'mistyped' }) },
   ];
-  if (FACT_TABLE[id].kind === 'time') nonValue.push({ weight: 1, arbitrary: fc.constant<Slot>({ kind: 'badTime' }) });
+  if (FACT_TABLE[id].kind === 'time') {
+    nonValue.push({
+      weight: 1,
+      arbitrary: fc.constantFrom<Slot>(
+        { kind: 'badTime', value: 'unparseable' },
+        { kind: 'badTime', value: 'timezoneless' },
+        { kind: 'badTime', value: 'dateOnly' },
+        { kind: 'badTime', value: 'impossibleDate' },
+      ),
+    });
+  }
   return fc.oneof({ weight: 6, arbitrary: valueSlotArb(id) }, ...nonValue);
 }
 
@@ -145,6 +155,13 @@ const MISTYPED: Readonly<Record<FactKind, unknown>> = {
   history: 'rows',
 };
 
+const BAD_TIMES = {
+  unparseable: 'soon',
+  timezoneless: '2026-01-01T10:00:00',
+  dateOnly: '2026-01-01',
+  impossibleDate: '2026-02-30T00:00:00Z',
+} as const;
+
 /** The assignment as the evaluator receives it. Missing facts are absent keys. */
 export function materialize(slots: Slots): ExprFacts {
   const out: Record<string, unknown> = {};
@@ -153,7 +170,7 @@ export function materialize(slots: Slots): ExprFacts {
     if (slot.kind === 'value') out[id] = slot.value;
     else if (slot.kind === 'marker') out[id] = { unknown: true, reason: slot.reason };
     else if (slot.kind === 'mistyped') out[id] = MISTYPED[FACT_TABLE[id].kind];
-    else if (slot.kind === 'badTime') out[id] = 'soon';
+    else if (slot.kind === 'badTime') out[id] = BAD_TIMES[slot.value ?? 'unparseable'];
   }
   return out;
 }

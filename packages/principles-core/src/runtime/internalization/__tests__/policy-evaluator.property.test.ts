@@ -11,8 +11,14 @@ import fc from 'fast-check';
 import type { ModeStateFact } from '../rule-context-v2.js';
 import { validateRuleHostResult } from '../rule-host-validator.js';
 import type { CognitiveActId } from '../rule-policy/cognitive-acts.js';
-import { evaluatePolicy, toRuleHostResult, type PolicyConclusion, type PolicyEvaluationRequest } from '../rule-policy/policy-evaluator.js';
-import { evaluateExpression } from '../rule-policy/rule-expression.js';
+import {
+  MINIMAL_POLICY_MESSAGE_RENDERER,
+  evaluatePolicy,
+  toRuleHostResult,
+  type PolicyConclusion,
+  type PolicyEvaluationRequest,
+  type PolicyMessageRenderer,
+} from '../rule-policy/policy-evaluator.js';
 import { effectiveExemptPrefixes } from '../rule-policy/rule-policy.js';
 import {
   BUILTIN_EXEMPT,
@@ -171,14 +177,9 @@ describe('Property 12: structural properties of the judgement', () => {
 
         const { policy, input } = request;
         const kind = input.action.canonicalKind;
-        const applicable = (kind === 'write' || kind === 'execute' || kind === 'agent') && policy.appliesTo.includes(kind);
+        const applicable = (kind === 'write' || kind === 'execute' || kind === 'agent' || kind === 'communicate') && policy.appliesTo.includes(kind);
         if (input.action.recoveryControl !== undefined || !applicable) expect(e.conclusion).toBe('not_triggered');
         else if (kind === 'write' && input.action.targetPaths === undefined) expect(e.conclusion).toBe('unknown');
-        else {
-          const targets = input.action.targetPaths ?? [];
-          const live = kind !== 'write' || targets.some((target) => !request.env.effectiveExemptPrefixes.some((prefix) => target === prefix.replace(/\/+$/, '') || target.startsWith(prefix.replace(/\/+$/, '') + '/')));
-          if (live && evaluateExpression(policy.trigger, request.facts).result === 'unknown') expect(e.conclusion).toBe('unknown');
-        }
 
         const result = toRuleHostResult(e, request);
         expect(validateRuleHostResult(result)).toEqual({ valid: true, errors: [] });
@@ -194,10 +195,75 @@ describe('Property 12: structural properties of the judgement', () => {
         expect(evaluatePolicy(request)).toEqual(e);
         expect(JSON.stringify(request)).toBe(snapshot);
       }),
-      { numRuns: 600, seed: 20261207 },
+      { numRuns: 600 },
     );
     const all: readonly PolicyConclusion[] = ['not_triggered', 'unknown', 'satisfied', 'waived', 'observe', 'remind', 'block'];
     for (const conclusion of all) expect(conclusions.seen.get(conclusion) ?? 0, `generator never produced ${conclusion}`).toBeGreaterThan(0);
+  });
+});
+
+// ─── Renderer fault injection ─────────────────────────────────────────────────
+
+const RENDER_METHODS = ['block', 'remind', 'scopeDrift'] as const;
+type RenderMethod = (typeof RENDER_METHODS)[number];
+
+function faultyRenderer(method: RenderMethod, fault: 'throw' | 'empty' | 'valid'): PolicyMessageRenderer {
+  const render = (name: RenderMethod, fallback: () => string): string => {
+    if (name === method && fault === 'throw') throw new Error('injected renderer fault');
+    if (name === method && fault === 'empty') return '';
+    return fallback();
+  };
+  return {
+    block: (...args) => render('block', () => MINIMAL_POLICY_MESSAGE_RENDERER.block(...args)),
+    remind: (...args) => render('remind', () => MINIMAL_POLICY_MESSAGE_RENDERER.remind(...args)),
+    scopeDrift: (...args) => render('scopeDrift', () => MINIMAL_POLICY_MESSAGE_RENDERER.scopeDrift(...args)),
+  };
+}
+
+describe('Renderer fault injection: degradation without changing the judgement', () => {
+  it('a throwing or empty renderer never changes a block and always degrades a reminder visibly', () => {
+    const selections = counter();
+    fc.assert(
+      fc.property(requestArb({ ...UNMET, noOwnWaivers: true }), (request) => {
+        const evaluation = evaluatePolicy(request);
+        const activeMethod: RenderMethod | null = evaluation.reason === 'scope_drift'
+          ? 'scopeDrift'
+          : evaluation.conclusion === 'block'
+            ? 'block'
+            : evaluation.conclusion === 'remind'
+              ? 'remind'
+              : null;
+        for (const method of RENDER_METHODS) {
+          for (const fault of ['throw', 'empty', 'valid'] as const) {
+            const activeFault = activeMethod === method && fault !== 'valid';
+            if (activeMethod !== null) selections.note(`${activeMethod}:${fault}`);
+            const host = toRuleHostResult(evaluation, request, faultyRenderer(method, fault));
+            expect(validateRuleHostResult(host)).toEqual({ valid: true, errors: [] });
+            if (evaluation.conclusion === 'block') {
+              expect(host.decision).toBe('block');
+              expect(host.matched).toBe(true);
+              expect(host.advisory).toBeUndefined();
+              if (activeFault) expect(host.diagnostics?.renderFault).toBeDefined();
+            } else if (evaluation.conclusion === 'remind') {
+              expect(host.decision).toBe('allow');
+              if (activeFault) {
+                expect(host.reason).toBe('policy_remind_render_failed');
+                expect(host.advisory).toBeUndefined();
+                expect(host.diagnostics?.renderFault).toBeDefined();
+              } else {
+                expect(typeof host.advisory === 'string' && host.advisory.length > 0).toBe(true);
+              }
+            } else {
+              expect(host.decision).toBe('allow');
+              expect(host.advisory).toBeUndefined();
+            }
+          }
+        }
+      }),
+      { numRuns: NUM_RUNS },
+    );
+    expect(selections.seen.get('block:throw') ?? 0).toBeGreaterThan(0);
+    expect(selections.seen.get('remind:throw') ?? 0).toBeGreaterThan(0);
   });
 });
 

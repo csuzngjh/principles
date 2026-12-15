@@ -767,6 +767,13 @@ export async function runPainEvidenceRecovery(input: {
     // 2026-12-15 — the second patrol pass returned here and the wedge became
     // permanent).
     const stillWaitingForReceipt = existingRecoveryBlock?.state === 'waiting_for_receipt';
+    // An expired `leased` row is deliberately NOT excluded here: reclaiming it
+    // is the recovery sweep's single-owned job. Reopening it from this path
+    // would reset the epoch-local attempt accounting (unbounding total retries)
+    // and discard completed stage progress even though nothing changed — the
+    // destruction the 2026-12-07 incident pinned against. When new evidence DID
+    // land, `shouldReopen` below already covers `leased` and clears the stale
+    // lease with the reopen.
     const nothingChanged = alreadyRecovered
       && task.status !== 'needs_human_review'
       && !stillWaitingForReceipt

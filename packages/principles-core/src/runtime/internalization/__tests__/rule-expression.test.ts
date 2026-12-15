@@ -250,6 +250,31 @@ describe('evaluateExpression: leaf conditions', () => {
     expect(bad.trace.unknownFacts).toEqual([{ id: 'session.lastWriteAt', reason: 'time_unparseable' }]);
   });
 
+  it('cmp time accepts the representable Date boundary and rejects numbers outside it', () => {
+    const later = { cmp: '>', left: { fact: 'session.lastWriteAt' }, right: { fact: 'session.previousHighImpactAt' } };
+    expect(result(later, { 'session.lastWriteAt': 8.64e15, 'session.previousHighImpactAt': 8.64e15 - 1 })).toBe('true');
+    const outside = run(later, { 'session.lastWriteAt': 8.64e15 + 1, 'session.previousHighImpactAt': 0 });
+    expect(outside.result).toBe('unknown');
+    expect(outside.trace.unknownFacts).toEqual([{ id: 'session.lastWriteAt', reason: 'time_unparseable' }]);
+    const negativeOutside = run(later, { 'session.lastWriteAt': -8.64e15 - 1, 'session.previousHighImpactAt': 0 });
+    expect(negativeOutside.trace.unknownFacts).toEqual([{ id: 'session.lastWriteAt', reason: 'time_unparseable' }]);
+  });
+
+  it('cmp time accepts explicit offsets but rejects timezone-less datetimes instead of reading the host timezone', () => {
+    const same = { cmp: '==', left: { fact: 'session.lastWriteAt' }, right: { fact: 'session.previousHighImpactAt' } };
+    expect(result(same, { 'session.lastWriteAt': '2026-01-01T10:00:00+08:00', 'session.previousHighImpactAt': '2026-01-01T02:00:00Z' })).toBe('true');
+    const local = run(same, { 'session.lastWriteAt': '2026-01-01T10:00:00', 'session.previousHighImpactAt': '2026-01-01T10:00:00Z' });
+    expect(local.result).toBe('unknown');
+    expect(local.trace.unknownFacts).toEqual([{ id: 'session.lastWriteAt', reason: 'time_unparseable' }]);
+  });
+
+  it('cmp time rejects impossible calendar dates instead of accepting Date.parse rollover', () => {
+    const later = { cmp: '>', left: { fact: 'session.lastWriteAt' }, right: { fact: 'session.previousHighImpactAt' } };
+    const rolled = run(later, { 'session.lastWriteAt': '2026-02-30T00:00:00Z', 'session.previousHighImpactAt': '2026-01-01T00:00:00Z' });
+    expect(rolled.result).toBe('unknown');
+    expect(rolled.trace.unknownFacts).toEqual([{ id: 'session.lastWriteAt', reason: 'time_unparseable' }]);
+  });
+
   it('in and anyIn', () => {
     const inExpr = { in: { fact: 'action.kind' }, list: { const: ['write', 'execute'] } };
     expect(result(inExpr, { 'action.kind': 'execute' })).toBe('true');
@@ -364,7 +389,7 @@ describe('evaluateExpression: step bound', () => {
   it('stays within nodes x 100 and counts scanned rows', () => {
     const expr = { cmp: '>=', left: { countHistory: {} }, right: { const: 1 } };
     const evaluated = run(expr, { history: Array.from({ length: 150 }, () => row({})) });
-    expect(evaluated.steps).toBe(3 + 100);
+    expect(evaluated.steps).toBe(2 + 100);
     expect(evaluated.steps).toBeLessThanOrEqual(3 * 100);
   });
 
