@@ -76,7 +76,10 @@ function afterEarlierWrites(content: Record<string, unknown>): Record<string, un
 }
 
 async function workspaceWithRule(ruleId: string, action: SeedAction): Promise<string> {
-  const workspaceDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-oc-advisory-')));
+  // Root Vitest confines workspace resolution to its experiment root.
+  const root = process.env.PD_EXPERIMENT_ROOT || os.tmpdir();
+  fs.mkdirSync(root, { recursive: true });
+  const workspaceDir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'pd-oc-advisory-')));
   // The run's temp lifecycle removes the directory: the plugin keeps the trajectory database open, which Windows cannot delete.
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   const trajectory = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
