@@ -241,7 +241,7 @@ function RuntimeDetails({ children }: { children: ReactNode }) {
   );
 }
 
-function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: ActivationRecord; onChanged: () => void; runtimeBasis: ReactNode }) {
+function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause }: { record: ActivationRecord; onChanged: () => void; runtimeBasis: ReactNode; pageHandlesPause: boolean }) {
   const { t } = useTranslation();
   const [review, setReview] = useState<RuleCodeOwnerReviewData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -376,7 +376,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis }: { record: Activ
       || review.controlState?.enforcement === 'safety_isolated' || review.globalPause?.status === 'paused'
     ) && <input value={note} onChange={event => setNote(event.target.value)} placeholder={t('pages.activation.ownerReviewNote')} className="mt-3 w-full rounded border border-line bg-panel px-3 py-2 text-[12px] text-ink" />}
     <div className="mt-3 flex flex-wrap gap-2">
-      {review.ownerDecisionEnabled && review.globalPause?.status === 'paused' && <Button disabled={busy} variant="outline" onClick={() => void releasePause()}>{t('pages.activation.releaseGlobalPause')}</Button>}
+      {!pageHandlesPause && review.ownerDecisionEnabled && review.globalPause?.status === 'paused' && <Button disabled={busy} variant="outline" onClick={() => void releasePause()}>{t('pages.activation.releaseGlobalPause')}</Button>}
       {review.ownerDecisionEnabled && record.action === 'code_tool_hook_shadow_activate' && <><Button disabled={busy} onClick={() => void decide('continue-observing')}>{t('pages.activation.continueObserving')}</Button><Button disabled={busy} variant="outline" onClick={() => void decide('reject-after-shadow')}>{t('pages.activation.rejectAfterShadow')}</Button><Button disabled={busy || !enforcementComplete || (review.readiness.status !== 'ready' && review.readiness.status !== 'evidence_insufficient') || (review.readiness.status === 'evidence_insufficient' && note.trim().length === 0)} onClick={() => void decide('promote')}>{t('pages.activation.confirmLive')}</Button></>}
       {(record.action === 'code_tool_hook_live_activate' || review.controlState?.enforcement === 'safety_isolated') && <Button disabled={busy} variant="destructive" onClick={() => void decide('emergency-deactivate')}>{t('pages.activation.emergencyDeactivate')}</Button>}
       {review.ownerDecisionEnabled && review.controlState?.enforcement === 'safety_isolated' && <Button disabled={busy} variant="outline" onClick={() => void decide('recover-to-shadow')}>{t('pages.activation.recoverToShadow')}</Button>}
@@ -394,7 +394,9 @@ export function ActivationFactCard({
   disabling,
   onChanged,
   productionRotation,
+  pageHandlesPause = false,
 }: {
+  pageHandlesPause?: boolean;
   record: ActivationRecord;
   principle?: OwnerDecisionLibraryData["entries"][string];
   lifecycleData: LifecycleMetricsData | null | undefined;
@@ -794,7 +796,7 @@ export function ActivationFactCard({
         </div>
       )}
       {record.channel === 'code_tool_hook' && record.status === 'active'
-        ? <RuleCodeOwnerPanel record={record} onChanged={onChanged} runtimeBasis={runtimeBasis} />
+        ? <RuleCodeOwnerPanel record={record} onChanged={onChanged} runtimeBasis={runtimeBasis} pageHandlesPause={pageHandlesPause} />
         : <RuntimeDetails>{runtimeBasis}</RuntimeDetails>}
     </article>
   );
@@ -843,6 +845,76 @@ function ActivationHeader({ t }: { t: (key: string) => string }) {
   );
 }
 
+function GlobalPausePanel({ state, hasLiveRules, reload }: {
+  state: ActivationsData['globalPause'];
+  hasLiveRules: boolean;
+  reload: () => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [phase, setPhase] = useState<'idle' | 'busy' | 'failed'>('idle');
+  const [note, setNote] = useState('');
+  if (!state || (state.status === 'clear' && !(state.canPause && hasLiveRules))) return null;
+  const release = state.status === 'paused' ? state.release : null;
+  const canPause = state.status !== 'paused' && state.canPause && hasLiveRules;
+
+  const submit = async () => {
+    if (phase !== 'idle' || (!release && !canPause)) return;
+    setPhase('busy');
+    try {
+      const result = release
+        ? await releaseRuleCodePause(release.pauseId, {
+          idempotencyKey: `release-${crypto.randomUUID()}`, reasonCode: 'owner_releases_global_latch',
+          expectedVersion: release.version, note,
+        })
+        : await pauseAllRuleCode({ idempotencyKey: `pause-${crypto.randomUUID()}`, reasonCode: 'owner_emergency_pause' });
+      if (!result.success || (release
+        ? result.data.status !== 'released' || result.data.pauseId !== release.pauseId || result.data.version !== release.version + 1
+        : result.data.status !== 'paused')) {
+        setPhase('failed');
+        return;
+      }
+      toast.success(t(release ? 'pages.activation.globalPauseReleased' : 'pages.activation.pauseAllSucceeded'));
+      await reload();
+      setPhase('idle');
+      setNote('');
+    } catch {
+      setPhase('failed');
+    }
+  };
+
+  if (phase === 'failed') {
+    return <div role="alert" className="my-4 flex flex-wrap items-center justify-between gap-3 border-l-2 border-amber bg-surface/60 px-4 py-3 text-body text-ink">
+      <p>{t('pages.activation.pauseReadAgain')}</p>
+      <Button variant="outline" data-testid="activation-pause-reload" onClick={() => void reload().then(() => setPhase('idle'))}>{t('pages.activation.pauseReload')}</Button>
+    </div>;
+  }
+  return <div className="my-4 space-y-3">
+    {state.status === 'paused' ? (
+      <div className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-amber bg-surface/60 px-4 py-3" data-testid="activation-global-paused">
+        <div>
+          <p role="status" className="text-body font-medium text-ink">{t('pages.activation.globalPauseActive')}</p>
+          {release ? (
+            <details className="mt-1 text-body text-ink-3">
+              <summary className="cursor-pointer text-gov">{t('pages.activation.pauseNote')}</summary>
+              <input aria-label={t('pages.activation.pauseNote')} disabled={phase === 'busy'} value={note}
+                onChange={event => setNote(event.target.value)} className="mt-2 w-full rounded border border-line bg-panel px-3 py-2 text-ink" />
+            </details>
+          ) : <p className="mt-1 text-body text-ink-3">{t('pages.activation.pauseOwnerRequired')}</p>}
+        </div>
+        {release && <Button disabled={phase === 'busy'} variant="outline" data-testid="activation-release-global"
+          className="h-auto max-w-full whitespace-normal py-2" onClick={() => void submit()}>{t('pages.activation.releaseGlobalPause')}</Button>}
+      </div>
+    ) : state.status === 'unknown' && (
+      <div role="status" className="flex flex-wrap items-center gap-3 text-body text-ink-3">
+        <span>{t('pages.activation.pauseUnknown')}</span>
+        <Button variant="outline" disabled={phase === 'busy'} onClick={() => void reload()}>{t('pages.activation.pauseReload')}</Button>
+      </div>
+    )}
+    {canPause && <div className="flex justify-end"><Button disabled={phase === 'busy'} variant="destructive"
+      data-testid="activation-pause-all" onClick={() => void submit()}>{t('pages.activation.pauseAll')}</Button></div>}
+  </div>;
+}
+
 export function ActivationPage() {
   const { t } = useTranslation();
   const [searchParams] = useSearchParams();
@@ -850,7 +922,7 @@ export function ActivationPage() {
   // loaded, scroll the linked card into view and pulse a theme-token ring
   // around it. Unknown id → plain landing (the list itself stays the truth).
   const deepLinkActivationId = searchParams.get("activationId");
-  const titleRequest = useRef(0);
+  const requestEpoch = useRef(0);
   const [library, setLibrary] = useState<OwnerDecisionLibraryData["entries"]>({});
   const [activationsData, setActivationsData] = useState<ActivationsData | null>(null);
   const [lifecycleCache, setLifecycleCache] = useState<Record<string, LifecycleMetricsData | null>>({});
@@ -867,42 +939,14 @@ export function ActivationPage() {
   const [disablingIds, setDisablingIds] = useState<Set<string>>(new Set());
   const [degradedNote, setDegradedNote] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoadingState("loading");
-    setErrorMessage(null);
-    setDegradedNote(null);
-    const titleEpoch = ++titleRequest.current;
-    setLibrary({});
-    setReceiptCounts(null);
-    setReceiptDegraded(null);
-    setReceiptCoverage(null);
-
-    const result = await fetchAllActivations(undefined, 'reviewed-prompts');
-
-    if (!result.success) {
-      setLoadingState("error");
-      setErrorMessage(result.error);
-      return;
-    }
-
-    const validated = validateActivations(result.data);
-    if (validated === null) {
-      setLoadingState("error");
-      setErrorMessage("Activation data has unexpected shape");
-      return;
-    }
-
-    setActivationsData(validated);
-    if (validated.reason) {
-      setDegradedNote(validated.reason);
-    }
-
+  const loadReceipts = useCallback(async (epoch: number) => {
     // PRI-533: per-principle receipt counts for the activation cards.
     // Counts are supplementary evidence — a degraded/failed counts API never
     // blocks the page; the cards omit the row and the page surfaces the
     // degraded reason once (ERR-002: no silent fallback).
     try {
       const rResult = await fetchReceiptCounts();
+      if (epoch !== requestEpoch.current) return;
       if (!rResult.success) {
         setReceiptDegraded({
           reason: rResult.error,
@@ -926,9 +970,49 @@ export function ActivationPage() {
       }
     } catch (err) {
       // EP-03: counts are optional — degrade with reason, never block the page.
+      if (epoch !== requestEpoch.current) return;
       setReceiptDegraded({ reason: err instanceof Error ? err.message : String(err) });
     }
+  }, []);
 
+  const loadData = useCallback(async () => {
+    setLoadingState("loading");
+    setErrorMessage(null);
+    setDegradedNote(null);
+    const epoch = ++requestEpoch.current;
+    setLibrary({});
+    setReceiptCounts(null);
+    setReceiptDegraded(null);
+    setReceiptCoverage(null);
+    setLifecycleCache({});
+
+    const result = await fetchAllActivations(undefined, 'reviewed-prompts');
+    if (epoch !== requestEpoch.current) return;
+
+    if (!result.success) {
+      setLoadingState("error");
+      setErrorMessage(result.error);
+      return;
+    }
+
+    const validated = validateActivations(result.data);
+    if (validated === null) {
+      setLoadingState("error");
+      setErrorMessage("Activation data has unexpected shape");
+      return;
+    }
+
+    setActivationsData(validated);
+    if (validated.reason) {
+      setDegradedNote(validated.reason);
+    }
+
+    setLoadingState("loaded");
+    void loadReceipts(epoch);
+    // Readable titles are supplementary and must not delay the stop controls.
+    void fetchOwnerDecisionLibrary().then((titles) => {
+      if (titles.success && epoch === requestEpoch.current) setLibrary(titles.data.entries);
+    });
 
     // Pre-fetch lifecycle metrics for active principles with rules
     // (only for principles that are active, to populate the expandable section)
@@ -938,7 +1022,7 @@ export function ActivationPage() {
         .map((a) => a.principleId)
     );
     const newCache: Record<string, LifecycleMetricsData | null> = {};
-    await Promise.all(
+    void Promise.all(
       Array.from(activePrinciples).map(async (principleId) => {
         try {
           const lifecycleResult = await fetchLifecycleMetrics(principleId);
@@ -954,18 +1038,14 @@ export function ActivationPage() {
           newCache[principleId] = null;
         }
       })
-    );
-    setLifecycleCache(newCache);
-    setLoadingState("loaded");
-    // Readable titles are supplementary and must not delay the stop controls.
-    void fetchOwnerDecisionLibrary().then((titles) => {
-      if (titles.success && titleEpoch === titleRequest.current) setLibrary(titles.data.entries);
+    ).then(() => {
+      if (epoch === requestEpoch.current) setLifecycleCache(newCache);
     });
-  }, []);
+  }, [loadReceipts]);
 
   useEffect(() => {
     void loadData();
-    return () => { titleRequest.current++; };
+    return () => { requestEpoch.current++; };
   }, [loadData]);
 
   // Deep link (?activationId=): scroll the linked activation card into view
@@ -1029,12 +1109,6 @@ export function ActivationPage() {
     });
   }, [t]);
 
-  const handleEmergencyPause = useCallback(async () => {
-    const result = await pauseAllRuleCode({ idempotencyKey: `pause-${crypto.randomUUID()}`, reasonCode: 'owner_emergency_pause' });
-    if (result.success) { toast.success(t('pages.activation.pauseAllSucceeded')); await loadData(); }
-    else { toast.error(result.error); if (result.nextAction) toast.info(result.nextAction); }
-  }, [loadData, t]);
-
   // ── Loading state ────────────────────────────────────────────────────────
   if (loadingState === "loading") {
     return (
@@ -1081,15 +1155,17 @@ export function ActivationPage() {
       <div>
       <ActivationHeader t={t} />
 
+      <GlobalPausePanel state={activationsData?.globalPause} reload={loadData}
+        hasLiveRules={activeActivations.some(record => record.action === 'code_tool_hook_live_activate')} />
+
       {/* PRI-1210: RuleHost enforcement state (healthy / degraded / unknown) */}
-      <EnforcementStatusPanel enforcement={activationsData?.enforcement} />
+      {!(activationsData?.enforcement?.state === 'healthy' && activationsData.globalPause && activationsData.globalPause.status !== 'clear') &&
+        <EnforcementStatusPanel enforcement={activationsData?.enforcement} />}
 
       {/* Capability boundary declaration (F.5) — always visible */}
       <CapabilityBoundaryDeclaration />
 
       <RulePolicyGovernancePanel />
-
-      {activeActivations.some(record => record.action === 'code_tool_hook_live_activate') && <div className="mt-4 flex justify-end"><Button variant="destructive" data-testid="activation-pause-all" onClick={() => void handleEmergencyPause()}>{t('pages.activation.pauseAll')}</Button></div>}
 
       {/* Degraded note (ERR-002) */}
       {degradedNote && (
@@ -1132,8 +1208,8 @@ export function ActivationPage() {
         </div>
       )}
 
-      {pendingRuleCode.length > 0 && <section className="mt-8" aria-labelledby="section-pending-rulecode"><SectionTitle id="section-pending-rulecode">{t('pages.activation.pendingRules')}</SectionTitle><p className="mb-3 text-[12px] text-ink-3">{t('pages.activation.pendingRulesDescription')}</p><div className="space-y-[14px]">{pendingRuleCode.map(record => <ActivationFactCard key={record.activationId} record={record} principle={principleFor(record.principleId)} lifecycleData={lifecycleCache[record.principleId]} receiptCount={undefined} onDisable={handleDisable} disabling={disablingIds.has(record.activationId)} onChanged={() => void loadData()} productionRotation={activationsData?.promptInjectionRoute?.productionRotation} />)}</div></section>}
-      {safetyAlerts.length > 0 && <section className="mt-8" aria-labelledby="section-safety-alerts"><SectionTitle id="section-safety-alerts">{t('pages.activation.safetyAlerts')}</SectionTitle><p className="mb-3 text-[12px] text-danger">{t('pages.activation.safetyAlertsDescription')}</p><div className="space-y-[14px]">{safetyAlerts.map(record => <ActivationFactCard key={record.activationId} record={record} principle={principleFor(record.principleId)} lifecycleData={lifecycleCache[record.principleId]} receiptCount={undefined} onDisable={handleDisable} disabling={disablingIds.has(record.activationId)} onChanged={() => void loadData()} productionRotation={activationsData?.promptInjectionRoute?.productionRotation} />)}</div></section>}
+      {pendingRuleCode.length > 0 && <section className="mt-8" aria-labelledby="section-pending-rulecode"><SectionTitle id="section-pending-rulecode">{t('pages.activation.pendingRules')}</SectionTitle><p className="mb-3 text-[12px] text-ink-3">{t('pages.activation.pendingRulesDescription')}</p><div className="space-y-[14px]">{pendingRuleCode.map(record => <ActivationFactCard pageHandlesPause key={record.activationId} record={record} principle={principleFor(record.principleId)} lifecycleData={lifecycleCache[record.principleId]} receiptCount={undefined} onDisable={handleDisable} disabling={disablingIds.has(record.activationId)} onChanged={() => void loadData()} productionRotation={activationsData?.promptInjectionRoute?.productionRotation} />)}</div></section>}
+      {safetyAlerts.length > 0 && <section className="mt-8" aria-labelledby="section-safety-alerts"><SectionTitle id="section-safety-alerts">{t('pages.activation.safetyAlerts')}</SectionTitle><p className="mb-3 text-[12px] text-danger">{t('pages.activation.safetyAlertsDescription')}</p><div className="space-y-[14px]">{safetyAlerts.map(record => <ActivationFactCard pageHandlesPause key={record.activationId} record={record} principle={principleFor(record.principleId)} lifecycleData={lifecycleCache[record.principleId]} receiptCount={undefined} onDisable={handleDisable} disabling={disablingIds.has(record.activationId)} onChanged={() => void loadData()} productionRotation={activationsData?.promptInjectionRoute?.productionRotation} />)}</div></section>}
 
 
       {/* Section: Active activations */}
@@ -1146,6 +1222,7 @@ export function ActivationPage() {
           <div className="space-y-[14px]">
             {ordinaryActive.map((record) => (
               <ActivationFactCard
+                pageHandlesPause
                 key={record.activationId}
                 record={record}
                 principle={principleFor(record.principleId)}
@@ -1174,6 +1251,7 @@ export function ActivationPage() {
           <div className="space-y-[14px]">
             {inactiveActivations.map((record) => (
               <ActivationFactCard
+                pageHandlesPause
                 key={record.activationId}
                 record={record}
                 principle={principleFor(record.principleId)}

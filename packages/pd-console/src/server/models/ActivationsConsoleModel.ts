@@ -1,3 +1,4 @@
+import type { GlobalPauseControl } from '../../shared/global-pause-contract.js';
 import {
   SqliteConnection,
   SqliteActivationStateStore,
@@ -154,6 +155,7 @@ export interface ActivationsResponse {
    * never as healthy.
    */
   enforcement?: DegradedEnforcementReading;
+  globalPause?: GlobalPauseControl;
 }
 
 export interface RuleCodeOwnerReview {
@@ -458,7 +460,26 @@ export class ActivationsConsoleModel {
     } finally { await handle.close(); }
   }
 
-  async getActivations(targetHost?: PromptInjectionTargetHost, previewOwner?: OwnerPromotionActor): Promise<ActivationsResponse> {
+  private async readGlobalPause(store: SqliteActivationSafetyStore, actor: OwnerPromotionActor | null): Promise<GlobalPauseControl> {
+    const owner = actor?.principal.kind === 'configured_owner'
+      && (actor.authentication.method === 'console_token' || actor.authentication.method === 'local_owner_session');
+    const canPause = owner || (actor?.principal.kind === 'break_glass' && actor.authentication.method === 'local_break_glass');
+    let current: GlobalRuleCodePause | null = null;
+    try {
+      current = await store.getActiveGlobalPause();
+    } catch {
+      // An unreadable latch is not proof it is clear. Preserve emergency containment.
+      return { status: 'unknown', canPause };
+    }
+    if (!current) return { status: 'clear', canPause };
+    if (!owner) return { status: 'paused', release: null };
+    const config = loadPdConfig(this.workspaceDir);
+    const release = config.ok && isFeatureEnabled(computeFlagsFromLoadResult(config), 'rulecode_owner_live_decision')
+      ? { pauseId: current.pauseId, version: current.version } : null;
+    return { status: 'paused', release };
+  }
+
+  async getActivations(targetHost?: PromptInjectionTargetHost, consoleActor?: OwnerPromotionActor | null): Promise<ActivationsResponse> {
     // PRI-1210: workspace-level fact, independent of the activation list — the
     // marker is read even when state.db is missing, because "the governance
     // store is unavailable" is exactly what produces the marker.
@@ -469,7 +490,10 @@ export class ActivationsConsoleModel {
     }
 
     const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true });
+    const controls: Pick<ActivationsResponse, 'globalPause'> = {};
     try {
+      const safetyStore = new SqliteActivationSafetyStore(conn);
+      if (consoleActor !== undefined) controls.globalPause = await this.readGlobalPause(safetyStore, consoleActor);
       const activationStore = new SqliteActivationStateStore(conn);
       const artifactStore = new SqlitePIArtifactStore(conn);
 
@@ -478,7 +502,7 @@ export class ActivationsConsoleModel {
         allActivations = await activationStore.listAllActivations();
       } catch (err) {
         if (isMissingTableError(err)) {
-          return { activations: [], status: 'degraded', reason: 'activation table not found — workspace may not be initialized', nextAction: 'Run pd runtime internalization integrity to check schema', reasonCode: 'activation_table_missing', enforcement };
+          return { activations: [], status: 'degraded', reason: 'activation table not found — workspace may not be initialized', nextAction: 'Run pd runtime internalization integrity to check schema', reasonCode: 'activation_table_missing', enforcement, ...controls };
         }
         throw err;
       }
@@ -497,7 +521,7 @@ export class ActivationsConsoleModel {
       const artifactPrincipleMap = new Map<string, string | null>();
       const artifactMetadata = new Map<string, { contextVersion: 'v1' | 'v2'; evidenceRefs: string[] | null }>();
       const danglingArtifactIds = new Set<string>();
-      const digests = approvedPromptDigests(conn, previewOwner);
+      const digests = approvedPromptDigests(conn, consoleActor ?? undefined);
       const reviewed = new Map<string, PIArtifactRecord>();
       for (const activation of allActivations) {
         if (!artifactPrincipleMap.has(activation.artifactId)) {
@@ -541,7 +565,6 @@ export class ActivationsConsoleModel {
         }
       }
 
-      const safetyStore = new SqliteActivationSafetyStore(conn);
       const controlByActivation = new Map<string, ActivationControlState>();
       const hasPromotionDecision = new Set<string>();
       for (const activation of allActivations) {
@@ -729,6 +752,7 @@ export class ActivationsConsoleModel {
           reasonCode: 'dangling_artifact_references',
           promptInjectionRoute,
           enforcement,
+          ...controls,
         };
       }
 
@@ -737,6 +761,7 @@ export class ActivationsConsoleModel {
         status: 'ok',
         promptInjectionRoute,
         enforcement,
+        ...controls,
       };
     } catch (err) {
       const message = errorMessage(err);
@@ -747,6 +772,7 @@ export class ActivationsConsoleModel {
         nextAction: 'Run pd runtime diagnostics to check workspace .pd/state.db readability',
         reasonCode: 'activation_read_failed',
         enforcement,
+        ...controls,
       };
     } finally {
       try { conn.close(); } catch { /* best-effort */ }
