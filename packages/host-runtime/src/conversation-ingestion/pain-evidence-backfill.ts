@@ -40,6 +40,10 @@ import { SENTINEL_SESSION_IDS } from '@principles/core/runtime';
 import type { RecoveredTranscriptTurn } from './openclaw-transcript-reader.js';
 
 const BACKFILL_RUN_ID = 'pd-backfill';
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 const EXCERPT_CHARS = 500;
 
 export type PainSubmissionCorrelation =
@@ -85,6 +89,52 @@ export function correlatePainSubmission(trajectoryDbPath: string, painId: string
     };
   } catch {
     return { status: 'not_found' };
+  } finally {
+    try { db.close(); } catch { /* readonly close failure immaterial */ }
+  }
+}
+
+/**
+ * Exact user_turn row match by byte-identical text inside ONE session
+ * (production incident 2026-12-15). Used to join a host-transcript admission
+ * turn onto PD's own persisted user_turns row so the pain's target identity
+ * becomes `user-turn-row:<rowid>` — an exact identity, never a positional or
+ * recency guess. Zero matches and multiple matches are both a miss: a
+ * repeated identical message is genuinely ambiguous and must not be pinned.
+ */
+export type ExactUserTurnRowMatch =
+  | { readonly status: 'unique'; readonly rowId: number }
+  | { readonly status: 'none' }
+  | { readonly status: 'ambiguous'; readonly matches: number }
+  | { readonly status: 'db_unreadable'; readonly reason: string };
+
+export function matchExactUserTurnRow(
+  trajectoryDbPath: string,
+  sessionId: string,
+  text: string,
+): ExactUserTurnRowMatch {
+  let db: Database.Database;
+  try {
+    db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
+  } catch (err) {
+    return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
+  }
+  try {
+    // Rows are untrusted (rc-1/rc-4): validate the shape instead of asserting
+    // it — a row of unexpected shape is a read failure, never silent absence.
+    const rows: unknown[] = db.prepare(
+      `SELECT id FROM user_turns WHERE session_id = ? AND raw_text = ? ORDER BY id ASC LIMIT 3`,
+    ).all(sessionId, text);
+    if (!rows.every((row): row is { id: number } => isPlainRecord(row) && typeof row.id === 'number')) {
+      return { status: 'db_unreadable', reason: 'user_turns rows have an unexpected shape' };
+    }
+    if (rows.length === 0) return { status: 'none' };
+    if (rows.length > 1) return { status: 'ambiguous', matches: rows.length };
+    const [only] = rows;
+    if (only === undefined) return { status: 'none' };
+    return { status: 'unique', rowId: only.id };
+  } catch (err) {
+    return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   } finally {
     try { db.close(); } catch { /* readonly close failure immaterial */ }
   }

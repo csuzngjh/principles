@@ -87,6 +87,49 @@ export function isUserInteractionTrigger(trigger: string | undefined): boolean {
   return trigger === 'user' || trigger === 'api' || trigger === undefined;
 }
 
+/**
+ * Machine-generated pseudo-user turns (production incident 2026-12-15).
+ *
+ * OpenClaw delivers host-composed notices through the SAME user-role admission
+ * as Owner speech: `[System] …` delivery/plan notices, `Exec completed (…)`
+ * command-completion notifications and the gateway's continuation injection.
+ * They are not Owner speech — they can never be a correction — but before
+ * this filter they consumed the SAME hourly discovery budget as real Owner
+ * messages and could push genuine Owner corrections past the per-session
+ * budget into a silent skip.
+ *
+ * The predicate is deliberately exact-prefix only: a false negative (noise
+ * passes through) costs one cheap classification, while a false positive
+ * (real Owner speech filtered out) is the catastrophic direction this fix
+ * exists to prevent.
+ */
+const MACHINE_USER_TURN_PREFIXES = [
+  '[System] ',
+  '[Subagent Context] ',
+  'Exec completed (',
+  'Continue the current task from the existing transcript',
+] as const;
+
+export function isMachineGeneratedUserTurn(text: string): boolean {
+  return MACHINE_USER_TURN_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
+/** Detection output shape for a turn that is never scanned: no signal, no
+ * candidate, no LLM confirmation — while the user_turns row still persists
+ * normally (round machinery and target-turn correlation depend on it). */
+function zeroSignalOutput(detectedAt: string): SignalCollectorOutput {
+  return {
+    isSignal: false,
+    type: null,
+    strength: null,
+    matchedTerms: [],
+    matchedPrecision: null,
+    detectionSource: 'none',
+    needsLlmConfirmation: false,
+    evidence: { excerpt: '', detectedAt },
+  };
+}
+
 export function buildDefaultKeywordStore(): UnifiedKeywordStore {
   return buildSharedSeedKeywordStore();
 }
@@ -309,9 +352,14 @@ export class SignalCollectorHost {
     if (cachedRun?.userTurnRowid !== undefined) {
       return { status: 'user_turn_persisted', userTurnRowid: cachedRun.userTurnRowid };
     }
-    const output = cachedRun?.output ?? collectSync(
-      userMessage, sessionId, this.storeProvider(), this.config, new Date().toISOString(),
-    );
+    const output = cachedRun?.output ?? (isMachineGeneratedUserTurn(userMessage)
+      // Machine-composed pseudo-user turns are persisted but never scanned:
+      // they cannot be Owner corrections, and letting them hit Stage1/the
+      // discovery budget crowds out real Owner speech (incident 2026-12-15).
+      ? zeroSignalOutput(new Date().toISOString())
+      : collectSync(
+        userMessage, sessionId, this.storeProvider(), this.config, new Date().toISOString(),
+      ));
     const occurrenceId = cachedRun?.occurrenceId ?? this.resolveOccurrenceId(sessionId, userMessage, options);
     const runState: ProcessedSignalRun | undefined = cachedRun ?? (idempotencyKey
       ? { userMessageDigest, output, occurrenceId }
@@ -382,15 +430,9 @@ export class SignalCollectorHost {
     // user_turns interaction record above is unaffected.
     if (!cachedRun && output.needsLlmConfirmation && this.isAutoPainAuthorized()) {
       // 零命中(Stage1 没有任何候选词)只有「发现新纠正词」这一种价值,不是确认:
-      // 按小时配额放行,超出直接返回(计数可见,不静默)。歧义命中是确认调用,不受限。
+      // 按小时配额放行实时分类。歧义命中是确认调用,不受限。
       // 分类器不可用时本来就不会发生 LLM 调用,不消耗配额(降级语义保持原样)。
       const willCallLlm = this.llmClassifier !== null && this.config.enableLlmStage;
-      if (willCallLlm && output.matchedTerms.length === 0) {
-        if (!this.rateLimiter.tryConsumeDiscoveryBudget(sessionId)) {
-          this.countStage2DiscoverySkipped();
-          return persistence;
-        }
-      }
       const pending: PendingSignal = {
         output,
         sessionId,
@@ -409,6 +451,22 @@ export class SignalCollectorHost {
           options?.referencesAssistantTurnId,
         ),
       };
+      if (willCallLlm && output.matchedTerms.length === 0) {
+        if (!this.rateLimiter.tryConsumeDiscoveryBudget(sessionId)) {
+          this.countStage2DiscoverySkipped();
+          // Production incident 2026-12-15 / PR review P1-B: budget exhaustion
+          // used to DROP the message here — an Owner correction phrased in
+          // words the seed store has not learned yet died silently with nothing
+          // but a health counter. The hard rule is that Owner speech is never
+          // silently discarded: the candidate instead goes into the SAME
+          // durable batch-confirmation queue the LLM-outage paths already use,
+          // and the CorrectionObserver classifies it in a later cycle
+          // (bounded: 20/cycle, 5 attempts then abandoned — the budget now
+          // shapes realtime latency, never permanence).
+          this.queueUnconfirmedForBatch(pending, 'discovery_budget_exhausted', { allowKeywordless: true });
+          return persistence;
+        }
+      }
       // fire-and-forget,失败不影响用户消息处理 (spec §4.2)
       if (runState) runState.pendingSignal = pending;
       void this.detectAsyncAndRoute(pending);

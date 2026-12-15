@@ -3591,7 +3591,35 @@
       "stateEnabled": "已开启",
       "stateDisabled": "已暂停",
       "flowDegraded": "流转状态未知",
-      "flowDegradedBody": "本地证据库无法读取，部分流转指标未知。下面的零值不代表健康空状态。原因：{{reason}}"
+      "flowDegradedBody": "本地证据库无法读取，部分流转指标未知。下面的零值不代表健康空状态。原因：{{reason}}",
+      "stuckPains": {
+        "title": "{{count}} 条痛苦信号卡住未诊断",
+        "hint": "这些痛苦信号已被接收，但超过 30 分钟仍未进入诊断。这不是正常排队——请检查 worker 或 recovery 状态。",
+        "age": "已等待 {{minutes}} 分钟",
+        "state": {
+          "waiting_for_receipt": "正在确认问题对应哪句发言",
+          "waiting_for_target_evidence": "正在补齐证据",
+          "ready_for_diagnosis": "已准备好，等待诊断"
+        },
+        "reason": {
+          "target_turn_identity_unavailable": "还没定位到具体是哪句话",
+          "target_turn_recovered_from_host_transcript": "已从对话记录中找回"
+        }
+      },
+      "refusals": {
+        "title": "有 {{count}} 次痛苦提交被系统拒绝",
+        "hint": "这些提交没有进入系统。如果当时 AI 没有改对格式重新提交，对应的痛苦就从未被记录。",
+        "reason": {
+          "anchor_invalid": "提交缺少必要的关联信息",
+          "receipt_status_not_recoverable": "提交被退回，无法恢复"
+        }
+      },
+      "detection": {
+        "title": "识别健康度",
+        "queuePending": "{{count}} 条发言排队等待判断",
+        "abandoned": "近 7 天放弃 {{count}} 条",
+        "todayStats": "今天：判断 {{invocations}} 次 · 确认纠正 {{confirmed}} 次 · 因额度推迟 {{skipped}} 次"
+      }
     },
     "rulePolicy": {
       "title": "规则治理",
