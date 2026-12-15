@@ -135,20 +135,30 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
   const first = session === null
     ? orderedRemaining[0]
     : unhandledItems.find(item => item.id === resumableIdList[0]);
-  const source = useTodayOpening(first, result.approvals);
+  // Read only after the Owner asks to reopen. Stay with the exact parked
+  // record, even if a different item is now first in the evidence chain.
+  const [requested, setRequested] = useState<ReviewItem>();
+  const reopening = finishedToday && requested === deferredItems[0] ? requested : undefined;
+  const opening = first ?? reopening;
+  const source = useTodayOpening(opening, result.approvals);
   const readySource = source?.kind === 'ready' ? source : null;
   const partial = result.unavailable.length > 0;
   const elsewhere = !first && result.workbenchOnly;
   // Hand the same version to the existing decision reader. Without a
   // verified preview (including deferred items) read the exact approval
   // in the workbench instead of using an unversioned quick approval.
-  function openItem(item: ReviewItem): void {
-    if (item === first && readySource) {
+  const openItem = useCallback((item: ReviewItem) => {
+    if (item === opening && readySource) {
       navigate(readySource.target.to, { state: readySource.target.state });
     } else {
       navigate(reviewItemPath(item), { state: { todayReviewId: item.id } });
     }
-  }
+  }, [navigate, opening, readySource]);
+
+  // Reopening does not start a session, clear the recap or make a decision.
+  useEffect(() => {
+    if (reopening && source !== undefined) openItem(reopening);
+  }, [reopening, source, openItem]);
 
   function writeAndGo(ordered: readonly ReviewItem[]): void {
     const [item] = ordered;
@@ -161,13 +171,6 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
     if (session === null || !first || source === undefined) return;
     writeReviewSession({ ...session, lastSeenAt: new Date().toISOString() });
     openItem(first);
-  }
-
-  function reviewDeferred(): void {
-    // Looking again isn't a new session or a decision. Keep today's recap
-    // intact even if the Owner backs out or the reader fails to load.
-    const [item] = deferredItems;
-    if (item) openItem(item);
   }
 
   return (
@@ -206,10 +209,12 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
               {deferredItems.length > 0 && (
                 <Button
                   type="button"
-                  onClick={reviewDeferred}
+                  onClick={() => setRequested(deferredItems[0])}
+                  disabled={!!reopening}
+                  aria-busy={!!reopening}
                   className="min-h-11"
                 >
-                  {t('pages.today.finished.reviewDeferred', { count: deferredItems.length })}
+                  {reopening ? t('pages.today.reading') : t('pages.today.finished.reviewDeferred', { count: deferredItems.length })}
                 </Button>
               )}
               <Link to="/activation" className="text-body text-gov underline underline-offset-4">

@@ -169,6 +169,37 @@ test('a saved revision opens the exact reader before any decision', async ({ pag
   await expect(approve).toBeDisabled();
 });
 
+test('reopening a parked prompt restores the exact quote and review without deciding for the Owner', async ({ page, request }) => {
+  const { writes, guard } = await installRevision(page, request, { simulateApproval: true });
+  const incident = page.getByTestId('reflection-incident');
+  const adopt = page.getByTestId('approve-btn-' + principleId);
+  const recap = page.getByTestId('today-finished');
+  const reopen = recap.getByRole('button', { name: '回去看那 1 条' });
+  await page.goto('/#/focus');
+  await page.getByTestId('today-start').click();
+  await expect(incident).toContainText('没有问过我，不要直接改。');
+  await page.getByRole('button', { name: '今天先放放', exact: true }).click();
+  await expect(page.getByTestId('reflection-held')).toBeVisible();
+  await page.goBack();
+  await expect(recap).toContainText('先放着 1 条');
+  await reopen.press('Enter');
+  await expect(incident).toContainText('没有问过我，不要直接改。');
+  await expect(adopt).toBeDisabled();
+  await page.goBack();
+  await expect(recap).toContainText('先放着 1 条');
+  await reopen.click();
+  await expect(incident).toContainText('没有问过我，不要直接改。');
+  expect(writes).toEqual([]);
+  await page.getByRole('checkbox', { name: /我已核对/ }).check();
+  await adopt.click();
+  await expect(page.getByTestId('reflection-receipt')).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ expectedReview: guard, intentReviewed: true, reviewedArtifactId: guard.artifactId });
+  await page.goto('/#/focus');
+  await expect(recap).toContainText('批准 1 条');
+  await expect(recap).not.toContainText('先放着');
+});
+
 test('only Today carries deferral and decision counts into an unsourced approval', async ({ page, request }) => {
   const { writes, guard } = await installRevision(page, request, { simulateApproval: true });
   await page.route('**/api/evidence-chain*', route => route.fulfill({
