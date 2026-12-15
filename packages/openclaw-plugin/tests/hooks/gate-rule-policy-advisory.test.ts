@@ -151,12 +151,11 @@ async function runGate(harness: Harness, toolCallId: string): Promise<PluginHook
   return typeof out === 'object' && out !== null ? out : undefined;
 }
 
-function ledgerRows(workspaceDir: string): { conclusion: string; advisoryDelivered: boolean }[] {
+function ledgerRows(workspaceDir: string) {
   const connection = new SqliteConnection(workspaceDir);
   try {
     return new SqliteDecisionLedgerStore(connection)
-      .listDecisionsForSession(workspaceDir, SESSION, 100)
-      .map((row) => ({ conclusion: row.conclusion, advisoryDelivered: row.advisoryDelivered }));
+      .listDecisionsForSession(workspaceDir, SESSION, 100);
   } finally {
     connection.close();
   }
@@ -197,13 +196,16 @@ describe('OpenClaw has no advisory reminder channel (audit P0 #6, Owner decision
     expect(ledgerRows(workspaceDir).some((row) => row.advisoryDelivered)).toBe(false);
   });
 
-  it('judges nothing when the session has written nothing yet: no decisions, no degradation noise', async () => {
+  it('records the untriggered opportunity without delivery or degradation noise', async () => {
     const workspaceDir = await workspaceWithRule('rule-oc-quiet', LIVE);
     const harness = register(workspaceDir);
 
     await runGate(harness, 'call-quiet');
 
-    expect(ledgerRows(workspaceDir)).toEqual([]);
+    expect(ledgerRows(workspaceDir)).toMatchObject([{
+      exprResult: 'false', conclusion: 'observe', advisoryDelivered: false,
+      trace: { notes: expect.arrayContaining(['policy_conclusion:not_triggered']) },
+    }]);
     expect(harness.warnings.join('\n')).not.toContain('advisory_channel_unavailable');
   });
 

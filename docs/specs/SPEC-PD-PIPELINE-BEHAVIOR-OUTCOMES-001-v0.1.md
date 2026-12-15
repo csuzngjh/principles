@@ -322,9 +322,11 @@
 
 | 宿主 | 采集和 Prompt | Shadow | 工具提醒 | 拒绝、豁免 | 回合结束 | 真实效果 | 停用恢复 |
 |---|---|---|---|---|---|---|---|
-| Codex | 原生未测 | 门已测 | 可提交上下文，实际阅读未知 | 门已测 | 未测 | 待授权 | 门已测 |
-| OpenClaw | 原生未测 | 原生未测 | 无模型可见通道时降为 observe | 原生未测 | 模拟宿主回执已测 | 待授权 | 原生未测 |
-| WorkBuddy | 原生未测 | 原生未测 | 无模型可见通道时降为 observe | 原生未测 | 未测 | 待授权 | 原生未测 |
+| Codex | 原生未测 | 门已测 | 适配器已测 additionalContext，实际阅读未知 | 门已测 | 未测 | 待授权 | 门已测 |
+| OpenClaw | 原生未测 | 原生未测 | 适配器已测降为 observe，无送达 | 已测拒绝文本，原生豁免未测 | 模拟宿主回执已测 | 待授权 | 原生未测 |
+| WorkBuddy | 原生未测 | 原生未测 | 适配器已测降为 observe，无送达 | 已测拒绝文本，原生豁免未测 | 未测 | 待授权 | 原生未测 |
+
+适配器证据见 `pd-hook-rule-policy-advisory.test.ts`、`pd-hook-rule-policy-block-verbatim.test.ts`、`gate-rule-policy-advisory.test.ts` 和 `pipeline-spine-rule-policy-receipt-canary.e2e.test.ts`。同一 observe 结论可以来自已触发但无法提醒，也可以来自明确未触发。仅后者有 false 和 not_triggered 标记，可作为中性样本。
 
 试点前需 Owner 指定一个已安装宿主、适用原则、档位、隔离项目、观察范围与期限。按 §4.3 保留版本和内容摘要。先证明没有副作用的对照成功，再证明原生受阻、替代动作及独立产物，最后确认获准停用后无残留。原生未交付就停止在该层，不得进入效果证明。若发生误拦，按 §5.2 暂停或隔离并复核。
 
