@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { computeIngestionFlowStatus } from '../src/server/routes/ingestion-flow-status.js';
+import { recordPainSubmissionRefusal } from '@principles/host-runtime';
 
 const tempDirs: string[] = [];
 
@@ -213,5 +214,101 @@ describe('computeIngestionFlowStatus (R3)', () => {
     expect(result.stuckPains).toEqual([]);
     expect(result.degraded).toBe(true);
     expect(result.degradationReason).toContain('state_db_unreadable');
+  });
+  it('surfaces refused pain submissions from the durable witness (PRI-1347)', () => {
+    const workspaceDir = createWorkspace();
+    recordPainSubmissionRefusal(workspaceDir, {
+      refusedAt: '2026-12-03T10:00:00.000Z',
+      reasonCode: 'receipt_status_not_recoverable',
+      refusalCode: 'anchor_invalid',
+      sessionId: 's1',
+      painId: 'pain-x',
+    });
+    recordPainSubmissionRefusal(workspaceDir, {
+      refusedAt: '2026-12-03T11:00:00.000Z',
+      reasonCode: 'receipt_envelope_unparseable',
+      sessionId: 's1',
+    });
+    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
+    expect(result.submissionRefusals).not.toBeNull();
+    expect(result.submissionRefusals?.total).toBe(2);
+    expect(result.submissionRefusals?.recent[0]).toMatchObject({
+      reasonCode: 'receipt_envelope_unparseable',
+      refusalCode: null,
+    });
+    expect(result.submissionRefusals?.recent[1]).toMatchObject({
+      refusalCode: 'anchor_invalid',
+      painId: 'pain-x',
+    });
+  });
+
+  it('an unreadable refusal witness degrades to null — never silently zero', () => {
+    const workspaceDir = createWorkspace();
+    // a DIRECTORY at the witness path makes readFileSync fail → unreadable
+    fs.mkdirSync(path.join(workspaceDir, '.state', 'pain-submission-refusals.jsonl'), { recursive: true });
+    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
+    expect(result.submissionRefusals).toBeNull();
+  });
+
+  it('no refusal witness file means a truthful zero, not null', () => {
+    const workspaceDir = createWorkspace();
+    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
+    expect(result.submissionRefusals).toEqual({ total: 0, recent: [] });
+  });
+
+  it('surfaces signal queue depth and 7-day abandoned count with the consumer-exact filter', () => {
+    const workspaceDir = createWorkspace();
+    const dbPath = resolveTrajectoryDbPath(workspaceDir);
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    const db = new Database(dbPath);
+    try {
+      applyTrajectorySchemaBase(db);
+      const recent = '2026-12-02T10:00:00.000Z';
+      const stale = '2026-11-20T10:00:00.000Z';
+      const insert = db.prepare(`INSERT INTO signal_confirmations
+        (id, session_id, user_turn_rowid, occurrence_id, excerpt, terms_json, suggested_type, status, attempts, created_at, resolved_at, resolution)
+        VALUES (?, 's1', ?, 'o', 'x', '[]', 'correction', ?, 0, ?, ?, ?)`);
+      // 2 actionable pending
+      insert.run('q1', 1, 'pending', recent, null, null);
+      insert.run('q2', 2, 'pending', recent, null, null);
+      // 1 pending but already routed to the inbox — the observer would not pull it
+      insert.run('q3', 3, 'pending', recent, null, 'inbox_approved');
+      // abandoned: 1 recent, 1 stale
+      insert.run('q4', 4, 'abandoned', recent, recent, null);
+      insert.run('q5', 5, 'abandoned', stale, stale, null);
+    } finally {
+      db.close();
+    }
+    const result = computeIngestionFlowStatus(workspaceDir, new Date('2026-12-03T12:00:00.000Z'));
+    expect(result.signalQueuePending).toBe(2);
+    expect(result.signalQueueAbandonedLast7d).toBe(1);
+  });
+
+  it('surfaces signal health counters, and null when the health file is absent', () => {
+    const withHealth = createWorkspace();
+    fs.mkdirSync(path.join(withHealth, '.state'), { recursive: true });
+    fs.writeFileSync(
+      path.join(withHealth, '.state', 'signal-health.json'),
+      JSON.stringify({
+        day: '2026-12-03',
+        updatedAt: '2026-12-03T11:00:00.000Z',
+        stage1Strong: 0,
+        stage2Confirmed: 3,
+        stage2Queued: 1,
+        stage2Dropped: 0,
+        stage2Invocations: 7,
+        stage2BatchSkipped: 0,
+        stage2DiscoverySkipped: 2,
+        pendingCount: 0,
+        observerConsecutiveFailures: 0,
+      }),
+      'utf8',
+    );
+    const result = computeIngestionFlowStatus(withHealth, new Date('2026-12-03T12:00:00.000Z'));
+    expect(result.signalHealth).toEqual({ stage2Invocations: 7, stage2Confirmed: 3, stage2DiscoverySkipped: 2 });
+
+    const withoutHealth = createWorkspace();
+    const empty = computeIngestionFlowStatus(withoutHealth, new Date('2026-12-03T12:00:00.000Z'));
+    expect(empty.signalHealth).toBeNull();
   });
 });

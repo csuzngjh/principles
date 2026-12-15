@@ -2353,6 +2353,24 @@ export interface StuckPainItemData {
   readonly recoveryReasonCode: string | null;
 }
 
+export interface SubmissionRefusalItemData {
+  readonly refusedAt: string;
+  readonly reasonCode: string;
+  readonly refusalCode: string | null;
+  readonly painId: string | null;
+}
+
+export interface SubmissionRefusalsData {
+  readonly total: number;
+  readonly recent: SubmissionRefusalItemData[];
+}
+
+export interface SignalHealthData {
+  readonly stage2Invocations: number;
+  readonly stage2Confirmed: number;
+  readonly stage2DiscoverySkipped: number;
+}
+
 export interface IngestionFlowStatusData {
   readonly generatedAt: string;
   readonly trajectoryDbPresent: boolean;
@@ -2363,6 +2381,10 @@ export interface IngestionFlowStatusData {
   readonly counts: IngestionFlowCountsData;
   readonly perception: PainPerceptionData;
   readonly stuckPains: StuckPainItemData[];
+  readonly submissionRefusals: SubmissionRefusalsData | null;
+  readonly signalHealth: SignalHealthData | null;
+  readonly signalQueuePending: number | null;
+  readonly signalQueueAbandonedLast7d: number | null;
 }
 
 export interface PainInboxItemData {
@@ -2509,6 +2531,45 @@ function parseStuckPains(raw: unknown): StuckPainItemData[] {
   return items;
 }
 
+function parseSubmissionRefusals(raw: unknown): SubmissionRefusalsData | null {
+  // null in → null out: an unreadable witness must stay distinguishable from
+  // "nothing was ever refused" (the honest-degradation contract of the route).
+  if (!isPlainRecord(raw)) return null;
+  if (typeof raw.total !== 'number' || !Array.isArray(raw.recent)) return null;
+  const recent: SubmissionRefusalItemData[] = [];
+  for (const entry of raw.recent) {
+    if (!isPlainRecord(entry)) continue;
+    if (typeof entry.refusedAt !== 'string' || typeof entry.reasonCode !== 'string') continue;
+    recent.push({
+      refusedAt: entry.refusedAt,
+      reasonCode: entry.reasonCode,
+      refusalCode: typeof entry.refusalCode === 'string' ? entry.refusalCode : null,
+      painId: typeof entry.painId === 'string' ? entry.painId : null,
+    });
+  }
+  return { total: raw.total, recent };
+}
+
+function parseSignalHealth(raw: unknown): SignalHealthData | null {
+  if (!isPlainRecord(raw)) return null;
+  if (
+    typeof raw.stage2Invocations !== 'number' ||
+    typeof raw.stage2Confirmed !== 'number' ||
+    typeof raw.stage2DiscoverySkipped !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    stage2Invocations: raw.stage2Invocations,
+    stage2Confirmed: raw.stage2Confirmed,
+    stage2DiscoverySkipped: raw.stage2DiscoverySkipped,
+  };
+}
+
+function parseNullableCount(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+}
+
 function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null {
   if (!isPlainRecord(raw)) return null;
   if (
@@ -2566,6 +2627,10 @@ function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null 
     },
     perception,
     stuckPains: parseStuckPains(raw.stuckPains),
+    submissionRefusals: parseSubmissionRefusals(raw.submissionRefusals),
+    signalHealth: parseSignalHealth(raw.signalHealth),
+    signalQueuePending: parseNullableCount(raw.signalQueuePending),
+    signalQueueAbandonedLast7d: parseNullableCount(raw.signalQueueAbandonedLast7d),
   };
 }
 

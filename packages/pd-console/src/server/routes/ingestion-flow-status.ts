@@ -21,10 +21,11 @@
  */
 
 import fs from 'node:fs';
+import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import Database from 'better-sqlite3';
 import { resolveTrajectoryDbPath, resolveStateDbPath } from '@principles/core/runtime/storage-paths';
-import { listPainInboxItems } from '@principles/host-runtime';
+import { listPainInboxItems, readPainSubmissionRefusals, readSignalHealth } from '@principles/host-runtime';
 import { buildPainPerceptionView, type PainPerceptionView } from './config.js';
 import { sendMethodNotAllowed, sendSuccess } from '../utils/response.js';
 
@@ -60,6 +61,40 @@ export interface IngestionFlowStatusView {
   readonly counts: IngestionFlowCounts;
   readonly perception: PainPerceptionView;
   readonly stuckPains: readonly StuckPainItem[];
+  /**
+   * Refused-submission witness (PRI-1347): a `pd_submit_pain` call the
+   * validation boundary refused created no task and no pain event — without
+   * this surface the only trace was a stderr line, and an agent that fails
+   * to retry means the Owner's pain silently never existed. `null` when the
+   * witness file itself is unreadable (the degradation must be distinguishable
+   * from "nothing was ever refused").
+   */
+  readonly submissionRefusals: {
+    readonly total: number;
+    readonly recent: readonly SubmissionRefusalItem[];
+  } | null;
+  /**
+   * Signal-detection health (PRI-1347): the owner-visible answer to "is the
+   * system still hearing me". `signalHealth` is null when the health file is
+   * absent or unreadable; queue counts are null when the trajectory store is
+   * unreadable — never silently zero.
+   */
+  readonly signalHealth: {
+    readonly stage2Invocations: number;
+    readonly stage2Confirmed: number;
+    readonly stage2DiscoverySkipped: number;
+  } | null;
+  readonly signalQueuePending: number | null;
+  readonly signalQueueAbandonedLast7d: number | null;
+}
+
+/** One refused-submission witness record on the Owner surface. Metadata-only
+ * by construction at the write point — no pain body ever rides this read. */
+export interface SubmissionRefusalItem {
+  readonly refusedAt: string;
+  readonly reasonCode: string;
+  readonly refusalCode: string | null;
+  readonly painId: string | null;
 }
 
 /**
@@ -193,6 +228,8 @@ export function computeIngestionFlowStatus(
   let acknowledgedLast7d = 0;
   let sourceRevokedLast7d = 0;
   let painEventsLast7d = 0;
+  let signalQueuePending: number | null = null;
+  let signalQueueAbandonedLast7d: number | null = null;
   let trajectoryDbReadable = false;
   let degradationReason: string | undefined = inboxReadError;
 
@@ -311,6 +348,31 @@ export function computeIngestionFlowStatus(
           [sinceIso],
         );
       }
+
+      // PRI-1347 signal-detection health: the confirmation queue is the
+      // durable buffer that replaced silent drops. Its depth answers "is
+      // Owner speech waiting unheard", its abandoned tail answers "did the
+      // system give up on anything" — the two numbers behind the hard rule.
+      // Same exclusion filter as the consumer (listPendingSignalConfirmations)
+      // so the count never disagrees with what the observer would actually pull.
+      if (tableExists(db, 'signal_confirmations')) {
+        signalQueuePending = readCount(
+          db,
+          `SELECT COUNT(*) AS n
+           FROM signal_confirmations
+           WHERE status = 'pending'
+             AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))`,
+          [],
+        );
+        signalQueueAbandonedLast7d = readCount(
+          db,
+          `SELECT COUNT(*) AS n
+           FROM signal_confirmations
+           WHERE status = 'abandoned'
+             AND COALESCE(resolved_at, created_at) >= ?`,
+          [sinceIso],
+        );
+      }
     } catch {
       trajectoryDbReadable = false;
       degradationReason = 'trajectory_db_unreadable';
@@ -326,6 +388,10 @@ export function computeIngestionFlowStatus(
   }
 
   const stuckPainRead = readStuckPains(workspaceDir, now);
+  // PRI-1347: refusal witness + signal health reads are independent small
+  // files — a failure degrades their own field to null, never the response.
+  const refusalRead = readPainSubmissionRefusals(workspaceDir);
+  const health = readSignalHealth(join(workspaceDir, '.state'));
   return {
     generatedAt,
     trajectoryDbPresent,
@@ -358,6 +424,26 @@ export function computeIngestionFlowStatus(
     },
     perception,
     stuckPains: stuckPainRead.status === 'ok' ? stuckPainRead.items : [],
+    submissionRefusals: refusalRead.status === 'ok'
+      ? {
+        total: refusalRead.total,
+        recent: refusalRead.recent.map((record) => ({
+          refusedAt: record.refusedAt,
+          reasonCode: record.reasonCode,
+          refusalCode: record.refusalCode ?? null,
+          painId: record.painId ?? null,
+        })),
+      }
+      : null,
+    signalHealth: health !== null
+      ? {
+        stage2Invocations: health.stage2Invocations,
+        stage2Confirmed: health.stage2Confirmed,
+        stage2DiscoverySkipped: health.stage2DiscoverySkipped,
+      }
+      : null,
+    signalQueuePending,
+    signalQueueAbandonedLast7d,
   };
 }
 

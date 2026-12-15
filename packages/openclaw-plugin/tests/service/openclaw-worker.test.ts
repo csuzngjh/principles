@@ -22,6 +22,9 @@ import {
   computeOpenClawWorkerReadiness,
   openclawWorkerCycleDriver,
   painNeedsRecoveryAttempt,
+  patrolRecoveryEligibility,
+  RECOVERY_ATTEMPT_MIN_INTERVAL_MS,
+  RECOVERY_TERMINAL_RETRY_COOLDOWN_MS,
   readOpenClawWorkerLiveness,
   runOpenClawWorkspaceWorkerCycle,
 } from '../../src/openclaw-worker.js';
@@ -116,6 +119,48 @@ describe('painNeedsRecoveryAttempt — the 2026-12-15 wedge guard', () => {
     expect(painNeedsRecoveryAttempt('incomplete_empty_skeletons', false)).toBe(true);
     expect(painNeedsRecoveryAttempt('incomplete_unbound_but_correlatable', true)).toBe(true);
     expect(painNeedsRecoveryAttempt('unrecoverable_no_correlation', false)).toBe(true);
+  });
+});
+
+describe('patrolRecoveryEligibility — retry scheduling (PRI-1347)', () => {
+  const NOW = Date.parse('2026-12-15T12:00:00Z');
+  const iso = (ms: number): string => new Date(ms).toISOString();
+
+  it('a pain with no prior record is immediately eligible', () => {
+    expect(patrolRecoveryEligibility(undefined, NOW)).toEqual({ eligible: true, cooldownRetry: false });
+  });
+
+  it('permanent terminal verdicts are never retried', () => {
+    for (const reason of ['unrecoverable_no_correlation', 'binding_anchor_not_found', 'binding_conflict', 'session_not_in_host_transcript']) {
+      expect(patrolRecoveryEligibility({ attempts: 1, lastAttemptAt: iso(NOW - 7 * 24 * 3600_000), terminalReason: reason }, NOW))
+        .toEqual({ eligible: false, reason: 'terminal_permanent' });
+    }
+  });
+
+  it('budget-exhausted terminal waits for the cooldown, then re-examines exactly once', () => {
+    const exhausted = { attempts: 3, lastAttemptAt: iso(NOW - 2 * 3600_000), terminalReason: 'recovery_budget_exhausted' };
+    expect(patrolRecoveryEligibility(exhausted, NOW))
+      .toEqual({ eligible: false, reason: 'terminal_cooldown_wait' });
+    const cooledDown = { ...exhausted, lastAttemptAt: iso(NOW - RECOVERY_TERMINAL_RETRY_COOLDOWN_MS - 1000) };
+    expect(patrolRecoveryEligibility(cooledDown, NOW))
+      .toEqual({ eligible: true, cooldownRetry: true });
+  });
+
+  it('non-terminal attempts are spaced so transient gaps can close', () => {
+    // the incident failure mode: 3 attempts inside 4 minutes convicted a
+    // transient gap as permanent death. A retry inside the spacing window
+    // waits; after it, the attempt proceeds.
+    const recent = { attempts: 1, lastAttemptAt: iso(NOW - 5 * 60_000) };
+    expect(patrolRecoveryEligibility(recent, NOW))
+      .toEqual({ eligible: false, reason: 'attempt_spacing_wait' });
+    const spaced = { attempts: 1, lastAttemptAt: iso(NOW - RECOVERY_ATTEMPT_MIN_INTERVAL_MS - 1000) };
+    expect(patrolRecoveryEligibility(spaced, NOW))
+      .toEqual({ eligible: true, cooldownRetry: false });
+  });
+
+  it('an unparseable timestamp never wedges scheduling (treated as long ago)', () => {
+    expect(patrolRecoveryEligibility({ attempts: 1, lastAttemptAt: 'not-a-date' }, NOW))
+      .toEqual({ eligible: true, cooldownRetry: false });
   });
 });
 
