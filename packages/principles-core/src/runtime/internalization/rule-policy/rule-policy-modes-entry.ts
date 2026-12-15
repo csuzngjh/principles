@@ -33,8 +33,6 @@ export { STRICTNESS_TRIGGER_BUDGETS } from '../artificer-policy-generation.js';
 export type { PolicyMetrics, ShouldRefineResult } from './policy-metrics.js';
 
 export {
-  CHALLENGER_TRIAL_WINDOW_MS,
-  CHALLENGER_TRIAL_APPLICABLE_BUDGET,
   compareChallengerDecisions,
   describePolicyChallengerRuleDiff,
   evaluateChallengerTrial,

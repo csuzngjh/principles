@@ -10,7 +10,7 @@
  */
 import Database from 'better-sqlite3';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
-import { isSensitiveSystemPath } from '@principles/core/runtime/internalization/rule-host-input-builder';
+import { buildRuleHostAction, isSensitiveSystemPath } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import { assessRulePolicyProductionRoute } from './rule-policy-production-route.js';
 import {
   effectiveExemptPrefixes,
@@ -166,6 +166,8 @@ interface ReplayCallContext {
   readonly toolSemantics: ToolSemanticRegistry;
   readonly platform: string;
   readonly neededFactIds?: ReadonlySet<FactId>;
+  /** True for single-row source case reconstruction (e.g. golden communication rows). */
+  readonly allowNonAdmittedRoute?: boolean;
 }
 
 function replayCall(context: ReplayCallContext): ReplayTimelineCall | string {
@@ -181,8 +183,15 @@ function replayCall(context: ReplayCallContext): ReplayTimelineCall | string {
     hostKind,
     platform,
   });
-  if (!route.admitted) return route.reason;
-  const { canonicalKind, action } = route;
+  if (!route.admitted && context.allowNonAdmittedRoute !== true) return route.reason;
+  const { canonicalKind } = route;
+  const action = route.admitted
+    ? route.action
+    : buildRuleHostAction(row.toolName, params, row.projectDir, {
+        canonicalKind,
+        writePayloadFormat: toolSemantics.resolveWritePayloadFormat(row.toolName),
+        platform,
+      });
   const inputTargetPaths = action.targetPaths ?? normalizedPathTargetKeys(action.normalizedPath, action.targetEvidence, platform);
   const targetPaths = canonicalKind === 'write' ? canonicalPolicyTargetPaths(inputTargetPaths, row.projectDir, platform) : inputTargetPaths;
   const input = {
@@ -317,7 +326,7 @@ export function reconstructPolicySourceCaseFromRows(args: {
   readonly rows: readonly PolicyReplayTrajectoryRow[];
   readonly toolCallId: number;
   readonly policy: RulePolicyV2;
-  readonly options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string; readonly neededFactIds?: ReadonlySet<FactId> };
+  readonly options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string; readonly neededFactIds?: ReadonlySet<FactId>; readonly allowNonAdmittedRoute?: boolean };
 }): ReturnType<typeof reconstructSourcePolicyTestCase> | null {
   const { rows, toolCallId, policy, options } = args;
   const row = rows.find((candidate) => candidate.id === toolCallId);
@@ -325,7 +334,7 @@ export function reconstructPolicySourceCaseFromRows(args: {
   const sessionRows = rows.filter((candidate) => candidate.sessionId === row.sessionId && candidate.projectDir === row.projectDir && candidate.hostKind === row.hostKind);
   const ordered = [...sessionRows].sort((left, right) => left.createdAt === right.createdAt ? left.id - right.id : left.createdAt.localeCompare(right.createdAt));
   const sequence = ordered.findIndex((candidate) => candidate.id === row.id) + 1;
-  const call = replayCall({ rows: ordered, row, sequence, policy, toolSemantics: options.toolSemantics, platform: options.platform ?? process.platform, ...(options.neededFactIds === undefined ? {} : { neededFactIds: options.neededFactIds }) });
+  const call = replayCall({ rows: ordered, row, sequence, policy, toolSemantics: options.toolSemantics, platform: options.platform ?? process.platform, ...(options.allowNonAdmittedRoute === true ? { allowNonAdmittedRoute: true } : {}), ...(options.neededFactIds === undefined ? {} : { neededFactIds: options.neededFactIds }) });
   if (typeof call === 'string') return null;
   return reconstructSourcePolicyTestCase({
     id: `source-${toolCallId}`,

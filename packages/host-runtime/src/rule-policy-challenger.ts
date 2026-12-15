@@ -15,8 +15,6 @@ import {
 } from '@principles/core/runtime';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import {
-  CHALLENGER_TRIAL_WINDOW_MS,
-  CHALLENGER_TRIAL_APPLICABLE_BUDGET,
   compareChallengerDecisions,
   describePolicyChallengerRuleDiff,
   evaluateChallengerTrial,
@@ -114,15 +112,18 @@ function readActiveChallengers(connection: SqliteConnection): readonly { activat
 /** Same bounded cohort for readiness and display. Trial end is exclusive, now inclusive. */
 function trialRows(ledger: SqliteDecisionLedgerStore, policy: ActivePolicy, { activatedAt, now }: { activatedAt: string; now: string }) {
   const since = new Date(activatedAt);
-  const end = since.getTime() + CHALLENGER_TRIAL_WINDOW_MS;
+  const bounds = evaluateChallengerTrial({ activatedAt: since.toISOString(), now: since.toISOString(), applicableJudgments: 0 });
+  if (bounds.complete) throw new Error('challenger_trial_bounds_invalid');
+  const end = since.getTime() + bounds.remainingMs;
+  const budget = bounds.remainingJudgments;
   const cutoff = Date.parse(now);
   if (!Number.isFinite(cutoff)) throw new Error('challenger_clock_invalid');
   const rows = ledger.listDecisionsForRuleLineageInWindow(policy.ruleLineageId, since)
     .filter(row => Date.parse(row.decidedAt) < end && Date.parse(row.decidedAt) <= cutoff)
     .reverse();
   const candidate = rows.filter(row => row.mode === 'challenger' && row.activationId === policy.activationId
-    && row.artifactId === policy.artifactId && row.ruleId === policy.ruleId).slice(0, CHALLENGER_TRIAL_APPLICABLE_BUDGET);
-  const last = candidate.length === CHALLENGER_TRIAL_APPLICABLE_BUDGET ? candidate.at(-1)?.decidedAt : undefined;
+    && row.artifactId === policy.artifactId && row.ruleId === policy.ruleId).slice(0, budget);
+  const last = candidate.length === budget ? candidate.at(-1)?.decidedAt : undefined;
   return { candidate, live: rows.filter(row => row.mode === 'live' && (last === undefined || row.decidedAt <= last)) };
 }
 

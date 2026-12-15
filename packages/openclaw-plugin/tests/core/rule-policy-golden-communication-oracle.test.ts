@@ -144,6 +144,7 @@ function reconstruct(policy: RulePolicyV2, toolCallId: number) {
       toolSemantics: OPENCLAW_TOOL_SEMANTICS,
       platform: 'win32',
       neededFactIds: new Set<FactId>(['action.kind', 'action.tool']),
+      allowNonAdmittedRoute: true,
     },
   });
   expect(reconstructed, `row ${toolCallId} must reconstruct`).not.toBeNull();
