@@ -50,7 +50,7 @@ function makeView(host: 'codex' | 'workbuddy', overrides: Partial<AdaptiveActiva
     codex: { enabled: false, serviceConfigured: true, saved: false, timing: 'sync' },
     service: {
       presetId: 'decisions-openrouter-respan',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
+      endpoint: 'https://openrouter.ai/api/v1/systemone',
       model: 'respan/span-01-lite:free',
       provider: 'Respan',
       responseModels: [],

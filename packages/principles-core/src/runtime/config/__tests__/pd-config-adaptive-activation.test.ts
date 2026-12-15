@@ -39,7 +39,7 @@ describe('adaptiveActivation — dedicated Adaptive decision endpoint', () => {
   it('carries a valid section through validation into the effective config', () => {
     const validated = validatePdConfig(raw({
       adaptiveActivation: {
-        endpoint: 'https://openrouter.ai/api/alpha/decisions',
+        endpoint: 'https://openrouter.ai/api/v1/systemone',
         model: 'respan/span-01-lite:free',
         apiKeyEnv: 'OPENROUTER_API_KEY',
         provider: 'Respan',
@@ -50,7 +50,7 @@ describe('adaptiveActivation — dedicated Adaptive decision endpoint', () => {
     expect(validated.ok).toBe(true);
     if (!validated.ok) return;
     expect(computeEffectivePdConfig(validated.value).config.adaptiveActivation).toEqual({
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
+      endpoint: 'https://openrouter.ai/api/v1/systemone',
       model: 'respan/span-01-lite:free',
       apiKeyEnv: 'OPENROUTER_API_KEY',
       provider: 'Respan',
@@ -248,5 +248,134 @@ describe('adaptiveActivation.sendPrincipleContext - Principle Context egress con
     expect(validated.ok).toBe(true);
     if (validated.ok) return;
     expect(validated.errors).toHaveLength(0);
+  });
+});
+
+describe('adaptiveActivation.catalogProvider — pi-ai catalog borrowing mode', () => {
+  it('carries a catalog hit through validation with the catalog default credential env', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 'openrouter',
+        model: 'respan/span-01-lite:free',
+      },
+    }));
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(computeEffectivePdConfig(validated.value).config.adaptiveActivation).toEqual({
+      catalogProvider: 'openrouter',
+      model: 'respan/span-01-lite:free',
+      // Omitted apiKeyEnv resolves to the pi-ai catalog default for openrouter.
+      apiKeyEnv: 'OPENROUTER_API_KEY',
+    });
+  });
+
+  it('prefers an explicit apiKeyEnv over the catalog default', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 'openrouter',
+        model: 'respan/span-01-lite:free',
+        apiKeyEnv: 'MY_DECISION_KEY',
+      },
+    }));
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(computeEffectivePdConfig(validated.value).config.adaptiveActivation?.apiKeyEnv).toBe('MY_DECISION_KEY');
+  });
+
+  it('keeps catalogProvider orthogonal to provider (both can coexist)', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 'openrouter',
+        model: 'respan/span-01-lite:free',
+        provider: 'Respan',
+        responseModels: ['respan/span-01-lite:free'],
+      },
+    }));
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    const section = computeEffectivePdConfig(validated.value).config.adaptiveActivation;
+    expect(section?.catalogProvider).toBe('openrouter');
+    expect(section?.provider).toBe('Respan');
+  });
+
+  it('rejects a catalog miss loudly instead of passing silently', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 'openrouter',
+        model: 'does/not-exist:free',
+      },
+    }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.errors.some((error) => error.path === 'adaptiveActivation.catalogProvider')).toBe(true);
+  });
+
+  it('rejects endpoint + catalogProvider as a conflict (one source per mode)', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 'openrouter',
+        model: 'respan/span-01-lite:free',
+        endpoint: 'https://decisions.example.test/v1/score',
+      },
+    }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.errors.some((error) => error.path === 'adaptiveActivation.endpoint')).toBe(true);
+  });
+
+  it('rejects a non-string catalogProvider and still fails the legacy requirements', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 1,
+        model: 'respan/span-01-lite:free',
+      },
+    }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.errors.some((error) => error.path === 'adaptiveActivation.catalogProvider')).toBe(true);
+    // catalogProvider invalid ⇒ legacy mode ⇒ endpoint is required too.
+    expect(validated.errors.some((error) => error.path === 'adaptiveActivation.endpoint')).toBe(true);
+  });
+
+  it('requires model even in catalog mode', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 'openrouter',
+      },
+    }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.errors.some((error) => error.path === 'adaptiveActivation.model')).toBe(true);
+  });
+
+  it('legacy mode is unchanged: no catalogProvider, endpoint still required', () => {
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        model: 'respan/span-01-lite:free',
+        apiKeyEnv: 'DECISION_KEY',
+      },
+    }));
+    expect(validated.ok).toBe(false);
+    if (validated.ok) return;
+    expect(validated.errors.some((error) => error.path === 'adaptiveActivation.endpoint')).toBe(true);
+  });
+
+  it('the closed whitelist accepts catalogProvider (no unknown-key rejection)', () => {
+    // If `catalogProvider` were missing from ADAPTIVE_ACTIVATION_KEYS, the
+    // closed whitelist would reject the section here — the carried section
+    // below is the proof it did not.
+    const validated = validatePdConfig(raw({
+      adaptiveActivation: {
+        catalogProvider: 'openrouter',
+        model: 'respan/span-01-lite:free',
+      },
+    }));
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    expect(computeEffectivePdConfig(validated.value).config.adaptiveActivation).toEqual({
+      catalogProvider: 'openrouter',
+      model: 'respan/span-01-lite:free',
+      apiKeyEnv: 'OPENROUTER_API_KEY',
+    });
   });
 });

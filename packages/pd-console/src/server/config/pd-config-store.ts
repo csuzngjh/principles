@@ -27,6 +27,7 @@ import {
   INTERNAL_AGENT_NAMES,
   VALID_PROFILE_TYPES,
   VALID_PI_AI_OUTPUT_PATH_STRATEGIES,
+  pdProviderCatalog,
 } from '@principles/core/runtime';
 import type {
   EffectivePdConfig,
@@ -1136,7 +1137,7 @@ export function isAdaptiveActivationHost(value: unknown): value is AdaptiveActiv
 export const ADAPTIVE_ACTIVATION_SERVICE_PRESET = {
   id: 'decisions-openrouter-respan',
   label: 'Decisions (OpenRouter / Respan)',
-  endpoint: 'https://openrouter.ai/api/alpha/decisions',
+  endpoint: 'https://openrouter.ai/api/v1/systemone',
   model: 'respan/span-01-lite:free',
   provider: 'Respan',
   apiKeyEnv: 'OPENROUTER_API_KEY',
@@ -1164,10 +1165,28 @@ export type AdaptiveActivationUpdateResult =
   | AdaptiveActivationUpdateResultOk
   | AdaptiveActivationUpdateResultErr;
 
-function isConfiguredSection(section: { endpoint?: string; model?: string; apiKeyEnv?: string } | undefined): boolean {
-  return section !== undefined
-    && typeof section.endpoint === 'string' && section.endpoint.length > 0
-    && typeof section.model === 'string' && section.model.length > 0
+function isConfiguredSection(
+  section:
+    | { endpoint?: string; model?: string; apiKeyEnv?: string; catalogProvider?: string }
+    | undefined,
+): boolean {
+  if (section === undefined) return false;
+  const modelOk = typeof section.model === 'string' && section.model.length > 0;
+  if (!modelOk) return false;
+  // Catalog mode: catalogProvider + model, with the credential env either
+  // explicit or the pi-ai catalog default for that provider. Endpoint and
+  // apiKeyEnv are derived, not hand-written — the config validator is the
+  // authority on catalog misses; this gate only asks "is there a usable
+  // service definition here?".
+  if (typeof section.catalogProvider === 'string' && section.catalogProvider.trim() !== '') {
+    const apiKeyEnv =
+      typeof section.apiKeyEnv === 'string' && section.apiKeyEnv.trim() !== ''
+        ? section.apiKeyEnv
+        : pdProviderCatalog.classifierDefaultApiKeyEnv(section.catalogProvider.trim());
+    return typeof apiKeyEnv === 'string' && apiKeyEnv.length > 0;
+  }
+  // Legacy mode: the historical endpoint/model/apiKeyEnv triple.
+  return typeof section.endpoint === 'string' && section.endpoint.length > 0
     && typeof section.apiKeyEnv === 'string' && section.apiKeyEnv.length > 0;
 }
 
@@ -1369,8 +1388,8 @@ export function updateAdaptiveActivationSettings(
       ok: false,
       statusCode: 400,
       error: 'adaptive_activation_not_configured',
-      message: 'Cannot enable Adaptive Activation: no complete adaptiveActivation section (endpoint, model, apiKeyEnv) is configured in this workspace.',
-      nextAction: `Save the '${ADAPTIVE_ACTIVATION_SERVICE_PRESET.id}' service preset first, or add adaptiveActivation: {endpoint, model, apiKeyEnv} to .pd/config.yaml.`,
+      message: 'Cannot enable Adaptive Activation: no complete adaptiveActivation section (endpoint, model, apiKeyEnv — or catalogProvider, model) is configured in this workspace.',
+      nextAction: `Save the '${ADAPTIVE_ACTIVATION_SERVICE_PRESET.id}' service preset first, or add adaptiveActivation: {endpoint, model, apiKeyEnv} (or {catalogProvider, model}) to .pd/config.yaml.`,
     };
   }
   // PRI-1196: selection timing belongs to the SAME section as the service.
@@ -1382,7 +1401,7 @@ export function updateAdaptiveActivationSettings(
       ok: false,
       statusCode: 400,
       error: 'adaptive_activation_not_configured',
-      message: 'Cannot save the selection timing: no complete adaptiveActivation section (endpoint, model, apiKeyEnv) is configured in this workspace.',
+      message: 'Cannot save the selection timing: no complete adaptiveActivation section (endpoint, model, apiKeyEnv — or catalogProvider, model) is configured in this workspace.',
       nextAction: `Save the '${ADAPTIVE_ACTIVATION_SERVICE_PRESET.id}' service preset first, then choose the timing.`,
     };
   }

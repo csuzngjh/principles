@@ -6,6 +6,7 @@
  * declares @principles/core).
  */
 import { getModels, getProviders } from '@earendil-works/pi-ai/compat';
+import { getBuiltinClassifierModels } from '@earendil-works/pi-ai/providers/all';
 import type { PromptModelCatalog, PromptModelCatalogEntry } from '../activation/prompt-budget-policy.js';
 
 /**
@@ -101,6 +102,151 @@ export function findProviderModelPreset(
 }
 
 /**
+ * Adaptive Activation decision-model projection (PRI follow-up: pi-ai
+ * catalog borrowing). The pi-ai builtin catalog carries classifier
+ * (decision) models per provider; PD only borrows the DIRECTORY facts —
+ * model ids, the standard endpoint derivation `${baseUrl}/systemone`, and
+ * catalog unit prices. All request-shaping, guardrails, and arbitration
+ * stay in PD (adaptive-selection.ts / adaptive-decision-protocol.ts);
+ * this module never sends a request and never calls pi-ai's classify().
+ */
+
+/** The one classifier API family PD borrows from the catalog. */
+const BORROWED_CLASSIFIER_API = 'typesafe-system-one';
+
+/** One decision model projected out of the pi-ai builtin classifier catalog. */
+export interface ClassifierModelProjection {
+  provider: string;
+  /** Exact catalog model id, e.g. `respan/span-01-lite:free`. */
+  id: string;
+  name: string;
+  /** Always `typesafe-system-one` for projected entries. */
+  api: string;
+  /** Derived call endpoint: `${baseUrl}/systemone`, https-only, no placeholders. */
+  endpoint: string;
+  /** Catalog unit price, passed through verbatim; units are NOT asserted here. */
+  cost?: { input: number; output: number };
+  /** True when the catalog entry declares the `image` input modality. */
+  supportsImages: boolean;
+}
+
+/**
+ * Mirror of pi-ai's provider→credential env defaults, LIMITED to providers
+ * that actually ship a classifier catalog. pi-ai's getApiKeyEnvVars is not
+ * exported and its findEnvKeys/getEnvApiKey require the value to already
+ * exist in env, so the "apiKeyEnv omitted" fallback lives here as a static
+ * table instead of a runtime lookup.
+ */
+const CLASSIFIER_DEFAULT_API_KEY_ENV: Readonly<Record<string, string>> = {
+  baseten: 'BASETEN_API_KEY',
+  'cloudflare-workers-ai': 'CLOUDFLARE_API_KEY',
+  'github-copilot': 'COPILOT_GITHUB_TOKEN',
+  openai: 'OPENAI_API_KEY',
+  opencode: 'OPENCODE_API_KEY',
+  'opencode-go': 'OPENCODE_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+  radius: 'RADIUS_API_KEY',
+  typesafe: 'TYPESAFE_API_KEY',
+  'vercel-ai-gateway': 'AI_GATEWAY_API_KEY',
+};
+
+/** Default credential env-var name for a provider with classifier models. */
+export function classifierDefaultApiKeyEnv(provider: string): string | undefined {
+  return CLASSIFIER_DEFAULT_API_KEY_ENV[provider.trim()];
+}
+
+/** Structural read of one raw catalog entry (runtime shape re-validated). */
+interface RawClassifierEntry {
+  id?: unknown;
+  name?: unknown;
+  api?: unknown;
+  baseUrl?: unknown;
+  input?: unknown;
+  cost?: { input?: unknown; output?: unknown };
+}
+
+function projectClassifierEntry(
+  provider: string,
+  entry: RawClassifierEntry,
+): ClassifierModelProjection | undefined {
+  if (typeof entry.id !== 'string' || entry.id === '') return undefined;
+  if (entry.api !== BORROWED_CLASSIFIER_API) return undefined;
+  const baseUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl : '';
+  // https-only, no placeholders: the same bar listProviderPresets applies.
+  if (!/^https:\/\/[^{}]+$/i.test(baseUrl) || baseUrl.includes('{')) return undefined;
+  const trimmedBase = baseUrl.replace(/\/+$/, '');
+  let endpoint: string;
+  try {
+    endpoint = new URL('systemone', `${trimmedBase}/`).toString();
+  } catch {
+    return undefined;
+  }
+  const cost =
+    typeof entry.cost?.input === 'number' &&
+    Number.isFinite(entry.cost.input) &&
+    typeof entry.cost?.output === 'number' &&
+    Number.isFinite(entry.cost.output)
+      ? { input: entry.cost.input, output: entry.cost.output }
+      : undefined;
+  const supportsImages =
+    Array.isArray(entry.input) && entry.input.includes('image');
+  return {
+    provider,
+    id: entry.id,
+    name: typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name : entry.id,
+    api: BORROWED_CLASSIFIER_API,
+    endpoint,
+    ...(cost !== undefined ? { cost } : {}),
+    supportsImages,
+  };
+}
+
+/**
+ * All borrowed decision models across providers that ship a
+typesafe-system-one classifier catalog. Pure synchronous generated-table
+ * reads — no network, no I/O. Entries failing the https/placeholder bar or
+ * the api filter are dropped, never silently repaired.
+ */
+export function listClassifierModels(): ClassifierModelProjection[] {
+  const projected: ClassifierModelProjection[] = [];
+  for (const provider of getProviders()) {
+    // Runtime provider strings cannot satisfy the generated literal generics
+    // (same tradeoff as getModels above); every entry is re-validated here.
+    const models = getBuiltinClassifierModels(provider as never) as readonly RawClassifierEntry[];
+    for (const entry of models) {
+      const p = projectClassifierEntry(provider, entry);
+      if (p !== undefined) projected.push(p);
+    }
+  }
+  return projected;
+}
+
+/**
+ * PRI-1066 exact-key normalization: host-supplied model ids reach PD as
+ * arbitrary strings (hooks, configs, wrappers). Trim + case-fold is a
+ * DETERMINISTIC exact-key normalization, not a fuzzy match — it only makes
+ * `GLM-5.3-Flash ` and `glm-5.3-flash` resolve to the SAME catalog entry,
+ * never to a different model. Provider ids are normalized the same way.
+ */
+function normalizeCatalogKey(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+/** Look up one borrowed decision model by provider + exact catalog model id. */
+export function findClassifierModel(
+  provider: string,
+  modelId: string,
+): ClassifierModelProjection | undefined {
+  const normalizedProvider = normalizeCatalogKey(provider);
+  const normalizedModelId = normalizeCatalogKey(modelId);
+  return listClassifierModels().find(
+    (entry) =>
+      normalizeCatalogKey(entry.provider) === normalizedProvider &&
+      normalizeCatalogKey(entry.id) === normalizedModelId,
+  );
+}
+
+/**
  * Public facade exported as `pdProviderCatalog` from `@principles/core/runtime`.
  * The console gets the whole preset surface through ONE admitted symbol.
  */
@@ -109,6 +255,9 @@ export const pdProviderCatalog = {
   findModel: findProviderModelPreset,
   providerIds: builtinPiAiProviderIds,
   isBuiltinProvider: isBuiltinPiAiProvider,
+  listClassifiers: listClassifierModels,
+  findClassifier: findClassifierModel,
+  classifierDefaultApiKeyEnv,
 } as const;
 
 /**
@@ -123,17 +272,6 @@ export const pdProviderCatalog = {
  * to the fallback budget instead of poisoning the injection.
  */
 let promptModelCatalogMemo: PromptModelCatalog | undefined;
-
-/**
- * PRI-1066 exact-key normalization: host-supplied model ids reach PD as
- * arbitrary strings (hooks, configs, wrappers). Trim + case-fold is a
- * DETERMINISTIC exact-key normalization, not a fuzzy match — it only makes
- * `GLM-5.3-Flash ` and `glm-5.3-flash` resolve to the SAME catalog entry,
- * never to a different model. Provider ids are normalized the same way.
- */
-function normalizeCatalogKey(value: string): string {
-  return value.trim().toLowerCase();
-}
 
 export function getPromptModelCatalog(): PromptModelCatalog {
   if (promptModelCatalogMemo !== undefined) return promptModelCatalogMemo;

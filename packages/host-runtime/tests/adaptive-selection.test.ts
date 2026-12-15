@@ -37,7 +37,7 @@ import {
   type DecisionRequestEnvelope,
 } from '../src/adaptive-decision-protocol.js';
 
-const endpoint = 'https://openrouter.ai/api/alpha/decisions';
+const endpoint = 'https://openrouter.ai/api/v1/systemone';
 const model = 'respan/span-01-lite:free';
 const apiKeyEnv = 'PRI_1182_TEST_KEY';
 
@@ -161,13 +161,31 @@ describe('configuration faults stay distinguishable from transport failure', () 
     expect(missingSection.readiness).toBe('needs_setup');
     expect(missingSection.reason).toContain('adaptiveActivation is not configured');
 
-    const missingFields = resolveAdaptiveSelectionModel(
-      configWith({endpoint: '', model: '', apiKeyEnv: ''}),
+    // Per-field gaps each report their own reason (endpoint/apiKeyEnv are
+    // optional in catalog mode, so the resolver checks them field by field).
+    const missingModel = resolveAdaptiveSelectionModel(
+      configWith({endpoint, model: '', apiKeyEnv}),
       {},
     );
-    expect(missingFields.ok).toBe(false);
-    if (missingFields.ok) throw new Error('expected needs_setup');
-    expect(missingFields.reason).toContain('missing endpoint/model/apiKeyEnv');
+    expect(missingModel.ok).toBe(false);
+    if (missingModel.ok) throw new Error('expected needs_setup');
+    expect(missingModel.reason).toContain('missing model');
+
+    const missingEndpoint = resolveAdaptiveSelectionModel(
+      configWith({endpoint: '', model, apiKeyEnv}),
+      {},
+    );
+    expect(missingEndpoint.ok).toBe(false);
+    if (missingEndpoint.ok) throw new Error('expected needs_setup');
+    expect(missingEndpoint.reason).toContain('missing endpoint');
+
+    const missingApiKeyEnv = resolveAdaptiveSelectionModel(
+      configWith({endpoint, model, apiKeyEnv: ''}),
+      {},
+    );
+    expect(missingApiKeyEnv.ok).toBe(false);
+    if (missingApiKeyEnv.ok) throw new Error('expected needs_setup');
+    expect(missingApiKeyEnv.reason).toContain('missing apiKeyEnv');
 
     const missingKey = resolveAdaptiveSelectionModel(
       configWith({endpoint, model, apiKeyEnv}),
@@ -181,9 +199,56 @@ describe('configuration faults stay distinguishable from transport failure', () 
     expect(missingKey.reason).toContain(`No API key for '${apiKeyEnv}'`);
 
     // None of the configuration faults is reported as a transport failure.
-    for (const reason of [missingSection.reason, missingFields.reason, missingKey.reason]) {
+    for (const reason of [missingSection.reason, missingModel.reason, missingEndpoint.reason, missingApiKeyEnv.reason, missingKey.reason]) {
       expect(reason).not.toContain('TRANSPORT_FAILED');
     }
+  });
+
+  const credentialIsolationEnv = (): Record<string, string | undefined> => ({
+    // Isolate the ~/.pd/credentials.yaml fallback (PRI-1213) so the catalog
+    // resolution below is driven only by the env record passed in.
+    PD_EXPERIMENT_ROOT: path.join(os.tmpdir(), `pd-credential-isolation-${String(process.pid)}`),
+  });
+
+  it('resolves a catalog-mode section through the pi-ai catalog bridge', () => {
+    const resolved = resolveAdaptiveSelectionModel(
+      configWith({catalogProvider: 'openrouter', model: 'respan/span-01-lite:free'}),
+      {...credentialIsolationEnv(), OPENROUTER_API_KEY: 'test-key'},
+    );
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) throw new Error('expected ready');
+    // Endpoint is DERIVED from the catalog: ${baseUrl}/systemone.
+    expect(resolved.model.endpoint).toBe('https://openrouter.ai/api/v1/systemone');
+    expect(resolved.model.model).toBe('respan/span-01-lite:free');
+    // Omitted apiKeyEnv resolves to the catalog default for openrouter.
+    expect(resolved.model.apiKeyEnv).toBe('OPENROUTER_API_KEY');
+    // catalogProvider is orthogonal to provider: it never becomes the
+    // OpenRouter upstream-routing lock label.
+    expect(resolved.model.provider).toBeUndefined();
+  });
+
+  it('reports a catalog miss as needs_setup, never silently', () => {
+    const resolved = resolveAdaptiveSelectionModel(
+      configWith({catalogProvider: 'openrouter', model: 'does/not-exist:free'}),
+      credentialIsolationEnv(),
+    );
+    expect(resolved.ok).toBe(false);
+    if (resolved.ok) throw new Error('expected needs_setup');
+    expect(resolved.readiness).toBe('needs_setup');
+    expect(resolved.reason).toContain('does not ship decision model');
+  });
+
+  it('keeps legacy mode resolving end-to-end (backward compatibility)', () => {
+    const resolved = resolveAdaptiveSelectionModel(
+      configWith({endpoint, model, apiKeyEnv, provider: 'Respan'}),
+      {...credentialIsolationEnv(), [apiKeyEnv]: 'test-key'},
+    );
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) throw new Error('expected ready');
+    expect(resolved.model.endpoint).toBe(endpoint);
+    expect(resolved.model.model).toBe(model);
+    expect(resolved.model.apiKeyEnv).toBe(apiKeyEnv);
+    expect(resolved.model.provider).toBe('Respan');
   });
 
   it('labels mismatched identity and malformed answers by protocol code, and only a broken fetch as TRANSPORT_FAILED', async () => {

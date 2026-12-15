@@ -48,6 +48,7 @@ import {
   VALID_PI_AI_OUTPUT_PATH_STRATEGIES,
 } from './pd-config-types.js';
 import { MIN_PLAUSIBLE_CONTEXT_WINDOW_TOKENS, MAX_PLAUSIBLE_CONTEXT_WINDOW_TOKENS } from '../activation/prompt-budget-policy.js';
+import { findClassifierModel, classifierDefaultApiKeyEnv } from '../adapter/pi-ai-catalog.js';
 import { validateProfileConfig } from './pd-validate-profile.js';
 import { VALID_OUTPUT_LANGUAGES, isValidOutputLanguage } from '../language-directive.js';
 
@@ -82,7 +83,7 @@ const TRAJECTORY_RETENTION_KEYS: ReadonlySet<string> = new Set([
  * Closed-world key set for the Adaptive Activation decision endpoint
  * (PRI-1182). Ghost configuration fails loud, like every other section.
  */
-const ADAPTIVE_ACTIVATION_KEYS: ReadonlySet<string> = new Set(['endpoint', 'model', 'apiKeyEnv', 'provider', 'responseModels', 'replaceableActivationIds', 'timing', 'sendPrincipleContext']);
+const ADAPTIVE_ACTIVATION_KEYS: ReadonlySet<string> = new Set(['endpoint', 'model', 'apiKeyEnv', 'catalogProvider', 'provider', 'responseModels', 'replaceableActivationIds', 'timing', 'sendPrincipleContext']);
 
 /**
  * Closed-world key set for `runtimeProfiles.*` pi-ai profiles.
@@ -1139,20 +1140,72 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
           errors.push(err(`adaptiveActivation.${key}`, `unknown key '${key}' in adaptiveActivation`, `Remove '${key}'; only ${[...ADAPTIVE_ACTIVATION_KEYS].join(', ')} are supported`));
         }
       }
+      // Catalog mode (pi-ai catalog borrowing): `catalogProvider` selects a
+      // pi-ai builtin provider whose classifier catalog ships the decision
+      // model. It is ORTHOGONAL to `provider` (the OpenRouter upstream-routing
+      // lock label) and replaces the endpoint/apiKeyEnv pair: the endpoint is
+      // derived from the catalog (`${baseUrl}/systemone`) and the credential
+      // env falls back to the catalog's default variable. Legacy mode (no
+      // catalogProvider) keeps the exact historical contract: endpoint +
+      // model + apiKeyEnv required, https-only, fail loud.
+      const catalogProviderRaw = readOwn(adaptiveRaw, 'catalogProvider');
+      const catalogProviderIsString = typeof catalogProviderRaw === 'string' && catalogProviderRaw.trim() !== '';
+      const catalogProviderValid = catalogProviderRaw === undefined || catalogProviderIsString;
+      if (catalogProviderRaw !== undefined && !catalogProviderValid) {
+        errors.push(err('adaptiveActivation.catalogProvider', `catalogProvider must be a non-empty string when present, got ${safePreview(catalogProviderRaw)}`, 'Set adaptiveActivation.catalogProvider to a pi-ai builtin provider id that ships a decision-model catalog (e.g. openrouter), or remove it and use the legacy endpoint form'));
+      }
+      const catalogMode = catalogProviderIsString;
       const endpointRaw = readOwn(adaptiveRaw, 'endpoint');
-      const endpointValid = typeof endpointRaw === 'string' && isHttpsUrl(endpointRaw);
-      if (!endpointValid) {
+      const endpointIsHttpsString = typeof endpointRaw === 'string' && isHttpsUrl(endpointRaw);
+      // One source of truth per mode: catalog mode derives the endpoint and
+      // REJECTS a hand-written one (conflict); legacy mode requires https.
+      const endpointValid = catalogMode ? endpointRaw === undefined : endpointIsHttpsString;
+      if (catalogMode && !endpointValid) {
+        errors.push(err('adaptiveActivation.endpoint', 'endpoint cannot be combined with catalogProvider — the endpoint is derived from the pi-ai classifier catalog; keep only one of the two', 'Remove adaptiveActivation.endpoint (catalog mode derives it) or remove adaptiveActivation.catalogProvider (legacy mode)'));
+      } else if (!catalogMode && !endpointValid) {
         errors.push(err('adaptiveActivation.endpoint', `endpoint must be an https URL, got ${safePreview(endpointRaw)}`, 'Set adaptiveActivation.endpoint to the Decisions endpoint URL (https://…)'));
       }
       const modelRaw = readOwn(adaptiveRaw, 'model');
-      const modelValid = typeof modelRaw === 'string' && modelRaw.trim() !== '';
+      const modelIsString = typeof modelRaw === 'string' && modelRaw.trim() !== '';
+      const modelValid = modelIsString;
       if (!modelValid) {
         errors.push(err('adaptiveActivation.model', `model must be a non-empty string, got ${safePreview(modelRaw)}`, 'Set adaptiveActivation.model to the decision model id'));
       }
+      // Catalog hit: a catalogProvider that does not ship this model in the
+      // pi-ai classifier catalog fails loud — never a silent pass-through.
+      const catalogHitValid =
+        !catalogMode ||
+        (modelValid && findClassifierModel(catalogProviderRaw, (modelRaw).trim()) !== undefined);
+      if (catalogMode && modelValid && !catalogHitValid) {
+        errors.push(err('adaptiveActivation.catalogProvider', `catalogProvider ${safePreview(catalogProviderRaw)} does not ship decision model ${safePreview(modelRaw)} in the pi-ai classifier catalog`, 'Use a provider/model pair that exists in the catalog, or switch to the legacy endpoint form'));
+      }
       const apiKeyEnvRaw = readOwn(adaptiveRaw, 'apiKeyEnv');
-      const apiKeyEnvValid = typeof apiKeyEnvRaw === 'string' && apiKeyEnvRaw.trim() !== '';
-      if (!apiKeyEnvValid) {
-        errors.push(err('adaptiveActivation.apiKeyEnv', `apiKeyEnv must be a non-empty string, got ${safePreview(apiKeyEnvRaw)}`, 'Set adaptiveActivation.apiKeyEnv to the environment VARIABLE NAME holding the key'));
+      const apiKeyEnvIsString = typeof apiKeyEnvRaw === 'string' && apiKeyEnvRaw.trim() !== '';
+      let apiKeyEnvValid: boolean;
+      let resolvedApiKeyEnv: string | undefined;
+      if (catalogMode) {
+        // Explicit env name wins; otherwise the catalog default fills in.
+        // No catalog default for this provider = hard error, never a guess.
+        if (apiKeyEnvIsString) {
+          resolvedApiKeyEnv = apiKeyEnvRaw;
+          apiKeyEnvValid = true;
+        } else {
+          const catalogDefaultEnv = classifierDefaultApiKeyEnv(catalogProviderRaw);
+          if (catalogDefaultEnv === undefined) {
+            apiKeyEnvValid = false;
+            errors.push(err('adaptiveActivation.apiKeyEnv', `apiKeyEnv is required for catalogProvider ${safePreview(catalogProviderRaw)}: the pi-ai catalog declares no default credential variable for this provider`, 'Set adaptiveActivation.apiKeyEnv to the environment VARIABLE NAME holding the key'));
+          } else {
+            resolvedApiKeyEnv = catalogDefaultEnv;
+            apiKeyEnvValid = true;
+          }
+        }
+      } else {
+        apiKeyEnvValid = apiKeyEnvIsString;
+        if (!apiKeyEnvValid) {
+          errors.push(err('adaptiveActivation.apiKeyEnv', `apiKeyEnv must be a non-empty string, got ${safePreview(apiKeyEnvRaw)}`, 'Set adaptiveActivation.apiKeyEnv to the environment VARIABLE NAME holding the key'));
+        } else {
+          resolvedApiKeyEnv = apiKeyEnvRaw as string;
+        }
       }
       const providerRaw = readOwn(adaptiveRaw, 'provider');
       const providerValid = providerRaw === undefined
@@ -1197,21 +1250,47 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
       if (!sendPrincipleContextValid) {
         errors.push(err('adaptiveActivation.sendPrincipleContext', `sendPrincipleContext must be a boolean (true/false) when present, got ${safePreview(sendPrincipleContextRaw)}`, 'Set adaptiveActivation.sendPrincipleContext to true to authorize sending the Principle Context to the Decisions endpoint, or remove it / set false to keep it local (default)'));
       }
-      if (endpointValid && modelValid && apiKeyEnvValid && providerValid && responseModelsValid && timingValid
-        && sendPrincipleContextValid
-        && errors.every((e) => !e.path.startsWith('adaptiveActivation'))) {
-        adaptiveActivation = {
-          endpoint: endpointRaw.trim(),
-          model: modelRaw.trim(),
-          apiKeyEnv: apiKeyEnvRaw.trim(),
-          ...(replaceableIds.length > 0 ? { replaceableActivationIds: replaceableIds } : {}),
-          ...(typeof providerRaw === 'string' ? { provider: providerRaw.trim() } : {}),
-          ...(Array.isArray(responseModelsRaw)
-            ? { responseModels: responseModelsRaw.map((item) => (item as string).trim()) }
-            : {}),
-          ...(timingRaw !== undefined ? { timing: timingRaw } : {}),
-          ...(sendPrincipleContextRaw !== undefined ? { sendPrincipleContext: sendPrincipleContextRaw } : {}),
-        };
+      const timingValue: 'sync' | 'background' | undefined =
+        timingRaw === 'sync' || timingRaw === 'background'
+          ? (timingRaw)
+          : undefined;
+      const sharedExtras = {
+        ...(replaceableIds.length > 0 ? { replaceableActivationIds: replaceableIds } : {}),
+        ...(typeof providerRaw === 'string' ? { provider: providerRaw.trim() } : {}),
+        ...(Array.isArray(responseModelsRaw) && responseModelsValid
+          ? { responseModels: responseModelsRaw.map((item) => (item as string).trim()) }
+          : {}),
+        ...(timingValue !== undefined ? { timing: timingValue } : {}),
+        ...(typeof sendPrincipleContextRaw === 'boolean' ? { sendPrincipleContext: sendPrincipleContextRaw } : {}),
+      };
+      const sectionCommonValid =
+        providerValid && responseModelsValid && timingValid && sendPrincipleContextValid
+        && errors.every((e) => !e.path.startsWith('adaptiveActivation'));
+      if (catalogMode) {
+        const catalogProviderValue = catalogProviderIsString ? (catalogProviderRaw).trim() : undefined;
+        const modelValue = modelIsString ? (modelRaw).trim() : undefined;
+        const apiKeyEnvValue = apiKeyEnvValid && resolvedApiKeyEnv !== undefined ? resolvedApiKeyEnv.trim() : undefined;
+        if (catalogProviderValue !== undefined && modelValue !== undefined && apiKeyEnvValue !== undefined
+          && catalogHitValid && sectionCommonValid) {
+          adaptiveActivation = {
+            catalogProvider: catalogProviderValue,
+            model: modelValue,
+            apiKeyEnv: apiKeyEnvValue,
+            ...sharedExtras,
+          };
+        }
+      } else if (sectionCommonValid && endpointValid && modelValid && apiKeyEnvValid) {
+        const endpointValue = endpointIsHttpsString ? (endpointRaw).trim() : undefined;
+        const modelValue = modelIsString ? (modelRaw).trim() : undefined;
+        const apiKeyEnvValue = apiKeyEnvIsString ? (apiKeyEnvRaw).trim() : undefined;
+        if (endpointValue !== undefined && modelValue !== undefined && apiKeyEnvValue !== undefined) {
+          adaptiveActivation = {
+            endpoint: endpointValue,
+            model: modelValue,
+            apiKeyEnv: apiKeyEnvValue,
+            ...sharedExtras,
+          };
+        }
       }
     }
   }
