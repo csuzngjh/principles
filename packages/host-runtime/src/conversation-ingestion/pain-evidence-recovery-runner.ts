@@ -262,11 +262,13 @@ export type PainRecoveryOutcome =
    *  `reopenPending` is true exactly when evidence landed in that run: the
    *  durable reopen request stays and the next run re-opens the family. */
   | { readonly status: 'partial_lease_conflict'; readonly sessionId: string; readonly leased: readonly string[]; readonly reopenPending: boolean }
-  /** Nothing was mutated: the pain's diagnosis family is running right now. */
+  /** Nothing was mutated: the pain's diagnosis family is running right now.
+   *  `sessionId` is null when the binding could not be read; the deferral
+   *  does not depend on it. */
   | {
       readonly status: 'deferred';
       readonly reason: 'diagnosis_in_flight';
-      readonly sessionId: string;
+      readonly sessionId: string | null;
       readonly leased: readonly string[];
       readonly message: string;
       readonly nextAction: string;
@@ -413,14 +415,6 @@ export async function runPainEvidenceRecovery(input: {
     if (!existsSync(trajectoryDbPath)) {
       return { status: 'refused', reason: 'trajectory_db_missing', message: `No trajectory store at ${trajectoryDbPath}.`, nextAction: 'Run the host in this workspace first.' };
     }
-    const anchor = resolveRecoveryAnchor(trajectoryDbPath, input.painId, task.diagnosticJson);
-    if (anchor.status === 'refused') {
-      return { status: 'refused', reason: anchor.reason, message: anchor.message, nextAction: anchor.nextAction };
-    }
-    // The recovery body reads one binding — the session, and for a submit row
-    // also the turn. Which anchor supplied it is recorded on every mutation.
-    const correlation = anchor;
-
     // A diagnosis that is running right now reads its evidence at some point
     // inside its lease. Writing recovered turns into that window leaves two
     // outcomes the system can no longer tell apart afterwards: the diagnosis
@@ -434,20 +428,12 @@ export async function runPainEvidenceRecovery(input: {
     //    handoff (the check and the write are not one transaction) is covered
     //    by a durable reopen request written ahead of the evidence (see
     //    `requestFamilyReopen` below); the block after this one fulfills it.
-    // The deterministic refusals above still win (an unrecoverable pain is
-    // reported as such, not as "busy"). Preview is read-only and is never
-    // deferred.
-    const deferTo = (leased: readonly string[]): PainRecoveryOutcome => ({
-      status: 'deferred',
-      reason: 'diagnosis_in_flight',
-      sessionId: correlation.sessionId,
-      leased,
-      message: `Nothing was mutated: the diagnosis of pain ${input.painId} is running right now (live lease on ${leased.join(', ')}). Its evidence is recovered together with the family re-open once it finishes — never behind a running diagnosis.`,
-      nextAction: `The worker patrol retries by itself next cycle. Manually, re-run after the diagnosis finishes (idempotent): pd pain recover-evidence --pain-id ${input.painId} --confirm`,
-    });
+    // The probe runs BEFORE the binding is resolved, and only its "in flight"
+    // answer is final: preview is read-only and is never deferred, and a pain
+    // that is not in flight still meets the deterministic refusals below.
+    let inFlight: readonly string[] | null = null;
     if (input.mode === 'execute') {
-      const leased = await findLiveFamilyLease(stateManager, [taskId, ...familyStageTaskIds(taskId)]);
-      if (leased !== null) return deferTo(leased);
+      inFlight = await findLiveFamilyLease(stateManager, [taskId, ...familyStageTaskIds(taskId)]);
     }
 
     const auditPath = join(workspaceDir, '.state', 'recovery_actions.jsonl');
@@ -476,30 +462,64 @@ export async function runPainEvidenceRecovery(input: {
 
     // ── fulfill a durable reopen request ──
     // A recovery run that wrote evidence and then lost the race for the
-    // family — or crashed — left `reopenPending` behind. The in-flight check
-    // just passed, so a diagnosis that ran on the pre-recovery evidence has
+    // family — or crashed — left `reopenPending` behind. Nothing is in
+    // flight, so a diagnosis that ran on the pre-recovery evidence has
     // finished: re-open the family now, before any step that can refuse. The
     // evidence is already in the store; the host transcript may since have
-    // been purged.
+    // been purged. The re-open needs nothing but the pain id, so it does not
+    // wait for the binding: a binding that cannot be read on this cycle
+    // refused the run first, the patrol booked that refusal against the
+    // budget or as terminal, and the evidence stayed behind a finished
+    // diagnosis (review finding on PR #3065).
     let fulfilledReopen = false;
-    if (input.mode === 'execute' && readRecoveryAttempts(workspaceDir)[input.painId]?.reopenPending === true) {
+    const reopenRequested = input.mode === 'execute' && readRecoveryAttempts(workspaceDir)[input.painId]?.reopenPending === true;
+    if (reopenRequested && inFlight === null) {
       if (REOPEN_REQUEST_STATUSES.has(task.status)) {
         const reopen = await stateManager.reopenDiagnosticianFamilyAtomic({
           parentTaskId: taskId,
           stageTaskIds: familyStageTaskIds(taskId),
           parentPatch: {},
         });
-        // A lease appeared between the in-flight check and this transaction:
-        // the request stays, the next run honors it.
-        if (!reopen.reopened) return deferTo(reopen.leased);
-        fulfilledReopen = true;
-        task = await stateManager.getTask(taskId);
-        if (task === null) {
-          return { status: 'refused', reason: 'task_not_found', message: `No diagnosis task '${taskId}' in this workspace.`, nextAction: 'Check the pain id and workspace.' };
+        // A lease appeared between the probe and this transaction: the
+        // request stays, the next run honors it.
+        if (!reopen.reopened) inFlight = reopen.leased;
+        else {
+          fulfilledReopen = true;
+          task = await stateManager.getTask(taskId);
+          if (task === null) {
+            return { status: 'refused', reason: 'task_not_found', message: `No diagnosis task '${taskId}' in this workspace.`, nextAction: 'Check the pain id and workspace.' };
+          }
+          answerReopenRequest();
         }
+      } else {
+        answerReopenRequest();
       }
-      answerReopenRequest();
     }
+
+    const anchor = resolveRecoveryAnchor(trajectoryDbPath, input.painId, task.diagnosticJson);
+    const deferTo = (leased: readonly string[], sessionId: string | null): PainRecoveryOutcome => ({
+      status: 'deferred',
+      reason: 'diagnosis_in_flight',
+      sessionId,
+      leased,
+      message: `Nothing was mutated: the diagnosis of pain ${input.painId} is running right now (live lease on ${leased.join(', ')}). Its evidence is recovered together with the family re-open once it finishes — never behind a running diagnosis.`,
+      nextAction: `The worker patrol retries by itself next cycle. Manually, re-run after the diagnosis finishes (idempotent): pd pain recover-evidence --pain-id ${input.painId} --confirm`,
+    });
+    if (anchor.status === 'refused') {
+      // A deterministic refusal wins over "busy" (an unrecoverable pain is
+      // reported as such, not as deferred) — unless a pending request waits
+      // behind the running family: refusing it now would end the request
+      // before the re-open it asks for. It waits, and the refusal is reported
+      // once the request was honored.
+      if (!reopenRequested || inFlight === null) {
+        return { status: 'refused', reason: anchor.reason, message: anchor.message, nextAction: anchor.nextAction };
+      }
+      return deferTo(inFlight, null);
+    }
+    // The recovery body reads one binding — the session, and for a submit row
+    // also the turn. Which anchor supplied it is recorded on every mutation.
+    const correlation = anchor;
+    if (inFlight !== null) return deferTo(inFlight, correlation.sessionId);
 
     // Execute-mode capture-record completion (Owner decision 2026-12-08,
     // option A) — placed BEFORE every transcript-dependent step on purpose:

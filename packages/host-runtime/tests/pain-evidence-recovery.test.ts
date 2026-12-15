@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { readOpenclawTranscriptTurns } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
 import type { RecoveredTranscriptTurn } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
 import { correlatePainSubmission, backfillSessionTurns, readPainCaptureBinding } from '../src/conversation-ingestion/pain-evidence-backfill.js';
-import { runPainEvidenceRecovery, classifyPainEvidenceCompleteness, readRecoveryAttempts } from '../src/conversation-ingestion/pain-evidence-recovery-runner.js';
+import { runPainEvidenceRecovery, classifyPainEvidenceCompleteness, readRecoveryAttempts, writeRecoveryAttempt } from '../src/conversation-ingestion/pain-evidence-recovery-runner.js';
 import { createRuntimeStateHandle, parsePainIngressV1Payload, checkIngressTopLevelConsistency } from '@principles/core/runtime';
 
 function makeTempDir(): string {
@@ -1519,6 +1519,80 @@ describe('runPainEvidenceRecovery — payload consistency + reopen discipline (i
         expect(outcome).toEqual(expect.objectContaining({ status: 'partial_lease_conflict', reopenPending: false }));
         // the request written ahead of the backfill is answered again: nothing landed, nothing is owed
         expect(readRecoveryAttempts(workspaceDir)['pain-x']).toEqual({ attempts: 0, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null });
+      } finally {
+        state.close();
+      }
+      rmSync(workspaceDir, { recursive: true, force: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review finding (PR #3065, fourth pass, correction): the re-open a pending
+  // request asks for needs nothing but the pain id, yet it sat behind the
+  // binding. A binding that could not be read on a later cycle refused the
+  // run first; the patrol booked that refusal against the budget or as
+  // terminal, and the evidence stayed behind a finished diagnosis. A pending
+  // request is now honored before the binding is consulted.
+  it('honors a pending reopen request before a binding that has become unreadable — the family is re-opened, then the run refuses', async () => {
+    const dir = makeTempDir();
+    try {
+      const workspaceDir = makeWorkspace();
+      const trajectoryPath = join(workspaceDir, '.state', 'trajectory.db');
+      createTrajectoryDb(trajectoryPath);
+      seedCaptureBoundPain(workspaceDir, 'sess-1');
+      await seedCaptureBoundTask(workspaceDir, 'sess-1', 'succeeded');
+      // an earlier run landed evidence and lost the race for the family; the
+      // budget is nearly spent, so one more refusal would end the request
+      writeRecoveryAttempt(workspaceDir, 'pain-x', { attempts: 2, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null, reopenPending: true });
+      // the store is damaged on the next cycle — the binding cannot be read
+      writeFileSync(trajectoryPath, 'not a sqlite file at all');
+      const state = new Database(join(workspaceDir, '.pd', 'state.db'));
+      try {
+        const outcome = await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-13T10:55:00Z', openclawAgentDbs: [makeTranscriptStore(dir)] });
+
+        // the refusal is about further recovery only
+        expect(outcome).toEqual(expect.objectContaining({ status: 'refused', reason: 'binding_unreadable' }));
+        // the request was honored first: the finished family runs again over the evidence that landed
+        expect(state.prepare('SELECT status FROM tasks WHERE task_id = ?').get('diagnosis_pain-x')).toEqual({ status: 'pending' });
+        expect(readRecoveryAttempts(workspaceDir)['pain-x']).toEqual({ attempts: 2, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null });
+      } finally {
+        state.close();
+      }
+      rmSync(workspaceDir, { recursive: true, force: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a pending reopen request waiting — not refused — while its family is in flight and the binding is unreadable', async () => {
+    const dir = makeTempDir();
+    try {
+      const workspaceDir = makeWorkspace();
+      const trajectoryPath = join(workspaceDir, '.state', 'trajectory.db');
+      createTrajectoryDb(trajectoryPath);
+      seedCaptureBoundPain(workspaceDir, 'sess-1');
+      await seedCaptureBoundTask(workspaceDir, 'sess-1', 'succeeded');
+      writeRecoveryAttempt(workspaceDir, 'pain-x', { attempts: 2, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null, reopenPending: true });
+      writeFileSync(trajectoryPath, 'not a sqlite file at all');
+      const transcriptDb = makeTranscriptStore(dir);
+      const state = new Database(join(workspaceDir, '.pd', 'state.db'));
+      const taskStatus = (): string => (state.prepare('SELECT status FROM tasks WHERE task_id = ?').get('diagnosis_pain-x') as { status: string }).status;
+      try {
+        // 1) a diagnosis is running: refusing now would end the request before the re-open it asks for
+        state.prepare("UPDATE tasks SET status = 'leased', lease_owner = 'diagnostician', lease_expires_at = ?, lease_generation = COALESCE(lease_generation, 0) + 1 WHERE task_id = ?")
+          .run(new Date(Date.now() + 60_000).toISOString(), 'diagnosis_pain-x');
+        expect(await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-13T10:55:00Z', openclawAgentDbs: [transcriptDb] }))
+          .toEqual(expect.objectContaining({ status: 'deferred', leased: ['diagnosis_pain-x'], sessionId: null }));
+        expect(taskStatus()).toBe('leased');
+        expect(readRecoveryAttempts(workspaceDir)['pain-x']).toMatchObject({ attempts: 2, terminalReason: null, reopenPending: true });
+
+        // 2) that diagnosis finished: the request is honored, then the same refusal is reported
+        state.prepare("UPDATE tasks SET status = 'succeeded', lease_owner = NULL, lease_expires_at = NULL WHERE task_id = ?").run('diagnosis_pain-x');
+        expect(await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-13T11:00:00Z', openclawAgentDbs: [transcriptDb] }))
+          .toEqual(expect.objectContaining({ status: 'refused', reason: 'binding_unreadable' }));
+        expect(taskStatus()).toBe('pending');
+        expect(readRecoveryAttempts(workspaceDir)['pain-x']).toEqual({ attempts: 2, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null });
       } finally {
         state.close();
       }
