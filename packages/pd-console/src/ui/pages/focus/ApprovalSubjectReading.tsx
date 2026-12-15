@@ -264,7 +264,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     const readOnly = Boolean(lockedReason) || (reflecting && (!allowedActions?.length || !reflectionCheck));
     const missing = quietGap || (readiness.missing.length > 0 || !readiness.canApprove ? 'material' : null);
     const risk = review.material.risks?.filter(value => !revisionTrace(value)) ?? [];
-    const reasonForBlock = readOnly ? t('pages.reflection.readOnly')
+    const reasonForBlock = readOnly ? lockedReason ?? t('pages.reflection.readOnly')
       : reflectionBlock ? t(`pages.review.approveBlocked.${reflectionBlock.code}`)
       : quietGap ? t('pages.judgment.gap.' + quietGap)
       : readiness.missing[0] ? t('pages.judgment.gap.' + readiness.missing[0].key)

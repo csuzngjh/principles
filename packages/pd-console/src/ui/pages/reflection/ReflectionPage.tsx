@@ -11,7 +11,7 @@ import { readReflectionReview, reflectionReviewMatches, reflectionReviewTarget }
 import { fullMaterialsPath, JudgmentContinuation, JudgmentSectionTitle, JudgmentSheet } from './JudgmentSheet.js';
 import { approvalRouteId } from '../review/review-items.js';
 import { readReflectionMaterial } from './reflection-material.js';
-import { noReflectionReason, reflectionChoices, sourceKey, reflectionActions, ownerReady } from './reflection-source.js';
+import { noReflectionReason, reflectionChoices, sourceKey, reflectionActions, ownerIdentityLockReasonKey, ownerReady } from './reflection-source.js';
 
 export function isReflectionPath({ pathname, search }: { pathname: string; search: string }) {
   return pathname === '/reflection' || (pathname === '/workbench' && new URLSearchParams(search).getAll('from').includes('reflection'));
@@ -48,8 +48,10 @@ async function loadReflection(location: ReturnType<typeof useLocation>) {
     ? actions.filter(action => action === 'reject' || (action === 'approve' && !record.approveBlock))
     : [];
   const canDecide = permitted.length > 0;
+  const readOnlyReason = ownerIdentityLockReasonKey(identity.success ? identity.data.readiness.ownerIdentityConfiguration : undefined)
+    ?? 'pages.reflection.readOnly';
   return {
-    kind: 'ready', ...links, group, record, episode, held, canDecide, deciding, permitted,
+    kind: 'ready', ...links, group, record, episode, held, canDecide, deciding, permitted, readOnlyReason,
     injection: queue.data.promptInjection,
     candidate, view,
     material: candidate.material, target: reflectionReviewTarget(candidate.expectedReview),
@@ -162,7 +164,7 @@ function ReflectionReading({ reading, onResolved, onDeferred }: { reading: Extra
       {canDecide && target
         ? <Link className="reflection-primary" data-testid="reflection-open" to={target.to}
             state={{ ...target.state, source: sourceKey(episode) }}>{t('pages.reflection.readVersion')}</Link>
-        : <p role="status" data-testid="reflection-readonly" className="mt-6 text-body text-ink-3">{t('pages.reflection.readOnly')}</p>}
+        : <p role="status" data-testid="reflection-readonly" className="mt-6 text-body text-ink-3">{t(reading.readOnlyReason)}</p>}
     </section> : <ApprovalSubjectReading principleId={group.principleId} approvalId={record.id}
       artifactId={record.artifactId} channel={record.channel} showPrincipleLink={false}
       visibleOwnerQuote={episode.correctionEvidence?.ownerManual

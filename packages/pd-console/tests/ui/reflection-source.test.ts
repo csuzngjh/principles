@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { validateEvidenceChain } from '../../src/ui/utils/validators/evidence-chain.js';
 import { approvalRouteId } from '../../src/ui/pages/review/review-items.js';
 import { readReviewSession, rememberReviewAction } from '../../src/ui/pages/review/review-session.js';
-import { exactEpisode, isEpisodeSource, noReflectionReason, sourceKey } from '../../src/ui/pages/reflection/reflection-source.js';
+import { exactEpisode, isEpisodeSource, noReflectionReason, ownerIdentityLockReasonKey, sourceKey } from '../../src/ui/pages/reflection/reflection-source.js';
 
 const correction = {
   id: 'pain_42', sourceKind: 'user_correction', state: 'owner-reviewable', hostKind: 'codex',
@@ -13,6 +13,12 @@ const correction = {
 const projection = (row: unknown) => validateEvidenceChain({ records: [row], generatedAt: '2026-12-13T01:08:00Z' })?.records[0];
 
 describe('Daily reflection source contract', () => {
+  it('does not confuse an unavailable permission read with an invalid Owner identity', () => {
+    expect(ownerIdentityLockReasonKey(undefined)).toBe('pages.focus.workbench.permissionsUnknown');
+    expect(ownerIdentityLockReasonKey('missing')).toBe('pages.focus.ownerDecision.actionsLockedIdentity');
+    expect(ownerIdentityLockReasonKey('invalid')).toBe('pages.focus.ownerDecision.actionsLockedIdentity');
+    expect(ownerIdentityLockReasonKey('configured')).toBeNull();
+  });
   it('distinguishes an unavailable store from a verified empty reading list', () => {
     const empty = { generatedAt: '2026-12-13T01:08:00Z', groups: [] };
     expect(noReflectionReason(empty, undefined)).toBe('empty');

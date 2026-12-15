@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 import { ReflectionPage, isReflectionPath } from "../reflection/ReflectionPage.js";
 import { fullMaterialsPath, isJudgmentPath, JudgmentContinuation, JudgmentSheet } from '../reflection/JudgmentSheet.js';
-import { ownerReady } from '../reflection/reflection-source.js';
+import { ownerIdentityLockReasonKey, ownerReady } from '../reflection/reflection-source.js';
 import { useTodayOpening } from '../today/TodayReading.js';
 import { approvalRouteId, isTodayReview, type ReviewItem } from '../review/review-items.js';
 import { isSessionForToday, readReviewSession } from '../review/review-session.js';
@@ -595,11 +595,9 @@ function FullWorkbench() {
 
   // PRI-787: 决策动作被治理就绪门锁定时，必须在卡片上给出可见原因（rc-9 —
   // 未知就绪状态或新宿主的材料仍在读取时，允许阅读，不放行动作。
-  const ownerActionsLockedReason = pendingSources.includes('summary') || experienceData === null
-    ? t("pages.focus.workbench.permissionsUnknown")
-    : experienceData.readiness.ownerIdentityConfiguration === "configured"
-    ? null
-    : t("pages.focus.ownerDecision.actionsLockedIdentity");
+  const ownerLockKey = ownerIdentityLockReasonKey(pendingSources.includes('summary')
+    ? undefined : experienceData?.readiness.ownerIdentityConfiguration);
+  const ownerActionsLockedReason = ownerLockKey === null ? null : t(ownerLockKey);
 
   // ── SPEC-PD-UIUX-001 R2: one primary action surface per decision object ──
   // Matching uses the verified principleId association field (never titles).

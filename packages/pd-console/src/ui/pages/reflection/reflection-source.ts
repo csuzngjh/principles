@@ -64,6 +64,12 @@ export function reviewedActivation(data: ActivationsData, principleId: string, a
     && row.enforcement !== 'safety_isolated' ? row.activationId : null;
 }
 
+/** Keep the existing Owner identity lock reason when a reader changes layout. */
+export function ownerIdentityLockReasonKey(identity: GovernanceExperienceSnapshot['readiness']['ownerIdentityConfiguration'] | undefined) {
+  if (identity === undefined) return 'pages.focus.workbench.permissionsUnknown' as const;
+  return identity === 'configured' ? null : 'pages.focus.ownerDecision.actionsLockedIdentity' as const;
+}
+
 export function ownerReady(experience: GovernanceExperienceSnapshot | null): boolean {
   return experience?.readiness.ownerIdentityConfiguration === 'configured'
     && experience.readiness.governanceActions.some(action => action.kind === 'principle_approval' && action.status === 'entry_conditions_met');

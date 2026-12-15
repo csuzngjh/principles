@@ -320,3 +320,65 @@ test('a bookmarked rule with incomplete material stays readable and quiet at 4K 
   }
   expect(actions).toEqual([]);
 });
+
+test('a locked approval explains the same Owner identity gate in every reader and sends no writes', async ({ page, request }) => {
+  await installRevision(page, request);
+  const writes: string[] = [];
+  page.on('request', candidate => {
+    if (candidate.method() === 'POST' && new URL(candidate.url()).pathname.startsWith(endpoint + '/')) writes.push(candidate.url());
+  });
+  let identity: 'missing' | 'invalid' | 'unavailable' = 'missing';
+  await page.route('**/api/governance/experience', async route => {
+    if (identity === 'unavailable') {
+      await route.fulfill({ status: 503, json: { success: false, error: 'fixture_readiness_unavailable' } });
+      return;
+    }
+    const response = await route.fetch();
+    const fixture: unknown = await response.json();
+    if (!object(fixture) || !object(fixture.data) || !object(fixture.data.readiness)) throw new Error('Missing Owner readiness fixture');
+    fixture.data.readiness.ownerIdentityConfiguration = identity;
+    await route.fulfill({ response, json: fixture });
+  });
+  const selected = 'review=' + encodeURIComponent('approval:' + approvalId);
+  const identityReason = /拥有者身份未配置或无效/;
+  const approve = page.getByTestId('approve-btn-' + principleId);
+  const reject = page.getByTestId('reject-btn-' + principleId);
+  const edit = page.getByTestId('edit-btn-' + principleId);
+  const noActions = async () => {
+    await expect(approve).toHaveCount(0);
+    await expect(reject).toHaveCount(0);
+    await expect(edit).toHaveCount(0);
+  };
+
+  // Exact bookmark: original evidence stays readable, but the missing Owner
+  // identity is explained at the point where the actions would appear.
+  await page.goto('/#/workbench?' + selected);
+  await expect(page.getByTestId('reflection-incident')).toContainText('没有问过我，不要直接改。');
+  await expect(page.getByTestId('reflection-readonly')).toContainText(identityReason);
+  await noActions();
+
+  // If we cannot confirm permission, don't incorrectly tell the Owner to
+  // reconfigure their identity just because the readiness request failed.
+  identity = 'unavailable';
+  await page.goto('/#/workbench?' + selected);
+  await expect(page.getByTestId('reflection-readonly')).toContainText('暂时无法确认审批权限');
+  await noActions();
+
+  // A quiet bookmark without the original incident must still explain why the
+  // Owner cannot act, rather than substituting a generic read-only label.
+  identity = 'invalid';
+  await page.route('**/api/evidence-chain*', route => route.fulfill({
+    json: { success: true, data: { generatedAt: new Date().toISOString(), records: [] } },
+  }));
+  await page.goto('/#/workbench?' + selected);
+  await expect(page.getByTestId('judgment-blocked')).toContainText(identityReason);
+  await noActions();
+
+  await page.goto('/#/workbench?view=full&' + selected);
+  const fullReader = page.getByTestId('owner-work-reading');
+  await expect(fullReader.getByRole('alert').filter({ hasText: identityReason })).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await expect(reject).toBeDisabled();
+  await expect(edit).toBeDisabled();
+  expect(writes).toEqual([]);
+});
