@@ -134,7 +134,7 @@ async function seedShadowEvidence(workspaceDir: string, input: { artifactId: str
     for (let index = 0; index < 5; index += 1) {
       ledger.bumpApplicable({ ruleId: RULE_ID, mode: 'shadow', hostSessionId: 'openclaw-session-live-path' }, new Date(baseMs + index));
     }
-    const decision = (toolCallId: string, offsetMs: number, exprResult: 'true' | 'unknown', conclusion: 'observe' | 'unknown') => ledger.recordDecision({
+    const decision = (toolCallId: string, offsetMs: number, exprResult: 'true' | 'false' | 'unknown', conclusion: 'observe' | 'unknown') => ledger.recordDecision({
       ruleId: RULE_ID,
       ruleLineageId: 'lineage-policy-console',
       artifactId: input.artifactId,
@@ -147,10 +147,12 @@ async function seedShadowEvidence(workspaceDir: string, input: { artifactId: str
       exprResult,
       conclusion,
       missing: { acts: [], customChecks: [] },
-      trace: { conditions: [], unknownFacts: [], notes: [] },
+      trace: { conditions: [], unknownFacts: [], notes: exprResult === 'false' ? ['policy_conclusion:not_triggered'] : [] },
       facts: { 'session.writeTargets': exprResult === 'true' ? 3 : { unknown: true, reason: 'fixture unknown fact' } },
       advisoryDelivered: false,
     }, new Date(baseMs + offsetMs));
+    decision('neutral-0', 0, 'false', 'observe');
+    decision('neutral-4', 400, 'false', 'observe');
     decision('tool-live-path-1', 100, 'true', 'observe');
     decision('tool-live-path-2', 200, 'true', 'observe');
     decision('tool-live-path-3', 300, 'unknown', 'unknown');

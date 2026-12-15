@@ -24,6 +24,7 @@ import {
   SqliteTaskStore,
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
+import { readPipelineOutcomes } from '../models/pipeline-outcomes.js';
 import { buildPipelineHealthMetrics } from '../models/pipeline-health-metrics.js';
 import { sendSuccess, sendError, sendBadRequest, sendMethodNotAllowed, errorMessage } from '../utils/response.js';
 
@@ -105,7 +106,7 @@ export async function handlePipelineHealthRoute(
   }
 
   try {
-    const { taskStore, runStore } = getStores(ctx.workspaceDir);
+    const { taskStore, runStore, connection } = getStores(ctx.workspaceDir);
     const nowMs = Date.now();
     const windowMs = windowHours * 3_600_000;
     const sinceIso = new Date(nowMs - windowMs).toISOString();
@@ -133,9 +134,16 @@ export async function handlePipelineHealthRoute(
       stageRuns,
     });
 
+    let outcomes;
+    try {
+      outcomes = readPipelineOutcomes(connection, sinceIso, new Date(nowMs).toISOString());
+    } catch {
+      outcomes = { unavailableReason: 'pipeline_outcomes_read_failed', nextAction: 'Check decision ledger and task store integrity.' };
+    }
     sendSuccess(res, {
       windowHours,
       metrics,
+      outcomes,
       dataSource: 'state.db (tasks + runs) — derived read model, no estimates',
     });
   } catch (err) {

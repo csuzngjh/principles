@@ -382,13 +382,16 @@ const insertPolicyShadowDecision = stateDb.prepare(`
     project_workspace_path, host_session_id, tool_call_id, decided_at, expr_result, conclusion,
     missing_json, trace_json, facts_json, advisory_delivered
   ) VALUES (?, 'rule-owner-shadow', 'lineage-rule-owner-shadow', 'artifact-rule-owner-shadow',
-    'act-rule-shadow-e2e', 'shadow', 'openclaw', ?, 'session-e2e-policy-shadow', ?, ?, 'true', 'block',
-    '{"acts":[],"customChecks":[]}', '{"conditions":[],"unknownFacts":[],"notes":[]}', '{}', 0)
+    'act-rule-shadow-e2e', 'shadow', 'openclaw', ?, 'session-e2e-policy-shadow', ?, ?, ?, ?,
+    '{"acts":[],"customChecks":[]}', ?, '{}', 0)
 `);
-for (const [index, hoursAgo] of [48, 47, 46].entries()) {
+for (let index = 0; index < 20; index++) {
+  const hoursAgo = 48 - index;
   insertPolicyShadowDecision.run(
     `policy-shadow-decision-${index + 1}`, workspaceDir, `tool-shadow-${index + 1}`,
     new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString(),
+    index < 3 ? 'true' : 'false', index < 3 ? 'block' : 'observe',
+    JSON.stringify({ conditions: [], unknownFacts: [], notes: index < 3 ? [] : ['policy_conclusion:not_triggered'] }),
   );
 }
 // SPEC-PD-EXAMINER-001 v0.10.1 §7.2 browser-level negative: a live rulecode

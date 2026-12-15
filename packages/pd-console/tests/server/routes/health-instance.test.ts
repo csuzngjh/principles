@@ -83,6 +83,10 @@ describe('health route instance identity block', () => {
     expect(instance.pid).toBe(process.pid);
     expect(typeof instance.serverEntry === 'string' || instance.serverEntry === null).toBe(true);
     expect(instance.webIndexExists).toBe(false);
+    // workspaceDir is instance identity, not content: the launcher's reuse
+    // decision reads exactly this field to tell "a healthy console" from "a
+    // healthy console FOR ANOTHER WORKSPACE" (incident 2026-12-15).
+    expect((instance as { workspaceDir?: unknown }).workspaceDir).toBe('/w/instance');
   });
 
   it('passes webIndexExists through as true when the bundle is present', async () => {

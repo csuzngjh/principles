@@ -213,9 +213,13 @@ export class RulePolicyConsoleModel {
       const decisions = ledger.listDecisionsForRuleVersionInWindow(ruleId, 'live', since);
       const labels = ledger.listLabelsForRuleInWindow(ruleLineageId, since);
       const waivers = modeStore.listWaiversForRuleSince(ruleId, since);
+      const applicableCount = ledger.countApplicableJudgements(ruleId, 'live', { since, until: now });
+      if (applicableCount === null) {
+        return { status: 'unavailable', unavailableReason: 'policy_metrics_history_incomplete' };
+      }
       const metrics = computePolicyMetrics({
         decisions,
-        applicableCount: ledger.countApplicableJudgements(ruleId, 'live', since),
+        applicableCount,
         labels,
         appeals: waivers.map((waiver) => ({ appealedAt: waiver.recordedAt })),
         now,
@@ -223,13 +227,13 @@ export class RulePolicyConsoleModel {
       return {
         status: 'ok',
         totals: {
-          applicableJudgements: metrics.applicableCount,
+          applicableJudgements: applicableCount,
           triggeredJudgements: metrics.triggeredCount,
           remindedSessions: metrics.remindedSessionCount,
           appealEligible: metrics.appealEligibleCount,
           appeals: metrics.appealCount,
         },
-        triggerRate: { rate: metrics.triggerRate, denominator: metrics.applicableCount },
+        triggerRate: { rate: metrics.triggerRate, denominator: applicableCount },
         complianceRate: { rate: metrics.complianceRate, denominator: metrics.remindedSessionCount },
         appealRate: { rate: metrics.appealRate, denominator: metrics.appealEligibleCount },
         falseBlocks: metrics.falsePositiveCount,

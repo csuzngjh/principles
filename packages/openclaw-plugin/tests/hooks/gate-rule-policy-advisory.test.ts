@@ -76,7 +76,10 @@ function afterEarlierWrites(content: Record<string, unknown>): Record<string, un
 }
 
 async function workspaceWithRule(ruleId: string, action: SeedAction): Promise<string> {
-  const workspaceDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pd-oc-advisory-')));
+  // Root Vitest confines workspace resolution to its experiment root.
+  const root = process.env.PD_EXPERIMENT_ROOT || os.tmpdir();
+  fs.mkdirSync(root, { recursive: true });
+  const workspaceDir = fs.realpathSync.native(fs.mkdtempSync(path.join(root, 'pd-oc-advisory-')));
   // The run's temp lifecycle removes the directory: the plugin keeps the trajectory database open, which Windows cannot delete.
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   const trajectory = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
@@ -151,12 +154,11 @@ async function runGate(harness: Harness, toolCallId: string): Promise<PluginHook
   return typeof out === 'object' && out !== null ? out : undefined;
 }
 
-function ledgerRows(workspaceDir: string): { conclusion: string; advisoryDelivered: boolean }[] {
+function ledgerRows(workspaceDir: string) {
   const connection = new SqliteConnection(workspaceDir);
   try {
     return new SqliteDecisionLedgerStore(connection)
-      .listDecisionsForSession(workspaceDir, SESSION, 100)
-      .map((row) => ({ conclusion: row.conclusion, advisoryDelivered: row.advisoryDelivered }));
+      .listDecisionsForSession(workspaceDir, SESSION, 100);
   } finally {
     connection.close();
   }
@@ -197,13 +199,16 @@ describe('OpenClaw has no advisory reminder channel (audit P0 #6, Owner decision
     expect(ledgerRows(workspaceDir).some((row) => row.advisoryDelivered)).toBe(false);
   });
 
-  it('judges nothing when the session has written nothing yet: no decisions, no degradation noise', async () => {
+  it('records the untriggered opportunity without delivery or degradation noise', async () => {
     const workspaceDir = await workspaceWithRule('rule-oc-quiet', LIVE);
     const harness = register(workspaceDir);
 
     await runGate(harness, 'call-quiet');
 
-    expect(ledgerRows(workspaceDir)).toEqual([]);
+    expect(ledgerRows(workspaceDir)).toMatchObject([{
+      exprResult: 'false', conclusion: 'observe', advisoryDelivered: false,
+      trace: { notes: expect.arrayContaining(['policy_conclusion:not_triggered']) },
+    }]);
     expect(harness.warnings.join('\n')).not.toContain('advisory_channel_unavailable');
   });
 

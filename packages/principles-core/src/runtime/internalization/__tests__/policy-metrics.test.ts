@@ -15,6 +15,15 @@ function decision(over: Partial<MetricsDecisionInput>): MetricsDecisionInput {
 }
 
 describe('computePolicyMetrics', () => {
+  it('does not turn duplicate or disputed annotations into independent examples', () => {
+    const repeated = { targetKind: 'decision', targetId: 'a', label: 'false_positive' as const, createdAt: isoDaysAgo(1) };
+    const other = { ...repeated, targetId: 'b' };
+    const metrics = computePolicyMetrics({ decisions: [], applicableCount: 0, appeals: [], now: NOW,
+      labels: [repeated, repeated, other, { ...other, label: 'correct_block' }] });
+    expect(metrics.falsePositiveCount).toBe(1);
+    expect(shouldRefine({ metrics, strictnessBudget: 1 }).refine).toBe(false);
+  });
+
   it('computes trigger rate against the applicable-count denominator', () => {
     const metrics = computePolicyMetrics({
       decisions: [decision({}), decision({ exprResult: 'false', conclusion: 'satisfied' })],

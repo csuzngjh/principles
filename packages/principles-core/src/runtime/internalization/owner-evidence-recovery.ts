@@ -117,7 +117,7 @@ function nextActionForReasonCode(reasonCode: string): string {
 export interface EvidenceWaitingTaskSummary {
   readonly taskId: string;
   readonly channel: string;
-  /** The attached selection's pain id; null while nothing is attached. */
+  /** Canonical task ancestry; never guess from a selection. */
   readonly painId: string | null;
   readonly reasonCode: string;
   readonly missingFields: readonly string[];
@@ -159,7 +159,7 @@ export async function listEvidenceWaitingTasks(
     summaries.push({
       taskId: task.taskId,
       channel: piTask.channel,
-      painId: selection?.sourcePainId ?? null,
+      painId: await resolveArtificerCanonicalPainId(task.taskId, id => stateManager.getTask(id)),
       reasonCode: context.reasonCode,
       missingFields: context.reasonCode === 'owner_behavior_examples_required'
         ? SELECTION_FIELD_NAMES
@@ -176,6 +176,8 @@ export async function listEvidenceWaitingTasks(
 // ── attach (FR-03 / FR-06 3-6) ──────────────────────────────────────────────
 
 export interface AttachOwnerEvidenceInput {
+  readonly expectedRevision?: number;
+  readonly expectedDigest?: string;
   readonly taskId: string;
   /** The Owner-provided selection (base contract fields only). */
   readonly selection: Pick<OwnerEvidenceSelection, 'sourcePainId' | 'sourceNegativeToolCallId' | 'positiveToolCallIds' | 'ownerDesiredOutcome'>;
@@ -374,7 +376,7 @@ export async function attachOwnerEvidence(
 
   const previousRevision = piTask.ownerEvidenceSelection?.revision ?? 0;
   const revision = previousRevision + 1;
-  const ownerOperation = ownerOperationLabel(input.decidedBy);
+  const ownerOperation = input.owner === 'pd-console:evidence' ? 'console:attach' : ownerOperationLabel(input.decidedBy);
   const attachedAt = new Date().toISOString();
   const persisted: OwnerEvidenceSelection = {
     ...input.selection,
@@ -384,6 +386,11 @@ export async function attachOwnerEvidence(
     attachedAt,
   };
 
+  if ((input.expectedRevision !== undefined && revision !== input.expectedRevision + 1)
+    || (input.expectedDigest !== undefined && readiness.evidenceHash !== input.expectedDigest)) {
+    return { status: 'refused', taskId: input.taskId, reason: 'evidence_source_error',
+      detail: 'evidence_preview_changed', nextAction: 'Refresh the evidence and review the changed selection.' };
+  }
   if (input.mode === 'dry_run') {
     return {
       status: 'dry_run',
@@ -477,6 +484,7 @@ export async function attachOwnerEvidence(
 // ── resume (FR-06 7/8 + §6.3 concurrency) ───────────────────────────────────
 
 export interface ResumeOwnerEvidenceInput {
+  readonly expectedRevision?: number;
   readonly taskId: string;
   readonly decidedBy?: string;
   readonly mode: 'dry_run' | 'confirm';
@@ -540,6 +548,9 @@ export async function resumeOwnerEvidenceTask(
   const previousAttemptCount = task.attemptCount;
 
   const selection = piTask.ownerEvidenceSelection;
+  if (input.expectedRevision !== undefined && selection?.revision !== input.expectedRevision) {
+    return { status: 'refused', taskId: input.taskId, reason: 'evidence_revision_changed', nextAction: 'Reload the attached evidence before resuming.' };
+  }
   if (selection === undefined) {
     return {
       status: 'refused',
@@ -706,7 +717,7 @@ export async function resumeOwnerEvidenceTask(
       revision: selection.revision ?? 0,
       contentDigest: selection.contentDigest,
       previousAttemptCount,
-      ownerOperation: input.decidedBy !== undefined && input.decidedBy.trim() !== '' ? `cli:resume:${input.decidedBy.trim()}` : 'cli:resume',
+      ownerOperation: input.owner === 'pd-console:evidence' ? 'console:resume' : input.decidedBy !== undefined && input.decidedBy.trim() !== '' ? `cli:resume:${input.decidedBy.trim()}` : 'cli:resume',
     },
   });
 

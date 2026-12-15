@@ -1,17 +1,8 @@
 import { SqliteConnection } from '../store/sqlite-connection.js';
-import { CHALLENGER_TRIAL_WINDOW_MS, evaluateChallengerTrial } from '../internalization/rule-policy/policy-challenger.js';
 import type { PromotionEvidenceSnapshot } from './rulecode-owner-decision-service.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function count(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
-}
-
-function text(value: unknown): string | null {
-  return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
 }
 
 function unavailable(reason: string): PromotionEvidenceSnapshot['shadowSummary'] {
@@ -24,29 +15,7 @@ function unavailable(reason: string): PromotionEvidenceSnapshot['shadowSummary']
   };
 }
 
-/**
- * Read RulePolicy shadow evidence from the Decision_Ledger, shared by CLI and Console.
- *
- * RulePolicy does not use the legacy RuleCode event-log shape. Its authoritative
- * shadow evidence is the policy_decisions row set plus the applicable-judgment
- * counters written by the production policy gate. The window is the challenger
- * trial window: seven elapsed days or fifty applicable judgments, anchored at
- * activation time. Evidence is rule-scoped across hosts: policy_session_counters
- * has no host_kind column, so neither counters nor decision rows are host-filtered
- * here. This is intentional promotion semantics, not a claim of per-host proof.
- *
- * Measurement caveat: applicable judgments come from mutable per-session aggregate
- * counters, while trigger/unknown numerators come from activation-scoped decision
- * rows. Counter rows have only first/last timestamps, so a row overlapping an
- * activation or seven-day window boundary contributes its whole count; the schema
- * cannot prorate it without inventing evidence. The rates below therefore use the
- * best available durable denominator, not a claim that counter rows and decision
- * rows enumerate the same judgments. In particular, not_triggered applicable
- * judgments increment the counter but are deliberately not persisted as decision
- * rows. The legacy numeric fields are derived projections used by the existing
- * promotion evaluator; the additive rate fields make this policy-native numerator
- * and denominator visible instead of hiding the mismatch.
- */
+/** First promotion is cumulative within one activation. Counters never supply a control. */
 export function readPolicyShadowSummary(input: {
   readonly workspaceDir: string;
   readonly activationId: string;
@@ -56,7 +25,7 @@ export function readPolicyShadowSummary(input: {
   try {
     connection = new SqliteConnection({ workspaceDir: input.workspaceDir, readonly: true, bootstrapIfMissing: false });
     const db = connection.getDb();
-    const activation: unknown = db.prepare('SELECT artifact_id, activated_at FROM activations WHERE activation_id = ?').get(input.activationId);
+    const activation: unknown = db.prepare('SELECT artifact_id, activated_at, deactivated_at FROM activations WHERE activation_id = ?').get(input.activationId);
     if (!isRecord(activation) || typeof activation.artifact_id !== 'string' || typeof activation.activated_at !== 'string') {
       return unavailable('policy_shadow_activation_missing');
     }
@@ -74,68 +43,70 @@ export function readPolicyShadowSummary(input: {
     }
     if (ruleId === null) return unavailable('policy_shadow_rule_id_missing');
 
-    const activatedAt = activation.activated_at;
-    const now = input.now ?? new Date().toISOString();
-    const activatedMs = Date.parse(activatedAt);
-    const nowMs = Date.parse(now);
-    const windowEndMs = Number.isFinite(activatedMs) ? Math.min(nowMs, activatedMs + CHALLENGER_TRIAL_WINDOW_MS) : nowMs;
-    const windowEnd = new Date(windowEndMs).toISOString();
-
-    const counterRows = db.prepare(`
-      SELECT applicable_count, first_at, last_at FROM policy_session_counters
-      WHERE rule_id = ? AND mode = 'shadow' AND last_at >= ? AND first_at <= ?
-    `).all(ruleId, activatedAt, windowEnd);
-    let applicable = 0;
-    let firstObservedAt: string | null = null;
-    let lastObservedAt: string | null = null;
-    for (const row of counterRows) {
-      if (!isRecord(row)) continue;
-      applicable += count(row.applicable_count);
-      const first = text(row.first_at);
-      const last = text(row.last_at);
-      if (first !== null && (firstObservedAt === null || first < firstObservedAt)) firstObservedAt = first;
-      if (last !== null && (lastObservedAt === null || last > lastObservedAt)) lastObservedAt = last;
+    const since = new Date(activation.activated_at).toISOString();
+    const now = new Date(input.now ?? Date.now()).toISOString();
+    const until = typeof activation.deactivated_at === 'string' ? new Date(activation.deactivated_at).toISOString() : null;
+    const upper = until !== null && until < now ? until : now;
+    const hasPriorShadowActivation = db.prepare(`
+      SELECT 1 FROM activations
+      WHERE artifact_id = ? AND activation_id <> ?
+        AND action = 'code_tool_hook_shadow_activate' AND activated_at < ?
+      LIMIT 1
+    `).get(activation.artifact_id, input.activationId, since) !== undefined;
+    // Any missing per-event history in this activation precludes exact reconstruction,
+    // while retention pruning of a prior shadow activation must not block a fresh one.
+    const gap = db.prepare(`
+      SELECT 1 FROM policy_session_counters c
+      WHERE c.rule_id = ? AND c.mode = 'shadow' AND c.last_at >= ? AND c.first_at <= ?
+        AND (
+          (
+            (c.first_at >= ? OR ? = 0)
+            AND c.applicable_count > (
+              SELECT COUNT(*) FROM policy_decisions d WHERE d.rule_id = c.rule_id
+                AND d.mode = c.mode AND d.host_session_id = c.host_session_id
+                AND (c.first_at < ? OR d.decided_at >= ?)
+            )
+          )
+          OR (
+            c.first_at < ? AND ? = 1 AND c.last_at <= ?
+            AND NOT EXISTS (
+              SELECT 1 FROM policy_decisions d WHERE d.activation_id = ? AND d.artifact_id = ?
+                AND d.rule_id = c.rule_id AND d.mode = c.mode AND d.host_session_id = c.host_session_id
+                AND d.decided_at = c.last_at
+            )
+          )
+        ) LIMIT 1
+    `).get(
+      ruleId, since, upper,
+      since, hasPriorShadowActivation ? 1 : 0, since, since,
+      since, hasPriorShadowActivation ? 1 : 0, upper,
+      input.activationId, activation.artifact_id,
+    );
+    if (gap !== undefined) return unavailable('policy_shadow_aggregate_only');
+    const row: unknown = db.prepare(`
+      SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE expr_result = 'true') AS matched,
+        COUNT(*) FILTER (WHERE expr_result = 'unknown') AS uncertain,
+        COUNT(*) FILTER (WHERE conclusion = 'block') AS blocked,
+        COUNT(*) FILTER (WHERE conclusion IN ('satisfied','waived','observe')) AS allowed,
+        COUNT(*) FILTER (WHERE expr_result = 'false' AND conclusion = 'observe'
+          AND EXISTS (SELECT 1 FROM json_each(trace_json, '$.notes') WHERE value = 'policy_conclusion:not_triggered')) AS neutral,
+        MIN(decided_at) AS first_at, MAX(decided_at) AS last_at
+      FROM policy_decisions WHERE activation_id = ? AND artifact_id = ? AND rule_id = ?
+        AND mode = 'shadow' AND decided_at >= ? AND decided_at <= ? AND (? IS NULL OR decided_at < ?)
+    `).get(input.activationId, activation.artifact_id, ruleId, since, now, until, until);
+    if (!isRecord(row) || typeof row.n !== 'number' || typeof row.matched !== 'number'
+      || typeof row.uncertain !== 'number' || typeof row.blocked !== 'number'
+      || typeof row.allowed !== 'number' || typeof row.neutral !== 'number') {
+      return unavailable('policy_shadow_decision_invalid');
     }
-
-    const decisionRows = db.prepare(`
-      SELECT expr_result, conclusion, decided_at FROM policy_decisions
-      WHERE activation_id = ? AND mode = 'shadow' AND decided_at >= ? AND decided_at <= ?
-    `).all(input.activationId, activatedAt, windowEnd);
-    let matched = 0;
-    let unknown = 0;
-    let wouldBlock = 0;
-    let wouldAllow = 0;
-    for (const row of decisionRows) {
-      if (!isRecord(row)) continue;
-      if (row.expr_result === 'true') matched += 1;
-      if (row.expr_result === 'unknown' || row.conclusion === 'unknown') unknown += 1;
-      if (row.conclusion === 'block') wouldBlock += 1;
-      if (row.conclusion === 'satisfied' || row.conclusion === 'waived' || row.conclusion === 'observe') wouldAllow += 1;
-      const at = text(row.decided_at);
-      if (at !== null) {
-        if (firstObservedAt === null || at < firstObservedAt) firstObservedAt = at;
-        if (lastObservedAt === null || at > lastObservedAt) lastObservedAt = at;
-      }
-    }
-
-    const trial = evaluateChallengerTrial({ activatedAt, now, applicableJudgments: applicable });
-    const triggerRate = applicable > 0 ? matched / applicable : 0;
-    const unknownRate = applicable > 0 ? unknown / applicable : 0;
     return {
-      observed: applicable,
-      matched,
-      wouldBlock,
-      wouldAllow,
-      requireApproval: 0,
-      autoCorrect: 0,
-      errors: 0,
-      neutralControl: Math.max(0, applicable - matched - unknown),
-      firstObservedAt,
-      lastObservedAt,
-      applicableJudgments: applicable,
-      triggerRate,
-      unknownRate,
-      trial,
+      observed: row.n, matched: row.matched, wouldBlock: row.blocked, wouldAllow: row.allowed,
+      requireApproval: 0, autoCorrect: 0, errors: 0, neutralControl: row.neutral,
+      firstObservedAt: typeof row.first_at === 'string' ? row.first_at : null,
+      lastObservedAt: typeof row.last_at === 'string' ? row.last_at : null,
+      applicableJudgments: row.n,
+      triggerRate: row.n > 0 ? row.matched / row.n : 0,
+      unknownRate: row.n > 0 ? row.uncertain / row.n : 0,
     };
   } catch {
     return unavailable('policy_shadow_decision_ledger_unavailable');

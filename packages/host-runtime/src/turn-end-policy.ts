@@ -19,6 +19,7 @@ import {
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import type { ToolSemanticRegistry } from '@principles/core/runtime/internalization/tool-semantic-registry';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
+import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
 import { loadActivePolicies, type ActivePolicy } from './rule-policy-active.js';
 import { evaluateRuleActivation } from './rule-activation-evaluability.js';
 import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes } from './rule-policy-host-defaults.js';
@@ -199,7 +200,7 @@ function writeOutcome(workspaceDir: string, input: {
   try {
     connection = new SqliteConnection({ workspaceDir, readonly: false, bootstrapIfMissing: false });
     const ledger = new SqliteDecisionLedgerStore(connection);
-    ledger.recordDecision({
+    ledger.recordApplicable({
       ruleId: input.active.ruleId,
       ruleLineageId: input.active.ruleLineageId,
       artifactId: input.active.artifactId,
@@ -219,9 +220,9 @@ function writeOutcome(workspaceDir: string, input: {
       facts: factsSnapshot(input.active, input.facts),
       advisoryDelivered: false,
     }, input.now);
-    ledger.bumpApplicable({ ruleId: input.active.ruleId, mode: input.active.mode, hostSessionId: input.hostSessionId }, input.now);
     return null;
   } catch (error: unknown) {
+    recordDegradedEnforcement(workspaceDir, 'turn_end_policy_ledger_write_failed');
     return bounded(error);
   } finally {
     try {
@@ -234,10 +235,32 @@ function writeOutcome(workspaceDir: string, input: {
 
 function settledNote(settled: unknown): string {
   if (!isRecord(settled)) return 'pushback_settled:unparseable';
-  const status = typeof settled.status === 'string' ? settled.status : 'unknown';
+  const status = typeof settled.status === 'string' && /^[a-z_]{1,40}$/.test(settled.status) ? settled.status : 'unknown';
   const terminal = isRecord(settled.terminalOutcome) && typeof settled.terminalOutcome.status === 'string' ? settled.terminalOutcome.status : undefined;
-  const error = typeof settled.error === 'string' ? `:${settled.error}` : '';
+  if (terminal !== undefined && !/^[a-z_]{1,40}$/.test(terminal)) return 'pushback_settled:unparseable';
+  if (settled.executionStarted === false) return 'pushback_settled:not_started';
+  const error = typeof settled.error === 'string' ? ':error' : '';
   return `pushback_settled:${status}${terminal === undefined ? '' : `:${terminal}`}${error}`.slice(0, MAX_REASON);
+}
+
+// A host may accept without ever settling. Close the in-flight slot while
+// retaining the accepted send as a single, explicitly unverified outcome.
+async function settlementNote(receipt: TurnEndEnqueueReceipt): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(receipt.settled).then(
+        value => settledNote(value),
+        (error: unknown) => `pushback_settled:failed:${bounded(error)}`.slice(0, MAX_REASON),
+      ),
+      new Promise<string>(resolve => {
+        timer = setTimeout(() => resolve('pushback_settled:timeout'), 30000);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function skipped(reason: string, warnings: readonly string[] = []): TurnEndPolicyRun {
@@ -384,6 +407,7 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
       if (evaluation.conclusion === 'pushback') notes.push('policy_conclusion:pushback');
       if (evaluation.conclusion === 'not_triggered') notes.push('policy_conclusion:not_triggered');
 
+      let acceptedKey: string | undefined;
       let deferLedgerForSettlement = false;
       if (evaluation.conclusion === 'pushback') {
         if (active.mode !== 'live') {
@@ -397,7 +421,7 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
           const count: unknown = connection.getDb().prepare(`
             SELECT COUNT(*) AS n FROM policy_decisions
             WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND mode = 'live'
-              AND decided_at >= ? AND trace_json LIKE '%pushback_sent%'
+              AND decided_at >= ? AND EXISTS (SELECT 1 FROM json_each(trace_json, '$.notes') WHERE value = 'pushback_sent')
           `).get(hostKind, projectRoot, input.hostSessionId, dayStart);
           const used = countRows(count) + (pendingCapCounts.get(pendingKey) ?? 0);
           if (used >= DAILY_PUSHBACK_CAP) {
@@ -411,30 +435,30 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
             } else {
               sendAttempted = true;
               pendingRunKeys.add(key);
+              addPendingCap(pendingKey);
               try {
                 const expectedTarget = await system.captureSessionEventTarget(input.agentId, input.sessionKey);
                 const text = renderTurnEndPushbackMessage({ policy: active.policy, locale: input.locale ?? 'zh-CN' });
                 const receipt = system.enqueueSessionEvent(text, { agentId: input.agentId, sessionKey: input.sessionKey, expectedTarget });
                 const accepted = await Promise.resolve(receipt.accepted ?? { ok: false, error: 'accepted_receipt_missing' });
-                if (!accepted.ok) {
+                if (accepted.ok !== true) {
                   notes.push(`pushback_failed:${bounded(accepted.error ?? 'accepted_not_ok')}`);
                   if (pushback === 'none') pushback = 'failed';
+                  removePendingCap(pendingKey);
                   pendingRunKeys.delete(key);
                 } else {
                   sent = true;
                   pushback = 'sent';
                   notes.push('pushback_sent');
-                  addPendingCap(pendingKey);
+                  acceptedKey = pendingKey;
                   if (receipt.settled === undefined) {
                     notes.push('pushback_settled:missing');
                     pendingRunKeys.delete(key);
                   } else {
                     deferLedgerForSettlement = true;
                     backgroundTasks.push((async () => {
-                      const settleNote = await Promise.resolve(receipt.settled).then(
-                        (value) => settledNote(value),
-                        (error: unknown) => `pushback_settled:failed:${bounded(error)}`.slice(0, MAX_REASON),
-                      );
+                      const settleNote = await settlementNote(receipt);
+                      if (settleNote === 'pushback_settled:timeout') warnings.push(settleNote);
                       const failure = writeOutcome(input.workspaceDir, {
                         active,
                         evaluation,
@@ -458,6 +482,7 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
               } catch (error: unknown) {
                 notes.push(`pushback_failed:${bounded(error)}`);
                 if (pushback === 'none') pushback = 'failed';
+                removePendingCap(pendingKey);
                 pendingRunKeys.delete(key);
               }
             }
@@ -487,6 +512,7 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
           now,
         });
         if (failure !== null) warnings.push(`policy_ledger_write_failed:${active.ruleId}:${failure}`);
+        else if (acceptedKey !== undefined) removePendingCap(acceptedKey);
       }
     }
 

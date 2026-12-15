@@ -1993,6 +1993,7 @@
           "remind": "提醒",
           "block": "拦截"
         },
+        "remindHosts": "工具调用前的提醒可提交到 Codex 上下文。OpenClaw 和 WorkBuddy 仅观察，不发送提醒，也不累计升级次数。实际行动需另行验证。",
         "escalateNever": "永不升级",
         "escalateCount": "忽略 {{count}} 次后升级",
         "quotaCount": "{{count}} 次",
@@ -3443,6 +3444,41 @@
       "runReason": "原因",
       "runErrorCategory": "错误类别",
       "noRuns": "该任务暂无执行记录。",
+      "outcomes": {
+        "title": "规则与行为证据",
+        "reviewed": "窗口内有决定人的审批记录（模型调用量及费用未知）",
+        "cohort": "窗口内新建任务 · 成功 / 总数 / 失败 / 待复核 / 重试 / 有等待记录 · 平均等待 / 平均完成用时（毫秒）",
+        "inventory": "当前待消费候选 / 待审批 · 窗内运行 / 标签",
+        "queue": "阶段 · 状态 · 任务数 · 尝试数 · 最早创建 · 最近更新",
+        "legend": "宿主 · 规则 · 生效编号 · 模式 · 判决数 / 命中 / 未知 / 工具提醒送达 / 拦截判决 / 豁免 / 回合提醒已接收 / 回合处理成功",
+        "empty": "窗口内无可查判决，需核实入口和适用机会。",
+        "limit": "拦截判决无法证明宿主实际拒绝。行为改变仍需核对原生回执和独立后续任务。"
+      },
+      "behaviorEvidence": {
+        "title": "复核行为样本",
+        "hint": "在原会话中选择一项应拦截的行为和一至三项应允许的行为。工具成功与否不代表符合期望。无法确认时暂缓，本次操作不会批准规则。",
+        "load": "读取授权范围内的候选",
+        "missing": "样本不足。请检查授权、项目范围和原始会话。",
+        "negative": "应拦截",
+        "positive": "应允许",
+        "outcome": "当时希望宿主怎样做",
+        "preview": "预览并校验",
+        "attach": "确认附加样本",
+        "resume": "恢复已附加版本",
+        "reject": "放弃本次选择，暂缓处理",
+        "error": "请检查任务来源和授权，再重新读取。",
+        "verified": "校验通过。请核对选择后确认。",
+        "attached": "样本已保存。恢复后将继续处理此任务。",
+        "resumed": "已恢复。请刷新任务列表。",
+        "success": "工具执行成功",
+        "other": "其他工具结果",
+        "inspect": "查看脱敏详情",
+        "hide": "收起详情",
+        "params": "脱敏参数",
+        "context": "前序上下文",
+        "noContext": "该会话此前无更早工具调用记录。",
+        "reviewDiff": "已选正负样本脱敏对比"
+      },
       "failureSummaryTitle": "失败诊断",
       "failureStage": "失败阶段",
       "failureErrorType": "错误类型",
@@ -3637,6 +3673,7 @@
       "challengersTitle": "挑战者对比",
       "challengerState": "试跑 {{status}} · {{judgments}} 次适用判断",
       "notLiveYet": "影子试跑——尚未生效",
+      "reviewCoverage": "已复核的配对拦截 {{reviewed}}，标签冲突 {{disputed}}。候选未拦原本应拦的操作 {{missed}}，保留误拦 {{retained}}。— 表示缺少可用标签。试验结束不代表效果改善，证据不足或冲突时建议保留当前版本。",
       "comparisonAgree": "与当前生效版本一致：{{count}} / {{total}} 次判断",
       "comparisonDiff": "当前更严格：{{live}} · 挑战者更严格：{{challenger}}",
       "comparisonSingleSided": "仅当前版本判定：{{liveOnly}} · 仅挑战者判定：{{challengerOnly}}",
@@ -3797,7 +3834,9 @@
       "switchLanguage": "切换语言",
       "openMenu": "打开导航菜单",
       "navigation": "主导航",
-      "navigationDescription": "导航到控制台各页面；选择后抽屉自动关闭。"
+      "navigationDescription": "导航到控制台各页面；选择后抽屉自动关闭。",
+      "workspaceLabel": "当前工作区",
+      "workspaceEmptyHint": "这个工作区里还没有任何对话记录。如果你看不到预期中的数据，请检查这是否是你想查看的工作区。"
     },
     "approvalCard": {
       "confidence": {
