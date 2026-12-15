@@ -144,4 +144,36 @@ describe('pd pain recover-evidence', () => {
     });
     expect(exitCode).toBe(1);
   });
+
+  // Review finding (PR #3065, second pass): a diagnosis that leased the family
+  // between the runner's in-flight check and its hand-off leaves recovered
+  // evidence in the store. The operator is told that a durable reopen request
+  // is recorded and the patrol fulfills it — not told to come back and re-run.
+  it('--confirm losing the race for the family: one partial JSON document that reports the durable reopen request, exit 1', async () => {
+    mockRunPainEvidenceRecovery.mockResolvedValueOnce({
+      status: 'partial_lease_conflict', sessionId: 'sess-1', leased: ['diagnosis_pain-1'], reopenPending: true,
+    });
+    const stdout = captureStdout();
+    let exitCode = 0;
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      exitCode = code ?? 0;
+      return undefined as never;
+    }) as typeof process.exit);
+    try {
+      await createTestProgram().parseAsync(['node', 'pd', 'pain', 'recover-evidence', '-p', 'pain-1', '-w', 'D:\\ws', '--confirm', '--json']);
+    } finally {
+      stdout.stop();
+      exitSpy.mockRestore();
+    }
+    const lines = stdout.output().trim().split('\n');
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0] ?? '')).toMatchObject({
+      status: 'partial',
+      painId: 'pain-1',
+      reason: 'recovery_lease_conflict',
+      reopenPending: true,
+      nextAction: expect.stringContaining('durable reopen request'),
+    });
+    expect(exitCode).toBe(1);
+  });
 });

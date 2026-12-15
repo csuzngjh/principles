@@ -74,8 +74,13 @@ export async function runPainRecoverEvidence(opts: RecoverOpts): Promise<void> {
       status: 'partial',
       painId: opts.painId,
       reason: 'recovery_lease_conflict',
-      message: `Evidence was recovered, but the family re-open was refused — live lease on: ${outcome.leased.join(', ')}.`,
-      nextAction: `Wait for the running diagnosis to finish, then re-run this command (idempotent): pd pain recover-evidence --pain-id ${opts.painId} --confirm`,
+      reopenPending: outcome.reopenPending,
+      message: outcome.reopenPending
+        ? `Evidence was recovered, but a diagnosis leased the family before the hand-off — live lease on: ${outcome.leased.join(', ')}.`
+        : `Nothing new was recovered; the family was leased before the payload could be updated — live lease on: ${outcome.leased.join(', ')}.`,
+      nextAction: outcome.reopenPending
+        ? 'A durable reopen request is recorded: the worker patrol re-opens the family by itself once the running diagnosis finishes. Re-running this command after it finishes is harmless (idempotent).'
+        : 'No re-open is owed. The running diagnosis proceeds on its own.',
     }, 1);
     return;
   }

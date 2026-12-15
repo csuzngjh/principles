@@ -639,7 +639,13 @@ export async function runOpenClawWorkspaceWorkerCycle(
       try {
       for (const pain of pains) {
         const prior = attempts[pain.painId];
-        if (prior?.terminalReason) continue;
+        // A durable reopen request means recovered evidence sits in the store
+        // with no diagnosis owning it. It is owed regardless of what the
+        // counts say (they are complete — the evidence landed), of the retry
+        // budget (the work was already paid for) and of a terminal verdict
+        // recorded since; the runner fulfills it before anything else.
+        const reopenPending = prior?.reopenPending === true;
+        if (prior?.terminalReason && !reopenPending) continue;
         // Authoritative binding first; the capture-time event row is only a
         // fallback hint for never-recovered pains.
         const binding = (await authoritativeBinding(pain.painId)) ?? pain.sessionId;
@@ -669,7 +675,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
           (patrolReport.errors as string[]).push(`evidence_classification_failed:${pain.painId}:${classification.reason}`);
           continue;
         }
-        if (classification.status === 'complete') continue;
+        if (classification.status === 'complete' && !reopenPending) continue;
         patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
 
         if (classification.status === 'unrecoverable_no_correlation') {
@@ -686,7 +692,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
           continue;
         }
         if (executedThisCycle) continue;
-        if ((prior?.attempts ?? 0) >= RECOVERY_MAX_ATTEMPTS) {
+        if (!reopenPending && (prior?.attempts ?? 0) >= RECOVERY_MAX_ATTEMPTS) {
           writeRecoveryAttempt(workspaceDir, pain.painId, {
             attempts: prior?.attempts ?? 0,
             lastAttemptAt: prior?.lastAttemptAt ?? new Date().toISOString(),
@@ -752,10 +758,15 @@ export async function runOpenClawWorkspaceWorkerCycle(
           patrolReport.skipped = (patrolReport.skipped as number) + 1;
           emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId: pain.painId, reason: outcome.reason, leased: outcome.leased }));
         } else if (outcome.status === 'partial_lease_conflict') {
-          // A live lease means the pain is actively progressing — the
-          // never-suspended invariant is already satisfied; retry next cycle
-          // without burning budget.
+          // A diagnosis leased the family between the runner's in-flight check
+          // and its handoff. Recovered evidence keeps a durable reopen request
+          // that the runner fulfills next cycle once nothing is in flight —
+          // until then the family is progressing on its own and no budget is
+          // burnt. Reported, not silent (rc-9).
           patrolReport.skipped = (patrolReport.skipped as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({
+            painId: pain.painId, reason: outcome.status, leased: outcome.leased, reopenPending: outcome.reopenPending,
+          }));
         }
       }
       } finally {

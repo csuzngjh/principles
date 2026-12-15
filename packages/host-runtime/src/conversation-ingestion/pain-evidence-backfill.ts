@@ -12,16 +12,20 @@
  *  - user turns never even skeletoned (a capture gap anywhere in the
  *    session, not only at its tail) are inserted as fresh rows; every visible
  *    host turn is accounted against the local rows by text, so a message the
- *    host recorded twice is recovered twice. Identity is the FULL text, not
- *    the reader's capped copy: live capture inlines up to 16 KiB, so a long
- *    message reaches here as a prefix of the copy PD already holds and must
- *    not be inserted again beside it;
+ *    host recorded twice is recovered twice. Identity is the FULL text: the
+ *    reader returns every message live capture could have inlined uncut, so a
+ *    captured message can never reach here as a prefix of the copy PD already
+ *    holds — two messages that merely share a prefix stay two messages;
  *  - assistant turns: rows that never existed are inserted fresh with
  *    explicit backfill provenance markers (run_id `pd-backfill`), idempotent
  *    per row via (session_id, created_at) dedupe on the ORIGINAL event
- *    timestamp; a chunk already contained in a run that live capture stored
- *    is present, not new — but only a live-captured row may vouch: a row this
- *    backfill derived is itself one message of a run, never a complete reply;
+ *    timestamp. A chunk is present only inside a reply of its OWN run: live
+ *    capture stores one full-text row per run carrying the host run id, and
+ *    the transcript event carries the same id. Containment by any other row
+ *    (a derived backfill row, an earlier reply that happens to contain the
+ *    text) would swallow an independent reply and lose its point in time. A
+ *    chunk the host recorded without a run identity has exact-text identity
+ *    only — never containment;
  *  - binding correlation is first-party: the pain's own submit tool_calls
  *    row carries session_id / turn_id / tool_use_id — no host data needed
  *    for identity.
@@ -37,10 +41,6 @@ import type { RecoveredTranscriptTurn } from './openclaw-transcript-reader.js';
 
 const BACKFILL_RUN_ID = 'pd-backfill';
 const EXCERPT_CHARS = 500;
-/** Below this length a chunk is too short to vouch for containment — a few
- *  characters occur inside almost any captured reply — so only exact identity
- *  counts as "already present" for it. */
-const CONTAINED_CHUNK_MIN_CHARS = 16;
 
 export type PainSubmissionCorrelation =
   | {
@@ -113,33 +113,6 @@ export interface BackfillOutcome {
 export type BackfillResult =
   | BackfillOutcome
   | { readonly status: 'db_unwritable'; readonly reason: string };
-
-/**
- * Account one visible host turn against the local rows by text, consuming a
- * local row at most once. Live capture inlines up to 16 KiB while the reader
- * caps one turn at 8000 characters, so a long captured message reaches the
- * reconciliation as a prefix of the copy PD already holds. A capped turn
- * therefore also matches a longer local row that starts with it and is no
- * longer than the host's full text; anything else is a different message.
- * (A long message whose full text lives in blob storage is reached by the
- * positional skeleton fill, not by this reconciliation.)
- */
-function consumeLocalTurn(localTextRemaining: Map<string, number>, turn: RecoveredTranscriptTurn): boolean {
-  const remaining = localTextRemaining.get(turn.text) ?? 0;
-  if (remaining > 0) {
-    localTextRemaining.set(turn.text, remaining - 1);
-    return true;
-  }
-  if (turn.fullTextLength <= turn.text.length) return false;
-  for (const [localText, count] of localTextRemaining) {
-    if (count > 0 && localText.length > turn.text.length && localText.length <= turn.fullTextLength
-      && localText.startsWith(turn.text)) {
-      localTextRemaining.set(localText, count - 1);
-      return true;
-    }
-  }
-  return false;
-}
 
 /**
  * Backfill one session's turns into trajectory.db. Idempotent: a second run
@@ -234,7 +207,15 @@ export function backfillSessionTurns(input: {
         if (filledFrom.has(i)) continue;
         const turn = transcriptUsers[i];
         if (turn === undefined) continue;
-        if (consumeLocalTurn(localTextRemaining, turn)) {
+        // Identity is the full text. The reader returns every message live
+        // capture could have inlined uncut, so an inlined local row is never
+        // longer than its turn: equality of the two IS equality of the
+        // messages. Matching a shared prefix instead would let one long
+        // message settle another that differs only past the prefix (review
+        // finding on PR #3065).
+        const remaining = localTextRemaining.get(turn.text) ?? 0;
+        if (remaining > 0) {
+          localTextRemaining.set(turn.text, remaining - 1);
           // Only a turn beyond the local skeleton count is witnessed: inside it,
           // presence is the normal captured state, not a recovery observation.
           if (i >= skeletons.length) {
@@ -268,28 +249,35 @@ export function backfillSessionTurns(input: {
       // identity therefore reported every chunk of an already-captured run as
       // new evidence: redundant rows, and worse a false "new material" verdict
       // that re-opened a completed diagnosis family (real workspace 2026-12-14:
-      // 319 of 320 chunks already contained in 27 captured rows). A chunk of
-      // substance already contained in a captured row's text is present.
-      // Only a row PD captured live may vouch for containment. A row this
-      // backfill derived is one message of a run, not a complete reply: let
-      // it vouch and a LATER independent reply whose text it happens to
-      // contain is swallowed as "already present" and its own point in time
-      // is lost (review finding on PR #3065).
-      const existsByContainmentStmt = db.prepare(
-        `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND run_id <> ? AND (instr(sanitized_text, ?) > 0 OR instr(COALESCE(raw_text, ''), ?) > 0)`,
+      // 319 of 320 chunks already contained in 27 captured rows).
+      // A chunk is present only inside a reply of its OWN run. Both sides carry
+      // the host run id (`assistant_turns.run_id` of a live-captured row,
+      // `message.__openclaw.runId` of the transcript event), so membership is
+      // proven, not inferred from text: on the real store 749 chunks are
+      // contained by a row of their own run and 2 by a row of another run —
+      // two replies that repeat each other's text. Containment by any other
+      // row (an earlier reply that happens to contain the text, a row this
+      // backfill derived) swallowed such an independent reply as "already
+      // present" and lost its own point in time (review findings on PR
+      // #3065). The second arm is this backfill's own earlier insert of the
+      // very chunk (run-id and timestamp idempotency).
+      const existsInOwnRunStmt = db.prepare(
+        `SELECT COUNT(*) AS n FROM assistant_turns WHERE session_id = ? AND (
+           (run_id = ? AND run_id <> ? AND (instr(sanitized_text, ?) > 0 OR instr(COALESCE(raw_text, ''), ?) > 0))
+           OR (run_id = ? AND (? IS NULL OR created_at = ?) AND raw_text = ?))`,
       );
       const insertStmt = db.prepare(
         `INSERT INTO assistant_turns (session_id, run_id, provider, model, raw_text, sanitized_text, usage_json, empathy_signal_json, raw_excerpt, created_at)
          VALUES (?, ?, 'backfill', 'unknown', ?, ?, '{}', '{}', ?, ?)`,
       );
       for (const turn of transcriptAssistants) {
-        const existing = turn.timestamp !== null
-          ? existsWithTsStmt.get(input.sessionId, BACKFILL_RUN_ID, turn.timestamp, turn.text) as { n: number }
-          : existsByTextStmt.get(input.sessionId, turn.text) as { n: number };
-        let present = existing.n > 0;
-        if (!present && turn.text.length >= CONTAINED_CHUNK_MIN_CHARS) {
-          present = (existsByContainmentStmt.get(input.sessionId, BACKFILL_RUN_ID, turn.text, turn.text) as { n: number }).n > 0;
-        }
+        // Without a run identity nothing can prove that a containing reply and
+        // the chunk belong to the same run, so only an equal text is presence.
+        const present = turn.runId !== null
+          ? (existsInOwnRunStmt.get(input.sessionId, turn.runId, BACKFILL_RUN_ID, turn.text, turn.text, BACKFILL_RUN_ID, turn.timestamp, turn.timestamp, turn.text) as { n: number }).n > 0
+          : turn.timestamp !== null
+            ? (existsWithTsStmt.get(input.sessionId, BACKFILL_RUN_ID, turn.timestamp, turn.text) as { n: number }).n > 0
+            : (existsByTextStmt.get(input.sessionId, turn.text) as { n: number }).n > 0;
         if (present) {
           alreadyAssistant += 1;
           continue;

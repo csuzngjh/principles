@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -125,6 +125,45 @@ describe('recovery attempt budget persistence', () => {
       expect(read['pain-1']?.terminalReason).toBeNull();
       expect(read['pain-2']?.attempts).toBe(3);
       expect(read['pain-2']?.terminalReason).toBe('recovery_budget_exhausted');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review finding (PR #3065, second pass): a durable reopen request belongs
+  // to the recovery runner. The patrol's own bookkeeping must neither create
+  // nor drop it; only a terminal verdict ends it.
+  it('carries a pending reopen request over non-terminal bookkeeping and ends it with a terminal verdict', () => {
+    const dir = makeTempDir();
+    try {
+      mkdirSync(join(dir, '.state'), { recursive: true });
+      writeRecoveryAttempt(dir, 'pain-3', { attempts: 1, lastAttemptAt: '2026-12-07T00:00:00Z', terminalReason: null, reopenPending: true });
+      expect(readRecoveryAttempts(dir)['pain-3']).toEqual({ attempts: 1, lastAttemptAt: '2026-12-07T00:00:00Z', terminalReason: null, reopenPending: true });
+
+      // a transient refusal: the budget bookkeeping moves, the request stays
+      writeRecoveryAttempt(dir, 'pain-3', { attempts: 2, lastAttemptAt: '2026-12-07T01:00:00Z', terminalReason: null });
+      expect(readRecoveryAttempts(dir)['pain-3']).toEqual({ attempts: 2, lastAttemptAt: '2026-12-07T01:00:00Z', terminalReason: null, reopenPending: true });
+
+      // a terminal verdict ends it — the Owner must look at this pain
+      writeRecoveryAttempt(dir, 'pain-3', { attempts: 3, lastAttemptAt: '2026-12-07T02:00:00Z', terminalReason: 'recovery_budget_exhausted' });
+      expect(readRecoveryAttempts(dir)['pain-3']).toEqual({ attempts: 3, lastAttemptAt: '2026-12-07T02:00:00Z', terminalReason: 'recovery_budget_exhausted' });
+
+      // bookkeeping that never carried a request stays without one
+      writeRecoveryAttempt(dir, 'pain-4', { attempts: 1, lastAttemptAt: '2026-12-07T00:00:00Z', terminalReason: null });
+      expect(readRecoveryAttempts(dir)['pain-4']).toEqual({ attempts: 1, lastAttemptAt: '2026-12-07T00:00:00Z', terminalReason: null });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('drops a stored record whose reopen request is not a boolean', () => {
+    const dir = makeTempDir();
+    try {
+      mkdirSync(join(dir, '.state'), { recursive: true });
+      writeFileSync(join(dir, '.state', 'pain-evidence-recovery-attempts.json'), JSON.stringify({
+        'pain-9': { attempts: 1, lastAttemptAt: '2026-12-07T00:00:00Z', terminalReason: null, reopenPending: 'yes' },
+      }));
+      expect(readRecoveryAttempts(dir)).toEqual({});
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

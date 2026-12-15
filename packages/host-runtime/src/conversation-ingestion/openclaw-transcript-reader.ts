@@ -25,12 +25,16 @@ export interface RecoveredTranscriptTurn {
   readonly role: 'user' | 'assistant';
   readonly seq: number;
   readonly timestamp: string | null;
-  /** Visible text, capped at the single-turn limit. */
+  /** Visible text, capped at the single-turn limit. For every message live
+   *  capture could have inlined this is the FULL text (the cap equals live
+   *  capture's inline limit), so equality of two such texts is full-text
+   *  identity — a capped copy is never mistaken for a complete one. */
   readonly text: string;
-  /** Length of the full visible text BEFORE the cap. Identity for a message
-   *  longer than `text`: live capture inlines up to 16 KiB, so the copy PD
-   *  already holds may be longer than the capped one read here. */
-  readonly fullTextLength: number;
+  /** The host run the message belongs to (`message.__openclaw.runId` — the
+   *  same id live capture stores as `assistant_turns.run_id`), or null when
+   *  the host recorded no run identity (events written before the host kept
+   *  it). Always null for user turns. */
+  readonly runId: string | null;
 }
 
 export type OpenclawTranscriptReadResult =
@@ -45,7 +49,13 @@ export type OpenclawTranscriptReadResult =
 
 const DEFAULT_MAX_ROWS = 400;
 const DEFAULT_MAX_TEXT_BYTES = 256 * 1024;
-const MAX_SINGLE_TURN_CHARS = 8000;
+/** Equals live capture's inline threshold (16 KiB of UTF-8, see
+ *  `TrajectoryDatabase`). A message live capture inlined has at most this many
+ *  characters, so it always reaches the caller in full; only a message live
+ *  capture blobbed is capped. An 8000-character cap let a message between the
+ *  two limits arrive as a prefix of the copy PD already held (review finding on
+ *  PR #3065). */
+const MAX_SINGLE_TURN_CHARS = 16 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -83,6 +93,20 @@ function extractVisibleText(event: Record<string, unknown>): string | null {
     return parts.length > 0 ? parts.join('\n') : null;
   }
   return null;
+}
+
+/**
+ * The host run identity of one message event, or null when the event carries
+ * none. The value is untrusted (rc-1): anything but a non-empty string is "no
+ * identity", and live capture's own fallback spelling (`unknown`) is not an
+ * identity either — it would make unrelated runs look like one.
+ */
+function readRunId(event: Record<string, unknown>): string | null {
+  if (!isRecord(event.message)) return null;
+  const {__openclaw: openclaw} = event.message;
+  if (!isRecord(openclaw)) return null;
+  const {runId} = openclaw;
+  return typeof runId === 'string' && runId.length > 0 && runId !== 'unknown' ? runId : null;
 }
 
 function decodeEvent(row: { event_json: string | null; event_zstd: Buffer | null }): Record<string, unknown> | null {
@@ -174,7 +198,7 @@ export function readOpenclawTranscriptTurns(input: {
           seq: row.seq,
           timestamp,
           text: text.slice(0, MAX_SINGLE_TURN_CHARS),
-          fullTextLength: text.length,
+          runId: row.message_role === 'assistant' ? readRunId(event) : null,
         });
         textBytes += text.length;
       }

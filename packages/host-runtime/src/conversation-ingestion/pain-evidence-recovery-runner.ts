@@ -142,13 +142,20 @@ export interface RecoveryAttemptRecord {
   readonly attempts: number;
   readonly lastAttemptAt: string;
   readonly terminalReason: string | null;
+  /** A durable request to re-open the diagnosis family once nothing is in
+   *  flight. The recovery runner writes it BEFORE recovered evidence lands in
+   *  the store and removes it once that evidence has been handed to a
+   *  diagnosis. A crash or a lost race in between leaves it behind, and the
+   *  next run honors it (see `runPainEvidenceRecovery`). */
+  readonly reopenPending?: boolean;
 }
 
 function isRecoveryAttemptRecord(value: unknown): value is RecoveryAttemptRecord {
   if (!isPlainRecord(value)) return false;
   return typeof value.attempts === 'number'
     && typeof value.lastAttemptAt === 'string'
-    && (value.terminalReason === null || typeof value.terminalReason === 'string');
+    && (value.terminalReason === null || typeof value.terminalReason === 'string')
+    && (value.reopenPending === undefined || typeof value.reopenPending === 'boolean');
 }
 
 export function readRecoveryAttempts(workspaceDir: string): Record<string, RecoveryAttemptRecord> {
@@ -170,7 +177,8 @@ export function readRecoveryAttempts(workspaceDir: string): Record<string, Recov
   }
 }
 
-export function writeRecoveryAttempt(workspaceDir: string, painId: string, record: RecoveryAttemptRecord): void {
+/** Write one pain's record exactly as given (atomic replace of the file). */
+function storeRecoveryRecord(workspaceDir: string, painId: string, record: RecoveryAttemptRecord): void {
   const stateDir = join(workspaceDir, '.state');
   mkdirSync(stateDir, { recursive: true });
   const all = readRecoveryAttempts(workspaceDir);
@@ -186,6 +194,58 @@ export function writeRecoveryAttempt(workspaceDir: string, painId: string, recor
   }
 }
 
+/**
+ * Store the patrol's bookkeeping for one pain. A pending reopen request is
+ * the recovery runner's to write and remove (see `requestFamilyReopen`): this
+ * write carries it over untouched, and only a terminal verdict ends it — a
+ * pain the Owner must look at has no automatic follow-up left to owe.
+ */
+export function writeRecoveryAttempt(workspaceDir: string, painId: string, record: RecoveryAttemptRecord): void {
+  const prior = readRecoveryAttempts(workspaceDir)[painId];
+  const pending = record.reopenPending === true
+    || (prior?.reopenPending === true && record.terminalReason === null);
+  storeRecoveryRecord(workspaceDir, painId, {
+    attempts: record.attempts,
+    lastAttemptAt: record.lastAttemptAt,
+    terminalReason: record.terminalReason,
+    ...(pending ? { reopenPending: true } : {}),
+  });
+}
+
+/**
+ * Write-ahead reopen request: the caller is about to write recovered evidence
+ * into the store, and a diagnosis must afterwards run over it. The request
+ * keeps the pain's existing bookkeeping and adds the flag.
+ */
+function requestFamilyReopen(workspaceDir: string, painId: string, nowIso: string): void {
+  const prior = readRecoveryAttempts(workspaceDir)[painId];
+  storeRecoveryRecord(workspaceDir, painId, {
+    attempts: prior?.attempts ?? 0,
+    lastAttemptAt: prior?.lastAttemptAt ?? nowIso,
+    terminalReason: prior?.terminalReason ?? null,
+    reopenPending: true,
+  });
+}
+
+/**
+ * The evidence has been handed to a diagnosis (or nothing landed): the request
+ * is answered and the bookkeeping returns to exactly what it was. Throws when
+ * the record cannot be written — the runner reports that without failing the
+ * completed recovery (see `answerReopenRequest`).
+ */
+function releaseFamilyReopen(workspaceDir: string, painId: string): void {
+  const prior = readRecoveryAttempts(workspaceDir)[painId];
+  if (prior === undefined || prior.reopenPending !== true) return;
+  storeRecoveryRecord(workspaceDir, painId, {
+    attempts: prior.attempts, lastAttemptAt: prior.lastAttemptAt, terminalReason: prior.terminalReason,
+  });
+}
+
+/** The family states a finished diagnosis can rest in — the ones a pending
+ *  reopen request re-opens. `pending` / `retry_wait` read the store as it is
+ *  when they run, so for them the request is already answered. */
+const REOPEN_REQUEST_STATUSES: ReadonlySet<string> = new Set(['succeeded', 'failed', 'needs_human_review', 'leased']);
+
 // ── The recovery runner ─────────────────────────────────────────────────────
 
 export type PainSessionReanchorOutcome =
@@ -198,7 +258,10 @@ export type PainSessionReanchorOutcome =
 export type PainRecoveryOutcome =
   | { readonly status: 'preview'; readonly sessionId: string; readonly recoverableUserTurns: number; readonly recoverableAssistantTurns: number; readonly skippedRows: number; readonly truncated: boolean; readonly transcriptDb: string; readonly painSessionReanchor: PainSessionAnchorDecision }
   | { readonly status: 'recovered'; readonly sessionId: string; readonly userTurnsFilled: number; readonly userTurnsInserted: number; readonly assistantTurnsInserted: number; readonly auditEntries: number; readonly reopened: boolean; readonly alreadyRecovered: boolean; readonly painSessionReanchor: PainSessionReanchorOutcome }
-  | { readonly status: 'partial_lease_conflict'; readonly sessionId: string; readonly leased: readonly string[] }
+  /** The family was leased between the in-flight check and the handoff.
+   *  `reopenPending` is true exactly when evidence landed in that run: the
+   *  durable reopen request stays and the next run re-opens the family. */
+  | { readonly status: 'partial_lease_conflict'; readonly sessionId: string; readonly leased: readonly string[]; readonly reopenPending: boolean }
   /** Nothing was mutated: the pain's diagnosis family is running right now. */
   | {
       readonly status: 'deferred';
@@ -336,7 +399,7 @@ export async function runPainEvidenceRecovery(input: {
   const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
   try {
     await stateManager.initialize();
-    const task = await stateManager.getTask(taskId);
+    let task = await stateManager.getTask(taskId);
     if (task === null) {
       return { status: 'refused', reason: 'task_not_found', message: `No diagnosis task '${taskId}' in this workspace.`, nextAction: 'Check the pain id and workspace.' };
     }
@@ -363,27 +426,80 @@ export async function runPainEvidenceRecovery(input: {
     // outcomes the system can no longer tell apart afterwards: the diagnosis
     // read the recovered turns (fine), or it read the pre-recovery store and
     // still finished `succeeded` — and since the patrol then sees complete
-    // counts, nothing ever re-opens the family. So NOTHING is mutated while
-    // the family is in flight: the next patrol cycle finds it finished, and
-    // the reopen below runs together with the backfill. The deterministic
-    // refusals above still win (an unrecoverable pain is reported as such,
-    // not as "busy"). Preview is read-only and is never deferred.
+    // counts, nothing ever re-opens the family. Two things rule that out:
+    //  - nothing is mutated while the family is in flight: the next patrol
+    //    cycle finds it finished and recovers the evidence together with the
+    //    re-open;
+    //  - a diagnosis that takes a lease AFTER this check and before the
+    //    handoff (the check and the write are not one transaction) is covered
+    //    by a durable reopen request written ahead of the evidence (see
+    //    `requestFamilyReopen` below); the block after this one fulfills it.
+    // The deterministic refusals above still win (an unrecoverable pain is
+    // reported as such, not as "busy"). Preview is read-only and is never
+    // deferred.
+    const deferTo = (leased: readonly string[]): PainRecoveryOutcome => ({
+      status: 'deferred',
+      reason: 'diagnosis_in_flight',
+      sessionId: correlation.sessionId,
+      leased,
+      message: `Nothing was mutated: the diagnosis of pain ${input.painId} is running right now (live lease on ${leased.join(', ')}). Its evidence is recovered together with the family re-open once it finishes — never behind a running diagnosis.`,
+      nextAction: `The worker patrol retries by itself next cycle. Manually, re-run after the diagnosis finishes (idempotent): pd pain recover-evidence --pain-id ${input.painId} --confirm`,
+    });
     if (input.mode === 'execute') {
       const leased = await findLiveFamilyLease(stateManager, [taskId, ...familyStageTaskIds(taskId)]);
-      if (leased !== null) {
-        return {
-          status: 'deferred',
-          reason: 'diagnosis_in_flight',
-          sessionId: correlation.sessionId,
-          leased,
-          message: `Nothing was mutated: the diagnosis of pain ${input.painId} is running right now (live lease on ${leased.join(', ')}). Its evidence is recovered together with the family re-open once it finishes — never behind a running diagnosis.`,
-          nextAction: `The worker patrol retries by itself next cycle. Manually, re-run after the diagnosis finishes (idempotent): pd pain recover-evidence --pain-id ${input.painId} --confirm`,
-        };
-      }
+      if (leased !== null) return deferTo(leased);
     }
 
     const auditPath = join(workspaceDir, '.state', 'recovery_actions.jsonl');
     let auditLedgerFailed = false;
+    // Answering the reopen request must never fail a completed recovery. A
+    // request left behind by a failed write costs one redundant re-open, which
+    // clears it again — the failure is reported in the audit ledger, not hidden (rc-9).
+    const answerReopenRequest = (): void => {
+      try {
+        releaseFamilyReopen(workspaceDir, input.painId);
+      } catch (err) {
+        try {
+          mkdirSync(join(workspaceDir, '.state'), { recursive: true });
+          appendFileSync(auditPath, `${JSON.stringify({
+            action: 'pain_evidence_reopen_request_release_failed',
+            painId: input.painId,
+            taskId,
+            reason: String(err instanceof Error ? err.message : err).slice(0, 200),
+            recoveredAt: nowIso,
+          })}\n`, 'utf8');
+        } catch {
+          auditLedgerFailed = true;
+        }
+      }
+    };
+
+    // ── fulfill a durable reopen request ──
+    // A recovery run that wrote evidence and then lost the race for the
+    // family — or crashed — left `reopenPending` behind. The in-flight check
+    // just passed, so a diagnosis that ran on the pre-recovery evidence has
+    // finished: re-open the family now, before any step that can refuse. The
+    // evidence is already in the store; the host transcript may since have
+    // been purged.
+    let fulfilledReopen = false;
+    if (input.mode === 'execute' && readRecoveryAttempts(workspaceDir)[input.painId]?.reopenPending === true) {
+      if (REOPEN_REQUEST_STATUSES.has(task.status)) {
+        const reopen = await stateManager.reopenDiagnosticianFamilyAtomic({
+          parentTaskId: taskId,
+          stageTaskIds: familyStageTaskIds(taskId),
+          parentPatch: {},
+        });
+        // A lease appeared between the in-flight check and this transaction:
+        // the request stays, the next run honors it.
+        if (!reopen.reopened) return deferTo(reopen.leased);
+        fulfilledReopen = true;
+        task = await stateManager.getTask(taskId);
+        if (task === null) {
+          return { status: 'refused', reason: 'task_not_found', message: `No diagnosis task '${taskId}' in this workspace.`, nextAction: 'Check the pain id and workspace.' };
+        }
+      }
+      answerReopenRequest();
+    }
 
     // Execute-mode capture-record completion (Owner decision 2026-12-08,
     // option A) — placed BEFORE every transcript-dependent step on purpose:
@@ -459,8 +575,25 @@ export async function runPainEvidenceRecovery(input: {
     }
 
     // ── execute ──
+    // Write-ahead reopen request. From the moment evidence lands in the store
+    // until a diagnosis owns it, this record asks the next run to re-open the
+    // family. A diagnosis can take a lease after the in-flight check above and
+    // read the pre-recovery evidence; a crash can strike anywhere. Writing the
+    // request first means neither can leave recovered evidence behind a
+    // finished diagnosis that never saw it (review finding on PR #3065).
+    try {
+      requestFamilyReopen(workspaceDir, input.painId, nowIso);
+    } catch (err) {
+      return {
+        status: 'refused',
+        reason: 'recovery_record_unwritable',
+        message: `The recovery record could not be written: ${String(err instanceof Error ? err.message : err).slice(0, 200)}`,
+        nextAction: 'No evidence is written while the reopen request cannot be recorded. Check the workspace .state directory.',
+      };
+    }
     const backfill = backfillSessionTurns({ trajectoryDbPath, sessionId: correlation.sessionId, turns: transcript.turns, nowIso });
     if (backfill.status !== 'ok') {
+      answerReopenRequest();
       return { status: 'refused', reason: 'backfill_failed', message: `Trajectory backfill failed: ${backfill.reason}`, nextAction: 'Inspect the trajectory store; the write is transactional.' };
     }
 
@@ -517,6 +650,8 @@ export async function runPainEvidenceRecovery(input: {
       && payloadParsed.sessionIdHint === correlation.sessionId
       && (!priorIngress || priorVerified?.sessionId === correlation.sessionId);
     if (nothingChanged) {
+      // Nothing landed in the store: no re-open is owed.
+      answerReopenRequest();
       return {
         status: 'recovered',
         sessionId: correlation.sessionId,
@@ -524,7 +659,7 @@ export async function runPainEvidenceRecovery(input: {
         userTurnsInserted: backfill.userTurnsInserted,
         assistantTurnsInserted: backfill.assistantTurnsInserted,
         auditEntries,
-        reopened: false,
+        reopened: fulfilledReopen,
         alreadyRecovered: true,
         painSessionReanchor,
       };
@@ -572,18 +707,16 @@ export async function runPainEvidenceRecovery(input: {
       || task.status === 'needs_human_review'
       || task.status === 'leased';
     let reopened = false;
+    // The family members a diagnosis leased in the moments since the in-flight check.
+    let leasedAtHandoff: readonly string[] | null = null;
     if (shouldReopen) {
-      // Reached only after the in-flight check above passed; a refusal here is
-      // a diagnosis that took a lease in the moments since, reported as partial.
       const reopen = await stateManager.reopenDiagnosticianFamilyAtomic({
         parentTaskId: taskId,
         stageTaskIds: familyStageTaskIds(taskId),
         parentPatch: { diagnosticJson: patchedJson },
       });
-      if (!reopen.reopened) {
-        return { status: 'partial_lease_conflict', sessionId: correlation.sessionId, leased: reopen.leased };
-      }
-      reopened = true;
+      if (reopen.reopened) reopened = true;
+      else leasedAtHandoff = reopen.leased;
     } else {
       const updated = await stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, task.diagnosticJson ?? null, {
         diagnosticJson: patchedJson,
@@ -594,10 +727,19 @@ export async function runPainEvidenceRecovery(input: {
         expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
         expectedLeaseGeneration: task.leaseGeneration ?? 0,
       });
-      if (updated === null) {
-        return { status: 'partial_lease_conflict', sessionId: correlation.sessionId, leased: [taskId] };
-      }
+      if (updated === null) leasedAtHandoff = [taskId];
     }
+    if (leasedAtHandoff !== null) {
+      // Recovered evidence is in the store but no diagnosis owns it: the
+      // request written ahead of the backfill stays, and the next run fulfills
+      // it. When nothing landed, nothing is owed.
+      const reopenPending = !alreadyRecovered;
+      if (!reopenPending) answerReopenRequest();
+      return { status: 'partial_lease_conflict', sessionId: correlation.sessionId, leased: leasedAtHandoff, reopenPending };
+    }
+    // The handoff succeeded — a pending (re-opened or updated) family reads
+    // the recovered evidence when it runs.
+    answerReopenRequest();
 
     return {
       status: 'recovered',
@@ -606,7 +748,7 @@ export async function runPainEvidenceRecovery(input: {
       userTurnsInserted: backfill.userTurnsInserted,
       assistantTurnsInserted: backfill.assistantTurnsInserted,
       auditEntries,
-      reopened,
+      reopened: fulfilledReopen || reopened,
       alreadyRecovered,
       painSessionReanchor,
     };

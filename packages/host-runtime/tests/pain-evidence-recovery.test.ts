@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { readOpenclawTranscriptTurns } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
 import type { RecoveredTranscriptTurn } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
 import { correlatePainSubmission, backfillSessionTurns, readPainCaptureBinding } from '../src/conversation-ingestion/pain-evidence-backfill.js';
-import { runPainEvidenceRecovery, classifyPainEvidenceCompleteness } from '../src/conversation-ingestion/pain-evidence-recovery-runner.js';
+import { runPainEvidenceRecovery, classifyPainEvidenceCompleteness, readRecoveryAttempts } from '../src/conversation-ingestion/pain-evidence-recovery-runner.js';
 import { createRuntimeStateHandle, parsePainIngressV1Payload, checkIngressTopLevelConsistency } from '@principles/core/runtime';
 
 function makeTempDir(): string {
@@ -23,16 +23,22 @@ function makeTempDir(): string {
 }
 
 /** A turn in the shape the transcript reader returns (uncapped). */
-function turn(role: 'user' | 'assistant', seq: number, timestamp: string, text: string): RecoveredTranscriptTurn {
-  return { role, seq, timestamp, text, fullTextLength: text.length };
+function turn(role: 'user' | 'assistant', seq: number, timestamp: string, text: string, runId: string | null = null): RecoveredTranscriptTurn {
+  return { role, seq, timestamp, text, runId };
 }
 
 function userEvent(text: string, ts: string): string {
   return JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'user', content: text } });
 }
 
-function assistantEvent(text: string, ts: string): string {
-  return JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text }] } });
+/** An assistant message event. The real host stamps the run it belongs to as
+ *  `message.__openclaw.runId`; events older than that field have none. */
+function assistantEvent(text: string, ts: string, runId?: string): string {
+  return JSON.stringify({
+    type: 'message',
+    timestamp: ts,
+    message: { role: 'assistant', content: [{ type: 'text', text }], ...(runId !== undefined ? { __openclaw: { runId } } : {}) },
+  });
 }
 
 function createTranscriptDb(path: string): void {
@@ -60,16 +66,16 @@ function createTrajectoryDb(path: string): void {
   db.close();
 }
 
-/** A host store holding exactly the given (role, text, timestamp) events of one session. */
-function makeTranscriptStoreWith(dir: string, events: readonly [role: 'user' | 'assistant', text: string, timestamp: string][]): string {
+/** A host store holding exactly the given (role, text, timestamp[, run id]) events of one session. */
+function makeTranscriptStoreWith(dir: string, events: readonly [role: 'user' | 'assistant', text: string, timestamp: string, runId?: string][]): string {
   const dbPath = join(dir, `transcript-${events.length}-${events[0]?.[1].length}.db`);
   const db = new Database(dbPath);
   db.exec(`CREATE TABLE transcript_events (
     session_id TEXT, seq INTEGER, event_json TEXT, event_zstd BLOB,
     event_utf8_bytes INTEGER, message_role TEXT, created_at TEXT)`);
   const insert = db.prepare('INSERT INTO transcript_events (session_id, seq, event_json, event_zstd, message_role) VALUES (?, ?, ?, ?, ?)');
-  events.forEach(([role, text, timestamp], index) => {
-    insert.run('sess-1', index + 1, role === 'user' ? userEvent(text, timestamp) : assistantEvent(text, timestamp), null, role);
+  events.forEach(([role, text, timestamp, runId], index) => {
+    insert.run('sess-1', index + 1, role === 'user' ? userEvent(text, timestamp) : assistantEvent(text, timestamp, runId), null, role);
   });
   db.close();
   return dbPath;
@@ -182,6 +188,62 @@ describe('readOpenclawTranscriptTurns', () => {
 
       expect(readOpenclawTranscriptTurns({ agentDbPath: dbPath, sessionId: 'sess-odd' }))
         .toEqual({ status: 'db_unreadable', reason: expect.stringContaining('unexpected shape') });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The real store stamps every assistant message event with the run it
+  // belongs to (`message.__openclaw.runId` — the id live capture stores as
+  // `assistant_turns.run_id`); events the host wrote before it kept that field
+  // carry none. The value is untrusted: anything but a usable string is "no
+  // identity".
+  it('carries the host run identity of an assistant event, and none for an event without a usable one', () => {
+    const dir = makeTempDir();
+    try {
+      const store = makeTranscriptStoreWith(dir, [
+        ['user', 'owner turn', '2026-12-06T10:00:00Z'],
+        ['assistant', 'reply of run a', '2026-12-06T10:00:01Z', 'run-a'],
+        ['assistant', 'written before the host kept a run id', '2026-12-06T10:00:02Z'],
+      ]);
+      const db = new Database(store);
+      const insert = db.prepare('INSERT INTO transcript_events (session_id, seq, event_json, event_zstd, message_role) VALUES (?, ?, ?, ?, ?)');
+      const withRunId = (seq: number, runId: unknown): void => {
+        insert.run('sess-1', seq, JSON.stringify({ type: 'message', timestamp: '2026-12-06T10:00:03Z', message: { role: 'assistant', content: 'reply', __openclaw: { runId } } }), null, 'assistant');
+      };
+      withRunId(4, 42);
+      withRunId(5, '');
+      withRunId(6, 'unknown'); // live capture's fallback spelling is not an identity
+      insert.run('sess-1', 7, JSON.stringify({ type: 'message', message: { role: 'assistant', content: 'reply', __openclaw: 'run-b' } }), null, 'assistant');
+      db.close();
+
+      const result = readOpenclawTranscriptTurns({ agentDbPath: store, sessionId: 'sess-1' });
+      if (result.status !== 'ok') throw new Error(`store unreadable: ${result.status}`);
+      expect(result.turns.map((t) => t.runId)).toEqual([null, 'run-a', null, null, null, null, null]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review finding (PR #3065, second pass): live capture inlines a message of
+  // up to 16 KiB while the reader capped a turn at 8000 characters, so a
+  // captured message between the two limits reached the reconciliation as a
+  // prefix of the copy PD held. The cap now equals the inline limit: every
+  // message live capture could have inlined is read in full, which makes text
+  // equality full-text identity.
+  it('returns every message live capture could have inlined in full, and caps a longer one at the inline limit', () => {
+    const dir = makeTempDir();
+    try {
+      const inlined = 'x'.repeat(12_000);
+      const blobbed = 'y'.repeat(20_000);
+      const store = makeTranscriptStoreWith(dir, [
+        ['user', inlined, '2026-12-06T10:00:00Z'],
+        ['user', blobbed, '2026-12-06T10:05:00Z'],
+      ]);
+      const result = readOpenclawTranscriptTurns({ agentDbPath: store, sessionId: 'sess-1' });
+      if (result.status !== 'ok') throw new Error(`store unreadable: ${result.status}`);
+      expect(result.turns[0]?.text).toBe(inlined);
+      expect(result.turns[1]?.text).toHaveLength(16 * 1024);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -349,7 +411,8 @@ describe('backfillSessionTurns', () => {
   // Real workspace 2026-12-14: 319 of 320 host chunks were already contained in
   // the 27 full-text replies live capture stored. Exact-text identity inserted
   // all of them again and reported "new material" for a fully captured session.
-  it('treats an assistant chunk already contained in a captured full-text reply as present, not as new evidence', () => {
+  // A chunk of a captured run is present inside the reply of its own run.
+  it('treats an assistant chunk already contained in the captured reply of its own run as present, not as new evidence', () => {
     const dir = makeTempDir();
     try {
       const dbPath = join(dir, 'trajectory.db');
@@ -362,9 +425,9 @@ describe('backfillSessionTurns', () => {
       db.close();
 
       const turns = [
-        turn('assistant', 10, '2026-12-13T07:00:10Z', 'Checking the extension list first.'),
-        turn('assistant', 11, '2026-12-13T07:00:11Z', 'The evidence chain is closed: both extensions request broad permissions.'),
-        turn('assistant', 12, '2026-12-13T07:00:12Z', 'This chunk was never captured anywhere in the local store.'),
+        turn('assistant', 10, '2026-12-13T07:00:10Z', 'Checking the extension list first.', 'run-1'),
+        turn('assistant', 11, '2026-12-13T07:00:11Z', 'The evidence chain is closed: both extensions request broad permissions.', 'run-1'),
+        turn('assistant', 12, '2026-12-13T07:00:12Z', 'This chunk was never captured anywhere in the local store.', 'run-9'),
       ];
       const result = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-chunk', turns, nowIso: '2026-12-14T00:00:00Z' });
       expect(result).toEqual(expect.objectContaining({ status: 'ok', assistantTurnsInserted: 1, assistantTurnsAlreadyPresent: 2 }));
@@ -374,7 +437,12 @@ describe('backfillSessionTurns', () => {
     }
   });
 
-  it('keeps exact identity as the only proof of presence for a chunk too short to vouch for containment', () => {
+  // Review finding (PR #3065, second pass): containment by text alone cannot
+  // tell a chunk of a captured run from an independent reply that repeats
+  // earlier text. The host run id is the proof — only a reply of the chunk's
+  // OWN run may vouch, and it may for a chunk of any length; a chunk without
+  // a run identity has exact-text identity only.
+  it('never contains a chunk by text when the host recorded no run identity for it', () => {
     const dir = makeTempDir();
     try {
       const dbPath = join(dir, 'trajectory.db');
@@ -382,11 +450,11 @@ describe('backfillSessionTurns', () => {
       const db = new Database(dbPath);
       db.prepare(`INSERT INTO assistant_turns (session_id, run_id, provider, model, raw_text, sanitized_text, usage_json, empathy_signal_json, created_at)
         VALUES ('sess-tiny', 'run-1', 'zai', 'm', ?, ?, '{}', '{}', '2026-12-13T07:00:19Z')`)
-        .run('The digit 1 occurs in this captured reply, which says nothing about the short chunk below.',
-          'The digit 1 occurs in this captured reply, which says nothing about the short chunk below.');
+        .run('The digit 1 occurs in this captured reply, which says nothing about the chunk below.',
+          'The digit 1 occurs in this captured reply, which says nothing about the chunk below.');
       db.close();
 
-      const turns = [turn('assistant', 21, '2026-12-13T07:20:00Z', 'step 1')];
+      const turns = [turn('assistant', 21, '2026-12-13T07:20:00Z', 'occurs in this captured reply, which says')];
       const result = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-tiny', turns, nowIso: '2026-12-14T00:00:00Z' });
       expect(result).toEqual(expect.objectContaining({ status: 'ok', assistantTurnsInserted: 1, assistantTurnsAlreadyPresent: 0 }));
     } finally {
@@ -394,11 +462,87 @@ describe('backfillSessionTurns', () => {
     }
   });
 
+  it('counts a chunk of any length as present inside the reply of its own run', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const db = new Database(dbPath);
+      db.prepare(`INSERT INTO assistant_turns (session_id, run_id, provider, model, raw_text, sanitized_text, usage_json, empathy_signal_json, created_at)
+        VALUES ('sess-short', 'run-1', 'zai', 'm', ?, ?, '{}', '{}', '2026-12-13T07:00:19Z')`)
+        .run('Step one is done. Step two is done as well.', 'Step one is done. Step two is done as well.');
+      db.close();
+
+      const turns = [turn('assistant', 22, '2026-12-13T07:00:11Z', 'is done', 'run-1')];
+      const result = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-short', turns, nowIso: '2026-12-14T00:00:00Z' });
+      expect(result).toEqual(expect.objectContaining({ status: 'ok', assistantTurnsInserted: 0, assistantTurnsAlreadyPresent: 1 }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Real workspace 2026-12-13, session dd7900fb: two replies of different runs
+  // repeat the same 310-character text, and one of them was written 8.7
+  // minutes after the captured reply that contains it. Containment by any
+  // captured row reported the later reply as "already present" and lost its
+  // own point in time.
+  it('keeps a later independent reply that an earlier captured reply happens to contain', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const repeated = 'Let me check the configuration before changing anything else in this workspace.';
+      const db = new Database(dbPath);
+      db.prepare(`INSERT INTO assistant_turns (session_id, run_id, provider, model, raw_text, sanitized_text, usage_json, empathy_signal_json, created_at)
+        VALUES ('sess-repeat', 'run-1', 'zai', 'm', ?, ?, '{}', '{}', '2026-12-13T13:05:49Z')`)
+        .run(`${repeated} Here is the rest of the first reply.`, `${repeated} Here is the rest of the first reply.`);
+      db.close();
+
+      const result = backfillSessionTurns({
+        trajectoryDbPath: dbPath,
+        sessionId: 'sess-repeat',
+        nowIso: '2026-12-14T00:00:00Z',
+        turns: [
+          turn('assistant', 1238, '2026-12-13T13:03:05Z', repeated, 'run-1'), // a chunk of the captured run itself
+          turn('assistant', 1260, '2026-12-13T13:14:31Z', repeated, 'run-2'), // a different, later run
+        ],
+      });
+      expect(result).toEqual(expect.objectContaining({ status: 'ok', assistantTurnsInserted: 1, assistantTurnsAlreadyPresent: 1 }));
+      const check = new Database(dbPath, { readonly: true });
+      try {
+        const inserted = check.prepare("SELECT run_id, raw_text, created_at FROM assistant_turns WHERE run_id = 'pd-backfill'").all() as { run_id: string; raw_text: string; created_at: string }[];
+        expect(inserted).toEqual([{ run_id: 'pd-backfill', raw_text: repeated, created_at: '2026-12-13T13:14:31Z' }]);
+      } finally {
+        check.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gives a verbatim repeat in another run its own row even when an earlier captured reply has exactly that text', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const text = 'The migration finished without errors.';
+      const db = new Database(dbPath);
+      db.prepare(`INSERT INTO assistant_turns (session_id, run_id, provider, model, raw_text, sanitized_text, usage_json, empathy_signal_json, created_at)
+        VALUES ('sess-verbatim', 'run-1', 'zai', 'm', ?, ?, '{}', '{}', '2026-12-13T07:00:19Z')`).run(text, text);
+      db.close();
+
+      const result = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-verbatim', nowIso: '2026-12-14T00:00:00Z', turns: [turn('assistant', 31, '2026-12-13T07:20:00Z', text, 'run-2')] });
+      expect(result).toEqual(expect.objectContaining({ status: 'ok', assistantTurnsInserted: 1, assistantTurnsAlreadyPresent: 0 }));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // Review finding (PR #3065): live capture inlines up to 16 KiB while the
-  // reader caps one turn at 8000 characters. Text-keyed reconciliation took
+  // reader capped one turn at 8000 characters. Text-keyed reconciliation took
   // the capped copy of a long captured message for a missing one and inserted
   // it a second time — beside the full copy PD already held.
-  it('never inserts a truncated copy of a long captured message, and still recovers a later message the capture missed', () => {
+  it('never inserts a copy of a long captured message, and still recovers a later message the capture missed', () => {
     const dir = makeTempDir();
     try {
       const dbPath = join(dir, 'trajectory.db');
@@ -409,15 +553,15 @@ describe('backfillSessionTurns', () => {
         .run('sess-1', 0, longMessage, longMessage.slice(0, 200), '2026-12-13T07:00:00Z');
       db.close();
 
-      // the real reader caps the turn — identity must survive the cap
+      // the real reader returns the whole message — 9000 characters, beyond the old cap
       const store = makeTranscriptStoreWith(dir, [
         ['user', longMessage, '2026-12-13T07:00:00Z'],
         ['user', 'a later message the capture missed', '2026-12-13T07:05:00Z'],
       ]);
       const read = readOpenclawTranscriptTurns({ agentDbPath: store, sessionId: 'sess-1' });
       if (read.status !== 'ok') throw new Error(`store unreadable: ${read.status}`);
-      expect(read.turns[0]?.text).toHaveLength(8000);
-      expect(read.turns[0]?.fullTextLength).toBe(longMessage.length);
+      expect(read.turns[0]?.text).toBe(longMessage);
+      expect(read.turns[0]?.runId).toBeNull();
 
       const result = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-1', turns: read.turns, nowIso: '2026-12-14T00:00:00Z' });
       expect(result).toEqual(expect.objectContaining({ status: 'ok', userTurnsFilled: 0, userTurnsInserted: 1 }));
@@ -431,13 +575,13 @@ describe('backfillSessionTurns', () => {
     }
   });
 
-  it('does not mistake a different message that merely shares the capped prefix for the captured one', () => {
+  it('does not mistake a different message that merely shares a prefix for the captured one', () => {
     const dir = makeTempDir();
     try {
       const dbPath = join(dir, 'trajectory.db');
       createTrajectoryDb(dbPath);
       const longMessage = `${'detail '.repeat(1285)}end-of-long-message`;
-      // the local row is one character LONGER than the host's full text: a different message
+      // the local row is one character LONGER than the host message: a different message
       const db = new Database(dbPath);
       db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-1', 0, `${longMessage}!`, '2026-12-13T07:00:00Z');
       db.close();
@@ -452,9 +596,53 @@ describe('backfillSessionTurns', () => {
     }
   });
 
+  // Review finding (PR #3065, second pass): two long messages can share a
+  // prefix and a length and differ only in the last character. Matching by the
+  // capped prefix let the captured second one settle the missing first one,
+  // and the first message's full text stayed missing. Both are read in full
+  // now, so they are simply two different texts.
+  it('keeps two long messages that share a prefix and a length but differ in the last character apart — the missing one is recovered in full', () => {
+    const dir = makeTempDir();
+    try {
+      const dbPath = join(dir, 'trajectory.db');
+      createTrajectoryDb(dbPath);
+      const shared = 'detail '.repeat(1143).slice(0, 8000); // 8000 characters — the reader's old cap
+      const first = `${shared}A`;
+      const second = `${shared}B`;
+      // only the second message was captured
+      const db = new Database(dbPath);
+      db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-1', 0, second, '2026-12-13T07:05:00Z');
+      db.close();
+
+      const store = makeTranscriptStoreWith(dir, [
+        ['user', first, '2026-12-13T07:00:00Z'],
+        ['user', second, '2026-12-13T07:05:00Z'],
+      ]);
+      const read = readOpenclawTranscriptTurns({ agentDbPath: store, sessionId: 'sess-1' });
+      if (read.status !== 'ok') throw new Error(`store unreadable: ${read.status}`);
+      const result = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-1', turns: read.turns, nowIso: '2026-12-14T00:00:00Z' });
+      expect(result).toEqual(expect.objectContaining({ status: 'ok', userTurnsInserted: 1, userTurnsAlreadyPresent: 1 }));
+
+      const check = new Database(dbPath, { readonly: true });
+      try {
+        const rows = check.prepare('SELECT raw_text, created_at FROM user_turns WHERE session_id = ? ORDER BY turn_index').all('sess-1') as { raw_text: string; created_at: string }[];
+        // the captured row is untouched; the missing message arrives whole, at its own time
+        expect(rows).toEqual([
+          { raw_text: second, created_at: '2026-12-13T07:05:00Z' },
+          { raw_text: first, created_at: '2026-12-13T07:00:00Z' },
+        ]);
+      } finally {
+        check.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // Review finding (PR #3065): a row this backfill derived is one message of a
-  // run, not a complete reply. Letting it vouch for containment swallowed a
-  // LATER independent reply whose text it happened to contain.
+  // run, never a complete reply. Letting it vouch for containment swallowed a
+  // LATER independent reply whose text it happened to contain. It is never a
+  // reply of the chunk's own run.
   it('never lets a backfilled row vouch for containment — a later independent reply keeps its own point in time', () => {
     const dir = makeTempDir();
     try {
@@ -462,8 +650,8 @@ describe('backfillSessionTurns', () => {
       createTrajectoryDb(dbPath);
 
       const turns = [
-        turn('assistant', 10, '2026-12-13T07:00:10Z', 'Earlier suggestion: delete the database.'),
-        turn('assistant', 11, '2026-12-13T07:20:00Z', 'delete the database'),
+        turn('assistant', 10, '2026-12-13T07:00:10Z', 'Earlier suggestion: delete the database.', 'run-1'),
+        turn('assistant', 11, '2026-12-13T07:20:00Z', 'delete the database', 'run-2'),
       ];
       const first = backfillSessionTurns({ trajectoryDbPath: dbPath, sessionId: 'sess-swallow', turns, nowIso: '2026-12-14T00:00:00Z' });
       expect(first).toEqual(expect.objectContaining({ status: 'ok', assistantTurnsInserted: 2, assistantTurnsAlreadyPresent: 0 }));
@@ -989,11 +1177,11 @@ describe('runPainEvidenceRecovery — payload consistency + reopen discipline (i
       seedLiveAssistantReply(trajectoryPath, 'sess-1', liveReply, '2026-12-06T10:01:00Z');
       seedCaptureBoundPain(workspaceDir, 'sess-1');
       await seedCaptureBoundTask(workspaceDir, 'sess-1', 'succeeded');
-      // the host recorded that same run as two intermediate messages
+      // the host recorded that same run as two intermediate messages, each carrying the run id
       const store = makeTranscriptStoreWith(dir, [
         ['user', 'original task text', '2026-12-06T10:00:00Z'],
-        ['assistant', 'First intermediate step of the run, then the second', '2026-12-06T10:01:00Z'],
-        ['assistant', 'intermediate step of the same run.', '2026-12-06T10:01:30Z'],
+        ['assistant', 'First intermediate step of the run, then the second', '2026-12-06T10:01:00Z', 'run-live-1'],
+        ['assistant', 'intermediate step of the same run.', '2026-12-06T10:01:30Z', 'run-live-1'],
         ['user', 'compressed user follow-up', '2026-12-06T10:02:00Z'],
       ]);
 
@@ -1123,6 +1311,116 @@ describe('runPainEvidenceRecovery — payload consistency + reopen discipline (i
         expect(after.prepare('SELECT status FROM tasks WHERE task_id = ?').get('diagnosis_pain-x')).toEqual({ status: 'pending' });
       } finally {
         after.close();
+      }
+      rmSync(workspaceDir, { recursive: true, force: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Review finding (PR #3065, second pass): the in-flight check and the
+  // evidence write are not one transaction. A diagnosis that took a lease
+  // after the check read the pre-recovery evidence, finished `succeeded`, and
+  // — the counts being complete — nothing ever re-opened the family. A durable
+  // reopen request is now written ahead of the evidence and fulfilled by the
+  // next run, whatever the counts say.
+  it('leaves a durable reopen request when a diagnosis leases the family between the in-flight check and the hand-off, and fulfills it on the next run', async () => {
+    const dir = makeTempDir();
+    try {
+      const workspaceDir = makeWorkspace();
+      const trajectoryPath = join(workspaceDir, '.state', 'trajectory.db');
+      createTrajectoryDb(trajectoryPath);
+      const traj = new Database(trajectoryPath);
+      traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-1', 0, 'original task text', '2026-12-06T10:00:00Z');
+      traj.close();
+      seedCaptureBoundPain(workspaceDir, 'sess-1');
+      await seedCaptureBoundTask(workspaceDir, 'sess-1', 'succeeded');
+      // the host store holds a later Owner turn the capture missed
+      const transcriptDb = makeTranscriptStore(dir);
+      const statePath = join(workspaceDir, '.pd', 'state.db');
+      const state = new Database(statePath);
+      const acquireLease = (taskId: string, expiresAt: string): void => {
+        state.prepare("UPDATE tasks SET status = 'leased', lease_owner = ?, lease_expires_at = ?, lease_generation = COALESCE(lease_generation, 0) + 1 WHERE task_id = ?")
+          .run('diagnostician', expiresAt, taskId);
+      };
+      const taskStatus = (): string => (state.prepare('SELECT status FROM tasks WHERE task_id = ?').get('diagnosis_pain-x') as { status: string }).status;
+
+      // 1) the race: a diagnosis leases the family while recovery is between
+      //    its in-flight check and its write. That is exactly where the runner
+      //    first reads the caller-provided store list.
+      let raced = false;
+      const racingRun = runPainEvidenceRecovery(new Proxy({
+        workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-13T10:50:00Z', openclawAgentDbs: [transcriptDb],
+      }, {
+        get(target, key, receiver) {
+          if (key === 'openclawAgentDbs' && !raced) {
+            raced = true;
+            acquireLease('diagnosis_pain-x', new Date(Date.now() + 60_000).toISOString());
+          }
+          return Reflect.get(target, key, receiver);
+        },
+      }));
+      expect(await racingRun).toEqual(expect.objectContaining({
+        status: 'partial_lease_conflict', leased: ['diagnosis_pain-x'], reopenPending: true,
+      }));
+      // the evidence landed, the family is still the running diagnosis's, and the request is on record
+      expect(countSessionUserTurns(workspaceDir)).toBe(2);
+      expect(taskStatus()).toBe('leased');
+      expect(readRecoveryAttempts(workspaceDir)['pain-x']).toMatchObject({ attempts: 0, terminalReason: null, reopenPending: true });
+
+      // 2) that diagnosis finishes on the pre-recovery evidence; the counts are complete now —
+      //    only the request says a diagnosis over the recovered turn is still owed
+      state.prepare("UPDATE tasks SET status = 'succeeded', lease_owner = NULL, lease_expires_at = NULL WHERE task_id = ?").run('diagnosis_pain-x');
+      expect(classifyPainEvidenceCompleteness({ trajectoryDbPath: trajectoryPath, painId: 'pain-x', boundSessionId: 'sess-1', transcriptUserTurnCount: 2 }).status).toBe('complete');
+
+      // 3) the next run fulfills the request: the family is re-opened although nothing new was recovered
+      const next = await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-13T10:55:00Z', openclawAgentDbs: [transcriptDb] });
+      expect(next).toEqual(expect.objectContaining({ status: 'recovered', userTurnsInserted: 0, alreadyRecovered: true, reopened: true }));
+      expect(taskStatus()).toBe('pending');
+      // the request is answered; the pain's bookkeeping is otherwise as it was
+      expect(readRecoveryAttempts(workspaceDir)['pain-x']).toEqual({ attempts: 0, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null });
+      state.close();
+      rmSync(workspaceDir, { recursive: true, force: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('owes no re-open when a lost race follows a run that recovered nothing', async () => {
+    const dir = makeTempDir();
+    try {
+      const workspaceDir = makeWorkspace();
+      const trajectoryPath = join(workspaceDir, '.state', 'trajectory.db');
+      createTrajectoryDb(trajectoryPath);
+      const traj = new Database(trajectoryPath);
+      traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-1', 0, 'original task text', '2026-12-06T10:00:00Z');
+      traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-1', 1, 'compressed user follow-up', '2026-12-06T10:02:00Z');
+      traj.close();
+      seedLiveAssistantReply(trajectoryPath, 'sess-1', 'assistant reply', '2026-12-06T10:01:00Z');
+      seedCaptureBoundPain(workspaceDir, 'sess-1');
+      // the family is queued, not finished
+      await seedCaptureBoundTask(workspaceDir, 'sess-1', 'pending');
+      const transcriptDb = makeTranscriptStore(dir);
+      const state = new Database(join(workspaceDir, '.pd', 'state.db'));
+      try {
+        let raced = false;
+        const outcome = await runPainEvidenceRecovery(new Proxy({
+          workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-13T10:50:00Z', openclawAgentDbs: [transcriptDb],
+        }, {
+          get(target, key, receiver) {
+            if (key === 'openclawAgentDbs' && !raced) {
+              raced = true;
+              state.prepare("UPDATE tasks SET status = 'leased', lease_owner = 'diagnostician', lease_expires_at = ?, lease_generation = COALESCE(lease_generation, 0) + 1 WHERE task_id = ?")
+                .run(new Date(Date.now() + 60_000).toISOString(), 'diagnosis_pain-x');
+            }
+            return Reflect.get(target, key, receiver);
+          },
+        }));
+        expect(outcome).toEqual(expect.objectContaining({ status: 'partial_lease_conflict', reopenPending: false }));
+        // the request written ahead of the backfill is answered again: nothing landed, nothing is owed
+        expect(readRecoveryAttempts(workspaceDir)['pain-x']).toEqual({ attempts: 0, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null });
+      } finally {
+        state.close();
       }
       rmSync(workspaceDir, { recursive: true, force: true });
     } finally {

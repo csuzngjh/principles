@@ -907,4 +907,43 @@ describe('pain evidence recovery patrol — capture-record anchor', () => {
       expect.objectContaining({ event: 'OPENCLAW_WORKER_PAIN_RECOVERY_PATROL', errors: [`evidence_classification_failed:${PAIN_ID}:database is locked`] }),
     ]));
   });
+
+  // Review finding (PR #3065, second pass): when a diagnosis wins the race for
+  // the family after recovered evidence landed, the runner records a durable
+  // reopen request. The patrol used to look no further once the counts were
+  // complete — or the budget spent, or a verdict recorded since — so the
+  // family was never re-opened over the recovered evidence.
+  it('fulfills a durable reopen request before every gate — complete counts and a spent budget do not silence it', async () => {
+    cycleEvents.length = 0;
+    const traj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run(SESSION, 0, 'first owner turn', '2026-12-13T07:00:00Z');
+    traj.close();
+    seedCaptureBoundPain(SESSION);
+    await seedPendingDiagnosis();
+    makeTranscriptStore(SESSION, [['user', 'first owner turn', '2026-12-13T07:00:00Z']]);
+    // the family finished a diagnosis on the pre-recovery evidence
+    const statePath = path.join(workspaceDir, '.pd', 'state.db');
+    const state = new Database(statePath);
+    state.prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = ?").run(TASK_ID);
+    state.close();
+    // and the runner left its request behind after losing the race for the family
+    fs.writeFileSync(path.join(workspaceDir, '.state', 'pain-evidence-recovery-attempts.json'), JSON.stringify({
+      [PAIN_ID]: { attempts: 3, lastAttemptAt: '2026-12-13T10:50:00Z', terminalReason: null, reopenPending: true },
+    }));
+
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    await runCycle();
+
+    expect(cycleEvents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ event: 'OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', painId: PAIN_ID, reopened: true, alreadyRecovered: true }),
+    ]));
+    expect(cycleEvents.some((entry) => entry.event === 'OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL')).toBe(false);
+    expect(readAttempts()[PAIN_ID]).toEqual({ attempts: 4, lastAttemptAt: expect.any(String), terminalReason: null });
+    const after = new Database(statePath, { readonly: true });
+    try {
+      expect(after.prepare('SELECT status FROM tasks WHERE task_id = ?').get(TASK_ID)).toEqual({ status: 'pending' });
+    } finally {
+      after.close();
+    }
+  });
 });

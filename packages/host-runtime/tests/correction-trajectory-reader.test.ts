@@ -19,7 +19,7 @@ import type { RecoveredTranscriptTurn } from '../src/conversation-ingestion/open
 import { openCorrectionTrajectory } from '../src/correction-trajectory-reader.js';
 
 const turn = (seq: number, timestamp: string, text: string): RecoveredTranscriptTurn =>
-  ({ role: 'user', seq, timestamp, text, fullTextLength: text.length });
+  ({ role: 'user', seq, timestamp, text, runId: null });
 
 describe('openCorrectionTrajectory.listUserTurnsForSession — event order', () => {
   it('presents a turn recovered from the middle of a session where the Owner said it, not where the backfill inserted it', () => {
