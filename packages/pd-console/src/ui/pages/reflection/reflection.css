@@ -91,3 +91,42 @@ details[open] > summary.reflection-link::before { content: '−'; }
   .reflection-decisions:not([hidden]) { column-gap: .625rem; }
   .reflection-decisions [data-reflection-choice] { padding-inline: .875rem; }
 }
+
+/* Read the incident beside the proposal, without widening the measure.
+   This route uses the full viewport (no sidebar). Reserve the spread for
+   paired content; loading, empty and stale states keep a single column. */
+@media (min-width: 100rem) and (min-height: 56.25rem) {
+  .reflection-sheet {
+    --text-body: clamp(1rem, .625rem + .375vw, 1.375rem);
+    --text-body--line-height: 1.6;
+    --text-reading: clamp(1.25rem, .75rem + .5vw, 1.75rem);
+    --text-reading--line-height: 1.7;
+    --text-caption: clamp(.875rem, .625rem + .25vw, 1.125rem);
+    --text-caption--line-height: 1.5;
+    --text-sm: var(--text-body);
+    font-size: var(--text-body);
+    /* A stable top edge keeps the text still when a disclosure opens. */
+    padding-block-start: clamp(4.25rem, 30svh - 14rem, 25rem);
+    row-gap: clamp(3rem, 3svh, 4rem);
+  }
+  .reflection-sheet:has(> .reflection-incident) {
+    width: 100%;
+    max-inline-size: 109rem;
+    grid-template-columns: repeat(2, minmax(0, 47.5rem));
+    column-gap: clamp(4rem, 4vw, 8rem);
+    justify-content: center;
+  }
+  .reflection-sheet > :is(header, footer) { grid-column: 1 / -1; }
+  .reflection-heading { font-size: clamp(2.25rem, 1.5rem + .75vw, 3rem); }
+  .reflection-quote {
+    font-size: clamp(2rem, 1.375rem + .625vw, 2.75rem);
+    border-inline-start: 2px solid var(--color-amber);
+    padding-inline-start: .625em;
+  }
+  .reflection-incident { padding-block-start: 1.75rem; }
+  .reflection-sheet :is(.reflection-link, .reflection-primary, textarea, input[type=text]) {
+    font-size: var(--text-body);
+  }
+  .reflection-sheet .text-\[12px\] { font-size: var(--text-caption); }
+  .reflection-sheet :is(button, .reflection-link, .reflection-primary) { min-height: 2.75em; }
+}
