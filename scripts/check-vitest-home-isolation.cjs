@@ -16,8 +16,12 @@
 //   3. a config that opts out of the injected experiment root
 //      (production-pd-home.setup.mjs) must also pin the sandboxed user home
 //      (sandbox-user-home.setup.mjs), because production-default resolution
-//      otherwise lands on the real home. The only exemption is a package whose
-//      own sentinel must observe the real home, named in EXEMPT_FROM_SANDBOX.
+//      otherwise lands on the real home. A real-home sentinel may remain as a
+//      second layer, but it is not a substitute for prevention: the 2026-12-15
+//      OpenClaw incident escaped because the sentinel did not watch every host
+//      file a fixture could overwrite. When both are present the sentinel must
+//      be registered before the sandbox so its snapshot still observes the real
+//      profile.
 //
 // `--root <dir>` lets the gate's own test run it against a broken fixture.
 const fs = require('node:fs');
@@ -29,12 +33,8 @@ const ROOT = rootArgIndex === -1 ? path.resolve(__dirname, '..') : path.resolve(
 const GLOBAL_SETUP = 'temp-lifecycle.mjs';
 const OPT_OUT_SETUP = 'production-pd-home.setup.mjs';
 const SANDBOX_SETUP = 'sandbox-user-home.setup.mjs';
+const REAL_HOME_SENTINEL = 'home-write-sentinel.setup.ts';
 const CONFIG_NAME = /^vitest(\.[\w-]+)*\.config\.(?:[cm]?[jt]s)$/;
-
-// package dir name -> the file its suite must register instead.
-const EXEMPT_FROM_SANDBOX = {
-  'create-principles-disciple': 'home-write-sentinel.setup.ts',
-};
 
 const violations = [];
 const fail = (pkg, detail) => violations.push({ pkg, detail });
@@ -91,19 +91,21 @@ for (const { name, dir } of listPackageDirs()) {
       );
     }
     if (source.includes(OPT_OUT_SETUP) && !source.includes(SANDBOX_SETUP)) {
-      const sentinel = EXEMPT_FROM_SANDBOX[name];
-      if (sentinel === undefined) {
+      fail(
+        name,
+        `package "${name}" ${file} opts out of the injected PD_EXPERIMENT_ROOT (${OPT_OUT_SETUP}) without pinning ` +
+          `the sandboxed user home, so production-default resolution can write real host/home state. ` +
+          `Add '../../scripts/test/${SANDBOX_SETUP}' to setupFiles after ${OPT_OUT_SETUP}.`,
+      );
+    }
+    if (source.includes(REAL_HOME_SENTINEL) && source.includes(SANDBOX_SETUP)) {
+      const sentinelIndex = source.indexOf(REAL_HOME_SENTINEL);
+      const sandboxIndex = source.indexOf(SANDBOX_SETUP);
+      if (sentinelIndex > sandboxIndex) {
         fail(
           name,
-          `package "${name}" ${file} opts out of the injected PD_EXPERIMENT_ROOT (${OPT_OUT_SETUP}) without pinning ` +
-            `the sandboxed user home, so production-default resolution writes the real ~/.pd. ` +
-            `Add '../../scripts/test/${SANDBOX_SETUP}' to setupFiles after ${OPT_OUT_SETUP}.`,
-        );
-      } else if (!source.includes(sentinel)) {
-        fail(
-          name,
-          `package "${name}" ${file} is exempt from the sandboxed user home only while its real-home sentinel ` +
-            `(${sentinel}) is registered; it is not.`,
+          `package "${name}" ${file} registers ${REAL_HOME_SENTINEL} after ${SANDBOX_SETUP}; the sentinel ` +
+            'must snapshot the real home before the sandboxed user home is installed.',
         );
       }
     }

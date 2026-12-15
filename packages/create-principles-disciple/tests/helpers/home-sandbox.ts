@@ -13,13 +13,15 @@
  *
  * Two complementary guarantees live here:
  *
- *  1. `pinHomeTo()` redirects BOTH home authorities (`HOME` and `USERPROFILE`)
- *     so no consumer — env-based or `os.homedir()`-based, in-process or in a
- *     spawned child that inherits the env — can reach the real profile.
+ *  1. `pinInstallerSandboxTo()` redirects BOTH home authorities (`HOME` and
+ *     `USERPROFILE`) and removes ambient host/workspace overrides that can
+ *     outrank those homes (`OPENCLAW_STATE_DIR`, `WORKBUDDY_CONFIG_DIR`, ...).
+ *     `pinHomeTo()` remains the smaller primitive for tests that only exercise
+ *     home-derived paths.
  *  2. `snapshotRealHomeState()` / `assertRealHomeStateUnchanged()` are a
- *     sentinel over the REAL home's PD identity state. A leak turns CI red at
- *     the point of the write instead of silently corrupting the machine's
- *     deployment identity and being discovered weeks later in the UI.
+ *     sentinel over the REAL home's PD identity and guarded host files. A leak
+ *     turns CI red at the point of the write instead of silently corrupting the
+ *     machine's deployment identity and being discovered weeks later in the UI.
  *
  * The sentinel is deliberately read-only and never creates, repairs or deletes
  * anything: it reports a violation, it does not fix one.
@@ -162,6 +164,44 @@ function identityTargets(root: string): string[] {
 }
 
 /**
+ * OpenClaw host files a fixture must never overwrite. The 2026-12-15
+ * owner-machine incident replaced the real openclaw.json wholesale with a
+ * 266-byte MCP-conflict fixture and pointed principles-disciple.json at a
+ * deleted vitest workspace. Guard both files under every real home root AND
+ * under an ambient OPENCLAW_STATE_DIR/OPENCLAW_HOME — either override can
+ * outrank HOME-derived resolution in a child process exported by the host.
+ */
+function openClawHostFileTargets(): string[] {
+  const openClawRoots = new Set<string>();
+  for (const root of realHomeRoots()) {
+    openClawRoots.add(path.join(root, '.openclaw'));
+  }
+  for (const key of ['OPENCLAW_STATE_DIR', 'OPENCLAW_HOME']) {
+    const value = process.env[key]?.trim();
+    if (value !== undefined && value.length > 0) openClawRoots.add(path.resolve(value));
+  }
+  const targets: string[] = [];
+  for (const openClawRoot of [...openClawRoots].sort()) {
+    targets.push(
+      path.join(openClawRoot, 'openclaw.json'),
+      path.join(openClawRoot, 'principles-disciple.json'),
+    );
+  }
+  return targets;
+}
+
+/** Codex MCP registrations use config.toml; CODEX_HOME can outrank the home. */
+function codexHostFileTargets(): string[] {
+  const codexRoots = new Set<string>();
+  for (const root of realHomeRoots()) {
+    codexRoots.add(path.join(root, '.codex'));
+  }
+  const override = process.env.CODEX_HOME?.trim();
+  if (override !== undefined && override.length > 0) codexRoots.add(path.resolve(override));
+  return [...codexRoots].sort().map((root) => path.join(root, 'config.toml'));
+}
+
+/**
  * The WorkBuddy GOVERNANCE WORKSPACE a fixture must never overwrite
  * (round-2 remediation, 2026-11-22 real data-loss incident: a test fixture
  * replaced the Owner's live config.yaml + trajectory.db under
@@ -185,10 +225,14 @@ function workbuddyGovernanceTargets(): string[] {
     const workspace = path.join(configRoot, 'pd-workspace');
     targets.push(
       // Directory listings (recursive in describePath) catch writes the file
-      // digests cannot see: a NEW sibling like `<configRoot>/settings.json`
-      // or an unexpected dir under the workspace — the exact shape of the
-      // 2026-11-22 incident's collateral writes.
+      // digests cannot see: a NEW sibling or an unexpected dir under the
+      // workspace — the exact shape of the 2026-11-22 incident's collateral
+      // writes. The host config files themselves are content digests because
+      // MCP/plugin fixtures usually rewrite existing files in place.
       configRoot,
+      path.join(configRoot, 'mcp.json'),
+      path.join(configRoot, 'settings.json'),
+      path.join(configRoot, 'plugins', 'installed_plugins.json'),
       workspace,
       path.join(workspace, '.pd', 'config.yaml'),
       path.join(workspace, '.state', 'trajectory.db'),
@@ -200,15 +244,16 @@ function workbuddyGovernanceTargets(): string[] {
 
 export function snapshotRealHomeState(): RealHomeSnapshot {
   const roots = realHomeRoots();
-  const entries: HomeEntrySnapshot[] = [];
+  const targets: string[] = [];
   for (const root of roots) {
-    for (const target of identityTargets(root)) {
-      entries.push({ path: target, state: describePath(target) });
-    }
+    targets.push(...identityTargets(root));
   }
-  for (const target of workbuddyGovernanceTargets()) {
-    entries.push({ path: target, state: describePath(target) });
-  }
+  targets.push(
+    ...openClawHostFileTargets(),
+    ...codexHostFileTargets(),
+    ...workbuddyGovernanceTargets(),
+  );
+  const entries = [...new Set(targets)].map((target) => ({ path: target, state: describePath(target) }));
   return { roots, entries };
 }
 
@@ -277,8 +322,9 @@ export function assertRealHomeStateUnchanged(before: RealHomeSnapshot, context =
       `Real-home write detected while running ${context}.`,
       'A test wrote to the REAL user profile instead of its sandbox — this is the',
       'class of leak that put the fixture version 1.230.2 into ~/.pd/active.json.',
-      'Pin BOTH authorities with pinHomeTo() from tests/helpers/home-sandbox.ts',
-      '(HOME alone does not cover os.homedir()/USERPROFILE consumers).',
+      'Pin the complete installer sandbox with pinInstallerSandboxTo() from',
+      'tests/helpers/home-sandbox.ts (HOME alone covers neither USERPROFILE nor',
+      'ambient host overrides such as OPENCLAW_STATE_DIR/WORKBUDDY_CONFIG_DIR).',
       '',
       'Changed identity state:',
       ...violations,
