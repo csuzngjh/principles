@@ -155,7 +155,10 @@ export const CLASSIFIER_DEFAULT_API_KEY_ENV: Readonly<Record<string, string>> = 
 
 /** Default credential env-var name for a provider with classifier models. */
 export function classifierDefaultApiKeyEnv(provider: string): string | undefined {
-  return CLASSIFIER_DEFAULT_API_KEY_ENV[provider.trim()];
+  const key = provider.trim();
+  // Object.hasOwn guards against prototype pollution ('constructor', '__proto__', etc.).
+  if (!Object.hasOwn(CLASSIFIER_DEFAULT_API_KEY_ENV, key)) return undefined;
+  return CLASSIFIER_DEFAULT_API_KEY_ENV[key];
 }
 
 /** Structural read of one raw catalog entry (runtime shape re-validated). */
@@ -178,9 +181,11 @@ function projectClassifierEntry(
   // https-only, no placeholders: the same bar listProviderPresets applies.
   if (!/^https:\/\/[^{}]+$/i.test(baseUrl) || baseUrl.includes('{')) return undefined;
   const trimmedBase = baseUrl.replace(/\/+$/, '');
+  // GitHub Copilot serves classifier APIs under /v1; other providers use root.
+  const basePath = provider === 'github-copilot' ? 'v1' : '';
   let endpoint: string;
   try {
-    endpoint = new URL('systemone', `${trimmedBase}/`).toString();
+    endpoint = new URL('systemone', `${trimmedBase}/${basePath}`).toString();
   } catch {
     return undefined;
   }
