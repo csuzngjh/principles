@@ -35,6 +35,7 @@ import { NotFoundPage } from "./pages/not-found/NotFoundPage.js";
 import { DesignSystemPage } from "./pages/design-system/DesignSystemPage.js";
 import { WelcomePage } from "./pages/welcome/WelcomePage.js";
 import { ReflectionPage, isReflectionPath } from "./pages/reflection/ReflectionPage.js";
+import { isJudgmentPath } from "./pages/reflection/JudgmentSheet.js";
 import { getOnboardingState } from "./utils/onboarding-state.js";
 
 // Vite replaces import.meta.env.DEV with a boolean literal at build time, so a
@@ -62,7 +63,7 @@ function AuthenticatedShell({ children, featureFlags }: { children: React.ReactN
   // REVIEW_SESSION_SPEC §1.2: the review card is a focused surface — no
   // sidebar, no filters, no overview. It keeps the same <main> landmark and
   // focus contract as every other page, just without the chrome.
-  const bare = location.pathname.startsWith("/review/") || isReflectionPath(location);
+  const bare = location.pathname.startsWith("/review/") || isReflectionPath(location) || isJudgmentPath(location);
   if (bare) {
     return (
       <div className="min-h-screen bg-paper text-ink">

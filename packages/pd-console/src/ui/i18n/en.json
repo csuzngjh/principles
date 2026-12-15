@@ -103,6 +103,62 @@
     }
   },
   "pages": {
+    "judgment": {
+      "eyebrow": "End-of-day review",
+      "title": "One thing to consider",
+      "receiptTitle": "Review complete",
+      "receipt": "Your decision",
+      "afterDecision": "What next",
+      "stop": "Done for today",
+      "next": "Read the next one",
+      "open": "Revisit this moment",
+      "continue": "Continue reading",
+      "incident": "What happened",
+      "sourceSummary": "This is the incident record, not a quote from the conversation.",
+      "behavior": "What should the assistant do next time?",
+      "effect": "What changes if you adopt it?",
+      "materials": "See full material",
+      "workbench": "Open workbench to verify or revise",
+      "blocked": "Not ready to adopt",
+      "adopt": "Adopt",
+      "decline": "Decline",
+      "exactVersion": "Exact wording of this version",
+      "hasRisks": "This version has documented risks. Review the full material before deciding.",
+      "unavailable": "The material could not be loaded. Leave it for later or retry in the workbench.",
+      "mustRead": "Open the full material to check this version before adopting it.",
+      "term": {
+        "owner": "project owner",
+        "agent": "assistant",
+        "prompt": "assistant reminder"
+      },
+      "effects": {
+        "prompt": "PD can remind the assistant of this principle when it applies. It does not block actions.",
+        "rule": "Adopting the plan does not turn on enforcement. Observation and live enforcement are separate decisions.",
+        "archive": "This puts the proposal aside or archives it without changing the assistant’s behavior.",
+        "unknown": "The effect could not be verified. Read the full material before deciding."
+      },
+      "gap": {
+        "source": "There is no incident record you can verify yet. You do not need to decide from memory.",
+        "wording": "There is not a readable description of the proposed behavior yet.",
+        "subject": "The exact version for this decision is not confirmed.",
+        "artifact": "This version cannot be read right now.",
+        "body": "The full contents of this version are missing.",
+        "material": "Some required material is missing.",
+        "revision": "This version has changed and needs a fresh review.",
+        "revision_review": "The previous and revised wording cannot be compared yet.",
+        "source_unlinked": "The event that led to this suggestion has not been confirmed.",
+        "gate": "One condition still needs to be met before adopting this version."
+      },
+      "specialized": {
+        "promotion": "Whether this rule should begin blocking actions",
+        "binding": "Which principle this rule belongs to",
+        "revision": "Whether to adopt the revised principle",
+        "validation": "Review the validation evidence",
+        "archive": "Whether to keep the record without applying it",
+        "other": "This item needs a closer look",
+        "detail": "This is not an ordinary principle review. The full material shows the exact effect and available actions. No decision is made here."
+      }
+    },
     "reflection": {
       "entry": "Reflect on one moment",
       "heading": "Reflection",

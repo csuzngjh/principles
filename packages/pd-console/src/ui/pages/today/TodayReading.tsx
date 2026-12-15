@@ -32,7 +32,7 @@ async function readOpening(item: ReviewItem, approvals: ApprovalsGroupedData, ac
     kind: 'ready' as const,
     host: episode.hostKind, date: new Date(original.occurredAt || episode.observedAt),
     target: { to: target.to, state: { ...target.state, source: sourceKey(episode) } },
-    original, proposal, revision: group.revisionReview?.artifactId === record.artifactId,
+    original,
   };
 }
 
@@ -70,7 +70,7 @@ export function TodayReading({ item, source }: { item: ReviewItem; source: Openi
       </p>}
     </section>;
   }
-  const { original, host, date, proposal, revision } = source;
+  const { original, host, date } = source;
   return <article className="today-incident" data-testid="today-incident">
     <header className="today-byline">
       <h2 className="today-kicker">{t(original.ownerManual ? 'pages.reflection.you' : 'pages.reflection.record')}</h2>
@@ -80,9 +80,6 @@ export function TodayReading({ item, source }: { item: ReviewItem; source: Openi
       })}</time>}
     </header>
     <blockquote className="today-statement">{truncateByCodePoints(original.text, 120)}</blockquote>
-    <section className="today-proposal">
-      <h2 className="today-kicker">{t(revision ? 'pages.reflection.newWording' : 'pages.reflection.proposal')}</h2>
-      <p>{truncateByCodePoints(proposal, 150)}</p>
-    </section>
+
   </article>;
 }

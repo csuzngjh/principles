@@ -717,9 +717,14 @@ describe("FocusPage: PRI-889 per-object approval reader wiring contract", () => 
   });
 
   it("the approval reader respects the PRI-787 governance lock with a visible reason (rc-9)", () => {
-    expect(focusSrc).toContain("lockedReason={ownerActionsLockedReason ?? undefined}");
+    // The quiet route adds a conservative fallback after the same lock. See
+    // today-review.spec.ts for the visible lock and actual actions in all readers.
+    expect(focusSrc).toMatch(/lockedReason=\{ownerActionsLockedReason\s*\?\?/);
     expect(approvalReaderSource).toContain('{lockedReason && <p role="alert"');
-    expect(approvalReaderSource).toContain("if (!review || busy || lockedReason || review.approval.status !== 'pending') return;");
+    expect(approvalReaderSource).toContain("readOnly ? lockedReason ??");
+    const submitGuard = approvalReaderSource.match(/async function submit[^\n]*\n\s*if \((.*)\) return;/)?.[1];
+    expect(submitGuard).toMatch(/\blockedReason\b/);
+    expect(submitGuard).toContain("review.approval.status !== 'pending'");
     // Approval, rejection and replacement stay locked; the form also uses the guarded submit.
     const gated = approvalReaderSource.match(/disabled=\{[^}]*Boolean\(lockedReason\)[^}]*\}/g) ?? [];
     expect(gated.length).toBe(3);
