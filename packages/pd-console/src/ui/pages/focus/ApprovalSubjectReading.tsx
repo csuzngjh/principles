@@ -204,6 +204,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   const revisionTrace = (risk: string) => !!revisionReview
     && /^owner-edited statement \(operator, [0-9TZ:.+-]+\): revision of [^\s]+ for prompt capacity$/.test(risk);
   const revisionIntent = revisionReview?.intentFields;
+  const comparison = revisionMatches && body?.kind === 'principle' ? revisionReview : undefined;
   const recommendationText = t(`pages.focus.workbench.recommendation.${readiness.recommendation}`);
   const revealGaps = () => {
     const target = document.getElementById('approval-gaps');
@@ -274,7 +275,14 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     <section id="approval-section-what" data-testid="approval-section-what">
       <h3 className="mb-3 text-reading font-medium text-ink">{t('pages.focus.workbench.proposal')}</h3>
       {loading ? <p role="status" className="text-sm text-ink-3">{t('pages.focus.workbench.loading')}</p> : <>
-        {bodyText ? <>
+        {comparison ? <section className="space-y-3 break-words" data-testid="approval-comparison">
+          <h4 className="text-body font-medium text-ink-2">{t('pages.reflection.previousWording')}</h4>
+          <p className="whitespace-pre-wrap text-body leading-relaxed text-ink-2">{comparison.oldStatement}</p>
+          <h4 className="text-body font-medium text-gov">{t('pages.reflection.newWording')}</h4>
+          <p className="whitespace-pre-wrap text-reading leading-relaxed text-ink">{bodyText}</p>
+          <dl className="space-y-2 text-body leading-relaxed text-ink-2">{Object.entries(comparison.intentFields).map(([key, value]) =>
+            <div key={key}><dt className="font-medium">{t(`pages.focus.intentField.${key}`, { defaultValue: key })}</dt><dd className="whitespace-pre-wrap">{value}</dd></div>)}</dl>
+        </section> : bodyText ? <>
           <p className="mb-2 text-[12px] text-ink-4">{t(body?.kind === 'rule_code' ? 'pages.focus.workbench.codePreview' : 'pages.focus.workbench.textPreview')}</p>
           <p className="whitespace-pre-wrap break-words text-reading leading-[1.85] text-ink">{truncateByCodePoints(bodyText, 240)}</p>
           <details className="mt-4 rounded-[4px] border border-line px-4 py-3 text-body"><summary className="cursor-pointer text-gov">{t(body?.kind === 'rule_code' ? 'pages.focus.workbench.fullCode' : 'pages.focus.workbench.fullText')}</summary>
@@ -283,10 +291,6 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
         </> : <p className="text-sm text-amber">{t('pages.focus.workbench.exactMaterialMissing')}</p>}
         {review?.material.scope.length ? <div className="mt-4"><h4 className="text-sm font-medium text-ink">{t('pages.focus.workbench.scope')}</h4><ul className="mt-2 list-disc space-y-1 pl-5 text-body leading-relaxed text-ink-2">{review.material.scope.map((scope, index) => <li key={index}>{scope}</li>)}</ul></div> : null}
         {review?.material.rationale && <details className="mt-4 text-body text-ink-3"><summary className="cursor-pointer text-gov">{t('pages.focus.workbench.reasonAndScope')}</summary><p className="mt-3 whitespace-pre-wrap leading-relaxed">{review.material.rationale}</p></details>}
-        {revisionReview && <details className="mt-4 text-body leading-relaxed text-ink-2"><summary className="cursor-pointer text-gov">{t('pages.focus.workbench.compare')}</summary>
-          <p className="mt-3 whitespace-pre-wrap">{revisionReview.oldStatement}</p><p className="mt-3 whitespace-pre-wrap">{revisionReview.newStatement}</p>
-          <dl className="mt-3">{Object.entries(revisionReview.intentFields).map(([key, value]) => <div key={key}><dt className="font-medium">{t(`pages.focus.intentField.${key}`, { defaultValue: key })}</dt><dd>{value}</dd></div>)}</dl>
-        </details>}
         <details className="mt-4 text-[12px] text-ink-4"><summary className="cursor-pointer">{t('pages.focus.workbench.subjectDetails')}</summary>
           <dl className="mt-2 break-all font-mono"><div>approval: {approvalId}</div><div>artifact: {review?.expectedReview.artifactId ?? artifactId}</div><div>channel: {review?.expectedReview.channel ?? channel}</div></dl>
         </details>
@@ -333,12 +337,13 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
 
     </>}
 
-    {/* ④ 推荐动作 — the system's advice and, when it says "not yet", exactly what is missing */}
+    {/* ④ Technical readiness is not a recommendation to approve or proof of the original incident. */}
     <section id="approval-section-recommendation" data-testid="approval-section-recommendation" className={reflecting ? 'reflection-options' : 'border-t border-line pt-5'}>
       {!reflecting && <><h3 className="mb-3 text-reading font-medium text-ink">{t('pages.focus.workbench.recommendationTitle')}</h3>
       <div data-testid="approval-recommendation" data-recommendation={readiness.recommendation} className="rounded-[6px] border border-line bg-surface px-4 py-3">
         <p className="text-[14px] font-medium text-ink">{recommendationText}</p>
-        <p className="mt-1 text-body leading-relaxed text-ink-3">{t(readiness.recommendationReasonKey)}</p>
+        <p className="mt-1 text-body leading-relaxed text-ink-3">{t(channel === 'prompt' && readiness.approveReady
+          ? 'pages.focus.workbench.recommendation.promptReason' : readiness.recommendationReasonKey)}</p>
       </div></>}
       {readiness.missing.length > 0 && (
         <div id="approval-gaps" tabIndex={-1} data-testid="approval-gaps" className="mt-4 rounded-[6px] border border-amber/30 bg-amber/5 px-4 py-3 focus-visible:outline-2 focus-visible:outline-gov">

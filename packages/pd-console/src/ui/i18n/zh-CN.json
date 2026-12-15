@@ -442,12 +442,13 @@
         "replaced": "已替换待审版本。请重新核对当前正文后决定。",
         "whyNow": "为什么现在要处理",
         "impact": "影响谁，不处理会怎样",
-        "recommendationTitle": "推荐动作",
+        "recommendationTitle": "决定之前",
         "recommendation": {
-          "approve": "建议批准",
+          "approve": "这符合你的本意吗？",
           "reject": "建议拒绝",
           "none": "暂时不建议做出决定",
-          "approveReason": "材料齐全、影响范围已写明，且与当前版本一致。",
+          "approveReason": "请对照正文和影响范围。拿不准，可以先不决定。",
+          "promptReason": "这里没有核对当时的原话。记不清经过，可以先不决定。",
           "rejectReason": "这份材料与当前版本不一致或来源未关联，批准可能让没核对过的版本生效。",
           "noneReason": "还有材料没备齐，先补齐再决定更稳妥。"
         },

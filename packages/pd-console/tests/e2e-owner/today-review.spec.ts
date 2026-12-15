@@ -140,6 +140,29 @@ test('deferring an archive in Today opens the next prompt in the versioned reade
   expect(writes).toHaveLength(1);
 });
 
+test('a saved revision opens the exact reader before any decision', async ({ page, request }) => {
+  const { writes, guard } = await installRevision(page, request);
+  await page.goto('/#/review/a%3Aapr-click-approve');
+  await expect(page).toHaveURL(/#\/workbench\?review=approval%3Aapr-click-approve$/);
+  await expect(page.getByTestId('review-approve')).toHaveCount(0);
+  await expect(page.getByTestId('approval-comparison')).toContainText('不要直接修改。');
+  const approve = page.getByTestId('approve-btn-' + principleId);
+  const confirm = page.getByRole('checkbox', { name: /我已核对/ });
+  await expect(confirm).not.toBeChecked();
+  await expect(approve).toBeDisabled();
+  await confirm.check();
+  await expect(approve).toBeEnabled();
+  expect(writes).toEqual([]);
+  const posted = page.waitForResponse(res => res.url().endsWith(endpoint + '/approve') && res.request().method() === 'POST');
+  await approve.click();
+  expect((await posted).status()).toBe(409);
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ expectedReview: guard, intentReviewed: true, reviewedArtifactId: guard.artifactId });
+  await expect(page.getByText(/这次决定尚未完成/)).toBeVisible();
+  await expect(confirm).not.toBeChecked();
+  await expect(approve).toBeDisabled();
+});
+
 test('only Today carries deferral and decision counts into an unsourced approval', async ({ page, request }) => {
   const { writes, guard } = await installRevision(page, request, { simulateApproval: true });
   await page.route('**/api/evidence-chain*', route => route.fulfill({
@@ -154,6 +177,11 @@ test('only Today carries deferral and decision counts into an unsourced approval
   await page.goto('/#/focus');
   await expect(page.getByTestId('today-source-gap')).toBeVisible();
   await page.getByTestId('today-start').click();
+  const status = page.getByTestId('approval-recommendation');
+  await expect(status).toContainText('这里没有核对当时的原话');
+  await expect(status).not.toContainText(/材料齐全|建议批准/);
+  await expect(page.getByTestId('approval-comparison').getByText('不要直接修改。')).toBeVisible();
+  await expect(page.getByTestId('approval-comparison').locator('dd').filter({ hasText: '先说明后果，让我决定。' })).toBeVisible();
   await later.click();
   await expect(page.getByTestId('today-finished')).toContainText('先放着 1 条');
   expect(writes).toEqual([]);
