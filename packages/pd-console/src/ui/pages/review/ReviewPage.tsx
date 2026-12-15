@@ -9,7 +9,7 @@
  * the workbench already used, and "先放着" writes nothing to the server.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
@@ -20,7 +20,6 @@ import {
   rememberReviewAction,
   writeLastCompletedAt,
   writeReviewSession,
-  type ReviewSession,
 } from './review-session.js';
 import {
   deriveReviewNarrative,
@@ -43,18 +42,17 @@ interface Feedback {
   nextId: string | null;
 }
 
-function handledIds(session: ReviewSession): Set<string> {
-  return new Set([...session.skippedIds, ...session.decisions.map((entry) => entry.id)]);
-}
-
-function nextIdAfter(currentId: string, order: readonly string[], session: ReviewSession, available: Set<string>): string | null {
-  const handled = handledIds(session);
-  const index = order.indexOf(currentId);
-  const rest = index >= 0 ? order.slice(index + 1) : order;
-  for (const id of rest) {
-    if (id !== currentId && !handled.has(id) && available.has(id)) return id;
-  }
-  return null;
+// The recap remembers every parked item. During a second pass, later
+// parked cards are still readable, without reopening one we just passed.
+function progressAfter(currentId: string, order: readonly string[], fromToday: boolean,
+  { session, wasDeferred }: ReturnType<typeof rememberReviewAction>) {
+  const current = order.indexOf(currentId);
+  const decided = new Set(session.decisions.map(entry => entry.id));
+  const parked = new Set(session.skippedIds);
+  const pending = (id: string, index: number) => !decided.has(id)
+    && (!parked.has(id) || (fromToday && wasDeferred && index > current));
+  const nextId = order.find((id, index) => index > current && pending(id, index)) ?? null;
+  return { nextId, remaining: order.filter(pending).length };
 }
 
 export function ReviewPage({ featureFlags }: ReviewPageProps) {
@@ -148,16 +146,13 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
 
   function advance(action: ActionKind, target: ReviewItem): void {
     if (result === null) return;
-    const available = new Set(queue.map((entry) => entry.id));
     const order = queue.map((entry) => entry.id);
-    const session = rememberReviewAction(action, target.id, order).session;
-    const next = nextIdAfter(target.id, order, session, available);
-    if (next === null) {
-      writeReviewSession({ ...session, currentIndex: order.length });
+    const recorded = rememberReviewAction(action, target.id, order);
+    const { nextId, remaining } = progressAfter(target.id, order, fromToday, recorded);
+    if (nextId === null) {
+      writeReviewSession({ ...recorded.session, currentIndex: order.length });
     }
-    const handled = handledIds(session);
-    const remaining = order.filter((entry) => !handled.has(entry)).length;
-    commit(action, next, remaining);
+    commit(action, nextId, remaining);
   }
 
   async function approve(target: ReviewItem, acknowledgesPartial: boolean): Promise<void> {
@@ -245,10 +240,9 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   }
 
   function handleAlreadyHandled(target: ReviewItem): void {
-    const available = new Set(queue.map((entry) => entry.id));
     const order = queue.map((entry) => entry.id);
-    const session = rememberReviewAction('defer', target.id, order).session;
-    setStale({ nextId: nextIdAfter(target.id, order, session, available) });
+    const recorded = rememberReviewAction('defer', target.id, order);
+    setStale({ nextId: progressAfter(target.id, order, fromToday, recorded).nextId });
   }
 
   function defer(target: ReviewItem): void {
@@ -327,6 +321,14 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
         </div>
       </PageShell>
     );
+  }
+
+  // A saved link can skip Today. Prompt replacements need the exact version
+  // and explicit intent check; keep blocked cards' explanations and exits.
+  const approval = item.approval;
+  if (approval?.record.channel === 'prompt' && !approval.record.approveBlock
+    && (approval.group.revisionReview || approval.group.revisionReviewUnavailable || approval.record.revisionReviewUnavailable)) {
+    return <Navigate replace to={reviewItemPath(item)} state={fromToday ? { todayReviewId: id } : null} />;
   }
 
   return (

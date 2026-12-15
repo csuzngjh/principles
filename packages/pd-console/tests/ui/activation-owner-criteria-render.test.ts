@@ -191,14 +191,14 @@ describe('ActivationFactCard — promotion criteria (5B)', () => {
 });
 
 describe('ActivationFactCard — global pause recovery', () => {
-  function mountPausedCard(ownerDecisionEnabled: boolean) {
+  function mountPausedCard(ownerDecisionEnabled: boolean, pageHandlesPause = false) {
     const onChanged = vi.fn();
     fetchRuleCodeOwnerReviewMock.mockResolvedValue({
       success: true,
       data: { ...reviewFixture, ownerDecisionEnabled, globalPause: { pauseId: 'pause-current', status: 'paused', version: 7 } },
     });
     render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
-      record: makeRecord(), lifecycleData: null, onDisable: () => undefined, disabling: false, onChanged,
+      record: makeRecord(), lifecycleData: null, onDisable: () => undefined, disabling: false, onChanged, pageHandlesPause,
     })));
     return onChanged;
   }
@@ -218,6 +218,13 @@ describe('ActivationFactCard — global pause recovery', () => {
     }));
     expect(onChanged).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: /emergency deactivate/i })).toBeTruthy();
+  });
+
+  it('never lets a lazy rule card bypass the page’s current global pause permissions', async () => {
+    mountPausedCard(true, true);
+    await screen.findByTestId('owner-review-act-1');
+    expect(screen.queryByRole('button', { name: releaseName })).toBeNull();
+    expect(releasePauseMock).not.toHaveBeenCalled();
   });
 
   it('does not present recovery when the server disallows Owner decisions', async () => {
