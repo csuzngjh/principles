@@ -8,7 +8,7 @@ import { isObject } from '../../utils/validators/primitives.js';
 import { readReviewSession, isSessionForToday } from '../review/review-session.js';
 import { ApprovalSubjectReading } from '../focus/ApprovalSubjectReading.js';
 import { readReflectionReview, reflectionReviewMatches, reflectionReviewTarget } from '../focus/reflection-review.js';
-import { fullMaterialsPath, JudgmentContinuation, JudgmentSheet } from './JudgmentSheet.js';
+import { fullMaterialsPath, JudgmentContinuation, JudgmentSectionTitle, JudgmentSheet } from './JudgmentSheet.js';
 import { approvalRouteId } from '../review/review-items.js';
 import { readReflectionMaterial } from './reflection-material.js';
 import { noReflectionReason, reflectionChoices, sourceKey, reflectionActions, ownerReady } from './reflection-source.js';
@@ -111,7 +111,7 @@ function Incident({ row }: { row: EvidenceChainRecordData }) {
     year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
   });
   return <section className="reflection-incident judgment-panel" data-evidence="available" data-testid="reflection-incident">
-    <h2>{t('pages.judgment.incident')}</h2>
+    <JudgmentSectionTitle cue="evidence">{t('pages.judgment.incident')}</JudgmentSectionTitle>
     <div className="mt-2 text-caption text-ink-3">{t('pages.ingestionStatus.host.' + row.hostKind)}
       {time && <> · <time dateTime={date.toISOString()}>{time}</time></>}
     </div>

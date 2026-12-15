@@ -5,7 +5,7 @@ import { fetchApprovalReview, fetchOwnerDecisionView, approveApproval, rejectApp
 import { approvalRouteId, isTodayReview } from '../review/review-items.js';
 import { reflectionActions, exactPrompt, reviewedActivation } from '../reflection/reflection-source.js';
 import { rememberReviewAction } from '../review/review-session.js';
-import { fullMaterialsPath } from '../reflection/JudgmentSheet.js';
+import { fullMaterialsPath, JudgmentSectionTitle } from '../reflection/JudgmentSheet.js';
 import { looksTechnical } from '../review/review-narrative.js';
 import { readReflectionReview, reflectionReviewMatches } from './reflection-review.js';
 import { localizeApprovalWarning } from '../../utils/approval-warning-localization.js';
@@ -275,16 +275,16 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     const targetBehavior = review.material.targetBehavior;
     return <>
       {!reflecting && <section className="judgment-panel reflection-incident" data-evidence={summary ? 'available' : 'missing'} data-testid="judgment-evidence">
-        <h2>{t('pages.judgment.incident')}</h2>
+        <JudgmentSectionTitle cue="evidence">{t('pages.judgment.incident')}</JudgmentSectionTitle>
         <p className="judgment-lead">{summary ? truncateByCodePoints(summary, 180) : t('pages.judgment.gap.source')}</p>
         {summary && <p className="text-caption text-ink-3">{t('pages.judgment.sourceSummary')}</p>}
       </section>}
       <section className="judgment-panel judgment-proposal" data-testid="reflection-proposal">
-        <h2>{t('pages.judgment.behavior')}</h2>
+        <JudgmentSectionTitle cue="behavior">{t('pages.judgment.behavior')}</JudgmentSectionTitle>
         <p className="judgment-lead whitespace-pre-wrap" data-testid="judgment-wording">
           {plainProposal ? truncateByCodePoints(plainProposal, 190) : t('pages.judgment.gap.wording')}
         </p>
-        <h2 className="mt-4">{t('pages.judgment.effect')}</h2>
+        <JudgmentSectionTitle cue="effect">{t('pages.judgment.effect')}</JudgmentSectionTitle>
         <p className="mt-1">{t('pages.judgment.effects.' + affect)}</p>
         {budgetNotice && <p className="mt-2 text-amber">{budgetNotice}</p>}
         {risk.length > 0 && <div className="mt-2 text-amber">

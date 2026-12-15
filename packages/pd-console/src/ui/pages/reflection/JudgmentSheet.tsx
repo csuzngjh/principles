@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
+import { BookOpen, Compass, Waves } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -30,11 +31,22 @@ export function JudgmentSheet({ label, children, footer, back = '/focus' }: {
         <p className="judgment-kicker">{t('pages.judgment.eyebrow')}</p>
         <h1 ref={heading} tabIndex={-1} className="reflection-heading">{label}</h1>
       </div>
+      <span className="judgment-reading-print" aria-hidden="true" />
       <Link to={back} className="reflection-link">{t('pages.today.heading')}</Link>
     </header>
     {children}
     {footer && <footer className="judgment-foot">{footer}</footer>}
   </article>;
+}
+
+const readingCues = { evidence: BookOpen, behavior: Compass, effect: Waves } as const;
+
+export function JudgmentSectionTitle({ cue, children }: { cue: keyof typeof readingCues; children: ReactNode }) {
+  const Cue = readingCues[cue];
+  return <h2 className="judgment-section-title">
+    <Cue aria-hidden="true" focusable="false" strokeWidth={1.65} />
+    <span>{children}</span>
+  </h2>;
 }
 
 export function JudgmentContinuation({ next, nextState }: { next?: string; nextState?: { todayReviewId: string } }) {

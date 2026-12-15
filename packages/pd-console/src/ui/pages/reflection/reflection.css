@@ -186,6 +186,17 @@ details[open] > summary.reflection-link::before { content: '−'; }
   line-height: 1.19;
 }
 .judgment-head h1:focus { outline: none; }
+.judgment-reading-print { display: none; }
+.judgment-section-title {
+  display: flex;
+  align-items: center;
+  gap: .48em;
+}
+.judgment-section-title > svg {
+  flex: 0 0 auto;
+  inline-size: 1.08em;
+  block-size: 1.08em;
+}
 .judgment-sheet .judgment-panel {
   min-width: 0;
   font-size: var(--text-body);
@@ -283,6 +294,20 @@ details[open] > summary.reflection-link::before { content: '−'; }
   .judgment-sheet:has(> .judgment-panel[data-evidence='available']):has(> .judgment-proposal) > :is(.judgment-actions, .judgment-material) { grid-column: 2; }
   .judgment-sheet > .judgment-panel.reflection-incident { align-self: start; }
   .judgment-actions .reflection-decisions .reflection-link { margin-inline-start: .5em; }
+}
+@media (min-width: 80rem) and (forced-colors: none) {
+  /* The evidence woodcut is decoration, never a source or a hero. Do not
+     retrieve it for compact reading, sparse material, or receipt screens. */
+  .judgment-sheet:has(> .judgment-panel[data-evidence='available']):has(> .judgment-proposal) .judgment-reading-print {
+    display: block;
+    flex: 0 0 clamp(6.5rem, 6.8vw, 14rem);
+    block-size: clamp(3.5rem, 5svh, 6rem);
+    margin-inline-start: auto;
+    border: 1px solid var(--color-line);
+    border-radius: .375rem;
+    background: var(--color-paper) url("/assets/principle-grove.jpg") center 54% / cover no-repeat;
+  }
+  [data-theme="dark"] .judgment-reading-print { filter: brightness(.76); }
 }
 @media (max-width: 39rem) {
   .judgment-sheet {
