@@ -1335,6 +1335,7 @@ export {
 export type {
   EvaluatorPromptBuilderInput,
   EvaluatorPromptInput,
+  EvaluatorPolicyReviewProjection,
   EvaluatorPromptBuildResult,
 } from './internalization/evaluator-prompt-builder.js';
 
