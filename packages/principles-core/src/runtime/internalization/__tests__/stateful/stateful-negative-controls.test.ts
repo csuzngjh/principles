@@ -259,7 +259,7 @@ describe('M3 negative controls — depth invariants', () => {
       // advance exactly one step: complete dreamer, seed philosopher
       const wake0 = await real.world.orchestrators['worker-a'].wakeOnce();
       expect(wake0.decision).toBe('leased');
-      if (wake0.taskId) await ncComplete(real, wake0.taskId);
+      if (wake0.decision === 'leased') await ncComplete(real, wake0.taskId);
       await real.world.orchestrators['worker-a'].commitNextTaskProposal('dreamer-h1');
       // do NOT complete the philosopher — over a wake budget the scribe must
       // never appear and nothing downstream may become leasable. If dependency

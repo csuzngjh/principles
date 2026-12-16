@@ -205,7 +205,7 @@ describe('M3 deterministic scenarios — I8b dependency recovery liveness', () =
       // recover the failed upstream through the production recovery path
       const { recoverSingleFailedTask } = await import('../../../recovery-sweep-service.js');
       const recovery = await recoverSingleFailedTask(mgr, philosopherId, {});
-      expect(recovery.outcome).not.toBe('not_found');
+      expect(recovery.status).not.toBe('not_found');
       const recoveredRow = await mgr.getTask(philosopherId);
       expect(recoveredRow?.status).toBe('pending');
 
