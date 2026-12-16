@@ -216,7 +216,8 @@ describe('runInternalizationConsumerCycle — PRI-719 per-agent runtime profile'
     // its own (unaffected) profile.
     const handle = await createRuntimeStateHandle({ workspaceDir: workspace, readonly: false });
     try {
-      await handle.stateManager.updateTask('scribe-corr-001-prompt', { status: 'succeeded' });
+      // SPEC-002: out-of-band completion is fixture SQL — direct pending → succeeded is impossible in production.
+      handle.stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = 'scribe-corr-001-prompt'").run();
     } finally {
       await handle.close();
     }
