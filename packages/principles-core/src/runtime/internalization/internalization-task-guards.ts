@@ -13,7 +13,7 @@
  * @see docs/adr/0003-peer-agent-state-machine-orchestration.md
  */
 
-import type { PDTaskStatus, TaskRecord } from '../task-status.js';
+import type { PDTaskStatus } from '../task-status.js';
 import { NORMAL_STATUS_EDGES } from '../store/task/task-status-transitions.js';
 import type { PITaskRecord, PIArtifact } from './peer-runner-contracts.js';
 
@@ -58,35 +58,6 @@ export function canAcquireLease(task: PITaskRecord): boolean {
 }
 
 // ── Dependency Gate ───────────────────────────────────────────────────────────
-
-/**
- * Returns true if ALL dependency tasks have reached succeeded state.
- *
- * Fail-closed: if ANY dependency is not found in the dependencies array,
- * or is not in succeeded state, returns false.
- *
- * Empty dependencyTaskIds means no gating — returns true.
- */
-export function areDependenciesMet(
-  task: PITaskRecord,
-  dependencies: readonly TaskRecord[],
-): boolean {
-  if (task.dependencyTaskIds.length === 0) {
-    return true;
-  }
-
-  const depMap = new Map(dependencies.map(d => [d.taskId, d]));
-
-  for (const depId of task.dependencyTaskIds) {
-    const dep = depMap.get(depId);
-    if (!dep || dep.status !== 'succeeded') {
-      return false;
-    }
-  }
-
-  return true;
-}
-
 // ── Status Transition Guards ─────────────────────────────────────────────────
 
 /**
@@ -126,26 +97,6 @@ export function canTransitionTo(currentStatus: PDTaskStatus, newStatus: PDTaskSt
 
 // ── Immutability Guards ─────────────────────────────────────────────────────
 
-/**
- * Returns true if resultRef is now immutable (task reached succeeded).
- *
- * Per ADR-0003: resultRef becomes immutable after task enters succeeded state.
- * Before succeeded, resultRef may still be set or updated.
- */
-export function isResultRefImmutable(task: PITaskRecord): boolean {
-  return task.status === 'succeeded';
-}
-
-/**
- * Returns true if lastError can be updated for this task.
- *
- * lastError can be updated during retry_wait and failed transitions.
- * It is NOT updated during pending (no error yet) or succeeded (terminal).
- */
-export function canUpdateLastError(task: PITaskRecord): boolean {
-  return task.status === 'retry_wait' || task.status === 'failed';
-}
-
 // ── Artifact Guards ──────────────────────────────────────────────────────────
 
 /**
@@ -165,15 +116,6 @@ export const DEFAULT_UNRESOLVABLE_THRESHOLD = 3;
 export function isUnresolvable(task: PITaskRecord, threshold: number = DEFAULT_UNRESOLVABLE_THRESHOLD): boolean {
   const count = task.rejectionCount ?? 0;
   return count >= threshold;
-}
-
-export function recordRejection(task: PITaskRecord): PITaskRecord {
-  const currentCount = task.rejectionCount ?? 0;
-  return {
-    ...task,
-    rejectionCount: currentCount + 1,
-    updatedAt: new Date().toISOString(),
-  };
 }
 
 // ── Retry Wait Staleness TTL (PRI-442) ───────────────────────────────────────

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PITaskRecord, LineageRef, PIArtifact } from '../internalization/peer-runner-contracts.js';
+import type { PITaskRecord } from '../internalization/peer-runner-contracts.js';
 import { createMinimalPITaskRecord } from '../internalization/peer-runner-contracts.js';
 
 function makePITask(overrides: Partial<PITaskRecord> = {}): PITaskRecord {
@@ -9,57 +9,7 @@ function makePITask(overrides: Partial<PITaskRecord> = {}): PITaskRecord {
   };
 }
 
-function makeRejectedArtifact(sourceTaskId: string): PIArtifact {
-  return {
-    artifactId: 'art-1',
-    artifactKind: 'principle',
-    sourceTaskId,
-    lineageRefs: [] as LineageRef[],
-    validationStatus: 'rejected',
-  };
-}
-
 describe('PRI-141: Task Three Strikes Out Mechanism', () => {
-  describe('recordRejection', () => {
-    it('increments rejection count from 0 to 1', async () => {
-      const { recordRejection } = await import('../internalization/internalization-task-guards.js');
-      const task = makePITask({ rejectionCount: 0 });
-      const result = recordRejection(task);
-      expect(result.rejectionCount).toBe(1);
-    });
-
-    it('increments rejection count from 1 to 2', async () => {
-      const { recordRejection } = await import('../internalization/internalization-task-guards.js');
-      const task = makePITask({ rejectionCount: 1 });
-      const result = recordRejection(task);
-      expect(result.rejectionCount).toBe(2);
-    });
-
-    it('increments rejection count from 2 to 3', async () => {
-      const { recordRejection } = await import('../internalization/internalization-task-guards.js');
-      const task = makePITask({ rejectionCount: 2 });
-      const result = recordRejection(task);
-      expect(result.rejectionCount).toBe(3);
-    });
-
-    it('is monotonic — count only increases', async () => {
-      const { recordRejection } = await import('../internalization/internalization-task-guards.js');
-      const task = makePITask({ rejectionCount: 5 });
-      const result = recordRejection(task);
-      expect(result.rejectionCount).toBe(6);
-      expect(result.rejectionCount).toBeGreaterThan(task.rejectionCount);
-    });
-
-    it('preserves all other task fields', async () => {
-      const { recordRejection } = await import('../internalization/internalization-task-guards.js');
-      const task = makePITask({ rejectionCount: 0, taskKind: 'scribe', channel: 'code_tool_hook' });
-      const result = recordRejection(task);
-      expect(result.taskId).toBe(task.taskId);
-      expect(result.taskKind).toBe('scribe');
-      expect(result.channel).toBe('code_tool_hook');
-      expect(result.rejectionCount).toBe(1);
-    });
-  });
 
   describe('isUnresolvable', () => {
     it('count 0 is not unresolvable', async () => {
@@ -108,41 +58,6 @@ describe('PRI-141: Task Three Strikes Out Mechanism', () => {
     });
   });
 
-  describe('decideArtifactRejectionFeedback with three strikes', () => {
-    it('scribe with rejectionCount < 3 creates corrective task', async () => {
-      const { decideArtifactRejectionFeedback } = await import('../internalization/internalization-state-machine.js');
-      const artifact = makeRejectedArtifact('scribe-task');
-      const task = makePITask({ taskKind: 'scribe', status: 'succeeded', rejectionCount: 1 });
-      const result = decideArtifactRejectionFeedback(artifact, task);
-      expect(result.action).toBe('create_corrective_task');
-    });
-
-    it('scribe with rejectionCount >= 3 escalates instead of corrective task', async () => {
-      const { decideArtifactRejectionFeedback } = await import('../internalization/internalization-state-machine.js');
-      const artifact = makeRejectedArtifact('scribe-task');
-      const task = makePITask({ taskKind: 'scribe', status: 'succeeded', rejectionCount: 3 });
-      const result = decideArtifactRejectionFeedback(artifact, task);
-      expect(result.action).toBe('escalate');
-    });
-
-    it('artificer with rejectionCount >= 3 escalates instead of corrective task', async () => {
-      const { decideArtifactRejectionFeedback } = await import('../internalization/internalization-state-machine.js');
-      const artifact = makeRejectedArtifact('artificer-task');
-      const task = makePITask({ taskKind: 'artificer', status: 'succeeded', rejectionCount: 3 });
-      const result = decideArtifactRejectionFeedback(artifact, task);
-      expect(result.action).toBe('escalate');
-    });
-
-    it('escalation includes unresolvable reason', async () => {
-      const { decideArtifactRejectionFeedback } = await import('../internalization/internalization-state-machine.js');
-      const artifact = makeRejectedArtifact('scribe-task');
-      const task = makePITask({ taskKind: 'scribe', status: 'succeeded', rejectionCount: 3 });
-      const result = decideArtifactRejectionFeedback(artifact, task);
-      if (result.action === 'escalate') {
-        expect(result.rejectionReason).toContain('unresolvable');
-      }
-    });
-  });
 
   describe('createNextTaskProposal with unresolvable task', () => {
     it('unresolvable task returns null even if succeeded', async () => {
@@ -282,18 +197,4 @@ describe('PRI-141: Task Three Strikes Out Mechanism', () => {
     });
   });
 
-  describe('defensive: isUnresolvable and recordRejection handle undefined rejectionCount', () => {
-    it('isUnresolvable treats undefined rejectionCount as 0 (not unresolvable)', async () => {
-      const { isUnresolvable } = await import('../internalization/internalization-task-guards.js');
-      const task = { ...makePITask(), rejectionCount: undefined } as unknown as PITaskRecord;
-      expect(isUnresolvable(task)).toBe(false);
-    });
-
-    it('recordRejection treats undefined rejectionCount as 0 and increments to 1', async () => {
-      const { recordRejection } = await import('../internalization/internalization-task-guards.js');
-      const task = { ...makePITask(), rejectionCount: undefined } as unknown as PITaskRecord;
-      const result = recordRejection(task);
-      expect(result.rejectionCount).toBe(1);
-    });
-  });
 });

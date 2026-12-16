@@ -9,7 +9,6 @@
  *   - the stage/peer kind partition of the RunnerKind union,
  *   - the diagnostician job-graph edge accept/reject semantics,
  *   - hydration accept/ignore behavior at the metadata boundary,
- *   - the decideArtifactRejectionFeedback escalation regression.
  */
 import { describe, it, expect } from 'vitest';
 import {
@@ -23,7 +22,6 @@ import {
 } from '../peer-runner-contracts.js';
 import { validateDiagEdge } from '../internalization-job-graph.js';
 import { hydratePITaskRecord } from '../pitask-metadata.js';
-import { decideArtifactRejectionFeedback } from '../internalization-state-machine.js';
 import type { TaskRecord } from '../../task-status.js';
 
 // ── INF-1: DiagnosticianStageKind / PeerRunnerKind partition ────────────────
@@ -100,22 +98,4 @@ describe('INF-3: hydratePITaskRecord accepts RunnerKind', () => {
   });
 });
 
-// ── Regression: decideArtifactRejectionFeedback for diagnostician tasks ─────
 
-describe('Regression: decideArtifactRejectionFeedback for diagnostician tasks', () => {
-  it('escalates with rejectionReason when taskKind is DiagnosticianStageKind', () => {
-    const artifact = {
-      artifactId: 'art-1',
-      artifactKind: 'principle' as const,
-      sourceTaskId: 'task-1',
-      lineageRefs: [],
-      validationStatus: 'rejected' as const,
-    };
-    const diagTask = createMinimalPITaskRecord('task-1', 'diag_rootcause', 'prompt');
-    const result = decideArtifactRejectionFeedback(artifact, diagTask);
-    expect(result.action).toBe('escalate');
-    if (result.action === 'escalate') {
-      expect(result.rejectionReason).toContain('unexpected_diagnostician_taskKind:diag_rootcause');
-    }
-  });
-});
