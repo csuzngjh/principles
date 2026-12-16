@@ -195,7 +195,15 @@ describe('Evaluator P-6 policy prompt projection', () => {
       policyReview?: { rulePolicy?: Record<string, unknown>; generationReport?: Record<string, unknown> };
     };
     expect(input.policyReview?.rulePolicy).toEqual(artifact.rulePolicy);
-    expect(input.policyReview?.generationReport).toEqual(artifact.generationReport);
+    const { attempts: projectedAttempts, evaluatorAttemptsNote, ...projectedRest } = input.policyReview?.generationReport ?? {};
+    const { attempts: originalAttempts, ...originalRest } = artifact.generationReport as Record<string, unknown>;
+    expect(projectedRest).toEqual(originalRest);
+    expect(evaluatorAttemptsNote).toEqual(expect.stringContaining('stored artifact'));
+    expect(projectedAttempts).toEqual([
+      { round: 1, failures: [{ kind: 'validation', summary: expect.any(String), detailCount: 100 }] },
+      { round: 2, failures: [{ kind: 'test', summary: '1 test case(s) failed', detailCount: 1 }] },
+    ]);
+    expect(originalAttempts).toHaveLength(2);
     expect(input.artificerArtifact?.rulePolicy).toBeUndefined();
     expect(input.artificerArtifact?.generationReport).toBeUndefined();
     expect(input.artificerArtifact?.inputContract).toBeDefined();

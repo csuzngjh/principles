@@ -6,7 +6,7 @@
  * importing from `../validators.js`.
  */
 
-import { isBoolean, isNumber, isObject, isString, readNullableString, validateArray } from './primitives.js';
+import { isBoolean, isNumber, isObject, isString, readNullableNumber, readNullableString, validateArray } from './primitives.js';
 
 // ── Governance / Activations validators ───────────────────────────────────────
 
@@ -148,10 +148,29 @@ export interface FailedIdentityPreflightProjection {
   generated: boolean | null;
 }
 
+/**
+ * Capacity facts projected from the task's `output_failure_details`
+ * (`prompt_too_large` / `context_overflow`). Missing facts stay `null`.
+ */
+export interface FailedOutputFailureProjection {
+  finalFailureReason: string | null;
+  actualChars: number | null;
+  limitChars: number | null;
+  capSource: string | null;
+  estimatedInputTokens: number | null;
+  budgetTokens: number | null;
+  /**
+   * When the runner recorded these details (ISO-8601). Lets the summary tell
+   * details of the current execution from details left by an earlier one.
+   */
+  recordedAt: string | null;
+}
+
 export interface FailedTaskDiagnostics {
   terminalReason: string | null;
   terminalErrorCategory: string | null;
   validatorErrors: string[];
+  outputFailure: FailedOutputFailureProjection | null;
   failedStage: FailedStageProjection | null;
   humanReview: FailedHumanReviewProjection | null;
   identityPreflight: FailedIdentityPreflightProjection | null;
@@ -279,6 +298,44 @@ function validateFailedIdentityPreflight(v: unknown): FailedIdentityPreflightPro
   };
 }
 
+function readNullableFiniteNumber(v: Record<string, unknown>, key: string): { valid: true; value: number | null } | { valid: false } {
+  const result = readNullableNumber(v, key);
+  if (!result.valid) return result;
+  if (result.value !== null && !Number.isFinite(result.value)) return { valid: false };
+  return result;
+}
+
+/**
+ * A malformed field drops only this block (the capacity rows then read as
+ * unavailable); it never fails the surrounding diagnostics and never coerces.
+ */
+function validateFailedOutputFailure(v: unknown): FailedOutputFailureProjection | null {
+  if (!isObject(v)) return null;
+  const finalFailureReason = readNullableString(v, 'finalFailureReason');
+  const capSource = readNullableString(v, 'capSource');
+  const actualChars = readNullableFiniteNumber(v, 'actualChars');
+  const limitChars = readNullableFiniteNumber(v, 'limitChars');
+  const estimatedInputTokens = readNullableFiniteNumber(v, 'estimatedInputTokens');
+  const budgetTokens = readNullableFiniteNumber(v, 'budgetTokens');
+  const recordedAt = readNullableString(v, 'recordedAt');
+  if (
+    !finalFailureReason.valid || !capSource.valid || !actualChars.valid
+    || !limitChars.valid || !estimatedInputTokens.valid || !budgetTokens.valid
+    || !recordedAt.valid
+  ) {
+    return null;
+  }
+  return {
+    finalFailureReason: finalFailureReason.value,
+    actualChars: actualChars.value,
+    limitChars: limitChars.value,
+    capSource: capSource.value,
+    estimatedInputTokens: estimatedInputTokens.value,
+    budgetTokens: budgetTokens.value,
+    recordedAt: recordedAt.value,
+  };
+}
+
 function validateFailedTaskDiagnostics(v: unknown): FailedTaskDiagnostics | null {
   if (!isObject(v)) return null;
   const validatorErrors = readStringArray(v, 'validatorErrors');
@@ -286,6 +343,7 @@ function validateFailedTaskDiagnostics(v: unknown): FailedTaskDiagnostics | null
   const terminalReason = readNullableString(v, 'terminalReason');
   const terminalErrorCategory = readNullableString(v, 'terminalErrorCategory');
   if (!terminalReason.valid || !terminalErrorCategory.valid) return null;
+  const outputFailure = Object.hasOwn(v, 'outputFailure') ? validateFailedOutputFailure(v.outputFailure) : null;
   const failedStage = Object.hasOwn(v, 'failedStage') ? validateFailedStageProjection(v.failedStage) : null;
   const humanReview = Object.hasOwn(v, 'humanReview') ? validateFailedHumanReview(v.humanReview) : null;
   const identityPreflight = Object.hasOwn(v, 'identityPreflight') ? validateFailedIdentityPreflight(v.identityPreflight) : null;
@@ -296,6 +354,7 @@ function validateFailedTaskDiagnostics(v: unknown): FailedTaskDiagnostics | null
     terminalReason: terminalReason.value,
     terminalErrorCategory: terminalErrorCategory.value,
     validatorErrors,
+    outputFailure,
     failedStage,
     humanReview,
     identityPreflight,

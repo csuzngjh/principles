@@ -6,6 +6,7 @@ import {
   EVALUATOR_DESIGN_GATE_ADDENDUM,
 } from '../evaluator-prompt-builder.js';
 import { extractJsonObject } from '../../adapter/json-extractor.js';
+import { PDRuntimeError } from '../../error-categories.js';
 
 describe('EvaluatorPromptBuilder', () => {
   const builder = new EvaluatorPromptBuilder();
@@ -38,7 +39,7 @@ describe('EvaluatorPromptBuilder', () => {
     expect(EVALUATOR_PROTOCOL_INSTRUCTION).toContain('sourceTrace.artificerArtifactId MUST be copied exactly from input.sourceArtificerArtifactId');
   });
 
-  it('promptContractVersion value is evaluator-output-v1.prompt.v14 (RulePolicy prompt-only payload compaction)', () => {
+  it('promptContractVersion value is evaluator-output-v1.prompt.v15 (RulePolicy attempts digest)', () => {
     // v7 (2026-10-11 closeout) anchored the first kind-semantics clause but
     // asserted a FALSE mapping ("EVERY writeTools entry dispatches as
     // 'write'") — the real OpenClaw catalog's writeTools is a risk grouping
@@ -46,7 +47,7 @@ describe('EvaluatorPromptBuilder', () => {
     // agent-delegation tool dispatching 'agent'. v8 (review round) makes the
     // host's OWN tool-to-kind mapping the authority and keeps unknown when
     // no mapping is present.
-    expect(EVALUATOR_PROMPT_CONTRACT_VERSION).toBe('evaluator-output-v1.prompt.v14');
+    expect(EVALUATOR_PROMPT_CONTRACT_VERSION).toBe('evaluator-output-v1.prompt.v15');
   });
 
   it('explains the supported designGate fact and keeps its four states distinct', () => {
@@ -159,13 +160,25 @@ describe('EvaluatorPromptBuilder', () => {
           history: {
             status: 'available',
             truncated: false,
-            calls: [{ sequenceId: 1, toolName: 'read', canonicalKind: 'read', normalizedPath: null, paramsSummary: { content: 'x'.repeat(51_000) }, outcome: 'success' }],
+            calls: [{ sequenceId: 1, toolName: 'read', canonicalKind: 'read', normalizedPath: null, paramsSummary: { content: 'x'.repeat(201_000) }, outcome: 'success' }],
           },
           facts: { priorReadOfTarget: 'unknown', readCount: null, writeCount: null, uniqueWritePathCount: null, sameActionBlockCount: null },
         },
       }],
     };
-    expect(() => builder.buildPrompt({ ...input, artificerArtifact: artifact })).toThrow(/prompt input exceeds 50000 characters/);
+    let thrown: unknown;
+    try {
+      builder.buildPrompt({ ...input, artificerArtifact: artifact });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(PDRuntimeError);
+    expect((thrown as PDRuntimeError).category).toBe('input_invalid');
+    expect((thrown as PDRuntimeError).details).toMatchObject({
+      finalFailureReason: 'prompt_too_large',
+      limitChars: 200_000,
+      capSource: 'runaway_ceiling',
+    });
   });
 
   // ── prompt.v9 (2026-10-12 r6): requiredChanges expressibility + ungrounded

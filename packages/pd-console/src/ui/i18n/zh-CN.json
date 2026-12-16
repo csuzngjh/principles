@@ -3496,6 +3496,19 @@
       "failureAutoRetry": "允许自动重试",
       "failureSafetyBoundary": "重试 / 人工处理边界",
       "failureEvidence": "原始证据摘要",
+      "failureCapacity": {
+        "label": "容量问题",
+        "promptTooLarge": "提示词过大",
+        "contextOverflow": "超出模型容量",
+        "actualChars": "实际大小",
+        "limitChars": "大小上限",
+        "estimatedTokens": "预估输入量",
+        "budgetTokens": "可用额度",
+        "unitChars": "字符",
+        "unitTokens": "词元",
+        "unavailable": "未记录",
+        "boundary": "这类失败不会自动重试，原样重试也不会成功。请等系统修复后再恢复任务。"
+      },
       "failureNextActionLabel": "下一步建议",
       "failureNextAction": {
         "retry_budget_available": "先查看下方每次尝试的原因；若同一错误重复出现，再修复根因或选择「继续演化」。",
