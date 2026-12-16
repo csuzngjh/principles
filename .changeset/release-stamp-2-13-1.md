@@ -1,5 +1,0 @@
----
-"create-principles-disciple": patch
----
-
-为产品版本 2.13.1 重铸安装器 payload 身份戳：main 自 2.13.0 后交付 internalization 任务状态机在写边界的状态迁移 enforcement（SPEC-002 PR B）、formal-verification M3 stateful stress harness 与 I1/I6-I9 不变量负控制（测试设施）、formal-verification M4 public runtime surface 清理（SPEC-002 PR D），以及 RulePolicy evaluator prompt 对 rulePolicy/generationReport 的去重压缩，修复真实 artifact 因重复携带而超过 evaluator 50,000 字符输入上限、无法进入评审的问题。M4 清理从 @principles/core public runtime surface 移除六个无生产调用方的 internalization guard functions 与三个 orphan types；这些符号没有生产调用方，运行时行为不变，但按组件 semver 会发布 @principles/core@14.0.0（major）。组件 major 是组件公共 API 平面事实，不是产品版本平面升级；2.13.1 仍为 Owner 2026-12-16 决策批准的产品 patch 发布。兼容下限声明为 2.12.0：本次发布未引入生产 schema DDL 变化；对 2.12.0 产品版本提交 c4b56677e 到当前 main 的 production source diff 检查显示，非测试生产文件新增 CREATE/ALTER/DROP TABLE 或 CREATE INDEX 计数为 0，state.db 权威 schema 文件 packages/principles-core/src/runtime/store/sqlite-connection.ts、trajectory schema 文件 packages/principles-core/src/runtime/trajectory-schema.ts 与 v3 baseline 文件均无变化；当前源码仍声明 STATE_DB_SCHEMA_VERSION=004 与 TRAJECTORY_SCHEMA_VERSION=4，因此 2.12.0 工作区数据保持可读。新的 installer patch cohort 让签名频道能以 productVersion=2.13.1 发布新的不可变 release 身份。

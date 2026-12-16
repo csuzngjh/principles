@@ -1,5 +1,19 @@
 # @principles/pd-cli
 
+## 5.0.5
+
+### Patch Changes
+
+- Updated dependencies [13502e0]
+- Updated dependencies [209f40e]
+- Updated dependencies [5914421]
+- Updated dependencies [7fa9b0e]
+  - @principles/core@14.0.0
+  - principles-disciple@8.1.6
+  - @principles/host-runtime@6.2.1
+  - @principles/codex-adapter@0.17.11
+  - @principles/workbuddy-adapter@0.11.10
+
 ## 5.0.4
 
 ### Patch Changes
