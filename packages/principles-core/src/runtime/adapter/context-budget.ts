@@ -26,6 +26,8 @@
  * model-window boundary and always leaves a record.
  */
 import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
+import { PROMPT_RUNAWAY_CEILING_CHARS } from '../internalization/prompt-serializer.js';
+import type { RuntimeModelInfo } from '../runtime-protocol.js';
 
 /**
  * Headroom for the estimator's error and for request parts this module does not
@@ -150,5 +152,46 @@ export function fitTextToTokenBudget(text: string, maxTokens: number): TextBudge
     droppedChars: text.length - keptChars,
     estimatedTokensBefore,
     estimatedTokensAfter: estimateTextTokens(kept),
+  };
+}
+
+/**
+ * Characters per estimated token, probed from pi-ai's own estimator (it keeps
+ * the 3.5 constant private and exports no inverse helper). The probe length is
+ * a multiple of 7 so `Math.ceil` inside the estimator does not bias the ratio;
+ * if pi-ai changes its estimate this value follows.
+ */
+export const CHARS_PER_ESTIMATED_TOKEN: number = 700_000 / estimateTextTokens('x'.repeat(700_000));
+
+export interface EffectivePromptCap {
+  capChars: number;
+  capSource: 'model_window' | 'runaway_ceiling';
+  contextWindowTokens: number | null;
+}
+
+/**
+ * Effective prompt size cap in characters: the model-window-derived input
+ * allowance (via `resolveContextBudget`, minus the system prompt) bounded by
+ * the runaway ceiling. An unknown window yields the ceiling, labelled
+ * `runaway_ceiling` so the fallback stays observable.
+ */
+export function resolveEffectivePromptCap(
+  modelInfo: RuntimeModelInfo | null,
+  systemPrompt: string,
+): EffectivePromptCap {
+  const window = modelInfo?.contextWindowTokens;
+  if (typeof window !== 'number' || !Number.isFinite(window) || window <= 0) {
+    return { capChars: PROMPT_RUNAWAY_CEILING_CHARS, capSource: 'runaway_ceiling', contextWindowTokens: null };
+  }
+  const { budgetTokens } = resolveContextBudget(window, modelInfo?.maxOutputTokens ?? 0);
+  const inputTokens = budgetTokens - estimateTextTokens(systemPrompt);
+  if (inputTokens <= 0) {
+    return { capChars: 0, capSource: 'model_window', contextWindowTokens: window };
+  }
+  const windowChars = Math.floor(inputTokens * CHARS_PER_ESTIMATED_TOKEN);
+  return {
+    capChars: Math.min(PROMPT_RUNAWAY_CEILING_CHARS, windowChars),
+    capSource: windowChars < PROMPT_RUNAWAY_CEILING_CHARS ? 'model_window' : 'runaway_ceiling',
+    contextWindowTokens: window,
   };
 }
