@@ -49,7 +49,12 @@ const hostIO: HarnessHostIO = {
     return dir;
   },
   removeWorkspaceDir(dir: string): void {
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      // Windows SQLite file-lock release is occasionally asynchronous beyond
+      // the retry window; the temp-lifecycle reaper owns test-runs residue.
+    }
   },
   openStateDb(workspaceDir: string, opts?: { readonly?: boolean }): Database.Database {
     return new Database(resolvePdPath(workspaceDir, 'STATE_DB'), opts ?? {});
