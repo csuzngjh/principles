@@ -160,3 +160,67 @@ describe('M3 deterministic scenarios — I7 revision rounds', () => {
     }
   }, 60_000);
 });
+
+describe('M3 deterministic scenarios — I8b dependency recovery liveness', () => {
+  it('dependent stalled behind failed upstream proceeds within one orchestrator cycle after upstream recovery+success', async () => {
+    const real = await createRealSystem('scen-i8b', hostIO);
+    try {
+      const mgr = real.manager('worker-a');
+      // complete the dreamer, seed philosopher
+      const wake0 = await real.world.orchestrators['worker-a'].wakeOnce();
+      expect(wake0.decision).toBe('leased');
+      const dreamerRow = await mgr.getTask('dreamer-h1');
+      const runId0 = real.activeRunId('dreamer-h1');
+      await mgr.markTaskSucceeded('dreamer-h1', 'r', {
+        taskId: 'dreamer-h1', owner: 'worker-a', leaseGeneration: dreamerRow?.leaseGeneration ?? 0,
+      }, runId0 ?? 'unknown');
+      const seed = await real.world.orchestrators['worker-a'].commitNextTaskProposal('dreamer-h1');
+      expect(seed.decision).toBe('successor_created');
+      const philosopherId = 'philosopher-cand-h1-prompt';
+
+      // philosopher fails permanently (exhaust budget in one fenced write path sequence)
+      const acq = await mgr.acquireLeaseDetailed({ taskId: philosopherId, owner: 'worker-a', runtimeKind: 'pi-ai' });
+      await mgr.markTaskFailed(philosopherId, 'execution_failed', 'scenario permanent failure', {
+        taskId: philosopherId, owner: 'worker-a', leaseGeneration: acq.leaseGeneration,
+      }, acq.runId);
+      const failedRow = await mgr.getTask(philosopherId);
+      expect(['failed', 'retry_wait']).toContain(failedRow?.status);
+
+      // drive it to terminal failed if budget remains
+      if (failedRow?.status === 'retry_wait') {
+        for (let i = 0; i < 4; i += 1) {
+          const t = await mgr.getTask(philosopherId);
+          if (!t || t.status !== 'retry_wait') break;
+          const a2 = await mgr.acquireLeaseDetailed({ taskId: philosopherId, owner: 'worker-a', runtimeKind: 'pi-ai' });
+          await mgr.markTaskFailed(philosopherId, 'execution_failed', 'burn', {
+            taskId: philosopherId, owner: 'worker-a', leaseGeneration: a2.leaseGeneration,
+          }, a2.runId);
+        }
+      }
+
+      // while failed, the scribe cannot exist/proceed — no leasable successor-shaped task
+      const wakeBlocked = await real.world.orchestrators['worker-a'].wakeOnce();
+      expect(wakeBlocked.decision).not.toBe('leased');
+
+      // recover the failed upstream through the production recovery path
+      const { recoverSingleFailedTask } = await import('../../../recovery-sweep-service.js');
+      const recovery = await recoverSingleFailedTask(mgr, philosopherId, {});
+      expect(recovery.outcome).not.toBe('not_found');
+      const recoveredRow = await mgr.getTask(philosopherId);
+      expect(recoveredRow?.status).toBe('pending');
+
+      // complete the upstream again — then exactly one orchestrator cycle must
+      // make the dependent executable
+      await completeWithVerdict(real, philosopherId, 'plain');
+      const commit2 = await real.world.orchestrators['worker-a'].commitNextTaskProposal(philosopherId);
+      expect(['successor_created', 'successor_exists']).toContain(commit2.decision);
+      const wakeAfter = await real.world.orchestrators['worker-a'].wakeOnce();
+      expect(wakeAfter.decision).toBe('leased');
+      if (wakeAfter.decision === 'leased') {
+        expect(wakeAfter.taskId).toBe('scribe-cand-h1-prompt');
+      }
+    } finally {
+      await real.cleanup();
+    }
+  }, 60_000);
+});
