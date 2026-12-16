@@ -19,7 +19,6 @@ import type { HarnessHostIO } from './harness-world.js';
 import { createRealSystem } from './harness-real.js';
 import type { RealSystem } from './harness-real.js';
 import { checkI1ClosedWorld, checkI8a, checkI8aBypass, closedWorldEdges } from './harness-invariants.js';
-import { NORMAL_STATUS_EDGES } from '../../../store/task/task-status-transitions.js';
 
 const hostIO: HarnessHostIO = {
   makeWorkspaceDir(label: string): string {
@@ -175,19 +174,86 @@ describe('M3 negative controls', () => {
     }
   }, 60_000);
 
-  it('I6 controls (checker-level): fabricated zero-write / parity / replay violations are all detected', () => {
-    // the invariant assertions in the random harness are plain array-empty
-    // expectations — the control proves non-empty detection is meaningful by
-    // construction of the evidence shapes
-    const previewViolation = [{ taskId: 't', logDelta: 1, taskDelta: 0 }];
-    const parityMismatch = [{ taskId: 't', preview: 'successor_created', commit: 'successor_exists' }];
-    const replayViolation = [{ taskId: 't', first: 'successor_created', second: 'successor_created', seededOnReplay: 1 }];
-    expect(previewViolation.length).toBe(1);
-    expect(parityMismatch.length).toBe(1);
-    expect(replayViolation.length).toBe(1);
-    // the random harness asserts these exact arrays are empty — non-empty means red
-    void NORMAL_STATUS_EDGES;
-  });
+  it('I6 controls (injection through the real command paths): zero-write / parity / replay detection all fire on injected violations', async () => {
+    const real = await createRealSystem('nc-i6', hostIO);
+    try {
+      const { PreviewCommitParityCommand, CommitReplayCommand } = await import('./harness-commands.js');
+      const { initialModel } = await import('./harness-real.js');
+      // NOTE: dreamer stays pending — previewNextTaskTransitionGate returns null
+      // for the ADVANCE branch by API design, so only non-ADVANCE decisions
+      // (e.g. source_not_succeeded on a pending task) can exercise parity
+      // detection at all. The parity invariant is decision-class-agnostic,
+      // so a pending task is the correct detection surface.
+
+      const orch = real.world.orchestrators['worker-a'] as unknown as {
+        previewNextTaskTransitionGate: (id: string) => Promise<unknown>;
+      };
+      const origPreview = orch.previewNextTaskTransitionGate.bind(real.world.orchestrators['worker-a']);
+      // ── parity: inject a corrupted preview decision ──
+      orch.previewNextTaskTransitionGate = async (id: string) => {
+        const real1 = (await origPreview(id)) as { decision: string } | null;
+        if (real1 === null) return real1;
+        return { ...real1, decision: 'corrupted_injection' };
+      };
+      const model3 = initialModel();
+      await new PreviewCommitParityCommand('worker-a', 0).run(model3, real);
+      orch.previewNextTaskTransitionGate = origPreview;
+      // detection is real only if the probe actually ran AND recorded the corruption
+      expect(model3.parityChecks).toBeGreaterThan(0);
+      expect(model3.parityMismatches.length).toBe(1);
+      expect(model3.parityMismatches[0]?.preview).toBe('corrupted_injection');
+
+      // ── zero-write: inject a non-status write inside the preview call ──
+      orch.previewNextTaskTransitionGate = async (id: string) => {
+        // spurious write to a NON-status field — status-edge observation alone would miss it
+        const db = hostIO.openStateDb(real.world.workspaceDir);
+        db.prepare('UPDATE tasks SET attempt_count = attempt_count + 1 WHERE task_id = ?').run(id);
+        db.close();
+        return origPreview(id);
+      };
+      const model = initialModel();
+      await new PreviewCommitParityCommand('worker-a', 0).run(model, real);
+      expect(model.previewWriteViolations.length).toBe(1);
+      expect(model.previewWriteViolations[0]?.rowMutated).toBe(true);
+      orch.previewNextTaskTransitionGate = origPreview;
+      // revert proof: clean detection passes empty
+      const model2 = initialModel();
+      await new PreviewCommitParityCommand('worker-a', 0).run(model2, real);
+      expect(model2.previewWriteViolations).toEqual([]);
+
+      // ── replay: inject a spurious seed inside the SECOND commit ──
+      const orch2 = real.world.orchestrators['worker-a'] as unknown as {
+        commitNextTaskProposal: (id: string) => Promise<unknown>;
+      };
+      const origCommit = orch2.commitNextTaskProposal.bind(real.world.orchestrators['worker-a']);
+      let calls = 0;
+      orch2.commitNextTaskProposal = async (id: string) => {
+        calls += 1;
+        const out = await origCommit(id);
+        if (calls === 2) {
+          // spurious reseed through the production create entry — a second
+          // successor-shaped task appearing on replay is the I6a violation
+          await real.manager('worker-a').createTask({
+            taskId: 'injected-reseed',
+            taskKind: 'scribe',
+            inputRef: 'nc',
+            status: 'pending',
+            attemptCount: 0,
+            maxAttempts: 3,
+            diagnosticJson: '{}',
+          });
+        }
+        return out;
+      };
+      const model4 = initialModel();
+      await new CommitReplayCommand('worker-a', 0).run(model4, real);
+      orch2.commitNextTaskProposal = origCommit;
+      expect(model4.replayReseedViolations.length).toBe(1);
+      expect(model4.replayReseedViolations[0]?.seededOnReplay).toBe(1);
+    } finally {
+      await real.cleanup();
+    }
+  }, 60_000);
 });
 
 /** minimal chain driver — duplicate of the scenarios-file helper, kept local

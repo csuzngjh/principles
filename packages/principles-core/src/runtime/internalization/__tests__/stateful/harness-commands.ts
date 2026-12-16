@@ -280,7 +280,15 @@ export class ExhaustAttemptsCommand implements AsyncCommand<HarnessModel, RealSy
         throw err;
       }
     }
-    r.leases.delete(initial.taskId);
+    // keep the tracking entry consistent with the live DB lease: if the loop
+    // ended right after a successful re-acquisition, the lease is still active
+    // and later commands must be able to complete/expire it
+    const finalTask = await r.manager(initial.worker).getTask(initial.taskId);
+    if (finalTask?.status === 'leased') {
+      r.leases.set(initial.taskId, { ...initial, fence, runId });
+    } else {
+      r.leases.delete(initial.taskId);
+    }
     m.activeLeaseCount = r.leases.size;
   }
   toString(): string {
@@ -356,7 +364,22 @@ export class RecoverFailedTaskCommand implements AsyncCommand<HarnessModel, Real
     if (taskId === undefined) return;
     // production entry: recoverFailedTask refuses non-failed tasks itself —
     // the refusal IS the I9 boundary under test, so no pre-filtering here.
-    await recoverFailedTask(r.manager('worker-a'), taskId);
+    const before = await r.manager('worker-a').getTask(taskId);
+    try {
+      await recoverFailedTask(r.manager('worker-a'), taskId);
+    } catch (err) {
+      // budget-exhaustion refusal is correct production protection (input_invalid,
+      // NOT a fencing race) — tolerate it locally, never in the global whitelist,
+      // and prove the refusal was non-mutating
+      if (err instanceof PDRuntimeError && err.category === 'input_invalid' && /exhausted max attempts/.test(err.message)) {
+        const after = await r.manager('worker-a').getTask(taskId);
+        if (after?.status !== before?.status || after?.attemptCount !== before?.attemptCount) {
+          throw new Error(`budget-exhaustion refusal mutated task ${taskId}`, { cause: err });
+        }
+        return;
+      }
+      throw err;
+    }
   }
   toString(): string {
     return `RecoverFailedTask(${this.taskIndex})`;
@@ -458,14 +481,20 @@ export class PreviewCommitParityCommand implements AsyncCommand<HarnessModel, Re
     if (taskId === null) return;
     const logBefore = r.observerLogLength();
     const countBefore = (await r.allTaskIds()).length;
+    // full-row snapshot: status-edge observation alone cannot see writes to
+    // non-status fields (attemptCount, diagnosticJson) — SPEC I6 zero-write
+    // means ZERO writes, so the whole persisted row is compared
+    const rowBefore = JSON.stringify(await r.manager(this.worker).getTask(taskId));
     const preview = await r.world.orchestrators[this.worker].previewNextTaskTransitionGate(taskId);
     const logAfter = r.observerLogLength();
     const countAfter = (await r.allTaskIds()).length;
-    if (logAfter !== logBefore || countAfter !== countBefore) {
+    const rowAfter = JSON.stringify(await r.manager(this.worker).getTask(taskId));
+    if (logAfter !== logBefore || countAfter !== countBefore || rowAfter !== rowBefore) {
       m.previewWriteViolations.push({
         taskId,
         logDelta: logAfter - logBefore,
         taskDelta: countAfter - countBefore,
+        rowMutated: rowAfter !== rowBefore,
       });
       return;
     }

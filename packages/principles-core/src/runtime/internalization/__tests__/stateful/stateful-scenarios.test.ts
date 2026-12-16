@@ -155,6 +155,21 @@ describe('M3 deterministic scenarios — I7 revision rounds', () => {
       expect(staleReplay.decision).toBe('revision_reopen_noop');
       const finalPi = hydratePITaskRecord(await mgr.getTask(evaluatorId) as never);
       expect(finalPi?.revisionCount).toBe(2);
+
+      // stronger replay shape (adversarial review): replay the stale cause AFTER
+      // the evaluator has completed the new round with a fresh verdict applied —
+      // verdict, completion state and revisionCount must all survive undisturbed
+      await completeWithVerdict(real, evaluatorId, 'approved');
+      const settledRow = await mgr.getTask(evaluatorId);
+      expect(settledRow?.status).toBe('succeeded');
+      const settledPi = hydratePITaskRecord(settledRow as never);
+      const postVerdictReplay = await real.world.orchestrators['worker-a'].commitNextTaskProposal(repair1);
+      expect(postVerdictReplay.decision).toBe('revision_reopen_noop');
+      const afterAll = hydratePITaskRecord(await mgr.getTask(evaluatorId) as never);
+      expect(afterAll?.revisionCount).toBe(2);
+      expect(afterAll?.runnerDecision).toBe(settledPi?.runnerDecision);
+      const finalRow = await mgr.getTask(evaluatorId);
+      expect(finalRow?.status).toBe('succeeded');
     } finally {
       await real.cleanup();
     }
@@ -162,7 +177,7 @@ describe('M3 deterministic scenarios — I7 revision rounds', () => {
 });
 
 describe('M3 deterministic scenarios — I8b dependency recovery liveness', () => {
-  it('dependent stalled behind failed upstream proceeds within one orchestrator cycle after upstream recovery+success', async () => {
+  it('a dependent that EXISTS during the upstream failure stays blocked-but-alive and is leased within one cycle after recovery', async () => {
     const real = await createRealSystem('scen-i8b', hostIO);
     try {
       const mgr = real.manager('worker-a');
@@ -178,19 +193,37 @@ describe('M3 deterministic scenarios — I8b dependency recovery liveness', () =
       expect(seed.decision).toBe('successor_created');
       const philosopherId = 'philosopher-cand-h1-prompt';
 
-      // philosopher fails permanently (exhaust budget in one fenced write path sequence)
+      // pre-create the dependent BEFORE the failure (adversarial review: the
+      // previous version only created the scribe after recovery, so nothing was
+      // actually "stalled" during the blocked phase). Manual seeding uses the
+      // production createTask entry — the dependent now exists with a
+      // soon-to-be-unsatisfied dep.
+      const scribeId = 'scribe-cand-h1-prompt';
+      const philRow = await mgr.getTask(philosopherId);
+      await mgr.createTask({
+        taskId: scribeId,
+        taskKind: 'scribe',
+        inputRef: 'scen-i8b',
+        status: 'pending',
+        attemptCount: 0,
+        maxAttempts: 3,
+        diagnosticJson: philRow?.diagnosticJson
+          ? philRow.diagnosticJson.replace(philosopherId, scribeId).replace('"dreamer-h1"', `"${philosopherId}"`)
+          : '{}',
+      });
+
+      // philosopher fails terminally
       const acq = await mgr.acquireLeaseDetailed({ taskId: philosopherId, owner: 'worker-a', runtimeKind: 'pi-ai' });
       await mgr.markTaskFailed(philosopherId, 'execution_failed', 'scenario permanent failure', {
         taskId: philosopherId, owner: 'worker-a', leaseGeneration: acq.leaseGeneration,
       }, acq.runId);
       const failedRow = await mgr.getTask(philosopherId);
       expect(['failed', 'retry_wait']).toContain(failedRow?.status);
-
-      // drive it to terminal failed if budget remains
       if (failedRow?.status === 'retry_wait') {
         for (let i = 0; i < 4; i += 1) {
           const t = await mgr.getTask(philosopherId);
           if (!t || t.status !== 'retry_wait') break;
+          real.ageLease(philosopherId);
           const a2 = await mgr.acquireLeaseDetailed({ taskId: philosopherId, owner: 'worker-a', runtimeKind: 'pi-ai' });
           await mgr.markTaskFailed(philosopherId, 'execution_failed', 'burn', {
             taskId: philosopherId, owner: 'worker-a', leaseGeneration: a2.leaseGeneration,
@@ -198,9 +231,18 @@ describe('M3 deterministic scenarios — I8b dependency recovery liveness', () =
         }
       }
 
-      // while failed, the scribe cannot exist/proceed — no leasable successor-shaped task
-      const wakeBlocked = await real.world.orchestrators['worker-a'].wakeOnce();
-      expect(wakeBlocked.decision).not.toBe('leased');
+      // blocked phase: the dependent EXISTS but must never be leased nor terminal
+      const scribeBlocked = await mgr.getTask(scribeId);
+      expect(scribeBlocked).toBeTruthy();
+      expect(['pending', 'retry_wait']).toContain(scribeBlocked?.status);
+      for (let i = 0; i < 3; i += 1) {
+        const wakeBlocked = await real.world.orchestrators['worker-a'].wakeOnce();
+        if (wakeBlocked.decision === 'leased') {
+          expect(wakeBlocked.taskId).not.toBe(scribeId);
+        }
+      }
+      const stillAlive = await mgr.getTask(scribeId);
+      expect(['pending', 'retry_wait']).toContain(stillAlive?.status);
 
       // recover the failed upstream through the production recovery path
       const { recoverSingleFailedTask } = await import('../../../recovery-sweep-service.js');
@@ -209,15 +251,13 @@ describe('M3 deterministic scenarios — I8b dependency recovery liveness', () =
       const recoveredRow = await mgr.getTask(philosopherId);
       expect(recoveredRow?.status).toBe('pending');
 
-      // complete the upstream again — then exactly one orchestrator cycle must
-      // make the dependent executable
+      // complete the upstream again — the SAME pre-existing dependent must then
+      // become leasable within exactly one orchestrator cycle
       await completeWithVerdict(real, philosopherId, 'plain');
-      const commit2 = await real.world.orchestrators['worker-a'].commitNextTaskProposal(philosopherId);
-      expect(['successor_created', 'successor_exists']).toContain(commit2.decision);
       const wakeAfter = await real.world.orchestrators['worker-a'].wakeOnce();
       expect(wakeAfter.decision).toBe('leased');
       if (wakeAfter.decision === 'leased') {
-        expect(wakeAfter.taskId).toBe('scribe-cand-h1-prompt');
+        expect(wakeAfter.taskId).toBe(scribeId);
       }
     } finally {
       await real.cleanup();

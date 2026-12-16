@@ -194,7 +194,7 @@ export interface HarnessModel {
   /** commit decision history (I6a evidence) */
   commitOutcomes: { taskId: string; decision: string }[];
   /** previews that wrote state (I6b zero-write violations) */
-  previewWriteViolations: { taskId: string; logDelta: number; taskDelta: number }[];
+  previewWriteViolations: { taskId: string; logDelta: number; taskDelta: number; rowMutated?: boolean }[];
   /** preview/commit decision-class mismatches on identical pre-state (I6b) */
   parityMismatches: { taskId: string; preview: string; commit: string }[];
   /** replayed commits that seeded again (I6a idempotency violations) */
