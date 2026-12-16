@@ -77,7 +77,8 @@ describe('lease fencing — generation, not owner label', () => {
       first.runId,
     );
 
-    await mgr.updateTask('task-1', { status: 'pending' });
+    // SPEC-002: the reset simulates a sanctioned revision reopen (succeeded → pending is an exceptional edge) — fixture arrangement, not a transition under test.
+    await mgr.updateTask('task-1', { status: 'pending' }, { transitionAuthority: 'revision_reopen' });
     const second = await mgr.acquireLeaseDetailed({ taskId: 'task-1', owner: OWNER, runtimeKind: 'pi-ai' });
     expect(second.leaseGeneration).toBe(2);
     expect(second.leaseGeneration).toBeGreaterThan(first.leaseGeneration);
@@ -306,7 +307,8 @@ describe('lease fencing — generation, not owner label', () => {
       owner: OWNER,
       leaseGeneration: lease.leaseGeneration,
     }, lease.runId);
-    await mgr.updateTask('task-1', { status: 'pending' });
+    // SPEC-002: the reset simulates a sanctioned revision reopen (succeeded → pending is an exceptional edge) — fixture arrangement, not a transition under test.
+    await mgr.updateTask('task-1', { status: 'pending' }, { transitionAuthority: 'revision_reopen' });
 
     // An old process that does not know the column (no generation bump).
     expect(() => {

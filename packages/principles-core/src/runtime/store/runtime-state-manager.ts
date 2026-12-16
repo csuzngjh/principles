@@ -19,6 +19,7 @@
  */
 import type { SqliteConnection } from './sqlite-connection.js';
 import type { TaskStore, TaskStoreFilter, TaskStoreUpdatePatch } from './task/task-store.js';
+import type { TaskTransitionAuthority, TransitionWriteOptions } from './task/task-status-transitions.js';
 import type { RunStore, RunRecord, TolerantRunListResult } from './run/run-store.js';
 import type { LeaseManager, AcquireLeaseOptions, LeaseAcquisition } from './lifecycle/lease-manager.js';
 import type { LeaseFence } from './lifecycle/lease-fence.js';
@@ -243,9 +244,9 @@ export class RuntimeStateManager {
     return this._taskStore.withWriteTransaction(fn);
   }
 
-  async updateTask(taskId: string, patch: TaskStoreUpdatePatch): Promise<TaskRecord> {
+  async updateTask(taskId: string, patch: TaskStoreUpdatePatch, options?: TransitionWriteOptions): Promise<TaskRecord> {
     this.assertInitialized();
-    return this._taskStore.updateTask(taskId, patch);
+    return this._taskStore.updateTask(taskId, patch, options);
   }
 
   async deleteTask(taskId: string): Promise<boolean> {
@@ -711,6 +712,8 @@ export class RuntimeStateManager {
       readonly expectedLeaseExpiresAt?: string | null;
       /** PRI-1274 review round 2 (directive G1): lease generation fencing. */
       readonly expectedLeaseGeneration?: number;
+      /** SPEC-002 §4.3: exceptional-edge authority — see task-status-transitions.ts. */
+      readonly transitionAuthority?: TaskTransitionAuthority;
     },
   ): Promise<TaskRecord | null> {
     this.assertInitialized();

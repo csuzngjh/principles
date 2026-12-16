@@ -1510,7 +1510,7 @@ export class PainSignalBridge {
           attemptCount: 0,
           lastError: null,
           resultRef: null,
-        });
+        }, { transitionAuthority: 'pain_retrigger' });
       }
     } else {
       const diagnosticJson = buildDiagnosticJson(data, this.workspaceDir);
@@ -1686,6 +1686,7 @@ export class PainSignalBridge {
           expectedLeaseOwner: null,
           expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
           expectedLeaseGeneration: task.leaseGeneration ?? 0,
+          transitionAuthority: 'owner_attention_park',
         });
       } catch {
         // The visibility write is best-effort; the deterministic refusal below

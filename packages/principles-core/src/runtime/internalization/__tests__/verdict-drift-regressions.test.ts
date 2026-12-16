@@ -180,13 +180,13 @@ async function craftRolloutCrashState(decision: 'needs_revision' | 'approve_roll
     },
     ...(options?.rolloutRevisionPayload ? { rolloutRevisionPayload: options.rolloutRevisionPayload } : {}),
   })));
-  await stateManager.updateTask(ROLLOUT_ID, { status: 'pending', attemptCount: 0 });
+  await stateManager.updateTask(ROLLOUT_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
   return runId;
 }
 
 async function craftEvaluatorCrashState(decision: 'approved' | 'needs_revision', outputOverride?: unknown): Promise<string> {
   // seedLineage 后 evaluator 是 succeeded;crash 叙事里它当时 leased — 先回 pending
-  await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 });
+  await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
   const __lease3 = await stateManager.acquireLeaseDetailed({ taskId: EVAL_ID, owner: 'drift', runtimeKind: 'test-double' });
   const runs = await stateManager.getRunsByTask(EVAL_ID);
   const runId = runs[runs.length - 1]?.runId;
@@ -200,7 +200,7 @@ async function craftEvaluatorCrashState(decision: 'approved' | 'needs_revision',
     runnerDecision: decision,
     completionIntent: { decision, sourceRunId: runId, revisionEpoch: pi.revisionCount ?? 0, status: 'pending' },
   })));
-  await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 });
+  await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
   return runId;
 }
 
@@ -603,7 +603,7 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
   it('T8-reverse (approved V2 真实 fixture) intent 持久化前 crash: 无任何治理副作用落库', async () => {
     await seedLineage();
     await seedArtificerV2Artifact();
-    await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 });
+    await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
     // seedLineage 为 rollout 链预置了 runnerDecision='approved' — 清空以证明
     // "失败写不留痕" (assert 的 undefined 只能来自本次 abandoned attempt)
     const preRaw = await stateManager.getTask(EVAL_ID);

@@ -35,6 +35,19 @@ function rmTmpDir(dir: string): void {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
 
+// SPEC-PD-FORMAL-VERIFICATION-002: fixture-only arrangement — a succeeded task
+// with no run is impossible in production (completion writes are leased and
+// produce runs). Raw SQL arrange-step, not a laundered production edge.
+function forceStatusForFixture(
+  sm: RuntimeStateManager,
+  taskId: string,
+  status: string,
+): void {
+  sm.connection.getDb()
+    .prepare('UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ?')
+    .run(status, new Date().toISOString(), taskId);
+}
+
 function healthyReadiness(): RuntimeReadinessSnapshot {
   return {
     configDoctorProfile: 'openclaw.default',
@@ -281,8 +294,9 @@ describe('assembleMainlineSnapshot', () => {
     await sm.initialize();
     const painId = 'pain-no-run';
     const taskId = await seedDiagnosisTask(sm, painId);
-    // Task marked succeeded but no run exists.
-    await sm.updateTask(taskId, { status: 'succeeded' });
+    // Task marked succeeded but no run exists — impossible in production;
+    // fixture SQL arrangement (see forceStatusForFixture).
+    forceStatusForFixture(sm, taskId, 'succeeded');
 
     const { snapshot } = await assembleMainlineSnapshot({ workspaceDir, painId, readiness: healthyReadiness() });
 

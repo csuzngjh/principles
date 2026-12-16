@@ -127,7 +127,9 @@ describe('executeSelectedInternalizationTask — live consent-ledger revocation 
       expect(dreamerRes.failureReason).toContain('source_authorization_revoked');
 
       // 2. Philosopher blocked via live workspace consent ledger
-      await stateManager.updateTask(dreamerTaskId, { status: 'succeeded' });
+      // SPEC-002: the dreamer-completed arrangement is impossible as a direct write (it just
+      // failed) — explicit fixture SQL, not a laundered edge.
+      stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = ?").run(dreamerTaskId);
       await stateManager.piArtifactStore.upsertArtifact({
         artifactId: 'pi-art-dreamer-exec-1',
         artifactKind: 'principle',
@@ -168,7 +170,8 @@ describe('executeSelectedInternalizationTask — live consent-ledger revocation 
       expect(philoRes.failureReason).toContain('source_authorization_revoked');
 
       // 3. Scribe blocked via live workspace consent ledger
-      await stateManager.updateTask(philoTaskId, { status: 'succeeded' });
+      // SPEC-002: fixture completion — explicit fixture SQL.
+      stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = ?").run(philoTaskId);
       await stateManager.piArtifactStore.upsertArtifact({
         artifactId: 'pi-art-philo-exec-1',
         artifactKind: 'principle',

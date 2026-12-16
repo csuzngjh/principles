@@ -14,6 +14,7 @@
 import { Value } from '@sinclair/typebox/value';
 import { RuntimeKindSchema } from '../../runtime-protocol.js';
 import { PDRuntimeError } from '../../error-categories.js';
+import { assertStatusTransitionLegal, legalTransitionSql } from '../task/task-status-transitions.js';
 import type { TaskRecord } from '../../task-status.js';
 import type { TaskStore } from '../task/task-store.js';
 import type { RunStore } from '../run/run-store.js';
@@ -367,11 +368,22 @@ export class DefaultLeaseManager implements LeaseManager {
     // (b) the next acquisition minting a strictly greater generation.
     const db = this.connection.getDb();
     const nowIso = new Date().toISOString();
-    db.prepare(`
+    // SPEC-002 §4.3 (I1): forceExpire is only ever legitimate from `leased`
+    // (a stuck-lease repair). The legality predicate rides the UPDATE — a
+    // non-leased row is no longer silently dragged back to pending.
+    const legality = legalTransitionSql('pending');
+    const { changes } = db.prepare(`
       UPDATE tasks
       SET status = 'pending', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
       WHERE task_id = ?
-    `).run(nowIso, taskId);
+      ${legality.sql}
+    `).run(nowIso, taskId, ...legality.params);
+    if (changes === 0) {
+      const current = await this.taskStore.getTask(taskId);
+      if (current !== null) {
+        assertStatusTransitionLegal(current.status, 'pending', { context: `forceExpire(${taskId})` });
+      }
+    }
 
     const updated = await this.taskStore.getTask(taskId);
     if (!updated) throw new PDRuntimeError('storage_unavailable', `Task not found: ${taskId}`);

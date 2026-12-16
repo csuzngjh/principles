@@ -526,7 +526,9 @@ describe('preflightArtificerOwnerEvidence (PRI-982 FR-02/FR-04)', () => {
       // findCandidates scans pending AND retry_wait; a retry_wait task is a
       // legal preflight input, so its NHR write must NOT lose the new
       // precondition.
-      await stateManager.updateTask(TASK_ID, { status: 'retry_wait' });
+      // SPEC-002: retry_wait only arises from a leased backoff in production —
+      // pending → retry_wait is fixture state arrangement, written as explicit SQL.
+      stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'retry_wait' WHERE task_id = ?").run(TASK_ID);
       const task = await stateManager.getTask(TASK_ID);
       const piTask = task ? hydratePITaskRecord(task) : null;
       if (!piTask) throw new Error('fixture piTask did not hydrate');

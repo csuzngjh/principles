@@ -172,6 +172,7 @@ export async function reviseRuleSourceOnce(args: ReviseRuleSourceOnceArgs): Prom
     expectedMaxAttempts: scribeTask.maxAttempts,
     expectedLeaseOwner: scribeTask.leaseOwner ?? null,
     expectedLeaseExpiresAt: scribeTask.leaseExpiresAt ?? null,
+    transitionAuthority: 'revision_reopen',
   });
   if (!reopened) {
     const concurrent = await stateManager.getTask(scribeTask.taskId);

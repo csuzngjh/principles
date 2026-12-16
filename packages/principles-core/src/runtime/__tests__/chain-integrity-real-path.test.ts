@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -350,13 +350,13 @@ describe('Chain Integrity — Real Production Path', () => {
     const result1 = remediation.repair({ dryRun: false });
 
     const row1 = db.prepare('SELECT status FROM tasks WHERE task_id = ?').get('dreamer-6') as { status: string } | undefined;
-    expect(row1?.status).toBe('retry_wait');
+    expect(row1?.status).toBe('pending');
     expect(result1.repairedCount).toBeGreaterThan(0);
 
     const result2 = remediation.repair({ dryRun: false });
 
     const row2 = db.prepare('SELECT status FROM tasks WHERE task_id = ?').get('dreamer-6') as { status: string } | undefined;
-    expect(row2?.status).toBe('retry_wait');
+    expect(row2?.status).toBe('pending');
     expect(result2.repairedCount).toBe(0);
 
     const requeueAction = result2.actions.find(a => a.taskId === 'dreamer-6' && a.recommendedAction === 'requeue');
