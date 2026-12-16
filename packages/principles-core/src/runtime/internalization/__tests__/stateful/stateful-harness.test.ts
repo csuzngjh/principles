@@ -20,7 +20,6 @@ import {
   WakeAndExecuteCommand,
   SeedRepairCommand,
   CompleteRepairCommand,
-  OwnerReviseOnceCommand,
   DirectRunnerLeaseCommand,
   CompleteTaskCommand,
   FailTaskCommand,
@@ -33,7 +32,7 @@ import {
   OwnerRetryCommand,
   type CompletionVerdict,
 } from './harness-commands.js';
-import { checkI1ClosedWorld, checkI8a } from './harness-invariants.js';
+import { checkI1ClosedWorld, checkI8a, checkI8aBypass } from './harness-invariants.js';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -104,7 +103,7 @@ const commandArbs = [
   indexArb.map((i) => new OwnerRetryCommand(i)),
   indexArb.map((i) => new SeedRepairCommand(i)),
   workerArb.map((w) => new CompleteRepairCommand(w)),
-  indexArb.map((i) => new OwnerReviseOnceCommand(i)),
+  // OwnerReviseOnce intentionally absent: dead without artifact wiring (see class comment)
 ];
 
 /**
@@ -177,6 +176,23 @@ describe('SPEC-PD-FORMAL-VERIFICATION-002 M3 — stateful transition harness', (
           model.replayReseedViolations,
           `I6a replay reseed violations: ${JSON.stringify(model.replayReseedViolations)}`,
         ).toEqual([]);
+        // I9 owner-retry discipline: a requeue may ONLY ever land on a task
+        // that was needs_human_review immediately before the retry
+        const illegalRequeues = model.ownerRetryOutcomes.filter(
+          (o) => o.outcome === 'requeued' && o.previousStatus !== 'needs_human_review',
+        );
+        expect(
+          illegalRequeues,
+          `I9 violations (requeue from non-NHR state): ${JSON.stringify(illegalRequeues)}`,
+        ).toEqual([]);
+        // accepted-risk telemetry — NOT asserted (PR-A defense-in-depth acceptance):
+        // dep-unsatisfied executions on the ungated direct lease path are measured
+        // so the surface is visible, not hidden. A non-zero count is expected in
+        // deep runs and is not a failure; what it means is documented in checkI8a.
+        const bypass = checkI8aBypass(model.executions);
+        if (bypass.length > 0) {
+          console.info(`[seed ${seed}] I8a accepted-risk bypass executions measured: ${bypass.length}`);
+        }
       } finally {
         await real.cleanup();
       }

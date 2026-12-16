@@ -23,6 +23,15 @@ function isPdRuntimeError(err: unknown, category?: string): boolean {
   return err instanceof PDRuntimeError && (category === undefined || err.category === category);
 }
 
+/**
+ * The ONLY error categories a harness command may tolerate: fencing working
+ * as designed. Everything else — input_invalid, invalid_task_metadata,
+ * storage_unavailable — is a real write-path regression and must fail the run.
+ */
+function isLegitimateRace(err: unknown): boolean {
+  return isPdRuntimeError(err, 'lease_conflict') || isPdRuntimeError(err, 'lease_expired');
+}
+
 /** statuses a runner may pick up for execution in the harness model */
 const EXECUTABLE_STATUSES = new Set(['pending', 'retry_wait']);
 
@@ -67,6 +76,7 @@ export class WakeOnceCommand implements AsyncCommand<HarnessModel, RealSystem> {
       fence,
       runId,
       completionStarted: false,
+      leasePath: 'orchestrator',
     });
     m.activeLeaseCount = r.leases.size;
   }
@@ -104,12 +114,13 @@ export class DirectRunnerLeaseCommand implements AsyncCommand<HarnessModel, Real
         fence: { taskId, owner: this.worker, leaseGeneration: acq.leaseGeneration },
         runId: acq.runId,
         completionStarted: false,
+        leasePath: 'direct',
       });
       m.activeLeaseCount = r.leases.size;
     } catch (err) {
       // lease_conflict / precondition failures are legitimate outcomes — the
       // command models an attempt, not a guaranteed acquisition.
-      if (isPdRuntimeError(err)) return;
+      if (isLegitimateRace(err)) return;
       throw err;
     }
   }
@@ -139,15 +150,17 @@ export class CompleteTaskCommand implements AsyncCommand<HarnessModel, RealSyste
       m.activeLeaseCount = r.leases.size;
       return;
     }
-    const depsSatisfied = (await dependencySatisfaction(r, lease.taskId)) ?? true;
-    m.executions.push({ taskId: lease.taskId, depsSatisfied });
+    // conservative default: unhydratable metadata means we cannot prove
+    // satisfaction — record unsatisfied rather than look away
+    const depsSatisfied = (await dependencySatisfaction(r, lease.taskId)) ?? false;
+    m.executions.push({ taskId: lease.taskId, depsSatisfied, leasePath: lease.leasePath });
     m.touched.add(lease.taskId);
 
     if (this.verdict === 'needs_human_review') {
       try {
         await r.needsHumanReview(lease, 'harness governance effect');
       } catch (err) {
-        if (!isPdRuntimeError(err)) throw err;
+        if (!isLegitimateRace(err)) throw err;
         r.leases.delete(lease.taskId);
       }
       m.activeLeaseCount = r.leases.size;
@@ -157,7 +170,7 @@ export class CompleteTaskCommand implements AsyncCommand<HarnessModel, RealSyste
       try {
         await r.persistVerdict(lease.worker, lease.taskId, this.verdict);
       } catch (err) {
-        if (!isPdRuntimeError(err)) throw err;
+        if (!isLegitimateRace(err)) throw err;
       }
     }
     try {
@@ -166,7 +179,7 @@ export class CompleteTaskCommand implements AsyncCommand<HarnessModel, RealSyste
       // Fence refusals are the fencing working as designed: an expired or
       // generation-stale lease must not complete. A production runner host
       // observes the same refusal and abandons the run — legitimate outcome.
-      if (!isPdRuntimeError(err)) throw err;
+      if (!isLegitimateRace(err)) throw err;
       r.leases.delete(lease.taskId);
     }
     m.activeLeaseCount = r.leases.size;
@@ -191,7 +204,7 @@ export class FailTaskCommand implements AsyncCommand<HarnessModel, RealSystem> {
     } catch (err) {
       // attempt budget may convert to retry_wait inside production logic;
       // fenced-write rejections after state drift are legitimate.
-      if (isPdRuntimeError(err)) {
+      if (isLegitimateRace(err)) {
         r.leases.delete(lease.taskId);
         m.activeLeaseCount = r.leases.size;
         return;
@@ -216,7 +229,7 @@ export class TransientRetryCommand implements AsyncCommand<HarnessModel, RealSys
     try {
       await r.retryWaitTask(lease, 'harness transient failure');
     } catch (err) {
-      if (isPdRuntimeError(err)) {
+      if (isLegitimateRace(err)) {
         r.leases.delete(lease.taskId);
         m.activeLeaseCount = r.leases.size;
         return;
@@ -246,11 +259,14 @@ export class ExhaustAttemptsCommand implements AsyncCommand<HarnessModel, RealSy
       try {
         await r.manager(initial.worker).markTaskRetryWait(initial.taskId, 'execution_failed', 'harness burn attempt', fence, runId);
       } catch (err) {
-        if (isPdRuntimeError(err)) break;
+        if (isLegitimateRace(err)) break;
         throw err;
       }
       const task = await r.manager(initial.worker).getTask(initial.taskId);
       if (!task || (task.status !== 'retry_wait' && task.status !== 'pending')) break;
+      // retry_wait backoff blocks immediate re-lease — production retry
+      // execution happens after wall-clock backoff passage; model exactly that
+      r.ageLease(initial.taskId);
       try {
         const acq = await r.manager(initial.worker).acquireLeaseDetailed({
           taskId: initial.taskId,
@@ -260,7 +276,7 @@ export class ExhaustAttemptsCommand implements AsyncCommand<HarnessModel, RealSy
         fence = { taskId: initial.taskId, owner: initial.worker, leaseGeneration: acq.leaseGeneration };
         ({ runId } = acq);
       } catch (err) {
-        if (isPdRuntimeError(err)) break;
+        if (isLegitimateRace(err)) break;
         throw err;
       }
     }
@@ -357,7 +373,13 @@ export class OwnerRetryCommand implements AsyncCommand<HarnessModel, RealSystem>
     if (ids.length === 0) return;
     const taskId = ids[this.taskIndex % ids.length];
     if (taskId === undefined) return;
+    const before = await r.manager('worker-a').getTask(taskId);
     const outcome = await ownerRetryNeedsHumanReviewTask(r.manager('worker-a'), taskId);
+    m.ownerRetryOutcomes.push({
+      taskId,
+      previousStatus: before?.status ?? 'missing',
+      outcome: outcome.status,
+    });
     if (outcome.status !== 'requeued') {
       m.ownerRetryRefusals += 1;
     }
@@ -472,7 +494,6 @@ export class CommitReplayCommand implements AsyncCommand<HarnessModel, RealSyste
   async run(m: HarnessModel, r: RealSystem): Promise<void> {
     const taskId = await pickTaskId(r, this.taskIndex, 'succeeded');
     if (taskId === null) return;
-    const countBefore = (await r.allTaskIds()).length;
     const first = await r.world.orchestrators[this.worker].commitNextTaskProposal(taskId);
     const countMid = (await r.allTaskIds()).length;
     const second = await r.world.orchestrators[this.worker].commitNextTaskProposal(taskId);
@@ -485,7 +506,6 @@ export class CommitReplayCommand implements AsyncCommand<HarnessModel, RealSyste
         seededOnReplay: countAfter - countMid,
       });
     }
-    void countBefore;
   }
   toString(): string {
     return `CommitReplay(${this.worker},${this.taskIndex})`;
@@ -619,11 +639,14 @@ export class CompleteRepairCommand implements AsyncCommand<HarnessModel, RealSys
         fence: { taskId: repair.taskId, owner: this.worker, leaseGeneration: acq.leaseGeneration },
         runId: acq.runId,
         completionStarted: false,
+        leasePath: 'direct' as const,
       };
-      m.executions.push({ taskId: repair.taskId, depsSatisfied: true });
+      // honest dep snapshot — repair tasks inherit the evaluator's deps
+      const repairDepsSatisfied = (await dependencySatisfaction(r, repair.taskId)) ?? false;
+      m.executions.push({ taskId: repair.taskId, depsSatisfied: repairDepsSatisfied, leasePath: 'direct' });
       await mgr.markTaskSucceeded(repair.taskId, `result-${repair.taskId}`, lease.fence, lease.runId);
     } catch (err) {
-      if (isPdRuntimeError(err)) return;
+      if (isLegitimateRace(err)) return;
       throw err;
     } finally {
       r.leases.delete(repair.taskId);
@@ -636,10 +659,12 @@ export class CompleteRepairCommand implements AsyncCommand<HarnessModel, RealSys
 }
 
 /**
- * OwnerReviseOnce — Owner resolution revise_once through applyOwnerResolution,
- * with the expected-facts read fresh from the task record (the console does
- * the same server-side). Refusals are legitimate outcomes; successful rounds
- * are tracked so SeedRepair's cap accounting stays honest.
+ * OwnerReviseOnce — RETIRED FROM THE COMMAND ROSTER (kept for the follow-up
+ * that wires piArtifactStore artifacts). As written it can never resolve:
+ * the harness seeds no artifacts, so the empty-string expected artifact facts
+ * fail capability derivation on every invocation — even the refusal diversity
+ * is zero. A command that is mathematically dead is worse than no command:
+ * it fake-covers the revise_once surface. See PR description honest scoping.
  */
 export class OwnerReviseOnceCommand implements AsyncCommand<HarnessModel, RealSystem> {
   constructor(readonly taskIndex: number) {}

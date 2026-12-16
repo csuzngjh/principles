@@ -19,6 +19,8 @@ import { makeHarnessWorld, ageLeaseIntoPast, type HarnessWorld, type HarnessHost
 
 export type { WorkerId } from './harness-world.js';
 
+export type LeasePath = 'orchestrator' | 'direct';
+
 export interface ActiveLease {
   readonly taskId: string;
   readonly worker: WorkerId;
@@ -26,6 +28,13 @@ export interface ActiveLease {
   readonly runId: string;
   /** true when the harness simulates a runner mid-completion (crash window open) */
   completionStarted: boolean;
+  /**
+   * Which acquisition path created this lease. I8a is scoped by this: the
+   * orchestrator gate is the enforcement the system actually promises; the
+   * direct path (base-peer-runner shape) is the PR-A-accepted ungated surface
+   * — executions there are measured as bypass telemetry, not asserted zero.
+   */
+  readonly leasePath: LeasePath;
 }
 
 export interface RealSystem {
@@ -170,7 +179,12 @@ export interface HarnessModel {
    * satisfaction snapshot at execution time. I8a: no entry may exist with
    * depsSatisfied === false.
    */
-  executions: { taskId: string; depsSatisfied: boolean }[];
+  executions: { taskId: string; depsSatisfied: boolean; leasePath: LeasePath }[];
+  /**
+   * owner retry outcomes with the pre-retry status — the asserted I9 shape:
+   * every 'requeued' outcome must have been needs_human_review before.
+   */
+  ownerRetryOutcomes: { taskId: string; previousStatus: string; outcome: string }[];
   /** commit/preview parity observations for I6b */
   parityChecks: number;
   /** owner retry refusals witnessed (I9 negative space is live) */
@@ -202,6 +216,7 @@ export function initialModel(): HarnessModel {
   return {
     activeLeaseCount: 0,
     executions: [],
+    ownerRetryOutcomes: [],
     parityChecks: 0,
     ownerRetryRefusals: 0,
     touched: new Set(),

@@ -18,7 +18,7 @@ import { resolvePdPath } from '../../../store/storage-paths.js';
 import type { HarnessHostIO } from './harness-world.js';
 import { createRealSystem } from './harness-real.js';
 import type { RealSystem } from './harness-real.js';
-import { checkI1ClosedWorld, checkI8a, closedWorldEdges } from './harness-invariants.js';
+import { checkI1ClosedWorld, checkI8a, checkI8aBypass, closedWorldEdges } from './harness-invariants.js';
 import { NORMAL_STATUS_EDGES } from '../../../store/task/task-status-transitions.js';
 
 const hostIO: HarnessHostIO = {
@@ -89,7 +89,7 @@ describe('M3 negative controls', () => {
     }
   }, 60_000);
 
-  it('I8a control (production-behavioral): a direct-lease completion against unsatisfied deps is detected — and documents the defense-in-depth gap', async () => {
+  it('I8a control (checker-level detector proof + gap documentation): fabricated dep-unsatisfied execution records are flagged', async () => {
     const real = await createRealSystem('nc-i8a', hostIO);
     try {
       const mgr = real.manager('worker-a');
@@ -108,10 +108,14 @@ describe('M3 negative controls', () => {
       // complete it via DIRECT lease while its dependency IS satisfied → not a violation.
       // Then fabricate the violation shape: execution record with depsSatisfied=false
       // must be flagged (checker-level proof for the detector).
-      const violations = checkI8a([{ taskId: 'philosopher-cand-h1-prompt', depsSatisfied: false }]);
+      const violations = checkI8a([{ taskId: 'philosopher-cand-h1-prompt', depsSatisfied: false, leasePath: 'orchestrator' }]);
       expect(violations.length).toBe(1);
       expect(violations[0]?.taskId).toBe('philosopher-cand-h1-prompt');
-      expect(checkI8a([{ taskId: 'philosopher-cand-h1-prompt', depsSatisfied: true }])).toEqual([]);
+      expect(checkI8a([{ taskId: 'philosopher-cand-h1-prompt', depsSatisfied: true, leasePath: 'orchestrator' }])).toEqual([]);
+      // scoping honesty: the same unsatisfied execution on the direct path is
+      // bypass telemetry, not an asserted violation
+      expect(checkI8a([{ taskId: 'philosopher-cand-h1-prompt', depsSatisfied: false, leasePath: 'direct' }])).toEqual([]);
+      expect(checkI8aBypass([{ taskId: 'philosopher-cand-h1-prompt', depsSatisfied: false, leasePath: 'direct' }]).length).toBe(1);
 
       // production-behavioral probe: direct-lease the philosopher BEFORE its dep
       // is satisfied is impossible here (dep already succeeded) — instead verify
@@ -264,19 +268,22 @@ describe('M3 negative controls — depth invariants', () => {
       // do NOT complete the philosopher — over a wake budget the scribe must
       // never appear and nothing downstream may become leasable. If dependency
       // gating or the chain-advance logic leaked progress, this goes red.
+      // never complete anything — run the full wake budget, then check. The
+      // philosopher itself is legitimately leasable (its deps ARE satisfied);
+      // the invariant under test is downstream invisibility, so the ids
+      // assertion must execute unconditionally (the previous early-return made
+      // it unreachable in practice — vacuity found in adversarial review).
       for (let i = 0; i < 5; i += 1) {
         const wake = await real.world.orchestrators['worker-a'].wakeOnce();
-        if (wake.decision === 'leased' && wake.taskId) {
-          // only the philosopher itself may ever be leased — nothing downstream
+        if (wake.decision === 'leased') {
           expect(wake.taskId.startsWith('philosopher')).toBe(true);
-          // leave it leased/expired rather than completing — no downstream progress
-          return;
         }
       }
-      // philosopher may already be leased from the first wake cycle; either
-      // way no scribe/artificer/evaluator task id may exist yet
       const ids = await real.allTaskIds();
       expect(ids.filter((id) => /^(scribe|artificer|evaluator)/.test(id))).toEqual([]);
+      // and no downstream EXECUTION edge exists in the observation log either
+      const transitions = real.world.observer.transitions();
+      expect(transitions.filter((t) => /^(scribe|artificer|evaluator)/.test(t.taskId))).toEqual([]);
     } finally {
       await real.cleanup();
     }
