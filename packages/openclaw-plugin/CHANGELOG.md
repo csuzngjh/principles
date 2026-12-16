@@ -1,5 +1,15 @@
 # principles-disciple
 
+## 8.1.5
+
+### Patch Changes
+
+- 4449096: Harden recovery and RulePolicy evaluation semantics verified by the formal-verification stateful/model suites. RulePolicy time facts now require epoch milliseconds or ISO datetimes with an explicit timezone, reject impossible calendar dates and values outside the representable Date range, and keep that behavior independent of the host timezone. Registered win32 scope prefixes use the same lower-case policy keys as write targets, `countHistory` step accounting matches the per-node budget, and pathlist facts are capped at fact coercion (`targets_limit_exceeded`) so `anyUnder`/`allUnder` scans are bounded without penalizing legitimate large writes. The stateful recovery suite now also pins single ownership of expired leases: the recovery sweep reclaims them with retry accounting intact, and zero-change evidence recovery never reopens a family.
+- a24e401: Fix the three pain-pipeline silence defects behind the 2026-12-15 stuck pain signal. (1) Detection: machine-generated pseudo-user turns (`[System] …` notices, `Exec completed` notifications, gateway continuation injections) no longer consume the per-session zero-hit discovery budget that exists for Owner speech, and the correction keyword seeds gain the interrogative/comprehension phrasings two real Owner corrections used (`为什么你`, `看不懂`, `you didn't`, …) — as ambiguous candidates that still require LLM confirmation, never direct STRONG. (2) Binding: the embedded-runtime run→turn correlation registration is decoupled from the byte-exact body proof — the exact-by-construction `user-turn-row:<rowid>` fallback is now always registered, so MCP-submitted pains can bind without guessing. (3) Recovery: `waiting_for_receipt` gains an exact exit — the submission run id joins to the transcript's own `<runId>:user` admission key and the admitted text is byte-matched against PD's user_turns (unique match only), flipping the task to `ready_for_diagnosis`; the evidence-recovery patrol no longer skips still-waiting tasks whose evidence merely classifies complete, and the run id is never written into target-turn identity fields. Observability: the console ingestion flow-status surface now lists diagnostician tasks pending beyond 30 minutes with their recovery state, so a stuck pain is never invisible again.
+- 9f1f7d6: Isolate live policy evaluation from oversized and excess shadow rules. Record applicable decisions and counters atomically, deduplicate delivery retries and use explicit neutral observations for first promotion. Challenger trials retain their own time and judgment limits.
+  
+  Let Owners review authorized behavior examples and resume a blocked task in Console. Surface evidence gaps, reminder settlements and disputed comparisons, and avoid rescheduling the same failed refinement solely because the day changed. Existing Owner approvals and promotion thresholds remain in force.
+
 ## 8.1.4
 
 ### Patch Changes

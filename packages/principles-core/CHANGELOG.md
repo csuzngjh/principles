@@ -1,5 +1,26 @@
 # Changelog
 
+## 13.2.0
+
+### Minor Changes
+
+- a2a6992: Adaptive Activation「方案 A+」：借力 pi-ai 分类器目录（catalogProvider 投影模式）
+  
+  - @principles/core：新增分类器目录投影（listClassifierModels / findClassifierModel / classifierDefaultApiKeyEnv，经 pdProviderCatalog 门面暴露）；AdaptiveActivationConfig 新增 catalogProvider 字段与双模式校验（catalog 命中派生端点、endpoint 冲突硬报错、未命中硬报错、默认凭据 env 回退、present-but-invalid apiKeyEnv 硬报错）。
+  - @principles/host-runtime：resolveAdaptiveSelectionModel 接入目录解析；发包与仲裁护栏零改动（单次 POST、0 重试、2s 超时、64KB 封顶、redirect:error、provider 锁定、model 身份校验、本地阈值仲裁）。
+  - create-principles-disciple：installer payload 内的 pd-console 兼容改（catalog 感知配置态判定与投影显示、服务预设写入剔除 catalogProvider，形状稳定、无新 UI 字段）；决策端点常量随本 payload 切换为 /api/v1/systemone（wire 兼容性由 PD 协议模块实弹探针验证，见 docs/implementation-reports/adaptive-activation-systemone-endpoint/PROBE_EVIDENCE.md）。老配置 100% 向后兼容。
+
+### Patch Changes
+
+- 4449096: Harden recovery and RulePolicy evaluation semantics verified by the formal-verification stateful/model suites. RulePolicy time facts now require epoch milliseconds or ISO datetimes with an explicit timezone, reject impossible calendar dates and values outside the representable Date range, and keep that behavior independent of the host timezone. Registered win32 scope prefixes use the same lower-case policy keys as write targets, `countHistory` step accounting matches the per-node budget, and pathlist facts are capped at fact coercion (`targets_limit_exceeded`) so `anyUnder`/`allUnder` scans are bounded without penalizing legitimate large writes. The stateful recovery suite now also pins single ownership of expired leases: the recovery sweep reclaims them with retry accounting intact, and zero-change evidence recovery never reopens a family.
+- 587179a: Add SPEC-PD-FORMAL-VERIFICATION-002 PR A verification infrastructure for the internalization task state machine — no production behavior change. An independent reference oracle now cross-checks the readiness gate and transition-arbitration decisions over exhaustive matrix and fast-check property space; topology and successor-identity invariants are pinned with property tests; and a trigger-based SQLite census dynamically verifies that production write paths only produce documented status-transition edges. The census compiles the first evidence-backed transition table (normal vs exceptional edges with named entry points), documenting where the nominal `canTransitionTo` table diverges from reality (missing `retry_wait → leased` direct re-lease; sanctioned `failed → pending` recovery; unfenced writer findings) as input to Owner decisions before any enforcement work.
+- bb30d01: chore(deps): bump @earendil-works/pi-agent-core and @earendil-works/pi-ai to 1.10.0 across principles-core, create-principles-disciple (installer manifest + vendored core payload), and all release-locks.
+  
+  Supersedes closed PR #3058 (pi-agent-core 1.6.0 -> 1.9.1): that branch failed Export Surface Gate / packaged install smoke / quick-check because release-locks and the installer nested lock were not re-resolved. This change re-resolves all 10 release-locks via scripts/generate-release-locks.mjs, regenerates the installer nested lock via isolated `npm install --package-lock-only` (per check-installer-lock-specs nextAction), and aligns the vendored core payload deps (pi-agent-core 1.2.0 -> 1.10.0, pi-ai 1.2.0 -> 1.10.0) with the workspace core (pi-agent-core 1.2.0 -> 1.10.0, pi-ai 1.8.0 -> 1.10.0).
+- 9f1f7d6: Isolate live policy evaluation from oversized and excess shadow rules. Record applicable decisions and counters atomically, deduplicate delivery retries and use explicit neutral observations for first promotion. Challenger trials retain their own time and judgment limits.
+  
+  Let Owners review authorized behavior examples and resume a blocked task in Console. Surface evidence gaps, reminder settlements and disputed comparisons, and avoid rescheduling the same failed refinement solely because the day changed. Existing Owner approvals and promotion thresholds remain in force.
+
 ## 13.1.6
 
 ### Patch Changes
