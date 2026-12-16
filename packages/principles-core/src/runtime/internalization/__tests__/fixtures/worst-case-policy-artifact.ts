@@ -326,7 +326,7 @@ export function buildWorstCaseArtifact(options: WorstCaseArtifactOptions): Json 
   const shape = buildPolicyShape({ budgetHint: budget, profile });
   padPolicyShape(shape, budget);
   // Materialize once so later mutation of the lists cannot change the artifact.
-  const rulePolicy = JSON.parse(JSON.stringify(shape.policy)) as Json;
+  const rulePolicy: Json = structuredClone(shape.policy);
   const tests = rulePolicy.tests as { id: string; origin: string; expect: string }[];
   const ruleId = 'rule-synthetic-capacity';
   const ruleLineageId = synthText('lineage', 136);
