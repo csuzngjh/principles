@@ -1,5 +1,24 @@
 # @principles/pd-cli
 
+## 5.0.4
+
+### Patch Changes
+
+- 3331edd: Console workspace identity (incident 2026-12-15): `/api/health` instance now reports the bound workspaceDir; `pd console open` never silently reuses a console bound to a different workspace or one that cannot prove its workspace — it binds a correct console on a fallback port instead; the console sidebar always shows which workspace it is bound to, with a plain-language hint when that workspace provably holds no conversation activity.
+- 4449096: Harden recovery and RulePolicy evaluation semantics verified by the formal-verification stateful/model suites. RulePolicy time facts now require epoch milliseconds or ISO datetimes with an explicit timezone, reject impossible calendar dates and values outside the representable Date range, and keep that behavior independent of the host timezone. Registered win32 scope prefixes use the same lower-case policy keys as write targets, `countHistory` step accounting matches the per-node budget, and pathlist facts are capped at fact coercion (`targets_limit_exceeded`) so `anyUnder`/`allUnder` scans are bounded without penalizing legitimate large writes. The stateful recovery suite now also pins single ownership of expired leases: the recovery sweep reclaims them with retry accounting intact, and zero-change evidence recovery never reopens a family.
+- 9f1f7d6: Isolate live policy evaluation from oversized and excess shadow rules. Record applicable decisions and counters atomically, deduplicate delivery retries and use explicit neutral observations for first promotion. Challenger trials retain their own time and judgment limits.
+  
+  Let Owners review authorized behavior examples and resume a blocked task in Console. Surface evidence gaps, reminder settlements and disputed comparisons, and avoid rescheduling the same failed refinement solely because the day changed. Existing Owner approvals and promotion thresholds remain in force.
+- Updated dependencies [a2a6992]
+- Updated dependencies [4449096]
+- Updated dependencies [587179a]
+- Updated dependencies [a24e401]
+- Updated dependencies [bb30d01]
+- Updated dependencies [9f1f7d6]
+  - @principles/core@13.2.0
+  - @principles/host-runtime@6.2.0
+  - principles-disciple@8.1.5
+
 ## 5.0.3
 
 ### Patch Changes

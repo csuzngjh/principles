@@ -1,5 +1,29 @@
 # @principles/host-runtime
 
+## 6.2.0
+
+### Minor Changes
+
+- a2a6992: Adaptive Activation「方案 A+」：借力 pi-ai 分类器目录（catalogProvider 投影模式）
+  
+  - @principles/core：新增分类器目录投影（listClassifierModels / findClassifierModel / classifierDefaultApiKeyEnv，经 pdProviderCatalog 门面暴露）；AdaptiveActivationConfig 新增 catalogProvider 字段与双模式校验（catalog 命中派生端点、endpoint 冲突硬报错、未命中硬报错、默认凭据 env 回退、present-but-invalid apiKeyEnv 硬报错）。
+  - @principles/host-runtime：resolveAdaptiveSelectionModel 接入目录解析；发包与仲裁护栏零改动（单次 POST、0 重试、2s 超时、64KB 封顶、redirect:error、provider 锁定、model 身份校验、本地阈值仲裁）。
+  - create-principles-disciple：installer payload 内的 pd-console 兼容改（catalog 感知配置态判定与投影显示、服务预设写入剔除 catalogProvider，形状稳定、无新 UI 字段）；决策端点常量随本 payload 切换为 /api/v1/systemone（wire 兼容性由 PD 协议模块实弹探针验证，见 docs/implementation-reports/adaptive-activation-systemone-endpoint/PROBE_EVIDENCE.md）。老配置 100% 向后兼容。
+
+### Patch Changes
+
+- 4449096: Harden recovery and RulePolicy evaluation semantics verified by the formal-verification stateful/model suites. RulePolicy time facts now require epoch milliseconds or ISO datetimes with an explicit timezone, reject impossible calendar dates and values outside the representable Date range, and keep that behavior independent of the host timezone. Registered win32 scope prefixes use the same lower-case policy keys as write targets, `countHistory` step accounting matches the per-node budget, and pathlist facts are capped at fact coercion (`targets_limit_exceeded`) so `anyUnder`/`allUnder` scans are bounded without penalizing legitimate large writes. The stateful recovery suite now also pins single ownership of expired leases: the recovery sweep reclaims them with retry accounting intact, and zero-change evidence recovery never reopens a family.
+- a24e401: Fix the three pain-pipeline silence defects behind the 2026-12-15 stuck pain signal. (1) Detection: machine-generated pseudo-user turns (`[System] …` notices, `Exec completed` notifications, gateway continuation injections) no longer consume the per-session zero-hit discovery budget that exists for Owner speech, and the correction keyword seeds gain the interrogative/comprehension phrasings two real Owner corrections used (`为什么你`, `看不懂`, `you didn't`, …) — as ambiguous candidates that still require LLM confirmation, never direct STRONG. (2) Binding: the embedded-runtime run→turn correlation registration is decoupled from the byte-exact body proof — the exact-by-construction `user-turn-row:<rowid>` fallback is now always registered, so MCP-submitted pains can bind without guessing. (3) Recovery: `waiting_for_receipt` gains an exact exit — the submission run id joins to the transcript's own `<runId>:user` admission key and the admitted text is byte-matched against PD's user_turns (unique match only), flipping the task to `ready_for_diagnosis`; the evidence-recovery patrol no longer skips still-waiting tasks whose evidence merely classifies complete, and the run id is never written into target-turn identity fields. Observability: the console ingestion flow-status surface now lists diagnostician tasks pending beyond 30 minutes with their recovery state, so a stuck pain is never invisible again.
+- 9f1f7d6: Isolate live policy evaluation from oversized and excess shadow rules. Record applicable decisions and counters atomically, deduplicate delivery retries and use explicit neutral observations for first promotion. Challenger trials retain their own time and judgment limits.
+  
+  Let Owners review authorized behavior examples and resume a blocked task in Console. Surface evidence gaps, reminder settlements and disputed comparisons, and avoid rescheduling the same failed refinement solely because the day changed. Existing Owner approvals and promotion thresholds remain in force.
+- Updated dependencies [a2a6992]
+- Updated dependencies [4449096]
+- Updated dependencies [587179a]
+- Updated dependencies [bb30d01]
+- Updated dependencies [9f1f7d6]
+  - @principles/core@13.2.0
+
 ## 6.1.6
 
 ### Patch Changes
