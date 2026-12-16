@@ -335,6 +335,7 @@ describe('deriveFailureSummary capacity failures (pipeline-prompt-capacity 6.1-6
           capSource: null,
           estimatedInputTokens: null,
           budgetTokens: null,
+          recordedAt: null,
           ...outputFailure,
         },
       },
@@ -424,7 +425,7 @@ describe('deriveFailureSummary capacity: facts only from the payload (pipeline-p
         humanReview: null, identityPreflight: null, evidenceSummary: [],
         outputFailure: {
           finalFailureReason: reason, actualChars: null, limitChars: null, capSource: null,
-          estimatedInputTokens: null, budgetTokens: null, ...facts,
+          estimatedInputTokens: null, budgetTokens: null, recordedAt: null, ...facts,
         },
       },
       ...extra,
@@ -463,5 +464,132 @@ describe('deriveFailureSummary capacity: facts only from the payload (pipeline-p
   it('absent diagnostics yields no capacity block and no fabricated sizes', () => {
     const summary = deriveFailureSummary(detail({ diagnostics: undefined }));
     expect(summary.capacity).toBeNull();
+  });
+});
+describe('deriveFailureSummary capacity: details must belong to the current execution (PR #3094 review)', () => {
+  const T1 = '2026-12-01T10:00:30.000Z'; // capacity details recorded during the first execution
+  const T2 = '2026-12-02T09:00:00.000Z'; // the recovered task's new run starts here
+
+  function withDetails(recordedAt: string | null, overrides: Partial<FailedTaskDetailData>): FailedTaskDetailData {
+    return detail({
+      taskKind: 'evaluator',
+      attemptCount: 3,
+      maxAttempts: 3,
+      diagnostics: {
+        terminalReason: null, terminalErrorCategory: null, validatorErrors: [], failedStage: null,
+        humanReview: null, identityPreflight: null, evidenceSummary: [],
+        outputFailure: {
+          finalFailureReason: 'prompt_too_large', actualChars: 251_234, limitChars: 200_000, capSource: 'runaway_ceiling',
+          estimatedInputTokens: null, budgetTokens: null, recordedAt,
+        },
+      },
+      ...overrides,
+    });
+  }
+
+  const capacityRun = run({
+    runId: 'run-cap', attemptNumber: 1, startedAt: '2026-12-01T10:00:00.000Z',
+    errorCategory: 'input_invalid', reason: '[input_invalid] prompt too large',
+  });
+
+  it('(i) stale details: a later run failed with timeout and the budget is spent -> normal recovery diagnosis, not capacity', () => {
+    const summary = deriveFailureSummary(withDetails(T1, {
+      lastError: 'max_attempts_exceeded',
+      runs: [
+        run({ runId: 'run-new', attemptNumber: 3, startedAt: T2, errorCategory: 'timeout', reason: 'request timed out' }),
+        capacityRun,
+      ],
+    }));
+    expect(summary.capacity).toBeNull();
+    expect(summary.reasonCode).not.toBe('prompt_too_large');
+    expect(summary.problemClass).toBe('budget_exhausted');
+    expect(summary.nextActionCode).toBe('force_recovery_required');
+    expect(summary.autoRetryAllowed).toBe(false);
+    expect(summary.errorCategory).toBe('timeout');
+  });
+
+  it('(i) stale details with budget remaining -> category-specific retry hint, retry still allowed', () => {
+    const summary = deriveFailureSummary(withDetails(T1, {
+      attemptCount: 2,
+      lastError: 'request timed out',
+      runs: [
+        run({ runId: 'run-new', attemptNumber: 2, startedAt: T2, errorCategory: 'timeout', reason: 'request timed out' }),
+        capacityRun,
+      ],
+    }));
+    expect(summary.capacity).toBeNull();
+    expect(summary.nextActionCode).toBe('retry_budget_available');
+    expect(summary.autoRetryAllowed).toBe(true);
+  });
+
+  it('(ii) current failure: details recorded after the latest run started -> capacity diagnosis', () => {
+    const summary = deriveFailureSummary(withDetails('2026-12-02T09:00:05.000Z', {
+      attemptCount: 2,
+      lastError: '[input_invalid] prompt too large',
+      runs: [
+        run({ runId: 'run-new', attemptNumber: 2, startedAt: T2, errorCategory: 'input_invalid', reason: '[input_invalid] prompt too large' }),
+        capacityRun,
+      ],
+    }));
+    expect(summary.capacity).toEqual({ kind: 'prompt_too_large', actualChars: 251_234, limitChars: 200_000 });
+    expect(summary.problemClass).toBe('product_defect');
+    expect(summary.nextActionCode).toBe('system_fix_in_progress');
+    expect(summary.autoRetryAllowed).toBe(false);
+  });
+
+  it('(ii) details recorded at exactly the latest run start count as current', () => {
+    const summary = deriveFailureSummary(withDetails(T2, {
+      runs: [run({ startedAt: T2, errorCategory: 'input_invalid' })],
+    }));
+    expect(summary.capacity).not.toBeNull();
+  });
+
+  it('(ii) a latest run without errorCategory still shows capacity when the details are not older than it', () => {
+    const summary = deriveFailureSummary(withDetails('2026-12-02T09:00:05.000Z', {
+      runs: [run({ startedAt: T2, errorCategory: null, reason: null })],
+    }));
+    expect(summary.capacity).not.toBeNull();
+  });
+
+  it('recordedAt outranks the category: older details are stale even when the newest run is also input_invalid (a different input error)', () => {
+    const summary = deriveFailureSummary(withDetails(T1, {
+      runs: [run({ runId: 'run-new', startedAt: T2, errorCategory: 'input_invalid', reason: '[input_invalid] some other bad input' }), capacityRun],
+    }));
+    expect(summary.capacity).toBeNull();
+  });
+
+  it('does not depend on run order: the newest start decides', () => {
+    const summary = deriveFailureSummary(withDetails(T1, {
+      runs: [capacityRun, run({ runId: 'run-new', startedAt: T2, errorCategory: 'timeout', reason: 'request timed out' })],
+    }));
+    expect(summary.capacity).toBeNull();
+  });
+
+  describe('(iii) details without a usable recordedAt', () => {
+    it.each([[null], ['not-a-date']])('recordedAt=%s: a newest run with a different classified category proves staleness', (recordedAt) => {
+      const summary = deriveFailureSummary(withDetails(recordedAt, {
+        runs: [run({ runId: 'run-new', startedAt: T2, errorCategory: 'timeout', reason: 'request timed out' }), capacityRun],
+      }));
+      expect(summary.capacity).toBeNull();
+    });
+
+    it.each([[null], ['not-a-date']])('recordedAt=%s: nothing proves staleness (newest run is input_invalid) -> capacity is kept', (recordedAt) => {
+      const summary = deriveFailureSummary(withDetails(recordedAt, { runs: [capacityRun] }));
+      expect(summary.capacity).not.toBeNull();
+    });
+
+    it('recordedAt=null and the newest run has no category: nothing proves staleness -> capacity is kept', () => {
+      const summary = deriveFailureSummary(withDetails(null, { runs: [run({ errorCategory: null, reason: null })] }));
+      expect(summary.capacity).not.toBeNull();
+    });
+  });
+
+  it('(iv) no runs at all -> capacity is shown as before', () => {
+    expect(deriveFailureSummary(withDetails(T1, { runs: [] })).capacity).not.toBeNull();
+  });
+
+  it('runs with unparseable startedAt cannot prove staleness -> capacity is kept', () => {
+    const summary = deriveFailureSummary(withDetails(T1, { runs: [run({ startedAt: 'garbage', errorCategory: 'input_invalid' })] }));
+    expect(summary.capacity).not.toBeNull();
   });
 });

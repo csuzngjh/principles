@@ -631,6 +631,7 @@ describe('handleFailedTasksRoute', () => {
         capSource: string | null;
         estimatedInputTokens: number | null;
         budgetTokens: number | null;
+        recordedAt: string | null;
       };
 
       async function fetchDiagnostics(outputFailureDetails: unknown): Promise<{ diagnostics?: { outputFailure: OutputFailureWire | null } }> {
@@ -675,6 +676,7 @@ describe('handleFailedTasksRoute', () => {
           capSource: 'runaway_ceiling',
           estimatedInputTokens: null,
           budgetTokens: null,
+          recordedAt: '2026-07-03T12:00:00.000Z',
         });
       });
 
@@ -709,7 +711,13 @@ describe('handleFailedTasksRoute', () => {
           capSource: null,
           estimatedInputTokens: 1234,
           budgetTokens: null,
+          recordedAt: null,
         });
+      });
+
+      it('does not create an outputFailure block from recordedAt alone (provenance is not a capacity fact)', async () => {
+        const data = await fetchDiagnostics({ recordedAt: '2026-07-03T12:00:00.000Z', errorCategory: 'output_invalid', validatorErrors: [] });
+        expect(data.diagnostics).toBeUndefined();
       });
 
       it('has no outputFailure and no diagnostics block when none of the capacity fields are usable', async () => {

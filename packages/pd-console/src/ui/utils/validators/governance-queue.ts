@@ -159,6 +159,11 @@ export interface FailedOutputFailureProjection {
   capSource: string | null;
   estimatedInputTokens: number | null;
   budgetTokens: number | null;
+  /**
+   * When the runner recorded these details (ISO-8601). Lets the summary tell
+   * details of the current execution from details left by an earlier one.
+   */
+  recordedAt: string | null;
 }
 
 export interface FailedTaskDiagnostics {
@@ -312,9 +317,11 @@ function validateFailedOutputFailure(v: unknown): FailedOutputFailureProjection 
   const limitChars = readNullableFiniteNumber(v, 'limitChars');
   const estimatedInputTokens = readNullableFiniteNumber(v, 'estimatedInputTokens');
   const budgetTokens = readNullableFiniteNumber(v, 'budgetTokens');
+  const recordedAt = readNullableString(v, 'recordedAt');
   if (
     !finalFailureReason.valid || !capSource.valid || !actualChars.valid
     || !limitChars.valid || !estimatedInputTokens.valid || !budgetTokens.valid
+    || !recordedAt.valid
   ) {
     return null;
   }
@@ -325,6 +332,7 @@ function validateFailedOutputFailure(v: unknown): FailedOutputFailureProjection 
     capSource: capSource.value,
     estimatedInputTokens: estimatedInputTokens.value,
     budgetTokens: budgetTokens.value,
+    recordedAt: recordedAt.value,
   };
 }
 

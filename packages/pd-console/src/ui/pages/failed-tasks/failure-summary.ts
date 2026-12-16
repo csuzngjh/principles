@@ -177,8 +177,45 @@ function summaryForClass(problemClass: FailureProblemClass): Pick<FailureSummary
   }
 }
 
-function deriveCapacity(outputFailure: FailedOutputFailureProjection | null | undefined): FailureCapacity | null {
+function parseTime(value: string | null): number | null {
+  if (value === null) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * `output_failure_details` is only overwritten by a failure that carries
+ * details, so after a recovery it can describe an EARLIER execution while the
+ * newest run failed for another reason. The details are current when:
+ * - they were recorded at/after the newest run started (a capacity failure is
+ *   recorded during its own run); or
+ * - nothing proves them stale. When `recordedAt` or the run times are unusable,
+ *   only a newest run that carries a different classified category (neither
+ *   `input_invalid`, which capacity failures use, nor the budget marker) proves
+ *   it. Otherwise they stay: they are the only explanation of the failure.
+ */
+function capacityDetailsAreCurrent(
+  outputFailure: FailedOutputFailureProjection,
+  runs: readonly FailedTaskDetailRun[],
+): boolean {
+  let newest: { startedAt: number; run: FailedTaskDetailRun } | null = null;
+  for (const candidate of runs) {
+    const startedAt = parseTime(candidate.startedAt);
+    if (startedAt !== null && (newest === null || startedAt > newest.startedAt)) newest = { startedAt, run: candidate };
+  }
+  if (newest === null) return true;
+  const recordedAt = parseTime(outputFailure.recordedAt);
+  if (recordedAt !== null) return recordedAt >= newest.startedAt;
+  const category = newest.run.errorCategory;
+  return category === null || category === 'input_invalid' || category === TERMINAL_BUDGET_MARKER;
+}
+
+function deriveCapacity(
+  outputFailure: FailedOutputFailureProjection | null | undefined,
+  runs: readonly FailedTaskDetailRun[],
+): FailureCapacity | null {
   if (!outputFailure) return null;
+  if (!capacityDetailsAreCurrent(outputFailure, runs)) return null;
   if (outputFailure.finalFailureReason === 'prompt_too_large') {
     return { kind: 'prompt_too_large', actualChars: outputFailure.actualChars, limitChars: outputFailure.limitChars };
   }
@@ -194,7 +231,7 @@ function deriveCapacity(outputFailure: FailedOutputFailureProjection | null | un
 
 export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary {
   const {diagnostics} = data;
-  const capacity = deriveCapacity(diagnostics?.outputFailure);
+  const capacity = deriveCapacity(diagnostics?.outputFailure, data.runs);
   const failedRun = findNewestFailedRun(data.runs);
   const classifiedRun = findNewestClassifiedRun(data.runs);
   const remainingAttempts = Math.max(0, data.maxAttempts - data.attemptCount);

@@ -340,6 +340,7 @@ describe('capacity failure diagnostics (pipeline-prompt-capacity 6.3)', () => {
     capSource: 'runaway_ceiling',
     estimatedInputTokens: null,
     budgetTokens: null,
+    recordedAt: '2026-12-02T09:00:05.000Z',
   };
 
   function withDiagnostics(diagnostics: Record<string, unknown>): Record<string, unknown> {
@@ -409,5 +410,15 @@ describe('capacity rows render an unavailable marker, never a derived value (pip
     expect(cell).toContain(`summary.capacity.${field} === null`);
     expect(cell).toContain('pages.failedTasks.failureCapacity.unavailable');
     expect(cell).toContain(`summary.capacity.${field}} `);
+
+    // Branch structure: `<field> === null ? <unavailable marker> : <raw value + unit>`.
+    // Swapping the branches (or putting the marker in the value branch) must fail.
+    const unit = field === 'actualChars' || field === 'limitChars' ? 'unitChars' : 'unitTokens';
+    const ternary = new RegExp(
+      `\\{summary\\.capacity\\.${field} === null\\s*` +
+        `\\?\\s*t\\("pages\\.failedTasks\\.failureCapacity\\.unavailable"\\)\\s*` +
+        `:\\s*\`\\$\\{summary\\.capacity\\.${field}\\} \\$\\{t\\("pages\\.failedTasks\\.failureCapacity\\.${unit}"\\)\\}\`\\}`,
+    );
+    expect(cell).toMatch(ternary);
   });
 });

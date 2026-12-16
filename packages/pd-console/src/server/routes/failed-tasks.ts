@@ -467,6 +467,7 @@ interface FailureOutputFailureProjection {
   capSource: string | null;
   estimatedInputTokens: number | null;
   budgetTokens: number | null;
+  recordedAt: string | null;
 }
 
 interface FailureDiagnosticsProjection {
@@ -572,8 +573,11 @@ function projectOutputFailure(outputFailure: Record<string, unknown> | null): Fa
     capSource: optionalString(outputFailure, 'capSource'),
     estimatedInputTokens: optionalFiniteNumber(outputFailure, 'estimatedInputTokens'),
     budgetTokens: optionalFiniteNumber(outputFailure, 'budgetTokens'),
+    recordedAt: optionalString(outputFailure, 'recordedAt'),
   };
-  const hasFact = Object.values(projection).some((value) => value !== null);
+  // recordedAt is provenance, not a fact: it alone must not create a block.
+  const { recordedAt: _recordedAt, ...facts } = projection;
+  const hasFact = Object.values(facts).some((value) => value !== null);
   return hasFact ? projection : null;
 }
 
