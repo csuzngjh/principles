@@ -21,7 +21,7 @@
  *   back to the newest earlier attempt that recorded a real category instead of
  *   showing the mechanism as the diagnosis.
  */
-import type { FailedTaskDetailData, FailedTaskDetailRun } from '../../utils/validators.js';
+import type { FailedOutputFailureProjection, FailedTaskDetailData, FailedTaskDetailRun } from '../../utils/validators.js';
 
 export type FailureNextActionCode =
   | 'retry_budget_available'
@@ -45,7 +45,18 @@ export type FailureProblemClass =
 
 const TERMINAL_BUDGET_MARKER = 'max_attempts_exceeded';
 
+/**
+ * Size facts of a capacity failure, exactly as persisted. A fact the payload
+ * does not carry is `null` ("unavailable"); it is never derived from another
+ * field (pipeline-prompt-capacity Requirement 6.3 / 6.4).
+ */
+export type FailureCapacity =
+  | { kind: 'prompt_too_large'; actualChars: number | null; limitChars: number | null }
+  | { kind: 'context_overflow'; estimatedInputTokens: number | null; budgetTokens: number | null };
+
 export interface FailureSummary {
+  /** Set only for `prompt_too_large` / `context_overflow` failures. */
+  capacity: FailureCapacity | null;
   /** Stage that failed — the task kind, shown verbatim. */
   stage: string;
   /** Real classified error category (never the budget mechanism when a real category exists). */
@@ -166,8 +177,24 @@ function summaryForClass(problemClass: FailureProblemClass): Pick<FailureSummary
   }
 }
 
+function deriveCapacity(outputFailure: FailedOutputFailureProjection | null | undefined): FailureCapacity | null {
+  if (!outputFailure) return null;
+  if (outputFailure.finalFailureReason === 'prompt_too_large') {
+    return { kind: 'prompt_too_large', actualChars: outputFailure.actualChars, limitChars: outputFailure.limitChars };
+  }
+  if (outputFailure.finalFailureReason === 'context_overflow') {
+    return {
+      kind: 'context_overflow',
+      estimatedInputTokens: outputFailure.estimatedInputTokens,
+      budgetTokens: outputFailure.budgetTokens,
+    };
+  }
+  return null;
+}
+
 export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary {
   const {diagnostics} = data;
+  const capacity = deriveCapacity(diagnostics?.outputFailure);
   const failedRun = findNewestFailedRun(data.runs);
   const classifiedRun = findNewestClassifiedRun(data.runs);
   const remainingAttempts = Math.max(0, data.maxAttempts - data.attemptCount);
@@ -207,7 +234,7 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
   const reasonCode = diagnostics?.humanReview?.reasonCode
     ?? diagnostics?.identityPreflight?.reasonCode
     ?? diagnostics?.terminalErrorCategory
-    ?? null;
+    ?? (capacity ? capacity.kind : null);
   const humanReviewDetail = diagnostics?.humanReview?.detail ?? null;
   // P1-3: a pre-generation identity block says so explicitly. `generated:false`
   // means NO artifact exists yet — never present it as a failed generation.
@@ -221,7 +248,9 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
     ?? latestError;
   const missingFields = diagnostics?.humanReview?.missingFields ?? [];
   const evidenceSummary = diagnostics?.evidenceSummary ?? [];
-  const problemClass = classifyProblem(reasonCode, errorCategory, budgetExhausted);
+  // A capacity failure is permanent and a product defect whatever the attempt
+  // budget says: retrying the same oversized input cannot succeed.
+  const problemClass = capacity ? 'product_defect' : classifyProblem(reasonCode, errorCategory, budgetExhausted);
   const classSummary = summaryForClass(problemClass);
 
   let budgetActionCode: FailureNextActionCode;
@@ -242,11 +271,13 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
   // Terminal classes (evidence / identity / safety / budget) own the next step.
   // A product defect keeps the category-specific operational hint (rate limit,
   // schema, storage) while its safety boundary says the system is being fixed.
-  const nextActionCode = problemClass === 'product_defect' || problemClass === 'unknown'
+  let nextActionCode = problemClass === 'product_defect' || problemClass === 'unknown'
     ? budgetActionCode
     : classSummary.nextActionCode;
+  if (capacity) nextActionCode = 'system_fix_in_progress';
 
   return {
+    capacity,
     stage: data.taskKind,
     errorCategory,
     terminalReason,
@@ -263,7 +294,7 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
     missingFields,
     problemClass,
     ownerActionRequired: classSummary.ownerActionRequired,
-    autoRetryAllowed: classSummary.autoRetryAllowed && !budgetExhausted,
+    autoRetryAllowed: classSummary.autoRetryAllowed && !budgetExhausted && capacity === null,
     safetyBoundary: classSummary.safetyBoundary,
   };
 }

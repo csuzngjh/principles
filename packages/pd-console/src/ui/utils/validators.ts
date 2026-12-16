@@ -113,6 +113,7 @@ export type {
   FailedHumanReviewProjection,
   FailedIdentityPreflightProjection,
   FailedTaskDiagnostics,
+  FailedOutputFailureProjection,
   FailedTaskDetailData,
   RecoveryResultData,
 } from './validators/governance-queue.js';

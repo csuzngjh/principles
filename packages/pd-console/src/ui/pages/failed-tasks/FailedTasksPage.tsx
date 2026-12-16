@@ -1273,6 +1273,48 @@ function FailureSummaryPanel({ data, t }: { data: FailedTaskDetailData; t: (key:
           {summary.concreteReason ?? "—"}
         </span>
 
+        {summary.capacity && (
+          <>
+            <span className="text-ink-4 uppercase tracking-[0.08em] self-center">{t("pages.failedTasks.failureCapacity.label")}</span>
+            <span className="text-amber" data-testid="failure-capacity-kind">
+              {summary.capacity.kind === "prompt_too_large"
+                ? t("pages.failedTasks.failureCapacity.promptTooLarge")
+                : t("pages.failedTasks.failureCapacity.contextOverflow")}
+            </span>
+            {summary.capacity.kind === "prompt_too_large" ? (
+              <>
+                <span className="text-ink-4 uppercase tracking-[0.08em] self-center">{t("pages.failedTasks.failureCapacity.actualChars")}</span>
+                <span className="font-mono text-ink-2" data-testid="failure-capacity-actual">
+                  {summary.capacity.actualChars === null
+                    ? t("pages.failedTasks.failureCapacity.unavailable")
+                    : `${summary.capacity.actualChars} ${t("pages.failedTasks.failureCapacity.unitChars")}`}
+                </span>
+                <span className="text-ink-4 uppercase tracking-[0.08em] self-center">{t("pages.failedTasks.failureCapacity.limitChars")}</span>
+                <span className="font-mono text-ink-2" data-testid="failure-capacity-limit">
+                  {summary.capacity.limitChars === null
+                    ? t("pages.failedTasks.failureCapacity.unavailable")
+                    : `${summary.capacity.limitChars} ${t("pages.failedTasks.failureCapacity.unitChars")}`}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="text-ink-4 uppercase tracking-[0.08em] self-center">{t("pages.failedTasks.failureCapacity.estimatedTokens")}</span>
+                <span className="font-mono text-ink-2" data-testid="failure-capacity-estimated">
+                  {summary.capacity.estimatedInputTokens === null
+                    ? t("pages.failedTasks.failureCapacity.unavailable")
+                    : `${summary.capacity.estimatedInputTokens} ${t("pages.failedTasks.failureCapacity.unitTokens")}`}
+                </span>
+                <span className="text-ink-4 uppercase tracking-[0.08em] self-center">{t("pages.failedTasks.failureCapacity.budgetTokens")}</span>
+                <span className="font-mono text-ink-2" data-testid="failure-capacity-budget">
+                  {summary.capacity.budgetTokens === null
+                    ? t("pages.failedTasks.failureCapacity.unavailable")
+                    : `${summary.capacity.budgetTokens} ${t("pages.failedTasks.failureCapacity.unitTokens")}`}
+                </span>
+              </>
+            )}
+          </>
+        )}
+
         {summary.missingFields.length > 0 && (
           <>
             <span className="text-ink-4 uppercase tracking-[0.08em] self-center">{t("pages.failedTasks.failureMissingFields")}</span>
@@ -1293,7 +1335,9 @@ function FailureSummaryPanel({ data, t }: { data: FailedTaskDetailData; t: (key:
         </span>
 
         <span className="text-ink-4 uppercase tracking-[0.08em] self-center">{t("pages.failedTasks.failureSafetyBoundary")}</span>
-        <span className="text-ink-3 break-words" data-testid="failure-safety-boundary">{summary.safetyBoundary}</span>
+        <span className="text-ink-3 break-words" data-testid="failure-safety-boundary">
+          {summary.capacity ? t("pages.failedTasks.failureCapacity.boundary") : summary.safetyBoundary}
+        </span>
 
         {summary.evidenceSummary.length > 0 && (
           <>

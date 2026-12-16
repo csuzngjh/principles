@@ -310,3 +310,158 @@ describe('deriveFailureSummary (P1-4 structured Owner diagnosis)', () => {
     expect(summary.safetyBoundary).toContain('重试上限');
   });
 });
+
+describe('deriveFailureSummary capacity failures (pipeline-prompt-capacity 6.1-6.4)', () => {
+  function capacityDetail(outputFailure: Partial<NonNullable<FailedTaskDetailData['diagnostics']>['outputFailure'] & object>, overrides: Partial<FailedTaskDetailData> = {}): FailedTaskDetailData {
+    return detail({
+      taskKind: 'evaluator',
+      // A permanent failure after one attempt: no terminal_failure record.
+      attemptCount: 1,
+      maxAttempts: 3,
+      lastError: '[input_invalid] capacity',
+      runs: [run({ errorCategory: 'input_invalid', reason: '[input_invalid] capacity' })],
+      diagnostics: {
+        terminalReason: null,
+        terminalErrorCategory: null,
+        validatorErrors: [],
+        failedStage: null,
+        humanReview: null,
+        identityPreflight: null,
+        evidenceSummary: [],
+        outputFailure: {
+          finalFailureReason: null,
+          actualChars: null,
+          limitChars: null,
+          capSource: null,
+          estimatedInputTokens: null,
+          budgetTokens: null,
+          ...outputFailure,
+        },
+      },
+      ...overrides,
+    });
+  }
+
+  it('prompt_too_large: product_defect, stage, actualChars, limitChars, system_fix_in_progress', () => {
+    const summary = deriveFailureSummary(capacityDetail({
+      finalFailureReason: 'prompt_too_large', actualChars: 251_234, limitChars: 200_000, capSource: 'runaway_ceiling',
+    }));
+    expect(summary.problemClass).toBe('product_defect');
+    expect(summary.stage).toBe('evaluator');
+    expect(summary.nextActionCode).toBe('system_fix_in_progress');
+    expect(summary.capacity).toEqual({ kind: 'prompt_too_large', actualChars: 251_234, limitChars: 200_000 });
+    expect(summary.autoRetryAllowed).toBe(false);
+    expect(summary.reasonCode).toBe('prompt_too_large');
+  });
+
+  it('context_overflow: product_defect, stage, estimatedInputTokens, budgetTokens, system_fix_in_progress', () => {
+    const summary = deriveFailureSummary(capacityDetail({
+      finalFailureReason: 'context_overflow', estimatedInputTokens: 910_000, budgetTokens: 885_254,
+    }));
+    expect(summary.problemClass).toBe('product_defect');
+    expect(summary.nextActionCode).toBe('system_fix_in_progress');
+    expect(summary.capacity).toEqual({ kind: 'context_overflow', estimatedInputTokens: 910_000, budgetTokens: 885_254 });
+    expect(summary.autoRetryAllowed).toBe(false);
+  });
+
+  it('keeps product_defect and system_fix_in_progress even when the attempt budget is spent', () => {
+    const summary = deriveFailureSummary(capacityDetail(
+      { finalFailureReason: 'prompt_too_large', actualChars: 300_000, limitChars: 200_000 },
+      { attemptCount: 3, maxAttempts: 3 },
+    ));
+    expect(summary.problemClass).toBe('product_defect');
+    expect(summary.nextActionCode).toBe('system_fix_in_progress');
+  });
+
+  it.each([
+    ['actualChars', { finalFailureReason: 'prompt_too_large', limitChars: 200_000, actualChars: null }],
+    ['limitChars', { finalFailureReason: 'prompt_too_large', actualChars: 250_000, limitChars: null }],
+  ] as const)('prompt_too_large with missing %s shows it as unavailable (null) and never infers it', (field, facts) => {
+    const summary = deriveFailureSummary(capacityDetail({ ...facts, estimatedInputTokens: 123_456, budgetTokens: 99_999 }));
+    expect(summary.capacity).toMatchObject({ kind: 'prompt_too_large', [field]: null });
+    // No other field may be borrowed to fill the gap.
+    expect(JSON.stringify(summary.capacity)).not.toContain('123456');
+    expect(JSON.stringify(summary.capacity)).not.toContain('99999');
+  });
+
+  it.each([
+    ['estimatedInputTokens', { finalFailureReason: 'context_overflow', budgetTokens: 885_254, estimatedInputTokens: null }],
+    ['budgetTokens', { finalFailureReason: 'context_overflow', estimatedInputTokens: 910_000, budgetTokens: null }],
+  ] as const)('context_overflow with missing %s shows it as unavailable (null) and never infers it', (field, facts) => {
+    const summary = deriveFailureSummary(capacityDetail({ ...facts, actualChars: 777_777, limitChars: 200_000 }));
+    expect(summary.capacity).toMatchObject({ kind: 'context_overflow', [field]: null });
+    expect(JSON.stringify(summary.capacity)).not.toContain('777777');
+  });
+
+  it('shows every size as unavailable when none is present', () => {
+    expect(deriveFailureSummary(capacityDetail({ finalFailureReason: 'prompt_too_large' })).capacity)
+      .toEqual({ kind: 'prompt_too_large', actualChars: null, limitChars: null });
+    expect(deriveFailureSummary(capacityDetail({ finalFailureReason: 'context_overflow' })).capacity)
+      .toEqual({ kind: 'context_overflow', estimatedInputTokens: null, budgetTokens: null });
+  });
+
+  it('has no capacity block for other or absent failure reasons', () => {
+    expect(deriveFailureSummary(capacityDetail({ finalFailureReason: 'schema_invalid', actualChars: 5 })).capacity).toBeNull();
+    expect(deriveFailureSummary(capacityDetail({})).capacity).toBeNull();
+    expect(deriveFailureSummary(detail()).capacity).toBeNull();
+  });
+});
+
+describe('deriveFailureSummary capacity: facts only from the payload (pipeline-prompt-capacity 6.3/6.4 cross product)', () => {
+  const reasons = [
+    { reason: 'prompt_too_large', fields: ['actualChars', 'limitChars'] },
+    { reason: 'context_overflow', fields: ['estimatedInputTokens', 'budgetTokens'] },
+  ] as const;
+  const present: Record<string, number> = { actualChars: 11_111, limitChars: 22_222, estimatedInputTokens: 33_333, budgetTokens: 44_444 };
+
+  function build(reason: string, facts: Record<string, number | null>, extra: Partial<FailedTaskDetailData> = {}): FailedTaskDetailData {
+    return detail({
+      taskKind: 'evaluator',
+      attemptCount: 2,
+      maxAttempts: 7,
+      diagnostics: {
+        terminalReason: null, terminalErrorCategory: null, validatorErrors: [], failedStage: null,
+        humanReview: null, identityPreflight: null, evidenceSummary: [],
+        outputFailure: {
+          finalFailureReason: reason, actualChars: null, limitChars: null, capSource: null,
+          estimatedInputTokens: null, budgetTokens: null, ...facts,
+        },
+      },
+      ...extra,
+    });
+  }
+
+  for (const { reason, fields } of reasons) {
+    it(`${reason}: every combination of present/missing size fields keeps present values and nulls the rest`, () => {
+      for (const keepFirst of [true, false]) {
+        for (const keepSecond of [true, false]) {
+          const facts: Record<string, number | null> = {
+            [fields[0]]: keepFirst ? present[fields[0]] : null,
+            [fields[1]]: keepSecond ? present[fields[1]] : null,
+          };
+          // Distractors: every other size in the payload is set, and so are attempt counters.
+          for (const other of Object.keys(present)) if (!fields.includes(other as never)) facts[other] = present[other];
+          const capacity = deriveFailureSummary(build(reason, facts)).capacity as unknown as Record<string, unknown>;
+          expect(capacity[fields[0]]).toBe(keepFirst ? present[fields[0]] : null);
+          expect(capacity[fields[1]]).toBe(keepSecond ? present[fields[1]] : null);
+          // Exactly kind + the two own fields: nothing from the other reason leaks in.
+          expect(Object.keys(capacity).sort()).toEqual(['kind', ...fields].sort());
+          // Attempt counters (2 / 7) are never used as a size.
+          expect(Object.values(capacity)).not.toContain(2);
+          expect(Object.values(capacity)).not.toContain(7);
+        }
+      }
+    });
+  }
+
+  it('a missing failure stage in the payload (failedStage null) still reports the task kind as stage', () => {
+    const summary = deriveFailureSummary(build('prompt_too_large', { actualChars: 1, limitChars: 2 }));
+    expect(summary.stage).toBe('evaluator');
+    expect(summary.capacity).toEqual({ kind: 'prompt_too_large', actualChars: 1, limitChars: 2 });
+  });
+
+  it('absent diagnostics yields no capacity block and no fabricated sizes', () => {
+    const summary = deriveFailureSummary(detail({ diagnostics: undefined }));
+    expect(summary.capacity).toBeNull();
+  });
+});

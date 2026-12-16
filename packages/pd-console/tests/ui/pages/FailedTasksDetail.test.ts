@@ -322,3 +322,92 @@ describe('FailedTasksPage detail wiring (PRI-747 F22)', () => {
     }
   });
 });
+
+describe('capacity failure diagnostics (pipeline-prompt-capacity 6.3)', () => {
+  const diagnosticsBase = {
+    terminalReason: null,
+    terminalErrorCategory: null,
+    validatorErrors: [],
+    failedStage: null,
+    humanReview: null,
+    identityPreflight: null,
+    evidenceSummary: [],
+  };
+  const outputFailure = {
+    finalFailureReason: 'prompt_too_large',
+    actualChars: 251_234,
+    limitChars: 200_000,
+    capSource: 'runaway_ceiling',
+    estimatedInputTokens: null,
+    budgetTokens: null,
+  };
+
+  function withDiagnostics(diagnostics: Record<string, unknown>): Record<string, unknown> {
+    return { ...serverDetailPayload(), diagnostics };
+  }
+
+  it('passes the capacity fields through the validator unchanged', () => {
+    const validated = validateFailedTaskDetail(withDiagnostics({ ...diagnosticsBase, outputFailure }));
+    expect(validated?.diagnostics?.outputFailure).toEqual(outputFailure);
+  });
+
+  it('treats an absent outputFailure as null without dropping the rest of the diagnostics', () => {
+    const validated = validateFailedTaskDetail(withDiagnostics({ ...diagnosticsBase, validatorErrors: ['bad field'] }));
+    expect(validated?.diagnostics?.outputFailure).toBeNull();
+    expect(validated?.diagnostics?.validatorErrors).toEqual(['bad field']);
+  });
+
+  it.each([
+    ['string size', { ...outputFailure, actualChars: '251234' }],
+    ['non-finite size', { ...outputFailure, limitChars: Number.POSITIVE_INFINITY }],
+    ['object reason', { ...outputFailure, finalFailureReason: { x: 1 } }],
+    ['numeric capSource', { ...outputFailure, capSource: 7 }],
+  ])('rejects a malformed outputFailure (%s) instead of inventing values, keeping other diagnostics', (_name, bad) => {
+    const validated = validateFailedTaskDetail(withDiagnostics({ ...diagnosticsBase, validatorErrors: ['kept'], outputFailure: bad }));
+    expect(validated?.diagnostics?.outputFailure).toBeNull();
+    expect(validated?.diagnostics?.validatorErrors).toEqual(['kept']);
+  });
+
+  it('wires the capacity rows through t() with zh + en parity and theme tokens only (EP-11, EP-13)', () => {
+    expect(pageSource).toContain('summary.capacity');
+    const enCap = getNestedRecord(enJson, ['pages', 'failedTasks', 'failureCapacity']);
+    const zhCap = getNestedRecord(zhJson, ['pages', 'failedTasks', 'failureCapacity']);
+    expect(Object.keys(zhCap).sort()).toEqual(Object.keys(enCap).sort());
+    for (const key of Object.keys(enCap)) {
+      expect(pageSource).toContain(`pages.failedTasks.failureCapacity.${key}`);
+      expect(String(zhCap[key]).length).toBeGreaterThan(0);
+      expect(String(enCap[key]).length).toBeGreaterThan(0);
+    }
+    const capacityBlock = pageSource.slice(pageSource.indexOf('summary.capacity'));
+    expect(capacityBlock.slice(0, 3000)).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  });
+});
+
+describe('capacity rows render an unavailable marker, never a derived value (pipeline-prompt-capacity 6.4)', () => {
+  const cap = (obj: Record<string, unknown>, key: string): string => String(obj[key]);
+  const enCap = getNestedRecord(enJson, ['pages', 'failedTasks', 'failureCapacity']);
+  const zhCap = getNestedRecord(zhJson, ['pages', 'failedTasks', 'failureCapacity']);
+
+  it('has a distinct, non-empty unavailable marker in both locales', () => {
+    expect(cap(enCap, 'unavailable').length).toBeGreaterThan(0);
+    expect(cap(zhCap, 'unavailable').length).toBeGreaterThan(0);
+    expect(cap(zhCap, 'unavailable')).not.toBe(cap(enCap, 'unavailable'));
+    // The marker must not look like a size: no digits, no unit.
+    expect(cap(enCap, 'unavailable')).not.toMatch(/\d/);
+    expect(cap(zhCap, 'unavailable')).not.toMatch(/\d/);
+  });
+
+  it.each([
+    ['failure-capacity-actual', 'actualChars'],
+    ['failure-capacity-limit', 'limitChars'],
+    ['failure-capacity-estimated', 'estimatedInputTokens'],
+    ['failure-capacity-budget', 'budgetTokens'],
+  ])('%s shows the unavailable marker when %s is null and the raw value otherwise', (testId, field) => {
+    const start = pageSource.indexOf(`data-testid="${testId}"`);
+    expect(start).toBeGreaterThan(-1);
+    const cell = pageSource.slice(start, start + 400);
+    expect(cell).toContain(`summary.capacity.${field} === null`);
+    expect(cell).toContain('pages.failedTasks.failureCapacity.unavailable');
+    expect(cell).toContain(`summary.capacity.${field}} `);
+  });
+});

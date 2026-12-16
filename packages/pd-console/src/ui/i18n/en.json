@@ -3496,6 +3496,19 @@
       "failureAutoRetry": "Auto retry allowed",
       "failureSafetyBoundary": "Retry / manual handling boundary",
       "failureEvidence": "Raw evidence summary",
+      "failureCapacity": {
+        "label": "Capacity problem",
+        "promptTooLarge": "Prompt too large",
+        "contextOverflow": "Exceeds the model's capacity",
+        "actualChars": "Actual size",
+        "limitChars": "Size limit",
+        "estimatedTokens": "Estimated input",
+        "budgetTokens": "Available budget",
+        "unitChars": "characters",
+        "unitTokens": "tokens",
+        "unavailable": "Not recorded",
+        "boundary": "This failure is not retried automatically, and retrying it unchanged will not work. Resume the task after the system is fixed."
+      },
       "failureNextActionLabel": "Next step",
       "failureNextAction": {
         "retry_budget_available": "Review each attempt's reason below; if the same error repeats, fix the root cause or choose Resume Evolution.",
