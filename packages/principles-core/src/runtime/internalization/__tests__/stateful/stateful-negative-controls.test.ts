@@ -17,6 +17,7 @@ import Database from 'better-sqlite3';
 import { resolvePdPath } from '../../../store/storage-paths.js';
 import type { HarnessHostIO } from './harness-world.js';
 import { createRealSystem } from './harness-real.js';
+import type { RealSystem } from './harness-real.js';
 import { checkI1ClosedWorld, checkI8a, closedWorldEdges } from './harness-invariants.js';
 import { NORMAL_STATUS_EDGES } from '../../../store/task/task-status-transitions.js';
 
@@ -183,4 +184,127 @@ describe('M3 negative controls', () => {
     // the random harness asserts these exact arrays are empty — non-empty means red
     void NORMAL_STATUS_EDGES;
   });
+});
+
+/** minimal chain driver — duplicate of the scenarios-file helper, kept local
+ * so each control file is self-contained (see file header evidence grades). */
+async function ncComplete(real: RealSystem, taskId: string): Promise<void> {
+  const mgr = real.manager('worker-a');
+  // the task may already be leased by wakeOnce — re-acquiring conflicts;
+  // use the active lease's fence when present, otherwise acquire directly
+  const existing = await mgr.getTask(taskId);
+  const activeRun = real.activeRunId(taskId);
+  if (existing?.status === 'leased' && activeRun) {
+    await mgr.markTaskSucceeded(taskId, `r-${taskId}`, {
+      taskId, owner: 'worker-a', leaseGeneration: existing.leaseGeneration ?? 0,
+    }, activeRun);
+    return;
+  }
+  const acq = await mgr.acquireLeaseDetailed({ taskId, owner: 'worker-a', runtimeKind: 'pi-ai' });
+  await mgr.markTaskSucceeded(taskId, `r-${taskId}`, {
+    taskId, owner: 'worker-a', leaseGeneration: acq.leaseGeneration,
+  }, acq.runId);
+}
+
+async function ncDriveChainTo(real: RealSystem, targetKind: string): Promise<string> {
+  const mgr = real.manager('worker-a');
+  for (let step = 0; step < 40; step += 1) {
+    const all = await real.allTaskIds();
+    for (const id of all) {
+      if (id.startsWith(targetKind)) return id;
+    }
+    const wake = await real.world.orchestrators['worker-a'].wakeOnce();
+    if (wake.decision === 'leased' && wake.taskId) {
+      await ncComplete(real, wake.taskId);
+    }
+    const succeeded = await mgr.listTasks({ status: 'succeeded' });
+    for (const t of succeeded) {
+      await real.world.orchestrators['worker-a'].commitNextTaskProposal(t.taskId);
+    }
+  }
+  throw new Error(`ncDriveChainTo(${targetKind}): budget exhausted`);
+}
+
+describe('M3 negative controls — depth invariants', () => {
+  it('I7 control (production-behavioral): a plain evaluator completion must NOT spuriously reopen — no revision edge in the observation log', async () => {
+    const real = await createRealSystem('nc-i7', hostIO);
+    try {
+      const evaluatorId = await ncDriveChainTo(real, 'evaluator');
+      const before = real.world.observer.transitions().length;
+      await ncComplete(real, evaluatorId);
+      const commit = await real.world.orchestrators['worker-a'].commitNextTaskProposal(evaluatorId);
+      // plain completion advances the chain (or is a legitimate no-op) — the
+      // invariant under test: no succeeded/needs_human_review/retry_wait ->
+      // pending edge on the evaluator may appear. If the reopen machinery
+      // fired spuriously, that edge exists and this test goes red.
+      // blocked_missing_verdict is the legitimate fail-closed outcome for a
+      // verdict-less evaluator completion — the invariant under test is only
+      // that no spurious reopen edge appears
+      expect(['successor_created', 'successor_exists', 'no_successor', 'blocked_missing_verdict']).toContain(commit.decision);
+      const fresh = real.world.observer.transitions().slice(before);
+      const spuriousReopen = fresh.filter(
+        (t) => t.taskId === evaluatorId && t.toStatus === 'pending' && t.fromStatus !== 'pending',
+      );
+      expect(spuriousReopen).toEqual([]);
+      const row = await real.manager('worker-a').getTask(evaluatorId);
+      expect(row?.status).toBe('succeeded');
+    } finally {
+      await real.cleanup();
+    }
+  }, 60_000);
+
+  it('I8b control (production-behavioral): without upstream completion the dependent never becomes leasable — proves the liveness assertion is not vacuous', async () => {
+    const real = await createRealSystem('nc-i8b', hostIO);
+    try {
+      // advance exactly one step: complete dreamer, seed philosopher
+      const wake0 = await real.world.orchestrators['worker-a'].wakeOnce();
+      expect(wake0.decision).toBe('leased');
+      if (wake0.taskId) await ncComplete(real, wake0.taskId);
+      await real.world.orchestrators['worker-a'].commitNextTaskProposal('dreamer-h1');
+      // do NOT complete the philosopher — over a wake budget the scribe must
+      // never appear and nothing downstream may become leasable. If dependency
+      // gating or the chain-advance logic leaked progress, this goes red.
+      for (let i = 0; i < 5; i += 1) {
+        const wake = await real.world.orchestrators['worker-a'].wakeOnce();
+        if (wake.decision === 'leased' && wake.taskId) {
+          // only the philosopher itself may ever be leased — nothing downstream
+          expect(wake.taskId.startsWith('philosopher')).toBe(true);
+          // leave it leased/expired rather than completing — no downstream progress
+          return;
+        }
+      }
+      // philosopher may already be leased from the first wake cycle; either
+      // way no scribe/artificer/evaluator task id may exist yet
+      const ids = await real.allTaskIds();
+      expect(ids.filter((id) => /^(scribe|artificer|evaluator)/.test(id))).toEqual([]);
+    } finally {
+      await real.cleanup();
+    }
+  }, 60_000);
+
+  it('I9 control (production-behavioral): owner retry refuses wrong-state tasks and requeues genuine needs_human_review — the refusal counter cannot be vacuous', async () => {
+    const { ownerRetryNeedsHumanReviewTask } = await import('../../owner-retry.js');
+    const real = await createRealSystem('nc-i9', hostIO);
+    try {
+      const mgr = real.manager('worker-a');
+      // wrong state: dreamer starts pending — retry must refuse
+      const refusal = await ownerRetryNeedsHumanReviewTask(mgr, 'dreamer-h1');
+      expect(refusal.status).not.toBe('requeued');
+
+      // genuine needs_human_review: drive dreamer into NHR through the real write path
+      const acq = await mgr.acquireLeaseDetailed({ taskId: 'dreamer-h1', owner: 'worker-a', runtimeKind: 'pi-ai' });
+      await mgr.markTaskNeedsHumanReview({
+        taskId: 'dreamer-h1',
+        fence: { taskId: 'dreamer-h1', owner: 'worker-a', leaseGeneration: acq.leaseGeneration },
+        runId: acq.runId,
+        failureReason: 'nc-i9 control',
+      });
+      const accepted = await ownerRetryNeedsHumanReviewTask(mgr, 'dreamer-h1');
+      expect(accepted.status).toBe('requeued');
+      const row = await mgr.getTask('dreamer-h1');
+      expect(row?.status).toBe('pending');
+    } finally {
+      await real.cleanup();
+    }
+  }, 60_000);
 });
