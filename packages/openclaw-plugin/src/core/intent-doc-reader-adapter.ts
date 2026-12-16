@@ -7,7 +7,7 @@
  *
  * This adapter only MAPS types — it adds no new I/O, no new flag checks,
  * and no new telemetry. The underlying `safeReadIntentDoc()` already
- * performs the flag-first check (SPEC §12), TTL+mtime cache, and size cap.
+ * performs the flag-first check (SPEC §12), identity-aware cache, and size cap.
  *
  * ERR checklist:
  *   EP-01 / ERR-001: never `as` — field-by-field mapping with typeof checks
@@ -18,12 +18,7 @@
  * It will be added to KNOWN_PLUGIN_CORE_FILES in architecture-regression.test.ts.
  */
 
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { safeReadIntentDoc } from './intent-doc-reader.js';
-import {
-  getIntentFilename,
-} from '@principles/core/runtime';
 import type {
   IntentDocReader,
   IntentDocReadResult,
@@ -31,29 +26,14 @@ import type {
   IntentLang,
 } from '@principles/core/runtime';
 
-const INTENT_DIR = '.principles';
-
-/**
- * Detect which language's INTENT file exists on disk.
- * Priority: zh-CN first, then en. Defaults to zh-CN if neither exists.
- *
- * This lets hooks avoid hardcoding a single language — the Owner may have
- * created either INTENT.zh-CN.md or INTENT.en.md.
- */
-export function resolveIntentLang(workspaceDir: string): IntentLang {
-  const zhPath = path.join(workspaceDir, INTENT_DIR, getIntentFilename('zh-CN'));
-  if (fs.existsSync(zhPath)) return 'zh-CN';
-  const enPath = path.join(workspaceDir, INTENT_DIR, getIntentFilename('en'));
-  if (fs.existsSync(enPath)) return 'en';
-  return 'zh-CN';
-}
+export { resolveHostIntentLang as resolveIntentLang } from '@principles/host-runtime';
 
 /**
  * Create an IntentDocReader bound to a specific workspace and language.
  *
  * The returned reader is stateless beyond the (workspace, lang) binding — each
  * `readIntentDoc()` call delegates to `safeReadIntentDoc()`, which owns
- * the TTL+mtime cache keyed by `${workspaceDir}:${lang}`.
+ * the identity-aware cache keyed by `${workspaceDir}:${lang}`.
  */
 export function createIntentDocReader(workspaceDir: string, lang: IntentLang): IntentDocReader {
   return {
