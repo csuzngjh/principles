@@ -14,6 +14,7 @@
  */
 
 import type { PDTaskStatus, TaskRecord } from '../task-status.js';
+import { NORMAL_STATUS_EDGES } from '../store/task/task-status-transitions.js';
 import type { PITaskRecord, PIArtifact } from './peer-runner-contracts.js';
 
 // ── Lease Acquisition Guards ─────────────────────────────────────────────────
@@ -89,48 +90,38 @@ export function areDependenciesMet(
 // ── Status Transition Guards ─────────────────────────────────────────────────
 
 /**
- * Returns true if a PDTaskStatus transition is valid per ADR-0003 Section 3.8
- * (+ revision/review 扩展, MVP_CORE_LOOP_CONTRACT INV-02/03/07)。
+ * Returns true if a PDTaskStatus transition is a NORMAL forward edge — one any
+ * writer may perform through generic task-store patches (OD-3, SPEC-002 §4.3).
  *
- * Valid transitions:
- *   pending     → leased
- *   leased      → succeeded
- *   leased      → retry_wait
- *   leased      → failed
- *   leased      → pending   (lease release / force-expire — e.g. LeaseManager.releaseLease)
- *   leased      → needs_human_review  (repair/revision budget exhausted — runner fail-loud)
- *   retry_wait  → pending   (recovery sweep resets)
- *   succeeded   → pending   (revision reopen ONLY: orchestrator.reopenTaskForRevision
- *                            — evaluator repair rounds, rollout revision routing,
- *                            upstream revision cascade. Not a general-purpose edge.)
- *   needs_human_review → pending (owner-initiated retry: pd runtime internalization
- *                            retry — INV-03 出边)
+ * The table delegates to `NORMAL_STATUS_EDGES` in
+ * `store/task/task-status-transitions.ts` — documentation and enforcement
+ * share one source. The M0 census (PR #3083) corrected the pre-enforcement
+ * table this function used to hard-code:
  *
- * Terminal states (failed) cannot transition to any other state.
+ *   ADDED   retry_wait  → leased    acquireLease re-leases directly after
+ *                                   backoff; the old table missed this NORMAL
+ *                                   edge entirely (its own comment admitted
+ *                                   "recovery sweep resets" to pending, which
+ *                                   the sweep never does)
+ *   REMOVED retry_wait  → pending   never a normal edge — only the pain
+ *                                   re-trigger performs it (exceptional,
+ *                                   `pain_retrigger` authority)
+ *   REMOVED succeeded   → pending   exceptional — `revision_reopen` /
+ *                                   `diagnostician_pipeline` /
+ *                                   `diagnostician_family_reopen` authorities
+ *   REMOVED needs_human_review → pending  exceptional — `owner_retry` /
+ *                                   `revision_reopen` /
+ *                                   `diagnostician_family_reopen` authorities
+ *   REMOVED the "failed is terminal" absolutism — `failed_task_recovery`,
+ *                                   `pain_retrigger` and `diagnostician_pipeline`
+ *                                   own sanctioned failed → pending edges
+ *
+ * Exceptional backward/parking edges are not "invalid" — they require their
+ * sanctioned authority at the store. This predicate answers the narrower
+ * question: may ANY writer perform this edge without declaring authority?
  */
 export function canTransitionTo(currentStatus: PDTaskStatus, newStatus: PDTaskStatus): boolean {
-  switch (currentStatus) {
-    case 'pending':
-      return newStatus === 'leased';
-    case 'leased':
-      return (
-        newStatus === 'succeeded' ||
-        newStatus === 'retry_wait' ||
-        newStatus === 'failed' ||
-        newStatus === 'pending' ||
-        newStatus === 'needs_human_review'
-      );
-    case 'retry_wait':
-      return newStatus === 'pending';
-    case 'succeeded':
-      return newStatus === 'pending';
-    case 'needs_human_review':
-      return newStatus === 'pending';
-    case 'failed':
-      return false;
-    default:
-      return false;
-  }
+  return (NORMAL_STATUS_EDGES[currentStatus] ?? []).includes(newStatus);
 }
 
 // ── Immutability Guards ─────────────────────────────────────────────────────

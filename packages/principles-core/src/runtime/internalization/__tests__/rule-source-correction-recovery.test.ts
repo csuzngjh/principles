@@ -69,6 +69,19 @@ function scribeArtifactJson(taskId: string, textualBasis: string): string {
   });
 }
 
+/**
+ * SPEC-002: this matrix arranges task states (terminal/backoff/parked) that
+ * production only reaches through the lease lifecycle — a direct write of
+ * those states from a pipeline-created pending row is an impossible edge.
+ * State arrangement is explicit fixture SQL; metadata writes keep going
+ * through the store (the guard does not constrain them).
+ */
+function forceStatusForFixture(handle: RuntimeStateHandle, taskId: string, patch: { readonly status: string; readonly resultRef?: string }): void {
+  handle.stateManager.connection.getDb()
+    .prepare('UPDATE tasks SET status = ?, result_ref = COALESCE(?, result_ref) WHERE task_id = ?')
+    .run(patch.status, patch.resultRef ?? null, taskId);
+}
+
 describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through the formal entry (real SQLite)', () => {
   let workspaceDir: string;
   let handle: RuntimeStateHandle;
@@ -230,7 +243,7 @@ describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through t
 
   /** Simulate the reopened scribe actually succeeding in the new epoch (R03 is the deterministic chain; the real model run is R04). */
   async function simulateScribeEpochSuccess(): Promise<void> {
-    await handle.stateManager.updateTask(SCRIBE_TASK_ID, { status: 'succeeded', resultRef: 'scribe://run-5' });
+    forceStatusForFixture(handle, SCRIBE_TASK_ID, { status: 'succeeded', resultRef: 'scribe://run-5' });
     await handle.stateManager.piArtifactStore.upsertArtifact({
       artifactId: `pi-art-${SCRIBE_TASK_ID}-run-5`, artifactKind: 'principle', sourceTaskId: SCRIBE_TASK_ID,
       lineageArtifactIds: [], validationStatus: 'pending',
@@ -285,7 +298,7 @@ describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through t
     expect((await currentScribeArtifactJson())).toContain(OWNER_SENTENCE);
 
     // Artificer rerun succeeds → the EXISTING cascade reopens the evaluator (reused successor machinery).
-    await handle.stateManager.updateTask(ARTIFICER_TASK_ID, { status: 'succeeded', resultRef: 'artificer://run-2' });
+    forceStatusForFixture(handle, ARTIFICER_TASK_ID, { status: 'succeeded', resultRef: 'artificer://run-2' });
     const evalCommit = await orchestrator().commitNextTaskProposal(ARTIFICER_TASK_ID);
     expect(['successor_reopened', 'revision_reopened', 'source_correction_reopened']).toContain(evalCommit.decision);
     const evaluator = await handle.stateManager.getTask(EVALUATOR_TASK_ID);
@@ -312,7 +325,7 @@ describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through t
   it('one-consumption cap: same-cause replay after completion stays idempotent; a rebind attempt is refused as budget exhausted', async () => {
     // Simulate the new epoch having run and the task completed again (any terminal state).
     await authorize();
-    await handle.stateManager.updateTask(SCRIBE_TASK_ID, { status: 'succeeded' });
+    forceStatusForFixture(handle, SCRIBE_TASK_ID, { status: 'succeeded' });
     const sameCause = await authorize({ requestId: 'req-after-epoch' });
     expect(sameCause.status).toBe('revision_already_started'); // idempotent, never a second budget
     // A rebind (binding revision 2) computes a DIFFERENT cause — the candidate's
@@ -385,13 +398,13 @@ describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through t
     expect(mismatch.status).toBe('refused');
     if (mismatch.status === 'refused') expect(mismatch.reason).toBe('artificer_target_mismatch');
 
-    await handle.stateManager.updateTask(ARTIFICER_TASK_ID, { status: 'pending' });
+    forceStatusForFixture(handle, ARTIFICER_TASK_ID, { status: 'pending' });
     const notInReview = await authorize();
     expect(notInReview.status).toBe('refused');
     if (notInReview.status === 'refused') expect(notInReview.reason).toBe('artificer_not_in_review_pending');
 
     // Back to NHR but with a NON source-material stop reason (identity gate stop).
-    await handle.stateManager.updateTask(ARTIFICER_TASK_ID, { status: 'needs_human_review' });
+    forceStatusForFixture(handle, ARTIFICER_TASK_ID, { status: 'needs_human_review' });
     const artificer = requireTask(await handle.stateManager.getTask(ARTIFICER_TASK_ID));
     const meta = JSON.parse(artificer.diagnosticJson ?? '{}') as { pi_metadata: Record<string, unknown> };
     (meta.pi_metadata.humanReviewContext as Record<string, unknown>).reasonCode = 'identity_changed_during_generation';
@@ -404,7 +417,7 @@ describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through t
 
   it('scribe failure after authorization reopens NOTHING downstream (artificer stays NHR)', async () => {
     await authorize();
-    await handle.stateManager.updateTask(SCRIBE_TASK_ID, { status: 'failed' });
+    forceStatusForFixture(handle, SCRIBE_TASK_ID, { status: 'failed' });
     const commit = await orchestrator().commitNextTaskProposal(SCRIBE_TASK_ID);
     expect(commit.decision).toBe('source_not_succeeded');
     expect((await handle.stateManager.getTask(ARTIFICER_TASK_ID))?.status).toBe('needs_human_review');
@@ -412,7 +425,7 @@ describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through t
 
   it('scribe parking in needs_human_review after authorization also reopens nothing', async () => {
     await authorize();
-    await handle.stateManager.updateTask(SCRIBE_TASK_ID, { status: 'needs_human_review' });
+    forceStatusForFixture(handle, SCRIBE_TASK_ID, { status: 'needs_human_review' });
     const commit = await orchestrator().commitNextTaskProposal(SCRIBE_TASK_ID);
     expect(commit.decision).toBe('source_not_succeeded');
     expect((await handle.stateManager.getTask(ARTIFICER_TASK_ID))?.status).toBe('needs_human_review');
@@ -448,12 +461,14 @@ describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through t
     // Simulate a crash between the CAS reopen and the outcome write: reopen manually.
     const artificer = await handle.stateManager.getTask(ARTIFICER_TASK_ID);
     const artificerPi = hydratePITaskRecord(requireTask(artificer));
+    // SPEC-002: this arrangement simulates a crash-interrupted revision reopen —
+    // semantically it IS the revision_reopen edge, so it declares the authority.
     await handle.stateManager.updateTask(ARTIFICER_TASK_ID, {
       diagnosticJson: createPITaskDiagnosticJson(mergePITaskMetadata(requireTask(artificerPi), {
         revisionCount: (artificerPi?.revisionCount ?? 0) + 1, revisionCauseId: CAUSE_ID,
       })),
       status: 'pending', attemptCount: 0,
-    });
+    }, { transitionAuthority: 'revision_reopen' });
     const commit = await orchestrator().commitNextTaskProposal(SCRIBE_TASK_ID);
     expect(commit.decision).toBe('source_correction_reopen_noop');
     const scribePi = hydratePITaskRecord(requireTask(await handle.stateManager.getTask(SCRIBE_TASK_ID)));
@@ -473,16 +488,16 @@ describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through t
     const { sourceCorrectionReceipt: _a, sourceCorrectionCauseId: _b, ...plainMeta } = scribePi;
     await handle.stateManager.updateTask(SCRIBE_TASK_ID, {
       diagnosticJson: createPITaskDiagnosticJson(plainMeta),
-      status: 'needs_human_review',
     });
+    forceStatusForFixture(handle, SCRIBE_TASK_ID, { status: 'needs_human_review' });
     // artificer back to NHR (as it would be after another material stop)
     const artificer = await handle.stateManager.getTask(ARTIFICER_TASK_ID);
     const artificerPi = hydratePITaskRecord(requireTask(artificer));
     await handle.stateManager.updateTask(ARTIFICER_TASK_ID, {
       diagnosticJson: createPITaskDiagnosticJson(mergePITaskMetadata(requireTask(artificerPi), { revisionCauseId: undefined })),
-      status: 'needs_human_review',
     });
-    await handle.stateManager.updateTask(SCRIBE_TASK_ID, { status: 'succeeded' });
+    forceStatusForFixture(handle, ARTIFICER_TASK_ID, { status: 'needs_human_review' });
+    forceStatusForFixture(handle, SCRIBE_TASK_ID, { status: 'succeeded' });
     const generic = await orchestrator().commitNextTaskProposal(SCRIBE_TASK_ID);
     expect(['successor_reopened', 'revision_reopen_noop']).toContain(generic.decision);
   });
@@ -495,19 +510,20 @@ describe('SPEC-PRI-1047 R03 — one bounded source-correction recovery through t
     expect(first.decision).toBe('source_correction_reopened');
     // The reopened artificer runs to success; then the Owner performs ANOTHER
     // binding revision on the scribe (a different budget, a new epoch).
-    await handle.stateManager.updateTask(ARTIFICER_TASK_ID, { status: 'succeeded', resultRef: 'artificer://run-2' });
+    forceStatusForFixture(handle, ARTIFICER_TASK_ID, { status: 'succeeded', resultRef: 'artificer://run-2' });
     const scribeMid = hydratePITaskRecord(requireTask(await handle.stateManager.getTask(SCRIBE_TASK_ID)));
+    // SPEC-002: this arrangement IS a rule-binding revision reopen — declare the authority.
     await handle.stateManager.updateTask(SCRIBE_TASK_ID, {
       diagnosticJson: createPITaskDiagnosticJson(mergePITaskMetadata(requireTask(scribeMid), {
         revisionCount: (scribeMid?.revisionCount ?? 0) + 1,
         revisionCauseId: `rule-binding:${candidateId}:2`,
       })),
       status: 'pending', attemptCount: 0,
-    });
+    }, { transitionAuthority: 'revision_reopen' });
     // The later epoch completes — the OLD receipt must NOT hijack this
     // transition into source_correction_reopen_noop; the generic successor
     // flow (revision-wave cascade) owns it.
-    await handle.stateManager.updateTask(SCRIBE_TASK_ID, { status: 'succeeded', resultRef: 'scribe://run-6' });
+    forceStatusForFixture(handle, SCRIBE_TASK_ID, { status: 'succeeded', resultRef: 'scribe://run-6' });
     await handle.stateManager.piArtifactStore.upsertArtifact({
       artifactId: `pi-art-${SCRIBE_TASK_ID}-run-6`, artifactKind: 'principle', sourceTaskId: SCRIBE_TASK_ID,
       lineageArtifactIds: [], validationStatus: 'pending',

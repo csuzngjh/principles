@@ -151,7 +151,8 @@ describe('createEvaluatorRepairDeps', () => {
       inheritedInputArtifactRefs: [],
     };
     const repairTaskId = await deps.seedArtificerRepairTask(params);
-    await stateManager.updateTask(repairTaskId, { status: 'succeeded' });
+    // SPEC-002: terminal arrangement is impossible as a direct write — explicit fixture SQL.
+    stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = ?").run(repairTaskId);
     await expect(deps.seedArtificerRepairTask(params)).rejects.toThrow(/terminal status succeeded/);
   });
 
@@ -170,11 +171,13 @@ describe('createEvaluatorRepairDeps', () => {
       inheritedInputArtifactRefs: [],
     });
     const failedId = await deps.seedArtificerRepairTask(makeParams(1));
-    await stateManager.updateTask(failedId, { status: 'failed' });
+    // SPEC-002: terminal arrangement is impossible as a direct write — explicit fixture SQL.
+    stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'failed' WHERE task_id = ?").run(failedId);
     await expect(deps.seedArtificerRepairTask(makeParams(1))).rejects.toThrow(/terminal status failed/);
 
     const nhrId = await deps.seedArtificerRepairTask(makeParams(2));
-    await stateManager.updateTask(nhrId, { status: 'needs_human_review' });
+    // SPEC-002: terminal arrangement is impossible as a direct write — explicit fixture SQL.
+    stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'needs_human_review' WHERE task_id = ?").run(nhrId);
     await expect(deps.seedArtificerRepairTask(makeParams(2))).rejects.toThrow(/terminal status needs_human_review/);
   });
 });

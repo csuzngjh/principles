@@ -418,7 +418,9 @@ describe('PRI-1293 review fix — 修订重开复用历史终态后继, 不派�
     expect(sourcePi?.revisionCount).toBe(1);
 
     // 2) 模拟 artificer 重跑完成 (修订波上游重新 succeeded)。
-    await stateManager.updateTask(artificer, { status: 'succeeded', attemptCount: 1 });
+    // SPEC-002: completion only happens from a lease in production — the re-run
+    // end state is explicit fixture SQL, not a laundered impossible edge.
+    stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded', attempt_count = 1 WHERE task_id = ?").run(artificer);
 
     // 3) commit: 级联必须复用原 evaluator (真实 id), 而不是创建
     //    evaluator-cand-aaaa-prompt。
@@ -463,7 +465,7 @@ describe('PRI-1293 review fix — 级联重开拒绝透出真实血缘原因 (fi
       reason: 'owner_revise_once',
     });
     expect(reopenedSource.ok).toBe(true);
-    await stateManager.updateTask(artificer, { status: 'succeeded', attemptCount: 1 });
+    stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded', attempt_count = 1 WHERE task_id = ?").run(artificer);
 
     const result = await orchestrator.commitNextTaskProposal(artificer);
     expect(result.decision, JSON.stringify(result)).toBe('lineage_refused');
@@ -551,7 +553,7 @@ describe('PRI-1293 R3 — cascade reopen CAS 并发冲突的结构化透出 (rev
       reason: 'owner_revise_once',
     });
     expect(reopened.ok).toBe(true);
-    await stateManager.updateTask(artificer, { status: 'succeeded', attemptCount: 1 });
+    stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded', attempt_count = 1 WHERE task_id = ?").run(artificer);
     return { artificer, evaluator };
   }
 

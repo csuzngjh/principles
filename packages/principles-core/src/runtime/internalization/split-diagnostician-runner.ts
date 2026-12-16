@@ -560,7 +560,7 @@ export class SplitDiagnosticianRunner {
         // canTransitionTo guard does not model cache invalidation, and the
         // recovery sweep uses the same bypass). attemptCount is deliberately
         // preserved — the rerun consumes no fresh retry budget.
-        await this.stateManager.updateTask(stageCTaskId, { status: 'pending', lastError: null, resultRef: null });
+        await this.stateManager.updateTask(stageCTaskId, { status: 'pending', lastError: null, resultRef: null }, { transitionAuthority: 'diagnostician_pipeline' });
         resultC = await this.runStageWithRetry({
           taskId: stageCTaskId,
           runFn: (id, dl) => this.routerRunner.runWithDeadline(id, dl),
@@ -660,7 +660,7 @@ export class SplitDiagnosticianRunner {
   private async budgetExhaustedBeforeLeaseFailure(parentTaskId: string): Promise<RunnerResult> {
     const failureReason = `Parent execution budget (${this.executionTiming.parentBudgetMs}ms) exhausted before lease acquisition`;
     try {
-      await this.stateManager.updateTask(parentTaskId, { status: 'failed', lastError: 'timeout' });
+      await this.stateManager.updateTask(parentTaskId, { status: 'failed', lastError: 'timeout' }, { transitionAuthority: 'diagnostician_pipeline' });
     } catch (error) {
       const persistErrorMessage = error instanceof Error ? error.message : String(error);
       return {
@@ -738,7 +738,7 @@ export class SplitDiagnosticianRunner {
       await this.stateManager.updateTask(taskId, {
         status: 'pending',
         lastError: null,
-      });
+      }, { transitionAuthority: 'diagnostician_pipeline' });
     } else if (existing.status === 'failed') {
       if (!this.retryPolicy.shouldRetry(existing)) {
         // Task has exhausted its retry budget — do not re-pend
@@ -747,7 +747,7 @@ export class SplitDiagnosticianRunner {
       await this.stateManager.updateTask(taskId, {
         status: 'pending',
         lastError: null,
-      });
+      }, { transitionAuthority: 'diagnostician_pipeline' });
     }
   }
 

@@ -345,6 +345,7 @@ export async function reopenTaskForRevision(
       expectedLeaseOwner: rawTask2.leaseOwner ?? null,
       expectedLeaseExpiresAt: rawTask2.leaseExpiresAt ?? null,
       expectedLeaseGeneration: rawTask2.leaseGeneration ?? 0,
+      transitionAuthority: 'revision_reopen',
     },
   );
   if (casResult === null) {

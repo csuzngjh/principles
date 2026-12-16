@@ -76,7 +76,7 @@ export async function reviseRuleBindingOnce(args: {
     // CAS below pins the exact lease values this decision was based on.
     ...(task.leaseOwner || task.leaseExpiresAt ? { leaseOwner: null, leaseExpiresAt: null } : {}),
   }, { expectedStatus: task.status, expectedAttemptCount: task.attemptCount, expectedMaxAttempts: task.maxAttempts,
-    expectedLeaseOwner: task.leaseOwner ?? null, expectedLeaseExpiresAt: task.leaseExpiresAt ?? null });
+    expectedLeaseOwner: task.leaseOwner ?? null, expectedLeaseExpiresAt: task.leaseExpiresAt ?? null , transitionAuthority: 'revision_reopen' });
   if (!reopened) {
     const concurrent = await args.stateManager.getTask(task.taskId);
     if (concurrent && hydratePITaskRecord(concurrent)?.ruleBindingRevisionCauseId === cause) {

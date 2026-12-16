@@ -185,15 +185,17 @@ describe('canTransitionTo', () => {
     expect(canTransitionTo('leased', 'pending')).toBe(true);
   });
 
-  it('retry_wait → pending is valid (recovery sweep reset)', async () => {
+  it('retry_wait → leased is the normal post-backoff edge; retry_wait → pending is exceptional-only (SPEC-002 OD-3 census correction)', async () => {
     const { canTransitionTo } = await import('../internalization/internalization-task-guards.js');
-    expect(canTransitionTo('retry_wait', 'pending')).toBe(true);
+    expect(canTransitionTo('retry_wait', 'leased')).toBe(true);
+    expect(canTransitionTo('retry_wait', 'pending')).toBe(false);
   });
 
   it('succeeded → pending allowed ONLY as revision reopen; other transitions invalid (P0-D contract)', async () => {
     const { canTransitionTo } = await import('../internalization/internalization-task-guards.js');
-    // 契约变更 (2026-08-18, INV-02): succeeded→pending 是 revision reopen 出边
-    expect(canTransitionTo('succeeded', 'pending')).toBe(true);
+    // SPEC-002 OD-3: succeeded→pending remains possible ONLY through the
+    // revision_reopen authority — it is not a normal edge any writer may use.
+    expect(canTransitionTo('succeeded', 'pending')).toBe(false);
     expect(canTransitionTo('succeeded', 'leased')).toBe(false);
     expect(canTransitionTo('succeeded', 'retry_wait')).toBe(false);
     expect(canTransitionTo('succeeded', 'failed')).toBe(false);

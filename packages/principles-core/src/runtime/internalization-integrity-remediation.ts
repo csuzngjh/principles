@@ -6,6 +6,9 @@ import { extractPIMetadata } from './internalization-chain-integrity-read-model.
 import { createRemediationResult, remediationAction } from './remediation-contract.js';
 import type { RemediationAction, RemediationResult } from './remediation-contract.js';
 import { SqliteRunStore } from './store/run/sqlite-run-store.js';
+import { assertStatusTransitionLegal, legalTransitionSql } from './store/task/task-status-transitions.js';
+import { PDRuntimeError } from './error-categories.js';
+import type { PDTaskStatus } from './task-status.js';
 import { RunRecordSchema, RuntimeKindSchema } from './runtime-protocol.js';
 import type { RunRecord, RunExecutionStatus } from './runtime-protocol.js';
 import type { PDErrorCategory } from './error-categories.js';
@@ -805,11 +808,24 @@ export class InternalizationIntegrityRemediation {
     try {
       const tx = db.transaction(() => {
         // Reset task to pending (force-expire lease)
-        db.prepare(`
+        // SPEC-002 §4.3 (I1): legitimate only from `leased` — the legality
+        // predicate rides the UPDATE. Detection already filters non-leased
+        // tasks; a violation means the row moved underneath the scan and the
+        // throw degrades to `refuse_repair` (manual_intervention) upstream.
+        const legality = legalTransitionSql('pending');
+        const { changes: taskChanges } = db.prepare(`
           UPDATE tasks
           SET status = 'pending', lease_owner = NULL, lease_expires_at = NULL, updated_at = datetime('now')
           WHERE task_id = ?
-        `).run(taskId);
+          ${legality.sql}
+        `).run(taskId, ...legality.params);
+        if (taskChanges === 0) {
+          const current = db.prepare('SELECT status FROM tasks WHERE task_id = ?').get(taskId) as { status: PDTaskStatus } | undefined;
+          if (current !== undefined) {
+            assertStatusTransitionLegal(current.status, 'pending', { context: `forceExpireAndMarkRunFailed(${taskId})` });
+          }
+          throw new PDRuntimeError('storage_unavailable', `Task not found: ${taskId}`);
+        }
 
         // Mark the latest run as failed
         const latestRun = db.prepare(

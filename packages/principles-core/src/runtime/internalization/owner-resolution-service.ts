@@ -533,10 +533,14 @@ export async function applyOwnerResolution(
             expectedDiagnosticJson: raw.diagnosticJson ?? null,
             artifacts: evidencePreconditions,
             patch,
+            // SPEC-002 §4.3: verdict override is an Owner-decision-driven
+            // requeue of an NHR-parked task — the owner_retry edge class.
+            transitionAuthority: 'owner_retry',
           },
         )
       : await stateManager.updateTaskIfDiagnosticJsonUnchanged(
           taskId, raw.diagnosticJson ?? null, patch,
+          { transitionAuthority: 'owner_retry' },
         );
     if (!updated) continue;
     return resolvedOutcome(record, false, now);

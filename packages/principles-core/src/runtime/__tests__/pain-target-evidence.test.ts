@@ -940,7 +940,9 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
     const painId = 'mcp_1700000001273_a0000009';
     const taskId = createDiagnosticianTaskId(painId);
     await submitTargetingTurn10(painId);
-    await stateManager.updateTask(taskId, { status: 'failed' });
+    // SPEC-002: pending → failed is impossible in production (failure only
+    // happens from a lease). Fixture arrangement writes SQL explicitly.
+    stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'failed' WHERE task_id = ?").run(taskId);
     const before = await readDiagnostic(taskId);
     const report = await reconcileWaitingTargetEvidenceTasks({
       stateManager,

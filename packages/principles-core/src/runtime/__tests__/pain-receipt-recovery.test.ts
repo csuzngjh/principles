@@ -136,6 +136,20 @@ afterEach(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+
+/**
+ * SPEC-002: pending → succeeded is impossible as a direct production edge
+ * (completion only ever happens from a lease). These fixtures need a terminal
+ * task out of a pipeline-created pending row — pure state arrangement with no
+ * production analog — so the arrangement writes SQL directly instead of
+ * laundering an impossible transition through the store.
+ */
+function forceTerminalForFixture(manager: RuntimeStateManager, taskId: string, status: 'succeeded' | 'failed'): void {
+  manager.connection.getDb()
+    .prepare('UPDATE tasks SET status = ? WHERE task_id = ?')
+    .run(status, taskId);
+}
+
 describe('validatePainSubmitReceipt — strict surface (T3 negatives)', () => {
   it('accepts a full submitted receipt', () => {
     const result = validatePainSubmitReceipt(receiptJson('mcp_1_a', tmpDir), { workspaceDir: tmpDir });
@@ -859,7 +873,7 @@ describe('recoverTaskIdentityFromReceipt — P1-4 read→write race (T5, real SQ
       const task = await stateManager.getTask(id);
       if (!intercepted && task !== null && id === taskId) {
         intercepted = true;
-        await stateManager.updateTask(taskId, { status: 'succeeded' });
+        forceTerminalForFixture(stateManager, taskId, 'succeeded');
       }
       return task;
     };
@@ -1113,7 +1127,7 @@ describe('recoverTaskIdentityFromReceipt — protected states (T3/T4/T8/T9 negat
   it('terminal tasks are never mutated (no reopening of historical state)', async () => {
     const painId = 'mcp_1700000000013_33000013';
     const taskId = await persistUnboundPain(painId);
-    await stateManager.updateTask(taskId, { status: 'succeeded' });
+    forceTerminalForFixture(stateManager, taskId, 'succeeded');
     const validated = validatePainSubmitReceipt(receiptJson(painId, tmpDir), { workspaceDir: tmpDir });
     if (!validated.ok) throw new Error('fixture receipt invalid');
     const outcome = await recoverTaskIdentityFromReceipt({

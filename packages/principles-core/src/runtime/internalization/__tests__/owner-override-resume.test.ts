@@ -159,12 +159,20 @@ function makeHarness(tasks: TaskRecord[], artifacts: MemoryPIArtifactStore, runO
   const startRun = vi.fn();
   const stateManager = fenced({
     piArtifactStore: artifacts,
-    async acquireLease() { return store.getTask(firstTask.taskId); },
+    // SPEC-002 harness fidelity: production leasing flips pending → leased and
+    // completion writes are fenced leased-terminal edges. The fake used to skip
+    // the flip, so completion wrote pending → succeeded — an edge no production
+    // path can take. The flip mirrors the real lifecycle point.
+    async acquireLease() {
+      const row = await store.getTask(firstTask.taskId);
+      if (row !== null && row.status === 'pending') await store.updateTask(firstTask.taskId, { status: 'leased' });
+      return store.getTask(firstTask.taskId);
+    },
     async getTask(id: string) { return store.getTask(id); },
     async listTasks() { return [] as TaskRecord[]; },
     async getRunsByTask(id: string) { return [...runs.values()].filter((r) => r.taskId === id); },
     async updateRunOutput() { return undefined; },
-    async updateTask(id: string, patch: Parameters<MemoryTaskStore['updateTask']>[1]) { return store.updateTask(id, patch); },
+    async updateTask(id: string, patch: Parameters<MemoryTaskStore['updateTask']>[1], options?: Parameters<MemoryTaskStore['updateTask']>[2]) { return store.updateTask(id, patch, options); },
     async updateTaskDiagnosticJson(id: string, json: string) { await store.updateTask(id, { diagnosticJson: json }); },
     // eslint-disable-next-line @typescript-eslint/max-params -- 镜像生产 stateManager CAS 签名 (第4参为前提)。
     async updateTaskIfDiagnosticJsonUnchanged(id: string, expected: string | null, patch: Parameters<MemoryTaskStore['updateTask']>[1], options?: Record<string, unknown>) {
@@ -363,11 +371,15 @@ function rolloutHarness(res: OwnerResolutionRecord, dispatchDecision: string | n
   });
   const stateManager = fenced({
     piArtifactStore: artifacts,
-    async acquireLease() { return store.getTask(ROLLOUT_ID); },
+    async acquireLease() {
+      const row = await store.getTask(ROLLOUT_ID);
+      if (row !== null && row.status === 'pending') await store.updateTask(ROLLOUT_ID, { status: 'leased' });
+      return store.getTask(ROLLOUT_ID);
+    },
     async getTask(id: string) { return store.getTask(id); },
     async listTasks() { return [] as TaskRecord[]; },
     async getRunsByTask(id: string) { return [...runs.values()].filter((r) => r.taskId === id); },
-    async updateTask(id: string, patch: Parameters<MemoryTaskStore['updateTask']>[1]) { return store.updateTask(id, patch); },
+    async updateTask(id: string, patch: Parameters<MemoryTaskStore['updateTask']>[1], options?: Parameters<MemoryTaskStore['updateTask']>[2]) { return store.updateTask(id, patch, options); },
     async updateTaskDiagnosticJson(id: string, json: string) { await store.updateTask(id, { diagnosticJson: json }); },
     // eslint-disable-next-line @typescript-eslint/max-params -- 镜像生产 stateManager CAS 签名 (第4参为前提)。
     async updateTaskIfDiagnosticJsonUnchanged(id: string, expected: string | null, patch: Parameters<MemoryTaskStore['updateTask']>[1], options?: Record<string, unknown>) {
@@ -472,7 +484,7 @@ describe('PRI-629 P0: epoch-aware repair reopen (SPEC §12)', () => {
     const stateManager = {
       async getTask(id: string) { return store.getTask(id); },
       async listTasks() { return [] as TaskRecord[]; },
-      async updateTask(id: string, patch: Parameters<MemoryTaskStore['updateTask']>[1]) { return store.updateTask(id, patch); },
+      async updateTask(id: string, patch: Parameters<MemoryTaskStore['updateTask']>[1], options?: Parameters<MemoryTaskStore['updateTask']>[2]) { return store.updateTask(id, patch, options); },
       async updateTaskDiagnosticJson(id: string, json: string) { await store.updateTask(id, { diagnosticJson: json }); },
       // eslint-disable-next-line @typescript-eslint/max-params -- 镜像生产 stateManager CAS 签名 (第4参为前提)。
       async updateTaskIfDiagnosticJsonUnchanged(id: string, expected: string | null, patch: Parameters<MemoryTaskStore['updateTask']>[1], options?: Record<string, unknown>) {
@@ -546,7 +558,7 @@ describe('PRI-718: stale repair completion must not downgrade the evaluator dep'
     const stateManager = {
       async getTask(id: string) { return store.getTask(id); },
       async listTasks() { return [] as TaskRecord[]; },
-      async updateTask(id: string, patch: Parameters<MemoryTaskStore['updateTask']>[1]) { return store.updateTask(id, patch); },
+      async updateTask(id: string, patch: Parameters<MemoryTaskStore['updateTask']>[1], options?: Parameters<MemoryTaskStore['updateTask']>[2]) { return store.updateTask(id, patch, options); },
       async updateTaskDiagnosticJson(id: string, json: string) { await store.updateTask(id, { diagnosticJson: json }); },
       // eslint-disable-next-line @typescript-eslint/max-params -- 镜像生产 stateManager CAS 签名 (第4参为前提)。
       async updateTaskIfDiagnosticJsonUnchanged(id: string, expected: string | null, patch: Parameters<MemoryTaskStore['updateTask']>[1], options?: Record<string, unknown>) {

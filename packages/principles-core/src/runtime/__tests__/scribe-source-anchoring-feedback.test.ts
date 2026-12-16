@@ -192,8 +192,10 @@ describe('SPEC-PRI-1047 R01 - scribe source-anchoring success boundary + validat
     expect(recorded?.errors.some((e) => e.includes("factKind 'design_approval'") && e.includes('continuous verbatim span'))).toBe(true);
     expect(adapter.startRunInputs[0]).not.toContain('previous_validation_errors'); // first round carries no stale errors
 
-    // Wake-up expiry (test re-pends the task, equivalent to backoff expiry re-lease).
-    await handle.stateManager.updateTask(SCRIBE_TASK_ID, { status: 'pending' });
+    // SPEC-002: no fixture arrangement needed at all — runner.run() acquires
+    // the lease internally, and acquireLease accepts retry_wait directly (the
+    // census-verified retry_wait → leased edge). The pre-census re-pend fiction
+    // was never a production shape.
 
     const second = await runner.run(SCRIBE_TASK_ID);
     expect(second.status).toBe('succeeded');                    // corrected span passes
@@ -225,7 +227,6 @@ describe('SPEC-PRI-1047 R01 - scribe source-anchoring success boundary + validat
     const runner = makeRunner(adapter);
     const first = await runner.run(SCRIBE_TASK_ID);
     expect(first.status).toBe('retried');
-    await handle.stateManager.updateTask(SCRIBE_TASK_ID, { status: 'pending' });
     const second = await runner.run(SCRIBE_TASK_ID);
     expect(second.status).toBe('failed');                       // exhaustion = structured terminal
     expect(second.attemptCount).toBeLessThanOrEqual(2);

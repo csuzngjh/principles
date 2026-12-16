@@ -178,7 +178,9 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
       intentContract: { ownerIntent: 'o', targetBehavior: 't', forbiddenBehavior: 'f', evidenceSource: 'e', validationExpectation: 'v' },
       executionConditions: { version: 1, requiredFacts: [{ factKind: 'design_approval', required: true, textualBasis: 'Owner原文：‘……’' }] },
     }) });
-    await handle.stateManager.updateTask('scribe', { status: 'succeeded', diagnosticJson: createPITaskDiagnosticJson({ ...scribePi!, revisionCount: 1 }) });
+    await handle.stateManager.updateTask('scribe', { diagnosticJson: createPITaskDiagnosticJson({ ...scribePi!, revisionCount: 1 }) });
+    // SPEC-002: completion end state is fixture SQL — direct pending → succeeded is impossible in production.
+    handle.stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = 'scribe'").run();
     await handle.stateManager.createTask({
       taskId: 'artificer', taskKind: 'artificer', status: 'needs_human_review', attemptCount: 0, maxAttempts: 6,
       diagnosticJson: (() => {
@@ -222,7 +224,8 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     const store = handle.stateManager.piArtifactStore;
     await store.upsertArtifact({ ...common, artifactId: 'pi-art-dreamer-old', sourceTaskId: 'dreamer', contentJson: '{}' });
     await store.upsertArtifact({ ...common, artifactId: 'pi-art-philosopher-old', sourceTaskId: 'philosopher', contentJson: JSON.stringify({ sourceDreamerArtifactId: 'pi-art-dreamer-old', principleCandidates: [] }) });
-    await handle.stateManager.updateTask('scribe', { status: 'pending', attemptCount: 0 });
+    // SPEC-002: this reset IS the revision-reopen edge (succeeded → pending) — declare the authority.
+    await handle.stateManager.updateTask('scribe', { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir: join(workspaceDir, '.state') });
     const ledgerIdentity = { isAvailable: () => adapter.isAvailable(), listForCandidate: (id: string) => adapter.listForCandidate(id), resolveForCandidate: async (id: string) => adapter.resolveCandidatePrincipleIdentity(id, (await handle.stateManager.getCandidate(id))?.rawRecommendationKind) };
     const runtimeAdapter = new TestDoubleRuntimeAdapter();
