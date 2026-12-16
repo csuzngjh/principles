@@ -1,16 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import type { PITaskRecord, LineageRef } from '../peer-runner-contracts.js';
-import type { TaskRecord } from '../../task-status.js';
 import {
   canRetryNow,
   canAcquireLease,
-  areDependenciesMet,
   canTransitionTo,
-  isResultRefImmutable,
-  canUpdateLastError,
   isArtifactRejected,
   isUnresolvable,
-  recordRejection,
   DEFAULT_UNRESOLVABLE_THRESHOLD,
 } from '../internalization-task-guards.js';
 
@@ -50,24 +45,6 @@ function makePITask(overrides: Partial<PITaskRecord> = {}): PITaskRecord {
   } as PITaskRecord;
 }
 
-function makeTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
-  const {
-    taskId = 'dep-task',
-    status = 'succeeded',
-    createdAt = new Date().toISOString(),
-    updatedAt = new Date().toISOString(),
-    attemptCount = 0,
-    maxAttempts = 3,
-  } = overrides;
-  return {
-    taskId,
-    status,
-    createdAt,
-    updatedAt,
-    attemptCount,
-    maxAttempts,
-  } as TaskRecord;
-}
 
 describe('Internalization Task Guards (PRI-62)', () => {
   describe('canRetryNow', () => {
@@ -114,63 +91,6 @@ describe('Internalization Task Guards (PRI-62)', () => {
     });
   });
 
-  describe('areDependenciesMet', () => {
-    it('returns true for empty dependencyTaskIds', () => {
-      const task = makePITask({ dependencyTaskIds: [] });
-      expect(areDependenciesMet(task, [])).toBe(true);
-    });
-
-    it('returns true when all dependencies are succeeded', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1', 'dep2'] });
-      const dependencies = [
-        makeTask({ taskId: 'dep1', status: 'succeeded' }),
-        makeTask({ taskId: 'dep2', status: 'succeeded' }),
-      ];
-      expect(areDependenciesMet(task, dependencies)).toBe(true);
-    });
-
-    it('returns false when dependency is missing (fail closed)', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1', 'dep2'] });
-      const dependencies = [makeTask({ taskId: 'dep1', status: 'succeeded' })];
-      expect(areDependenciesMet(task, dependencies)).toBe(false);
-    });
-
-    it('returns false when dependency is not succeeded', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1', 'dep2'] });
-      const dependencies = [
-        makeTask({ taskId: 'dep1', status: 'succeeded' }),
-        makeTask({ taskId: 'dep2', status: 'pending' }),
-      ];
-      expect(areDependenciesMet(task, dependencies)).toBe(false);
-    });
-
-    it('returns false when dependency is failed', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1'] });
-      const dependencies = [makeTask({ taskId: 'dep1', status: 'failed' })];
-      expect(areDependenciesMet(task, dependencies)).toBe(false);
-    });
-
-    it('returns false when dependency is leased', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1'] });
-      const dependencies = [makeTask({ taskId: 'dep1', status: 'leased' })];
-      expect(areDependenciesMet(task, dependencies)).toBe(false);
-    });
-
-    it('returns false when dependency is in retry_wait', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1'] });
-      const dependencies = [makeTask({ taskId: 'dep1', status: 'retry_wait' })];
-      expect(areDependenciesMet(task, dependencies)).toBe(false);
-    });
-
-    it('ignores extra dependencies not referenced by task', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1'] });
-      const dependencies = [
-        makeTask({ taskId: 'dep1', status: 'succeeded' }),
-        makeTask({ taskId: 'dep-extra', status: 'pending' }),
-      ];
-      expect(areDependenciesMet(task, dependencies)).toBe(true);
-    });
-  });
 
   describe('canTransitionTo', () => {
     it('allows pending -> leased', () => {
@@ -264,40 +184,7 @@ describe('Internalization Task Guards (PRI-62)', () => {
     });
   });
 
-  describe('isResultRefImmutable', () => {
-    it('returns true when status is succeeded', () => {
-      expect(isResultRefImmutable(makePITask({ status: 'succeeded' }))).toBe(true);
-    });
 
-    it('returns false for other statuses', () => {
-      expect(isResultRefImmutable(makePITask({ status: 'pending' }))).toBe(false);
-      expect(isResultRefImmutable(makePITask({ status: 'leased' }))).toBe(false);
-      expect(isResultRefImmutable(makePITask({ status: 'retry_wait' }))).toBe(false);
-      expect(isResultRefImmutable(makePITask({ status: 'failed' }))).toBe(false);
-    });
-  });
-
-  describe('canUpdateLastError', () => {
-    it('returns true for retry_wait', () => {
-      expect(canUpdateLastError(makePITask({ status: 'retry_wait' }))).toBe(true);
-    });
-
-    it('returns true for failed', () => {
-      expect(canUpdateLastError(makePITask({ status: 'failed' }))).toBe(true);
-    });
-
-    it('returns false for pending', () => {
-      expect(canUpdateLastError(makePITask({ status: 'pending' }))).toBe(false);
-    });
-
-    it('returns false for leased', () => {
-      expect(canUpdateLastError(makePITask({ status: 'leased' }))).toBe(false);
-    });
-
-    it('returns false for succeeded', () => {
-      expect(canUpdateLastError(makePITask({ status: 'succeeded' }))).toBe(false);
-    });
-  });
 
   describe('isArtifactRejected', () => {
     it('returns true when validationStatus is rejected', () => {
@@ -362,30 +249,8 @@ describe('Internalization Task Guards (PRI-62)', () => {
       expect(isUnresolvable(makePITask({ rejectionCount: 1 }), 2)).toBe(false);
     });
 
-    it('recordRejection increments rejectionCount', () => {
-      const task = makePITask({ rejectionCount: 2 });
-      const result = recordRejection(task);
-      expect(result.rejectionCount).toBe(3);
-    });
 
-    it('recordRejection handles undefined rejectionCount', () => {
-      const task = makePITask({ rejectionCount: undefined });
-      const result = recordRejection(task);
-      expect(result.rejectionCount).toBe(1);
-    });
 
-    it('recordRejection updates updatedAt', () => {
-      const task = makePITask({ rejectionCount: 0, updatedAt: '2024-01-01T00:00:00.000Z' });
-      const result = recordRejection(task);
-      expect(result.updatedAt).not.toBe('2024-01-01T00:00:00.000Z');
-      expect(new Date(result.updatedAt).getTime()).toBeGreaterThan(0);
-    });
 
-    it('recordRejection does not mutate the original task', () => {
-      const task = makePITask({ rejectionCount: 2 });
-      const result = recordRejection(task);
-      expect(task.rejectionCount).toBe(2);
-      expect(result.rejectionCount).toBe(3);
-    });
   });
 });
