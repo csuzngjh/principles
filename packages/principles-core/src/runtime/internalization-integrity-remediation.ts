@@ -102,11 +102,11 @@ export class InternalizationIntegrityRemediation {
             type: 'missing_dreamer_pi_artifact',
             severity: 'error',
             previousState: 'succeeded',
-            nextState: 'retry_wait',
+            nextState: 'pending',
             previousStatus: 'succeeded',
-            newStatus: 'retry_wait',
+            newStatus: 'pending',
             recommendedAction: 'requeue',
-            reason: 'Succeeded dreamer missing dreamer_pi artifact — operator repair: requeue to retry_wait for re-execution',
+            reason: 'Succeeded dreamer missing dreamer_pi artifact — operator repair: requeue to pending for re-execution',
           }));
         } else {
           const currentStatus = this.getTaskStatus(bd.taskId);
@@ -138,11 +138,11 @@ export class InternalizationIntegrityRemediation {
             type: 'missing_dreamer_pi_artifact',
             severity: 'error',
             previousState: 'succeeded',
-            nextState: 'retry_wait',
+            nextState: 'pending',
             previousStatus: 'succeeded',
-            newStatus: 'retry_wait',
+            newStatus: 'pending',
             recommendedAction: 'requeue',
-            reason: 'Succeeded dreamer missing dreamer_pi artifact — operator repair: requeue to retry_wait for re-execution',
+            reason: 'Succeeded dreamer missing dreamer_pi artifact — operator repair: requeue to pending for re-execution',
           }));
         }
       }
@@ -790,9 +790,31 @@ export class InternalizationIntegrityRemediation {
     const connection = this.openWriteConnection();
     const db = connection.getDb();
     try {
-      db.prepare(
-        `UPDATE tasks SET status = 'retry_wait', attempt_count = 0, lease_owner = NULL, lease_expires_at = NULL, result_ref = NULL, updated_at = datetime('now') WHERE task_id = ?`,
-      ).run(taskId);
+      const tx = db.transaction(() => {
+        // SPEC-002 §4.3 (I1): legitimate only from `succeeded` (corrupted
+        // dreamer missing its artifact) under the integrity_remediation
+        // authority — the legality predicate rides the UPDATE. Detection
+        // already filters non-succeeded tasks; a violation means the row
+        // moved underneath the scan and the throw degrades to
+        // `refuse_repair` (manual_intervention) upstream. Fresh-epoch
+        // accounting targets `pending` — retry_wait would assert a
+        // transient-failure backoff that never happened.
+        const legality = legalTransitionSql('pending', 'integrity_remediation');
+        const { changes } = db.prepare(`
+          UPDATE tasks
+          SET status = 'pending', attempt_count = 0, lease_owner = NULL, lease_expires_at = NULL, result_ref = NULL, updated_at = datetime('now')
+          WHERE task_id = ?
+          ${legality.sql}
+        `).run(taskId, ...legality.params);
+        if (changes === 0) {
+          const current = db.prepare('SELECT status FROM tasks WHERE task_id = ?').get(taskId) as { status: PDTaskStatus } | undefined;
+          if (current !== undefined) {
+            assertStatusTransitionLegal(current.status, 'pending', { authority: 'integrity_remediation', context: `requeueTask(${taskId})` });
+          }
+          throw new PDRuntimeError('storage_unavailable', `Task not found: ${taskId}`);
+        }
+      });
+      tx.immediate();
     } finally {
       connection.close();
     }

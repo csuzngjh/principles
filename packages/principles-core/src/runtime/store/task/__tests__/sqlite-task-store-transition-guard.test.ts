@@ -158,6 +158,22 @@ describe('sqlite task store — transition guard', () => {
     expect(updated.status).toBe('pending');
   });
 
+  it('succeeded → pending with integrity_remediation authority passes; wrong authority is refused', async () => {
+    const m = await fixture();
+    await seedIn(m, 't12r', 'succeeded');
+    const wrong = await m.updateTask('t12r', { status: 'pending' }, { transitionAuthority: 'owner_retry' }).catch((e: unknown) => e);
+    expectIllegal(wrong, 'succeeded', 'pending');
+    const updated = await m.updateTask('t12r', { status: 'pending' }, { transitionAuthority: 'integrity_remediation' });
+    expect(updated.status).toBe('pending');
+  });
+
+  it('integrity_remediation authority is confined: failed → pending is NOT in its set', async () => {
+    const m = await fixture();
+    await seedIn(m, 't12s', 'failed');
+    const error = await m.updateTask('t12s', { status: 'pending' }, { transitionAuthority: 'integrity_remediation' }).catch((e: unknown) => e);
+    expectIllegal(error, 'failed', 'pending');
+  });
+
   it('needs_human_review → pending with owner_retry authority passes', async () => {
     const m = await fixture();
     await seedIn(m, 't12', 'needs_human_review');

@@ -108,6 +108,18 @@ export const TRANSITION_AUTHORITIES = {
     ],
   },
   /**
+   * InternalizationIntegrityRemediation operator repair (pd runtime
+   * internalization-integrity-repair): a corrupted dreamer — succeeded but
+   * missing its artifact — is re-queued for re-execution. Fresh-epoch
+   * accounting (attemptCount reset, result cleared), so the target is
+   * `pending` like every other fresh-epoch entry (pain_retrigger OD-1,
+   * failed_task_recovery) — `retry_wait` would assert a transient-failure
+   * backoff that never happened.
+   */
+  integrity_remediation: {
+    edges: [['succeeded', 'pending']],
+  },
+  /**
    * reopenDiagnosticianFamilyInConnection — the store-level atomic family
    * reopen IS the sanctioned entry point (pain-evidence recovery, pd pain
    * retry): the authority is baked into the method rather than declared by
