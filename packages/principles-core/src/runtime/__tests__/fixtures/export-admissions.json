@@ -3385,6 +3385,60 @@
       "symbol": "validateRuleReliability",
       "removedIn": "PRI-1338",
       "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "validateTaskTransition",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "decideArtifactRejectionFeedback",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "areDependenciesMet",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "isResultRefImmutable",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "canUpdateLastError",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "recordRejection",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "TransitionValidation",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RejectionFeedbackResult",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RejectionFeedbackAction",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
     }
   ]
 }
