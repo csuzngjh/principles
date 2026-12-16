@@ -6,8 +6,11 @@ import type { FormationContext } from './formation-context.js';
 import type { LastValidatorErrors } from './pitask-metadata.js';
 import type { OutputLanguage } from '../language-directive.js';
 import { buildLanguageDirective } from '../language-directive.js';
-import { renderRulePolicyCard, rulePolicyCardHostFromArtifact } from './rule-policy/rule-policy-card.js';
-import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
+import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, type RulePolicyCard } from './rule-policy/rule-policy-card.js';
+import { validateRulePolicyArtifactContent, type PolicyArtifactGenerationReport } from './rule-policy/policy-artifact.js';
+import type { RulePolicyV2 } from './rule-policy/rule-policy.js';
+import type { PolicyTestReport } from './rule-policy/policy-testing.js';
+import type { ReplayReport } from './rule-policy/policy-replay.js';
 
 export interface EvaluatorPromptBuilderInput {
   taskId: string;
@@ -165,12 +168,22 @@ interface HostToolKindFact {
   readonly canonicalKind: string;
 }
 
+export interface EvaluatorPolicyReviewProjection {
+  readonly rulePolicy: RulePolicyV2;
+  readonly ruleCard: RulePolicyCard;
+  readonly testReport: PolicyTestReport;
+  readonly replayReport: ReplayReport;
+  readonly generationReport: PolicyArtifactGenerationReport;
+}
+
 export interface EvaluatorPromptInput {
   taskId: string;
   contextHash: string;
   sourceArtificerArtifactId: string;
   artificerArtifact: unknown;
   scribeArtifact?: unknown;
+  /** Present only when the artificer artifact is a valid RulePolicy artifact. */
+  policyReview?: EvaluatorPolicyReviewProjection;
   previousEvaluation?: PreviousEvaluationContext;
   hostToolCatalog?: HostToolCatalogFacts;
   /** Host tool→kind mapping when the runner carries a host semantic context (review round 2026-10-11). */
@@ -316,6 +329,24 @@ function projectRepeatedHistoryCallsForEvaluator(artifact: unknown): unknown {
     ? artifact : { ...projected, ...tables };
 }
 
+/**
+ * RulePolicy artifacts carry their full policy payload twice in the evaluator
+ * input: once inside the artifact envelope and once in the purpose-built
+ * policyReview projection. Keep the authoritative policyReview copy and omit
+ * the duplicate envelope copy in the prompt only. The exact payload remains
+ * reconstructible from policyReview.rulePolicy and policyReview.generationReport;
+ * stored artifacts and deterministic replay are unchanged.
+ */
+function projectRulePolicyPayloadForEvaluator(artifact: unknown): unknown {
+  if (!isRecord(artifact)) return artifact;
+  if (!Object.hasOwn(artifact, 'rulePolicy') && !Object.hasOwn(artifact, 'generationReport')) return artifact;
+  const projected: Record<string, unknown> = { ...artifact };
+  delete projected.rulePolicy;
+  delete projected.generationReport;
+  projected.evaluatorPolicyPayloadNote = 'rulePolicy and generationReport are omitted from artificerArtifact in this evaluator prompt only because their exact authoritative copies are carried at policyReview.rulePolicy and policyReview.generationReport. The stored artifact and deterministic replay retain the complete original payload.';
+  return projected;
+}
+
 function artifactHasDesignGate(artifact: unknown): boolean {
   if (!isRecord(artifact) || !Array.isArray(artifact.goldenTraceCases)) return false;
   return artifact.goldenTraceCases.some((entry) => {
@@ -415,6 +446,8 @@ CONSTRAINTS:
 export const EVALUATOR_POLICY_PROTOCOL_INSTRUCTION = `You review a PD rule generated from an Owner principle. You decide whether it is faithful and proportionate. You do not rewrite it.
 
 You receive: the principle, its intent contract, the source pain summary, the rule JSON, the rule card in plain words, the test report, and the replay report (trigger share, budget, sample triggers with explanations).
+
+PAYLOAD PROJECTION: when input.artificerArtifact carries evaluatorPolicyPayloadNote, its rulePolicy and generationReport fields are omitted from that envelope in this prompt only. Treat input.policyReview.rulePolicy and input.policyReview.generationReport as the exact authoritative artifact payload; no rule content or generation evidence was removed. This projection does not change the stored artifact or deterministic replay.
 
 Check each item and report pass or fail with a one-sentence reason:
 1. Trigger fit: the trigger describes the observable situation the principle is about, not a loosely related proxy and not one incident's details.
@@ -579,7 +612,12 @@ PRIOR OUTPUT-CONTRACT REJECTIONS (when \`priorValidatorErrors\` is present):
 // Additive: mismatchFindings is optional on the wire; a run without formation
 // evidence sees only the new CONSTRAINTS clause and the version string.
 // PRI-1047: v13 connects the existing system verification plan before judgment.
-export const EVALUATOR_PROMPT_CONTRACT_VERSION = 'evaluator-output-v1.prompt.v13';
+// v14 compacts valid RulePolicy artifact envelopes in the evaluator prompt:
+// rulePolicy/generationReport remain fully available once under policyReview
+// instead of being duplicated inside artificerArtifact. This is a prompt-only,
+// lossless-reconstructible projection; evaluator output and stored artifacts
+// are unchanged.
+export const EVALUATOR_PROMPT_CONTRACT_VERSION = 'evaluator-output-v1.prompt.v14';
 
 export const EVALUATOR_DESIGN_GATE_ADDENDUM = `
 
@@ -608,7 +646,9 @@ export class EvaluatorPromptBuilder {
       taskId: input.taskId,
       contextHash: input.contextHash,
       sourceArtificerArtifactId: input.sourceArtificerArtifactId,
-      artificerArtifact: projectRepeatedHistoryCallsForEvaluator(projectRepeatedGoldenHistoriesForEvaluator(input.artificerArtifact)),
+      artificerArtifact: policyArtifact.ok
+        ? projectRulePolicyPayloadForEvaluator(input.artificerArtifact)
+        : projectRepeatedHistoryCallsForEvaluator(projectRepeatedGoldenHistoriesForEvaluator(input.artificerArtifact)),
       scribeArtifact: input.scribeArtifact,
       ...(policyReview !== undefined ? { policyReview } : {}),
       previousEvaluation: input.previousEvaluation,
