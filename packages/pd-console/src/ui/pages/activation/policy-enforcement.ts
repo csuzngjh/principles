@@ -36,6 +36,30 @@ export function isRulePolicyArtifactContent(content: Record<string, unknown> | n
   return content !== null && isPlainRecord(content.rulePolicy) && content.rulePolicy.version === 2;
 }
 
+// A v2 policy uses canonical action categories, not a host's raw tool names.
+const POLICY_IMPACT_ACTIONS = ['write', 'execute', 'agent', 'communicate', 'turn_end'] as const;
+type PolicyImpactAction = typeof POLICY_IMPACT_ACTIONS[number];
+type ImpactScope = { kind: 'policy'; values: PolicyImpactAction[] } | { kind: 'tools'; values: string[] };
+
+export function readRuleImpactScope(content: Record<string, unknown> | null): ImpactScope | null {
+  if (content === null) return null;
+  if (Object.hasOwn(content, 'rulePolicy')) {
+    const policy = content.rulePolicy;
+    // The canonical v2 envelope has no legacy tool field. Don't compare two
+    // vocabularies or trust the old field if a policy payload is inconsistent.
+    if (Object.hasOwn(content, 'affectedTools') || !isPlainRecord(policy) || policy.version !== 2) return null;
+    const actions: unknown = policy.appliesTo;
+    if (!Array.isArray(actions) || actions.length === 0
+      || !actions.every((action): action is PolicyImpactAction => POLICY_IMPACT_ACTIONS.some(known => known === action))
+      || new Set(actions).size !== actions.length) return null;
+    return { kind: 'policy', values: actions };
+  }
+  const tools = content.affectedTools;
+  if (!Array.isArray(tools) || tools.length === 0
+    || !tools.every((tool): tool is string => typeof tool === 'string' && /^[a-z0-9_.:-]{1,100}$/i.test(tool))) return null;
+  return { kind: 'tools', values: [...new Set(tools)] };
+}
+
 export function readSuggestedPolicyEnforcement(content: Record<string, unknown> | null): PolicyEnforcementChoice | null {
   if (!isRulePolicyArtifactContent(content) || content === null || !isPlainRecord(content.rulePolicy) || !isPlainRecord(content.rulePolicy.suggestedEnforcement)) return null;
   const suggested = content.rulePolicy.suggestedEnforcement;

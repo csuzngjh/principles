@@ -14,9 +14,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { fetchReceiptCounts, fetchLifecycleMetrics, releaseRuleCodePause, pauseAllRuleCode, ruleCodeDecision } from '../../src/ui/api.js';
+import { fetchReceiptCounts, fetchLifecycleMetrics, fetchRulePolicyOverview, releaseRuleCodePause, pauseAllRuleCode, ruleCodeDecision } from '../../src/ui/api.js';
 import { ActivationPage } from '../../src/ui/pages/activation/ActivationPage.js';
-import type { ActivationRecordData } from '../../src/ui/api.js';
+import type { ActivationRecordData, ActivationsData } from '../../src/ui/api.js';
 
 const { tStub, i18nStub, mockFetchAllActivations } = vi.hoisted(() => {
   const translations: Record<string, string> = {
@@ -54,6 +54,7 @@ const RECEIPT_COUNTS_OK = {
 
 vi.mock('../../src/ui/api.js', () => ({
   fetchAllActivations: () => mockFetchAllActivations(),
+  fetchRulePolicyOverview: vi.fn(async () => ({ success: true, data: { strictness: { value: 'medium' } } })),
   fetchReceiptCounts: vi.fn(async () => RECEIPT_COUNTS_OK),
   fetchLifecycleMetrics: vi.fn(async () => ({ success: false, error: 'not used' })),
   fetchOwnerDecisionLibrary: vi.fn(async () => ({ success: false, error: 'not used' })),
@@ -116,10 +117,10 @@ const PENDING_RULE = activationRecord({
   targetRef: 'impl://rule-pending',
 });
 
-function renderPage(records: ActivationRecordData[]) {
+function renderPage(records: ActivationRecordData[], enforcement?: ActivationsData["enforcement"]) {
   mockFetchAllActivations.mockResolvedValue({
     success: true,
-    data: { activations: records, status: 'ok' },
+    data: { activations: records, status: 'ok', ...(enforcement === undefined ? {} : { enforcement }) },
   });
   return render(createElement(MemoryRouter, null, createElement(ActivationPage)));
 }
@@ -159,6 +160,58 @@ describe('ActivationPage — 待上线与已激活各自独立分区', () => {
     expect(document.querySelector('.activation-reading-region')).toBeNull();
   });
 
+  it('gives urgent safety and actual pending decisions priority, without hiding governance errors', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValueOnce({ success: false, error: 'Rule policy unavailable' });
+    renderPage([PENDING_RULE, { ...PENDING_RULE, activationId: 'act-isolated', enforcement: 'safety_isolated' }]);
+    const rule = await screen.findByTestId('activation-card-act-pending');
+    const alert = screen.getByTestId('activation-card-act-isolated');
+    const error = await screen.findByTestId('rule-policy-error');
+    const warning = screen.getByTestId('active-policy-unavailable');
+    expect(alert.compareDocumentPosition(rule) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(warning.compareDocumentPosition(rule) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(rule.compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each(['policy activations', 'policies'])('prioritizes genuine active-policy faults (%s), with one read and one retry across many decisions', async (area) => {
+    vi.mocked(fetchRulePolicyOverview)
+      .mockResolvedValueOnce({ success: true, data: {
+        strictness: { value: 'medium' },
+        unavailable: [{ area, reason: 'technical reason', nextAction: 'technical action' }],
+      } })
+      .mockResolvedValueOnce({ success: true, data: { strictness: { value: 'medium' }, unavailable: [] } });
+    const pending = Array.from({ length: 5 }, (_, i) => ({ ...PENDING_RULE, activationId: `act-pending-${i}` }));
+    renderPage(pending, { state: 'healthy' });
+    const warning = await screen.findByTestId('active-policy-unavailable');
+    expect(warning.getAttribute('role')).toBe('alert');
+    expect(warning.textContent).not.toContain('technical reason');
+    expect(screen.queryByTestId('enforcement-status-healthy')).toBeNull();
+    expect(screen.queryByText('pages.rulePolicy.noLiveRules')).toBeNull();
+    expect(fetchRulePolicyOverview).toHaveBeenCalledTimes(1);
+    const first = screen.getByTestId('activation-card-act-pending-0');
+    const last = screen.getByTestId('activation-card-act-pending-4');
+    expect(warning.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(last.compareDocumentPosition(screen.getByTestId('strictness-card')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'common.retry' }));
+    await screen.findByTestId('enforcement-status-healthy');
+    expect(screen.queryByTestId('active-policy-unavailable')).toBeNull();
+    expect(fetchRulePolicyOverview).toHaveBeenCalledTimes(2);
+    expect(ruleCodeDecision).not.toHaveBeenCalled();
+  });
+
+  it('does not treat incomplete supplemental history as unknown live policy status', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValueOnce({ success: true, data: {
+      strictness: { value: 'medium', status: 'unavailable' },
+      unavailable: [{ area: 'declarations', reason: 'missing declarations', nextAction: 'inspect history' }],
+    } });
+    renderPage([PENDING_RULE], { state: 'healthy' });
+    await screen.findByTestId('enforcement-status-healthy');
+    const first = screen.getByTestId('activation-card-act-pending');
+    const details = screen.getByTestId('rule-policy-panel');
+    expect(first.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(details.textContent).toContain('inspect history');
+    expect(screen.queryByTestId('active-policy-unavailable')).toBeNull();
+  });
+
   it('没有待上线规则时该分区不渲染，已激活分区仍给出显式空态', async () => {
     renderPage([activationRecord({ status: 'inactive' })]);
 
@@ -171,6 +224,20 @@ describe('ActivationPage — 待上线与已激活各自独立分区', () => {
 });
 
 describe('ActivationPage — PRI-590 覆盖披露保持页面级', () => {
+  it.each(['malformed', 'partial'] as const)('keeps %s receipt evidence visible above decisions even when API status is ok', async (validationStatus) => {
+    vi.mocked(fetchReceiptCounts).mockResolvedValueOnce({
+      ...RECEIPT_COUNTS_OK, success: true,
+      data: { ...RECEIPT_COUNTS_OK.data, status: 'ok', coverage: { ...RECEIPT_COUNTS_OK.data.coverage,
+        sourceStatus: 'available', validationStatus,
+      } },
+    });
+    renderPage([PENDING_RULE, activationRecord({})]);
+    const receipt = await screen.findByTestId('receipt-coverage-validation');
+    const decision = screen.getByTestId('activation-card-act-pending');
+    expect(receipt.compareDocumentPosition(decision) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByTestId('receipt-counts-coverage')).toHaveLength(1);
+  });
+
   it('披露块不在"已激活"分区内，且排在它之前', async () => {
     renderPage([PENDING_RULE, activationRecord({})]);
 

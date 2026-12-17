@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -223,10 +223,42 @@ function EnforcementPicker({ value, onChange, prefix }: { value: Enforcement; on
   </div>;
 }
 
-export function RulePolicyGovernancePanel() {
-  const { t } = useTranslation();
+export function useRulePolicyOverview(enabled: boolean) {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const load = useCallback(() => {
+    if (inFlight.current !== null) return inFlight.current;
+    setRefreshing(true);
+    inFlight.current = Promise.resolve().then(async () => {
+      try {
+        const result = await fetchRulePolicyOverview();
+        if (!result.success) { setError(result.error); return; }
+        const parsed = parseOverview(result.data);
+        if (parsed === null) { setError("unexpected_rule_policy_overview_shape"); return; }
+        setOverview(parsed);
+        setError(null);
+      } catch (error: unknown) {
+        setError(error instanceof Error ? error.message : String(error));
+      }
+    }).finally(() => { inFlight.current = null; setRefreshing(false); });
+    return inFlight.current;
+  }, []);
+  useEffect(() => { if (enabled) void load(); }, [enabled, load]);
+  // These are the server's two faults for active policy storage/loading.
+  // Missing supplementary history, settings, or trial data stays in its section.
+  const activePolicyUnavailable = error !== null || (overview?.unavailable.some(
+    item => item.area === "policy activations" || item.area === "policies",
+  ) ?? false);
+  return { overview, error, refreshing, load, activePolicyUnavailable };
+}
+
+type RulePolicyRead = ReturnType<typeof useRulePolicyOverview>;
+
+export function RulePolicyGovernancePanel({ read }: { read: RulePolicyRead }) {
+  const { t } = useTranslation();
+  const { overview, error, refreshing, load, activePolicyUnavailable } = read;
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [enforcement, setEnforcement] = useState<Record<string, Enforcement>>({});
@@ -234,22 +266,15 @@ export function RulePolicyGovernancePanel() {
   const [missedArtifact, setMissedArtifact] = useState<Record<string, string>>({});
   const [rollbackArtifact, setRollbackArtifact] = useState<Record<string, string>>({});
 
-  const load = useCallback(async () => {
-    let result: Awaited<ReturnType<typeof fetchRulePolicyOverview>>;
-    try { result = await fetchRulePolicyOverview(); }
-    catch (error: unknown) { setError(error instanceof Error ? error.message : String(error)); return; }
-    if (!result.success) { setError(result.error); return; }
-    const parsed = parseOverview(result.data);
-    if (parsed === null) { setError("unexpected_rule_policy_overview_shape"); return; }
-    setOverview(parsed); setError(null);
+  useEffect(() => {
+    if (overview === null) return;
     setEnforcement((current) => {
       const next = { ...current };
-      for (const challenger of parsed.challengers) next[challenger.activationId] ??= challenger.currentLive?.enforcement ?? challenger.enforcement;
-      for (const lineage of parsed.lineages) next[lineage.artifactId] ??= lineage.enforcement;
+      for (const challenger of overview.challengers) next[challenger.activationId] ??= challenger.currentLive?.enforcement ?? challenger.enforcement;
+      for (const lineage of overview.lineages) next[lineage.artifactId] ??= lineage.enforcement;
       return next;
     });
-  }, []);
-  useEffect(() => { void load(); }, [load]);
+  }, [overview]);
 
   async function mutate(path: string, body: Record<string, unknown>, okKey: string) {
     setBusy(true);
@@ -264,7 +289,7 @@ export function RulePolicyGovernancePanel() {
   }
   const noteFor = (id: string) => notes[id]?.trim() ?? "";
 
-  if (error !== null) return <section className="mt-8 border border-line bg-panel p-4 rounded-[6px]" data-testid="rule-policy-error"><SectionTitle>{t("pages.rulePolicy.title")}</SectionTitle><p className="mt-2 text-body text-danger">{t("pages.rulePolicy.unavailable", { reason: error })}</p><Button className="mt-3" variant="outline" onClick={() => void load()}>{t("common.retry")}</Button></section>;
+  if (error !== null) return <section className="mt-8 border border-line bg-panel p-4 rounded-[6px]" data-testid="rule-policy-error"><SectionTitle>{t("pages.rulePolicy.title")}</SectionTitle><p className="mt-2 text-body text-danger">{t("pages.rulePolicy.unavailable", { reason: error })}</p><Button className="mt-3" variant="outline" disabled={refreshing} onClick={() => void load()}>{t("common.retry")}</Button></section>;
   if (overview === null) return <section className="mt-8 border border-line bg-panel p-4 rounded-[6px]"><SectionTitle>{t("pages.rulePolicy.title")}</SectionTitle><p className="mt-2 text-body text-ink-3">{t("common.loading")}</p></section>;
 
   return <section className="mt-8 space-y-6" aria-labelledby="rule-policy-title" data-testid="rule-policy-panel">
@@ -302,7 +327,7 @@ export function RulePolicyGovernancePanel() {
       </article>;
     })}</div>}
 
-    <div className="space-y-3" data-testid="lineage-list"><h3 className="font-medium text-ink">{t("pages.rulePolicy.metricsTitle")}</h3>{overview.lineages.length === 0 ? <p className="text-body text-ink-3">{t("pages.rulePolicy.noLiveRules")}</p> : overview.lineages.map((lineage) => {
+    <div className="space-y-3" data-testid="lineage-list"><h3 className="font-medium text-ink">{t("pages.rulePolicy.metricsTitle")}</h3>{overview.lineages.length === 0 ? (!activePolicyUnavailable && <p className="text-body text-ink-3">{t("pages.rulePolicy.noLiveRules")}</p>) : overview.lineages.map((lineage) => {
       const rollbackCandidates = lineage.versions.filter((version) => version.ownerApproved && version.artifactId !== lineage.artifactId && version.activeMode === null);
       const rollbackId = `rollback-${lineage.artifactId}`;
       const rollbackChoice = rollbackArtifact[lineage.ruleLineageId] ?? "";
