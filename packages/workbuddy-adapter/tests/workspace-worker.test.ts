@@ -16,6 +16,8 @@ import { runWorkbuddyWorkspaceWorkerCycle, readWorkbuddyWorkerLiveness } from '.
 import { HOST_TOOL_DECLARATION_VERSION, ensureGovernanceSchema, recordConversationIngestionConsent, recordIdleAuditTurnCompleted } from '@principles/host-runtime';
 import { createDiagnosticianTaskId, createRuntimeStateHandle, disposePainSignalBridgesForWorkspace } from '@principles/core/runtime';
 import { makeHome, makeGovernance, makeStateDb, makeTrajectory, cleanupTempDirs } from './helpers/workbench.js';
+import { submitPainCapability } from '@principles/core/runtime/pain-submit-capability';
+import { readWorkbuddyTargetTurnEvidence } from '../src/ingestion/pain-receipt-fallback.js';
 
 
 interface WorkerOverrides {
@@ -497,7 +499,7 @@ describe('PRI-1296 — WorkBuddy target-evidence reconcile before diagnostician 
     return { painId, taskId };
   }
 
-  function writeTargetTurn(governance: string): void {
+  function writeTargetTurn(governance: string, body: string): void {
     const db = new Database(path.join(governance, '.state', 'trajectory.db'));
     try {
       ensureGovernanceSchema(db);
@@ -508,7 +510,12 @@ describe('PRI-1296 — WorkBuddy target-evidence reconcile before diagnostician 
           rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key,
           source_order, visible_text, source, completeness, retention_class, observed_at
         ) VALUES (?, 'workbuddy', ?, ?, ?, 'user_turn', ?, 1, ?, 'workbuddy-hook', 'complete', 'operational', ?)`)
-        .run(rolloutId, SESSION, SESSION, TURN, 'workbuddy|wb-session-pri1296|turn-10|user_turn', 'WB-T10-OWNER-CORRECTION', now());
+        .run(rolloutId, SESSION, SESSION, TURN, 'wb|wb-session-pri1296|wb-synthetic-action-record-a', body, now());
+      db.prepare(`INSERT INTO governance_observations (
+          rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key,
+          source_order, visible_text, source, completeness, retention_class, observed_at
+        ) VALUES (?, 'workbuddy', ?, ?, 'wb-synthetic-report-c', 'user_turn', ?, 2, ?, 'workbuddy-hook', 'complete', 'operational', ?)`)
+        .run(rolloutId, SESSION, SESSION, 'wb|wb-session-pri1296|wb-synthetic-report-record-c', 'WRONG-REPORT-C', now());
     } finally {
       db.close();
     }
@@ -518,46 +525,113 @@ describe('PRI-1296 — WorkBuddy target-evidence reconcile before diagnostician 
     return new Date().toISOString();
   }
 
-  it('late target evidence backfills the SAME waiting task in one worker cycle; repeat cycles are no-ops', async () => {
+  it.each([true, false])('only witnessed action evidence backfills the same task once (trusted=%s)', async (trusted) => {
     const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
     const consent = recordConversationIngestionConsent(governance, 'workbuddy', {
       decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'test-v1', evidenceRef: 'pri-1296-test',
     });
     expect(consent.ok).toBe(true);
-    const { painId, taskId } = await seedWaitingTask(governance);
+    const body = 'WB-SYNTHETIC-ACTION-A';
+    let task: { painId: string; taskId: string };
+    if (trusted) {
+      const painId = 'mcp_1700000001297_ab001297';
+      task = { painId, taskId: createDiagnosticianTaskId(painId) };
+      const receipt = await submitPainCapability({
+        workspaceDir: governance, stateDir: path.join(governance, '.state'), ...task, hostKind: 'workbuddy',
+        // Deliberately synthetic proof at the trusted adapter seam. A real
+        // WorkBuddy generation ID is NOT independent proof of this action.
+        verifyHostSession: () => ({
+          status: 'verified', sessionId: SESSION, submissionTurnId: 'wb-synthetic-report-c',
+          toolCallId: 'wb-synthetic-physical-call', targetTurnId: TURN,
+        }),
+      }, {
+        targetTurnId: TURN,
+        reason: 'Anchor: agent instruction. Observed: behavior. Deviation: mismatch.',
+        anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#safety', painType: 'user_frustration',
+      });
+      expect(receipt).toMatchObject({ status: 'submitted', taskId: task.taskId, sessionAssociation: { targetTurnId: TURN } });
+    } else {
+      task = await seedWaitingTask(governance);
+    }
 
     const first = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
     expect(first.mode).toBe('ready');
     expect(first.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 0, backfilled: 0, stillWaiting: 1 });
     expect(first.report?.diagnostician).toBeNull();
 
-    writeTargetTurn(governance);
-    const second = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
-    // The same cycle then reaches the picker: this intentionally minimal
-    // fixture fails payload validation before any model/provider boundary,
-    // which also proves reconcile ran BEFORE candidate execution with zero LLM.
-    expect(second.mode).toBe('degraded');
-    expect(second.report?.diagnostician).toMatchObject({ status: 'failed', errorCategory: 'input_invalid' });
-    expect(second.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 1, backfilled: 1, blocked: 0 });
-
-    const verify = await createRuntimeStateHandle({ workspaceDir: governance, readonly: true });
-    try {
-      const task = await verify.stateManager.getTask(taskId);
-      expect(task?.inputRef).toBe(painId);
-      const diagnostic = JSON.parse(task?.diagnosticJson ?? '{}') as Record<string, any>;
-      expect(diagnostic.evidence).toEqual([
-        { sourceRef: 'governance_observation:workbuddy|wb-session-pri1296|turn-10|user_turn', note: 'WB-T10-OWNER-CORRECTION' },
-      ]);
-      expect(diagnostic.painIngress.evidenceClass).toEqual({ status: 'available', entryCount: 1 });
-      expect(diagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis', reasonCode: 'target_evidence_arrived' });
-    } finally {
-      await verify.close();
+    writeTargetTurn(governance, body);
+    expect(readWorkbuddyTargetTurnEvidence(governance, SESSION, TURN)).toMatchObject({ status: 'available' });
+    if (trusted) {
+      // Keep the capability-issued action witness untouched. Remove only an
+      // unrelated top-level field so the actual diagnosis bridge stops at its
+      // deterministic re-entry validation, before leasing/calling a provider.
+      const h = await createRuntimeStateHandle({ workspaceDir: governance, readonly: false });
+      try {
+        const original = await h.stateManager.getTask(task.taskId);
+        expect(original?.diagnosticJson).toBeDefined();
+        const row = JSON.parse(original!.diagnosticJson!);
+        expect(row.provenance).toBeDefined();
+        delete row.provenance;
+        const changed = await h.stateManager.updateTaskIfDiagnosticJsonUnchanged(task.taskId, original!.diagnosticJson!, {
+          diagnosticJson: JSON.stringify(row),
+        });
+        expect(changed).not.toBeNull();
+      } finally { await h.close(); }
     }
 
-    const third = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
-    expect(third.report?.targetEvidenceReconcile).toMatchObject({ checked: 0, flipped: 0, backfilled: 0 });
-    // The worker's diagnosis bridge is workspace-scoped/cached; release its
-    // SQLite handle explicitly so Windows cleanup can unlink state.db.
-    await disposePainSignalBridgesForWorkspace(governance);
+    try {
+      const arrived = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
+      if (trusted) {
+        // The picker must see the real backfill in THIS cycle and select
+        // the original task. The real pre-model guard then refuses its fixture.
+        expect(arrived.mode).toBe('degraded');
+        expect(arrived.report?.targetEvidenceReconcile).toMatchObject({
+          checked: 1, flipped: 1, backfilled: 1, blocked: 0, errors: [],
+        });
+        expect(arrived.report?.diagnostician).toMatchObject({
+          taskId: task.taskId, status: 'failed', errorCategory: 'input_invalid',
+          message: 'diagnostic_payload_invalid:provenance_missing',
+        });
+      } else {
+        expect(arrived.mode).toBe('ready');
+        expect(arrived.report?.diagnostician).toBeNull();
+        expect(arrived.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 0, backfilled: 0, stillWaiting: 1 });
+      }
+
+      let savedDiagnostic: string | undefined;
+      for (let pass = 0; pass < 2; pass++) {
+        if (pass === 1) {
+          const replay = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
+          expect(replay.report?.diagnostician).toBeNull();
+          expect(replay.report?.targetEvidenceReconcile).toMatchObject({
+            checked: trusted ? 0 : 1, flipped: 0, backfilled: 0,
+          });
+        }
+        const h = await createRuntimeStateHandle({ workspaceDir: governance, readonly: true });
+        try {
+          const original = await h.stateManager.getTask(task.taskId);
+          expect(original).toMatchObject({
+            inputRef: task.painId, status: trusted ? 'needs_human_review' : 'pending', attemptCount: 0,
+          });
+          const diagnostic = JSON.parse(original?.diagnosticJson ?? '{}');
+          expect(diagnostic.evidence).toEqual(trusted ? [{
+            sourceRef: 'governance_observation:wb|wb-session-pri1296|wb-synthetic-action-record-a', note: body,
+          }] : []);
+          expect(diagnostic.recovery?.state).toBe(trusted ? 'ready_for_diagnosis' : 'waiting_for_target_evidence');
+          if (trusted) {
+            expect(diagnostic.painIngress.evidenceClass).toEqual({ status: 'available', entryCount: 1 });
+            expect(diagnostic.recovery.reasonCode).toBe('target_evidence_arrived');
+            expect(diagnostic.validationFailure.code).toBe('diagnostic_payload_invalid:provenance_missing');
+          }
+          if (pass === 0) savedDiagnostic = original?.diagnosticJson;
+          else if (trusted) expect(original?.diagnosticJson).toBe(savedDiagnostic);
+          expect(await h.stateManager.listTasks({ taskKind: 'diagnostician' })).toHaveLength(1);
+          expect(await h.stateManager.runStore.listRunsByTask(task.taskId)).toEqual([]);
+        } finally { await h.close(); }
+      }
+    } finally {
+      // Explicitly release the workspace-scoped diagnosis bridge on Windows.
+      await disposePainSignalBridgesForWorkspace(governance);
+    }
   });
 });

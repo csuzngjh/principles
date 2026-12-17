@@ -25,8 +25,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RuntimeStateManager, getDefaultPdConfig } from '@principles/core/runtime';
-import { recordConversationIngestionConsent } from '@principles/host-runtime';
+import { RuntimeStateManager, getDefaultPdConfig, reconcileWaitingTargetEvidenceTasks } from '@principles/core/runtime';
+import { createConsentLedgerSourceMaterialAuthorization, recordConversationIngestionConsent } from '@principles/host-runtime';
 import {
   buildReconciledSubmitReceipt,
   buildUnconfirmedSubmitReceipt,
@@ -60,6 +60,7 @@ import {
   isPainSubmitOpenclawToolName,
   openclawTargetTurnTextAvailable,
   painReceiptFallbackDiagnostic,
+  readOpenclawTargetTurnEvidence,
   runAfterToolCallReceiptFallback,
 } from '../../src/hooks/pain-receipt-fallback.js';
 
@@ -325,8 +326,207 @@ describe('attemptPainReceiptFallback — identity normalization and missing fiel
   });
 });
 
-describe('runAfterToolCallReceiptFallback — exact same-run target-turn association', () => {
-  it('recovers the original task against the exact rowid captured by before_prompt_build', async () => {
+describe('runAfterToolCallReceiptFallback — independently witnessed target vs same-run report', () => {
+  it('P0-hold: a prebound session with no action still accepts a later independently witnessed target', async () => {
+    const ws = workspace({ minimalMetadata: true });
+    const painId = 'mcp_1764000000030_cc000030';
+    const taskId = deriveSubmitTaskId(painId);
+    const {sessionId, toolCallId} = EVENT_IDENTITY;
+    const receipt = await submitPainCapability({
+      workspaceDir: ws, stateDir: path.join(ws, '.state'), painId, taskId, hostKind: 'openclaw',
+      verifyHostSession: () => ({ status: 'verified', sessionId, submissionTurnId: 'C' }),
+    }, {
+      reason: 'Check the corrected action with independent proof, not the reporting turn.',
+      anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#safety', painType: 'user_frustration',
+    });
+    expect(receipt.status).toBe('submitted');
+    expect(receipt.sessionAssociation).toMatchObject({ status: 'verified', sessionId });
+    expect(receipt.sessionAssociation).not.toHaveProperty('targetTurnId');
+    const before = await readDiagnostic(ws, taskId);
+    expect(before.recovery).toMatchObject({ state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable' });
+    const event = { toolName: 'pd-recall__pd_submit_pain', toolCallId, result: openclawEnvelope(receipt) };
+    const input = { workspaceDir: ws, ctx: { sessionId }, event };
+    recoverSpy.mockClear();
+    await runAfterToolCallReceiptFallback(input);
+    expect(recoverSpy).not.toHaveBeenCalled();
+    expect(await readDiagnostic(ws, taskId)).toEqual(before);
+
+    expect(recordConversationIngestionConsent(ws, 'openclaw', {
+      decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'test-v1', evidenceRef: 'fixture-prebound-action-proof',
+    }).ok).toBe(true);
+    await runAfterToolCallReceiptFallback(input, ({ workspaceDir, sessionId: seen, toolCallId: call }) =>
+      workspaceDir === ws && seen === sessionId && call === toolCallId ? 'A' : undefined);
+    expect(recoverSpy).toHaveBeenCalledWith(expect.objectContaining({
+      identity: { sessionId, toolCallId, targetTurnId: 'A' },
+    }));
+    const waiting = await readDiagnostic(ws, taskId); // new Core manager, same durable task
+    expect(waiting).toMatchObject({
+      sessionIdHint: sessionId,
+      painIngress: { verifiedHostSession: { sessionId, submissionTurnId: 'C', targetTurnId: 'A', toolCallId } },
+      recovery: { state: 'waiting_for_target_evidence', receiptRef: { status: 'submitted', toolCallId } },
+      evidence: [],
+    });
+
+    for (const id of ['C', 'B', 'A']) captureOpenclawUserTurnForTargetEvidence({
+      workspaceDir: ws, sessionId, hostTurnId: id, text: 'recorded exact action ' + id,
+    });
+    const manager = new RuntimeStateManager({ workspaceDir: ws });
+    await manager.initialize();
+    try {
+      const probe = vi.fn((session: string, turn: string) => readOpenclawTargetTurnEvidence(ws, session, turn));
+      const reconcile = () => reconcileWaitingTargetEvidenceTasks({
+        stateManager: manager, hostKind: 'openclaw', nowIso: new Date().toISOString(),
+        readTargetTurnEvidence: probe, sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(ws),
+      });
+      expect(await reconcile()).toMatchObject({ flipped: 1, backfilled: 1 });
+      expect(await reconcile()).toMatchObject({ flipped: 0, backfilled: 0 });
+      expect(probe.mock.calls).toEqual([[sessionId, 'A']]);
+      expect(await manager.listTasks({ taskKind: 'diagnostician', limit: 5 })).toHaveLength(1);
+    } finally {
+      await manager.close();
+    }
+    const ready = await readDiagnostic(ws, taskId);
+    expect(ready.evidence).toEqual([{ sourceRef: `governance_observation:openclaw|${sessionId}|A|user`, note: 'recorded exact action A' }]);
+    expect(ready.recovery).toMatchObject({ state: 'ready_for_diagnosis', receiptRef: waiting.recovery && (waiting.recovery as Record<string, unknown>).receiptRef });
+    await runAfterToolCallReceiptFallback(input, () => 'A');
+    expect(await readDiagnostic(ws, taskId)).toEqual(ready);
+  });
+
+  it('10 Consumer: denies a late witness from another call of an already bound session without a read', async () => {
+    const ws = workspace({ minimalMetadata: true });
+    const painId = 'mcp_1764000000031_cc000031';
+    const taskId = deriveSubmitTaskId(painId);
+    const {sessionId, toolCallId} = EVENT_IDENTITY;
+    const receipt = await submitPainCapability({
+      workspaceDir: ws, stateDir: path.join(ws, '.state'), painId, taskId, hostKind: 'openclaw',
+      verifyHostSession: () => ({ status: 'verified', sessionId, submissionTurnId: 'C', toolCallId }),
+    }, {
+      reason: 'Existing verified source, but no action association yet.',
+      anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#safety', painType: 'user_frustration',
+    });
+    const before = await readDiagnostic(ws, taskId);
+    const actualRecover = recoverSpy.getMockImplementation();
+    if (actualRecover === undefined) throw new Error('recovery spy must delegate to Core');
+    const read = vi.fn();
+    recoverSpy.mockImplementationOnce((opts) => actualRecover({ ...opts, readTargetTurnEvidence: read }));
+    const response = await runAfterToolCallReceiptFallback({
+      workspaceDir: ws, ctx: { sessionId },
+      event: { toolName: 'pd-recall__pd_submit_pain', toolCallId: 'other-physical-call', result: openclawEnvelope(receipt) },
+    }, () => 'A');
+    expect(response.line ?? '').toContain('pain_receipt_rejected:identity_conflict');
+    expect(read).not.toHaveBeenCalled();
+    expect(await readDiagnostic(ws, taskId)).toEqual(before);
+  });
+
+  it('10 Consumer: a known target with no body yet can enrich the existing Owner statement without re-binding it', async () => {
+    const ws = workspace({ minimalMetadata: true });
+    const painId = 'mcp_1764000000033_cc000033';
+    const taskId = deriveSubmitTaskId(painId);
+    const {sessionId, toolCallId} = EVENT_IDENTITY;
+    const receipt = await submitPainCapability({
+      workspaceDir: ws, stateDir: path.join(ws, '.state'), painId, taskId, hostKind: 'openclaw',
+      verifyHostSession: () => ({ status: 'verified', sessionId, submissionTurnId: 'C', toolCallId, targetTurnId: 'A' }),
+    }, {
+      reason: 'The Owner supplied a separate review statement.',
+      anchorType: 'owner_expectation', anchorRef: 'Please check what happened.',
+      painType: 'user_frustration',
+    });
+    expect(receipt.sessionAssociation).toMatchObject({ status: 'verified', sessionId, targetTurnId: 'A' });
+    const before = await readDiagnostic(ws, taskId);
+    expect(before.evidence).toEqual([]);
+    expect(recordConversationIngestionConsent(ws, 'openclaw', {
+      decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'test-v1', evidenceRef: 'fixture-owner-target-proof',
+    }).ok).toBe(true);
+    captureOpenclawUserTurnForTargetEvidence({
+      workspaceDir: ws, sessionId, hostTurnId: 'A', text: 'The approved exact action body has arrived.',
+    });
+    const event = { toolName: 'pd-recall__pd_submit_pain', toolCallId, result: openclawEnvelope(receipt) };
+    await runAfterToolCallReceiptFallback({ workspaceDir: ws, ctx: { sessionId }, event }, () => 'A');
+    const after = await readDiagnostic(ws, taskId);
+    expect(after).toMatchObject({
+      anchor: before.anchor, reasonSummary: before.reasonSummary, sessionIdHint: sessionId,
+      painIngress: { verifiedHostSession: { sessionId, submissionTurnId: 'C', toolCallId, targetTurnId: 'A' } },
+      recovery: { state: 'ready_for_diagnosis', receiptRef: { status: 'submitted', toolCallId } },
+      evidence: [{ sourceRef: `governance_observation:openclaw|${sessionId}|A|user`, note: 'The approved exact action body has arrived.' }],
+    });
+    expect((after.painIngress as Record<string, unknown>).targetWitness).toEqual((before.painIngress as Record<string, unknown>).targetWitness);
+  });
+
+  it('10 Consumer: a live metadata revocation prevents even resolving an already bound target', async () => {
+    const ws = workspace({ minimalMetadata: true });
+    const painId = 'mcp_1764000000032_cc000032';
+    const taskId = deriveSubmitTaskId(painId);
+    const {sessionId, toolCallId} = EVENT_IDENTITY;
+    const receipt = await submitPainCapability({
+      workspaceDir: ws, stateDir: path.join(ws, '.state'), painId, taskId, hostKind: 'openclaw',
+      verifyHostSession: () => ({ status: 'verified', sessionId, submissionTurnId: 'C', toolCallId }),
+    }, {
+      reason: 'An already saved report for earlier supported work.',
+      anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#safety', painType: 'user_frustration',
+    });
+    const before = await readDiagnostic(ws, taskId);
+    const config = getDefaultPdConfig();
+    config.features.host_identity_minimal_metadata.enabled = false;
+    fs.writeFileSync(path.join(ws, '.pd', 'config.yaml'), JSON.stringify(config));
+    const resolveAction = vi.fn(() => 'A');
+    recoverSpy.mockClear();
+    await runAfterToolCallReceiptFallback({
+      workspaceDir: ws, ctx: { sessionId },
+      event: { toolName: 'pd-recall__pd_submit_pain', toolCallId, result: openclawEnvelope(receipt) },
+    }, resolveAction);
+    expect(resolveAction).not.toHaveBeenCalled();
+    expect(recoverSpy).not.toHaveBeenCalled();
+    expect(await readDiagnostic(ws, taskId)).toEqual(before);
+  });
+
+  it('P0-review: a real same-run report C is not independent proof of A', async () => {
+    const ws = workspace({ minimalMetadata: true });
+    const painId = 'mcp_1764000000030_cc000030';
+    const taskId = await persistUnboundPain(ws, painId);
+    const sessionId = EVENT_IDENTITY.sessionId;
+    const runId = 'openclaw-run-exact-target-30';
+    const targetTurnId = 'user-turn-row:77';
+    const consent = recordConversationIngestionConsent(ws, 'openclaw', {
+      decision: 'granted',
+      decidedVia: 'owner_directive',
+      disclosureVersion: 'test-v1',
+      evidenceRef: 'pri-1296-same-run-target',
+    });
+    expect(consent.ok).toBe(true);
+    captureOpenclawUserTurnForTargetEvidence({
+      workspaceDir: ws,
+      sessionId,
+      hostTurnId: undefined,
+      fallbackHostTurnId: targetTurnId,
+      text: 'C reports an earlier problem',
+    });
+    expect(rememberOpenclawRunTurnCorrelation({
+      workspaceDir: ws,
+      sessionId,
+      runId,
+      targetTurnId,
+      message: 'C reports an earlier problem',
+    })).toBe(true);
+
+    await runAfterToolCallReceiptFallback({
+      workspaceDir: ws,
+      event: {
+        toolName: 'pd-recall__pd_submit_pain',
+        runId,
+        toolCallId: EVENT_IDENTITY.toolCallId,
+        result: envelopeForReceipt(painId, ws),
+      },
+      ctx: { sessionId },
+    });
+    const diagnostic = await readDiagnostic(ws, taskId);
+    expect(diagnostic.evidence).toEqual([]);
+    expect(diagnostic.recovery).toMatchObject({ state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable' });
+    expect(recoverSpy).toHaveBeenCalledWith(expect.objectContaining({
+      identity: { sessionId, toolCallId: EVENT_IDENTITY.toolCallId },
+    }));
+  });
+
+  it('recovers the original task when an independent witness verifies the exact rowid', async () => {
     const ws = workspace({ minimalMetadata: true });
     const painId = 'mcp_1764000000030_cc000030';
     const taskId = await persistUnboundPain(ws, painId);
@@ -364,7 +564,7 @@ describe('runAfterToolCallReceiptFallback — exact same-run target-turn associa
         result: envelopeForReceipt(painId, ws),
       },
       ctx: { sessionId },
-    });
+    }, () => targetTurnId);
     expect(result.line).toBe(`pain_receipt_recovered:taskId=${taskId}:state=ready_for_diagnosis`);
     expect(recoverSpy).toHaveBeenCalledWith(expect.objectContaining({
       identity: {
@@ -386,7 +586,7 @@ describe('runAfterToolCallReceiptFallback — exact same-run target-turn associa
     expect(diagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis', reasonCode: 'receipt_recovered' });
   });
 
-  it('keeps the same-run target association after a rejected submission so a corrected retry can bind', async () => {
+  it('keeps the same-run mapping after rejection and accepts an independently witnessed retry', async () => {
     const ws = workspace({ minimalMetadata: true });
     const painId = 'mcp_1764000000032_cc000032';
     const taskId = await persistUnboundPain(ws, painId);
@@ -442,7 +642,7 @@ describe('runAfterToolCallReceiptFallback — exact same-run target-turn associa
         result: envelopeForReceipt(painId, ws),
       },
       ctx: { sessionId },
-    });
+    }, () => targetTurnId);
     expect(corrected.line).toBe(`pain_receipt_recovered:taskId=${taskId}:state=ready_for_diagnosis`);
     const diagnostic = await readDiagnostic(ws, taskId);
     const verified = ((diagnostic.painIngress as Record<string, unknown>).verifiedHostSession) as Record<string, unknown>;
@@ -538,7 +738,7 @@ describe('runAfterToolCallReceiptFallback — exact same-run target-turn associa
       reasonCode: 'target_turn_identity_unavailable',
     });
 
-    // A corrected same-run target join may recover the original task; it does
+    // A separately witnessed correction may recover the original task; it does
     // not create a replacement Pain/Task or promote an unrelated turn.
     expect(recordConversationIngestionConsent(ws, 'openclaw', {
       decision: 'granted',
@@ -565,7 +765,7 @@ describe('runAfterToolCallReceiptFallback — exact same-run target-turn associa
       workspaceDir: ws,
       event,
       ctx: { sessionId: EVENT_IDENTITY.sessionId },
-    });
+    }, () => targetTurnId);
     expect(recovered.line).toBe(`pain_receipt_recovered:taskId=${taskId}:state=ready_for_diagnosis`);
     const diagnostic = await readDiagnostic(ws, taskId);
     expect(diagnostic.sessionIdHint).toBe(EVENT_IDENTITY.sessionId);
@@ -605,7 +805,7 @@ describe('attemptPainReceiptFallback — REAL recovery against the REAL task sto
     expect(diagnostic.sessionIdHint).toBe(EVENT_IDENTITY.sessionId);
     const painIngress = diagnostic.painIngress as Record<string, unknown>;
     expect((painIngress.verifiedHostSession as Record<string, unknown>).sessionId).toBe(EVENT_IDENTITY.sessionId);
-    expect((diagnostic.recovery as Record<string, unknown>).state).toBe('ready_for_diagnosis');
+    expect(diagnostic.recovery).toMatchObject({ state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable' });
 
     // Same physical call replayed → idempotent, no second write.
     const replay = await attemptPainReceiptFallback({
@@ -848,7 +1048,7 @@ describe('runAfterToolCallReceiptFallback — hook entry (flags from the CURRENT
       },
       ctx: { sessionId: EVENT_IDENTITY.sessionId, toolCallId: 'ctx-fallback-id' },
       workspaceDir: ws,
-    });
+    }, () => targetTurnId);
     expect(first.line).toBe(`pain_receipt_recovered:taskId=${deriveSubmitTaskId(painId)}:state=ready_for_diagnosis`);
     const second = await runAfterToolCallReceiptFallback({
       event: {
@@ -902,7 +1102,7 @@ describe('runAfterToolCallReceiptFallback — hook entry (flags from the CURRENT
       },
       ctx: { sessionId: EVENT_IDENTITY.sessionId, toolCallId: ctxOnlyToolCallId },
       workspaceDir: ws,
-    });
+    }, () => targetTurnId);
 
     expect(result.line).toBe(`pain_receipt_recovered:taskId=${taskId}:state=ready_for_diagnosis`);
     expect(recoverSpy).toHaveBeenCalledTimes(1);
@@ -952,7 +1152,7 @@ describe('runAfterToolCallReceiptFallback — hook entry (flags from the CURRENT
       event: { toolName: 'pd-recall__pd_submit_pain', runId, toolCallId: EVENT_IDENTITY.toolCallId, result: envelopeForReceipt(painId, ws) },
       ctx: { sessionId: EVENT_IDENTITY.sessionId },
       workspaceDir: ws,
-    });
+    }, () => targetTurnId);
     expect(before.line).toContain('pain_receipt_recovered');
     // Workspace admin flips the flag OFF behind the running gateway.
     const pdConfig = getDefaultPdConfig();
@@ -1029,5 +1229,115 @@ describe('diagnostics — bounded, ids and codes only', () => {
     const ws = workspace();
     // No authorized observation exists for this pair — a structured no.
     expect(openclawTargetTurnTextAvailable(ws, 'oc-session-x', 'turn-x')).toBe(false);
+  });
+});
+
+describe('late accepted receipt without target proof', () => {
+  it.each(['leased', 'succeeded'] as const)('openclaw reports an already-accepted %s task without resubmission', async (status) => {
+
+    const ws = workspace({ minimalMetadata: true });
+    const painId = 'mcp_1700000000005_ab900005';
+    const taskId = await persistUnboundPain(ws, painId);
+
+    const mgr = new RuntimeStateManager({ workspaceDir: ws });
+    await mgr.initialize();
+    let before;
+    try {
+      const owner = 'synthetic-hook-probe';
+      const { task, leaseGeneration, runId } = await mgr.acquireLeaseDetailed({
+        taskId, owner, runtimeKind: 'test-double', durationMs: 60_000,
+      });
+      before = status === 'succeeded'
+        ? await mgr.markTaskSucceeded(taskId, undefined, { taskId, owner, leaseGeneration }, runId)
+        : task;
+      expect(before.status).toBe(status);
+    } finally { await mgr.close(); }
+    const reasonCode = status === 'leased' ? 'task_leased' : 'task_terminal';
+
+    expect(readPainSubmissionRefusals(ws).total).toBe(0);
+    const result = await runAfterToolCallReceiptFallback({
+      workspaceDir: ws,
+      ctx: { sessionId: EVENT_IDENTITY.sessionId },
+      event: {
+        toolName: 'pd-recall__pd_submit_pain', toolCallId: EVENT_IDENTITY.toolCallId,
+        runId: 'synthetic-late-receipt-hold', result: envelopeForReceipt(painId, ws),
+      },
+    });
+    expect(result.line).toBe('pain_receipt_original_accepted:' + reasonCode);
+    expect(readPainSubmissionRefusals(ws).total).toBe(0);
+    const checked = new RuntimeStateManager({ workspaceDir: ws, bootstrapIfMissing: false });
+    await checked.initialize();
+    try { expect(await checked.getTask(taskId)).toEqual(before); } finally { await checked.close(); }
+
+  });
+});
+
+describe('first-refusal witness does not stand in for receipt consent', () => {
+  it.each(['metadata_withdrawn', 'source_material_blocked'] as const)(
+    'does not record an initial refusal from late %s after an accepted report',
+    async (mode) => {
+      const ws = workspace({ minimalMetadata: true });
+      const painId = 'mcp_1700000000006_ab900006';
+      const taskId = await persistUnboundPain(ws, painId);
+      const mgr = new RuntimeStateManager({ workspaceDir: ws });
+      await mgr.initialize();
+      try {
+        const owner = 'synthetic-consent';
+        const { leaseGeneration, runId } = await mgr.acquireLeaseDetailed({
+          taskId, owner, runtimeKind: 'test-double', durationMs: 60_000,
+        });
+        await mgr.markTaskSucceeded(taskId, undefined, { taskId, owner, leaseGeneration }, runId);
+        if (mode === 'metadata_withdrawn') {
+          const config = getDefaultPdConfig();
+          config.features.host_identity_minimal_metadata.enabled = false;
+          fs.writeFileSync(path.join(ws, '.pd', 'config.yaml'), JSON.stringify(config));
+        } else {
+          const row = await mgr.getTask(taskId);
+          const diagnostic = JSON.parse(row!.diagnosticJson);
+          diagnostic.recovery = { state: 'blocked_by_source_material_consent' };
+          mgr.connection.getDb().prepare('UPDATE tasks SET diagnostic_json = ? WHERE task_id = ?')
+            .run(JSON.stringify(diagnostic), taskId);
+        }
+        const before = await mgr.getTask(taskId);
+        expect(before?.status).toBe('succeeded');
+        expect(readPainSubmissionRefusals(ws).total).toBe(0);
+        const result = await runAfterToolCallReceiptFallback({
+          workspaceDir: ws,
+          ctx: { sessionId: EVENT_IDENTITY.sessionId },
+          event: {
+            toolName: 'pd-recall__pd_submit_pain', toolCallId: EVENT_IDENTITY.toolCallId,
+            result: envelopeForReceipt(painId, ws),
+          },
+        });
+        expect(result.line).toContain('pain_receipt_rejected:blocked_by_consent');
+        expect(result.line).not.toContain('original_accepted');
+        expect(await mgr.getTask(taskId)).toEqual(before);
+        expect(readPainSubmissionRefusals(ws).total).toBe(0);
+      } finally { await mgr.close(); }
+    },
+  );
+
+  it.each([
+    ['actually_refused', 'receipt_status_not_recoverable'],
+    ['missing_root', 'task_not_found'],
+    ['foreign_workspace', 'receipt_workspace_mismatch'],
+  ] as const)('preserves the existing %s diagnostic and witness', async (mode, expected) => {
+    const ws = workspace({ minimalMetadata: true });
+    const painId = 'mcp_1700000000007_ab900007';
+    const result = await runAfterToolCallReceiptFallback({
+      workspaceDir: ws,
+      ctx: { sessionId: EVENT_IDENTITY.sessionId },
+      event: {
+        toolName: 'pd-recall__pd_submit_pain', toolCallId: EVENT_IDENTITY.toolCallId,
+        result: envelopeForReceipt(painId, mode === 'foreign_workspace' ? workspace() : ws,
+          mode === 'actually_refused'
+            ? { status: 'refused', error: { code: 'blocked_by_consent', message: 'synthetic refusal' } }
+            : {}),
+      },
+    });
+    expect(result.line).toContain('pain_receipt_rejected:' + expected);
+    const witness = readPainSubmissionRefusals(ws);
+    expect(witness.total).toBe(1);
+    if (mode === 'actually_refused') expect(witness.recent[0]).toMatchObject({ refusalCode: 'blocked_by_consent' });
   });
 });

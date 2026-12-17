@@ -17,6 +17,7 @@
  * await mgr.close();
  * ```
  */
+import type { LateReceiptWriteDecision, LateReceiptWriteResult } from './sqlite-late-pain-receipt-store.js';
 import type { SqliteConnection } from './sqlite-connection.js';
 import type { TaskStore, TaskStoreFilter, TaskStoreUpdatePatch } from './task/task-store.js';
 import type { TaskTransitionAuthority, TransitionWriteOptions } from './task/task-status-transitions.js';
@@ -242,6 +243,13 @@ export class RuntimeStateManager {
   async withWriteTransaction<T>(fn: () => Promise<T>): Promise<T> {
     this.assertInitialized();
     return this._taskStore.withWriteTransaction(fn);
+  }
+
+  async recordLatePainReceipt(
+    taskId: string, decide: (snapshot: TaskRecord | null) => LateReceiptWriteDecision,
+  ): Promise<LateReceiptWriteResult> {
+    this.assertInitialized();
+    return this._taskStore.recordLatePainReceipt(taskId, decide);
   }
 
   async updateTask(taskId: string, patch: TaskStoreUpdatePatch, options?: TransitionWriteOptions): Promise<TaskRecord> {

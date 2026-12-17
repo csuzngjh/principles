@@ -149,10 +149,11 @@ describe('attemptPainReceiptFallback — envelope decode and recovery', () => {
     if (result.outcome.status !== 'recovered') return;
     expect(result.outcome.taskId).toBe(taskId);
     expect(result.outcome.painId).toBe(painId);
-    // PRI-1296: with no source-material consent ledger the structured reader
-    // denies the target-turn read. That denial is distinct from a missing
-    // target and is reclassified blocked, never degraded to not_found.
-    expect(result.outcome.disposition.state).toBe('blocked_by_source_material_consent');
+    // A submission turn is not an action reference. No target text may be
+    // sought on this proof, even if the session is authorized.
+    expect(result.outcome.disposition).toMatchObject({
+      state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable',
+    });
 
     const mgr = new RuntimeStateManager({ workspaceDir: ws });
     await mgr.initialize();
@@ -166,7 +167,6 @@ describe('attemptPainReceiptFallback — envelope decode and recovery', () => {
         status: 'verified',
         sessionId: EVENT_IDENTITY.sessionId,
         submissionTurnId: EVENT_IDENTITY.turnId,
-        targetTurnId: EVENT_IDENTITY.turnId,
       });
       expect((diagnostic.recovery).receiptRef.toolCallId).toBe(EVENT_IDENTITY.toolCallId);
     } finally {
@@ -250,7 +250,6 @@ describe('attemptPainReceiptFallback — envelope decode and recovery', () => {
         status: 'verified',
         sessionId: EVENT_IDENTITY.sessionId,
         submissionTurnId: EVENT_IDENTITY.turnId,
-        targetTurnId: EVENT_IDENTITY.turnId,
       });
       expect(diagnostic.recovery.receiptRef.toolCallId).toBe(EVENT_IDENTITY.toolCallId);
     } finally {

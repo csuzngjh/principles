@@ -521,6 +521,7 @@ export type { PainReceiptRecoveryOutcome } from './pain-receipt-recovery.js';
 // PRI-1273 (A2): the flip also backfills the target-turn evidence + its
 // evidenceClass in the SAME CAS; TargetTurnEvidenceRead is the shared read
 // vocabulary (the pd-mcp-server submit path imports it for its enrichment).
+export { usesExactPainEvidenceRecovery } from './behavior-target-provenance.js';
 export { reconcileWaitingTargetEvidenceTasks } from './pain-target-evidence-reconcile.js';
 export type { TargetEvidenceReconcileReport, TargetTurnEvidenceRead } from './pain-target-evidence-reconcile.js';
 // PRI-642 SPEC §8: THE shared ingress semantic evaluator — one authority

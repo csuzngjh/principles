@@ -33,11 +33,8 @@
  * the namespaced `_meta` producer (upstream OpenClaw patch, audit §5) remains
  * the designed main path.
  *
- * Target-turn association: OpenClaw's runId is NOT itself a turn id.
- * The before_prompt_build hook records the exact PD-owned user-turn identity
- * under the same host runId; after_tool_call joins that tuple in bounded
- * process memory. Missing/expired correlation is fail-closed for tasks that
- * require target evidence — the original task remains unbound.
+ * A prompt correlated to the current run identifies the submission,
+ * not the action being corrected. A target requires a separate witness.
  *
  * Authorization: the Workspace-level `host_identity_minimal_metadata` quiet
  * flag — deliberately INDEPENDENT of conversation ingestion consent (this
@@ -48,6 +45,7 @@
  * No recovery is EVER attempted from free text, ordinary tool_call rows,
  * gateway private memory, session stores or look-alike strings (SPEC TD §1.3).
  */
+import { resolveOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
 import * as path from 'node:path';
 import { createConsentLedgerSourceMaterialAuthorization, readSourceMaterialAuthorization, listGovernanceConversationTextsForHostTurn, listPluginTurnTexts, loadPdConfigForPlugin, recordPainSubmissionRefusal } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig, isSentinelSessionId } from '@principles/core/runtime';
@@ -58,7 +56,6 @@ import {
   type PainReceiptRecoveryOutcome,
 } from '@principles/core/runtime';
 import type { PluginHookAfterToolCallEvent, PluginHookToolContext } from '../openclaw-sdk.js';
-import { resolveOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
 import { SystemLogger } from '../core/system-logger.js';
 
 /** The exact materialized tool name this fallback processes (audit §2.5).
@@ -244,7 +241,7 @@ export interface PainReceiptFallbackInput {
   /** The formal event's `result` (double-encoded MCP envelope). */
   readonly toolResult: unknown;
   /** Host-authoritative identity plus an optional exact turn identity
-   * resolved by the same-process (workspace, session, runId) correlation. */
+   * separately verified for the physical call, never from runId alone. */
   readonly identity: {
     readonly sessionId: string | undefined;
     readonly toolCallId: string | undefined;
@@ -312,14 +309,13 @@ export async function attemptPainReceiptFallback(input: PainReceiptFallbackInput
   if (!validated.ok) {
     return { status: 'attempted', outcome: { status: 'rejected', reasonCode: validated.reasonCode } };
   }
-  // Nothing to repair: a `submitted` receipt whose association is already
-  // `verified` means the trusted `_meta` path bound the identity at the
-  // INITIAL write — running the recovery could only answer `already_bound`,
-  // which would turn into a degraded line on EVERY successfully prebound
-  // submission and drown the actionable signals (same rule as PRI-1275).
-  // `submit_unconfirmed` is deliberately NOT skipped: its write outcome is
-  // unknown, so the read-back-confirmed recovery still applies.
-  if (validated.receipt.status === 'submitted' && validated.receipt.sessionAssociation.status === 'verified') {
+  // A verified session is not a verified action, and a verified action
+  // is not a guarantee its body has arrived. Skip ordinary replays; an
+  // independently resolved action still goes through the original-task
+  // check and idempotent Core CAS before any evidence is read or written.
+  const association = validated.receipt.sessionAssociation;
+  if (validated.receipt.status === 'submitted' && association.status === 'verified'
+    && (!input.minimalMetadataGranted || targetTurnId === undefined)) {
     return { status: 'not_applicable' };
   }
   const outcome = await recoverTaskIdentityFromReceipt({
@@ -357,7 +353,10 @@ export function painReceiptFallbackDiagnostic(result: PainReceiptFallbackResult)
       return `pain_receipt_recovered:taskId=${outcome.taskId}:state=${outcome.disposition.state}`;
     case 'already_bound':
       return `pain_receipt_idempotent:taskId=${outcome.taskId}`;
+    case 'fact_recorded':
+      return `pain_receipt_observed:taskId=${outcome.taskId}:inserted=${outcome.inserted}`;
     case 'rejected':
+      if (outcome.originalTaskAccepted === true) return `pain_receipt_original_accepted:${outcome.reasonCode}`;
       // CodeRabbit round: NEVER echo `outcome.detail` here — Core fills it on
       // `recovery_store_error` with a raw exception message that may embed a
       // workspace path or newlines; the ids-only line contract admits codes
@@ -374,14 +373,14 @@ export function painReceiptFallbackDiagnostic(result: PainReceiptFallbackResult)
  * event without a gateway restart; a malformed config fails closed for the
  * identity path) and aggregates the host-authoritative identity from
  * the event and context (`sessionId` on context, `toolCallId` on event).
- * The event's `runId` joins only to the exact target-turn identity captured
- * by the prompt hook; it is never treated as a turn id itself. Never throws.
+ * No action target is inferred from the same-run prompt.
  */
 export async function runAfterToolCallReceiptFallback(input: {
   readonly event: PluginHookAfterToolCallEvent;
   readonly ctx: PluginHookToolContext;
   readonly workspaceDir: string;
-}): Promise<{ readonly line: string | null; readonly notApplicableReason?: 'tool_not_pd_submit_pain' }> {
+}, resolveAction?: (key: { workspaceDir: string; sessionId: string; toolCallId: string }) => string | undefined,
+): Promise<{ readonly line: string | null; readonly notApplicableReason?: 'tool_not_pd_submit_pain' }> {
   if (!isPainSubmitOpenclawToolName(input.event.toolName)) {
     return { line: null, notApplicableReason: 'tool_not_pd_submit_pain' };
   }
@@ -401,16 +400,11 @@ export async function runAfterToolCallReceiptFallback(input: {
     : typeof ctxToolCallId === 'string' && ctxToolCallId.length > 0
       ? ctxToolCallId
       : undefined;
-  // Peek first: validation may reject a malformed submission that the agent
-  // can correct and retry in the same run. Consume the association only after
-  // a validated receipt reaches a non-rejected recovery outcome; otherwise a
-  // first rejection would exhaust the exact-turn join before the retry.
-  const targetTurnId = resolveOpenclawRunTurnCorrelation({
-    workspaceDir: input.workspaceDir,
-    sessionId: input.ctx.sessionId,
-    runId: input.event.runId,
-    consume: false,
-  });
+  // No live resolver is wired. A run-level correlation only tells us
+  // which prompt was current, not which prior action it corrects.
+  const targetTurnId = minimalMetadataGranted && input.ctx.sessionId && toolCallId
+    ? resolveAction?.({ workspaceDir: input.workspaceDir, sessionId: input.ctx.sessionId, toolCallId })
+    : undefined;
   const fallback = await attemptPainReceiptFallback({
     workspaceDir: input.workspaceDir,
     toolName: input.event.toolName,
@@ -420,13 +414,13 @@ export async function runAfterToolCallReceiptFallback(input: {
       toolCallId,
       ...(targetTurnId !== undefined ? { targetTurnId } : {}),
     },
-    // Without the same-run turn join, a target-dependent OpenClaw task stays
-    // unbound. Explicit requested targets, valid submitted evidence and
-    // owner_expectation anchors retain their existing admission semantics.
+    // No evidence for a target-dependent task without a separate witness.
     requireTargetTurnIdentity: true,
     minimalMetadataGranted,
   });
-  if (targetTurnId !== undefined && fallback.status === 'attempted' && fallback.outcome.status !== 'rejected') {
+  // Retire the prompt mapping after success; it is never action proof.
+  if (fallback.status === 'attempted'
+    && (fallback.outcome.status === 'recovered' || fallback.outcome.status === 'already_bound')) {
     resolveOpenclawRunTurnCorrelation({
       workspaceDir: input.workspaceDir,
       sessionId: input.ctx.sessionId,
@@ -442,7 +436,12 @@ export async function runAfterToolCallReceiptFallback(input: {
   // anchor_invalid) is far more diagnostic than the fallback's generic
   // rejection code, so it joins the record; the refusal MESSAGE never does
   // (bounded shape, but not worth content risk on a metadata-only witness).
-  if (fallback.status === 'attempted' && fallback.outcome.status === 'rejected') {
+  if (fallback.status === 'attempted' && fallback.outcome.status === 'rejected'
+    && fallback.outcome.originalTaskAccepted !== true
+    // Denied recovery says nothing about whether the original submit failed.
+    // A genuine refused envelope still uses receipt_status_not_recoverable.
+    && fallback.outcome.reasonCode !== 'blocked_by_consent'
+    && !fallback.outcome.reasonCode.startsWith('late_receipt_')) {
     let refusalCode: string | undefined;
     let painId: string | undefined;
     const envelope = extractOpenclawReceipt(input.event.result);

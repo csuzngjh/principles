@@ -26,6 +26,7 @@
  * @see ERR-067
  */
 
+import { missingBehaviorProof } from '../behavior-target-provenance.js';
 import type { DiagRootCauseRunner } from './diag-rootcause-runner.js';
 import type { DiagDistillerRunner } from './diag-distiller-runner.js';
 import type { DiagRouterRunner } from './diag-router-runner.js';
@@ -290,7 +291,8 @@ export class SplitDiagnosticianRunner {
       // authoritative not-found path).
       const admissionBlockReason = task === null || task === undefined
         ? null
-        : diagnosisAdmissionBlockReason(task.diagnosticJson);
+        : diagnosisAdmissionBlockReason(task.diagnosticJson)
+          ?? (missingBehaviorProof(task, this.stateManager.workspaceDir) ? 'target_identity_unverified' : null);
       if (admissionBlockReason !== null) {
         return {
           status: 'failed',
@@ -330,7 +332,8 @@ export class SplitDiagnosticianRunner {
         durationMs: this.executionTiming.leaseTtlMs,
         // Directive H2: the FINAL admission judgment, atomically inside the
         // lease acquisition transaction (before the lease/generation/run).
-        refuseIf: (row) => diagnosisAdmissionBlockReason(row.diagnosticJson),
+        refuseIf: (row) => diagnosisAdmissionBlockReason(row.diagnosticJson)
+          ?? (missingBehaviorProof({ taskId: parentTaskId, inputRef: row.inputRef, diagnosticJson: row.diagnosticJson ?? undefined }, this.stateManager.workspaceDir) ? 'target_identity_unverified' : null),
       });
       this.parentRunId = acquisition.runId;
       this.parentFence = leaseFenceOf(acquisition.task);

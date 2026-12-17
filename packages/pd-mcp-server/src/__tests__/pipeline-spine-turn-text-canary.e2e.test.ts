@@ -30,6 +30,8 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { createHash } from 'node:crypto';
+import Database from 'better-sqlite3';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   createPdMcpServer,
   SUBMIT_TOOL_NAME,
@@ -219,7 +221,9 @@ async function submitThroughMcp(workspaceDir: string, options: { trustedMeta: bo
   sessionAssociation: unknown;
   warnings: unknown;
 }> {
-  const assembly = assembleSubmitCapability(workspaceDir, 'codex', {});
+  const assembly = assembleSubmitCapability(workspaceDir, 'codex', {}, () => options.trustedMeta ? {
+    host: 'codex', sessionId: SESSION, submissionTurnId: 'turn-submit', toolCallId: 'call-canary', targetTurnId: TARGET_TURN,
+  } : undefined);
   if (!assembly.ok || assembly.call === undefined) throw new Error('submit capability unavailable');
   const recheck: SubmitRecheckCall = async () => 'not_found';
   const handle = createPdMcpServer({
@@ -243,7 +247,9 @@ async function submitThroughMcp(workspaceDir: string, options: { trustedMeta: bo
         painType: 'user_frustration',
         targetTurnId: TARGET_TURN,
       },
-      ...(options.trustedMeta ? { _meta: { threadId: SESSION, 'x-codex-turn-metadata': { turn_id: 'turn-submit' } } } : {}),
+      ...(options.trustedMeta ? { _meta: {
+        threadId: SESSION, 'x-codex-turn-metadata': { turn_id: 'turn-submit' },
+      } } : {}),
     });
     const [block] = result.content;
     if (block === undefined || block.type !== 'text') throw new Error('expected a single text content block');
@@ -359,6 +365,27 @@ describe('CANARY_TURN_TEXT through the real MCP entry (targetTurnId) and the pro
     // the turn text is IN the conversation window of the Stage A request body
     expect(stageA.flatMap((request) => conversationTexts(request.prompt))).toContain(CANARY_TURN_TEXT);
     // exact-turn scoping: the sibling turn of the same session is not read
+    expect(startRunInputs.join('\n')).not.toContain(SIBLING_TURN_TEXT);
+  }, 180_000);
+
+  it('09 Consumer: a rewritten live body never replaces the sealed observation in the real Stage A request', async () => {
+    const workspaceDir = await makeWorkspace();
+    recordConsent(workspaceDir, 'granted');
+    seedGovernanceTurns(workspaceDir);
+    installRecordingAdapterSpy();
+    startRunInputs = [];
+    const submitted = await submitThroughMcp(workspaceDir, { trustedMeta: true });
+    const replacement = 'The retained synthetic observation was re-imported with changed wording.';
+    const db = new Database(resolveTrajectoryDbPath(workspaceDir));
+    try {
+      expect(db.prepare('UPDATE governance_observations SET visible_text = ? WHERE logical_key = ?')
+        .run(replacement, TARGET_REF.slice('governance_observation:'.length)).changes).toBe(1);
+    } finally {
+      db.close();
+    }
+    expect((await executeLikeCodexWorker(workspaceDir, submitted.taskId)).status).toBe('succeeded');
+    expect(stageARequests().flatMap(({ prompt }) => conversationTexts(prompt))).toContain(CANARY_TURN_TEXT);
+    expect(startRunInputs.join('\n')).not.toContain(replacement);
     expect(startRunInputs.join('\n')).not.toContain(SIBLING_TURN_TEXT);
   }, 180_000);
 

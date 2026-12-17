@@ -19,6 +19,7 @@ import {
   SUBMIT_PAIN_CAPABILITY_ID,
 } from '../pain-submit-capability.js';
 import { evaluatePainIngress } from '../pain-ingress.js';
+import { resolvePersistedBehaviorTarget } from '../behavior-target-provenance.js';
 import { parsePainIngressReport } from '../pain-ingress-payload.js';
 import { createDiagnosticianTaskId, PainSignalBridge } from '../pain-signal-bridge.js';
 import { CandidateIntakeService } from '../candidate-intake-service.js';
@@ -450,8 +451,7 @@ describe('submitPainCapability host-session association (PRI-1260)', () => {
     expect(receipt.status).toBe('submitted');
     expect(receipt.sessionAssociation).toEqual({ status: 'verified', sessionId: 'sess-1' });
     const payload = await diagnosticJsonOf(receipt.taskId as string);
-    // Only the VERIFIED session reaches the task payload — the authorized
-    // trajectory reader (PRI-1265) feeds the original turns from this hint.
+    // A session hint establishes attribution only, never a target text read.
     expect(payload.sessionIdHint).toBe('sess-1');
   });
 
@@ -465,11 +465,12 @@ describe('submitPainCapability host-session association (PRI-1260)', () => {
       ...deps(),
       painId,
       hostSessionClaim: { threadId: 'thread-1' },
+      hostKind: 'codex',
       verifyHostSession: () => ({
-        status: 'verified', sessionId: 'sess-1',
+        status: 'verified', sessionId: 'thread-1', submissionTurnId: 'report', toolCallId: 'call', targetTurnId: 'turn-1',
         inputEvidence: [
-          { sourceRef: 'governance_observation:thread-1|turn-1|user', note: 'user text' },
-          { sourceRef: 'governance_observation:thread-1|turn-1|assistant', note: 'assistant text' },
+          { sourceRef: 'governance_observation:codex|thread-1|turn-1|user', note: 'user text' },
+          { sourceRef: 'governance_observation:codex|thread-1|turn-1|assistant', note: 'assistant text' },
         ],
       }),
     }, BASE_INPUT);
@@ -643,5 +644,121 @@ describe('submitPainCapability — requested target hint normalization and conse
     expect(invalidExplicit.status).toBe('refused');
     expect(invalidExplicit.error?.code).toBe('anchor_invalid');
     expect(invalidExplicit.nextAction).toContain('user_frustration, tool_failure, subagent_error, or unclassified');
+  });
+});
+
+describe('P0 T21 · the Core boundary also refuses ungrounded adapter enrichment', () => {
+  it.each([
+    { label: 'no action', proven: undefined, requested: undefined, blocked: undefined },
+    { label: 'conflicting hint', proven: 'A', requested: 'B', blocked: undefined },
+    { label: 'blocked source', proven: 'A', requested: 'A', blocked: 'consent_revoked' as const },
+  ])('$label never persists turn text', async ({ proven, requested, blocked }) => {
+    writeLedger([{ id: 'P-42' }]);
+    const receipt = await submitPainCapability({
+      ...deps(),
+      painId: freshPainId('00000092'),
+      hostKind: 'codex',
+      verifyHostSession: () => ({
+        status: 'verified', sessionId: 'session', submissionTurnId: 'C', toolCallId: 'call',
+        ...(proven ? { targetTurnId: proven } : {}),
+        ...(blocked ? { targetEvidenceBlockedReason: blocked } : {}),
+        inputEvidence: [{ sourceRef: 'governance_observation:session|A', note: 'do-not-retain' }],
+      }),
+    }, { ...BASE_INPUT, ...(requested ? { targetTurnId: requested } : {}) });
+    expect(receipt.status).toBe('submitted');
+    const payload = await diagnosticJsonOf(receipt.taskId as string);
+    expect(JSON.stringify(payload)).not.toContain('do-not-retain');
+    expect(payload.painIngress).toMatchObject({ evidenceClass: { status: 'unavailable' } });
+    expect(payload.recovery).toMatchObject({
+      state: blocked ? 'blocked_by_source_material_consent' : 'waiting_for_receipt',
+      reasonCode: blocked ? 'target_turn_source_material_consent_revoked'
+        : proven ? 'target_turn_identity_conflict' : 'target_turn_identity_unavailable',
+    });
+    if (!blocked) expect(receipt.sessionAssociation).toEqual({ status: 'verified', sessionId: 'session', submissionTurnId: 'C' });
+  });
+});
+
+
+describe('11 Ingress: direct capability certifies scope before writing the first body', () => {
+  const a = { sourceRef: 'governance_observation:codex|session|A|user', note: 'A original' };
+  const b = { sourceRef: 'governance_observation:codex|session|B|user', note: 'B unrelated' };
+  const cross = { sourceRef: 'governance_observation:codex|another-session|A|user', note: 'A from another session' };
+  const disagree = { ...a, note: 'A contradictory copy' };
+  const wrongHost = { sourceRef: 'governance_observation:openclaw|session|A|user', note: 'A from another host' };
+
+  async function submit(overrides: { entries: (typeof a)[]; toolCallId?: string; owner?: true }) {
+    writeLedger([{ id: 'P-42' }]);
+    const receipt = await submitPainCapability({
+      ...deps(), painId: freshPainId('00000093'), hostKind: 'codex',
+      verifyHostSession: () => ({
+        status: 'verified', sessionId: 'session', submissionTurnId: 'C', targetTurnId: 'A',
+        toolCallId: overrides.toolCallId, inputEvidence: overrides.entries,
+      }),
+    }, overrides.owner ? {
+      reason: 'Owner supplied a separate account, not a host excerpt.',
+      anchorType: 'owner_expectation', anchorRef: 'Owner words', painType: 'user_frustration',
+    } : BASE_INPUT);
+    expect(receipt.status).toBe('submitted');
+    if (!receipt.painId || !receipt.taskId) throw new Error('missing submit identity');
+    const diagnostic = await diagnosticJsonOf(receipt.taskId);
+    return {
+      receipt, diagnostic,
+      proof: resolvePersistedBehaviorTarget({
+        taskId: receipt.taskId, inputRef: receipt.painId, diagnosticJson: JSON.stringify(diagnostic),
+      }, tmpDir),
+    };
+  }
+
+  it.each([
+    ['another turn', [b]],
+    ['another session', [cross]],
+    ['another host', [wrongHost]],
+    ['matching and unrelated rows', [a, b]],
+    ['contradictory copies of one reference', [a, disagree]],
+    ['blank body', [{ ...a, note: '   ' }]],
+  ] as const)('rejects %s as a whole before it becomes evidence', async (_label, entries) => {
+    const { diagnostic, receipt, proof } = await submit({ entries: [...entries], toolCallId: 'call' });
+    expect(receipt.sessionAssociation).toMatchObject({ status: 'verified', targetTurnId: 'A' });
+    expect(diagnostic.evidence).toEqual([]);
+    expect(diagnostic.painIngress).not.toHaveProperty('targetBodyDigest');
+    expect(diagnostic.recovery).toMatchObject({ state: 'waiting_for_target_evidence', reasonCode: 'target_turn_evidence_invalid' });
+    expect(proof).toMatchObject({ status: 'verified', targetTurnId: 'A', sealedExcerpts: [] });
+  });
+
+  it('keeps an identical exact duplicate once in a readable seal', async () => {
+    const { diagnostic, proof } = await submit({ entries: [a, { ...a }], toolCallId: 'call' });
+    expect(diagnostic.evidence).toEqual([a]);
+    expect(diagnostic.painIngress).toMatchObject({ evidenceClass: { status: 'available', entryCount: 1 } });
+    expect(proof).toMatchObject({ status: 'verified', targetTurnId: 'A', sealedExcerpts: [a] });
+  });
+
+  it('does not treat target or body as proven without a physical call witness', async () => {
+    const { diagnostic, receipt, proof } = await submit({ entries: [a] });
+    expect(receipt.sessionAssociation).not.toHaveProperty('targetTurnId');
+    expect(diagnostic.evidence).toEqual([]);
+    expect(diagnostic.recovery).toMatchObject({ state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable' });
+    expect(proof).toMatchObject({ status: 'unverified', independentOwner: false });
+  });
+
+  it('rejects a bad early body without locking a genuine Owner account', async () => {
+    const { diagnostic, proof } = await submit({ entries: [b], toolCallId: 'call', owner: true });
+    expect(diagnostic.evidence).toEqual([]);
+    expect(diagnostic.anchor).toEqual({ type: 'owner_expectation', ref: 'Owner words' });
+    expect(diagnostic.recovery).toBeUndefined();
+    expect(proof).toMatchObject({ status: 'verified', targetTurnId: 'A', sealedExcerpts: [] });
+  });
+
+  it('an unknown parser refusal is not guessed to be missing or a specific conflict', async () => {
+    writeLedger([{ id: 'P-42' }]);
+    const detail = 'host_context_invalid:future_unrecognized_native_reason';
+    const receipt = await submitPainCapability({
+      ...deps(), painId: freshPainId('00000094'), hostKind: 'codex',
+      verifyHostSession: () => ({ status: 'unverified', detail }),
+    }, BASE_INPUT);
+    expect(receipt.status).toBe('submitted');
+    expect(receipt.sessionAssociation).toEqual({ status: 'unverified', detail });
+    const diagnostic = await diagnosticJsonOf(receipt.taskId as string);
+    expect(diagnostic.evidence).toEqual([]);
+    expect(diagnostic.recovery).toMatchObject({ state: 'ambiguous_receipt', reasonCode: 'host_context_invalid' });
   });
 });

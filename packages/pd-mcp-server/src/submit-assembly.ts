@@ -29,14 +29,12 @@
  *     conflicting with the trusted context fails closed (unbound, conflict
  *     reason). Gated by the `host_identity_minimal_metadata` Workspace
  *     authorization (off → unbound `blocked_by_consent`).
- *  2. Metadata missing → the legal unbound save with an explicit reason
- *     (`codex_host_metadata_missing` on Codex — the receipt-fallback
- *     territory); non-Codex hosts keep the PRI-1260 legacy path (model claim
- *     verified against this workspace's own authorized trajectory).
+ *  2. No trusted metadata → unbound. Historical membership proves neither
+ *     this call nor its action; a model-supplied id never expands a read.
  */
 import * as path from 'node:path';
 import { loadPdConfigForPlugin } from '@principles/host-runtime/pd-config';
-import { listGovernanceConversationTextsForHostTurn, listGovernanceTurnTexts, readSourceMaterialAuthorization, hasPluginUserTurns } from '@principles/host-runtime';
+import { listGovernanceConversationTextsForHostTurn, readSourceMaterialAuthorization } from '@principles/host-runtime';
 import {
   computeFeatureFlagsFromConfig,
   hostSessionClaimConflictsWithContext,
@@ -60,12 +58,6 @@ export interface SubmitAssemblyResult {
   readonly reasonCode?: 'pd_config_invalid';
   /** How many config problems were found (a number leaks nothing). */
   readonly errorCount?: number;
-}
-
-function readHostId(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const id = value.trim();
-  return id.length > 0 && id.length <= 200 && !isSentinelSessionId(id) ? id : undefined;
 }
 
 /**
@@ -149,8 +141,15 @@ function readTargetTurnEvidence(input: {
 export function assembleSubmitCapability(
   workspaceDir: string,
   host: PdMcpHost,
-  env: Record<string, unknown> = process.env,
+  ...startup: [
+    env?: Record<string, unknown>,
+    // A host can only attest through a separately trusted source keyed by
+    // server-side submission ids, never an MCP request argument or _meta.
+    // No live adapter provides this yet. Absence means no action attribution.
+    resolveAction?: (key: { workspaceDir: string; host: PdMcpHost; painId: string; taskId: string }) => unknown,
+  ]
 ): SubmitAssemblyResult {
+  const [env = process.env, resolveAction] = startup;
   const config = loadPdConfigForPlugin(workspaceDir);
   if (!config.ok) {
     return {
@@ -169,64 +168,6 @@ export function assembleSubmitCapability(
   // restart. The startup read stays as the config health gate only.
 
   /**
-   * PRI-1260 legacy path (non-Codex hosts without `_meta` producers yet —
-   * PRI-1275/1276 wire those): verify a host-provided session claim against
-   * THIS workspace's own authorized trajectory store (the same consent-tiered
-   * store ingestion writes). A claimed session that exists there — with
-   * retained turns — is the strongest association PD can verify on its own
-   * authority; a session that does not is a claim we do not bind (the
-   * submission stays legal and unbound, with the specific cause surfaced on
-   * the receipt).
-   */
-  const verifyHostSessionClaim = (claim: HostSessionClaim): HostSessionVerification => {
-    // Review fix (2026-11-18): sentinel spellings (`cli` / `unknown`) are
-    // rejected by the read-back ingress parser (`ingress_verified_session_invalid`)
-    // — a claim that only carries a sentinel must stay UNBOUND here, or the
-    // submitted task would fail its own read-back validation. HostKind keeps
-    // the lookup per-host: session ids are unique per `(host_kind,
-    // rollout_identity)`, so another host's trajectory must never verify this
-    // host's claim (the same cross-host class PRI-1247 closes).
-    const candidates = [claim.threadId, claim.sessionId].filter((value): value is string =>
-      typeof value === 'string' && value.trim().length > 0 && !isSentinelSessionId(value.trim()));
-    if (candidates.length === 0) {
-      // A claim carrying ONLY empty/sentinel spellings is a claim the model
-      // DID make and this gate REJECTS — NOT the "no metadata at all" state.
-      // The distinct cause keeps it outside the P1-2 recoverable whitelist:
-      // a specific (untrusted) claim existed and was refused, so the
-      // PostToolUse receipt fallback must never overturn that refusal
-      // (PRI-1275 review round; `host_session_claim_empty` is reserved for
-      // the caller supplying NO claim).
-      return { status: 'unverified', detail: 'host_session_claim_unusable' };
-    }
-    // PRI-1283 R2: the probe READS retained conversation text — the latest
-    // consent must be granted. Blocked consent leaves the submission legal
-    // but unbound (no conversation read happens at all).
-    const hostAuthorization = readSourceMaterialAuthorization({ workspaceDir, hostKind: host });
-    if (hostAuthorization.status === 'blocked') {
-      return { status: 'unverified', detail: `host_consent_${hostAuthorization.reason}` };
-    }
-    for (const candidate of candidates) {
-      const userTurns = listGovernanceTurnTexts({ workspaceDir, kind: 'user_turn', sessionId: candidate, hostKind: host, limit: 1 });
-      if (userTurns.ok && userTurns.turns.length > 0) {
-        return { status: 'verified', sessionId: candidate };
-      }
-      // PRI-1319 (audit B-1): OpenClaw's verbatim turns live in the plugin's
-      // OWN user_turns table inside the SAME workspace trajectory.db — a
-      // surface the governance query above cannot see. The plugin (not the
-      // model) recorded those rows, so a session present there is exactly as
-      // trustworthy as one present in governance observations. Same consent
-      // gate, same exact-session match, distinct failure shape.
-      if (host === 'openclaw') {
-        const pluginTurns = hasPluginUserTurns({ workspaceDir, sessionId: candidate });
-        if (pluginTurns.ok && pluginTurns.present) {
-          return { status: 'verified', sessionId: candidate };
-        }
-      }
-    }
-    return { status: 'unverified', detail: 'host_session_not_in_workspace_trajectory' };
-  };
-
-  /**
    * PRI-1274 (B1): per-request submission-identity resolution. The trusted
    * `_meta` context (host-injected on the `tools/call` request this server
    * serves over its startup binding) pre-binds the session BEFORE the write;
@@ -240,9 +181,14 @@ export function assembleSubmitCapability(
     /** PRI-1275 review round: resolved PER REQUEST by the caller (see the
      * call closure) so a Workspace-side revocation stops binding on the next
      * submission without an MCP server restart (Stage 3 acceptance). */
-    minimalMetadataGranted: boolean,
+    request: { readonly minimalMetadataGranted: boolean; readonly painId: string; readonly taskId: string },
   ): HostSessionVerification => {
-    const metaResolution = resolveHostSubmissionContext(host, requestMeta);
+    const { minimalMetadataGranted, painId, taskId } = request;
+    if (!minimalMetadataGranted) return { status: 'unverified', detail: 'blocked_by_consent' };
+    const metaResolution = resolveHostSubmissionContext(
+      host, requestMeta, submission.targetTurnId,
+      resolveAction?.({ workspaceDir, host, painId, taskId }),
+    );
 
     if (metaResolution.status === 'invalid') {
       // Malformed host metadata never silently degrades into a trusted
@@ -259,7 +205,10 @@ export function assembleSubmitCapability(
       }
       const claim = submission.hostSession;
       if (claim === undefined) return { status: 'unverified', detail: 'host_session_claim_empty' };
-      return verifyHostSessionClaim(claim);
+      // Never probe the workspace for a session supplied by a model.
+      const usable = [claim.threadId, claim.sessionId].some((value) =>
+        typeof value === 'string' && value.trim().length > 0 && !isSentinelSessionId(value.trim()));
+      return { status: 'unverified', detail: usable ? 'host_session_claim_unverified' : 'host_session_claim_unusable' };
     }
 
     const { context } = metaResolution;
@@ -268,24 +217,7 @@ export function assembleSubmitCapability(
     if (hostSessionClaimConflictsWithContext(submission.hostSession, context)) {
       return { status: 'unverified', detail: 'host_context_conflict' };
     }
-    if (!minimalMetadataGranted) {
-      return { status: 'unverified', detail: 'blocked_by_consent' };
-    }
-
-    // Explicit target-turn request (validated shape; an invalid explicit
-    // target stays unverified — the caller named something unusable).
-    const requestedTurnId = submission.targetTurnId === undefined
-      ? undefined
-      : readHostId(submission.targetTurnId);
-    if (submission.targetTurnId !== undefined && requestedTurnId === undefined) {
-      return { status: 'unverified', detail: 'codex_target_turn_invalid' };
-    }
-    // Existing current-turn semantics (tool description: "省略时以提交轮为
-    // 目标"): when the host supplied a submission turn and the caller named
-    // no explicit target, the submission turn IS the target. Without a
-    // submission turn and without an explicit target the target stays
-    // unknown — the session binding survives (SPEC §G2).
-    const targetTurnId = requestedTurnId ?? context.submissionTurnId;
+    const { targetTurnId } = context;
     // Directive K2: only available carries entries. not_found keeps the
     // exact-target wait semantics; blocked_by_consent preserves the separately
     // authorized identity but marks the task blocked (not waiting); read_failed
@@ -304,6 +236,8 @@ export function assembleSubmitCapability(
       status: 'verified',
       sessionId: context.sessionId,
       ...(context.submissionTurnId === undefined ? {} : { submissionTurnId: context.submissionTurnId }),
+      ...(context.toolCallId === undefined ? {} : { toolCallId: context.toolCallId }),
+      ...(context.targetIdentityConflict ? { targetIdentityConflict: true as const } : {}),
       ...(targetTurnId === undefined ? {} : { targetTurnId }),
       ...(inputEvidence.length > 0 ? { inputEvidence } : {}),
       ...(targetEvidenceBlockedReason === undefined ? {} : { targetEvidenceBlockedReason }),
@@ -320,6 +254,7 @@ export function assembleSubmitCapability(
       // "最小授权撤回…时拒绝身份写入"). A config re-read failure fails closed
       // for the identity path (rc-9 note) while the submission itself stays
       // legal.
+      if (boundWorkspaceDir !== workspaceDir) throw new Error('submit_workspace_mismatch');
       let minimalMetadataGranted = false;
       const liveConfig = loadPdConfigForPlugin(boundWorkspaceDir);
       if (liveConfig.ok) {
@@ -331,7 +266,7 @@ export function assembleSubmitCapability(
       // One resolution seam for every host: the trusted `_meta` context when
       // present, the legal unbound reason when not. Codex never consults
       // model-supplied claims (its identity is host meta or unbound).
-      const verification = resolveSessionVerification(requestMeta, submission, minimalMetadataGranted);
+      const verification = resolveSessionVerification(requestMeta, submission, { minimalMetadataGranted, painId, taskId });
       return submitPainCapability(
         {
           workspaceDir: boundWorkspaceDir,

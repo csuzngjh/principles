@@ -253,7 +253,10 @@ export function painReceiptFallbackDiagnostic(result: PainReceiptFallbackResult)
       return `pain_receipt_recovered:taskId=${outcome.taskId}:state=${outcome.disposition.state}`;
     case 'already_bound':
       return `pain_receipt_idempotent:taskId=${outcome.taskId}`;
+    case 'fact_recorded':
+      return `pain_receipt_observed:taskId=${outcome.taskId}:inserted=${outcome.inserted}`;
     case 'rejected':
+      if (outcome.originalTaskAccepted === true) return `pain_receipt_original_accepted:${outcome.reasonCode}`;
       return `pain_receipt_rejected:${outcome.reasonCode}${outcome.detail !== undefined ? `:detail=${Array.from(outcome.detail).slice(0, 80).join('')}` : ''}${outcome.taskId !== undefined ? `:taskId=${outcome.taskId}` : ''}`;
   }
 }

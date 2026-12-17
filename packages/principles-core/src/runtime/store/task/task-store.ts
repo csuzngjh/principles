@@ -85,6 +85,7 @@ export type TaskStoreUpdatePatch = Partial<
 };
 
 export interface TaskStore {
+  readonly workspaceDir?: string;
   /**
    * Create a new task record.
    * createdAt / updatedAt are set by the store implementation.
