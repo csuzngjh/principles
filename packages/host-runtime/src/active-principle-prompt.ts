@@ -18,7 +18,7 @@ import {
 import fs from 'node:fs';
 import { escapeXml } from '@principles/core/prompt-builder';
 import { loadPdConfigForPlugin } from './pd-config.js';
-import { readPromptActivationAuthority } from './prompt-activation-authority.js';
+import { readPromptActivationAuthorities, readPromptActivationAuthority } from './prompt-activation-authority.js';
 import { ADAPTIVE_DECISION_MAX_CANDIDATE_CHARS } from './adaptive-decision-protocol.js';
 import { revalidateAdaptivePrinciple } from './adaptive-principle-revalidation.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
@@ -174,14 +174,41 @@ export async function readPromptActivationCandidates(input: {
     });
     const activations = filterPromptActivations(await new SqliteActivationStateStore(connection).listPromptActivations());
     const artifactStore = new SqlitePIArtifactStore(connection);
+    const activationArtifactIds = activations.map((activation) => activation.artifactId);
+
+    // Batch-load artifacts (1 chunked query instead of N queries). If the batch
+    // query fails (e.g. a single malformed row), fall back to per-artifact reads
+    // so one corrupt row stays isolated as a warning (EP-03).
+    let artifactsById: Map<string, Awaited<ReturnType<SqlitePIArtifactStore['getArtifactById']>>> | null = null;
+    try {
+      artifactsById = await artifactStore.getArtifactsByIds(activationArtifactIds);
+    } catch {
+      artifactsById = null;
+    }
+
+    // Batch-load approval authorities (1 chunked query instead of N queries),
+    // with the same per-artifact fallback on query error.
+    let authoritiesById: ReturnType<typeof readPromptActivationAuthorities> | null = null;
+    if (input.includeAuthority === true && activationArtifactIds.length > 0) {
+      try {
+        authoritiesById = readPromptActivationAuthorities(connection, activationArtifactIds, 'prompt');
+      } catch {
+        authoritiesById = null;
+      }
+    }
+
     for (const activation of activations) {
       let artifact;
-      try {
-        artifact = await artifactStore.getArtifactById(activation.artifactId);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        warnings.push(`artifact_query_failed: artifactId=${activation.artifactId} reason=${message}; nextAction=check_pi_artifacts_table`);
-        continue;
+      if (artifactsById !== null) {
+        artifact = artifactsById.get(activation.artifactId) ?? null;
+      } else {
+        try {
+          artifact = await artifactStore.getArtifactById(activation.artifactId);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          warnings.push(`artifact_query_failed: artifactId=${activation.artifactId} reason=${message}; nextAction=check_pi_artifacts_table`);
+          continue;
+        }
       }
       if (artifact === null) {
         warnings.push(`artifact_not_found: artifactId=${activation.artifactId}; nextAction=check_pi_artifacts_table_or_remove_stale_activation`);
@@ -199,13 +226,19 @@ export async function readPromptActivationCandidates(input: {
         continue;
       }
       if (input.includeAuthority === true) {
-        try {
-          const authority = readPromptActivationAuthority(connection, artifact.artifactId, 'prompt');
-          if (authority.authority) resolved.principle.authority = authority.authority;
-          if (authority.approvedBy) resolved.principle.approvedBy = authority.approvedBy;
-        } catch {
-          // Approval lookup failure is unknown, never inferred as owner or policy.
-          warnings.push(`prompt_activation_authority_unavailable: artifactId=${artifact.artifactId}`);
+        if (authoritiesById !== null) {
+          const authority = authoritiesById.get(artifact.artifactId);
+          if (authority?.authority) resolved.principle.authority = authority.authority;
+          if (authority?.approvedBy) resolved.principle.approvedBy = authority.approvedBy;
+        } else {
+          try {
+            const authority = readPromptActivationAuthority(connection, artifact.artifactId, 'prompt');
+            if (authority.authority) resolved.principle.authority = authority.authority;
+            if (authority.approvedBy) resolved.principle.approvedBy = authority.approvedBy;
+          } catch {
+            // Approval lookup failure is unknown, never inferred as owner or policy.
+            warnings.push(`prompt_activation_authority_unavailable: artifactId=${artifact.artifactId}`);
+          }
         }
       }
       principles.push(resolved.principle);

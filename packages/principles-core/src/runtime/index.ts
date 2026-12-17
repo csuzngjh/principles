@@ -1705,6 +1705,8 @@ export {
   // (`readStrategicConflictGate`) and its read connection types stay
   // core-internal — the console must never be able to run the server gate.
   readStrategicConflictView,
+  DEFAULT_TIERED_RELEVANCE_THRESHOLD,
+  selectPromptDirectivesByTier,
 } from './activation/index.js';
 
 export type {
@@ -1724,6 +1726,11 @@ export type {
   ApprovalCompletionInput,
   ApprovalCompletionResult,
   ArtifactDigestCheck,
+  TieredSelectionMode,
+  TieredWithheldReason,
+  TieredWithheldEntry,
+  SelectPromptDirectivesByTierInput,
+  SelectPromptDirectivesByTierResult,
 } from './activation/index.js';
 
 // ── Schema Conformance Read Model (PRI-95) ──────────────────────────────────
