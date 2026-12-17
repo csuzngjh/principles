@@ -174,7 +174,7 @@ export async function acceptLocalCliPain(input: {
         await persistPendingPainSignal(manager, {
           painId, taskId, painType: 'user_frustration', source: 'manual', reason: op.reason, score: op.score,
           agentId: 'pd-cli', provenance: ingress.legacy.provenance, painIngress: ingress.painIngress,
-        }, workspace, marker);
+        }, { workspaceDir: workspace, localCliReceipt: marker });
         // Refusal here rolls back the root and its receipt together. No host
         // source is claimed or projected by an unbound controlled report.
         if (!currentAuthority(input.isAuthorized)) throw new AuthorityChanged();

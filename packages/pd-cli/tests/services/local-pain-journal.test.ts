@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDefaultPdConfig, PainToPrincipleService, RuntimeStateManager } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
-import { acquireBackgroundExecutionCasLock, withInstallManifestWriteLock, transitionWorkspaceBackgroundExecution } from '@principles/install-layout';
+import { acquireBackgroundExecutionCasLock, getInstallLayoutPaths, withInstallManifestWriteLock, transitionWorkspaceBackgroundExecution } from '@principles/install-layout';
 import { resolveCoordinatorInstallIdentity, type InstallIdentity } from '../../src/services/service-host/install-identity.js';
 import { replayOneLocalCliPain, sendNewLocalCliPain } from '../../src/services/local-pain-journal.js';
 
@@ -49,12 +49,14 @@ afterEach(async () => {
 
 async function keepOne():Promise<string> {
   vi.spyOn(PainToPrincipleService,'acceptLocalCliPain').mockResolvedValueOnce({status:'submit_unconfirmed'});
-  expect(await sendNewLocalCliPain(workspace,reason,80,install)).toEqual({state:'submit_unconfirmed'});
+  expect(await sendNewLocalCliPain(workspace,{reason,score:80},install)).toEqual({state:'submit_unconfirmed'});
   return pending().at(-1)!;
 }
 
-async function replayState(...args: Parameters<typeof replayOneLocalCliPain>) {
-  return (await replayOneLocalCliPain(...args)).state;
+async function replayState(workspaceDir: string, identity: InstallIdentity, authority: () => boolean, canBeginReceive?: () => boolean) {
+  return (await replayOneLocalCliPain(workspaceDir,identity,{
+    authority, ...(canBeginReceive !== undefined ? { canBeginReceive } : {}),
+  })).state;
 }
 
 function olderKey(n:number):string {
@@ -80,6 +82,45 @@ function reprovisionForFixture(): void {
 }
 
 describe('local controlled PREPARED: bounded selection, independent receipt and revocation', () => {
+  it('keeps installed files and the manifest unchanged while the workspace replays its receipt', async () => {
+    const { runtimeDir } = getInstallLayoutPaths(install.homeDir, {});
+    fs.mkdirSync(runtimeDir);
+    const installed = path.join(runtimeDir, 'fixture-package.txt');
+    fs.writeFileSync(installed, 'existing installed package');
+    fs.writeFileSync(install.activeRecordPath, 'existing active release record');
+    const manifest = fs.readFileSync(install.manifestPath, 'utf8');
+
+    const original = await keepOne();
+    expect(await replayState(workspace,install,grant)).toBe('settled');
+    expect(await roots()).toHaveLength(1);
+    expect(pending()).not.toContain(original);
+    expect(fs.readdirSync(runtimeDir)).toEqual(['fixture-package.txt']);
+    expect(fs.readFileSync(installed,'utf8')).toBe('existing installed package');
+    expect(fs.readFileSync(install.activeRecordPath,'utf8')).toBe('existing active release record');
+    expect(fs.readFileSync(install.manifestPath,'utf8')).toBe(manifest);
+  });
+
+  it('refuses the installer tree as a workspace journal destination before preparing or receiving a report', async () => {
+    const { runtimeDir } = getInstallLayoutPaths(install.homeDir,{});
+    const misplacedWorkspace = path.join(runtimeDir,'fixture-workspace');
+    const db = resolveStateDbPath(misplacedWorkspace);
+    const journal = path.join(path.dirname(db),'local-pain-journal-v2');
+    fs.mkdirSync(path.dirname(db),{recursive:true,mode:0o700});
+    fs.copyFileSync(resolveStateDbPath(workspace),db);
+    fs.copyFileSync(path.join(workspace,'.pd','config.yaml'),path.join(path.dirname(db),'config.yaml'));
+
+    const prepare = vi.spyOn(PainToPrincipleService,'prepareLocalCliPain').mockClear();
+    const accept = vi.spyOn(PainToPrincipleService,'acceptLocalCliPain').mockClear();
+    expect(await sendNewLocalCliPain(misplacedWorkspace,{reason,score:80},install)).toEqual({state:'not_prepared'});
+    expect(fs.existsSync(journal)).toBe(false);
+    fs.mkdirSync(journal,{mode:0o700}); // Existing fixture state must remain untouched.
+    expect(await replayOneLocalCliPain(misplacedWorkspace,install,{authority:grant}))
+      .toEqual({state:'invalid_journal', agedReportNeedsReview:false});
+    expect(fs.readdirSync(journal)).toEqual([]);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+  });
+
   it('unexpired incomplete publications never hide the valid operation', async () => {
     const original=await keepOne();
     for(let i=0;i<72;i++){
@@ -114,10 +155,10 @@ describe('local controlled PREPARED: bounded selection, independent receipt and 
     const [first,second]=pending().sort();
     const prior=fs.readFileSync(path.join(dir,first!), 'utf8');
     const seen: string[]=[];
-    vi.spyOn(PainToPrincipleService,'acceptLocalCliPain').mockImplementation(async (scope,body,authority,fence)=>{
-      const {operationKey} = body as {operationKey:string};
+    vi.spyOn(PainToPrincipleService,'acceptLocalCliPain').mockImplementation(async (input)=>{
+      const {operationKey} = input.operation as {operationKey:string};
       seen.push(operationKey+'.json');
-      return operationKey+'.json'===first ? {status:'submit_unconfirmed'} : exactAccept(scope,body,authority,fence);
+      return operationKey+'.json'===first ? {status:'submit_unconfirmed'} : exactAccept(input);
     });
     expect(await replayState(workspace,install,grant)).toBe('settled');
     expect(seen).toEqual([first,second]);
@@ -166,9 +207,9 @@ describe('local controlled PREPARED: bounded selection, independent receipt and 
     const prior=pending().map(name=>[name,createHash('sha256').update(fs.readFileSync(path.join(dir,name))).digest('hex')]);
     const before=await roots();
     let authorized=true;
-    const receive=vi.spyOn(PainToPrincipleService,'acceptLocalCliPain').mockImplementation(async (_scope,_job,readGrant)=>{
+    const receive=vi.spyOn(PainToPrincipleService,'acceptLocalCliPain').mockImplementation(async (input)=>{
       authorized=false;
-      expect(readGrant()).toBe(false);
+      expect(input.isAuthorized()).toBe(false);
       return {status:'refused',reason:'not_authorized'};
     }).mockClear();
     const authority=()=>authorized;
@@ -204,7 +245,7 @@ describe('local controlled PREPARED: bounded selection, independent receipt and 
     expect(await roots()).toHaveLength(0);
     expect(pending()).toEqual([oldName]);
     expect(fs.readFileSync(path.join(dir,oldName),'utf8')).toBe(before);
-    const fresh = await sendNewLocalCliPain(workspace, reason, 80, install);
+    const fresh = await sendNewLocalCliPain(workspace, { reason, score:80 }, install);
     expect(fresh.state).toBe('submitted');
     if (fresh.state === 'submitted') fresh.acknowledge();
     expect(await roots()).toHaveLength(1);
@@ -276,7 +317,7 @@ describe('local controlled PREPARED: bounded selection, independent receipt and 
     const name = await keepOne();
     const before = Number(name.slice(0,13)) + 24*60*60*1000 - 1;
     vi.spyOn(Date,'now').mockReturnValue(before);
-    expect(await replayOneLocalCliPain(workspace,install,grant)).toEqual({
+    expect(await replayOneLocalCliPain(workspace,install,{authority:grant})).toEqual({
       state:'settled', agedReportNeedsReview:false,
     });
     expect(await roots()).toHaveLength(1);
@@ -291,7 +332,7 @@ describe('local controlled PREPARED: bounded selection, independent receipt and 
     const keyedAt = Number(name.slice(0,13));
     const wall = vi.spyOn(Date,'now').mockReturnValue(keyedAt+24*60*60*1000);
     const receive = vi.spyOn(PainToPrincipleService,'acceptLocalCliPain').mockClear();
-    expect(await replayOneLocalCliPain(workspace,install,grant)).toEqual({
+    expect(await replayOneLocalCliPain(workspace,install,{authority:grant})).toEqual({
       state:'idle', agedReportNeedsReview:true,
     });
     const [aged] = pending().filter(x=>x.startsWith('.aged-'));
@@ -304,7 +345,7 @@ describe('local controlled PREPARED: bounded selection, independent receipt and 
     // of the original name. Both entries still name the original inode.
     fs.linkSync(saved,prepared);
     wall.mockReturnValue(keyedAt+1);
-    expect(await replayOneLocalCliPain(workspace,install,grant)).toEqual({
+    expect(await replayOneLocalCliPain(workspace,install,{authority:grant})).toEqual({
       state:'idle', agedReportNeedsReview:true,
     });
     expect(await roots()).toHaveLength(0);
@@ -320,18 +361,18 @@ describe('local controlled PREPARED: bounded selection, independent receipt and 
     const newName = await keepOne();
     expect(newName).not.toBe(oldName);
     wall.mockReturnValue(keyedAt+24*60*60*1000);
-    expect(await replayOneLocalCliPain(workspace,install,grant)).toEqual({
+    expect(await replayOneLocalCliPain(workspace,install,{authority:grant})).toEqual({
       state:'settled', agedReportNeedsReview:true,
     });
     expect(await roots()).toHaveLength(1);
     expect(pending()).toHaveLength(1);
     const holdFile=path.join(dir,pending()[0]!);
     expect(fs.readFileSync(holdFile)).toEqual(oldBytes);
-    expect(await replayOneLocalCliPain(workspace,install,()=>false)).toEqual({
+    expect(await replayOneLocalCliPain(workspace,install,{authority:()=>false})).toEqual({
       state:'awaiting_authority', agedReportNeedsReview:false,
     });
     reprovisionForFixture();
-    expect(await replayOneLocalCliPain(workspace,install,grant)).toEqual({
+    expect(await replayOneLocalCliPain(workspace,install,{authority:grant})).toEqual({
       state:'idle', agedReportNeedsReview:false,
     });
     expect(await roots()).toHaveLength(1);
@@ -350,14 +391,14 @@ describe('local controlled PREPARED: bounded selection, independent receipt and 
         wall.mockReturnValue(boundary);
         // This is the actual service replay/park pathway, not a painted
         // marker. At age it requires no task DB write to publish the hold.
-        expect(await replayOneLocalCliPain(workspace,install,grant)).toEqual({
+        expect(await replayOneLocalCliPain(workspace,install,{authority:grant})).toEqual({
           state:'idle', agedReportNeedsReview:true,
         });
         wall.mockReturnValue(boundary-1);
         return body();
       });
     });
-    expect(await sendNewLocalCliPain(workspace,reason,80,install)).toEqual({state:'submit_unconfirmed'});
+    expect(await sendNewLocalCliPain(workspace,{reason,score:80},install)).toEqual({state:'submit_unconfirmed'});
     expect(await roots()).toHaveLength(0);
     expect(pending()).toHaveLength(1);
     expect(pending()[0]).toMatch(/^\.aged-/u);

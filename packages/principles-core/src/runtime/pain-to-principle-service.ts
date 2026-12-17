@@ -8,7 +8,7 @@
  * PRI-12: Introduce facade without migrating callers.
  */
 import { createPainSignalBridge } from './pain-signal-runtime-factory.js';
-import { acceptLocalCliPain, isExpiredLocalCliPainKey, prepareLocalCliPain, type LocalCliPainAcceptance, type LocalCliPainCommitFence, type PreparedLocalCliPain } from './controlled-pain-submission.js';
+import { acceptLocalCliPain, isExpiredLocalCliPainKey, prepareLocalCliPain, type LocalCliPainAcceptance, type PreparedLocalCliPain } from './controlled-pain-submission.js';
 import { recordPainSignalObservability } from './pain-signal-observability.js';
 import { FAILURE_CATEGORY_MAP } from './error-categories.js';
 import { createDiagnosticianTaskId, inferProvenance, persistPendingPainSignal } from './pain-signal-bridge.js';
@@ -215,12 +215,9 @@ export class PainToPrincipleService {
   }
 
   static async acceptLocalCliPain(
-    workspaceDir: string,
-    operation: unknown,
-    isAuthorized: () => boolean,
-    acquireCommitFence: LocalCliPainCommitFence,
+    input: Parameters<typeof acceptLocalCliPain>[0],
   ): Promise<LocalCliPainAcceptance> {
-    return acceptLocalCliPain({ workspaceDir, operation, isAuthorized, acquireCommitFence });
+    return acceptLocalCliPain(input);
   }
 
   async recordPain(input: PainToPrincipleInput): Promise<PainToPrincipleOutput> {

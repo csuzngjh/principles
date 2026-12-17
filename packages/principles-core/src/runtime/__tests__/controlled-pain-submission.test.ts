@@ -12,7 +12,7 @@ const auth = () => true;
 const reason = 'Synthetic owner report: verification was skipped.';
 const op = () => PainToPrincipleService.prepareLocalCliPain(workspace, reason, 80)!;
 const receive = (operation: unknown, isAuthorized = auth, fence: () => (() => void) | null = () => vi.fn()) =>
-  PainToPrincipleService.acceptLocalCliPain(workspace, operation, isAuthorized, fence);
+  PainToPrincipleService.acceptLocalCliPain({ workspaceDir: workspace, operation, isAuthorized, acquireCommitFence: fence });
 const tasks = () => manager.listTasks({ taskKind: 'diagnostician' });
 
 beforeEach(async () => {

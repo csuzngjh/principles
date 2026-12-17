@@ -528,10 +528,10 @@ async function completeManagedRun(identity: InstallIdentity, context: {
       // not a new trigger, and never the dry-run/read-only coordinator.
       // Keep the synchronous SQLite busy timeout inside the overall budget.
       if (timeoutMs >= 6000) {
-        const recovery = await replayOneLocalCliPain(entry.canonicalDir, identity,
-          () => !isAborted() && context.holdsLock(context.handle),
-          () => timeoutMs - (performance.now() - workspaceStartedAt) >= 5500,
-        );
+        const recovery = await replayOneLocalCliPain(entry.canonicalDir, identity, {
+          authority: () => !isAborted() && context.holdsLock(context.handle),
+          canBeginReceive: () => timeoutMs - (performance.now() - workspaceStartedAt) >= 5500,
+        });
         agedLocalReportNeedsReview ||= recovery.agedReportNeedsReview;
       }
       const dispatch = await dispatchWorkspaceAdapters({

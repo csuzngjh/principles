@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isFeatureEnabled, PainToPrincipleService } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
-import { acquireBackgroundExecutionCasLock } from '@principles/install-layout';
+import { acquireBackgroundExecutionCasLock, getInstallLayoutPaths, isPathWithinRoot } from '@principles/install-layout';
 import { readManifest } from './service-host/coordinator-common.js';
 import { resolveCoordinatorInstallIdentity, type InstallIdentity } from './service-host/install-identity.js';
 import { projectWorkspaceOwnerAliases } from './service-host/owner-projection.js';
@@ -27,8 +27,8 @@ const MAX_RECEIVE_ATTEMPTS = 2;
 
 class PublishUnconfirmed extends Error {}
 
-type DbScope = { workspaceDir: string; identity: string; journalDir: string };
-type JobFile = { file: string; stat: fs.BigIntStats; operation: unknown; grant: string };
+type DbScope = { workspaceDir: string; identity: string; journalDir: string; install: InstallIdentity };
+type JobFile = { file: string; key: string; stat: fs.BigIntStats; operation: unknown; grant: string };
 export type CliPainSendResult =
   | { readonly state: 'submitted'; readonly acceptance: Extract<Acceptance, {status:'accepted'|'already_accepted'}>; acknowledge(): void }
   | { readonly state: 'not_prepared' }
@@ -47,16 +47,25 @@ function isWithin(parent: string, file: string): boolean {
   return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-function dbScope(inputWorkspace: string): DbScope {
+function dbScope(inputWorkspace: string, install: InstallIdentity): DbScope {
   const workspaceDir = fs.realpathSync(inputWorkspace);
   const db = fs.realpathSync(resolveStateDbPath(workspaceDir));
   if (!isWithin(workspaceDir, db)) throw new Error('workspace_database_outside_scope');
+  // A configured workspace still cannot give this journal deployment authority.
+  const { runtimeDir } = getInstallLayoutPaths(install.homeDir, {});
+  let physicalRuntime: string;
+  try { physicalRuntime = fs.realpathSync.native(runtimeDir); }
+  catch (error) {
+    if (!isMissing(error)) throw error;
+    physicalRuntime = path.join(fs.realpathSync.native(install.pdHome), path.basename(runtimeDir));
+  }
+  if (isPathWithinRoot(physicalRuntime, db)) throw new Error('workspace_database_in_install_runtime');
   const stat = fs.statSync(db, {bigint:true});
   if (!stat.isFile() || stat.ino === 0n) throw new Error('workspace_database_unidentifiable');
   // Refuse replay into a rebuilt/replaced database even at the same path.
   // Do not store a path or treat a database identity as Owner authorization.
   const identity = createHash('sha256').update('pd.local-pain-db.v1\0' + stat.dev + ':' + stat.ino).digest('hex');
-  return { workspaceDir, identity, journalDir: path.join(path.dirname(db), JOURNAL) };
+  return { workspaceDir, identity, journalDir: path.join(path.dirname(db), JOURNAL), install };
 }
 
 function dirAccess(scope: DbScope, create: boolean): boolean {
@@ -86,11 +95,17 @@ function currentLocalCliAuthority(workspace: string): boolean {
   return config.ok && isFeatureEnabled(computeFlagsFromLoadResult(config), 'diagnostician_async_cli');
 }
 
+function isCurrentJournal(scope: DbScope): boolean {
+  try {
+    const current = dbScope(scope.workspaceDir, scope.install);
+    return current.identity === scope.identity && current.journalDir === scope.journalDir
+      && dirAccess(scope,false) && fs.realpathSync(scope.journalDir) === scope.journalDir;
+  } catch { return false; }
+}
+
 function recheck(scope: DbScope, externalAuthority: () => boolean): boolean {
   try {
-    return externalAuthority() && currentLocalCliAuthority(scope.workspaceDir)
-      && dirAccess(scope,false) && fs.realpathSync(scope.journalDir) === scope.journalDir
-      && dbScope(scope.workspaceDir).identity === scope.identity;
+    return externalAuthority() && currentLocalCliAuthority(scope.workspaceDir) && isCurrentJournal(scope);
   } catch { return false; }
 }
 
@@ -108,7 +123,7 @@ function readManagedGrant(install: InstallIdentity, workspaceDir: string): strin
     if (!fs.lstatSync(manifestPath).isFile()) return null;
     const homeStat = fs.statSync(home, { bigint: true });
     if (homeStat.ino === 0n || !homeStat.isDirectory()) return null;
-    const manifest = readManifest({ ...install, manifestPath }).manifest;
+    const { manifest } = readManifest({ ...install, manifestPath });
     if (manifest === undefined) return null;
     const workspace = canonicalIdentity(workspaceDir);
     const aliases = (manifest.workspaces ?? []).filter((dir) => {
@@ -134,10 +149,10 @@ export function findManagedPainInstall(workspaceDir: string): InstallIdentity | 
 }
 
 function acquireOriginalGrant(
-  install: InstallIdentity, scope: DbScope, operation: string, current: () => boolean,
+  scope: DbScope, operation: string, current: () => boolean,
 ): (() => void) | null {
   let manifestPath: string;
-  try { manifestPath = path.join(fs.realpathSync.native(install.pdHome), 'install.json'); }
+  try { manifestPath = path.join(fs.realpathSync.native(scope.install.pdHome), 'install.json'); }
   catch { return null; }
   const lock = acquireBackgroundExecutionCasLock({
     manifestPath, operation, workspaceDir: scope.workspaceDir,
@@ -150,23 +165,47 @@ function acquireOriginalGrant(
   return () => lock.handle.release();
 }
 
+function privateFile(stat: fs.BigIntStats): boolean {
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.ino === 0n) return false;
+  if (process.platform === 'win32') return true;
+  const uid = process.getuid?.();
+  return uid !== undefined && (stat.mode & 0o077n) === 0n && stat.uid === BigInt(uid);
+}
+
+// The hold name carries only existing digests and the bounded op key. A
+// later status scan never needs to reopen a held report's body.
+const agedPrefix = (scope: DbScope, grant: string): string => '.aged-' + scope.identity + '.' + grant + '.';
+function agedFile(scope: DbScope, grant: string, key: string): string {
+  return path.join(scope.journalDir, agedPrefix(scope, grant) + key + '.json');
+}
+
+function hasAgeHold(pathToHold: string): boolean {
+  try {
+    const stat = fs.lstatSync(pathToHold, { bigint: true });
+    if (!privateFile(stat) || stat.size <= 0n || stat.size > BigInt(MAX_BYTES)) {
+      throw new Error('invalid_age_hold');
+    }
+    return true;
+  } catch (error) {
+    if (isMissing(error)) return false;
+    // An unreadable/colliding hold must not enable a fresh submission.
+    throw error;
+  }
+}
+
 function acceptUnderOriginalGrant(
-  scope: DbScope, job: JobFile, install: InstallIdentity, outerAuthority: () => boolean,
+  scope: DbScope, job: JobFile, outerAuthority: () => boolean,
 ): ReturnType<typeof PainToPrincipleService.acceptLocalCliPain> {
-  const key = path.basename(job.file, '.json');
   const current = () => recheck(scope, () =>
-    outerAuthority() && readManagedGrant(install, scope.workspaceDir) === job.grant
-      && !hasAgeHold(agedFile(scope, job.grant, key)));
-  return PainToPrincipleService.acceptLocalCliPain(scope.workspaceDir, job.operation, current, () =>
+    outerAuthority() && readManagedGrant(scope.install, scope.workspaceDir) === job.grant
+      && !hasAgeHold(agedFile(scope, job.grant, job.key)));
+  return PainToPrincipleService.acceptLocalCliPain({
+    workspaceDir: scope.workspaceDir, operation: job.operation, isAuthorized: current,
     // Both the terminal hold and admission use this same manifest lock.
     // Recheck the hold while locked: an original paused sender may still
     // have the operation in memory after the service parks it.
-    acquireOriginalGrant(install, scope, 'managed-local-pain-receive', current));
-}
-
-function privateFile(stat: fs.BigIntStats): boolean {
-  return stat.isFile() && !stat.isSymbolicLink() && stat.ino !== 0n
-    && (process.platform === 'win32' || ((stat.mode & 0o077n) === 0n && stat.uid === BigInt(process.getuid!())));
+    acquireCommitFence: () => acquireOriginalGrant(scope, 'managed-local-pain-receive', current),
+  });
 }
 
 function sameFile(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
@@ -211,14 +250,15 @@ function publish(scope: DbScope, operation: Prepared, grant: string): JobFile {
       // rather than telling the operator that a new submission is safe.
       throw new PublishUnconfirmed();
     }
-    return { file, stat:written, operation, grant };
+    return { file, key: operation.operationKey, stat:written, operation, grant };
   } finally {
     fs.closeSync(fd);
     if (written !== undefined) removeExact(temporary,written);
   }
 }
 
-function readJob(file: string, key: string, scope: DbScope, expected: fs.BigIntStats): JobFile {
+function readJob(scope: DbScope, file: string, expected: fs.BigIntStats): JobFile {
+  const key = path.basename(file, '.json');
   const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   try {
     const stat = fs.fstatSync(fd,{bigint:true});
@@ -239,7 +279,7 @@ function readJob(file: string, key: string, scope: DbScope, expected: fs.BigIntS
     }
     const grant: unknown = Reflect.get(payload, 'grant');
     if (typeof grant !== 'string' || !/^[a-f0-9]{64}$/u.test(grant)) throw new Error('journal_grant_missing');
-    return { file, stat, operation, grant };
+    return { file, key, stat, operation, grant };
   } finally { fs.closeSync(fd); }
 }
 
@@ -247,23 +287,22 @@ function readJob(file: string, key: string, scope: DbScope, expected: fs.BigIntS
  * this function: it opens the previous record and performs the exact lookup. */
 export async function sendNewLocalCliPain(
   workspaceDir: string,
-  reason: string,
-  score: number,
+  report: { reason: string; score: number },
   install: InstallIdentity,
 ): Promise<CliPainSendResult> {
   let scope: DbScope;
   let job: JobFile;
   try {
-    scope = dbScope(workspaceDir);
+    scope = dbScope(workspaceDir, install);
     const grant = readManagedGrant(install, scope.workspaceDir);
     if (grant === null || !currentLocalCliAuthority(scope.workspaceDir)) return {state:'refused',reason:'not_authorized'};
-    const operation = PainToPrincipleService.prepareLocalCliPain(scope.workspaceDir,reason,score);
+    const operation = PainToPrincipleService.prepareLocalCliPain(scope.workspaceDir,report.reason,report.score);
     if (operation === null) return {state:'refused',reason:'invalid_operation'};
     if (!dirAccess(scope,true)) return {state:'not_prepared'};
     job = publish(scope,operation,grant);
   } catch (error) { return {state: error instanceof PublishUnconfirmed ? 'submit_unconfirmed' : 'not_prepared'}; }
 
-  const acceptance = await acceptUnderOriginalGrant(scope, job, install, () => true);
+  const acceptance = await acceptUnderOriginalGrant(scope, job, () => true);
   if (acceptance.status === 'submit_unconfirmed') return {state:'submit_unconfirmed'};
   if (acceptance.status === 'refused') {
     // Preserve the original private operation if grant or fence changed;
@@ -277,7 +316,9 @@ export async function sendNewLocalCliPain(
   // The command emits the authoritative receipt first. If it dies before
   // removal, the next managed run will reconcile this exact record; the
   // receipt is not an instruction to resubmit or attach source material.
-  return {state:'submitted',acceptance,acknowledge:() => removeExact(job.file,job.stat)};
+  return {state:'submitted',acceptance,acknowledge:() => {
+    if (isCurrentJournal(scope)) removeExact(job.file,job.stat);
+  }};
 }
 
 // A clock step back is not evidence that a prepared record has expired.
@@ -326,25 +367,18 @@ function saveSelection(scope: DbScope, after: string): void {
   finally { if (written !== undefined) removeExact(temp,written); }
 }
 
-// The hold name carries only existing digests and the bounded op key. A
-// later status scan never needs to reopen a held report's body.
-const agedPrefix = (scope: DbScope, grant: string): string => '.aged-' + scope.identity + '.' + grant + '.';
-function agedFile(scope: DbScope, grant: string, key: string): string {
-  return path.join(scope.journalDir, agedPrefix(scope, grant) + key + '.json');
-}
-
 /** Preserve the same inode first, then retire only its live directory entry.
  * A crash between links leaves a terminal hold, not a second submission. */
 function parkAgedJob(
-  scope: DbScope, job: JobFile, key: string, install: InstallIdentity, current: () => boolean,
+  scope: DbScope, job: JobFile, current: () => boolean,
 ): void {
-  const release = acquireOriginalGrant(install, scope, 'hold-aged-local-pain', current);
+  const release = acquireOriginalGrant(scope, 'hold-aged-local-pain', current);
   if (release === null) return;
   try {
-    if (clockBehindKey(key) || !PainToPrincipleService.isExpiredLocalCliPainKey(key)) return;
+    if (clockBehindKey(job.key) || !PainToPrincipleService.isExpiredLocalCliPainKey(job.key)) return;
     const source = fs.lstatSync(job.file, { bigint: true });
     if (!privateFile(source) || !sameFile(source,job.stat)) return;
-    const target = agedFile(scope, job.grant, key);
+    const target = agedFile(scope, job.grant, job.key);
     try { fs.linkSync(job.file, target); }
     catch (error) {
       if (typeof error !== 'object' || error === null || Reflect.get(error,'code') !== 'EEXIST') throw error;
@@ -354,20 +388,6 @@ function parkAgedJob(
     syncDirectory(scope.journalDir);
     removeExact(job.file,job.stat);
   } finally { release(); }
-}
-
-function hasAgeHold(pathToHold: string): boolean {
-  try {
-    const stat = fs.lstatSync(pathToHold, { bigint: true });
-    if (!privateFile(stat) || stat.size <= 0n || stat.size > BigInt(MAX_BYTES)) {
-      throw new Error('invalid_age_hold');
-    }
-    return true;
-  } catch (error) {
-    if (isMissing(error)) return false;
-    // An unreadable/colliding hold must not enable a fresh submission.
-    throw error;
-  }
 }
 
 function nextNames(scope: DbScope, after: string | undefined, grant: string): {
@@ -399,7 +419,8 @@ function nextNames(scope: DbScope, after: string | undefined, grant: string): {
       }
       const temp = TEMP.exec(entry.name);
       if (!match && !(temp?.[1] && !clockBehindKey(temp[1]) && PainToPrincipleService.isExpiredLocalCliPainKey(temp[1]))) continue;
-      if (names.length >= SCAN_LIMIT && compare(entry.name,names[names.length-1]!)>=0) continue;
+      const last = names.at(-1);
+      if (names.length >= SCAN_LIMIT && last !== undefined && compare(entry.name,last)>=0) continue;
       names.push(entry.name);
       names.sort(compare);
       if (names.length > SCAN_LIMIT) names.pop();
@@ -421,8 +442,7 @@ function nextNames(scope: DbScope, after: string | undefined, grant: string): {
 export async function replayOneLocalCliPain(
   workspaceDir: string,
   install: InstallIdentity,
-  authority: () => boolean,
-  canBeginReceive: () => boolean = () => true,
+  { authority, canBeginReceive = () => true }: { authority: () => boolean; canBeginReceive?: () => boolean },
 ): Promise<LocalPainReplay> {
   const unsurfaced = (state: ReplayState): LocalPainReplay => ({ state, agedReportNeedsReview: false });
   let scope: DbScope;
@@ -432,7 +452,7 @@ export async function replayOneLocalCliPain(
     try { fs.lstatSync(path.join(path.dirname(resolveStateDbPath(workspaceDir)), JOURNAL)); }
     catch (error) { if (isMissing(error)) return unsurfaced('idle'); throw error; }
     if (!authority() || !currentLocalCliAuthority(workspaceDir)) return unsurfaced('awaiting_authority');
-    scope = dbScope(workspaceDir);
+    scope = dbScope(workspaceDir, install);
     const grant = readManagedGrant(install, scope.workspaceDir);
     if (!recheck(scope,authority) || grant === null) return unsurfaced('awaiting_authority');
     originalGrant = grant;
@@ -483,7 +503,7 @@ export async function replayOneLocalCliPain(
         }
       } catch { invalid=true; last=name; continue; }
       let job: JobFile;
-      try { job = readJob(file,key,scope,stat); }
+      try { job = readJob(scope,file,stat); }
       catch (error) {
         if (isMissing(error)) continue;
         invalid = true;
@@ -495,7 +515,7 @@ export async function replayOneLocalCliPain(
         if (expired) {
           agedReportNeedsReview=true;
           last=name;
-          parkAgedJob(scope,job,key,install,stillOriginal);
+          parkAgedJob(scope,job,stillOriginal);
           continue;
         }
       } catch { invalid=true; last=name; continue; }
@@ -506,7 +526,7 @@ export async function replayOneLocalCliPain(
       syncDirectory(scope.journalDir);
       syncDirectory(path.dirname(scope.journalDir));
       attempts++;
-      const result = await acceptUnderOriginalGrant(scope, job, install, authority);
+      const result = await acceptUnderOriginalGrant(scope, job, authority);
       if (result.status === 'refused' && result.reason === 'not_authorized') return unsurfaced('awaiting_authority');
       last=name;
       if (result.status === 'submit_unconfirmed') {

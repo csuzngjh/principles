@@ -652,9 +652,12 @@ function buildDiagnosticJson(
 export async function persistPendingPainSignal(
   stateManager: Pick<RuntimeStateManager, 'createTask'>,
   data: PainDetectedData,
-  workspaceDir?: string,
-  localCliReceipt?: LocalCliPainReceiptMarker,
+  scope?: string | { workspaceDir: string; localCliReceipt: LocalCliPainReceiptMarker },
 ): Promise<{ taskId: string }> {
+  // Existing call sites still pass just the workspace. Only the controlled
+  // local receipt caller supplies the marker, inside the same task write.
+  const workspaceDir = typeof scope === 'object' ? scope.workspaceDir : scope;
+  const localCliReceipt = typeof scope === 'object' ? scope.localCliReceipt : undefined;
   const taskId = data.taskId ?? createDiagnosticianTaskId(data.painId);
   await stateManager.createTask({
     taskId,

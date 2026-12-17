@@ -490,7 +490,7 @@ export async function handlePainRecord(opts: RecordOptions): Promise<void> {
   const localStart = Date.now();
   const managedInstall = useLocalReceipt ? findManagedPainInstall(workspaceDir) : null;
   const localReceipt = managedInstall === null ? null
-    : await sendNewLocalCliPain(workspaceDir, opts.reason, opts.score ?? DEFAULT_PAIN_SCORE, managedInstall);
+    : await sendNewLocalCliPain(workspaceDir, { reason: opts.reason, score: opts.score ?? DEFAULT_PAIN_SCORE }, managedInstall);
   if (localReceipt !== null && localReceipt.state !== 'submitted') {
     const unknown = localReceipt.state === 'submit_unconfirmed';
     const message = unknown
@@ -511,21 +511,21 @@ export async function handlePainRecord(opts: RecordOptions): Promise<void> {
     // A queued Node write is not a flushed receipt. If the stream refuses
     // the write, retain the original operation for the check, not a re-record.
     const flushed = await new Promise<boolean>((resolve) => {
-      const stdout = process.stdout;
+      const { stdout } = process;
       let done = false;
-      const finish = (written: boolean): void => {
+      const finish = (written: boolean, listener: () => void): void => {
         if (done) return;
         done=true;
-        if (written) stdout.off('error', onError);
+        if (written) stdout.off('error', listener);
         // Node may emit the corresponding stream error after its failing
         // write callback. Keep a listener for that turn to prevent a crash.
-        else setImmediate(() => stdout.off('error',onError));
+        else setImmediate(() => stdout.off('error',listener));
         resolve(written);
       };
-      const onError = () => finish(false);
+      const onError = function onError(): void { finish(false,onError); };
       stdout.once('error',onError);
-      try { stdout.write(text + '\n', (error) => finish(error === null || error === undefined)); }
-      catch { finish(false); }
+      try { stdout.write(text + '\n', (error) => finish(error === null || error === undefined,onError)); }
+      catch { finish(false,onError); }
     });
     if (flushed) acknowledge();
     else {
