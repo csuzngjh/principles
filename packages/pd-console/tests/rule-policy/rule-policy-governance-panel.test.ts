@@ -3,7 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RulePolicyGovernancePanel } from '../../src/ui/pages/activation/RulePolicyGovernancePanel.js';
+import { RulePolicyGovernancePanel, useRulePolicyOverview } from '../../src/ui/pages/activation/RulePolicyGovernancePanel.js';
 import { fetchRulePolicyOverview, mutateRulePolicy } from '../../src/ui/api.js';
 
 vi.mock('../../src/ui/api.js', () => ({
@@ -19,8 +19,12 @@ function overview(patch: Record<string, unknown> = {}) {
     lineages: [], challengers: [], recentJudgments: [], sessions: [], unavailable: [], ...patch,
   };
 }
+function MountedGovernancePanel() {
+  const read = useRulePolicyOverview(true);
+  return React.createElement(RulePolicyGovernancePanel, { read });
+}
 function renderPanel() {
-  return render(React.createElement(MemoryRouter, null, React.createElement(RulePolicyGovernancePanel)));
+  return render(React.createElement(MemoryRouter, null, React.createElement(MountedGovernancePanel)));
 }
 
 afterEach(() => cleanup());

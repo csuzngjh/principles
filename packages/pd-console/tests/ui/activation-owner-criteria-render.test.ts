@@ -69,7 +69,9 @@ vi.mock('../../src/ui/api.js', () => ({
   fetchLifecycleMetrics: vi.fn(),
   fetchReceiptCounts: vi.fn(),
   fetchRuleCodeOwnerReview: fetchRuleCodeOwnerReviewMock,
-  fetchApprovedRuleRevisionPreview: vi.fn(),
+  fetchApprovedRuleRevisionPreview: vi.fn(async () => ({
+    success: true, data: { status: 'refused', reason: 'unavailable', nextAction: 'Keep observing.' },
+  })),
   reviseApprovedRuleOnce: vi.fn(),
   proposePromptRevision,
   ruleCodeDecision: vi.fn(),
@@ -136,6 +138,60 @@ describe('ActivationFactCard — promotion criteria (5B)', () => {
     expect(text).toContain('Golden Trace Evaluation: Failed · Hard safety check failed');
     expect(text).toContain('Bounded Tool Scope: Not evaluated');
     expect(text).toContain('Shadow samples observed: 19 / 20 · shortfall 1');
+  });
+
+  it.each([
+    ['exact measured shortfall', 'artifact-1', 19, 1, '19 / 20'],
+    ['missing count', 'artifact-1', null, 1, null],
+    ['inconsistent shortfall', 'artifact-1', 19, 2, null],
+    ['different artifact', 'other-version', 19, 1, null],
+    ['criterion conflicts with observed evidence', 'artifact-1', 18, 2, null],
+  ] as const)('only surfaces verified pending evidence: %s', async (_case, artifactId, current, shortfall, expected) => {
+    fetchRuleCodeOwnerReviewMock.mockResolvedValue({
+      success: true,
+      data: {
+        ...reviewFixture,
+        activation: { ...reviewFixture.activation, artifactId },
+        readiness: {
+          ...reviewFixture.readiness, status: 'evidence_insufficient',
+          criteria: [{ criterionId: 'shadow_observed', kind: 'evidence', status: 'failed', current, threshold: 20, shortfall }],
+        },
+      },
+    });
+    render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
+      record: { ...makeRecord(), action: 'code_tool_hook_shadow_activate' } as Parameters<typeof ActivationFactCard>[0]['record'],
+      lifecycleData: null, onDisable: () => undefined, disabling: false, onChanged: () => undefined,
+    })));
+    const review = await screen.findByTestId('owner-review-act-1');
+    expect(screen.getByText('View runtime evidence').closest('details')?.open).toBe(false);
+    const evidence = screen.queryByTestId('activation-owner-evidence-status');
+    if (expected !== null) expect(evidence?.textContent).toContain(expected);
+    else expect(evidence).toBeNull();
+    const required = screen.getByRole('textbox', { name: /why go live/i });
+    const confirm = screen.getByRole('button', { name: 'Confirm live enforcement' });
+    expect(review.contains(required)).toBe(true);
+    expect(review.textContent).toContain('Which actions this rule could affect is not confirmed.');
+    expect(confirm.hasAttribute('disabled')).toBe(true);
+  });
+
+  it.each([
+    ['exact canonical policy', 'artifact-1', { rulePolicy: { version: 2, appliesTo: ['write', 'execute'] } }, 'writing or editing files, running commands'],
+    ['turn end is not tool blocking', 'artifact-1', { rulePolicy: { version: 2, appliesTo: ['turn_end'] } }, 'cannot block a tool action'],
+    ['exact legacy scope', 'artifact-1', { affectedTools: ['edit'] }, 'from edit'],
+    ['different artifact', 'different-artifact', { rulePolicy: { version: 2, appliesTo: ['write'] } }, 'not confirmed'],
+    ['mixed v2 and legacy fields', 'artifact-1', { rulePolicy: { version: 2, appliesTo: ['write'] }, affectedTools: ['anything'] }, 'not confirmed'],
+    ['v2 with malformed scope', 'artifact-1', { rulePolicy: { version: 2, appliesTo: ['write', 'unknown_scope'] } }, 'not confirmed'],
+    ['legacy with malformed scope', 'artifact-1', { affectedTools: ['edit', null] }, 'not confirmed'],
+  ] as const)('only describes scope of the exact reviewed version: %s', async (_case, artifactId, content, expected) => {
+    fetchRuleCodeOwnerReviewMock.mockResolvedValue({ success: true, data: {
+      ...reviewFixture,
+      artifact: { ...reviewFixture.artifact, artifactId, content },
+    } });
+    render(createElement(MemoryRouter, null, createElement(ActivationFactCard, {
+      record: { ...makeRecord(), action: 'code_tool_hook_shadow_activate' } as Parameters<typeof ActivationFactCard>[0]['record'],
+      lifecycleData: null, onDisable: () => undefined, disabling: false, onChanged: () => undefined,
+    })));
+    expect((await screen.findByTestId('activation-owner-impact')).textContent).toContain(expected);
   });
 
   it('removes unavailable decision inputs and keeps emergency stop when decisions are disabled', async () => {

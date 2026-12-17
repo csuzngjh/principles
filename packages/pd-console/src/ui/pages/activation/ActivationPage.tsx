@@ -41,9 +41,10 @@ import {
 import {
   isRulePolicyArtifactContent,
   readSuggestedPolicyEnforcement,
+  readRuleImpactScope,
   resolvePolicyEnforcementSelection,
 } from "./policy-enforcement.js";
-import { RulePolicyGovernancePanel } from "./RulePolicyGovernancePanel.js";
+import { RulePolicyGovernancePanel, useRulePolicyOverview } from "./RulePolicyGovernancePanel.js";
 // PRI-1137 final review (P1-3): the activation page validated its payload
 // through a page-local duplicate that silently DROPPED the per-row
 // `promptInjection` facts and `promptInjectionRoute` — the injection-status
@@ -294,7 +295,11 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   if (!review) return <><div ref={panelRef} className="mt-3 text-[12px] text-ink-4">{t('pages.activation.ownerDecisionLoading')}</div><RuntimeDetails>{runtimeBasis}</RuntimeDetails></>;
   const summary = review.readiness.evidenceSnapshot.shadowSummary;
   const value = (number: number | null) => number === null ? t('pages.activation.notCollected') : String(number);
-  const affectedTools = Array.isArray(review.artifact.content?.affectedTools) ? review.artifact.content.affectedTools.filter((item): item is string => typeof item === 'string') : [];
+  const exactReview = review.activation.activationId === record.activationId
+    && review.activation.action === record.action
+    && review.activation.artifactId === record.artifactId
+    && review.artifact.artifactId === record.artifactId;
+  const impact = exactReview ? readRuleImpactScope(artifactContent) : null;
   // 5B: the explainable projection is a read-only rendering of the readiness
   // result. Older servers may omit it; the snapshot's gate results remain the
   // fallback so the page never loses information it used to show.
@@ -307,6 +312,16 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   const checkRows = [...rawCheckRows].sort((left, right) => checkRank(left.status) - checkRank(right.status));
   const passedChecks = rawCheckRows.filter(check => check.status === 'passed').length;
   const evidenceCriteria = review.readiness.criteria?.filter(item => item.kind === 'evidence') ?? [];
+  const trialCriteria = evidenceCriteria.filter(item => item.criterionId === 'shadow_observed');
+  const trial = trialCriteria.length === 1 ? trialCriteria[0] : undefined;
+  // Put only measured, consistent evidence for this exact pending version up front.
+  const sampleShortfall = record.action === 'code_tool_hook_shadow_activate'
+    && exactReview
+    && review.readiness.status === 'evidence_insufficient'
+    && trial?.status === 'failed'
+    && typeof trial.current === 'number' && Number.isSafeInteger(trial.current) && trial.current >= 0 && trial.current === summary.observed
+    && typeof trial.threshold === 'number' && Number.isSafeInteger(trial.threshold) && trial.threshold > trial.current
+    && trial.shortfall === trial.threshold - trial.current ? trial : undefined;
   const criterionStatusClass = (status: string) => status === 'passed' ? 'text-green' : status === 'failed' ? 'text-danger' : 'text-ink-4';
   // PRI-1211: two separate facts. Primary = distinct fault signatures (the
   // producer writes at most one row per process/signature); secondary = raw
@@ -321,7 +336,18 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   const renderWindow = (title: string, window: RuleCodeOwnerReviewData['liveMetrics']['last24Hours']) => <div className="rounded border border-line p-2"><div className="font-medium text-ink">{title}</div><div className="mt-1 grid grid-cols-2 gap-1 md:grid-cols-4"><span>{t('pages.activation.eligibleEvaluations')}: {value(window.eligible)}</span><span>{t('pages.activation.matched')}: {value(window.matched)}</span><span>{t('pages.activation.blocked')}: {value(window.blocked)}</span><span>{t('pages.activation.circuitTrips')}: {window.circuitTrips}</span></div><div className="mt-1 grid grid-cols-1 gap-1 md:grid-cols-2"><span className="text-ink-2">{t('pages.activation.unhealthySignatures')}: {signatureValue(window)}</span><span className="text-ink-4">{t('pages.activation.unhealthy')}: {value(window.unhealthy)}</span></div><div className="mt-1 text-ink-4">{t('pages.activation.toolDistribution')}: {window.toolDistribution === null ? t('pages.activation.notCollected') : Object.entries(window.toolDistribution).map(([tool, count]) => `${tool} ${count}`).join(', ') || '—'}</div></div>;
   return <div ref={panelRef} className="mt-4 rounded-[5px] border border-gov/25 bg-surface/70 p-4" data-testid={`owner-review-${record.activationId}`}>
     <div className="flex flex-wrap items-center gap-2"><strong className="text-body text-ink">{t('pages.activation.ownerDecisionTitle')}</strong><span className="font-mono text-caption text-gov">{enumLabel('approvalReadiness', review.readiness.status, t)}</span>{review.controlState?.enforcement === 'safety_isolated' && <span className="text-danger text-caption">{t('pages.activation.safetyIsolation')}</span>}</div>
-    <div className="mt-2 text-[12px] text-amber">{t('pages.activation.worstImpact', { tools: affectedTools.join(', ') || t('pages.activation.notCollected') })}</div>
+    <p className="mt-2 max-w-prose break-words text-body text-amber" data-testid="activation-owner-impact">{impact === null
+      ? t('pages.activation.worstImpactUnspecified')
+      : impact.kind === 'tools'
+        ? t('pages.activation.worstImpact', { tools: impact.values.join(', ') })
+        : impact.values.length === 1 && impact.values[0] === 'turn_end'
+          ? t('pages.activation.turnEndImpact')
+          : t('pages.activation.policyImpact', { actions: impact.values.map(action => t(`pages.activation.policyImpactActions.${action}`)).join(t('pages.activation.policyImpactSeparator')) })}</p>
+    {sampleShortfall !== undefined && (
+      <p className="mt-2 max-w-prose border-l-2 border-amber px-3 py-1 text-body font-medium text-ink" data-testid="activation-owner-evidence-status">
+        {t('pages.activation.pendingObservationProgress', { current: sampleShortfall.current, threshold: sampleShortfall.threshold, shortfall: sampleShortfall.shortfall })}
+      </p>
+    )}
     {rawCheckRows.length > passedChecks && <div className="mb-1 text-ink-4" data-testid="activation-check-summary">{t('pages.activation.checkSummary', { passed: passedChecks, failed: rawCheckRows.length - passedChecks })}</div>}
     <RuntimeDetails>
       {runtimeBasis}
@@ -375,7 +401,12 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
     {review.ownerDecisionEnabled && (
       record.action === 'code_tool_hook_shadow_activate' || record.action === 'code_tool_hook_live_activate'
       || review.controlState?.enforcement === 'safety_isolated' || review.globalPause?.status === 'paused'
-    ) && <input value={note} onChange={event => setNote(event.target.value)} placeholder={t('pages.activation.ownerReviewNote')} className="mt-3 w-full rounded border border-line bg-panel px-3 py-2 text-[12px] text-ink" />}
+    ) && <label className="mt-3 block max-w-prose text-body text-ink">
+      {review.readiness.status === 'evidence_insufficient' && record.action === 'code_tool_hook_shadow_activate'
+        ? t('pages.activation.ownerReviewNoteRequired')
+        : t('pages.activation.ownerReviewNote')}
+      <input value={note} onChange={event => setNote(event.target.value)} placeholder={t('pages.activation.ownerReviewNote')} className="mt-1 w-full rounded border border-line bg-panel px-3 py-2 text-body text-ink" />
+    </label>}
     <div className="mt-3 flex flex-wrap gap-2">
       {!pageHandlesPause && review.ownerDecisionEnabled && review.globalPause?.status === 'paused' && <Button disabled={busy} variant="outline" onClick={() => void releasePause()}>{t('pages.activation.releaseGlobalPause')}</Button>}
       {review.ownerDecisionEnabled && record.action === 'code_tool_hook_shadow_activate' && <><Button disabled={busy} onClick={() => void decide('continue-observing')}>{t('pages.activation.continueObserving')}</Button><Button disabled={busy} variant="outline" onClick={() => void decide('reject-after-shadow')}>{t('pages.activation.rejectAfterShadow')}</Button><Button disabled={busy || !enforcementComplete || (review.readiness.status !== 'ready' && review.readiness.status !== 'evidence_insufficient') || (review.readiness.status === 'evidence_insufficient' && note.trim().length === 0)} onClick={() => void decide('promote')}>{t('pages.activation.confirmLive')}</Button></>}
@@ -936,6 +967,7 @@ export function ActivationPage() {
   // coverage block carries the "requires recovery" verdict instead.
   const receiptCountsUntrustworthy = receiptCoverage !== null && receiptCoverage.validationStatus === "malformed";
   const [loadingState, setLoadingState] = useState<LoadingState>("loading");
+  const policyRead = useRulePolicyOverview(loadingState === "loaded");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [disablingIds, setDisablingIds] = useState<Set<string>>(new Set());
   const [degradedNote, setDegradedNote] = useState<string | null>(null);
@@ -1150,6 +1182,13 @@ export function ActivationPage() {
   const inactiveActivations = activations.filter((a) => a.status === "inactive" || a.status === "deactivated");
   const neverActivatedCount = activations.filter((a) => a.activatedAt === null).length;
   const principleFor = (id: string) => Object.hasOwn(library, id) ? library[id] : undefined;
+  // One disclosure, still page-level. Incomplete data needs attention before deciding.
+  const receiptCoverageBlock = receiptCounts !== null && receiptCoverage !== null && (
+    <div className="mt-4 bg-surface/60 border-l-2 border-line px-3 py-2" data-testid="receipt-counts-coverage">
+      <ReceiptCoverageDisclosure coverage={receiptCoverage} />
+    </div>
+  );
+  const receiptCoverageNeedsAttention = receiptCoverage !== null && receiptCoverage.validationStatus !== "valid";
 
   return (
     <PageShell width="table">
@@ -1160,13 +1199,20 @@ export function ActivationPage() {
         hasLiveRules={activeActivations.some(record => record.action === 'code_tool_hook_live_activate')} />
 
       {/* PRI-1210: RuleHost enforcement state (healthy / degraded / unknown) */}
-      {!(activationsData?.enforcement?.state === 'healthy' && activationsData.globalPause && activationsData.globalPause.status !== 'clear') &&
+      {(activationsData?.enforcement?.state !== 'healthy'
+        || (policyRead.overview !== null && !policyRead.refreshing && !policyRead.activePolicyUnavailable
+          && (!activationsData?.globalPause || activationsData.globalPause.status === 'clear'))) &&
         <EnforcementStatusPanel enforcement={activationsData?.enforcement} />}
+      {policyRead.activePolicyUnavailable && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-l-2 border-amber bg-surface/60 px-3 py-2 text-body"
+          role="alert" data-testid="active-policy-unavailable">
+          <p className="text-ink">{t("pages.rulePolicy.activeStatusUnavailable")}</p>
+          <Button variant="outline" size="sm" disabled={policyRead.refreshing} onClick={() => void policyRead.load()}>{t("common.retry")}</Button>
+        </div>
+      )}
 
       {/* Capability boundary declaration (F.5) — always visible */}
       <CapabilityBoundaryDeclaration />
-
-      <RulePolicyGovernancePanel />
 
       {/* Degraded note (ERR-002) */}
       {degradedNote && (
@@ -1194,24 +1240,13 @@ export function ActivationPage() {
       )}
 
 
-      {/* PRI-590 page-level receipt evidence coverage disclosure (ok counts only —
-          the degraded note above already covers the unavailable/disabled states).
-          It stays at page level, outside any single section: the counts describe
-          the whole page, so nesting it under "active" would silently re-scope a
-          page-level fact to one section (tests/ui/activation-page-reading.test.ts
-          locks the position). */}
-      {receiptCounts !== null && receiptCoverage !== null && (
-        <div
-          className="mt-4 bg-surface/60 border-l-2 border-line px-3 py-2"
-          data-testid="receipt-counts-coverage"
-        >
-          <ReceiptCoverageDisclosure coverage={receiptCoverage} />
-        </div>
-      )}
+      {receiptCoverageNeedsAttention && receiptCoverageBlock}
 
-      {pendingRuleCode.length > 0 && <section className="mt-8" aria-labelledby="section-pending-rulecode"><SectionTitle id="section-pending-rulecode">{t('pages.activation.pendingRules')}</SectionTitle><p className="mb-3 text-[12px] text-ink-3">{t('pages.activation.pendingRulesDescription')}</p><div className="space-y-[14px]">{pendingRuleCode.map(record => <ActivationFactCard pageHandlesPause key={record.activationId} record={record} principle={principleFor(record.principleId)} lifecycleData={lifecycleCache[record.principleId]} receiptCount={undefined} onDisable={handleDisable} disabling={disablingIds.has(record.activationId)} onChanged={() => void loadData()} productionRotation={activationsData?.promptInjectionRoute?.productionRotation} />)}</div></section>}
+      {/* Surface an actual safety alert before an ordinary owner decision. */}
       {safetyAlerts.length > 0 && <section className="mt-8" aria-labelledby="section-safety-alerts"><SectionTitle id="section-safety-alerts">{t('pages.activation.safetyAlerts')}</SectionTitle><p className="mb-3 text-[12px] text-danger">{t('pages.activation.safetyAlertsDescription')}</p><div className="space-y-[14px]">{safetyAlerts.map(record => <ActivationFactCard pageHandlesPause key={record.activationId} record={record} principle={principleFor(record.principleId)} lifecycleData={lifecycleCache[record.principleId]} receiptCount={undefined} onDisable={handleDisable} disabling={disablingIds.has(record.activationId)} onChanged={() => void loadData()} productionRotation={activationsData?.promptInjectionRoute?.productionRotation} />)}</div></section>}
+      {pendingRuleCode.length > 0 && <section className="mt-8" aria-labelledby="section-pending-rulecode"><SectionTitle id="section-pending-rulecode">{t('pages.activation.pendingRules')}</SectionTitle><p className="mb-3 text-[12px] text-ink-3">{t('pages.activation.pendingRulesDescription')}</p><div className="space-y-[14px]">{pendingRuleCode.map(record => <ActivationFactCard pageHandlesPause key={record.activationId} record={record} principle={principleFor(record.principleId)} lifecycleData={lifecycleCache[record.principleId]} receiptCount={undefined} onDisable={handleDisable} disabling={disablingIds.has(record.activationId)} onChanged={() => void loadData()} productionRotation={activationsData?.promptInjectionRoute?.productionRotation} />)}</div></section>}
 
+      {!receiptCoverageNeedsAttention && receiptCoverageBlock}
 
       {/* Section: Active activations */}
       <section className="mt-8" aria-labelledby="section-active">
@@ -1297,6 +1332,8 @@ export function ActivationPage() {
           </div>
         </section>
       )}
+
+      <RulePolicyGovernancePanel read={policyRead} />
 
       <details className="mt-8 border-t border-line pt-4">
         <summary className="cursor-pointer text-body text-gov">{t("pages.activation.diagnostics")}</summary>
