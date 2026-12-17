@@ -67,10 +67,14 @@ export function targetBodyDigest(entries: readonly unknown[]): string {
 
 // WorkBuddy uses a record ID, not a behavior turn, in its third field.
 // Its exact reader must certify the action; we can check host/session here.
-export function matchesTargetRef(ref: string, host: SourceMaterialHostKind, session: string, turn: string): boolean {
-  if (hostKindFromGovernanceSourceRef(ref) !== host) return false;
+export function matchesTargetRef(
+  ref: string,
+  target: { readonly hostKind: SourceMaterialHostKind; readonly sessionId: string; readonly targetTurnId: string },
+): boolean {
+  const { hostKind, sessionId, targetTurnId } = target;
+  if (hostKindFromGovernanceSourceRef(ref) !== hostKind) return false;
   const [, refSession, refTurn] = ref.split('|');
-  return refSession === session && !!refTurn && (host === 'workbuddy' || refTurn === turn);
+  return refSession === sessionId && !!refTurn && (hostKind === 'workbuddy' || refTurn === targetTurnId);
 }
 
 interface SealedTargetExcerpt {
@@ -150,7 +154,7 @@ export function resolvePersistedBehaviorTarget(task: TargetTask, workspaceDir: s
   const sealed = new Map<string, SealedTargetExcerpt>();
   for (const entry of entries) {
     if (!record(entry) || typeof entry.sourceRef !== 'string' || !isGovernanceSourceRef(entry.sourceRef)) continue;
-    if (!matchesTargetRef(entry.sourceRef, hostKind, sessionId, targetTurnId)
+    if (!matchesTargetRef(entry.sourceRef, { hostKind, sessionId, targetTurnId })
       || typeof entry.note !== 'string' || !entry.note.trim()) return denied;
     const prior = sealed.get(entry.sourceRef);
     if (prior?.note !== undefined && prior.note !== entry.note) return denied;

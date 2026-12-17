@@ -321,7 +321,7 @@ export class SqliteContextAssembler implements ContextAssembler {
     // a missing action, even when an independent statement admits diagnosis.
     if (unresolvedMcpTarget) ambiguityNotes.push('MCP action identity unavailable; session-wide substitution skipped');
     if (target.status === 'verified' && !unresolvedMcpTarget) {
-      const authorized = this.sourceMaterialAuthorization.isHostSourceMaterialAuthorized(target.hostKind).authorized;
+      const { authorized } = this.sourceMaterialAuthorization.isHostSourceMaterialAuthorized(target.hostKind);
       const excerpts = new Map(target.sealedExcerpts.map((entry) => [
         entry.sourceRef, authorized ? sanitizeString(entry.note, dt.workspaceDir, DEFAULT_PROMPT_BUILDER_LIMITS.maxEntryTextChars) : '',
       ]));

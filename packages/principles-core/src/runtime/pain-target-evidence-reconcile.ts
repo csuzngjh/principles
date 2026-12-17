@@ -234,7 +234,7 @@ export function validateScopedTargetTurnEvidenceEntries(
   if (checked === null || checked.length === 0) return null;
   const byRef = new Map<string, PainEvidenceEntry>();
   for (const entry of checked) {
-    if (!entry.note.trim() || !matchesTargetRef(entry.sourceRef, target.hostKind, target.sessionId, target.targetTurnId)) return null;
+    if (!entry.note.trim() || !matchesTargetRef(entry.sourceRef, target)) return null;
     const existing = byRef.get(entry.sourceRef);
     if (existing !== undefined && existing.note !== entry.note) return null;
     if (existing === undefined) byRef.set(entry.sourceRef, entry);

@@ -314,9 +314,10 @@ export function resolveBehaviorTarget(
 export function resolveHostSubmissionContext(
   host: HostSubmissionHostKind,
   meta: Readonly<Record<string, unknown>> | undefined,
-  requestedTargetTurnId?: unknown,
-  independentAction?: unknown,
+  ...actionAttribution: [requestedTargetTurnId?: unknown, independentAction?: unknown]
 ): HostSubmissionContextResolution {
+  // Keep the positional public call contract while naming the two inputs.
+  const [requestedTargetTurnId, independentAction] = actionAttribution;
   const result = resolveNativeSubmissionContext(host, meta);
   if (result.status === 'invalid') return result;
   const hasProof = independentAction !== undefined;

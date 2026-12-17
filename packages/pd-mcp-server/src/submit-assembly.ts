@@ -141,12 +141,15 @@ function readTargetTurnEvidence(input: {
 export function assembleSubmitCapability(
   workspaceDir: string,
   host: PdMcpHost,
-  env: Record<string, unknown> = process.env,
-  // A host can only attest through a separately trusted source keyed by
-  // server-side submission ids, never an MCP request argument or _meta.
-  // No live adapter provides this yet. Absence means no action attribution.
-  resolveAction?: (key: { workspaceDir: string; host: PdMcpHost; painId: string; taskId: string }) => unknown,
+  ...startup: [
+    env?: Record<string, unknown>,
+    // A host can only attest through a separately trusted source keyed by
+    // server-side submission ids, never an MCP request argument or _meta.
+    // No live adapter provides this yet. Absence means no action attribution.
+    resolveAction?: (key: { workspaceDir: string; host: PdMcpHost; painId: string; taskId: string }) => unknown,
+  ]
 ): SubmitAssemblyResult {
+  const [env = process.env, resolveAction] = startup;
   const config = loadPdConfigForPlugin(workspaceDir);
   if (!config.ok) {
     return {
@@ -178,10 +181,9 @@ export function assembleSubmitCapability(
     /** PRI-1275 review round: resolved PER REQUEST by the caller (see the
      * call closure) so a Workspace-side revocation stops binding on the next
      * submission without an MCP server restart (Stage 3 acceptance). */
-    minimalMetadataGranted: boolean,
-    painId: string,
-    taskId: string,
+    request: { readonly minimalMetadataGranted: boolean; readonly painId: string; readonly taskId: string },
   ): HostSessionVerification => {
+    const { minimalMetadataGranted, painId, taskId } = request;
     if (!minimalMetadataGranted) return { status: 'unverified', detail: 'blocked_by_consent' };
     const metaResolution = resolveHostSubmissionContext(
       host, requestMeta, submission.targetTurnId,
@@ -264,7 +266,7 @@ export function assembleSubmitCapability(
       // One resolution seam for every host: the trusted `_meta` context when
       // present, the legal unbound reason when not. Codex never consults
       // model-supplied claims (its identity is host meta or unbound).
-      const verification = resolveSessionVerification(requestMeta, submission, minimalMetadataGranted, painId, taskId);
+      const verification = resolveSessionVerification(requestMeta, submission, { minimalMetadataGranted, painId, taskId });
       return submitPainCapability(
         {
           workspaceDir: boundWorkspaceDir,
