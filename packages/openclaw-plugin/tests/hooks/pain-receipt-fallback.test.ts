@@ -1341,3 +1341,158 @@ describe('first-refusal witness does not stand in for receipt consent', () => {
     if (mode === 'actually_refused') expect(witness.recent[0]).toMatchObject({ refusalCode: 'blocked_by_consent' });
   });
 });
+
+describe('new structured receipt with no independently witnessed behavior', () => {
+  async function originalLiveSubmission(ws: string, painId: string, ownerStatement: boolean) {
+    const taskId = deriveSubmitTaskId(painId);
+    const receipt = await submitPainCapability(
+      {
+        workspaceDir: ws,
+        stateDir: path.join(ws, '.state'),
+        painId,
+        taskId,
+        hostKind: 'openclaw',
+        verifyHostSession: () => ({ status: 'unverified', detail: 'host_session_claim_empty' }),
+      },
+      {
+        reason: ownerStatement
+          ? 'I expected a review before changing the shared booking sheet. Please check that the change matches my instruction.'
+          : 'Anchor: agent instruction. Observed: pending change. Deviation: missing review.',
+        anchorType: ownerStatement ? 'owner_expectation' : 'agent_instruction',
+        anchorRef: ownerStatement ? 'Review before changing the shared booking sheet.' : 'AGENTS.md#review',
+        painType: 'user_frustration',
+      },
+    );
+    expect(receipt.status).toBe('submitted');
+    return {
+      taskId,
+      // Deliberately use the production fallback's real shape and no injected
+      // action resolver. A reporting run is not proof of a previous action.
+      complete: () => runAfterToolCallReceiptFallback({
+        workspaceDir: ws,
+        ctx: { sessionId: EVENT_IDENTITY.sessionId },
+        event: {
+          toolName: 'pd-recall__pd_submit_pain',
+          runId: 'synthetic-native-reporting-run',
+          toolCallId: EVENT_IDENTITY.toolCallId,
+          result: openclawEnvelope(receipt),
+        },
+      }),
+    };
+  }
+
+  async function readOriginalTask(ws: string, taskId: string) {
+    const manager = new RuntimeStateManager({ workspaceDir: ws, bootstrapIfMissing: false });
+    await manager.initialize();
+    try {
+      const tasks = await manager.listTasks({ taskKind: 'diagnostician' });
+      expect(tasks.map((task) => task.taskId)).toEqual([taskId]);
+      const only = tasks[0];
+      if (only === undefined) throw new Error('the original task must still exist');
+      return only;
+    } finally {
+      await manager.close();
+    }
+  }
+
+  it('reconciles one Owner statement as identity only, holds a target-dependent report, and obeys current revocation', async ({ onTestFinished }) => {
+    const workspaceWithStatement = workspace({ minimalMetadata: true });
+    const ordinary = await originalLiveSubmission(workspaceWithStatement, 'mcp_1764000000201_aa000201', true);
+    const original = await readOriginalTask(workspaceWithStatement, ordinary.taskId);
+    const prior = await readDiagnostic(workspaceWithStatement, ordinary.taskId);
+    expect(original.status).toBe('pending');
+    expect(original.leaseGeneration ?? 0).toBe(0);
+    expect(prior.sessionIdHint).toBeNull();
+    expect(prior.anchor).toMatchObject({ type: 'owner_expectation' });
+    const trajectoryPath = path.join(workspaceWithStatement, '.state', 'trajectory.db');
+    const originalTrajectory = fs.readFileSync(trajectoryPath);
+    const taskCas = vi.spyOn(RuntimeStateManager.prototype, 'updateTaskIfDiagnosticJsonUnchanged');
+    onTestFinished(() => { taskCas.mockRestore(); });
+    const realRecovery = recoverSpy.getMockImplementation();
+    if (realRecovery === undefined) throw new Error('the fixture must delegate to the real Core recovery');
+    const targetReads = vi.fn();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      recoverSpy.mockImplementationOnce((options) => realRecovery({
+        ...options,
+        readTargetTurnEvidence: (sessionId: string, targetTurnId: string) => {
+          targetReads(sessionId, targetTurnId);
+          return options.readTargetTurnEvidence(sessionId, targetTurnId);
+        },
+      }));
+    }
+
+    const first = await ordinary.complete();
+    expect(first.line).toBe(`pain_receipt_recovered:taskId=${ordinary.taskId}:state=ready_for_diagnosis`);
+    expect(taskCas).toHaveBeenCalledTimes(1);
+    expect(taskCas.mock.calls[0]?.[0]).toBe(ordinary.taskId);
+    const accepted = await readOriginalTask(workspaceWithStatement, ordinary.taskId);
+    const after = await readDiagnostic(workspaceWithStatement, ordinary.taskId);
+    expect(accepted).toMatchObject({
+      taskId: original.taskId,
+      inputRef: original.inputRef,
+      status: original.status,
+      attemptCount: original.attemptCount,
+      leaseGeneration: original.leaseGeneration,
+    });
+    expect(after).toMatchObject({
+      sourcePainId: original.inputRef,
+      anchor: prior.anchor,
+      reasonSummary: prior.reasonSummary,
+      evidence: [],
+      sessionIdHint: EVENT_IDENTITY.sessionId,
+      painIngress: { verifiedHostSession: { status: 'verified', sessionId: EVENT_IDENTITY.sessionId } },
+      recovery: {
+        state: 'ready_for_diagnosis',
+        receiptRef: { status: 'submitted', toolCallId: EVENT_IDENTITY.toolCallId },
+      },
+    });
+    expect(after.painIngress).not.toHaveProperty('targetWitness');
+    expect(after.painIngress).not.toHaveProperty('targetBodyDigest');
+    expect(after.painIngress).not.toHaveProperty('verifiedHostSession.targetTurnId');
+    expect(after.painIngress).not.toHaveProperty('verifiedHostSession.submissionTurnId');
+    expect(fs.readFileSync(trajectoryPath).equals(originalTrajectory)).toBe(true);
+    expect(readPainSubmissionRefusals(workspaceWithStatement).total).toBe(0);
+
+    expect((await ordinary.complete()).line).toBe(`pain_receipt_idempotent:taskId=${ordinary.taskId}`);
+    expect(taskCas).toHaveBeenCalledTimes(1);
+    expect(await readOriginalTask(workspaceWithStatement, ordinary.taskId)).toEqual(accepted);
+
+    const revoked = getDefaultPdConfig();
+    revoked.features.host_identity_minimal_metadata.enabled = false;
+    fs.writeFileSync(path.join(workspaceWithStatement, '.pd', 'config.yaml'), JSON.stringify(revoked));
+    expect((await ordinary.complete()).line).toContain('pain_receipt_rejected:blocked_by_consent');
+    expect(taskCas).toHaveBeenCalledTimes(1);
+    expect(await readOriginalTask(workspaceWithStatement, ordinary.taskId)).toEqual(accepted);
+    expect(fs.readFileSync(trajectoryPath).equals(originalTrajectory)).toBe(true);
+    expect(readPainSubmissionRefusals(workspaceWithStatement).total).toBe(0);
+    expect(targetReads).not.toHaveBeenCalled();
+
+    const workspaceWithoutStatement = workspace({ minimalMetadata: true });
+    const needsTarget = await originalLiveSubmission(workspaceWithoutStatement, 'mcp_1764000000202_aa000202', false);
+    const missingTrajectoryPath = path.join(workspaceWithoutStatement, '.state', 'trajectory.db');
+    const missingTrajectory = fs.readFileSync(missingTrajectoryPath);
+    recoverSpy.mockImplementationOnce((options) => realRecovery({
+      ...options,
+      readTargetTurnEvidence: (sessionId: string, targetTurnId: string) => {
+        targetReads(sessionId, targetTurnId);
+        return options.readTargetTurnEvidence(sessionId, targetTurnId);
+      },
+    }));
+    const beforeWait = taskCas.mock.calls.length;
+    expect((await needsTarget.complete()).line).toContain('pain_receipt_rejected:target_turn_identity_unavailable');
+    expect(taskCas).toHaveBeenCalledTimes(beforeWait + 1);
+    expect(taskCas.mock.calls.at(-1)?.[0]).toBe(needsTarget.taskId);
+    expect((await readOriginalTask(workspaceWithoutStatement, needsTarget.taskId)).status).toBe('pending');
+    const waiting = await readDiagnostic(workspaceWithoutStatement, needsTarget.taskId);
+    expect(waiting).toMatchObject({
+      sessionIdHint: null,
+      evidence: [],
+      recovery: { state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable' },
+    });
+    expect(waiting.painIngress).not.toHaveProperty('verifiedHostSession');
+    expect(waiting.painIngress).not.toHaveProperty('targetWitness');
+    expect(waiting.recovery).not.toHaveProperty('receiptRef');
+    expect(targetReads).not.toHaveBeenCalled();
+    expect(fs.readFileSync(missingTrajectoryPath).equals(missingTrajectory)).toBe(true);
+  });
+});
