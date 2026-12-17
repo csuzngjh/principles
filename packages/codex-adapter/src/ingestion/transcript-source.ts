@@ -31,7 +31,8 @@ import { validateCodexTranscriptPath } from './transcript-path.js';
 import { classifyCodexVersion, CODEX_VERSION_NEXT_ACTION } from './codex-version.js';
 import { decodeTranscriptWindow } from './transcript-decoder.js';
 
-const FIRST_UNSUPPORTED_TRANSCRIPT_NEXT_ACTION = 'PD could not process this transcript and will not retry it in the background. Once PD supports this format, it can check a new authenticated Codex event.';
+const FIRST_UNSUPPORTED_TRANSCRIPT_NEXT_ACTION = 'PD could not process this transcript and will not retry it in the background. Once PD supports this format, it can check a new authenticated Codex event.'
+  + ` For adapter maintainers: ${CODEX_VERSION_NEXT_ACTION}.`;
 
 export interface CodexTranscriptSourceContext {
   readonly env: { CODEX_HOME?: string | undefined };

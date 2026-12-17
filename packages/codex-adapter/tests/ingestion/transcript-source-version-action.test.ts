@@ -15,7 +15,8 @@ const checkpoint: GovernanceCheckpointRecord = {
   rootSessionId: 'synthetic-session', incompleteTail: false, lastDegradationReason: null, lastDegradationOrdinal: null,
   updatedAt: now.toISOString(),
 };
-const nextAction = 'PD could not process this transcript and will not retry it in the background. Once PD supports this format, it can check a new authenticated Codex event.';
+const nextAction = 'PD could not process this transcript and will not retry it in the background. Once PD supports this format, it can check a new authenticated Codex event.'
+  + ` For adapter maintainers: ${CODEX_VERSION_NEXT_ACTION}.`;
 
 function decode(version: string | undefined, state: GovernanceCheckpointRecord | null) {
   const bytes = Buffer.from(JSON.stringify({ type: 'session_meta', ordinal: 2, payload: { cli_version: version } }) + '\n');
