@@ -54,6 +54,9 @@ import {
   type HostTimelineEventKind,
 } from '../../internalization/formation-context.js';
 
+// A serialized prompt-context label, not a StoreEventEmitter telemetry event.
+const SEALED_MCP_TARGET_EXCERPT_CONTEXT_TYPE = 'sealed_mcp_target_excerpt' as const;
+
 const PAIN_PROVENANCE_VALUES = ['host_context_bound', 'owner_reported_no_host_trace', 'automatic_hook'] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -339,7 +342,7 @@ export class SqliteContextAssembler implements ContextAssembler {
         return {
           // Capture/registration time is not original action time and cannot
           // anchor a boundary; an unknown speaker isn't named as user.
-          ts: entry.capturedAt ?? task.createdAt, role, eventType: 'sealed_mcp_target_excerpt',
+          ts: entry.capturedAt ?? task.createdAt, role, eventType: SEALED_MCP_TARGET_EXCERPT_CONTEXT_TYPE,
           text: excerpts.get(entry.sourceRef),
         };
       });

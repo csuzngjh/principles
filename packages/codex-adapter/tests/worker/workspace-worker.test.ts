@@ -8,6 +8,7 @@ import {
   createPITaskDiagnosticJson,
   createPainSignalBridge,
   createRuntimeStateHandle,
+  reconcileWaitingTargetEvidenceTasks,
   getDefaultPdConfig,
   SplitDiagnosticianRunner,
   PrincipleTreeLedgerAdapter,
@@ -19,12 +20,13 @@ import {
   type RunnerResult,
   type DiagnosticianOutputV2,
 } from '@principles/core/runtime';
-import { BehaviorExamplePackAssembler } from '@principles/host-runtime';
+import { BehaviorExamplePackAssembler, createConsentLedgerSourceMaterialAuthorization, ensureGovernanceSchema } from '@principles/host-runtime';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 import { runCodexWorkspaceWorkerCycle } from '../../src/worker/workspace-worker.js';
 import { readCodexWorkerLiveness } from '../../src/worker/workspace-worker.js';
 import { setCodexTranscriptPortForTest } from '../../src/ingestion/ingestion.js';
 import type { CodexCatchUpResult } from '../../src/ingestion/catch-up.js';
+import { readCodexTargetTurnEvidence } from '../../src/ingestion/pain-receipt-fallback.js';
 import { runHookExecutable, type HookRunResult } from '../helpers/pd-hook-runner.js';
 import { writeGrantedCodexConsent } from '../helpers/consent.js';
 import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
@@ -286,46 +288,80 @@ async function seedAdmittedPendingTask(ws: WorkerWorkspace): Promise<{ painId: s
 }
 
 describe('worker cycle — SPEC §13 flag ladder (matrix B)', () => {
-  it('T10 (P1-5 option B): a waiting receipt/task state never blocks the cycle, and cycle restarts never re-consume receipts', async () => {
+  it.each([true, false])('T10: an exact, independently witnessed target recovers once (trusted=%s)', async (trusted) => {
     const ws = makeWorkspace({ ingestion: true });
-    // A session-bound MCP submission whose named target turn has no text in
-    // the authorized store yet — the task is created WAITING (P1-3).
     const { submitPainCapability } = await import('@principles/core/runtime/pain-submit-capability');
-    const receipt = await submitPainCapability(
-      {
-        workspaceDir: ws.root,
-        stateDir: path.join(ws.root, '.state'),
-        painId: 'mcp_1700000000051_7f000051',
-        taskId: 'diagnosis_mcp_1700000000051_7f000051',
-        hostKind: 'codex',
-        verifyHostSession: () => ({ status: 'verified', sessionId: 'rollout-t10', targetTurnId: 'turn-t10' }),
-      },
-      {
-        reason: 'Anchor: agent instruction. Observed: behavior. Deviation: mismatch.',
-        anchorType: 'agent_instruction',
-        anchorRef: 'AGENTS.md#safety',
-        painType: 'user_frustration',
-      },
-    );
-    expect(receipt.status).toBe('submitted');
+    const painId = 'mcp_1700000000051_7f000051';
+    const taskId = 'diagnosis_' + painId;
+    const sessionId = 'codex-t10-synthetic-session';
+    const target = 'codex-synthetic-action-a';
+    const reporting = 'codex-synthetic-report-c';
+    const receipt = await submitPainCapability({
+      workspaceDir: ws.root,
+      stateDir: path.join(ws.root, '.state'),
+      painId, taskId, hostKind: 'codex',
+      // Synthetic trusted boundary input; a session/target hint alone is not proof.
+      verifyHostSession: () => ({
+        status: 'verified', sessionId, submissionTurnId: reporting, targetTurnId: target,
+        ...(trusted ? { toolCallId: 'synthetic-codex-t10-call' } : {}),
+      }),
+    }, {
+      targetTurnId: target,
+      reason: 'Anchor: agent instruction. Observed: behavior. Deviation: mismatch.',
+      anchorType: 'agent_instruction',
+      anchorRef: 'AGENTS.md#safety',
+      painType: 'user_frustration',
+    });
+    expect(receipt).toMatchObject({ status: 'submitted', taskId });
+    if (trusted) expect(receipt.sessionAssociation).toMatchObject({ sessionId, targetTurnId: target });
+    else expect(receipt.sessionAssociation).not.toHaveProperty('targetTurnId');
 
-    const first = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
-    // The cycle is NOT degraded by the waiting task — it reports the bounded
-    // reconcile and simply has nothing admissible to run.
-    expect(first.mode).toBe('ready');
-    expect(first.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 0, stillWaiting: 1 });
-    expect(first.report?.diagnostician).toBeNull();
-    const waiting = diagnosticianTask(ws.root);
-    expect(waiting).toMatchObject({ status: 'pending', attempt_count: 0 });
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const report = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
+      expect(report.mode).toBe('ready');
+      expect(report.report?.diagnostician).toBeNull();
+      expect(report.report?.targetEvidenceReconcile).toMatchObject({
+        checked: trusted ? 1 : 0, flipped: 0, stillWaiting: trusted ? 1 : 0,
+      });
+      expect(diagnosticianTask(ws.root)).toMatchObject({ task_id: taskId, input_ref: painId, status: 'pending', attempt_count: 0 });
+    }
 
-    // Restart the cycle: identical, idempotent outcome — there is NO receipt
-    // re-consumption mechanism (P1-5 option B: the next-cycle retry promise
-    // was removed rather than kept false), and no LLM boundary is reached.
-    const second = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
-    expect(second.mode).toBe('ready');
-    expect(second.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 0, stillWaiting: 1 });
-    expect(second.report?.diagnostician).toBeNull();
-    expect(diagnosticianTask(ws.root)).toMatchObject({ status: 'pending', attempt_count: 0 });
+    const db = trajectoryOf(ws.root);
+    const targetKey = `codex|${sessionId}|${target}|assistant_turn`;
+    try {
+      ensureGovernanceSchema(db);
+      const now = new Date().toISOString();
+      const insert = db.prepare("INSERT INTO governance_rollouts (host_kind, rollout_identity, root_session_id, created_at, updated_at) VALUES ('codex', ?, ?, ?, ?)")
+        .run(sessionId, sessionId, now, now);
+      const write = db.prepare(`INSERT INTO governance_observations
+        (rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key,
+         source_order, visible_text, source, completeness, retention_class, observed_at)
+        VALUES (?, 'codex', ?, ?, ?, 'assistant_turn', ?, ?, ?, 'codex-transcript', 'complete', 'operational', ?)`);
+      write.run(insert.lastInsertRowid, sessionId, sessionId, target, targetKey, 1, 'CODEx-SYNTHETIC-ACTION-A', now);
+      write.run(insert.lastInsertRowid, sessionId, sessionId, reporting, `codex|${sessionId}|${reporting}|assistant_turn`, 2, 'WRONG-REPORT-C', now);
+    } finally { db.close(); }
+
+    // Real host reader, consent ledger and reconciliation transaction; stop
+    // before the downstream model stage, and reopen the state for replay.
+    for (let pass = 0; pass < 2; pass++) {
+      const h = await createRuntimeStateHandle({ workspaceDir: ws.root, readonly: false, bootstrapIfMissing: false });
+      try {
+        const reconciled = await reconcileWaitingTargetEvidenceTasks({
+          stateManager: h.stateManager, hostKind: 'codex', nowIso: new Date().toISOString(),
+          sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(ws.root),
+          readTargetTurnEvidence: (s, t) => readCodexTargetTurnEvidence(ws.root, s, t),
+        });
+        const didBackfill = trusted && pass === 0 ? 1 : 0;
+        expect(reconciled).toMatchObject({ checked: didBackfill, flipped: didBackfill, backfilled: didBackfill });
+        const task = await h.stateManager.getTask(taskId);
+        expect(task).toMatchObject({ inputRef: painId, status: 'pending', attemptCount: 0 });
+        const diagnostic = JSON.parse(task?.diagnosticJson ?? '{}');
+        expect(diagnostic.evidence).toEqual(trusted ? [{ sourceRef: 'governance_observation:' + targetKey, note: 'CODEx-SYNTHETIC-ACTION-A' }] : []);
+        expect(diagnostic.recovery?.state).toBe(trusted ? 'ready_for_diagnosis' : 'waiting_for_receipt');
+        expect(await h.stateManager.listTasks({ taskKind: 'diagnostician' })).toHaveLength(1);
+        expect(await h.stateManager.runStore.listRunsByTask(taskId)).toEqual([]);
+      } finally { await h.close(); }
+    }
   });
 
   it('host.codex=false → paused, no steps run', async () => {
