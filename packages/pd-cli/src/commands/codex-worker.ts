@@ -15,6 +15,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { validateStatusWorkerMode } from './worker-contract-error.js';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { runCodexWorkspaceWorkerCycle, type CodexWorkerCycleResult } from '@principles/codex-adapter';
 import { parseInstallManifest } from '@principles/install-layout';
@@ -252,28 +253,8 @@ function printCycleReport(result: CodexWorkerCycleResult, json: boolean): void {
   console.log(lines.join('\n'));
 }
 
-function printModeError(options: CodexWorkerOptions, reason: string, nextAction: string): void {
-  const error = {
-    generatedAt: new Date().toISOString(),
-    host: 'codex',
-    error: 'cli_contract',
-    reason,
-    nextAction,
-  };
-  if (options.json === true) console.log(JSON.stringify(error));
-  else console.error(`[PD:CodexWorker] ${reason}: ${nextAction}`);
-  process.exitCode = 1;
-}
-
 export async function handleCodexWorker(options: CodexWorkerOptions): Promise<void> {
-  if (options.once === true && options.status === true) {
-    printModeError(options, 'once_and_status_mutually_exclusive', 'Choose --once (one bounded consuming cycle) or --status (no-op scan), not both.');
-    return;
-  }
-  if (options.once !== true && options.status !== true) {
-    printModeError(options, 'mode_required', 'The Codex worker is bounded by design: pass --once for one cycle or --status for the no-op scan. There is no continuous mode — the PD Service Host owns triggering.');
-    return;
-  }
+  if (!validateStatusWorkerMode('codex', options)) return;
 
   const workspace = resolveWorkspaceDir(options.workspace);
 
