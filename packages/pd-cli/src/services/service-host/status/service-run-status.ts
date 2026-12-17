@@ -190,8 +190,13 @@ export interface ManagedRunStatusSection {
    * the legal empty execution (task §4): no Worker started, nothing failed.
    */
   readonly emptyReason?: 'no_service_host_owned_workspaces';
+  /** Only a disposition of this run; never a receipt, report text or retry command. */
+  readonly agedLocalReportNeedsReview?: true;
   readonly executions: readonly ManagedExecutionRecord[];
 }
+
+export const AGED_LOCAL_REPORT_REVIEW_NOTE =
+  'An earlier local report was not confirmed within 24 hours. PD did not send it again. Check your recent diagnoses first; if you are still unsure, do not submit it again.';
 
 const STATUS_DIR_NAME = 'service';
 const STATUS_FILE_NAME = 'run-once-status.json';
