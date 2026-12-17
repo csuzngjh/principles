@@ -11,9 +11,12 @@ import {
   sharedDirectiveBaseChars,
   resolvePrincipleFromArtifact,
   resolvePromptBudget,
+  selectPromptDirectivesByTier,
   type ActivatedPrinciple,
   type PromptBudgetResolution,
   type PromptSelectionPolicy,
+  type TieredSelectionMode,
+  type TieredWithheldEntry,
 } from '@principles/core/runtime';
 import fs from 'node:fs';
 import { escapeXml } from '@principles/core/prompt-builder';
@@ -21,6 +24,11 @@ import { loadPdConfigForPlugin } from './pd-config.js';
 import { readPromptActivationAuthorities, readPromptActivationAuthority } from './prompt-activation-authority.js';
 import { ADAPTIVE_DECISION_MAX_CANDIDATE_CHARS } from './adaptive-decision-protocol.js';
 import { revalidateAdaptivePrinciple } from './adaptive-principle-revalidation.js';
+import {
+  computePrincipleCorpusFingerprint,
+  type SessionPrincipleSelectionCoordinator,
+} from './session-async-principle-selection.js';
+import type { AdaptiveSelectionModel } from './adaptive-selection.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 
 /** PRI-904 SPEC §10: bounded diagnostic id lists (mirrors the core selector's cap of 16). */
@@ -93,6 +101,32 @@ export interface ActivePrinciplePromptResult {
   injectedExpectations?: SharedInjectedExpectation[];
   /** PRI-1150: injected directives dropped by the frozen-set cap (visibility fact). */
   injectedExpectationsOverflow?: number;
+  /**
+   * Phase 3: bounded Owner-facing receipt when session-level tiered selection
+   * ran for this turn (mode, cache provenance, Always-On coverage, withheld reasons).
+   */
+  tieredSelection?: TieredSelectionReceipt;
+}
+
+export interface TieredSelectionReceipt {
+  readonly mode: TieredSelectionMode;
+  readonly cacheLookup: 'hit_ok' | 'hit_partial' | 'cold_start' | 'corpus_changed' | 'expired';
+  readonly refreshScheduled: boolean;
+  readonly refreshReason: string;
+  readonly alwaysOnIncludedIds: readonly string[];
+  readonly alwaysOnOverflowIds: readonly string[];
+  readonly withheld: readonly TieredWithheldEntry[];
+}
+
+export interface SessionSelectionOptions {
+  readonly coordinator: SessionPrincipleSelectionCoordinator;
+  readonly sessionId: string;
+  readonly turnId?: string;
+  readonly currentInstruction?: string;
+  readonly model?: AdaptiveSelectionModel;
+  readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
+  readonly relevanceThreshold?: number;
+  readonly fetchImpl?: typeof fetch;
 }
 
 export interface AdaptivePackingReport {
@@ -479,6 +513,8 @@ export async function buildActivePrinciplePromptContext(input: {
   signal?: AbortSignal;
   deadlineAt?: number;
   hookInvocationId?: string;
+  /** Phase 3: optional opt-in session-level async Decisions tiered selection. */
+  sessionSelection?: SessionSelectionOptions;
 }): Promise<ActivePrinciplePromptResult> {
   // One resolution per request (SPEC §6.1): the caller's pre-resolved budget
   // or the fixed-fallback default — never a per-line constant read.
@@ -534,6 +570,7 @@ export async function buildActivePrinciplePromptContext(input: {
   const pack = (scanOrder: ActivatedPrinciple[]) =>
     packSharedDirectives({ scanOrder, budgetChars, selfReportEnabled, continueOnNonFit: selectionPolicy === 'fair_rotation_v1' });
 
+  let tieredSelectionReceipt: TieredSelectionReceipt | undefined;
   const makeResult = (
     packing: ReturnType<typeof pack>,
     eligiblePrinciples: ActivatedPrinciple[],
@@ -611,10 +648,90 @@ export async function buildActivePrinciplePromptContext(input: {
       ...(promptBudget.fallbackReason !== undefined ? { budgetFallbackReason: promptBudget.fallbackReason } : {}),
       ...(promptBudget.fallbackDetail !== undefined ? { budgetFallbackDetail: promptBudget.fallbackDetail } : {}),
       ...(adaptivePacking ? { adaptivePacking } : {}),
+      ...(tieredSelectionReceipt ? { tieredSelection: tieredSelectionReceipt } : {}),
     };
   };
 
-  const nativePacking = pack(nativeScanOrder);
+  let nativePacking: SharedDirectivePacking;
+  if (input.sessionSelection && principles.length > 0) {
+    const ss = input.sessionSelection;
+    const renderOptions = { escapeFn: escapeXml, selfReportInstruction: selfReportEnabled };
+    const baseChars = sharedDirectiveBaseChars(renderOptions);
+    const blockCharsByActivationId = new Map(
+      nativeScanOrder.map((principle) => [
+        principle.activationId,
+        measureSharedDirectiveBlockChars(principle, renderOptions),
+      ] as const),
+    );
+    const corpusFingerprint = computePrincipleCorpusFingerprint(principles);
+    const lookup = ss.coordinator.getCachedScoresForTurn({
+      workspaceDir: input.workspaceDir,
+      sessionId: ss.sessionId,
+      corpusFingerprint,
+    });
+    const tieredPlan = selectPromptDirectivesByTier({
+      candidates: nativeScanOrder,
+      budgetChars,
+      baseChars,
+      blockCharsByActivationId,
+      ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
+      ...(lookup.hit ? { relevanceScores: lookup.scores } : {}),
+      ...(ss.relevanceThreshold !== undefined ? { relevanceThreshold: ss.relevanceThreshold } : {}),
+    });
+
+    let refreshScheduled = false;
+    let refreshReason = 'under_budget_passthrough';
+    if (tieredPlan.mode !== 'under_budget_passthrough') {
+      if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
+        const scheduled = ss.coordinator.scheduleBackgroundRefresh({
+          workspaceDir: input.workspaceDir,
+          sessionId: ss.sessionId,
+          turnId: ss.turnId ?? 'turn-unknown',
+          currentInstruction: ss.currentInstruction,
+          candidates: principles,
+          model: ss.model,
+          ...(ss.fetchImpl !== undefined ? { fetchImpl: ss.fetchImpl } : {}),
+        });
+        refreshScheduled = scheduled.scheduled;
+        refreshReason = scheduled.reason;
+      } else {
+        refreshReason = !ss.model ? 'model_unconfigured' : 'instruction_absent';
+      }
+    }
+
+    const additionalContext = renderPrinciplesToDirectives(
+      tieredPlan.included,
+      new Set(tieredPlan.included.map((entry) => entry.principleId)),
+      renderOptions,
+    );
+    const dropped = tieredPlan.withheld
+      .filter((entry) => entry.reason !== 'oversized' && entry.reason !== 'cost_unavailable')
+      .map((entry) => entry.activationId)
+      .slice(0, MAX_SHARED_DIAGNOSTIC_IDS);
+    const oversized = tieredPlan.withheld
+      .filter((entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable')
+      .map((entry) => entry.activationId)
+      .slice(0, MAX_SHARED_DIAGNOSTIC_IDS);
+
+    nativePacking = {
+      included: tieredPlan.included,
+      additionalContext,
+      truncated: tieredPlan.truncated,
+      dropped,
+      oversized,
+    };
+    tieredSelectionReceipt = {
+      mode: tieredPlan.mode,
+      cacheLookup: lookup.hit ? (lookup.status === 'ok' ? 'hit_ok' : 'hit_partial') : lookup.reason,
+      refreshScheduled,
+      refreshReason,
+      alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
+      alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
+      withheld: tieredPlan.withheld,
+    };
+  } else {
+    nativePacking = pack(nativeScanOrder);
+  }
   const nativeResult = makeResult(nativePacking, principles);
   let gapPriority: Awaited<ReturnType<NonNullable<typeof input.selectNativeGap>>>;
   const mandatoryIds = input.mandatoryPrincipleIds ?? [];

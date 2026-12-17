@@ -60,6 +60,10 @@ export interface OpenClawHostRuntimeOptions {
   rulePolicy?: ProductionRuleHostGateOptions['rulePolicy'];
   onBeforeToolResult?(event: PluginHookBeforeToolCallEvent, context: PluginHookToolContext, result: HostEventResult): PluginHookBeforeToolCallResult | void;
   painEnrichmentProvider?(event: PluginHookAfterToolCallEvent, context: PluginHookToolContext): ProductionPainEnrichment | Promise<ProductionPainEnrichment>;
+  /** Phase 3: optional opt-in session-level async Decisions tiered selection. */
+  sessionSelection?: Parameters<typeof createProductionHostRuntime>[0] extends infer O
+    ? O extends { sessionSelection?: infer S } ? S : never
+    : never;
 }
 
 export interface OpenClawHostRuntime {
@@ -166,6 +170,7 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
     // action.canonicalKind then agree with the plugin hook path and replay.
     toolSemantics: OPENCLAW_TOOL_SEMANTICS,
     ...(options.rulePolicy ? { rulePolicy: options.rulePolicy } : {}),
+    ...(options.sessionSelection ? { sessionSelection: options.sessionSelection } : {}),
     ...(options.roundKeyProvider ? {
       roundKeyProvider(event: HostEvent) {
         const payload = payloadFor(event);
@@ -244,10 +249,27 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       : typeof afterEvent?.toolUseId === 'string' && afterEvent.toolUseId.trim().length > 0
         ? afterEvent.toolUseId
         : undefined;
+    const promptEvent = payload.kind === 'before_prompt_build' ? payload.event : undefined;
+    const promptContent = promptEvent !== undefined
+      ? (typeof promptEvent.currentUserMessage === 'string' && promptEvent.currentUserMessage.trim().length > 0
+        ? promptEvent.currentUserMessage
+        : typeof promptEvent.prompt === 'string' && promptEvent.prompt.trim().length > 0
+          ? promptEvent.prompt
+          : undefined)
+      : undefined;
+    const promptTurnId = promptEvent !== undefined
+      ? (typeof promptEvent.currentUserMessageId === 'string' && promptEvent.currentUserMessageId.trim().length > 0
+        ? promptEvent.currentUserMessageId
+        : typeof payload.context.runId === 'string' && payload.context.runId.trim().length > 0
+          ? payload.context.runId
+          : undefined)
+      : undefined;
     const event: HostEvent = {
       kind: payload.kind,
       context: {
         ...contextFor(workspaceDir, sessionId, payload.kind === 'before_prompt_build' ? undefined : payload.event.toolName),
+        ...(promptContent !== undefined ? { promptContent } : {}),
+        ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
         ...(payload.kind === 'before_tool_call' ? {
           ...(typeof payload.event.toolCallId === 'string' && payload.event.toolCallId.trim().length > 0
             ? { toolCallId: payload.event.toolCallId }
