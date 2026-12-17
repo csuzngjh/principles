@@ -31,14 +31,16 @@ import {
   PrincipleTreeLedgerAdapter,
   isRuntimeConfigError,
   isFeatureEnabled,
+  resolveDiagnosticianCapability,
   evaluatePainIngress,
   DEFAULT_PAIN_SCORE,
 } from '@principles/core/runtime';
-import type { PainIngressDecision, IngressEvidenceEntry, PainEvidenceEntry, PainCorrelation, PainEvidenceBundle } from '@principles/core/runtime';
+import type { PainIngressDecision, IngressEvidenceEntry, PainEvidenceEntry, PainCorrelation, PainEvidenceBundle, PainToPrincipleOutput } from '@principles/core/runtime';
 import { resolveWorkspacePipelineHostDeps } from '@principles/host-runtime';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { resolveRuntimeFromPdConfig } from '../services/resolve-runtime-from-pd-config.js';
 import { loadPdConfig, computeFlagsFromLoadResult } from '../services/pd-config-loader.js';
+import { findManagedPainInstall, sendNewLocalCliPain } from '../services/local-pain-journal.js';
 import { acquireTrajectoryEvidenceFromDb, acquireCodexToolFailureEvidenceFromDb } from './build-trajectory-evidence.js';
 
 interface RecordOptions {
@@ -478,7 +480,71 @@ export async function handlePainRecord(opts: RecordOptions): Promise<void> {
         },
   );
 
-  const result = await service.recordPain({
+  // Only the already enabled, unbound local async mode owns this sender.
+  // Synchronous/default behavior, explicit host evidence/Owner assertions
+  // and non-manual legacy callers keep their existing path unchanged.
+  const useLocalReceipt = asyncMode && configResult.ok && opts.session === undefined && opts.host === undefined
+    && opts.rolloutId === undefined && opts.hostTurnId === undefined && opts.logicalKey === undefined
+    && opts.ownerStatement === undefined && (opts.source ?? 'manual') === 'manual'
+    && Number.isInteger(opts.score ?? DEFAULT_PAIN_SCORE) && opts.reason.trim().length > 0;
+  const localStart = Date.now();
+  const managedInstall = useLocalReceipt ? findManagedPainInstall(workspaceDir) : null;
+  const localReceipt = managedInstall === null ? null
+    : await sendNewLocalCliPain(workspaceDir, opts.reason, opts.score ?? DEFAULT_PAIN_SCORE, managedInstall);
+  if (localReceipt !== null && localReceipt.state !== 'submitted') {
+    const unknown = localReceipt.state === 'submit_unconfirmed';
+    const message = unknown
+      ? 'PD could not confirm this report yet. The background service can check it only under the original workspace authorization; do not submit it again yet.'
+      : localReceipt.state === 'not_prepared'
+        ? 'PD could not prepare this report. Nothing was submitted.'
+        : 'PD did not accept this report under the current workspace settings.';
+    if (opts.json) console.log(JSON.stringify({
+      status: unknown ? 'submit_unconfirmed' : 'failed',
+      reason: localReceipt.state === 'refused' ? localReceipt.reason : localReceipt.state,
+      message,
+    }, null, 2));
+    else console.error(message);
+    process.exitCode = 1;
+    return;
+  }
+  async function emitLocalReceipt(text: string, acknowledge: () => void): Promise<void> {
+    // A queued Node write is not a flushed receipt. If the stream refuses
+    // the write, retain the original operation for the check, not a re-record.
+    const flushed = await new Promise<boolean>((resolve) => {
+      const stdout = process.stdout;
+      let done = false;
+      const finish = (written: boolean): void => {
+        if (done) return;
+        done=true;
+        if (written) stdout.off('error', onError);
+        // Node may emit the corresponding stream error after its failing
+        // write callback. Keep a listener for that turn to prevent a crash.
+        else setImmediate(() => stdout.off('error',onError));
+        resolve(written);
+      };
+      const onError = () => finish(false);
+      stdout.once('error',onError);
+      try { stdout.write(text + '\n', (error) => finish(error === null || error === undefined)); }
+      catch { finish(false); }
+    });
+    if (flushed) acknowledge();
+    else {
+      console.error('PD saved the report but could not display its receipt. Do not submit it again.');
+      process.exitCode=1;
+    }
+  }
+  function acceptedLocalReceipt(receipt: Extract<NonNullable<typeof localReceipt>, {state:'submitted'}>): PainToPrincipleOutput {
+    const { painId: acceptedPainId, taskId } = receipt.acceptance;
+    const capability = resolveDiagnosticianCapability(effectiveConfig);
+    return {
+      status: 'submitted', painId: acceptedPainId, taskId,
+      candidateIds: [], ledgerEntryIds: [], observabilityWarnings: [],
+      latencyMs: Date.now() - localStart,
+      message: `Diagnosis submitted. Use 'pd task show ${taskId}' to check progress.`,
+      ...(!capability.available ? { nextAction: capability.nextAction, failureCategory: 'capability_disabled' as const } : {}),
+    };
+  }
+  const result = localReceipt !== null ? acceptedLocalReceipt(localReceipt) : await service.recordPain({
     painId,
     painType: 'user_frustration',
     source: opts.source ?? 'manual',
@@ -578,9 +644,11 @@ export async function handlePainRecord(opts: RecordOptions): Promise<void> {
     // the owner runs the diagnose command. Never let that stay implicit (rc-9).
     // PRI-642: unbound/gated disclosures join the same warnings channel.
     const submittedWarning = out.status === 'submitted'
-      ? 'Async mode: no background consumer picks up diagnostician tasks. '
-        + `Run ${out.nextAction} or the pain signal will remain pending indefinitely. `
-        + 'Use --wait to diagnose synchronously instead.'
+      ? localReceipt !== null
+        ? `Diagnosis may stay pending without an active worker. Keep this receipt; use ${out.nextAction} for the existing report rather than submit again.`
+        : 'Async mode: no background consumer picks up diagnostician tasks. '
+          + `Run ${out.nextAction} or the pain signal will remain pending indefinitely. `
+          + 'Use --wait to diagnose synchronously instead.'
       : null;
     const allWarnings = [...cliWarnings];
     if (opts.ownerStatement !== undefined) {
@@ -591,7 +659,8 @@ export async function handlePainRecord(opts: RecordOptions): Promise<void> {
       out.warning = allWarnings.join(' ');
       out.warnings = allWarnings;
     }
-    console.log(JSON.stringify(out, null, 2));
+    if (localReceipt !== null) await emitLocalReceipt(JSON.stringify(out,null,2),localReceipt.acknowledge);
+    else console.log(JSON.stringify(out, null, 2));
     if (result.status !== 'succeeded' && result.status !== 'skipped' && result.status !== 'retried' && result.status !== 'submitted') {
       process.exit(1);
       return;
@@ -636,15 +705,24 @@ export async function handlePainRecord(opts: RecordOptions): Promise<void> {
       console.log(`\nDiagnostician pipeline running. Check progress with:`);
       console.log(`   pd task show ${result.taskId} --workspace "${workspaceDir}"`);
     } else if (result.status === 'submitted') {
-      console.log('[SUBMITTED] Pain signal submitted for async diagnosis');
-      console.log(`   Pain ID: ${result.painId}`);
-      console.log(`   Task ID: ${result.taskId}`);
-      console.log(`   Status: submitted`);
+      const lines = [
+        '[SUBMITTED] Pain signal submitted for async diagnosis',
+        `   Pain ID: ${result.painId}`,
+        `   Task ID: ${result.taskId}`,
+        '   Status: submitted',
+      ];
+      if (localReceipt !== null) await emitLocalReceipt(lines.join('\n'),localReceipt.acknowledge);
+      else for (const line of lines) console.log(line);
       // PRI-570: no background consumer picks up diagnostician tasks — say so
       // explicitly instead of implying async diagnosis happens on its own (rc-9).
-      console.error('   WARNING: async mode has no automatic consumer for diagnostician tasks.');
-      console.error(`   Run: pd diagnose run --task-id ${result.taskId} --workspace "${workspaceDir}" --runtime pi-ai`);
-      console.error('   Or re-record with --wait to diagnose synchronously. Without this, the task stays pending indefinitely.');
+      if (localReceipt !== null) {
+        console.error('   Diagnosis may stay pending without an active worker. Keep this receipt; do not submit again.');
+        console.error(`   To continue the existing report: pd diagnose run --task-id ${result.taskId} --workspace "${workspaceDir}" --runtime pi-ai`);
+      } else {
+        console.error('   WARNING: async mode has no automatic consumer for diagnostician tasks.');
+        console.error(`   Run: pd diagnose run --task-id ${result.taskId} --workspace "${workspaceDir}" --runtime pi-ai`);
+        console.error('   Or re-record with --wait to diagnose synchronously. Without this, the task stays pending indefinitely.');
+      }
     } else if (result.status === 'skipped') {
       console.log(`[SKIP] Task already in progress: ${result.message ?? 'unknown'}`);
       console.log(`   Pain ID: ${result.painId}`);

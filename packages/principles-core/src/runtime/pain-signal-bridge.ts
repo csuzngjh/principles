@@ -1,4 +1,5 @@
 import { missingBehaviorProof, resolvePersistedBehaviorTarget } from './behavior-target-provenance.js';
+import type { LocalCliPainReceiptMarker } from './controlled-pain-submission.js';
 import type { RuntimeStateManager, CandidateRecord } from './store/runtime-state-manager.js';
 import type { CandidateIntakeService, ReuseRecommendationOutcome } from './candidate-intake-service.js';
 import type { LedgerAdapter } from './candidate-intake.js';
@@ -598,7 +599,11 @@ function provenanceReason(provenance: PainProvenance): string {
   }
 }
 
-function buildDiagnosticJson(data: PainDetectedData, workspaceDir?: string): string {
+function buildDiagnosticJson(
+  data: PainDetectedData,
+  workspaceDir?: string,
+  localCliReceipt?: LocalCliPainReceiptMarker,
+): string {
   const provenance = data.provenance ?? inferProvenance(data);
   return JSON.stringify({
     sourcePainId: data.painId,
@@ -627,6 +632,7 @@ function buildDiagnosticJson(data: PainDetectedData, workspaceDir?: string): str
       ? { decisionBoundaryAt: data.decisionBoundaryAt.trim() }
       : {}),
     workspaceDir: workspaceDir ?? null,
+    ...(localCliReceipt !== undefined ? { localCliReceipt } : {}),
     // PRI-844: the Owner's verbatim correction rides as its own top-level
     // field (NOT inside evidence[], whose notes are capped at 200 chars).
     // Absent when the producer had no correction context — never fabricated.
@@ -647,6 +653,7 @@ export async function persistPendingPainSignal(
   stateManager: Pick<RuntimeStateManager, 'createTask'>,
   data: PainDetectedData,
   workspaceDir?: string,
+  localCliReceipt?: LocalCliPainReceiptMarker,
 ): Promise<{ taskId: string }> {
   const taskId = data.taskId ?? createDiagnosticianTaskId(data.painId);
   await stateManager.createTask({
@@ -656,7 +663,7 @@ export async function persistPendingPainSignal(
     status: 'pending',
     attemptCount: 0,
     maxAttempts: 3,
-    diagnosticJson: buildDiagnosticJson(data, workspaceDir),
+    diagnosticJson: buildDiagnosticJson(data, workspaceDir, localCliReceipt),
   });
   return { taskId };
 }
