@@ -31,6 +31,8 @@ import { validateCodexTranscriptPath } from './transcript-path.js';
 import { classifyCodexVersion, CODEX_VERSION_NEXT_ACTION } from './codex-version.js';
 import { decodeTranscriptWindow } from './transcript-decoder.js';
 
+const FIRST_UNSUPPORTED_TRANSCRIPT_NEXT_ACTION = 'PD could not process this transcript and will not retry it in the background. Once PD supports this format, it can check a new authenticated Codex event.';
+
 export interface CodexTranscriptSourceContext {
   readonly env: { CODEX_HOME?: string | undefined };
   /** Hook-payload session id — the last-ditch root-session fallback (G1 §4). */
@@ -82,7 +84,10 @@ export function createCodexTranscriptSource(context: CodexTranscriptSourceContex
       const version = classifyCodexVersion(cliVersion);
       const guard = version.status === 'supported'
         ? null
-        : { reason: `${version.reason}:${cliVersion ?? 'unknown'}`, nextAction: CODEX_VERSION_NEXT_ACTION };
+        : {
+          reason: `${version.reason}:${cliVersion ?? 'unknown'}`,
+          nextAction: checkpoint === null ? FIRST_UNSUPPORTED_TRANSCRIPT_NEXT_ACTION : CODEX_VERSION_NEXT_ACTION,
+        };
 
       return {
         observations: decoded.observations,
