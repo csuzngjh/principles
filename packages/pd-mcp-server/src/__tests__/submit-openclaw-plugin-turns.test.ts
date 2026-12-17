@@ -1,15 +1,7 @@
 /**
- * PRI-1319 (audit B-1) — pd_submit_pain hostSession claim verification may
- * consult the OpenClaw plugin's own user_turns table (same canonical
- * workspace trajectory.db) in addition to governance observations.
- *
- * Drives the REAL submit capability assembly against a real workspace:
- *   - a claim whose session exists ONLY in plugin user_turns verifies
- *     (the audit pain would have bound under this rule);
- *   - a claim for a session recorded nowhere stays unbound with the
- *     specific cause;
- *   - blocked openclaw consent refuses binding without any read;
- *   - a codex-bound server never consults plugin tables.
+ * Historical OpenClaw plugin rows prove a past session, not this request.
+ * Neither a hit nor a miss in user_turns may upgrade an untrusted claim
+ * or disclose the presence of a session through the reason code.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
@@ -90,17 +82,17 @@ async function submit(hostSession: unknown, host: 'openclaw' | 'codex' = 'opencl
 }
 
 describe('pd_submit_pain claim verification over plugin user_turns (openclaw)', () => {
-  it('verifies a claim whose session exists only in the plugin user_turns table', async () => {
+  it('does not verify a claim whose session exists only in the plugin user_turns table', async () => {
     const result = await submit({ sessionId: 'oc-sess-plugin-only' });
     expect(result.status).toBe('submitted');
-    expect(result.association).toEqual({ status: 'verified', sessionId: 'oc-sess-plugin-only' });
+    expect(result.association).toEqual({ status: 'unverified', detail: 'host_session_claim_unverified' });
   });
 
   it('keeps a nowhere-recorded session legally unbound with the specific cause', async () => {
     const result = await submit({ sessionId: 'oc-sess-nowhere' });
     expect(result.status).toBe('submitted');
     expect(result.association).toMatchObject({ status: 'unverified' });
-    expect((result.association as { detail?: string }).detail).toBe('host_session_not_in_workspace_trajectory');
+    expect((result.association as { detail?: string }).detail).toBe('host_session_claim_unverified');
   });
 
   it('a submission without any claim stays unbound (host_session_claim_empty)', async () => {

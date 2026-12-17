@@ -15,6 +15,11 @@ import type { FailedTaskSummary, FailedTaskFilter, FailedTaskDetail } from './ta
 import type { RunRecord } from '../run/run-store.js';
 import { SqliteRunStore } from '../run/sqlite-run-store.js';
 import { parseSeedSourcePainId } from '../../internalization/pitask-metadata.js';
+import {
+  appendLatePainReceiptObservation,
+  type LateReceiptWriteDecision,
+  type LateReceiptWriteResult,
+} from '../sqlite-late-pain-receipt-store.js';
 
 interface ArtifactContentPrecondition {
   readonly artifactId: string;
@@ -82,6 +87,7 @@ interface SqliteWriteTransactionContext {
 }
 
 export class SqliteTaskStore implements TaskStore {
+  get workspaceDir(): string { return this.connection.workspaceDir; }
   private readonly transactionContext = new AsyncLocalStorage<SqliteWriteTransactionContext>();
 
   constructor(private readonly connection: SqliteConnection) {}
@@ -145,12 +151,41 @@ export class SqliteTaskStore implements TaskStore {
   }
 
   async getTask(taskId: string): Promise<TaskRecord | null> {
+    return this.readTaskById(taskId);
+  }
+
+  private readTaskById(taskId: string): TaskRecord | null {
     const db = this.connection.getDb();
     const row = db
       .prepare('SELECT * FROM tasks WHERE task_id = ?')
       .get(taskId) as Record<string, unknown> | undefined;
     if (!row) return null;
     return this.rowToRecord(row);
+  }
+
+  /**
+   * Re-read and validate the root under the same SQLite write lock as the
+   * observation append. Sync callback on purpose: yielding with a write
+   * lock can block this process on another connection's synchronous open.
+   * No lifecycle columns or execution outputs are changed by this lane.
+   */
+  async recordLatePainReceipt(
+    taskId: string,
+    decide: (snapshot: TaskRecord | null) => LateReceiptWriteDecision,
+  ): Promise<LateReceiptWriteResult> {
+    return this.runWriteUnit(async (): Promise<LateReceiptWriteResult> => {
+      const db = this.connection.getDb();
+      if (db.inTransaction) return { status: 'rejected', reasonCode: 'late_receipt_outer_transaction_active' };
+      return db.transaction((): LateReceiptWriteResult => {
+        const decision = decide(this.readTaskById(taskId));
+        if (decision.status === 'rejected') return decision;
+        if (decision.fact.taskId !== taskId) return { status: 'rejected', reasonCode: 'late_receipt_root_mismatch' };
+        const written = appendLatePainReceiptObservation(this.connection, decision.fact);
+        return written === 'conflict'
+          ? { status: 'rejected', reasonCode: 'late_receipt_observation_conflict' }
+          : { status: 'recorded', inserted: written === 'inserted' };
+      }).immediate();
+    });
   }
 
   async updateTask(taskId: string, patch: TaskStoreUpdatePatch, options?: TransitionWriteOptions): Promise<TaskRecord> {

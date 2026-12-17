@@ -14,6 +14,8 @@
  * codex_target_turn_invalid receipt must NEVER bind through PostToolUse.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -28,6 +30,7 @@ import {
   recoverTaskIdentityFromReceipt,
 } from '../pain-receipt-recovery.js';
 import { pickDiagnosticianCandidate } from '../diagnostician-candidate.js';
+import { resolvePersistedBehaviorTarget } from '../behavior-target-provenance.js';
 
 let tmpDir: string;
 let stateManager: RuntimeStateManager;
@@ -56,7 +59,7 @@ function unboundMcpIngress(evidenceCount = 0): PainIngressV1Payload {
   };
 }
 
-async function persistUnboundPain(painId: string, evidence: { sourceRef: string; note: string }[] = [], hostKind: 'codex' | 'openclaw' = 'codex'): Promise<string> {
+async function persistUnboundPain(painId: string, evidence: { sourceRef: string; note: string }[] = [], hostKind: 'codex' | 'openclaw' | 'workbuddy' = 'codex'): Promise<string> {
   const bridge = makeBridge();
   const { taskId } = await bridge.submitPainSignal({
     painId,
@@ -97,6 +100,7 @@ function identity(overrides: Record<string, unknown> = {}) {
   return {
     sessionId: 'codex-rollout-r1',
     submissionTurnId: 'turn-42',
+    targetTurnId: 'turn-42', // explicit host proof; not a fallback to the submitting turn
     toolCallId: 'toolu_call_1',
     ...overrides,
   };
@@ -532,9 +536,9 @@ describe('recoverTaskIdentityFromReceipt — T2 happy path (real SQLite)', () =>
     expect((recovery.receiptRef as Record<string, unknown>).toolCallId).toBe('toolu_call_1');
   });
 
-  it('a task that already carries evidence resolves to ready_for_diagnosis', async () => {
+  it('an independent Owner note resolves to ready_for_diagnosis with the note untouched', async () => {
     const painId = 'mcp_1700000000002_bb000002';
-    const taskId = await persistUnboundPain(painId, [{ sourceRef: 'governance_observation:k1', note: 'turn text' }]);
+    const taskId = await persistUnboundPain(painId, [{ sourceRef: 'owner_reported:k1', note: 'Independent note from the Owner' }]);
     const validated = validatePainSubmitReceipt(receiptJson(painId, tmpDir), { workspaceDir: tmpDir });
     if (!validated.ok) throw new Error('fixture receipt invalid');
 
@@ -556,6 +560,26 @@ describe('recoverTaskIdentityFromReceipt — T2 happy path (real SQLite)', () =>
     expect(ingress.ok).toBe(true);
   });
 
+  it('10 Consumer: a legacy governed note never gets new authority from a target-bearing receipt', async () => {
+    const painId = 'mcp_1700000000007_bb000007';
+    const taskId = await persistUnboundPain(painId, [{
+      sourceRef: 'governance_observation:codex|codex-rollout-r1|older-B|user', note: 'Historical wrong-turn evidence',
+    }]);
+    const parsed = validatePainSubmitReceipt(receiptJson(painId, tmpDir), { workspaceDir: tmpDir });
+    if (!parsed.ok) throw new Error(parsed.reasonCode);
+    const before = await stateManager.getTask(taskId);
+    let reads = 0;
+    const result = await recoverTaskIdentityFromReceipt({
+      workspaceDir: tmpDir, hostKind: 'codex', receipt: parsed.receipt,
+      identity: identity(), authorization: authorize(true),
+      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL,
+      readTargetTurnEvidence: () => { reads++; return { status: 'available', entries: TARGET_ENTRIES }; },
+    });
+    expect(result).toMatchObject({ status: 'rejected', reasonCode: 'target_evidence_existing_unverified' });
+    expect(reads).toBe(0);
+    expect(await stateManager.getTask(taskId)).toEqual(before);
+  });
+
   it('submission turn absent from the event still recovers the session (no target pinned)', async () => {
     const painId = 'mcp_1700000000003_cc000003';
     await persistUnboundPain(painId);
@@ -571,8 +595,8 @@ describe('recoverTaskIdentityFromReceipt — T2 happy path (real SQLite)', () =>
     const verified = diagnostic.painIngress as Record<string, unknown>;
     expect(verified.verifiedHostSession).toEqual({ status: 'verified', sessionId: 'codex-rollout-r1' });
     const recovery = diagnostic.recovery as Record<string, unknown>;
-    // No target turn named ⇒ session-level policy, no artificial wait.
-    expect(recovery.state).toBe('ready_for_diagnosis');
+    // Verifying the session is not enough to establish the action.
+    expect(recovery.state).toBe('waiting_for_receipt');
   });
 });
 
@@ -634,8 +658,11 @@ describe('recoverTaskIdentityFromReceipt — PRI-1296 structured evidence admiss
   });
 
   it('C12: consent revoked after a valid read but before the CAS gate blocks the evidence write', async () => {
+    let authorizationChecks = 0;
     const revokedPort = {
-      isHostSourceMaterialAuthorized: () => ({ authorized: false as const, reason: 'consent_revoked' as const }),
+      isHostSourceMaterialAuthorized: () => (++authorizationChecks === 1
+        ? { authorized: true as const }
+        : { authorized: false as const, reason: 'consent_revoked' as const }),
     };
     const { outcome, diagnostic } = await recoverWithEvidenceRead('mcp_1700000000306_c1200006', {
       read: availableTargetEntries(),
@@ -644,6 +671,7 @@ describe('recoverTaskIdentityFromReceipt — PRI-1296 structured evidence admiss
     expect(outcome.status).toBe('recovered');
     if (outcome.status !== 'recovered') return;
     expect(outcome.disposition.state).toBe('blocked_by_source_material_consent');
+    expect(authorizationChecks).toBe(2);
     expect(outcome.disposition.reasonCode).toBe('target_turn_source_material_consent_revoked');
     expect(diagnostic.evidence).toEqual([]);
   });
@@ -722,7 +750,7 @@ describe('recoverTaskIdentityFromReceipt — idempotence and ambiguity (T4/T7)',
     expect(diagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis', reasonCode: 'target_evidence_arrived' });
   });
 
-  it('malformed persisted evidence is not admissible and is replaced only by validated target entries', async () => {
+  it('an unbound malformed array cannot be replaced even with valid new target evidence', async () => {
     const painId = 'mcp_1700000001296_ev000301';
     const taskId = await persistUnboundPain(painId);
     const before = await readDiagnostic(taskId);
@@ -744,24 +772,22 @@ describe('recoverTaskIdentityFromReceipt — idempotence and ambiguity (T4/T7)',
       authorization: authorize(true),
       sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL,
     };
-    const waiting = await recoverTaskIdentityFromReceipt({
-      ...base,
-      readTargetTurnEvidence: () => ({ status: 'not_found' as const }),
-    });
-    expect(waiting.status).toBe('recovered');
-    if (waiting.status !== 'recovered') return;
-    expect(waiting.disposition.state).toBe('waiting_for_target_evidence');
-
-    const replay = await recoverTaskIdentityFromReceipt({
-      ...base,
-      readTargetTurnEvidence: () => ({ status: 'available' as const, entries: TARGET_ENTRIES }),
-    });
-    expect(replay.status).toBe('already_bound');
-    const diagnostic = await readDiagnostic(taskId);
-    expect(diagnostic.evidence).toEqual(TARGET_ENTRIES);
-    expect((diagnostic.painIngress as Record<string, unknown>).evidenceClass)
-      .toEqual({ status: 'available', entryCount: TARGET_ENTRIES.length });
-    expect(diagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis', reasonCode: 'target_evidence_arrived' });
+    const snapshot = await stateManager.getTask(taskId);
+    let reads = 0;
+    for (const available of [false, true]) {
+      const outcome = await recoverTaskIdentityFromReceipt({
+        ...base,
+        readTargetTurnEvidence: () => {
+          reads++;
+          return available
+            ? { status: 'available' as const, entries: TARGET_ENTRIES }
+            : { status: 'not_found' as const };
+        },
+      });
+      expect(outcome).toMatchObject({ status: 'rejected', reasonCode: 'target_evidence_existing_invalid' });
+      expect(await stateManager.getTask(taskId)).toEqual(snapshot);
+    }
+    expect(reads).toBe(0);
   });
 
   it('a DIFFERENT toolCallId matching the same task is ambiguous — identity untouched', async () => {
@@ -943,6 +969,7 @@ describe('recoverTaskIdentityFromReceipt — protected states (T3/T4/T8/T9 negat
     }), { workspaceDir: tmpDir });
     if (!validated.ok) throw new Error('fixture receipt invalid');
 
+    const exactEntries = [{ sourceRef: 'plugin_trajectory:openclaw|oc-session-strict|user-turn-row:8|user', note: 'real target in the same synthetic session' }];
     const first = await recoverTaskIdentityFromReceipt({
       workspaceDir: tmpDir,
       hostKind: 'openclaw',
@@ -950,7 +977,7 @@ describe('recoverTaskIdentityFromReceipt — protected states (T3/T4/T8/T9 negat
       identity: { sessionId: 'oc-session-strict', toolCallId: 'call-strict-1' },
       authorization: authorize(true),
       requireTargetTurnIdentity: true,
-      readTargetTurnEvidence: availableTargetEntries(),
+      readTargetTurnEvidence: availableTargetEntries(exactEntries),
       sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL,
     });
     expect(first).toMatchObject({ status: 'rejected', reasonCode: 'target_turn_identity_unavailable', taskUnbound: true });
@@ -969,13 +996,13 @@ describe('recoverTaskIdentityFromReceipt — protected states (T3/T4/T8/T9 negat
       identity: { sessionId: 'oc-session-strict', toolCallId: 'call-strict-2', targetTurnId: 'user-turn-row:8' },
       authorization: authorize(true),
       requireTargetTurnIdentity: true,
-      readTargetTurnEvidence: availableTargetEntries(),
+      readTargetTurnEvidence: availableTargetEntries(exactEntries),
       sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL,
     });
     expect(retry.status).toBe('recovered');
     const diagnostic = await readDiagnostic(taskId);
     expect(diagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis' });
-    expect(diagnostic.evidence).toEqual(TARGET_ENTRIES);
+    expect(diagnostic.evidence).toEqual(exactEntries);
   });
 
   it('T9: with the authorization OFF, ZERO identity metadata is persisted — no receiptRef, no toolCallId anywhere', async () => {
@@ -1265,8 +1292,8 @@ describe('recoverTaskIdentityFromReceipt — G: lease_generation CAS fencing (re
   it('recovery after an ABA cycle re-reads the fresh state and decides on CURRENT facts', async () => {
     const painId = 'mcp_1700000000033_7a000033';
     const taskId = await persistUnboundPain(painId);
-    // An ABA cycle completes BEFORE the recovery starts: the recovery's own
-    // fresh read sees generation 1, asserts it, and its CAS succeeds.
+    // The lease is already released before recovery starts. A fresh
+    // read still sees generation 1, so this can never be an initial bind.
     const leased = await stateManager.acquireLease({ taskId, owner: 'worker-b', runtimeKind: 'test-double', durationMs: 60_000 });
     await stateManager.releaseLease({ taskId, owner: 'worker-b', leaseGeneration: leased.leaseGeneration ?? 0 });
 
@@ -1276,9 +1303,9 @@ describe('recoverTaskIdentityFromReceipt — G: lease_generation CAS fencing (re
       workspaceDir: tmpDir, hostKind: 'codex', receipt: validated.receipt,
       identity: identity(), authorization: authorize(true),
     });
-    expect(outcome.status).toBe('recovered');
+    expect(outcome).toMatchObject({ status: 'rejected', reasonCode: 'late_receipt_proof_unavailable' });
     const diagnostic = await readDiagnostic(taskId);
-    expect(diagnostic.sessionIdHint).toBe('codex-rollout-r1');
+    expect(diagnostic.sessionIdHint).toBeNull();
   });
 });
 
@@ -1319,9 +1346,7 @@ describe('recoverTaskIdentityFromReceipt — I: the historical target hint passe
     if (outcome.status !== 'recovered') return;
     expect(outcome.disposition.state).toBe('ready_for_diagnosis');
 
-    // A malformed historical hint (control characters) is discarded — the
-    // documented default (the event's submission turn) applies, never a
-    // guess at the corrupt value.
+    // A malformed historical hint cannot be treated as ordinary absence.
     const painId2 = 'mcp_1700000000035_7a000035';
     await bridge.submitPainSignal({
       painId: painId2,
@@ -1346,7 +1371,768 @@ describe('recoverTaskIdentityFromReceipt — I: the historical target hint passe
       },
       sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL,
     });
-    expect(outcome2.status).toBe('recovered');
-    expect(observedTurn).toBe('turn-7');
+    expect(outcome2).toMatchObject({ status: 'rejected', reasonCode: 'target_turn_identity_invalid' });
+    expect(observedTurn).toBeNull();
+  });
+});
+
+describe('P0 T08/T21 · receipt identity is not target evidence', () => {
+  async function setup(hint?: string) {
+    const painId = 'mcp_1700000000099_ab000099';
+    const { taskId } = await makeBridge().submitPainSignal({
+      painId, painType: 'tool_failure', source: 'mcp_agent_assisted',
+      reason: 'verify the action, not the message reporting it', provenance: 'agent_reported_owner_approved',
+      hostKind: 'codex', evidence: [],
+      painIngress: { ...unboundMcpIngress(), ...(hint ? { requestedTargetTurnId: hint } : {}) },
+    });
+    const parsed = validatePainSubmitReceipt(receiptJson(painId, tmpDir), { workspaceDir: tmpDir });
+    if (!parsed.ok) throw new Error(parsed.reasonCode);
+    const reads: string[] = [];
+    const replay = (targetTurnId?: string, authorized = true) => recoverTaskIdentityFromReceipt({
+      workspaceDir: tmpDir, hostKind: 'codex', receipt: parsed.receipt,
+      identity: { sessionId: 'session', submissionTurnId: 'C', toolCallId: 'call-1', ...(targetTurnId ? { targetTurnId } : {}) },
+      authorization: authorize(authorized),
+      readTargetTurnEvidence: (_session, target) => {
+        reads.push(target);
+        return { status: 'available' as const, entries: [{ sourceRef: 'governance_observation:codex|session|' + target + '|user', note: 'original-' + target }] };
+      },
+      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL,
+    });
+    return { taskId, replay, reads };
+  }
+
+  it.each([undefined, 'B'])('no independent target proof: hint %s never authorizes a read', async (hint) => {
+    const { taskId, replay, reads } = await setup(hint);
+    await replay();
+    expect(reads).toEqual([]);
+    expect(await readDiagnostic(taskId)).toMatchObject({
+      sessionIdHint: 'session', recovery: { state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable' },
+      evidence: [],
+    });
+    expect(await pickDiagnosticianCandidate(stateManager, 5, new Date().toISOString())).toBeNull();
+  });
+
+  it.each(['B', 'C'])('P0-review: legacy %s without source provenance cannot authorize a new read', async (legacy) => {
+    const { taskId, replay, reads } = await setup();
+    await replay();
+    const before = await readDiagnostic(taskId);
+    const oldRow = {
+      ...before,
+      painIngress: {
+        ...(before.painIngress as Record<string, unknown>),
+        verifiedHostSession: { status: 'verified', sessionId: 'session', submissionTurnId: 'C', targetTurnId: legacy },
+      },
+      recovery: { ...(before.recovery as object), state: 'waiting_for_target_evidence', reasonCode: 'target_turn_text_not_found' },
+    };
+    const stored = await stateManager.updateTaskIfDiagnosticJsonUnchanged(
+      taskId, JSON.stringify(before), { diagnosticJson: JSON.stringify(oldRow) },
+    );
+    expect(stored).not.toBeNull();
+    await replay();
+    expect(reads).toEqual([]);
+    expect((await readDiagnostic(taskId)).evidence).toEqual([]);
+  });
+
+  it('only a later matching A proof permits the exact read, on the same task once', async () => {
+    const { taskId, replay, reads } = await setup('A');
+    await replay();
+    expect(reads).toEqual([]);
+    await replay('A');
+    await replay('A');
+    expect(reads).toEqual(['A']);
+    expect(await readDiagnostic(taskId)).toMatchObject({
+      painIngress: { verifiedHostSession: { sessionId: 'session', submissionTurnId: 'C', targetTurnId: 'A' } },
+      recovery: { state: 'ready_for_diagnosis' },
+    });
+  });
+
+  it('an A/B disagreement cannot be cured by merely replaying B', async () => {
+    const { taskId, replay, reads } = await setup('B');
+    await replay('A');
+    await replay('B');
+    expect(reads).toEqual([]);
+    expect(await readDiagnostic(taskId)).toMatchObject({ recovery: { state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_conflict' } });
+    expect(await pickDiagnosticianCandidate(stateManager, 5, new Date().toISOString())).toBeNull();
+  });
+
+  it('revoking minimal identity prevents a later read even for an already-bound session', async () => {
+    const { replay, reads } = await setup();
+    await replay();
+    await replay('A', false);
+    expect(reads).toEqual([]);
+  });
+});
+
+describe('11 Ingress: pre-bound identity proof and an independent report can coexist', () => {
+  const sessionId = 'session';
+  const submissionTurnId = 'C';
+  const toolCallId = 'call';
+  const targetEntry = { sourceRef: 'governance_observation:openclaw|session|A|user', note: 'Trusted original action' };
+
+  it.each([
+    { label: 'Owner while waiting for the body', owner: true, notes: [], readMode: 'missing' },
+    { label: 'note while waiting for the body', owner: false, notes: [{ sourceRef: 'owner_reported:fixture', note: 'Independent note' }], readMode: 'missing' },
+    { label: 'timestamped history and separate Owner anchor', owner: true, notes: [
+      { sourceRef: 'owner_reported:fixture-later', note: 'First written note', capturedAt: '2026-12-15T12:00:00Z' },
+      { sourceRef: 'owner_reported:fixture-earlier', note: 'Second written note', capturedAt: '2026-12-14T12:00:00Z' },
+    ], readMode: 'missing', concurrent: true },
+    { label: 'timestamped independent history without a separate anchor', owner: false, notes: [
+      { sourceRef: 'owner_reported:fixture', note: 'Independent note', capturedAt: '2026-12-15T12:00:00Z' },
+    ], readMode: 'missing' },
+    { label: 'Owner while source material is denied', owner: true, notes: [], readMode: 'denied' },
+    { label: 'Owner when no body read port is configured', owner: true, notes: [], readMode: 'unwired' },
+    { label: 'prior independently ready Owner path', owner: true, notes: [], readMode: 'missing', prior: 'ready' },
+    { label: 'source grants never override revoked minimal identity permission', owner: true, notes: [], readMode: 'metadata_denied' },
+    { label: 'existing receipt wait does not become ready from identity-only enrichment', owner: true, notes: [], readMode: 'missing', prior: 'waiting' },
+  ])('retains exact identity only: $label', async ({ owner, notes, readMode, prior, concurrent }) => {
+    const painId = 'mcp_1700000000098_bb000098';
+    const taskId = createDiagnosticianTaskId(painId);
+    const priorDisposition = prior === undefined ? undefined : {
+      schemaVersion: 1 as const,
+      state: prior === 'ready' ? 'ready_for_diagnosis' as const : 'waiting_for_receipt' as const,
+      reasonCode: prior === 'ready' ? 'independent_owner_content' : 'target_turn_identity_unavailable',
+      attemptCount: 1,
+      lastCheckedAt: '2026-12-16T11:59:00Z',
+      ...(prior === 'ready' ? { resolvedAt: '2026-12-16T11:59:00Z' } : {}),
+    };
+    await makeBridge().submitPainSignal({
+      painId, taskId, painType: 'user_frustration', source: 'mcp_agent_assisted',
+      reason: 'Independent report is not the target excerpt.',
+      provenance: 'agent_reported_owner_approved', hostKind: 'openclaw', sessionId,
+      ...(owner ? { anchor: { type: 'owner_expectation' as const, ref: 'Owner words' } } : {}),
+      evidence: notes, admissionDisposition: priorDisposition,
+      painIngress: {
+        ...unboundMcpIngress(notes.length),
+        verifiedHostSession: { status: 'verified', sessionId, submissionTurnId, toolCallId },
+      },
+    });
+    const before = await readDiagnostic(taskId);
+    const beforeTask = (await stateManager.getTask(taskId))!;
+    const parsed = validatePainSubmitReceipt(receiptJson(painId, tmpDir, {
+      status: 'submit_unconfirmed',
+      sessionAssociation: { status: 'verified', sessionId, submissionTurnId },
+    }), { workspaceDir: tmpDir });
+    if (!parsed.ok) throw new Error(parsed.reasonCode);
+    const options = {
+      workspaceDir: tmpDir, hostKind: 'openclaw' as const, receipt: parsed.receipt,
+      identity: { sessionId, submissionTurnId, toolCallId, targetTurnId: 'A' },
+      authorization: authorize(readMode !== 'metadata_denied'), now: () => new Date('2026-12-16T12:00:00Z'),
+    };
+    let reads = 0;
+    const noBody = {
+      ...options,
+      readTargetTurnEvidence: readMode === 'unwired' ? undefined : () => {
+        reads++;
+        return readMode === 'metadata_denied'
+          ? { status: 'available' as const, entries: [targetEntry] } : { status: 'not_found' as const };
+      },
+      sourceMaterialAuthorization: readMode === 'denied' ? {
+        isHostSourceMaterialAuthorized: () => ({ authorized: false as const, reason: 'consent_revoked' as const }),
+      } : AUTHORIZED_SOURCE_MATERIAL,
+    };
+    if (readMode === 'metadata_denied') {
+      expect(await recoverTaskIdentityFromReceipt(noBody)).toMatchObject({ status: 'rejected', reasonCode: 'blocked_by_consent' });
+      expect(reads).toBe(0);
+      expect(await stateManager.getTask(taskId)).toEqual(beforeTask);
+      return;
+    }
+    expect(await recoverTaskIdentityFromReceipt(noBody)).toMatchObject({ status: 'already_bound', painId, taskId });
+    expect(reads).toBe(readMode === 'missing' ? 1 : 0);
+    if (prior === 'waiting') {
+      expect(await stateManager.getTask(taskId)).toEqual(beforeTask);
+      expect(await pickDiagnosticianCandidate(stateManager, 1, new Date().toISOString())).toBeNull();
+      return;
+    }
+    const first = await readDiagnostic(taskId);
+    const taskFence = (task: typeof beforeTask) => [
+      task.inputRef, task.status, task.attemptCount, task.leaseGeneration, task.leaseOwner, task.leaseExpiresAt,
+    ];
+    expect(taskFence((await stateManager.getTask(taskId))!)).toEqual(taskFence(beforeTask));
+    expect(first.anchor).toEqual(before.anchor);
+    expect(first.evidence).toEqual(notes);
+    expect(first.painIngress).toMatchObject({
+      verifiedHostSession: { sessionId, submissionTurnId, toolCallId, targetTurnId: 'A' },
+      targetWitness: { version: 2, source: 'receipt_adapter' },
+    });
+    expect(first.painIngress).not.toHaveProperty('targetBodyDigest');
+    expect(first.recovery).toMatchObject({
+      state: 'ready_for_diagnosis', reasonCode: priorDisposition?.reasonCode ?? 'target_turn_identity_confirmed',
+      ...(priorDisposition?.resolvedAt ? { resolvedAt: priorDisposition.resolvedAt } : {}),
+      receiptRef: { status: 'submit_unconfirmed', toolCallId },
+    });
+    await recoverTaskIdentityFromReceipt({ ...noBody, now: () => new Date('2026-12-16T12:00:05Z') });
+    expect(await readDiagnostic(taskId)).toEqual(first);
+    const reopened = new RuntimeStateManager({ workspaceDir: tmpDir });
+    await reopened.initialize();
+    try {
+      const task = await reopened.getTask(taskId);
+      expect(task).not.toBeNull();
+      expect(resolvePersistedBehaviorTarget(task!, tmpDir)).toMatchObject({
+        status: 'verified', targetTurnId: 'A', sealedExcerpts: [],
+      });
+      expect(await pickDiagnosticianCandidate(reopened, 1, new Date().toISOString())).toMatchObject({ taskId });
+    } finally {
+      await reopened.close();
+    }
+    const laterNote = { sourceRef: 'owner_reported:concurrent', note: 'Note written by another handle', capturedAt: '2026-12-15T12:30:00Z' };
+    let casAttempts = 0;
+    const managerFactory = concurrent ? async () => {
+      const manager = new RuntimeStateManager({ workspaceDir: tmpDir });
+      await manager.initialize();
+      const update = manager.updateTaskIfDiagnosticJsonUnchanged.bind(manager);
+      manager.updateTaskIfDiagnosticJsonUnchanged = async (...args) => {
+        if (++casAttempts === 1) {
+          const other = await stateManager.getTask(taskId);
+          expect(other?.diagnosticJson).toBe(args[1]);
+          const json = JSON.parse(other!.diagnosticJson!);
+          expect(await stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, args[1], {
+            diagnosticJson: JSON.stringify({
+              ...json, evidence: [...json.evidence, laterNote],
+              painIngress: { ...json.painIngress, evidenceClass: { status: 'available', entryCount: notes.length + 1 } },
+            }),
+          })).not.toBeNull();
+        }
+        return update(...args);
+      };
+      return manager;
+    } : undefined;
+    expect(await recoverTaskIdentityFromReceipt({
+      ...options, now: () => new Date('2026-12-16T12:00:10Z'),
+      readTargetTurnEvidence: availableTargetEntries([targetEntry]),
+      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL,
+      ...(managerFactory !== undefined ? { managerFactory } : {}),
+    })).toMatchObject({ status: 'already_bound', painId, taskId });
+    const after = await readDiagnostic(taskId);
+    expect(after.anchor).toEqual(before.anchor);
+    expect(after.evidence).toEqual([...notes, ...(concurrent ? [laterNote] : []), targetEntry]);
+    if (concurrent) expect(casAttempts).toBe(2);
+    expect((after.recovery as Record<string, unknown>).receiptRef).toEqual((first.recovery as Record<string, unknown>).receiptRef);
+    expect(resolvePersistedBehaviorTarget((await stateManager.getTask(taskId))!, tmpDir)).toMatchObject({
+      status: 'verified', targetTurnId: 'A', sealedExcerpts: [targetEntry],
+    });
+  });
+
+  it.each([false, true])('does not discard malformed stored history (prebound=%s)', async (prebound) => {
+    const painId = 'mcp_1700000000098_bb000099';
+    const taskId = createDiagnosticianTaskId(painId);
+    const notes = [{ sourceRef: 'owner_reported:fixture', note: 'Keep this note', capturedAt: '2026-12-15T12:00:00Z' }];
+    await makeBridge().submitPainSignal({
+      painId, taskId, painType: 'user_frustration', source: 'mcp_agent_assisted', hostKind: 'openclaw',
+      reason: 'Report with previously stored notes.',
+      provenance: 'agent_reported_owner_approved',
+      evidence: notes, ...(prebound ? { sessionId } : {}),
+      painIngress: {
+        ...unboundMcpIngress(notes.length),
+        ...(prebound ? { verifiedHostSession: { status: 'verified' as const, sessionId, submissionTurnId, toolCallId } } : {}),
+      },
+    });
+    const before = (await stateManager.getTask(taskId))!;
+    const malformed = [...notes, { sourceRef: '', note: 'Broken entry must stay intact' }];
+    const malformedJson = JSON.stringify({ ...JSON.parse(before.diagnosticJson!), evidence: malformed });
+    expect(await stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, before.diagnosticJson!, {
+      diagnosticJson: malformedJson,
+    })).not.toBeNull();
+    const snapshot = await stateManager.getTask(taskId);
+    const parsed = validatePainSubmitReceipt(receiptJson(painId, tmpDir, {
+      status: 'submit_unconfirmed',
+      sessionAssociation: prebound
+        ? { status: 'verified', sessionId, submissionTurnId }
+        : { status: 'unverified', detail: 'host_session_claim_empty' },
+    }), { workspaceDir: tmpDir });
+    if (!parsed.ok) throw new Error(parsed.reasonCode);
+    let reads = 0;
+    const options = {
+      workspaceDir: tmpDir, hostKind: 'openclaw' as const, receipt: parsed.receipt,
+      identity: { sessionId, submissionTurnId, toolCallId, targetTurnId: 'A' },
+      authorization: authorize(true), now: () => new Date('2026-12-16T12:00:00Z'),
+      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL,
+      readTargetTurnEvidence: () => { reads++; return { status: 'available' as const, entries: [targetEntry] }; },
+    };
+    expect(await recoverTaskIdentityFromReceipt(options)).toMatchObject({
+      status: 'rejected', reasonCode: 'target_evidence_existing_invalid',
+    });
+    expect(reads).toBe(0);
+    expect(await stateManager.getTask(taskId)).toEqual(snapshot);
+    expect(await recoverTaskIdentityFromReceipt({ ...options, authorization: authorize(false) })).toMatchObject({
+      status: 'rejected', reasonCode: 'blocked_by_consent',
+    });
+    expect(reads).toBe(0);
+    expect((await readDiagnostic(taskId)).evidence).toEqual(malformed);
+  });
+});
+
+describe('P0 T22 · late receipt observation is not execution authority', () => {
+  const painId = 'mcp_1700000000098_ab000098';
+  const action = {
+    sessionId: 'test-synthetic-session', submissionTurnId: 'test-report-C',
+    toolCallId: 'test-call-1', targetTurnId: 'test-action-A',
+  };
+  let bodyReads: number;
+
+  beforeEach(() => { bodyReads = 0; });
+
+  function event(
+    body: Record<string, unknown> = receiptJson(painId, tmpDir),
+    overrides: Partial<Parameters<typeof recoverTaskIdentityFromReceipt>[0]> = {},
+  ): Parameters<typeof recoverTaskIdentityFromReceipt>[0] {
+    const parsed = validatePainSubmitReceipt(body, { workspaceDir: tmpDir });
+    if (!parsed.ok) throw new Error(parsed.reasonCode);
+    return {
+      workspaceDir: tmpDir, hostKind: 'codex', receipt: parsed.receipt,
+      identity: action,
+      authorization: authorize(true),
+      readTargetTurnEvidence: () => { ++bodyReads; return { status: 'not_found' }; },
+      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL,
+      ...overrides,
+    };
+  }
+
+  async function protect(status: 'leased' | 'succeeded' | 'failed') {
+    const taskId = await persistUnboundPain(painId);
+    if (status === 'leased') {
+      await stateManager.acquireLease({ taskId, owner: 'current', runtimeKind: 'test-double', durationMs: 60_000 });
+    } else {
+      forceTerminalForFixture(stateManager, taskId, status);
+      stateManager.connection.getDb().prepare(`
+        INSERT INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, created_at, updated_at)
+        VALUES ('test-finished-run', ?, 'test-double', ?, ?, ?, ?)
+      `).run(taskId, status, new Date().toISOString(), new Date().toISOString(), new Date().toISOString());
+    }
+    return taskId;
+  }
+
+  function protectedRows() {
+    const db = stateManager.connection.getDb();
+    return [
+      db.prepare('SELECT * FROM tasks ORDER BY task_id').all(),
+      db.prepare('SELECT * FROM runs ORDER BY run_id').all(),
+      db.prepare('SELECT * FROM pain_diagnoses ORDER BY id').all(),
+      db.prepare('SELECT * FROM principle_candidates ORDER BY candidate_id').all(),
+      db.prepare('SELECT * FROM approvals ORDER BY approval_id').all(),
+      db.prepare('SELECT * FROM activations ORDER BY activation_id').all(),
+    ];
+  }
+
+  function facts() {
+    const db = stateManager.connection.getDb();
+    const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pain_late_receipts'").get();
+    return exists ? db.prepare(`
+      SELECT task_id AS taskId, receipt_status AS receiptStatus, observation_json AS observationJson,
+             observed_lease_generation AS observedLeaseGeneration, observed_at AS observedAt
+      FROM pain_late_receipts WHERE call_digest IS NOT NULL ORDER BY task_id
+    `).all() : [];
+  }
+
+  it.each(['leased', 'succeeded', 'failed'] as const)('records once and leaves the original %s task, run and governance rows unchanged', async (status) => {
+    const taskId = await protect(status);
+    const initial = protectedRows();
+    const request = event({
+      ...receiptJson(painId, tmpDir), warnings: ['test-private-receipt-text'],
+      anchor: { type: 'owner_expectation', ref: 'test-private-anchor-text' },
+    });
+    const first = await recoverTaskIdentityFromReceipt(request);
+    const repeat = await recoverTaskIdentityFromReceipt(request);
+    expect(protectedRows()).toEqual(initial);
+    expect(bodyReads).toBe(0);
+    expect(first).toMatchObject({ status: 'fact_recorded', taskId, inserted: true });
+    expect(repeat).toMatchObject({ status: 'fact_recorded', taskId, inserted: false });
+    expect(facts()).toHaveLength(1);
+    expect(facts()[0]).toMatchObject({ taskId, receiptStatus: 'submitted' });
+    expect(JSON.stringify(facts())).not.toContain('test-private');
+  });
+
+  it('deduplicates a physical call across independent writers and real connection reopen', async () => {
+    const taskId = await protect('succeeded');
+    const opts = event(undefined, { now: () => new Date('2026-01-02T00:00:00.000Z') });
+    const first = await Promise.all([
+      recoverTaskIdentityFromReceipt(opts), recoverTaskIdentityFromReceipt(opts),
+    ]);
+    expect(first).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: 'fact_recorded', taskId, inserted: true }),
+      expect.objectContaining({ status: 'fact_recorded', taskId, inserted: false }),
+    ]));
+    const originalFact = facts()[0];
+    await stateManager.close();
+    stateManager = new RuntimeStateManager({ workspaceDir: tmpDir, bootstrapIfMissing: false });
+    await stateManager.initialize();
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', taskId, inserted: false });
+    expect(facts()).toEqual([originalFact]);
+    expect(bodyReads).toBe(0);
+  });
+
+  it('separate processes can replay after the first ACK was ignored, with only one SQLite observation', async () => {
+    const taskId = await protect('succeeded');
+    const initial = protectedRows();
+    const input = JSON.stringify({ workspaceDir: tmpDir, identity: action, body: receiptJson(painId, tmpDir) });
+    const script = `
+      import { recoverTaskIdentityFromReceipt, validatePainSubmitReceipt } from '@principles/core/runtime';
+      const { workspaceDir, identity, body } = JSON.parse(process.argv[1]);
+      const parsed = validatePainSubmitReceipt(body, { workspaceDir });
+      if (!parsed.ok) throw new Error(parsed.reasonCode);
+      const outcome = await recoverTaskIdentityFromReceipt({
+        workspaceDir, hostKind: 'codex', receipt: parsed.receipt, identity,
+        authorization: { minimalMetadataGranted: true },
+        readTargetTurnEvidence: () => { throw new Error('unexpected body read'); },
+        sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: true }) },
+      });
+      console.log(JSON.stringify(outcome));
+    `;
+    const invoke = async () => {
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        '--input-type=module', '-e', script, input,
+      ], { timeout: 10000, windowsHide: true });
+      return JSON.parse(stdout.trim()) as { status: string; inserted: boolean };
+    };
+    const first = await Promise.all([invoke(), invoke()]);
+    expect(first.map(result => result.status)).toEqual(['fact_recorded', 'fact_recorded']);
+    expect(first.map(result => result.inserted).sort()).toEqual([false, true]);
+    // A fresh process has no reference to either preceding stdout/ACK.
+    expect(await invoke()).toMatchObject({ status: 'fact_recorded', inserted: false, taskId });
+    expect(facts()).toHaveLength(1);
+    expect(protectedRows()).toEqual(initial);
+  }, 22000);
+
+  it('keeps the observation separate after an execution owner releases the lease', async () => {
+    const taskId = await protect('leased');
+    const leased = await stateManager.getTask(taskId);
+    if (!leased || !leased.leaseGeneration) throw new Error('fixture lease missing');
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', inserted: true });
+    expect(facts()).toEqual([expect.objectContaining({ taskId, observedLeaseGeneration: leased.leaseGeneration })]);
+    await stateManager.releaseLease({ taskId, owner: 'current', leaseGeneration: leased.leaseGeneration });
+    const released = protectedRows();
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', inserted: false });
+    expect(protectedRows()).toEqual(released);
+    expect(bodyReads).toBe(0);
+  });
+
+  it.each(['missing_target', 'missing_source_authority', 'revoked_metadata'] as const)(
+    'P0 T22 lifecycle: after release, %s cannot fall through to original task recovery', async (mode) => {
+      const taskId = await protect('leased');
+      const leased = await stateManager.getTask(taskId);
+      if (!leased || !leased.leaseGeneration) throw new Error('fixture lease missing');
+      await stateManager.releaseLease({ taskId, owner: 'current', leaseGeneration: leased.leaseGeneration });
+      const before = protectedRows();
+      const onlyReport = { sessionId: action.sessionId, submissionTurnId: action.submissionTurnId, toolCallId: action.toolCallId };
+      const overrides = mode === 'missing_target'
+        ? { identity: onlyReport }
+        : mode === 'missing_source_authority'
+          ? { sourceMaterialAuthorization: undefined }
+          : { identity: onlyReport, authorization: authorize(false) };
+      const outcome = await recoverTaskIdentityFromReceipt(event(undefined, overrides));
+      expect(protectedRows()).toEqual(before);
+      expect(outcome).toMatchObject({ status: 'rejected', taskId });
+      expect(facts()).toEqual([]);
+      expect(bodyReads).toBe(0);
+    },
+  );
+
+  it('P0 T22 lifecycle: on a never-leased task, ordinary submission identity recovery still binds', async () => {
+    const taskId = await persistUnboundPain(painId);
+    const identity = { sessionId: action.sessionId, submissionTurnId: action.submissionTurnId, toolCallId: action.toolCallId };
+    expect(await recoverTaskIdentityFromReceipt(event(undefined, { identity }))).toMatchObject({
+      status: 'recovered', taskId,
+    });
+    expect((await readDiagnostic(taskId)).sessionIdHint).toBe(action.sessionId);
+    expect(facts()).toEqual([]);
+    expect(bodyReads).toBe(0);
+  });
+
+  it('rechecks the original root after a lifecycle change between the first read and the append', async () => {
+    const taskId = await protect('succeeded');
+    const racing = Object.create(stateManager) as RuntimeStateManager;
+    let intercepted = false;
+    racing.getTask = async (id: string) => {
+      const snapshot = await stateManager.getTask(id);
+      if (!intercepted && id === taskId) {
+        intercepted = true;
+        await stateManager.deleteTask(taskId);
+      }
+      return snapshot;
+    };
+    expect(await recoverTaskIdentityFromReceipt(event(undefined, { managerFactory: async () => racing }))).toMatchObject({
+      status: 'rejected', reasonCode: 'task_not_found', taskId,
+    });
+    // Manager reused via fixture seam was closed by the recovery finally.
+    stateManager = new RuntimeStateManager({ workspaceDir: tmpDir, bootstrapIfMissing: false });
+    await stateManager.initialize();
+    expect(facts()).toEqual([]);
+    expect(bodyReads).toBe(0);
+  });
+
+  it('deletion cleans the observation with its original root, and replay cannot recreate either', async () => {
+    const taskId = await protect('succeeded');
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', inserted: true });
+    expect(await stateManager.deleteTask(taskId)).toBe(true);
+    expect(facts()).toEqual([]);
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'rejected', reasonCode: 'task_not_found' });
+    expect(facts()).toEqual([]);
+    expect(bodyReads).toBe(0);
+  });
+
+  it('adds no required baseline DDL, and refuses an incompatible optional observation relation', async () => {
+    await protect('succeeded');
+    const snapshot = () => stateManager.connection.getDb().prepare(`
+      SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name
+    `).all() as { name: string }[];
+    // Represent an installed 004 database from before this optional
+    // extension; opening old state must not create it until the append.
+    stateManager.connection.getDb().prepare('DROP TABLE IF EXISTS pain_late_receipts').run();
+    const original = snapshot();
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', inserted: true });
+    expect(stateManager.connection.getSchemaVersion()).toBe('004');
+    expect(snapshot().filter(row => !row.name.startsWith('pain_late_receipts'))).toEqual(original);
+    // Isolated test of the feature's refusal behavior; no production repair.
+    stateManager.connection.getDb().prepare('DROP TRIGGER pain_late_receipts_no_update').run();
+    const before = [facts(), snapshot(), protectedRows()];
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'rejected', reasonCode: 'recovery_store_error' });
+    expect([facts(), snapshot(), protectedRows()]).toEqual(before);
+    expect(bodyReads).toBe(0);
+  });
+
+  it('a persisted observation is not replayed as success after revocation', async () => {
+    await protect('failed');
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', inserted: true });
+    const before = [facts(), protectedRows()];
+    const revoked = { isHostSourceMaterialAuthorized: () => ({ authorized: false, reason: 'consent_revoked' }) as const };
+    expect(await recoverTaskIdentityFromReceipt(event(undefined, { sourceMaterialAuthorization: revoked }))).toMatchObject({
+      status: 'rejected', reasonCode: 'late_receipt_source_not_granted',
+    });
+    expect([facts(), protectedRows()]).toEqual(before);
+    expect(bodyReads).toBe(0);
+  });
+
+  it.each([
+    ['a competing target', { ...action, targetTurnId: 'test-action-B' }],
+    ['a competing physical call', { ...action, toolCallId: 'test-call-2' }],
+    ['a competing session', { ...action, sessionId: 'test-other-session' }],
+  ] as const)('rejects %s after the original fact, without overwriting it', async (_label, identity) => {
+    await protect('succeeded');
+    const initial = protectedRows();
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', inserted: true });
+    const existing = facts();
+    expect(await recoverTaskIdentityFromReceipt(event(undefined, { identity }))).toMatchObject({
+      status: 'rejected', reasonCode: 'late_receipt_observation_conflict',
+    });
+    expect(facts()).toEqual(existing);
+    expect(protectedRows()).toEqual(initial);
+    expect(bodyReads).toBe(0);
+  });
+
+  it('P0 T22 dispute survives restart and does not re-approve the earlier observation', async () => {
+    const taskId = await protect('succeeded');
+    const original = protectedRows();
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', inserted: true });
+    const earlier = facts();
+    const competing = event(undefined, { identity: { ...action, targetTurnId: 'test-competing-action' } });
+    expect(await recoverTaskIdentityFromReceipt(competing)).toMatchObject({
+      status: 'rejected', reasonCode: 'late_receipt_observation_conflict',
+    });
+    await stateManager.close();
+    stateManager = new RuntimeStateManager({ workspaceDir: tmpDir, bootstrapIfMissing: false });
+    await stateManager.initialize();
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({
+      status: 'rejected', reasonCode: 'late_receipt_observation_conflict',
+    });
+    expect(facts()).toEqual(earlier);
+    expect(stateManager.connection.getDb().prepare(`
+      SELECT task_id AS taskId, observation_json AS payload FROM pain_late_receipts WHERE record_kind = 'disputed'
+    `).all()).toEqual([{ taskId, payload: null }]);
+    expect(protectedRows()).toEqual(original);
+    expect(bodyReads).toBe(0);
+  });
+
+  it('does not attribute the same physical call to a second task', async () => {
+    await protect('succeeded');
+    const otherPainId = 'mcp_1700000000097_ab000097';
+    const other = await persistUnboundPain(otherPainId);
+    forceTerminalForFixture(stateManager, other, 'succeeded');
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', inserted: true });
+    expect(await recoverTaskIdentityFromReceipt(event(receiptJson(otherPainId, tmpDir)))).toMatchObject({
+      status: 'rejected', reasonCode: 'late_receipt_observation_conflict',
+    });
+    expect(facts()).toHaveLength(1);
+    expect(bodyReads).toBe(0);
+  });
+
+  it('P0 T22 scope: the same native call id in TWO different Codex submission turns is not a duplicate', async () => {
+    await protect('succeeded');
+    const second = 'mcp_1700000000096_ab000096';
+    const secondTask = await persistUnboundPain(second);
+    forceTerminalForFixture(stateManager, secondTask, 'succeeded');
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({ status: 'fact_recorded', inserted: true });
+    expect(await recoverTaskIdentityFromReceipt(event(receiptJson(second, tmpDir), {
+      identity: { ...action, submissionTurnId: 'test-distinct-report-D' },
+    }))).toMatchObject({ status: 'fact_recorded', inserted: true, taskId: secondTask });
+    expect(facts()).toHaveLength(2);
+    expect(bodyReads).toBe(0);
+  });
+
+  it.each(['codex', 'openclaw', 'workbuddy'] as const)(
+    'P0 T22 scope: %s without a verified native submission scope stays blocked without evidence or a task write',
+    async (hostKind) => {
+      const taskId = await persistUnboundPain(painId, [], hostKind);
+      forceTerminalForFixture(stateManager, taskId, 'succeeded');
+      const initial = protectedRows();
+      const body = receiptJson(painId, tmpDir, {
+        sessionAssociation: { status: 'unverified', detail: hostKind === 'codex' ? 'codex_host_metadata_missing' : 'host_session_claim_empty' },
+      });
+      expect(await recoverTaskIdentityFromReceipt(event(body, {
+        hostKind, identity: { ...action, submissionTurnId: hostKind === 'codex' ? undefined : 'unproven-run-generation' },
+      }))).toMatchObject({ status: 'rejected', reasonCode: 'late_receipt_physical_scope_unavailable' });
+      expect(facts()).toEqual([]);
+      expect(protectedRows()).toEqual(initial);
+      expect(bodyReads).toBe(0);
+    },
+  );
+
+  it('validates a submit_unconfirmed against the exact original root and retains the original receipt status', async () => {
+    const taskId = await protect('failed');
+    const body = receiptJson(painId, tmpDir, { status: 'submit_unconfirmed' });
+    expect(await recoverTaskIdentityFromReceipt(event(body))).toMatchObject({ status: 'fact_recorded', taskId, inserted: true });
+    expect(facts()).toEqual([expect.objectContaining({ taskId, receiptStatus: 'submit_unconfirmed' })]);
+    expect(await recoverTaskIdentityFromReceipt(event())).toMatchObject({
+      status: 'rejected', reasonCode: 'late_receipt_observation_conflict',
+    });
+    expect(bodyReads).toBe(0);
+  });
+
+  it('does not read, insert, or restore authority when transcript consent is revoked or identity permission is absent', async () => {
+    const taskId = await protect('leased');
+    const initial = protectedRows();
+    const revoked = { isHostSourceMaterialAuthorized: () => ({ authorized: false, reason: 'consent_revoked' }) as const };
+    const results = await Promise.all([
+      recoverTaskIdentityFromReceipt(event(undefined, { sourceMaterialAuthorization: revoked })),
+      recoverTaskIdentityFromReceipt(event(undefined, { authorization: authorize(false) })),
+    ]);
+    expect(results).toEqual([
+      expect.objectContaining({ status: 'rejected', taskId, reasonCode: 'late_receipt_source_not_granted' }),
+      expect.objectContaining({ status: 'rejected', taskId, reasonCode: 'blocked_by_consent' }),
+    ]);
+    expect(facts()).toEqual([]);
+    expect(protectedRows()).toEqual(initial);
+    expect(bodyReads).toBe(0);
+  });
+
+  it('does not recover deleted tasks, foreign hosts, or conflicting receipts', async () => {
+    const taskId = await protect('succeeded');
+    const body = receiptJson(painId, tmpDir, {
+      sessionAssociation: { status: 'unverified', detail: 'host_context_conflict' },
+    });
+    const options = event();
+    expect(await recoverTaskIdentityFromReceipt(event(body))).toMatchObject({ status: 'rejected', reasonCode: 'session_association_not_recoverable' });
+    expect(await recoverTaskIdentityFromReceipt(event(undefined, { hostKind: 'workbuddy' }))).toMatchObject({
+      status: 'rejected', reasonCode: 'task_host_kind_mismatch',
+    });
+    expect(await recoverTaskIdentityFromReceipt({
+      ...options, receipt: { ...options.receipt, workspaceDir: path.join(tmpDir, 'other') },
+    })).toMatchObject({ status: 'rejected', reasonCode: 'identity_conflict' });
+    await stateManager.deleteTask(taskId);
+    expect(await recoverTaskIdentityFromReceipt(options)).toMatchObject({ status: 'rejected', reasonCode: 'task_not_found' });
+    expect(facts()).toEqual([]);
+    expect(bodyReads).toBe(0);
+  });
+
+  it.each([
+    'host_context_conflict', 'host_context_invalid',
+    'target_turn_identity_conflict', 'target_turn_identity_invalid',
+  ] as const)('11 × T22: a late receipt cannot override the persisted %s refusal', async (reasonCode) => {
+    const { taskId } = await makeBridge().submitPainSignal({
+      painId, painType: 'principle_deviation', source: 'mcp_agent_assisted', hostKind: 'codex',
+      reason: 'Fixture for a persisted original refusal.',
+      provenance: 'agent_reported_owner_approved', evidence: [], painIngress: unboundMcpIngress(),
+      admissionDisposition: {
+        schemaVersion: 1, state: 'waiting_for_receipt', reasonCode,
+        attemptCount: 1, lastCheckedAt: '2026-12-16T12:00:00Z',
+      },
+    });
+    // The historical row is held for review by this refusal, then finished;
+    // only the test marks it terminal. Later observation cannot reopen it.
+    forceTerminalForFixture(stateManager, taskId, 'failed');
+    expect((await readDiagnostic(taskId)).recovery).toMatchObject({ state: 'waiting_for_receipt', reasonCode });
+    const before = protectedRows();
+    const result = await recoverTaskIdentityFromReceipt(event());
+    // Prove the two independent controls: no body read, no write or requeue,
+    // and only then verify the adapter-visible non-resubmission outcome.
+    expect(bodyReads).toBe(0);
+    expect(facts()).toEqual([]);
+    expect(protectedRows()).toEqual(before);
+    expect(result).toMatchObject({ status: 'rejected', reasonCode: 'late_receipt_observation_conflict', taskId });
+  });
+
+  it('11 × T22: rechecks durable refusal in the write transaction after a previous no-refusal snapshot', async () => {
+    const taskId = await protect('succeeded');
+    const racing = Object.create(stateManager) as RuntimeStateManager;
+    let stoppedTask: unknown;
+    racing.getTask = async (id: string) => {
+      const snapshot = await stateManager.getTask(id);
+      if (id === taskId && snapshot && stoppedTask === undefined) {
+        const changed = {
+          ...await readDiagnostic(taskId),
+          recovery: {
+            schemaVersion: 1, state: 'waiting_for_receipt', reasonCode: 'host_context_conflict',
+            attemptCount: 1, lastCheckedAt: '2026-12-16T12:00:00Z',
+          },
+        };
+        // Deterministic interleaving on synthetic state only; old task work
+        // or production code is not executed by the fixture.
+        stateManager.connection.getDb().prepare('UPDATE tasks SET diagnostic_json = ? WHERE task_id = ?')
+          .run(JSON.stringify(changed), taskId);
+        stoppedTask = protectedRows();
+      }
+      return snapshot;
+    };
+    const result = await recoverTaskIdentityFromReceipt(event(undefined, { managerFactory: async () => racing }));
+    stateManager = new RuntimeStateManager({ workspaceDir: tmpDir, bootstrapIfMissing: false });
+    await stateManager.initialize();
+    expect(stoppedTask).toBeDefined();
+    expect(bodyReads).toBe(0);
+    expect(facts()).toEqual([]);
+    expect(protectedRows()).toEqual(stoppedTask);
+    expect(result).toMatchObject({ status: 'rejected', reasonCode: 'late_receipt_observation_conflict', taskId });
+  });
+
+  it.each([
+    'unconfirmed', 'missing', 'foreign', 'revoked', 'durably_blocked', 'denied', 'wrong_scope',
+  ] as const)('does not report original acceptance for %s', async (mode) => {
+    const taskId = await protect('succeeded');
+    const identity = { sessionId: action.sessionId, submissionTurnId: action.submissionTurnId, toolCallId: action.toolCallId };
+    if (mode === 'missing') await stateManager.deleteTask(taskId);
+    if (mode === 'foreign' || mode === 'revoked' || mode === 'durably_blocked') {
+      const row = await readDiagnostic(taskId);
+      if (mode === 'foreign') row.source = 'watcher';
+      if (mode === 'revoked') row.sourceRevocation = { reason: 'synthetic' };
+      if (mode === 'durably_blocked') row.recovery = { state: 'blocked_by_consent' };
+      stateManager.connection.getDb().prepare('UPDATE tasks SET diagnostic_json = ? WHERE task_id = ?')
+        .run(JSON.stringify(row), taskId);
+    }
+    const before = protectedRows();
+    const result = await recoverTaskIdentityFromReceipt(event(receiptJson(painId, tmpDir, {
+      ...(mode === 'unconfirmed' ? { status: 'submit_unconfirmed' } : {}),
+    }), {
+      identity, authorization: authorize(mode !== 'denied'),
+      ...(mode === 'wrong_scope' ? { hostKind: 'workbuddy' as const } : {}),
+    }));
+    expect(result.status).toBe('rejected');
+    expect(result).not.toHaveProperty('originalTaskAccepted');
+    expect(protectedRows()).toEqual(before);
+    expect(facts()).toEqual([]);
+    expect(bodyReads).toBe(0);
+  });
+
+  it('does not guess an action from the reporting turn, existing target hint or missing source authorization', async () => {
+    const taskId = await protect('succeeded');
+    const initial = protectedRows();
+    const withoutAction = { sessionId: action.sessionId, toolCallId: action.toolCallId, submissionTurnId: action.submissionTurnId };
+    const results = await Promise.all([
+      recoverTaskIdentityFromReceipt(event(undefined, { identity: withoutAction })),
+      recoverTaskIdentityFromReceipt(event(undefined, { sourceMaterialAuthorization: undefined })),
+    ]);
+    expect(results).toEqual([
+      expect.objectContaining({ status: 'rejected', taskId, reasonCode: 'task_terminal' }),
+      expect.objectContaining({ status: 'rejected', taskId, reasonCode: 'task_terminal' }),
+    ]);
+    expect(facts()).toEqual([]);
+    expect(protectedRows()).toEqual(initial);
+    expect(bodyReads).toBe(0);
   });
 });

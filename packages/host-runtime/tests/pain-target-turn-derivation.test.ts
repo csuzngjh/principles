@@ -1,38 +1,19 @@
-/**
- * Production incident 2026-12-15 — waiting_for_receipt exit via exact
- * host-native target-turn derivation.
- *
- * The wedged production task had this exact shape: the receipt fallback could
- * not join a same-run target identity (the embedded runtime never registered
- * the correlation), so recovery.state stayed `waiting_for_receipt` while a
- * later evidence-recovery pass wrote the session binding and then early-
- * returned "nothing changed" on every subsequent pass. The exact join exists
- * in two first-party stores:
- *   - tool_calls.turn_id  == the submission RUN id;
- *   - transcript message.idempotencyKey == '<runId>:user' (host admission key).
- * These tests prove:
- *   1. a wedged task is re-derived to ready_for_diagnosis with
- *      verifiedHostSession.targetTurnId = user-turn-row:<rowid>, evidence
- *      backfilled in the same write, and the runId is never written into the
- *      targetTurnId field;
- *   2. the nothingChanged early return cannot skip a still-waiting task
- *      (the exact production trap: binding already written, evidence full);
- *   3. ambiguous/zero matches NEVER bind — the task stays waiting and the
- *      miss is persisted structurally (no silent middle state);
- *   4. a completed derivation is idempotent on rerun.
+/** OpenClaw's ordinary evidence-recovery entry must never promote a
+ * submission's native run/admission key to the independent action at issue.
+ * Exact receipt/target recovery belongs to the canonical Core lane.
  */
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runPainEvidenceRecovery } from '../src/conversation-ingestion/pain-evidence-recovery-runner.js';
+import { runPainEvidenceRecovery, writeRecoveryAttempt } from '../src/conversation-ingestion/pain-evidence-recovery-runner.js';
 import { findOpenclawTranscriptUserTurnByIdempotencyKey } from '../src/conversation-ingestion/openclaw-transcript-reader.js';
 import { createRuntimeStateHandle } from '@principles/core/runtime';
 
 const RUN_ID = 'run-abc-123';
 const SESSION = 'sess-wedged';
-const OWNER_TEXT = '为什么你没有使用项目要求的PR的模板，自己随意写了一套';
+const OWNER_TEXT = 'Please use the project template for the next pull request.';
 
 function makeTempDir(): string {
   return mkdtempSync(join(tmpdir(), 'pd-target-derivation-'));
@@ -96,14 +77,21 @@ function seedTrajectory(workspaceDir: string, userTurnTexts: readonly (string | 
 
 /** The production wedged shape: session binding ALREADY written by a prior
  * recovery pass, evidence rows present, recovery still waiting_for_receipt. */
-async function seedWedgedTask(workspaceDir: string): Promise<void> {
+async function seedWedgedTask(workspaceDir: string, options: { state?: string; reasonCode?: string; independentOwner?: boolean } = {}): Promise<void> {
   const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
   try {
     await handle.stateManager.createTask({
       taskId: 'diagnosis_pain-wedged', taskKind: 'diagnostician', inputRef: 'pain-wedged',
-      status: 'pending', attemptCount: 0, maxAttempts: 3,
+      status: options.state === 'ready_for_diagnosis' ? 'succeeded'
+        : options.state === 'ambiguous_receipt' ? 'needs_human_review' : 'pending',
+      attemptCount: 0, maxAttempts: 3,
       diagnosticJson: JSON.stringify({
         sourcePainId: 'pain-wedged',
+        ...(options.independentOwner ? {
+          workspaceDir, source: 'mcp_agent_assisted',
+          anchor: { type: 'owner_expectation', ref: 'Use the agreed project template.' },
+          reasonSummary: 'Use the agreed project template.',
+        } : {}),
         provenance: 'host_context_bound',
         evidence: [],
         sessionIdHint: SESSION,
@@ -117,8 +105,8 @@ async function seedWedgedTask(workspaceDir: string): Promise<void> {
         },
         recovery: {
           schemaVersion: 1,
-          state: 'waiting_for_receipt',
-          reasonCode: 'target_turn_identity_unavailable',
+          state: options.state ?? 'waiting_for_receipt',
+          reasonCode: options.reasonCode ?? 'target_turn_identity_unavailable',
           attemptCount: 1,
           lastCheckedAt: '2026-12-15T05:27:12.773Z',
         },
@@ -129,11 +117,10 @@ async function seedWedgedTask(workspaceDir: string): Promise<void> {
   }
 }
 
-async function readTaskPayload(workspaceDir: string): Promise<Record<string, unknown>> {
+async function readTask(workspaceDir: string) {
   const handle = await createRuntimeStateHandle({ workspaceDir, readonly: true });
   try {
-    const task = await handle.stateManager.getTask('diagnosis_pain-wedged');
-    return JSON.parse(task?.diagnosticJson ?? '{}') as Record<string, unknown>;
+    return await handle.stateManager.getTask('diagnosis_pain-wedged');
   } finally {
     await handle.close();
   }
@@ -177,129 +164,53 @@ describe('transcript admission-key lookup — long-session window (P1-A review f
   });
 });
 
-describe('waiting_for_receipt exit — exact host-native target-turn derivation', () => {
-  it('derives user-turn-row target from the transcript admission key even when binding+evidence are already complete (the production trap)', async () => {
+describe('ordinary OpenClaw recovery delegates exact target evidence', () => {
+  it.each([
+    { name: 'unique admission text shows who submitted, not the action at issue', rows: [OWNER_TEXT] },
+    { name: 'repeated transcript text', rows: [OWNER_TEXT, OWNER_TEXT] },
+    { name: 'same text/time without a native admission key', rows: [OWNER_TEXT], withAdmissionKey: false },
+    { name: 'already resolved recovery', rows: [null], state: 'ready_for_diagnosis', reasonCode: 'target_evidence_backfilled' },
+    { name: 'durable identity disagreement', rows: [null], state: 'ambiguous_receipt', reasonCode: 'target_turn_identity_conflict' },
+    { name: 'independent Owner statement', rows: [null], independentOwner: true },
+  ])('does not rewrite $name (preview, execute, retry)', async (fixture) => {
     const dir = makeTempDir();
     const workspaceDir = makeWorkspace();
     try {
-      const [rowId] = seedTrajectory(workspaceDir, [OWNER_TEXT]);
-      await seedWedgedTask(workspaceDir);
+      seedTrajectory(workspaceDir, fixture.rows);
+      await seedWedgedTask(workspaceDir, fixture);
       const transcriptDb = join(dir, 'transcript.db');
-      createTranscriptDb(transcriptDb);
-
-      const outcome = await runPainEvidenceRecovery({
-        workspaceDir, painId: 'pain-wedged', mode: 'execute',
-        nowIso: '2026-12-15T06:00:00Z', openclawAgentDbs: [transcriptDb],
-      });
-      expect(outcome.status).toBe('recovered');
-
-      const payload = await readTaskPayload(workspaceDir);
-      const ingress = payload.painIngress as Record<string, unknown>;
-      const verified = ingress.verifiedHostSession as Record<string, unknown>;
-      expect(verified.targetTurnId).toBe(`user-turn-row:${rowId}`);
-      // the runId must NEVER be written as a turn identity
-      expect(payload.targetTurnId).toBeUndefined();
-      expect(verified.targetTurnId).not.toBe(RUN_ID);
-      const recovery = payload.recovery as Record<string, unknown>;
-      expect(recovery.state).toBe('ready_for_diagnosis');
-      expect(recovery.reasonCode).toBe('target_turn_recovered_from_host_transcript');
-      expect(recovery.attemptCount).toBe(2);
-      const evidence = payload.evidence as { sourceRef: string; note: string }[];
-      expect(evidence).toHaveLength(1);
-      expect(evidence[0]?.note).toBe(OWNER_TEXT);
-      expect(evidence[0]?.sourceRef).toContain(`user-turn-row:${rowId}`);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-      rmSync(workspaceDir, { recursive: true, force: true });
-    }
-  });
-
-  it('never binds an ambiguous repeated text — stays waiting with a structural unresolved record', async () => {
-    const dir = makeTempDir();
-    const workspaceDir = makeWorkspace();
-    try {
-      // The owner sent the same text twice — a text match is genuinely ambiguous.
-      seedTrajectory(workspaceDir, [OWNER_TEXT, OWNER_TEXT]);
-      await seedWedgedTask(workspaceDir);
-      const transcriptDb = join(dir, 'transcript.db');
-      createTranscriptDb(transcriptDb);
-
-      const outcome = await runPainEvidenceRecovery({
-        workspaceDir, painId: 'pain-wedged', mode: 'execute',
-        nowIso: '2026-12-15T06:00:00Z', openclawAgentDbs: [transcriptDb],
-      });
-      expect(outcome.status).toBe('recovered');
-
-      const payload = await readTaskPayload(workspaceDir);
-      const recovery = payload.recovery as Record<string, unknown>;
-      expect(recovery.state).toBe('waiting_for_receipt');
-      const ingress = payload.painIngress as Record<string, unknown>;
-      const verified = ingress.verifiedHostSession as Record<string, unknown>;
-      expect(verified.targetTurnId).toBeUndefined();
-      const evRecovery = payload.evidenceRecovery as Record<string, unknown>;
-      const derivation = evRecovery.targetTurnDerivation as Record<string, unknown>;
-      expect(derivation.status).toBe('unresolved');
-      expect(derivation.reason).toBe('admitted_turn_text_not_unique');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-      rmSync(workspaceDir, { recursive: true, force: true });
-    }
-  });
-
-  it('never binds when the host admission key is absent — unresolved miss is structural', async () => {
-    const dir = makeTempDir();
-    const workspaceDir = makeWorkspace();
-    try {
-      seedTrajectory(workspaceDir, [OWNER_TEXT]);
-      await seedWedgedTask(workspaceDir);
-      const transcriptDb = join(dir, 'transcript.db');
-      createTranscriptDb(transcriptDb, { withAdmissionKey: false });
-
-      await runPainEvidenceRecovery({
-        workspaceDir, painId: 'pain-wedged', mode: 'execute',
-        nowIso: '2026-12-15T06:00:00Z', openclawAgentDbs: [transcriptDb],
-      });
-
-      const payload = await readTaskPayload(workspaceDir);
-      const recovery = payload.recovery as Record<string, unknown>;
-      expect(recovery.state).toBe('waiting_for_receipt');
-      const evRecovery = payload.evidenceRecovery as Record<string, unknown>;
-      const derivation = evRecovery.targetTurnDerivation as Record<string, unknown>;
-      expect(derivation.status).toBe('unresolved');
-      expect(derivation.reason).toBe('host_admission_turn_not_found');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-      rmSync(workspaceDir, { recursive: true, force: true });
-    }
-  });
-
-  it('is idempotent: a rerun after successful derivation changes nothing and never reopens', async () => {
-    const dir = makeTempDir();
-    const workspaceDir = makeWorkspace();
-    try {
-      seedTrajectory(workspaceDir, [OWNER_TEXT]);
-      await seedWedgedTask(workspaceDir);
-      const transcriptDb = join(dir, 'transcript.db');
-      createTranscriptDb(transcriptDb);
-
-      const first = await runPainEvidenceRecovery({
-        workspaceDir, painId: 'pain-wedged', mode: 'execute',
-        nowIso: '2026-12-15T06:00:00Z', openclawAgentDbs: [transcriptDb],
-      });
-      expect(first.status).toBe('recovered');
-
-      const second = await runPainEvidenceRecovery({
-        workspaceDir, painId: 'pain-wedged', mode: 'execute',
-        nowIso: '2026-12-15T07:00:00Z', openclawAgentDbs: [transcriptDb],
-      });
-      expect(second.status).toBe('recovered');
-      if (second.status !== 'recovered') return;
-      expect(second.alreadyRecovered).toBe(true);
-      expect(second.reopened).toBe(false);
-
-      const payload = await readTaskPayload(workspaceDir);
-      const recovery = payload.recovery as Record<string, unknown>;
-      expect(recovery.state).toBe('ready_for_diagnosis');
+      createTranscriptDb(transcriptDb, { withAdmissionKey: fixture.withAdmissionKey });
+      if (fixture.state) {
+        writeRecoveryAttempt(workspaceDir, 'pain-wedged', {
+          attempts: 2, terminalReason: null, lastAttemptAt: '2026-12-15T05:30:00Z', reopenPending: true,
+        });
+      }
+      const before = await readTask(workspaceDir);
+      const readAttemptBytes = () => !fixture.state ? null
+        : readFileSync(join(workspaceDir, '.state', 'pain-evidence-recovery-attempts.json'), 'utf8');
+      const beforeAttemptBytes = readAttemptBytes();
+      const snapshot = () => {
+        const db = new Database(join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+        try {
+          return {
+            users: db.prepare('SELECT * FROM user_turns ORDER BY id').all(),
+            assistants: db.prepare('SELECT * FROM assistant_turns ORDER BY id').all(),
+          };
+        } finally {
+          db.close();
+        }
+      };
+      const originalRows = snapshot();
+      for (const mode of ['preview', 'execute', 'execute'] as const) {
+        const outcome = await runPainEvidenceRecovery({
+          workspaceDir, painId: 'pain-wedged', mode,
+          nowIso: '2026-12-15T06:00:00Z', openclawAgentDbs: [transcriptDb],
+        });
+        expect(outcome).toMatchObject({ status: 'refused', reason: 'exact_target_recovery_only' });
+        expect(await readTask(workspaceDir)).toEqual(before);
+        expect(readAttemptBytes()).toBe(beforeAttemptBytes);
+        expect(snapshot()).toEqual(originalRows);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(workspaceDir, { recursive: true, force: true });

@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { SqliteConnection } from '@principles/core/runtime';
+import { SqliteConnection, recoverTaskIdentityFromReceipt, validatePainSubmitReceipt } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { buildRuntimeInitOutput, handleRuntimeInit, type RuntimeInitOutput } from '../../src/commands/runtime-init.js';
 
@@ -148,4 +148,68 @@ describe('pd runtime init schema-004 data-preserving rebuild', () => {
       fs.rmSync(workspace, { recursive: true, force: true });
     }
   });
+  it('preserves a late receipt observation and the original root when the explicit rebuild copies state', async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-t22-rebuild-'));
+    try {
+      const painId = 'mcp_1700000000094_ab000094';
+      const taskId = 'diagnosis_' + painId;
+      const diagnostic = JSON.stringify({
+        source: 'mcp_agent_assisted', sourcePainId: painId, workspaceDir, hostKind: 'codex',
+        sessionIdHint: null, evidence: [],
+        painIngress: {
+          version: 'v1', origin: { kind: 'owner_manual', channel: 'mcp_agent_assisted' },
+          correlation: { status: 'unbound', reason: 'missing_host_session' },
+          evidenceClass: { status: 'unavailable', reason: 'not_applicable_unbound' },
+        },
+      });
+      const connection = new SqliteConnection(workspaceDir);
+      try {
+        connection.getDb().prepare(`
+          INSERT INTO tasks (task_id, task_kind, status, input_ref, diagnostic_json, created_at, updated_at)
+          VALUES (?, 'diagnostician', 'succeeded', ?, ?, ?, ?)
+        `).run(taskId, painId, diagnostic, new Date().toISOString(), new Date().toISOString());
+      } finally {
+        connection.close();
+      }
+      const receipt = validatePainSubmitReceipt({
+        schemaVersion: 'pd.pain-submit-receipt.v1', capability: 'pd_submit_pain', status: 'submitted',
+        painId, taskId, workspaceDir,
+        sessionAssociation: { status: 'unverified', detail: 'codex_host_metadata_missing' },
+      }, { workspaceDir });
+      if (!receipt.ok) throw new Error(receipt.reasonCode);
+      const replay = () => recoverTaskIdentityFromReceipt({
+        workspaceDir, hostKind: 'codex', receipt: receipt.receipt,
+        identity: { sessionId: 'synthetic-session', submissionTurnId: 'synthetic-report-turn', toolCallId: 'synthetic-call', targetTurnId: 'synthetic-target' },
+        authorization: { minimalMetadataGranted: true },
+        sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: true }) },
+      });
+      expect(await replay()).toMatchObject({ status: 'fact_recorded', inserted: true });
+      const sqlitePath = resolveStateDbPath(workspaceDir);
+      const syntheticLegacy = new Database(sqlitePath);
+      let previousObservation: unknown;
+      try {
+        previousObservation = syntheticLegacy.prepare('SELECT * FROM pain_late_receipts WHERE task_id = ?').get(taskId);
+        syntheticLegacy.prepare('DROP TABLE mode_declarations').run();
+      } finally {
+        syntheticLegacy.close();
+      }
+
+      const outcome = await runRuntimeInitProductionEntry(workspaceDir);
+      expect(outcome.ok).toBe(true);
+      expect(outcome.rebuild?.copiedRows).toBeGreaterThanOrEqual(2);
+      const rebuilt = new Database(sqlitePath, { readonly: true, fileMustExist: true });
+      try {
+        expect(rebuilt.prepare('SELECT status, diagnostic_json FROM tasks WHERE task_id = ?').get(taskId))
+          .toEqual({ status: 'succeeded', diagnostic_json: diagnostic });
+        expect(rebuilt.prepare('SELECT * FROM pain_late_receipts WHERE task_id = ?').get(taskId)).toEqual(previousObservation);
+        expect(rebuilt.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      } finally {
+        rebuilt.close();
+      }
+      expect(await replay()).toMatchObject({ status: 'fact_recorded', inserted: false });
+    } finally {
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
 });

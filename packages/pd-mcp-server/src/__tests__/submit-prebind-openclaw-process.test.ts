@@ -136,7 +136,7 @@ describe('B2/T1 process acceptance — OpenClaw prebind through the real dist se
       const diagnostic = JSON.parse(task.diagnosticJson ?? '{}') as Record<string, unknown>;
       expect(diagnostic.sessionIdHint).toBe('oc-process-session-0001');
       const painIngress = diagnostic.painIngress as Record<string, unknown>;
-      expect(painIngress.verifiedHostSession).toEqual({ status: 'verified', sessionId: 'oc-process-session-0001' });
+      expect(painIngress.verifiedHostSession).toEqual({ status: 'verified', sessionId: 'oc-process-session-0001', toolCallId: 'call_probe_0001' });
     } finally {
       await manager.close();
     }

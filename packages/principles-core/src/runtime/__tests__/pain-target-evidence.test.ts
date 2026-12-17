@@ -65,7 +65,7 @@ async function submitTargetingTurn10(painId: string, anchorType: 'agent_instruct
       hostKind,
       verifyHostSession: () => ({
         status: 'verified',
-        sessionId: 'rollout-target',
+        sessionId: 'rollout-target', toolCallId: 'physical-call',
         // submissionTurnId intentionally absent — only the explicit target
         // matters here; the tool call itself lived at turn 12.
         targetTurnId: 'turn-10',
@@ -353,7 +353,7 @@ describe('P1-3 — the worker reconcile is the only exit from waiting', () => {
   });
 });
 
-describe('T6 — the assembler reads EXACTLY the named target turn (never 11/12)', () => {
+describe('T6 — the assembler consumes the sealed named turn (never 11/12)', () => {
   /** A reader over a store that holds turns 10, 11 and 12 of the session. */
   function makeReader(withById: boolean): TrajectoryTurnReader {
     const turn = (id: number, text: string): TrajectoryUserTurn => ({
@@ -383,21 +383,45 @@ describe('T6 — the assembler reads EXACTLY the named target turn (never 11/12)
     return reader;
   }
 
-  async function assembleWith(reader: TrajectoryTurnReader, targetTurnId?: string) {
-    // Seed a diagnostician task whose diagnostic_json mirrors the recovered
-    // shape (bound session + named target).
-    const taskId = `diagnosis_asm_${Math.random().toString(36).slice(2, 8)}`;
-    await stateManager.createTask({
+  async function assembleWith(reader: TrajectoryTurnReader, targetTurnId?: string, source = 'mcp_agent_assisted', legacy = false) {
+    const painId = 'mcp_1700000000041_ac000041';
+    const taskId = createDiagnosticianTaskId(painId);
+    if (source === 'mcp_agent_assisted' && !legacy && targetTurnId) {
+      const receipt = await submitPainCapability({
+        workspaceDir: tmpDir, stateDir: path.join(tmpDir, '.state'), painId, taskId, hostKind: 'codex',
+        verifyHostSession: () => ({
+          status: 'verified', sessionId: 'rollout-target', submissionTurnId: 'turn-12', toolCallId: 'call', targetTurnId,
+        }),
+      }, {
+        reason: 'Observed behavior inconsistent with the written instruction.', anchorType: 'agent_instruction',
+        anchorRef: 'AGENTS.md#safety', painType: 'user_frustration',
+      });
+      expect(receipt.status).toBe('submitted');
+      // The trusted worker supplies the snapshot before context assembly.
+      // A reader without exact support cannot be used to infer the target.
+      await reconcileWaitingTargetEvidenceTasks({
+        stateManager, nowIso: new Date().toISOString(), hostKind: 'codex',
+        sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
+        readTargetTurnEvidence: (sessionId, turnId) => {
+          if (!reader.listTurnTextsForHostTurnId) return { status: 'read_failed', reason: 'exact_read_unavailable' };
+          const user = reader.listTurnTextsForHostTurnId(sessionId, turnId, 'codex').userTurns[0];
+          return user === undefined ? { status: 'not_found' } : {
+            status: 'available',
+            entries: [{ sourceRef: `governance_observation:codex|${sessionId}|${turnId}|user`, note: user.rawExcerpt }],
+          };
+        },
+      });
+    } else await stateManager.createTask({
       taskId,
       taskKind: 'diagnostician',
-      inputRef: 'pain_asm',
+      inputRef: painId,
       status: 'pending',
       attemptCount: 0,
       maxAttempts: 3,
       diagnosticJson: JSON.stringify({
-        sourcePainId: 'pain_asm',
+        sourcePainId: painId,
         reasonSummary: 'assembler fixture',
-        source: 'mcp_agent_assisted',
+        source,
         provenance: 'host_context_bound',
         sessionIdHint: 'rollout-target',
         hostKind: 'codex',
@@ -412,7 +436,7 @@ describe('T6 — the assembler reads EXACTLY the named target turn (never 11/12)
         new SqliteTaskStore(connection),
         new SqliteHistoryQuery(connection),
         new SqliteRunStore(connection),
-        { trajectoryTurnReader: reader },
+        { trajectoryTurnReader: reader, sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT },
       );
       return await assembler.assemble(taskId);
     } finally {
@@ -428,8 +452,32 @@ describe('T6 — the assembler reads EXACTLY the named target turn (never 11/12)
     expect(texts).not.toContain('must never substitute the target');
   });
 
-  it('without a named target the session-level policy is unchanged (all turns visible)', async () => {
-    const payload = await assembleWith(makeReader(true), undefined);
+  it('P0-hold: a pre-contract MCP row cannot use its old submission turn as a verified target', async () => {
+    const reader = makeReader(true);
+    let reads = 0;
+    const payload = await assembleWith({
+      ...reader,
+      listTurnTextsForHostTurnId: (...args) => {
+        ++reads;
+        return reader.listTurnTextsForHostTurnId!(...args);
+      },
+    }, 'turn-12', 'mcp_agent_assisted', true);
+    expect(reads).toBe(0);
+    expect(payload.conversationWindow).toEqual([]);
+  });
+
+  it('P0 T21: an MCP statement without a proven action never borrows a session window', async () => {
+    const reader = makeReader(true);
+    let reads = 0;
+    const payload = await assembleWith({
+      ...reader, listUserTurnsForSession: (...args) => { ++reads; return reader.listUserTurnsForSession(...args); },
+    }, undefined);
+    expect(reads).toBe(0);
+    expect(payload.conversationWindow).toEqual([]);
+  });
+
+  it('for non-MCP sources the session-level policy is unchanged (all turns visible)', async () => {
+    const payload = await assembleWith(makeReader(true), undefined, 'automatic_hook');
     const texts = payload.conversationWindow.map((entry) => entry.text).join('\n');
     expect(texts).toContain('review checklist');
     expect(texts).toContain('filler between the turns');
@@ -450,7 +498,7 @@ describe('T6 — the assembler reads EXACTLY the named target turn (never 11/12)
 
 // ── r2b (devin review round): explicit-target hint, waiting fairness, manual-run guard ──
 
-describe('r2b (0001) — the receipt recovery honors the EXPLICIT target the unbound submission named', () => {
+describe('r2b (0001) — the receipt confirms the exact target the unbound submission named', () => {
   it('an unbound submission naming turn 10 recovers with turn 10 as target — never the submission turn 12', async () => {
     const painId = 'mcp_1700000000061_9f000061';
     const receipt = await submitPainCapability(
@@ -494,7 +542,7 @@ describe('r2b (0001) — the receipt recovery honors the EXPLICIT target the unb
     if (!validated.ok) throw new Error('fixture receipt invalid');
     const outcome = await recoverTaskIdentityFromReceipt({
       workspaceDir: tmpDir, hostKind: 'codex', receipt: validated.receipt,
-      identity: { sessionId: 'rollout-hint', submissionTurnId: 'turn-12', toolCallId: 'call-hint-1' },
+      identity: { sessionId: 'rollout-hint', submissionTurnId: 'turn-12', targetTurnId: 'turn-10', toolCallId: 'call-hint-1' },
       authorization: { minimalMetadataGranted: true },
     });
     expect(outcome.status).toBe('recovered');
@@ -567,7 +615,7 @@ describe('r2b (0002) — the waiting reconcile rotates; the oldest five cannot s
           painId,
           taskId: createDiagnosticianTaskId(painId),
           hostKind: 'codex',
-          verifyHostSession: () => ({ status: 'verified', sessionId: `rollout-fair-${index}`, targetTurnId: `turn-0${index}` }),
+          verifyHostSession: () => ({ status: 'verified', sessionId: `rollout-fair-${index}`, toolCallId: 'physical-call', targetTurnId: `turn-0${index}` }),
         },
         {
           reason: 'Anchor: agent instruction. Observed: behavior. Deviation: mismatch.',
@@ -580,7 +628,7 @@ describe('r2b (0002) — the waiting reconcile rotates; the oldest five cannot s
     }
     const probe = (_sessionId: string, turnId: string): TargetTurnEvidenceRead =>
       turnId === 'turn-06'
-        ? { status: 'available', entries: [{ sourceRef: 'governance_observation:codex|x|turn-06|user_turn', note: 'turn six body' }] }
+        ? { status: 'available', entries: [{ sourceRef: 'governance_observation:codex|rollout-fair-6|turn-06|user_turn', note: 'turn six body' }] }
         : { status: 'not_found' };
 
     // Default limit 5: the first pass sees the five OLDEST (no text).
@@ -611,7 +659,7 @@ describe('r2b (0002) — the waiting reconcile rotates; the oldest five cannot s
           painId,
           taskId: createDiagnosticianTaskId(painId),
           hostKind: 'codex',
-          verifyHostSession: () => ({ status: 'verified', sessionId: `rollout-wrap-${index}`, targetTurnId: `turn-w0${index}` }),
+          verifyHostSession: () => ({ status: 'verified', sessionId: `rollout-wrap-${index}`, toolCallId: 'physical-call', targetTurnId: `turn-w0${index}` }),
         },
         {
           reason: 'Anchor: agent instruction. Observed: behavior. Deviation: mismatch.',
@@ -756,8 +804,8 @@ describe('r2b (0003) — the split pipeline (manual pd diagnose run) refuses wai
 
 describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto the SAME task', () => {
   const TURN10_ENTRIES = [
-    { sourceRef: 'governance_observation:codex|rollout-1273|turn-10|user_turn', note: 'turn ten user body' },
-    { sourceRef: 'governance_observation:codex|rollout-1273|turn-10|assistant_turn', note: 'turn ten assistant body' },
+    { sourceRef: 'governance_observation:codex|rollout-target|turn-10|user_turn', note: 'turn ten user body' },
+    { sourceRef: 'governance_observation:codex|rollout-target|turn-10|assistant_turn', note: 'turn ten assistant body' },
   ];
 
   it('the reader receives the EXACT (session, target turn) — turn 12\'s submission reads turn 10 only', async () => {
@@ -958,21 +1006,26 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
     expect(JSON.parse(task?.diagnosticJson ?? '{}')).toEqual(before);
   });
 
-  it('a waiting task that already carries evidence flips without touching the existing array', async () => {
+  it.each([
+    [{ sourceRef: 'codex:correction', note: 'owner correction' }],
+    [
+      { sourceRef: 'owner_reported:first', note: 'First written note', capturedAt: '2026-12-15T12:00:00Z' },
+      { sourceRef: 'owner_reported:second', note: 'Second written note', capturedAt: '2026-12-14T12:00:00Z' },
+    ],
+  ].map((evidence) => ({ evidence })))('worker keeps independent history while sealing the exact target: $evidence', async ({ evidence: existing }) => {
     const painId = 'mcp_1700000001273_a0000010';
     const taskId = createDiagnosticianTaskId(painId);
     await submitTargetingTurn10(painId);
     // Another path (e.g. PRI-1283's sweep shape) already wrote one entry
     // with a matching evidenceClass.
     const diagnostic = await readDiagnostic(taskId);
-    const existing = [{ sourceRef: 'codex:correction', note: 'owner correction' }];
     await stateManager.updateTaskIfDiagnosticJsonUnchanged(
       taskId,
       JSON.stringify(diagnostic),
       { diagnosticJson: JSON.stringify({
         ...diagnostic,
         evidence: existing,
-        painIngress: { ...(diagnostic.painIngress as Record<string, unknown>), evidenceClass: { status: 'available', entryCount: 1 } },
+        painIngress: { ...(diagnostic.painIngress as Record<string, unknown>), evidenceClass: { status: 'available', entryCount: existing.length } },
       }) },
     );
     const report = await reconcileWaitingTargetEvidenceTasks({
@@ -982,18 +1035,29 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
       nowIso: new Date().toISOString(),
     });
     expect(report.flipped).toBe(1);
-    expect(report.backfilled).toBe(0);
+    expect(report.backfilled).toBe(1);
     const after = await readDiagnostic(taskId);
-    expect(after.evidence).toEqual(existing);
-    expect(((after.painIngress as Record<string, unknown>).evidenceClass as Record<string, unknown>).entryCount).toBe(1);
+    expect(after.evidence).toEqual([...existing, ...TURN10_ENTRIES]);
+    expect(((after.painIngress as Record<string, unknown>).evidenceClass as Record<string, unknown>).entryCount).toBe(existing.length + TURN10_ENTRIES.length);
+    const stored = await stateManager.getTask(taskId);
+    const second = await reconcileWaitingTargetEvidenceTasks({
+      stateManager, readTargetTurnEvidence: () => { throw new Error('sealed replay must not read again'); },
+      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
+      nowIso: new Date().toISOString(),
+    });
+    expect(second.flipped).toBe(0);
+    expect(await stateManager.getTask(taskId)).toEqual(stored);
   });
 
-  it('malformed persisted evidence is not admissible and is replaced only by validated target entries', async () => {
+  it('malformed persisted evidence is retained without upgrading the waiting task', async () => {
     const painId = 'mcp_1700000001296_lg000302';
     await submitTargetingTurn10(painId);
     const taskId = createDiagnosticianTaskId(painId);
     const before = await readDiagnostic(taskId);
-    const malformed = { ...before, evidence: [{ sourceRef: '', note: 'malformed persisted evidence' }] };
+    const malformed = { ...before, evidence: [
+      { sourceRef: 'owner_reported:fixture', note: 'Keep this note', capturedAt: '2026-12-15T12:00:00Z' },
+      { sourceRef: '', note: 'malformed persisted evidence' },
+    ] };
     const seeded = await stateManager.updateTaskIfDiagnosticJsonUnchanged(
       taskId,
       JSON.stringify(before),
@@ -1002,18 +1066,28 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
     expect(seeded).not.toBeNull();
     expect(await pickDiagnosticianCandidate(stateManager, 5, new Date().toISOString())).toBeNull();
 
-    const repaired = await reconcileWaitingTargetEvidenceTasks({
+    const snapshot = await stateManager.getTask(taskId);
+    let reads = 0;
+    const reconcile = (sourceMaterialAuthorization: SourceMaterialAuthorizationPort) => reconcileWaitingTargetEvidenceTasks({
       stateManager,
-      readTargetTurnEvidence: () => ({ status: 'available', entries: TURN10_ENTRIES }),
-      sourceMaterialAuthorization: AUTHORIZED_SOURCE_MATERIAL_PORT,
+      readTargetTurnEvidence: () => { reads++; return { status: 'available', entries: TURN10_ENTRIES }; },
+      sourceMaterialAuthorization,
       nowIso: new Date().toISOString(),
     });
-    expect(repaired).toMatchObject({ checked: 1, flipped: 1, backfilled: 1, blocked: 0 });
-    const repairedDiagnostic = await readDiagnostic(taskId);
-    expect(repairedDiagnostic.evidence).toEqual(TURN10_ENTRIES);
-    expect((repairedDiagnostic.painIngress as Record<string, unknown>).evidenceClass)
-      .toEqual({ status: 'available', entryCount: TURN10_ENTRIES.length });
-    expect(repairedDiagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis' });
+    const retained = await reconcile(AUTHORIZED_SOURCE_MATERIAL_PORT);
+    expect(retained).toMatchObject({
+      checked: 1, flipped: 0, backfilled: 0, blocked: 0, stillWaiting: 1,
+      errors: [`target_evidence_existing_invalid:taskId=${taskId}`],
+    });
+    expect(reads).toBe(0);
+    expect(await stateManager.getTask(taskId)).toEqual(snapshot);
+    expect(await pickDiagnosticianCandidate(stateManager, 5, new Date().toISOString())).toBeNull();
+    const blocked = await reconcile({ isHostSourceMaterialAuthorized: () => ({ authorized: false, reason: 'consent_revoked' }) });
+    expect(blocked).toMatchObject({ checked: 1, flipped: 0, blocked: 1 });
+    expect(reads).toBe(0);
+    const blockedDiagnostic = await readDiagnostic(taskId);
+    expect(blockedDiagnostic.evidence).toEqual(malformed.evidence);
+    expect(blockedDiagnostic.recovery).toMatchObject({ state: 'blocked_by_source_material_consent' });
   });
 
   it("a host-scoped worker reconcile never reclassifies another host's waiting task", async () => {
@@ -1104,12 +1178,13 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
       const painId = 'mcp_1700000001273_a0000013';
       const taskId = createDiagnosticianTaskId(painId);
       await submitTargetingTurn10(painId);
+      let read = false;
       const report = await reconcileWaitingTargetEvidenceTasks({
         stateManager,
         // The reader saw a GRANTED ledger (the revocation lands after this read)…
-        readTargetTurnEvidence: () => ({ status: 'available', entries: TURN10_ENTRIES }),
+        readTargetTurnEvidence: () => { read = true; return { status: 'available', entries: TURN10_ENTRIES }; },
         // …and the pre-write check sees the revocation.
-        sourceMaterialAuthorization: portReturning({ authorized: false, reason: 'consent_revoked' }),
+        sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => read ? { authorized: false, reason: 'consent_revoked' } : { authorized: true } },
         nowIso: new Date().toISOString(),
       });
       expect(report).toMatchObject({ checked: 1, flipped: 0, backfilled: 0, blocked: 1 });
@@ -1161,7 +1236,7 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
       expect((await readDiagnostic(taskId)).evidence).toEqual(TURN10_ENTRIES);
     });
 
-    it('the final authorization read is immediately before the evidence CAS: read → authorize → write', async () => {
+    it('the final authorization read is immediately before the evidence CAS: authorize → read → authorize → write', async () => {
       const painId = 'mcp_1700000001296_a0001297';
       await submitTargetingTurn10(painId);
       const events: string[] = [];
@@ -1187,7 +1262,7 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
         nowIso: new Date().toISOString(),
       });
       expect(report).toMatchObject({ flipped: 1, backfilled: 1 });
-      expect(events).toEqual(['read', 'authorize', 'cas']);
+      expect(events).toEqual(['authorize', 'read', 'authorize', 'cas']);
     });
 
     it('invalid entries are rejected before the final authorization read and never reach a write', async () => {
@@ -1208,7 +1283,7 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
       });
       expect(report.flipped + report.backfilled + report.blocked).toBe(0);
       expect(report.errors.some((line) => line.includes('target_evidence_read_invalid_entries') && line.includes(taskId))).toBe(true);
-      expect(authorizationCalls).toBe(0);
+      expect(authorizationCalls).toBe(1); // pre-read only; no final write authorization
       expect((await readDiagnostic(taskId)).evidence).toEqual([]);
     });
 
@@ -1224,13 +1299,13 @@ describe('PRI-1273 (A2) — the reconcile backfills the arrived evidence onto th
         sourceMaterialAuthorization: {
           isHostSourceMaterialAuthorized: (): SourceAuthorizationState => {
             calls += 1;
-            return calls === 1 ? { authorized: true } : { authorized: false, reason: 'consent_revoked' };
+            return calls <= 2 ? { authorized: true } : { authorized: false, reason: 'consent_revoked' };
           },
         },
         nowIso: new Date().toISOString(),
       });
       expect(report).toMatchObject({ checked: 2, flipped: 1, backfilled: 1, blocked: 1 });
-      expect(calls).toBe(2);
+      expect(calls).toBe(3); // first read + CAS, denied second read
       // Exactly one task carries the target evidence; the other carries none.
       const states = await Promise.all([first, second].map(async (painId) => {
         const diagnostic = await readDiagnostic(createDiagnosticianTaskId(painId));

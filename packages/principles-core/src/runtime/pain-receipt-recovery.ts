@@ -10,7 +10,9 @@
  * This module validates that receipt strictly and restores the submission
  * identity on the SAME original task via the existing expected-value CAS
  * (`updateTaskIfDiagnosticJsonUnchanged` with full status/lease
- * preconditions) — never a second Pain/Task, queue, lease or evidence store.
+ * preconditions) — never a second Pain/Task, queue or lease. A later
+ * independently witnessed completion can only append an observation; it
+ * does not change the original task, lease, evidence or diagnosis.
  *
  * Match rules (SPEC TD §1.3.3): exact workspace + hostKind + tool name
  * (caller-enforced) + receipt schema/capability/status + exact
@@ -32,19 +34,22 @@
  * never overturn a fail-closed decision the MCP path already made.
  */
 
+import { isBehaviorTargetReceiptRef, issueTargetWitness, resolvePersistedBehaviorTarget, targetBodyDigest, type TargetWitness } from './behavior-target-provenance.js';
+import { resolveBehaviorTarget } from './host-submission-context.js';
 import { RuntimeStateManager } from './store/runtime-state-manager.js';
+import type { LatePainReceiptObservation } from './store/sqlite-late-pain-receipt-store.js';
 import type { TaskRecord } from './task-status.js';
 import { createDiagnosticianTaskId } from './pain-signal-bridge.js';
-import { isSentinelSessionId, normalizeRequestedTargetTurnId } from './pain-ingress-payload.js';
+import { isSentinelSessionId, normalizeRequestedTargetTurnId, parsePainIngressV1Payload } from './pain-ingress-payload.js';
 import {
   SUBMIT_PAIN_CAPABILITY_ID,
   SUBMIT_PAIN_RECEIPT_SCHEMA_VERSION,
 } from './pain-submit-capability.js';
-import { PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION, targetEvidenceWaitRequired } from './pain-admission-disposition.js';
+import { PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION, isBehaviorIdentityRefusalReason, targetEvidenceWaitRequired } from './pain-admission-disposition.js';
 import type { PainRecoveryDisposition, PainRecoveryReceiptRef } from './pain-admission-disposition.js';
-import { validateTargetTurnEvidenceEntries, type TargetTurnEvidenceRead } from './pain-target-evidence-reconcile.js';
+import { validatePersistedPainEvidence, validateScopedTargetTurnEvidenceEntries, type TargetTurnEvidenceRead } from './pain-target-evidence-reconcile.js';
 import type { PainEvidenceEntry } from './pain-signal-bridge.js';
-import type { SourceMaterialAuthorizationPort, SourceMaterialDenialReason } from './source-material-authorization.js';
+import { isGovernanceSourceRef, type SourceMaterialAuthorizationPort, type SourceMaterialDenialReason } from './source-material-authorization.js';
 
 // Re-exported for the existing consumers of this module's surface (the
 // canonical definitions live in the leaf `pain-admission-disposition.ts`).
@@ -122,7 +127,7 @@ function boundedDetail(value: string, maxChars: number): string {
 
 /** Host identity value: non-empty, bounded, and never a sentinel spelling. */
 function isUsableHostId(value: unknown): value is string {
-  return isNonEmptyId(value) && !isSentinelSessionId(value);
+  return isNonEmptyId(value) && normalizeRequestedTargetTurnId(value).ok && !isSentinelSessionId(value);
 }
 
 function validateSessionAssociation(value: unknown): ReceiptSessionAssociation | null {
@@ -246,8 +251,8 @@ export interface ReceiptEventIdentity {
   /** Optional native host submission turn (`turn_id`). Absence never blocks recovery. */
   readonly submissionTurnId?: string;
   /** Exact target-turn key resolved by the adapter. It may be a PD-owned persisted row id,
-   * not a fabricated native host message id. When absent, Core falls back to the
-   * native submissionTurnId (or an explicit requested target stored on the task). */
+   * not a fabricated native host message id. Neither submissionTurnId nor
+   * the caller's untrusted request hint can stand in for this proof. */
   readonly targetTurnId?: string;
   /** The physical tool call id (`tool_use_id`) — the ambiguity key. */
   readonly toolCallId: string;
@@ -256,10 +261,14 @@ export interface ReceiptEventIdentity {
 export type PainReceiptRecoveryOutcome =
   | { readonly status: 'recovered'; readonly painId: string; readonly taskId: string; readonly disposition: PainRecoveryDisposition }
   | { readonly status: 'already_bound'; readonly painId: string; readonly taskId: string }
+  | { readonly status: 'fact_recorded'; readonly painId: string; readonly taskId: string; readonly inserted: boolean }
   | { readonly status: 'rejected'; readonly reasonCode: string; readonly detail?: string; readonly painId?: string; readonly taskId?: string;
     /** Present only when the recovery pass read the task and proved it had no
      * session binding at decision time; unknown-state rejections omit it. */
-    readonly taskUnbound?: true };
+    readonly taskUnbound?: true;
+    /** The submitted envelope and durable original root agree, but this late
+     * event supplied no action proof. Do not represent this as a failed submit. */
+    readonly originalTaskAccepted?: true };
 
 /** Caller-resolved authorization (the quiet flag verdict — Core stays
  * flag-agnostic; both MCP prebind and this fallback share the same scope). */
@@ -329,11 +338,6 @@ function parseDiagnosticJson(task: TaskRecord): ParsedDiagnosticJson | null {
   return { record: parsed, text: task.diagnosticJson };
 }
 
-function countEvidence(diagnostic: ParsedDiagnosticJson): number {
-  if (!Array.isArray(diagnostic.record.evidence)) return 0;
-  return validateTargetTurnEvidenceEntries(diagnostic.record.evidence)?.length ?? 0;
-}
-
 function buildReceiptRef(receipt: ValidatedPainSubmitReceipt, identity: ReceiptEventIdentity, nowIso: string): PainRecoveryReceiptRef {
   return {
     schemaVersion: SUBMIT_PAIN_RECEIPT_SCHEMA_VERSION,
@@ -342,6 +346,12 @@ function buildReceiptRef(receipt: ValidatedPainSubmitReceipt, identity: ReceiptE
     toolCallId: identity.toolCallId,
     receivedAt: nowIso,
   };
+}
+
+function readReceiptRef(value: unknown): PainRecoveryReceiptRef | undefined {
+  if (!isBehaviorTargetReceiptRef(value)) return undefined;
+  const { schemaVersion, capability, status, toolCallId, receivedAt } = value;
+  return { schemaVersion, capability, status, toolCallId, receivedAt };
 }
 
 /** Continuity for repeated checks: a fresh disposition increments the
@@ -380,6 +390,7 @@ interface TaskCasPreconditions {
 type Evaluation =
   | { action: 'cas'; expectedJson: string; newJson: string; preconditions: TaskCasPreconditions; outcome: PainReceiptRecoveryOutcome }
   | { action: 'report'; outcome: PainReceiptRecoveryOutcome }
+  | { action: 'observe'; fact: LatePainReceiptObservation }
   | { action: 'cas_disposition_only'; expectedJson: string; newJson: string; preconditions: TaskCasPreconditions; outcome: PainReceiptRecoveryOutcome };
 
 type TargetEvidenceAdmission =
@@ -400,22 +411,28 @@ function resolveTargetEvidenceAdmission(input: {
   readonly targetTurnId: string | undefined;
   readonly submittedEvidenceCount: number;
   readonly hasOwnerStatement: boolean;
+  readonly optionalEnrichment?: boolean;
   readonly hostKind: 'codex' | 'workbuddy' | 'openclaw';
   readonly readTargetTurnEvidence: ((sessionId: string, targetTurnId: string) => TargetTurnEvidenceRead) | undefined;
   readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort | undefined;
 }): TargetEvidenceAdmission {
   if (input.targetTurnId === undefined) return { status: 'not_required' };
-  const {targetTurnId} = input;
+  const { targetTurnId } = input;
   const required = targetEvidenceWaitRequired({
     hasVerifiedSession: true,
     targetTurnId,
     submittedEvidenceCount: input.submittedEvidenceCount,
     hasOwnerStatement: input.hasOwnerStatement,
   });
-  if (!required) return { status: 'not_required' };
+  if (!required && input.optionalEnrichment !== true) return { status: 'not_required' };
   if (input.readTargetTurnEvidence === undefined) {
     return { status: 'waiting', reasonCode: 'target_turn_evidence_reader_unavailable' };
   }
+  if (input.sourceMaterialAuthorization === undefined) {
+    return { status: 'waiting', reasonCode: 'target_turn_source_material_authorization_unavailable' };
+  }
+  const beforeRead = input.sourceMaterialAuthorization.isHostSourceMaterialAuthorized(input.hostKind);
+  if (!beforeRead.authorized) return { status: 'blocked', reason: beforeRead.reason };
   const read = input.readTargetTurnEvidence(input.sessionId, targetTurnId);
   if (read.status === 'not_found') {
     return { status: 'waiting', reasonCode: 'target_turn_text_pending' };
@@ -426,12 +443,9 @@ function resolveTargetEvidenceAdmission(input: {
   if (read.status === 'blocked_by_consent') {
     return { status: 'blocked', reason: read.reason };
   }
-  const entries = validateTargetTurnEvidenceEntries(read.entries);
-  if (entries === null || entries.length === 0) {
+  const entries = validateScopedTargetTurnEvidenceEntries(read.entries, { hostKind: input.hostKind, sessionId: input.sessionId, targetTurnId });
+  if (entries === null) {
     return { status: 'waiting', reasonCode: 'target_turn_evidence_invalid' };
-  }
-  if (input.sourceMaterialAuthorization === undefined) {
-    return { status: 'waiting', reasonCode: 'target_turn_source_material_authorization_unavailable' };
   }
   const decision = input.sourceMaterialAuthorization.isHostSourceMaterialAuthorized(input.hostKind);
   if (!decision.authorized) {
@@ -448,7 +462,13 @@ function resolveTargetEvidenceAdmission(input: {
  * turn, backfills the entries in the same CAS.
  */
 function evaluateAlreadyBoundTargetEvidence(input: {
+  readonly attestation?: { witness: TargetWitness; toolCallId: string; submissionTurnId?: string };
+  readonly originalReceiptRef?: PainRecoveryReceiptRef;
+  readonly knownTarget: boolean;
+  readonly alreadySealed: boolean;
+  readonly targetBearingReceipt: boolean;
   readonly diagnostic: ParsedDiagnosticJson;
+  readonly priorNotes: readonly PainEvidenceEntry[];
   readonly sessionId: string;
   readonly targetTurnId: string | undefined;
   readonly hostKind: 'codex' | 'workbuddy' | 'openclaw';
@@ -465,51 +485,64 @@ function evaluateAlreadyBoundTargetEvidence(input: {
     : undefined;
   const updatedPainIngress = painIngress !== undefined && verified !== undefined
     && targetTurnId !== undefined
-    && (typeof verified.targetTurnId !== 'string' || verified.targetTurnId.length === 0)
-    ? { ...painIngress, verifiedHostSession: { ...verified, targetTurnId } }
+    && input.attestation !== undefined
+    ? {
+      ...painIngress, targetWitness: input.attestation.witness,
+      verifiedHostSession: {
+        ...verified, targetTurnId, toolCallId: input.attestation.toolCallId,
+        ...(input.attestation.submissionTurnId ? { submissionTurnId: input.attestation.submissionTurnId } : {}),
+      },
+    }
     : painIngress;
   const existingRecovery = diagnostic.record.recovery;
   const existingState = isRecord(existingRecovery) && typeof existingRecovery.state === 'string'
     ? existingRecovery.state
     : undefined;
-  const reconcilableState = existingState === undefined
-    || existingState === 'waiting_for_target_evidence';
-  if (!reconcilableState) return { action: 'report', outcome };
-
   const {anchor} = diagnostic.record;
+  const {priorNotes} = input;
+  const hasOwnerStatement = isRecord(anchor) && anchor.type === 'owner_expectation';
+  const hasIndependentInput = hasOwnerStatement || priorNotes.length > 0;
+  const reconcilableState = existingState === undefined
+    || existingState === 'waiting_for_target_evidence'
+    || (existingState === 'waiting_for_receipt' && targetTurnId !== undefined
+      && isRecord(existingRecovery) && existingRecovery.reasonCode === 'target_turn_identity_unavailable')
+    // Only add optional material to still-pending work whose target was
+    // proven by stored provenance or this call's independent attestation.
+    // A bare historical 'ready' is never admission proof.
+    || (existingState === 'ready_for_diagnosis' && hasIndependentInput && input.targetBearingReceipt
+      && (input.knownTarget || input.attestation !== undefined));
+  if (!reconcilableState || input.alreadySealed) return { action: 'report', outcome };
+
   const evidenceAdmission = resolveTargetEvidenceAdmission({
     sessionId,
     targetTurnId,
-    submittedEvidenceCount: countEvidence(diagnostic),
-    hasOwnerStatement: isRecord(anchor) && anchor.type === 'owner_expectation',
+    submittedEvidenceCount: priorNotes.length,
+    hasOwnerStatement,
+    optionalEnrichment: input.targetBearingReceipt,
     hostKind,
     readTargetTurnEvidence,
     sourceMaterialAuthorization,
   });
-  if (evidenceAdmission.status === 'not_required') return { action: 'report', outcome };
+  const existing = isRecord(existingRecovery) ? existingRecovery : {};
+  const previousReceiptRef = readReceiptRef(existing.receiptRef);
+  const receiptRef = previousReceiptRef ?? input.originalReceiptRef;
+  const optionalBodyUnavailable = hasIndependentInput && evidenceAdmission.status !== 'ready';
+  // Optional body access and minimal identity authorization are separate:
+  // preserve newly attested identity/receipt once, but neither manufacture
+  // an excerpt nor turn a complete independent report into a waiting task.
+  const saveIdentityOnly = optionalBodyUnavailable && updatedPainIngress !== undefined && receiptRef !== undefined
+    && (existingState === undefined || existingState === 'ready_for_diagnosis')
+    && (input.attestation !== undefined || (input.knownTarget && previousReceiptRef === undefined));
+  if (evidenceAdmission.status === 'not_required' || (optionalBodyUnavailable && !saveIdentityOnly)) {
+    return { action: 'report', outcome };
+  }
   // A task already waiting remains waiting when the read still cannot prove
   // the target turn: the check happened, but rewriting the same state would
   // only churn attemptCount and updated_at.
-  if (existingState === 'waiting_for_target_evidence' && evidenceAdmission.status === 'waiting') {
+  if (!input.attestation && !saveIdentityOnly && existingState === 'waiting_for_target_evidence' && evidenceAdmission.status === 'waiting') {
     return { action: 'report', outcome };
   }
 
-  const existing = isRecord(existingRecovery) ? existingRecovery : {};
-  const rawReceiptRef = isRecord(existing.receiptRef) ? existing.receiptRef : undefined;
-  const receiptRef = rawReceiptRef !== undefined
-    && typeof rawReceiptRef.schemaVersion === 'string'
-    && typeof rawReceiptRef.capability === 'string'
-    && typeof rawReceiptRef.status === 'string'
-    && typeof rawReceiptRef.toolCallId === 'string'
-    && typeof rawReceiptRef.receivedAt === 'string'
-    ? {
-      schemaVersion: rawReceiptRef.schemaVersion,
-      capability: rawReceiptRef.capability,
-      status: rawReceiptRef.status,
-      toolCallId: rawReceiptRef.toolCallId,
-      receivedAt: rawReceiptRef.receivedAt,
-    }
-    : undefined;
   const dispositionBase = {
     schemaVersion: PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION,
     attemptCount: nextAttemptCount(existingRecovery),
@@ -526,16 +559,27 @@ function evaluateAlreadyBoundTargetEvidence(input: {
       reasonCode: 'target_evidence_arrived',
       resolvedAt: nowIso,
     };
-    const {entries} = evidenceAdmission;
+    const entries = [...priorNotes, ...evidenceAdmission.entries];
     newRecord = {
       ...diagnostic.record,
       evidence: [...entries],
       painIngress: {
         ...(updatedPainIngress ?? {}),
+        targetBodyDigest: targetBodyDigest(entries),
         evidenceClass: { status: 'available', entryCount: entries.length },
       },
       recovery: disposition,
     };
+  } else if (saveIdentityOnly) {
+    disposition = {
+      ...dispositionBase,
+      state: 'ready_for_diagnosis',
+      reasonCode: existingState === 'ready_for_diagnosis' && typeof existing.reasonCode === 'string'
+        ? existing.reasonCode : 'target_turn_identity_confirmed',
+      resolvedAt: existingState === 'ready_for_diagnosis' && typeof existing.resolvedAt === 'string'
+        ? existing.resolvedAt : nowIso,
+    };
+    newRecord = { ...diagnostic.record, painIngress: updatedPainIngress, recovery: disposition };
   } else if (evidenceAdmission.status === 'blocked') {
     disposition = {
       ...dispositionBase,
@@ -569,6 +613,7 @@ function evaluateRecoveryPass(input: {
   readTargetTurnEvidence: ((sessionId: string, targetTurnId: string) => TargetTurnEvidenceRead) | undefined;
   sourceMaterialAuthorization: SourceMaterialAuthorizationPort | undefined;
   requireTargetTurnIdentity: boolean;
+  observationOnly?: boolean;
   nowIso: string;
   /** The host whose completion event produced this receipt (P1-2.7 owner
    * check — the original task must belong to the SAME host). */
@@ -599,13 +644,33 @@ function evaluateRecoveryPass(input: {
   if (diagnostic.record.workspaceDir !== receipt.workspaceDir) {
     return { action: 'report', outcome: { status: 'rejected', reasonCode: 'task_workspace_mismatch', painId: receipt.painId, taskId: receipt.taskId } };
   }
-  if (TERMINAL_TASK_STATUSES.has(task.status)) {
-    // A terminal task is protected state — report only, never mutate (the
-    // B1 contract: no reopening of historical terminal tasks).
-    return { action: 'report', outcome: { status: 'rejected', reasonCode: 'task_terminal', painId: receipt.painId, taskId: receipt.taskId } };
-  }
-  if (leaseActive(task, Date.parse(nowIso))) {
-    return { action: 'report', outcome: { status: 'rejected', reasonCode: 'task_leased', painId: receipt.painId, taskId: receipt.taskId } };
+  const terminal = TERMINAL_TASK_STATUSES.has(task.status);
+  // Lifecycle determines the lane, not whether proof happens to be present.
+  // A released/reclaimed task may be pending again while its generation is
+  // already nonzero; absence of proof must not regain the old CAS authority.
+  const observing = terminal || task.status === 'leased' || (task.leaseGeneration ?? 0) > 0;
+  const protectedReason = terminal ? 'task_terminal'
+    : leaseActive(task, Date.parse(nowIso)) ? 'task_leased' : 'late_receipt_proof_unavailable';
+  const submittedWithoutProof = observing && receipt.status === 'submitted' && identity.targetTurnId === undefined;
+  const reject = (reasonCode: string, originalTaskAccepted?: true): Evaluation => ({
+    action: 'report', outcome: {
+      status: 'rejected', reasonCode, painId: receipt.painId, taskId: receipt.taskId,
+      ...(originalTaskAccepted === true ? { originalTaskAccepted } : {}),
+    },
+  });
+  if (!observing && input.observationOnly) return reject('late_receipt_task_state_changed');
+  if (observing) {
+    if (!authorized) return reject('blocked_by_consent');
+    if (!submittedWithoutProof && (identity.targetTurnId === undefined || sourceMaterialAuthorization === undefined)) {
+      return reject(protectedReason);
+    }
+    if (diagnostic.record.sourceRevocation !== undefined) return reject('late_receipt_source_revoked');
+    const ingress = parsePainIngressV1Payload(diagnostic.record.painIngress);
+    if (task.taskId !== receipt.taskId || task.taskKind !== 'diagnostician' || diagnostic.record.sourcePainId !== receipt.painId
+      || diagnostic.record.source !== 'mcp_agent_assisted' || !ingress.ok
+      || ingress.payload.origin.kind !== 'owner_manual' || ingress.payload.origin.channel !== 'mcp_agent_assisted') {
+      return reject('late_receipt_root_mismatch');
+    }
   }
 
   const existingHint = diagnostic.record.sessionIdHint;
@@ -617,36 +682,151 @@ function evaluateRecoveryPass(input: {
   }
 
   const painIngressForTarget = isRecord(diagnostic.record.painIngress) ? diagnostic.record.painIngress : undefined;
-  const requestedRaw = painIngressForTarget?.requestedTargetTurnId;
-  const requestedNormalized = requestedRaw !== undefined ? normalizeRequestedTargetTurnId(requestedRaw) : undefined;
-  const requestedTargetTurnId = requestedNormalized !== undefined && requestedNormalized.ok ? requestedNormalized.value : undefined;
-  const existingVerified = painIngressForTarget !== undefined && isRecord(painIngressForTarget.verifiedHostSession)
-    ? painIngressForTarget.verifiedHostSession
+  const existingRecovery = diagnostic.record.recovery;
+  const rawRef = isRecord(existingRecovery) ? existingRecovery.receiptRef : undefined;
+  const existingRef = readReceiptRef(rawRef);
+  if (rawRef !== undefined && existingRef === undefined) {
+    return { action: 'report', outcome: { status: 'rejected', reasonCode: 'receipt_reference_invalid', painId: receipt.painId, taskId: receipt.taskId } };
+  }
+  let exactUnconfirmedReceipt: PainRecoveryReceiptRef | undefined;
+  if (receipt.status === 'submit_unconfirmed') {
+    // This is the exact row read for the CAS below, not a prior read or a
+    // claimed id on the receipt. Bind its actual root and submission origin.
+    const ingress = parsePainIngressV1Payload(painIngressForTarget);
+    if (task.taskId !== receipt.taskId || task.taskKind !== 'diagnostician'
+      || diagnostic.record.sourcePainId !== receipt.painId || diagnostic.record.source !== 'mcp_agent_assisted'
+      || !ingress.ok || ingress.payload.origin.kind !== 'owner_manual' || ingress.payload.origin.channel !== 'mcp_agent_assisted') {
+      return { action: 'report', outcome: { status: 'rejected', reasonCode: 'submit_unconfirmed_root_mismatch', painId: receipt.painId, taskId: receipt.taskId } };
+    }
+    if (diagnostic.record.sourceRevocation !== undefined) {
+      return { action: 'report', outcome: { status: 'rejected', reasonCode: 'submit_unconfirmed_source_revoked', painId: receipt.painId, taskId: receipt.taskId } };
+    }
+    const expected = buildReceiptRef(receipt, identity, nowIso);
+    if (rawRef !== undefined && (
+      existingRef === undefined || existingRef.schemaVersion !== expected.schemaVersion
+      || existingRef.capability !== expected.capability || existingRef.status !== expected.status
+      || existingRef.toolCallId !== expected.toolCallId || typeof existingRef.receivedAt !== 'string'
+      || !Number.isFinite(Date.parse(existingRef.receivedAt))
+    )) {
+      return { action: 'report', outcome: { status: 'rejected', reasonCode: 'submit_unconfirmed_receipt_mismatch', painId: receipt.painId, taskId: receipt.taskId } };
+    }
+    const receivedAt = typeof existingRef?.receivedAt === 'string' ? existingRef.receivedAt : nowIso;
+    exactUnconfirmedReceipt = { ...expected, receivedAt };
+  }
+  if (diagnostic.record.sourceRevocation !== undefined) {
+    return { action: 'report', outcome: { status: 'rejected', reasonCode: 'target_evidence_source_revoked', painId: receipt.painId, taskId: receipt.taskId } };
+  }
+  if (isRecord(existingRecovery) && isBehaviorIdentityRefusalReason(existingRecovery.reasonCode)) {
+    // A late receipt cannot erase an original refusal or make the original
+    // submission look unrecorded to the host. Keep the exact reason on its
+    // task; return the observation-only outcome after execution began.
+    return reject(observing ? 'late_receipt_observation_conflict' : existingRecovery.reasonCode);
+  }
+  const verified = painIngressForTarget?.verifiedHostSession;
+  const receiptSubmissionTurn = receipt.sessionAssociation.status === 'verified' ? receipt.sessionAssociation.submissionTurnId : undefined;
+  if (hintPresent && !authorized) {
+    // A previous bind is neither a permanent grant nor permission to read.
+    return { action: 'report', outcome: { status: 'rejected', reasonCode: 'blocked_by_consent', painId: receipt.painId, taskId: receipt.taskId } };
+  }
+  if (hintPresent && (!isRecord(verified) || verified.status !== 'verified' || verified.sessionId !== identity.sessionId
+    || (verified.submissionTurnId !== undefined && identity.submissionTurnId !== undefined
+      && verified.submissionTurnId !== identity.submissionTurnId)
+    || (verified.submissionTurnId !== undefined && receiptSubmissionTurn !== undefined
+      && verified.submissionTurnId !== receiptSubmissionTurn)
+    || (verified.toolCallId !== undefined && verified.toolCallId !== identity.toolCallId))) {
+    return { action: 'report', outcome: { status: 'rejected', reasonCode: 'identity_conflict', painId: receipt.painId, taskId: receipt.taskId } };
+  }
+  if (observing) {
+    const association = receipt.sessionAssociation;
+    // The validated envelope proves BOUND only when the actual root agrees.
+    const expectedUnboundCause = hostKind === 'codex' ? 'codex_host_metadata_missing' : 'host_session_claim_empty';
+    const associationConflicts = association.status === 'absent' || (association.status === 'verified' && !hintPresent)
+      || (association.status === 'unverified' && association.detail !== expectedUnboundCause)
+      || (!hintPresent && verified !== undefined)
+      || (rawRef !== undefined && (!existingRef || existingRef.toolCallId !== identity.toolCallId
+        || existingRef.schemaVersion !== SUBMIT_PAIN_RECEIPT_SCHEMA_VERSION || existingRef.capability !== SUBMIT_PAIN_CAPABILITY_ID
+        || existingRef.status !== receipt.status || !Number.isFinite(Date.parse(existingRef.receivedAt))));
+    if (submittedWithoutProof) {
+      if (associationConflicts) return reject('late_receipt_observation_conflict');
+      if (isRecord(existingRecovery) && (existingRecovery.state === 'blocked_by_consent'
+        || existingRecovery.state === 'blocked_by_source_material_consent')) return reject('blocked_by_consent');
+      // For a report-only outcome, the exact durable root and present
+      // associations are sufficient. No transcript, action id or new write.
+      if (association.status === 'verified' && association.targetTurnId !== undefined
+        && (!isRecord(verified) || verified.targetTurnId !== association.targetTurnId)) {
+        return reject('late_receipt_observation_conflict');
+      }
+      return reject(protectedReason, true);
+    }
+    // Verified scope so far is Codex PostToolUse's native
+    // session_id + turn_id + tool_use_id. No run/generation IDs substitute
+    // for a physical submission turn on the other adapters.
+    if (hostKind !== 'codex' || identity.submissionTurnId === undefined) {
+      return reject('late_receipt_physical_scope_unavailable');
+    }
+    if (associationConflicts) return reject('late_receipt_observation_conflict');
+    const witness = resolveBehaviorTarget(
+      painIngressForTarget?.requestedTargetTurnId,
+      identity.targetTurnId,
+      hintPresent && isRecord(verified) ? verified.targetTurnId : undefined,
+    );
+    if (witness.status !== 'verified') return reject('late_receipt_observation_conflict');
+    return {
+      action: 'observe',
+      fact: {
+        taskId: receipt.taskId, painId: receipt.painId, hostKind,
+        sessionId: identity.sessionId, submissionTurnId: identity.submissionTurnId,
+        toolCallId: identity.toolCallId, targetTurnId: witness.targetTurnId,
+        receiptStatus: receipt.status, observedAt: nowIso,
+        observedLeaseGeneration: task.leaseGeneration ?? 0,
+        association: association.status === 'verified'
+          ? ['verified', association.sessionId, association.submissionTurnId ?? null, association.targetTurnId ?? null]
+          : ['unverified', association.detail],
+      },
+    };
+  }
+  const prior = resolvePersistedBehaviorTarget(task, receipt.workspaceDir);
+  const alreadySealed = prior.status === 'verified' && prior.sealedExcerpts.length > 0;
+  // Do not launder an older governed excerpt by folding it into a new seal.
+  // Keep that original record untouched; only independent notes can be
+  // appended to the newly proven action.
+  if (!alreadySealed && Array.isArray(diagnostic.record.evidence) && diagnostic.record.evidence.some(
+    (entry: unknown) => isRecord(entry) && typeof entry.sourceRef === 'string' && isGovernanceSourceRef(entry.sourceRef),
+  )) {
+    return { action: 'report', outcome: { status: 'rejected', reasonCode: 'target_evidence_existing_unverified', painId: receipt.painId, taskId: receipt.taskId } };
+  }
+  const target = resolveBehaviorTarget(
+    painIngressForTarget?.requestedTargetTurnId,
+    identity.targetTurnId ?? (prior.status === 'verified' ? prior.targetTurnId : undefined),
+    hintPresent && isRecord(verified) ? verified.targetTurnId : undefined,
+  );
+  const targetTurnId = target.status === 'verified' ? target.targetTurnId : undefined;
+  // No historical target, hint or ready state can mint a new witness.
+  const submissionTurnId = identity.submissionTurnId
+    ?? (isRecord(verified) && typeof verified.submissionTurnId === 'string' ? verified.submissionTurnId : undefined);
+  const priorWitness = painIngressForTarget?.targetWitness;
+  const needsWitness = prior.status !== 'verified'
+    || (exactUnconfirmedReceipt !== undefined && (!isRecord(priorWitness) || priorWitness.version !== 2));
+  const attestation = authorized && targetTurnId && (identity.targetTurnId || prior.status === 'verified') && needsWitness
+    ? { witness: issueTargetWitness('receipt_adapter', {
+      workspaceDir: receipt.workspaceDir, painId: receipt.painId, taskId: receipt.taskId, hostKind,
+      sessionId: identity.sessionId, submissionTurnId, toolCallId: identity.toolCallId, targetTurnId,
+    }, exactUnconfirmedReceipt), toolCallId: identity.toolCallId, submissionTurnId }
     : undefined;
-  const existingVerifiedTargetTurnId = hintPresent
-    && existingHint === identity.sessionId
-    && existingVerified !== undefined
-    && existingVerified.status === 'verified'
-    && typeof existingVerified.targetTurnId === 'string' && existingVerified.targetTurnId.length > 0
-    ? existingVerified.targetTurnId
-    : undefined;
-  const targetTurnId = existingVerifiedTargetTurnId ?? requestedTargetTurnId ?? identity.targetTurnId ?? identity.submissionTurnId;
-  const evidenceCount = countEvidence(diagnostic);
+  const priorNotes = validatePersistedPainEvidence(diagnostic.record.evidence);
+  const invalidHistory = (): Evaluation => ({
+    action: 'report',
+    outcome: { status: 'rejected', reasonCode: 'target_evidence_existing_invalid', painId: receipt.painId, taskId: receipt.taskId },
+  });
   const hasOwnerStatement = isRecord(diagnostic.record.anchor) && diagnostic.record.anchor.type === 'owner_expectation';
 
-  const existingRecovery = diagnostic.record.recovery;
-  const rejectUnboundTargetIdentityUnavailable = (): Evaluation => {
-    // Strict OpenClaw admission has no exact target join for THIS task. A
-    // report-only rejection would leave the pending row diagnosable on the
-    // next worker tick, so persist the recoverable gate in the same CAS lane:
-    // waiting_for_receipt means a later same-run/corrected receipt may still
-    // bind it, while the candidate picker keeps it out of diagnosis until then.
+  const quarantine = (reasonCode: string): Evaluation => {
     const disposition: PainRecoveryDisposition = {
       schemaVersion: PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION,
-      state: 'waiting_for_receipt',
-      reasonCode: 'target_turn_identity_unavailable',
+      state: 'waiting_for_receipt', reasonCode,
       attemptCount: nextAttemptCount(existingRecovery),
       lastCheckedAt: nowIso,
+      ...(existingRef !== undefined ? { receiptRef: existingRef } : {}),
     };
     return {
       action: 'cas_disposition_only',
@@ -654,32 +834,34 @@ function evaluateRecoveryPass(input: {
       newJson: mergeDisposition(diagnostic, disposition),
       preconditions,
       outcome: {
-        status: 'rejected',
-        reasonCode: 'target_turn_identity_unavailable',
-        painId: receipt.painId,
-        taskId: receipt.taskId,
-        taskUnbound: true,
+        status: 'rejected', reasonCode, painId: receipt.painId, taskId: receipt.taskId,
+        ...(!hintPresent ? { taskUnbound: true } : {}),
       },
     };
   };
-  const existingRef = isRecord(existingRecovery) && isRecord(existingRecovery.receiptRef)
-    ? existingRecovery.receiptRef
-    : null;
   if (hintPresent && existingHint === identity.sessionId) {
-    if (existingRef !== null && typeof existingRef.toolCallId === 'string' && existingRef.toolCallId !== identity.toolCallId) {
+    if (existingRef !== undefined && existingRef.toolCallId !== identity.toolCallId) {
       // Same session but a DIFFERENT physical call claiming the same task:
       // multi-match ambiguity — never a second identity write.
       return { action: 'report', outcome: { status: 'rejected', reasonCode: 'ambiguous_receipt', painId: receipt.painId, taskId: receipt.taskId } };
     }
+    if (target.status === 'conflict' || target.status === 'invalid') return quarantine('target_turn_identity_' + target.status);
     // Same physical call replayed (or a prebound task whose _meta already
     // bound this session): identity remains idempotent, but evidence admission
     // is re-evaluated because target evidence may have arrived since binding.
     // A no-change replay still writes nothing.
-    if (requireTargetTurnIdentity && targetTurnId === undefined && evidenceCount === 0 && !hasOwnerStatement) {
+    if (priorNotes === null) return invalidHistory();
+    if (requireTargetTurnIdentity && targetTurnId === undefined && priorNotes.length === 0 && !hasOwnerStatement) {
       return { action: 'report', outcome: { status: 'rejected', reasonCode: 'target_turn_identity_unavailable', painId: receipt.painId, taskId: receipt.taskId } };
     }
     return evaluateAlreadyBoundTargetEvidence({
+      attestation,
+      originalReceiptRef: identity.targetTurnId === undefined ? undefined : exactUnconfirmedReceipt ?? buildReceiptRef(receipt, identity, nowIso),
+      knownTarget: prior.status === 'verified',
+      alreadySealed,
+      targetBearingReceipt: identity.targetTurnId !== undefined,
       diagnostic,
+      priorNotes,
       sessionId: identity.sessionId,
       targetTurnId,
       hostKind,
@@ -718,19 +900,13 @@ function evaluateRecoveryPass(input: {
     // block; without it this is not that task — fail closed, no mutation.
     return { action: 'report', outcome: { status: 'rejected', reasonCode: 'diagnostic_payload_invalid:pain_ingress_missing', painId: receipt.painId, taskId: receipt.taskId, taskUnbound: true } };
   }
-  if (requireTargetTurnIdentity && targetTurnId === undefined && evidenceCount === 0 && !hasOwnerStatement) {
-    return rejectUnboundTargetIdentityUnavailable();
-  }
-  // P1-3 (r2b, devin finding 0001) + review round 2 (directive I3): the
-  // target is the original submission's EXPLICIT request when it named one
-  // (persisted as the unverified `requestedTargetTurnId` hint), else the host
-  // event's submission turn (the tool's documented default). The historical
-  // hint passes through the SAME shared normalization the submit path used —
-  // a malformed historical value (too long / control characters) is never
-  // guessed at or bound to another turn: it is discarded as unusable and the
-  // documented default applies, exactly like its absence. Never inferred
-  // further — no target turn means session-level policy.
-  // The same admission rule is shared by submit, receipt recovery and reconcile.
+  if (target.status === 'conflict' || target.status === 'invalid') return quarantine('target_turn_identity_' + target.status);
+  if (priorNotes === null) return invalidHistory();
+  const evidenceCount = priorNotes.length;
+  // Legacy strict hosts may require the target before even recording a
+  // session. Other hosts may keep the session, but cannot treat it as proof.
+  const unresolved = targetTurnId === undefined && evidenceCount === 0 && !hasOwnerStatement;
+  if (requireTargetTurnIdentity && unresolved) return quarantine('target_turn_identity_unavailable');
   const evidenceAdmission = resolveTargetEvidenceAdmission({
     sessionId: identity.sessionId,
     targetTurnId,
@@ -742,20 +918,20 @@ function evaluateRecoveryPass(input: {
   });
   const disposition: PainRecoveryDisposition = {
     schemaVersion: PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION,
-    state: evidenceAdmission.status === 'waiting'
+    state: unresolved ? 'waiting_for_receipt' : evidenceAdmission.status === 'waiting'
       ? 'waiting_for_target_evidence'
       : evidenceAdmission.status === 'blocked'
         ? 'blocked_by_source_material_consent'
         : 'ready_for_diagnosis',
-    reasonCode: evidenceAdmission.status === 'waiting'
+    reasonCode: unresolved ? 'target_turn_identity_unavailable' : evidenceAdmission.status === 'waiting'
       ? evidenceAdmission.reasonCode
       : evidenceAdmission.status === 'blocked'
         ? `target_turn_source_material_${evidenceAdmission.reason}`
         : 'receipt_recovered',
     attemptCount: nextAttemptCount(existingRecovery),
     lastCheckedAt: nowIso,
-    receiptRef: buildReceiptRef(receipt, identity, nowIso),
-    ...(evidenceAdmission.status === 'ready' || evidenceAdmission.status === 'not_required' ? { resolvedAt: nowIso } : {}),
+    receiptRef: exactUnconfirmedReceipt ?? buildReceiptRef(receipt, identity, nowIso),
+    ...(!unresolved && (evidenceAdmission.status === 'ready' || evidenceAdmission.status === 'not_required') ? { resolvedAt: nowIso } : {}),
   };
   const painIngress: Record<string, unknown> = { ...diagnostic.record.painIngress };
   const backfillEntries = evidenceAdmission.status === 'ready' && evidenceCount === 0
@@ -766,8 +942,10 @@ function evaluateRecoveryPass(input: {
     // the SAME diagnostic_json CAS as the identity binding and the ready
     // disposition. No boolean, placeholder or follow-up write can represent
     // evidence completeness.
+    painIngress.targetBodyDigest = targetBodyDigest(backfillEntries);
     painIngress.evidenceClass = { status: 'available', entryCount: backfillEntries.length };
   }
+  if (attestation) painIngress.targetWitness = attestation.witness;
   painIngress.verifiedHostSession = {
     status: 'verified',
     sessionId: identity.sessionId,
@@ -831,19 +1009,38 @@ export async function recoverTaskIdentityFromReceipt(
     || (options.identity.targetTurnId !== undefined && !isUsableHostId(options.identity.targetTurnId))) {
     return { status: 'rejected', reasonCode: 'event_identity_invalid', painId: options.receipt.painId, taskId: options.receipt.taskId };
   }
+  const association = options.receipt.sessionAssociation;
+  if (options.workspaceDir !== options.receipt.workspaceDir
+    || options.receipt.taskId !== createDiagnosticianTaskId(options.receipt.painId)
+    || (association.status === 'verified' && (association.sessionId !== options.identity.sessionId
+      || (association.submissionTurnId !== undefined && options.identity.submissionTurnId !== undefined
+        && association.submissionTurnId !== options.identity.submissionTurnId)
+      || (association.targetTurnId !== undefined && options.identity.targetTurnId !== undefined
+        && association.targetTurnId !== options.identity.targetTurnId)))) {
+    return { status: 'rejected', reasonCode: 'identity_conflict', painId: options.receipt.painId, taskId: options.receipt.taskId };
+  }
   let manager: RuntimeStateManager | undefined;
   try {
     manager = await openManager(options);
-    // submit_unconfirmed: the write outcome is unknown — identity recovery
-    // is only allowed after the exact-ID read-back confirms the task exists.
-    if (options.receipt.status === 'submit_unconfirmed') {
-      const confirmed = await manager.getTask(options.receipt.taskId);
-      if (confirmed === null || confirmed.inputRef !== options.receipt.painId) {
+    const evaluate = (task: TaskRecord, diagnostic: ParsedDiagnosticJson, observationOnly?: boolean) => evaluateRecoveryPass({
+      task,
+      diagnostic,
+      receipt: options.receipt,
+      identity: options.identity,
+      authorized: options.authorization.minimalMetadataGranted,
+      readTargetTurnEvidence: observationOnly ? undefined : options.readTargetTurnEvidence,
+      sourceMaterialAuthorization: options.sourceMaterialAuthorization,
+      requireTargetTurnIdentity: options.requireTargetTurnIdentity === true,
+      observationOnly,
+      nowIso: now().toISOString(),
+      hostKind: options.hostKind,
+    });
+    for (let attempt = 1; attempt <= MAX_CAS_ATTEMPTS; attempt += 1) {
+      // Confirm an unacknowledged write by exact lookup on this attempt.
+      const task = await manager.getTask(options.receipt.taskId);
+      if (options.receipt.status === 'submit_unconfirmed' && (task === null || task.inputRef !== options.receipt.painId)) {
         return { status: 'rejected', reasonCode: 'submit_unconfirmed_task_not_found', painId: options.receipt.painId, taskId: options.receipt.taskId };
       }
-    }
-    for (let attempt = 1; attempt <= MAX_CAS_ATTEMPTS; attempt += 1) {
-      const task = await manager.getTask(options.receipt.taskId);
       if (task === null) {
         return { status: 'rejected', reasonCode: 'task_not_found', painId: options.receipt.painId, taskId: options.receipt.taskId };
       }
@@ -851,18 +1048,28 @@ export async function recoverTaskIdentityFromReceipt(
       if (diagnostic === null) {
         return { status: 'rejected', reasonCode: 'diagnostic_payload_invalid', painId: options.receipt.painId, taskId: options.receipt.taskId };
       }
-      const evaluation = evaluateRecoveryPass({
-        task,
-        diagnostic,
-        receipt: options.receipt,
-        identity: options.identity,
-        authorized: options.authorization.minimalMetadataGranted,
-        readTargetTurnEvidence: options.readTargetTurnEvidence,
-        sourceMaterialAuthorization: options.sourceMaterialAuthorization,
-        requireTargetTurnIdentity: options.requireTargetTurnIdentity === true,
-        nowIso: now().toISOString(),
-        hostKind: options.hostKind,
-      });
+      const evaluation = evaluate(task, diagnostic);
+      if (evaluation.action === 'observe') {
+        const { painId, taskId } = options.receipt;
+        // Not the old lease: the SQLite transaction re-checks the real root
+        // then inserts only a metadata observation. No task/run update,
+        // scheduler signal, evidence read, model call or authorization mint.
+        const written = await manager.recordLatePainReceipt(taskId, (latest) => {
+          if (latest === null) return { status: 'rejected', reasonCode: 'task_not_found' };
+          const current = parseDiagnosticJson(latest);
+          if (current === null) return { status: 'rejected', reasonCode: 'diagnostic_payload_invalid' };
+          const checked = evaluate(latest, current, true);
+          if (checked.action === 'report' && checked.outcome.status === 'rejected') return checked.outcome;
+          if (checked.action !== 'observe') return { status: 'rejected', reasonCode: 'late_receipt_task_state_changed' };
+          if (!options.sourceMaterialAuthorization?.isHostSourceMaterialAuthorized(options.hostKind).authorized) {
+            return { status: 'rejected', reasonCode: 'late_receipt_source_not_granted' };
+          }
+          return { status: 'append', fact: checked.fact };
+        });
+        return written.status === 'rejected'
+          ? { ...written, painId, taskId }
+          : { status: 'fact_recorded', painId, taskId, inserted: written.inserted };
+      }
       if (evaluation.action === 'report') return evaluation.outcome;
       // P1-4: diagnostic_json, task status AND lease columns are asserted in
       // ONE conditional UPDATE — a worker acquiring the lease or finishing

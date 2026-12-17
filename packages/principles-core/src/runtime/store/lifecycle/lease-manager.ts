@@ -38,7 +38,7 @@ export interface AcquireLeaseOptions {
    * judgment for entry gates that must not race a read→check→lease window —
    * the caller's earlier pre-checks remain fast-path conveniences only.
    */
-  refuseIf?: (taskRow: { status: string; attemptCount: number; leaseGeneration: number; diagnosticJson: string | null }) => string | null;
+  refuseIf?: (taskRow: { inputRef?: string; status: string; attemptCount: number; leaseGeneration: number; diagnosticJson: string | null }) => string | null;
 }
 
 /**
@@ -157,7 +157,7 @@ export class DefaultLeaseManager implements LeaseManager {
     // connections racing for the same task cannot both observe 'pending'.
     const tx = db.transaction((): { attemptNumber: number; runId: string; leaseGeneration: number } => {
       const row = db.prepare(
-        'SELECT task_id, status, attempt_count, lease_generation, diagnostic_json FROM tasks WHERE task_id = ?',
+        'SELECT task_id, input_ref, status, attempt_count, lease_generation, diagnostic_json FROM tasks WHERE task_id = ?',
       ).get(taskId) as Record<string, unknown> | undefined;
 
       if (!row) {
@@ -178,6 +178,7 @@ export class DefaultLeaseManager implements LeaseManager {
       // byte-untouched (the reconcile path stays the owner of the state).
       if (options.refuseIf !== undefined) {
         const refusal = options.refuseIf({
+          ...(typeof row.input_ref === 'string' ? { inputRef: row.input_ref } : {}),
           status: currentStatus,
           attemptCount: Number(row.attempt_count ?? 0),
           leaseGeneration: Number(row.lease_generation ?? 0),

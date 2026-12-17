@@ -33,7 +33,7 @@
  * recent-message ids) must never be mapped by callers into this context.
  */
 
-import { isSentinelSessionId } from './pain-ingress-payload.js';
+import { isSentinelSessionId, normalizeRequestedTargetTurnId } from './pain-ingress-payload.js';
 
 /** The only trusted source for a HostSubmissionContext (PRI-1274). */
 export const HOST_SUBMISSION_CONTEXT_SOURCE = 'mcp_request_meta' as const;
@@ -55,8 +55,19 @@ export interface HostSubmissionContext {
   readonly sessionId: string;
   readonly submissionTurnId?: string;
   readonly toolCallId?: string;
+  /** A target exists only with an independent, host-originated action reference. */
+  readonly targetTurnId?: string;
+  readonly targetIdentityConflict?: true;
   readonly source: typeof HOST_SUBMISSION_CONTEXT_SOURCE;
 }
+
+export type HostSubmissionContextInvalidReason =
+  | 'codex_thread_id_invalid' | 'codex_session_id_invalid' | 'codex_host_metadata_missing_session'
+  | 'codex_turn_metadata_invalid' | 'codex_submission_turn_invalid'
+  | 'host_context_v1_invalid_shape' | 'host_context_v1_unknown_field' | 'host_context_v1_missing_session'
+  | 'host_context_v1_turn_invalid' | 'host_context_v1_tool_call_invalid'
+  | 'workbuddy_baggage_session_invalid' | 'workbuddy_baggage_session_conflict' | 'workbuddy_context_conflict'
+  | 'behavior_target_invalid' | 'behavior_target_hint_invalid' | 'behavior_target_scope_conflict';
 
 export type HostSubmissionContextResolution =
   | { readonly status: 'present'; readonly context: HostSubmissionContext }
@@ -67,13 +78,12 @@ export type HostSubmissionContextResolution =
    * fields). Fail closed: never silently degrade to a trusted identity and
    * never fall back to model parameters (SPEC TD §1.3 step 6).
    */
-  | { readonly status: 'invalid'; readonly reasonCode: string };
+  | { readonly status: 'invalid'; readonly reasonCode: HostSubmissionContextInvalidReason };
 
 /** Bounded host identifier check (1..200 chars, non-sentinel). */
 function readHostId(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const id = value.trim();
-  return id.length > 0 && id.length <= 200 && !isSentinelSessionId(id) ? id : undefined;
+  const id = normalizeRequestedTargetTurnId(value);
+  return id.ok && !isSentinelSessionId(id.value) ? id.value : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -253,7 +263,7 @@ function resolveWorkbuddyContext(meta: Readonly<Record<string, unknown>>): HostS
  * identity fields gate the trusted path. A meta object WITH recognized
  * identity fields but malformed values is `invalid`.
  */
-export function resolveHostSubmissionContext(
+function resolveNativeSubmissionContext(
   host: HostSubmissionHostKind,
   meta: Readonly<Record<string, unknown>> | undefined,
 ): HostSubmissionContextResolution {
@@ -270,6 +280,77 @@ export function resolveHostSubmissionContext(
   }
   if (!hasNamespaced && host !== 'workbuddy') return { status: 'missing' };
   return host === 'workbuddy' ? resolveWorkbuddyContext(meta) : resolveNamespacedContext(meta);
+}
+
+/**
+ * One decision for the initial submission and receipt recovery. Only the
+ * trusted adapter supplies proof. A model hint can veto but never select.
+ * There is intentionally no submission-turn parameter here.
+ */
+export function resolveBehaviorTarget(
+  requested: unknown,
+  proven: unknown,
+  previous?: unknown,
+): { status: 'verified'; targetTurnId: string } | { status: 'unknown' | 'conflict' | 'invalid' } {
+  const hint = readHostId(requested);
+  const proof = readHostId(proven);
+  const prior = readHostId(previous);
+  if ((requested !== undefined && !hint) || (proven !== undefined && !proof) || (previous !== undefined && !prior)) {
+    return { status: 'invalid' };
+  }
+  // Pre-contract records can contain the submission turn or a model hint.
+  // A prior value can veto a conflict, never attest to a target by itself.
+  const targetTurnId = proof;
+  if (targetTurnId === undefined) return { status: 'unknown' };
+  if ((prior && prior !== targetTurnId) || (hint && hint !== targetTurnId)) return { status: 'conflict' };
+  return { status: 'verified', targetTurnId };
+}
+
+/**
+ * A separate, server-side witness on this physical request. Do not infer a
+ * target from a caller argument, a turn id alone or a retained transcript.
+ * In particular, a client sending a well-shaped _meta value is not a witness.
+ */
+export function resolveHostSubmissionContext(
+  host: HostSubmissionHostKind,
+  meta: Readonly<Record<string, unknown>> | undefined,
+  requestedTargetTurnId?: unknown,
+  independentAction?: unknown,
+): HostSubmissionContextResolution {
+  const result = resolveNativeSubmissionContext(host, meta);
+  if (result.status === 'invalid') return result;
+  const hasProof = independentAction !== undefined;
+  const raw = independentAction;
+  if (hasProof && (result.status !== 'present' || !isRecord(raw))) {
+    return { status: 'invalid', reasonCode: 'behavior_target_invalid' };
+  }
+  if (requestedTargetTurnId !== undefined && readHostId(requestedTargetTurnId) === undefined) {
+    return { status: 'invalid', reasonCode: 'behavior_target_hint_invalid' };
+  }
+  if (result.status !== 'present' || !isRecord(raw)) return result;
+  const { context } = result;
+  const fields = ['host', 'sessionId', 'submissionTurnId', 'toolCallId', 'targetTurnId'];
+  const call = readHostId(raw.toolCallId);
+  if (Object.keys(raw).some((name) => !fields.includes(name)) || !fields.every((name) => Object.hasOwn(raw, name))
+    || !call || !readHostId(raw.submissionTurnId) || !readHostId(raw.targetTurnId)) {
+    return { status: 'invalid', reasonCode: 'behavior_target_invalid' };
+  }
+  if (raw.host !== host || raw.sessionId !== context.sessionId || raw.submissionTurnId !== context.submissionTurnId
+    || (context.toolCallId !== undefined && call !== context.toolCallId)) {
+    return { status: 'invalid', reasonCode: 'behavior_target_scope_conflict' };
+  }
+  const target = resolveBehaviorTarget(requestedTargetTurnId, raw.targetTurnId);
+  if (target.status === 'invalid' || target.status === 'unknown') {
+    return { status: 'invalid', reasonCode: 'behavior_target_invalid' };
+  }
+  return {
+    status: 'present',
+    context: {
+      ...context,
+      toolCallId: call,
+      ...(target.status === 'verified' ? { targetTurnId: target.targetTurnId } : { targetIdentityConflict: true }),
+    },
+  };
 }
 
 /**
