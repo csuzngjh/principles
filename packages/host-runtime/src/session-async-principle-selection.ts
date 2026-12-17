@@ -1,0 +1,719 @@
+/**
+ * Phase 2 — Session-level asynchronous Decisions semantic principle selection.
+ *
+ * Keeps `before_prompt_build` strictly synchronous (<50ms) and preserves LLM
+ * prompt-prefix KV caching across follow-up turns:
+ *   - Synchronous hot-path read (`getCachedScoresForTurn`) costs ~0ms with
+ *     zero I/O and plugs directly into `selectPromptDirectivesByTier`.
+ *   - Asynchronous background refresh (`scheduleBackgroundRefresh`) runs off
+ *     the hot path at session cold-start, corpus change, TTL/turn expiry, or
+ *     detected topic shift — never on short continuations ("继续", "好的").
+ *   - Reuses the single verified Decisions transport & protocol
+ *     (`createDecisionSelector`, `buildDecisionRequest`, `ADAPTIVE_SELECTION_LIMITS`)
+ *     in bounded parallel batches (<=12 candidates, <=20,000 chars each,
+ *     auto-bisecting oversized batches).
+ *   - Every failure or partial batch result is surfaced explicitly (rc-9);
+ *     diagnostics never carry raw prompt text or credentials (rc-8).
+ */
+import type { ActivatedPrinciple } from '@principles/core/runtime';
+import {
+  ADAPTIVE_DECISION_CRITERIA,
+  ADAPTIVE_DECISION_INSUFFICIENT_QUESTION,
+  buildDecisionRequest,
+  candidateQuestionId,
+} from './adaptive-decision-protocol.js';
+import {
+  ADAPTIVE_SELECTION_LIMITS,
+  createDecisionSelector,
+  hash,
+  type AdaptiveCandidate,
+  type AdaptiveFailureCode,
+  type AdaptiveSelectionModel,
+} from './adaptive-selection.js';
+import { isTrivialConfirmation } from './adaptive-skip-decision.js';
+
+export const SESSION_SELECTION_DEFAULTS = {
+  /** Max concurrent Decisions POSTs per background refresh wave. */
+  maxConcurrency: 4,
+  /** Max cached sessions kept in memory (LRU eviction). */
+  maxSessions: 64,
+  /** Re-score after this many turns even without a topic shift. */
+  maxTurnsPerCache: 10,
+  /** Re-score after this wall-clock TTL even without a topic shift. */
+  cacheTtlMs: 30 * 60 * 1000,
+  /** Prompts shorter than this (after whitespace strip) count as continuations. */
+  minTopicShiftPromptChars: 12,
+  /** Jaccard overlap below this on substantial prompts triggers a topic-shift refresh. */
+  topicShiftOverlapThreshold: 0.15,
+  /** Default wall-clock budget for a full background batch wave. */
+  backgroundWaveTimeoutMs: 6000,
+} as const;
+
+const CONTINUATION_PHRASES: ReadonlySet<string> = new Set([
+  '继续',
+  '接着',
+  '接着做',
+  '按这个改',
+  '按这个来',
+  '按上面来',
+  '确认',
+  '同意',
+  '可以',
+  '行',
+  '好',
+  '好的',
+  '没问题',
+  '开始吧',
+  '直接开始',
+  'ok',
+  'okay',
+  'yes',
+  'yep',
+  'sure',
+  'continue',
+  'go ahead',
+  'proceed',
+  'do it',
+  'looks good',
+  'lgtm',
+]);
+
+/** Deterministic fingerprint of the active candidate set (id + content sha). */
+export function computePrincipleCorpusFingerprint(
+  candidates: readonly ActivatedPrinciple[],
+): string {
+  const canonical = candidates
+    .map((p) => `${p.activationId}:${p.principleId}:${p.artifactContentSha256 ?? hash(p.text)}`)
+    .sort()
+    .join('\n');
+  return hash(canonical);
+}
+
+/** Deterministic CJK-bigram + latin-word tokenizer for topic-shift detection. */
+function tokenizeForTopicOverlap(text: string): ReadonlySet<string> {
+  const normalized = text.normalize('NFKC').toLowerCase();
+  const tokens = new Set<string>();
+  for (const match of normalized.matchAll(/[a-z0-9_]{2,}/gu)) {
+    tokens.add(match[0]);
+  }
+  const cjk = normalized.replace(/[^\u4e00-\u9fff]/gu, '');
+  for (let i = 0; i < cjk.length - 1; i += 1) {
+    tokens.add(cjk.slice(i, i + 2));
+  }
+  return tokens;
+}
+
+function tokenJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let intersection = 0;
+  for (const token of a) {
+    if (b.has(token)) intersection += 1;
+  }
+  const union = a.size + b.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+function isShortContinuation(prompt: string, minTopicChars: number): boolean {
+  const trimmed = prompt.trim();
+  if (!trimmed) return true;
+  if (isTrivialConfirmation(trimmed)) return true;
+  const normalized = trimmed
+    .toLowerCase()
+    .replace(/[\p{P}\p{S}\s]+/gu, ' ')
+    .trim();
+  if (CONTINUATION_PHRASES.has(normalized)) return true;
+  const compactLen = trimmed.replace(/\s+/gu, '').length;
+  return compactLen < minTopicChars;
+}
+
+export interface SessionSelectionCacheEntry {
+  readonly sessionKey: string;
+  readonly corpusFingerprint: string;
+  /** Token set of the anchor prompt that produced these scores (never raw text). */
+  readonly anchorTokens: ReadonlySet<string>;
+  readonly anchorTurnId: string;
+  readonly scores: ReadonlyMap<string, number>;
+  readonly updatedAt: number;
+  readonly turnsServed: number;
+  readonly status: 'ok' | 'partial';
+}
+
+export type SessionRefreshDecision =
+  | { readonly refresh: true; readonly reason: 'cold_start' | 'corpus_changed' | 'ttl_expired' | 'turn_cap_reached' | 'topic_shift' }
+  | { readonly refresh: false; readonly reason: 'short_continuation' | 'same_topic_cached' | 'empty_prompt' };
+
+export function shouldRefreshSessionSelection(input: {
+  readonly currentInstruction: string;
+  readonly corpusFingerprint: string;
+  readonly cached?: SessionSelectionCacheEntry;
+  readonly nowMs: number;
+  readonly cacheTtlMs?: number;
+  readonly maxTurnsPerCache?: number;
+  readonly minTopicShiftPromptChars?: number;
+  readonly topicShiftOverlapThreshold?: number;
+}): SessionRefreshDecision {
+  const trimmed = input.currentInstruction.trim();
+  if (!trimmed) {
+    return { refresh: false, reason: 'empty_prompt' };
+  }
+  const {cached} = input;
+  if (!cached) {
+    return { refresh: true, reason: 'cold_start' };
+  }
+  if (cached.corpusFingerprint !== input.corpusFingerprint) {
+    return { refresh: true, reason: 'corpus_changed' };
+  }
+  const ttlMs = input.cacheTtlMs ?? SESSION_SELECTION_DEFAULTS.cacheTtlMs;
+  if (input.nowMs - cached.updatedAt >= ttlMs) {
+    return { refresh: true, reason: 'ttl_expired' };
+  }
+  const maxTurns = input.maxTurnsPerCache ?? SESSION_SELECTION_DEFAULTS.maxTurnsPerCache;
+  if (cached.turnsServed >= maxTurns) {
+    return { refresh: true, reason: 'turn_cap_reached' };
+  }
+  const minTopicChars = input.minTopicShiftPromptChars ?? SESSION_SELECTION_DEFAULTS.minTopicShiftPromptChars;
+  if (isShortContinuation(trimmed, minTopicChars)) {
+    return { refresh: false, reason: 'short_continuation' };
+  }
+  const threshold = input.topicShiftOverlapThreshold ?? SESSION_SELECTION_DEFAULTS.topicShiftOverlapThreshold;
+  const currentTokens = tokenizeForTopicOverlap(trimmed);
+  const overlap = tokenJaccard(cached.anchorTokens, currentTokens);
+  if (overlap < threshold) {
+    return { refresh: true, reason: 'topic_shift' };
+  }
+  return { refresh: false, reason: 'same_topic_cached' };
+}
+
+function formatCandidateForScoring(principle: ActivatedPrinciple): string {
+  const baseText = principle.text.replace(/\s+/gu, ' ').trim();
+  const applicability = principle.applicability && principle.applicability.length > 0
+    ? ` [适用场景: ${principle.applicability.join('; ')}]`
+    : '';
+  const combined = `${baseText}${applicability}`;
+  if (combined.length <= ADAPTIVE_SELECTION_LIMITS.maxCandidateChars) {
+    return combined;
+  }
+  if (baseText.length <= ADAPTIVE_SELECTION_LIMITS.maxCandidateChars) {
+    return baseText;
+  }
+  return `${baseText.slice(0, ADAPTIVE_SELECTION_LIMITS.maxCandidateChars - 1)}…`;
+}
+
+function toAdaptiveCandidates(principles: readonly ActivatedPrinciple[]): AdaptiveCandidate[] {
+  return principles.map((principle, index) => {
+    const text = formatCandidateForScoring(principle);
+    return {
+      ref: `c${index + 1}`,
+      text,
+      digest: principle.artifactContentSha256 ?? hash(text),
+      principle,
+    };
+  });
+}
+
+export interface ScoreCandidatesInBatchesInput {
+  readonly candidates: readonly ActivatedPrinciple[];
+  readonly currentInstruction: string;
+  readonly priorMessages?: readonly { readonly text: string; readonly source: string; readonly index: number }[];
+  readonly principleContext?: string;
+  readonly model: AdaptiveSelectionModel;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => number;
+  readonly signal?: AbortSignal;
+  readonly outerDeadlineAt?: number;
+  readonly requestTimeoutMs?: number;
+  readonly maxConcurrency?: number;
+}
+
+export interface BatchScoringOutcome {
+  readonly status: 'ok' | 'partial' | 'insufficient_context' | 'degraded';
+  readonly reason: string;
+  readonly scores: ReadonlyMap<string, number>;
+  readonly batchesTotal: number;
+  readonly batchesSucceeded: number;
+  readonly batchesFailed: number;
+  readonly insufficientContextBatches: number;
+  readonly failureCodes: readonly AdaptiveFailureCode[];
+}
+
+interface PreparedBatch {
+  readonly entries: readonly AdaptiveCandidate[];
+  readonly body: ReturnType<typeof buildDecisionRequest> & { readonly ok: true };
+}
+
+/**
+ * Splits candidates into Decisions-compliant batches (<= maxCandidates AND
+ * <= maxPayloadChars). If a chunk still exceeds maxPayloadChars, recursively
+ * bisects it until it fits or reaches size 1.
+ */
+function buildCompliantBatches(input: {
+  readonly candidates: readonly ActivatedPrinciple[];
+  readonly currentInstruction: string;
+  readonly priorMessages: readonly { readonly text: string; readonly source: string; readonly index: number }[];
+  readonly principleContext?: string;
+  readonly model: AdaptiveSelectionModel;
+}): { readonly batches: PreparedBatch[]; readonly skippedCount: number } {
+  const batches: PreparedBatch[] = [];
+  let skippedCount = 0;
+
+  const packChunk = (slice: readonly ActivatedPrinciple[]): void => {
+    if (slice.length === 0) return;
+    const entries = toAdaptiveCandidates(slice);
+    const built = buildDecisionRequest({
+      model: input.model.model,
+      ...(input.model.provider !== undefined ? { provider: input.model.provider } : {}),
+      currentInstruction: input.currentInstruction,
+      priorMessages: input.priorMessages,
+      candidates: entries.map(({ ref, text, digest }) => ({ ref, text, digest })),
+      ...(input.principleContext !== undefined ? { principleContext: input.principleContext } : {}),
+      maxPayloadChars: ADAPTIVE_SELECTION_LIMITS.maxPayloadChars,
+    });
+    if (built.ok) {
+      batches.push({ entries, body: built });
+      return;
+    }
+    if (slice.length === 1) {
+      skippedCount += 1;
+      return;
+    }
+    const mid = Math.ceil(slice.length / 2);
+    packChunk(slice.slice(0, mid));
+    packChunk(slice.slice(mid));
+  };
+
+  for (let i = 0; i < input.candidates.length; i += ADAPTIVE_SELECTION_LIMITS.maxCandidates) {
+    packChunk(input.candidates.slice(i, i + ADAPTIVE_SELECTION_LIMITS.maxCandidates));
+  }
+
+  return { batches, skippedCount };
+}
+
+/**
+ * Scores an arbitrary number of situational principles (e.g. 20–300) against
+ * the current task by running compliant Decisions batches with bounded
+ * concurrency. Reuses `createDecisionSelector` for transport, credentials,
+ * deadlines, and response validation.
+ */
+export async function scoreCandidatesInBatches(
+  input: ScoreCandidatesInBatchesInput,
+): Promise<BatchScoringOutcome> {
+  const now = input.now ?? Date.now;
+  const trimmedInstruction = input.currentInstruction.trim();
+  if (!trimmedInstruction) {
+    return {
+      status: 'degraded',
+      reason: 'empty_instruction',
+      scores: new Map(),
+      batchesTotal: 0,
+      batchesSucceeded: 0,
+      batchesFailed: 0,
+      insufficientContextBatches: 0,
+      failureCodes: [],
+    };
+  }
+  if (input.candidates.length === 0) {
+    return {
+      status: 'ok',
+      reason: 'no_candidates',
+      scores: new Map(),
+      batchesTotal: 0,
+      batchesSucceeded: 0,
+      batchesFailed: 0,
+      insufficientContextBatches: 0,
+      failureCodes: [],
+    };
+  }
+
+  const boundedInstruction = trimmedInstruction.length <= ADAPTIVE_SELECTION_LIMITS.maxInputChars
+    ? trimmedInstruction
+    : `${trimmedInstruction.slice(0, ADAPTIVE_SELECTION_LIMITS.maxInputChars - 1)}…`;
+  const priorMessages = (input.priorMessages ?? []).slice(-ADAPTIVE_SELECTION_LIMITS.maxPriorMessages);
+
+  const { batches, skippedCount } = buildCompliantBatches({
+    candidates: input.candidates,
+    currentInstruction: boundedInstruction,
+    priorMessages,
+    principleContext: input.principleContext,
+    model: input.model,
+  });
+
+  if (batches.length === 0) {
+    return {
+      status: 'degraded',
+      reason: 'payload_refused_all_batches',
+      scores: new Map(),
+      batchesTotal: 0,
+      batchesSucceeded: 0,
+      batchesFailed: skippedCount,
+      insufficientContextBatches: 0,
+      failureCodes: ['INPUT_REFUSED'],
+    };
+  }
+
+  const concurrency = Math.max(1, Math.min(input.maxConcurrency ?? SESSION_SELECTION_DEFAULTS.maxConcurrency, batches.length));
+  const scores = new Map<string, number>();
+  const failureCodes: AdaptiveFailureCode[] = [];
+  let batchesSucceeded = 0;
+  let batchesFailed = skippedCount;
+  let insufficientContextBatches = 0;
+  let nextIndex = 0;
+
+  const runWorker = async (): Promise<void> => {
+    while (nextIndex < batches.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      const batch = batches[idx];
+      if (!batch) continue;
+      const selector = createDecisionSelector({
+        model: input.model,
+        ...(input.fetchImpl !== undefined ? { fetchImpl: input.fetchImpl } : {}),
+        now,
+        ...(input.requestTimeoutMs !== undefined ? { requestTimeoutMs: input.requestTimeoutMs } : {}),
+        ...(input.signal !== undefined ? { signal: input.signal } : {}),
+        ...(input.outerDeadlineAt !== undefined ? { outerDeadlineAt: input.outerDeadlineAt } : {}),
+      });
+      try {
+        await selector.select({
+          body: batch.body.body,
+          questionIds: batch.body.questionIds,
+          candidates: batch.entries,
+        });
+      } catch {
+        const rep = selector.report();
+        batchesFailed += 1;
+        if (rep.failure) failureCodes.push(rep.failure);
+        continue;
+      }
+
+      const rep = selector.report();
+      const rawScores = rep.diagnostics.decision?.scores;
+      if (!rawScores) {
+        batchesFailed += 1;
+        failureCodes.push('SELECTION_OUTPUT_INVALID');
+        continue;
+      }
+      const insufficientScore = rawScores[ADAPTIVE_DECISION_INSUFFICIENT_QUESTION];
+      if (
+        typeof insufficientScore === 'number'
+        && insufficientScore >= ADAPTIVE_DECISION_CRITERIA.insufficientThreshold
+      ) {
+        insufficientContextBatches += 1;
+        continue;
+      }
+      batchesSucceeded += 1;
+      for (const entry of batch.entries) {
+        const score = rawScores[candidateQuestionId(entry.ref)];
+        if (typeof score === 'number' && Number.isFinite(score) && score >= 0 && score <= 1) {
+          scores.set(entry.principle.activationId, score);
+        }
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+
+  const batchesTotal = batches.length + skippedCount;
+  if (insufficientContextBatches > 0 && batchesSucceeded === 0) {
+    return {
+      status: 'insufficient_context',
+      reason: 'insufficient_context',
+      scores: new Map(),
+      batchesTotal,
+      batchesSucceeded,
+      batchesFailed,
+      insufficientContextBatches,
+      failureCodes,
+    };
+  }
+  if (batchesSucceeded === 0) {
+    return {
+      status: 'degraded',
+      reason: failureCodes[0] ?? 'all_batches_failed',
+      scores: new Map(),
+      batchesTotal,
+      batchesSucceeded,
+      batchesFailed,
+      insufficientContextBatches,
+      failureCodes,
+    };
+  }
+  if (batchesFailed > 0 || insufficientContextBatches > 0) {
+    return {
+      status: 'partial',
+      reason: batchesFailed > 0 ? 'partial_batch_failures' : 'partial_insufficient_context',
+      scores,
+      batchesTotal,
+      batchesSucceeded,
+      batchesFailed,
+      insufficientContextBatches,
+      failureCodes,
+    };
+  }
+  return {
+    status: 'ok',
+    reason: 'scored',
+    scores,
+    batchesTotal,
+    batchesSucceeded,
+    batchesFailed,
+    insufficientContextBatches,
+    failureCodes,
+  };
+}
+
+export interface SessionSelectionDiagnostic {
+  readonly sessionKey: string;
+  readonly refreshReason: string;
+  readonly outcomeStatus: BatchScoringOutcome['status'] | 'discarded_corpus_drift';
+  readonly outcomeReason: string;
+  readonly batchesTotal: number;
+  readonly batchesSucceeded: number;
+  readonly batchesFailed: number;
+  readonly scoredCount: number;
+  readonly durationMs: number;
+}
+
+export type CachedScoreLookupResult =
+  | {
+      readonly hit: true;
+      readonly scores: ReadonlyMap<string, number>;
+      readonly status: 'ok' | 'partial';
+      readonly anchorTurnId: string;
+    }
+  | {
+      readonly hit: false;
+      readonly reason: 'cold_start' | 'corpus_changed' | 'expired';
+    };
+
+export interface SessionCoordinatorOptions {
+  readonly now?: () => number;
+  readonly maxSessions?: number;
+  readonly cacheTtlMs?: number;
+  readonly maxTurnsPerCache?: number;
+  readonly minTopicShiftPromptChars?: number;
+  readonly topicShiftOverlapThreshold?: number;
+  readonly backgroundWaveTimeoutMs?: number;
+  readonly maxConcurrency?: number;
+  readonly onDiagnostic?: (diagnostic: SessionSelectionDiagnostic) => void;
+}
+
+/**
+ * Bounded in-memory coordinator for session-level asynchronous Decisions
+ * scoring. Synchronous lookups take <1ms; background refreshes coalesce per
+ * `(sessionKey, corpusFingerprint)` and never block `before_prompt_build`.
+ */
+export class SessionPrincipleSelectionCoordinator {
+  private readonly cache = new Map<string, SessionSelectionCacheEntry>();
+  private readonly inflight = new Map<string, { readonly corpusFingerprint: string; readonly controller: AbortController; readonly promise: Promise<void> }>();
+  private readonly now: () => number;
+  private readonly maxSessions: number;
+  private readonly cacheTtlMs: number;
+  private readonly maxTurnsPerCache: number;
+  private readonly minTopicShiftPromptChars: number;
+  private readonly topicShiftOverlapThreshold: number;
+  private readonly backgroundWaveTimeoutMs: number;
+  private readonly maxConcurrency: number;
+  private readonly onDiagnostic?: (diagnostic: SessionSelectionDiagnostic) => void;
+
+  constructor(options: SessionCoordinatorOptions = {}) {
+    this.now = options.now ?? Date.now;
+    this.maxSessions = Math.max(1, options.maxSessions ?? SESSION_SELECTION_DEFAULTS.maxSessions);
+    this.cacheTtlMs = options.cacheTtlMs ?? SESSION_SELECTION_DEFAULTS.cacheTtlMs;
+    this.maxTurnsPerCache = options.maxTurnsPerCache ?? SESSION_SELECTION_DEFAULTS.maxTurnsPerCache;
+    this.minTopicShiftPromptChars = options.minTopicShiftPromptChars ?? SESSION_SELECTION_DEFAULTS.minTopicShiftPromptChars;
+    this.topicShiftOverlapThreshold = options.topicShiftOverlapThreshold ?? SESSION_SELECTION_DEFAULTS.topicShiftOverlapThreshold;
+    this.backgroundWaveTimeoutMs = options.backgroundWaveTimeoutMs ?? SESSION_SELECTION_DEFAULTS.backgroundWaveTimeoutMs;
+    this.maxConcurrency = options.maxConcurrency ?? SESSION_SELECTION_DEFAULTS.maxConcurrency;
+    this.onDiagnostic = options.onDiagnostic;
+  }
+
+  static makeSessionKey(workspaceDir: string, sessionId: string): string {
+    return `${workspaceDir}::${sessionId}`;
+  }
+
+  /**
+   * Synchronous 0ms hot-path lookup. Increments `turnsServed` on hit and
+   * enforces LRU ordering. Never returns scores for a drifted corpus.
+   */
+  getCachedScoresForTurn(input: {
+    readonly workspaceDir: string;
+    readonly sessionId: string;
+    readonly corpusFingerprint: string;
+  }): CachedScoreLookupResult {
+    const key = SessionPrincipleSelectionCoordinator.makeSessionKey(input.workspaceDir, input.sessionId);
+    const entry = this.cache.get(key);
+    if (!entry) return { hit: false, reason: 'cold_start' };
+    if (entry.corpusFingerprint !== input.corpusFingerprint) {
+      this.cache.delete(key);
+      return { hit: false, reason: 'corpus_changed' };
+    }
+    if (this.now() - entry.updatedAt >= this.cacheTtlMs) {
+      this.cache.delete(key);
+      return { hit: false, reason: 'expired' };
+    }
+    // Refresh LRU position + bump turnsServed.
+    this.cache.delete(key);
+    this.cache.set(key, { ...entry, turnsServed: entry.turnsServed + 1 });
+    return {
+      hit: true,
+      scores: entry.scores,
+      status: entry.status,
+      anchorTurnId: entry.anchorTurnId,
+    };
+  }
+
+  /**
+   * Decides whether a background refresh is needed and, if so, starts ONE
+   * non-blocking batch scoring wave (coalescing duplicate in-flight requests
+   * for the same session + corpus).
+   */
+  scheduleBackgroundRefresh(input: {
+    readonly workspaceDir: string;
+    readonly sessionId: string;
+    readonly turnId: string;
+    readonly currentInstruction: string;
+    readonly priorMessages?: readonly { readonly text: string; readonly source: string; readonly index: number }[];
+    readonly principleContext?: string;
+    readonly candidates: readonly ActivatedPrinciple[];
+    readonly model: AdaptiveSelectionModel;
+    readonly fetchImpl?: typeof fetch;
+    readonly requestTimeoutMs?: number;
+  }): { readonly scheduled: boolean; readonly reason: string } {
+    const key = SessionPrincipleSelectionCoordinator.makeSessionKey(input.workspaceDir, input.sessionId);
+    const corpusFingerprint = computePrincipleCorpusFingerprint(input.candidates);
+    const existing = this.cache.get(key);
+    const decision = shouldRefreshSessionSelection({
+      currentInstruction: input.currentInstruction,
+      corpusFingerprint,
+      cached: existing,
+      nowMs: this.now(),
+      cacheTtlMs: this.cacheTtlMs,
+      maxTurnsPerCache: this.maxTurnsPerCache,
+      minTopicShiftPromptChars: this.minTopicShiftPromptChars,
+      topicShiftOverlapThreshold: this.topicShiftOverlapThreshold,
+    });
+    if (!decision.refresh) {
+      return { scheduled: false, reason: decision.reason };
+    }
+
+    const currentInflight = this.inflight.get(key);
+    if (currentInflight) {
+      if (currentInflight.corpusFingerprint === corpusFingerprint) {
+        return { scheduled: false, reason: 'inflight_coalesced' };
+      }
+      currentInflight.controller.abort();
+      this.inflight.delete(key);
+    }
+
+    const controller = new AbortController();
+    const startedAt = this.now();
+    const outerDeadlineAt = startedAt + this.backgroundWaveTimeoutMs;
+    const anchorTokens = tokenizeForTopicOverlap(input.currentInstruction);
+
+    const promise = scoreCandidatesInBatches({
+      candidates: input.candidates,
+      currentInstruction: input.currentInstruction,
+      priorMessages: input.priorMessages,
+      principleContext: input.principleContext,
+      model: input.model,
+      fetchImpl: input.fetchImpl,
+      now: this.now,
+      signal: controller.signal,
+      outerDeadlineAt,
+      requestTimeoutMs: input.requestTimeoutMs,
+      maxConcurrency: this.maxConcurrency,
+    })
+      .then((outcome) => {
+        const finishedAt = this.now();
+        const active = this.inflight.get(key);
+        if (active?.controller === controller) {
+          this.inflight.delete(key);
+        }
+        if (controller.signal.aborted) {
+          this.onDiagnostic?.({
+            sessionKey: key,
+            refreshReason: decision.reason,
+            outcomeStatus: 'discarded_corpus_drift',
+            outcomeReason: 'aborted_by_newer_refresh',
+            batchesTotal: outcome.batchesTotal,
+            batchesSucceeded: outcome.batchesSucceeded,
+            batchesFailed: outcome.batchesFailed,
+            scoredCount: outcome.scores.size,
+            durationMs: Math.max(0, finishedAt - startedAt),
+          });
+          return;
+        }
+        if (outcome.status === 'ok' || outcome.status === 'partial') {
+          this.putCacheEntry({
+            sessionKey: key,
+            corpusFingerprint,
+            anchorTokens,
+            anchorTurnId: input.turnId,
+            scores: outcome.scores,
+            updatedAt: finishedAt,
+            turnsServed: 0,
+            status: outcome.status,
+          });
+        }
+        this.onDiagnostic?.({
+          sessionKey: key,
+          refreshReason: decision.reason,
+          outcomeStatus: outcome.status,
+          outcomeReason: outcome.reason,
+          batchesTotal: outcome.batchesTotal,
+          batchesSucceeded: outcome.batchesSucceeded,
+          batchesFailed: outcome.batchesFailed,
+          scoredCount: outcome.scores.size,
+          durationMs: Math.max(0, finishedAt - startedAt),
+        });
+      })
+      .catch(() => {
+        const active = this.inflight.get(key);
+        if (active?.controller === controller) {
+          this.inflight.delete(key);
+        }
+        this.onDiagnostic?.({
+          sessionKey: key,
+          refreshReason: decision.reason,
+          outcomeStatus: 'degraded',
+          outcomeReason: 'unexpected_background_error',
+          batchesTotal: 0,
+          batchesSucceeded: 0,
+          batchesFailed: 0,
+          scoredCount: 0,
+          durationMs: Math.max(0, this.now() - startedAt),
+        });
+      });
+
+    this.inflight.set(key, { corpusFingerprint, controller, promise });
+    return { scheduled: true, reason: decision.reason };
+  }
+
+  /** Wait for an in-flight refresh on a session (primarily for deterministic tests). */
+  async flush(workspaceDir: string, sessionId: string): Promise<void> {
+    const key = SessionPrincipleSelectionCoordinator.makeSessionKey(workspaceDir, sessionId);
+    const active = this.inflight.get(key);
+    if (active) await active.promise;
+  }
+
+  /** Cancel all in-flight background refreshes (clean shutdown). */
+  abortAll(): void {
+    for (const active of this.inflight.values()) {
+      active.controller.abort();
+    }
+    this.inflight.clear();
+  }
+
+  private putCacheEntry(entry: SessionSelectionCacheEntry): void {
+    this.cache.delete(entry.sessionKey);
+    this.cache.set(entry.sessionKey, entry);
+    while (this.cache.size > this.maxSessions) {
+      const oldestKey = this.cache.keys().next().value;
+      if (typeof oldestKey === 'string') {
+        this.cache.delete(oldestKey);
+      } else {
+        break;
+      }
+    }
+  }
+}

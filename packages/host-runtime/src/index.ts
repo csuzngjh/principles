@@ -77,6 +77,7 @@ export * from './adaptive-priority-provider.js';
 // first request goes out as Native and one directive may be appended later in
 // the same turn.
 export * from './adaptive-background-append.js';
+export * from './session-async-principle-selection.js';
 export * from './stage2-context-hydrator.js';
 export * from './signal-stage2-cycle.js';
 export * from './pain-inbox.js';
