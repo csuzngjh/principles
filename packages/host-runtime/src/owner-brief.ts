@@ -128,6 +128,11 @@ export function briefReader(workspace: string, manager: RuntimeStateManager, tas
     async read(id: string) {
       if (!enabled(workspace)) return null;
       active = await snapshot(workspace,manager.connection,id);
+      // The task was created for one revision of the subject (taskId carries its
+      // digest). If the subject changed while the task was queued, the brief would
+      // be written under the old revision while resting on new material: refuse
+      // before any model is asked. The scan seeds a task for the current revision.
+      if (active && active.taskId !== taskId) throw new PDRuntimeError('input_invalid','owner_brief_subject_changed');
       return active?.taskId === taskId ? active.rows : null;
     },
     assertCurrent() {

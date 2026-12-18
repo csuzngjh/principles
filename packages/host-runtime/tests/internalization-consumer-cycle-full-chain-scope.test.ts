@@ -29,6 +29,7 @@ import {
   createPITaskDiagnosticJson,
   SqliteConnection,
   DreamerRunner,
+  OwnerBriefRunner,
   PhilosopherRunner,
   ScribeRunner,
   PolicyRefinerRunner,
@@ -38,7 +39,7 @@ import {
   type PDTaskStatus,
 } from '@principles/core/runtime';
 import { runInternalizationConsumerCycle } from '../src/internalization-consumer-cycle.js';
-import { readOwnerBrief } from '../src/owner-brief.js';
+import { readOwnerBrief, scanOwnerBriefs } from '../src/owner-brief.js';
 import { completeTaskAsFencedOwner } from './fixtures/fenced-task-completion.js';
 import { seedPolicy } from './helpers/rule-policy-gate-fixture.js';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
@@ -272,35 +273,72 @@ describe('internalization_full_chain scan scope — real cycle config compositio
   });
 });
 
-it('scans only opted-in pending approvals, runs the real brief and never serves a stale version', async () => {
+const BRIEF_PRINCIPLE = 'abc12345-abcd-4abc-9abc-123456789abc';
+const BRIEF_STATEMENT = '变更前先给出影响范围。';
+const BRIEF_REVISED = '修改后的做法。';
+const briefArtifact = (statement: string): string => JSON.stringify({ principleId:BRIEF_PRINCIPLE,principleDraft:{statement},intentContract:{targetBehavior:statement} });
+const briefTasks = (workspace: string): Promise<{ task_id: string; status: string }[]> =>
+  withState(workspace, async sm => sm.connection.getDb().prepare("SELECT task_id,status FROM tasks WHERE task_kind='owner_brief' ORDER BY created_at,task_id").all() as { task_id: string; status: string }[]);
+
+/** One pending prompt approval whose artifact is a scribe output; both flags the brief stage needs are on. */
+async function seedBriefSubject(): Promise<string> {
   const workspace = makeWorkspace(config => {
     config.features.internalization_auto_consumer = { category:'quiet', enabled:true };
     config.features.owner_brief_generation = { category:'quiet', enabled:true };
   });
-  const id = 'abc12345-abcd-4abc-9abc-123456789abc';
   await seedTask(workspace,'scribe-task','scribe','succeeded',[]);
   const now = new Date().toISOString();
-  const statement = '变更前先给出影响范围。';
-  const content = JSON.stringify({ principleId:id,principleDraft:{statement},intentContract:{targetBehavior:statement} });
   fs.mkdirSync(path.join(workspace,'.state'),{recursive:true});
   fs.writeFileSync(path.join(workspace,'.state','principle_training_state.json'), JSON.stringify({_tree:{principles:{
-    [id]:{id,text:statement,action:statement,version:1,status:'candidate',derivedFromPainIds:[],ruleIds:[],createdAt:now,updatedAt:now}
+    [BRIEF_PRINCIPLE]:{id:BRIEF_PRINCIPLE,text:BRIEF_STATEMENT,action:BRIEF_STATEMENT,version:1,status:'candidate',derivedFromPainIds:[],ruleIds:[],createdAt:now,updatedAt:now}
   },rules:{}}}));
   await withState(workspace,async sm => {
     const db=sm.connection.getDb();
-    db.prepare("INSERT INTO pi_artifacts (artifact_id,artifact_kind,source_task_id,source_principle_id,lineage_artifact_ids,validation_status,content_json,created_at,updated_at) VALUES ('art','principle','scribe-task',?,'[]','validated',?,?,?)").run(id,content,now,now);
+    db.prepare("INSERT INTO pi_artifacts (artifact_id,artifact_kind,source_task_id,source_principle_id,lineage_artifact_ids,validation_status,content_json,created_at,updated_at) VALUES ('art','principle','scribe-task',?,'[]','validated',?,?,?)").run(BRIEF_PRINCIPLE,briefArtifact(BRIEF_STATEMENT),now,now);
     db.prepare("INSERT INTO approvals (approval_id,artifact_id,channel,risk_level,status,confidence,requested_at,summary,trigger_reason) VALUES ('apr','art','prompt','low','pending',0.9,?,'sample','test')").run(now);
   });
-  expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'pending',statement});
+  return workspace;
+}
+
+it('scans only opted-in pending approvals, runs the real brief and never serves a stale version', async () => {
+  const workspace = await seedBriefSubject();
+  expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'pending',statement:BRIEF_STATEMENT});
   expect(await cycle(workspace)).toMatchObject({ran:true,taskKind:'owner_brief'});
   expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'ready',brief:{origin:'templated'}});
   expect((await cycle(workspace)).ran).toBe(false);
   await withState(workspace,async sm => {
-    sm.connection.getDb().prepare("UPDATE pi_artifacts SET content_json=? WHERE artifact_id='art'").run(content.replaceAll(statement,'修改后的做法'));
+    sm.connection.getDb().prepare("UPDATE pi_artifacts SET content_json=? WHERE artifact_id='art'").run(briefArtifact(BRIEF_REVISED));
   });
-  expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'stale',statement:'修改后的做法'});
+  expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'stale',statement:BRIEF_REVISED});
   await withState(workspace,async sm => {
     sm.connection.getDb().prepare("UPDATE approvals SET status='rejected' WHERE approval_id='apr'").run();
   });
   expect(await readOwnerBrief(workspace,'apr')).toEqual({status:'unavailable'});
+  // A revoked source: the sweep replaces the brief with a marker (see
+  // source-revocation-safety "owner_brief"), after which nothing is served —
+  // not the old brief, not excerpts of the revoked material.
+  await withState(workspace,async sm => {
+    const db=sm.connection.getDb();
+    db.prepare("UPDATE approvals SET status='pending' WHERE approval_id='apr'").run();
+    db.prepare("UPDATE pi_artifacts SET content_json=? WHERE artifact_kind='owner_brief'").run(JSON.stringify({kind:'owner_brief',revoked:true}));
+  });
+  await expect(readOwnerBrief(workspace,'apr')).rejects.toThrow('owner_brief_revoked');
+});
+
+it('a queued brief whose subject changed before it runs fails without a model call; the current revision gets its own task', async () => {
+  const workspace = await seedBriefSubject();
+  await withState(workspace, sm => scanOwnerBriefs(workspace, sm));
+  expect((await briefTasks(workspace)).map(task => task.status)).toEqual(['pending']);
+  // The subject is revised while the brief task is still queued.
+  await withState(workspace,async sm => {
+    sm.connection.getDb().prepare("UPDATE pi_artifacts SET content_json=? WHERE artifact_id='art'").run(briefArtifact(BRIEF_REVISED));
+  });
+  const invoke = vi.spyOn(OwnerBriefRunner.prototype, 'invokeRuntime');
+  expect(await cycle(workspace)).toMatchObject({ran:true,taskKind:'owner_brief'});
+  // The superseded task never reaches the pipeline; the Owner only ever sees excerpts of the current material.
+  expect(invoke).not.toHaveBeenCalled();
+  expect((await briefTasks(workspace)).map(task => task.status)).toEqual(['failed','pending']);
+  // The current revision already has its own queued task, so the Owner sees excerpts
+  // of the current material with "being prepared", never anything from the old revision.
+  expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'pending',statement:BRIEF_REVISED});
 });

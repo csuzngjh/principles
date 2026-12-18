@@ -487,6 +487,37 @@ describe('PRI-1283 T4 — revocation sweep purges persisted copies (raw DB readb
     expect(auditLine).toContain('"hostKind":"codex"');
   });
 
+  // owner_brief artifacts are unlinked (no principle, empty lineage), so the
+  // sweep can only find them through the content: the brief is replaced by a
+  // revoked marker when any of its evidenceSourceRefs belongs to the revoked
+  // host, and left byte-identical otherwise.
+  it('owner_brief: a brief resting on the revoked host is replaced by the revoked marker; a brief from other sources is untouched', async () => {
+    const secret = 'OWNER_BRIEF_DERIVED_TEXT_5C2';
+    const briefFor = (refs: string[]): string => JSON.stringify({
+      schemaVersion: 1, kind: 'owner_brief',
+      subject: { approvalId: 'apr-1', artifactId: 'art-1', channel: 'prompt', principleId: 'principle-1' },
+      evidenceSourceRefs: refs,
+      brief: { origin: 'generated', claim: secret, whatHappened: { lead: secret, points: [] } },
+    });
+    const untouched = briefFor(['owner_reported:cli']);
+    withState((db) => {
+      const insert = db.prepare(`INSERT INTO pi_artifacts
+        (artifact_id, artifact_kind, source_task_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+        VALUES (?, 'owner_brief', ?, '[]', 'validated', ?, ?, ?)`);
+      insert.run('brief-codex', 'owner-brief-codex', briefFor([evidenceSourceRef, 'owner_reported:cli']), NOW.toISOString(), NOW.toISOString());
+      insert.run('brief-other', 'owner-brief-other', untouched, NOW.toISOString(), NOW.toISOString());
+    });
+
+    const report = await runSourceRevocationSweep({ workspaceDir, apply: true });
+    expect(report.outcome).toBe('completed');
+
+    const rows = withState((db) => db.prepare("SELECT artifact_id, content_json FROM pi_artifacts WHERE artifact_kind = 'owner_brief'").all() as { artifact_id: string; content_json: string }[]);
+    const byId = new Map(rows.map((row) => [row.artifact_id, row.content_json]));
+    expect(JSON.parse(byId.get('brief-codex') ?? 'null')).toEqual({ kind: 'owner_brief', revoked: true });
+    expect(byId.get('brief-codex')).not.toContain(secret);
+    expect(byId.get('brief-other')).toBe(untouched);
+  });
+
   it('review r2: pending signal confirmations become unclassifiable (abandoned) and terminal rows keep their status', async () => {
     // Seed three candidates: a live pending one (the batch-confirmation
     // reader would classify its excerpt), an already-confirmed one, and an
