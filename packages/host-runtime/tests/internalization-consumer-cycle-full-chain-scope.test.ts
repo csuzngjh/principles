@@ -38,6 +38,7 @@ import {
   type PDTaskStatus,
 } from '@principles/core/runtime';
 import { runInternalizationConsumerCycle } from '../src/internalization-consumer-cycle.js';
+import { readOwnerBrief } from '../src/owner-brief.js';
 import { completeTaskAsFencedOwner } from './fixtures/fenced-task-completion.js';
 import { seedPolicy } from './helpers/rule-policy-gate-fixture.js';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
@@ -269,4 +270,37 @@ describe('internalization_full_chain scan scope — real cycle config compositio
       expect((await sm.getTask('dreamer-after-refiner-corr-scope-prompt'))?.status).toBe('succeeded');
     });
   });
+});
+
+it('scans only opted-in pending approvals, runs the real brief and never serves a stale version', async () => {
+  const workspace = makeWorkspace(config => {
+    config.features.internalization_auto_consumer = { category:'quiet', enabled:true };
+    config.features.owner_brief_generation = { category:'quiet', enabled:true };
+  });
+  const id = 'abc12345-abcd-4abc-9abc-123456789abc';
+  await seedTask(workspace,'scribe-task','scribe','succeeded',[]);
+  const now = new Date().toISOString();
+  const statement = '变更前先给出影响范围。';
+  const content = JSON.stringify({ principleId:id,principleDraft:{statement},intentContract:{targetBehavior:statement} });
+  fs.mkdirSync(path.join(workspace,'.state'),{recursive:true});
+  fs.writeFileSync(path.join(workspace,'.state','principle_training_state.json'), JSON.stringify({_tree:{principles:{
+    [id]:{id,text:statement,action:statement,version:1,status:'candidate',derivedFromPainIds:[],ruleIds:[],createdAt:now,updatedAt:now}
+  },rules:{}}}));
+  await withState(workspace,async sm => {
+    const db=sm.connection.getDb();
+    db.prepare("INSERT INTO pi_artifacts (artifact_id,artifact_kind,source_task_id,source_principle_id,lineage_artifact_ids,validation_status,content_json,created_at,updated_at) VALUES ('art','principle','scribe-task',?,'[]','validated',?,?,?)").run(id,content,now,now);
+    db.prepare("INSERT INTO approvals (approval_id,artifact_id,channel,risk_level,status,confidence,requested_at,summary,trigger_reason) VALUES ('apr','art','prompt','low','pending',0.9,?,'sample','test')").run(now);
+  });
+  expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'pending',statement});
+  expect(await cycle(workspace)).toMatchObject({ran:true,taskKind:'owner_brief'});
+  expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'ready',brief:{origin:'templated'}});
+  expect((await cycle(workspace)).ran).toBe(false);
+  await withState(workspace,async sm => {
+    sm.connection.getDb().prepare("UPDATE pi_artifacts SET content_json=? WHERE artifact_id='art'").run(content.replaceAll(statement,'修改后的做法'));
+  });
+  expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'stale',statement:'修改后的做法'});
+  await withState(workspace,async sm => {
+    sm.connection.getDb().prepare("UPDATE approvals SET status='rejected' WHERE approval_id='apr'").run();
+  });
+  expect(await readOwnerBrief(workspace,'apr')).toEqual({status:'unavailable'});
 });

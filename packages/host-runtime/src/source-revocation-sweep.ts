@@ -1090,7 +1090,10 @@ async function sweepStateDb(args: {
           failures.push(`pi_artifact_${row.artifact_id}: content_json unparseable — left untouched`);
           continue;
         }
-        const filtered = filterDiagnosisOutputEvidence(parsed, logicalKeyPrefix);
+        const briefRefs = isRecord(parsed) && parsed.kind === 'owner_brief' && Array.isArray(parsed.evidenceSourceRefs)
+          ? parsed.evidenceSourceRefs.filter((ref: unknown) => entryBelongsToHost(ref, logicalKeyPrefix)) : [];
+        const filtered = briefRefs.length ? { next: { kind:'owner_brief', revoked:true }, removed:briefRefs.length }
+          : filterDiagnosisOutputEvidence(parsed, logicalKeyPrefix);
         if (filtered === null) continue;
         if (apply) {
           const result = db.prepare('UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = ? AND content_json = ?')

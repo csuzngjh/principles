@@ -788,19 +788,25 @@ export function fetchApprovalReview(approvalId: string): Promise<ApiResponse<App
   return request('/api/approvals/' + encodeURIComponent(approvalId), undefined, validateApprovalReview);
 }
 
+import { validateBrief, type BriefResponse } from '../shared/owner-brief.js';
+export function fetchApprovalBrief(id:string) {
+  return request<BriefResponse>('/api/approvals/' + encodeURIComponent(id) + '/brief', undefined, validateBrief);
+}
+
 // ── Approvals ─────────────────────────────────────────────────────────────────
 
-async function approveApproval(approvalId: string, note?: string, options?: { expectedReview?: ApprovalReviewGuard; targetHost?: 'openclaw' | 'codex' | 'workbuddy'; intentReviewed?: boolean; reviewedArtifactId?: string }): Promise<ApiResponse<ApprovalRecordData>> {
+async function approveApproval(approvalId: string, note?: string, options?: { briefReceipt?: string; expectedReview?: ApprovalReviewGuard; targetHost?: 'openclaw' | 'codex' | 'workbuddy'; intentReviewed?: boolean; reviewedArtifactId?: string }): Promise<ApiResponse<ApprovalRecordData>> {
   return request<ApprovalRecordData>('/api/approvals/' + encodeURIComponent(approvalId) + '/approve', {
     method: 'POST',
-    body: JSON.stringify({ note, ...(options?.expectedReview === undefined ? {} : { expectedReview: options.expectedReview }), ...(options?.targetHost !== undefined ? { host: options.targetHost } : {}), ...(options?.intentReviewed !== undefined ? { intentReviewed: options.intentReviewed, reviewedArtifactId: options.reviewedArtifactId } : {}) }),
+    body: JSON.stringify({ note, briefReceipt: options?.briefReceipt, ...(options?.expectedReview === undefined ? {} : { expectedReview: options.expectedReview }), ...(options?.targetHost !== undefined ? { host: options.targetHost } : {}), ...(options?.intentReviewed !== undefined ? { intentReviewed: options.intentReviewed, reviewedArtifactId: options.reviewedArtifactId } : {}) }),
   }, validateApprovalRecordDirect);
 }
 
-async function rejectApproval(approvalId: string, reason: string, expectedReview?: ApprovalReviewGuard): Promise<ApiResponse<ApprovalRecordData>> {
+// eslint-disable-next-line @typescript-eslint/max-params -- the 4th param is the optional brief receipt; keeping (approvalId, reason, expectedReview) positional preserves the existing exported signature and call sites
+async function rejectApproval(approvalId: string, reason: string, expectedReview?: ApprovalReviewGuard, briefReceipt?: string): Promise<ApiResponse<ApprovalRecordData>> {
   return request<ApprovalRecordData>('/api/approvals/' + encodeURIComponent(approvalId) + '/reject', {
     method: 'POST',
-    body: JSON.stringify({ reason, ...(expectedReview === undefined ? {} : { expectedReview }) }),
+    body: JSON.stringify({ reason, briefReceipt, ...(expectedReview === undefined ? {} : { expectedReview }) }),
   }, validateApprovalRecordDirect);
 }
 

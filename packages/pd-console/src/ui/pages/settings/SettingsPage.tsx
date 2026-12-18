@@ -133,6 +133,17 @@ export function SettingsPage() {
   // PRI-720: prompt_full_pipeline feature flag toggle state (Owner switch for
   // forcing prompt/defer_archive chains through the full legacy pipeline).
   // null = loading/unknown (button disabled); true/false = persisted state.
+  const [briefFlag,setBriefFlag] = useState<boolean|null>(null);
+  const [briefSaving,setBriefSaving] = useState(false);
+  async function toggleBrief() {
+    if (briefFlag === null || briefSaving) return;
+    setBriefSaving(true);
+    try {
+      const result = await patchFeatureFlag('owner_brief_generation',!briefFlag);
+      if (result.success) { setBriefFlag(result.data.enabled); toast.success(t('pages.brief.saved')); }
+      else toast.error(t('pages.brief.saveFailed'));
+    } finally { setBriefSaving(false); }
+  }
   const [fullPipelineFlagEnabled, setFullPipelineFlagEnabled] = useState<boolean | null>(null);
 
   // Inline confirm for remove (J.1 pattern)
@@ -216,6 +227,7 @@ export function SettingsPage() {
       toast.error(t("components.fullPipelineFlag.loadFailed"));
       return;
     }
+    setBriefFlag(result.data.features.find(f => f.id === 'owner_brief_generation')?.enabled ?? null);
     const flag = result.data.features.find((f) => f.id === "prompt_full_pipeline");
     if (!flag) {
       toast.error(t("components.fullPipelineFlag.loadFailed"));
@@ -821,6 +833,17 @@ export function SettingsPage() {
         </div>
       </section>
 
+      <section className="mb-8" aria-labelledby="brief-title">
+        <SectionTitle id="brief-title">{t('pages.brief.title')}</SectionTitle>
+        <div className="flex items-center justify-between gap-4 rounded-[6px] border border-line bg-panel p-5">
+          <p className="text-body leading-relaxed text-ink-2">{t('pages.brief.description')}</p>
+          <button type="button" role="switch" aria-label={t('pages.brief.title')} aria-checked={briefFlag ?? false}
+            data-testid="owner-brief-toggle" disabled={briefFlag === null || briefSaving} onClick={() => {void toggleBrief();}}
+            className={cn('relative inline-flex h-6 w-11 shrink-0 items-center rounded-full disabled:opacity-50',briefFlag ? 'bg-gov':'bg-line')}>
+            <span className={cn('h-4 w-4 rounded-full bg-paper',briefFlag ? 'translate-x-6':'translate-x-1')}/>
+          </button>
+        </div>
+      </section>
       {/* Section: PRI-720 full-prompt-pipeline feature flag toggle */}
       <section className="mb-8" aria-labelledby="section-full-pipeline-flag">
         <SectionTitle id="section-full-pipeline-flag">

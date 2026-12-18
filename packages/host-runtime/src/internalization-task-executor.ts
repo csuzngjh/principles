@@ -30,7 +30,7 @@ import {
   ArtificerRunner,
   EvaluatorRunner,
   RolloutReviewerRunner,
-  PolicyRefinerRunner,
+  OwnerBriefRunner, PolicyRefinerRunner,
   DefaultDreamerValidator,
   DefaultPhilosopherValidator,
   DefaultScribeValidator,
@@ -62,6 +62,7 @@ import {
 } from '@principles/core/runtime';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 import { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
+import { briefReader } from './owner-brief.js';
 import { createPolicyRefinerEvidenceProvider } from './rule-policy-refiner-evidence.js';
 import { createWorkspaceFactRequestRecorder } from './fact-request-recorder.js';
 
@@ -143,7 +144,7 @@ export type ExecuteSelectedInternalizationTaskInput =
       readonly taskKind: 'rollout_reviewer';
       readonly governanceDeps: SelectedRolloutGovernanceDeps;
     } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
-  | ({ readonly taskKind: 'policy_refiner' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions });
+  | ({ readonly taskKind: 'owner_brief' | 'policy_refiner' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions });
 
 export type SelectedInternalizationTaskRunResult =
   | DreamerRunnerResult
@@ -152,6 +153,7 @@ export type SelectedInternalizationTaskRunResult =
   | ArtificerRunnerResult
   | EvaluatorRunnerResult
   | RolloutReviewerRunnerResult
+  | Awaited<ReturnType<OwnerBriefRunner['run']>>
   | PolicyRefinerRunnerResult;
 
 /**
@@ -269,6 +271,9 @@ export async function executeSelectedInternalizationTask(
         },
       ).run(taskId);
     }
+    case 'owner_brief':
+      return new OwnerBriefRunner({stateManager,runtimeAdapter,eventEmitter,artifactStore,
+        subjectReader:briefReader(workspaceDir,stateManager,taskId)},runnerOptions).run(taskId);
     case 'policy_refiner':
       return new PolicyRefinerRunner(
         {

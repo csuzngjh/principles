@@ -119,7 +119,7 @@ export type DiagnosticianStageKind =
  * Calibration task kinds carried by the same internalization task queue but
  * outside both the peer-generation DAG and the diagnostician pipeline.
  */
-export type CalibrationRunnerKind = 'policy_refiner';
+export type CalibrationRunnerKind = 'policy_refiner' | 'owner_brief';
 
 /**
  * Broad execution-kind union — used by orchestrator for task dispatch.
@@ -137,7 +137,8 @@ export type PIArtifactKind =
   | 'principle'
   | 'rule'
   | 'skill'
-  | 'patch';
+  | 'patch'
+  | 'owner_brief';
 
 /**
  * Validation status of an artifact.
@@ -321,6 +322,7 @@ export const PI_ARTIFACT_KINDS: readonly PIArtifactKind[] = [
   'rule',
   'skill',
   'patch',
+  'owner_brief',
 ] as const;
 
 /**
@@ -342,6 +344,7 @@ export function isDiagnosticianStageKind(value: string): value is DiagnosticianS
  */
 export const CALIBRATION_RUNNER_KINDS: readonly CalibrationRunnerKind[] = [
   'policy_refiner',
+  'owner_brief',
 ] as const;
 
 /**

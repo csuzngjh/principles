@@ -3,6 +3,7 @@ import type { ApprovalStatus, InternalizationChannel } from '@principles/core/ru
 import { isApprovalReviewGuard, MVP_CHANNELS } from '@principles/core/runtime';
 import type { DispatchInput } from '@principles/core/runtime';
 import { ApprovalsConsoleModel, type ApproveWithActivationResult, type ReopenApprovalResult } from '../models/ApprovalsConsoleModel.js';
+import { approvalBrief, recordBrief } from '../models/approval-brief.js';
 import { sendSuccess, sendError, sendNotFound, sendBadRequest, errorMessage } from '../utils/response.js';
 import { parseQuery, readBody } from '../utils/request.js';
 
@@ -54,6 +55,7 @@ export async function handleApprovalsRoute(
   subPath: string,
   /** Registered Owner identity (resolveOwnerIdentity), or null when none is registered. */
   ownerIdentity: { ownerId: string; credentialId: string } | null = null,
+  readBrief?: Parameters<typeof approvalBrief>[2],
 ): Promise<void> {
   const model = getModel(workspaceDir);
   // The Console session on this machine is the Owner credential (ADR-0022): the
@@ -89,6 +91,17 @@ export async function handleApprovalsRoute(
       sendSuccess(res, result);
     } catch (err: unknown) {
       sendError(res, 500, 'approvals_error', errorMessage(err));
+    }
+    return;
+  }
+
+  const briefId = /^[/]([^/]+)[/]brief$/.exec(subPath)?.[1];
+  if (req.method === 'GET' && briefId) {
+    try {
+      res.setHeader('Cache-Control','no-store');
+      sendSuccess(res, await approvalBrief(workspaceDir,decodeURIComponent(briefId),readBrief));
+    } catch {
+      sendError(res, 503, 'brief_unavailable', 'Review the original material. Check source consent and the selected approval version.');
     }
     return;
   }
@@ -242,7 +255,7 @@ export async function handleApprovalsRoute(
         }
         return;
       }
-      sendSuccess(res, { ...result.record, activation: result.activation, warning: result.warning });
+      sendSuccess(res, { ...result.record, activation: result.activation, warning: result.warning, ...recordBrief(workspaceDir, parsed.briefReceipt, result.record) });
     } catch (err: unknown) {
       const message = errorMessage(err);
       if (message === 'Request body too large') {
@@ -312,7 +325,7 @@ export async function handleApprovalsRoute(
         }
         return;
       }
-      sendSuccess(res, result.record);
+      sendSuccess(res, { ...result.record, ...recordBrief(workspaceDir, parsed.briefReceipt, result.record) });
     } catch (err: unknown) {
       const message = errorMessage(err);
       if (message === 'Request body too large') {

@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
 import { approveApproval, fetchOwnerDecisionView, rejectApproval, resolveOwnerDecision } from '../../api.js';
+import { TechnicalText } from './TechnicalText.js';
 import { JudgmentContinuation } from '../reflection/JudgmentSheet.js';
 import { loadReviewData, type ReviewLoadResult } from './review-data.js';
 import { findReviewItem, isTodayReview, reviewItemPath, splitReviewQueue, type ReviewItem } from './review-items.js';
@@ -311,6 +312,9 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   // A saved link can skip Today. Prompt replacements need the exact version
   // and explicit intent check; keep blocked cards' explanations and exits.
   const approval = item.approval;
+  if (approval && featureFlags?.owner_brief_generation?.enabled && !approval.record.approveBlock && !approval.group.principleId.startsWith('unlinked:')) {
+    return <Navigate replace to={'/workbench?review=' + encodeURIComponent('approval:' + approval.record.id)} state={fromToday ? {todayReviewId:id} : null} />;
+  }
   if (approval?.record.channel === 'prompt' && !approval.record.approveBlock
     && (approval.group.revisionReview || approval.group.revisionReviewUnavailable || approval.record.revisionReviewUnavailable)) {
     return <Navigate replace to={reviewItemPath(item)} state={fromToday ? { todayReviewId: id } : null} />;
@@ -428,6 +432,7 @@ function ReviewCard(props: {
   type IncidentState =
     | { status: 'loading' }
     | { status: 'failed' }
+    | { status: 'mismatch' }
     | { status: 'absent' }
     | { status: 'known'; incident: string };
   const [incidentState, setIncidentState] = useState<{ itemId: string; artifactId: string; state: IncidentState } | null>(null);
@@ -456,7 +461,8 @@ function ReviewCard(props: {
         && subject.revisionArtifactId.status === 'known'
         && subject.revisionArtifactId.value === recordArtifactId
       );
-      if (!matches || view.incidentSummary.status !== 'known') {
+      if (!matches) { settle({ status: 'mismatch' }); return; }
+      if (view.incidentSummary.status !== 'known' || !view.incidentSummary.value.some(entry => entry.text.trim())) {
         settle({ status: 'absent' });
         return;
       }
@@ -489,8 +495,8 @@ function ReviewCard(props: {
             {title}
           </h1>
           <div className="space-y-2 text-reading text-ink [&>p:first-child]:mt-4" data-testid="review-narrative">
-            {narrative.advice !== title && !narrative.textMissing && <p>{narrative.advice}</p>}
-            {narrative.happenedFull !== t('pages.review.fallback.happened') && <p className="text-ink-2">{narrative.happened}</p>}
+            {narrative.advice !== title && !narrative.textMissing && <p><TechnicalText text={narrative.advice} /></p>}
+            {narrative.happenedFull !== t('pages.review.fallback.happened') && <p className="text-ink-2"><TechnicalText text={narrative.happened} /></p>}
             {item.approval?.group.revisionReview !== undefined && <p className="text-ink-2">{narrative.whyNow}</p>}
           </div>
           <p className="mt-4 text-body text-ink-2" data-testid="review-impact">
@@ -593,16 +599,18 @@ function ReviewCard(props: {
                 <p className="text-ink-3" data-testid="review-incident-loading">{t('pages.review.incidentLoading')}</p>
               ) : incident.status === 'failed' ? (
                 <p className="text-ink-3" data-testid="review-incident-unavailable">{t('pages.review.incidentUnavailable')}</p>
+              ) : incident.status === 'mismatch' || incident.status === 'absent' ? (
+                <p role="status">{t(incident.status === 'mismatch' ? 'pages.judgment.gap.subject' : 'pages.judgment.gap.source')}</p>
               ) : incident.status === 'known' ? (
-                <p className="whitespace-pre-wrap" data-testid="review-incident">{incident.incident}</p>
+                <p className="whitespace-pre-wrap" data-testid="review-incident"><TechnicalText text={incident.incident} /></p>
               ) : null
             )}
             {(narrative.happenedFull !== narrative.happened || narrative.adviceFull !== narrative.advice) && (
               <details>
                 <summary className="cursor-pointer text-gov underline underline-offset-4">{t('pages.review.fullText')}</summary>
                 <div className="mt-2 space-y-1 text-ink-3">
-                  {narrative.happenedFull !== narrative.happened && <p>{narrative.happenedFull}</p>}
-                  {narrative.adviceFull !== narrative.advice && <p>{narrative.adviceFull}</p>}
+                  {narrative.happenedFull !== narrative.happened && <p><TechnicalText text={narrative.happenedFull} /></p>}
+                  {narrative.adviceFull !== narrative.advice && <p><TechnicalText text={narrative.adviceFull} /></p>}
                 </div>
               </details>
             )}
@@ -677,7 +685,7 @@ function ReviewCard(props: {
                   <button
                     type="button"
                     data-testid="review-approve"
-                    disabled={approveDisabled || busy !== null}
+                    disabled={approveDisabled || busy !== null || incident?.status === 'mismatch'}
                     onClick={onApprove}
                     className="inline-flex min-h-11 items-center rounded-md border border-gov bg-gov px-4 py-2 text-body text-paper hover:bg-gov-2 disabled:opacity-50"
                   >

@@ -2383,3 +2383,8 @@ export type {
   AdaptiveDeliveryReceiptState, AdaptiveDeliveryRecord, AdaptiveDeliveryRecordValidation,
   AdaptiveDeliverySelection, AdaptiveDeliverySubmission,
 } from './activation/adaptive-delivery-record.js';
+
+export { OwnerBriefRunner } from './internalization/owner-brief-runner.js';
+export { ownerBrief } from './internalization/owner-brief/projection.js';
+export { ownerBriefAdapterConfig } from './internalization/owner-brief/owner-brief-adapter-config.js';
+export type { BriefSubjectRows } from './internalization/owner-brief/owner-brief-input.js';

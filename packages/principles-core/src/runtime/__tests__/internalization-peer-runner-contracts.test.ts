@@ -224,9 +224,9 @@ describe('Peer Runner Contracts', () => {
       expect(INTERNALIZATION_CHANNELS).toHaveLength(4);
     });
 
-    it('PI_ARTIFACT_KINDS has 4 elements', async () => {
+    it('PI_ARTIFACT_KINDS has 5 elements (4 pipeline kinds + owner_brief)', async () => {
       const { PI_ARTIFACT_KINDS } = await import('../internalization/peer-runner-contracts.js');
-      expect(PI_ARTIFACT_KINDS).toHaveLength(4);
+      expect(PI_ARTIFACT_KINDS).toHaveLength(5);
     });
   });
 });

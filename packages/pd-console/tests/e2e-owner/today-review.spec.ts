@@ -382,3 +382,28 @@ test('a locked approval explains the same Owner identity gate in every reader an
   await expect(edit).toBeDisabled();
   expect(writes).toEqual([]);
 });
+
+test('Today keeps human evidence with identifiers and submits only the reviewed version', async ({ page, request }) => {
+  const { writes, guard } = await installRevision(page, request, { simulateApproval: true });
+  await page.route('**/api/evidence-chain*', route => route.fulfill({
+    json: { success: true, data: { generatedAt: new Date().toISOString(), records: [] } },
+  }));
+  const summary = '请在切换 test_region 前核对 /tmp/example.json 和原始配置。' + '请记录原因。'.repeat(45);
+  await page.route('**/api/principles/*/owner-decision-view', async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.data.incidentSummary = { status: 'known', value: [{ text: summary, claimClass: 'pd_interpretation', evidenceRefs: [] }], evidenceRefs: [], reasons: [] };
+    await route.fulfill({ json: body });
+  });
+  await page.goto('/#/focus');
+  await page.getByTestId('today-start').click();
+  await expect(page.getByTestId('judgment-evidence')).toContainText('test_region', { timeout: 4000 });
+  const approve = page.getByTestId('approve-btn-' + principleId);
+  await expect(approve).toBeDisabled();
+  await readRevisionMaterials(page);
+  await expect(page.getByTestId('judgment-material')).toContainText(summary);
+  await page.getByRole('checkbox').first().check();
+  await approve.click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toMatchObject({ expectedReview: guard, intentReviewed: true });
+});
