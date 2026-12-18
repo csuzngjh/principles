@@ -1202,12 +1202,6 @@ export function runPd(arm, args, { timeoutMs = 45 * 60_000, shardId = null, work
 // Dataset (full fidelity, every sample probed — TECH §7 / T3b §5.11)
 // ---------------------------------------------------------------------------
 
-/**
- * Load the FULL-fidelity dataset from the configured path — fail-closed:
- * the file must exist and NO sample may carry redaction markers (every
- * sample probed since T3b; the historical first-sample-only probe let a
- * partially redacted dataset through). No fallback to any public copy.
- */
 // CLI invocation counts cannot certify provider attempts (SDK retries,
 // repairs and tool turns). A CORE-10 CLI replay is offline-only until a
 // provider can attest the single-send boundary. Check the actual executable,
@@ -1224,6 +1218,12 @@ function requireOfflineTransport(config, arm) {
 
 const offlineConfigs = new WeakSet();
 
+/**
+ * Load the FULL-fidelity dataset from the configured path — fail-closed:
+ * the file must exist and NO sample may carry redaction markers (every
+ * sample probed since T3b; the historical first-sample-only probe let a
+ * partially redacted dataset through). No fallback to any public copy.
+ */
 export function loadDataset() {
   const file = datasetFile();
   if (!fs.existsSync(file)) {

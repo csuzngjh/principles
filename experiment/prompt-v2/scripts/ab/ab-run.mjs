@@ -180,10 +180,37 @@ if (priorBudget) {
   }
 }
 manifest.budget = { reps: args.reps, formationDepth: args.formationDepth };
-manifest.updatedAt = new Date().toISOString();
-fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
 const samples = dataset.samples.filter((s) => (args.samples ? args.samples.includes(s.experimentPainId) : true));
+const repeatPicks = dataset.repeatRunPicks ?? [];
+// Recovery fix 2026-11-22: the frozen dataset carries repeatRunPicks
+// (S07/S10/S12/S02/S14 -> 3 reps per arm), but this experiment's frozen
+// design is ONE run per sample per arm (8 chains, requestCap 64). --reps N
+// caps the rep set explicitly instead of silently burning the quota on
+// surplus reps.
+const repsFor = (sid) => {
+  const datasetReps = repeatPicks.includes(sid) ? [0, 1, 2] : [0];
+  return args.reps === null ? datasetReps : datasetReps.filter((r) => r < args.reps);
+};
+const listUnits = () => samples.flatMap((sample) => repsFor(sample.experimentPainId).flatMap((rep) => arms.map((arm) => ({ sample, arm, rep }))));
+
+// CORE-10 review follow-up (PR #3129): a persisted record whose unit identity
+// is NOT the one this invocation computes (other config / dataset / arm head /
+// sample / rep / shard / workspace) is a FOREIGN record. An invocation that
+// cannot finish under this run id must not spend budget or leave partial
+// state, so the whole invocation is refused BEFORE the manifest is rewritten,
+// a workspace is touched or a single CLI call is made. The per-unit check in
+// runSampleArm stays as the last line of defence.
+for (const { sample, arm, rep } of listUnits()) {
+  const unit = unitIdentity(sample, arm, rep);
+  if (unit.prior?.unitDigest && !unit.matches) {
+    console.error(`UNIT_IDENTITY_MISMATCH: ${path.basename(unit.repPath)} was written by a different execution unit (config/dataset/arm head/sample/rep/shard/workspace) — refusing to resume or overwrite it; use a new --run-id`);
+    process.exit(1);
+  }
+}
+
+manifest.updatedAt = new Date().toISOString();
+fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
 function recordPath(sampleId, arm, rep) {
   const suffix = rep > 0 ? `.rep${rep}` : '';
@@ -319,15 +346,27 @@ import { projectedIngress, classifyTerminal, detectDeferOnly, verifyCandidateLin
  */
 const COMPLETED_TERMINAL_STATUSES = ['done', 'done-admission-refused', 'done-no-candidate', 'done-deferred'];
 
-async function runSampleArm(sample, arm, rep) {
-  const repPath = recordPath(sample.experimentPainId, arm, rep);
+/**
+ * CORE-10 unit identity: one execution unit = (run, arm, shard, sample, rep)
+ * bound to the exact inputs that produce it (config digest, dataset digest,
+ * sample, arm head, budget, request cap + ledger generation). A persisted
+ * record that carries a DIFFERENT digest is foreign to this unit — it can
+ * neither be resumed as this unit's result nor be overwritten by it.
+ */
+function unitIdentity(sample, arm, rep) {
   const identity = {runId:args.runId, arm, shardId:args.shardId, sampleId:sample.experimentPainId, rep};
   const ws = unitWorkspaceDir(identity);
   const unitDigest = sha256(JSON.stringify([identity, cfg.verification.configSha256, cfg.dataset.sha256, sample,
     manifest.arms[arm].head,manifest.budget,arms,budgetLedgerPath,requestBudget?.requestCap,requestBudget?.snapshot().createdAt]));
+  const repPath = recordPath(sample.experimentPainId, arm, rep);
   const prior = fs.existsSync(repPath) ? JSON.parse(fs.readFileSync(repPath, 'utf8')) : null;
   const matches = prior?.unitDigest === unitDigest && prior.workspaceName === path.basename(ws)
     && prior.experimentPainId === identity.sampleId && prior.rep === rep && prior.arm === arm && prior.shardId === args.shardId;
+  return { identity, ws, unitDigest, repPath, prior, matches };
+}
+
+async function runSampleArm(sample, arm, rep) {
+  const { identity, ws, unitDigest, repPath, prior, matches } = unitIdentity(sample, arm, rep);
   if (prior?.unitDigest && !matches) throw new Error('UNIT_IDENTITY_MISMATCH: use a new run id');
   const taskProof = path.join(ws, 'unit-task.json');
   const resumedTaskId = matches && prior.newTaskId ? prior.newTaskId : null;
@@ -763,17 +802,6 @@ async function runSampleArm(sample, arm, rep) {
     return record;
   }
 }
-
-const repeatPicks = dataset.repeatRunPicks ?? [];
-// Recovery fix 2026-11-22: the frozen dataset carries repeatRunPicks
-// (S07/S10/S12/S02/S14 -> 3 reps per arm), but this experiment's frozen
-// design is ONE run per sample per arm (8 chains, requestCap 64). --reps N
-// caps the rep set explicitly instead of silently burning the quota on
-// surplus reps.
-const repsFor = (sid) => {
-  const datasetReps = repeatPicks.includes(sid) ? [0, 1, 2] : [0];
-  return args.reps === null ? datasetReps : datasetReps.filter((r) => r < args.reps);
-};
 
 (async () => {
   for (let si = 0; si < samples.length; si++) {

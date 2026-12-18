@@ -659,7 +659,7 @@ describe('P1-04 config forwarding — ab-grid passes the config FILE path; child
 // ---------------------------------------------------------------------------
 
 describe('P1-05 terminal recovery — the closed completed set resumes; failures re-execute', () => {
-  function plantRecord(runId, sid, arm, status) {
+  function plantRecord(runId, sid, arm, status, extra = {}) {
     const recordsDir = path.join(experimentRoot, 'runs', runId, 'records');
     fs.mkdirSync(recordsDir, { recursive: true });
     const rec = {
@@ -668,6 +668,7 @@ describe('P1-05 terminal recovery — the closed completed set resumes; failures
       newTaskId: `diagnosis_planted_${sid}_${arm}`,
       verification: { ok: status === 'failed' ? false : true, checks: {}, errors: [] },
       plantedMarker: `${sid}.${arm}.${status}`,
+      ...extra,
     };
     const p = path.join(recordsDir, `${sid}.${arm}.json`);
     fs.writeFileSync(p, `${JSON.stringify(rec, null, 2)}\n`, 'utf8');
@@ -727,6 +728,39 @@ describe('P1-05 terminal recovery — the closed completed set resumes; failures
     const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', 'r2-okfalse', '--shard-id', '0', '--samples', sid]);
     expect(res.status).toBe(0);
     expect(readStubLog().some((l) => l.cmd === 'pain record'), 'ok=false done must re-execute').toBe(true);
+  });
+
+  // PR #3129 review follow-up (CORE-10 unit identity): a persisted record
+  // whose unit identity is NOT the one this invocation computes must be
+  // refused outright — never resumed as if it were this unit's own result,
+  // and never overwritten. Red on the reviewed entry (c7b3f5bea): any 'done'
+  // record in the completed set resumed with exit 0, whatever its identity.
+  it('a done record carrying a FOREIGN unit identity is refused (UNIT_IDENTITY_MISMATCH) and stays byte-identical', () => {
+    const runId = 'r2-unit-foreign';
+    const planted = plantRecord(runId, 'S01', 'wtbase', 'done', {
+      unitDigest: 'f'.repeat(64), workspaceName: `wtbase-u${'e'.repeat(32)}`,
+    });
+    resetStubLog();
+    const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01']);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('UNIT_IDENTITY_MISMATCH');
+    expect(readStubLog(), 'the identity refusal must precede every CLI invocation').toEqual([]);
+    expect(sha256File(planted.path)).toBe(planted.sha);
+  });
+
+  // A re-executed record's PRIOR content is archived to attempts/ before the
+  // rewrite — the earlier attempt stays reviewable (red on 32626e290: the
+  // record was simply overwritten).
+  it('a re-executed record archives its PRIOR content to attempts/ before the rewrite', () => {
+    const runId = 'r2-attempts-archive';
+    plantRecord(runId, 'S01', 'wtbase', 'failed');
+    resetStubLog();
+    const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01']);
+    expect(res.status).toBe(0);
+    const archive = path.join(experimentRoot, 'runs', runId, 'attempts', 'S01.wtbase.json.jsonl');
+    expect(fs.existsSync(archive), 'the prior record content must be archived before any rewrite').toBe(true);
+    const archived = fs.readFileSync(archive, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    expect(archived.some((r) => r.plantedMarker === 'S01.wtbase.failed')).toBe(true);
   });
 });
 

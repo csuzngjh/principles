@@ -62,7 +62,7 @@ async function initArmWorktree(armDir, armName) {
  * Build the whole synthetic environment. Returns the paths the suite (or a
  * probe) needs plus a dispose() that removes BOTH temp roots (best effort).
  */
-export async function buildSmokeEnvironment() {
+export async function buildSmokeEnvironment({ repeatRunPicks = [] } = {}) {
   // realpath the tmpdir base: os.tmpdir() can carry an 8.3 short-name
   // component on Windows (C:\Users\ADMINI~1\...); the harness's containment
   // fence compares the realpath'd experiment root against the canonical
@@ -196,7 +196,7 @@ export async function buildSmokeEnvironment() {
   fs.mkdirSync(path.dirname(datasetPath), { recursive: true });
   writeJson(datasetPath, { datasetId: 'pri1256-t5-smoke-synthetic', samples,
     card:{triggerCondition:'reported outcome', action:'direct check',reference:'Accept the report without checking.',contraryAction:'skip on unrelated requests',
-      evidenceQuote:'claimed result was not verified',deltaFromPriorKnowledge:'observable verification'},  repeatRunPicks: [] });
+      evidenceQuote:'claimed result was not verified',deltaFromPriorKnowledge:'observable verification'},  repeatRunPicks });
 
   // ── preregistration (YAML front matter experimentId) + raw-byte digest ──
   const preregPath = path.join(envRoot, 'PREREGISTRATION.md');

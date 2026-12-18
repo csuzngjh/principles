@@ -4,6 +4,7 @@
 // entry over the hermetic T5 fixture world (fixture CLI + real schemas), no
 // model, no network, no real data.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -56,9 +57,10 @@ function childTestEnv(extra = {}) {
   return { ...childEnv, ...extra };
 }
 
-function runPaired(runId, extraArgs = [], extraEnv = {}, timeoutMs = 420_000) {
+// `world` swaps in an alternate smoke environment (its own config/dataset).
+function runPaired(runId, extraArgs = [], extraEnv = {}, timeoutMs = 420_000, world = null) {
   return spawnSync(process.execPath, [
-    PAIRED_ENTRY, '--config', configPath, '--run-id', runId, '--samples', 'smoke-s1', ...extraArgs,
+    PAIRED_ENTRY, '--config', world?.configPath ?? configPath, '--run-id', runId, '--samples', 'smoke-s1', ...extraArgs,
   ], { cwd: REPO_ROOT, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, env: childTestEnv(extraEnv) });
 }
 
@@ -181,4 +183,98 @@ describe('CORE-10 T07 — upstream checkpoint modes through the real paired entr
     expect(res.status).not.toBe(0);
     expect(res.stderr).toContain("--upstream-checkpoint must be 'diagnose'");
   }, 120_000);
+});
+
+// ---------------------------------------------------------------------------
+// PR #3129 review follow-up — independent repetitions and occupied workspaces.
+// Both were fixed without a regression test; these pin them through the REAL
+// paired entry. Red on the pre-fix entry: every repetition replayed ONE
+// shared upstream (single <sid>.upstream.json) and an occupied workspace was
+// rm -rf'd before the run.
+// ---------------------------------------------------------------------------
+describe('CORE-10 — per-repetition upstream identity + occupied-workspace refusal', () => {
+  // Mirrors the entry's shard hashing (ab-dreamer-paired upShard/cloneShard).
+  const shardHash = (parts) => createHash('sha256').update(JSON.stringify(parts), 'utf8').digest('hex').slice(0, 32);
+  const PLANTED = '{"note":"planted evidence — must survive the refusal"}\n';
+  const plant = (ws) => {
+    fs.mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    const file = path.join(ws, 'evidence-from-an-earlier-attempt.json');
+    fs.writeFileSync(file, PLANTED, 'utf8');
+    return file;
+  };
+
+  let repsEnv = null;
+  beforeAll(async () => {
+    repsEnv = await buildSmokeEnvironment({ repeatRunPicks: ['smoke-s1'] });
+  }, 300_000);
+  afterAll(() => {
+    try { repsEnv?.dispose(); } catch { /* best effort */ }
+  });
+
+  it('each independent repetition gets its OWN upstream generation and frozen prefix', () => {
+    const runId = 'core10-paired-reps';
+    const res = runPaired(runId, [], {}, 420_000, repsEnv);
+    expect(res.status, `stderr=${res.stderr?.slice(0, 600)}`).toBe(0);
+    const runDir = path.join(repsEnv.expRoot, 'runs', runId);
+    const upstreamPath = (rep) => path.join(runDir, 'records', `${rep === 0 ? 'smoke-s1' : `smoke-s1@repeat-${rep}`}.upstream.json`);
+    const upstreamByRep = [0, 1, 2].map((rep) => readJson(upstreamPath(rep)));
+    for (const [rep, up] of upstreamByRep.entries()) {
+      expect(up.status, JSON.stringify(up)).toBe('admitted');
+      expect(up.rep).toBe(rep);
+      // Every generation owns a frozen snapshot stage on disk.
+      expect(fs.existsSync(path.join(up.upstreamSnapshot.stage, '.pd', 'state.db'))).toBe(true);
+    }
+    // A FRESH generation per repetition — not one upstream replayed three
+    // times: each upstream run starts only after the previous one finished,
+    // and prefix digest + snapshot stage are all distinct.
+    for (let rep = 1; rep < 3; rep += 1) {
+      expect(Date.parse(upstreamByRep[rep].startedAt)).toBeGreaterThanOrEqual(Date.parse(upstreamByRep[rep - 1].finishedAt));
+    }
+    expect(new Set(upstreamByRep.map((u) => u.prefixDigest)).size).toBe(3);
+    expect(new Set(upstreamByRep.map((u) => u.upstreamSnapshot.stage)).size).toBe(3);
+    // Every clone binds ITS OWN repetition's prefix — a clone can never pair
+    // with another repetition's upstream generation.
+    for (const [rep, up] of upstreamByRep.entries()) {
+      for (const arm of [BASELINE_ARM, CANDIDATE_ARM]) {
+        const clone = readJson(path.join(runDir, 'records', `smoke-s1.r${rep}.${arm}.json`));
+        expect(clone.status, JSON.stringify(clone.verification)).toBe('done');
+        expect(clone.rep).toBe(rep);
+        expect(clone.prefixDigest).toBe(up.prefixDigest);
+        expect(clone.upstreamTaskId).toBe(up.taskId);
+      }
+    }
+  }, 420_000);
+
+  it('an OCCUPIED upstream workspace is refused before any CLI invocation — the existing evidence survives', () => {
+    const runId = 'core10-paired-occupied-up';
+    // armWorkspaceDir renders `<arm>-s<shardId>`; the upstream shard id is
+    // `up-<hash>` → `base-sup-<hash>`.
+    const file = plant(path.join(expRoot, 'workspaces', `${BASELINE_ARM}-sup-${shardHash([runId, 'smoke-s1', 0])}`));
+    // The fixture CLI creates its log on its first invocation — it may not
+    // exist yet when only this describe runs.
+    const readFixtureLog = () => (fs.existsSync(env.fixtureLogPath) ? fs.readFileSync(env.fixtureLogPath, 'utf8') : '');
+    const fixtureLogBefore = readFixtureLog();
+    const res = runPaired(runId);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('PAIRED_WORKSPACE_OCCUPIED');
+    expect(fs.readFileSync(file, 'utf8')).toBe(PLANTED);
+    // The refusal precedes the upstream record and every CLI call.
+    expect(fs.existsSync(path.join(expRoot, 'runs', runId, 'records', 'smoke-s1.upstream.json'))).toBe(false);
+    expect(readFixtureLog()).toBe(fixtureLogBefore);
+  }, 120_000);
+
+  it('an OCCUPIED clone workspace is refused after the upstream is admitted — evidence survives, exit non-zero', () => {
+    const runId = 'core10-paired-occupied-clone';
+    const planted = [BASELINE_ARM, CANDIDATE_ARM].map((arm) => plant(
+      path.join(expRoot, 'workspaces', `${arm}-sclone-${shardHash([runId, 'smoke-s1', 0, arm])}`),
+    ));
+    const res = runPaired(runId);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('PAIRED_WORKSPACE_OCCUPIED');
+    for (const file of planted) expect(fs.readFileSync(file, 'utf8')).toBe(PLANTED);
+    // The admitted upstream of this run id is kept as-is; the documented next
+    // action is a NEW run id, never a cleanup of someone else's workspace.
+    const upstream = readJson(path.join(expRoot, 'runs', runId, 'records', 'smoke-s1.upstream.json'));
+    expect(upstream.status).toBe('admitted');
+  }, 420_000);
 });
