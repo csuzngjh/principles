@@ -72,4 +72,40 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
     expect(seenPromptContent).toBe('plain user prompt');
     expect(seenTurnId).toBe('run-99');
   });
+
+  it('degrades a payload whose accessors throw to "absent" forwarding instead of failing the prompt build (PRI-1137 P1-3)', async () => {
+    let seenPromptContent: string | undefined = 'not observed';
+    let seenTurnId: string | undefined = 'not observed';
+
+    const hostRuntime = createOpenClawHostRuntime({
+      async beforePromptBuild() {
+        return undefined;
+      },
+      roundKeyProvider() {
+        return undefined;
+      },
+    });
+    const originalDispatch = hostRuntime.runtime.dispatch.bind(hostRuntime.runtime);
+    (hostRuntime.runtime as { dispatch: typeof originalDispatch }).dispatch = async (event) => {
+      seenPromptContent = event.context.promptContent;
+      seenTurnId = event.context.turnId;
+      return originalDispatch(event);
+    };
+
+    // Every field this forwarding reads is a throwing accessor.
+    const malformed = {
+      messages: [] as unknown[],
+      get currentUserMessage(): string { throw new Error('malformed host payload'); },
+      get prompt(): string { throw new Error('malformed host payload'); },
+      get currentUserMessageId(): string { throw new Error('malformed host payload'); },
+    };
+
+    // A rejection here would fail the host's before_prompt_build hook and drop the
+    // shared injection for the turn; the hook's own resolution is fail-open.
+    await expect(
+      hostRuntime.dispatchBeforePromptBuild(malformed, { workspaceDir: '/tmp/ws', sessionId: 'sess-oc-3' }),
+    ).resolves.toBeUndefined();
+    expect(seenPromptContent).toBeUndefined();
+    expect(seenTurnId).toBeUndefined();
+  });
 });

@@ -8,10 +8,12 @@ import {
   candidateQuestionId,
 } from '../src/adaptive-decision-protocol.js';
 import {
+  SESSION_SELECTION_DEFAULTS,
   SessionPrincipleSelectionCoordinator,
   computePrincipleCorpusFingerprint,
   scoreCandidatesInBatches,
   shouldRefreshSessionSelection,
+  type SessionSelectionCacheEntry,
   type SessionSelectionDiagnostic,
 } from '../src/session-async-principle-selection.js';
 import type { AdaptiveSelectionModel } from '../src/adaptive-selection.js';
@@ -319,5 +321,397 @@ describe('SessionPrincipleSelectionCoordinator + selectPromptDirectivesByTier in
         nowMs: 1000,
       }),
     ).toEqual({ refresh: false, reason: 'empty_prompt' });
+  });
+});
+
+// ── PR #3108 review fixes ────────────────────────────────────────────────────
+
+type ScriptedAnswer = 'ok' | 'http_500' | 'insufficient';
+
+/**
+ * One Decisions POST per call index, so a test can fail a whole wave, fail it
+ * forever, fail exactly one batch of exactly one wave, or answer "insufficient
+ * context" for every candidate.
+ */
+function makeScriptedDecisionsFetch(
+  script: (callIndex: number) => ScriptedAnswer | Promise<ScriptedAnswer>,
+  score = 0.9,
+): { fetchImpl: typeof fetch; calls: () => number } {
+  let callCount = 0;
+  const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+    const callIndex = callCount;
+    callCount += 1;
+    const answer = await script(callIndex);
+    if (answer === 'http_500') {
+      return new Response('upstream error', { status: 500 });
+    }
+    const request = JSON.parse(String(init?.body ?? '{}')) as { state: string };
+    const parsedState = JSON.parse(request.state) as { candidates: { ref: string }[] };
+    const answers: Record<string, { type: 'noul'; noul: number }> = {
+      [ADAPTIVE_DECISION_INSUFFICIENT_QUESTION]: { type: 'noul', noul: answer === 'insufficient' ? 0.9 : 0.05 },
+    };
+    for (const c of parsedState.candidates) {
+      answers[candidateQuestionId(c.ref)] = { type: 'noul', noul: score };
+    }
+    return new Response(
+      JSON.stringify({ model: TEST_MODEL.model, provider: TEST_MODEL.provider, answers }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  });
+  return { fetchImpl, calls: () => callCount };
+}
+
+const REVIEW_WS = '/ws';
+const REVIEW_SESSION = 'sess-review';
+const REVIEW_PRINCIPLES = makePrinciples(6);
+const TOPIC_A = '重构支付模块的并发队列并补充集成测试';
+
+function scheduleReviewRefresh(
+  coordinator: SessionPrincipleSelectionCoordinator,
+  fetchImpl: typeof fetch,
+  overrides: { currentInstruction?: string; candidates?: ActivatedPrinciple[] } = {},
+): { scheduled: boolean; reason: string } {
+  return coordinator.scheduleBackgroundRefresh({
+    workspaceDir: REVIEW_WS,
+    sessionId: REVIEW_SESSION,
+    turnId: 'turn',
+    currentInstruction: overrides.currentInstruction ?? TOPIC_A,
+    candidates: overrides.candidates ?? REVIEW_PRINCIPLES,
+    model: TEST_MODEL,
+    fetchImpl,
+  });
+}
+
+describe('PR #3108 review fix 3 — a failed refresh wave backs off instead of re-firing every turn', () => {
+  it('holds the failed session + corpus for failureBackoffMs (short continuations included), then retries', async () => {
+    let clock = 1_700_000_000_000;
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => clock });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'http_500');
+
+    // Wave 1 fails: a failed result is never cached, so every later decision
+    // would be cold_start again.
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(1);
+
+    clock += 1_000;
+    // A substantial prompt and a "continue" prompt both stay inside the backoff.
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: false, reason: 'failure_backoff' });
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: '继续' })).toEqual({ scheduled: false, reason: 'failure_backoff' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(1);
+
+    // Boundary: one millisecond before the announced window the session is still held…
+    clock += SESSION_SELECTION_DEFAULTS.failureBackoffMs - 1_001;
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: false, reason: 'failure_backoff' });
+
+    // …and at the window the retry is admitted.
+    clock += 1;
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(2);
+  });
+
+  it('scopes the record to its corpus and drops it once a refresh succeeds', async () => {
+    let clock = 1_700_000_000_000;
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => clock });
+    const corpusA = makePrinciples(6);
+    const corpusB = makePrinciples(5);
+    let failing = true;
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => (failing ? 'http_500' : 'ok'));
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: corpusA })).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+
+    // Corpus B never failed: A's record must not hold it (nothing is cached after a failure, so
+    // this is a cold start, not a corpus change).
+    failing = false;
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: corpusB })).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(2);
+
+    // The corpus flips back to A inside A's original window (Owner re-activates
+    // a principle). The success above cleared the record, so A is re-scored.
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: corpusA })).toEqual({ scheduled: true, reason: 'corpus_changed' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(3);
+  });
+
+  it('abortAll leaves no backoff record behind', async () => {
+    let clock = 1_700_000_000_000;
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => clock });
+    const { fetchImpl } = makeScriptedDecisionsFetch(() => 'http_500');
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: false, reason: 'failure_backoff' });
+
+    coordinator.abortAll();
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+  });
+
+  it('an insufficient-context verdict is not cached and is held back like a failed wave', async () => {
+    let clock = 1_700_000_000_000;
+    const diagnostics: SessionSelectionDiagnostic[] = [];
+    const coordinator = new SessionPrincipleSelectionCoordinator({
+      now: () => clock,
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'insufficient');
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: '处理一下那个东西' })).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    // The verdict itself stays observable in the diagnostic…
+    expect(diagnostics).toEqual([expect.objectContaining({ outcomeStatus: 'insufficient_context', outcomeReason: 'insufficient_context' })]);
+    // …and is not re-asked on the very next turn.
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: false, reason: 'failure_backoff' });
+    expect(calls()).toBe(1);
+  });
+
+  it('a wave cancelled by abortAll is never recorded as a failure', async () => {
+    let clock = 1_700_000_000_000;
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => clock });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(async (): Promise<ScriptedAnswer> => {
+      await gate;
+      return 'http_500';
+    });
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    coordinator.abortAll();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls()).toBe(1);
+    expect(coordinator.getCachedScoresForTurn({
+      workspaceDir: REVIEW_WS, sessionId: REVIEW_SESSION, corpusFingerprint: computePrincipleCorpusFingerprint(REVIEW_PRINCIPLES),
+    })).toEqual({ hit: false, reason: 'cold_start' });
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+  });
+
+  it('an unexpectedly rejected wave cancelled by abortAll is not a failure either', async () => {
+    let clock = 1_700_000_000_000;
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => clock });
+    const { fetchImpl } = makeScriptedDecisionsFetch(() => 'ok');
+    // A malformed candidate rejects the wave before any transport (defensive path).
+    const malformed = [{ ...REVIEW_PRINCIPLES[0], text: undefined } as unknown as ActivatedPrinciple];
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: malformed })).toEqual({ scheduled: true, reason: 'cold_start' });
+    coordinator.abortAll();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Same corpus again: a backoff record, had one been written, would hold this call.
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: malformed })).toEqual({ scheduled: true, reason: 'cold_start' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it('an unexpectedly rejected wave that was NOT cancelled backs off', async () => {
+    let clock = 1_700_000_000_000;
+    const diagnostics: SessionSelectionDiagnostic[] = [];
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => clock, onDiagnostic: (d) => diagnostics.push(d) });
+    const { fetchImpl } = makeScriptedDecisionsFetch(() => 'ok');
+    const malformed = [{ ...REVIEW_PRINCIPLES[0], text: undefined } as unknown as ActivatedPrinciple];
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: malformed })).toEqual({ scheduled: true, reason: 'cold_start' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(diagnostics).toEqual([
+      expect.objectContaining({ refreshReason: 'cold_start', outcomeStatus: 'degraded', outcomeReason: 'unexpected_background_error' }),
+    ]);
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: malformed })).toEqual({ scheduled: false, reason: 'failure_backoff' });
+  });
+});
+
+function cachedAt(anchorTokens: readonly string[], nowMs = 5_000): SessionSelectionCacheEntry {
+  return {
+    sessionKey: '/ws::sess',
+    corpusFingerprint: 'fp',
+    anchorTokens: new Set(anchorTokens),
+    anchorTurnId: 'anchor',
+    scores: new Map(),
+    updatedAt: nowMs,
+    turnsServed: 0,
+    status: 'ok',
+  };
+}
+
+function decide(
+  currentInstruction: string,
+  cached: SessionSelectionCacheEntry | undefined = cachedAt(['anchor']),
+  nowMs = 5_000,
+): ReturnType<typeof shouldRefreshSessionSelection> {
+  return shouldRefreshSessionSelection({ currentInstruction, corpusFingerprint: 'fp', cached, nowMs });
+}
+
+/** Primes the cache through the production path, so `anchorTokens` come from the production tokenizer. */
+async function primeSessionCache(
+  coordinator: SessionPrincipleSelectionCoordinator,
+  fetchImpl: typeof fetch,
+  anchorInstruction: string,
+): Promise<void> {
+  expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: anchorInstruction })).toEqual({ scheduled: true, reason: 'cold_start' });
+  await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+}
+
+describe('PR #3108 review fix 5 — short-continuation length is script-aware and topic tokens cover more scripts', () => {
+  it.each([
+    // weighted length = 2 per CJK character, 1 per other character; short iff < minTopicShiftPromptChars (12).
+    ['six CJK characters (12) is a topic prompt', '执行部署脚本', 'topic_shift'],
+    ['five CJK characters + one latin character (11) is a continuation', '执行部署脚a', 'short_continuation'],
+    ['twelve latin characters (12) is a topic prompt', 'abcdefghijkl', 'topic_shift'],
+    ['eleven latin characters (11) is a continuation', 'abcdefghijk', 'short_continuation'],
+    ['three CJK + six latin characters (12) is a topic prompt', '执行部abcdef', 'topic_shift'],
+    ['whitespace carries no weight', '  执行   部署  脚本  ', 'topic_shift'],
+    ['Japanese kana counts at the same density', 'デプロイスクリプトを実行', 'topic_shift'],
+  ])('%s', (_label, prompt, reason) => {
+    const decision = decide(prompt);
+    expect(decision.refresh).toBe(reason !== 'short_continuation');
+    expect(decision.reason).toBe(reason);
+  });
+
+  it('a ten-character Chinese task changes the topic while "再改一下" stays a continuation', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    await primeSessionCache(coordinator, fetchImpl, '帮我清理旧的部署目录并检查数据库迁移脚本');
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: '修复登录页的样式问题' })).toEqual({ scheduled: true, reason: 'topic_shift' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: '再改一下' })).toEqual({ scheduled: false, reason: 'short_continuation' });
+    expect(calls()).toBe(2);
+  });
+
+  it.each([
+    ['Japanese written in kana only', 'データベースのバックアップをとりのこしておいてください', 'データベースのバックアップをよろしくおねがいします'],
+    ['Russian', 'Исправь ошибку в модуле авторизации пользователя', 'Добавь тесты для модуля авторизации пользователя'],
+  ])('same-topic follow-ups in %s reuse the cache instead of judging a topic shift on an empty token set', async (_label, anchor, next) => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    await primeSessionCache(coordinator, fetchImpl, anchor);
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: next })).toEqual({ scheduled: false, reason: 'same_topic_cached' });
+    expect(calls()).toBe(1);
+  });
+
+  it('a real topic change in Russian still refreshes', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    await primeSessionCache(coordinator, fetchImpl, 'Исправь ошибку в модуле авторизации пользователя');
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: 'Напиши квартальный отчёт для руководства продукта' })).toEqual({ scheduled: true, reason: 'topic_shift' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(2);
+  });
+
+  it.each([
+    ['Arabic', 'صمم واجهة المستخدم لتطبيق المبيعات الجديد'],
+    ['emoji only', '🚨'.repeat(13)],
+  ])('a %s prompt has no comparable tokens and is therefore not judged a topic shift', (_label, prompt) => {
+    expect(decide(prompt)).toEqual({ refresh: false, reason: 'topic_uncomparable' });
+  });
+
+  it('an anchor with no comparable tokens does not freeze its scores: the first comparable prompt re-scores', () => {
+    // A prompt that is substantial under BOTH length rules, so only the empty-anchor branch decides.
+    expect(decide('修复登录页面的样式问题并补充相应的单元测试用例', cachedAt([]))).toEqual({ refresh: true, reason: 'topic_shift' });
+    // …while two prompts that are BOTH incomparable cannot be judged either way.
+    expect(decide('صمم واجهة المستخدم لتطبيق المبيعات الجديد', cachedAt([]))).toEqual({ refresh: false, reason: 'topic_uncomparable' });
+  });
+
+  it.each(['！', '！！！？？？', '。。。', '——……', '、。・', '¿¡?', '…'])('punctuation-only input %j never triggers a refresh', (prompt) => {
+    const decision = decide(prompt);
+    expect(decision.refresh).toBe(false);
+  });
+
+  it('bigrams never cross a space, and Cyrillic words are whole tokens', () => {
+    // "重构支付 模块锁": the space is a boundary, so 付模 is NOT a token of this prompt.
+    // (The previous tokenizer formed 付模 across the space: 1/6 = 0.17 ≥ threshold → "same topic".)
+    expect(decide('重构支付 模块锁', cachedAt(['付模']))).toEqual({ refresh: true, reason: 'topic_shift' });
+    expect(decide('重构支付模块锁', cachedAt(['付模']))).toEqual({ refresh: false, reason: 'same_topic_cached' });
+    // A shared Cyrillic word is a same-topic signal (previously: empty token set → 0 → topic shift).
+    expect(decide('модуль авторизации', cachedAt(['авторизации', 'модуля']))).toEqual({ refresh: false, reason: 'same_topic_cached' });
+  });
+});
+
+describe('PR #3108 review fix 6 — a partial cache is retried after partialRetryMs', () => {
+  const FOURTEEN = makePrinciples(14); // two batches (12 + 2)
+  const FOURTEEN_FP = computePrincipleCorpusFingerprint(FOURTEEN);
+
+  function lookup(coordinator: SessionPrincipleSelectionCoordinator) {
+    return coordinator.getCachedScoresForTurn({ workspaceDir: REVIEW_WS, sessionId: REVIEW_SESSION, corpusFingerprint: FOURTEEN_FP });
+  }
+
+  it('serves the partial scores, retries at the boundary, and converges to ok', async () => {
+    let clock = 1_700_000_000_000;
+    // maxConcurrency 1 keeps batch index === call index.
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => clock, maxConcurrency: 1 });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch((callIndex) => (callIndex === 1 ? 'http_500' : 'ok'));
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN })).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(2);
+    const partial = lookup(coordinator);
+    expect(partial.hit).toBe(true);
+    if (!partial.hit) return;
+    expect(partial.status).toBe('partial');
+    expect(partial.scores.size).toBe(12);
+
+    // One minute old: still served, nothing re-fires.
+    clock += 60_000;
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN, currentInstruction: '继续' })).toEqual({ scheduled: false, reason: 'short_continuation' });
+    expect(calls()).toBe(2);
+
+    // One millisecond before partialRetryMs: TTL (30 min) and the turn cap (10) are far away.
+    clock += SESSION_SELECTION_DEFAULTS.partialRetryMs - 60_000 - 1;
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN, currentInstruction: '继续' })).toEqual({ scheduled: false, reason: 'short_continuation' });
+
+    // At partialRetryMs the retry is admitted even for a short continuation.
+    clock += 1;
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN, currentInstruction: '继续' })).toEqual({ scheduled: true, reason: 'partial_retry' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(4);
+
+    const converged = lookup(coordinator);
+    expect(converged.hit).toBe(true);
+    if (!converged.hit) return;
+    expect(converged.status).toBe('ok');
+    expect(converged.scores.size).toBe(14);
+  });
+
+  it('keeps serving the old partial scores and backs off when the partial retry fails again', async () => {
+    let clock = 1_700_000_000_000;
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => clock, maxConcurrency: 1 });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch((callIndex) => (callIndex === 1 || callIndex >= 2 ? 'http_500' : 'ok'));
+
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN })).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(lookup(coordinator)).toMatchObject({ hit: true, status: 'partial' });
+
+    clock += SESSION_SELECTION_DEFAULTS.partialRetryMs;
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN })).toEqual({ scheduled: true, reason: 'partial_retry' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(4);
+
+    // The failed retry wrote nothing: the previous partial scores are still what the next turn reads.
+    const survived = lookup(coordinator);
+    expect(survived.hit).toBe(true);
+    if (!survived.hit) return;
+    expect(survived.status).toBe('partial');
+    expect([...survived.scores.keys()]).toEqual(FOURTEEN.slice(0, 12).map((p) => p.activationId));
+
+    clock += 1_000;
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN })).toEqual({ scheduled: false, reason: 'failure_backoff' });
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN, currentInstruction: '修复登录页面的样式问题' })).toEqual({ scheduled: false, reason: 'failure_backoff' });
+    expect(calls()).toBe(4);
+  });
+
+  it('a fresh partial entry still refreshes on a real topic shift', async () => {
+    let clock = 1_700_000_000_000;
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => clock, maxConcurrency: 1 });
+    const { fetchImpl } = makeScriptedDecisionsFetch((callIndex) => (callIndex === 1 ? 'http_500' : 'ok'));
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN })).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+
+    clock += 60_000;
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN, currentInstruction: '现在帮我写一份给非技术高管的季度产品复盘汇报邮件' })).toEqual({ scheduled: true, reason: 'topic_shift' });
   });
 });

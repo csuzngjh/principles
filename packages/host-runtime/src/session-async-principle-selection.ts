@@ -6,8 +6,10 @@
  *   - Synchronous hot-path read (`getCachedScoresForTurn`) costs ~0ms with
  *     zero I/O and plugs directly into `selectPromptDirectivesByTier`.
  *   - Asynchronous background refresh (`scheduleBackgroundRefresh`) runs off
- *     the hot path at session cold-start, corpus change, TTL/turn expiry, or
- *     detected topic shift — never on short continuations ("继续", "好的").
+ *     the hot path at session cold-start, corpus change, TTL/turn expiry, a
+ *     partial entry older than `partialRetryMs`, or detected topic shift —
+ *     never on short continuations ("继续", "好的") and never within
+ *     `failureBackoffMs` of a failed wave on the same session + corpus.
  *   - Reuses the single verified Decisions transport & protocol
  *     (`createDecisionSelector`, `buildDecisionRequest`, `ADAPTIVE_SELECTION_LIMITS`)
  *     in bounded parallel batches (<=12 candidates, <=20,000 chars each,
@@ -41,12 +43,27 @@ export const SESSION_SELECTION_DEFAULTS = {
   maxTurnsPerCache: 10,
   /** Re-score after this wall-clock TTL even without a topic shift. */
   cacheTtlMs: 30 * 60 * 1000,
-  /** Prompts shorter than this (after whitespace strip) count as continuations. */
+  /**
+   * Prompts shorter than this count as continuations. The length is WEIGHTED: each Han / Kana /
+   * Hangul character counts 2, every other character 1 (whitespace is ignored) — so the default
+   * 12 is about 6 CJK characters or 12 Latin characters, not 12 characters of every script.
+   */
   minTopicShiftPromptChars: 12,
   /** Jaccard overlap below this on substantial prompts triggers a topic-shift refresh. */
   topicShiftOverlapThreshold: 0.15,
   /** Default wall-clock budget for a full background batch wave. */
   backgroundWaveTimeoutMs: 6000,
+  /**
+   * A failed wave writes nothing to the cache, so every later turn would decide to refresh again.
+   * After a failure on the same session + corpus, hold it for this long ("继续" included).
+   */
+  failureBackoffMs: 60 * 1000,
+  /**
+   * A partial entry keeps serving, but principles in the failed batches are withheld for as long
+   * as it does (`unscored_while_scored_active`); let it be retried after this age instead of
+   * waiting for the TTL or the turn cap.
+   */
+  partialRetryMs: 2 * 60 * 1000,
 } as const;
 
 const CONTINUATION_PHRASES: ReadonlySet<string> = new Set([
@@ -89,16 +106,33 @@ export function computePrincipleCorpusFingerprint(
   return hash(canonical);
 }
 
-/** Deterministic CJK-bigram + latin-word tokenizer for topic-shift detection. */
+/** Whole-word tokens for scripts that delimit words with spaces (Latin, Cyrillic, decimal digits). */
+const TOPIC_WORD_PATTERN = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Nd}_]{2,}/gu;
+
+/**
+ * Han / Kana / Hangul — scripts written without spaces between words. The two patterns below
+ * share this character class on purpose (one definition would need a `new RegExp` string).
+ */
+const TOPIC_BIGRAM_RUN_PATTERN = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/gu;
+const UNSEGMENTED_SCRIPT_CHAR_PATTERN = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/u;
+
+/**
+ * Deterministic topic tokenizer: whole words where scripts have word boundaries, and character
+ * bigrams per UNINTERRUPTED run for Han / Kana / Hangul. A run never crosses a space or
+ * punctuation ("重构支付 模块锁" has no `付模` bigram). Scripts in neither group (Arabic, Thai,
+ * Greek, …) yield no tokens — callers must treat that as "not comparable", never as "no overlap".
+ */
 function tokenizeForTopicOverlap(text: string): ReadonlySet<string> {
   const normalized = text.normalize('NFKC').toLowerCase();
   const tokens = new Set<string>();
-  for (const match of normalized.matchAll(/[a-z0-9_]{2,}/gu)) {
+  for (const match of normalized.matchAll(TOPIC_WORD_PATTERN)) {
     tokens.add(match[0]);
   }
-  const cjk = normalized.replace(/[^\u4e00-\u9fff]/gu, '');
-  for (let i = 0; i < cjk.length - 1; i += 1) {
-    tokens.add(cjk.slice(i, i + 2));
+  for (const run of normalized.match(TOPIC_BIGRAM_RUN_PATTERN) ?? []) {
+    if (run.length === 1) tokens.add(run);
+    for (let i = 0; i < run.length - 1; i += 1) {
+      tokens.add(run.slice(i, i + 2));
+    }
   }
   return tokens;
 }
@@ -122,8 +156,13 @@ function isShortContinuation(prompt: string, minTopicChars: number): boolean {
     .replace(/[\p{P}\p{S}\s]+/gu, ' ')
     .trim();
   if (CONTINUATION_PHRASES.has(normalized)) return true;
-  const compactLen = trimmed.replace(/\s+/gu, '').length;
-  return compactLen < minTopicChars;
+  // Length is weighted by script: an unsegmented-script character carries about twice the
+  // information, so "修复登录页的样式问题" (10 chars) is a new task, not a continuation.
+  const weightedLength = [...trimmed.replace(/\s+/gu, '')].reduce(
+    (sum, char) => sum + (UNSEGMENTED_SCRIPT_CHAR_PATTERN.test(char) ? 2 : 1),
+    0,
+  );
+  return weightedLength < minTopicChars;
 }
 
 export interface SessionSelectionCacheEntry {
@@ -139,8 +178,8 @@ export interface SessionSelectionCacheEntry {
 }
 
 export type SessionRefreshDecision =
-  | { readonly refresh: true; readonly reason: 'cold_start' | 'corpus_changed' | 'ttl_expired' | 'turn_cap_reached' | 'topic_shift' }
-  | { readonly refresh: false; readonly reason: 'short_continuation' | 'same_topic_cached' | 'empty_prompt' };
+  | { readonly refresh: true; readonly reason: 'cold_start' | 'corpus_changed' | 'ttl_expired' | 'turn_cap_reached' | 'partial_retry' | 'topic_shift' }
+  | { readonly refresh: false; readonly reason: 'short_continuation' | 'same_topic_cached' | 'topic_uncomparable' | 'empty_prompt' };
 
 export function shouldRefreshSessionSelection(input: {
   readonly currentInstruction: string;
@@ -149,6 +188,7 @@ export function shouldRefreshSessionSelection(input: {
   readonly nowMs: number;
   readonly cacheTtlMs?: number;
   readonly maxTurnsPerCache?: number;
+  readonly partialRetryMs?: number;
   readonly minTopicShiftPromptChars?: number;
   readonly topicShiftOverlapThreshold?: number;
 }): SessionRefreshDecision {
@@ -171,12 +211,27 @@ export function shouldRefreshSessionSelection(input: {
   if (cached.turnsServed >= maxTurns) {
     return { refresh: true, reason: 'turn_cap_reached' };
   }
+  // A partial entry is served meanwhile, but its unscored principles stay withheld; retry it
+  // once it is older than `partialRetryMs` — even on a short continuation, because the gap is
+  // this session's own missing scores rather than anything the new prompt says.
+  const partialRetryMs = input.partialRetryMs ?? SESSION_SELECTION_DEFAULTS.partialRetryMs;
+  if (cached.status === 'partial' && input.nowMs - cached.updatedAt >= partialRetryMs) {
+    return { refresh: true, reason: 'partial_retry' };
+  }
   const minTopicChars = input.minTopicShiftPromptChars ?? SESSION_SELECTION_DEFAULTS.minTopicShiftPromptChars;
   if (isShortContinuation(trimmed, minTopicChars)) {
     return { refresh: false, reason: 'short_continuation' };
   }
   const threshold = input.topicShiftOverlapThreshold ?? SESSION_SELECTION_DEFAULTS.topicShiftOverlapThreshold;
   const currentTokens = tokenizeForTopicOverlap(trimmed);
+  // A prompt with no comparable tokens (a script the tokenizer does not cover, emoji, symbols)
+  // cannot be compared with the anchor. That is "unknown", not a topic shift — reading the
+  // resulting 0 as an overlap would re-fire the whole wave on every such turn.
+  if (currentTokens.size === 0) {
+    return { refresh: false, reason: 'topic_uncomparable' };
+  }
+  // The reverse case is deliberately NOT symmetric: an anchor with no tokens carries no topic,
+  // so the first comparable prompt IS a shift (the scores were computed against nothing).
   const overlap = tokenJaccard(cached.anchorTokens, currentTokens);
   if (overlap < threshold) {
     return { refresh: true, reason: 'topic_shift' };
@@ -494,6 +549,8 @@ export interface SessionCoordinatorOptions {
   readonly topicShiftOverlapThreshold?: number;
   readonly backgroundWaveTimeoutMs?: number;
   readonly maxConcurrency?: number;
+  readonly failureBackoffMs?: number;
+  readonly partialRetryMs?: number;
   readonly onDiagnostic?: (diagnostic: SessionSelectionDiagnostic) => void;
 }
 
@@ -505,6 +562,8 @@ export interface SessionCoordinatorOptions {
 export class SessionPrincipleSelectionCoordinator {
   private readonly cache = new Map<string, SessionSelectionCacheEntry>();
   private readonly inflight = new Map<string, { readonly corpusFingerprint: string; readonly controller: AbortController; readonly promise: Promise<void> }>();
+  /** Last FAILED wave per session key: a failed wave caches nothing, so without this every turn re-fires it. */
+  private readonly failures = new Map<string, { readonly corpusFingerprint: string; readonly at: number }>();
   private readonly now: () => number;
   private readonly maxSessions: number;
   private readonly cacheTtlMs: number;
@@ -513,6 +572,8 @@ export class SessionPrincipleSelectionCoordinator {
   private readonly topicShiftOverlapThreshold: number;
   private readonly backgroundWaveTimeoutMs: number;
   private readonly maxConcurrency: number;
+  private readonly failureBackoffMs: number;
+  private readonly partialRetryMs: number;
   private readonly onDiagnostic?: (diagnostic: SessionSelectionDiagnostic) => void;
 
   constructor(options: SessionCoordinatorOptions = {}) {
@@ -524,6 +585,8 @@ export class SessionPrincipleSelectionCoordinator {
     this.topicShiftOverlapThreshold = options.topicShiftOverlapThreshold ?? SESSION_SELECTION_DEFAULTS.topicShiftOverlapThreshold;
     this.backgroundWaveTimeoutMs = options.backgroundWaveTimeoutMs ?? SESSION_SELECTION_DEFAULTS.backgroundWaveTimeoutMs;
     this.maxConcurrency = options.maxConcurrency ?? SESSION_SELECTION_DEFAULTS.maxConcurrency;
+    this.failureBackoffMs = options.failureBackoffMs ?? SESSION_SELECTION_DEFAULTS.failureBackoffMs;
+    this.partialRetryMs = options.partialRetryMs ?? SESSION_SELECTION_DEFAULTS.partialRetryMs;
     this.onDiagnostic = options.onDiagnostic;
   }
 
@@ -589,11 +652,21 @@ export class SessionPrincipleSelectionCoordinator {
       nowMs: this.now(),
       cacheTtlMs: this.cacheTtlMs,
       maxTurnsPerCache: this.maxTurnsPerCache,
+      partialRetryMs: this.partialRetryMs,
       minTopicShiftPromptChars: this.minTopicShiftPromptChars,
       topicShiftOverlapThreshold: this.topicShiftOverlapThreshold,
     });
     if (!decision.refresh) {
       return { scheduled: false, reason: decision.reason };
+    }
+
+    // A failed (or fully failed retry) wave left no cache entry behind, so the decision above is
+    // the same "refresh" on every turn. Hold the session for a while instead of re-firing it —
+    // observable through the receipt's `refreshReason`. A different corpus never failed.
+    const failed = this.failures.get(key);
+    if (failed !== undefined && failed.corpusFingerprint === corpusFingerprint
+      && this.now() - failed.at < this.failureBackoffMs) {
+      return { scheduled: false, reason: 'failure_backoff' };
     }
 
     const currentInflight = this.inflight.get(key);
@@ -644,6 +717,9 @@ export class SessionPrincipleSelectionCoordinator {
           return;
         }
         if (outcome.status === 'ok' || outcome.status === 'partial') {
+          // A usable result ends any backoff for this session (a later corpus flip back must
+          // not be held by a failure that no longer describes reality).
+          this.failures.delete(key);
           this.putCacheEntry({
             sessionKey: key,
             corpusFingerprint,
@@ -654,6 +730,8 @@ export class SessionPrincipleSelectionCoordinator {
             turnsServed: 0,
             status: outcome.status,
           });
+        } else {
+          this.recordFailure(key, corpusFingerprint, finishedAt);
         }
         this.onDiagnostic?.({
           sessionKey: key,
@@ -672,6 +750,8 @@ export class SessionPrincipleSelectionCoordinator {
         if (active?.controller === controller) {
           this.inflight.delete(key);
         }
+        // A wave that was cancelled (newer corpus, shutdown) says nothing about the endpoint.
+        if (!controller.signal.aborted) this.recordFailure(key, corpusFingerprint, this.now());
         this.onDiagnostic?.({
           sessionKey: key,
           refreshReason: decision.reason,
@@ -702,6 +782,7 @@ export class SessionPrincipleSelectionCoordinator {
       active.controller.abort();
     }
     this.inflight.clear();
+    this.failures.clear();
   }
 
   private putCacheEntry(entry: SessionSelectionCacheEntry): void {
@@ -711,6 +792,20 @@ export class SessionPrincipleSelectionCoordinator {
       const oldestKey = this.cache.keys().next().value;
       if (typeof oldestKey === 'string') {
         this.cache.delete(oldestKey);
+      } else {
+        break;
+      }
+    }
+  }
+
+  private recordFailure(key: string, corpusFingerprint: string, at: number): void {
+    // Re-insert so Map order stays "least recently failed first" for the bound below.
+    this.failures.delete(key);
+    this.failures.set(key, { corpusFingerprint, at });
+    while (this.failures.size > this.maxSessions) {
+      const oldestKey = this.failures.keys().next().value;
+      if (typeof oldestKey === 'string') {
+        this.failures.delete(oldestKey);
       } else {
         break;
       }

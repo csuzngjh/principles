@@ -93,6 +93,18 @@ function contextFor(workspaceDir: string, sessionId: string | undefined, toolNam
 }
 
 /**
+ * Read one fact of the host payload fail-open: a throwing accessor (malformed
+ * event) yields "absent" instead of rejecting the dispatch (PRI-1137 P1-3).
+ */
+function failOpenHostFact<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001: forward the hook context's model
  * facts (untrusted until the budget resolver validates them) so the shared
  * path resolves the injection budget from the SAME host facts the
@@ -250,19 +262,28 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
         ? afterEvent.toolUseId
         : undefined;
     const promptEvent = payload.kind === 'before_prompt_build' ? payload.event : undefined;
+    // PRI-1137 P1-3 (fail-open): the hook's own user-message resolution degrades a
+    // malformed payload to "no message-scoped behavior". This forwarding sits on the
+    // same payload and must degrade the same way — to "absent" — instead of failing
+    // the whole prompt build and losing the shared injection for the turn. The
+    // degradation stays observable: FIFO selection, `refreshReason: instruction_absent`.
     const promptContent = promptEvent !== undefined
-      ? (typeof promptEvent.currentUserMessage === 'string' && promptEvent.currentUserMessage.trim().length > 0
-        ? promptEvent.currentUserMessage
-        : typeof promptEvent.prompt === 'string' && promptEvent.prompt.trim().length > 0
-          ? promptEvent.prompt
-          : undefined)
+      ? failOpenHostFact(() => (
+          typeof promptEvent.currentUserMessage === 'string' && promptEvent.currentUserMessage.trim().length > 0
+            ? promptEvent.currentUserMessage
+            : typeof promptEvent.prompt === 'string' && promptEvent.prompt.trim().length > 0
+              ? promptEvent.prompt
+              : undefined
+        ))
       : undefined;
     const promptTurnId = promptEvent !== undefined
-      ? (typeof promptEvent.currentUserMessageId === 'string' && promptEvent.currentUserMessageId.trim().length > 0
-        ? promptEvent.currentUserMessageId
-        : typeof payload.context.runId === 'string' && payload.context.runId.trim().length > 0
-          ? payload.context.runId
-          : undefined)
+      ? failOpenHostFact(() => (
+          typeof promptEvent.currentUserMessageId === 'string' && promptEvent.currentUserMessageId.trim().length > 0
+            ? promptEvent.currentUserMessageId
+            : typeof payload.context.runId === 'string' && payload.context.runId.trim().length > 0
+              ? payload.context.runId
+              : undefined
+        ))
       : undefined;
     const event: HostEvent = {
       kind: payload.kind,

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,15 +8,19 @@ import {
   SqliteActivationStateStore,
   SqliteConnection,
   getDefaultPdConfig,
+  resolvePromptBudget,
 } from '@principles/core/runtime';
-import type { HostEvent } from '@principles/core/host';
+import type { HostEvent, HostEventEmitter } from '@principles/core/host';
 import {
   ADAPTIVE_DECISION_INSUFFICIENT_QUESTION,
   candidateQuestionId,
 } from '../src/adaptive-decision-protocol.js';
 import {
   SessionPrincipleSelectionCoordinator,
+  buildActivePrinciplePromptContext,
   createProductionHostRuntime,
+  packSharedDirectives,
+  readPromptActivationCandidates,
   type ActivePrinciplePromptResult,
   type AdaptiveSelectionModel,
 } from '../src/index.js';
@@ -38,7 +43,22 @@ function makeTempWorkspace(): string {
   return dir;
 }
 
-async function seedActivations(workspaceDir: string, count: number): Promise<string[]> {
+interface ActivationSeed {
+  /** Stored as the artifact's `principleDraft.statement`. */
+  readonly statement: string;
+  /**
+   * FIXTURE SHORTCUT — not evidence of the approval path: inserts an already-approved row so
+   * the activation carries Owner authority, a prerequisite of the adaptive target flows below.
+   */
+  readonly approved?: boolean;
+}
+
+function defaultStatement(index: number): string {
+  return `Directive #${index}: always verify concrete invariant ${index} before proceeding with workspace mutations.`;
+}
+
+/** Seeds `seeds[i]` as principle #i+1; ids are position-derived so two workspaces seeded alike render alike. */
+async function seedActivationSet(workspaceDir: string, seeds: readonly ActivationSeed[]): Promise<string[]> {
   const conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
   const ids: string[] = [];
   try {
@@ -48,22 +68,27 @@ async function seedActivations(workspaceDir: string, count: number): Promise<str
       INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
       VALUES (?, 'principle', ?, ?, NULL, '[]', 'validated', ?, ?, ?)
     `);
-    for (let i = 1; i <= count; i += 1) {
-      const hex = String(i).padStart(12, '0');
+    const insertApproval = db.prepare(`
+      INSERT INTO approvals (approval_id, artifact_id, channel, risk_level, status, confidence, requested_at, decided_at, decided_by)
+      VALUES (?, ?, 'prompt', 'low', 'approved', 1, ?, ?, ?)
+    `);
+    for (let i = 0; i < seeds.length; i += 1) {
+      const seed = seeds[i]!;
+      const hex = String(i + 1).padStart(12, '0');
       const pid = `11111111-1111-4111-8111-${hex}`;
       ids.push(pid);
-      const artId = `art-${i}`;
-      const actId = `act-${i}`;
+      const artId = `art-${i + 1}`;
+      const actId = `act-${i + 1}`;
       const at = new Date(Date.UTC(2026, 11, 17, 0, i, 0)).toISOString();
       insertArtifact.run(
         artId,
-        `task-${i}`,
+        `task-${i + 1}`,
         pid,
         JSON.stringify({
           principleDraft: {
-            title: `Rule ${i}`,
-            statement: `Directive #${i}: always verify concrete invariant ${i} before proceeding with workspace mutations.`,
-            applicability: [`Trigger scenario ${i}`],
+            title: `Rule ${i + 1}`,
+            statement: seed.statement,
+            applicability: [`Trigger scenario ${i + 1}`],
           },
         }),
         at,
@@ -79,11 +104,19 @@ async function seedActivations(workspaceDir: string, count: number): Promise<str
         activatedAt: at,
         deactivatedAt: null,
       });
+      if (seed.approved) insertApproval.run(`approval-${artId}`, artId, at, at, 'owner-1');
     }
   } finally {
     conn.close();
   }
   return ids;
+}
+
+function seedActivations(workspaceDir: string, count: number): Promise<string[]> {
+  return seedActivationSet(
+    workspaceDir,
+    Array.from({ length: count }, (_, i) => ({ statement: defaultStatement(i + 1) })),
+  );
 }
 
 beforeEach(() => {
@@ -187,5 +220,324 @@ describe('createProductionHostRuntime session-level async Decisions wiring (Phas
     expect(turn3.tieredSelection?.refreshScheduled).toBe(false);
     expect(turn3.principleIds).toHaveLength(8);
     expect(fetchCalls).toHaveLength(1);
+  });
+});
+
+function promptEvent(workspaceDir: string, sessionId: string, promptContent: string): HostEvent {
+  return {
+    kind: 'before_prompt_build',
+    source: 'codex:before_prompt_build',
+    rawPayload: {},
+    context: {
+      workspaceDir,
+      sessionId,
+      turnId: 'turn-1',
+      promptContent,
+      modelContext: { contextTokenBudget: 64_000, contextWindowSource: 'model' },
+    },
+  };
+}
+
+/** Records the assembled prompt and answers the hook the way an ordinary host would. */
+function captureInto(seen: ActivePrinciplePromptResult[]) {
+  return async (event: HostEvent, prompt: ActivePrinciplePromptResult) => {
+    seen.push(prompt);
+    return { decision: 'modify' as const, source: event.source, additionalContext: prompt.additionalContext };
+  };
+}
+
+describe('PR #3108 review fix 4 — a placeholder sessionId never keys the session selection cache', () => {
+  const SKIP_WARNING = 'session_selection_skipped: session_id_unavailable; nextAction=pass_a_real_session_id';
+
+  /** Everything but the warnings is strictly equal to the ordinary pack; warnings = baseline + the skip reason. */
+  function expectWithSkipWarning(result: ActivePrinciplePromptResult, baseline: ActivePrinciplePromptResult): void {
+    const { warnings, ...rest } = result;
+    const { warnings: baselineWarnings, ...baselineRest } = baseline;
+    expect(rest).toEqual(baselineRest);
+    expect([...warnings].sort()).toEqual([...baselineWarnings, SKIP_WARNING].sort());
+  }
+
+  it('skips tiered selection with an observable warning, sends nothing, and injects exactly the ordinary pack', async () => {
+    const workspaceDir = makeTempWorkspace();
+    await seedActivations(workspaceDir, 8);
+    const promptContent = '请帮我处理 Trigger scenario 7 相关的变更检查';
+
+    const baselinePrompts: ActivePrinciplePromptResult[] = [];
+    await createProductionHostRuntime({ hostKind: 'codex', beforePromptBuild: captureInto(baselinePrompts) })
+      .dispatch(promptEvent(workspaceDir, 'sess-baseline', promptContent));
+    const baseline = baselinePrompts[0]!;
+    // Control for the baseline: 8 directives exceed the 2000-char budget and no opt-in is active.
+    expect(baseline.truncated).toBe(true);
+    expect(baseline.tieredSelection).toBeUndefined();
+
+    const fetchImpl = vi.fn(async () => new Response('upstream error', { status: 500 }));
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'codex',
+      sessionSelection: { coordinator, model: TEST_MODEL, fetchImpl },
+      beforePromptBuild: captureInto(observed),
+    });
+
+    // 'openclaw:session-unavailable' is the OpenClaw adapter's sentinel for "the host bound no
+    // session"; before the fix every such conversation of a workspace shared one cache entry.
+    const placeholders = ['openclaw:session-unavailable', 'unknown'];
+    for (const placeholder of placeholders) {
+      await runtime.dispatch(promptEvent(workspaceDir, placeholder, promptContent));
+    }
+    expect(observed).toHaveLength(placeholders.length);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    for (const result of observed) {
+      expect(result.tieredSelection).toBeUndefined();
+      expectWithSkipWarning(result, baseline);
+    }
+
+    // `dispatch` rejects an empty, blank or non-string id at its own route guard, so those only
+    // reach the builder from direct callers — which have no guard in front of them.
+    for (const unavailable of ['', '   ', undefined] as unknown[]) {
+      const direct = await buildActivePrinciplePromptContext({
+        workspaceDir,
+        sessionSelection: { coordinator, sessionId: unavailable as string, model: TEST_MODEL, fetchImpl },
+      });
+      expect(direct.tieredSelection).toBeUndefined();
+      expect(direct.warnings).toContain(SKIP_WARNING);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    // Positive control: with a real session id the same opt-in runs the tiered selection.
+    await runtime.dispatch(promptEvent(workspaceDir, 'sess-real', promptContent));
+    expect(observed[placeholders.length]!.tieredSelection).toMatchObject({
+      mode: 'fallback_scan', cacheLookup: 'cold_start', refreshScheduled: true,
+    });
+    await coordinator.flush(workspaceDir, 'sess-real');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('PR #3108 review fixes 1 + 2 — receipt and rotation fields describe the pack that was actually delivered', () => {
+  /**
+   * Eight ~320-char directives under the 2000-char budget: six fit, so the tiered fallback pack
+   * (which continues past a non-fit, like fair rotation) is the first SIX of the scan order.
+   */
+  const SEEDS: readonly ActivationSeed[] = Array.from({ length: 8 }, (_, i) => ({
+    statement: defaultStatement(i + 1),
+    // Owner approval annotates the directive (it changes the rendered cost), so every principle
+    // is approved: costs stay uniform and any of them can be the adaptive target.
+    approved: true,
+  }));
+  const target = (index: number) => ({ artifactId: `art-${index + 1}`, activationId: `act-${index + 1}` });
+  /** The no-facts default budget is 4000 chars; 2000 is what a 64K host window resolves to. */
+  const TIGHT_BUDGET = { ...resolvePromptBudget(), budgetChars: 2000 };
+  const sessionSelection = () => ({
+    coordinator: new SessionPrincipleSelectionCoordinator(),
+    sessionId: 'sess-1',
+    turnId: 'turn-1',
+    currentInstruction: '检查所有触发场景的变更影响',
+  });
+
+  async function seeded(): Promise<{ workspaceDir: string; pids: string[] }> {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, SEEDS);
+    return { workspaceDir, pids };
+  }
+
+  it.each([undefined, 3])('roundKey=%s: a target already in the tiered pack keeps the receipt and carries no rotation facts', async (roundKey) => {
+    const { workspaceDir, pids } = await seeded();
+    const result = await buildActivePrinciplePromptContext({
+      workspaceDir,
+      promptBudget: TIGHT_BUDGET,
+      ...(roundKey !== undefined ? { roundKey } : {}),
+      sessionSelection: sessionSelection(),
+      adaptivePriority: target(3),
+    });
+    // The delivered pack IS the tiered pack, so the receipt describes it and stays.
+    expect(result.adaptivePacking?.status).toBe('target_present');
+    expect(result.additionalContext).toBe(result.adaptivePacking?.nativeBaseline?.additionalContext);
+    expect(result.principleIds).toContain(pids[3]);
+    expect(result.tieredSelection).toEqual(result.adaptivePacking?.nativeBaseline?.tieredSelection);
+    expect(result.tieredSelection).toMatchObject({ mode: 'fallback_scan', cacheLookup: 'cold_start' });
+    // Fix 2: a tiered selection is not a rotation.
+    expect(result).not.toHaveProperty('rotationStartIndex');
+    expect(result).not.toHaveProperty('selectionRoundOrdinal');
+  });
+
+  it.each([undefined, 3])('roundKey=%s: an invalidated target falls back to the ORDINARY pack — no tiered receipt', async (roundKey) => {
+    const { workspaceDir, pids } = await seeded();
+    const aborted = new AbortController();
+    aborted.abort();
+    const result = await buildActivePrinciplePromptContext({
+      workspaceDir,
+      promptBudget: TIGHT_BUDGET,
+      ...(roundKey !== undefined ? { roundKey } : {}),
+      sessionSelection: sessionSelection(),
+      adaptivePriority: target(3),
+      signal: aborted.signal,
+    });
+    expect(result.adaptivePacking).toMatchObject({
+      status: 'unavailable', reason: 'target_changed', displacedActivationIds: ['act-4'],
+    });
+    // Fix 1: the fallback is the ordinary rotation/FIFO pack of the remaining principles.
+    expect(result).not.toHaveProperty('tieredSelection');
+    expect(result.principleIds).not.toContain(pids[3]);
+
+    // The delivered bytes are exactly that ordinary pack (same scan order, same budget, same renderer).
+    const { principles, selfReportEnabled } = await readPromptActivationCandidates({ workspaceDir, includeAuthority: true });
+    const n = principles.length;
+    const start = roundKey === undefined ? 0 : roundKey % n;
+    const scanOrder = principles.slice(start).concat(principles.slice(0, start))
+      .filter((principle) => principle.activationId !== 'act-4');
+    const expected = packSharedDirectives({
+      scanOrder, budgetChars: result.budget, selfReportEnabled, continueOnNonFit: roundKey !== undefined,
+    });
+    expect(result.additionalContext).toBe(expected.additionalContext);
+    expect(result.activationIds).toEqual(expected.included.map((principle) => principle.activationId));
+    // Fix 2 counterpart: THIS pack really is a rotation when a round key drove it.
+    expect(result.rotationStartIndex).toBe(roundKey === undefined ? undefined : start);
+    expect(result.selectionRoundOrdinal).toBe(roundKey);
+  });
+
+  it.each([undefined, 3])('roundKey=%s: a prioritized target is packed by the ORDINARY packer — no tiered receipt', async (roundKey) => {
+    const { workspaceDir } = await seeded();
+    const input = {
+      workspaceDir,
+      promptBudget: TIGHT_BUDGET,
+      ...(roundKey !== undefined ? { roundKey } : {}),
+    };
+    // Derive from the REAL tiered pack which principle is outside it (never a hand-tuned index).
+    const native = await buildActivePrinciplePromptContext({ ...input, sessionSelection: sessionSelection() });
+    const outside = SEEDS.findIndex((_, i) => !native.activationIds.includes(`act-${i + 1}`));
+    expect(outside, 'fixture must leave a principle outside the tiered pack').toBeGreaterThan(-1);
+
+    const result = await buildActivePrinciplePromptContext({
+      ...input,
+      sessionSelection: sessionSelection(),
+      adaptivePriority: target(outside),
+    });
+    expect(result.adaptivePacking?.status).toBe('prioritized');
+    expect(result.activationIds[0]).toBe(`act-${outside + 1}`);
+    expect(result).not.toHaveProperty('tieredSelection');
+    expect(result.rotationStartIndex).toBe(roundKey === undefined ? undefined : roundKey % 8);
+    expect(result.selectionRoundOrdinal).toBe(roundKey);
+  });
+
+  it('a tiered selection under a round key emits no rotation facts — down to the injected event', async () => {
+    const workspaceDir = makeTempWorkspace();
+    await seedActivations(workspaceDir, 8);
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const tiered = await buildActivePrinciplePromptContext({
+      workspaceDir,
+      promptBudget: TIGHT_BUDGET,
+      roundKey: 3,
+      sessionSelection: { coordinator, sessionId: 'sess-1', turnId: 'turn-1' },
+    });
+    expect(tiered.tieredSelection?.mode).toBe('fallback_scan');
+    // The policy label is deliberately untouched (a `session_tiered_v1` policy is a separate change).
+    expect(tiered.selectionPolicy).toBe('fair_rotation_v1');
+    expect(tiered).not.toHaveProperty('rotationStartIndex');
+    expect(tiered).not.toHaveProperty('selectionRoundOrdinal');
+
+    // Control: the same round key without the opt-in still reports the rotation it really used.
+    const plain = await buildActivePrinciplePromptContext({ workspaceDir, promptBudget: TIGHT_BUDGET, roundKey: 3 });
+    expect(plain).toMatchObject({ rotationStartIndex: 3, selectionRoundOrdinal: 3 });
+
+    // The injected event is the downstream reader of those fields.
+    const emitted: Record<string, unknown>[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'openclaw',
+      roundKeyProvider: () => 3,
+      sessionSelection: { coordinator },
+      events: {
+        recordRuntimeActivationsInjected: (data) => { emitted.push(data as unknown as Record<string, unknown>); },
+        recordToolCall: () => {},
+      },
+    });
+    await runtime.dispatch({
+      kind: 'before_prompt_build',
+      source: 'openclaw:before_prompt_build',
+      rawPayload: {},
+      context: {
+        sessionId: 'sess-2',
+        workspaceDir,
+        turnId: 'turn-1',
+        modelContext: { contextTokenBudget: 64_000, contextWindowSource: 'model' },
+      },
+    } as unknown as HostEvent);
+    expect(emitted).toHaveLength(1);
+    // Over budget, so a rotation would have been a material fact had one produced this pack.
+    expect(emitted[0]).toMatchObject({ selectionPolicy: 'fair_rotation_v1', droppedActivationIds: expect.any(Array) });
+    expect(emitted[0]).not.toHaveProperty('rotationStartIndex');
+    expect(emitted[0]).not.toHaveProperty('selectionRoundOrdinal');
+  });
+});
+
+describe('PR #3108 review fix 8 — without the sessionSelection opt-in every injected byte is unchanged', () => {
+  /**
+   * sha256(additionalContext) + '|' + activationIds, recorded by executing this very test on the
+   * PR head BEFORE the review fixes (a0878f1be). A differing value is an unintended behavior
+   * change on a path that never opted into session selection — not a test fix.
+   */
+  const EXPECTED_BYTES: Record<string, string> = {
+    fifo_default_budget: 'f370598ec4c652a6458e122c5f9297149de3b6aff521fd015cd301f013df68b4|act-1,act-2,act-3,act-4,act-5,act-6,act-7,act-8',
+    fifo: '95024851a609f1fe25cba9a87ed2159a804d9c44748be852eab12a6b89fb7bbf|act-1,act-2,act-3,act-4,act-5',
+    rotation_0: '95024851a609f1fe25cba9a87ed2159a804d9c44748be852eab12a6b89fb7bbf|act-1,act-2,act-3,act-4,act-5',
+    rotation_3: '0d1804a64332a2c25e379693a9c1084d08d1ab978c611bcb3c79c4c4828b85fc|act-4,act-5,act-6,act-7,act-8',
+    rotation_7: 'b2cafb9abdc219feaede4e3b3991e952247745b0a1387655e56dbe7e7cba5fad|act-8,act-1,act-2,act-3,act-4,act-6,act-7',
+    adaptive_target_present: '95024851a609f1fe25cba9a87ed2159a804d9c44748be852eab12a6b89fb7bbf|act-1,act-2,act-3,act-4,act-5',
+    adaptive_prioritized: '08b63ac799a0f798d752e29038e356463baba1d8bcdf4fff1a6cc18c4da2d2bc|act-6,act-1,act-2,act-3,act-4',
+    adaptive_target_changed: '76e80c9cddec73152225cb2007adde38a215610abefc9e57d4eeccfaaaf54061|act-2,act-3,act-4,act-5,act-6',
+    rotation_3_adaptive_target_changed: '0d1804a64332a2c25e379693a9c1084d08d1ab978c611bcb3c79c4c4828b85fc|act-4,act-5,act-6,act-7,act-8',
+  };
+  const TIGHT_BUDGET = { ...resolvePromptBudget(), budgetChars: 2000 };
+  const SEEDS: readonly ActivationSeed[] = [
+    { statement: '回答前先复述任务目标与边界条件，再执行任何工作区变更。', approved: true },
+    { statement: `Escape <all> & "every" special 'character' before rendering — 参数化查询不得拼接 SQL。`, approved: true },
+    { statement: '🚨 Ship gates: run the full verification suite before handoff and record the real output.', approved: true },
+    { statement: 'A shorter directive.', approved: true },
+    { statement: 'x'.repeat(420), approved: true },
+    { statement: '保持证据可追溯：任何治理决定都必须能回溯到对应的 Owner 指令与时间点，不得凭印象补写。', approved: true },
+    { statement: 'Never delete evidence you did not create; preservation is the default.', approved: true },
+    { statement: '汇报真实结果：失败就写失败，跳过就写跳过。', approved: true },
+  ];
+
+  it('keeps FIFO, rotation, and every adaptive outcome byte-identical', async () => {
+    const workspaceDir = makeTempWorkspace();
+    await seedActivationSet(workspaceDir, SEEDS);
+    const target = (index: number) => ({ artifactId: `art-${index + 1}`, activationId: `act-${index + 1}` });
+    type PromptInput = Omit<Parameters<typeof buildActivePrinciplePromptContext>[0], 'workspaceDir'>;
+    const build = (input: PromptInput) =>
+      buildActivePrinciplePromptContext({ workspaceDir, ...input });
+
+    // The target of the "prioritized" case must be OUTSIDE the FIFO pack; derive it from the real
+    // pack instead of hand-tuning sizes.
+    const fifo = await build({ promptBudget: TIGHT_BUDGET });
+    const outside = SEEDS.findIndex((_, i) => !fifo.activationIds.includes(`act-${i + 1}`));
+    expect(outside, 'fixture must overflow the tight budget').toBeGreaterThan(-1);
+
+    const aborted = new AbortController();
+    aborted.abort();
+    const cases: Record<string, { input: PromptInput; adaptiveStatus?: string }> = {
+      fifo_default_budget: { input: {} },
+      fifo: { input: { promptBudget: TIGHT_BUDGET } },
+      rotation_0: { input: { promptBudget: TIGHT_BUDGET, roundKey: 0 } },
+      rotation_3: { input: { promptBudget: TIGHT_BUDGET, roundKey: 3 } },
+      rotation_7: { input: { promptBudget: TIGHT_BUDGET, roundKey: 7 } },
+      adaptive_target_present: { input: { promptBudget: TIGHT_BUDGET, adaptivePriority: target(0) }, adaptiveStatus: 'target_present' },
+      adaptive_prioritized: { input: { promptBudget: TIGHT_BUDGET, adaptivePriority: target(outside) }, adaptiveStatus: 'prioritized' },
+      adaptive_target_changed: { input: { promptBudget: TIGHT_BUDGET, adaptivePriority: target(0), signal: aborted.signal }, adaptiveStatus: 'unavailable' },
+      rotation_3_adaptive_target_changed: { input: { promptBudget: TIGHT_BUDGET, roundKey: 3, adaptivePriority: target(0), signal: aborted.signal }, adaptiveStatus: 'unavailable' },
+    };
+
+    const actual: Record<string, string> = {};
+    for (const [name, { input, adaptiveStatus }] of Object.entries(cases)) {
+      const result = await build(input);
+      expect(result.tieredSelection, name).toBeUndefined();
+      if (adaptiveStatus !== undefined) expect(result.adaptivePacking?.status, name).toBe(adaptiveStatus);
+      const digest = createHash('sha256').update(result.additionalContext).digest('hex');
+      actual[name] = `${digest}|${result.activationIds.join(',')}`;
+    }
+    expect(Object.keys(actual).sort()).toEqual(Object.keys(EXPECTED_BYTES).sort());
+    for (const [name, value] of Object.entries(actual)) {
+      expect(value, name).toBe(EXPECTED_BYTES[name]);
+    }
   });
 });

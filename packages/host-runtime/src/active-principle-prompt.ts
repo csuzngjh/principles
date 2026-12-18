@@ -37,6 +37,14 @@ export const MAX_SHARED_DIAGNOSTIC_IDS = 16;
 /** PRI-1150: bounded per-assembly presence-expectation entries (design v2 §2.1). */
 export const MAX_SHARED_PRESENCE_EXPECTATIONS = 64;
 
+/**
+ * PR #3108 review: session ids that mean "the host bound no real session". `openclaw:session-
+ * unavailable` is the OpenClaw adapter's sentinel and `unknown` its evidence-commit fallback;
+ * as a session-selection cache key either one would make every unbound conversation of a
+ * workspace share a single score set.
+ */
+const PLACEHOLDER_SESSION_IDS: ReadonlySet<string> = new Set(['', 'unknown', 'openclaw:session-unavailable']);
+
 /** PRI-1150: one frozen per-principle expectation for prompt presence forensics. */
 export interface SharedInjectedExpectation {
   activationId: string;
@@ -62,13 +70,17 @@ export interface ActivePrinciplePromptResult {
   selectionPolicy?: PromptSelectionPolicy;
   /** PRI-904: candidates that reached the budget selector. */
   eligibleCount?: number;
-  /** PRI-904: circular scan start; present only under fair_rotation_v1. */
+  /**
+   * PRI-904: circular scan start; present only under fair_rotation_v1 AND only when that
+   * rotation pack is what this result delivers (a session-tiered pack is not a rotation).
+   */
   rotationStartIndex?: number;
   /**
    * PRI-1137: the trusted round key this fair rotation actually advanced on.
    * Present only under fair_rotation_v1 — the injection event mirrors it as
    * `selectionRoundOrdinal`, so the recorded round can never disagree with
-   * the selection that produced the payload.
+   * the selection that produced the payload. Absent for a session-tiered pack,
+   * for the same reason as `rotationStartIndex`.
    */
   selectionRoundOrdinal?: number;
   /** PRI-904 (bounded, max 16): activation ids dropped for insufficient remaining budget. */
@@ -104,6 +116,9 @@ export interface ActivePrinciplePromptResult {
   /**
    * Phase 3: bounded Owner-facing receipt when session-level tiered selection
    * ran for this turn (mode, cache provenance, Always-On coverage, withheld reasons).
+   * Present ONLY when the delivered `additionalContext` is that tiered pack; an
+   * adaptive fallback that re-packed through the ordinary rotation/FIFO packer
+   * carries no receipt, because the receipt would describe a pack not delivered.
    */
   tieredSelection?: TieredSelectionReceipt;
 }
@@ -513,7 +528,11 @@ export async function buildActivePrinciplePromptContext(input: {
   signal?: AbortSignal;
   deadlineAt?: number;
   hookInvocationId?: string;
-  /** Phase 3: optional opt-in session-level async Decisions tiered selection. */
+  /**
+   * Phase 3: optional opt-in session-level async Decisions tiered selection.
+   * Ignored — with a `session_selection_skipped` warning in the result — when
+   * `sessionId` is a placeholder (no real host session) or not a string.
+   */
   sessionSelection?: SessionSelectionOptions;
 }): Promise<ActivePrinciplePromptResult> {
   // One resolution per request (SPEC §6.1): the caller's pre-resolved budget
@@ -570,13 +589,28 @@ export async function buildActivePrinciplePromptContext(input: {
   const pack = (scanOrder: ActivatedPrinciple[]) =>
     packSharedDirectives({ scanOrder, budgetChars, selfReportEnabled, continueOnNonFit: selectionPolicy === 'fair_rotation_v1' });
 
-  let tieredSelectionReceipt: TieredSelectionReceipt | undefined;
+  // PR #3108 review: session selection needs a real session identity. A placeholder id would key
+  // one cache entry shared by every unbound conversation, so it is skipped — and says so. The
+  // warning is deliberately NOT pushed onto `warnings`: that array is the candidates reader's
+  // data-integrity record and it gates native-gap selection just below (`warnings.length === 0`).
+  const sessionSelectionWarnings: string[] = [];
   const makeResult = (
     packing: ReturnType<typeof pack>,
     eligiblePrinciples: ActivatedPrinciple[],
-    adaptivePacking?: AdaptivePackingReport,
+    /** Annotations of THIS delivered pack — never inherited from a pack built earlier in the call. */
+    annotations?: {
+      adaptivePacking?: AdaptivePackingReport;
+      /**
+       * PR #3108 review: supplied ONLY by the call whose pack the tiered selection produced. It
+       * used to be read from the enclosing scope, so the adaptive fallbacks that re-pack through
+       * `pack()` carried a receipt for a pack that was never delivered.
+       */
+      receipt?: TieredSelectionReceipt;
+    },
   ): ActivePrinciplePromptResult => {
-    const resultWarnings = [...warnings];
+    const adaptivePacking = annotations?.adaptivePacking;
+    const receipt = annotations?.receipt;
+    const resultWarnings = [...warnings, ...sessionSelectionWarnings];
     if (packing.truncated) {
       resultWarnings.push('prompt_context_truncated: production_prompt_cap; nextAction=reduce_active_prompt_principles');
     }
@@ -637,8 +671,12 @@ export async function buildActivePrinciplePromptContext(input: {
             ...(injectedExpectationsOverflow > 0 ? { injectedExpectationsOverflow } : {}),
           }
         : {}),
-      ...(rotationStartIndex !== undefined ? { rotationStartIndex } : {}),
-      ...(selectionPolicy === 'fair_rotation_v1' && roundKey !== undefined ? { selectionRoundOrdinal: roundKey } : {}),
+      // A session-tiered pack is not a rotation: emitting these would tell the injection event
+      // that a round key produced a payload it did not.
+      ...(receipt === undefined && rotationStartIndex !== undefined ? { rotationStartIndex } : {}),
+      ...(receipt === undefined && selectionPolicy === 'fair_rotation_v1' && roundKey !== undefined
+        ? { selectionRoundOrdinal: roundKey }
+        : {}),
       ...(packing.dropped.length > 0 ? { droppedActivationIds: packing.dropped } : {}),
       ...(packing.oversized.length > 0 ? { oversizedActivationIds: packing.oversized } : {}),
       budgetCapacitySource: promptBudget.capacitySource,
@@ -648,13 +686,22 @@ export async function buildActivePrinciplePromptContext(input: {
       ...(promptBudget.fallbackReason !== undefined ? { budgetFallbackReason: promptBudget.fallbackReason } : {}),
       ...(promptBudget.fallbackDetail !== undefined ? { budgetFallbackDetail: promptBudget.fallbackDetail } : {}),
       ...(adaptivePacking ? { adaptivePacking } : {}),
-      ...(tieredSelectionReceipt ? { tieredSelection: tieredSelectionReceipt } : {}),
+      ...(receipt ? { tieredSelection: receipt } : {}),
     };
   };
 
   let nativePacking: SharedDirectivePacking;
-  if (input.sessionSelection && principles.length > 0) {
-    const ss = input.sessionSelection;
+  let nativeResult: ActivePrinciplePromptResult;
+  const requestedSessionSelection = input.sessionSelection;
+  const ss = requestedSessionSelection !== undefined
+    && typeof requestedSessionSelection.sessionId === 'string'
+    && !PLACEHOLDER_SESSION_IDS.has(requestedSessionSelection.sessionId.trim())
+    ? requestedSessionSelection
+    : undefined;
+  if (requestedSessionSelection !== undefined && ss === undefined) {
+    sessionSelectionWarnings.push('session_selection_skipped: session_id_unavailable; nextAction=pass_a_real_session_id');
+  }
+  if (ss && principles.length > 0) {
     const renderOptions = { escapeFn: escapeXml, selfReportInstruction: selfReportEnabled };
     const baseChars = sharedDirectiveBaseChars(renderOptions);
     const blockCharsByActivationId = new Map(
@@ -720,19 +767,23 @@ export async function buildActivePrinciplePromptContext(input: {
       dropped,
       oversized,
     };
-    tieredSelectionReceipt = {
-      mode: tieredPlan.mode,
-      cacheLookup: lookup.hit ? (lookup.status === 'ok' ? 'hit_ok' : 'hit_partial') : lookup.reason,
-      refreshScheduled,
-      refreshReason,
-      alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
-      alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
-      withheld: tieredPlan.withheld,
-    };
+    // `selectionPolicy` keeps naming the scan order the tiers walked (rotation / FIFO). A
+    // dedicated `session_tiered_v1` policy value is a downstream-wide change of its own.
+    nativeResult = makeResult(nativePacking, principles, {
+      receipt: {
+        mode: tieredPlan.mode,
+        cacheLookup: lookup.hit ? (lookup.status === 'ok' ? 'hit_ok' : 'hit_partial') : lookup.reason,
+        refreshScheduled,
+        refreshReason,
+        alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
+        alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
+        withheld: tieredPlan.withheld,
+      },
+    });
   } else {
     nativePacking = pack(nativeScanOrder);
+    nativeResult = makeResult(nativePacking, principles);
   }
-  const nativeResult = makeResult(nativePacking, principles);
   let gapPriority: Awaited<ReturnType<NonNullable<typeof input.selectNativeGap>>>;
   const mandatoryIds = input.mandatoryPrincipleIds ?? [];
   let feasible: ActivatedPrinciple[] = [];
@@ -803,7 +854,7 @@ export async function buildActivePrinciplePromptContext(input: {
     return makeResult(
       safePacking,
       safePrinciples,
-      report('unavailable', reason, baselineHasTarget ? [nativeTarget.activationId] : []),
+      { adaptivePacking: report('unavailable', reason, baselineHasTarget ? [nativeTarget.activationId] : []) },
     );
   };
 
@@ -916,7 +967,7 @@ export async function buildActivePrinciplePromptContext(input: {
     }
     if (signal.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt)) return withoutTarget('deadline');
   }
-  const result = makeResult(prioritizedPacking, principles, prepared('prioritized', displacedActivationIds));
+  const result = makeResult(prioritizedPacking, principles, { adaptivePacking: prepared('prioritized', displacedActivationIds) });
   // Adaptive assembly is deliberately limited to the existing renderer's Native budget cap.
   return result;
 }
