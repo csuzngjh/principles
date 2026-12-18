@@ -1,6 +1,7 @@
 import { computeArtifactDigest } from './promotion-evidence-snapshot.js';
 import { matchesApprovalReview, staleApprovalReview, type ApprovalReviewGuard } from './approval-review-guard.js';
 import { isArtifactRevisionOf, type PIArtifactSnapshot } from './activation-types.js';
+import { canApprovalTransition } from './activation-transitions.js';
 import type {
   ApprovalDecisionResult,
   ApprovalEditInput,
@@ -125,7 +126,7 @@ export class MemoryApprovalQueueStore implements ApprovalQueueStore {
   async resetToPending(approvalId: string): Promise<{ ok: true } | { ok: false; error: 'not_found' | 'not_approved' }> {
     const existing = this.records.get(approvalId);
     if (!existing) return { ok: false, error: 'not_found' };
-    if (existing.status !== 'approved') return { ok: false, error: 'not_approved' };
+    if (!canApprovalTransition(existing.status, 'pending', false).allowed) return { ok: false, error: 'not_approved' };
     const reset: ApprovalRecord = {
       ...existing,
       status: 'pending',

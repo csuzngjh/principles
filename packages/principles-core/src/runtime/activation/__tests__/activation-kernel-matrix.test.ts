@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteConnection } from '../../store/sqlite-connection.js';
 import { SqliteActivationSafetyStore } from '../sqlite-activation-safety-store.js';
+import { deriveEffectiveActivationState } from '../activation-transitions.js';
 import {
   referenceCanApprovalTransition,
   referenceCanBlockToolCall,
@@ -67,13 +68,15 @@ describe('SPEC-003 M1 Pure Kernel & Schema Verification', () => {
           for (const controlEnforcement of controls) {
             for (const globalPauseStatus of pauses) {
               count += 1;
-              const state = referenceDeriveEffectiveState({
+              const projInput = {
                 channel,
                 action,
                 deactivatedAt,
                 controlEnforcement,
                 globalPauseStatus,
-              });
+              };
+              const state = referenceDeriveEffectiveState(projInput);
+              expect(deriveEffectiveActivationState(projInput)).toBe(state);
 
               // I3: Shadow & Challenger can NEVER block tool calls
               if (state === 'SHADOW' || state === 'CHALLENGER') {
