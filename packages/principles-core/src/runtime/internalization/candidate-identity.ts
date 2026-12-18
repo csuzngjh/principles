@@ -57,7 +57,8 @@ export async function verifyArtifactCandidateIdentity(
   const receipt = readCandidateIdentityReceipt(artifact.contentJson);
   const reason = current.status === 'unresolved' ? current.reason
     : artifact.sourcePrincipleId && artifact.sourcePrincipleId !== current.principleId ? 'conflicting_authorities'
-    : (receipt !== undefined || current.basis === 'owner_rule_binding') && !validateCandidateIdentityReceipt(receipt, current)
+    : (receipt !== undefined || current.basis === 'owner_rule_binding' || current.basis === 'source_declared_relation')
+      && !validateCandidateIdentityReceipt(receipt, current)
       ? 'identity_receipt_stale_or_missing' : null;
   if (reason !== null || current.status !== 'resolved') {
     throw new PDRuntimeError('input_invalid', `candidate_identity_unavailable:${reason}`, {

@@ -195,14 +195,26 @@ describe('SqliteActivationStateStore', () => {
   });
 
   describe('recordActivation', () => {
-    it('inserts activation record with INSERT OR REPLACE', async () => {
+    function mockActivationWriteQueries() {
       const mockRun = vi.fn();
-      const mockGet = vi.fn().mockReturnValue({ exists: 1 });
+      const artifactExists = vi.fn().mockReturnValue({ exists: 1 });
+      const artifactContent = vi.fn().mockReturnValue({ content_json: '{}' });
+      const receiptLookup = vi.fn().mockReturnValue(undefined);
+      const activationLookup = vi.fn().mockReturnValue(undefined);
       mockDb.prepare.mockImplementation((sql: string) => {
-        if (sql.includes('SELECT 1 FROM pi_artifacts')) return { get: mockGet };
-        if (sql.includes('SELECT') && sql.includes('FROM activations')) return { get: vi.fn().mockReturnValue(undefined) };
-        return { run: mockRun };
+        if (sql.includes('SELECT 1 FROM pi_artifacts')) return { get: artifactExists };
+        if (sql.includes('SELECT content_json FROM pi_artifacts')) return { get: artifactContent };
+        if (sql.includes('FROM sqlite_master')) return { get: vi.fn().mockReturnValue({ exists: 1 }) };
+        if (sql.includes('FROM source_rule_review_receipts')) return { get: receiptLookup };
+        if (sql.includes('SELECT activation_id, deactivated_at FROM activations')) return { get: activationLookup };
+        if (sql.includes('INSERT OR REPLACE INTO activations')) return { run: mockRun };
+        throw new Error('Unexpected activation query in fixture: ' + sql);
       });
+      return { mockRun, artifactContent, receiptLookup, activationLookup };
+    }
+
+    it('inserts activation record with INSERT OR REPLACE', async () => {
+      const { mockRun, artifactContent, receiptLookup } = mockActivationWriteQueries();
 
       const record: ActivationStatusRecord = {
         activationId: 'act_001',
@@ -219,6 +231,8 @@ describe('SqliteActivationStateStore', () => {
       await store.recordActivation(record);
 
       expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT OR REPLACE'));
+      expect(artifactContent).toHaveBeenCalledWith('art-001');
+      expect(receiptLookup).toHaveBeenCalledWith('art-001');
       expect(mockRun).toHaveBeenCalledWith(
         'act_001',
         'art-001::prompt',
@@ -233,13 +247,7 @@ describe('SqliteActivationStateStore', () => {
     });
 
     it('handles different channel types correctly', async () => {
-      const mockRun = vi.fn();
-      const mockGet = vi.fn().mockReturnValue({ exists: 1 });
-      mockDb.prepare.mockImplementation((sql: string) => {
-        if (sql.includes('SELECT 1 FROM pi_artifacts')) return { get: mockGet };
-        if (sql.includes('SELECT') && sql.includes('FROM activations')) return { get: vi.fn().mockReturnValue(undefined) };
-        return { run: mockRun };
-      });
+      const { mockRun, artifactContent, receiptLookup } = mockActivationWriteQueries();
 
       const record: ActivationStatusRecord = {
         activationId: 'act_003',
@@ -255,6 +263,8 @@ describe('SqliteActivationStateStore', () => {
       const store = new SqliteActivationStateStore(mockConnection);
       await store.recordActivation(record);
 
+      expect(artifactContent).toHaveBeenCalledWith('art-003');
+      expect(receiptLookup).toHaveBeenCalledWith('art-003');
       expect(mockRun).toHaveBeenCalledWith(
         'act_003',
         'art-003::defer_archive',
@@ -266,6 +276,19 @@ describe('SqliteActivationStateStore', () => {
         null,
         null,
       );
+    });
+    it('does not bypass a recorded machine rule when the artifact envelope has no stamp', async () => {
+      const { mockRun, receiptLookup } = mockActivationWriteQueries();
+      receiptLookup.mockReturnValue({ exists: 1 });
+      const store = new SqliteActivationStateStore(mockConnection);
+      await expect(store.recordActivation({
+        activationId: 'act-machine', idempotencyKey: 'art-machine::code_tool_hook', artifactId: 'art-machine',
+        channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', targetRef: 'ledger://P_001',
+        activatedAt: '2026-05-17T02:00:00.000Z', deactivatedAt: null,
+      })).rejects.toThrow('machine_source_rule_requires_verified_shadow_decision');
+      expect(receiptLookup).toHaveBeenCalledWith('art-machine');
+      expect(mockRun).not.toHaveBeenCalled();
+      expect(mockDb.exec).toHaveBeenCalledWith('ROLLBACK');
     });
   });
 

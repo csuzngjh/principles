@@ -36,6 +36,7 @@ import type { DreamerSeedSuppression } from './candidate-seed-suppression.js';
 import { buildDreamerSeedFromCandidate, findExistingDreamerTask, ROUTE_CHANNEL_MAP, CANDIDATE_KIND_TO_ROUTE, MVP_ENABLED_CHANNELS } from './internalization/intake-to-internalization-bridge.js';
 import { isRetryWaitBackoffElapsed } from './internalization/internalization-task-guards.js';
 import { shapeBridgeResult } from './bridge-result-shaper.js';
+import { recordSourceRuleAssociationFact } from './store/candidate/sqlite-source-rule-association.js';
 import { isPrincipleLedgerEligibleKind } from './store/candidate/recommendation-kind-resolver.js';
 import { validateRecommendationKind } from './store/candidate/recommendation-kind-resolver.js';
 import {
@@ -325,6 +326,7 @@ export interface PainSignalBridgeOptions {
   autoIntakeEnabled?: boolean;
   /** Workspace directory — written into diagnosticJson so the diagnostician can locate files. */
   workspaceDir?: string;
+  sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
   /**
    * Pain Diagnosis Persistence: persist the diagnostician's root-cause
    * attribution into state.db pain_diagnoses (keyed by the canonical pain_id)
@@ -1159,6 +1161,7 @@ export class PainSignalBridge {
   private notifyIdle: (() => void) | undefined;
   private readonly capabilityDisabled: PainSignalBridgeOptions['capabilityDisabled'];
   private readonly isAutoPainSubmissionAuthorized: PainSignalBridgeOptions['isAutoPainSubmissionAuthorized'];
+  private readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 
   constructor(opts: PainSignalBridgeOptions) {
     this.stateManager = opts.stateManager;
@@ -1189,6 +1192,7 @@ export class PainSignalBridge {
     this.ownedResources = opts.ownedResources ?? [];
     this.capabilityDisabled = opts.capabilityDisabled;
     this.isAutoPainSubmissionAuthorized = opts.isAutoPainSubmissionAuthorized;
+    this.sourceMaterialAuthorization = opts.sourceMaterialAuthorization;
   }
 
   /**
@@ -2599,6 +2603,22 @@ export class PainSignalBridge {
       });
     }
 
+    // Principle ledger intake is complete for this diagnosis. Resolve after the
+    // batch, so rules written before their sibling need no human to link them.
+    // This is a source fact only; a separate independent quality gate is required.
+    let sourceAssociationStorageUnavailable = false;
+    if (this.autoIntakeEnabled) {
+      for (const outcome of admissionResults) {
+        if (outcome.admission.decision !== 'admitted' || outcome.recommendationKind !== 'rule'
+          || admissionPersistBlocked.has(outcome.candidateId)) continue;
+        try {
+          recordSourceRuleAssociationFact({
+            connection: this.stateManager.connection, candidateId: outcome.candidateId,
+            sourceMaterialAuthorization: this.sourceMaterialAuthorization,
+          });
+        } catch { sourceAssociationStorageUnavailable = true; }
+      }
+    }
     const seedFailureNote = seedFailureCandidateIds.length > 0
       ? `dreamer_seed_failed:${seedFailureCandidateIds.join(',')}`
       : '';
@@ -2690,6 +2710,10 @@ export class PainSignalBridge {
     // carry them in observabilityWarnings (rc-9: degraded reuse protection
     // must be visible, not silent; learning still proceeds under Rule 4).
     const observabilityWarnings: string[] = [];
+    if (sourceAssociationStorageUnavailable) {
+      observabilityWarnings.push('PD could not save a verified rule association. No rule was approved.');
+    }
+
     for (const candidate of candidates) {
       const autoRecommendation = reuseRecommendationByCandidate.get(candidate.candidateId);
       if (autoRecommendation?.status === 'unavailable') {

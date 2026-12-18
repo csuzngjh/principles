@@ -63,6 +63,7 @@ export interface RuleBindingSourceCorrectionView {
 
 export type RuleBindingQueueBindingView =
   | { status: 'unlinked' }
+  | { status: 'system_waiting' }
   | { status: 'bound'; principle: RuleBindingBoundPrincipleView }
   | { status: 'binding_revoked' }
   | { status: 'attention'; reason: string };

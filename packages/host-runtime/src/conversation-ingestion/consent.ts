@@ -367,6 +367,43 @@ function withConsentLedgerLock<T>(
   }
 }
 
+/** Run short generation-bound storage work under the same lock as Owner revoke/grant. */
+export function withCurrentConversationConsentGeneration<T>(
+  workspaceDir: string,
+  hosts: readonly ConversationConsentHostKind[],
+  use: (generation: string) => T,
+): T | null {
+  const file = getConversationIngestionConsentPath(workspaceDir);
+  const locked = withConsentLedgerLock(file, () => {
+    let generation: string;
+    try {
+      // The canonical writer uses atomic rename. The installed file's identity
+      // changes even when a revoke/regrant reproduces the same JSON timestamp.
+      const identity = fs.statSync(file, { bigint: true });
+      if (!hosts.every(host => {
+        const current = readConversationIngestionConsent(workspaceDir, host);
+        return current.ok && current.record?.decision === 'granted';
+      })) return null;
+      const after = fs.statSync(file, { bigint: true });
+      if (identity.dev !== after.dev || identity.ino !== after.ino || identity.ctimeNs !== after.ctimeNs) return null;
+      generation = [identity.dev, identity.ino, identity.ctimeNs, identity.size].join(':');
+    } catch { return null; }
+    return use(generation);
+  });
+  return locked.ok ? locked.value : null;
+}
+
+/** Apply one small metadata cleanup only while this revocation is still current. */
+export function withCurrentConversationRevocation<T>(input:{
+  workspaceDir:string;host:ConversationConsentHostKind;decidedAt:string|null;
+},use:()=>T):T|null {
+  const locked=withConsentLedgerLock(getConversationIngestionConsentPath(input.workspaceDir),()=>{
+    const current=readConversationIngestionConsent(input.workspaceDir,input.host);
+    return current.ok&&current.record?.decision==='revoked'&&current.record.decidedAt===input.decidedAt?use():null;
+  });
+  return locked.ok?locked.value:null;
+}
+
 export function recordConversationIngestionConsent(
   workspaceDir: string,
   hostKind: ConversationConsentHostKind,

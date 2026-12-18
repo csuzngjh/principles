@@ -27,6 +27,7 @@ import path from 'node:path';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import Database from 'better-sqlite3';
 import { createWorkspaceBehaviorEvidencePort } from '../src/workspace-behavior-evidence.js';
+import { saveHostToolDeclaration } from '../src/host-tool-declaration.js';
 import {
   applyTrajectorySchemaBase,
   buildToolSemanticRegistry,
@@ -37,6 +38,7 @@ import {
   ArtificerRunner,
   DreamerRunner,
   PiAiRuntimeAdapter,
+  PrincipleTreeLedgerAdapter,
   RuntimeStateManager,
   getDefaultPdConfig,
   type BehaviorExamplePack,
@@ -115,10 +117,27 @@ function assemblingPort(pack: BehaviorExamplePack = VALID_PACK) {
   };
 }
 
-async function seedCodeChannelChain(workspaceDir: string, selection?: OwnerEvidenceSelection): Promise<void> {
+const SEMANTIC_CANDIDATE_ID = '8d83d085-27ac-44e2-8148-81c4d1bc9800';
+const SEMANTIC_DREAMER_TASK = `dreamer-${SEMANTIC_CANDIDATE_ID}-code_tool_hook`;
+const SEMANTIC_DREAMER_ARTIFACT = 'pi-art-dreamer-semantic-prompt';
+async function seedCodeChannelChain(workspaceDir: string, selection?: OwnerEvidenceSelection, addSemanticLineage = false): Promise<void> {
   const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
   try {
     const { stateManager } = handle;
+    if (addSemanticLineage) {
+      const at = new Date().toISOString();
+      await stateManager.createTask({
+        taskId: SEMANTIC_DREAMER_TASK, taskKind: 'dreamer', status: 'succeeded', attemptCount: 1, maxAttempts: 3,
+        resultRef: 'dreamer://semantic-prompt', diagnosticJson: createPITaskDiagnosticJson({
+          dependencyTaskIds: [], channel: 'code_tool_hook', timeoutMs: 300_000, correlationId: 'corr-001',
+          inputArtifactRefs: [], outputArtifactRefs: [],
+        }),
+      });
+      await stateManager.piArtifactStore.upsertArtifact({
+        artifactId: SEMANTIC_DREAMER_ARTIFACT, artifactKind: 'principle', sourceTaskId: SEMANTIC_DREAMER_TASK,
+        lineageArtifactIds: [], validationStatus: 'validated', contentJson: '{}', createdAt: at, updatedAt: at,
+      });
+    }
     // R3: intent gate binds upstream (philosopher) material — seed the leg.
     const PHILOSOPHER_TASK_ID = 'philosopher-corr-001';
     await stateManager.createTask({
@@ -189,7 +208,10 @@ async function seedCodeChannelChain(workspaceDir: string, selection?: OwnerEvide
           antiPatterns: ['writing a file that was never read'],
           confidence: 0.9,
         },
-        sourceTrace: { philosopherArtifactId: 'art-phil-001' },
+        sourceTrace: {
+          philosopherArtifactId: 'art-phil-001',
+          ...(addSemanticLineage ? { dreamerArtifactId: SEMANTIC_DREAMER_ARTIFACT } : {}),
+        },
         risks: [],
         intentContract: {
           // Non-approval material: self-consistent with requiredFacts: [] —
@@ -447,6 +469,74 @@ describe('runInternalizationConsumerCycle — PRI-982 evidence preflight + chann
     expect(captured[0]?.behaviorExamplePack).toEqual(VALID_PACK);
     const { task } = await readTask(workspaceDir, ARTIFICER_TASK_ID);
     expect(task?.status).toBe('succeeded');
+  });
+
+  it.each(['declared', 'registry-only', 'absent'] as const)('Guard A2: real cycle and shared Artificer generate the bounded host payload (%s)', async (projection) => {
+    const workspaceDir = makeWorkspace();
+    await seedCodeChannelChain(workspaceDir, VALID_SELECTION, true);
+    // Stub only the pre-existing identity decision, not the assembly, runner,
+    // replay evidence, or prompt. The adapter spy stops before network I/O.
+    vi.spyOn(PrincipleTreeLedgerAdapter.prototype, 'resolveCandidatePrincipleIdentity').mockReturnValue({
+      status: 'resolved', basis: 'derived_candidate', candidateId: SEMANTIC_CANDIDATE_ID,
+      principleId: '4c2c4560-538e-405d-ae9c-5caae2767162', checkedAt: new Date().toISOString(),
+    });
+    const mappings = [
+      { rawToolName: 'Bash', canonicalKind: 'execute' },
+      { rawToolName: 'FixtureWriteProbe', canonicalKind: 'write', writePayloadFormat: 'file-header-patch' },
+      { rawToolName: 'FixtureUnknownProbe', canonicalKind: 'other' },
+    ] as const;
+    expect(saveHostToolDeclaration(workspaceDir, {
+      hostKind: 'codex', version: 2, declaredAt: new Date().toISOString(), mappings,
+    })).toEqual({ ok: true });
+    const registry = buildToolSemanticRegistry(mappings);
+    if (!registry.ok) throw new Error('Invalid test registry');
+    const privateHostLabel = 'SYNTHETIC_PRIVATE_HOST_LABEL';
+    const privatePermission = 'SYNTHETIC_PRIVATE_PERMISSION';
+    const privateDescription = 'SYNTHETIC_PRIVATE_DESCRIPTION';
+    const privateHostPath = '/synthetic-private/host-path';
+    const privateToolArgument = 'SYNTHETIC_PRIVATE_TOOL_ARGUMENT';
+    // Include metadata in the typed registry port at runtime, so a future
+    // accidental whole-object spread in either projection would be visible.
+    const registryWithLocalMetadata = {
+      ...registry.registry,
+      hostMappings: () => registry.registry.hostMappings().map(mapping => ({
+        ...mapping, permission: privatePermission, description: privateDescription, path: privateHostPath,
+      })),
+    };
+    fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+    const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      applyTrajectorySchemaBase(db);
+      const at = '2026-01-01T00:00:00.000Z';
+      db.prepare('INSERT INTO sessions (session_id,started_at,updated_at) VALUES (?,?,?)').run('original-session', at, at);
+      db.prepare('INSERT INTO tool_calls (id,session_id,tool_name,outcome,params_json,created_at,host_kind,project_dir) VALUES (?,?,?,?,?,?,?,?)')
+        .run(42, 'original-session', 'Bash', 'success',
+          JSON.stringify({ command: 'git status', note: privateToolArgument, path: privateHostPath }), at, 'codex', workspaceDir);
+    } finally { db.close(); }
+    const model = vi.spyOn(PiAiRuntimeAdapter.prototype, 'startRun').mockRejectedValue(new Error('stop at synthetic model boundary'));
+    await runInternalizationConsumerCycle(workspaceDir, makePorts({
+      behaviorEvidence: assemblingPort(),
+      ...(projection === 'absent' ? {} : { toolSemantics: registryWithLocalMetadata }),
+      ...(projection === 'declared' ? { hostKinds: ['codex', privateHostLabel] } : {}),
+    }));
+    expect(model).toHaveBeenCalledTimes(1);
+    const request = model.mock.calls[0]?.[0];
+    expect(request?.outputSchemaRef).toBe('artificer-policy-output');
+    const payload: unknown = JSON.parse(String(request?.inputPayload));
+    if (projection === 'declared') {
+      expect(payload).toHaveProperty('hostToolKinds', [
+        { rawToolName: 'Bash', canonicalKind: 'execute' },
+        { rawToolName: 'FixtureWriteProbe', canonicalKind: 'write' },
+      ]);
+      for (const sentinel of [
+        'file-header-patch', 'FixtureUnknownProbe', privateHostLabel, privatePermission,
+        privateDescription, privateHostPath, privateToolArgument,
+      ]) {
+        expect(request?.inputPayload).not.toContain(sentinel);
+      }
+    } else {
+      expect(payload).not.toHaveProperty('hostToolKinds');
+    }
   });
 
   it('repair seeder preserves the persisted Owner selection through real consumer preflight', async () => {

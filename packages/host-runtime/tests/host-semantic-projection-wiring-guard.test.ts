@@ -72,8 +72,15 @@ describe('PRI-741 host semantic projection wiring guard', () => {
     // input.hostSemanticContext 透传进 ArtificerRunner options; consumer 的
     // artificer 装配输入 (cycle dispatch switch) 单独断言 — 跨文件断言
     // 不可互替, 两处分别捕获透传/装配回归。
-    const executorSlice = caseSliceAt(readSrc(EXECUTOR_SRC), "case 'artificer':", 0);
-    expect(executorSlice).toContain('new ArtificerRunner');
+    const executorSource = readSrc(EXECUTOR_SRC);
+    const executorSlice = caseSliceAt(executorSource, "case 'artificer':", 0);
+    expect(executorSlice).toContain('createArtificerRunner(');
+    expect(executorSource).toMatch(/function createArtificerRunner[^{}]*\{\s*return new ArtificerRunner\(\.\.\.args\);/);
+    const privateDispatch = readSrc(CYCLE_SRC).split('await executePrivateSourceArtificer({')[1]?.split('work: scope')[0];
+    expect(privateDispatch).toContain('hostSemanticContext: artificerHostSemanticContext');
+    const privateDispatchExecutor = executorSource.split('export function executePrivateSourceArtificer(')[1]?.split('}).generatePrivateSourcePolicy(input.work)')[0];
+    expect(privateDispatchExecutor).toContain('createArtificerRunner(');
+    expect(privateDispatchExecutor).toContain('hostSemanticContext: input.hostSemanticContext');
     expect(executorSlice).toContain('hostSemanticContext: input.hostSemanticContext');
     const dispatchSlice = caseSliceAt(readSrc(CYCLE_SRC), "case 'artificer':", 0);
     expect(dispatchSlice).toContain('executionInput = {');

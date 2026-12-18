@@ -188,7 +188,7 @@ interface ChainOptions {
 }
 
 interface Chain {
-  readonly run: () => Promise<PeerRunnerResult<ScribeOutputV1>>;
+  readonly run: () => Promise<PeerRunnerResult<ScribeOutputV1, 'waiting'>>;
   readonly startRun: ReturnType<typeof vi.fn>;
   readonly emitTelemetry: ReturnType<typeof vi.fn>;
   readonly events: (suffix: string) => Record<string, unknown>[];
@@ -372,7 +372,7 @@ function buildChain(options: ChainOptions = {}): Chain {
 }
 
 /** The three properties every negative scenario must prove. */
-async function expectFailClosed(chain: Chain, expectedReasonFragment: string): Promise<PeerRunnerResult<ScribeOutputV1>> {
+async function expectFailClosed(chain: Chain, expectedReasonFragment: string): Promise<PeerRunnerResult<ScribeOutputV1, 'waiting'>> {
   const result = await chain.run();
   // 1. the task FAILED (never a silent success, never a retry loop on a permanent input error) …
   expect(result.status).toBe('failed');

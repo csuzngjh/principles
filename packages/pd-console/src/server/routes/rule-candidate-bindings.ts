@@ -36,6 +36,10 @@ function bindingBody(raw: unknown): RuleCandidateBindingRequest | null {
   return null;
 }
 function failure(res: ServerResponse, result: { reason: string; nextAction: string }): void {
+  if (result.reason === 'source_rule_system_waiting') {
+    sendError(res, 409, result.reason, '系统会继续核对规则，你不用选择原则。', { nextAction: result.nextAction });
+    return;
+  }
   const status = result.reason.includes('unavailable') || result.reason.includes('corrupt') ? 503
     : result.reason === 'candidate_missing' ? 404 : 409;
   // The UI surfaces `message` first (api.ts request()); carrying the reason in

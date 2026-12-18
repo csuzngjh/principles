@@ -1,3 +1,4 @@
+import { sourceRuleOwnerReview } from '@principles/core/runtime';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import {
@@ -242,7 +243,10 @@ export class RuleCandidateBindingConsoleModel {
       // gone — surface as attention, never silently unlinked.
       return { view: { status: 'attention', reason: 'bound_principle_unreadable' }, bindingRevision: identity.bindingRevision ?? null };
     }
-    if (identity.reason === 'missing') return { view: { status: 'unlinked' }, bindingRevision: null };
+    if (identity.reason === 'missing') return {
+      view: { status: sourceRuleOwnerReview.isSystemReview(stateManager.connection, candidateId) ? 'system_waiting' : 'unlinked' },
+      bindingRevision: null,
+    };
     if (identity.reason === 'binding_revoked') return { view: { status: 'binding_revoked' }, bindingRevision: null };
     return { view: { status: 'attention', reason: identity.reason }, bindingRevision: null };
   }
@@ -353,6 +357,11 @@ export class RuleCandidateBindingConsoleModel {
     try {
       const {stateManager} = handle;
       const ledger = this.ledger(stateManager);
+      const identity = ledger.resolveCandidatePrincipleIdentity(candidateId, 'rule');
+      if (identity.status === 'unresolved' && identity.reason === 'missing'
+        && sourceRuleOwnerReview.isSystemReview(stateManager.connection, candidateId)) {
+        return { ok: false, reason: 'source_rule_system_waiting', nextAction: '系统会继续核对规则，你不用选择原则。' };
+      }
       const result = await ledger.createRuleCandidateBindingReview(candidateId, { search, limit: 20 });
       if (!result.ok) return result;
       const { candidateMaterial: material } = result;
@@ -506,6 +515,10 @@ export class RuleCandidateBindingConsoleModel {
     const handle = await createRuntimeStateHandle({ workspaceDir: this.workspaceDir });
     try {
       const ledger = this.ledger(handle.stateManager);
+      if (request.action === 'bind' && request.expectedRevision === 0
+        && sourceRuleOwnerReview.isSystemReview(handle.stateManager.connection, candidateId)) {
+        return { ok: false, reason: 'source_rule_system_waiting', nextAction: '系统会继续核对规则，你不用选择原则。' };
+      }
       const result = await ledger.mutateRuleCandidateBinding({ candidateId, request, owner: { actorId, source: 'authenticated_console' } });
       if (!result.ok) return result;
       if (request.action === 'bind') {

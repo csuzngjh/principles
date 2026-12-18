@@ -83,20 +83,34 @@ function validHost(value: string): value is GovernanceHostKind {
  */
 export function readPolicyReplayTrajectoryRows(
   workspaceDir: string,
-  options: { readonly since?: string } = {},
+  options: { readonly since?: string; readonly hostKinds?: readonly GovernanceHostKind[]; readonly projectDir?:string; readonly toolCallId?:number; readonly maxRows?:number; readonly sessionId?:string; readonly newestFirst?:boolean } = {},
 ): PolicyReplayRowsResult {
   const { since } = options;
   if (since !== undefined && !Number.isFinite(Date.parse(since))) throw new Error('replay_since_invalid');
+  if(options.maxRows!==undefined&&(!Number.isSafeInteger(options.maxRows)||options.maxRows<1||options.maxRows>10_000)){
+    throw new Error('replay_max_rows_invalid');
+  }
   const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
   try {
     db.pragma('busy_timeout = 100');
+    const where:string[]=[];
+    const bindings:(string|number)[]=[];
+    if(since!==undefined){where.push('created_at>=?');bindings.push(since);}
+    if(options.hostKinds!==undefined){
+      if(options.hostKinds.length===0)return {rows:[],skippedUnscopedRows:0};
+      where.push(`host_kind IN (${options.hostKinds.map(()=>'?').join(',')})`);
+      bindings.push(...options.hostKinds);
+    }
+    if(options.projectDir!==undefined){where.push('project_dir=?');bindings.push(options.projectDir);}
+    if(options.toolCallId!==undefined){where.push('id=?');bindings.push(options.toolCallId);}
+    if(options.sessionId!==undefined){where.push('session_id=?');bindings.push(options.sessionId);}
+    if(options.maxRows!==undefined)bindings.push(options.maxRows);
     const sql = `
       SELECT id, session_id, tool_name, outcome, params_json, created_at, project_dir, host_kind, tool_use_id
-      FROM tool_calls
-      ${since === undefined ? '' : 'WHERE created_at >= ?'}
-      ORDER BY created_at ASC, id ASC
+      FROM tool_calls ${where.length===0?'':`WHERE ${where.join(' AND ')}`}
+      ORDER BY ${options.newestFirst===true?'created_at DESC, id DESC':'created_at ASC, id ASC'} ${options.maxRows===undefined?'':'LIMIT ?'}
     `;
-    const rows: unknown[] = since === undefined ? db.prepare(sql).all() : db.prepare(sql).all(since);
+    const rows:unknown[]=db.prepare(sql).all(...bindings);
     const valid: PolicyReplayTrajectoryRow[] = [];
     let skipped = 0;
     for (const value of rows) {
@@ -322,12 +336,12 @@ export function readPolicyReplaySessionTimelines(
  * Reconstruct a source-case decision point from already-read rows (V15). Facts that
  * cannot be proven remain unknown inside the returned case; no field is inferred.
  */
-export function reconstructPolicySourceCaseFromRows(args: {
+export function replayNativeDecisionPointFromRows(args: {
   readonly rows: readonly PolicyReplayTrajectoryRow[];
   readonly toolCallId: number;
   readonly policy: RulePolicyV2;
   readonly options: { readonly toolSemantics: ToolSemanticRegistry; readonly platform?: string; readonly neededFactIds?: ReadonlySet<FactId>; readonly allowNonAdmittedRoute?: boolean };
-}): ReturnType<typeof reconstructSourcePolicyTestCase> | null {
+}): ReplayTimelineCall | null {
   const { rows, toolCallId, policy, options } = args;
   const row = rows.find((candidate) => candidate.id === toolCallId);
   if (row === undefined) return null;
@@ -335,7 +349,14 @@ export function reconstructPolicySourceCaseFromRows(args: {
   const ordered = [...sessionRows].sort((left, right) => left.createdAt === right.createdAt ? left.id - right.id : left.createdAt.localeCompare(right.createdAt));
   const sequence = ordered.findIndex((candidate) => candidate.id === row.id) + 1;
   const call = replayCall({ rows: ordered, row, sequence, policy, toolSemantics: options.toolSemantics, platform: options.platform ?? process.platform, ...(options.allowNonAdmittedRoute === true ? { allowNonAdmittedRoute: true } : {}), ...(options.neededFactIds === undefined ? {} : { neededFactIds: options.neededFactIds }) });
-  if (typeof call === 'string') return null;
+  return typeof call === 'string' ? null : call;
+}
+
+export function reconstructPolicySourceCaseFromRows(args:Parameters<typeof replayNativeDecisionPointFromRows>[0]):
+  ReturnType<typeof reconstructSourcePolicyTestCase> | null {
+  const call=replayNativeDecisionPointFromRows(args);
+  if(call===null)return null;
+  const {toolCallId}=args;
   return reconstructSourcePolicyTestCase({
     id: `source-${toolCallId}`,
     description: `Reconstructed decision point from trajectory tool call ${toolCallId}`,

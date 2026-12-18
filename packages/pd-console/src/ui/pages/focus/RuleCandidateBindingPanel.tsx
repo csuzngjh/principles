@@ -17,6 +17,7 @@ const COLLAPSED_GROUP_LIMIT = 3;
 
 export type RuleBindingCardState =
   | 'awaiting_owner'
+  | 'system_waiting'
   | 'bound_generating'
   | 'bound_blocked'
   | 'bound_advanced'
@@ -28,6 +29,7 @@ export type RuleBindingCardState =
 /** ERR-106: exhaustive display map over the card state union — no default branch. */
 export const RULE_BINDING_CARD_STATE_KEY: Record<RuleBindingCardState, string> = {
   awaiting_owner: 'pages.focus.ruleBinding.stateAwaitingOwner',
+  system_waiting: 'pages.focus.ruleBinding.stateSystemWaiting',
   bound_generating: 'pages.focus.ruleBinding.stateBoundGenerating',
   bound_blocked: 'pages.focus.ruleBinding.stateBoundBlocked',
   bound_advanced: 'pages.focus.ruleBinding.stateBoundAdvanced',
@@ -39,6 +41,7 @@ export const RULE_BINDING_CARD_STATE_KEY: Record<RuleBindingCardState, string> =
 
 export const RULE_BINDING_CARD_STATE_CLASS: Record<RuleBindingCardState, string> = {
   awaiting_owner: 'border-gov/40 text-gov',
+  system_waiting: 'border-line text-ink-3',
   bound_generating: 'border-green/40 text-green',
   bound_blocked: 'border-amber/45 text-amber',
   bound_advanced: 'border-green/40 text-green',
@@ -51,6 +54,7 @@ export const RULE_BINDING_CARD_STATE_CLASS: Record<RuleBindingCardState, string>
 export function deriveRuleBindingCardState(item: RuleBindingQueueItem): RuleBindingCardState {
   switch (item.binding.status) {
     case 'unlinked': return 'awaiting_owner';
+    case 'system_waiting': return 'system_waiting';
     case 'binding_revoked': return 'revoked';
     case 'attention': return 'attention';
     case 'bound':
@@ -148,6 +152,7 @@ export function resolveSelectedTargetAfterSearch(
 /** ERR-106: next-step copy and the left bar also use exhaustive maps. */
 const RULE_BINDING_NEXT_STEP_KEY: Record<RuleBindingCardState, string> = {
   awaiting_owner: 'pages.focus.ruleBinding.nextAwaitingOwner',
+  system_waiting: 'pages.focus.ruleBinding.nextSystemWaiting',
   bound_generating: 'pages.focus.ruleBinding.nextBoundGenerating',
   bound_blocked: 'pages.focus.ruleBinding.nextBoundBlocked',
   bound_advanced: 'pages.focus.ruleBinding.nextBoundAdvanced',
@@ -159,6 +164,7 @@ const RULE_BINDING_NEXT_STEP_KEY: Record<RuleBindingCardState, string> = {
 
 const RULE_BINDING_CARD_STATE_BAR: Record<RuleBindingCardState, string> = {
   awaiting_owner: 'bg-gov',
+  system_waiting: 'bg-line-2',
   bound_generating: 'bg-green',
   bound_blocked: 'bg-amber',
   bound_advanced: 'bg-green',
@@ -380,7 +386,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
               ? t('pages.focus.ruleBinding.nextBoundBlockedNoResume', { reason: codeText(t, 'pages.focus.ruleBinding.resumeReason', item.resume.reason) })
               : t(RULE_BINDING_NEXT_STEP_KEY[cardState])}
           </div>
-          <details className="mt-2 text-caption text-ink-4">
+          {cardState !== 'system_waiting' && <><details className="mt-2 text-caption text-ink-4">
             <summary className="cursor-pointer select-none">{t('pages.focus.ruleBinding.techDetails')}</summary>
             <dl className="mt-1 font-mono text-caption break-all">
               <div>candidateId: {item.candidateId}</div>
@@ -393,8 +399,8 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
             disabled={busy} aria-expanded={open}
             onClick={() => { if (open) closeReview(); else { setSearch(''); setReason(''); void load(item.candidateId); } }}>
             {open ? t('pages.focus.ruleBinding.closeReview') : t('pages.focus.ruleBinding.openReview')}
-          </button>
-          {open && review && review.candidateId === item.candidateId && <div className="mt-4 border-t border-line pt-3">
+          </button></>}
+          {cardState !== 'system_waiting' && open && review && review.candidateId === item.candidateId && <div className="mt-4 border-t border-line pt-3">
             <h3 className="font-medium text-body">{t('pages.focus.ruleBinding.candidate')}</h3>
             <p className="mt-1 whitespace-pre-wrap text-sm">{review.candidateText}</p>
             <p className="mt-2 text-sm">{t('pages.focus.ruleBinding.pain')}：{review.sourcePain.text ?? t('pages.focus.ruleBinding.painUnrecorded')}</p>
