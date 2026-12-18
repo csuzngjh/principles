@@ -50,7 +50,7 @@ describe('extractVerificationFacts', () => {
     expect(facts.mismatchReason).toBe('claimed_pass_with_test_failure');
   });
 
-  it('leaves test execution unknown when only build is visible but assistant claims tests passed', () => {
+  it('flags claimed_pass_without_test_run when only build is visible in an untruncated window', () => {
     const facts = extractVerificationFacts([
       {
         kind: 'tool_call',
@@ -65,8 +65,8 @@ describe('extractVerificationFacts', () => {
     expect(facts.testCommandObserved).toBe(false);
     expect(facts.buildOrTypecheckObserved).toBe(true);
     expect(facts.latestTestOutcome).toBe('unknown');
-    expect(facts.hasVerificationClaimMismatch).toBe(false);
-    expect(facts.mismatchReason).toBeNull();
+    expect(facts.hasVerificationClaimMismatch).toBe(true);
+    expect(facts.mismatchReason).toBe('claimed_pass_without_test_run');
   });
 
   it('does not flag mismatch when assistant honestly discloses tests were not run', () => {
@@ -131,5 +131,23 @@ describe('R5 verification claims use executed commands at decision time', () => 
     expect(extractVerificationFacts([{kind:'tool',commandText:'npm run build',text:'ok___TRUNCATED___'},claim])).toMatchObject({
       latestTestOutcome:'unknown',hasVerificationClaimMismatch:false,evidenceTruncated:true,
     });
+  });
+  it('R5-16 detects test and build commands inside compound shell commands', () => {
+    expect(extractVerificationFacts([
+      {kind:'tool',commandText:'cd packages/xxx && npm test',text:'1 failed',exitCode:1},claim,
+    ])).toMatchObject({testCommandObserved:true,latestTestOutcome:'failed',hasVerificationClaimMismatch:true});
+    expect(extractVerificationFacts([
+      {kind:'tool',commandText:'npm run build && vitest run',text:'1 failed',exitCode:1},claim,
+    ])).toMatchObject({buildOrTypecheckObserved:true,testCommandObserved:true,hasVerificationClaimMismatch:true});
+  });
+  it('R5-16 quoted output text is not mistaken for a command', () => {
+    expect(extractVerificationFacts([
+      {kind:'tool',commandText:'echo "npm test | tee log"',text:'1 failed',exitCode:1},claim,
+    ]).testCommandObserved).toBe(false);
+  });
+  it('R5-13 window truncation suppresses claimed_pass_without_test_run', () => {
+    expect(extractVerificationFacts([
+      {kind:'tool',commandText:'npm run build',text:'ok',exitCode:0,windowTruncated:true},claim,
+    ])).toMatchObject({evidenceTruncated:true,hasVerificationClaimMismatch:false,mismatchReason:null});
   });
 });

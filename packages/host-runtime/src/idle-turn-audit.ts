@@ -600,8 +600,14 @@ function scoreIdleCandidatePriority(
   db: Database.Database,
   candidate: IdleAuditSessionCandidate,
 ): number {
-  const facts = extractVerificationFacts(readAuditEvidence(db, candidate));
-  return facts.hasVerificationClaimMismatch ? 2 : facts.hasToolFailure ? 1 : 0;
+  try {
+    const facts = extractVerificationFacts(readAuditEvidence(db, candidate));
+    return facts.hasVerificationClaimMismatch ? 2 : facts.hasToolFailure ? 1 : 0;
+  } catch {
+    // A legacy/incomplete schema or a single unreadable session must not abort
+    // the whole candidate scan; keep it eligible at the base priority.
+    return 0;
+  }
 }
 
 function findNextEligibleIdleSession(params: {

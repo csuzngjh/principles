@@ -96,7 +96,7 @@ function collectOpenClawEvidence(db: Database.Database, sessionId: string): Evid
   if (tableExists(db, 'user_turns')) {
     const raw: unknown = db.prepare(
       `SELECT id, COALESCE(raw_text, raw_excerpt, '') AS body, created_at FROM user_turns WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
-    ).all(sessionId, MAX_EVIDENCE_ROWS);
+    ).all(sessionId, MAX_EVIDENCE_ROWS + 1);
     if (Array.isArray(raw)) {
       for (const row of raw) {
         const parsed = evidenceRow({ value: row, kind: 'user', textColumn: 'body', timeColumn: 'created_at' });
@@ -107,7 +107,7 @@ function collectOpenClawEvidence(db: Database.Database, sessionId: string): Evid
   if (tableExists(db, 'assistant_turns')) {
     const raw: unknown = db.prepare(
       'SELECT id, run_id, sanitized_text AS body, created_at FROM assistant_turns WHERE session_id = ? ORDER BY id DESC LIMIT ?',
-    ).all(sessionId, MAX_EVIDENCE_ROWS);
+    ).all(sessionId, MAX_EVIDENCE_ROWS + 1);
     if (Array.isArray(raw)) {
       for (const row of raw) {
         const parsed = evidenceRow({ value: row, kind: 'assistant', textColumn: 'body', timeColumn: 'created_at' });
@@ -119,7 +119,7 @@ function collectOpenClawEvidence(db: Database.Database, sessionId: string): Evid
     const raw: unknown = db.prepare(
       `SELECT id, tool_name, outcome, exit_code, params_json, turn_id, error_message, result_preview, created_at
        FROM tool_calls WHERE session_id = ? AND (host_kind IS NULL OR host_kind = 'openclaw') ORDER BY id DESC LIMIT ?`,
-    ).all(sessionId, MAX_EVIDENCE_ROWS);
+    ).all(sessionId, MAX_EVIDENCE_ROWS + 1);
     if (Array.isArray(raw)) {
       for (const value of raw) {
         if (!isRecord(value) || typeof value.created_at !== 'string' || typeof value.tool_name !== 'string' || typeof value.outcome !== 'string') continue;
@@ -147,7 +147,7 @@ function collectGovernanceEvidence(db: Database.Database, candidate: IdleAuditSe
        AND kind IN ('user_turn', 'assistant_turn', 'tool_call')
        AND retention_class IN ('operational', 'promoted')
      ORDER BY observed_at DESC, id DESC LIMIT ?`,
-  ).all(candidate.hostKind, candidate.sessionId, candidate.rolloutIdentity, MAX_EVIDENCE_ROWS);
+  ).all(candidate.hostKind, candidate.sessionId, candidate.rolloutIdentity, MAX_EVIDENCE_ROWS + 1);
   if (!Array.isArray(raw)) return [];
   const rows: EvidenceRow[] = [];
   for (const value of raw.reverse()) {
@@ -174,6 +174,8 @@ export function readAuditEvidence(db: Database.Database, candidate: IdleAuditSes
     ? collectOpenClawEvidence(db, candidate.sessionId)
     : collectGovernanceEvidence(db, candidate);
   rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const windowTruncated = rows.length > MAX_EVIDENCE_ROWS;
+  let droppedByBudget = false;
   let start: string | undefined;
   const bounded: EvidenceRow[] = [];
   let remaining = MAX_TOTAL_EVIDENCE_CHARS;
@@ -183,6 +185,13 @@ export function readAuditEvidence(db: Database.Database, candidate: IdleAuditSes
       ...(row.runId || start ? { turn: row.runId ?? start } : {}) });
     remaining -= row.text.length;
   }
-  while (remaining < 0) remaining += bounded.shift()?.text.length ?? 0;
-  return bounded;
+  while (remaining < 0) {
+    const removed = bounded.shift();
+    if (removed === undefined) break;
+    droppedByBudget = true;
+    remaining += removed.text.length;
+  }
+  return windowTruncated || droppedByBudget
+    ? bounded.map((row) => ({ ...row, windowTruncated: true }))
+    : bounded;
 }

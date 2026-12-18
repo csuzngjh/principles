@@ -546,4 +546,31 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
     expect(auditedSession).toBe('eligible-late');
   });
 
+  it('keeps scanning when a legacy tool_calls schema breaks priority evidence', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    recordConversationIngestionConsent(workspaceDir, 'openclaw', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'oc-v1' });
+    const db = new Database(trajectoryDbPath);
+    try {
+      db.exec(`DROP TABLE tool_calls; CREATE TABLE tool_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL,
+        outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT,
+        error_message TEXT, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL,
+        project_dir TEXT, tool_use_id TEXT
+      )`);
+      const insert = db.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)');
+      for (let i = 1; i <= 5; i += 1) insert.run('legacy-session', i, `2026-12-03T10:0${i}:00.000Z`);
+    } finally { db.close(); }
+    recordIdleAuditTurnCompleted({
+      workspaceDir, hostKind: 'openclaw', sessionId: 'legacy-session', turnEndSource: 'agent_end',
+      completedAt: new Date('2026-12-03T10:10:00.000Z'), hasActiveRun: false,
+    });
+    let audited = false;
+    const result = await runIdleTurnAuditCycle({
+      workspaceDir, stateDir, now: new Date('2026-12-03T10:20:00.000Z'),
+      auditor: async () => { audited = true; return { detected: false }; },
+    });
+    expect(result).toMatchObject({ ok: true, auditedSessions: 1 });
+    expect(audited).toBe(true);
+  });
+
 });
