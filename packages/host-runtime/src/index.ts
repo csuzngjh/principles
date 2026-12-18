@@ -8,7 +8,7 @@ import {
 import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import type { AdaptivePriorityProvider } from './adaptive-priority-provider.js';
-import { buildActivePrinciplePromptContext } from './active-principle-prompt.js';
+import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
 import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
 import { createProductionRuleHostGate, type ProductionRuleHostGateOptions, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
 import { createProductionPainEvidenceHandler, type PainDatabaseFactory, type PainEnrichmentProvider } from './production-pain-evidence.js';
@@ -395,6 +395,11 @@ export function createProductionHostRuntime(
       deadlineAt?: number;
     } | undefined>;
     /**
+     * Phase 3: optional opt-in session-level async Decisions tiered selection.
+     * When absent, prompt assembly keeps existing fair_rotation_v1 / FIFO behavior.
+     */
+    sessionSelection?: Omit<SessionSelectionOptions, 'sessionId' | 'turnId' | 'currentInstruction'>;
+    /**
      * PRI-750: optional event emission port. When present, the shared-path
      * handlers record injection/tool events carrying the host's natural
      * turn/tool ids (turnId/toolCallId) in the same events_*.jsonl format as
@@ -528,6 +533,14 @@ export function createProductionHostRuntime(
           ...(adaptivePriority.signal ? { signal: adaptivePriority.signal } : {}),
           ...(adaptivePriority.deadlineAt !== undefined ? { deadlineAt: adaptivePriority.deadlineAt } : {}),
           ...(adaptivePriority.hookInvocationId ? { hookInvocationId: adaptivePriority.hookInvocationId } : {}),
+        } : {}),
+        ...(options.sessionSelection ? {
+          sessionSelection: {
+            ...options.sessionSelection,
+            sessionId: event.context.sessionId,
+            ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),
+            ...(typeof event.context.promptContent === 'string' ? { currentInstruction: event.context.promptContent } : {}),
+          },
         } : {}),
         promptBudget: resolvePromptBudget({
           // SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001: resolve ONCE per request

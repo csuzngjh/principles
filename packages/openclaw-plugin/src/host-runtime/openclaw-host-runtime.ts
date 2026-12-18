@@ -60,6 +60,8 @@ export interface OpenClawHostRuntimeOptions {
   rulePolicy?: ProductionRuleHostGateOptions['rulePolicy'];
   onBeforeToolResult?(event: PluginHookBeforeToolCallEvent, context: PluginHookToolContext, result: HostEventResult): PluginHookBeforeToolCallResult | void;
   painEnrichmentProvider?(event: PluginHookAfterToolCallEvent, context: PluginHookToolContext): ProductionPainEnrichment | Promise<ProductionPainEnrichment>;
+  /** Phase 3: optional opt-in session-level async Decisions tiered selection. */
+  sessionSelection?: NonNullable<Parameters<typeof createProductionHostRuntime>[0]>['sessionSelection'];
 }
 
 export interface OpenClawHostRuntime {
@@ -86,6 +88,18 @@ export interface AfterToolCallDispatch {
 
 function contextFor(workspaceDir: string, sessionId: string | undefined, toolName?: string): HostEventContext {
   return { workspaceDir, sessionId: sessionId ?? 'openclaw:session-unavailable', toolName };
+}
+
+/**
+ * Read one fact of the host payload fail-open: a throwing accessor (malformed
+ * event) yields "absent" instead of rejecting the dispatch (PRI-1137 P1-3).
+ */
+function failOpenHostFact<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -166,6 +180,7 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
     // action.canonicalKind then agree with the plugin hook path and replay.
     toolSemantics: OPENCLAW_TOOL_SEMANTICS,
     ...(options.rulePolicy ? { rulePolicy: options.rulePolicy } : {}),
+    ...(options.sessionSelection ? { sessionSelection: options.sessionSelection } : {}),
     ...(options.roundKeyProvider ? {
       roundKeyProvider(event: HostEvent) {
         const payload = payloadFor(event);
@@ -244,10 +259,36 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       : typeof afterEvent?.toolUseId === 'string' && afterEvent.toolUseId.trim().length > 0
         ? afterEvent.toolUseId
         : undefined;
+    const promptEvent = payload.kind === 'before_prompt_build' ? payload.event : undefined;
+    // PRI-1137 P1-3 (fail-open): the hook's own user-message resolution degrades a
+    // malformed payload to "no message-scoped behavior". This forwarding sits on the
+    // same payload and must degrade the same way — to "absent" — instead of failing
+    // the whole prompt build and losing the shared injection for the turn. The
+    // degradation stays observable: FIFO selection, `refreshReason: instruction_absent`.
+    const promptContent = promptEvent !== undefined
+      ? failOpenHostFact(() => (
+          typeof promptEvent.currentUserMessage === 'string' && promptEvent.currentUserMessage.trim().length > 0
+            ? promptEvent.currentUserMessage
+            : typeof promptEvent.prompt === 'string' && promptEvent.prompt.trim().length > 0
+              ? promptEvent.prompt
+              : undefined
+        ))
+      : undefined;
+    const promptTurnId = promptEvent !== undefined
+      ? failOpenHostFact(() => (
+          typeof promptEvent.currentUserMessageId === 'string' && promptEvent.currentUserMessageId.trim().length > 0
+            ? promptEvent.currentUserMessageId
+            : typeof payload.context.runId === 'string' && payload.context.runId.trim().length > 0
+              ? payload.context.runId
+              : undefined
+        ))
+      : undefined;
     const event: HostEvent = {
       kind: payload.kind,
       context: {
         ...contextFor(workspaceDir, sessionId, payload.kind === 'before_prompt_build' ? undefined : payload.event.toolName),
+        ...(promptContent !== undefined ? { promptContent } : {}),
+        ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
         ...(payload.kind === 'before_tool_call' ? {
           ...(typeof payload.event.toolCallId === 'string' && payload.event.toolCallId.trim().length > 0
             ? { toolCallId: payload.event.toolCallId }

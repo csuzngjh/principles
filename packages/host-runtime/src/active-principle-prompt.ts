@@ -11,9 +11,12 @@ import {
   sharedDirectiveBaseChars,
   resolvePrincipleFromArtifact,
   resolvePromptBudget,
+  selectPromptDirectivesByTier,
   type ActivatedPrinciple,
   type PromptBudgetResolution,
   type PromptSelectionPolicy,
+  type TieredSelectionMode,
+  type TieredWithheldEntry,
 } from '@principles/core/runtime';
 import fs from 'node:fs';
 import { escapeXml } from '@principles/core/prompt-builder';
@@ -21,6 +24,11 @@ import { loadPdConfigForPlugin } from './pd-config.js';
 import { readPromptActivationAuthorities, readPromptActivationAuthority } from './prompt-activation-authority.js';
 import { ADAPTIVE_DECISION_MAX_CANDIDATE_CHARS } from './adaptive-decision-protocol.js';
 import { revalidateAdaptivePrinciple } from './adaptive-principle-revalidation.js';
+import {
+  computePrincipleCorpusFingerprint,
+  type SessionPrincipleSelectionCoordinator,
+} from './session-async-principle-selection.js';
+import type { AdaptiveSelectionModel } from './adaptive-selection.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 
 /** PRI-904 SPEC §10: bounded diagnostic id lists (mirrors the core selector's cap of 16). */
@@ -28,6 +36,14 @@ export const MAX_SHARED_DIAGNOSTIC_IDS = 16;
 
 /** PRI-1150: bounded per-assembly presence-expectation entries (design v2 §2.1). */
 export const MAX_SHARED_PRESENCE_EXPECTATIONS = 64;
+
+/**
+ * PR #3108 review: session ids that mean "the host bound no real session". `openclaw:session-
+ * unavailable` is the OpenClaw adapter's sentinel and `unknown` its evidence-commit fallback;
+ * as a session-selection cache key either one would make every unbound conversation of a
+ * workspace share a single score set.
+ */
+const PLACEHOLDER_SESSION_IDS: ReadonlySet<string> = new Set(['', 'unknown', 'openclaw:session-unavailable']);
 
 /** PRI-1150: one frozen per-principle expectation for prompt presence forensics. */
 export interface SharedInjectedExpectation {
@@ -54,13 +70,17 @@ export interface ActivePrinciplePromptResult {
   selectionPolicy?: PromptSelectionPolicy;
   /** PRI-904: candidates that reached the budget selector. */
   eligibleCount?: number;
-  /** PRI-904: circular scan start; present only under fair_rotation_v1. */
+  /**
+   * PRI-904: circular scan start; present only under fair_rotation_v1 AND only when that
+   * rotation pack is what this result delivers (a session-tiered pack is not a rotation).
+   */
   rotationStartIndex?: number;
   /**
    * PRI-1137: the trusted round key this fair rotation actually advanced on.
    * Present only under fair_rotation_v1 — the injection event mirrors it as
    * `selectionRoundOrdinal`, so the recorded round can never disagree with
-   * the selection that produced the payload.
+   * the selection that produced the payload. Absent for a session-tiered pack,
+   * for the same reason as `rotationStartIndex`.
    */
   selectionRoundOrdinal?: number;
   /** PRI-904 (bounded, max 16): activation ids dropped for insufficient remaining budget. */
@@ -93,6 +113,35 @@ export interface ActivePrinciplePromptResult {
   injectedExpectations?: SharedInjectedExpectation[];
   /** PRI-1150: injected directives dropped by the frozen-set cap (visibility fact). */
   injectedExpectationsOverflow?: number;
+  /**
+   * Phase 3: bounded Owner-facing receipt when session-level tiered selection
+   * ran for this turn (mode, cache provenance, Always-On coverage, withheld reasons).
+   * Present ONLY when the delivered `additionalContext` is that tiered pack; an
+   * adaptive fallback that re-packed through the ordinary rotation/FIFO packer
+   * carries no receipt, because the receipt would describe a pack not delivered.
+   */
+  tieredSelection?: TieredSelectionReceipt;
+}
+
+export interface TieredSelectionReceipt {
+  readonly mode: TieredSelectionMode;
+  readonly cacheLookup: 'hit_ok' | 'hit_partial' | 'cold_start' | 'corpus_changed' | 'expired';
+  readonly refreshScheduled: boolean;
+  readonly refreshReason: string;
+  readonly alwaysOnIncludedIds: readonly string[];
+  readonly alwaysOnOverflowIds: readonly string[];
+  readonly withheld: readonly TieredWithheldEntry[];
+}
+
+export interface SessionSelectionOptions {
+  readonly coordinator: SessionPrincipleSelectionCoordinator;
+  readonly sessionId: string;
+  readonly turnId?: string;
+  readonly currentInstruction?: string;
+  readonly model?: AdaptiveSelectionModel;
+  readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
+  readonly relevanceThreshold?: number;
+  readonly fetchImpl?: typeof fetch;
 }
 
 export interface AdaptivePackingReport {
@@ -479,6 +528,12 @@ export async function buildActivePrinciplePromptContext(input: {
   signal?: AbortSignal;
   deadlineAt?: number;
   hookInvocationId?: string;
+  /**
+   * Phase 3: optional opt-in session-level async Decisions tiered selection.
+   * Ignored — with a `session_selection_skipped` warning in the result — when
+   * `sessionId` is a placeholder (no real host session) or not a string.
+   */
+  sessionSelection?: SessionSelectionOptions;
 }): Promise<ActivePrinciplePromptResult> {
   // One resolution per request (SPEC §6.1): the caller's pre-resolved budget
   // or the fixed-fallback default — never a per-line constant read.
@@ -534,12 +589,28 @@ export async function buildActivePrinciplePromptContext(input: {
   const pack = (scanOrder: ActivatedPrinciple[]) =>
     packSharedDirectives({ scanOrder, budgetChars, selfReportEnabled, continueOnNonFit: selectionPolicy === 'fair_rotation_v1' });
 
+  // PR #3108 review: session selection needs a real session identity. A placeholder id would key
+  // one cache entry shared by every unbound conversation, so it is skipped — and says so. The
+  // warning is deliberately NOT pushed onto `warnings`: that array is the candidates reader's
+  // data-integrity record and it gates native-gap selection just below (`warnings.length === 0`).
+  const sessionSelectionWarnings: string[] = [];
   const makeResult = (
     packing: ReturnType<typeof pack>,
     eligiblePrinciples: ActivatedPrinciple[],
-    adaptivePacking?: AdaptivePackingReport,
+    /** Annotations of THIS delivered pack — never inherited from a pack built earlier in the call. */
+    annotations?: {
+      adaptivePacking?: AdaptivePackingReport;
+      /**
+       * PR #3108 review: supplied ONLY by the call whose pack the tiered selection produced. It
+       * used to be read from the enclosing scope, so the adaptive fallbacks that re-pack through
+       * `pack()` carried a receipt for a pack that was never delivered.
+       */
+      receipt?: TieredSelectionReceipt;
+    },
   ): ActivePrinciplePromptResult => {
-    const resultWarnings = [...warnings];
+    const adaptivePacking = annotations?.adaptivePacking;
+    const receipt = annotations?.receipt;
+    const resultWarnings = [...warnings, ...sessionSelectionWarnings];
     if (packing.truncated) {
       resultWarnings.push('prompt_context_truncated: production_prompt_cap; nextAction=reduce_active_prompt_principles');
     }
@@ -600,8 +671,12 @@ export async function buildActivePrinciplePromptContext(input: {
             ...(injectedExpectationsOverflow > 0 ? { injectedExpectationsOverflow } : {}),
           }
         : {}),
-      ...(rotationStartIndex !== undefined ? { rotationStartIndex } : {}),
-      ...(selectionPolicy === 'fair_rotation_v1' && roundKey !== undefined ? { selectionRoundOrdinal: roundKey } : {}),
+      // A session-tiered pack is not a rotation: emitting these would tell the injection event
+      // that a round key produced a payload it did not.
+      ...(receipt === undefined && rotationStartIndex !== undefined ? { rotationStartIndex } : {}),
+      ...(receipt === undefined && selectionPolicy === 'fair_rotation_v1' && roundKey !== undefined
+        ? { selectionRoundOrdinal: roundKey }
+        : {}),
       ...(packing.dropped.length > 0 ? { droppedActivationIds: packing.dropped } : {}),
       ...(packing.oversized.length > 0 ? { oversizedActivationIds: packing.oversized } : {}),
       budgetCapacitySource: promptBudget.capacitySource,
@@ -611,11 +686,120 @@ export async function buildActivePrinciplePromptContext(input: {
       ...(promptBudget.fallbackReason !== undefined ? { budgetFallbackReason: promptBudget.fallbackReason } : {}),
       ...(promptBudget.fallbackDetail !== undefined ? { budgetFallbackDetail: promptBudget.fallbackDetail } : {}),
       ...(adaptivePacking ? { adaptivePacking } : {}),
+      ...(receipt ? { tieredSelection: receipt } : {}),
     };
   };
 
-  const nativePacking = pack(nativeScanOrder);
-  const nativeResult = makeResult(nativePacking, principles);
+  let nativePacking: SharedDirectivePacking;
+  let nativeResult: ActivePrinciplePromptResult;
+  const requestedSessionSelection = input.sessionSelection;
+  const ss = requestedSessionSelection !== undefined
+    && typeof requestedSessionSelection.sessionId === 'string'
+    && !PLACEHOLDER_SESSION_IDS.has(requestedSessionSelection.sessionId.trim())
+    ? requestedSessionSelection
+    : undefined;
+  if (requestedSessionSelection !== undefined && ss === undefined) {
+    sessionSelectionWarnings.push('session_selection_skipped: session_id_unavailable; nextAction=pass_a_real_session_id');
+  }
+  if (ss && principles.length > 0) {
+    const renderOptions = { escapeFn: escapeXml, selfReportInstruction: selfReportEnabled };
+    const baseChars = sharedDirectiveBaseChars(renderOptions);
+    const blockCharsByActivationId = new Map(
+      nativeScanOrder.map((principle) => [
+        principle.activationId,
+        measureSharedDirectiveBlockChars(principle, renderOptions),
+      ] as const),
+    );
+    const corpusFingerprint = computePrincipleCorpusFingerprint(principles);
+    const lookup = ss.coordinator.getCachedScoresForTurn({
+      workspaceDir: input.workspaceDir,
+      sessionId: ss.sessionId,
+      corpusFingerprint,
+    });
+    const tieredPlan = selectPromptDirectivesByTier({
+      candidates: nativeScanOrder,
+      budgetChars,
+      baseChars,
+      blockCharsByActivationId,
+      ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
+      ...(lookup.hit ? { relevanceScores: lookup.scores } : {}),
+      ...(ss.relevanceThreshold !== undefined ? { relevanceThreshold: ss.relevanceThreshold } : {}),
+    });
+
+    let refreshScheduled = false;
+    let refreshReason = 'under_budget_passthrough';
+    if (tieredPlan.mode !== 'under_budget_passthrough') {
+      if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
+        // Only what a score can change leaves the machine. An Always-On principle is packed by
+        // tier and never reads a score; an oversized / unmeasured directive can never be
+        // included. Every other directive of a non-passthrough plan IS score-dependent — it is
+        // ranked against the budget, held to the relevance threshold, and withheld as
+        // `unscored_while_scored_active` while any sibling has a score — so the set cannot be
+        // narrowed further. `candidates` stays the whole corpus: it is the cache identity.
+        const alwaysOnIds = ss.alwaysOnPrincipleIds;
+        const neverScored = new Set(
+          tieredPlan.withheld
+            .filter((entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable')
+            .map((entry) => entry.activationId),
+        );
+        const scoringCandidates = principles.filter((principle) =>
+          (alwaysOnIds === undefined || !alwaysOnIds.has(principle.principleId))
+          && !neverScored.has(principle.activationId));
+        const scheduled = ss.coordinator.scheduleBackgroundRefresh({
+          workspaceDir: input.workspaceDir,
+          sessionId: ss.sessionId,
+          turnId: ss.turnId ?? 'turn-unknown',
+          currentInstruction: ss.currentInstruction,
+          candidates: principles,
+          scoringCandidates,
+          model: ss.model,
+          ...(ss.fetchImpl !== undefined ? { fetchImpl: ss.fetchImpl } : {}),
+        });
+        refreshScheduled = scheduled.scheduled;
+        refreshReason = scheduled.reason;
+      } else {
+        refreshReason = !ss.model ? 'model_unconfigured' : 'instruction_absent';
+      }
+    }
+
+    const additionalContext = renderPrinciplesToDirectives(
+      tieredPlan.included,
+      new Set(tieredPlan.included.map((entry) => entry.principleId)),
+      renderOptions,
+    );
+    const dropped = tieredPlan.withheld
+      .filter((entry) => entry.reason !== 'oversized' && entry.reason !== 'cost_unavailable')
+      .map((entry) => entry.activationId)
+      .slice(0, MAX_SHARED_DIAGNOSTIC_IDS);
+    const oversized = tieredPlan.withheld
+      .filter((entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable')
+      .map((entry) => entry.activationId)
+      .slice(0, MAX_SHARED_DIAGNOSTIC_IDS);
+
+    nativePacking = {
+      included: tieredPlan.included,
+      additionalContext,
+      truncated: tieredPlan.truncated,
+      dropped,
+      oversized,
+    };
+    // `selectionPolicy` keeps naming the scan order the tiers walked (rotation / FIFO). A
+    // dedicated `session_tiered_v1` policy value is a downstream-wide change of its own.
+    nativeResult = makeResult(nativePacking, principles, {
+      receipt: {
+        mode: tieredPlan.mode,
+        cacheLookup: lookup.hit ? (lookup.status === 'ok' ? 'hit_ok' : 'hit_partial') : lookup.reason,
+        refreshScheduled,
+        refreshReason,
+        alwaysOnIncludedIds: tieredPlan.alwaysOnIncludedIds,
+        alwaysOnOverflowIds: tieredPlan.alwaysOnOverflowIds,
+        withheld: tieredPlan.withheld,
+      },
+    });
+  } else {
+    nativePacking = pack(nativeScanOrder);
+    nativeResult = makeResult(nativePacking, principles);
+  }
   let gapPriority: Awaited<ReturnType<NonNullable<typeof input.selectNativeGap>>>;
   const mandatoryIds = input.mandatoryPrincipleIds ?? [];
   let feasible: ActivatedPrinciple[] = [];
@@ -686,7 +870,7 @@ export async function buildActivePrinciplePromptContext(input: {
     return makeResult(
       safePacking,
       safePrinciples,
-      report('unavailable', reason, baselineHasTarget ? [nativeTarget.activationId] : []),
+      { adaptivePacking: report('unavailable', reason, baselineHasTarget ? [nativeTarget.activationId] : []) },
     );
   };
 
@@ -799,7 +983,7 @@ export async function buildActivePrinciplePromptContext(input: {
     }
     if (signal.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt)) return withoutTarget('deadline');
   }
-  const result = makeResult(prioritizedPacking, principles, prepared('prioritized', displacedActivationIds));
+  const result = makeResult(prioritizedPacking, principles, { adaptivePacking: prepared('prioritized', displacedActivationIds) });
   // Adaptive assembly is deliberately limited to the existing renderer's Native budget cap.
   return result;
 }

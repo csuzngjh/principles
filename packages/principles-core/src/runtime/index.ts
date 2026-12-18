@@ -1697,11 +1697,14 @@ export {
   // (`readStrategicConflictGate`) and its read connection types stay
   // core-internal — the console must never be able to run the server gate.
   readStrategicConflictView,
-  // prompt-tiered-selection.ts intentionally stays core-internal until phase 2
-  // wires a production consumer: the export-surface gate
-  // (scripts/check-core-export-surface.mjs) rejects admissions whose consumers
-  // are test-only, so the public exports land together with the first real
-  // caller instead of widening the barrel ahead of demand.
+  // Phase-3 production wiring (buildActivePrinciplePromptContext) is the first
+  // real consumer of the tiered selector, so its value export lands here,
+  // narrowed to EXACTLY the symbols that consumer imports and uses (the
+  // export-surface admission gate rejects widening without import-AND-use
+  // proof). DEFAULT_TIERED_RELEVANCE_THRESHOLD, SelectPromptDirectivesByTierInput/Result
+  // and TieredWithheldReason have no production consumer yet and stay core-internal.
+  // Admission records (with a real PRI ticket) must land before retarget to main.
+  selectPromptDirectivesByTier,
 } from './activation/index.js';
 
 export type {
@@ -1721,6 +1724,8 @@ export type {
   ApprovalCompletionInput,
   ApprovalCompletionResult,
   ArtifactDigestCheck,
+  TieredSelectionMode,
+  TieredWithheldEntry,
 } from './activation/index.js';
 
 // ── Schema Conformance Read Model (PRI-95) ──────────────────────────────────

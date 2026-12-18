@@ -377,7 +377,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1974,
+      "count": 1977,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -1792,6 +1792,8 @@
         "TestDoubleBehaviorOverrides",
         "TestDoubleRuntimeAdapter",
         "TextHasher",
+        "TieredSelectionMode",
+        "TieredWithheldEntry",
         "TimelineEvent",
         "TimelineEventSchema",
         "ToolCallEntry",
@@ -2301,6 +2303,7 @@
         "seedIntakeTask",
         "selectLearnedPrincipleV0",
         "selectLearnedPrincipleV1",
+        "selectPromptDirectivesByTier",
         "serializePITaskMetadata",
         "sharedDirectiveBaseChars",
         "shouldCreateTask",
