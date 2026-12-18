@@ -26,6 +26,7 @@ import {
 } from './adaptive-decision-protocol.js';
 import {
   ADAPTIVE_SELECTION_LIMITS,
+  boundText,
   createDecisionSelector,
   hash,
   type AdaptiveCandidate,
@@ -95,12 +96,33 @@ const CONTINUATION_PHRASES: ReadonlySet<string> = new Set([
   'lgtm',
 ]);
 
-/** Deterministic fingerprint of the active candidate set (id + content sha). */
+/** The exact normalized candidate text the Decisions scorer sees (applicability included). */
+function formatCandidateForScoring(principle: ActivatedPrinciple): string {
+  const baseText = principle.text.replace(/\s+/gu, ' ').trim();
+  const applicability = principle.applicability && principle.applicability.length > 0
+    ? ` [适用场景: ${principle.applicability.join('; ')}]`
+    : '';
+  const combined = `${baseText}${applicability}`;
+  if (combined.length <= ADAPTIVE_SELECTION_LIMITS.maxCandidateChars) {
+    return combined;
+  }
+  if (baseText.length <= ADAPTIVE_SELECTION_LIMITS.maxCandidateChars) {
+    return baseText;
+  }
+  return `${baseText.slice(0, ADAPTIVE_SELECTION_LIMITS.maxCandidateChars - 1)}…`;
+}
+
+/**
+ * Deterministic fingerprint of the active candidate set (id + content sha). When an
+ * artifact sha is absent, the hash covers the EXACT normalized text the scorer will
+ * see (formatCandidateForScoring, applicability included), so a metadata-only change
+ * invalidates the cache instead of serving stale scores.
+ */
 export function computePrincipleCorpusFingerprint(
   candidates: readonly ActivatedPrinciple[],
 ): string {
   const canonical = candidates
-    .map((p) => `${p.activationId}:${p.principleId}:${p.artifactContentSha256 ?? hash(p.text)}`)
+    .map((p) => `${p.activationId}:${p.principleId}:${p.artifactContentSha256 ?? hash(formatCandidateForScoring(p))}`)
     .sort()
     .join('\n');
   return hash(canonical);
@@ -239,21 +261,6 @@ export function shouldRefreshSessionSelection(input: {
   return { refresh: false, reason: 'same_topic_cached' };
 }
 
-function formatCandidateForScoring(principle: ActivatedPrinciple): string {
-  const baseText = principle.text.replace(/\s+/gu, ' ').trim();
-  const applicability = principle.applicability && principle.applicability.length > 0
-    ? ` [适用场景: ${principle.applicability.join('; ')}]`
-    : '';
-  const combined = `${baseText}${applicability}`;
-  if (combined.length <= ADAPTIVE_SELECTION_LIMITS.maxCandidateChars) {
-    return combined;
-  }
-  if (baseText.length <= ADAPTIVE_SELECTION_LIMITS.maxCandidateChars) {
-    return baseText;
-  }
-  return `${baseText.slice(0, ADAPTIVE_SELECTION_LIMITS.maxCandidateChars - 1)}…`;
-}
-
 function toAdaptiveCandidates(principles: readonly ActivatedPrinciple[]): AdaptiveCandidate[] {
   return principles.map((principle, index) => {
     const text = formatCandidateForScoring(principle);
@@ -314,15 +321,22 @@ function buildCompliantBatches(input: {
   const packChunk = (slice: readonly ActivatedPrinciple[]): void => {
     if (slice.length === 0) return;
     const entries = toAdaptiveCandidates(slice);
-    const built = buildDecisionRequest({
+    const buildWith = (withContext: boolean) => buildDecisionRequest({
       model: input.model.model,
       ...(input.model.provider !== undefined ? { provider: input.model.provider } : {}),
       currentInstruction: input.currentInstruction,
       priorMessages: input.priorMessages,
       candidates: entries.map(({ ref, text, digest }) => ({ ref, text, digest })),
-      ...(input.principleContext !== undefined ? { principleContext: input.principleContext } : {}),
+      ...(withContext && input.principleContext !== undefined ? { principleContext: input.principleContext } : {}),
       maxPayloadChars: ADAPTIVE_SELECTION_LIMITS.maxPayloadChars,
     });
+    let built = buildWith(true);
+    // SPEC v1.1 §5.3 budget rule (same as the adaptive-selection production path): a
+    // shared principleContext that alone overflows the payload cannot be fixed by
+    // bisecting candidates — drop the WHOLE field and rebuild before splitting.
+    if (!built.ok && input.principleContext !== undefined) {
+      built = buildWith(false);
+    }
     if (built.ok) {
       batches.push({ entries, body: built });
       return;
@@ -382,7 +396,14 @@ export async function scoreCandidatesInBatches(
   const boundedInstruction = trimmedInstruction.length <= ADAPTIVE_SELECTION_LIMITS.maxInputChars
     ? trimmedInstruction
     : `${trimmedInstruction.slice(0, ADAPTIVE_SELECTION_LIMITS.maxInputChars - 1)}…`;
-  const priorMessages = (input.priorMessages ?? []).slice(-ADAPTIVE_SELECTION_LIMITS.maxPriorMessages);
+  // Bound EACH prior message like the adaptive-selection production path does: four
+  // 6,000-char messages would otherwise refuse every batch on payload size alone.
+  const priorMessages = (input.priorMessages ?? [])
+    .slice(-ADAPTIVE_SELECTION_LIMITS.maxPriorMessages)
+    .map((message) => ({
+      ...message,
+      text: boundText(message.text, ADAPTIVE_SELECTION_LIMITS.maxPriorMessageChars),
+    }));
 
   const { batches, skippedCount } = buildCompliantBatches({
     candidates: input.candidates,
@@ -397,7 +418,8 @@ export async function scoreCandidatesInBatches(
       status: 'degraded',
       reason: 'payload_refused_all_batches',
       scores: new Map(),
-      batchesTotal: 0,
+      // Same accounting rule as the normal path: refused batches ARE batches.
+      batchesTotal: batches.length + skippedCount,
       batchesSucceeded: 0,
       batchesFailed: skippedCount,
       insufficientContextBatches: 0,
@@ -467,6 +489,10 @@ export async function scoreCandidatesInBatches(
 
   await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
 
+  // Skipped (payload-refused) candidates are failures too: record the code so a
+  // partial result can distinguish them from transport/HTTP failures downstream.
+  if (skippedCount > 0) failureCodes.push('INPUT_REFUSED');
+
   const batchesTotal = batches.length + skippedCount;
   if (insufficientContextBatches > 0 && batchesSucceeded === 0) {
     return {
@@ -525,6 +551,9 @@ export interface SessionSelectionDiagnostic {
   readonly batchesSucceeded: number;
   readonly batchesFailed: number;
   readonly scoredCount: number;
+  /** Structured failure codes from the wave (payload-refused / transport / output-invalid)
+   *  so subscribers can distinguish refusal classes without parsing reason strings. */
+  readonly failureCodes: readonly AdaptiveFailureCode[];
   readonly durationMs: number;
 }
 
@@ -556,14 +585,24 @@ export interface SessionCoordinatorOptions {
 
 /**
  * Bounded in-memory coordinator for session-level asynchronous Decisions
- * scoring. Synchronous lookups take <1ms; background refreshes coalesce per
- * `(sessionKey, corpusFingerprint)` and never block `before_prompt_build`.
+ * scoring. Synchronous lookups take <1ms; background refreshes coalesce only
+ * same-topic in-flight waves per `(sessionKey, corpusFingerprint)` (a diverged
+ * topic replaces the wave instead of piggybacking on it) and never block
+ * `before_prompt_build`.
  */
 export class SessionPrincipleSelectionCoordinator {
   private readonly cache = new Map<string, SessionSelectionCacheEntry>();
-  private readonly inflight = new Map<string, { readonly corpusFingerprint: string; readonly controller: AbortController; readonly promise: Promise<void> }>();
+  private readonly inflight = new Map<string, {
+    readonly corpusFingerprint: string;
+    /** Token set of the wave's anchor instruction, for same-corpus coalescing checks. */
+    readonly anchorTokens: ReadonlySet<string>;
+    readonly controller: AbortController;
+    readonly promise: Promise<void>;
+  }>();
   /** Last FAILED wave per session key: a failed wave caches nothing, so without this every turn re-fires it. */
   private readonly failures = new Map<string, { readonly corpusFingerprint: string; readonly at: number }>();
+  /** Controllers aborted by abortAll(): their discard diagnostics say "shutdown", not "newer refresh". */
+  private readonly shutdownAborts = new WeakSet<AbortController>();
   private readonly now: () => number;
   private readonly maxSessions: number;
   private readonly cacheTtlMs: number;
@@ -591,7 +630,10 @@ export class SessionPrincipleSelectionCoordinator {
   }
 
   static makeSessionKey(workspaceDir: string, sessionId: string): string {
-    return `${workspaceDir}::${sessionId}`;
+    // Unambiguous two-field encoding: a '::'-joined string collides when a POSIX
+    // workspace path itself contains '::' (('/work::archive','s1') and
+    // ('/work','archive::s1') would share one cache entry and leak scores).
+    return JSON.stringify([workspaceDir, sessionId]);
   }
 
   /**
@@ -669,9 +711,21 @@ export class SessionPrincipleSelectionCoordinator {
       return { scheduled: false, reason: 'failure_backoff' };
     }
 
+    const anchorTokens = tokenizeForTopicOverlap(input.currentInstruction);
+
     const currentInflight = this.inflight.get(key);
     if (currentInflight) {
-      if (currentInflight.corpusFingerprint === corpusFingerprint) {
+      const sameCorpus = currentInflight.corpusFingerprint === corpusFingerprint;
+      // Coalesce ONLY when the running wave can serve THIS request's topic. A tokenless
+      // prompt carries no comparable signal (keep the wave); otherwise require the same
+      // overlap metric shouldRefreshSessionSelection uses. A diverged topic must not
+      // piggyback: the wave would land the OLD instruction's scores and leave this
+      // request unscored. Latest wins — abort the old wave (cancelled waves record no
+      // failure) and start this one.
+      const sameTopic = anchorTokens.size === 0
+        || (currentInflight.anchorTokens.size > 0
+          && tokenJaccard(currentInflight.anchorTokens, anchorTokens) >= this.topicShiftOverlapThreshold);
+      if (sameCorpus && sameTopic) {
         return { scheduled: false, reason: 'inflight_coalesced' };
       }
       currentInflight.controller.abort();
@@ -681,7 +735,6 @@ export class SessionPrincipleSelectionCoordinator {
     const controller = new AbortController();
     const startedAt = this.now();
     const outerDeadlineAt = startedAt + this.backgroundWaveTimeoutMs;
-    const anchorTokens = tokenizeForTopicOverlap(input.currentInstruction);
 
     const promise = scoreCandidatesInBatches({
       candidates: input.candidates,
@@ -703,15 +756,19 @@ export class SessionPrincipleSelectionCoordinator {
           this.inflight.delete(key);
         }
         if (controller.signal.aborted) {
-          this.onDiagnostic?.({
+          this.emitDiagnostic({
             sessionKey: key,
             refreshReason: decision.reason,
             outcomeStatus: 'discarded_corpus_drift',
-            outcomeReason: 'aborted_by_newer_refresh',
+            // Distinguish a clean-shutdown abort from a replacement by a newer refresh.
+            outcomeReason: this.shutdownAborts.has(controller)
+              ? 'aborted_by_shutdown'
+              : 'aborted_by_newer_refresh',
             batchesTotal: outcome.batchesTotal,
             batchesSucceeded: outcome.batchesSucceeded,
             batchesFailed: outcome.batchesFailed,
             scoredCount: outcome.scores.size,
+            failureCodes: outcome.failureCodes,
             durationMs: Math.max(0, finishedAt - startedAt),
           });
           return;
@@ -733,7 +790,7 @@ export class SessionPrincipleSelectionCoordinator {
         } else {
           this.recordFailure(key, corpusFingerprint, finishedAt);
         }
-        this.onDiagnostic?.({
+        this.emitDiagnostic({
           sessionKey: key,
           refreshReason: decision.reason,
           outcomeStatus: outcome.status,
@@ -742,6 +799,7 @@ export class SessionPrincipleSelectionCoordinator {
           batchesSucceeded: outcome.batchesSucceeded,
           batchesFailed: outcome.batchesFailed,
           scoredCount: outcome.scores.size,
+          failureCodes: outcome.failureCodes,
           durationMs: Math.max(0, finishedAt - startedAt),
         });
       })
@@ -752,7 +810,7 @@ export class SessionPrincipleSelectionCoordinator {
         }
         // A wave that was cancelled (newer corpus, shutdown) says nothing about the endpoint.
         if (!controller.signal.aborted) this.recordFailure(key, corpusFingerprint, this.now());
-        this.onDiagnostic?.({
+        this.emitDiagnostic({
           sessionKey: key,
           refreshReason: decision.reason,
           outcomeStatus: 'degraded',
@@ -761,11 +819,12 @@ export class SessionPrincipleSelectionCoordinator {
           batchesSucceeded: 0,
           batchesFailed: 0,
           scoredCount: 0,
+          failureCodes: [],
           durationMs: Math.max(0, this.now() - startedAt),
         });
       });
 
-    this.inflight.set(key, { corpusFingerprint, controller, promise });
+    this.inflight.set(key, { corpusFingerprint, anchorTokens, controller, promise });
     return { scheduled: true, reason: decision.reason };
   }
 
@@ -779,6 +838,7 @@ export class SessionPrincipleSelectionCoordinator {
   /** Cancel all in-flight background refreshes (clean shutdown). */
   abortAll(): void {
     for (const active of this.inflight.values()) {
+      this.shutdownAborts.add(active.controller);
       active.controller.abort();
     }
     this.inflight.clear();
@@ -795,6 +855,19 @@ export class SessionPrincipleSelectionCoordinator {
       } else {
         break;
       }
+    }
+  }
+
+  /**
+   * Diagnostic emission is contained: a throwing subscriber must never turn a
+   * completed wave into a reported failure, re-emit a second outcome, or reject
+   * flush() after the cache was already written.
+   */
+  private emitDiagnostic(diagnostic: SessionSelectionDiagnostic): void {
+    try {
+      this.onDiagnostic?.(diagnostic);
+    } catch {
+      // Contained by design; the wave's own outcome stays authoritative.
     }
   }
 

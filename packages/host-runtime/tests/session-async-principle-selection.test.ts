@@ -715,3 +715,130 @@ describe('PR #3108 review fix 6 — a partial cache is retried after partialRetr
     expect(scheduleReviewRefresh(coordinator, fetchImpl, { candidates: FOURTEEN, currentInstruction: '现在帮我写一份给非技术高管的季度产品复盘汇报邮件' })).toEqual({ scheduled: true, reason: 'topic_shift' });
   });
 });
+
+describe('CodeRabbit review findings on #3107 — regressions for the fixes landed on this lineage', () => {
+  it('session keys cannot collide across the workspace/session boundary', () => {
+    expect(SessionPrincipleSelectionCoordinator.makeSessionKey('/work::archive', 's1'))
+      .not.toBe(SessionPrincipleSelectionCoordinator.makeSessionKey('/work', 'archive::s1'));
+    // The same inputs still produce the same key (cache stability).
+    expect(SessionPrincipleSelectionCoordinator.makeSessionKey('/ws', 'sess-1'))
+      .toBe(SessionPrincipleSelectionCoordinator.makeSessionKey('/ws', 'sess-1'));
+  });
+
+  it('the corpus fingerprint covers applicability when the artifact sha is absent', () => {
+    const noSha = [{ ...REVIEW_PRINCIPLES[0]!, artifactContentSha256: undefined }];
+    const otherApplicability = [{ ...noSha[0]!, applicability: ['完全不同的适用场景'] }];
+    expect(computePrincipleCorpusFingerprint(otherApplicability)).not.toBe(computePrincipleCorpusFingerprint(noSha));
+    // With an artifact sha present, the sha (not the text) drives the fingerprint.
+    expect(computePrincipleCorpusFingerprint([{ ...REVIEW_PRINCIPLES[0]!, artifactContentSha256: 'other-sha' }]))
+      .not.toBe(computePrincipleCorpusFingerprint(REVIEW_PRINCIPLES.slice(0, 1)));
+  });
+
+  it('drops an overflowing principleContext instead of refusing every batch (SPEC v1.1 section 5.3)', async () => {
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    const outcome = await scoreCandidatesInBatches({
+      candidates: REVIEW_PRINCIPLES.slice(0, 1),
+      currentInstruction: '检查数据库迁移脚本',
+      principleContext: 'x'.repeat(30_000),
+      model: TEST_MODEL,
+      fetchImpl,
+    });
+    // Old behavior: the shared context alone overflowed the payload, bisecting candidates
+    // cannot shrink a common field, and the whole wave degraded to payload_refused_all_batches.
+    expect(outcome.status).toBe('ok');
+    expect(outcome.scores.size).toBe(1);
+    expect(calls()).toBe(1);
+  });
+
+  it('bounds each prior message like the production adaptive path does', async () => {
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    const candidates = makePrinciples(12);
+    const priorMessages = Array.from({ length: 4 }, (_, index) => ({
+      text: 'y'.repeat(6_000),
+      source: 'user',
+      index,
+    }));
+    const outcome = await scoreCandidatesInBatches({
+      candidates,
+      currentInstruction: '处理一下那个东西',
+      priorMessages,
+      model: TEST_MODEL,
+      fetchImpl,
+    });
+    // Old behavior: 4 x 6,000 chars of history refused every batch on payload size alone.
+    expect(outcome.status).toBe('ok');
+    expect(outcome.scores.size).toBe(12);
+    expect(calls()).toBeGreaterThanOrEqual(1);
+  });
+
+  it('a throwing diagnostic subscriber cannot corrupt the wave outcome or flush()', async () => {
+    let clock = 1_700_000_000_000;
+    const coordinator = new SessionPrincipleSelectionCoordinator({
+      now: () => clock,
+      onDiagnostic: () => {
+        throw new Error('subscriber exploded');
+      },
+    });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await expect(coordinator.flush(REVIEW_WS, REVIEW_SESSION)).resolves.toBeUndefined();
+    expect(calls()).toBe(1);
+    const lookup = coordinator.getCachedScoresForTurn({
+      workspaceDir: REVIEW_WS,
+      sessionId: REVIEW_SESSION,
+      corpusFingerprint: computePrincipleCorpusFingerprint(REVIEW_PRINCIPLES),
+    });
+    expect(lookup.hit).toBe(true);
+  });
+
+  it('replaces an in-flight wave on a diverged topic instead of coalescing into it', async () => {
+    let clock = 1_700_000_000_000;
+    const diagnostics: SessionSelectionDiagnostic[] = [];
+    const coordinator = new SessionPrincipleSelectionCoordinator({
+      now: () => clock,
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(async () => { await gate; return 'ok'; });
+
+    // Wave 1 anchors TOPIC_A and stays in flight behind the gate.
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    // Old behavior: same corpus => coalesced, so this request was NEVER scored on its own
+    // and the cache would land wave 1's topic.
+    const sched2 = scheduleReviewRefresh(coordinator, fetchImpl, {
+      currentInstruction: '把季度复盘邮件发给非技术高管',
+    });
+    expect(sched2.scheduled).toBe(true);
+    expect(sched2.reason).toBe('cold_start');
+
+    release();
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the replaced wave 1 settle
+    const lookup = coordinator.getCachedScoresForTurn({
+      workspaceDir: REVIEW_WS,
+      sessionId: REVIEW_SESSION,
+      corpusFingerprint: computePrincipleCorpusFingerprint(REVIEW_PRINCIPLES),
+    });
+    expect(lookup.hit).toBe(true);
+    expect(calls()).toBe(2);
+    expect(diagnostics.some((d) => d.outcomeReason === 'aborted_by_newer_refresh')).toBe(true);
+  });
+
+  it('labels a clean-shutdown abort as aborted_by_shutdown, not as a newer refresh', async () => {
+    let clock = 1_700_000_000_000;
+    const diagnostics: SessionSelectionDiagnostic[] = [];
+    const coordinator = new SessionPrincipleSelectionCoordinator({
+      now: () => clock,
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { fetchImpl } = makeScriptedDecisionsFetch(async () => { await gate; return 'http_500'; });
+    expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    coordinator.abortAll();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(diagnostics).toEqual([expect.objectContaining({ outcomeReason: 'aborted_by_shutdown' })]);
+  });
+});
