@@ -283,6 +283,84 @@ function readJob(scope: DbScope, file: string, expected: fs.BigIntStats): JobFil
   } finally { fs.closeSync(fd); }
 }
 
+export function preparedLocalPainClock(key: string): 'ahead' | 'expired' | 'current' {
+  const now = Date.now();
+  if (clockBehindKey(key, now)) return 'ahead';
+  return PainToPrincipleService.isExpiredLocalCliPainKey(key, now) ? 'expired' : 'current';
+}
+
+/** Internal handoff only. This carries ordinary managed manual authority,
+ * not an Owner or UI-origin claim. A future caller must privately persist the
+ * returned plan before sending and never create a new one on uncertain retry. */
+export interface PreparedManagedLocalPain {
+  readonly database: string;
+  readonly grant: string;
+  readonly operation: Prepared;
+}
+
+export function prepareManagedLocalPain(
+  workspaceDir: string,
+  report: { reason: string; score: number },
+  install: InstallIdentity,
+): PreparedManagedLocalPain | null {
+  try {
+    const scope = dbScope(workspaceDir, install);
+    const grant = readManagedGrant(install, scope.workspaceDir);
+    if (grant === null || !currentLocalCliAuthority(scope.workspaceDir)) return null;
+    const operation = PainToPrincipleService.prepareLocalCliPain(scope.workspaceDir, report.reason, report.score);
+    return operation === null ? null : { database: scope.identity, grant, operation };
+  } catch { return null; }
+}
+
+export async function sendPreparedManagedLocalPain(
+  workspaceDir: string,
+  plan: PreparedManagedLocalPain,
+  install: InstallIdentity,
+): Promise<CliPainSendResult> {
+  let scope: DbScope;
+  let job: JobFile;
+  try {
+    scope = dbScope(workspaceDir, install);
+    const grant = readManagedGrant(install, scope.workspaceDir);
+    if (grant === null || !currentLocalCliAuthority(scope.workspaceDir)) return { state:'submit_unconfirmed' };
+    if (grant !== plan.grant || scope.identity !== plan.database) return { state: 'refused', reason: 'not_authorized' };
+    const name = plan.operation.operationKey + '.json';
+    if (!FILE.test(name)) return { state: 'refused', reason: 'invalid_operation' };
+    const clock = preparedLocalPainClock(plan.operation.operationKey);
+    if (clock === 'ahead') return { state: 'submit_unconfirmed' };
+    if (clock === 'expired') return { state: 'refused', reason: 'operation_expired' };
+    if (!dirAccess(scope, true)) return { state: 'not_prepared' };
+    const current = () => recheck(scope, () => readManagedGrant(install, scope.workspaceDir) === grant);
+    const release = acquireOriginalGrant(scope, 'managed-local-pain-receive', current);
+    if (!release) return { state: 'submit_unconfirmed' };
+    try {
+      if (hasAgeHold(agedFile(scope, grant, plan.operation.operationKey))) {
+        return { state: 'refused', reason: 'operation_expired' };
+      }
+      try {
+        job = publish(scope, plan.operation, grant);
+      } catch (error) {
+        if (typeof error !== 'object' || error === null || Reflect.get(error, 'code') !== 'EEXIST') throw error;
+        const file = path.join(scope.journalDir, name);
+        job = readJob(scope, file, fs.lstatSync(file, { bigint: true }));
+        if (job.grant !== grant || JSON.stringify(job.operation) !== JSON.stringify(plan.operation)) {
+          return { state: 'refused', reason: 'operation_conflict' };
+        }
+        // A racing writer may not have completed publication's directory sync.
+        syncDirectory(scope.journalDir);
+        syncDirectory(path.dirname(scope.journalDir));
+      }
+    } finally {
+      release();
+    }
+  } catch {
+    // A previously submitted plan can already be committed; a fresh retry
+    // is never implied by an inconclusive private journal read or failure.
+    return { state: 'submit_unconfirmed' };
+  }
+  return settleLocalPain(scope, job);
+}
+
 /** Every explicit CLI invocation remains a new report. Resume never calls
  * this function: it opens the previous record and performs the exact lookup. */
 export async function sendNewLocalCliPain(
@@ -302,6 +380,10 @@ export async function sendNewLocalCliPain(
     job = publish(scope,operation,grant);
   } catch (error) { return {state: error instanceof PublishUnconfirmed ? 'submit_unconfirmed' : 'not_prepared'}; }
 
+  return settleLocalPain(scope, job);
+}
+
+async function settleLocalPain(scope: DbScope, job: JobFile): Promise<CliPainSendResult> {
   const acceptance = await acceptUnderOriginalGrant(scope, job, () => true);
   if (acceptance.status === 'submit_unconfirmed') return {state:'submit_unconfirmed'};
   if (acceptance.status === 'refused') {
@@ -322,7 +404,7 @@ export async function sendNewLocalCliPain(
 }
 
 // A clock step back is not evidence that a prepared record has expired.
-function clockBehindKey(key: string): boolean { return Number(key.slice(0,13)) > Date.now(); }
+function clockBehindKey(key: string, now = Date.now()): boolean { return Number(key.slice(0,13)) > now; }
 
 function keyForName(name: string): string | undefined {
   return FILE.exec(name)?.[1] ?? TEMP.exec(name)?.[1];
