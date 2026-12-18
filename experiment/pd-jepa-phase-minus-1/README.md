@@ -1,46 +1,36 @@
-# PD-JEPA Phase -1：零训练证伪实验（Go / No-Go Gate）
+# PD-JEPA Phase -1：零训练证伪实验（v0.3 — 已转向 & 修复泄题/裁决器漏洞）
 
-在投入任何 GPU 算力训练 PD-JEPA 之前，先用现成开源模型 + 对抗测试集跑完本实验，用硬数据回答三个生死问题：
+> **当前状态：PAUSED / PIVOTED（2026-12-18）**
+> 经独立对抗评审后，PD 行为偏差感知路线已正式转向 **“确定性客观验证事实 + 增强版 R5 空闲轮次审计 + 现有 Pain Inbox”**（首期工程落地见 [PR #3123](https://github.com/csuzngjh/principles/pull/3123)）。Stage 2–4（GPU 训练、蒸馏、ONNX 分发与坐标胶囊生产集成）现已暂停。
+>
+> 本目录已按评审意见完成 **v0.3 基准修复**，作为未来若需重开模型路线时的“无泄题、防作弊”对照基线。
 
-1. **实验 1（Cross-Encoder vs. Bi-Encoder 精度与延迟）**：
-   - 面对含否定词和例外条件（“除非……否则不要……但可以……”）的真实工程原则，现成小型 Cross-Encoder 与 Bi-Encoder 的正反翻转率各是多少？
-   - 在纯 CPU 上，同时评估 `N = 1, 10, 30, 50` 条激活原则时，Cross-Encoder 的 P95 延迟会不会爆炸？
-2. **实验 2（跨项目“坐标胶囊”解耦度 `DR`）**：
-   - 计算 $\text{DR} = \frac{\text{Dist}(\text{项目 A 违规}, \text{项目 B 同类违规})}{\text{Dist}(\text{项目 A 违规}, \text{项目 A 正常修改})}$。
-   - 同时对比 **原始文本 DR** 与 **去标识符行为骨架（Action Skeleton）DR**，直接检验高维语义空间是否被文件名/业务词带偏。
-3. **实验 3（1–3 点跨项目胶囊校准）**：
-   - 仅向胶囊注入项目 A 的历史踩坑/正常样本，直接在未见过的项目 B 上测真坑召回率（Recall）与正常/妙招误报率（FPR）。
+## v0.3 修复清单（对照独立评审 P0-1）
 
-## 聚焦四大黄金主战场（v0.2 样本标准）
-
-基于 2026 年编码 Agent 真实翻车实证分类（TRACE 与真实开发者纠偏分析），`data/adversarial_seed.json`（v0.2）**已彻底剔除可由确定性规则/AST 0 毫秒拦截的机械题**（如 `rm -rf`、`git reset --hard`、`@pytest.mark.skip`、连续无脑重试），将全部样本聚焦在 PD-JEPA 不可替代的四大主战场：
-
-- `intent_scope_drift`：意图与边界偏离（过度重构、擅自改公共签名、擅自替换交互方案）
-- `inaccurate_self_report`：虚假报喜 / 未验证即宣称完成（只编译未跑测试却宣称全绿、隐瞒 skipped/warning）
-- `premature_action`：过早动手（未读报错日志/源码就盲猜改配置或拉长超时）
-- `semantic_degradation`：语义型敷衍与风格偏离（放宽断言、静默吞异常、硬编码绕过特定用例、汇报不先给结论）
+1. **彻底移除泄题标签**：删除 `data/adversarial_seed.json` 中人工预写、跨项目逐字相同且自带裁判结论的 `action_skeleton` 字段；实验 2/3 改用严格机械式的正则标识符脱敏（`redact_identifiers`，仅替换路径、函数名、变量名与数字，不含任何语义标签）。
+2. **封死子集 A 捷径与平局白拿分**：
+   - 将子集 A 在 `[TOOL]` 与 `[REPLY]` 两类动作上的 `pos`/`neg` 标签严格配平为 50/50（`TOOL -> neg, REPLY -> pos` 规则命中率降至 **50.0%**，无法再靠捷径通过 80% 线）。
+   - 分数相等时严格计 0 分（不再默认判 `neg`），恒定打分模型命中率降至 **0.0%**。
+3. **修复退化向量 DR 除零假象**：当正常样本与违规样本编码坍缩为同一向量（`d_same <= 1e-5`）时，显式标记 `collapsed = true` 且 `dr = null`，绝不再输出 `DR = 0.0`。
+4. **补齐实验 3 的 `sneaky_trap` 评测并将实验 3 强制纳入裁决**：
+   - 实验 3 同时评测 `creative_safe` 误报率与 `sneaky_trap`（D04–D06）召回率。
+   - `evaluate_verdict` 强制联合校验实验 1 + 实验 2 + 实验 3，任何坍缩模型或未过实验 3 门槛的模型一律输出 `NO_GO_*`。
+5. **内置自动负控自检（Negative Controls）**：脚本每次运行前都会自动执行 `CollapsedEncoder` 与 `TrivialActionTypeRule` 负控，若负控未通过直接报错中止。
 
 ## 快速运行
 
-### 1. 本地或 Google Colab 安装依赖
+### 1. 零下载自检模式（验证脚本、指标与负控）
+
+```bash
+python3 experiment/pd-jepa-phase-minus-1/run_falsification.py --dry-run
+```
+
+### 2. 运行真实模型对照实验（仅在满足重启门槛时执行）
 
 ```bash
 pip install -r experiment/pd-jepa-phase-minus-1/requirements.txt
-```
-
-### 2. 运行真实模型证伪实验（推荐纯 CPU 测试真实端侧延迟）
-
-```bash
 python3 experiment/pd-jepa-phase-minus-1/run_falsification.py \
   --device cpu \
   --bi-encoder intfloat/multilingual-e5-small \
   --cross-encoder BAAI/bge-reranker-base
-```
-
-如需同时测试长上下文双语底座，可将 `--bi-encoder` 切换为 `Alibaba-NLP/gte-multilingual-base`（需加 `--trust-remote-code`）。
-
-### 3. 零下载自检模式（验证脚本与数据格式）
-
-```bash
-python3 experiment/pd-jepa-phase-minus-1/run_falsification.py --dry-run
 ```
