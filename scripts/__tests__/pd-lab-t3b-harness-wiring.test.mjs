@@ -136,8 +136,10 @@ function buildDataset() {
     frozenAt: '2026-11-19T00:00:00.000Z',
     samples: [
       sample('S01', { session_id: 'sess-01', score: 73, host_kind: 'openclaw' }),
-      // r2 (P1-02): S02 is UNBOUND with a long reason — keeps the reason
-      // truncation + no-host proof on the unbound path (no attribution).
+      // CORE-10 §4.3.1 (T03): S02's reason exceeds the CLI limit — a fresh
+      // (preregistration-bound) run must REFUSE the sample before any write
+      // (terminal ingress_input_not_faithful); legacy replay keeps the old
+      // truncate-with-facts path.
       sample('S02', { session_id: null, host_kind: '', reason: 'T3B-long-reason-' + 'x'.repeat(600) }),
       sample('S03', { session_id: 'sess-03', host_kind: 'openclaw', reason: 'T3B_BINDING_FAIL_SENTINEL pain reason for S03' }),
       sample('S04', { session_id: null, host_kind: 'codex', score: null, confidence: 9 }),
@@ -816,13 +818,19 @@ describe('ab-run — ingress contract + global arm order + run-manifest (subproc
     expect(s01.args[s01.args.indexOf('--score') + 1]).toBe('73');
     expect(s01.args).not.toContain('41');
     expect(s01.args[s01.args.indexOf('--host') + 1]).toBe('openclaw');
-    // S02 (r2: UNBOUND): reason truncated to 500 before the CLI; no --host,
-    // no --session (unbound Owner report records no host attribution).
-    const s02 = log.find((l) => (l.args[l.args.indexOf('--reason') + 1] ?? '').includes('T3B-long-reason'));
-    expect(s02, 'S02 unbound pain record must reach the stub CLI').toBeTruthy();
-    expect(s02.args[s02.args.indexOf('--reason') + 1].length).toBe(500);
-    expect(s02.args).not.toContain('--host');
-    expect(s02.args).not.toContain('--session');
+    // S02 (CORE-10 §4.3.1): reason exceeds the CLI limit — the sample is
+    // REFUSED before any CLI invocation (the dropped tail is not
+    // representable; same-prefix samples would collide on inputDigest).
+    const s02calls = log.filter((l) => (l.args[l.args.indexOf('--reason') + 1] ?? '').includes('T3B-long-reason'));
+    expect(s02calls, 'the truncated-reason sample must never reach the CLI in a fresh run').toHaveLength(0);
+    for (const arm of ['wtbase', 'wtcand']) {
+      const rec = recordFor(fx, 't3b-ingress', 'S02', arm);
+      expect(rec.status, `${arm} S02 must terminate ingress_input_not_faithful`).toBe('ingress_input_not_faithful');
+      expect(rec.ingressMode).toBe('ingress_input_not_faithful');
+      expect(rec.ingress.faithfulness.tailNotRepresentable).toBe(true);
+      expect(rec.errorCategory).toBe('ingress_input_not_faithful');
+      expect(rec.nextAction).toMatch(/<=500/);
+    }
     // S03: binding failure → terminal ingress_binding_failed. The sample runs
     // in BOTH arms (one pain-record per arm) and NEITHER arm may fall back to
     // an unbound re-record — exactly 2 invocations total, both session-bound.
@@ -884,28 +892,31 @@ describe('ab-run — ingress contract + global arm order + run-manifest (subproc
     expect(rec.ingress.inputArgsSummary.hasSession).toBe(true); // session preserved in evidence
   });
 
-  it('PT-05 entry-level: unbound empty-host sample reaches the CLI WITHOUT --host (no attribution)', () => {
+  it('PT-05 entry-level: an unbound sample reaches the CLI WITHOUT --host (no attribution)', () => {
+    // CORE-10 §4.3.1 moved the long-reason unbound proof (old S02) to the
+    // refusal path; the unbound no-attribution proof now rides S04 (short
+    // reason, host_kind codex, no session).
     const fx = buildFixture('pt05-unbound');
-    const res = runAbRun(fx, 'pt05-unbound-run', ['S02'], '0');
+    const res = runAbRun(fx, 'pt05-unbound-run', ['S04'], '0');
     expect(res.status).toBe(0);
-    const call = readStubLog(fx).find((l) => l.cmd === 'pain record' && (l.args[l.args.indexOf('--reason') + 1] ?? '').includes('T3B-long-reason'));
+    const call = readStubLog(fx).find((l) => l.cmd === 'pain record' && (l.args[l.args.indexOf('--reason') + 1] ?? '').includes('pain reason for S04'));
     expect(call).toBeTruthy();
     expect(call.args).not.toContain('--host');
     expect(call.args).not.toContain('--session');
-    const rec = recordFor(fx, 'pt05-unbound-run', 'S02', 'wtbase');
+    const rec = recordFor(fx, 'pt05-unbound-run', 'S04', 'wtbase');
     expect(rec.ingress.hostDecision.basis).toMatch(/unbound report — no host attribution involved/);
   });
 
   it('CF-12: arm order uses the GLOBAL sample index — invariant under different shard layouts', () => {
     const fx = buildFixture('cf12');
     // Layout A: all four samples in one shard (local == global indices).
-    const a = runAbRun(fx, 'cf12-run', ['S01', 'S02', 'S03', 'S04'], '0');
+    const a = runAbRun(fx, 'cf12-run', ['S01', 'S04', 'S03', 'S06'], '0');
     expect(a.status).toBe(0);
     const orderA = firstArmPerSampleFromStdout(a.stdout);
-    // Layout B: S02+S03 alone — S03's local index is 1 while its global
+    // Layout B: S04+S03 alone — S03's local index is 1 while its global
     // index is 2 (opposite parity → OPPOSITE local-index prediction; only
     // the global index keeps the order stable).
-    const b = runAbRun(fx, 'cf12-run', ['S02', 'S03'], '1');
+    const b = runAbRun(fx, 'cf12-run', ['S04', 'S03'], '1');
     expect(b.status).toBe(0);
     const orderB = firstArmPerSampleFromStdout(b.stdout);
 
@@ -913,10 +924,10 @@ describe('ab-run — ingress contract + global arm order + run-manifest (subproc
     const globalIndex = new Map(dataset.samples.map((s, i) => [s.experimentPainId, i]));
     const arms = ['wtbase', 'wtcand'];
     const h = parseInt(sha256Text('cf12-run').slice(0, 8), 16);
-    for (const sid of ['S02', 'S03']) {
+    for (const sid of ['S04', 'S03']) {
       const g = globalIndex.get(sid);
       const globalFirst = (h + g) % 2 === 0 ? arms[0] : arms[1];
-      const localFirstInB = (h + (sid === 'S02' ? 0 : 1)) % 2 === 0 ? arms[0] : arms[1];
+      const localFirstInB = (h + (sid === 'S04' ? 0 : 1)) % 2 === 0 ? arms[0] : arms[1];
       expect(orderA[sid], `layout A first arm for ${sid}`).toBe(globalFirst);
       expect(orderB[sid], `layout B first arm for ${sid} must equal the GLOBAL prediction`).toBe(globalFirst);
       expect(orderA[sid]).toBe(orderB[sid]);

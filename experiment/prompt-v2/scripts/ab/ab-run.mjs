@@ -38,8 +38,9 @@ import { createRequire } from 'node:module';
 import {
   bootstrapConfigContext, currentConfig, configArms, armWorktree, runPd, loadDataset,
   runDir, armOrderFor, materializeWorkspace, gitHead, childEnv, sha256, sha256File,
-  armWorkspaceDir, preflightChecks,
+  armWorkspaceDir, preflightChecks, assertWorkspaceIsolation,
 } from './ab-lib.mjs';
+import { createRequestBudget } from '../../../../scripts/dev/pd-lab/request-budget.mjs';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
@@ -111,6 +112,17 @@ const dataset = loadDataset(); // fail-closed: full fidelity, EVERY sample probe
 const dir = runDir(args.runId); // validates runId (pattern + strict under-runs + reparse fence)
 const recordsDir = path.join(dir, 'records');
 fs.mkdirSync(recordsDir, { recursive: true });
+
+// CORE-10 §9.3 (T06): shared request budget — every model-facing pd CLI call
+// atomically pre-deducts one request from the ledger BEFORE the child
+// process starts; an exhausted cap refuses with zero external sends. The
+// ledger path is execution-side controlled (PD_LAB_REQUEST_BUDGET_FILE);
+// without it enforcement is off and the authorized execution side is
+// expected to configure it for any D2-carrying run.
+const budgetLedgerPath = process.env.PD_LAB_REQUEST_BUDGET_FILE ?? null;
+const requestBudget = budgetLedgerPath
+  ? createRequestBudget({ ledgerPath: budgetLedgerPath, owner: `ab-run:${args.runId}:${args.shardId}` })
+  : null;
 
 // Global sample index (CF-12): arm order must be a function of the sample's
 // position in the FULL dataset, never the shard-local list position.
@@ -185,6 +197,24 @@ const samples = dataset.samples.filter((s) => (args.samples ? args.samples.inclu
 function recordPath(sampleId, arm, rep) {
   const suffix = rep > 0 ? `.rep${rep}` : '';
   return path.join(recordsDir, `${sampleId}.${arm}${suffix}.json`);
+}
+
+/**
+ * CORE-10 §4.3.3: freeze one unit's state.db (plus WAL sidecars) into
+ * `<runDir>/units/` so the next unit's workspace wipe cannot destroy this
+ * unit's evidence. Returns the run-relative path recorded on the unit record.
+ */
+function archiveUnitDb(arm, sampleId, rep) {
+  const ws = armWorkspaceDir(arm, args.shardId);
+  const suffix = rep > 0 ? `.rep${rep}` : '';
+  const unitsDir = path.join(runDir(args.runId), 'units');
+  fs.mkdirSync(unitsDir, { recursive: true });
+  const base = `${sampleId}.${arm}${suffix}.state.db`;
+  for (const ext of ['', '-wal', '-shm']) {
+    const src = `${ws}/.pd/state.db${ext}`;
+    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(unitsDir, `${base}${ext}`));
+  }
+  return path.join('units', base);
 }
 
 /** Single conditional UPDATE (CAS) — only EXPIRED leases of THIS chain's tasks. */
@@ -313,6 +343,18 @@ async function runSampleArm(sample, arm, rep) {
     if (COMPLETED_TERMINAL_STATUSES.includes(prior.status) && prior.verification?.ok === true) return prior;
     if (prior.newTaskId) resumedTaskId = prior.newTaskId;
   }
+  // CORE-10 §4.3.3 (T06) — per-unit re-materialization. Every FRESH unit
+  // starts from its own materialized snapshot: the shard workspace path is
+  // shared across samples AND across runIds, so without this wipe a previous
+  // unit (or an earlier run on the same shard id) leaks tasks/artifacts into
+  // the next unit's diagnosis input. Only the SAME unit's interrupted
+  // recovery (resumedTaskId above) may reuse its validated state.
+  if (!resumedTaskId) {
+    const ws = armWorkspaceDir(arm, args.shardId);
+    assertWorkspaceIsolation(ws, { phase: 'unit-rematerialize:pre-wipe' });
+    fs.rmSync(ws, { recursive: true, force: true });
+    materializeWorkspace(arm, { shardId: args.shardId, force: true });
+  }
   const record = {
     experimentPainId: sample.experimentPainId, arm, armRole: arm === cfg.baselineArm ? 'baseline' : 'candidate', rep, shardId: args.shardId,
     originalPainId: sample.originalPainId,
@@ -337,6 +379,25 @@ async function runSampleArm(sample, arm, rep) {
       const painEvent = sample.painEvent;
       const { argv: recArgs, evidence } = buildIngressArgs(painEvent);
       record.ingress = evidence; // evidence FIRST: even a failed ingress keeps its facts
+      // CORE-10 §4.3.1 (T03): a reason the CLI limit truncates is not a
+      // faithful parameterized input — the dropped tail may carry key
+      // requirements/IDs/times/anchors and same-prefix samples collapse onto
+      // one inputDigest (red-proven). Preregistration-bound runs refuse such
+      // samples BEFORE any CLI invocation; legacy batch replays keep the
+      // historical truncate-with-facts behavior.
+      if (evidence.faithfulness?.tailNotRepresentable === true && !cfg.legacy) {
+        record.ingressMode = 'ingress_input_not_faithful';
+        log('ingress-input-not-faithful', {
+          basis: 'reason exceeds the CLI limit; the dropped tail is not representable in the parameterized input',
+          originalSha256: evidence.faithfulness.originalSha256,
+          sentSha256: evidence.faithfulness.sentSha256,
+          originalLength: evidence.reasonOriginalLength,
+          sentLength: evidence.reasonSentLength,
+        });
+        return fail('ingress_input_not_faithful',
+          `reason of ${evidence.reasonOriginalLength} chars exceeds the CLI limit of ${evidence.reasonSentLength} — the dropped tail may carry key requirements/IDs/times/anchors; sample refused before any write`,
+          { status: 'ingress_input_not_faithful', nextAction: 'shorten the dataset reason to <=500 chars at preparation time, or run with a legacy batch config for historical replay' });
+      }
       // PRI-1254 r2 (review P1-02): a session-bound sample whose host cannot
       // be SAFELY expressed on the real CLI (unknown/codex-without-lineage —
       // omitting --host would hard-default the CLI to openclaw) fails closed
@@ -350,6 +411,15 @@ async function runSampleArm(sample, arm, rep) {
           { status: 'failed' });
       }
       log('ingress', { mode: evidence.ingressMode, code: null, stdoutTail: null, stderrTail: null });
+      // CORE-10 §9.3: the pain-record call may run the whole inline diagnosis
+      // chain (diagnostician_async_cli) — it is model-facing and charges too.
+      if (requestBudget) {
+        const verdict = requestBudget.claim({ purpose: `ingress:${sample.experimentPainId}` });
+        if (!verdict.ok) {
+          return fail('budget_exhausted', verdict.reasonCode, { status: 'budget_refused', nextAction: verdict.nextAction });
+        }
+        log('budget-claim', { purpose: `ingress:${sample.experimentPainId}`, spent: verdict.spent, requestCap: verdict.requestCap });
+      }
       const ingress = await runPd(arm, recArgs, { shardId: args.shardId });
       // Full-trajectory contract: a binding failure is a SAMPLE failure —
       // never auto-re-record without the session (that changes the input
@@ -422,6 +492,14 @@ async function runSampleArm(sample, arm, rep) {
       const reapNow = () => reapExpiredLeases(arm, args.shardId, newTaskId, new Date().toISOString());
       const reaped = reapNow();
       if (reaped > 0) log('lease-reap', { reaped });
+      // CORE-10 §9.3: atomic pre-deduction BEFORE the model-facing call.
+      if (requestBudget) {
+        const verdict = requestBudget.claim({ purpose: `diagnose:${newTaskId}` });
+        if (!verdict.ok) {
+          return fail('budget_exhausted', verdict.reasonCode, { status: 'budget_refused', nextAction: verdict.nextAction });
+        }
+        log('budget-claim', { purpose: `diagnose:${newTaskId}`, spent: verdict.spent, requestCap: verdict.requestCap });
+      }
       diag = await runPd(arm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, shardId: args.shardId });
       // A lease_conflict against an ALREADY-succeeded task is the spurious
       // inline-consumer condition — verify from the DB BEFORE burning the
@@ -560,6 +638,14 @@ async function runSampleArm(sample, arm, rep) {
         // legitimately return no_ready_tasks (e.g. our chain's tasks are all
         // in retry_wait backoff) while foreign tasks sit ahead — that is a
         // poll-again signal, never a foreign lease.
+        // CORE-10 §9.3: atomic pre-deduction BEFORE the model-facing call.
+        if (requestBudget) {
+          const verdict = requestBudget.claim({ purpose: `run-once:${runner}` });
+          if (!verdict.ok) {
+            return fail('budget_exhausted', verdict.reasonCode, { status: 'budget_refused', nextAction: verdict.nextAction, formationOutcome: 'budget-exhausted' });
+          }
+          log('budget-claim', { purpose: `run-once:${runner}`, spent: verdict.spent, requestCap: verdict.requestCap });
+        }
         const once = await runPd(arm, ['runtime', 'internalization', 'run-once', '--runner', runner, '--only-candidates', snap.cands.join(',')], { timeoutMs: 30 * 60_000, shardId: args.shardId });
         let j = null;
         try { j = JSON.parse(once.stdout.slice(once.stdout.indexOf('{'))); } catch { /* raw */ }
@@ -587,6 +673,10 @@ async function runSampleArm(sample, arm, rep) {
 
     // 4) Collect + STRICT terminal verification.
     record.artifacts = collectArtifacts(arm, args.shardId, newTaskId);
+    // CORE-10 §4.3.3 (T06): archive THIS unit's database into the run dir
+    // before the next unit wipes the shared shard workspace — metrics and
+    // audits must read the unit's own frozen state, never the last writer's.
+    record.unitDbRel = archiveUnitDb(arm, sample.experimentPainId, rep);
     const chainDb = new Database(wsDb, { readonly: true });
     const finalRouter = chainDb.prepare('SELECT status FROM tasks WHERE task_id = ?').get(`diag_router-${newTaskId}`)?.status;
     const routerRun = record.artifacts.routerRun;

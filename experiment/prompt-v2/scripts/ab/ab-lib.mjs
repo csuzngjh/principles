@@ -748,6 +748,44 @@ export function armWorkspaceDir(arm, shardId = null) {
     : path.join(experimentRoot(), 'workspaces', arm);
 }
 
+/**
+ * CORE-10 §4.3.3 (T06): per-UNIT isolated arm workspace.
+ * `<experimentRoot>/workspaces/<runId>/<arm>-s<shardId>-u<sampleId>[-r<rep>]`.
+ *
+ * The shard-scoped layout above is shared across samples AND across runIds —
+ * two runs with the same arm+shard resolve onto one mutable database, sample
+ * order leaks into later samples, and reverse-order replays differ. Unit
+ * scoping closes all three: independent runs cannot inherit each other's
+ * mutable DBs, every sample/rep starts from its own materialized snapshot,
+ * and only the SAME unit's interrupted recovery may reuse its (validated)
+ * state.
+ *
+ * The shard-scoped path stays available for the harness's own non-sample
+ * flows (e.g. ab-dreamer-paired's upstream/clone shards already encode the
+ * unit in their shard id) and for legacy read paths.
+ */
+export function unitWorkspaceDir({ runId, arm, shardId, sampleId, rep = 0 }) {
+  currentConfig(); // fail loud when no config is installed
+  if (typeof runId !== 'string' || !/^[A-Za-z0-9._-]+$/.test(runId) || runId === '.' || runId === '..') {
+    throw new Error(`unitWorkspaceDir: rejected unsafe runId ${JSON.stringify(runId)} [nextAction: pass the run's validated run id]`);
+  }
+  if (typeof arm !== 'string' || !PATH_COMPONENT_RE.test(arm) || !Object.hasOwn(currentConfig().arms, arm)) {
+    throw new Error(`unitWorkspaceDir: rejected unsafe or unknown arm ${JSON.stringify(arm)}`);
+  }
+  for (const [name, value] of [['shardId', shardId], ['sampleId', sampleId]]) {
+    if (typeof value !== 'string' || !PATH_COMPONENT_RE.test(value)) {
+      throw new Error(`unitWorkspaceDir: rejected unsafe ${name} ${JSON.stringify(value)} — must match ${PATH_COMPONENT_RE}`);
+    }
+  }
+  if (!Number.isInteger(rep) || rep < 0 || rep > 999) {
+    throw new Error(`unitWorkspaceDir: rejected unsafe rep ${JSON.stringify(rep)}`);
+  }
+  return path.join(
+    experimentRoot(), 'workspaces', runId,
+    `${arm}-s${shardId}-u${sampleId}${rep > 0 ? `-r${rep}` : ''}`,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // File identity / provenance (PRI-1252 r4 — unchanged mechanics)
 // ---------------------------------------------------------------------------
@@ -981,10 +1019,10 @@ export function materializeWorkspaceFiles(armId, ws, { force = false } = {}) {
  * atomic-placement path. Reuse additionally requires provenance-backed
  * file identity (PRI-1252 r4).
  */
-export function materializeWorkspace(arm, { force = false, shardId = null } = {}) {
+export function materializeWorkspace(arm, { force = false, shardId = null, workspaceDir = null } = {}) {
   const worktree = armWorktree(arm);
   if (!fs.existsSync(worktree)) throw new Error(`arm worktree missing: ${worktree}`);
-  const ws = armWorkspaceDir(arm, shardId); // structural fence: safe path components
+  const ws = workspaceDir ?? armWorkspaceDir(arm, shardId); // structural fence: safe path components
   assertWorkspaceIsolation(ws, { phase: 'materialize:pre-create' });
   fs.mkdirSync(path.join(ws, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(ws, '.state'), { recursive: true });
@@ -1356,6 +1394,22 @@ export function buildIngressArgs(painEvent) {
     reasonOriginalLength: rawReason.length,
     reasonSentLength: reason.length,
     inputDigest,
+    // CORE-10 §4.3.1 (T03): a reason the CLI limit truncates is NOT a
+    // faithful parameterized input — the dropped tail may carry the key
+    // requirements/IDs/times/anchors, and two same-prefix samples collapse
+    // onto one inputDigest (proven pre-fix in the CORE-10 red record).
+    // Callers running formal studies must refuse such samples BEFORE any
+    // CLI invocation (legacy batch replays keep the historical
+    // truncate-with-facts behavior).
+    faithfulness: {
+      reasonTruncated: truncated,
+      tailNotRepresentable: truncated,
+      originalSha256: sha256(rawReason),
+      sentSha256: sha256(reason),
+      note: truncated
+        ? 'the reason tail beyond the CLI limit is dropped — same-prefix samples share this inputDigest'
+        : null,
+    },
     inputArgsSummary: {
       source: String(painEvent.source ?? 'manual'),
       score: typeof painEvent.score === 'number' ? painEvent.score : null,
