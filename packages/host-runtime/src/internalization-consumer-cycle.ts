@@ -598,6 +598,9 @@ async function executeConsumerCycle(
                 owner, runtimeKind: profile.runtimeKind, effectiveConfig: configResult.effective, timeoutMs: profile.timeoutMs,
                 outputLanguage: resolveOutputLanguage(configResult.effective.config.principles?.outputLanguage).outputLanguage,
               },
+              // The private source lane never projects a different host's tool inventory.
+              ...(artificerHostSemanticContext !== undefined && ports.hostKinds?.length === 1 && ports.hostKinds[0] === scope.consentHosts[0]
+                ? { hostSemanticContext: artificerHostSemanticContext } : {}),
               work: scope,
             });
             return true;

@@ -1099,7 +1099,10 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, PolicyRunn
     const evidenceProvider = this.policyEvidence;
     if (!evidenceProvider || !input.isCapabilityEnabled()) return 'system_waiting';
     const strictness = strictnessFromConfig(this.config.effectiveConfig);
-    const prepared = await preparePrivateSourceArtificerRequest({ ...input, policyEvidence: evidenceProvider, strictness });
+    const prepared = await preparePrivateSourceArtificerRequest({
+      ...input, policyEvidence: evidenceProvider, strictness,
+      ...(this.hostSemanticContext === undefined ? {} : { hostSemanticContext: this.hostSemanticContext }),
+    });
     if (prepared.status !== 'prepared') return 'system_waiting';
     const scribe = readVerifiedSourcePrivateScribeDesign(input);
     if (!scribe || scribe.designDigest !== prepared.designDigest || !input.isCapabilityEnabled()) return 'system_waiting';
@@ -1232,6 +1235,7 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, PolicyRunn
       sourcePainSummary: policySourcePainSummary(this.behaviorExamplePack),
       sourceCase: sourceEvidence.sourceCase,
       strictness,
+      ...(this.hostSemanticContext === undefined ? {} : { hostSemanticContext: this.hostSemanticContext }),
     })}${input.repairFeedback === null ? '' : `
 
 repairFeedback:

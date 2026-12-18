@@ -4,6 +4,7 @@
  * prompt contract: current generation uses the declarative P-5 policy prompt.
  */
 import type { FormationCandidateProjection } from './formation-context.js';
+import { isCanonicalKind } from './tool-semantic-baseline.js';
 import type { ToolSemanticMappingV1, ToolSemanticRegistry } from './tool-semantic-registry.js';
 
 /** Bounded dreamer candidate-set context forwarded as generation evidence. */
@@ -22,6 +23,15 @@ export interface ArtificerHostSemanticContext {
 const HOST_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const HOST_KIND_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const MAX_PROJECTED_HOST_TOOLS = 64;
+
+/** Send only the declared name/kind pairs, never encoding details or host context wholesale. */
+export function projectArtificerHostToolKinds(context?: ArtificerHostSemanticContext): readonly Pick<ToolSemanticMappingV1, 'rawToolName' | 'canonicalKind'>[] {
+  if (context === undefined || context.hostKinds.length === 0) return [];
+  return context.tools
+    .filter(({ rawToolName, canonicalKind }) => HOST_NAME_PATTERN.test(rawToolName) && isCanonicalKind(canonicalKind) && canonicalKind !== 'other')
+    .slice(0, MAX_PROJECTED_HOST_TOOLS)
+    .map(({ rawToolName, canonicalKind }) => ({ rawToolName, canonicalKind }));
+}
 
 /** Build a bounded, prompt-safe host semantic projection from the authoritative registry. */
 export function buildArtificerHostSemanticContext(

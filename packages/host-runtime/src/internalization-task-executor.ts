@@ -166,6 +166,7 @@ type PrivateSourceArtificerInput = Pick<SelectedInternalizationTaskBaseDeps,
   'stateManager' | 'runtimeAdapter' | 'eventEmitter' | 'artifactStore' | 'workspaceDir'> & {
   readonly evidenceScope: NonNullable<Parameters<typeof createRulePolicyGenerationEvidenceProvider>[1]>;
   readonly runnerOptions: SelectedInternalizationTaskRunnerOptions;
+  readonly hostSemanticContext?: ArtificerHostSemanticContext;
   readonly work: Parameters<ArtificerRunner['generatePrivateSourcePolicy']>[0];
 };
 
@@ -175,7 +176,10 @@ export function executePrivateSourceArtificer(input: PrivateSourceArtificerInput
   return createArtificerRunner({
     stateManager, runtimeAdapter, eventEmitter, artifactStore,
     policyEvidence: createRulePolicyGenerationEvidenceProvider(workspaceDir, input.evidenceScope),
-  }, input.runnerOptions).generatePrivateSourcePolicy(input.work);
+  }, {
+    ...input.runnerOptions,
+    ...(input.hostSemanticContext === undefined ? {} : { hostSemanticContext: input.hostSemanticContext }),
+  }).generatePrivateSourcePolicy(input.work);
 }
 
 /**

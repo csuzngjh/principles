@@ -16,6 +16,7 @@ import { assessJudgementTriggerBudget, simulatePolicyReplay, type ReplayReport, 
 import type { PolicyArtifactGenerationReport, RulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import type { PolicyEnv } from './rule-policy/policy-evaluator.js';
 import type { WorkspaceStrictnessLevel } from '../config/pd-config-types.js';
+import { projectArtificerHostToolKinds, type ArtificerHostSemanticContext } from './artificer-context.js';
 
 
 export const ArtificerPolicyGenerationOutputSchema = Type.Union([
@@ -309,8 +310,11 @@ export function buildPolicyGenerationInputPayload(input: {
   readonly sourcePainSummary: string;
   readonly sourceCase: PolicyTestCase;
   readonly strictness: WorkspaceStrictness;
+  readonly hostSemanticContext?: ArtificerHostSemanticContext;
 }): string {
+  const hostToolKinds = projectArtificerHostToolKinds(input.hostSemanticContext);
   return JSON.stringify({
+    ...(hostToolKinds.length ? { hostToolKinds } : {}),
     principle: input.principle,
     intentContract: input.intentContract ?? null,
     sourcePainSummary: input.sourcePainSummary,
@@ -466,6 +470,7 @@ export async function preparePrivateSourceArtificerRequest(input:
   Parameters<typeof readVerifiedSourcePrivateScribeDesign>[0] & {
     readonly policyEvidence: Pick<PolicyGenerationEvidenceProvider, 'prepareSource'>;
     readonly strictness: WorkspaceStrictness;
+    readonly hostSemanticContext?: ArtificerHostSemanticContext;
   }): Promise<
     | { readonly status: 'waiting'; readonly reason: 'private_scribe_unavailable' | 'source_case_unavailable' | 'private_scribe_changed' }
     | { readonly status: 'prepared'; readonly designDigest: string; readonly systemPrompt: string; readonly message: string;
@@ -493,6 +498,7 @@ export async function preparePrivateSourceArtificerRequest(input:
       sourcePainSummary: 'A source-linked behavior has been verified in the original diagnosis.',
       sourceCase: sourceEvidence.sourceCase,
       strictness: input.strictness,
+      ...(input.hostSemanticContext === undefined ? {} : { hostSemanticContext: input.hostSemanticContext }),
     }),
     usesIndependentGrade: false,
   };
