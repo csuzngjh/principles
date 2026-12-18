@@ -14,8 +14,34 @@
  *     (`createDecisionSelector`, `buildDecisionRequest`, `ADAPTIVE_SELECTION_LIMITS`)
  *     in bounded parallel batches (<=12 candidates, <=20,000 chars each,
  *     auto-bisecting oversized batches).
+ *   - A wave scores `scoringCandidates` only — the directives a score can
+ *     change the fate of (never an Always-On principle, never a directive that
+ *     cannot fit) — while `candidates` stays the cache identity. When nothing
+ *     needs a score there is no wave (`nothing_to_score`).
  *   - Every failure or partial batch result is surfaced explicitly (rc-9);
  *     diagnostics never carry raw prompt text or credentials (rc-8).
+ *
+ * Data sent to Decisions — one JSON POST per batch, to the operator-configured
+ * `model.endpoint`; the API key (value of the env var named by
+ * `model.apiKeyEnv`) travels in the `Authorization: Bearer` header only:
+ *   - `state.currentInstruction`: the prompt text of THIS turn as the host
+ *     forwarded it (`promptContent`) — whitespace-normalized, cut at 6,000
+ *     chars.
+ *   - `state.candidates[]`: one `{ ref: "c<n>", text, digest }` per scored
+ *     directive. `text` is the principle's directive text plus its
+ *     applicability (` [适用场景: …]`), whitespace-normalized, cut at 600
+ *     chars; `digest` is the artifact content sha256 (the sha256 of that text
+ *     when the artifact has none).
+ *   - `questions`: the fixed per-candidate relevance instructions and one
+ *     "insufficient context" question; `model`, and `provider: { only:
+ *     [provider], allow_fallbacks: false }` when a provider is configured.
+ * Bounds: <=12 candidates and <=20,000 chars of `{ state, questions }` per
+ * request; a larger batch is bisected and an instruction that overflows alone
+ * is refused (`INPUT_REFUSED`). Never sent: the workspace path, session / turn
+ * ids, principle ids and titles, activation metadata, prior conversation
+ * messages and `principleContext` (the production session-selection caller
+ * passes neither). Nothing is sent at all unless a caller opts in through
+ * `sessionSelection` — no host adapter enables it.
  */
 import type { ActivatedPrinciple } from '@principles/core/runtime';
 import {
@@ -679,13 +705,25 @@ export class SessionPrincipleSelectionCoordinator {
     readonly currentInstruction: string;
     readonly priorMessages?: readonly { readonly text: string; readonly source: string; readonly index: number }[];
     readonly principleContext?: string;
+    /** The whole active corpus. It is the cache identity (fingerprint, backoff scope) whether or not it is scored. */
     readonly candidates: readonly ActivatedPrinciple[];
+    /**
+     * The candidates a score can change the fate of. Defaults to `candidates`. Only these are
+     * SENT to Decisions; `candidates` still keys the cache.
+     */
+    readonly scoringCandidates?: readonly ActivatedPrinciple[];
     readonly model: AdaptiveSelectionModel;
     readonly fetchImpl?: typeof fetch;
     readonly requestTimeoutMs?: number;
   }): { readonly scheduled: boolean; readonly reason: string } {
     const key = SessionPrincipleSelectionCoordinator.makeSessionKey(input.workspaceDir, input.sessionId);
     const corpusFingerprint = computePrincipleCorpusFingerprint(input.candidates);
+    // Nothing a score could change → no wave: never a request, never an empty "ok" cache entry,
+    // and never a reason to cancel a wave that IS scoring something for this session.
+    const scoringCandidates = input.scoringCandidates ?? input.candidates;
+    if (scoringCandidates.length === 0) {
+      return { scheduled: false, reason: 'nothing_to_score' };
+    }
     const existing = this.cache.get(key);
     const decision = shouldRefreshSessionSelection({
       currentInstruction: input.currentInstruction,
@@ -737,7 +775,7 @@ export class SessionPrincipleSelectionCoordinator {
     const outerDeadlineAt = startedAt + this.backgroundWaveTimeoutMs;
 
     const promise = scoreCandidatesInBatches({
-      candidates: input.candidates,
+      candidates: scoringCandidates,
       currentInstruction: input.currentInstruction,
       priorMessages: input.priorMessages,
       principleContext: input.principleContext,

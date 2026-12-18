@@ -730,12 +730,28 @@ export async function buildActivePrinciplePromptContext(input: {
     let refreshReason = 'under_budget_passthrough';
     if (tieredPlan.mode !== 'under_budget_passthrough') {
       if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
+        // Only what a score can change leaves the machine. An Always-On principle is packed by
+        // tier and never reads a score; an oversized / unmeasured directive can never be
+        // included. Every other directive of a non-passthrough plan IS score-dependent — it is
+        // ranked against the budget, held to the relevance threshold, and withheld as
+        // `unscored_while_scored_active` while any sibling has a score — so the set cannot be
+        // narrowed further. `candidates` stays the whole corpus: it is the cache identity.
+        const alwaysOnIds = ss.alwaysOnPrincipleIds;
+        const neverScored = new Set(
+          tieredPlan.withheld
+            .filter((entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable')
+            .map((entry) => entry.activationId),
+        );
+        const scoringCandidates = principles.filter((principle) =>
+          (alwaysOnIds === undefined || !alwaysOnIds.has(principle.principleId))
+          && !neverScored.has(principle.activationId));
         const scheduled = ss.coordinator.scheduleBackgroundRefresh({
           workspaceDir: input.workspaceDir,
           sessionId: ss.sessionId,
           turnId: ss.turnId ?? 'turn-unknown',
           currentInstruction: ss.currentInstruction,
           candidates: principles,
+          scoringCandidates,
           model: ss.model,
           ...(ss.fetchImpl !== undefined ? { fetchImpl: ss.fetchImpl } : {}),
         });

@@ -704,6 +704,77 @@ describe('PR #3108 review fix 6 — a partial cache is retried after partialRetr
   });
 });
 
+describe('PR #3108 review fix 7 — a wave scores only the candidates that need a score', () => {
+  it('sends `scoringCandidates` only, while the cache stays keyed by the whole corpus', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const corpus = makePrinciples(6);
+    const { fetchImpl, calls } = makeMockDecisionsFetch(() => 0.9);
+    expect(coordinator.scheduleBackgroundRefresh({
+      workspaceDir: REVIEW_WS,
+      sessionId: REVIEW_SESSION,
+      turnId: 'turn',
+      currentInstruction: TOPIC_A,
+      candidates: corpus,
+      scoringCandidates: corpus.slice(0, 3),
+      model: TEST_MODEL,
+      fetchImpl,
+    })).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+
+    expect(calls).toHaveLength(1);
+    const sent = (calls[0]!.state as { candidates: { ref: string }[] }).candidates;
+    expect(sent.map((candidate) => candidate.ref)).toEqual(['c1', 'c2', 'c3']);
+
+    // The cache is keyed by the WHOLE corpus — that is the fingerprint the production lookup
+    // passes — and holds exactly the scores that were asked for.
+    const lookup = coordinator.getCachedScoresForTurn({
+      workspaceDir: REVIEW_WS,
+      sessionId: REVIEW_SESSION,
+      corpusFingerprint: computePrincipleCorpusFingerprint(corpus),
+    });
+    // Unconditional on purpose: a missed hit yields `false`, which fails the equality.
+    expect(lookup.hit && [...lookup.scores.keys()]).toEqual(['act-1', 'act-2', 'act-3']);
+  });
+
+  it('declines with `nothing_to_score`, leaves a running wave alone and writes no cache entry', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    let release: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const slowFetch: typeof fetch = vi.fn(async () => {
+      await pending;
+      return new Response('upstream error', { status: 500 });
+    });
+    const scheduleWithScoring = (scoringCandidates: readonly ActivatedPrinciple[]) =>
+      coordinator.scheduleBackgroundRefresh({
+        workspaceDir: REVIEW_WS,
+        sessionId: REVIEW_SESSION,
+        turnId: 'turn',
+        currentInstruction: TOPIC_A,
+        candidates: REVIEW_PRINCIPLES,
+        scoringCandidates,
+        model: TEST_MODEL,
+        fetchImpl: slowFetch,
+      });
+    expect(scheduleWithScoring(REVIEW_PRINCIPLES)).toEqual({ scheduled: true, reason: 'cold_start' });
+
+    // A turn with nothing to score must not cancel the wave already running for this session +
+    // corpus: it aborted nothing, so the wave ran to its real (failed) outcome.
+    expect(scheduleWithScoring([])).toEqual({ scheduled: false, reason: 'nothing_to_score' });
+    expect(slowFetch).toHaveBeenCalledTimes(1);
+    release();
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(scheduleWithScoring(REVIEW_PRINCIPLES)).toEqual({ scheduled: false, reason: 'failure_backoff' });
+
+    // Nothing was written to the cache — an empty "ok" entry would freeze the session.
+    expect(scheduleWithScoring([])).toEqual({ scheduled: false, reason: 'nothing_to_score' });
+    expect(coordinator.getCachedScoresForTurn({
+      workspaceDir: REVIEW_WS,
+      sessionId: REVIEW_SESSION,
+      corpusFingerprint: computePrincipleCorpusFingerprint(REVIEW_PRINCIPLES),
+    })).toEqual({ hit: false, reason: 'cold_start' });
+  });
+});
+
 describe('CodeRabbit review findings on #3107 — regressions for the fixes landed on this lineage', () => {
   it('session keys cannot collide across the workspace/session boundary', () => {
     expect(SessionPrincipleSelectionCoordinator.makeSessionKey('/work::archive', 's1'))

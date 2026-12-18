@@ -470,6 +470,95 @@ describe('PR #3108 review fixes 1 + 2 — receipt and rotation fields describe t
   });
 });
 
+describe('PR #3108 review fix 7 — a refresh wave scores only what a score can change', () => {
+  /** Decisions mock that records the candidate texts of every request and scores 0.9 for all. */
+  function recordingDecisionsFetch(): { fetchImpl: typeof fetch; candidateTexts: string[][] } {
+    const candidateTexts: string[][] = [];
+    const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+      const request = JSON.parse(String(init?.body ?? '{}')) as { state: string };
+      const parsedState = JSON.parse(request.state) as { candidates: { ref: string; text: string }[] };
+      candidateTexts.push(parsedState.candidates.map((candidate) => candidate.text));
+      const answers: Record<string, { type: 'noul'; noul: number }> = {
+        [ADAPTIVE_DECISION_INSUFFICIENT_QUESTION]: { type: 'noul', noul: 0.05 },
+      };
+      for (const candidate of parsedState.candidates) {
+        answers[candidateQuestionId(candidate.ref)] = { type: 'noul', noul: 0.9 };
+      }
+      return new Response(
+        JSON.stringify({ model: TEST_MODEL.model, provider: TEST_MODEL.provider, answers }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    return { fetchImpl, candidateTexts };
+  }
+
+  it('never sends an Always-On principle or a directive that cannot fit, and still serves the whole corpus from the cache', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivationSet(workspaceDir, [
+      { statement: 'ALWAYS_ON_DIRECTIVE: restate the task goal and its boundaries before any workspace mutation.' },
+      { statement: `OVERSIZED_DIRECTIVE ${'x'.repeat(2500)}` },
+      ...Array.from({ length: 7 }, (_, i) => ({
+        statement: `SITUATIONAL_DIRECTIVE_${i + 1}: verify invariant ${i + 1} of the release pipeline before changing it.`,
+      })),
+    ]);
+    const alwaysOnPid = pids[0]!;
+    const oversizedPid = pids[1]!;
+    const { fetchImpl, candidateTexts } = recordingDecisionsFetch();
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'codex',
+      sessionSelection: {
+        coordinator, model: TEST_MODEL, alwaysOnPrincipleIds: new Set([alwaysOnPid]), fetchImpl,
+      },
+      beforePromptBuild: captureInto(observed),
+    });
+
+    // Turn 1: the 8 fit-eligible directives overflow the 2000-char budget, so a wave is due.
+    await runtime.dispatch(promptEvent(workspaceDir, 'sess-scoring', '请检查发布流水线的变更影响并补齐验证'));
+    expect(observed[0]!.tieredSelection).toMatchObject({ mode: 'fallback_scan', refreshScheduled: true });
+    await coordinator.flush(workspaceDir, 'sess-scoring');
+
+    // Only the 7 situational directives leave the machine — in ONE request.
+    expect(candidateTexts).toHaveLength(1);
+    expect(candidateTexts[0]).toHaveLength(7);
+    for (const text of candidateTexts[0]!) expect(text).toContain('SITUATIONAL_DIRECTIVE_');
+    expect(candidateTexts.flat().join('\n')).not.toContain('ALWAYS_ON_DIRECTIVE');
+    expect(candidateTexts.flat().join('\n')).not.toContain('OVERSIZED_DIRECTIVE');
+
+    // Turn 2: the cache was keyed by the WHOLE corpus, so this lookup hits. The Always-On
+    // principle is packed by tier without a score; the oversized one stays withheld.
+    await runtime.dispatch(promptEvent(workspaceDir, 'sess-scoring', '继续'));
+    expect(observed[1]!.tieredSelection).toMatchObject({ mode: 'scored_tiered', cacheLookup: 'hit_ok' });
+    expect(observed[1]!.principleIds[0]).toBe(alwaysOnPid);
+    expect(observed[1]!.principleIds.length).toBeGreaterThan(1);
+    expect(observed[1]!.principleIds).not.toContain(oversizedPid);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('schedules no wave — and says why — when no directive needs a score', async () => {
+    const workspaceDir = makeTempWorkspace();
+    // Eight Always-On directives overflow the budget, so the plan is NOT a passthrough…
+    const pids = await seedActivations(workspaceDir, 8);
+    const fetchImpl = vi.fn(async () => new Response('upstream error', { status: 500 }));
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'codex',
+      sessionSelection: { coordinator, model: TEST_MODEL, alwaysOnPrincipleIds: new Set(pids), fetchImpl },
+      beforePromptBuild: captureInto(observed),
+    });
+
+    await runtime.dispatch(promptEvent(workspaceDir, 'sess-always-on', '请检查发布流水线的变更影响并补齐验证'));
+    // …but a score decides nothing in it: no request leaves the machine, and the receipt says so.
+    expect(observed[0]!.truncated).toBe(true);
+    expect(observed[0]!.tieredSelection).toMatchObject({
+      mode: 'fallback_scan', refreshScheduled: false, refreshReason: 'nothing_to_score',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
 describe('PR #3108 review fix 8 — without the sessionSelection opt-in every injected byte is unchanged', () => {
   /**
    * sha256(additionalContext) + '|' + activationIds, recorded by executing this very test on the

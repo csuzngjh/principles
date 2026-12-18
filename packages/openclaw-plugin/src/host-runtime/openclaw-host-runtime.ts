@@ -61,9 +61,7 @@ export interface OpenClawHostRuntimeOptions {
   onBeforeToolResult?(event: PluginHookBeforeToolCallEvent, context: PluginHookToolContext, result: HostEventResult): PluginHookBeforeToolCallResult | void;
   painEnrichmentProvider?(event: PluginHookAfterToolCallEvent, context: PluginHookToolContext): ProductionPainEnrichment | Promise<ProductionPainEnrichment>;
   /** Phase 3: optional opt-in session-level async Decisions tiered selection. */
-  sessionSelection?: Parameters<typeof createProductionHostRuntime>[0] extends infer O
-    ? O extends { sessionSelection?: infer S } ? S : never
-    : never;
+  sessionSelection?: NonNullable<Parameters<typeof createProductionHostRuntime>[0]>['sessionSelection'];
 }
 
 export interface OpenClawHostRuntime {
