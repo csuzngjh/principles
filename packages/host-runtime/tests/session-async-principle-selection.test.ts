@@ -900,4 +900,34 @@ describe('CodeRabbit review findings on #3107 — regressions for the fixes land
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(diagnostics).toEqual([expect.objectContaining({ outcomeReason: 'aborted_by_shutdown' })]);
   });
+
+  it("hands the wave's structured failure codes to the diagnostic subscriber", async () => {
+    const diagnostics: SessionSelectionDiagnostic[] = [];
+    const coordinator = new SessionPrincipleSelectionCoordinator({
+      maxConcurrency: 1,
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    });
+    // 26 candidates → 3 batches; batch 1 answers HTTP 500, so the wave ends `partial`.
+    const { fetchImpl } = makeMockDecisionsFetch(() => 0.8, { httpErrorOnBatch: 1 });
+    coordinator.scheduleBackgroundRefresh({
+      workspaceDir: REVIEW_WS,
+      sessionId: REVIEW_SESSION,
+      turnId: 'turn',
+      currentInstruction: TOPIC_A,
+      candidates: makePrinciples(26),
+      model: TEST_MODEL,
+      fetchImpl,
+    });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+
+    // A subscriber can tell a transport failure from a payload refusal without parsing prose.
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatchObject({
+      outcomeStatus: 'partial',
+      batchesTotal: 3,
+      batchesSucceeded: 2,
+      batchesFailed: 1,
+      failureCodes: ['TRANSPORT_HTTP_ERROR'],
+    });
+  });
 });
