@@ -30,7 +30,7 @@
  * model call, not per row.
  */
 
-import { readConversationIngestionConsent } from './conversation-ingestion/consent.js';
+import { readConversationIngestionConsent, withCurrentConversationConsentGeneration } from './conversation-ingestion/consent.js';
 import type {
   SourceAuthorizationState,
   SourceMaterialAuthorizationPort,
@@ -77,6 +77,7 @@ export function readSourceMaterialAuthorization(input: ReadSourceMaterialAuthori
  */
 export function createConsentLedgerSourceMaterialAuthorization(workspaceDir: string): SourceMaterialAuthorizationPort {
   return {
+    withCurrentDraftConsent: (hosts, use) => withCurrentConversationConsentGeneration(workspaceDir, hosts, use),
     isHostSourceMaterialAuthorized(hostKind: SourceMaterialHostKind): SourceAuthorizationState {
       const result = readSourceMaterialAuthorization({ workspaceDir, hostKind });
       if (result.status === 'authorized') return { authorized: true };

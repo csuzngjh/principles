@@ -54,6 +54,8 @@ export interface ShadowOwnerBinding {
 /** Atomic commit input for the shadow-activation-with-owner-decision seam. */
 export interface ShadowActivationOwnerDecisionCommit extends ShadowOwnerBinding {
   record: ActivationStatusRecord;
+  /** For a machine-source shadow, bind the existing actual approved row in the write transaction. */
+  sourceApprovalId?: string;
 }
 /**
  * Rollout activation decision from the rollout reviewer.
@@ -311,6 +313,8 @@ export interface ApprovalListResult {
 
 export interface ApprovalEnqueueInput {
   artifactId: string;
+  /** For a verified machine source: compare inside the SQLite enqueue transaction. */
+  expectedArtifactDigest?: string;
   channel: InternalizationChannel;
   riskLevel: ActivationRiskLevel;
   confidence?: number;

@@ -25,6 +25,8 @@ export interface ForwardObservationAuthorizationInspection {
   hostKinds?: string[];
   effectiveAt?: string;
   expiresAt?: string;
+  /** Non-secret identity of this exact installed authorization generation. */
+  generationDigest?: string;
 }
 
 function canonicalFilesystemPath(value: string): string {
@@ -203,7 +205,14 @@ function inspectParsedAuthorization(parsed: Record<string, unknown>, workspaceDi
   };
 }
 
-function readAuthorizationFile(workspaceDir: string): { status: 'absent' } | { status: 'invalid'; reason: string } | { status: 'present'; parsed: Record<string, unknown> } {
+function fileGenerationTag(file: string): string {
+  const stat = fs.statSync(file, { bigint: true });
+  return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join(':');
+}
+
+function readAuthorizationFile(workspaceDir: string): { status: 'absent' } | { status: 'invalid'; reason: string } | {
+  status: 'present'; parsed: Record<string, unknown>; generationDigest: string;
+} {
   const stateDir = path.join(workspaceDir, '.state');
   const file = path.join(stateDir, 'forward-observation-authorization.json');
   try {
@@ -217,9 +226,13 @@ function readAuthorizationFile(workspaceDir: string): { status: 'absent' } | { s
     } catch (error) {
       if ((error as { code?: unknown }).code !== 'ENOENT') return { status: 'invalid', reason: 'trajectory_db_stat_failed' };
     }
-    const parsedRow: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const before = fileGenerationTag(file);
+    const authorizationBytes = fs.readFileSync(file, 'utf8');
+    if (before !== fileGenerationTag(file)) return { status: 'invalid', reason: 'authorization_changed_during_read' };
+    const parsedRow: unknown = JSON.parse(authorizationBytes);
     if (!isRecordRow(parsedRow)) return { status: 'invalid', reason: 'authorization_not_object' };
-    return { status: 'present', parsed: parsedRow };
+    const generationDigest = createHash('sha256').update(before).update('\0').update(authorizationBytes).digest('hex');
+    return { status: 'present', parsed: parsedRow, generationDigest };
   } catch {
     return { status: 'invalid', reason: 'authorization_unreadable_or_malformed' };
   }
@@ -229,7 +242,8 @@ export function inspectForwardObservationAuthorization(workspaceDir: string, hos
   const loaded = readAuthorizationFile(workspaceDir);
   if (loaded.status === 'absent') return { ok: false, mode: 'absent', reason: 'authorization_file_absent' };
   if (loaded.status === 'invalid') return invalid(loaded.reason);
-  return inspectParsedAuthorization(loaded.parsed, workspaceDir, hostKind);
+  const inspected = inspectParsedAuthorization(loaded.parsed, workspaceDir, hostKind);
+  return inspected.ok ? { ...inspected, generationDigest: loaded.generationDigest } : inspected;
 }
 
 function readValidForwardObservationAuthorization(workspaceDir: string, hostKind?: string): Record<string, unknown> | null {

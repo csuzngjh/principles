@@ -20,7 +20,11 @@ import { parseDecisionRelatedIntentFields } from '../store/intent/sqlite-intent-
 import {
   candidateIdFromDreamerSeed,
   candidateIdFromDreamerTaskId,
+  hasMachineSourceIdentityReceipt,
+  hasRecordedMachineSourceRuleReceipt,
   readDreamerArtifactIdFromParts,
+  resolveLedgerActivationId,
+  type LedgerIdentityLookupDeps,
 } from './ledger-identity.js';
 import {
   hasStrategicContractClaim,
@@ -339,41 +343,64 @@ function makeApprovalId(artifactId: string, channel: InternalizationChannel): st
 }
 
 export class SqliteApprovalQueueStore implements ApprovalQueueStore {
-  constructor(private readonly connection: SqliteConnection) {}
+  constructor(
+    private readonly connection: SqliteConnection,
+    private readonly ledgerIdentity?: LedgerIdentityLookupDeps,
+  ) {}
 
   async enqueue(input: ApprovalEnqueueInput, now: string): Promise<ApprovalRecord> {
+    return this.enqueueSync(input, now);
+  }
+
+  /** One implementation shared with the transaction holding exact machine evidence. */
+  enqueueSync(input: ApprovalEnqueueInput, now: string): ApprovalRecord {
     const db = this.connection.getDb();
-    // P1-3: Application-layer FK check (DB-layer FK deferred to post-MVP table rebuild).
-    // Fail loud if artifact_id references non-existent pi_artifact (ERR-009/ERR-010/ERR-002).
-    const artifactExists = db.prepare('SELECT 1 FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
-    if (!artifactExists) {
-      throw new Error(
-        `approvals.artifact_id references non-existent pi_artifact: ${input.artifactId}`,
+    const write = (): ApprovalRecord => {
+      // P1-3: Application-layer FK check (DB-layer FK deferred to post-MVP table rebuild).
+      // Fail loud if artifact_id references non-existent pi_artifact (ERR-009/ERR-010/ERR-002).
+      const artifactExists = db.prepare('SELECT 1 FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
+      if (!artifactExists) {
+        throw new Error(
+          `approvals.artifact_id references non-existent pi_artifact: ${input.artifactId}`,
+        );
+      }
+      if (input.expectedArtifactDigest !== undefined) {
+        const row: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
+        if (!isPiArtifactRow(row) || computeArtifactDigest(mapPiArtifactRow(row)) !== input.expectedArtifactDigest) {
+          throw new Error('source_rule_approval_snapshot_changed');
+        }
+      }
+      const approvalId = makeApprovalId(input.artifactId, input.channel);
+      db.prepare(
+        'INSERT OR IGNORE INTO approvals' +
+          ' (approval_id, artifact_id, channel, risk_level, status, confidence, requested_at,' +
+          ' summary, trigger_reason, confidence_explanation, effect_description, rejection_effect)' +
+          ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        approvalId,
+        input.artifactId,
+        input.channel,
+        input.riskLevel,
+        'pending',
+        input.confidence ?? null,
+        now,
+        input.summary ?? null,
+        input.triggerReason ?? null,
+        input.confidenceExplanation ?? null,
+        input.effectDescription ?? null,
+        input.rejectionEffect ?? null,
       );
-    }
-    const approvalId = makeApprovalId(input.artifactId, input.channel);
-    db.prepare(
-      'INSERT OR IGNORE INTO approvals' +
-        ' (approval_id, artifact_id, channel, risk_level, status, confidence, requested_at,' +
-        ' summary, trigger_reason, confidence_explanation, effect_description, rejection_effect)' +
-        ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(
-      approvalId,
-      input.artifactId,
-      input.channel,
-      input.riskLevel,
-      'pending',
-      input.confidence ?? null,
-      now,
-      input.summary ?? null,
-      input.triggerReason ?? null,
-      input.confidenceExplanation ?? null,
-      input.effectDescription ?? null,
-      input.rejectionEffect ?? null,
-    );
-    const row = db.prepare('SELECT * FROM approvals WHERE approval_id = ?').get(approvalId) as ApprovalRow | undefined;
-    if (!row) throw new Error('ApprovalQueue enqueue failed: no row found for ' + approvalId);
-    return rowToRecord(row);
+      const row: unknown = db.prepare('SELECT * FROM approvals WHERE approval_id = ?').get(approvalId);
+      if (row === undefined) throw new Error('ApprovalQueue enqueue failed: no row found for ' + approvalId);
+      const record = mapRowToRecord(row);
+      if (!record || record.approvalId !== approvalId || record.artifactId !== input.artifactId || record.channel !== input.channel
+        || !isApprovalStatsKey(record.status)
+        || !['low', 'medium', 'high', 'critical'].includes(record.riskLevel)) {
+        throw new Error('ApprovalQueue enqueue failed: invalid row for ' + approvalId);
+      }
+      return record;
+    };
+    return input.expectedArtifactDigest === undefined ? write() : db.transaction(write).immediate();
   }
 
   async getById(approvalId: string): Promise<ApprovalRecord | null> {
@@ -425,21 +452,41 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
   // eslint-disable-next-line @typescript-eslint/max-params -- preserve the existing positional CLI contract with an additive optional review guard
   async approve(approvalId: string, decidedBy: string, note?: string, expectedReview?: ApprovalReviewGuard): Promise<ApprovalDecisionResult> {
     const db = this.connection.getDb();
+    const previewRow: unknown = db.prepare(
+      "SELECT pi.* FROM approvals a JOIN pi_artifacts pi ON pi.artifact_id = a.artifact_id WHERE a.approval_id = ? AND a.status = 'pending'",
+    ).get(approvalId);
+    const preview = isPiArtifactRow(previewRow) ? mapPiArtifactRow(previewRow) : null;
+    let verifiedSourceArtifactDigest: string | undefined;
+    const authority = this.ledgerIdentity?.machineSourceDecisionAuthority;
+    if (preview !== null && (hasMachineSourceIdentityReceipt(preview.contentJson)
+      || hasRecordedMachineSourceRuleReceipt(this.connection,preview.artifactId))) {
+      // Never take this authority from the request or from the stored claim.
+      // The asynchronous lineage check is preliminary; approval later repeats
+      // the machine proof while holding the permission/lineage/write boundary.
+      const waiting = {
+        ok: false as const, error: 'stale_review' as const,
+        reason: 'The system could not recheck the current evidence for this rule.',
+        nextAction: 'The approval stays pending. Review it again when the system has verified the evidence.',
+      };
+      if (!this.ledgerIdentity || !authority) return waiting;
+      try {
+        const current = await resolveLedgerActivationId(preview, this.ledgerIdentity);
+        if (current.status !== 'resolved') return waiting;
+      } catch { return waiting; }
+      verifiedSourceArtifactDigest = computeArtifactDigest(preview);
+    }
     const now = new Date().toISOString();
     // The snapshot read, digest calculation, and decision update share one write
     // transaction so no intervening artifact edit can inherit the Owner approval.
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    const commit = db.transaction((): ApprovalDecisionResult => {
       const current: unknown = db.prepare('SELECT status FROM approvals WHERE approval_id = ?').get(approvalId);
       if (current === undefined) {
-        db.exec('COMMIT');
         return { ok: false, error: 'not_found' };
       }
       if (!isRecord(current) || typeof current.status !== 'string' || !isApprovalStatsKey(current.status)) {
         throw new Error(`ApprovalQueue approve failed: malformed decision status for ${approvalId}`);
       }
       if (current.status !== 'pending') {
-        db.exec('COMMIT');
         return { ok: false, error: 'already_decided', status: current.status };
       }
 
@@ -447,31 +494,36 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
       if (!approvalRow) throw new Error(`ApprovalQueue approve failed: malformed row for ${approvalId}`);
       const artifactRow: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(approvalRow.artifactId);
       if (!isPiArtifactRow(artifactRow)) {
-        if (expectedReview) { db.exec('COMMIT'); return staleApprovalReview(); }
+        if (expectedReview) return staleApprovalReview();
         throw new Error(`ApprovalQueue approve failed: current PI artifact snapshot is missing or malformed for ${approvalRow.artifactId}`);
       }
-      if (expectedReview && !matchesApprovalReview(approvalRow, mapPiArtifactRow(artifactRow), expectedReview)) { db.exec('COMMIT'); return staleApprovalReview(); }
+      if (expectedReview && !matchesApprovalReview(approvalRow, mapPiArtifactRow(artifactRow), expectedReview)) return staleApprovalReview();
       const artifactSnapshot = mapPiArtifactRow(artifactRow);
       const artifactDigest = computeArtifactDigest(artifactSnapshot);
+      if ((verifiedSourceArtifactDigest !== undefined || hasMachineSourceIdentityReceipt(artifactSnapshot.contentJson)
+        || hasRecordedMachineSourceRuleReceipt(this.connection,artifactSnapshot.artifactId))
+        && verifiedSourceArtifactDigest !== artifactDigest) {
+        return staleApprovalReview();
+      }
       // SIA v1.2 (SPEC §10.3 / §10.5, TECH §8.5): the strategic-conflict gate
       // runs INSIDE the same transaction that computes the digest and writes the
       // decision, so there is no check-then-write window. The candidate ids and
       // resolution records are read from the database — never from the request.
       const strategicGate = readStrategicConflictGate({ db, artifactId: approvalRow.artifactId, contentJson: artifactSnapshot.contentJson, artifactDigest });
       if (!strategicGate.ok) {
-        db.exec('COMMIT');
         return { ok: false, error: strategicGate.code, reason: strategicGate.reason, nextAction: strategicGate.nextAction };
       }
       const record = mapRowToRecord(db.prepare(
         "UPDATE approvals SET status = 'approved', decided_at = ?, decided_by = ?, decision_note = ?, artifact_digest = ? WHERE approval_id = ? AND status = 'pending' RETURNING *"
       ).get(now, decidedBy, note ?? null, artifactDigest, approvalId));
       if (!record) throw new Error(`ApprovalQueue approve failed: pending decision disappeared for ${approvalId}`);
-      db.exec('COMMIT');
       return { ok: true, record };
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch { /* best effort */ }
-      throw error;
+    });
+    if (verifiedSourceArtifactDigest !== undefined && preview && authority) {
+      try { return authority.withVerifiedArtifact(preview, () => commit.immediate()) ?? staleApprovalReview(); }
+      catch { return staleApprovalReview(); }
     }
+    return commit.immediate();
   }
 
   // eslint-disable-next-line @typescript-eslint/max-params -- preserve the existing positional CLI contract with an additive optional review guard
@@ -498,24 +550,27 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
 
   async resetToPending(approvalId: string): Promise<{ ok: true } | { ok: false; error: 'not_found' | 'not_approved' }> {
     const db = this.connection.getDb();
-    const existing = db.prepare('SELECT status FROM approvals WHERE approval_id = ?').get(approvalId) as { status: string } | undefined;
-    if (!existing) return { ok: false, error: 'not_found' };
-    if (existing.status !== 'approved') return { ok: false, error: 'not_approved' };
-    // SPEC-003 I8 / F6: atomic write-boundary guard — refuse rolling back an approval
-    // once an active activation already exists for its (artifact_id, channel).
-    const res = db.prepare(`
-      UPDATE approvals
-      SET status = 'pending', decided_at = NULL, decided_by = NULL, decision_note = NULL, artifact_digest = NULL
-      WHERE approval_id = ? AND status = 'approved'
-        AND NOT EXISTS (
-          SELECT 1 FROM activations
-          WHERE artifact_id = approvals.artifact_id
-            AND channel = approvals.channel
-            AND deactivated_at IS NULL
-        )
-    `).run(approvalId);
-    if (res.changes !== 1) return { ok: false, error: 'not_approved' };
-    return { ok: true };
+    return db.transaction(() => {
+      const existing = db.prepare('SELECT status,artifact_id FROM approvals WHERE approval_id = ?').get(approvalId) as { status: string; artifact_id: string } | undefined;
+      if (!existing) return { ok: false, error: 'not_found' } as const;
+      if (existing.status !== 'approved' || hasRecordedMachineSourceRuleReceipt(this.connection, existing.artifact_id)) {
+        return { ok: false, error: 'not_approved' } as const;
+      }
+      // SPEC-003 I8/F6: never reset an approval with an active activation for
+      // the same artifact and channel; machine decisions above stay immutable.
+      const result = db.prepare(`
+        UPDATE approvals
+        SET status = 'pending', decided_at = NULL, decided_by = NULL, decision_note = NULL, artifact_digest = NULL
+        WHERE approval_id = ? AND status = 'approved'
+          AND NOT EXISTS (
+            SELECT 1 FROM activations
+            WHERE artifact_id = approvals.artifact_id
+              AND channel = approvals.channel
+              AND deactivated_at IS NULL
+          )
+      `).run(approvalId);
+      return result.changes === 1 ? { ok: true } as const : { ok: false, error: 'not_approved' } as const;
+    }).immediate();
   }
 
   async edit(input: ApprovalEditInput): Promise<ApprovalDecisionResult> {

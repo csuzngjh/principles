@@ -53,6 +53,19 @@ describe('SqliteApprovalQueueStore', () => {
     expect(record.confidence).toBe(0.8);
   });
 
+  it('does not return a malformed stored risk as a valid re-enqueue', () => {
+    const input = { artifactId: 'art-1', channel: 'code_tool_hook', riskLevel: 'high' } as const;
+    const original = store.enqueueSync(input, '2026-05-18T00:00:00Z');
+    const db = connection.getDb();
+    // SQLite permits a BLOB even in a TEXT column. An existing damaged row
+    // must not be cast to an ApprovalRecord or silently overwritten.
+    const damagedRisk = Buffer.from('corrupt-risk');
+    db.prepare('UPDATE approvals SET risk_level = ? WHERE approval_id = ?').run(damagedRisk, original.approvalId);
+    expect(() => store.enqueueSync(input, '2026-05-19T00:00:00Z')).toThrow('ApprovalQueue enqueue failed: invalid row');
+    expect(db.prepare('SELECT risk_level, status FROM approvals WHERE approval_id = ?').get(original.approvalId))
+      .toEqual({ risk_level: damagedRisk, status: 'pending' });
+  });
+
   it('getById returns the record', async () => {
     const created = await store.enqueue({
       artifactId: 'art-1',

@@ -134,6 +134,11 @@ export class SqliteFencedTaskLifecycle {
     return this.markTerminalSync(input, 'needs_human_review');
   }
 
+  /** For private-draft receipt plus task/run settlement in one transaction. */
+  markNeedsHumanReviewSync(input: FencedTerminalWriteInput): TaskRecord {
+    return this.markTerminalSync(input, 'needs_human_review');
+  }
+
   /**
    * Apply a diagnostic-JSON mutation under the fence.
    *

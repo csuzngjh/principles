@@ -481,6 +481,12 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
       return rejectConflict('conflicting_same_key_post', 'multiple tool_calls rows occupy the same exact native key; the affected opportunity is quarantined rather than exact-linked');
     }
   }
+  // An exact re-delivery is evidence of the same completed call, not a
+  // second chronology. Only reach this no-op after checking raw and sibling
+  // evidence above; contradictions still quarantine the exact link.
+  if(row.correlation_status==='linked_exact'&&row.tool_call_rowid===input.toolCallRowid){
+    return {status:'linked',opportunityId:row.opportunity_id};
+  }
   const result = db.prepare(`UPDATE observation_opportunities SET
     execution_state = 'executed', execution_result = ?, tool_call_rowid = ?, execution_evidence_at = ?,
     correlation_status = 'linked_exact', updated_at = ?

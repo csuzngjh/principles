@@ -1,7 +1,9 @@
 import type { SqliteConnection } from '../store/sqlite-connection.js';
 import { validatePolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
 import { validateRulePolicyArtifactContent } from '../internalization/rule-policy/policy-artifact.js';
-import { verifyPiArtifactRowDigest } from './promotion-evidence-snapshot.js';
+import { isPiArtifactRow, mapPiArtifactRow } from '../store/artifact/sqlite-pi-artifact-store.js';
+import { hasMachineSourceIdentityReceipt, hasRecordedMachineSourceRuleReceipt, type MachineSourceRuleDecisionAuthority } from './ledger-identity.js';
+import { computeArtifactDigest, verifyPiArtifactRowDigest } from './promotion-evidence-snapshot.js';
 import type { ActivationControlState, ActivationDecisionKind, ActivationDecisionRecord, GlobalRuleCodePause } from './activation-control-types.js';
 import type { PromotionCommitInput } from './rulecode-owner-decision-service.js';
 import { createHash } from 'node:crypto';
@@ -153,7 +155,8 @@ function mapDecision(row: unknown): ActivationDecisionRecord {
 }
 
 export class SqliteActivationSafetyStore {
-  constructor(private readonly connection: SqliteConnection) {}
+  constructor(private readonly connection: SqliteConnection,
+    private readonly machineSourceDecisionAuthority?:MachineSourceRuleDecisionAuthority) {}
 
   async getControlState(activationId: string): Promise<ActivationControlState | null> {
     const row: unknown = this.connection.getDb().prepare(`
@@ -402,11 +405,26 @@ export class SqliteActivationSafetyStore {
       || decision.principal.kind !== 'configured_owner' || !isConsoleOwnerAuthentication(decision.authentication)) {
       throw new Error('recoverToShadow requires authenticated configured_owner recovery decision');
     }
-    const db = this.connection.getDb(); db.exec('BEGIN IMMEDIATE');
-    try {
-      const source: unknown = db.prepare(`SELECT artifact_id, target_ref FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL`).get(decision.subject.activationId, decision.subject.artifactId);
-      if (!isRecord(source) || requiredString(source, 'artifact_id') !== decision.subject.artifactId) throw new Error(`Recovery requires one isolated live activation: ${decision.subject.activationId}`);
-      const control: unknown = db.prepare(`SELECT enforcement, version FROM activation_control_states WHERE activation_id = ?`).get(decision.subject.activationId);
+    const { subject, principal, authentication } = decision;
+    const db = this.connection.getDb();
+    const preview: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(subject.artifactId);
+    const isMachineSource = (row: unknown): boolean =>
+      (isRecord(row) && typeof row.content_json === 'string' && hasMachineSourceIdentityReceipt(row.content_json))
+      || hasRecordedMachineSourceRuleReceipt(this.connection, subject.artifactId);
+    const machine = isMachineSource(preview);
+    const commit = db.transaction(() => {
+      const current: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(subject.artifactId);
+      // SPEC-003 recovery creates a usable new shadow. Treat that write like
+      // initial machine-source shadow and promotion: never inherit stale proof.
+      if ((machine || isMachineSource(current)) && (
+        !machine || !hasRecordedMachineSourceRuleReceipt(this.connection, subject.artifactId)
+        || !isPiArtifactRow(current) || computeArtifactDigest(mapPiArtifactRow(current)) !== subject.artifactDigest
+      )) {
+        throw new Error('machine_source_rule_evidence_not_current');
+      }
+      const source: unknown = db.prepare(`SELECT artifact_id, target_ref FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL`).get(subject.activationId, subject.artifactId);
+      if (!isRecord(source) || requiredString(source, 'artifact_id') !== subject.artifactId) throw new Error(`Recovery requires one isolated live activation: ${subject.activationId}`);
+      const control: unknown = db.prepare(`SELECT enforcement, version FROM activation_control_states WHERE activation_id = ?`).get(subject.activationId);
       if (!isRecord(control) || control.enforcement !== 'safety_isolated' || control.version !== input.expectedControlVersion) throw new Error(`Recovery expected isolated control version ${input.expectedControlVersion}`);
       assertActivationDecisionAuthorized(decision);
       // SPEC-003 F4 / OD-3: inherit Owner-approved enforcement_json from source activation so
@@ -418,21 +436,28 @@ export class SqliteActivationSafetyStore {
           AND decision IN ('promote_live', 'continue_observing', 'recover_to_shadow')
           AND enforcement_json IS NOT NULL
         ORDER BY decided_at DESC, rowid DESC LIMIT 1
-      `).get(decision.subject.activationId);
+      `).get(subject.activationId);
       const inheritedEnforcementJson = decision.enforcement !== undefined
         ? JSON.stringify(decision.enforcement)
         : (isRecord(priorOwnerDecision) ? optionalString(priorOwnerDecision, 'enforcement_json') : null);
       db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, 'recover_to_shadow', 'configured_owner', ?, ?, ?, ?, ?, ?, ?)`)
-        .run(decision.decisionId, input.idempotencyKey, decision.subject.activationId, decision.subject.artifactId, decision.subject.artifactDigest, decision.principal.ownerId, decision.authentication.method, decision.authentication.credentialId, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
+        .run(decision.decisionId, input.idempotencyKey, subject.activationId, subject.artifactId, subject.artifactDigest, principal.ownerId, authentication.method, authentication.credentialId, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
       db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`)
-        .run(decision.decidedAt, decision.subject.activationId);
+        .run(decision.decidedAt, subject.activationId);
       db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at) VALUES (?, ?, ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', ?, ?, NULL, NULL)`)
-        .run(input.newActivationId, `recovery:${decision.subject.activationId}:${input.idempotencyKey}`, decision.subject.artifactId, requiredString(source, 'target_ref'), decision.decidedAt);
+        .run(input.newActivationId, `recovery:${subject.activationId}:${input.idempotencyKey}`, subject.artifactId, requiredString(source, 'target_ref'), decision.decidedAt);
       db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, isolation_decision_id, version, updated_at) VALUES (?, 'eligible', NULL, 1, ?)`).run(input.newActivationId, decision.decidedAt);
       db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, ?, 'continue_observing', 'configured_owner', ?, ?, ?, 'recovered_shadow_binding', ?, ?, ?)`)
-        .run(`${decision.decisionId}:shadow`, `${input.idempotencyKey}:shadow`, input.newActivationId, decision.subject.artifactId, decision.subject.artifactDigest, inheritedEnforcementJson, decision.principal.ownerId, decision.authentication.method, decision.authentication.credentialId, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
-      db.exec('COMMIT'); return { sourceActivationId: decision.subject.activationId, shadowActivationId: input.newActivationId, decisionId: decision.decisionId };
-    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* best effort */ } throw error; }
+        .run(`${decision.decisionId}:shadow`, `${input.idempotencyKey}:shadow`, input.newActivationId, subject.artifactId, subject.artifactDigest, inheritedEnforcementJson, principal.ownerId, authentication.method, authentication.credentialId, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
+      return { sourceActivationId: subject.activationId, shadowActivationId: input.newActivationId, decisionId: decision.decisionId };
+    });
+    if (machine) {
+      const result = isPiArtifactRow(preview)
+        ? this.machineSourceDecisionAuthority?.withVerifiedArtifact(mapPiArtifactRow(preview), () => commit.immediate()) : null;
+      if (!result) throw new Error('machine_source_rule_evidence_not_current');
+      return result;
+    }
+    return commit.immediate();
   }
 
   async listDecisions(activationId: string): Promise<ActivationDecisionRecord[]> {
@@ -521,16 +546,27 @@ export class SqliteActivationSafetyStore {
       throw new Error('Promotion evidence snapshot is malformed');
     }
 
+    const { subject:boundSubject, principal:boundPrincipal, authentication:boundAuthentication }=decision;
     const db = this.connection.getDb();
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    const preview:unknown=db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(boundSubject.artifactId);
+    const previewSnapshot=isPiArtifactRow(preview)?mapPiArtifactRow(preview):null;
+    const isMachine=previewSnapshot!==null&&(hasMachineSourceIdentityReceipt(previewSnapshot.contentJson)
+      ||hasRecordedMachineSourceRuleReceipt(this.connection,previewSnapshot.artifactId));
+    const commit=db.transaction(()=>{
+      const currentArtifactRow:unknown=db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(boundSubject.artifactId);
+      const currentArtifact=isPiArtifactRow(currentArtifactRow)?mapPiArtifactRow(currentArtifactRow):null;
+      if(currentArtifact&&(isMachine||hasMachineSourceIdentityReceipt(currentArtifact.contentJson)
+        ||hasRecordedMachineSourceRuleReceipt(this.connection,currentArtifact.artifactId))
+        &&(!isMachine||computeArtifactDigest(currentArtifact)!==boundSubject.artifactDigest)) {
+        throw new Error('machine_source_rule_evidence_not_current');
+      }
       const replay: unknown = db.prepare(`
         SELECT decision_id, activation_id, decided_at FROM activation_decisions WHERE idempotency_key = ?
       `).get(input.idempotencyKey);
       if (replay !== undefined) {
         if (!isRecord(replay)) throw new Error('Malformed promotion idempotency row');
         const activationId = requiredString(replay, 'activation_id');
-        if (activationId !== decision.subject.activationId) throw new Error('Promotion idempotency key subject mismatch');
+        if (activationId !== boundSubject.activationId) throw new Error('Promotion idempotency key subject mismatch');
         const stillLive: unknown = db.prepare(`
           SELECT COUNT(*) AS count FROM activations
           WHERE activation_id = ? AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL
@@ -538,26 +574,25 @@ export class SqliteActivationSafetyStore {
         if (!isRecord(stillLive) || stillLive.count !== 1) {
           throw new Error(`Promotion idempotency replay conflict: activation ${activationId} is no longer live; the recorded decision was undone by a later activation change, so this request must not report success.`);
         }
-        db.exec('COMMIT');
         return { activationId, decisionId: requiredString(replay, 'decision_id'), promotedAt: requiredString(replay, 'decided_at') };
       }
 
       if (input.rollbackActivation !== undefined) {
         const rollback = input.rollbackActivation;
-        if (rollback.currentArtifactId === decision.subject.artifactId) throw new Error('Rollback target is already the current artifact');
+        if (rollback.currentArtifactId === boundSubject.artifactId) throw new Error('Rollback target is already the current artifact');
         const artifactRows: unknown = db.prepare(`
           SELECT artifact_id, content_json FROM pi_artifacts WHERE artifact_id IN (?, ?)
-        `).all(decision.subject.artifactId, rollback.currentArtifactId);
+        `).all(boundSubject.artifactId, rollback.currentArtifactId);
         if (!Array.isArray(artifactRows) || artifactRows.length !== 2) throw new Error('Rollback target or current artifact is missing');
         const rowsByArtifact = new Map<string, Record<string, unknown>>();
         for (const row of artifactRows) {
           if (!isRecord(row)) throw new Error('Malformed rollback artifact row');
           rowsByArtifact.set(requiredString(row, 'artifact_id'), row);
         }
-        const targetRow = rowsByArtifact.get(decision.subject.artifactId);
+        const targetRow = rowsByArtifact.get(boundSubject.artifactId);
         const currentRow = rowsByArtifact.get(rollback.currentArtifactId);
         if (targetRow === undefined || currentRow === undefined) throw new Error('Rollback target or current artifact is missing');
-        const target = parsePolicyLineage(requiredString(targetRow, 'content_json'), decision.subject.artifactId);
+        const target = parsePolicyLineage(requiredString(targetRow, 'content_json'), boundSubject.artifactId);
         const current = parsePolicyLineage(requiredString(currentRow, 'content_json'), rollback.currentArtifactId);
         if (target.ruleLineageId !== current.ruleLineageId || target.principleId !== current.principleId) {
           throw new Error('Rollback target does not belong to the current live rule version chain');
@@ -565,7 +600,7 @@ export class SqliteActivationSafetyStore {
         const targetActive = countRows(db.prepare(`
           SELECT COUNT(*) AS count FROM activations
           WHERE artifact_id = ? AND channel = 'code_tool_hook' AND deactivated_at IS NULL
-        `).get(decision.subject.artifactId), 'Malformed rollback target activation count');
+        `).get(boundSubject.artifactId), 'Malformed rollback target activation count');
         if (targetActive !== 0) throw new Error('Rollback target already has an active activation');
         const currentActive = countRows(db.prepare(`
           SELECT COUNT(*) AS count FROM activations
@@ -576,37 +611,37 @@ export class SqliteActivationSafetyStore {
         const approved = countRows(db.prepare(`
           SELECT COUNT(*) AS count FROM activation_decisions
           WHERE artifact_id = ? AND artifact_digest = ? AND decision = 'promote_live' AND principal_kind = 'configured_owner'
-        `).get(decision.subject.artifactId, decision.subject.artifactDigest), 'Malformed rollback approval count');
+        `).get(boundSubject.artifactId, boundSubject.artifactDigest), 'Malformed rollback approval count');
         if (approved < 1) throw new Error('Rollback target has no matching prior Owner promote_live approval');
         db.prepare(`
           INSERT INTO activations
             (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
           VALUES (?, ?, ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', ?, ?, NULL, NULL)
-        `).run(decision.subject.activationId, `${input.idempotencyKey}:rollback-activation`, decision.subject.artifactId,
+        `).run(boundSubject.activationId, `${input.idempotencyKey}:rollback-activation`, boundSubject.artifactId,
           rollback.targetRef, decision.decidedAt);
         db.prepare(`
           INSERT INTO activation_control_states
             (activation_id, enforcement, isolation_decision_id, version, updated_at)
           VALUES (?, 'eligible', NULL, 1, ?)
-        `).run(decision.subject.activationId, decision.decidedAt);
+        `).run(boundSubject.activationId, decision.decidedAt);
       }
 
       const subject: unknown = db.prepare(`
         SELECT COUNT(*) AS count FROM activations
         WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook'
           AND action IN ('code_tool_hook_shadow_activate', 'code_tool_hook_challenger_activate') AND deactivated_at IS NULL
-      `).get(decision.subject.activationId, decision.subject.artifactId);
-      if (!isRecord(subject) || subject.count !== 1) throw new Error(`Promotion requires exactly one active shadow or challenger activation: ${decision.subject.activationId}`);
+      `).get(boundSubject.activationId, boundSubject.artifactId);
+      if (!isRecord(subject) || subject.count !== 1) throw new Error(`Promotion requires exactly one active shadow or challenger activation: ${boundSubject.activationId}`);
       const control: unknown = db.prepare(`
         SELECT enforcement, version FROM activation_control_states WHERE activation_id = ?
-      `).get(decision.subject.activationId);
+      `).get(boundSubject.activationId);
       if (!isRecord(control) || control.enforcement !== 'eligible' || control.version !== input.expectedControlVersion) {
-        throw new Error(`Promotion expected control version ${input.expectedControlVersion} in eligible state for activation ${decision.subject.activationId}`);
+        throw new Error(`Promotion expected control version ${input.expectedControlVersion} in eligible state for activation ${boundSubject.activationId}`);
       }
 
-      const artifactRow: unknown = db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(decision.subject.artifactId);
-      if (!isRecord(artifactRow)) throw new Error(`Promotion artifact is missing: ${decision.subject.artifactId}`);
-      let isRulePolicy = false;
+      const artifactRow: unknown = db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(boundSubject.artifactId);
+      if (!isRecord(artifactRow)) throw new Error(`Promotion artifact is missing: ${boundSubject.artifactId}`);
+      let isRulePolicy: boolean;
       try {
         const content: unknown = JSON.parse(requiredString(artifactRow, 'content_json'));
         isRulePolicy = isRecord(content) && isRecord(content.rulePolicy);
@@ -633,16 +668,16 @@ export class SqliteActivationSafetyStore {
            evidence_snapshot_digest, decided_at)
         VALUES (?, ?, 'activation', ?, ?, ?, ?, 'promote_live', 'configured_owner', ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        decision.decisionId, input.idempotencyKey, decision.subject.activationId, decision.subject.artifactId,
-        decision.subject.artifactDigest, decision.enforcement === undefined ? null : JSON.stringify(decision.enforcement), decision.principal.ownerId, decision.authentication.method,
-        decision.authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null,
+        decision.decisionId, input.idempotencyKey, boundSubject.activationId, boundSubject.artifactId,
+        boundSubject.artifactDigest, decision.enforcement === undefined ? null : JSON.stringify(decision.enforcement), boundPrincipal.ownerId, boundAuthentication.method,
+        boundAuthentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null,
         decision.reasonCode, decision.note, decision.evidenceSnapshotId, input.readinessEvaluationId,
         input.evidenceSnapshotDigest, decision.decidedAt,
       );
-      const newPrinciple: unknown = db.prepare(`SELECT COALESCE(source_principle_id, json_extract(content_json, '$.principleId'), json_extract(content_json, '$.sourcePrincipleId')) AS principle_id FROM pi_artifacts WHERE artifact_id = ?`).get(decision.subject.artifactId);
+      const newPrinciple: unknown = db.prepare(`SELECT COALESCE(source_principle_id, json_extract(content_json, '$.principleId'), json_extract(content_json, '$.sourcePrincipleId')) AS principle_id FROM pi_artifacts WHERE artifact_id = ?`).get(boundSubject.artifactId);
       const principleId = isRecord(newPrinciple) && (typeof newPrinciple.principle_id === 'string' ? newPrinciple.principle_id : null);
       if (principleId) {
-        const oldRows: unknown = db.prepare(`SELECT a.activation_id, a.artifact_id, p.artifact_kind, p.source_task_id, p.source_principle_id, p.source_rule_id, p.lineage_artifact_ids, p.validation_status, p.content_json, p.created_at, p.updated_at FROM activations a JOIN pi_artifacts p ON p.artifact_id = a.artifact_id WHERE a.channel = 'code_tool_hook' AND a.action = 'code_tool_hook_live_activate' AND a.deactivated_at IS NULL AND a.activation_id <> ? AND COALESCE(p.source_principle_id, json_extract(p.content_json, '$.principleId'), json_extract(p.content_json, '$.sourcePrincipleId')) = ?`).all(decision.subject.activationId, principleId);
+        const oldRows: unknown = db.prepare(`SELECT a.activation_id, a.artifact_id, p.artifact_kind, p.source_task_id, p.source_principle_id, p.source_rule_id, p.lineage_artifact_ids, p.validation_status, p.content_json, p.created_at, p.updated_at FROM activations a JOIN pi_artifacts p ON p.artifact_id = a.artifact_id WHERE a.channel = 'code_tool_hook' AND a.action = 'code_tool_hook_live_activate' AND a.deactivated_at IS NULL AND a.activation_id <> ? AND COALESCE(p.source_principle_id, json_extract(p.content_json, '$.principleId'), json_extract(p.content_json, '$.sourcePrincipleId')) = ?`).all(boundSubject.activationId, principleId);
         if (!Array.isArray(oldRows) || oldRows.length > 1) throw new Error(`Promotion replacement requires at most one prior live RuleCode for Principle ${principleId}`);
         for (const old of oldRows) {
           if (!isRecord(old)) throw new Error('Malformed prior live RuleCode row');
@@ -651,24 +686,26 @@ export class SqliteActivationSafetyStore {
           const oldArtifact = { artifactId: requiredString(old, 'artifact_id'), artifactKind: requiredString(old, 'artifact_kind'), sourceTaskId: requiredString(old, 'source_task_id'), ...(optionalString(old, 'source_principle_id') ? { sourcePrincipleId: optionalString(old, 'source_principle_id') } : {}), ...(optionalString(old, 'source_rule_id') ? { sourceRuleId: optionalString(old, 'source_rule_id') } : {}), lineageArtifactIds: lineage, validationStatus: requiredString(old, 'validation_status'), contentJson: requiredString(old, 'content_json'), createdAt: requiredString(old, 'created_at'), updatedAt: requiredString(old, 'updated_at') };
           const oldActivationId = requiredString(old, 'activation_id'); const oldArtifactDigest = `sha256:${createHash('sha256').update(JSON.stringify(oldArtifact), 'utf8').digest('hex')}`;
           db.prepare(`INSERT INTO activation_decisions (decision_id, subject_kind, activation_id, artifact_id, artifact_digest, decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, 'activation', ?, ?, ?, 'supersede', 'configured_owner', ?, ?, ?, 'new_rulecode_version_promoted', ?, NULL, ?)`)
-            .run(`${decision.decisionId}:supersede:${oldActivationId}`, oldActivationId, oldArtifact.artifactId, oldArtifactDigest, decision.principal.ownerId, decision.authentication.method, decision.authentication.credentialId, `Superseded by ${decision.subject.activationId}.`, decision.decidedAt);
+            .run(`${decision.decisionId}:supersede:${oldActivationId}`, oldActivationId, oldArtifact.artifactId, oldArtifactDigest, boundPrincipal.ownerId, boundAuthentication.method, boundAuthentication.credentialId, `Superseded by ${boundSubject.activationId}.`, decision.decidedAt);
           db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`).run(decision.decidedAt, oldActivationId);
         }
       }
       const activationResult = db.prepare(`
         UPDATE activations SET action = 'code_tool_hook_live_activate', promoted_at = ?
         WHERE activation_id = ? AND artifact_id = ? AND action IN ('code_tool_hook_shadow_activate', 'code_tool_hook_challenger_activate') AND deactivated_at IS NULL
-      `).run(decision.decidedAt, decision.subject.activationId, decision.subject.artifactId);
+      `).run(decision.decidedAt, boundSubject.activationId, boundSubject.artifactId);
       const controlResult = db.prepare(`
         UPDATE activation_control_states SET version = version + 1, updated_at = ?
         WHERE activation_id = ? AND enforcement = 'eligible' AND version = ?
-      `).run(decision.decidedAt, decision.subject.activationId, input.expectedControlVersion);
+      `).run(decision.decidedAt, boundSubject.activationId, input.expectedControlVersion);
       if (activationResult.changes !== 1 || controlResult.changes !== 1) throw new Error('Promotion state changed during atomic commit');
-      db.exec('COMMIT');
-      return { activationId: decision.subject.activationId, decisionId: decision.decisionId, promotedAt: decision.decidedAt };
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch { /* best effort */ }
-      throw error;
+      return { activationId: boundSubject.activationId, decisionId: decision.decisionId, promotedAt: decision.decidedAt };
+    });
+    if(isMachine&&previewSnapshot){
+      const result=this.machineSourceDecisionAuthority?.withVerifiedArtifact(previewSnapshot,()=>commit.immediate());
+      if(!result)throw new Error('machine_source_rule_evidence_not_current');
+      return result;
     }
+    return commit.immediate();
   }
 }

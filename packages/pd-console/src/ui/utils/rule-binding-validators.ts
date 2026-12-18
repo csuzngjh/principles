@@ -89,6 +89,7 @@ function validateSuggestedTarget(value: unknown): RuleBindingSuggestedTargetView
 function validateBinding(value: unknown): RuleBindingQueueItem['binding'] | null {
   if (!record(value)) return null;
   if (value.status === 'unlinked') return { status: 'unlinked' };
+  if (value.status === 'system_waiting') return { status: 'system_waiting' };
   if (value.status === 'binding_revoked') return { status: 'binding_revoked' };
   if (value.status === 'attention' && typeof value.reason === 'string') return { status: 'attention', reason: value.reason };
   if (value.status === 'bound' && record(value.principle) && typeof value.principle.principleId === 'string'

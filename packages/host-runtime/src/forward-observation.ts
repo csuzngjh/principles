@@ -15,12 +15,13 @@ import {
   markTurnCloseObserved,
   type PdGateAction,
 } from '@principles/core/runtime/forward-evidence';
-import { forwardObservationScopeAuthorized as coreForwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
+import { forwardObservationScopeAuthorized as coreForwardObservationScopeAuthorized, inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
 import { convergeTrajectorySchemaVersion, recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
 import type { AfterToolCallEnvironmentFacts } from './environment-facts.js';
 import { resolveEvidenceProjectRoot } from './production-pain-evidence.js';
+import { currentSourceRuleForwardScope, sourceRuleForwardScopeForGrant } from './workspace-source-rule-forward-scope.js';
 
 export interface ForwardObservationOptions {
   hostKind?: string;
@@ -98,7 +99,8 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
       // Authorization must survive lock acquisition, not merely the earlier
       // hook-entry check. If it is revoked while another writer holds the DB,
       // this transaction observes the revocation before any forward row is written.
-      authorizationAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir, options.hostKind);
+      const writeGrant = inspectForwardObservationAuthorization(event.context.workspaceDir, options.hostKind);
+      authorizationAtWrite = writeGrant.ok;
       if (!authorizationAtWrite) return;
       const opportunity = recordObservationOpportunity(database, {
         hostKind: options.hostKind ?? 'unknown',
@@ -119,7 +121,13 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
       database.exec('SAVEPOINT forward_environment_capture');
       try {
         const facts = options.environmentProvider?.(event) ?? {};
+        const grant = sourceRuleForwardScopeForGrant(writeGrant, options.hostKind);
+        const time = Date.parse(capturedAt);
+        const generation = grant && time >= grant.effectiveAtMs && time < grant.expiresAtMs
+          && currentSourceRuleForwardScope(event.context.workspaceDir, options.hostKind)?.generationDigest === grant.generationDigest
+          ? grant.generationDigest : undefined;
         recordEnvironmentSnapshot(database, {
+          ...(generation === undefined ? {} : { authorizationGenerationDigest: generation }),
           sessionId: event.context.sessionId,
           opportunityId,
           captureKind: 'before_tool_call',

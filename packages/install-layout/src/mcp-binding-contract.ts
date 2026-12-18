@@ -692,6 +692,7 @@ export const MCP_BINDING_LAUNCHER_ONLY_REASONS: readonly { readonly code: string
   {code: 'binding_version_mismatch', why: 'Binding and installed package versions must agree.'},
   {code: 'runtime_pin_invalid', why: 'The Codex payload pin must exist and be well formed.'},
   {code: 'runtime_pin_mismatch', why: 'The installed runtime must match the payload pin.'},
+  {code: 'native_pain_delivery_registration_unverified', why: 'Codex managed delivery requires verified enrollment, an authoritative binding and a matching installed runtime ABI; these are not shape-only facts.'},
   {code: 'binding_workspace_missing', why: 'The bound workspace must exist on this machine.'},
   {code: 'binding_workspace_not_directory', why: 'The bound workspace must be a directory.'},
   {code: 'binding_workspace_foreign_host', why: 'A host must not bind another PD host\'s owned default workspace (PRI-1247 cross-host misbinding).'},

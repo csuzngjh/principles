@@ -6,11 +6,12 @@
  * formal state-machine and invariant rules in SPEC-PD-FORMAL-VERIFICATION-003 §3.
  */
 
-export type RefChannel = 'prompt' | 'skill' | 'code_tool_hook';
+export type RefChannel = 'prompt' | 'skill' | 'defer_archive' | 'code_tool_hook';
 
 export type RefAction =
   | 'prompt_activate'
   | 'skill_activate'
+  | 'defer_archive'
   | 'code_tool_hook_shadow_activate'
   | 'code_tool_hook_challenger_activate'
   | 'code_tool_hook_live_activate';
@@ -72,6 +73,10 @@ export function referenceDeriveEffectiveState(input: RefStateProjectionInput): R
   }
   if (input.channel === 'skill') {
     if (input.action !== 'skill_activate') return 'INVALID';
+    return input.deactivatedAt !== null ? 'DEACTIVATED' : 'ACTIVE_LOW_RISK';
+  }
+  if (input.channel === 'defer_archive') {
+    if (input.action !== 'defer_archive') return 'INVALID';
     return input.deactivatedAt !== null ? 'DEACTIVATED' : 'ACTIVE_LOW_RISK';
   }
   // channel === 'code_tool_hook'

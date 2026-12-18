@@ -1,6 +1,7 @@
 {
   "name": "@principles/host-runtime",
   "version": "6.2.1",
+  "pdCodexNativePainDeliveryAbi": "pd.codex-native-pain-delivery.v1",
   "description": "Shared host-neutral orchestration for Principles Disciple MVP-Core hook paths.",
   "type": "module",
   "main": "./dist/index.js",
