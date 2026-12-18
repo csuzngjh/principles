@@ -307,11 +307,43 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function resolveUnanimousByModelId(
+  catalog: PromptModelCatalog,
+  modelId: string,
+): { ok: true; contextWindowTokens: number } | { ok: false; reason: PromptBudgetFallbackReason } {
+  const matches = catalog.byModelId(modelId);
+  if (matches.length === 0) {
+    return { ok: false, reason: 'catalog_no_match_for_model_id' };
+  }
+  const [first] = matches;
+  // Any invalid context window is a metadata defect regardless of ENTRY ORDER:
+  // "[valid, invalid]" must not be reported as `catalog_ambiguous_model_id`
+  // while "[invalid, valid]" reports `catalog_metadata_invalid` (rc-3 — never
+  // let a malformed fact survive as a weaker verdict just because a good
+  // entry happened to come first).
+  if (first === undefined || !matches.every((entry) => isValidContextWindowTokens(entry.contextWindowTokens))) {
+    return { ok: false, reason: 'catalog_metadata_invalid' };
+  }
+  const unanimous = matches.every((entry) => entry.contextWindowTokens === first.contextWindowTokens);
+  if (!unanimous) {
+    return { ok: false, reason: 'catalog_ambiguous_model_id' };
+  }
+  return { ok: true, contextWindowTokens: first.contextWindowTokens };
+}
+
 /**
  * Catalog stage of the priority chain. Exact provider+modelId (the host
  * DECLARED the provider) confirms directly; a provider-less same-name match
  * confirms only when every catalog entry agrees on the window — see the
  * v0.3 amendment in the module header.
+ *
+ * Corroboration rule for hosts that omit `contextWindowSource` (e.g. OpenClaw
+ * `before_prompt_build`): when an exact `providerId/modelId` lookup misses,
+ * we still never inherit another provider's capacity blindly (SPEC §2.2).
+ * However, if the host supplied a valid `contextTokenBudget` with an omitted
+ * (not `'default'`) `contextWindowSource`, AND every catalog entry for
+ * `modelId` unanimously agrees on that exact same window, the two independent
+ * signals corroborate and confirm at the weaker `pi_catalog_model_id` tier.
  */
 function resolveFromCatalog(input: ResolvePromptBudgetInput | undefined, hostStage: { skipReason: PromptBudgetFallbackReason | null; detail: string }): PromptBudgetResolution {
   const detailPrefix = hostStage.skipReason === null
@@ -348,6 +380,24 @@ function resolveFromCatalog(input: ResolvePromptBudgetInput | undefined, hostSta
   if (providerId !== undefined) {
     const exact = catalog.exact(providerId, modelId);
     if (exact === undefined) {
+      const hostBudget = input?.hostCapacity?.contextTokenBudget;
+      const hostSource = nonEmptyString(input?.hostCapacity?.contextWindowSource);
+      if (
+        hostStage.skipReason === 'host_capacity_source_untrusted'
+        && hostSource === undefined
+        && isValidContextWindowTokens(hostBudget)
+      ) {
+        const corroborated = resolveUnanimousByModelId(catalog, modelId);
+        if (corroborated.ok && corroborated.contextWindowTokens === hostBudget) {
+          return {
+            budgetChars: promptBudgetCharsForContextWindow(corroborated.contextWindowTokens),
+            capacitySource: 'pi_catalog_model_id',
+            capacityStatus: 'confirmed',
+            contextWindowTokens: corroborated.contextWindowTokens,
+            policyVersion: PROMPT_BUDGET_POLICY_VERSION,
+          };
+        }
+      }
       return primary('catalog_no_exact_match', `${providerId}/${modelId}`);
     }
     if (!isValidContextWindowTokens(exact.contextWindowTokens)) {
@@ -364,32 +414,19 @@ function resolveFromCatalog(input: ResolvePromptBudgetInput | undefined, hostSta
   // No provider identity (v0.3): a name-only match may be used ONLY when the
   // installed catalog gives exactly one answer for the window. Disagreeing
   // entries stay ambiguous — never pick a provider by guess.
-  const matches = catalog.byModelId(modelId);
-  if (matches.length === 0) {
-    return primary('catalog_no_match_for_model_id', modelId);
-  }
-  const [first] = matches;
-  // Any invalid context window is a metadata defect regardless of ENTRY ORDER:
-  // "[valid, invalid]" must not be reported as `catalog_ambiguous_model_id`
-  // while "[invalid, valid]" reports `catalog_metadata_invalid` (rc-3 — never
-  // let a malformed fact survive as a weaker verdict just because a good
-  // entry happened to come first).
-  if (first === undefined || !matches.every((entry) => isValidContextWindowTokens(entry.contextWindowTokens))) {
-    return primary('catalog_metadata_invalid', modelId);
-  }
-  const unanimous = matches.every((entry) => entry.contextWindowTokens === first.contextWindowTokens);
-  if (!unanimous) {
-    return primary('catalog_ambiguous_model_id', modelId);
+  const unanimous = resolveUnanimousByModelId(catalog, modelId);
+  if (!unanimous.ok) {
+    return primary(unanimous.reason, modelId);
   }
   // One catalog answer, but a weaker tier than `pi_catalog_exact`: the id is
   // bound to the running model, while the provider (and any proxy rewrite)
   // is not. The source label records the weaker basis; tier-0 declaration
   // remains the Owner's override for an unusual deployment.
   return {
-    budgetChars: promptBudgetCharsForContextWindow(first.contextWindowTokens),
+    budgetChars: promptBudgetCharsForContextWindow(unanimous.contextWindowTokens),
     capacitySource: 'pi_catalog_model_id',
     capacityStatus: 'confirmed',
-    contextWindowTokens: first.contextWindowTokens,
+    contextWindowTokens: unanimous.contextWindowTokens,
     policyVersion: PROMPT_BUDGET_POLICY_VERSION,
   };
 }
