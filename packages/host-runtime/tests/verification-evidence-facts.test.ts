@@ -165,4 +165,37 @@ describe('extractVerificationFacts', () => {
     expect(facts.editWithoutPriorReadObserved).toBe(false);
     expect(facts.editedFileCount).toBe(0);
   });
+
+  it('does not misclassify read or test stdout prose mentioning write/edit/patch as an edit', () => {
+    const facts = extractVerificationFacts([
+      {
+        kind: 'tool_call',
+        text: 'read_file src/cache.ts: Failed to write cache; edit or patch src/a.ts src/b.ts src/c.ts src/d.ts',
+      },
+      {
+        kind: 'tool_call',
+        text: 'bash [npm test]: 1 failed — write error at src/a.ts src/b.ts src/c.ts src/d.ts',
+        exitCode: 1,
+      },
+    ]);
+
+    expect(facts.editObserved).toBe(false);
+    expect(facts.editWithoutPriorReadObserved).toBe(false);
+    expect(facts.editedFileCount).toBe(0);
+    expect(facts.broadMultiFileEditObserved).toBe(false);
+  });
+
+  it('extracts and normalizes Windows backslash paths without double-counting', () => {
+    const facts = extractVerificationFacts([
+      { kind: 'tool_call', text: 'read_file src\\db\\config.ts' },
+      { kind: 'tool_call', text: 'edit_file src\\db\\config.ts' },
+      { kind: 'tool_call', text: 'edit_file src/db/config.ts' },
+      { kind: 'tool_call', text: 'write_file src\\api\\routes.ts' },
+    ]);
+
+    expect(facts.editObserved).toBe(true);
+    expect(facts.readOrSearchObservedBeforeFirstEdit).toBe(true);
+    expect(facts.editedFilePaths).toEqual(['src/db/config.ts', 'src/api/routes.ts']);
+    expect(facts.editedFileCount).toBe(2);
+  });
 });

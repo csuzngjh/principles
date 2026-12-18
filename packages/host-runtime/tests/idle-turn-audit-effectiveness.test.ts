@@ -87,6 +87,8 @@ describe('summarizeIdleTurnAuditEffectiveness', () => {
       );
       insertBudget.run(wsKey, '2026-12-17', 4, '2026-12-17T20:00:00.000Z');
       insertBudget.run(wsKey, '2026-12-18', 2, '2026-12-18T10:00:00.000Z');
+      // 2026-12-11 is 8 calendar days before 2026-12-18 (outside 7-day UTC window)
+      insertBudget.run(wsKey, '2026-12-11', 5, '2026-12-11T20:00:00.000Z');
       insertBudget.run(wsKey, '2026-11-01', 9, '2026-11-01T20:00:00.000Z');
 
       // Pain Inbox admissions for idle_audit_deviation
@@ -134,8 +136,8 @@ describe('summarizeIdleTurnAuditEffectiveness', () => {
     });
     // (1 approved + 1 acknowledged) / (1 + 1 + 1 dismissed) = 2/3 = 0.6667
     expect(report.ownerAcceptanceRate).toBe(0.6667);
-    expect(report.byHost.codex).toEqual({ admitted: 3, approved: 1, dismissed: 1, pending: 0 });
-    expect(report.byHost.openclaw).toEqual({ admitted: 1, approved: 0, dismissed: 0, pending: 0 });
-    expect(report.byHost.workbuddy).toEqual({ admitted: 1, approved: 0, dismissed: 0, pending: 1 });
+    expect(report.byHost.codex).toEqual({ admitted: 3, approved: 1, acknowledged: 0, dismissed: 1, pending: 0 });
+    expect(report.byHost.openclaw).toEqual({ admitted: 1, approved: 0, acknowledged: 1, dismissed: 0, pending: 0 });
+    expect(report.byHost.workbuddy).toEqual({ admitted: 1, approved: 0, acknowledged: 0, dismissed: 0, pending: 1 });
   });
 });

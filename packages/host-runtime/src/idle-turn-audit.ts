@@ -1095,6 +1095,7 @@ export interface IdleTurnAuditEffectivenessInput {
 export interface IdleTurnAuditHostBreakdown {
   readonly admitted: number;
   readonly approved: number;
+  readonly acknowledged: number;
   readonly dismissed: number;
   readonly pending: number;
 }
@@ -1129,8 +1130,14 @@ export interface IdleTurnAuditEffectivenessReport {
   };
 }
 
-function emptyHostBreakdown(): { admitted: number; approved: number; dismissed: number; pending: number } {
-  return { admitted: 0, approved: 0, dismissed: 0, pending: 0 };
+function emptyHostBreakdown(): {
+  admitted: number;
+  approved: number;
+  acknowledged: number;
+  dismissed: number;
+  pending: number;
+} {
+  return { admitted: 0, approved: 0, acknowledged: 0, dismissed: 0, pending: 0 };
 }
 
 /**
@@ -1146,7 +1153,8 @@ export function summarizeIdleTurnAuditEffectiveness(
   const windowStart = new Date(now.getTime() - windowDays * 24 * 60 * 60 * 1000);
   const windowStartIso = windowStart.toISOString();
   const windowEndIso = now.toISOString();
-  const windowStartDay = windowStartIso.slice(0, 10);
+  const budgetStart = new Date(now.getTime() - (windowDays - 1) * 24 * 60 * 60 * 1000);
+  const windowStartDay = budgetStart.toISOString().slice(0, 10);
   const windowEndDay = windowEndIso.slice(0, 10);
 
   const outcomes = {
@@ -1261,6 +1269,7 @@ export function summarizeIdleTurnAuditEffectiveness(
             if (hostBucket !== null) hostBucket.approved += n;
           } else if (r.decision === 'acknowledged_observation') {
             inbox.acknowledged += n;
+            if (hostBucket !== null) hostBucket.acknowledged += n;
           } else if (r.decision === 'inbox_dismissed') {
             inbox.dismissed += n;
             if (hostBucket !== null) hostBucket.dismissed += n;

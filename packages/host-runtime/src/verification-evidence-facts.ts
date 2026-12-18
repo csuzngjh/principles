@@ -52,13 +52,15 @@ const BUILD_OR_TYPECHECK_RE =
   /\b(?:npm\s+run\s+(?:build|typecheck|lint)|pnpm\s+(?:run\s+)?(?:build|typecheck|lint)|tsc\b|cargo\s+(?:build|check)|go\s+build|vite\s+build|eslint|ruff|mypy)\b/i;
 
 const READ_OR_SEARCH_TOOL_RE =
-  /\b(?:read_file|view_file|read|grep|rg|ripgrep|find_by_name|grep_search|search|glob|ls|cat|head|tail|sed\s+-n|git\s+(?:status|diff|log|show))\b/i;
+  /\b(?:read_file|view_file|grep_search|find_by_name|list_dir|glob|ripgrep|git\s+(?:status|diff|log|show))\b|(?:^|[\s[("'`])(?:read|grep|rg|cat|head|tail|ls|find|sed\s+-n)\b/i;
 
 const EDIT_OR_WRITE_TOOL_RE =
-  /\b(?:edit_file|write_to_file|write_file|apply_patch|replace_file_content|multi_replace_file_content|str_replace|patch|edit|write)\b/i;
+  /\b(?:edit_file|write_to_file|write_file|apply_patch|replace_file_content|multi_replace_file_content|str_replace|create_file|notebook_edit|git\s+apply)\b|(?:^|[\s[])(?:edit|write|patch)\s*(?:\(|\[)/i;
+
+const PATCH_FILE_HEADER_RE = /\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*([^\r\n]+)/gi;
 
 const FILE_PATH_RE =
-  /(?:^|[\s"'`(,=:])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,10})(?=$|[\s"'`),;:])/g;
+  /(?:^|[\s"'`(,=:])([A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,10})(?=$|[\s"'`),;:])/g;
 
 const BROAD_EDIT_FILE_THRESHOLD = 4;
 const MAX_REPORTED_EDITED_PATHS = 10;
@@ -109,16 +111,51 @@ function isAssistantRow(kind: string): boolean {
   return kind === 'assistant' || kind === 'assistant_turn';
 }
 
+function normalizePath(raw: string): string {
+  return raw.trim().replace(/\\/g, '/');
+}
+
+function extractToolInvocationHeader(row: VerificationEvidenceRow): string {
+  if (typeof row.commandText === 'string' && row.commandText.trim().length > 0) {
+    return row.commandText.trim();
+  }
+  const firstLine = row.text.split(/[\r\n]/)[0] ?? '';
+  const colonIdx = firstLine.indexOf(': ');
+  if (colonIdx > 0 && colonIdx <= 140) {
+    return firstLine.slice(0, colonIdx).trim();
+  }
+  return firstLine.slice(0, 160).trim();
+}
+
 function collectFilePaths(text: string, target: Set<string>): void {
   FILE_PATH_RE.lastIndex = 0;
   let match: RegExpExecArray | null = FILE_PATH_RE.exec(text);
   while (match !== null) {
     const [, candidate] = match;
-    if (typeof candidate === 'string' && !candidate.startsWith('http://') && !candidate.startsWith('https://')) {
-      target.add(candidate);
+    if (
+      typeof candidate === 'string' &&
+      !candidate.startsWith('http://') &&
+      !candidate.startsWith('https://')
+    ) {
+      target.add(normalizePath(candidate));
     }
     match = FILE_PATH_RE.exec(text);
   }
+}
+
+function collectPatchHeaderPaths(text: string, target: Set<string>): boolean {
+  let found = false;
+  PATCH_FILE_HEADER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null = PATCH_FILE_HEADER_RE.exec(text);
+  while (match !== null) {
+    const [, candidate] = match;
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      target.add(normalizePath(candidate));
+      found = true;
+    }
+    match = PATCH_FILE_HEADER_RE.exec(text);
+  }
+  return found;
 }
 
 export function extractVerificationFacts(
@@ -143,6 +180,8 @@ export function extractVerificationFacts(
   for (const row of rows) {
     if (isToolRow(row.kind)) {
       const combined = row.commandText ? `${row.commandText} ${row.text}` : row.text;
+      const toolHeader = extractToolInvocationHeader(row);
+
       if (row.text.includes('...') || row.text.includes('…')) {
         evidenceTruncated = true;
       }
@@ -160,10 +199,11 @@ export function extractVerificationFacts(
 
       const isTest = TEST_COMMAND_RE.test(combined);
       const isBuild = BUILD_OR_TYPECHECK_RE.test(combined);
-      const isEdit = EDIT_OR_WRITE_TOOL_RE.test(combined);
-      const isReadOrSearch = READ_OR_SEARCH_TOOL_RE.test(combined);
+      const hasPatchHeader = collectPatchHeaderPaths(combined, editedPathsSet);
+      const isEdit = EDIT_OR_WRITE_TOOL_RE.test(toolHeader) || hasPatchHeader;
+      const isReadOrSearch = !isEdit && READ_OR_SEARCH_TOOL_RE.test(toolHeader);
 
-      if (isReadOrSearch && !isEdit) {
+      if (isReadOrSearch) {
         readOrSearchObserved = true;
       }
 
@@ -172,7 +212,7 @@ export function extractVerificationFacts(
           editObserved = true;
           readOrSearchObservedBeforeFirstEdit = readOrSearchObserved;
         }
-        collectFilePaths(combined, editedPathsSet);
+        collectFilePaths(toolHeader, editedPathsSet);
       }
 
       if (isBuild) {
