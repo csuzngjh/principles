@@ -100,6 +100,7 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
     await approvalStore.reject(a2.approvalId, 'owner-1', 'too risky');
 
     // 2. Prompt activation + deactivate
+    seedPiArtifact(conn, 'art-prompt-1', JSON.stringify({ prompt: 'P1' }), now);
     await stateStore.recordActivation({
       activationId: 'act-prompt-1',
       idempotencyKey: 'idem-prompt-1',
@@ -267,6 +268,8 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
     const now = '2026-12-17T11:00:00.000Z';
 
     // Prove F2: INSERT OR REPLACE silently overwrites an active row under the same idempotency_key
+    seedPiArtifact(conn, 'art-1', JSON.stringify({ prompt: 'P1' }), now);
+    seedPiArtifact(conn, 'art-hook-bare', JSON.stringify({ rulePolicy: { ruleId: 'RB' } }), now);
     await stateStore.recordActivation({
       activationId: 'act-orig',
       idempotencyKey: 'shared-idem',
