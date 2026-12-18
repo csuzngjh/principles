@@ -195,14 +195,26 @@ describe('SqliteActivationStateStore', () => {
   });
 
   describe('recordActivation', () => {
-    it('inserts activation record with INSERT OR REPLACE', async () => {
+    function mockActivationWriteQueries() {
       const mockRun = vi.fn();
-      const mockGet = vi.fn().mockReturnValue({ exists: 1 });
+      const artifactExists = vi.fn().mockReturnValue({ exists: 1 });
+      const artifactContent = vi.fn().mockReturnValue({ content_json: '{}' });
+      const receiptLookup = vi.fn().mockReturnValue(undefined);
+      const activationLookup = vi.fn().mockReturnValue(undefined);
       mockDb.prepare.mockImplementation((sql: string) => {
-        if (sql.includes('SELECT 1 FROM pi_artifacts')) return { get: mockGet };
-        if (sql.includes('SELECT') && sql.includes('FROM activations')) return { get: vi.fn().mockReturnValue(undefined) };
-        return { run: mockRun };
+        if (sql.includes('SELECT 1 FROM pi_artifacts')) return { get: artifactExists };
+        if (sql.includes('SELECT content_json FROM pi_artifacts')) return { get: artifactContent };
+        if (sql.includes('FROM sqlite_master')) return { get: vi.fn().mockReturnValue({ exists: 1 }) };
+        if (sql.includes('FROM source_rule_review_receipts')) return { get: receiptLookup };
+        if (sql.includes('SELECT activation_id, deactivated_at FROM activations')) return { get: activationLookup };
+        if (sql.includes('INSERT OR REPLACE INTO activations')) return { run: mockRun };
+        throw new Error('Unexpected activation query in fixture: ' + sql);
       });
+      return { mockRun, artifactContent, receiptLookup, activationLookup };
+    }
+
+    it('inserts activation record with INSERT OR REPLACE', async () => {
+      const { mockRun, artifactContent, receiptLookup } = mockActivationWriteQueries();
 
       const record: ActivationStatusRecord = {
         activationId: 'act_001',
@@ -219,6 +231,8 @@ describe('SqliteActivationStateStore', () => {
       await store.recordActivation(record);
 
       expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT OR REPLACE'));
+      expect(artifactContent).toHaveBeenCalledWith('art-001');
+      expect(receiptLookup).toHaveBeenCalledWith('art-001');
       expect(mockRun).toHaveBeenCalledWith(
         'act_001',
         'art-001::prompt',
@@ -233,13 +247,7 @@ describe('SqliteActivationStateStore', () => {
     });
 
     it('handles different channel types correctly', async () => {
-      const mockRun = vi.fn();
-      const mockGet = vi.fn().mockReturnValue({ exists: 1 });
-      mockDb.prepare.mockImplementation((sql: string) => {
-        if (sql.includes('SELECT 1 FROM pi_artifacts')) return { get: mockGet };
-        if (sql.includes('SELECT') && sql.includes('FROM activations')) return { get: vi.fn().mockReturnValue(undefined) };
-        return { run: mockRun };
-      });
+      const { mockRun, artifactContent, receiptLookup } = mockActivationWriteQueries();
 
       const record: ActivationStatusRecord = {
         activationId: 'act_003',
@@ -255,6 +263,8 @@ describe('SqliteActivationStateStore', () => {
       const store = new SqliteActivationStateStore(mockConnection);
       await store.recordActivation(record);
 
+      expect(artifactContent).toHaveBeenCalledWith('art-003');
+      expect(receiptLookup).toHaveBeenCalledWith('art-003');
       expect(mockRun).toHaveBeenCalledWith(
         'act_003',
         'art-003::defer_archive',
@@ -267,83 +277,21 @@ describe('SqliteActivationStateStore', () => {
         null,
       );
     });
-  });
-
-  describe('promoteActivation', () => {
-    it('atomically promotes only an active code_tool_hook shadow activation', async () => {
-      const mockRun = vi.fn().mockReturnValue({ changes: 1 });
-      const mockGet = vi.fn().mockReturnValue({ cnt: 1 });
-      mockDb.prepare.mockImplementation((sql: string) => {
-        if (sql.includes('COUNT(*)')) return { get: mockGet };
-        return { run: mockRun };
-      });
+    it('does not bypass a recorded machine rule when the artifact envelope has no stamp', async () => {
+      const { mockRun, receiptLookup } = mockActivationWriteQueries();
+      receiptLookup.mockReturnValue({ exists: 1 });
       const store = new SqliteActivationStateStore(mockConnection);
-
-      const promoted = await store.promoteActivation('act_code_001', '2026-06-29T00:00:00.000Z');
-
-      expect(promoted).toBe(true);
-      expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining("action = 'code_tool_hook_shadow_activate'"));
-      expect(mockDb.prepare).toHaveBeenCalledWith(expect.stringContaining("SET action = 'code_tool_hook_live_activate'"));
-      expect(mockRun).toHaveBeenCalledWith('2026-06-29T00:00:00.000Z', 'act_code_001');
-      // PR #1122 fix: COUNT guard + UPDATE run inside a single IMMEDIATE transaction.
-      expect(mockDb.exec).toHaveBeenCalledWith('BEGIN IMMEDIATE');
-      expect(mockDb.exec).toHaveBeenCalledWith('COMMIT');
-    });
-
-    it('returns false when the activation is not an active shadow activation', async () => {
-      const mockGet = vi.fn().mockReturnValue({ cnt: 0 });
-      const mockRun = vi.fn().mockReturnValue({ changes: 0 });
-      mockDb.prepare.mockImplementation((sql: string) => {
-        if (sql.includes('COUNT(*)')) return { get: mockGet };
-        return { run: mockRun };
-      });
-      const store = new SqliteActivationStateStore(mockConnection);
-
-      await expect(store.promoteActivation('act_code_001', '2026-06-29T00:00:00.000Z')).resolves.toBe(false);
-      // UPDATE should not be called when COUNT guard returns 0
+      await expect(store.recordActivation({
+        activationId: 'act-machine', idempotencyKey: 'art-machine::code_tool_hook', artifactId: 'art-machine',
+        channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', targetRef: 'ledger://P_001',
+        activatedAt: '2026-05-17T02:00:00.000Z', deactivatedAt: null,
+      })).rejects.toThrow('machine_source_rule_requires_verified_shadow_decision');
+      expect(receiptLookup).toHaveBeenCalledWith('art-machine');
       expect(mockRun).not.toHaveBeenCalled();
-      // Empty-result path still commits the transaction cleanly (no ROLLBACK).
-      expect(mockDb.exec).toHaveBeenCalledWith('BEGIN IMMEDIATE');
-      expect(mockDb.exec).toHaveBeenCalledWith('COMMIT');
-      expect(mockDb.exec).not.toHaveBeenCalledWith('ROLLBACK');
-    });
-
-    it('throws when multiple shadow activations share the same activation_id', async () => {
-      const mockGet = vi.fn().mockReturnValue({ cnt: 2 });
-      mockDb.prepare.mockImplementation((sql: string) => {
-        if (sql.includes('COUNT(*)')) return { get: mockGet };
-        return { run: vi.fn() };
-      });
-      const store = new SqliteActivationStateStore(mockConnection);
-
-      await expect(
-        store.promoteActivation('act_code_001', '2026-06-29T00:00:00.000Z'),
-      ).rejects.toThrow(/refused: 2 shadow activations share activation_id/);
-      // Duplicate-detection path rolls back the transaction.
-      expect(mockDb.exec).toHaveBeenCalledWith('BEGIN IMMEDIATE');
       expect(mockDb.exec).toHaveBeenCalledWith('ROLLBACK');
-    });
-
-    it('throws when UPDATE affects != 1 rows (TOCTOU detection inside transaction)', async () => {
-      // Simulate a concurrent insert sneaking in between COUNT and UPDATE:
-      // COUNT sees 1 row, but UPDATE matches 2 rows (changes=2). The post-
-      // UPDATE row-count check must fail loud and roll back the transaction.
-      const mockGet = vi.fn().mockReturnValue({ cnt: 1 });
-      const mockRun = vi.fn().mockReturnValue({ changes: 2 });
-      mockDb.prepare.mockImplementation((sql: string) => {
-        if (sql.includes('COUNT(*)')) return { get: mockGet };
-        return { run: mockRun };
-      });
-      const store = new SqliteActivationStateStore(mockConnection);
-
-      await expect(
-        store.promoteActivation('act_code_001', '2026-06-29T00:00:00.000Z'),
-      ).rejects.toThrow(/expected to update 1 row, updated 2/);
-      expect(mockDb.exec).toHaveBeenCalledWith('BEGIN IMMEDIATE');
-      expect(mockDb.exec).toHaveBeenCalledWith('ROLLBACK');
-      expect(mockDb.exec).not.toHaveBeenCalledWith('COMMIT');
     });
   });
+
 });
 
 describe('SqliteActivationStateStore listPromptActivations — PRI-904 deterministic tie-break (real SQLite)', () => {

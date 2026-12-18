@@ -224,6 +224,8 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
       readonly recommendationKind: string;
       readonly sourceRecommendationJson: string;
     }[];
+    /** Explicit snapshot for callers taking a matched target/version fact. */
+    readonly ledgerSnapshot?: ReturnType<typeof readLedgerFileState>;
   }):
     | {
       readonly mode: 'shadow';
@@ -295,7 +297,7 @@ export class PrincipleTreeLedgerAdapter implements LedgerAdapter {
       );
     }
 
-    const ledgerState = readLedgerFileState(this.#stateDir);
+    const ledgerState = input.ledgerSnapshot ?? readLedgerFileState(this.#stateDir);
     const resolveCanonicalEligibility = (
       principleId: string,
     ): { eligible: true } | { eligible: false; reason: 'missing' | 'ineligible' | 'ledger_unavailable' | 'ledger_corrupt' } => {

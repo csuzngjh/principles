@@ -16,10 +16,9 @@ export interface RuleCandidateBinding { candidateId: string; revisions: RuleCand
 /**
  * PRI-1146 / SPEC v0.6 §6: `source_declared_relation` is a SYSTEM source
  * declaration reconstructed from the V2 diagnostician artifact — it is NOT an
- * Owner binding. While OD-01/02/03 remain pending it may only appear in
- * read-only shadow resolutions; it must never be written into
- * `ruleCandidateBindings` or accepted by a production activation boundary as
- * an Owner Identity Receipt.
+ * Owner binding. A source-declared identity is never an Owner receipt.
+ * A verified consumer must reestablish its version- and artifact-bound
+ * proof independently; a diagnostic declaration alone cannot authorize it.
  */
 export type CandidateIdentityBasis = 'derived_candidate' | 'principle_reuse' | 'owner_rule_binding' | 'source_declared_relation';
 export interface CandidateIdentityReceipt {
@@ -28,6 +27,8 @@ export interface CandidateIdentityReceipt {
   principleId: string;
   bindingRevision?: number;
   decisionId?: string;
+  /** Set only for separately verified machine associations. Never an approval. */
+  sourceAssociationDigest?: string;
 }
 type CandidateIdentityUnresolvedReason = 'ledger_unavailable' | 'ledger_corrupt' | 'candidate_missing' | 'candidate_kind_invalid' | 'candidate_kind_not_ledger_eligible' | 'missing' | 'ambiguous' | 'conflicting_authorities' | 'target_missing' | 'target_ineligible' | 'binding_revoked' | 'source_relation_invalid' | 'source_relation_stale' | 'related_candidate_unresolved';
 export type CandidatePrincipleIdentityResolution =

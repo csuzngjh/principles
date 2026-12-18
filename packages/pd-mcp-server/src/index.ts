@@ -258,7 +258,9 @@ export async function main(env: Record<string, unknown> = process.env): Promise<
     host: binding.binding.host,
     logSink: sink,
     ...(submitAssembly?.ok === true && submitAssembly.call !== undefined
-      ? { enableSubmitTool: true, callSubmitCapability: submitAssembly.call }
+      ? { enableSubmitTool: true, callSubmitCapability: submitAssembly.call,
+        ...(submitAssembly.resolveNativeMcpDelivery === undefined ? {} : { resolveNativeMcpDelivery: submitAssembly.resolveNativeMcpDelivery }),
+      }
       : {}),
   });
   const transport = new ObservingStdioTransport(log);

@@ -32,7 +32,11 @@
  * @see docs/adr/0003-peer-agent-state-machine-orchestration.md
  * @see BasePeerRunner in runner/base-peer-runner.ts
  */
+import { createHash } from 'node:crypto';
 import type { RunHandle } from '../runtime-protocol.js';
+import {
+  claimPrivateSourcePolicyDraft, finishPrivateSourcePolicyDraft, readVerifiedSourcePrivateScribeDesign,
+} from '../store/candidate/sqlite-source-rule-private-draft.js';
 import { RUNTIME_CONTRACT_SCHEMA_VERSION } from '../schema-version.js';
 import type { BehaviorExamplePack } from './behavior-example-pack.js';
 import { validateBehaviorExamplePack } from './behavior-example-pack.js';
@@ -71,6 +75,7 @@ import {
   mergePolicyFactRequestIntoDiagnostic,
   policyArtifactContent,
   policySizeFailure,
+  preparePrivateSourceArtificerRequest,
   renderArtificerPolicyPrompt,
   resolvePolicySizeBudget,
   STRICTNESS_TRIGGER_BUDGETS,
@@ -1083,6 +1088,105 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, PolicyRunn
     };
   }
 
+  /**
+   * Scoped one-attempt private source lane. The native runtime and assessment are
+   * shared with ordinary Artificer, but no task is made succeeded, no PIArtifact
+   * becomes readable, and no governance action can be sourced from this result.
+   */
+  async generatePrivateSourcePolicy(input: Parameters<typeof readVerifiedSourcePrivateScribeDesign>[0] & {
+    readonly isCapabilityEnabled: () => boolean;
+  }): Promise<'private_policy_saved' | 'system_waiting'> {
+    const evidenceProvider = this.policyEvidence;
+    if (!evidenceProvider || !input.isCapabilityEnabled()) return 'system_waiting';
+    const strictness = strictnessFromConfig(this.config.effectiveConfig);
+    const prepared = await preparePrivateSourceArtificerRequest({
+      ...input, policyEvidence: evidenceProvider, strictness,
+      ...(this.hostSemanticContext === undefined ? {} : { hostSemanticContext: this.hostSemanticContext }),
+    });
+    if (prepared.status !== 'prepared') return 'system_waiting';
+    const scribe = readVerifiedSourcePrivateScribeDesign(input);
+    if (!scribe || scribe.designDigest !== prepared.designDigest || !input.isCapabilityEnabled()) return 'system_waiting';
+    const task = await this.stateManager.getTask(input.scribeTaskId);
+    const metadata = task === null ? null : hydratePITaskRecord(task);
+    if (!metadata) return 'system_waiting';
+    const scribeContent = JSON.stringify(scribe.output);
+    const upstreamMaterial = await collectUpstreamNormalisedText(
+      depId => this.stateManager.getTask(depId),
+      sourceTaskId => this.artifactStore.listBySourceTaskId(sourceTaskId), {
+        scribeDependencyTaskIds: metadata.dependencyTaskIds,
+        formationSource: {
+          scribeContentJson: scribeContent, artifactStore: this.artifactStore, taskId: input.scribeTaskId,
+          lookupTask: async formationTaskId => {
+            const row = await this.stateManager.getTask(formationTaskId);
+            if (!row) return null;
+            return { taskKind: row.taskKind, status: row.status,
+              dependencyTaskIds: hydratePITaskRecord(row)?.dependencyTaskIds ?? [],
+              canonicalSourcePainId: parseSeedSourcePainId(row.diagnosticJson) };
+          },
+        },
+      },
+    );
+    // Private generation cannot waive the ordinary pre-LLM intent checks.
+    // Unverified prerequisites wait without claiming any provider attempt.
+    const intent = assessIntentBasis({
+      scribeArtifact: { artifactId: scribe.designDigest, contentJson: scribeContent },
+      upstreamMaterial, ...(this.trustedFacts !== undefined ? { trustedFacts: this.trustedFacts } : {}),
+      taskId: input.scribeTaskId,
+    });
+    if (intent.status !== 'executable' || !input.isCapabilityEnabled()) return 'system_waiting';
+    const attempt = { ...input, designDigest: prepared.designDigest };
+    try {
+      if (!claimPrivateSourcePolicyDraft(attempt)) return 'system_waiting';
+      const handle = await this.runtimeAdapter.startRun({
+        agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
+        taskRef: { taskId: input.scribeTaskId },
+        inputPayload: prepared.message,
+        contextItems: [],
+        outputSchemaRef: 'artificer-policy-output',
+        timeoutMs: this.resolvedOptions.timeoutMs,
+        systemPrompt: prepared.systemPrompt,
+      });
+      if ((await this.pollUntilTerminal(handle)).status !== 'succeeded') return 'system_waiting';
+      const outer = validateArtificerPolicyGenerationOutput(await this.fetchAndParseOutput(handle.runId, input.scribeTaskId));
+      if (!outer.ok || outer.output.kind !== 'policy' || !input.isCapabilityEnabled()) return 'system_waiting';
+      let generationSessionDigests: readonly string[] = [];
+      const assessment = await assessPolicyDraft({
+        rawPolicy: { ...outer.output.policy, principleId: scribe.fact.principleId },
+        evidenceProvider: { ...evidenceProvider, prepare: async args => {
+          const evidence = await evidenceProvider.prepare(args);
+          if (!evidence.sessions.some(session => session.budgetExclusionReason === 'source_case_session')) {
+            throw new Error('private_source_session_missing');
+          }
+          generationSessionDigests = [...new Set(evidence.sessions.map(session =>
+            createHash('sha256').update(session.sessionId).digest('hex'),
+          ))].sort();
+          return evidence;
+        } }, evidenceRefs: scribe.evidenceRefs, strictness,
+        env: { locale: this.resolvedOptions.outputLanguage === 'zh-CN' ? 'zh-CN' : 'en',
+          platform: process.platform, effectiveExemptPrefixes: [] },
+      });
+      if (!assessment.ok || !assessment.policy || !assessment.test || !assessment.matrixFailures || !assessment.replay) return 'system_waiting';
+      const budget = resolvePolicySizeBudget(
+        resolveEffectivePromptCap(this.runtimeAdapter.getModelInfo?.() ?? null, buildEvaluatorWorstCaseSystemPrompt()).capChars,
+        EVALUATOR_FIXED_OVERHEAD_CHARS,
+      );
+      if (policySizeFailure(assessment.policy, budget) || !input.isCapabilityEnabled()) return 'system_waiting';
+      const artifact = policyArtifactContent({
+        policy: assessment.policy, versionSequence: 1, ruleLineageId: `private-source-${scribe.designDigest}`,
+        inputContract: { intentContract: scribe.output.intentContract, sourceScribeArtifactId: null,
+          sourcePrivateDesignDigest: scribe.designDigest, sourceEvidenceRefs: scribe.evidenceRefs,
+          generationSessionDigests },
+        generationReport: { rounds: 1, strictness, triggerBudget: STRICTNESS_TRIGGER_BUDGETS[strictness],
+          attempts: [], warnings: assessment.warnings,
+          final: { test: assessment.test, matrixFailures: assessment.matrixFailures, replay: assessment.replay } },
+      });
+      return finishPrivateSourcePolicyDraft(attempt, artifact) ? 'private_policy_saved' : 'system_waiting';
+    } catch {
+      // Unknown delivery is intentionally not replayed; report no provider/body details.
+      return 'system_waiting';
+    }
+  }
+
   /** P-5 policy generation loop: validate → tests/matrix → replay → revise, at most three model rounds. */
   private async invokePolicyRuntime(input: {
     readonly taskId: string;
@@ -1131,6 +1235,7 @@ export class ArtificerRunner extends BasePeerRunner<ArtificerContext, PolicyRunn
       sourcePainSummary: policySourcePainSummary(this.behaviorExamplePack),
       sourceCase: sourceEvidence.sourceCase,
       strictness,
+      ...(this.hostSemanticContext === undefined ? {} : { hostSemanticContext: this.hostSemanticContext }),
     })}${input.repairFeedback === null ? '' : `
 
 repairFeedback:

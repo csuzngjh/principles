@@ -14,6 +14,7 @@
  *   - a valid binding starts the entry with the binding — never inherited
  *     cwd/HOME/env — as the workspace/host authority.
  */
+import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -31,6 +32,7 @@ const FAKE_SERVER = [
   '  process.stdout.write(JSON.stringify({',
   '    workspace: env.PD_MCP_WORKSPACE_DIR,',
   '    host: env.PD_MCP_HOST,',
+  '    ...(env.PD_CODEX_NATIVE_PAIN_DELIVERY_ABI ? { nativeAbi: env.PD_CODEX_NATIVE_PAIN_DELIVERY_ABI } : {}),',
   '    ...(env.PD_EXPERIMENT_ROOT ? { experimentRoot: env.PD_EXPERIMENT_ROOT } : {}),',
   '    ...(env.PD_MCP_LOG_DIR ? { logDir: env.PD_MCP_LOG_DIR } : {}),',
   '  }));',
@@ -194,6 +196,91 @@ describe.each(['codex', 'openclaw', 'workbuddy'] as const)('launcher valid bindi
     expect(result.status).toBe(0);
     expect(String(result.stderr)).toBe('');
     expect(JSON.parse(String(result.stdout))).toEqual({ workspace, host });
+  });
+});
+
+describe('explicit Codex native-delivery enrollment', () => {
+  const abi = 'pd.codex-native-pain-delivery.v1';
+  const abiEnv = { PD_CODEX_NATIVE_PAIN_DELIVERY_ABI: abi };
+  const versions = { mcpServer: '0.1.0', core: '1.298.1', codexAdapter: '1.0.0', hostRuntime: '1.0.0' };
+  const registration = { abi, versions };
+  const { rememberNativePainEnrollment } = createRequire(import.meta.url)(
+    path.join(REPO_ROOT, 'plugins', 'principles-disciple', 'scripts', 'native-pain-delivery-registration.cjs'),
+  ) as { rememberNativePainEnrollment(pluginData: string, workspaceDir: string): void };
+
+  function configuredPayload() {
+    const root = makePluginRoot('codex');
+    const ws = makeWorkspace();
+    const runtime = makeRuntime('codex');
+    const data = tempDir('pd-launcher-native-data-');
+    fs.mkdirSync(path.join(root, 'scripts'));
+    fs.copyFileSync(path.join(REPO_ROOT, 'plugins', 'principles-disciple', 'scripts', 'native-pain-delivery-registration.cjs'),
+      path.join(root, 'scripts', 'native-pain-delivery-registration.cjs'));
+    fs.writeFileSync(path.join(root, 'runtime-version.json'), JSON.stringify(versions));
+    for (const [slot, pkg] of [
+      ['mcpServer','pd-mcp-server'], ['core','core'], ['codexAdapter','codex-adapter'], ['hostRuntime','host-runtime'],
+    ] as const) {
+      const name = '@principles/' + pkg;
+      const dir = path.join(runtime.runtimeDir, 'node_modules', name);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir,'package.json'), JSON.stringify({name,version:versions[slot],pdCodexNativePainDeliveryAbi:abi}));
+    }
+    return { root, ws, runtime, data };
+  }
+
+  it('sets the internal managed marker only when the actual persistent binding and installed counterpart agree', () => {
+    const { root, ws, runtime, data } = configuredPayload();
+    rememberNativePainEnrollment(data, ws);
+    writeBinding(data, bindingFor({ host:'codex', runtime, workspace:ws, overrides:{ nativePainDelivery:registration } }));
+    const result = runLauncher(root, { extraEnv:{PLUGIN_DATA:data, PD_CODEX_NATIVE_PAIN_DELIVERY_ABI:'ignored-inherited-value'} });
+    expect(result.status, String(result.stderr)).toBe(0);
+    expect(JSON.parse(String(result.stdout))).toEqual({workspace:ws,host:'codex',nativeAbi:abi});
+  });
+
+  it('keeps a genuine legacy payload unregistered even with inherited launcher state', () => {
+    const { root, ws, runtime, data } = configuredPayload();
+    writeBinding(data, bindingFor({ host:'codex', runtime, workspace:ws }));
+    const result = runLauncher(root, { extraEnv:{PLUGIN_DATA:data, ...abiEnv} });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(String(result.stdout))).toEqual({workspace:ws,host:'codex'});
+  });
+
+  it('does not forget a managed workspace when its primary binding becomes legacy-shaped', () => {
+    const { root, ws, runtime, data } = configuredPayload();
+    rememberNativePainEnrollment(data, ws);
+    // A workspace switch or stale cache can leave a valid but legacy-shaped binding.
+    const legacy = bindingFor({ host:'codex', runtime, workspace:ws });
+    writeBinding(data, legacy);
+    writeBinding(root, legacy);
+    expectFailure(runLauncher(root, { extraEnv:{PLUGIN_DATA:data,...abiEnv} }), 'native_pain_delivery_registration_unverified');
+    fs.unlinkSync(path.join(data, 'mcp-binding.json'));
+    expectFailure(runLauncher(root, { extraEnv:{PLUGIN_DATA:data,...abiEnv} }), 'native_pain_delivery_registration_unverified');
+    // A distinct never-enrolled workspace remains an ordinary legacy user.
+    const other = makeWorkspace();
+    writeBinding(data, bindingFor({ host:'codex', runtime, workspace:other }));
+    const result = runLauncher(root, { extraEnv:{PLUGIN_DATA:data,...abiEnv} });
+    expect(result.status, String(result.stderr)).toBe(0);
+    expect(JSON.parse(String(result.stdout))).toEqual({workspace:other,host:'codex'});
+  });
+
+  it('does not fall back to a readable legacy copy when the persistent binding is visibly damaged', () => {
+    const { root, ws, runtime, data } = configuredPayload();
+    writeBinding(root, bindingFor({ host:'codex', runtime, workspace:ws }));
+    fs.mkdirSync(path.join(data, 'mcp-binding.json'));
+    expectFailure(runLauncher(root, { extraEnv:{PLUGIN_DATA:data,...abiEnv} }), 'binding_unreadable');
+  });
+
+  it('does not silently default to the legacy path on damaged or payload-only enrollment', () => {
+    const { root, ws, runtime, data } = configuredPayload();
+    const binding = bindingFor({ host:'codex', runtime, workspace:ws, overrides:{ nativePainDelivery:registration } });
+    writeBinding(root, binding);
+    expectFailure(runLauncher(root, { extraEnv:{PLUGIN_DATA:data,...abiEnv} }), 'native_pain_delivery_registration_unverified');
+    writeBinding(data, binding);
+    expectFailure(runLauncher(root, { extraEnv:{PLUGIN_DATA:data,...abiEnv} }), 'native_pain_delivery_registration_unverified');
+    rememberNativePainEnrollment(data, ws);
+    fs.writeFileSync(path.join(runtime.runtimeDir,'node_modules','@principles','codex-adapter','package.json'),
+      JSON.stringify({name:'@principles/codex-adapter',version:versions.codexAdapter}));
+    expectFailure(runLauncher(root, { extraEnv:{PLUGIN_DATA:data,...abiEnv} }), 'native_pain_delivery_registration_unverified');
   });
 });
 

@@ -584,7 +584,7 @@ describe('Codex marketplace update chain', () => {
     writePin(payload, NEW_COHORT, '0.3.22');
     const repoPlugin = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'plugins', 'principles-disciple');
     fs.mkdirSync(path.join(payload, 'scripts'), { recursive: true });
-    for (const file of ['pd-setup.cjs', 'pd-locate.cjs']) {
+    for (const file of ['pd-setup.cjs', 'pd-locate.cjs', 'native-pain-delivery-registration.cjs']) {
       fs.copyFileSync(path.join(repoPlugin, 'scripts', file), path.join(payload, 'scripts', file));
     }
     const runtimeDir = path.join(pluginDataRoot(), 'runtime');

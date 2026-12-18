@@ -24,7 +24,7 @@ import type { PainDetectedData } from './pain-signal-bridge.js';
 import { boundCorrectionEvidenceText } from './pain-signal-bridge.js';
 import { sanitizeString } from './evidence-sanitizer.js';
 import { DEFAULT_PAIN_SCORE } from './pain-severity.js';
-import { applyTrajectorySchemaBase } from './trajectory-schema.js';
+import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from './trajectory-schema.js';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from './forward-evidence.js';
 import { forwardObservationScopeAuthorized } from './forward-observation-scope.js';
 
@@ -110,13 +110,62 @@ function ensureTrajectorySchema(db: Database.Database): { tables: string[]; warn
 
 interface TrajectoryRecordOptions {
   stateDir: string;
-  data: PainDetectedData;
+  data: Pick<PainDetectedData, 'source' | 'reason' | 'score' | 'sessionId' | 'correctionEvidence' | 'hostKind'>;
   timestamp: string;
+  /** Native MCP display chronology stays anchored to the actual accepted Task. */
+  canonicalCreatedAt?: string;
   workspaceDir?: string;
   /** PRI-406: Canonical pain identity to write into pain_events.canonical_pain_id. */
   canonicalPainId?: string;
   /** PRI-406: Runtime task ID to write into pain_events.runtime_task_id. */
   runtimeTaskId?: string;
+}
+
+function writeTrajectorySession(
+  db: Database.Database,
+  { sessionId, timestamp, preserveExisting = false }: { sessionId: string; timestamp: string; preserveExisting?: boolean },
+): void {
+  const keepOriginalSession = Number(preserveExisting);
+  if (getSessionsColumns(db).includes('metadata_json')) {
+    db.prepare(`
+      INSERT INTO sessions (session_id, started_at, updated_at, metadata_json)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at WHERE ? = 0
+    `).run(sessionId, timestamp, timestamp, JSON.stringify({ source: 'pd-runtime-v2' }), keepOriginalSession);
+  } else {
+    db.prepare(`
+      INSERT INTO sessions (session_id, started_at, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at WHERE ? = 0
+    `).run(sessionId, timestamp, timestamp, keepOriginalSession);
+  }
+}
+
+function insertTrajectoryPainEvent(db: Database.Database, opts: TrajectoryRecordOptions): number {
+  const { data, workspaceDir, timestamp, canonicalPainId, runtimeTaskId } = opts;
+  const result = db.prepare(`
+    INSERT INTO pain_events (
+      session_id, source, score, reason, severity, origin, confidence, text, created_at,
+      canonical_pain_id, runtime_task_id, host_kind
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    data.sessionId ?? 'cli',
+    data.source,
+    data.score ?? DEFAULT_PAIN_SCORE,
+    sanitizeString(data.reason ?? '', workspaceDir),
+    severityFromScore(data.score ?? DEFAULT_PAIN_SCORE),
+    data.source === 'manual' ? 'user_manual' : 'system_infer',
+    1,
+    // Preserve the Owner's bounded verbatim correction when the original writer carries it.
+    data.correctionEvidence
+      ? boundCorrectionEvidenceText(data.correctionEvidence, workspaceDir).text
+      : sanitizeString(data.reason ?? '', workspaceDir),
+    opts.canonicalCreatedAt ?? timestamp,
+    canonicalPainId ?? null,
+    runtimeTaskId ?? null,
+    data.hostKind ?? null,
+  );
+  return Number(result.lastInsertRowid);
 }
 
 /** PRI-640: id of the pain_events row (undefined when the dedup row could not be re-read); warnings carry host_kind conflict evidence. */
@@ -131,22 +180,7 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
     ensureTrajectorySchema(db);
 
     const sessionId = data.sessionId ?? 'cli';
-    const sessionColumns = getSessionsColumns(db);
-    const hasMetadataJson = sessionColumns.includes('metadata_json');
-
-    if (hasMetadataJson) {
-      db.prepare(`
-        INSERT INTO sessions (session_id, started_at, updated_at, metadata_json)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at
-      `).run(sessionId, timestamp, timestamp, JSON.stringify({ source: 'pd-runtime-v2' }));
-    } else {
-      db.prepare(`
-        INSERT INTO sessions (session_id, started_at, updated_at)
-        VALUES (?, ?, ?)
-        ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at
-      `).run(sessionId, timestamp, timestamp);
-    }
+    writeTrajectorySession(db, { sessionId, timestamp });
 
     // Try INSERT; on UNIQUE constraint violation for canonical_pain_id, do UPDATE instead.
     // SQLite UPSERT (ON CONFLICT) does not support partial unique indexes, so we
@@ -154,32 +188,7 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
     const warnings: string[] = [];
     try {
       return db.transaction(() => {
-        const result = db.prepare(`
-          INSERT INTO pain_events (
-            session_id, source, score, reason, severity, origin, confidence, text, created_at,
-            canonical_pain_id, runtime_task_id, host_kind
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          sessionId,
-          data.source,
-          data.score ?? DEFAULT_PAIN_SCORE,
-          sanitizeString(data.reason ?? '', workspaceDir),
-          severityFromScore(data.score ?? DEFAULT_PAIN_SCORE),
-          data.source === 'manual' ? 'user_manual' : 'system_infer',
-          1,
-          // PRI-844: when the pain carries the Owner's verbatim correction, the
-          // text column stores THAT (defensively bounded) instead of a copy of
-          // the machine-generated reason — so `pain_events.text` answers
-          // "what did the Owner actually say?", not "what did the detector note?".
-          data.correctionEvidence
-            ? boundCorrectionEvidenceText(data.correctionEvidence, workspaceDir).text
-            : sanitizeString(data.reason ?? '', workspaceDir),
-          timestamp,
-          canonicalPainId ?? null,
-          runtimeTaskId ?? null,
-          data.hostKind ?? null,
-        );
-        const id = Number(result.lastInsertRowid);
+        const id = insertTrajectoryPainEvent(db, opts);
         if (typeof data.sessionId === 'string' && data.sessionId.trim().length > 0 && workspaceDir !== undefined && forwardObservationScopeAuthorized(workspaceDir, data.hostKind)) {
           claimFirstWriterProvenance(db, {
             hostKind: data.hostKind ?? 'unknown',
@@ -243,12 +252,73 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
 }
 
 /**
- * Record observability for a Runtime v2 pain signal without reviving the legacy
- * `evolution_tasks` queue. Best-effort: failures are returned as warnings so
- * diagnosis can still proceed.
+ * Insert-only display projection of a proven accepted Codex MCP Task. This is
+ * NOT another pain admission, append-only audit event or forward observation.
+ * It uses the original Task timestamp, never the time of a retry.
  */
-export function recordPainSignalObservability(
+export function restoreOriginalMcpPainProjection(input: {
+  readonly workspaceDir: string;
+  readonly painId: string;
+  readonly taskId: string;
+  readonly reason: string;
+  readonly sessionId: string | null;
+  readonly createdAt: string;
+  readonly isCurrent: () => boolean;
+}): 'present' | 'restored' | 'conflict' | 'deferred' {
+  try {
+    if (!input.isCurrent()) return 'deferred';
+    const stateDir = nodePath.join(input.workspaceDir, '.state');
+    const dbPath = nodePath.join(stateDir, 'trajectory.db');
+    const dbStat = fs.lstatSync(dbPath);
+    if (!fs.lstatSync(stateDir).isDirectory() || !dbStat.isFile() || dbStat.nlink !== 1) return 'deferred';
+    const db = new Database(dbPath, { fileMustExist: true, timeout: 250 });
+    try {
+      return db.transaction((): 'present' | 'restored' | 'conflict' | 'deferred' => {
+        if (!input.isCurrent()) return 'deferred';
+        // Check the existing baseline without schema initialization or implicit repair.
+        convergeTrajectorySchemaVersion(db);
+        const existing: unknown = db.prepare(
+          'SELECT runtime_task_id, source, host_kind, session_id, reason, text, created_at FROM pain_events WHERE canonical_pain_id = ?',
+        ).get(input.painId);
+        if (existing !== undefined) {
+          const originalDisplay = sanitizeString(input.reason, input.workspaceDir);
+          return typeof existing === 'object' && existing !== null
+            && Reflect.get(existing, 'runtime_task_id') === input.taskId
+            && Reflect.get(existing, 'source') === 'mcp_agent_assisted'
+            && Reflect.get(existing, 'host_kind') === 'codex'
+            && Reflect.get(existing, 'session_id') === (input.sessionId ?? 'cli')
+            && Reflect.get(existing, 'reason') === originalDisplay
+            && Reflect.get(existing, 'text') === originalDisplay
+            && Reflect.get(existing, 'created_at') === input.createdAt ? 'present' : 'conflict';
+        }
+        // The normal writer also claims first-writer provenance for a forward
+        // pilot. Do not preempt that broader writer from this repair path.
+        if (input.sessionId !== null && forwardObservationScopeAuthorized(input.workspaceDir, 'codex')) return 'deferred';
+        writeTrajectorySession(db, {
+          sessionId: input.sessionId ?? 'cli', timestamp: input.createdAt, preserveExisting: true,
+        });
+        insertTrajectoryPainEvent(db, {
+          workspaceDir: input.workspaceDir, stateDir, timestamp: input.createdAt,
+          canonicalPainId: input.painId, runtimeTaskId: input.taskId,
+          data: {
+            source: 'mcp_agent_assisted', hostKind: 'codex', reason: input.reason,
+            ...(input.sessionId === null ? {} : { sessionId: input.sessionId }),
+          },
+        });
+        if (!input.isCurrent()) throw new Error('native_projection_authority_changed');
+        return 'restored';
+      }).immediate();
+    } finally {
+      db.close();
+    }
+  } catch {
+    return 'deferred';
+  }
+}
+
+function writePainSignalObservability(
   opts: RecordPainSignalObservabilityOptions,
+  canonicalCreatedAt?: string,
 ): PainSignalObservabilityResult {
   const timestamp = nowIso();
   const warnings: string[] = [];
@@ -307,7 +377,7 @@ export function recordPainSignalObservability(
   try {
     const trajectory = recordTrajectoryPainEvent({
       stateDir: opts.stateDir, data: opts.data, timestamp, workspaceDir: opts.workspaceDir,
-      canonicalPainId: opts.canonicalPainId, runtimeTaskId: opts.runtimeTaskId,
+      canonicalCreatedAt, canonicalPainId: opts.canonicalPainId, runtimeTaskId: opts.runtimeTaskId,
     });
     result.trajectoryPainEventId = trajectory.id;
     warnings.push(...trajectory.warnings);
@@ -316,4 +386,23 @@ export function recordPainSignalObservability(
   }
 
   return result;
+}
+
+/**
+ * Record observability for a Runtime v2 pain signal without reviving the legacy
+ * `evolution_tasks` queue. Best-effort: failures are returned as warnings so
+ * diagnosis can still proceed.
+ */
+export function recordPainSignalObservability(
+  opts: RecordPainSignalObservabilityOptions,
+): PainSignalObservabilityResult {
+  return writePainSignalObservability(opts);
+}
+
+/** Native MCP uses the persisted Task time for its recoverable canonical row, never for append-only audit events. */
+export function recordAcceptedMcpPainObservability(
+  opts: RecordPainSignalObservabilityOptions,
+  taskCreatedAt: string,
+): PainSignalObservabilityResult {
+  return writePainSignalObservability(opts, taskCreatedAt);
 }

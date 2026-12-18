@@ -576,7 +576,7 @@ describe('PRI-146: RuleHostWriter shadow activation boundary', () => {
     const src = readFileSync(resolve(__dirname, '..', 'activation', 'writers', 'rule-host-writer.ts'), 'utf-8');
     // PRI-489: Owner approval creates a SHADOW activation first. The only
     // shadow -> live transition is `pd activation promote` (atomic action
-    // rewrite in SqliteActivationStateStore.promoteActivation). Live action
+    // rewrite in SqliteActivationSafetyStore.commitPromotion). Live action
     // must never appear as a return value from activate(), only in comments
     // documenting the promote path.
     expect(src).toContain("action: 'code_tool_hook_shadow_activate'");

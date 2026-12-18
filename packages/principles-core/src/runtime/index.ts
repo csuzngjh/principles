@@ -2388,3 +2388,5 @@ export type {
   AdaptiveDeliveryReceiptState, AdaptiveDeliveryRecord, AdaptiveDeliveryRecordValidation,
   AdaptiveDeliverySelection, AdaptiveDeliverySubmission,
 } from './activation/adaptive-delivery-record.js';
+
+export { sourceRuleWorkerRuntime, sourceRuleOwnerReview } from './internalization/rule-policy/source-rule-runtime-services.js';

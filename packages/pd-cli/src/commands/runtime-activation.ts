@@ -26,6 +26,7 @@ import {
   buildPromotionEvidenceSnapshot,
   detectPromptReplacementTarget,
   resolveLedgerActivationId,
+  sourceRuleOwnerReview,
 } from '@principles/core/runtime';
 import type { LedgerIdentityLookupDeps, SqliteConnection } from '@principles/core/runtime';
 import {
@@ -34,6 +35,7 @@ import {
   linkAdaptiveBehaviorEvidence,
   RUNTIME_EVENT_LOG_CANDIDATE_DIRS,
   reconcileAdaptiveJournal,
+  createWorkspaceSourceRuleGovernance,
 } from '@principles/host-runtime';
 
 /**
@@ -49,25 +51,7 @@ function buildLedgerIdentityDeps(
   connection: SqliteConnection,
   getArtifactById: (artifactId: string) => Promise<PIArtifactSnapshot | null>,
 ): LedgerIdentityLookupDeps {
-  return {
-    getCandidateKind: (candidateId: string): unknown => {
-      const row: unknown = connection.getDb().prepare('SELECT recommendation_kind FROM principle_candidates WHERE candidate_id = ?').get(candidateId);
-      return row !== null && typeof row === 'object' && Object.hasOwn(row, 'recommendation_kind') ? Reflect.get(row, 'recommendation_kind') : undefined;
-    },
-    ledger: new PrincipleTreeLedgerAdapter({ stateDir: `${workspaceDir}/.state` }),
-    getArtifactById,
-    getTaskDiagnosticJson: (taskId: string): string | null => {
-      try {
-        const row = connection
-          .getDb()
-          .prepare('SELECT diagnostic_json FROM tasks WHERE task_id = ?')
-          .get(taskId) as { diagnostic_json?: string | null } | undefined;
-        return row?.diagnostic_json ?? null;
-      } catch {
-        return null;
-      }
-    },
-  };
+  return sourceRuleOwnerReview.workspaceIdentity({ workspaceDir, connection, getArtifactById });
 }
 
 /**
@@ -819,7 +803,8 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
             reasonCode: opts.reasonCode?.trim() ?? '',
             outcome: 'authorized',
           },
-          () => new SqliteActivationSafetyStore(manager.connection).commitPromotion(input),
+          () => new SqliteActivationSafetyStore(manager.connection,
+            createWorkspaceSourceRuleGovernance(workspaceDir)(manager.connection).machineSourceDecisionAuthority).commitPromotion(input),
         );
       },
       newDecisionId: () => `decision-${randomUUID()}`,
@@ -1465,7 +1450,12 @@ interface ApproveResult {
   ledgerWarning?: string;
 }
 
-export async function handleActivationApprove(opts: ActivationApproveOptions): Promise<void> {
+export async function handleActivationApprove(
+  opts: ActivationApproveOptions,
+  readVerifiedSourceRuleIdentity?: LedgerIdentityLookupDeps['readVerifiedSourceRuleIdentity'],
+  composeMachineRuleProof?: (connection:SqliteConnection)=>Pick<LedgerIdentityLookupDeps,
+    'readVerifiedSourceRuleIdentity'|'machineSourceDecisionAuthority'>,
+): Promise<void> {
   if (!opts.approvalId) {
     const result: ApproveResult = {
       ok: false,
@@ -1512,7 +1502,20 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
     stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
     await stateManager.initialize();
     const sqliteConn = stateManager.connection;
-    const approvalQueueStore = new SqliteApprovalQueueStore(sqliteConn);
+    const piArtifactStore = new SqlitePIArtifactStore(sqliteConn);
+    const artifactReadModel = {
+      getArtifactById: async (id: string): Promise<PIArtifactSnapshot | null> => {
+        const rec = await piArtifactStore.getArtifactById(id);
+        return rec ? toSnapshot(rec) : null;
+      },
+    };
+    const machineProof=(composeMachineRuleProof??createWorkspaceSourceRuleGovernance(workspaceDir))(sqliteConn);
+    const ledgerIdentity = sourceRuleOwnerReview.workspaceIdentity({
+      workspaceDir, connection: sqliteConn, getArtifactById: artifactReadModel.getArtifactById,
+      readVerifiedSourceRuleIdentity,
+      ...machineProof,
+    });
+    const approvalQueueStore = new SqliteApprovalQueueStore(sqliteConn, ledgerIdentity);
     const queue = new ApprovalQueue(approvalQueueStore);
 
     // PRI-634-F R2 (review P1): a code_tool_hook approval completing into an
@@ -1671,12 +1674,17 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
       }
     }
 
+    // A first machine-source approval must bind the configured authenticated
+    // Owner, never a CLI display label; ordinary historical rows are unchanged.
+    const machineArtifact=shadowOwnerDecision&&pendingApproval?await artifactReadModel.getArtifactById(pendingApproval.artifactId):null;
+    const approvedBy=shadowOwnerDecision&&machineArtifact&&sourceRuleOwnerReview.isMachineArtifact(machineArtifact.contentJson)
+      ?shadowOwnerDecision.ownerId:decidedBy;
     // Step 1: approve the pending approval record.
     let approvalResult: ApprovalDecisionResult;
     try {
       approvalResult = pendingApproval?.status === 'approved' && opts.retryActivation === true
         ? { ok: true, record: pendingApproval }
-        : await queue.approve(opts.approvalId, decidedBy, opts.note);
+        : await queue.approve(opts.approvalId, approvedBy, opts.note);
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
       const result: ApproveResult = {
@@ -1696,15 +1704,17 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
     }
 
     if (!approvalResult.ok) {
-      // Map ApprovalDecisionResult errors to ApproveResult (rc-3 fail-loud).
-      // ApprovalDecisionResult.error is the discriminated union 'not_found' | 'already_decided';
-      // both branches are exhaustive, so no third case is reachable at runtime.
+      // Preserve structured pre-write refusal; it is NOT an existing decision.
       const reason = approvalResult.error === 'not_found'
         ? 'approval_not_found'
-        : `already_decided: status is ${approvalResult.status ?? 'unknown'}`;
+        : approvalResult.error === 'already_decided'
+          ? `already_decided: status is ${approvalResult.status}`
+          : `${approvalResult.error}: ${approvalResult.reason}`;
       const nextAction = approvalResult.error === 'not_found'
         ? 'Check the approval ID. Run `pd approval list` to see pending approvals.'
-        : 'Only pending approvals can be approved. The approval is already decided.';
+        : approvalResult.error === 'already_decided'
+          ? 'Only pending approvals can be approved. The approval is already decided.'
+          : approvalResult.nextAction;
       const result: ApproveResult = {
         ok: false,
         approvalId: opts.approvalId,
@@ -1721,16 +1731,10 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
       return;
     }
 
+    const preserveMachineDecision=sourceRuleOwnerReview.preserveRecordedDecision(sqliteConn,approvalResult.record.artifactId);
     // Step 2: dispatch activation via ApprovalCompletionService (handles
     // idempotency, feature flag, and rollback on failure).
-    const activationStateStore = new SqliteActivationStateStore(sqliteConn);
-    const piArtifactStore = new SqlitePIArtifactStore(sqliteConn);
-    const artifactReadModel = {
-      getArtifactById: async (id: string): Promise<PIArtifactSnapshot | null> => {
-        const rec = await piArtifactStore.getArtifactById(id);
-        return rec ? toSnapshot(rec) : null;
-      },
-    };
+    const activationStateStore = new SqliteActivationStateStore(sqliteConn,machineProof?.machineSourceDecisionAuthority);
     const dispatcher = new ActivationDispatcher(
       artifactReadModel,
       activationStateStore,
@@ -1741,7 +1745,7 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
           new DeferArchiveWriter(),
         ],
         approvalQueueStore,
-        ledgerIdentity: buildLedgerIdentityDeps(workspaceDir, sqliteConn, artifactReadModel.getArtifactById),
+        ledgerIdentity,
       },
     );
     const completionService = new ApprovalCompletionService(
@@ -1754,7 +1758,7 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
     try {
       completionResult = await completionService.completeApproval({
         approvalId: opts.approvalId,
-        actor: { kind: 'human', userId: decidedBy },
+        actor: { kind: 'human', userId: approvedBy },
         now: new Date().toISOString(),
         ...(shadowOwnerDecision !== undefined ? { shadowOwnerDecision } : {}),
         ...(supersedeActivationId !== undefined ? { supersedeActivationId, supersedeArtifactId, supersedeDecidedBy: approvalResult.record.decidedBy ?? 'unknown' } : {}),
@@ -1764,7 +1768,7 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
       // current capacity gate again. Other channels keep their existing rollback.
       const errMsg = err instanceof Error ? err.message : String(err);
       let approvalRolledBack = false;
-      if (approvalChannel !== 'prompt') {
+      if (approvalChannel !== 'prompt'&&!preserveMachineDecision) {
         try {
           const rollbackResult = await queue.resetToPending(opts.approvalId);
           approvalRolledBack = rollbackResult.ok;
@@ -1773,8 +1777,10 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
       const result: ApproveResult = {
         ok: false,
         approvalId: opts.approvalId,
-        reason: `activation_completion_failed: ${errMsg}`,
-        nextAction: approvalRolledBack
+        reason: preserveMachineDecision?'machine_source_observation_not_started':`activation_completion_failed: ${errMsg}`,
+        nextAction: preserveMachineDecision
+          ? '你的批准已保留，规则没有启动。来源证据和权限需重新核实，不需要重新关联或批准。'
+          : approvalRolledBack
           ? 'Approval rolled back to pending. Fix the issue and re-run `pd activation approve --approval-id <id>`.'
           : `Approval remains 'approved'. Run \`pd runtime activation approve --approval-id ${opts.approvalId} --retry-activation\` to retry activation.`,
         approvalRolledBack,
@@ -1793,7 +1799,7 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
       // Service orchestration success is not activation success: refusals
       // must be failed CLI results, with the prompt Owner decision retained.
       let approvalRolledBack = false;
-      if (approvalChannel !== 'prompt') {
+      if (approvalChannel !== 'prompt'&&!preserveMachineDecision) {
         try {
           const rollbackResult = await queue.resetToPending(opts.approvalId);
           approvalRolledBack = rollbackResult.ok;
@@ -1804,8 +1810,10 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
       const result: ApproveResult = {
         ok: false,
         approvalId: opts.approvalId,
-        reason: `activation_failed: ${!completionResult.ok ? completionResult.reason : completionResult.decision.decision}`,
-        nextAction: approvalRolledBack
+        reason: preserveMachineDecision?'machine_source_observation_not_started':`activation_failed: ${!completionResult.ok ? completionResult.reason : completionResult.decision.decision}`,
+        nextAction: preserveMachineDecision
+          ? '你的批准已保留，规则没有启动。来源证据和权限需重新核实，不需要重新关联或批准。'
+          : approvalRolledBack
           ? `Approval rolled back to pending. ${!completionResult.ok ? completionResult.nextAction : 'Inspect the activation refusal and retry.'}`
           : `Approval remains 'approved'. Retry with pd runtime activation approve --approval-id ${opts.approvalId} --retry-activation${opts.targetHost === undefined ? '' : ` --target-host ${opts.targetHost}`}.`,
         approvalRolledBack,
@@ -1827,7 +1835,10 @@ export async function handleActivationApprove(opts: ActivationApproveOptions): P
     // also runs on a retry of an already-committed activation so it repairs a
     // ledger left at 'candidate' by an earlier approval — without overriding a
     // lifecycle decision the Owner made since.
-    const ledgerWarning = await upgradeLedgerPrincipleAfterActivation({
+    const approvedArtifact = await artifactReadModel.getArtifactById(approvalResult.record.artifactId);
+    // Starting the machine rule's shadow never changes the principle’s own status.
+    const ledgerWarning = approvedArtifact && sourceRuleOwnerReview.isMachineArtifact(approvedArtifact.contentJson)
+      ? undefined : await upgradeLedgerPrincipleAfterActivation({
       workspaceDir,
       connection: sqliteConn,
       getArtifactById: artifactReadModel.getArtifactById,
