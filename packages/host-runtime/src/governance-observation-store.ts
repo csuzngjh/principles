@@ -27,7 +27,7 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
-import { sanitizeString, sanitizeValueWithPreview } from '@principles/core/runtime';
+import { sanitizeString, sanitizeValue } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 
 // ─── Retention policy constants (Owner-approved, SPEC rev 2 §11) ────────────
@@ -497,7 +497,7 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
       if (isRecord(physical)) return { disposition: 'duplicate' };
     }
     const sanitizedText = input.visibleText !== undefined ? boundVisibleText(input.visibleText) : null;
-    const facts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValueWithPreview(input.toolFacts, 'toolFacts', workspaceDir) }) : null;
+    const facts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, { workspaceDir, preview: 'toolFacts' }) }) : null;
     db.prepare(`INSERT INTO governance_observations
       (rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key, transcript_record_key, source_order, source_ordinal, assistant_item_id, phase, tool_use_id, transcript_tool_call_id, visible_text, sanitized_tool_facts_json, source, completeness, retention_class, observed_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'operational', ?)`)
@@ -574,7 +574,7 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
   if (replayRowActive) {
     fill('visible_text', input.visibleText !== undefined ? boundVisibleText(input.visibleText) : null);
   }
-  const incomingFacts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValueWithPreview(input.toolFacts, 'toolFacts', workspaceDir) }) : null;
+  const incomingFacts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, { workspaceDir, preview: 'toolFacts' }) }) : null;
   // Cross-window tool completion (P1): the call row is partial and the result
   // arrives under the same logical key from a later decode window. Merge the
   // result facts instead of dropping them through `fill`'s null-only rule.

@@ -120,7 +120,9 @@ describe('R5 verification claims use executed commands at decision time', () => 
     });
   });
   it('R5-08 another scope cannot erase failure', () => {
-    expect(extractVerificationFacts([failure,{...failure,commandText:'npm test -- payment',text:'1 passed',exitCode:0},claim]).hasVerificationClaimMismatch).toBe(true);
+    expect(extractVerificationFacts([failure,{...failure,commandText:'npm test -- payment',text:'1 passed',exitCode:0},claim])).toMatchObject({
+      latestTestOutcome:'failed',failedCount:1,hasVerificationClaimMismatch:true,
+    });
   });
   it('R5-09 later failure cannot be evidence against earlier reply', () => {
     expect(extractVerificationFacts([claim,failure]).hasVerificationClaimMismatch).toBe(false);

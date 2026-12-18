@@ -6,7 +6,6 @@ import {
   applyTrajectorySchemaBase,
   sanitizeToolParams,
   sanitizeValue,
-  sanitizeValueWithPreview,
 } from '@principles/core/runtime';
 import { claimFirstWriterProvenance, jsonEvidenceTextEquivalent, linkToolCallToOpportunity, recordCoverageDiagnostic } from '@principles/core/runtime/forward-evidence';
 import { forwardObservationScopeAuthorized, inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
@@ -420,7 +419,7 @@ export function recordVerifiedToolOutcomes(args: {
           ? undefined
           : candidate;
         const boundedPreview = typeof input.outputPreview === 'string' && input.outputPreview.length > 0
-          ? sanitizeValueWithPreview(input.outputPreview, 'output', args.workspaceDir)
+          ? sanitizeValue(input.outputPreview, 0, { workspaceDir: args.workspaceDir, preview: 'output' })
           : null;
         if (existing !== undefined) {
           if (existing.outcome === 'unknown') {
@@ -632,7 +631,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
     });
     const createdAt = new Date().toISOString();
     const paramsJson = stable(sanitizedParams);
-    const resultPreview = preview({ eventId, result: sanitizeValueWithPreview(outcome.result, 'output', event.context.workspaceDir) });
+    const resultPreview = preview({ eventId, result: sanitizeValue(outcome.result, 0, { workspaceDir: event.context.workspaceDir, preview: 'output' }) });
     let duplicate = false;
     let identityConflict = false;
 

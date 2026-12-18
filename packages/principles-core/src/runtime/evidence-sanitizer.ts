@@ -377,21 +377,15 @@ function sanitizeValueWalk(value: unknown, context: SanitizeWalkContext): unknow
 export function sanitizeValue(
   value: unknown,
   depth = 0,
-  workspaceDir?: string,
+  target?: string | {
+    readonly workspaceDir?: string;
+    readonly preview?: 'head' | 'toolFacts' | 'output';
+  },
 ): unknown {
-  return sanitizeValueWalk(value, { depth, workspaceDir, preview: 'head' });
-}
-
-/**
- * Sanitize tool output / tool facts while keeping both ends of a bounded
- * preview. Generic callers keep the head-only `sanitizeValue` contract.
- */
-export function sanitizeValueWithPreview(
-  value: unknown,
-  preview: 'toolFacts' | 'output',
-  workspaceDir?: string,
-): unknown {
-  return sanitizeValueWalk(value, { depth: 0, workspaceDir, preview });
+  const context: SanitizeWalkContext = typeof target === 'string' || target === undefined
+    ? { depth, workspaceDir: target, preview: 'head' }
+    : { depth, workspaceDir: target.workspaceDir, preview: target.preview ?? 'head' };
+  return sanitizeValueWalk(value, context);
 }
 
 /**

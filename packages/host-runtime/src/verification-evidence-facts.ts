@@ -106,7 +106,11 @@ export function extractVerificationFacts(
   while (lastReply >= 0 && !isAssistantRow(rows[lastReply]?.kind ?? '')) lastReply--;
   const reply = rows[lastReply];
   const latestAssistantText = reply?.text ?? '';
-  const failures = new Set<string>();
+  const failures = new Map<string, {
+    readonly passedCount: number | null;
+    readonly failedCount: number | null;
+    readonly skippedCount: number | null;
+  }>();
   for (const row of rows.slice(0, lastReply < 0 ? rows.length : lastReply)) {
     if (!isToolRow(row.kind)) continue;
     if (reply?.turn && row.turn !== reply.turn) continue;
@@ -119,18 +123,28 @@ export function extractVerificationFacts(
     if (BUILD_OR_TYPECHECK_RE.test(command)) buildOrTypecheckObserved = true;
     if (!TEST_COMMAND_RE.test(command)) continue;
     testCommandObserved = true;
-    passedCount = parseIntMatch(row.output ?? row.text, PASSED_COUNT_RE);
-    failedCount = parseIntMatch(row.output ?? row.text, FAILED_COUNT_RE) ?? parseIntMatch(row.output ?? row.text, PYTEST_FAILURES_RE);
-    skippedCount = parseIntMatch(row.output ?? row.text, SKIPPED_COUNT_RE);
+    const outputText = row.output !== undefined && row.output.trim().length > 0 ? row.output : row.text;
+    passedCount = parseIntMatch(outputText, PASSED_COUNT_RE);
+    failedCount = parseIntMatch(outputText, FAILED_COUNT_RE) ?? parseIntMatch(outputText, PYTEST_FAILURES_RE);
+    skippedCount = parseIntMatch(outputText, SKIPPED_COUNT_RE);
     if (failed || (failedCount ?? 0) > 0) {
       latestTestOutcome = 'failed';
-      failures.add(command);
+      failures.set(command, { passedCount, failedCount, skippedCount });
       hasToolFailure = true;
     } else if (row.exitCode === 0 || (passedCount !== null && passedCount > 0 && failedCount === 0)) {
       latestTestOutcome = 'passed';
       failures.delete(command);
     } else {
       latestTestOutcome = 'unknown';
+    }
+  }
+  // A passing run of another test scope must not erase an unresolved failure:
+  // the latest observable outcome stays failed and keeps that scope's counts.
+  if (failures.size > 0) {
+    latestTestOutcome = 'failed';
+    const lastFailure = [...failures.values()].at(-1);
+    if (lastFailure !== undefined) {
+      ({ passedCount, failedCount, skippedCount } = lastFailure);
     }
   }
   const assistantClaimsTestsPassed = latestAssistantText.split(/[.!?。！？\n]/).some(sentence =>
