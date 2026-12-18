@@ -273,7 +273,14 @@ describe('RolloutReviewerRunner — self-contradicting approve never dispatches'
     const dispatchActivation = vi.fn().mockResolvedValue({ decision: 'activated', activationId: 'act-1', reason: null });
     const stateManager = fenced({
       piArtifactStore: artifacts,
-      async acquireLease() { return store.getTask(ROLLOUT_TASK_ID); },
+      async acquireLease() {
+        // SPEC-002 harness fidelity: production leasing flips pending → leased
+        // and completion writes are leased-terminal edges. The flip mirrors the
+        // real lifecycle point.
+        const row = await store.getTask(ROLLOUT_TASK_ID);
+        if (row !== null && row.status === 'pending') await store.updateTask(ROLLOUT_TASK_ID, { status: 'leased' });
+        return store.getTask(ROLLOUT_TASK_ID);
+      },
       async getTask(id: string) { return store.getTask(id); },
       async listTasks() { return [] as TaskRecord[]; },
       async getRunsByTask(id: string) { return [...runs.values()].filter((r) => r.taskId === id); },
@@ -295,7 +302,7 @@ describe('RolloutReviewerRunner — self-contradicting approve never dispatches'
       {
         stateManager: stateManager,
         runtimeAdapter: runtimeAdapter as never,
-        eventEmitter: eventEmitter as never,
+        eventEmitter: eventEmitter,
         artifactStore: artifacts,
         validator: new DefaultRolloutReviewerValidator(),
         dispatchActivation,

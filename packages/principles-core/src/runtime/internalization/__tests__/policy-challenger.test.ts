@@ -21,6 +21,20 @@ function decision(input: Partial<ChallengerComparisonDecision> & Pick<Challenger
 }
 
 describe('compareChallengerDecisions', () => {
+  it('separates missing, conflicting and repeated Owner feedback on paired live blocks', () => {
+    const rows = ['a', 'b', 'c'].flatMap(toolCallId => [
+      decision({ mode: 'live', toolCallId, conclusion: 'block' }),
+      decision({ mode: 'challenger', toolCallId, conclusion: toolCallId === 'a' ? 'unknown' : 'block' }),
+    ]);
+    expect(compareChallengerDecisions(rows)).toMatchObject({ reviewedLiveBlocks: 0, liveFalsePositives: null, missedCorrectBlocks: null });
+    const vote = (id: string, label: string) => ({ targetKind: 'decision', actorKind: 'owner', targetId: 'live-' + id, label });
+    expect(compareChallengerDecisions(rows, [
+      vote('a', 'correct_block'), vote('a', 'correct_block'), vote('b', 'false_positive'),
+      vote('c', 'correct_block'), vote('c', 'false_positive'),
+    ])).toMatchObject({ reviewedLiveBlocks: 2, disputedLiveBlocks: 1, liveFalsePositives: 1,
+      missedCorrectBlocks: 1, retainedFalsePositives: 1, challengerUnknown: 1 });
+  });
+
   it('pairs only the complete physical-call identity and keeps unpaired rows out of comparison counts', () => {
     const comparison = compareChallengerDecisions([
       decision({ mode: 'live', toolCallId: 'call-1', conclusion: 'block' }),

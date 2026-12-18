@@ -320,13 +320,17 @@ function shareLogFileWithServer() {
 }
 
 function fail(reason, nextAction) {
-  writeLogEvent('error', 'startup_failure', {
-    stage: 'launcher',
-    reason: String(reason).replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 120),
-    bindingPathExists: logState.bindingPathExists,
-    workspaceResolution: logState.workspaceResolution,
-    envPresence: INITIAL_ENV_PRESENCE,
-  });
+  // An invalid experiment root cannot provide a safe log destination.
+  // Logging this refusal would validate the same root and call fail again.
+  if (reason !== 'experiment_root_not_absolute' && reason !== 'experiment_root_missing') {
+    writeLogEvent('error', 'startup_failure', {
+      stage: 'launcher',
+      reason: String(reason).replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 120),
+      bindingPathExists: logState.bindingPathExists,
+      workspaceResolution: logState.workspaceResolution,
+      envPresence: INITIAL_ENV_PRESENCE,
+    });
+  }
   process.stderr.write(JSON.stringify({ launcher: 'pd-mcp', status: 'failed', reason, nextAction }) + '\n');
   process.exit(1);
 }

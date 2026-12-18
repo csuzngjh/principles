@@ -138,10 +138,9 @@ describe('pd-hook PostToolUse receipt fallback (B1/T2 through the real entry)', 
       status: 'verified',
       sessionId: '0b21621e-0000-4000-8000-000000000041',
       submissionTurnId: '0b21621e-0000-4000-8000-000000000042',
-      targetTurnId: '0b21621e-0000-4000-8000-000000000042',
     });
-    expect(diagnostic.recovery.state).toBe('waiting_for_target_evidence');
-    expect(diagnostic.recovery.reasonCode).toBe('target_turn_text_pending');
+    expect(diagnostic.recovery.state).toBe('waiting_for_receipt');
+    expect(diagnostic.recovery.reasonCode).toBe('target_turn_identity_unavailable');
   });
 
   it('runs with conversation ingestion OFF (independent authorization) and reads no transcript', async () => {
@@ -254,5 +253,37 @@ describe('pd-hook PostToolUse receipt fallback (B1/T2 through the real entry)', 
     const after = await readTask(root, taskId);
     const diagnostic = JSON.parse(after?.diagnosticJson ?? '{}');
     expect((diagnostic.recovery).attemptCount).toBe(1);
+  });
+});
+
+describe('late accepted receipt without target proof', () => {
+  it.each(['leased', 'succeeded'] as const)('codex reports an already-accepted %s task without resubmission', async (status) => {
+
+    const { root: ws, env } = workspace(true);
+    const painId = 'mcp_1700000000003_ab900003';
+    const taskId = await persistUnboundPain(ws, painId);
+
+    const mgr = new RuntimeStateManager({ workspaceDir: ws });
+    await mgr.initialize();
+    let before;
+    try {
+      const owner = 'synthetic-hook-probe';
+      const { task, leaseGeneration, runId } = await mgr.acquireLeaseDetailed({
+        taskId, owner, runtimeKind: 'test-double', durationMs: 60_000,
+      });
+      before = status === 'succeeded'
+        ? await mgr.markTaskSucceeded(taskId, undefined, { taskId, owner, leaseGeneration }, runId)
+        : task;
+      expect(before.status).toBe(status);
+    } finally { await mgr.close(); }
+    const reasonCode = status === 'leased' ? 'task_leased' : 'task_terminal';
+
+    const result = await processHookInvocation(postToolUsePayload(ws, envelopeReceipt(painId, ws)), env, ws);
+    expect(result.exitCode).toBe(0);
+    const line = result.stderr.find(entry => entry.includes('pain_receipt_original_accepted:' + reasonCode));
+    expect(line).toContain('No resubmission is needed.');
+    expect(line).not.toContain('Resubmit pd_submit_pain');
+    expect(await readTask(ws, taskId)).toEqual(before);
+
   });
 });

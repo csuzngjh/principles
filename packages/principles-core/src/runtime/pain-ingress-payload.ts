@@ -463,25 +463,11 @@ export interface PainIngressV1Payload {
   correlation: PainIngressCorrelationV1;
   evidenceClass: PainIngressEvidenceClassV1;
   /**
-   * PRI-1260: a session association VERIFIED at submit time against the
-   * workspace's own authorized trajectory store. This is NOT a correlation
-   * binding (the frozen origin/correlation invariant for
-   * `mcp_agent_assisted` stays unbound) — it records that the claimed host
-   * session resolved in this workspace, and licenses the top-level
-   * `sessionIdHint` the authorized trajectory reader consumes. Absent on all
-   * historical rows and on submissions with no verified claim.
+   * Trusted session, submitting turn, physical call and action are distinct.
+   * The frozen mcp_agent_assisted correlation remains unbound.
    */
-  verifiedHostSession?: { status: 'verified'; sessionId: string; submissionTurnId?: string; targetTurnId?: string };
-  /**
-   * PRI-1274 r2b (devin finding 0001): the caller's EXPLICIT target turn,
-   * shape-validated but NOT host-verified, persisted when the submission
-   * could not bind a session (no trusted `_meta`). The PostToolUse receipt
-   * recovery re-reads it after binding the host-authoritative session and
-   * honors it as the target — an explicit earlier turn is never replaced by
-   * the submission turn. Absent when the caller omitted a target; NEVER
-   * written on the verified path (verifiedHostSession.targetTurnId is the
-   * authority there).
-   */
+  verifiedHostSession?: { status: 'verified'; sessionId: string; submissionTurnId?: string; toolCallId?: string; targetTurnId?: string };
+  /** An untrusted hint, never a substitute for a target proof. */
   requestedTargetTurnId?: string;
 }
 
@@ -507,6 +493,30 @@ function parseEvidenceClass(value: unknown): PainIngressEvidenceClassV1 | null {
     return { status: 'unavailable', reason: value.reason };
   }
   return null;
+}
+
+// ── Requested target-turn id normalization (PRI-1274 review round 2, I) ─────
+
+export type NormalizedTargetTurnId =
+  | { readonly ok: true; readonly value: string }
+  | { readonly ok: false; readonly reason: 'empty' | 'too_long' | 'control_chars' };
+
+/**
+ * The ONE normalization rule for a requested target-turn identifier (directive
+ * I1), shared by the submit capability (persist-time, I2) and the receipt
+ * recovery (historical read, I3): outer whitespace is trimmed (a whitespace-
+ * only value is "no target"), the length bound matches the host-id contract
+ * (200), and control characters (C0/C1) are refused. Case and inner bytes are
+ * NEVER altered — a turn id is an opaque host identifier, not text to munge.
+ */
+export function normalizeRequestedTargetTurnId(value: unknown): NormalizedTargetTurnId {
+  if (typeof value !== 'string') return { ok: false, reason: 'empty' };
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return { ok: false, reason: 'empty' };
+  if (trimmed.length > 200) return { ok: false, reason: 'too_long' };
+  // eslint-disable-next-line no-control-regex -- C0 (U+0000–U+001F) and C1 (U+007F–U+009F) are exactly what is rejected here.
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return { ok: false, reason: 'control_chars' };
+  return { ok: true, value: trimmed };
 }
 
 /**
@@ -541,7 +551,11 @@ export function parsePainIngressV1Payload(value: unknown): PainIngressV1ParseRes
       || candidate.sessionId.trim().length === 0 || isSentinelSessionId(candidate.sessionId)) {
       return { ok: false, reasonCode: 'ingress_verified_session_invalid' };
     }
-    const { submissionTurnId, targetTurnId } = candidate;
+    const { submissionTurnId, targetTurnId, toolCallId } = candidate;
+    if (toolCallId !== undefined && (typeof toolCallId !== 'string' || !normalizeRequestedTargetTurnId(toolCallId).ok
+      || toolCallId.trim() !== toolCallId || isSentinelSessionId(toolCallId))) {
+      return { ok: false, reasonCode: 'ingress_verified_session_invalid' };
+    }
     const submissionTurnValid = submissionTurnId === undefined
       || (typeof submissionTurnId === 'string' && submissionTurnId.trim().length > 0 && submissionTurnId.length <= 200);
     const targetTurnValid = targetTurnId === undefined
@@ -551,6 +565,7 @@ export function parsePainIngressV1Payload(value: unknown): PainIngressV1ParseRes
     }
     verifiedHostSession = {
       status: 'verified', sessionId: candidate.sessionId,
+      ...(toolCallId === undefined ? {} : { toolCallId }),
       ...(submissionTurnId === undefined ? {} : { submissionTurnId }),
       ...(targetTurnId === undefined ? {} : { targetTurnId }),
     };
@@ -654,28 +669,4 @@ export function checkIngressTopLevelConsistency(input: {
   }
 
   return null;
-}
-
-// ── Requested target-turn id normalization (PRI-1274 review round 2, I) ─────
-
-export type NormalizedTargetTurnId =
-  | { readonly ok: true; readonly value: string }
-  | { readonly ok: false; readonly reason: 'empty' | 'too_long' | 'control_chars' };
-
-/**
- * The ONE normalization rule for a requested target-turn identifier (directive
- * I1), shared by the submit capability (persist-time, I2) and the receipt
- * recovery (historical read, I3): outer whitespace is trimmed (a whitespace-
- * only value is "no target"), the length bound matches the host-id contract
- * (200), and control characters (C0/C1) are refused. Case and inner bytes are
- * NEVER altered — a turn id is an opaque host identifier, not text to munge.
- */
-export function normalizeRequestedTargetTurnId(value: unknown): NormalizedTargetTurnId {
-  if (typeof value !== 'string') return { ok: false, reason: 'empty' };
-  const trimmed = value.trim();
-  if (trimmed.length === 0) return { ok: false, reason: 'empty' };
-  if (trimmed.length > 200) return { ok: false, reason: 'too_long' };
-  // eslint-disable-next-line no-control-regex -- C0 (U+0000–U+001F) and C1 (U+007F–U+009F) are exactly what is rejected here.
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return { ok: false, reason: 'control_chars' };
-  return { ok: true, value: trimmed };
 }

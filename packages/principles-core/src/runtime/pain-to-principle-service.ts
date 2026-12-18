@@ -8,6 +8,7 @@
  * PRI-12: Introduce facade without migrating callers.
  */
 import { createPainSignalBridge } from './pain-signal-runtime-factory.js';
+import { acceptLocalCliPain, isExpiredLocalCliPainKey, prepareLocalCliPain, type LocalCliPainAcceptance, type PreparedLocalCliPain } from './controlled-pain-submission.js';
 import { recordPainSignalObservability } from './pain-signal-observability.js';
 import { FAILURE_CATEGORY_MAP } from './error-categories.js';
 import { createDiagnosticianTaskId, inferProvenance, persistPendingPainSignal } from './pain-signal-bridge.js';
@@ -201,6 +202,22 @@ export class PainToPrincipleService {
 
   constructor(opts: PainToPrincipleServiceOptions) {
     this.opts = opts;
+  }
+
+  /** Internal product route for the existing packaged local CLI. This
+   * never gives ordinary MCP or user-provided IDs receipt authority. */
+  static prepareLocalCliPain(workspaceDir: string, reason: string, score: number): PreparedLocalCliPain | null {
+    return prepareLocalCliPain(workspaceDir, reason, score);
+  }
+
+  static isExpiredLocalCliPainKey(key: string): boolean {
+    return isExpiredLocalCliPainKey(key);
+  }
+
+  static async acceptLocalCliPain(
+    input: Parameters<typeof acceptLocalCliPain>[0],
+  ): Promise<LocalCliPainAcceptance> {
+    return acceptLocalCliPain(input);
   }
 
   async recordPain(input: PainToPrincipleInput): Promise<PainToPrincipleOutput> {

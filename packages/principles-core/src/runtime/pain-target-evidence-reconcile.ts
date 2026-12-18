@@ -36,6 +36,7 @@
  * beyond the task rows is the caller-injected `readTargetTurnEvidence`
  * probe (the host adapter reads its own authorized governance store).
  */
+import { matchesTargetRef, resolvePersistedBehaviorTarget, targetBodyDigest } from './behavior-target-provenance.js';
 import type { RuntimeStateManager } from './store/runtime-state-manager.js';
 import type { TaskRecord } from './task-status.js';
 import { PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION, type PainRecoveryDisposition } from './pain-admission-disposition.js';
@@ -94,7 +95,7 @@ export interface TargetEvidenceReconcileReport {
 }
 
 export interface ReconcileWaitingTargetEvidenceInput {
-  readonly stateManager: Pick<RuntimeStateManager, 'listTasks' | 'updateTaskIfDiagnosticJsonUnchanged' | 'getDiagnosticianServiceCursor' | 'setDiagnosticianServiceCursor'>;
+  readonly stateManager: Pick<RuntimeStateManager, 'listTasks' | 'updateTaskIfDiagnosticJsonUnchanged' | 'getDiagnosticianServiceCursor' | 'setDiagnosticianServiceCursor'> & { readonly workspaceDir?: string };
   /**
    * PRI-1273: host-adapter probe — read the authorized store for the EXACT
    * (session, target turn). Owns host/workspace semantics AND the
@@ -172,6 +173,21 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Read the existing diagnostic's history, not a new host observation.
+ * The bridge persists an optional capturedAt on these notes. Preserve the
+ * original objects/order; never treat that timestamp as host-target proof. */
+export function validatePersistedPainEvidence(value: unknown): readonly PainEvidenceEntry[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return null;
+  return value.every((entry): entry is PainEvidenceEntry =>
+    isRecord(entry)
+    && typeof entry.sourceRef === 'string' && entry.sourceRef.trim().length > 0
+    && typeof entry.note === 'string' && entry.note.trim().length > 0
+    && Object.keys(entry).every((key) => key === 'sourceRef' || key === 'note' || key === 'capturedAt')
+    && (!Object.hasOwn(entry, 'capturedAt') || (typeof entry.capturedAt === 'string' && entry.capturedAt.trim().length > 0))
+  ) ? value : null;
+}
+
 /**
  * rc-4: the entries array from the host adapter is validated element-by-
  * element before anything is persisted — an entry is exactly
@@ -202,6 +218,28 @@ export function validateTargetTurnEvidenceEntries(entries: readonly unknown[]): 
     validated.push({ sourceRef, note });
   }
   return validated;
+}
+
+/**
+ * One evidence admission rule for direct submit, receipt recovery, and
+ * worker backfill. Shape alone cannot prove the returned body's host/action, and a
+ * contradictory body at the same reference cannot become a snapshot.
+ */
+export function validateScopedTargetTurnEvidenceEntries(
+  entries: unknown,
+  target: { readonly hostKind: SourceMaterialHostKind; readonly sessionId: string; readonly targetTurnId: string },
+): PainEvidenceEntry[] | null {
+  if (!Array.isArray(entries)) return null;
+  const checked = validateTargetTurnEvidenceEntries(entries);
+  if (checked === null || checked.length === 0) return null;
+  const byRef = new Map<string, PainEvidenceEntry>();
+  for (const entry of checked) {
+    if (!entry.note.trim() || !matchesTargetRef(entry.sourceRef, target)) return null;
+    const existing = byRef.get(entry.sourceRef);
+    if (existing !== undefined && existing.note !== entry.note) return null;
+    if (existing === undefined) byRef.set(entry.sourceRef, entry);
+  }
+  return [...byRef.values()];
 }
 
 /** Parse a waiting task's persisted facts. Other recovery states are outside
@@ -271,14 +309,15 @@ function parseWaitingTaskFacts(task: TaskRecord): ParsedTargetEvidenceTask {
  * evidence has arrived. The disposition flip, the top-level `evidence`
  * array and `painIngress.evidenceClass` ride the SAME conditional UPDATE —
  * a concurrent writer cannot observe the flip without the evidence, or the
- * evidence without the count (SPEC TD §3 steps 6–7). A valid non-empty
- * evidence array is preserved; a malformed legacy array is not proof and is
- * replaced only when the exact target reader supplies validated entries.
+ * evidence without the count (SPEC TD §3 steps 6–7). Existing history has
+ * already been checked independently of the fresh host response.
  */
 function buildBackfillPatch(input: {
   readonly diagnostic: Record<string, unknown>;
   readonly facts: WaitingTaskFacts;
-  readonly entries: PainEvidenceEntry[];
+  readonly existingEvidence: readonly PainEvidenceEntry[];
+  readonly entries: readonly PainEvidenceEntry[];
+  readonly alreadySealed: boolean;
   readonly nowIso: string;
 }): { readonly newRecord: Record<string, unknown>; readonly backfilled: boolean } {
   const {diagnostic, facts, entries, nowIso} = input;
@@ -290,25 +329,23 @@ function buildBackfillPatch(input: {
     lastCheckedAt: nowIso,
     resolvedAt: nowIso,
   };
-  const existingEvidence = Array.isArray(diagnostic.evidence) ? diagnostic.evidence : [];
-  const existingValidEvidence = validateTargetTurnEvidenceEntries(existingEvidence);
   const painIngress = isRecord(diagnostic.painIngress) ? diagnostic.painIngress : {};
-  if (existingValidEvidence === null || existingValidEvidence.length === 0) {
-    return {
-      newRecord: {
-        ...diagnostic,
-        evidence: entries,
-        painIngress: { ...painIngress, evidenceClass: { status: 'available' as const, entryCount: entries.length } },
-        recovery: disposition,
-      },
-      backfilled: true,
-    };
+  // A sealed snapshot may already have arrived through another trusted
+  // path. Never replace it with another view of the same action.
+  if (input.alreadySealed) {
+    return { newRecord: { ...diagnostic, recovery: disposition }, backfilled: false };
   }
-  // Evidence already present (e.g. an owner statement arrived through another
-  // path): preserve it and the class that already agrees with its count.
+  // Keep independently submitted notes while recording the missing exact
+  // target. The two no longer compete for the same context slot.
+  const combined = [...input.existingEvidence, ...entries];
   return {
-    newRecord: { ...diagnostic, recovery: disposition },
-    backfilled: false,
+    newRecord: {
+      ...diagnostic,
+      evidence: combined,
+      painIngress: { ...painIngress, targetBodyDigest: targetBodyDigest(combined), evidenceClass: { status: 'available' as const, entryCount: combined.length } },
+      recovery: disposition,
+    },
+    backfilled: true,
   };
 }
 
@@ -394,7 +431,17 @@ export async function reconcileWaitingTargetEvidenceTasks(
       continue;
     }
     checked += 1;
-    const read = input.readTargetTurnEvidence(facts.sessionId, facts.targetTurnId);
+    if (!isSourceMaterialHostKind(facts.hostKind)) {
+      errors.push(`target_evidence_reconcile_host_kind_invalid:taskId=${task.taskId}`);
+      stillWaiting += 1;
+      continue;
+    }
+    const target = resolvePersistedBehaviorTarget(task, input.stateManager.workspaceDir);
+    if (target.status !== 'verified') {
+      errors.push(`target_evidence_reconcile_target_identity_unverified:taskId=${task.taskId}`);
+      stillWaiting += 1;
+      continue;
+    }
     let parsedRecord: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(facts.diagnosticText);
@@ -436,6 +483,27 @@ export async function reconcileWaitingTargetEvidenceTasks(
         errors.push(`target_evidence_reconcile_failed:taskId=${task.taskId}:${error instanceof Error ? Array.from(error.message).slice(0, 80).join('') : 'unknown'}`);
       }
     };
+    // The final CAS authorization is not authorization to read body text.
+    if (!input.sourceMaterialAuthorization) {
+      errors.push(`target_evidence_reconcile_authorization_unavailable:taskId=${task.taskId}`);
+      stillWaiting += 1;
+      continue;
+    }
+    const before = input.sourceMaterialAuthorization.isHostSourceMaterialAuthorized(target.hostKind);
+    if (!before.authorized) {
+      await writeBlocked(before.reason);
+      continue;
+    }
+    const existingEvidence = validatePersistedPainEvidence(parsedRecord.evidence);
+    if (existingEvidence === null) {
+      errors.push(`target_evidence_existing_invalid:taskId=${task.taskId}`);
+      stillWaiting += 1;
+      continue;
+    }
+    const alreadySealed = target.sealedExcerpts.length > 0;
+    const read: TargetTurnEvidenceRead = alreadySealed
+      ? { status: 'available', entries: target.sealedExcerpts.map(({ sourceRef, note }) => ({ sourceRef, note })) }
+      : input.readTargetTurnEvidence(target.sessionId, target.targetTurnId);
     if (read.status === 'not_found') {
       stillWaiting += 1;
       continue;
@@ -452,22 +520,17 @@ export async function reconcileWaitingTargetEvidenceTasks(
       continue;
     }
     try {
-      const entries = validateTargetTurnEvidenceEntries(read.entries);
-      if (entries === null || entries.length === 0) {
+      const entries = validateScopedTargetTurnEvidenceEntries(read.entries, target);
+      if (entries === null) {
         errors.push(`target_evidence_read_invalid_entries:taskId=${task.taskId}`);
         stillWaiting += 1;
         continue;
       }
-      const patch = buildBackfillPatch({ diagnostic: parsedRecord, facts, entries, nowIso: input.nowIso });
+      const patch = buildBackfillPatch({ diagnostic: parsedRecord, facts, existingEvidence, entries, alreadySealed, nowIso: input.nowIso });
       // TD §2.2 ruling 4 (devin SEC_0001): entries are validated and the full
       // patch is built BEFORE the final live authorization read. After this
       // gate there is no intervening async work other than the conditional CAS
       // itself.
-      if (input.sourceMaterialAuthorization === undefined) {
-        errors.push(`target_evidence_reconcile_authorization_unavailable:taskId=${task.taskId}`);
-        stillWaiting += 1;
-        continue;
-      }
       const gate = preWriteAuthorizationGate(facts.hostKind, input.sourceMaterialAuthorization);
       if (gate.outcome === 'host_invalid') {
         errors.push(`target_evidence_reconcile_host_kind_invalid:taskId=${task.taskId}`);

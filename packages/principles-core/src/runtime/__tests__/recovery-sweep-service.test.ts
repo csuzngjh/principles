@@ -241,6 +241,9 @@ describe('recoverFailedTask — reset semantics unchanged (PRI-674)', () => {
         expectedMaxAttempts: 3,
         expectedLeaseOwner: 'runner-1',
         expectedLeaseExpiresAt: '2026-09-08T01:00:00.000Z',
+        // SPEC-002 §4.3: the recovery authority must be declared at the store —
+        // this assertion pins the routing.
+        transitionAuthority: 'failed_task_recovery',
       },
     );
     expect(result).toMatchObject({

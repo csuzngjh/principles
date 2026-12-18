@@ -21,6 +21,7 @@
  * - ERR-045: ANY-segment redaction for sensitive keys
  */
 
+import { readWorkspaceIdentity } from '../workspace-identity.js';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -243,7 +244,10 @@ export async function handleConfigRoute(
       return;
     }
     const { summary, errors } = getConfigSummary(workspaceDir);
-    sendSuccess(res, { ...summary, ...(errors ? { errors } : {}) });
+    // Workspace identity rides the summary because the shell already fetches
+    // it once at startup — the sidebar can then answer "which room am I in"
+    // without a second round-trip (incident 2026-12-15).
+    sendSuccess(res, { ...summary, workspace: readWorkspaceIdentity(workspaceDir), ...(errors ? { errors } : {}) });
     return;
   }
 

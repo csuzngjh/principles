@@ -169,10 +169,7 @@ export {
 export {
   canAcquireLease,
   canRetryNow,
-  areDependenciesMet,
   canTransitionTo,
-  isResultRefImmutable,
-  canUpdateLastError,
   isArtifactRejected,
   DEFAULT_RETRY_WAIT_STALE_TTL_MS,
 } from './internalization-task-guards.js';
@@ -180,9 +177,6 @@ export {
 export type {
   DependencyGateDecision,
   DependencyGateResult,
-  TransitionValidation,
-  RejectionFeedbackAction,
-  RejectionFeedbackResult,
   NextTaskProposal,
   GraphErrorType,
   GraphValidationError,
@@ -191,8 +185,6 @@ export type {
 
 export {
   validateInternalizationTaskReady,
-  validateTaskTransition,
-  decideArtifactRejectionFeedback,
   createNextTaskProposal,
   validateInternalizationGraph,
 } from './internalization-state-machine.js';

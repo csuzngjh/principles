@@ -1,4 +1,11 @@
-const MAX_PROMPT_CHARS = 50_000;
+import { PDRuntimeError } from '../error-categories.js';
+
+/**
+ * Protection against runaway input (an incident with ~500KB echoed JSON, see
+ * pitask-metadata.ts REFED_ERROR_MAX_CHARS note). NOT a capacity claim: model
+ * capacity is owned by the adapter's Capacity_Preflight.
+ */
+export const PROMPT_RUNAWAY_CEILING_CHARS = 200_000;
 
 /**
  * Serialize untrusted prompt context without circular-reference crashes or
@@ -9,7 +16,8 @@ const MAX_PROMPT_CHARS = 50_000;
  * stay with the engine. This wrapper only:
  *   (a) maps bigint to an "Nn" string (native stringify throws on bigint),
  *   (b) replaces true ancestor-path cycles with '[Circular]',
- *   (c) enforces the output-size cap on the FINAL serialized string.
+ *   (c) enforces the runaway ceiling on the FINAL serialized string, throwing a
+ *       structured, non-retryable PDRuntimeError('input_invalid') (rc-8, rc-9).
  *
  * DAG-aware (EP002-R2): a WeakSet of every visited object misclassifies a
  * repeated reference (the same contract reachable via two separate paths —
@@ -46,8 +54,14 @@ export function serializePromptInput(value: unknown): string {
 
   const serialized = JSON.stringify(value, replacer);
   if (serialized === undefined) return 'null';
-  if (serialized.length > MAX_PROMPT_CHARS) {
-    throw new RangeError(`prompt input exceeds ${MAX_PROMPT_CHARS} characters`);
+  if (serialized.length > PROMPT_RUNAWAY_CEILING_CHARS) {
+    throw new PDRuntimeError('input_invalid', `prompt input exceeds ${PROMPT_RUNAWAY_CEILING_CHARS} characters`, {
+      finalFailureReason: 'prompt_too_large',
+      actualChars: serialized.length,
+      limitChars: PROMPT_RUNAWAY_CEILING_CHARS,
+      capSource: 'runaway_ceiling',
+      nextAction: 'Reduce the artifact or evaluator input; this task is not retried automatically.',
+    });
   }
   return serialized;
 }

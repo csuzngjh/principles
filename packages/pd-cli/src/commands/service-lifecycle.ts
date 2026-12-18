@@ -8,6 +8,7 @@
  * All operations are idempotent; `install` defaults to installed_disabled
  * and never auto-enables.
  */
+import { AGED_LOCAL_REPORT_REVIEW_NOTE } from '../services/service-host/status/service-run-status.js';
 import {
   runSchedulerLifecycle,
   composeServiceHostStatus,
@@ -249,6 +250,9 @@ function printHumanStatus(status: ServiceHostStatusDocument): void {
   if (status.lastRun !== null) {
     console.log(`  lastRun:       ${status.lastRun.mode}/${status.lastRun.outcome} via ${status.lastRun.triggerSource} at ${status.lastRun.startedAt} (${status.lastRun.durationMs}ms)`);
     if (status.lastRun.managed !== undefined) {
+      if (status.lastRun.managed.agedLocalReportNeedsReview === true) {
+        console.log(`  local report:  ${AGED_LOCAL_REPORT_REVIEW_NOTE}`);
+      }
       const { executions } = status.lastRun.managed;
       const executed = executions.filter((execution) => execution.admission === 'executed').length;
       const skipped = executions.filter((execution) => execution.admission === 'skipped');

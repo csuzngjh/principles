@@ -66,10 +66,13 @@ import { verifyArtifactCandidateIdentity, type CandidateIdentityPort } from './c
 import {
   assessPolicyDraft,
   buildPolicyGenerationInputPayload,
+  EVALUATOR_FIXED_OVERHEAD_CHARS,
   generationFailureSummary,
   mergePolicyFactRequestIntoDiagnostic,
   policyArtifactContent,
+  policySizeFailure,
   renderArtificerPolicyPrompt,
+  resolvePolicySizeBudget,
   STRICTNESS_TRIGGER_BUDGETS,
   revisionReportText,
   validateArtificerPolicyGenerationOutput,
@@ -82,6 +85,8 @@ import {
   type PolicyGenerationEvidenceProvider,
   type WorkspaceStrictness,
 } from './artificer-policy-generation.js';
+import { resolveEffectivePromptCap } from '../adapter/context-budget.js';
+import { buildEvaluatorWorstCaseSystemPrompt } from './evaluator-prompt-builder.js';
 import { FACT_CATALOG } from './rule-policy/fact-catalog.js';
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import type { FactRequestRecorder } from '../store/rule-policy/sqlite-fact-request-store.js';
@@ -1137,6 +1142,14 @@ ${input.context.adversarialFeedback}`}${input.context.revisionFeedback == null ?
 revisionFeedback:
 ${input.context.revisionFeedback}`}`;
     const systemPrompt = renderArtificerPolicyPrompt();
+    // Size gate (Requirement 4): the evaluator must be able to hold whatever this loop accepts. The cap comes from
+    // THIS runner's adapter model; the evaluator may be bound to a different profile (per-stage profiles), and no
+    // evaluator binding is available here, so a smaller evaluator window is not covered. Computed once per
+    // generation, with the evaluator's worst-case system prompt so a retry carrying every addendum still fits.
+    const policySizeBudget = resolvePolicySizeBudget(
+      resolveEffectivePromptCap(this.runtimeAdapter.getModelInfo?.() ?? null, buildEvaluatorWorstCaseSystemPrompt()).capChars,
+      EVALUATOR_FIXED_OVERHEAD_CHARS,
+    );
     const attempts: { readonly round: number; readonly failures: readonly DraftFailure[] }[] = [];
     let revision = '';
 
@@ -1189,7 +1202,7 @@ ${input.context.revisionFeedback}`}`;
       }
 
       const rawPolicy = { ...outer.output.policy, principleId: input.authoritativePrincipleId };
-      const assessment = await assessPolicyDraft({
+      const draftAssessment = await assessPolicyDraft({
         rawPolicy,
         evidenceProvider: this.policyEvidence,
         evidenceRefs: this.behaviorExamplePack.evidenceRefs,
@@ -1200,6 +1213,11 @@ ${input.context.revisionFeedback}`}`;
           effectiveExemptPrefixes: [],
         },
       });
+      // Fresh per round: this round's size verdict is merged into this round's failures only.
+      const sizeFailure = policySizeFailure(draftAssessment.policy ?? rawPolicy, policySizeBudget);
+      const assessment: DraftAssessment = sizeFailure === null
+        ? draftAssessment
+        : { ...draftAssessment, ok: false, failures: [...draftAssessment.failures, sizeFailure] };
       if (!assessment.ok || assessment.policy === undefined || assessment.test === undefined || assessment.matrixFailures === undefined || assessment.replay === undefined) {
         attempts.push({ round, failures: assessment.failures });
         if (round === 3) {

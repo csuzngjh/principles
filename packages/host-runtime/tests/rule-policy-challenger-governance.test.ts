@@ -131,6 +131,18 @@ async function seedLiveAndCandidate(workspace: Workspace): Promise<{ liveArtifac
   return { liveArtifactId, candidateArtifactId, candidateRuleId: candidateContent.ruleId };
 }
 
+function completeTrial(workspace: Workspace, ids: Awaited<ReturnType<typeof seedLiveAndCandidate>>) {
+  const [trial] = readPolicyChallengerStatuses(workspace.gov);
+  if (!trial) throw new Error('missing trial');
+  expect(trial.trial.complete).toBe(false);
+  for (let i = 0; i < 50; i++) workspace.ledger.recordApplicable({
+    ruleId: ids.candidateRuleId, ruleLineageId: LINEAGE, activationId: trial.activationId, artifactId: ids.candidateArtifactId,
+    mode: 'challenger', hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: 'session-trial',
+    toolCallId: 'physical-' + i, exprResult: 'true', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+    trace: { conditions: [], unknownFacts: [], notes: [] }, facts: {}, advisoryDelivered: false,
+  }, new Date(trial.activatedAt));
+}
+
 describe('RulePolicy challenger governance', () => {
   it('starts a pending Refiner candidate, blocks approval before completion, then Owner approval atomically replaces live', async () => {
     const workspace = createWorkspace();
@@ -157,6 +169,7 @@ describe('RulePolicy challenger governance', () => {
       INSERT INTO policy_session_counters (rule_id, mode, host_session_id, applicable_count, first_at, last_at)
       VALUES (?, 'challenger', 'session-trial', 50, ?, ?)
     `).run(ids.candidateRuleId, '2026-12-08T00:01:00.000Z', '2026-12-08T00:02:00.000Z');
+    completeTrial(workspace, ids);
     const completed = (await readPolicyChallengerStatuses(workspace.gov))[0];
     expect(completed?.trial.complete).toBe(true);
     expect(completed?.trial.complete && completed.trial.reason).toBe('judgment_budget');
@@ -241,7 +254,7 @@ describe('RulePolicy challenger governance', () => {
     const activatedMs = Date.parse(status.activatedAt);
     const liveRuleId = envelope(1, {}).ruleId;
     const record = (input: { readonly mode: 'live' | 'shadow' | 'challenger'; readonly ruleId: string; readonly artifactId: string; readonly toolCallId: string; readonly offsetMs: number; readonly conclusion: 'observe' | 'block' }) => workspace.ledger.recordDecision({
-      ruleId: input.ruleId, ruleLineageId: LINEAGE, artifactId: input.artifactId, activationId: `activation-${input.mode}`,
+      ruleId: input.ruleId, ruleLineageId: LINEAGE, artifactId: input.artifactId, activationId: input.mode === 'challenger' ? status.activationId : 'act-seed-live',
       mode: input.mode, hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: 'session-compare', toolCallId: input.toolCallId,
       exprResult: 'true', conclusion: input.conclusion, missing: { acts: [], customChecks: [] },
       trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: input.mode !== 'challenger',
@@ -298,8 +311,7 @@ describe('RulePolicy challenger governance', () => {
     await syncPolicyChallengerCandidates(workspace.gov);
     const status = (await readPolicyChallengerStatuses(workspace.gov))[0];
     if (status === undefined) throw new Error('challenger status missing');
-    workspace.connection.getDb().prepare(`INSERT INTO policy_session_counters VALUES (?, 'challenger', 'session-trial', 50, ?, ?)`)
-      .run(ids.candidateRuleId, '2026-12-08T00:01:00.000Z', '2026-12-08T00:02:00.000Z');
+    completeTrial(workspace, ids);
     const approveService = new RuleCodeOwnerDecisionService({
       ownerLiveDecisionEnabled: () => true,
       safetyControlsEnabled: () => true,
@@ -362,8 +374,7 @@ describe('rollback idempotency under ping-pong', () => {
     await syncPolicyChallengerCandidates(workspace.gov);
     const status = (await readPolicyChallengerStatuses(workspace.gov))[0];
     if (status === undefined) throw new Error('challenger status missing');
-    workspace.connection.getDb().prepare(`INSERT INTO policy_session_counters VALUES (?, 'challenger', 'session-trial', 50, ?, ?)`)
-      .run(ids.candidateRuleId, '2026-12-08T00:01:00.000Z', '2026-12-08T00:02:00.000Z');
+    completeTrial(workspace, ids);
     const approveService = new RuleCodeOwnerDecisionService({
       ownerLiveDecisionEnabled: () => true,
       safetyControlsEnabled: () => true,
@@ -526,7 +537,7 @@ describe('challenger approval surface rule diff (audit E)', () => {
     const activatedMs = Date.parse(status.activatedAt);
     const liveRuleId = envelope(1, {}).ruleId;
     const record = (input: { readonly mode: 'live' | 'challenger'; readonly ruleId: string; readonly artifactId: string; readonly toolCallId: string; readonly offsetMs: number; readonly conclusion: 'observe' | 'block' | 'remind' }) => workspace.ledger.recordDecision({
-      ruleId: input.ruleId, ruleLineageId: LINEAGE, artifactId: input.artifactId, activationId: `activation-${input.mode}`,
+      ruleId: input.ruleId, ruleLineageId: LINEAGE, artifactId: input.artifactId, activationId: input.mode === 'challenger' ? status.activationId : 'act-seed-live',
       mode: input.mode, hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: 'session-e2e', toolCallId: input.toolCallId,
       exprResult: 'true', conclusion: input.conclusion, missing: { acts: [], customChecks: [] },
       trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: input.mode !== 'challenger',
@@ -534,7 +545,7 @@ describe('challenger approval surface rule diff (audit E)', () => {
     record({ mode: 'live', ruleId: liveRuleId, artifactId: ids.liveArtifactId, toolCallId: 'paired-call', offsetMs: 1, conclusion: 'block' });
     record({ mode: 'challenger', ruleId: ids.candidateRuleId, artifactId: ids.candidateArtifactId, toolCallId: 'paired-call', offsetMs: 2, conclusion: 'remind' });
     record({ mode: 'live', ruleId: liveRuleId, artifactId: ids.liveArtifactId, toolCallId: 'live-only-call', offsetMs: 3, conclusion: 'block' });
-    const [compared] = readPolicyChallengerStatuses(workspace.gov);
+    const [compared] = readPolicyChallengerStatuses(workspace.gov, new Date(activatedMs + 10).toISOString());
     expect(compared?.comparison.liveOnly).toBe(1);
     expect(compared?.comparison.challengerOnly).toBe(0);
     expect(compared?.comparison.liveOnlySamples[0]).toMatchObject({ toolCallId: 'live-only-call', conclusion: 'block' });

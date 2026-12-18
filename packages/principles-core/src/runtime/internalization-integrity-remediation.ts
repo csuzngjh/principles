@@ -6,6 +6,9 @@ import { extractPIMetadata } from './internalization-chain-integrity-read-model.
 import { createRemediationResult, remediationAction } from './remediation-contract.js';
 import type { RemediationAction, RemediationResult } from './remediation-contract.js';
 import { SqliteRunStore } from './store/run/sqlite-run-store.js';
+import { assertStatusTransitionLegal, legalTransitionSql } from './store/task/task-status-transitions.js';
+import { PDRuntimeError } from './error-categories.js';
+import type { PDTaskStatus } from './task-status.js';
 import { RunRecordSchema, RuntimeKindSchema } from './runtime-protocol.js';
 import type { RunRecord, RunExecutionStatus } from './runtime-protocol.js';
 import type { PDErrorCategory } from './error-categories.js';
@@ -99,11 +102,11 @@ export class InternalizationIntegrityRemediation {
             type: 'missing_dreamer_pi_artifact',
             severity: 'error',
             previousState: 'succeeded',
-            nextState: 'retry_wait',
+            nextState: 'pending',
             previousStatus: 'succeeded',
-            newStatus: 'retry_wait',
+            newStatus: 'pending',
             recommendedAction: 'requeue',
-            reason: 'Succeeded dreamer missing dreamer_pi artifact — operator repair: requeue to retry_wait for re-execution',
+            reason: 'Succeeded dreamer missing dreamer_pi artifact — operator repair: requeue to pending for re-execution',
           }));
         } else {
           const currentStatus = this.getTaskStatus(bd.taskId);
@@ -135,11 +138,11 @@ export class InternalizationIntegrityRemediation {
             type: 'missing_dreamer_pi_artifact',
             severity: 'error',
             previousState: 'succeeded',
-            nextState: 'retry_wait',
+            nextState: 'pending',
             previousStatus: 'succeeded',
-            newStatus: 'retry_wait',
+            newStatus: 'pending',
             recommendedAction: 'requeue',
-            reason: 'Succeeded dreamer missing dreamer_pi artifact — operator repair: requeue to retry_wait for re-execution',
+            reason: 'Succeeded dreamer missing dreamer_pi artifact — operator repair: requeue to pending for re-execution',
           }));
         }
       }
@@ -787,9 +790,31 @@ export class InternalizationIntegrityRemediation {
     const connection = this.openWriteConnection();
     const db = connection.getDb();
     try {
-      db.prepare(
-        `UPDATE tasks SET status = 'retry_wait', attempt_count = 0, lease_owner = NULL, lease_expires_at = NULL, result_ref = NULL, updated_at = datetime('now') WHERE task_id = ?`,
-      ).run(taskId);
+      const tx = db.transaction(() => {
+        // SPEC-002 §4.3 (I1): legitimate only from `succeeded` (corrupted
+        // dreamer missing its artifact) under the integrity_remediation
+        // authority — the legality predicate rides the UPDATE. Detection
+        // already filters non-succeeded tasks; a violation means the row
+        // moved underneath the scan and the throw degrades to
+        // `refuse_repair` (manual_intervention) upstream. Fresh-epoch
+        // accounting targets `pending` — retry_wait would assert a
+        // transient-failure backoff that never happened.
+        const legality = legalTransitionSql('pending', 'integrity_remediation');
+        const { changes } = db.prepare(`
+          UPDATE tasks
+          SET status = 'pending', attempt_count = 0, lease_owner = NULL, lease_expires_at = NULL, result_ref = NULL, updated_at = datetime('now')
+          WHERE task_id = ?
+          ${legality.sql}
+        `).run(taskId, ...legality.params);
+        if (changes === 0) {
+          const current = db.prepare('SELECT status FROM tasks WHERE task_id = ?').get(taskId) as { status: PDTaskStatus } | undefined;
+          if (current !== undefined) {
+            assertStatusTransitionLegal(current.status, 'pending', { authority: 'integrity_remediation', context: `requeueTask(${taskId})` });
+          }
+          throw new PDRuntimeError('storage_unavailable', `Task not found: ${taskId}`);
+        }
+      });
+      tx.immediate();
     } finally {
       connection.close();
     }
@@ -805,11 +830,24 @@ export class InternalizationIntegrityRemediation {
     try {
       const tx = db.transaction(() => {
         // Reset task to pending (force-expire lease)
-        db.prepare(`
+        // SPEC-002 §4.3 (I1): legitimate only from `leased` — the legality
+        // predicate rides the UPDATE. Detection already filters non-leased
+        // tasks; a violation means the row moved underneath the scan and the
+        // throw degrades to `refuse_repair` (manual_intervention) upstream.
+        const legality = legalTransitionSql('pending');
+        const { changes: taskChanges } = db.prepare(`
           UPDATE tasks
           SET status = 'pending', lease_owner = NULL, lease_expires_at = NULL, updated_at = datetime('now')
           WHERE task_id = ?
-        `).run(taskId);
+          ${legality.sql}
+        `).run(taskId, ...legality.params);
+        if (taskChanges === 0) {
+          const current = db.prepare('SELECT status FROM tasks WHERE task_id = ?').get(taskId) as { status: PDTaskStatus } | undefined;
+          if (current !== undefined) {
+            assertStatusTransitionLegal(current.status, 'pending', { context: `forceExpireAndMarkRunFailed(${taskId})` });
+          }
+          throw new PDRuntimeError('storage_unavailable', `Task not found: ${taskId}`);
+        }
 
         // Mark the latest run as failed
         const latestRun = db.prepare(

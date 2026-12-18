@@ -361,7 +361,7 @@ describe('environment detection utilities', () => {
 
       // Isolated env: an ambient WORKBUDDY_CONFIG_DIR must not redirect the
       // detection away from the mocked home's own workspace.
-      const result = detectWorkspace({ host: 'workbuddy', env: {} });
+      const result = detectWorkspace({ host: 'workbuddy', env: {}, homeDir: FAKE_HOME });
 
       expect(result.detectedPath).toBe(workbuddyWorkspace);
       expect(result.exists).toBe(true);

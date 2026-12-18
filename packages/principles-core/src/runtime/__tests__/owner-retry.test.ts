@@ -40,12 +40,13 @@ function intent(status: 'pending' | 'applied'): RunnerCompletionIntent {
 }
 
 async function seedNeedsHumanReview(
-  opts: { taskId?: string; meta?: Partial<PITaskMetadata>; diagnosticJson?: string } = {},
+  opts: { taskId?: string; meta?: Partial<PITaskMetadata>; diagnosticJson?: string; initialStatus?: 'needs_human_review' | 'failed' | 'succeeded' | 'pending' } = {},
 ): Promise<void> {
   await stateManager.createTask({
     taskId: opts.taskId ?? TASK_ID,
     taskKind: 'rollout_reviewer',
-    status: 'needs_human_review',
+    // SPEC-002: creation-time status is fixture arrangement, not a transition.
+    status: opts.initialStatus ?? 'needs_human_review',
     attemptCount: 2,
     maxAttempts: 3,
     diagnosticJson:
@@ -113,8 +114,9 @@ describe('ownerRetryNeedsHumanReviewTask (direct function)', () => {
   });
 
   it('returns skipped (no mutation) for a task that is not needs_human_review', async () => {
-    await seedNeedsHumanReview({ taskId: 'failed-task-1' });
-    await stateManager.updateTask('failed-task-1', { status: 'failed' });
+    // SPEC-002: NHR → failed is impossible in production (no authority owns
+    // it) — the fixture seeds the terminal state directly at creation time.
+    await seedNeedsHumanReview({ taskId: 'failed-task-1', initialStatus: 'failed' });
 
     const outcome = await ownerRetryNeedsHumanReviewTask(stateManager, 'failed-task-1');
     expect(outcome.status).toBe('skipped');

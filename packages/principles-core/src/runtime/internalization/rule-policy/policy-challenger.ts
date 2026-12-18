@@ -43,6 +43,16 @@ export interface PolicyChallengerComparison {
   readonly liveDecisions: number;
   readonly challengerDecisions: number;
   readonly pairedDecisions: number;
+  /** Only live decisions can receive Owner labels. Unreviewed pairs are unknown. */
+  readonly reviewedLiveBlocks: number;
+  readonly disputedLiveBlocks: number;
+  readonly liveFalsePositives: number | null;
+  readonly missedCorrectBlocks: number | null;
+  readonly retainedFalsePositives: number | null;
+  readonly liveUnknown: number;
+  readonly challengerUnknown: number;
+  readonly liveReminders: number;
+  readonly challengerReminders: number;
   readonly unchanged: number;
   readonly changed: number;
   readonly liveBlocks: number;
@@ -63,7 +73,7 @@ export type ChallengerTrialStatus =
   | { readonly complete: true; readonly reason: 'time_window' | 'judgment_budget'; readonly elapsedMs: number; readonly applicableJudgments: number };
 
 function decisionKey(decision: ChallengerComparisonDecision): string {
-  return `${decision.hostKind}${decision.projectWorkspacePath}${decision.hostSessionId}${decision.toolCallId}`;
+  return JSON.stringify([decision.hostKind, decision.projectWorkspacePath, decision.hostSessionId, decision.toolCallId]);
 }
 
 function reasonFromTrace(decision: ChallengerComparisonDecision): string | null {
@@ -86,7 +96,26 @@ function unpairedSample(decision: ChallengerComparisonDecision): ChallengerUnpai
 }
 
 /** Pair live and challenger ledger rows for the same physical tool calls; unpaired rows are counted and sampled, never folded into the paired diff. */
-export function compareChallengerDecisions(decisions: readonly ChallengerComparisonDecision[]): PolicyChallengerComparison {
+export function compareChallengerDecisions(
+  decisions: readonly ChallengerComparisonDecision[],
+  labels: readonly { targetKind: string; targetId: string; label: string; actorKind: string }[] = [],
+): PolicyChallengerComparison {
+  const reviews = new Map<string, Set<string>>();
+  for (const label of labels) {
+    if (label.targetKind !== 'decision' || label.actorKind !== 'owner') continue;
+    const votes = reviews.get(label.targetId) ?? new Set<string>();
+    votes.add(label.label);
+    reviews.set(label.targetId, votes);
+  }
+  let reviewedLiveBlocks = 0;
+  let disputedLiveBlocks = 0;
+  let liveFalsePositives = 0;
+  let missedCorrectBlocks = 0;
+  let retainedFalsePositives = 0;
+  let liveUnknown = 0;
+  let challengerUnknown = 0;
+  let liveReminders = 0;
+  let challengerReminders = 0;
   const live = new Map<string, ChallengerComparisonDecision>();
   const challenger = new Map<string, ChallengerComparisonDecision>();
   for (const decision of decisions) {
@@ -107,7 +136,23 @@ export function compareChallengerDecisions(decisions: readonly ChallengerCompari
       liveOnlySamples.push(unpairedSample(liveDecision));
       continue;
     }
-    if (isBlock(liveDecision.conclusion)) liveBlocks += 1;
+    if (liveDecision.conclusion === 'unknown') liveUnknown += 1;
+    if (challengerDecision.conclusion === 'unknown') challengerUnknown += 1;
+    if (liveDecision.conclusion === 'remind') liveReminders += 1;
+    if (challengerDecision.conclusion === 'remind') challengerReminders += 1;
+    if (isBlock(liveDecision.conclusion)) {
+      liveBlocks += 1;
+      const votes = reviews.get(liveDecision.decisionId);
+      if (votes && votes.size > 1) disputedLiveBlocks += 1;
+      if (votes?.size === 1 && votes.has('correct_block')) {
+        reviewedLiveBlocks += 1;
+        if (!isBlock(challengerDecision.conclusion)) missedCorrectBlocks += 1;
+      } else if (votes?.size === 1 && votes.has('false_positive')) {
+        reviewedLiveBlocks += 1;
+        liveFalsePositives += 1;
+        if (isBlock(challengerDecision.conclusion)) retainedFalsePositives += 1;
+      }
+    }
     if (isBlock(challengerDecision.conclusion)) challengerBlocks += 1;
     if (liveDecision.conclusion === challengerDecision.conclusion) {
       unchanged += 1;
@@ -141,6 +186,10 @@ export function compareChallengerDecisions(decisions: readonly ChallengerCompari
     liveDecisions: live.size,
     challengerDecisions: challenger.size,
     pairedDecisions: paired,
+    reviewedLiveBlocks, disputedLiveBlocks, liveUnknown, challengerUnknown, liveReminders, challengerReminders,
+    liveFalsePositives: reviewedLiveBlocks ? liveFalsePositives : null,
+    missedCorrectBlocks: reviewedLiveBlocks > liveFalsePositives ? missedCorrectBlocks : null,
+    retainedFalsePositives: liveFalsePositives ? retainedFalsePositives : null,
     unchanged,
     changed: diffs.length,
     liveBlocks,

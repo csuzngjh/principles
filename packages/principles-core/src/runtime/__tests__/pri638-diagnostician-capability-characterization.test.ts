@@ -289,7 +289,8 @@ describe('PRI-638 — recovery contract (disabled → re-enable → diagnosis re
       // The real committer marks the task succeeded when the router commits;
       // the stub reproduces exactly that transition.
       run: vi.fn(async (taskId: string) => {
-        await stateManager.updateTask(taskId, { status: 'succeeded', attemptCount: 1 });
+        // SPEC-002: completion end state is fixture SQL — direct pending → succeeded is impossible in production.
+        stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded', attempt_count = 1 WHERE task_id = ?").run(taskId);
         return {
           status: 'succeeded' as const,
           taskId,

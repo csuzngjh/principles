@@ -1010,8 +1010,9 @@ describe('runPainEvidenceRecovery — payload consistency + reopen discipline (i
         }
         // family reopened by the first run: parent is pending again
         expect(task?.status).toBe('pending');
-        // simulate the re-diagnosis completing
-        await handle.stateManager.updateTask('diagnosis_pain-x', { status: 'succeeded' });
+        // simulate the re-diagnosis completing — SPEC-002: completion end state is
+        // explicit fixture SQL (direct pending → succeeded is impossible in production).
+        handle.stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = 'diagnosis_pain-x'").run();
       } finally {
         await handle.close();
       }
@@ -1067,7 +1068,6 @@ describe('runPainEvidenceRecovery — payload consistency + reopen discipline (i
       const h2 = await createRuntimeStateHandle({ workspaceDir, readonly: false });
       try {
         await h2.stateManager.updateTask('diagnosis_pain-x', {
-          status: 'needs_human_review',
           diagnosticJson: JSON.stringify({
             sourcePainId: 'pain-x', provenance: 'owner_reported_no_host_trace', evidence: [],
             sessionIdHint: 'sess-1',
@@ -1075,6 +1075,8 @@ describe('runPainEvidenceRecovery — payload consistency + reopen discipline (i
             validationFailure: { code: 'stale_failure', recordedAt: '2026-12-06T12:00:00Z' },
           }),
         });
+        // SPEC-002: the park arrangement is the owner_attention_park edge shape — declare it.
+        await h2.stateManager.updateTask('diagnosis_pain-x', { status: 'needs_human_review' }, { transitionAuthority: 'owner_attention_park' });
       } finally {
         await h2.close();
       }
@@ -1093,9 +1095,10 @@ describe('runPainEvidenceRecovery — payload consistency + reopen discipline (i
 
         // 2) Legacy payload without painIngress: alreadyRecovered + matching sessionIdHint must NOT reopen a succeeded family
         await h3.stateManager.updateTask('diagnosis_pain-x', {
-          status: 'succeeded',
           diagnosticJson: JSON.stringify({ sourcePainId: 'pain-x', sessionIdHint: 'sess-1', evidence: [] }),
         });
+        // SPEC-002: succeeded end state is explicit fixture SQL.
+        h3.stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = 'diagnosis_pain-x'").run();
       } finally {
         await h3.close();
       }
@@ -1155,7 +1158,10 @@ describe('runPainEvidenceRecovery — payload consistency + reopen discipline (i
 
       // a zero-change rerun neither reopens nor rewrites — idempotent anchoring
       const h = await createRuntimeStateHandle({ workspaceDir, readonly: false });
-      try { await h.stateManager.updateTask('diagnosis_pain-x', { status: 'succeeded' }); } finally { await h.close(); }
+      try {
+        // SPEC-002: completion end state is explicit fixture SQL.
+        h.stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = 'diagnosis_pain-x'").run();
+      } finally { await h.close(); }
       const second = await runPainEvidenceRecovery({ workspaceDir, painId: 'pain-x', mode: 'execute', nowIso: '2026-12-07T01:00:00Z', openclawAgentDbs: [transcriptDb] });
       expect(second.status).toBe('recovered');
       if (second.status !== 'recovered') return;

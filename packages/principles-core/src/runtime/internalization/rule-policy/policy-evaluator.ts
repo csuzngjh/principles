@@ -28,7 +28,7 @@
 import { RULE_HOST_ADVISORY_MAX, type RuleHostInput, type RuleHostResult } from '../rule-host-contracts.js';
 import type { ModeStateFact } from '../rule-context-v2.js';
 import type { CognitiveActId, PdLocale } from './cognitive-acts.js';
-import { evaluateExpression, type ExprEvaluation, type ExprFacts, type ExprResult, type ExprTrace } from './rule-expression.js';
+import { evaluateExpression, parseTimeMs, type ExprEvaluation, type ExprFacts, type ExprResult, type ExprTrace } from './rule-expression.js';
 import { foldPolicyPrefixes, type PolicyActionKind, type PolicyEnforcement, type RulePolicyV2 } from './rule-policy.js';
 import { matchesAnyPrefix } from './rule-policy-paths.js';
 
@@ -106,7 +106,6 @@ export interface PolicyMessageRenderer {
 /** Reasons a time fact is unknown only because the thing never happened: the freshness base is then the session start. */
 const NONEXISTENT_TIME_REASONS: ReadonlySet<string> = new Set(['no_previous_high_impact', 'no_failure_streak', 'no_write_in_session']);
 
-const MAX_TIME_MS = 8.64e15;
 const MAX_ERROR_NOTE = 200;
 const MAX_DIAGNOSTIC_PATHS = 10;
 const MAX_DIAGNOSTIC_PATH = 200;
@@ -126,13 +125,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function ownValue(record: object, key: string): unknown {
   return Object.hasOwn(record, key) ? Reflect.get(record, key) : undefined;
-}
-
-/** Epoch milliseconds, or null for anything that is not a finite, representable time. */
-function parseTime(value: unknown): number | null {
-  if (typeof value !== 'number' && typeof value !== 'string') return null;
-  const ms = typeof value === 'number' ? value : Date.parse(value);
-  return Number.isFinite(ms) && Math.abs(ms) <= MAX_TIME_MS ? ms : null;
 }
 
 /** The reason of an `{ unknown: true, reason }` fact marker; null when `value` is not one. */
@@ -237,7 +229,7 @@ function resolveBase(policy: RulePolicyV2, facts: ExprFacts): Base {
   if (missingReason !== null) {
     return NONEXISTENT_TIME_REASONS.has(missingReason) ? { ok: true, t0: null } : { ok: false, reason: 'freshness_unknown' };
   }
-  const t0 = parseTime(value);
+  const t0 = parseTimeMs(value);
   return t0 === null ? { ok: false, reason: 'freshness_unknown' } : { ok: true, t0 };
 }
 
@@ -293,7 +285,7 @@ function selfReportedCheck(j: Judged, modeState: ModeStateFact, act: CognitiveAc
   const required = checksOf(policy, act);
   const record = ownValue(modeState.acts, act);
   if (!isRecord(record)) return { met: false, missingChecks: required, unknownReason: null };
-  const recordedAt = parseTime(ownValue(record, 'recordedAt'));
+  const recordedAt = parseTimeMs(ownValue(record, 'recordedAt'));
   if (recordedAt === null) return { met: false, missingChecks: [], unknownReason: 'declaration_time_unparseable' };
   if (j.t0 !== null && recordedAt <= j.t0) return { met: false, missingChecks: required, unknownReason: null };
   const answered = stringList(ownValue(record, 'customAnswerIds'));
@@ -327,7 +319,7 @@ function timesFor(table: unknown, ruleId: string): readonly number[] | null {
   if (!Array.isArray(raw)) return null;
   const times: number[] = [];
   for (const item of raw) {
-    const ms = parseTime(item);
+    const ms = parseTimeMs(item);
     if (ms === null) return null;
     times.push(ms);
   }
@@ -353,13 +345,14 @@ function enforcementTier(j: Judged, modeState: ModeStateFact): Tier {
   return { kind: 'tier', conclusion: newerThan(reminders, j.t0) >= escalateAfterReminders ? 'block' : 'remind' };
 }
 
-function registeredScope(modeState: ModeStateFact): readonly string[] {
-  return stringList(modeState.scopePaths);
+function registeredScope(modeState: ModeStateFact, platform: string): readonly string[] {
+  const scope = stringList(modeState.scopePaths);
+  return platform === 'win32' ? scope.map((prefix) => prefix.toLowerCase()) : scope;
 }
 
 function findOutOfScope(j: Judged, modeState: ModeStateFact): readonly string[] {
   if (!j.request.policy.obligation.scope.enforce || j.kind !== 'write') return [];
-  const scope = registeredScope(modeState);
+  const scope = registeredScope(modeState, j.request.env.platform);
   if (scope.length === 0) return [];
   const outside = j.remaining.filter((target) => !matchesAnyPrefix(target, scope));
   return outside.filter((target, index) => outside.indexOf(target) === index);
@@ -537,7 +530,7 @@ function renderContext(request: PolicyEvaluationContext, e: PolicyEvaluation): P
   const reminders = modeState === undefined ? [] : (timesFor(modeState.remindersByRule, env.ruleId) ?? []);
   return {
     ruleId: env.ruleId,
-    remindersUsed: newerThan(reminders, e.sinceAt === null ? null : parseTime(e.sinceAt)),
+    remindersUsed: newerThan(reminders, e.sinceAt === null ? null : parseTimeMs(e.sinceAt)),
     scopeRevision: modeState?.scopeRevision ?? null,
     locale: env.locale,
     enforcement,

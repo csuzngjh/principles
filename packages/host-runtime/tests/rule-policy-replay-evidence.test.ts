@@ -94,6 +94,22 @@ function sha256(file: string): string {
 }
 
 describe('rule-policy replay evidence', () => {
+  it.each([['/etc/test.conf', true], ['src/a.ts', false]] as const)('derives the same path risk for %s in the input and facts', (target, expected) => {
+    const [timeline] = buildPolicyReplaySessionTimelines([
+      row({ id: 1, projectDir: '/project', target, minute: 1 }),
+    ], POLICY, { toolSemantics, platform: 'linux', neededFactIds: new Set(['action.isSensitivePath']) });
+    expect(timeline?.calls[0]?.input.workspace.isRiskPath).toBe(expected);
+    expect(timeline?.calls[0]?.facts['action.isSensitivePath']).toBe(expected);
+  });
+
+  it('excludes calls the host would never route while retaining a skip reason', () => {
+    const unreachable = row({ id: 3, projectDir: '/project', target: 'src/b', minute: 1, over: { toolName: 'unsupported' } });
+    const reasons: string[] = [];
+    expect(buildPolicyReplaySessionTimelines([unreachable], POLICY, { toolSemantics, onSkipped: reason => reasons.push(reason) })).toEqual([]);
+    expect(reasons).toEqual(['canonical_kind_not_evaluable']);
+    expect(reconstructPolicySourceCaseFromRows({ rows: [unreachable], toolCallId: 3, policy: POLICY, options: { toolSemantics } })).toBeNull();
+  });
+
   it('rebuilds session.writeTargets with the production computation and replay first-triggers at the second write', () => {
     const projectDir = tempdir('pd-replay-project-');
     fs.mkdirSync(path.join(projectDir, 'src'), { recursive: true });

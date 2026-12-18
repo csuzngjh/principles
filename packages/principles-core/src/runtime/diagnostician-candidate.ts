@@ -9,6 +9,7 @@
  * became host-neutral (`diagnostician-fair-share`), which changes one rotation
  * starting point and no task data (rollback = restore the old key).
  */
+import { missingBehaviorProof } from './behavior-target-provenance.js';
 import { isRetryWaitBackoffElapsed } from './internalization/internalization-task-guards.js';
 import type { TaskRecord } from './task-status.js';
 import type { RuntimeStateManager } from './store/runtime-state-manager.js';
@@ -17,6 +18,7 @@ import type { RuntimeStateManager } from './store/runtime-state-manager.js';
 export const DIAGNOSTICIAN_FAIR_SHARE_SCOPE = 'diagnostician-fair-share';
 
 export interface DiagnosticianCandidateStatePort {
+  readonly workspaceDir?: string;
   listTasks: RuntimeStateManager['listTasks'];
   getDiagnosticianServiceCursor: RuntimeStateManager['getDiagnosticianServiceCursor'];
   setDiagnosticianServiceCursor: RuntimeStateManager['setDiagnosticianServiceCursor'];
@@ -44,28 +46,34 @@ export async function pickDiagnosticianCandidate(
   // INSIDE the store query (before ORDER BY + LIMIT). A blocked task must not
   // consume the bounded candidate window or be diagnosed without authorized
   // target evidence; only the explicit waiting state is worker-reconciled.
-  const pending = await stateManager.listTasks({
-    taskKind: 'diagnostician',
-    status: 'pending',
-    orderBy: 'updated_at_asc',
-    limit,
-    excludeRecoveryStates: ['waiting_for_receipt', 'waiting_for_target_evidence', 'blocked_by_source_material_consent'],
-  });
-  const [pendingTask] = pending;
-  let retryTask: TaskRecord | null = null;
-  const retrying = await stateManager.listTasks({
-    taskKind: 'diagnostician',
-    status: 'retry_wait',
-    orderBy: 'updated_at_asc',
-    limit,
-    excludeRecoveryStates: ['waiting_for_receipt', 'waiting_for_target_evidence', 'blocked_by_source_material_consent'],
-  });
-  for (const candidate of retrying) {
-    if (isRetryWaitBackoffElapsed(candidate.status, candidate.leaseExpiresAt)) {
-      retryTask = candidate;
-      break;
-    }
+  // Legacy ready rows stay immutable, but must not head-block later work.
+  // Scan at most one additional page per class, resuming on later cycles.
+  async function eligible(status: 'pending' | 'retry_wait'): Promise<TaskRecord | undefined> {
+    const page = (afterCursor?: { updatedAt: string; taskId: string }) => stateManager.listTasks({
+      taskKind: 'diagnostician', status, orderBy: 'updated_at_asc', limit,
+      ...(afterCursor ? { afterCursor } : {}),
+      excludeRecoveryStates: ['waiting_for_receipt', 'waiting_for_target_evidence', 'blocked_by_source_material_consent'],
+    });
+    const blocked = (task: TaskRecord) => missingBehaviorProof(task, stateManager.workspaceDir);
+    const usable = (task: TaskRecord) => (status === 'pending' || isRetryWaitBackoffElapsed(task.status, task.leaseExpiresAt)) && !blocked(task);
+    const first = await page();
+    const match = first.find(usable);
+    const end = first.at(-1);
+    if (match || !end || first.length < limit || !first.some(blocked)) return match;
+    const scope = 'diagnostician-proof-scan:' + status;
+    const cursor = await stateManager.getDiagnosticianServiceCursor(scope);
+    const next = await page(cursor?.lastUpdatedAt
+      ? { updatedAt: cursor.lastUpdatedAt, taskId: cursor.lastTaskId }
+      : { updatedAt: end.updatedAt, taskId: end.taskId });
+    const tail = next.at(-1);
+    const result = next.find(usable);
+    await stateManager.setDiagnosticianServiceCursor(scope, !result && tail && next.length === limit
+      ? { lastUpdatedAt: tail.updatedAt, lastTaskId: tail.taskId }
+      : { lastUpdatedAt: '', lastTaskId: '' });
+    return result;
   }
+  const pendingTask = await eligible('pending');
+  const retryTask = await eligible('retry_wait') ?? null;
   if (pendingTask === undefined && retryTask === null) return null;
   if (retryTask === null) {
     await stateManager.setDiagnosticianServiceCursor(DIAGNOSTICIAN_FAIR_SHARE_SCOPE, { lastUpdatedAt: nowIso, lastTaskId: 'pending' });

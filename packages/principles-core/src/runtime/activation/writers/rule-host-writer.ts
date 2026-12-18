@@ -127,6 +127,9 @@ export class RuleHostWriter implements ChannelWriter {
       return { ok: false, reason: `artifact_validation_status_${artifact.validationStatus}`, riskLevel: 'high' };
     }
 
+    if (Buffer.byteLength(artifact.contentJson, 'utf8') > 512 * 1024) {
+      return { ok: false, reason: 'artifact_content_budget_exceeded', riskLevel: 'high' };
+    }
     const parsed = parseContentJson(artifact.contentJson);
     if (!parsed) {
       return { ok: false, reason: 'content_json_parse_failed', riskLevel: 'high' };

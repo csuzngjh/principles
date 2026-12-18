@@ -1152,9 +1152,17 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
               ? 'The submission identity was restored on the original task; no resubmission is needed.'
               : fallback.outcome.status === 'already_bound'
                 ? 'The original task already carries this identity; nothing to do.'
-                : fallback.outcome.reasonCode === 'blocked_by_consent'
-                  ? 'The Workspace has not granted minimal identity-metadata collection; enable host_identity_minimal_metadata in .pd/config.yaml if binding is wanted.'
-                  : 'The recovery was refused and is not retried automatically; the submission stays legally unbound. Resubmit pd_submit_pain only if the binding is needed.';
+                : fallback.outcome.status === 'fact_recorded'
+                  ? 'The late receipt was recorded separately. It did not change the task or restart diagnosis.'
+                  : fallback.outcome.originalTaskAccepted === true
+                    ? 'The original report was accepted. This receipt did not add evidence or change the task. No resubmission is needed.'
+                    : fallback.outcome.reasonCode === 'late_receipt_observation_conflict'
+                      ? 'The late receipt conflicts with the recorded identity. The original task was not changed. Do not resubmit.'
+                      : fallback.outcome.reasonCode.startsWith('late_receipt_')
+                        ? 'The late receipt did not provide usable evidence. The original task was not changed. Do not resubmit.'
+                        : fallback.outcome.reasonCode === 'blocked_by_consent'
+                          ? 'The Workspace has not granted minimal identity-metadata collection; enable host_identity_minimal_metadata in .pd/config.yaml if binding is wanted.'
+                          : 'The recovery was refused and is not retried automatically; the submission stays legally unbound. Resubmit pd_submit_pain only if the binding is needed.';
           receiptDiagnostics.push(nextAction === undefined
             ? diagnostic(line, 'The receipt fallback outcome was recorded.')
             : diagnostic(line, nextAction));

@@ -162,7 +162,7 @@ describe('SqliteDecisionLedgerStore', () => {
       for (const sessionId of ['', ' ', 'unknown', 'openclaw:session-unavailable', ' padded ']) {
         expect(storeError(() => store.recordDecision(decisionInput({ hostSessionId: sessionId }), NOW)).code).toBe('session_id_invalid');
         expect(storeError(() => store.bumpApplicable({ ruleId: 'r', mode: 'live', hostSessionId: sessionId }, NOW)).code).toBe('session_id_invalid');
-        expect(storeError(() => store.listRemindersForSession('codex', projectDir, sessionId)).code).toBe('session_id_invalid');
+        expect(storeError(() => store.listRemindersForSession({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: sessionId })).code).toBe('session_id_invalid');
       }
       expect(countRows('policy_decisions')).toBe(0);
     });
@@ -254,15 +254,15 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(selectOne('SELECT applicable_count AS n FROM policy_session_counters').n).toBe(5);
     });
 
-    it('sums applicable judgements by last activity and counts decision sessions by distinct session', () => {
+    it('counts applicable judgements by event time and counts decision sessions by distinct session', () => {
       const day = (n: number) => new Date(NOW.getTime() + n * DAY_MS);
-      store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's1' }, day(0));
-      store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's2' }, day(5));
-      store.bumpApplicable({ ruleId: 'r1', mode: 'live', hostSessionId: 's1' }, day(0));
-      store.bumpApplicable({ ruleId: 'r1', mode: 'shadow', hostSessionId: 's3' }, day(5));
-      expect(store.countApplicableJudgements('r1', 'live', day(-1))).toBe(3);
-      expect(store.countApplicableJudgements('r1', 'live', day(1))).toBe(1);
-      expect(store.countApplicableJudgements('r1', 'shadow', day(-1))).toBe(1);
+      for (const [mode, offset] of [['live', 0], ['live', 0], ['live', 5], ['shadow', 5]] as const) {
+        store.recordApplicable(decisionInput({ ruleId: 'r1', mode, hostSessionId: 'same', conclusion: 'observe', advisoryDelivered: false }), day(offset));
+      }
+      expect(store.countApplicableJudgements('r1', 'live', { since: day(0), until: day(3) })).toBe(2);
+      expect(store.countApplicableJudgements('r1', 'live', { since: day(-1), until: day(10) })).toBe(3);
+      expect(store.countApplicableJudgements('r1', 'live', { since: day(1), until: day(10) })).toBe(1);
+      expect(store.countApplicableJudgements('r1', 'shadow', { since: day(-1), until: day(10) })).toBe(1);
       store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'remind' }), day(0));
       store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'block' }), day(1));
       store.recordDecision(decisionInput({ ruleId: 'r1', conclusion: 'satisfied' }), day(2));
@@ -271,6 +271,21 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(store.countDecisionSessions('r1', 'live', { since: day(-1), conclusions: ['satisfied'] })).toBe(1);
       expect(store.countDecisionSessions('r1', 'live', { since: day(3), conclusions: ['remind', 'block'] })).toBe(1);
       expect(storeError(() => store.countDecisionSessions('r1', 'live', { since: day(0), conclusions: [] })).code).toBe('invalid_input');
+    });
+
+    it('returns null from countApplicableJudgements when retention pruning leaves the requested window incomplete', () => {
+      const nowMs = Date.now();
+      const tenDaysAgo = new Date(nowMs - 10 * DAY_MS);
+      const oneDayAgo = new Date(nowMs - 1 * DAY_MS);
+      const fourteenDaysAgo = new Date(nowMs - 14 * DAY_MS);
+      store.recordApplicable(decisionInput({ ruleId: 'r-pruned', mode: 'live', hostSessionId: 'old-s', exprResult: 'false', conclusion: 'observe', advisoryDelivered: false }), tenDaysAgo);
+      store.recordApplicable(decisionInput({ ruleId: 'r-pruned', mode: 'live', hostSessionId: 'new-s', exprResult: 'true', conclusion: 'remind', advisoryDelivered: true }), oneDayAgo);
+      expect(store.countApplicableJudgements('r-pruned', 'live', { since: fourteenDaysAgo, until: new Date(nowMs) })).toBe(2);
+      expect(store.purgeDecisionsOlderThan(new Date(nowMs - 8 * DAY_MS))).toBe(1);
+      // The 14-day window overlaps the pruned 10-day-old session counter -> unavailable (null).
+      expect(store.countApplicableJudgements('r-pruned', 'live', { since: fourteenDaysAgo, until: new Date(nowMs) })).toBeNull();
+      // A 7-day window that does not overlap the pruned counter remains intact.
+      expect(store.countApplicableJudgements('r-pruned', 'live', { since: new Date(nowMs - 7 * DAY_MS), until: new Date(nowMs) })).toBe(1);
     });
   });
 
@@ -285,11 +300,11 @@ describe('SqliteDecisionLedgerStore', () => {
       store.recordDecision(decisionInput({ ruleId: 'r1', mode: 'challenger' }), t(7));
       store.recordDecision(decisionInput({ ruleId: 'r1', hostSessionId: 'session-2' }), t(8));
       store.recordDecision(decisionInput({ ruleId: 'r1', projectWorkspacePath: path.join(workspaceDir, 'other') }), t(9));
-      expect(store.listRemindersForSession('codex', projectDir, 'session-1')).toEqual({
+      expect(store.listRemindersForSession({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1' })).toEqual({
         r1: [t(10).toISOString(), t(30).toISOString()],
         r2: [t(20).toISOString()],
       });
-      expect(store.listRemindersForSession('codex', projectDir, 'never-seen')).toEqual({});
+      expect(store.listRemindersForSession({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'never-seen' })).toEqual({});
     });
 
     it('makes replay of the same physical tool call idempotent', () => {
@@ -306,8 +321,8 @@ describe('SqliteDecisionLedgerStore', () => {
       store.recordDecision(decisionInput({ ruleId: 'r1', toolCallId: 'call-delivered', advisoryDelivered: true }), t(1));
       store.recordDecision(decisionInput({ ruleId: 'r1', toolCallId: 'call-undelivered', advisoryDelivered: false }), t(2));
       store.recordDecision(decisionInput({ ruleId: 'r1', toolCallId: 'call-other-host', hostKind: 'openclaw', advisoryDelivered: true }), t(3));
-      expect(store.listRemindersForSession('codex', projectDir, 'session-1')).toEqual({ r1: [t(1).toISOString()] });
-      expect(store.listRemindersForSession('openclaw', projectDir, 'session-1')).toEqual({ r1: [t(3).toISOString()] });
+      expect(store.listRemindersForSession({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1' })).toEqual({ r1: [t(1).toISOString()] });
+      expect(store.listRemindersForSession({ hostKind: 'openclaw', projectWorkspacePath: projectDir, hostSessionId: 'session-1' })).toEqual({ r1: [t(3).toISOString()] });
     });
 
     it('marks only the matching live reminder delivered, once, without unlocking ordinary updates', () => {
@@ -446,7 +461,7 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(storeError(() => store.listDecisionsForRule('artifact-first', new Date(0), 10)).code).toBe('record_corrupt');
       expect(storeError(() => store.listDecisionsForSession(projectDir, 'session-1', 10)).code).toBe('record_corrupt');
       connection.getDb().exec("UPDATE policy_decisions SET decided_at = 'bad'");
-      expect(storeError(() => store.listRemindersForSession('codex', projectDir, 'session-1')).code).toBe('record_corrupt');
+      expect(storeError(() => store.listRemindersForSession({ hostKind: 'codex', projectWorkspacePath: projectDir, hostSessionId: 'session-1' })).code).toBe('record_corrupt');
     });
 
     it('throws record_corrupt for a label with an inconsistent actor or note', () => {

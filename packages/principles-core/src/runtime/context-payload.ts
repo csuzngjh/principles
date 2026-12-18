@@ -266,6 +266,8 @@ export const DiagnosisTargetSchema = Type.Object({
     Type.Literal('agent_reported_owner_approved'),
   ])),
   /** Codex Governance Closure SPEC §14: the diagnosis target names the evidence host. */
+  /** A verified MCP target remains subject to live consent even if all source text was withheld. */
+  requiresTargetAuthorization: Type.Optional(Type.Literal(true)),
   hostKind: Type.Optional(Type.Union([Type.Literal('openclaw'), Type.Literal('codex'), Type.Literal('workbuddy')])),
   provenanceReason: Type.Optional(Type.String()),
   traceAvailability: Type.Optional(Type.Union([

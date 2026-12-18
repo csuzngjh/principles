@@ -6,6 +6,7 @@ import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase, buildToolSemanticRegistry } from '@principles/core/runtime';
 import type { ModeStateFact, RuleHistoryWindow } from '@principles/core/runtime/internalization/rule-context-v2';
 import type { FactId } from '@principles/core/runtime/internalization/rule-policy-facts';
+import { EXPRESSION_LIMITS as KERNEL_EXPRESSION_LIMITS } from '../../principles-core/src/runtime/internalization/rule-policy/rule-expression.js';
 import {
   MAX_ACTION_TARGETS,
   assembleFacts,
@@ -128,6 +129,14 @@ describe('assembleFacts: action facts', () => {
     const ok = assembleFacts(query(['action.targets'], {}, { targetPaths: make(500) }));
     expect(ok['action.targets']).toHaveLength(500);
     expect(assembleFacts(query(['action.targets'], {}, { targetPaths: make(501) }))['action.targets']).toEqual(unknown('targets_limit_exceeded'));
+  });
+
+  it('never assembles a list the kernel would refuse: MAX_ACTION_TARGETS is within EXPRESSION_LIMITS.maxPathList', () => {
+    // The kernel caps pathlist facts at fact coercion (targets_limit_exceeded). If the
+    // host cap ever drifted above the kernel cap, the assembler would emit lists the
+    // kernel then degrades to unknown — a silent un-enforcement of exactly the largest
+    // actions. Drift in the safe direction (host stricter) is acceptable.
+    expect(MAX_ACTION_TARGETS).toBeLessThanOrEqual(KERNEL_EXPRESSION_LIMITS.maxPathList);
   });
 
   it('keeps an empty target list known', () => {

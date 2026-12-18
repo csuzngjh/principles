@@ -420,6 +420,19 @@
     },
     {
       "entry": "./runtime",
+      "symbol": "usesExactPainEvidenceRecovery",
+      "kind": "value",
+      "addedIn": "PRI-1274",
+      "expiresAt": "2027-05-22",
+      "consumers": [
+        "packages/host-runtime/src/conversation-ingestion/pain-evidence-recovery-runner.ts",
+        "packages/openclaw-plugin/src/openclaw-worker.ts"
+      ],
+      "whyNotInternal": "Both ordinary recovery entry points must defer to the same exact evidence authority before changing its tasks.",
+      "alternativeConsidered": "Duplicating Core's scope and historical markers in host code would cause proof handling to drift."
+    },
+    {
+      "entry": "./runtime",
       "symbol": "reconcileWaitingTargetEvidenceTasks",
       "kind": "value",
       "addedIn": "PRI-1274",
@@ -3385,6 +3398,60 @@
       "symbol": "validateRuleReliability",
       "removedIn": "PRI-1338",
       "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "validateTaskTransition",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "decideArtifactRejectionFeedback",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "areDependenciesMet",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "isResultRefImmutable",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "canUpdateLastError",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "recordRejection",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "TransitionValidation",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RejectionFeedbackResult",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RejectionFeedbackAction",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
     }
   ]
 }

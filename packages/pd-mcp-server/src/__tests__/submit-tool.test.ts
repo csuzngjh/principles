@@ -11,7 +11,7 @@
  * covered by the Core capability tests; this file proves the MCP surface does
  * not invent a second behaviour on top of it.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,7 +44,7 @@ function recordCodexConsent(workspaceDir: string, decision: 'granted' | 'revoked
   });
   if (!recorded.ok) throw new Error(recorded.reason);
 }
-import { evaluateAdmission, getDefaultPdConfig, RuntimeStateManager } from '@principles/core/runtime';
+import { evaluateAdmission, getDefaultPdConfig, pickDiagnosticianCandidate, recoverTaskIdentityFromReceipt, RuntimeStateManager, validatePainSubmitReceipt } from '@principles/core/runtime';
 import {
   deriveSubmitTaskId,
   type PainSubmitReceipt,
@@ -136,6 +136,16 @@ const VALID_INPUT = {
   anchorRef: 'p-1@2',
   painType: 'principle_deviation',
 } as const;
+
+// Synthetic server-side witnesses, independent of the MCP client.
+function codexWitness(sessionId: string, submissionTurnId: string, ...targets: string[]) {
+  return () => {
+    const targetTurnId = targets.shift();
+    return targetTurnId === undefined ? undefined : {
+      host: 'codex', sessionId, submissionTurnId, toolCallId: 'fixture-call-' + targetTurnId, targetTurnId,
+    };
+  };
+}
 
 describe('OG-4 registration gate (§5.1.1, T43)', () => {
   it('the default server exposes the recall tool only — no pd_submit_pain', async () => {
@@ -284,6 +294,228 @@ describe('input contract (§5.3) — rejected before any write', () => {
     return workspaceDir;
   }
 
+  describe.each(['codex', 'openclaw', 'workbuddy'] as const)('P0 T05/T21 · %s', (host) => {
+    const sessionId = 'same-session';
+    const submissionTurnId = 'C';
+    const toolCallId = 'physical-call';
+    const hostMeta = host === 'codex'
+      ? { threadId: sessionId, 'x-codex-turn-metadata': { turn_id: submissionTurnId } }
+      : { 'pd.host-context.v1': { sessionId, submissionTurnId, toolCallId } };
+    const proof = { host, sessionId, submissionTurnId, toolCallId, targetTurnId: 'A' };
+
+    async function replay(meta: Record<string, unknown> | undefined, args: Record<string, unknown> = {}, witness?: unknown,
+      verifyPersisted?: (workspaceDir: string, result: PainSubmitReceipt) => Promise<void>) {
+      const workspaceDir = await b1Workspace({ minimalMetadata: true });
+      const state = new RuntimeStateManager({ workspaceDir });
+      await state.initialize();
+      try {
+        const recorded = recordConversationIngestionConsent(workspaceDir, host, {
+          decision: 'granted', decidedVia: 'pd_codex_setup',
+          decidedAt: new Date().toISOString(), disclosureVersion: 'g2b-2026-11-12',
+        });
+        if (!recorded.ok) throw new Error(recorded.reason);
+        const ingested = ingestGovernanceObservations({
+          workspaceDir,
+          observations: ['A', 'B', 'C'].map((turn) => ({
+            hostKind: host, rolloutIdentity: sessionId, rootSessionId: sessionId, hostTurnId: turn,
+            kind: 'user_turn', logicalObservationKey: host === 'workbuddy' ? `wb|${sessionId}|record-${turn}` : `${host}|${sessionId}|${turn}|user`,
+            visibleText: 'original-' + turn, source: 'live_hook', completeness: 'complete',
+            observedAt: new Date().toISOString(),
+          })),
+        });
+        if (!ingested.ok) throw new Error(ingested.reason);
+        const assembly = assembleSubmitCapability(workspaceDir, host, {}, () => witness);
+        if (!assembly.call) throw new Error('submit capability unavailable');
+        const h = await makeSubmitHarness({ submit: assembly.call, workspaceDir, host });
+        try {
+          const result = parseReceipt(await h.client.callTool({
+            name: SUBMIT_TOOL_NAME,
+            arguments: {
+              reason: 'Owner asked to verify the original action. An interjection is not that action.',
+              anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#verification', painType: 'tool_failure',
+              ...args,
+            },
+            ...(meta === undefined ? {} : { _meta: meta }),
+          }));
+          expect(result.status, JSON.stringify(result.error)).toBe('submitted');
+          if (!result.taskId) throw new Error('missing task id');
+          const row = await state.getTask(result.taskId);
+          await verifyPersisted?.(workspaceDir, result);
+          return { result, data: JSON.parse(row?.diagnosticJson ?? '{}') };
+        } finally {
+          await h.close();
+        }
+      } finally {
+        await state.close();
+        await rm(workspaceDir, { recursive: true, force: true });
+      }
+    }
+
+    it('does not authenticate a model claim by finding real historical turns', async () => {
+      const { result, data } = await replay(undefined, { hostSession: { sessionId } });
+      expect(result.sessionAssociation).toMatchObject({ status: 'unverified' });
+      expect(data.sessionIdHint).toBeNull();
+      expect(data.evidence).toEqual([]);
+    });
+
+    it.each([undefined, 'B'])('C is the report, neither C nor a model hint (%s) proves the action', async (hint) => {
+      const { result, data } = await replay(hostMeta, hint ? { targetTurnId: hint } : {});
+      expect(result.sessionAssociation).toEqual({ status: 'verified', sessionId, submissionTurnId });
+      expect(data.painIngress.verifiedHostSession.targetTurnId).toBeUndefined();
+      expect(data.painIngress.requestedTargetTurnId).toBe(hint);
+      expect(data.evidence).toEqual([]);
+      expect(data.recovery).toMatchObject({ state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable' });
+    });
+
+    it('P0-hold: a session conflict and missing identity must stay distinct after persistence', async () => {
+      const missing = await replay(undefined, {}, undefined, async (workspaceDir, result) => {
+        const ordinary = validatePainSubmitReceipt(result, { workspaceDir });
+        if (!ordinary.ok) throw new Error(ordinary.reasonCode);
+        const sourceRef = host === 'workbuddy' ? `governance_observation:wb|${sessionId}|record-A`
+          : `governance_observation:${host}|${sessionId}|A|user`;
+        const read = vi.fn(() => ({ status: 'available' as const, entries: [{ sourceRef, note: 'A independently proven after ordinary absence' }] }));
+        expect(await recoverTaskIdentityFromReceipt({
+          workspaceDir, hostKind: host, receipt: ordinary.receipt,
+          identity: { sessionId, submissionTurnId, toolCallId, targetTurnId: 'A' },
+          authorization: { minimalMetadataGranted: true }, readTargetTurnEvidence: read,
+          sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: true }) },
+        })).toMatchObject({ status: 'recovered', disposition: { state: 'ready_for_diagnosis' } });
+        expect(read.mock.calls).toEqual([[sessionId, 'A']]);
+      });
+      expect(missing.data.painIngress.correlation).toMatchObject({ status: 'unbound', reason: 'missing_host_session' });
+      expect(missing.data.recovery?.reasonCode).not.toBe('host_context_conflict');
+      const mismatch = await replay(hostMeta, { hostSession: { sessionId: 'different' } }, undefined, async (workspaceDir, result) => {
+        const restarted = new RuntimeStateManager({ workspaceDir });
+        await restarted.initialize();
+        try {
+          if (!result.taskId) throw new Error('missing task id');
+          const persisted = await restarted.getTask(result.taskId);
+          expect(JSON.parse(persisted?.diagnosticJson ?? '{}')).toMatchObject({
+            sessionIdHint: null, evidence: [], recovery: { state: 'ambiguous_receipt', reasonCode: 'host_context_conflict' },
+          });
+          // A later delivery without the original association details must
+          // obey the persisted conflict, not turn it into ordinary absence.
+          const delayed = validatePainSubmitReceipt({
+            ...result, sessionAssociation: { status: 'unverified', detail: host === 'codex'
+              ? 'codex_host_metadata_missing' : 'host_session_claim_empty' },
+          }, { workspaceDir });
+          if (!delayed.ok) throw new Error(delayed.reasonCode);
+          const read = vi.fn();
+          expect(await recoverTaskIdentityFromReceipt({
+            workspaceDir, hostKind: host, receipt: delayed.receipt,
+            identity: { sessionId, submissionTurnId, toolCallId, targetTurnId: 'A' },
+            authorization: { minimalMetadataGranted: true },
+            sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: true }) },
+            readTargetTurnEvidence: read,
+          })).toMatchObject({ status: 'rejected', reasonCode: 'host_context_conflict' });
+          expect(read).not.toHaveBeenCalled();
+          expect(await restarted.getTask(result.taskId)).toEqual(persisted);
+          expect(await pickDiagnosticianCandidate(restarted, 1, new Date().toISOString())).toBeNull();
+        } finally {
+          await restarted.close();
+        }
+      });
+      expect(mismatch.result.sessionAssociation).toMatchObject({ status: 'unverified', detail: 'host_context_conflict' });
+      expect(mismatch.data.painIngress.verifiedHostSession).toBeUndefined();
+    });
+
+    const nativeRefusalCases: { label: string; meta: Record<string, unknown>; witness?: unknown; reason: string; code: string }[] =
+      host === 'codex' ? [
+        { label: 'malformed turn metadata', meta: { threadId: sessionId, 'x-codex-turn-metadata': 'invalid' },
+          reason: 'codex_turn_metadata_invalid', code: 'target_turn_identity_invalid' },
+        { label: 'unusable native turn', meta: { threadId: sessionId, 'x-codex-turn-metadata': { turn_id: 'unknown' } },
+          reason: 'codex_submission_turn_invalid', code: 'target_turn_identity_invalid' },
+      ] : host === 'workbuddy' ? [
+        { label: 'disagreeing native entries', meta: { baggage: `codebuddy.session_id=${sessionId},codebuddy.session_id=other` },
+          reason: 'workbuddy_baggage_session_conflict', code: 'host_context_conflict' },
+        { label: 'native and named sessions disagree', meta: { ...hostMeta, baggage: 'codebuddy.session_id=other' },
+          reason: 'workbuddy_context_conflict', code: 'host_context_conflict' },
+      ] : [
+        { label: 'independent proof disagrees with scope', meta: hostMeta, witness: { ...proof, sessionId: 'other' },
+          reason: 'behavior_target_scope_conflict', code: 'target_turn_identity_conflict' },
+      ];
+
+    it.each(nativeRefusalCases)('11 Ingress: $label stays distinct from ordinary absence after restart', async ({ meta, witness, reason, code }) => {
+      const { result, data } = await replay(meta, {}, witness, async (workspaceDir, receipt) => {
+        const restarted = new RuntimeStateManager({ workspaceDir });
+        await restarted.initialize();
+        try {
+          expect(receipt.taskId).not.toBeNull();
+          const before = await restarted.getTask(receipt.taskId!);
+          expect(JSON.parse(before?.diagnosticJson ?? '{}')).toMatchObject({
+            recovery: { state: 'ambiguous_receipt', reasonCode: code }, evidence: [], sessionIdHint: null,
+          });
+          const late = validatePainSubmitReceipt({
+            ...receipt, sessionAssociation: { status: 'unverified', detail: host === 'codex'
+              ? 'codex_host_metadata_missing' : 'host_session_claim_empty' },
+          }, { workspaceDir });
+          if (!late.ok) throw new Error(late.reasonCode);
+          const read = vi.fn();
+          expect(await recoverTaskIdentityFromReceipt({
+            workspaceDir, hostKind: host, receipt: late.receipt, identity: { ...proof },
+            authorization: { minimalMetadataGranted: true }, readTargetTurnEvidence: read,
+            sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: true }) },
+          })).toMatchObject({ status: 'rejected', reasonCode: code });
+          expect(read).not.toHaveBeenCalled();
+          expect(await restarted.getTask(receipt.taskId!)).toEqual(before);
+        } finally {
+          await restarted.close();
+        }
+      });
+      expect(result.sessionAssociation).toEqual({ status: 'unverified', detail: 'host_context_invalid:' + reason });
+      expect(data.painIngress.verifiedHostSession).toBeUndefined();
+    });
+
+    it('10 Consumer: rejection of the host link does not erase an independent Owner statement', async () => {
+      const { data } = await replay(hostMeta, {
+        hostSession: { sessionId: 'different' },
+        anchorType: 'owner_expectation', anchorRef: 'The Owner explicitly requests independent review.',
+      }, undefined, async (workspaceDir, result) => {
+        const restarted = new RuntimeStateManager({ workspaceDir });
+        await restarted.initialize();
+        try {
+          expect(await pickDiagnosticianCandidate(restarted, 1, new Date().toISOString())).toMatchObject({
+            taskId: result.taskId,
+          });
+        } finally {
+          await restarted.close();
+        }
+      });
+      expect(data.anchor).toMatchObject({ type: 'owner_expectation', ref: 'The Owner explicitly requests independent review.' });
+      expect(data.sessionIdHint).toBeNull();
+      expect(data.evidence).toEqual([]);
+    });
+
+    it('P0-review: a client cannot authenticate its own action via tools/call metadata', async () => {
+      const { result, data } = await replay({ ...hostMeta, 'pd.behavior-target.v1': proof });
+      expect(data.evidence).toEqual([]);
+      expect(result.sessionAssociation).not.toHaveProperty('targetTurnId');
+      expect(data.recovery).not.toMatchObject({ state: 'ready_for_diagnosis' });
+    });
+
+    it('independent explicit host proof joins A; C remains the submitter', async () => {
+      const { result, data } = await replay(hostMeta, {}, proof);
+      expect(result.sessionAssociation).toEqual({ status: 'verified', sessionId, submissionTurnId, targetTurnId: 'A' });
+      const key = host === 'workbuddy' ? `wb|${sessionId}|record-A` : `${host}|${sessionId}|A|user`;
+      expect(data.evidence).toEqual([{ sourceRef: 'governance_observation:' + key, note: 'original-A' }]);
+      expect(data.painIngress.verifiedHostSession.toolCallId).toBe(toolCallId);
+    });
+
+    it('competing B does not overwrite A or fall back to C', async () => {
+      const { data } = await replay(hostMeta, { targetTurnId: 'B' }, proof);
+      expect(data.painIngress.verifiedHostSession).toMatchObject({ sessionId, submissionTurnId });
+      expect(data.painIngress.verifiedHostSession.targetTurnId).toBeUndefined();
+      expect(data.evidence).toEqual([]);
+      expect(data.recovery).toMatchObject({ state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_conflict' });
+    });
+
+    it('a proof for another session never authorizes even an existing local target', async () => {
+      const { result, data } = await replay(hostMeta, {}, { ...proof, sessionId: 'other' });
+      expect(result.sessionAssociation).toMatchObject({ status: 'unverified', detail: 'host_context_invalid:behavior_target_scope_conflict' });
+      expect(data.evidence).toEqual([]);
+    });
+  });
+
   it('the production assembly reports the exact per-request association verdict to the timeout wrapper', async () => {
     const workspaceDir = await b1Workspace({ minimalMetadata: true });
     try {
@@ -333,7 +565,7 @@ describe('input contract (§5.3) — rejected before any write', () => {
             rootSessionId: session,
             hostTurnId: turn,
             kind: 'user_turn',
-            logicalObservationKey: `${session}|${turn}|user`,
+            logicalObservationKey: `codex|${session}|${turn}|user`,
             visibleText: text,
             source: 'live_hook',
             completeness: 'complete',
@@ -342,7 +574,7 @@ describe('input contract (§5.3) — rejected before any write', () => {
         });
         if (!ingested.ok) throw new Error(ingested.reason);
       }
-      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {});
+      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {}, codexWitness('thread-a', 'submit', 'target', 'other'));
       if (!assembly.ok || assembly.call === undefined) throw new Error('submit capability unavailable');
       const h = await makeSubmitHarness({ submit: assembly.call, workspaceDir });
       try {
@@ -352,11 +584,10 @@ describe('input contract (§5.3) — rejected before any write', () => {
           anchorRef: 'Owner request in the preceding turn',
           painType: 'user_frustration',
         };
-        const meta = { threadId: 'thread-a', 'x-codex-turn-metadata': { turn_id: 'submit' } };
         const result = parseReceipt(await h.client.callTool({
           name: SUBMIT_TOOL_NAME,
           arguments: { ...args, targetTurnId: 'target' },
-          _meta: meta,
+          _meta: { threadId: 'thread-a', 'x-codex-turn-metadata': { turn_id: 'submit' } },
         }));
         expect(result.status, JSON.stringify(result.error)).toBe('submitted');
         expect(result.sessionAssociation).toEqual({
@@ -367,7 +598,7 @@ describe('input contract (§5.3) — rejected before any write', () => {
         const diagnostic = JSON.parse(task?.diagnosticJson ?? '{}');
         expect(diagnostic).toMatchObject({
           sessionIdHint: 'thread-a',
-          evidence: [{ sourceRef: 'governance_observation:thread-a|target|user', note: 'Exact preceding evidence' }],
+          evidence: [{ sourceRef: 'governance_observation:codex|thread-a|target|user', note: 'Exact preceding evidence' }],
         });
         expect(evaluateAdmission({
           recommendationKind: 'principle',
@@ -384,7 +615,7 @@ describe('input contract (§5.3) — rejected before any write', () => {
         const decoupled = parseReceipt(await h.client.callTool({
           name: SUBMIT_TOOL_NAME,
           arguments: { ...args, targetTurnId: 'other' },
-          _meta: meta,
+          _meta: { threadId: 'thread-a', 'x-codex-turn-metadata': { turn_id: 'submit' } },
         }));
         expect(decoupled.status, JSON.stringify(decoupled.error)).toBe('submitted');
         expect(decoupled.sessionAssociation).toEqual({
@@ -662,7 +893,7 @@ describe('input contract (§5.3) — rejected before any write', () => {
           rootSessionId: 'thread-cap',
           hostTurnId: 'big',
           kind: i % 2 === 0 ? 'user_turn' : 'assistant_turn',
-          logicalObservationKey: `thread-cap|big|${i}`,
+          logicalObservationKey: `codex|thread-cap|big|${i}`,
           visibleText: `msg-${String(i + 1).padStart(2, '0')}`,
           source: 'live_hook',
           completeness: 'complete',
@@ -670,7 +901,7 @@ describe('input contract (§5.3) — rejected before any write', () => {
         })),
       });
       if (!ingested.ok) throw new Error(ingested.reason);
-      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {});
+      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {}, codexWitness('thread-cap', 'big', 'big'));
       if (!assembly.ok || assembly.call === undefined) throw new Error('submit capability unavailable');
       const h = await makeSubmitHarness({ submit: assembly.call, workspaceDir });
       try {
@@ -1046,7 +1277,7 @@ describe('target-turn evidence read classification (K)', () => {
           rootSessionId: 'thread-k',
           hostTurnId: 'turn-target',
           kind: 'user_turn',
-          logicalObservationKey: 'thread-k|turn-target|user',
+          logicalObservationKey: 'codex|thread-k|turn-target|user',
           visibleText: 'The exact target turn text',
           source: 'live_hook',
           completeness: 'complete',
@@ -1070,7 +1301,7 @@ describe('target-turn evidence read classification (K)', () => {
     const state = new RuntimeStateManager({ workspaceDir });
     await state.initialize();
     try {
-      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {});
+      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {}, codexWitness('thread-k', 'turn-submit', 'turn-target'));
       if (!assembly.ok || assembly.call === undefined) throw new Error('capability unavailable');
       const h = await makeSubmitHarness({ submit: assembly.call, workspaceDir });
       try {
@@ -1085,7 +1316,7 @@ describe('target-turn evidence read classification (K)', () => {
         const task = await state.getTask(result.taskId);
         const diagnostic = JSON.parse(task?.diagnosticJson ?? '{}');
         expect(diagnostic.evidence).toEqual([
-          { sourceRef: 'governance_observation:thread-k|turn-target|user', note: 'The exact target turn text' },
+          { sourceRef: 'governance_observation:codex|thread-k|turn-target|user', note: 'The exact target turn text' },
         ]);
       } finally {
         await h.close();
@@ -1101,7 +1332,7 @@ describe('target-turn evidence read classification (K)', () => {
     const state = new RuntimeStateManager({ workspaceDir });
     await state.initialize();
     try {
-      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {});
+      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {}, codexWitness('thread-k', 'turn-submit', 'turn-nowhere'));
       if (!assembly.ok || assembly.call === undefined) throw new Error('capability unavailable');
       const h = await makeSubmitHarness({ submit: assembly.call, workspaceDir });
       try {
@@ -1141,7 +1372,7 @@ describe('target-turn evidence read classification (K)', () => {
       };
       let assembly;
       try {
-        assembly = assembleSubmitCapability(workspaceDir, 'codex', {});
+        assembly = assembleSubmitCapability(workspaceDir, 'codex', {}, codexWitness('thread-k', 'turn-submit', 'turn-target'));
       } finally {
         console.error = originalError;
       }
@@ -1190,7 +1421,7 @@ describe('target-turn evidence read classification (K)', () => {
     const state = new RuntimeStateManager({ workspaceDir });
     await state.initialize();
     try {
-      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {});
+      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {}, codexWitness('thread-k', 'turn-submit', 'turn-target'));
       if (!assembly.ok || assembly.call === undefined) throw new Error('capability unavailable');
       const h = await makeSubmitHarness({ submit: assembly.call, workspaceDir });
       const errors: string[] = [];
@@ -1245,7 +1476,7 @@ describe('target-turn evidence read classification (K)', () => {
     const state = new RuntimeStateManager({ workspaceDir });
     await state.initialize();
     try {
-      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {});
+      const assembly = assembleSubmitCapability(workspaceDir, 'codex', {}, codexWitness('thread-k', 'turn-submit', 'turn-target'));
       if (!assembly.ok || assembly.call === undefined) throw new Error('capability unavailable');
       const h = await makeSubmitHarness({ submit: assembly.call, workspaceDir });
       const errors: string[] = [];

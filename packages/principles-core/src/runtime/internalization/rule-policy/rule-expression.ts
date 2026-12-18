@@ -75,7 +75,44 @@ export const EXPRESSION_LIMITS = Object.freeze({
   minWindow: 1,
   maxWindow: 100,
   maxPrefix: 200,
+  /**
+   * Longest pathlist fact the kernel evaluates. Runtime input is not part of the
+   * AST limits, so an unbounded caller-supplied list would otherwise multiply the
+   * `anyUnder`/`allUnder` scan cost without bound. The host's own assembly cap
+   * (`MAX_ACTION_TARGETS` in fact-assembler) must never exceed this — pinned by
+   * a host-runtime test — and both degrade with the same `targets_limit_exceeded`
+   * reason instead of truncating (a truncated list would silently un-enforce).
+   */
+  maxPathList: 500,
 });
+
+/** Largest absolute epoch millisecond value representable as a valid JavaScript Date. */
+const MAX_TIME_MS = 8.64e15;
+
+const ISO_TIME_WITH_ZONE = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/i;
+
+function possibleCalendarDay(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= (days[month - 1] ?? 0);
+}
+
+/**
+ * Parse a fact/registration time without consulting the host timezone. Numbers are epoch
+ * milliseconds; strings must be ISO datetimes with an explicit `Z` or `±HH:MM` offset.
+ * The calendar date itself must exist: bare `Date.parse` silently rolls input such as
+ * `2026-02-30T00:00:00Z` into March.
+ */
+export function parseTimeMs(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (typeof value === 'string') {
+    const match = ISO_TIME_WITH_ZONE.exec(value);
+    if (match === null || !possibleCalendarDay(Number(match[1]), Number(match[2]), Number(match[3]))) return null;
+  }
+  const ms = typeof value === 'number' ? value : Date.parse(value);
+  return Number.isFinite(ms) && Math.abs(ms) <= MAX_TIME_MS ? ms : null;
+}
 
 // ─── History rows (value of the `history` fact) ───────────────────────────────
 
@@ -841,10 +878,14 @@ function coerceFact(id: FactId, raw: unknown): Coerced {
   if (type === 'bool') return typeof raw === 'boolean' ? { ok: true, value: raw, raw, time: false } : mismatch;
   if (type === 'number') return typeof raw === 'number' && Number.isFinite(raw) ? { ok: true, value: raw, raw, time: false } : mismatch;
   if (type === 'text') return typeof raw === 'string' ? { ok: true, value: raw, raw, time: false } : mismatch;
-  if (type === 'textlist' || type === 'pathlist') return isStringList(raw) ? { ok: true, value: raw, raw, time: false } : mismatch;
+  if (type === 'textlist' || type === 'pathlist') {
+    if (!isStringList(raw)) return mismatch;
+    if (type === 'pathlist' && raw.length > EXPRESSION_LIMITS.maxPathList) return { ok: false, reason: 'targets_limit_exceeded' };
+    return { ok: true, value: raw, raw, time: false };
+  }
   if (type === 'time') {
-    const millis = typeof raw === 'number' ? raw : typeof raw === 'string' ? Date.parse(raw) : Number.NaN;
-    if (!Number.isFinite(millis)) return { ok: false, reason: typeof raw === 'number' || typeof raw === 'string' ? 'time_unparseable' : 'type_mismatch' };
+    const millis = parseTimeMs(raw);
+    if (millis === null) return { ok: false, reason: typeof raw === 'number' || typeof raw === 'string' ? 'time_unparseable' : 'type_mismatch' };
     return { ok: true, value: millis, raw: typeof raw === 'string' ? raw : millis, time: true };
   }
   return { ok: false, reason: 'history_not_readable' };
@@ -886,7 +927,6 @@ function windowOf(expr: { readonly window?: number }): number {
 }
 
 function evalCountHistory(ctx: EvalCtx, expr: { readonly countHistory: HistoryFilter; readonly window?: number }): Operand {
-  if (!spend(ctx, 1)) return NO_SOURCE;
   const read = readFact(ctx.facts, 'history');
   if (read.state === 'unknown') return historyUnknown(read.reason);
   const rows = read.value;
@@ -998,6 +1038,10 @@ function evalUnder(ctx: EvalCtx, operandExpr: Expr, spec: { readonly prefixes: r
   }
   const { prefixes } = spec;
   const { facts } = operand;
+  // No budget charge for the scan itself: the cost is bounded by construction
+  // (at most EXPRESSION_LIMITS.maxPathList targets x maxList prefixes), and
+  // charging it against the AST step budget degraded legitimate large actions
+  // to `unknown` — silently un-enforcing the rule for exactly the biggest writes.
   if (!spec.all) {
     const hits = targets.filter((target) => matchesAnyPrefix(target, prefixes));
     const [first] = hits;

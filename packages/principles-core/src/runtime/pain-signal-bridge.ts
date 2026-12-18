@@ -1,3 +1,5 @@
+import { missingBehaviorProof, resolvePersistedBehaviorTarget } from './behavior-target-provenance.js';
+import type { LocalCliPainReceiptMarker } from './controlled-pain-submission.js';
 import type { RuntimeStateManager, CandidateRecord } from './store/runtime-state-manager.js';
 import type { CandidateIntakeService, ReuseRecommendationOutcome } from './candidate-intake-service.js';
 import type { LedgerAdapter } from './candidate-intake.js';
@@ -597,7 +599,11 @@ function provenanceReason(provenance: PainProvenance): string {
   }
 }
 
-function buildDiagnosticJson(data: PainDetectedData, workspaceDir?: string): string {
+function buildDiagnosticJson(
+  data: PainDetectedData,
+  workspaceDir?: string,
+  localCliReceipt?: LocalCliPainReceiptMarker,
+): string {
   const provenance = data.provenance ?? inferProvenance(data);
   return JSON.stringify({
     sourcePainId: data.painId,
@@ -626,6 +632,7 @@ function buildDiagnosticJson(data: PainDetectedData, workspaceDir?: string): str
       ? { decisionBoundaryAt: data.decisionBoundaryAt.trim() }
       : {}),
     workspaceDir: workspaceDir ?? null,
+    ...(localCliReceipt !== undefined ? { localCliReceipt } : {}),
     // PRI-844: the Owner's verbatim correction rides as its own top-level
     // field (NOT inside evidence[], whose notes are capped at 200 chars).
     // Absent when the producer had no correction context — never fabricated.
@@ -645,8 +652,12 @@ function buildDiagnosticJson(data: PainDetectedData, workspaceDir?: string): str
 export async function persistPendingPainSignal(
   stateManager: Pick<RuntimeStateManager, 'createTask'>,
   data: PainDetectedData,
-  workspaceDir?: string,
+  scope?: string | { workspaceDir: string; localCliReceipt: LocalCliPainReceiptMarker },
 ): Promise<{ taskId: string }> {
+  // Existing call sites still pass just the workspace. Only the controlled
+  // local receipt caller supplies the marker, inside the same task write.
+  const workspaceDir = typeof scope === 'object' ? scope.workspaceDir : scope;
+  const localCliReceipt = typeof scope === 'object' ? scope.localCliReceipt : undefined;
   const taskId = data.taskId ?? createDiagnosticianTaskId(data.painId);
   await stateManager.createTask({
     taskId,
@@ -655,7 +666,7 @@ export async function persistPendingPainSignal(
     status: 'pending',
     attemptCount: 0,
     maxAttempts: 3,
-    diagnosticJson: buildDiagnosticJson(data, workspaceDir),
+    diagnosticJson: buildDiagnosticJson(data, workspaceDir, localCliReceipt),
   });
   return { taskId };
 }
@@ -788,7 +799,7 @@ async function resolveCandidateRunOutput(
  * read-only evaluator).
  */
 export async function evaluateAndPersistAdmissionFromStore(
-  stateManager: Pick<RuntimeStateManager, 'getTask' | 'getRunsByTask' | 'getRun' | 'getArtifact' | 'getCandidatesByTaskId' | 'appendAdmissionEvaluation'>,
+  stateManager: Pick<RuntimeStateManager, 'getTask' | 'getRunsByTask' | 'getRun' | 'getArtifact' | 'getCandidatesByTaskId' | 'appendAdmissionEvaluation'> & { readonly workspaceDir?: string },
   candidateIds: readonly string[],
   input: { taskId: string; persist?: boolean; /** PRI-1283 R2: admission re-verification port; absent = fail-closed for governance-sourced material. */ sourceMaterialAuthorization?: SourceMaterialAuthorizationPort },
 ): Promise<
@@ -818,7 +829,14 @@ export async function evaluateAndPersistAdmissionFromStore(
   } else if (typeof task.taskKind === 'string' && task.taskKind !== 'diagnostician') {
     return { ok: false, reason: 'diagnosis_lineage_inconsistent', nextAction: `candidate task kind '${task.taskKind}' is not a diagnostician task or split stage; re-run the diagnosis` };
   }
-  const reentry = validatePersistedIngressFacts(ingressTask.diagnosticJson);
+  if (missingBehaviorProof(ingressTask, stateManager.workspaceDir)) {
+    return { ok: false, reason: 'target_identity_unverified', nextAction: 'Wait for independently verified behavior evidence.' };
+  }
+  const independent = resolvePersistedBehaviorTarget(ingressTask, stateManager.workspaceDir).status === 'unverified';
+  const facts = validatePersistedIngressFacts(ingressTask.diagnosticJson);
+  const reentry = independent && facts.errorCode === null
+    ? { ...facts, evidenceCount: 0, correctionEvidence: isOwnerManualCorrectionEvidence(facts.correctionEvidence) ? facts.correctionEvidence : undefined }
+    : facts;
   if (reentry.errorCode !== null) {
     return { ok: false, reason: reentry.errorCode, nextAction: 'the persisted diagnosis payload is unusable; re-run the diagnosis before intake' };
   }
@@ -841,7 +859,7 @@ export async function evaluateAndPersistAdmissionFromStore(
     } catch {
       ingressPayload = null;
     }
-    const ingressEvidence: unknown = ingressPayload?.evidence;
+    const ingressEvidence: unknown = independent ? [] : ingressPayload?.evidence;
     const ingressRefs = Array.isArray(ingressEvidence)
       ? ingressEvidence.map((entry) => (typeof entry === 'object' && entry !== null && !Array.isArray(entry) && typeof (entry as { sourceRef?: unknown }).sourceRef === 'string' ? (entry as { sourceRef: string }).sourceRef : ''))
       : [];
@@ -1015,7 +1033,7 @@ export async function evaluateAndPersistAdmissionFromStore(
       };
     }
     const evidenceAssessment = buildClaimAssessmentForAdmission({
-      diagnosticJson: ingressTask.diagnosticJson,
+      diagnosticJson: independent ? undefined : ingressTask.diagnosticJson,
       outputEvidence: Array.isArray(output.evidence) ? output.evidence : [],
       correctionEvidence: reentry.correctionEvidence,
       provenance: reentry.provenance,
@@ -1200,6 +1218,9 @@ export class PainSignalBridge {
     if (task === null) return { status: 'not_applicable', reason: 'task_missing' };
     if (task.status !== 'succeeded') return { status: 'not_applicable', reason: `task_not_succeeded:${task.status}` };
 
+    if (missingBehaviorProof(task, this.stateManager.workspaceDir ?? this.workspaceDir)) {
+      return { status: 'blocked', reason: 'target_identity_unverified' };
+    }
     const candidates = await this.stateManager.getCandidatesByTaskId(input.taskId);
     if (candidates.length === 0) return { status: 'not_applicable', reason: 'no_candidates' };
 
@@ -1510,7 +1531,7 @@ export class PainSignalBridge {
           attemptCount: 0,
           lastError: null,
           resultRef: null,
-        });
+        }, { transitionAuthority: 'pain_retrigger' });
       }
     } else {
       const diagnosticJson = buildDiagnosticJson(data, this.workspaceDir);
@@ -1632,6 +1653,10 @@ export class PainSignalBridge {
       return { status: 'skipped', painId, taskId, candidateIds: [], ledgerEntryIds: [], message: 'target_evidence_blocked_by_consent' };
     }
 
+    if (recoveryState === 'waiting_for_receipt' || missingBehaviorProof(task, this.stateManager.workspaceDir ?? this.workspaceDir)) {
+      return { status: 'skipped', painId, taskId, candidateIds: [], ledgerEntryIds: [], message: 'target_identity_unverified' };
+    }
+
     // PRI-642 SPEC §9: re-entry validates the persisted rev-2 facts BEFORE
     // any LLM run — the payload is the authority for provenance/correlation
     // (never a host_context_bound default), and a nested/top-level
@@ -1686,6 +1711,7 @@ export class PainSignalBridge {
           expectedLeaseOwner: null,
           expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
           expectedLeaseGeneration: task.leaseGeneration ?? 0,
+          transitionAuthority: 'owner_attention_park',
         });
       } catch {
         // The visibility write is best-effort; the deterministic refusal below
@@ -1864,7 +1890,15 @@ export class PainSignalBridge {
   }
 
   private async onDiagnosisCompleteInner(opts: Parameters<PainSignalBridge['onDiagnosisComplete']>[0]): Promise<PainSignalBridgeResult> {
-    const { taskId, diagnosticianOutput, painId, provenance, inputEvidenceCount = 0, correctionEvidence } = opts;
+    const { taskId, diagnosticianOutput, painId, provenance } = opts;
+    const admissionTask = await this.stateManager.getTask(taskId);
+    const target = admissionTask && resolvePersistedBehaviorTarget(admissionTask, this.stateManager.workspaceDir ?? this.workspaceDir);
+    if (target?.status === 'unverified' && !target.independentOwner) {
+      return { status: 'skipped', taskId, painId, candidateIds: [], ledgerEntryIds: [], message: 'target_identity_unverified' };
+    }
+    const independent = target?.status === 'unverified';
+    const inputEvidenceCount = independent ? 0 : opts.inputEvidenceCount ?? 0;
+    const correctionEvidence = independent && !isOwnerManualCorrectionEvidence(opts.correctionEvidence) ? undefined : opts.correctionEvidence;
     const ownerStatementPresent = isOwnerStatementEvidence(correctionEvidence);
     const statementFingerprint = ownerStatementPresent && correctionEvidence ? fingerprintStatement(correctionEvidence.text) : undefined;
     const allCandidates: CandidateRecord[] = await this.stateManager.getCandidatesByTaskId(taskId);
@@ -1904,7 +1938,6 @@ export class PainSignalBridge {
     } catch {
       parentRunIds = [];
     }
-    const admissionTask = await this.stateManager.getTask(taskId);
     for (const candidate of candidates) {
       const resolved = await resolveCandidateRunOutput(this.stateManager, candidate);
       if (!resolved.ok) {
@@ -1922,7 +1955,7 @@ export class PainSignalBridge {
       }
       candidateRounds.set(candidate.candidateId, resolved);
       const evidenceAssessment = buildClaimAssessmentForAdmission({
-        diagnosticJson: admissionTask?.diagnosticJson,
+        diagnosticJson: independent ? undefined : admissionTask?.diagnosticJson,
         outputEvidence: Array.isArray(resolved.output.evidence) ? resolved.output.evidence : [],
         correctionEvidence,
         provenance,

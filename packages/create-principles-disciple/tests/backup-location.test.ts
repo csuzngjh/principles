@@ -38,7 +38,7 @@ vi.mock('fs', async (importOriginal) => {
   };
 });
 
-import { getPdBackupsDir, getOpenClawDir, getPdDir } from '../src/mvp-config.js';
+import { getPdBackupsDir, getPdDir } from '../src/mvp-config.js';
 import { backupExistingInstall, migrateLegacyPdBackups } from '../src/installer.js';
 
 let tmpRoot: string;
@@ -75,8 +75,15 @@ afterEach(async () => {
   }
 });
 
+// Fixture roots deliberately restate the experiment-layout contract instead of
+// calling the resolver under test: fixture placement must remain explicit even
+// when production path resolution is wrong.
+function openClawHome(): string {
+  return path.join(tmpRoot, '.openclaw');
+}
+
 function extensionsRoot(): string {
-  return path.join(getOpenClawDir(), 'extensions');
+  return path.join(openClawHome(), 'extensions');
 }
 
 describe('getPdBackupsDir', () => {
@@ -85,7 +92,7 @@ describe('getPdBackupsDir', () => {
     expect(backupsDir).toBe(path.join(getPdDir(), 'backups'));
     expect(backupsDir.startsWith(extensionsRoot() + path.sep)).toBe(false);
     // The legacy OpenClaw-only root is NOT the canonical root anymore.
-    expect(backupsDir).not.toBe(path.join(getOpenClawDir(), 'pd-backups'));
+    expect(backupsDir).not.toBe(path.join(openClawHome(), 'pd-backups'));
   });
 });
 
@@ -172,7 +179,7 @@ describe('migrateLegacyPdBackups', () => {
   }
 
   it('relocates the legacy <openclawHome>/pd-backups root (including unknown user files) into the canonical root', () => {
-    const legacyRoot = path.join(getOpenClawDir(), 'pd-backups');
+    const legacyRoot = path.join(openClawHome(), 'pd-backups');
     const legacyBackup = path.join(legacyRoot, 'principles-disciple.backup.1700000000000');
     fs.mkdirSync(legacyBackup, { recursive: true });
     fs.writeFileSync(path.join(legacyBackup, 'marker.txt'), 'legacy-openclaw-backup');
@@ -191,7 +198,7 @@ describe('migrateLegacyPdBackups', () => {
   });
 
   it('keeps the old pd-backups root when a move fails (original data preserved)', async () => {
-    const legacyRoot = path.join(getOpenClawDir(), 'pd-backups');
+    const legacyRoot = path.join(openClawHome(), 'pd-backups');
     const locked = path.join(legacyRoot, 'principles-disciple.backup.1');
     const movable = path.join(legacyRoot, 'principles-disciple.backup.2');
     fs.mkdirSync(locked, { recursive: true });
@@ -221,7 +228,7 @@ describe('migrateLegacyPdBackups', () => {
   });
 
   it('suffixed rename when the destination name already exists in the canonical root (old entry untouched)', () => {
-    const legacyRoot = path.join(getOpenClawDir(), 'pd-backups');
+    const legacyRoot = path.join(openClawHome(), 'pd-backups');
     fs.mkdirSync(path.join(legacyRoot, 'old-backup'), { recursive: true });
     fs.writeFileSync(path.join(legacyRoot, 'old-backup', 'marker.txt'), 'legacy');
     const existing = path.join(getPdBackupsDir(), 'old-backup');
@@ -269,7 +276,7 @@ describe('migrateLegacyPdBackups', () => {
   });
 
   it('§8.4: a RELATIVE-symlink entry is preserved in place with a structured failure, never silently repointed', (ctx) => {
-    const legacyRoot = path.join(getOpenClawDir(), 'pd-backups');
+    const legacyRoot = path.join(openClawHome(), 'pd-backups');
     fs.mkdirSync(legacyRoot, { recursive: true });
     // A relative-symlink entry: renaming it to the canonical root (a different
     // parent) would silently REPOINT it — the migration must keep it in place
@@ -306,7 +313,7 @@ describe('migrateLegacyPdBackups', () => {
     // existsSync — the entry must not be judged through its target) and its
     // bare sibling target are both untouched.
     expect(fs.lstatSync(linkPath).isSymbolicLink()).toBe(true);
-    expect(fs.readlinkSync(linkPath)).toBe('./relative-target.txt');
+    expect(fs.readlinkSync(linkPath).replace(/\\/g, '/')).toBe('./relative-target.txt');
     expect(fs.readFileSync(relativeMarker, 'utf8')).toBe('relative target bytes');
     // Nothing migrated, the absolute-symlink sibling included (it shares the
     // root whose semantics cannot be proven).

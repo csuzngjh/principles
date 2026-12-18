@@ -338,7 +338,14 @@ describe('pd rule challenger status rule diff (audit E)', () => {
       `).run(digest, JSON.stringify({ start: 'remind', escalateAfterReminders: null, waiverQuota: 1 }), '2026-12-08T00:05:30.000Z');
       db.prepare('INSERT INTO activation_control_states (activation_id, enforcement, isolation_decision_id, version, updated_at) VALUES (?, ?, NULL, 1, ?)')
         .run('act-cli-challenger', 'eligible', '2026-12-08T00:05:00.000Z');
-      db.prepare("INSERT INTO policy_session_counters (rule_id, mode, host_session_id, applicable_count, first_at, last_at) VALUES ('policy_cli_challenger', 'challenger', 'session-trial', 50, '2026-12-08T00:06:00.000Z', '2026-12-08T00:07:00.000Z')").run();
+      const judgment = db.prepare(`INSERT INTO policy_decisions (
+        decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode, host_kind,
+        project_workspace_path, host_session_id, tool_call_id, decided_at, expr_result, conclusion,
+        missing_json, trace_json, facts_json, advisory_delivered
+      ) VALUES (?, 'policy_cli_challenger', ?, 'art-cli-challenger', 'act-cli-challenger', 'challenger',
+        'codex', ?, 'session-trial', ?, '2026-12-08T00:06:00.000Z', 'true', 'observe',
+        '{"acts":[],"customChecks":[]}', '{"conditions":[],"unknownFacts":[],"notes":[],"truncated":false}', '{}', 0)`);
+      for (let i = 0; i < 50; i++) judgment.run('decision-' + i, LINEAGE, process.cwd(), 'call-' + i);
     } finally { connection.close(); }
 
     const run = await runCommand(['rule', 'challenger', 'status', '--workspace', dir, '--json']);
@@ -355,6 +362,6 @@ describe('pd rule challenger status rule diff (audit E)', () => {
     expect(String(ruleDiff?.obligationActs?.proposed)).toBe('verify,investigate');
     const comparison = challenger.comparison as Record<string, unknown>;
     expect(comparison.liveOnly).toBe(0);
-    expect(comparison.challengerOnly).toBe(0);
+    expect(comparison.challengerOnly).toBe(50);
   });
 });
