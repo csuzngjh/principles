@@ -501,7 +501,20 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
     const existing = db.prepare('SELECT status FROM approvals WHERE approval_id = ?').get(approvalId) as { status: string } | undefined;
     if (!existing) return { ok: false, error: 'not_found' };
     if (existing.status !== 'approved') return { ok: false, error: 'not_approved' };
-    db.prepare("UPDATE approvals SET status = 'pending', decided_at = NULL, decided_by = NULL, decision_note = NULL, artifact_digest = NULL WHERE approval_id = ? AND status = 'approved'").run(approvalId);
+    // SPEC-003 I8 / F6: atomic write-boundary guard — refuse rolling back an approval
+    // once an active activation already exists for its (artifact_id, channel).
+    const res = db.prepare(`
+      UPDATE approvals
+      SET status = 'pending', decided_at = NULL, decided_by = NULL, decision_note = NULL, artifact_digest = NULL
+      WHERE approval_id = ? AND status = 'approved'
+        AND NOT EXISTS (
+          SELECT 1 FROM activations
+          WHERE artifact_id = approvals.artifact_id
+            AND channel = approvals.channel
+            AND deactivated_at IS NULL
+        )
+    `).run(approvalId);
+    if (res.changes !== 1) return { ok: false, error: 'not_approved' };
     return { ok: true };
   }
 

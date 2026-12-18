@@ -60,7 +60,7 @@ export function observeRuleCodeSafety(input: { workspaceDir: string; activationI
   try {
     const connection = new SqliteConnection({ bootstrapIfMissing: false, workspaceDir: input.workspaceDir, readonly: false });
     const db = connection.getDb();
-    const row: unknown = db.prepare(`SELECT a.artifact_id, a.activation_id, p.content_json, c.version FROM activations a JOIN pi_artifacts p ON p.artifact_id = a.artifact_id JOIN activation_control_states c ON c.activation_id = a.activation_id WHERE a.activation_id = ? AND a.deactivated_at IS NULL`).get(input.activationId);
+    const row: unknown = db.prepare(`SELECT a.artifact_id, a.activation_id, p.content_json, c.version FROM activations a JOIN pi_artifacts p ON p.artifact_id = a.artifact_id JOIN activation_control_states c ON c.activation_id = a.activation_id WHERE a.activation_id = ? AND a.action = 'code_tool_hook_live_activate' AND a.deactivated_at IS NULL AND c.enforcement = 'eligible'`).get(input.activationId);
     if (!isRecord(row)) throw new Error('Circuit-breaker activation facts unavailable');
     const artifactId = Object.hasOwn(row, 'artifact_id') ? row.artifact_id : undefined;
     const contentJson = Object.hasOwn(row, 'content_json') ? row.content_json : undefined;
