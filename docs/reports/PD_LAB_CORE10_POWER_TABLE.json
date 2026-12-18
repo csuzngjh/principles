@@ -1,0 +1,568 @@
+{
+  "engine": "pd-lab-core10-study-statistics.v1",
+  "seed": 20261218,
+  "simulationReplicates": 10000,
+  "alphaStar": 0.0071428571428571435,
+  "nGrid": [
+    10,
+    20,
+    30,
+    50,
+    80,
+    120,
+    150,
+    200,
+    300,
+    500
+  ],
+  "assumptionPolicy": "INDEPENDENT_SIDES_EXPLICIT_ASSUMPTION — every scenario below is a PLANNING ASSUMPTION, not a measurement; correlation is not modeled and any real-run analysis must re-derive from actual data",
+  "xBinomial": [
+    {
+      "name": "X: 75% definite-win",
+      "scenario": {
+        "definiteWinRate": 0.75
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0.056313514709472684,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.22515604766431377,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.5142899630836916,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.8369167285373973,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.9705042601142059,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.9983667823674235,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.9999227305393674,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.9999989211672662,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.999999999958336,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 1,
+          "method": "EXACT_BINOMIAL"
+        }
+      ]
+    },
+    {
+      "name": "X: 70% definite-win",
+      "scenario": {
+        "definiteWinRate": 0.7
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0.02824752489999998,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.10708680450373094,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.28137670818688076,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.5691784360934429,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.8046420697869088,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.9527443035853793,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.9908154600406063,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.9989915889936624,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.9999960019803472,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0.9999999999728962,
+          "method": "EXACT_BINOMIAL"
+        }
+      ]
+    },
+    {
+      "name": "X: 65% definite-win",
+      "scenario": {
+        "definiteWinRate": 0.65
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0.013462743344628913,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.04437560344645175,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.12376776862863324,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.28010442324001134,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.4580170178204998,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.6863798247332487,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.847740601894669,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.9391103112562582,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.9949558180838256,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0.9999801628786653,
+          "method": "EXACT_BINOMIAL"
+        }
+      ]
+    },
+    {
+      "name": "X: 60% definite-win",
+      "scenario": {
+        "definiteWinRate": 0.6
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0.0060466176,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.015961162790008268,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.04352411899655489,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.09550170735551822,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.15208853075519096,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.2583868824012342,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.4033693525518676,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.5306621576808481,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.7786309560700461,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0.9619876364608629,
+          "method": "EXACT_BINOMIAL"
+        }
+      ]
+    }
+  ],
+  "yqPaired": [
+    {
+      "name": "Y/Q: candidate 35% / reference 15% / same 40% / unknown 10%",
+      "scenario": {
+        "pCandidateWin": 0.35,
+        "pReferenceWin": 0.15,
+        "pSame": 0.4,
+        "pUnknown": 0.1
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0.0003,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.0081,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.0084,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.0242,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.045,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.0832,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.1124,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.1737,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.3053,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0.5626,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        }
+      ]
+    },
+    {
+      "name": "Y/Q: candidate 30% / reference 20% / same 40% / unknown 10%",
+      "scenario": {
+        "pCandidateWin": 0.3,
+        "pReferenceWin": 0.2,
+        "pSame": 0.4,
+        "pUnknown": 0.1
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.0016,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.0008,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.0021,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.0022,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.002,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.0022,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.0024,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.0029,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0.0034,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        }
+      ]
+    },
+    {
+      "name": "Y/Q: candidate 25% / reference 25% / same 40% / unknown 10% (null)",
+      "scenario": {
+        "pCandidateWin": 0.25,
+        "pReferenceWin": 0.25,
+        "pSame": 0.4,
+        "pUnknown": 0.1
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.0002,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.0001,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.0001,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        }
+      ]
+    }
+  ]
+}
