@@ -224,18 +224,32 @@ export function recoverCommittedSourceRuleAssociationFacts(
 ): number {
   const { connection } = input;
   const db = connection.getDb();
-  const candidateScope = "typeof(candidate_id) = 'text' AND candidate_id <> '' AND recommendation_kind = 'rule' AND status IN ('pending','consumed') AND admission_json IS NOT NULL";
-  if (!db.prepare("SELECT 1 FROM principle_candidates WHERE " + candidateScope + " LIMIT 1").get()) return 0;
+  if (!db.prepare(`
+    SELECT 1 FROM principle_candidates
+    WHERE typeof(candidate_id) = 'text' AND candidate_id <> '' AND recommendation_kind = 'rule'
+      AND status IN ('pending', 'consumed') AND admission_json IS NOT NULL
+    LIMIT 1
+  `).get()) return 0;
   return withLockedSourceRuleLedger(connection, ledgerSnapshot => db.transaction(() => {
     const cursors = new SqliteReconciliationCursorStore(connection);
     const cursor = cursors.get(COMMITTED_SOURCE_ASSOCIATION_SCOPE);
     const hasFacts = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'source_rule_association_facts'").get() !== undefined;
-    const rows: unknown[] = db.prepare(`
-      SELECT c.candidate_id, c.admission_json FROM principle_candidates c
-      WHERE ${candidateScope} AND c.candidate_id > ?
-        ${hasFacts ? 'AND NOT EXISTS (SELECT 1 FROM source_rule_association_facts f WHERE f.candidate_id = c.candidate_id)' : ''}
-      ORDER BY c.candidate_id LIMIT ?
-    `).all(cursor?.lastTaskId ?? '', COMMITTED_SOURCE_ASSOCIATION_BATCH);
+    // Prepare complete fixed statements. SQL cannot name an as-yet absent fact table.
+    const page = hasFacts
+      ? db.prepare(`
+        SELECT c.candidate_id, c.admission_json FROM principle_candidates c
+        WHERE typeof(c.candidate_id) = 'text' AND c.candidate_id <> '' AND c.recommendation_kind = 'rule'
+          AND c.status IN ('pending', 'consumed') AND c.admission_json IS NOT NULL AND c.candidate_id > ?
+          AND NOT EXISTS (SELECT 1 FROM source_rule_association_facts f WHERE f.candidate_id = c.candidate_id)
+        ORDER BY c.candidate_id LIMIT ?
+      `)
+      : db.prepare(`
+        SELECT c.candidate_id, c.admission_json FROM principle_candidates c
+        WHERE typeof(c.candidate_id) = 'text' AND c.candidate_id <> '' AND c.recommendation_kind = 'rule'
+          AND c.status IN ('pending', 'consumed') AND c.admission_json IS NOT NULL AND c.candidate_id > ?
+        ORDER BY c.candidate_id LIMIT ?
+      `);
+    const rows: unknown[] = page.all(cursor?.lastTaskId ?? '', COMMITTED_SOURCE_ASSOCIATION_BATCH);
     // Continuation depends only on the stable key, not whether that row's
     // payload is known; the normal parser below refuses unreadable material.
     const last = rows.at(-1);
