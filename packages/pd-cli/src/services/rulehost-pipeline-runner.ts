@@ -420,6 +420,10 @@ export async function runRuleHostPipeline(opts: RuleHostPipelineOptions): Promis
             // as an unresolved chain.
             isAvailable: (): boolean =>
               new PrincipleTreeLedgerAdapter({ stateDir: path.join(opts.workspaceDir, '.state') }).isAvailable(),
+            readPrincipleVersion: (principleId: string): number | undefined => {
+              const snapshot = new PrincipleTreeLedgerAdapter({ stateDir: path.join(opts.workspaceDir, '.state') }).readTrustedPrinciples();
+              return snapshot.status === 'ok' ? snapshot.principles.find((p) => p.principleId === principleId)?.version : undefined;
+            },
             listForCandidate: (candidateId: string) =>
               new PrincipleTreeLedgerAdapter({ stateDir: path.join(opts.workspaceDir, '.state') }).listForCandidate(candidateId),
           },

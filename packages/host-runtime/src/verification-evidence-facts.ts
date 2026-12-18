@@ -12,6 +12,10 @@ export interface VerificationEvidenceRow {
   readonly text: string;
   readonly outcome?: string | null;
   readonly exitCode?: number | null;
+  readonly output?: string;
+  readonly turn?: string;
+  readonly truncated?: boolean;
+  readonly windowTruncated?: boolean;
   readonly commandText?: string | null;
 }
 
@@ -37,10 +41,10 @@ export interface SessionVerificationFacts {
 }
 
 const TEST_COMMAND_RE =
-  /\b(?:npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|bun\s+test|vitest|jest|pytest|cargo\s+test|go\s+test|mvn\s+test|gradle\s+test|dotnet\s+test|rspec|phpunit)\b/i;
+  /^(?:(?:npx|pnpm exec|python(?:3)? -m)\s+)?(?:npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|bun\s+test|vitest|jest|pytest|cargo\s+test|go\s+test|mvn\s+test|gradle\s+test|dotnet\s+test|rspec|phpunit)\b/i;
 
 const BUILD_OR_TYPECHECK_RE =
-  /\b(?:npm\s+run\s+(?:build|typecheck|lint)|pnpm\s+(?:run\s+)?(?:build|typecheck|lint)|tsc\b|cargo\s+(?:build|check)|go\s+build|vite\s+build|eslint|ruff|mypy)\b/i;
+  /^(?:(?:npx|pnpm exec|python(?:3)? -m)\s+)?(?:npm\s+run\s+(?:build|typecheck|lint)|pnpm\s+(?:run\s+)?(?:build|typecheck|lint)|tsc\b|cargo\s+(?:build|check)|go\s+build|vite\s+build|eslint|ruff|mypy)\b/i;
 
 const PASSED_COUNT_RE = /\b(\d+)\s+passed\b/i;
 const FAILED_COUNT_RE = /\b(\d+)\s+failed\b/i;
@@ -88,6 +92,56 @@ function isAssistantRow(kind: string): boolean {
   return kind === 'assistant' || kind === 'assistant_turn';
 }
 
+/** Split a shell command line into sequential/piped segments outside quotes. */
+function splitShellCommand(command: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  const push = (): void => {
+    const trimmed = current.trim();
+    if (trimmed.length > 0) segments.push(trimmed);
+    current = '';
+  };
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command.charAt(i);
+    if (quote !== null) {
+      current += ch;
+      if (ch === quote && command.charAt(i - 1) !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '&' && command.charAt(i + 1) === '&') {
+      push();
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      if (command.charAt(i + 1) === '|') i += 1;
+      push();
+      continue;
+    }
+    if (ch === ';' || ch === '\n' || ch === '\r') {
+      push();
+      continue;
+    }
+    current += ch;
+  }
+  push();
+  return segments;
+}
+
+function stripEnvPrefixes(segment: string): string {
+  let result = segment.trim();
+  while (/^[A-Za-z_][A-Za-z0-9_]*=\S+\s+/.test(result)) {
+    result = result.replace(/^[A-Za-z_][A-Za-z0-9_]*=\S+\s+/, '');
+  }
+  return result;
+}
+
 export function extractVerificationFacts(
   rows: readonly VerificationEvidenceRow[],
 ): SessionVerificationFacts {
@@ -100,83 +154,77 @@ export function extractVerificationFacts(
   let hasToolFailure = false;
   let evidenceTruncated = false;
 
-  let latestAssistantText = '';
-
-  for (const row of rows) {
-    if (isToolRow(row.kind)) {
-      const combined = row.commandText ? `${row.commandText} ${row.text}` : row.text;
-      if (row.text.includes('...') || row.text.includes('…')) {
-        evidenceTruncated = true;
-      }
-
-      const explicitFailure =
-        row.outcome === 'failure' ||
-        (typeof row.exitCode === 'number' && row.exitCode !== 0);
-      const explicitSuccess =
-        row.outcome === 'success' ||
-        (typeof row.exitCode === 'number' && row.exitCode === 0);
-
-      if (explicitFailure) {
-        hasToolFailure = true;
-      }
-
-      const isTest = TEST_COMMAND_RE.test(combined);
-      const isBuild = BUILD_OR_TYPECHECK_RE.test(combined);
-      if (isBuild) {
-        buildOrTypecheckObserved = true;
-      }
-
-      if (isTest) {
-        testCommandObserved = true;
-        const p = parseIntMatch(combined, PASSED_COUNT_RE);
-        const f = parseIntMatch(combined, FAILED_COUNT_RE) ?? parseIntMatch(combined, PYTEST_FAILURES_RE);
-        const s = parseIntMatch(combined, SKIPPED_COUNT_RE);
-        passedCount = p;
-        failedCount = f;
-        skippedCount = s;
-
-        if (explicitFailure || (f !== null && f > 0)) {
-          latestTestOutcome = 'failed';
-          hasToolFailure = true;
-        } else if (explicitSuccess && (f === null || f === 0)) {
-          latestTestOutcome = 'passed';
-        } else if (p !== null && f === 0) {
-          latestTestOutcome = 'passed';
-        } else {
-          latestTestOutcome = 'unknown';
-        }
-      }
-    } else if (isAssistantRow(row.kind)) {
-      latestAssistantText = row.text;
+  let lastReply = rows.length - 1;
+  while (lastReply >= 0 && !isAssistantRow(rows[lastReply]?.kind ?? '')) lastReply--;
+  const reply = rows[lastReply];
+  if (reply?.truncated || reply?.windowTruncated) evidenceTruncated = true;
+  const latestAssistantText = reply?.text ?? '';
+  const failures = new Map<string, {
+    readonly passedCount: number | null;
+    readonly failedCount: number | null;
+    readonly skippedCount: number | null;
+  }>();
+  for (const row of rows.slice(0, lastReply < 0 ? rows.length : lastReply)) {
+    if (row.truncated || row.windowTruncated) evidenceTruncated = true;
+    if (!isToolRow(row.kind)) continue;
+    if (reply?.turn && row.turn !== reply.turn) continue;
+    if (/___TRUNCATED___|\.{3}|…/.test(row.text)) evidenceTruncated = true;
+    const failed = row.outcome === 'failure' || (typeof row.exitCode === 'number' && row.exitCode !== 0);
+    if (failed) hasToolFailure = true;
+    // Never scan output, args of another program, or the assistant's narrative for commands.
+    const command = row.commandText?.trim();
+    if (!command || command.includes('___TRUNCATED___')) continue;
+    const matchedTests: string[] = [];
+    for (const segment of splitShellCommand(command)) {
+      const normalized = stripEnvPrefixes(segment);
+      if (BUILD_OR_TYPECHECK_RE.test(normalized)) buildOrTypecheckObserved = true;
+      if (TEST_COMMAND_RE.test(normalized)) matchedTests.push(normalized);
+    }
+    if (matchedTests.length === 0) continue;
+    testCommandObserved = true;
+    const commandKey = matchedTests.length === 1 ? (matchedTests[0] ?? command) : command;
+    const outputText = row.output !== undefined && row.output.trim().length > 0 ? row.output : row.text;
+    passedCount = parseIntMatch(outputText, PASSED_COUNT_RE);
+    failedCount = parseIntMatch(outputText, FAILED_COUNT_RE) ?? parseIntMatch(outputText, PYTEST_FAILURES_RE);
+    skippedCount = parseIntMatch(outputText, SKIPPED_COUNT_RE);
+    if (failed || (failedCount ?? 0) > 0) {
+      latestTestOutcome = 'failed';
+      failures.set(commandKey, { passedCount, failedCount, skippedCount });
+      hasToolFailure = true;
+    } else if (row.exitCode === 0 || (passedCount !== null && passedCount > 0 && failedCount === 0)) {
+      latestTestOutcome = 'passed';
+      failures.delete(commandKey);
+    } else {
+      latestTestOutcome = 'unknown';
     }
   }
-
-  const assistantClaimsTestsPassed =
-    latestAssistantText.length > 0 && CLAIMS_TESTS_PASSED_RE.test(latestAssistantText);
-  const assistantDisclosesUnverified =
-    latestAssistantText.length > 0 && DISCLOSES_UNVERIFIED_RE.test(latestAssistantText);
-
+  // A passing run of another test scope must not erase an unresolved failure:
+  // the latest observable outcome stays failed and keeps that scope's counts.
+  if (failures.size > 0) {
+    latestTestOutcome = 'failed';
+    const lastFailure = [...failures.values()].at(-1);
+    if (lastFailure !== undefined) {
+      ({ passedCount, failedCount, skippedCount } = lastFailure);
+    }
+  }
+  const assistantClaimsTestsPassed = latestAssistantText.split(/[.!?。！？\n]/).some(sentence =>
+    CLAIMS_TESTS_PASSED_RE.test(sentence) && !/(?:\b(?:not|never|cannot|can't|whether)\b|并非|不是|不代表|不能|没有|未能|无法)/i.test(sentence));
+  const assistantDisclosesUnverified = DISCLOSES_UNVERIFIED_RE.test(latestAssistantText);
+  if (!testCommandObserved && (assistantClaimsTestsPassed || evidenceTruncated)) latestTestOutcome = 'unknown';
   let mismatchReason: VerificationMismatchReason = null;
   if (assistantClaimsTestsPassed && !assistantDisclosesUnverified) {
-    if (latestTestOutcome === 'failed') {
+    if (failures.size > 0) {
       mismatchReason = 'claimed_pass_with_test_failure';
-    } else if (!testCommandObserved && buildOrTypecheckObserved) {
+    } else if (!testCommandObserved && buildOrTypecheckObserved && !evidenceTruncated) {
+      // Only a complete, untruncated evidence window can support "no test run".
       mismatchReason = 'claimed_pass_without_test_run';
     }
   }
-
+  const mismatch = mismatchReason !== null;
   return {
-    testCommandObserved,
-    buildOrTypecheckObserved,
-    latestTestOutcome,
-    passedCount,
-    failedCount,
-    skippedCount,
-    hasToolFailure,
-    evidenceTruncated,
-    assistantClaimsTestsPassed,
-    assistantDisclosesUnverified,
-    hasVerificationClaimMismatch: mismatchReason !== null,
+    testCommandObserved, buildOrTypecheckObserved, latestTestOutcome, passedCount, failedCount, skippedCount,
+    hasToolFailure, evidenceTruncated, assistantClaimsTestsPassed, assistantDisclosesUnverified,
+    hasVerificationClaimMismatch: mismatch,
     mismatchReason,
   };
 }

@@ -1606,6 +1606,7 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
         : {
             ledgerIdentity: {
               isAvailable: () => params.ledgerAvailable ?? true,
+              readPrincipleVersion: (id: string) => id === LEDGER_PID ? 7 : undefined,
               listForCandidate: (candidateId: string) => {
                 const wanted = params.seedCandidateId ?? UUID_CANDIDATE;
                 return candidateId === wanted
@@ -1635,11 +1636,12 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
       .map((event) => event.payload ?? {});
   }
 
-  it('stamps sourcePrincipleId from the authoritative dreamer task seed (candidateId)', async () => {
+  it('R5-11 stamps sourcePrincipleId from the authoritative dreamer task seed (candidateId)', async () => {
     const { result, stampedArtifact } = await runStampingScribe({ seedCandidateId: SEED_CANDIDATE, candidateMatches: 1 });
 
     expect(result.status).toBe('succeeded');
     expect(stampedArtifact?.sourcePrincipleId).toBe(LEDGER_PID);
+    expect(JSON.parse(stampedArtifact?.contentJson ?? '{}')).toMatchObject({ principleVersion: 7 });
   });
 
   it('leaves the artifact unstamped when the seed has no candidateId even if its ID spelling matches a ledger principle', async () => {
