@@ -378,10 +378,9 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
           return super.run(taskId);
         }
         if (identity && identity.status !== 'resolved') {
-          // P1-3: `awaiting_owner_binding` must mean "the Owner has to bind an
-          // identity", not "something broke". Chain/data defects keep their own
-          // code, and the record states that NOTHING was generated yet — this
-          // preflight runs before any model request.
+          // Keep the historical machine-readable park code for recovery.
+          // It never instructs the Owner to link a principle. Chain/data
+          // failures retain their own code and no model has been used.
           const ownerBindable = identity.reason === 'missing'
             || identity.reason === 'ambiguous'
             || identity.reason === 'conflicting_authorities'
@@ -403,7 +402,9 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
                 stage: 'preflight_before_generation',
                 generated: false,
                 modelRequests: 0,
-                nextAction: identity.nextAction,
+                nextAction: ownerBindable
+                  ? 'No draft is ready for approval. PD requires verifiable source evidence; no manual linkage is needed.'
+                  : identity.nextAction,
               },
             }),
           }, { expectedStatus: task.status, expectedLeaseOwner: null, expectedLeaseExpiresAt: null, transitionAuthority: 'owner_attention_park' });

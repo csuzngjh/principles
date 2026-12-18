@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { Value } from '@sinclair/typebox/value';
 import { DiagnosticianOutputV2Schema, DiagnosticianRecommendationV2Schema, readDiagnosticianOutputFromEnvelope } from '../diagnostician-output.js';
-import type { RuleCandidateBinding, RuleCandidateBindingRevision, RuleCandidateMaterial, CandidatePrincipleIdentityResolution } from '../types/rule-candidate-binding.js';
+import type { RuleCandidateBinding, RuleCandidateBindingRevision, RuleCandidateMaterial, CandidatePrincipleIdentityResolution, RuleCandidateBindingSources } from '../types/rule-candidate-binding.js';
+import type { LedgerPrinciple } from '../types/ledger-store.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -105,6 +106,20 @@ export function isRuleCandidateMaterial(material: unknown, candidateId: string, 
       && committed.recommendations.some(rec => computeRuleCandidateReviewDigest(rec) === expected);
   } catch { return false; }
 }
+export function isCanonicalBindingPrincipleId(value: unknown): value is string { return typeof value === 'string' && UUID.test(value); }
+
+export async function isEligibleRuleBindingTarget(
+  principle: LedgerPrinciple, sources: Pick<RuleCandidateBindingSources, 'loadCandidateMaterial'>,
+): Promise<boolean> {
+  if (!isCanonicalBindingPrincipleId(principle.id) || !['candidate', 'probation', 'active'].includes(principle.status)
+    || !Array.isArray(principle.derivedFromPainIds) || principle.derivedFromPainIds.length === 0) return false;
+  for (const candidateId of principle.derivedFromPainIds) {
+    const material = await sources.loadCandidateMaterial(candidateId);
+    if (!isRuleCandidateMaterial(material, candidateId, 'principle')) return false;
+  }
+  return true;
+}
+
 export function validateCandidateIdentityReceipt(receipt: unknown, current: CandidatePrincipleIdentityResolution): boolean {
   if (!record(receipt) || current.status !== 'resolved') return false;
   const sourceDigestValid = current.basis === 'source_declared_relation'
@@ -118,5 +133,4 @@ export function validateCandidateIdentityReceipt(receipt: unknown, current: Cand
     && receipt.principleId === current.principleId
     && receipt.bindingRevision === current.bindingRevision && receipt.decisionId === current.decisionId;
 }
-export function isCanonicalBindingPrincipleId(value: unknown): value is string { return typeof value === 'string' && UUID.test(value); }
 export function isBindingDigest(value: unknown): value is string { return typeof value === 'string' && DIGEST.test(value); }

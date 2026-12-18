@@ -37,7 +37,7 @@ function bindingBody(raw: unknown): RuleCandidateBindingRequest | null {
 }
 function failure(res: ServerResponse, result: { reason: string; nextAction: string }): void {
   if (result.reason === 'source_rule_system_waiting') {
-    sendError(res, 409, result.reason, '系统会继续核对规则，你不用选择原则。', { nextAction: result.nextAction });
+    sendError(res, 409, result.reason, '规则暂未形成可审内容，无需手动关联。', { nextAction: '只有系统能够核实依据时，才会请你审批。' });
     return;
   }
   const status = result.reason.includes('unavailable') || result.reason.includes('corrupt') ? 503

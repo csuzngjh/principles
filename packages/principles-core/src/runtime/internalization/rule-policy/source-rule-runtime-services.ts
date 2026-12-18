@@ -4,7 +4,7 @@ import {
 import type { SourceMaterialAuthorizationPort } from '../../source-material-authorization.js';
 import type { SqliteConnection } from '../../store/sqlite-connection.js';
 import {
-  machineSourceRuleAssociationManaged, recoverParkedSourceRuleAssociationFacts, type SourceRuleAssociationFact,
+  machineSourceRuleAssociationManaged, recoverCommittedSourceRuleAssociationFacts, recoverParkedSourceRuleAssociationFacts, type SourceRuleAssociationFact,
 } from '../../store/candidate/sqlite-source-rule-association.js';
 import {
   clearSourceRulePrivateDraftBodies, markSourceRuleWorkerExamined, readPrivateSourcePolicyDraft,
@@ -30,6 +30,7 @@ function maintainWorkerScope(scope: WorkerScope & WorkerQualifier): {
   let cleanupFailed = false;
   let recoveryFailed = false;
   try { clearSourceRulePrivateDraftBodies(scope); } catch { cleanupFailed = true; }
+  try { recoverCommittedSourceRuleAssociationFacts(scope); } catch { recoveryFailed = true; }
   try { recoverParkedSourceRuleAssociationFacts(scope); } catch { recoveryFailed = true; }
   return { cleanupFailed, recoveryFailed };
 }

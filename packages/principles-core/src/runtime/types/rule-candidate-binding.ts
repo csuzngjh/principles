@@ -44,6 +44,8 @@ export interface RuleCandidateMaterial {
   parentTask?: unknown;
 }
 export interface RuleCandidateBindingSources {
+  /** Current production callers retain historical replays/revocations, not new manual links. */
+  writeMode?: 'history_only';
   loadCandidateMaterial(candidateId: string): Promise<RuleCandidateMaterial | null>;
 }
 export type RuleCandidateBindingRequest =
