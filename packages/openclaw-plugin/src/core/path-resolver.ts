@@ -225,7 +225,7 @@ export class PathResolver {
 
         const isWin = isWindowsPath(normalized) || process.platform === 'win32';
         const minLen = isWin && /^[A-Za-z]:[\\/]/.test(normalized) ? 3 : 1;
-        while (normalized.length > minLen && (normalized.endsWith('/') || normalized.endsWith('\\'))) {
+        while (normalized.length > minLen && (normalized.endsWith('/') || (isWin && normalized.endsWith('\\')))) {
             normalized = normalized.slice(0, -1);
         }
 

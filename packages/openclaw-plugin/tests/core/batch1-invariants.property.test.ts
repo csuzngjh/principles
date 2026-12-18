@@ -16,6 +16,7 @@ import {
   clearPrincipleReceiptMetadataCache,
 } from '../../src/core/principle-receipt-metadata.js';
 import { normalizeWorkspaceKey } from '../../src/utils/io.js';
+import { resolveCorrectionAnchor } from '../../src/core/correction-anchor.js';
 import {
   trackToolRead,
   trackBlock,
@@ -164,6 +165,19 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
         { numRuns: 40 },
       );
     });
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves distinct POSIX directory names with a terminal space or backslash', () => {
+    const root = makeTempDir('pd-posix-workspace-spelling-');
+    tempDirs.push(root);
+    const plain = path.join(root, 'project');
+    const spaced = plain + ' ';
+    const backslash = plain + '\\';
+    for (const dir of [plain, spaced, backslash]) fs.mkdirSync(dir);
+    const resolver = new PathResolver({ normalizeWorkspace: true });
+    expect(resolver.normalizeWorkspacePath(backslash)).toBe(backslash);
+    expect(new Set([plain, spaced, backslash].map((dir) => normalizeWorkspaceKey(dir))).size).toBe(3);
+    expect(new Set([plain, spaced, backslash].map((dir) => TrajectoryRegistry.get(dir))).size).toBe(3);
   });
 
   describe('Invariant 1b: WorkspaceContext.dispose() closes all SQLite handles (no handle leak)', () => {
@@ -490,6 +504,31 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
   });
 
   describe('Hot-path regression: TrajectoryDatabase.listRecentToolCallSummariesForSession', () => {
+    it('keeps the last executed write when more than 200 later reads hide it', () => {
+      const workspace = makeTempDir('pd-correction-after-reads-');
+      tempDirs.push(workspace);
+      const db = TrajectoryRegistry.get(workspace);
+      const sessionId = 'correction-after-reads';
+      db.recordSession({ sessionId });
+      const at = (seconds: number) => new Date(Date.UTC(2026, 11, 18, 0, 0, seconds)).toISOString();
+      db.recordToolCall({ sessionId, toolName: 'EDIT', outcome: 'success', createdAt: at(0) });
+      db.recordToolCall({ sessionId, toolName: 'write', outcome: 'failure', createdAt: at(2) });
+      for (let i = 3; i < 204; i += 1) {
+        db.recordToolCall({ sessionId, toolName: 'read', outcome: 'success', createdAt: at(i) });
+      }
+      db.recordToolCall({ sessionId, toolName: 'write', outcome: 'success', createdAt: at(207) });
+
+      const turns = [{ id: 1, createdAt: at(1) }, { id: 2, createdAt: at(204) }];
+      const expectedAnchor = { turnId: 1, reason: 'back_reference_tool_evidence' };
+      const calls = db.listRecentToolCallSummariesForSession(sessionId, 200, at(204));
+      expect(calls).toHaveLength(201);
+      expect(resolveCorrectionAnchor('刚才那次改错了', turns, calls)).toEqual(expectedAnchor);
+
+      db.recordToolCall({ sessionId, toolName: 'write', outcome: 'failure', createdAt: at(204) });
+      const withRecentFailure = db.listRecentToolCallSummariesForSession(sessionId, 200, at(204));
+      expect(resolveCorrectionAnchor('刚才那次改错了', turns, withRecentFailure)).toEqual(expectedAnchor);
+    });
+
     it('returns bounded chronological { toolName, createdAt } projections without parsing params_json', async () => {
       const wsDir = makeTempDir('pd-hotpath-traj-');
       tempDirs.push(wsDir);

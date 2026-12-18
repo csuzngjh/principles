@@ -7,6 +7,7 @@ import crypto from 'crypto';
 import { withLock } from '../utils/file-lock.js';
 import { atomicWriteFileSync, normalizeWorkspaceKey } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
+import { CORRECTION_WRITE_TOOL_NAMES, isCorrectionWriteTool } from './correction-anchor.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
@@ -859,12 +860,13 @@ export class TrajectoryDatabase {
   listRecentToolCallSummariesForSession(
     sessionId: string,
     limit = 200,
+    correctionThrough?: string,
   ): { toolName: string; createdAt: string }[] {
     const boundedLimit = Number.isInteger(limit) && limit > 0 ? limit : 200;
     const rows = this.db.prepare(`
-      SELECT tool_name, created_at
+      SELECT tool_name, created_at, outcome
       FROM (
-        SELECT id, tool_name, created_at
+        SELECT id, tool_name, created_at, outcome
         FROM tool_calls
         WHERE session_id = ?
         ORDER BY id DESC
@@ -873,10 +875,30 @@ export class TrajectoryDatabase {
       ORDER BY id ASC
     `).all(sessionId, boundedLimit) as Record<string, unknown>[];
 
-    return rows.map((row) => ({
-      toolName: String(row.tool_name),
-      createdAt: String(row.created_at),
-    }));
+    const summaries = rows
+      .filter((row) => correctionThrough === undefined || row.outcome === 'success'
+        || !isCorrectionWriteTool(String(row.tool_name)))
+      .map((row) => ({
+        toolName: String(row.tool_name),
+        createdAt: String(row.created_at),
+      }));
+    if (correctionThrough === undefined) return summaries;
+
+    // Later read-only activity must not erase the last write a correction
+    // can refer to. Keep the bounded window plus at most one relevant row.
+    const anchor = this.db.prepare(
+      'SELECT tool_name, created_at FROM tool_calls WHERE session_id = ? AND created_at <= ?'
+      + ' AND outcome = ? AND lower(tool_name) IN (SELECT value FROM json_each(?))'
+      + ' ORDER BY created_at DESC, id DESC LIMIT 1',
+    ).get(sessionId, correctionThrough, 'success', JSON.stringify(CORRECTION_WRITE_TOOL_NAMES)) as Record<string, unknown> | undefined;
+    if (anchor !== undefined) {
+      const toolName = String(anchor.tool_name);
+      const createdAt = String(anchor.created_at);
+      if (!summaries.some((entry) => entry.toolName === toolName && entry.createdAt === createdAt)) {
+        summaries.unshift({ toolName, createdAt });
+      }
+    }
+    return summaries;
   }
 
   /**
