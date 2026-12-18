@@ -142,7 +142,7 @@ function rootCausePayload(stageTaskId) {
     taskId: stageTaskId,
     summary: 'Synthetic root-cause stage output (T5 hermetic smoke fixture)',
     causalChain: [{ why: 1, statement: 'A synthetic first-why statement', evidenceRefs: ['synthetic-evidence-1'] }],
-    rootCause: 'Tooling: a synthetic tooling gap identified by the fixture',
+    rootCause: 'Tooling: no direct check of the reported outcome',
     rootCauseCategory: 'Tooling',
     evidence: [{ sourceRef: 'synthetic://turn/1', note: 'Synthetic evidence note (no real content)' }],
     confidence: 0.8,
@@ -188,7 +188,7 @@ function routerPayload(deferOnly, count) {
     valid: true,
     diagnosisId: 'diag-t5-router',
     summary: 'Synthetic router stage output (T5 hermetic smoke fixture)',
-    rootCause: 'Tooling: a synthetic tooling gap identified by the fixture',
+    rootCause: 'Tooling: no direct check of the reported outcome',
     violatedPrinciples: [],
     evidence: [{ sourceRef: 'synthetic://turn/1', note: 'Synthetic evidence note (no real content)' }],
     recommendations,
@@ -316,10 +316,18 @@ async function painRecord() {
 // provider is installed here. A T5 trace never attests a real model call.
 async function captureRequest(stage, input) {
   const load = name => import(pathToFileURL(coreDist('runtime','core-principles',name+'.js')).href);
-  const {buildCoreAxiomBlock} = await load('core-axiom-block');
   const {CORE_DISPLAY} = await load('core-display-policy');
   const early = ['rootcause','distiller','dreamer'].includes(stage);
-  const system = buildCoreAxiomBlock({coreGrounding:early ? CORE_DISPLAY.early : CORE_DISPLAY.late});
+  const opts = {coreGrounding:early ? CORE_DISPLAY.early : CORE_DISPLAY.late};
+  const folder = ['rootcause','distiller'].includes(stage) ? 'diagnostician' : 'internalization';
+  const mod = await import(pathToFileURL(coreDist('runtime',folder,stage+'-prompt-builder.js')).href);
+  const Builder = mod[({rootcause:'RootCause',distiller:'Distiller',dreamer:'Dreamer',philosopher:'Philosopher',scribe:'Scribe'})[stage]+'PromptBuilder'];
+  const context = stage === 'distiller'
+    ? {rootCauseArtifactId:'t5-root',rootCauseOutput:rootCausePayload(input)}
+    : {contextId:'synthetic',contextHash:'t5',taskId:'test',workspaceDir:'synthetic',sourceRefs:[input],
+      diagnosisTarget:{painId:'t5',reason:input},conversationWindow:[]};
+  const {systemPrompt,message} = new Builder(opts).buildPrompt(context,opts);
+  const system = [systemPrompt,message].join('\n');
   const file = path.join(ws,'fixture-requests.jsonl');
   const request = {stage,system,input,modelVersion:'synthetic-t5'};
   fs.appendFileSync(file,JSON.stringify(request)+'\n');
@@ -625,7 +633,7 @@ async function diagnoseRun() {
       `INSERT INTO pain_diagnoses (id, pain_id, task_id, diagnosis_id, category, root_cause, evidence_json, confidence, artifact_id, created_at)
        VALUES (?, ?, ?, ?, 'Tooling', ?, ?, 0.8, ?, ?)`,
     ).run(`pd-t5-${taskId}`, marker, taskId, `diag-t5-${taskId}`,
-      'Tooling: a synthetic tooling gap identified by the fixture',
+      'Tooling: no direct check of the reported outcome',
       JSON.stringify([{ sourceRef: 'synthetic://turn/1', note: 'synthetic' }]),
       commitArtifactId, nowIso());
   }).immediate();

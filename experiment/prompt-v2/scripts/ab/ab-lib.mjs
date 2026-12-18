@@ -1168,6 +1168,7 @@ export function spawnPdChild({ arm = null, worktree, ws, args, timeoutMs = 45 * 
   assertWorkspaceFileIdentity(ws, 'spawn:pre-spawn');
   const cli = path.join(worktree, 'packages/pd-cli/dist/index.js');
   if (!fs.existsSync(cli)) throw new Error(`pd-cli dist missing in ${arm ?? 'unknown'} arm: ${cli}`);
+  if (offlineConfigs.has(currentConfig())) requireOfflineTransport(currentConfig(),arm);
   const env = childEnv({ PD_WORKSPACE_DIR: ws }, ws);
   if (env['PD_WORKSPACE_DIR'] !== ws) {
     throw new Error(`spawn env PD_WORKSPACE_DIR does not match the validated workspace `
@@ -1207,6 +1208,22 @@ export function runPd(arm, args, { timeoutMs = 45 * 60_000, shardId = null, work
  * sample probed since T3b; the historical first-sample-only probe let a
  * partially redacted dataset through). No fallback to any public copy.
  */
+// CLI invocation counts cannot certify provider attempts (SDK retries,
+// repairs and tool turns). A CORE-10 CLI replay is offline-only until a
+// provider can attest the single-send boundary. Check the actual executable,
+// not a label in the dataset. Applies equally to grid, direct and paired.
+function requireOfflineTransport(config, arm) {
+  const entry = path.join(armWorktree(arm),'packages','pd-cli','dist','index.js');
+  const fixtures = path.resolve(here,'../../../../scripts/__tests__/fixtures');
+  const fixture = ['pd-lab-t5-fixture-cli.mjs','pd-lab-core10-isolation-stub-cli.mjs']
+    .some(file => sha256File(path.join(fixtures,file)) === sha256File(entry));
+  if (!fixture || config.modelEnv.some(name => !['PD_LAB_T5_MODEL_ENV_SENTINEL','PD_LAB_CORE10_ISO_KEY'].includes(name))) {
+    throw new Error('CORE10_TRANSPORT_UNVERIFIED: no unmetered CLI, verify authorization at each single-send boundary');
+  }
+}
+
+const offlineConfigs = new WeakSet();
+
 export function loadDataset() {
   const file = datasetFile();
   if (!fs.existsSync(file)) {
@@ -1220,7 +1237,21 @@ export function loadDataset() {
   if (!Array.isArray(dataset.samples) || dataset.samples.length === 0) {
     throw new Error(`Dataset at ${file} has no samples.`);
   }
+  const cfg = currentConfig();
+  const projected = dataset.samples.some(s => s && Object.hasOwn(s,'timePoint'));
+  if (projected || dataset.core10 || /core[-_]?10/i.test(cfg.experimentId)) {
+    for (const arm of configArms()) requireOfflineTransport(cfg,arm);
+    offlineConfigs.add(cfg);
+    if (projected && !dataset.samples.every(s => s?.timePoint)) throw new Error('TIME_POINT_MISSING');
+  }
+  const seenIds = new Set();
   for (let i = 0; i < dataset.samples.length; i++) {
+    const sid = dataset.samples[i]?.experimentPainId;
+    if (typeof sid !== 'string' || !PATH_COMPONENT_RE.test(sid) || sid.endsWith('.') ||
+        /^(?:CON|PRN|AUX|NUL|COM\d|LPT\d)(?:\.|$)/i.test(sid) || seenIds.has(sid.toLowerCase())) {
+      throw new Error('INVALID_SAMPLE_ID: expected unique safe experimentPainId at index ' + i);
+    }
+    seenIds.add(sid.toLowerCase());
     const probe = JSON.stringify(dataset.samples[i]?.painEvent ?? {}).slice(0, 2000);
     if (probe.includes('«redacted') || probe.includes('anon-')) {
       throw new Error(`Dataset at ${file} carries redaction markers in sample[${i}] (painEvent ${JSON.stringify(dataset.samples[i]?.experimentPainId ?? i)}) — refusing to run an experiment on redacted data (remediation §6.1; every sample is probed since T3b).`);
@@ -1310,6 +1341,21 @@ export function runDir(runId) {
  * dataset (not the shard-local list position) — that is what makes the
  * order invariant under different shard layouts (CF-12).
  */
+import { pairArmOrder } from '../../../../scripts/dev/pd-lab/study-statistics.mjs';
+
+// Freeze the whole source list before sharding. Rank, not digest parity,
+// determines which arm goes first. Duplicate events never add another rank.
+export function plannedArmOrder(dataset, sample, rep, runId, arms) {
+  if (!dataset.core10) return armOrderFor(runId,dataset.samples.findIndex(s=>s.experimentPainId===sample.experimentPainId),arms);
+  const {seed,comparisonId} = dataset.core10;
+  const ids = [...new Set(dataset.samples.map(s=>s.sourceGroupId))];
+  const sorted = ids.map(groupId => ({groupId, ...pairArmOrder({seed,comparisonId,groupId,candidateArm:arms[1],referenceArm:arms[0]})}))
+    .sort((a,b) => a.digestHex.localeCompare(b.digestHex));
+  const rank = sorted.findIndex(row=>row.groupId===sample.sourceGroupId);
+  if (rank < 0) throw new Error('GROUP_NOT_REGISTERED');
+  return (rank+rep)%2 ? [...arms].reverse() : [...arms];
+}
+
 export function armOrderFor(runId, globalSampleIndex, arms = ['v1', 'v2']) {
   const h = parseInt(sha256(runId).slice(0, 8), 16);
   const flip = (h + globalSampleIndex) % 2;

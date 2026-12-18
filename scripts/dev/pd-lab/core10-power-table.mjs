@@ -13,7 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { STUDY_STATISTICS_VERSION, POWER_PLANNING_SEED, POWER_SIMULATION_REPLICATES, powerPlanningTable } from './study-statistics.mjs';
+import { STUDY_STATISTICS_VERSION, POWER_PLANNING_SEED, POWER_SIMULATION_REPLICATES, jointPowerScenario, powerPlanningTable } from './study-statistics.mjs';
 
 const ALPHA_STAR = 0.05 / 7; // family α=0.05 over seven items (SPEC §214)
 const N_GRID = [10, 20, 30, 50, 80, 120, 150, 200, 300, 500];
@@ -81,6 +81,28 @@ function main() {
     for (const row of table.rows) {
       lines.push(`| ${row.n} | ${row.threshold ?? 'unreachable'} | ${(row.power * 100).toFixed(1)}% | ${row.power >= 0.8 ? 'YES' : 'no'} |`);
     }
+    lines.push('');
+  }
+  json.joint = [];
+  lines.push('## Joint sensitivity for H1, H3 and H6 (A versus B)', '',
+    'Synthetic assumptions only. Algorithm joint-v1 uses a shared rank with probability 0.5 per endpoint. A/A disagreement and attrition make the affected group unknown. X wins and losses imply corresponding paired F changes. The N screen requires zero harm and the corrected upper bound. The illustrative cap counts 30 sends per group plus one possible retry. These are directional detection probabilities under the stated model. No confirmation size, cost or approval is inferred.', '');
+  for (const scenario of [
+    {name:'conservative',win:.30,loss:.17,tie:.38,missing:.15,xWin:.61,xLoss:.25,dropout:.08,aaNoise:.05,harm:.003,retry:.2,cap:15060},
+    {name:'central',win:.40,loss:.14,tie:.38,missing:.08,xWin:.70,xLoss:.20,dropout:.04,aaNoise:.03,harm:.001,retry:.12,cap:15060},
+    {name:'optimistic',win:.48,loss:.10,tie:.38,missing:.04,xWin:.78,xLoss:.14,dropout:.02,aaNoise:.01,harm:0,retry:.05,cap:15060},
+  ]) {
+    const at = n => jointPowerScenario({n,alpha:ALPHA_STAR,scenario});
+    const grid = N_GRID.map(at);
+    const crossing = grid.find(row => row.forward >= .8 || row.reverse >= .8);
+    if (crossing) {
+      const previous = grid[grid.indexOf(crossing)-1]?.n ?? 0;
+      for (let i=previous+1; i<crossing.n; i++) grid.push(at(i));
+      grid.sort((a,b) => a.n-b.n);
+    }
+    json.joint.push({algorithm:'joint-v1',scenario,rows:grid});
+    lines.push('### '+scenario.name,'',JSON.stringify(scenario),'',
+      '| n | Forward | Reverse | N pass | Budget pass | Mean calls |','|---:|---:|---:|---:|---:|---:|');
+    for (const r of grid) lines.push('| '+[r.n,r.forward,r.reverse,r.guardPass,r.budgetPass,r.meanCalls].join(' | ')+' |');
     lines.push('');
   }
   fs.mkdirSync(path.dirname(outPath), { recursive: true });

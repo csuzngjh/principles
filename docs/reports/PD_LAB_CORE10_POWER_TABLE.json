@@ -564,5 +564,536 @@
         }
       ]
     }
+  ],
+  "joint": [
+    {
+      "algorithm": "joint-v1",
+      "scenario": {
+        "name": "conservative",
+        "win": 0.3,
+        "loss": 0.17,
+        "tie": 0.38,
+        "missing": 0.15,
+        "xWin": 0.61,
+        "xLoss": 0.25,
+        "dropout": 0.08,
+        "aaNoise": 0.05,
+        "harm": 0.003,
+        "retry": 0.2,
+        "cap": 15060
+      },
+      "rows": [
+        {
+          "n": 10,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 301.9939
+        },
+        {
+          "n": 20,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 603.9851
+        },
+        {
+          "n": 30,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 906.028
+        },
+        {
+          "n": 50,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 1509.9412
+        },
+        {
+          "n": 80,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 2415.9973
+        },
+        {
+          "n": 120,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3623.9867
+        },
+        {
+          "n": 150,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0.6362,
+          "budgetPass": 1,
+          "meanCalls": 4530.0475
+        },
+        {
+          "n": 200,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0.5444,
+          "budgetPass": 1,
+          "meanCalls": 6039.8847
+        },
+        {
+          "n": 300,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0.4113,
+          "budgetPass": 1,
+          "meanCalls": 9060.0647
+        },
+        {
+          "n": 500,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0.2231,
+          "budgetPass": 0,
+          "meanCalls": 15100.0387
+        }
+      ]
+    },
+    {
+      "algorithm": "joint-v1",
+      "scenario": {
+        "name": "central",
+        "win": 0.4,
+        "loss": 0.14,
+        "tie": 0.38,
+        "missing": 0.08,
+        "xWin": 0.7,
+        "xLoss": 0.2,
+        "dropout": 0.04,
+        "aaNoise": 0.03,
+        "harm": 0.001,
+        "retry": 0.12,
+        "cap": 15060
+      },
+      "rows": [
+        {
+          "n": 10,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 301.2004
+        },
+        {
+          "n": 20,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 602.3693
+        },
+        {
+          "n": 30,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 903.5956
+        },
+        {
+          "n": 50,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 1505.9591
+        },
+        {
+          "n": 80,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 2409.6527
+        },
+        {
+          "n": 120,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3614.341
+        },
+        {
+          "n": 150,
+          "forward": 0.0185,
+          "reverse": 0,
+          "guardPass": 0.8589,
+          "budgetPass": 1,
+          "meanCalls": 4518.0287
+        },
+        {
+          "n": 200,
+          "forward": 0.0366,
+          "reverse": 0,
+          "guardPass": 0.8158,
+          "budgetPass": 1,
+          "meanCalls": 6023.9283
+        },
+        {
+          "n": 300,
+          "forward": 0.0803,
+          "reverse": 0,
+          "guardPass": 0.7352,
+          "budgetPass": 1,
+          "meanCalls": 9036.0007
+        },
+        {
+          "n": 500,
+          "forward": 0.1013,
+          "reverse": 0,
+          "guardPass": 0.6092,
+          "budgetPass": 0.5319,
+          "meanCalls": 15060.0277
+        }
+      ]
+    },
+    {
+      "algorithm": "joint-v1",
+      "scenario": {
+        "name": "optimistic",
+        "win": 0.48,
+        "loss": 0.1,
+        "tie": 0.38,
+        "missing": 0.04,
+        "xWin": 0.78,
+        "xLoss": 0.14,
+        "dropout": 0.02,
+        "aaNoise": 0.01,
+        "harm": 0,
+        "retry": 0.05,
+        "cap": 15060
+      },
+      "rows": [
+        {
+          "n": 10,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 300.4956
+        },
+        {
+          "n": 20,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 600.9949
+        },
+        {
+          "n": 30,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 901.5148
+        },
+        {
+          "n": 50,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 1502.4834
+        },
+        {
+          "n": 80,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 2404.0231
+        },
+        {
+          "n": 120,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3605.9675
+        },
+        {
+          "n": 121,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3636.0326
+        },
+        {
+          "n": 122,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3666.1589
+        },
+        {
+          "n": 123,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3696.1397
+        },
+        {
+          "n": 124,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3726.224
+        },
+        {
+          "n": 125,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3756.2907
+        },
+        {
+          "n": 126,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3786.3646
+        },
+        {
+          "n": 127,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3816.3802
+        },
+        {
+          "n": 128,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3846.4591
+        },
+        {
+          "n": 129,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3876.436
+        },
+        {
+          "n": 130,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3906.5243
+        },
+        {
+          "n": 131,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3936.5523
+        },
+        {
+          "n": 132,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3966.6478
+        },
+        {
+          "n": 133,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3996.6806
+        },
+        {
+          "n": 134,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4026.7013
+        },
+        {
+          "n": 135,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4056.7199
+        },
+        {
+          "n": 136,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4086.7945
+        },
+        {
+          "n": 137,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4116.8481
+        },
+        {
+          "n": 138,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4146.905
+        },
+        {
+          "n": 139,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4176.9768
+        },
+        {
+          "n": 140,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4206.9944
+        },
+        {
+          "n": 141,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4237.0395
+        },
+        {
+          "n": 142,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4267.0597
+        },
+        {
+          "n": 143,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4297.1447
+        },
+        {
+          "n": 144,
+          "forward": 0.9472,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4327.2427
+        },
+        {
+          "n": 145,
+          "forward": 0.9509,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4357.2283
+        },
+        {
+          "n": 146,
+          "forward": 0.9502,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4387.3105
+        },
+        {
+          "n": 147,
+          "forward": 0.9543,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4417.3458
+        },
+        {
+          "n": 148,
+          "forward": 0.9528,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4447.4466
+        },
+        {
+          "n": 149,
+          "forward": 0.9544,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4477.5243
+        },
+        {
+          "n": 150,
+          "forward": 0.9579,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4507.5238
+        },
+        {
+          "n": 200,
+          "forward": 0.9945,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 6010.0101
+        },
+        {
+          "n": 300,
+          "forward": 1,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 9015.0332
+        },
+        {
+          "n": 500,
+          "forward": 1,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 15024.9765
+        }
+      ]
+    }
   ]
 }

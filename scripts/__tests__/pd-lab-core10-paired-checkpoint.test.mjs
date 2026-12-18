@@ -149,6 +149,16 @@ describe('CORE-10 T07 — upstream checkpoint modes through the real paired entr
     }
   }, 420_000);
 
+  it('refuses an exhausted budget before paired ingress without any CLI invocation', () => {
+    const ledger = path.join(expRoot,'paired-budget.json');
+    fs.writeFileSync(ledger,JSON.stringify({schemaVersion:'pd-lab-request-budget-ledger.v1',requestCap:1,spent:1,claims:[{claimId:'used'}]}));
+    const before = fs.readFileSync(env.fixtureLogPath,'utf8');
+    const res = runPaired('paired-budget',[],{PD_LAB_REQUEST_BUDGET_FILE:ledger});
+    expect(res.status).toBe(0);
+    expect(readJson(path.join(expRoot,'runs','paired-budget','records','smoke-s1.upstream.json')).errorCategory).toBe('budget_exhausted');
+    expect(fs.readFileSync(env.fixtureLogPath,'utf8')).toBe(before);
+  },120_000);
+
   it('a completed clone binding a different upstream generation is refused as a pseudo-pair', () => {
     const runDir = path.join(expRoot, 'runs', 'core10-paired-dreamer');
     const upstreamPath = path.join(runDir, 'records', 'smoke-s1.upstream.json');
@@ -159,7 +169,8 @@ describe('CORE-10 T07 — upstream checkpoint modes through the real paired entr
     fs.writeFileSync(upstreamPath, `${JSON.stringify(tampered, null, 2)}\n`, 'utf8');
     const res = runPaired('core10-paired-dreamer', ['--upstream-checkpoint', 'dreamer']);
     expect(res.status).toBe(0); // the refusal is a structured outcome, not a crash
-    const refused = readJson(path.join(runDir, 'records', `smoke-s1.r0.${BASELINE_ARM}.json`));
+    const refused = readJson(path.join(runDir,'incidents','smoke-s1.r0.'+BASELINE_ARM+'.json.jsonl'));
+    expect(readJson(path.join(runDir,'records','smoke-s1.r0.'+BASELINE_ARM+'.json')).status).toBe('done');
     expect(refused.status).toBe('pairing-refused');
     expect(refused.errorCategory).toBe('PAIRING_IDENTITY_MISMATCH');
     expect(refused.nextAction).toContain('never pair clones across upstream generations');

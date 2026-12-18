@@ -35,7 +35,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   bootstrapConfigContext, configArms, armRoles, armWorktree, baselineArmId, candidateArmId, datasetFile as datasetFileRef,
-  experimentRoot, runPd, loadDataset, runDir, armOrderFor,
+  experimentRoot, runPd, loadDataset, runDir, plannedArmOrder,
   materializeWorkspace, materializeWorkspaceFiles, gitHead, childEnv, sha256, sha256File, armWorkspaceDir, assertWorkspaceIsolation,
   deriveExperimentConfig, projectedIngress, preflightChecks, validateRunId,
 } from './ab-lib.mjs';
@@ -143,14 +143,22 @@ fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
 // workspace helpers
 // ---------------------------------------------------------------------------
 
-const upShard = sid => 'up-' + sha256(JSON.stringify([args.runId,sid])).slice(0,32);
+const upShard = (sid,rep) => 'up-' + sha256(JSON.stringify([args.runId,sid,rep])).slice(0,32);
 const cloneShard = (sid,rep,arm) => 'clone-' + sha256(JSON.stringify([args.runId,sid,rep,arm])).slice(0,32);
 const DB_FILES = ['state.db', 'state.db-wal', 'state.db-shm'];
 
-function snapshotUpstream(sid) {
-  const src = armWorkspaceDir(baselineArm, upShard(sid));
-  const stage = path.join(experimentRoot(), 'upstream-snapshots', args.runId, sid);
-  fs.rmSync(stage, { recursive: true, force: true });
+const prefixKey = (sid,rep) => rep === 0 ? sid : sid + '@repeat-' + rep;
+function prefixFolder(sid,rep) {
+  const folder = path.join(experimentRoot(),'upstream-snapshots',args.runId,'rep-'+rep,sid);
+  assertWorkspaceIsolation(folder,{phase:'paired:prefix'});
+  return folder;
+}
+
+function snapshotUpstream(sid,rep) {
+  const src = armWorkspaceDir(baselineArm, upShard(sid,rep));
+  const stage = prefixFolder(sid,rep);
+  fs.mkdirSync(path.dirname(stage),{recursive:true});
+  fs.mkdirSync(stage); // never replace a frozen or interrupted snapshot
   fs.mkdirSync(path.join(stage, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(stage, '.state'), { recursive: true });
   for (const f of DB_FILES) {
@@ -197,7 +205,7 @@ function inspectPrefix(stage) {
 function restoreClone(stage, arm, sid, rep) {
   const ws = armWorkspaceDir(arm, cloneShard(sid, rep, arm));
   assertWorkspaceIsolation(ws, {phase:'paired:pre-reset'});
-  fs.rmSync(ws, { recursive: true, force: true });
+  if (fs.existsSync(ws)) throw new Error('PAIRED_WORKSPACE_OCCUPIED: preserve evidence and use a new run id');
   fs.mkdirSync(path.join(ws, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(ws, '.state'), { recursive: true });
   for (const f of DB_FILES) {
@@ -234,23 +242,22 @@ function reapExpiredLeases(ws, taskId, nowIso) {
   } finally { db.close(); }
 }
 
-async function runUpstream(sample) {
+async function runUpstream(sample,rep) {
   const sid = sample.experimentPainId;
-  const upPath = path.join(recordsDir, `${sid}.upstream.json`);
-  const prior = (() => { try { return JSON.parse(fs.readFileSync(upPath, 'utf8')); } catch { return null; } })();
+  const upPath = path.join(recordsDir, prefixKey(sid,rep)+'.upstream.json');
+  const prior = fs.existsSync(upPath) ? JSON.parse(fs.readFileSync(upPath,'utf8')) : null;
   if (prior && prior.status && prior.status !== 'running') return prior;
 
   // Fresh upstream workspace per sample (fail on collision — shard isolation).
   // The upstream phase runs in the BASELINE arm's dist (roles from config).
-  const ws = armWorkspaceDir(baselineArm, upShard(sid));
+  const ws = armWorkspaceDir(baselineArm, upShard(sid,rep));
   assertWorkspaceIsolation(ws, {phase:'paired:pre-reset'});
-  fs.rmSync(ws, { recursive: true, force: true });
-  materializeWorkspace(baselineArm, { shardId: upShard(sid) });
+  if (fs.existsSync(ws)) throw new Error('PAIRED_WORKSPACE_OCCUPIED: preserve evidence and use a new run id');
+  materializeWorkspace(baselineArm, { shardId: upShard(sid,rep) });
 
-  const record = { experimentPainId: sid, status: 'running', steps: [], startedAt: new Date().toISOString() };
+  const record = { experimentPainId: sid, rep, status: 'running', steps: [], startedAt: new Date().toISOString() };
   const save = () => fs.writeFileSync(upPath, JSON.stringify(record, null, 2) + '\n', 'utf8');
 
-  const painEvent = sample.painEvent;
   // TECH §7 ingress contract (shared buildIngressArgs): score not confidence,
   // reason<=500 with truncation recorded, host by host_kind evidence, and a
   // session binding failure is a SAMPLE failure — never an auto-unbound
@@ -277,7 +284,7 @@ async function runUpstream(sample) {
     return record;
   }
   if (requestBudgetRef && !requestBudgetRef.claim({purpose:'paired-ingress:'+sid}).ok) return stop('budget_exhausted','REQUEST_BUDGET_EXHAUSTED');
-  let ingress = await runPd(baselineArm, recArgs, { shardId: upShard(sid) });
+  let ingress = await runPd(baselineArm, recArgs, { shardId: upShard(sid,rep) });
   if (ingress.code !== 0 && /session_not_found|sentinel/i.test(ingress.stdout + ingress.stderr)) {
     record.ingress.bindingFailure = { reason: 'session_not_found|sentinel', stdoutTail: ingress.stdout.slice(-1500) };
     record.ingressMode = 'ingress_binding_failed';
@@ -308,7 +315,7 @@ async function runUpstream(sample) {
 
   reapExpiredLeases(ws, newTaskId, new Date().toISOString());
   if (requestBudgetRef && !requestBudgetRef.claim({purpose:'paired-diagnose:'+sid}).ok) return stop('budget_exhausted','REQUEST_BUDGET_EXHAUSTED');
-  const diag = await runPd(baselineArm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, shardId: upShard(sid) });
+  const diag = await runPd(baselineArm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, shardId: upShard(sid,rep) });
   record.steps.push({ step: 'diagnose-run', at: new Date().toISOString(), code: diag.code, stdoutTail: diag.stdout.slice(-4000) });
   save();
 
@@ -344,10 +351,10 @@ async function runUpstream(sample) {
         return record;
       }
     }
-    const snap = snapshotUpstream(sid);
+    const snap = snapshotUpstream(sid,rep);
     record.upstreamSnapshot = { stage: snap.stage, artifactsSha: snap.artifactsSha, artifactCount: snap.artifactCount };
     record.dreamerSeededCandidateIds = dreamerSeededIds;
-    record.prefixDigest = sha256(JSON.stringify([snap.pairingDigest, dreamerSeededIds, sample, manifest.datasetSha256, args.runId]));
+    record.prefixDigest = sha256(JSON.stringify([snap.pairingDigest, dreamerSeededIds, sample, manifest.datasetSha256, args.runId, rep]));
     if (args.upstreamCheckpoint === 'dreamer') {
       record.checkpoint = {
         stage: 'dreamer',
@@ -420,7 +427,7 @@ async function sealDreamerPhase(ws, dreamerSeededIds, record) {
       }
     }
     /* eslint-disable-next-line no-await-in-loop */
-    const once = await runPd(baselineArm, ['runtime', 'internalization', 'run-once', '--runner', 'dreamer'], { timeoutMs: 30 * 60_000, shardId: upShard(record.experimentPainId) });
+    const once = await runPd(baselineArm, ['runtime', 'internalization', 'run-once', '--runner', 'dreamer'], { timeoutMs: 30 * 60_000, shardId: upShard(record.experimentPainId,record.rep) });
     let j = null;
     try { j = JSON.parse(once.stdout.slice(once.stdout.indexOf('{'))); } catch { /* raw */ }
     dreamerLoopLog.push({ i, code: once.code, decision: j?.decision ?? 'unknown', reason: j?.reason ?? null });
@@ -492,19 +499,21 @@ function validateFormationArtifacts(artifacts, schemasForArm) {
 async function runPairedArm(sample, rep, arm, upstream) {
   const sid = sample.experimentPainId;
   const recPath = path.join(recordsDir, `${sid}.r${rep}.${arm}.json`);
-  const prior = (() => { try { return JSON.parse(fs.readFileSync(recPath, 'utf8')); } catch { return null; } })();
-  const stage = path.join(experimentRoot(),'upstream-snapshots',args.runId,sid);
+  const prior = fs.existsSync(recPath) ? JSON.parse(fs.readFileSync(recPath,'utf8')) : null;
+  const stage = prefixFolder(sid,rep);
   const refuse = () => {
     const result = {experimentPainId:sid, arm, rep, status:'pairing-refused', errorCategory:'PAIRING_IDENTITY_MISMATCH',
       nextAction:'use a new run id; never pair clones across upstream generations'};
-    fs.writeFileSync(recPath,JSON.stringify(result,null,2));
+    const incidents = path.join(dir,'incidents');
+    fs.mkdirSync(incidents,{recursive:true});
+    fs.appendFileSync(path.join(incidents,path.basename(recPath)+'.jsonl'),JSON.stringify(result)+'\n');
     return result;
   };
   const matchesPrefix = folder => {
     const now = inspectPrefix(folder);
     const ids = upstream.dreamerSeededCandidateIds;
     if (!Array.isArray(ids) || !ids.length || !ids.every(id => now.candidateIds.includes(id))) return false;
-    const binding = sha256(JSON.stringify([now.pairingDigest,ids,sample,manifest.datasetSha256,args.runId]));
+    const binding = sha256(JSON.stringify([now.pairingDigest,ids,sample,manifest.datasetSha256,args.runId,rep]));
     return upstream.prefixDigest === binding && upstream.upstreamSnapshot?.stage === stage &&
       upstream.upstreamSnapshot.artifactsSha === now.artifactsSha &&
       (args.upstreamCheckpoint !== 'dreamer' || (upstream.checkpoint?.sealedBeforeLateStages === true &&
@@ -512,7 +521,7 @@ async function runPairedArm(sample, rep, arm, upstream) {
         upstream.checkpoint.dreamerArtifactsSha === now.dreamerArtifactsSha &&
         JSON.stringify(upstream.checkpoint.dreamerSealedCandidateIds) === JSON.stringify(ids)));
   };
-  if (!matchesPrefix(stage)) return refuse();
+  if (upstream.rep !== rep || upstream.experimentPainId !== sid || !matchesPrefix(stage)) return refuse();
   if (prior?.status === 'done' && prior.verification?.ok === true) {
     if (prior.prefixDigest !== upstream.prefixDigest || prior.upstreamArtifactsSha !== upstream.upstreamSnapshot.artifactsSha ||
         prior.arm !== arm || prior.rep !== rep || prior.experimentPainId !== sid ||
@@ -524,7 +533,7 @@ async function runPairedArm(sample, rep, arm, upstream) {
   fs.writeFileSync(path.join(ws, '.pd', 'config.yaml'), deriveExperimentConfig(ws, arm), 'utf8');
 
   const record = {
-    prefixDigest: upstream.prefixDigest,
+    prefixDigest: upstream.prefixDigest, armOrder:plannedArmOrder(dataset,sample,rep,args.runId,args.arms),
     experimentPainId: sid, rep, arm, upstreamTaskId: upstream.taskId,
     upstreamArtifactsSha: upstream.upstreamSnapshot.artifactsSha,
     ...(upstream.checkpoint ? { upstreamCheckpoint: upstream.checkpoint } : {}),
@@ -641,7 +650,7 @@ async function runPairedArm(sample, rep, arm, upstream) {
 // main
 // ---------------------------------------------------------------------------
 
-const globalIndexById = new Map(dataset.samples.map((s, i) => [s.experimentPainId, i]));
+
 const repeatPicks = dataset.repeatRunPicks ?? [];
 const repsFor = (sid) => (repeatPicks.includes(sid) ? [0, 1, 2] : [0]);
 
@@ -662,15 +671,15 @@ const repsFor = (sid) => (repeatPicks.includes(sid) ? [0, 1, 2] : [0]);
       console.log(`[${sid}] stage-A-only → N/A`);
       continue;
     }
-    const upstream = await runUpstream(sample);
-    manifest.upstream[sid] = { taskId: upstream.taskId ?? null, status: upstream.status, intake: upstream.intake ?? null, artifactsSha: upstream.upstreamSnapshot?.artifactsSha ?? null };
-    manifest.updatedAt = new Date().toISOString();
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-    console.log(`[${new Date().toISOString()}] ${sid} upstream: ${upstream.status}${upstream.intake ? ` (candidates=${upstream.intake.candidates}, dreamerSeeded=${upstream.intake.dreamerSeeded})` : ''}`);
-    if (upstream.status !== 'admitted') continue;
-
-    const order = armOrderFor(args.runId, globalIndexById.get(sid) ?? si, args.arms);
     for (const rep of repsFor(sid)) {
+      const upstream = await runUpstream(sample,rep);
+      manifest.upstream[prefixKey(sid,rep)] = { taskId: upstream.taskId ?? null, status: upstream.status, intake: upstream.intake ?? null, artifactsSha: upstream.upstreamSnapshot?.artifactsSha ?? null };
+      manifest.updatedAt = new Date().toISOString();
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      console.log(`[${new Date().toISOString()}] ${sid} upstream: ${upstream.status}${upstream.intake ? ` (candidates=${upstream.intake.candidates}, dreamerSeeded=${upstream.intake.dreamerSeeded})` : ''}`);
+      if (upstream.status !== 'admitted') continue;
+
+      const order = plannedArmOrder(dataset,sample,rep,args.runId,args.arms);
       for (const arm of order) {
         if (!args.arms.includes(arm)) continue;
         console.log(`  ${sid} rep${rep} ${arm} …`);

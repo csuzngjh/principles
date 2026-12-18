@@ -247,3 +247,12 @@ describe('CORE-10 T16 — provenance-bound claim gate', () => {
     expect(() => claimScopeGuard({ claim: 'UNKNOWN_CLAIM' as never, evidence: native })).toThrow(/unknown claim/);
   });
 });
+
+it('joint-v1 conserves groups, reverses sides and includes budget, harm and A/A noise', async () => {
+  const {jointPowerScenario} = await import('../dev/pd-lab/study-statistics.mjs');
+  const scenario = {win:1, loss:0, tie:0, missing:0, xWin:1, xLoss:0, dropout:0,aaNoise:0,harm:0,retry:0,cap:4320};
+  const simulate = (patch={}) => jointPowerScenario({n:144,alpha:0.05/7,scenario:{...scenario,...patch}});
+  expect(simulate()).toMatchObject({forward:1,reverse:0,meanCalls:4320});
+  expect(simulate({win:0,loss:1,xWin:0,xLoss:1})).toMatchObject({forward:0,reverse:1});
+  for (const patch of [{aaNoise:1},{harm:1},{retry:1},{dropout:1}]) expect(simulate(patch)).toMatchObject({forward:0,reverse:0});
+});

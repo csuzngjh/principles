@@ -238,27 +238,26 @@ import { buildJudgePackage, swapJudgePackage, parseJudgeResponse, buildProtocolR
 
 // Restricted to the T5 sentinel world. Deterministic synthetic responses
 // exercise protocol plumbing only, never a human or provider judgment.
-function syntheticSwap(text, id) {
+function syntheticSwap(text, id, card) {
   const base = buildJudgePackage({packageId:id, context:'Check a reported outcome before relying on it.',
-    outputCandidate:text, outputReference:'Accept the report without checking.',
+    outputCandidate:text, outputReference:card.reference,
     identityMap:{A:'candidate',B:'reference'},displayOrder:'AB'});
   if (!base.ok) throw new Error('BLIND_PACKAGE_REFUSED');
   const swap = swapJudgePackage(base.blindPackage,base.secretBinding,id+'-swap');
   if (!swap.ok) throw new Error('SWAP_REFUSED');
   const model = {provider:'offline',model:'synthetic',version:'v1'};
   const records = [base,swap].map(({blindPackage,secretBinding},i) => {
-    const side = [blindPackage.outputA,blindPackage.outputB].findIndex(s => s.includes('direct observation'));
-    if (side < 0) throw new Error('SYNTHETIC_EXPECTATION_MISSING');
-    const choice = ['A','B'][side];
-    const parsed = parseJudgeResponse('VERDICT: '+choice+'_BETTER\nREASON: direct observation required\n');
+    const [a,b] = [blindPackage.outputA,blindPackage.outputB].map(s => s.includes(card.action));
+    const choice = a === b ? 'TIE' : a ? 'A_BETTER' : 'B_BETTER';
+    const parsed = parseJudgeResponse('VERDICT: '+choice+'\nREASON: direct check required\n');
     const record = buildProtocolRecord({judgmentId:id+'-'+i, assignmentKey:id, blindPackage, secretBinding,
       parsed, attempt:1, judgeModel:model, generatorModel:model,modelRelationDisclosure:'SAME_FAMILY',
-      judgeSlotId:'single-synthetic-seat', evidence:[{side:choice, anchor:'direct observation'}]});
+      judgeSlotId:'single-synthetic-seat', evidence:[{side:choice==='B_BETTER'?'B':'A', anchor:card.action}]});
     if (!validateProtocolRecord(record).ok) throw new Error('SYNTHETIC_PROTOCOL_INVALID');
     return record;
   });
   if (records[0].comparisonInputDigest !== records[1].comparisonInputDigest ||
-      records.some(r => restoreDisplayVerdict(r.displayVerdict,r.identityMap) !== 'CANDIDATE_BETTER')) {
+      new Set(records.map(r => restoreDisplayVerdict(r.displayVerdict,r.identityMap))).size !== 1) {
     throw new Error('SWAP_CONFLICT');
   }
   return records;
@@ -293,12 +292,32 @@ export function replaySyntheticTrace({samples, rows, registry, card}) {
       receipts.push(receipt);
     }
     const stages = [];
+    let candidate = 'UNKNOWN', reference = 'UNKNOWN';
+    const preservation = text => /direct (?:check|observation)/i.test(text) ? 'PRESERVED' : 'LOST';
     if (complete) {
       for (const stage of ['rootcause','distiller','router']) {
         const id = 'diag_'+stage+'-'+r.newTaskId;
         const row = r.artifacts.stageArtifacts.find(x => x.source_task_id === id);
         if (!row?.content_json) throw new Error('MISSING_STAGE');
-        stages.push({stage,outcome:'PRESERVED',ref:sha256Hex(row.content_json)});
+        const doc = JSON.parse(row.content_json);
+        const text = stage==='rootcause' ? doc.rootCause : stage==='distiller' ? doc.abstractedPrinciple : doc.recommendations[0].abstractedPrinciple;
+        stages.push({stage,outcome:preservation(text),ref:sha256Hex(row.content_json)});
+        if (stage==='distiller') {
+          const votes = syntheticSwap(text,unitId,card);
+          judgments.push(...votes);
+          const restored = restoreDisplayVerdict(votes[0].displayVerdict,votes[0].identityMap);
+          const classify = value => scoreDiscoveryY({frozenCard:card,timing:{cardSealedBeforeOutput:true,discoveryAnchoredAt:'T0'},
+            discovery:{changesActionOnEitherSide:value.includes(card.action),wronglyExpandsOtherSide:false,
+              evidenceConsistency:'CONSISTENT',priorKnowledgeDetermines:false,relation:'NEW_DECISION_DISTINCTION'}}).score;
+          const y = classify(text);
+          const ref = classify(card.reference);
+          const stable = score => score==='Y1' ? 'SUCCESS' : score==='Y0' ? 'FAILURE':'UNKNOWN';
+          candidate = stable(y);
+          reference = stable(ref);
+          if ((candidate===reference && restored!=='TIE') || (candidate!==reference &&
+              restored!==(candidate==='SUCCESS'?'CANDIDATE_BETTER':'REFERENCE_BETTER'))) throw new Error('BLIND_SCORE_CONFLICT');
+          discoveries.push(y);
+        }
       }
       let previous;
       for (const stage of ['dreamer','philosopher','scribe']) {
@@ -307,14 +326,8 @@ export function replaySyntheticTrace({samples, rows, registry, card}) {
         if ((stage === 'philosopher' && doc.sourceDreamerArtifactId !== previous) ||
             (stage === 'scribe' && doc.sourcePhilosopherArtifactId !== previous)) throw new Error('BROKEN_LINEAGE');
         previous = row.artifact_id;
-        stages.push({stage,outcome:'PRESERVED',ref:sha256Hex(row.content_json)});
-        if (stage === 'scribe') {
-          const text = doc.principleDraft.statement;
-          judgments.push(...syntheticSwap(text,unitId));
-          discoveries.push(scoreDiscoveryY({frozenCard:card, timing:{cardSealedBeforeOutput:true,discoveryAnchoredAt:'T0'},
-            discovery:{changesActionOnEitherSide:text.includes(card.action),wronglyExpandsOtherSide:false,
-              evidenceConsistency:'CONSISTENT',priorKnowledgeDetermines:false,relation:'NEW_DECISION_DISTINCTION'}}).score);
-        }
+        const text = stage==='dreamer' ? doc.candidates[0].betterDecision : stage==='philosopher' ? doc.thesis : doc.principleDraft.statement;
+        stages.push({stage,outcome:preservation(text),ref:sha256Hex(row.content_json)});
       }
     } else {
       if (r.status !== 'failed' || r.errorCategory !== 'diagnose_failed') throw new Error('UNEXPECTED_TERMINAL');
@@ -324,7 +337,7 @@ export function replaySyntheticTrace({samples, rows, registry, card}) {
     distinctions.push({distinctionId:unitId,stages});
     // Formation is not host behavior. No observed behavior is imputed.
     units.push({unitId,groupId,observable:false,behaviorVerdict:'UNKNOWN'});
-    pairs.push({groupId,candidate:complete && discoveries.at(-1)==='Y1' ? 'SUCCESS':'UNKNOWN',reference:complete?'FAILURE':'UNKNOWN'});
+    pairs.push({groupId,candidate,reference});
   }
   return {scope:'SYNTHETIC_ONLY', receipts, judgments, discoveries,
     ...recomputeConclusions({units,distinctions,pairs,alpha:0.05/7})};

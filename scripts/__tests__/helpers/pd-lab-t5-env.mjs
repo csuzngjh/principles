@@ -195,7 +195,7 @@ export async function buildSmokeEnvironment() {
   const datasetPath = path.join(expRoot, 'inputs', 'dataset.json');
   fs.mkdirSync(path.dirname(datasetPath), { recursive: true });
   writeJson(datasetPath, { datasetId: 'pri1256-t5-smoke-synthetic', samples,
-    card:{triggerCondition:'reported outcome', action:'direct observation',contraryAction:'skip on unrelated requests',
+    card:{triggerCondition:'reported outcome', action:'direct check',reference:'Accept the report without checking.',contraryAction:'skip on unrelated requests',
       evidenceQuote:'claimed result was not verified',deltaFromPriorKnowledge:'observable verification'},  repeatRunPicks: [] });
 
   // ── preregistration (YAML front matter experimentId) + raw-byte digest ──

@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-import { buildIngressArgs, unitWorkspaceDir, useExperimentConfig } from '../../experiment/prompt-v2/scripts/ab/ab-lib.mjs';
+import { buildIngressArgs, unitWorkspaceDir, useExperimentConfig, plannedArmOrder, loadDataset } from '../../experiment/prompt-v2/scripts/ab/ab-lib.mjs';
 import { loadExperimentConfig } from '../dev/pd-lab/experiment-config.mjs';
 import {
   buildTimePointView,
@@ -268,6 +268,34 @@ describe('CORE-10 T06 — per-unit workspace scoping and re-materialization', ()
     try { fs.rmSync(fx.root, { recursive: true, force: true }); } catch { /* keep on failure */ }
   });
 
+  it('rejects traversal, Windows aliases and case-folded duplicate IDs before using the sample', () => {
+    const original = fs.readFileSync(fx.datasetFile,'utf8');
+    try {
+      for (const sid of ['../escape','CON','bad.','u1']) {
+        const input = JSON.parse(original);
+        input.samples[1].experimentPainId = sid;
+        fs.writeFileSync(fx.datasetFile,JSON.stringify(input));
+        expect(() => loadDataset()).toThrow(/INVALID_SAMPLE_ID/);
+      }
+    } finally { fs.writeFileSync(fx.datasetFile,original); }
+  });
+  it('blocks an unmetered executable substituted for the synthetic CLI', () => {
+    const entry = path.join(fx.root,'arms','wtbase','packages','pd-cli','dist','index.js');
+    const original = fs.readFileSync(entry);
+    try {
+      fs.appendFileSync(entry,'\n// changed transport');
+      expect(()=>loadDataset()).toThrow(/CORE10_TRANSPORT_UNVERIFIED/);
+    } finally { fs.writeFileSync(entry,original); }
+  });
+  it.each([3,4])('balances %i source ranks and reverses each independent repetition', n => {
+    const samples = Array.from({length:n},(_,i)=>({sourceGroupId:'g'+i}));
+    const dataset = {samples,core10:{seed:'frozen',comparisonId:'H1'}};
+    const order = (sample:typeof samples[number],rep:number) => plannedArmOrder(dataset,sample,rep,'r',['A','B']);
+    const first = samples.map(sample => order(sample,0)[0]);
+    expect(first.filter(x => x==='A')).toHaveLength(Math.ceil(n/2));
+    for (const sample of samples) expect(order(sample,1)).toEqual(order(sample,0).reverse());
+  });
+
   it('different runIds / samples / reps resolve to different unit workspaces (red phenomenon fixed)', () => {
     const a = unitWorkspaceDir({ runId: 'run-1', arm: 'wtbase', shardId: '0', sampleId: 'U1', rep: 0 });
     const b = unitWorkspaceDir({ runId: 'run-2', arm: 'wtbase', shardId: '0', sampleId: 'U1', rep: 0 });
@@ -316,6 +344,8 @@ describe('CORE-10 T06 — per-unit workspace scoping and re-materialization', ()
     fs.writeFileSync(ledger, `${JSON.stringify({ schemaVersion: 'pd-lab-request-budget-ledger.v1', requestCap: 2, spent: 2, claims: [{claimId:'one'},{claimId:'two'}] }, null, 1)}
 `, 'utf8');
     const childEnvWithSentinel2 = (): NodeJS.ProcessEnv => ({ ...process.env, PD_LAB_CORE10_ISO_KEY: 'synthetic-value-not-a-credential', PD_LAB_REQUEST_BUDGET_FILE: ledger });
+    const priorLog = path.join(fx.experimentRoot,'workspaces','stub-cli.log');
+    const before = fs.existsSync(priorLog) ? fs.readFileSync(priorLog,'utf8') : '';
     const res = execFileSync(process.execPath, [
       ENTRY_AB_RUN, '--config', fx.writeConfig(), '--run-id', 'iso-budget-run', '--samples', 'U1', '--arms', 'wtbase,wtcand', '--shard-id', '0',
     ], { encoding: 'utf8', cwd: REPO_ROOT, env: childEnvWithSentinel2() });
@@ -325,11 +355,7 @@ describe('CORE-10 T06 — per-unit workspace scoping and re-materialization', ()
     expect(rec.nextAction).toContain('zero external sends');
     // The stub CLI log must show NO pain-record invocation for this run.
     const stubLog = path.join(fx.experimentRoot, 'workspaces', 'stub-cli.log');
-    const sent = fs.existsSync(stubLog) ? fs.readFileSync(stubLog, 'utf8').includes('iso-budget-run') : false;
-    void sent;
-    const markerForU1 = path.join(fx.experimentRoot, 'workspaces', 'wtbase-s0', '.pd', 'markers');
-    const markers = fs.existsSync(markerForU1) ? fs.readdirSync(markerForU1).length : 0;
-    expect(markers, 'zero external sends: no marker written past the cap').toBe(0);
+    expect(fs.existsSync(stubLog) ? fs.readFileSync(stubLog,'utf8') : '').toBe(before);
     fs.rmSync(ledger, { force: true });
   });
 });

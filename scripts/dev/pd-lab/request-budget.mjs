@@ -86,6 +86,7 @@ function exclusive(file, operation) {
  * @param {object} input
  * @param {string} input.ledgerPath - controlled path for the ledger file
  * @param {number} [input.requestCap] - required when creating; must match when attaching
+ * @param {number} [input.costCapMicros] - cap in millionths of the D2 currency
  * @param {string} [input.owner] - debug label recorded on claims
  */
 export function createRequestBudget({ ledgerPath, requestCap, costCapMicros, owner = 'unspecified' }) {

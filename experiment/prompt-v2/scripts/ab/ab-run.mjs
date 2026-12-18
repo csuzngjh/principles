@@ -37,7 +37,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   bootstrapConfigContext, currentConfig, configArms, armWorktree, runPd, loadDataset,
-  runDir, armOrderFor, materializeWorkspace, gitHead, childEnv, sha256, sha256File,
+  runDir, plannedArmOrder, materializeWorkspace, gitHead, childEnv, sha256, sha256File,
   unitWorkspaceDir, preflightChecks, assertWorkspaceIsolation,
 } from './ab-lib.mjs';
 import { createRequestBudget } from '../../../../scripts/dev/pd-lab/request-budget.mjs';
@@ -323,7 +323,8 @@ async function runSampleArm(sample, arm, rep) {
   const repPath = recordPath(sample.experimentPainId, arm, rep);
   const identity = {runId:args.runId, arm, shardId:args.shardId, sampleId:sample.experimentPainId, rep};
   const ws = unitWorkspaceDir(identity);
-  const unitDigest = sha256(JSON.stringify([identity, cfg.verification.configSha256, cfg.dataset.sha256, sample]));
+  const unitDigest = sha256(JSON.stringify([identity, cfg.verification.configSha256, cfg.dataset.sha256, sample,
+    manifest.arms[arm].head,manifest.budget,arms,budgetLedgerPath,requestBudget?.requestCap,requestBudget?.snapshot().createdAt]));
   const prior = fs.existsSync(repPath) ? JSON.parse(fs.readFileSync(repPath, 'utf8')) : null;
   const matches = prior?.unitDigest === unitDigest && prior.workspaceName === path.basename(ws)
     && prior.experimentPainId === identity.sampleId && prior.rep === rep && prior.arm === arm && prior.shardId === args.shardId;
@@ -332,6 +333,7 @@ async function runSampleArm(sample, arm, rep) {
   const resumedTaskId = matches && prior.newTaskId ? prior.newTaskId : null;
   assertWorkspaceIsolation(ws, {phase:'unit:pre-resume'});
   if (resumedTaskId) {
+    if (!fs.existsSync(path.join(ws,'.pd','state.db'))) throw new Error('UNIT_STATE_MISSING');
     const proof = JSON.parse(fs.readFileSync(taskProof, 'utf8'));
     if (proof.unitDigest !== unitDigest || proof.taskId !== resumedTaskId) throw new Error('UNIT_TASK_MISMATCH');
   }
@@ -340,10 +342,15 @@ async function runSampleArm(sample, arm, rep) {
   manifest.arms[arm].unitConfigs ??= {};
   manifest.arms[arm].unitConfigs[path.basename(ws)] = materialized.configSha256;
   if (matches && resumedTaskId && COMPLETED_TERMINAL_STATUSES.includes(prior.status) && prior.verification?.ok === true) return prior;
+  if (prior) {
+    const history = path.join(dir,'attempts');
+    fs.mkdirSync(history,{recursive:true});
+    fs.appendFileSync(path.join(history,path.basename(repPath)+'.jsonl'),JSON.stringify(prior)+'\n');
+  }
   const record = {
     experimentPainId: sample.experimentPainId, arm, armRole: arm === cfg.baselineArm ? 'baseline' : 'candidate', rep, shardId: args.shardId,
     unitDigest, workspaceName:path.basename(ws), runId:args.runId,
-    armOrder:armOrderFor(args.runId, globalIndexById.get(sample.experimentPainId), arms),
+    armOrder:plannedArmOrder(dataset,sample,rep,args.runId,arms),
     originalPainId: sample.originalPainId,
     inputDigest: sample.inputDigest,
     steps: [], status: 'running', startedAt: new Date().toISOString(),
@@ -363,7 +370,6 @@ async function runSampleArm(sample, arm, rep) {
     // 1) Ingress (resume reuses the ingressed task — never re-records the pain).
     let newTaskId = resumedTaskId;
     if (!newTaskId) {
-      const painEvent = sample.painEvent;
       const { argv: recArgs, evidence } = projectedIngress(sample);
       record.ingress = evidence; // evidence FIRST: even a failed ingress keeps its facts
       // CORE-10 §4.3.1 (T03): a reason the CLI limit truncates is not a
@@ -776,8 +782,8 @@ const repsFor = (sid) => {
     // invariant under any shard split.
     const globalIndex = globalIndexById.get(sample.experimentPainId);
     if (globalIndex === undefined) throw new Error(`sample ${sample.experimentPainId} not present in the full dataset samples list`);
-    const order = armOrderFor(args.runId, globalIndex, arms);
     for (const rep of repsFor(sample.experimentPainId)) {
+      const order = plannedArmOrder(dataset,sample,rep,args.runId,arms);
       for (const arm of order) {
         if (!arms.includes(arm)) continue;
         console.log(`[${new Date().toISOString()}] ${sample.experimentPainId} rep${rep} ${arm} (shard ${args.shardId}) …`);

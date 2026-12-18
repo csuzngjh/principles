@@ -60,28 +60,22 @@ function buildStagePrompt(stage: string, coreGrounding: boolean): string {
     }
     case 'dreamer': {
       const builder = new DreamerPromptBuilder({ coreGrounding });
-      const { message, systemPrompt } = builder.buildPrompt?.({
+      const { message, systemPrompt } = builder.buildPrompt({
         contextId: 'ctx-t05', contextHash: 'hash-t05', taskId: 'task-t05', workspaceDir: 'D:/synthetic/ws',
         sourceRefs: ['ref-1'], diagnosisTarget: { painId: 'pain-t05' }, conversationWindow: [],
-      } as never) ?? { message: renderGeneric(stage, coreGrounding), systemPrompt: '' };
+      } as never);
       return `${message}\n${systemPrompt ?? ''}`;
     }
     case 'philosopher':
     case 'scribe': {
       const Builder = stage === 'philosopher' ? PhilosopherPromptBuilder : ScribePromptBuilder;
       const builder = new Builder({ coreGrounding });
-      const { message, systemPrompt } = builder.buildPrompt?.({} as never) ?? { message: renderGeneric(stage, coreGrounding), systemPrompt: '' };
+      const { message, systemPrompt } = builder.buildPrompt({} as never);
       return `${message}\n${systemPrompt ?? ''}`;
     }
     default:
       throw new Error(`unknown stage ${stage}`);
   }
-}
-
-function renderGeneric(stage: string, coreGrounding: boolean): string {
-  // Fallback rendering path mirroring the builder template layer: the axiom
-  // block is what coreGrounding toggles on every CORE-10 stage.
-  return buildCoreAxiomBlock({ coreGrounding, sectionTitle: 'CORE AXIOMS:' }) || `${stage}-without-block`;
 }
 
 describe('CORE-10 T05 — four-arm E/L display policy maps onto the real builders', () => {
@@ -129,7 +123,9 @@ describe('CORE-10 T05 — four-arm E/L display policy maps onto the real builder
     for (const stage of ['rootcause', 'distiller', 'dreamer', 'philosopher', 'scribe']) {
       const decision = stageDisplayDecision('A', stage);
       expect(decision.expectedCoreGrounding).toBe(true);
-      expect(buildStagePrompt(stage, true)).toBe(buildStagePrompt(stage, true));
+      const actual = buildStagePrompt(stage,decision.expectedCoreGrounding);
+      expect(actual).toContain('T-01');
+      expect(actual).not.toEqual(buildStagePrompt(stage,false));
     }
     // Explicit true output is stable across constructions (the production
     // verbatim snapshots in core pin the same bytes).

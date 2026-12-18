@@ -107,7 +107,7 @@ export function pairedBinaryDecision({ pairs, alpha }) {
   }
   const nTest = b + c + u;
   const plannedGroups = pairs.length;
-  const threshold = nTest > 0 ? twoSidedThreshold(nTest, alpha) : null;
+  const threshold = nTest > 0 ? thresholdFor(nTest, alpha) : null;
   // Conservative worst case: the positive claim must survive every unknown
   // group being re-counted for the reference; negative symmetrically.
   const positiveReached = threshold !== null && b >= threshold;
@@ -275,7 +275,7 @@ export function positionSwapAdvantage({ swaps, alpha }) {
     else throw new TypeError(`positionSwapAdvantage: illegal positionVerdict ${JSON.stringify(side)} (expected POSITION_A|POSITION_B|TIE|UNKNOWN)`);
   }
   const nTest = favorA + favorB;
-  const threshold = nTest > 0 ? twoSidedThreshold(nTest, alpha) : null;
+  const threshold = nTest > 0 ? thresholdFor(nTest, alpha) : null;
   const advantageA = threshold !== null && favorA >= threshold;
   const advantageB = threshold !== null && favorB >= threshold;
   const netZero = favorA === favorB;
@@ -761,4 +761,54 @@ export function claimScopeGuard({ claim, evidence }) {
     };
   }
   return { allowed: true, status: 'ALLOWED', reasonCode: `MECHANISM_SCOPE (${evidence.nProvenance})`, nextAction: 'Report as mechanism evidence only' };
+}
+
+// Planning only for one selected A/B claim (H1,H3,H6). A common latent
+// uniform rank couples the endpoints within a source group. Across groups
+// ranks are independent. Reverse reproduces the same draws with sides swapped.
+export function jointPowerScenario({n, alpha, scenario}) {
+  if (!Number.isSafeInteger(n) || n < 1 || n > 500 || !(alpha > 0 && alpha < 1)) throw new Error('invalid planning grid');
+  const {win,loss,tie,missing,xWin,xLoss,dropout,aaNoise,harm,retry,cap} = scenario;
+  if (![win,loss,tie,missing,xWin,xLoss,dropout,aaNoise,harm,retry].every(p => Number.isFinite(p) && p>=0 && p<=1)
+      || Math.abs(win+loss+tie+missing-1)>1e-9 || xWin+xLoss>1 || !Number.isSafeInteger(cap) || cap<1) {
+    throw new Error('invalid joint probabilities or cap');
+  }
+  const k = Array.from({length:n+1},(_,i) => i ? thresholdFor(i,alpha) ?? Infinity : Infinity);
+  const harmOK = Array.from({length:n+1},(_,i) => i===0 && zeroHarmUpperBound({harmfulGroups:i,totalGroups:n,alpha:N_GUARDRAIL_ALPHA}).pUpper <= N_GUARDRAIL_MAX_BOUND);
+  const rng = mulberry32(POWER_PLANNING_SEED ^ n);
+  const hits = {forward:0, reverse:0,guardPass:0,budgetPass:0,meanCalls:0};
+  for (let rep=0; rep<POWER_SIMULATION_REPLICATES; rep++) {
+    let y=0,q=0,yr=0,qr=0,ny=n,nq=n,x=0,xr=0,netF=0,unknownF=0,h=0,calls=0;
+    for (let g=0; g<n; g++) {
+      calls += 30 + Number(rng()<retry);
+      h += Number(rng()<harm);
+      if (rng()<dropout || rng()<aaNoise) { unknownF++; continue; }
+      const rank = rng();
+      const draw = () => rng()<0.5 ? rank : rng();
+      const yd=draw(),qd=draw(),xd=draw();
+      if (yd<win) y++; else if (yd<win+loss) yr++; else if (yd<win+loss+tie) ny--;
+      if (qd<win) q++; else if (qd<win+loss) qr++; else if (qd<win+loss+tie) nq--;
+      // Explicit aligned F assumption: X win = reference fails, candidate
+      // complies. Loss reverses these. Other X observations have equal F.
+      if (xd<xWin) { x++;netF++; } else if (xd<xWin+xLoss) { xr++;netF--; }
+    }
+    hits.meanCalls += calls;
+    hits.guardPass += Number(harmOK[h]);
+    hits.budgetPass += Number(calls<=cap);
+    if (calls>cap || !harmOK[h]) continue;
+    if (y>=k[ny] && q>=k[nq] && x>=k[n] && netF>unknownF) hits.forward++;
+    if (yr>=k[ny] && qr>=k[nq] && xr>=k[n] && -netF>unknownF) hits.reverse++;
+  }
+  return {n,...Object.fromEntries(Object.entries(hits).map(([key,v])=>[key,v/POWER_SIMULATION_REPLICATES]))};
+}
+
+// Memoize only exact calls to the alignment-report authority within the
+// planning grid. Repeated simulation must not approximate critical values.
+const thresholds = new Map();
+function thresholdFor(n,alpha) {
+  const key = n + '/' + alpha;
+  if (thresholds.has(key)) return thresholds.get(key);
+  const k = twoSidedThreshold(n,alpha);
+  if (n <= 500 && thresholds.size < 2048) thresholds.set(key,k);
+  return k;
 }
