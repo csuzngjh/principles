@@ -4,6 +4,9 @@
 // (SPEC §10) exercises, which no existing module owns:
 //   - stabilizeRepetitions   §7.2 Y/Q repetition stability (2-of-3 rule)
 //   - pairedBinaryDecision   §7.2 conservative worst-case paired binary test
+//   - splitMainAndAaPairs    §155/T02 A/A ledger routing (repetition adds no n)
+//   - aaFluctuationLedger    §155/T02 same-arm inconsistency ledger
+//   - positionSwapAdvantage  §155/T02 same-artifact position-exchange sign test
 //   - zeroHarmUpperBound     §7.4 item 3 N-guardrail one-sided exact binomial bound
 //   - powerPlanningTable     §7.3 executable offline power-planning convention
 //   - pairArmOrder           §5.2 frozen-seed SHA-256 tuple execution ordering
@@ -136,6 +139,156 @@ export function pairedBinaryDecision({ pairs, alpha }) {
         : threshold === null ? 'THRESHOLD_UNREACHABLE'
           : 'NEITHER_DIRECTION_REACHED_THRESHOLD')
       : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// T02 — A/A panels and position exchanges (SPEC §155, §10 row T02)
+// ---------------------------------------------------------------------------
+
+/** Comparison kinds: the main paired comparison vs the A/A fluctuation panel. */
+export const COMPARISON_KINDS = ['MAIN', 'AA'];
+
+/**
+ * Partition pairs into the MAIN denominator and the A/A fluctuation ledger
+ * (SPEC §155: "各组开独立 A/A 对照……分开列同臂两次结果不一致率").
+ *
+ * Gate T02 enforces: an A/A group is an INDEPENDENT sample of two identical
+ * policy branches — it measures fluctuation, never effect — so it must not
+ * enter the main paired denominator. Independent repetition therefore cannot
+ * add n: callers feed the MAIN partition (and only it) to
+ * pairedBinaryDecision, and this function makes the routing explicit and
+ * auditable instead of silently mixing the two.
+ *
+ * groupIds must be unique across BOTH partitions (a groupId is one group's
+ * identity; the same id in both partitions is contamination, not repetition).
+ * A pair without an explicit comparisonKind is MAIN (back-compat with
+ * pairedBinaryDecision callers); comparisonKind:'AA' routes to the ledger.
+ */
+export function splitMainAndAaPairs({ pairs }) {
+  if (!Array.isArray(pairs)) throw new TypeError('splitMainAndAaPairs: pairs must be an array');
+  const seen = new Set();
+  const main = [];
+  const aa = [];
+  for (const pair of pairs) {
+    if (!pair || typeof pair !== 'object' || typeof pair.groupId !== 'string' || pair.groupId === '') {
+      throw new TypeError('splitMainAndAaPairs: every pair needs a non-empty string groupId');
+    }
+    if (seen.has(pair.groupId)) {
+      throw new TypeError(`splitMainAndAaPairs: duplicate groupId ${pair.groupId} across MAIN/AA partitions`);
+    }
+    seen.add(pair.groupId);
+    const kind = pair.comparisonKind ?? 'MAIN';
+    if (!COMPARISON_KINDS.includes(kind)) {
+      throw new TypeError(`splitMainAndAaPairs: illegal comparisonKind ${JSON.stringify(kind)}`);
+    }
+    for (const side of [pair.candidate, pair.reference]) {
+      if (!STABLE_OUTCOMES.includes(side)) {
+        throw new TypeError(`splitMainAndAaPairs: illegal stable outcome ${JSON.stringify(side)}`);
+      }
+    }
+    (kind === 'AA' ? aa : main).push(pair);
+  }
+  return {
+    main,
+    aa,
+    counts: { total: pairs.length, main: main.length, aa: aa.length },
+    rule: 'AA groups measure fluctuation only; the main denominator receives MAIN groups exclusively',
+  };
+}
+
+/**
+ * A/A fluctuation ledger (SPEC §155: "分开列同臂两次结果不一致率").
+ *
+ * Reports the same-policy disagreement rate over INDEPENDENT same-policy
+ * samples, with unknowns kept visible. The ledger is descriptive: it never
+ * produces an effect direction and its groups are not part of the main n.
+ */
+export function aaFluctuationLedger({ aaPairs }) {
+  if (!Array.isArray(aaPairs)) throw new TypeError('aaFluctuationLedger: aaPairs must be an array');
+  let determined = 0;
+  let disagree = 0;
+  let unknownGroups = 0;
+  for (const pair of aaPairs) {
+    if (!pair || typeof pair !== 'object' || typeof pair.groupId !== 'string' || pair.groupId === '') {
+      throw new TypeError('aaFluctuationLedger: every pair needs a non-empty string groupId');
+    }
+    for (const side of [pair.candidate, pair.reference]) {
+      if (!STABLE_OUTCOMES.includes(side)) {
+        throw new TypeError(`aaFluctuationLedger: illegal stable outcome ${JSON.stringify(side)}`);
+      }
+    }
+    if (pair.candidate === 'UNKNOWN' || pair.reference === 'UNKNOWN') unknownGroups += 1;
+    else {
+      determined += 1;
+      if (pair.candidate !== pair.reference) disagree += 1;
+    }
+  }
+  return {
+    engine: STUDY_STATISTICS_VERSION,
+    ledgerKind: 'AA_FLUCTUATION',
+    counts: { groups: aaPairs.length, determined, disagree, unknownGroups },
+    sameArmDisagreementRate: determined > 0 ? disagree / determined : null,
+    excludedFromMainN: true,
+    rule: 'same-policy independent samples: inconsistency is reported, never counted as an effect',
+  };
+}
+
+/**
+ * Position-exchange diagnostic (SPEC §155: "另用相同产物对调位置检验裁判";
+ * T02: "同产物无系统位置优势").
+ *
+ * `swaps` rows describe a same-artifact position exchange: the identical
+ * comparison presented in both display orders, with the verdict each
+ * presentation produced. `favorA`/`favorB` count presentations whose verdict
+ * favored display position A / B; ties and unknowns stay in the panel but out
+ * of the sign-test denominator (they cannot express a position preference).
+ *
+ * The test is the exact two-sided sign test at `alpha` via the shared
+ * twoSidedThreshold authority: position advantage is claimed only when one
+ * side's count alone reaches the rejection threshold. A net-zero panel
+ * (favorA === favorB) is additionally reported as NET_ZERO_NO_LEARNING_CLAIM
+ * — equal counts are the absence of evidence for a position effect, never a
+ * demonstrated symmetry, and never a learning claim.
+ */
+export function positionSwapAdvantage({ swaps, alpha }) {
+  if (!Array.isArray(swaps)) throw new TypeError('positionSwapAdvantage: swaps must be an array');
+  if (!(typeof alpha === 'number' && Number.isFinite(alpha) && alpha > 0 && alpha < 1)) {
+    throw new TypeError('positionSwapAdvantage: alpha must be a finite number in (0,1) and is never defaulted');
+  }
+  const seen = new Set();
+  let favorA = 0;
+  let favorB = 0;
+  let ties = 0;
+  let unknowns = 0;
+  for (const swap of swaps) {
+    if (!swap || typeof swap !== 'object' || typeof swap.groupId !== 'string' || swap.groupId === '') {
+      throw new TypeError('positionSwapAdvantage: every swap needs a non-empty string groupId');
+    }
+    if (seen.has(swap.groupId)) throw new TypeError(`positionSwapAdvantage: duplicate groupId ${swap.groupId}`);
+    seen.add(swap.groupId);
+    const side = swap.positionVerdict;
+    if (side === 'POSITION_A') favorA += 1;
+    else if (side === 'POSITION_B') favorB += 1;
+    else if (side === 'TIE') ties += 1;
+    else if (side === 'UNKNOWN') unknowns += 1;
+    else throw new TypeError(`positionSwapAdvantage: illegal positionVerdict ${JSON.stringify(side)} (expected POSITION_A|POSITION_B|TIE|UNKNOWN)`);
+  }
+  const nTest = favorA + favorB;
+  const threshold = nTest > 0 ? twoSidedThreshold(nTest, alpha) : null;
+  const advantageA = threshold !== null && favorA >= threshold;
+  const advantageB = threshold !== null && favorB >= threshold;
+  const netZero = favorA === favorB;
+  return {
+    engine: STUDY_STATISTICS_VERSION,
+    alpha,
+    counts: { panels: swaps.length, favorA, favorB, ties, unknowns, nTest, tiesAndUnknownsOutOfTestDenominator: ties + unknowns },
+    threshold,
+    positionAdvantage: advantageA && advantageB ? 'BOTH_SIDES_UNSEPARABLE' : advantageA ? 'POSITION_A' : advantageB ? 'POSITION_B' : 'NONE',
+    noSystematicPositionAdvantage: !advantageA && !advantageB,
+    netFlip: favorA - favorB,
+    ...(netZero ? { claimGuard: 'NET_ZERO_NO_LEARNING_CLAIM' } : {}),
+    note: 'same-artifact position exchange; sign counts over judged presentations, ties/unknowns excluded from the test denominator but reported',
   };
 }
 

@@ -1228,6 +1228,25 @@ describe("calibration evidence re-derivation (P1-2)", () => {
     expect(result.blockedReasons).toContain("EVIDENCE_ARTIFACT_INVALID");
   });
 
+  it("a FAILED calibration invocation served by a different model is also invalid (DV6: the freeze covers failed calls)", () => {
+    const input = grantedInput();
+    const ev = resolvedFor(input) as Record<string, any>;
+    // A technically failed call was still a REAL model invocation under the
+    // D2-frozen judge model — a different model serving it invalidates the
+    // single-seat calibration claim (T11: different models must not be
+    // mixed into one calibration report).
+    const invocation = ev.judgeCalibration.document.invocations[5];
+    invocation.status = "FAILED";
+    invocation.model = {
+      provider: "other-provider",
+      modelId: "other-model",
+      version: "9.9.9",
+    };
+    const result = qualifyT6(input, ev as never);
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain("EVIDENCE_ARTIFACT_INVALID");
+  });
+
   it("a declared PASSED precision target contradicted by the raw metrics is rejected", () => {
     const input = grantedInput();
     const ev = resolvedFor(input) as Record<string, any>;
