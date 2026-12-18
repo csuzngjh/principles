@@ -235,6 +235,13 @@ export interface SessionSelectionCacheEntry {
   readonly corpusFingerprint: string;
   /** Token set of the anchor prompt that produced these scores (never raw text). */
   readonly anchorTokens: ReadonlySet<string>;
+  /**
+   * Identity of the instruction these scores were produced against: the hash of the bounded
+   * scoring instruction. Scores merge only across waves with the SAME anchor identity — an
+   * unordered token set is not an identity ("move billing data to archive" and
+   * "move archive data to billing" share one).
+   */
+  readonly anchorInstructionDigest: string;
   /** Activation ids this wave attempted; a missing score for one of them is a failure, not a gap. */
   readonly attemptedIds: ReadonlySet<string>;
   readonly anchorTurnId: string;
@@ -811,6 +818,11 @@ export class SessionPrincipleSelectionCoordinator {
   }): { readonly scheduled: boolean; readonly reason: string } {
     const key = SessionPrincipleSelectionCoordinator.makeSessionKey(input.workspaceDir, input.sessionId);
     const corpusFingerprint = computePrincipleCorpusFingerprint(input.candidates);
+    // Record the session's substantive task BEFORE any early return: a turn with nothing
+    // scoreable (all Always-On, or nothing that fits) still tells the session what the user
+    // is doing, and a later continuation must not score against an older task.
+    const scoringInstruction = this.resolveScoringInstruction(key, input.currentInstruction);
+    const anchorTokens = tokenizeForTopicOverlap(scoringInstruction);
     // Nothing a score could change → no wave: never a request, never an empty "ok" cache entry,
     // and never a reason to cancel a wave that IS scoring something for this session.
     const scoringCandidates = input.scoringCandidates ?? input.candidates;
@@ -833,13 +845,6 @@ export class SessionPrincipleSelectionCoordinator {
       minTopicShiftPromptChars: this.minTopicShiftPromptChars,
       topicShiftOverlapThreshold: this.topicShiftOverlapThreshold,
     });
-
-    // Record the session's substantive task even when this turn starts no wave (cache hit,
-    // nothing to score, held-back failure): the remembered task must track the user's latest
-    // real instruction, not the last wave that happened to run. A short continuation reads it
-    // and does not overwrite it.
-    const scoringInstruction = this.resolveScoringInstruction(key, input.currentInstruction);
-    const anchorTokens = tokenizeForTopicOverlap(scoringInstruction);
 
     // Scores are reused only while they COVER what this turn could select. A directive that
     // became placeable after the cache was written has no score and would stay withheld until
@@ -894,9 +899,16 @@ export class SessionPrincipleSelectionCoordinator {
         return { scheduled: false, reason: 'inflight_coalesced' };
       }
       // Unregister BEFORE notifying: a transport that re-schedules from its abort listener must
-      // register its own wave instead of being deleted by the outer cancel.
+      // register its own wave instead of being deleted by the outer cancel. If the abort
+      // listener registered a wave during the abort, cancel THAT wave instead of overwriting
+      // its registration with the replacement.
       this.inflight.delete(key);
       currentInflight.controller.abort();
+      const registeredDuringAbort = this.inflight.get(key);
+      if (registeredDuringAbort !== undefined) {
+        this.inflight.delete(key);
+        registeredDuringAbort.controller.abort();
+      }
     }
 
     const controller = new AbortController();
@@ -924,7 +936,10 @@ export class SessionPrincipleSelectionCoordinator {
       .then((outcome) => {
         const finishedAt = this.now();
         const active = this.inflight.get(key);
-        if (active?.controller === controller) {
+        // Ownership is read BEFORE the registration is removed: a wave whose slot was replaced
+        // while it ran (a transport re-scheduling from its own abort listener) must not commit.
+        const ownsRegistration = active !== undefined && active.controller === controller;
+        if (ownsRegistration) {
           this.inflight.delete(key);
         }
         if (controller.signal.aborted) {
@@ -947,24 +962,46 @@ export class SessionPrincipleSelectionCoordinator {
           });
           return;
         }
+        // A wave whose registration was replaced while it ran (a transport re-scheduling from
+        // its own abort listener) must not commit: the registration, not the promise, is what
+        // says this wave is still the session's wave.
+        if (!ownsRegistration) {
+          this.emitDiagnostic({
+            sessionKey: key,
+            refreshReason: reason,
+            outcomeStatus: 'discarded_corpus_drift',
+            outcomeReason: 'aborted_by_newer_refresh',
+            batchesTotal: outcome.batchesTotal,
+            batchesSucceeded: outcome.batchesSucceeded,
+            batchesFailed: outcome.batchesFailed,
+            scoredCount: outcome.scores.size,
+            failureCodes: outcome.failureCodes,
+            durationMs: Math.max(0, finishedAt - startedAt),
+          });
+          return;
+        }
         if (outcome.status === 'ok' || outcome.status === 'partial') {
           // A usable result ends any backoff for this session (a later corpus flip back must
           // not be held by a failure that no longer describes reality).
           this.failures.delete(key);
-          // Same anchor (same corpus, same instruction tokens) → keep the scores already held
-          // for directives this wave did not re-score; a new anchor replaces everything, because
-          // scores belong to the anchor that produced them.
+          // Same anchor identity (same corpus, same scoring instruction) → keep the scores AND
+          // the attempt records already held for directives this wave did not re-score; a new
+          // anchor replaces everything, because scores belong to the anchor that produced them.
+          const instructionDigest = hash(scoringInstruction);
           const previous = this.cache.get(key);
           const sameAnchor = previous !== undefined
             && previous.corpusFingerprint === corpusFingerprint
-            && previous.anchorTokens.size === anchorTokens.size
-            && [...previous.anchorTokens].every((token) => anchorTokens.has(token));
+            && previous.anchorInstructionDigest === instructionDigest;
           const scores = sameAnchor ? new Map([...previous.scores, ...outcome.scores]) : outcome.scores;
+          const attemptedIds = sameAnchor
+            ? new Set([...previous.attemptedIds, ...snapshot.map((p) => p.activationId)])
+            : new Set(snapshot.map((p) => p.activationId));
           this.putCacheEntry({
             sessionKey: key,
             corpusFingerprint,
             anchorTokens,
-            attemptedIds: new Set(snapshot.map((principle) => principle.activationId)),
+            anchorInstructionDigest: instructionDigest,
+            attemptedIds,
             anchorTurnId: input.turnId,
             scores,
             updatedAt: finishedAt,
