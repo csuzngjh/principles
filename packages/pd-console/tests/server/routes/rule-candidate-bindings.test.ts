@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRuntimeStateHandle, createPITaskDiagnosticJson, SqliteDiagnosticianCommitter, hydratePITaskRecord, ScribeRunner, ArtificerRunner, DefaultScribeValidator, TestDoubleRuntimeAdapter, StoreEventEmitter, PrincipleTreeLedgerAdapter, type RuntimeStateHandle, type DiagnosticianOutputV2 } from '@principles/core/runtime';
+import { createRuntimeStateHandle, createPITaskDiagnosticJson, SqliteDiagnosticianCommitter, hydratePITaskRecord, ScribeRunner, ArtificerRunner, DefaultScribeValidator, TestDoubleRuntimeAdapter, StoreEventEmitter, PrincipleTreeLedgerAdapter, reviseRuleBindingOnce, type RuntimeStateHandle, type DiagnosticianOutputV2 } from '@principles/core/runtime';
 import { addPrincipleToLedger, loadLedger } from '@principles/core/principle-tree-ledger';
 import { handleRuleCandidateBindingsRoute } from '../../../src/server/routes/rule-candidate-bindings.js';
 
@@ -62,10 +62,48 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     base = `http://127.0.0.1:${address.port}/api/governance/rule-candidate-bindings/${candidateId}`;
   });
   afterEach(async () => { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await handle.close(); rmSync(workspaceDir, { recursive: true, force: true }); });
-  async function bindBody() {
-    const review = data(await (await fetch(`${base}/review`)).json());
-    if (!Array.isArray(review.eligibleTargets) || !record(review.eligibleTargets[0])) throw new Error('Missing eligible target.');
-    return { action: 'bind', principleId: PID, expectedRevision: review.currentRevision, expectedCandidateDigest: review.candidateDigest, expectedPrincipleDigest: review.eligibleTargets[0].reviewedPrincipleDigest ?? review.eligibleTargets[0].digest, reason: 'This rule implements the selected principle.', requestId: 'binding-request', resumeOnce: true };
+  // The former writer/target discovery is only used to build old client
+  // requests and genuine pre-upgrade history in this disposable fixture.
+  function legacyFixtureLedger() {
+    const { stateManager } = handle;
+    return new PrincipleTreeLedgerAdapter({
+      stateDir: join(workspaceDir, '.state'),
+      reviewSources: { loadCandidateMaterial: async candidateKey => {
+        const candidate = await stateManager.getCandidate(candidateKey);
+        if (!candidate) return null;
+        const [task, run, artifact] = await Promise.all([
+          stateManager.getTask(candidate.taskId), stateManager.getRun(candidate.sourceRunId), stateManager.getArtifact(candidate.artifactId),
+        ]);
+        const parentTask = task?.taskKind === 'diag_router' && task.inputRef ? await stateManager.getTask(task.inputRef) : null;
+        return { candidate, task, run, artifact, parentTask };
+      } },
+    });
+  }
+  async function bindBody(id = candidateId, principleId = PID) {
+    const review = await legacyFixtureLedger().createRuleCandidateBindingReview(id, { search: principleId });
+    if (!review.ok) throw new Error(review.reason);
+    const target = review.eligibleTargets.find(result => result.principle.id === principleId);
+    if (!target) throw new Error('Missing eligible historical fixture target.');
+    return { action: 'bind' as const, principleId, expectedRevision: review.currentRevision,
+      expectedCandidateDigest: review.reviewedCandidateDigest, expectedPrincipleDigest: target.reviewedPrincipleDigest,
+      reason: 'This rule implements the selected principle.', requestId: 'binding-request', resumeOnce: true as const };
+  }
+  async function writeHistoricalLink(id: string, request: Awaited<ReturnType<typeof bindBody>>) {
+    const persisted = await legacyFixtureLedger().mutateRuleCandidateBinding({
+      candidateId: id, request, owner: { actorId: 'server-owner', source: 'authenticated_console' },
+    });
+    if (!persisted.ok) throw new Error(persisted.reason);
+    expect(persisted.status).toBe('bound');
+    return persisted.binding.revision;
+  }
+  async function seedExistingBinding(request: Awaited<ReturnType<typeof bindBody>>) {
+    const expectedBindingRevision = await writeHistoricalLink(candidateId, request);
+    const ledger = new PrincipleTreeLedgerAdapter({ stateDir: join(workspaceDir, '.state') });
+    const revision = await reviseRuleBindingOnce({
+      stateManager: handle.stateManager, ledger: { resolveForCandidate: async id => ledger.resolveCandidatePrincipleIdentity(id, 'rule') },
+      candidateId, expectedBindingRevision,
+    });
+    expect(revision).toMatchObject({ status: 'revision_started', scribeTaskId: 'scribe' });
   }
   async function post(body: unknown) { return fetch(base, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); }
   it('GET queue returns the grouped projection contract: one row per candidate, counts, pain, stage, eligibility (PRI-1048)', async () => {
@@ -75,7 +113,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     expect(beforeBind.summary).toEqual({ painGroups: 1, candidates: 1, bound: 0, unlinked: 1, blocked: 0 });
     expect(beforeBind.truncated).toBe(false);
     const unlinked = beforeBind.items[0];
-    expect(unlinked.binding).toEqual({ status: 'unlinked' });
+    expect(unlinked.binding).toEqual({ status: 'system_waiting' });
     // Contract change (PRI-1207): no trajectory.db is "unreadable", not
     // "unrecorded" — the queue must not claim it successfully looked up the pain.
     expect(unlinked.pain).toMatchObject({ painId: 'pain-original', text: null, source: 'unreadable' });
@@ -83,8 +121,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     expect(unlinked.resume).toBeNull();
     expect(unlinked.diagnosisStatus).toBe('succeeded');
 
-    const result = await post(await bindBody());
-    expect(result.status).toBe(200);
+    await seedExistingBinding(await bindBody());
     const afterBind = data(await (await fetch(collection)).json());
     const bound = afterBind.items[0];
     expect(bound.binding).toMatchObject({ status: 'bound', principle: { principleId: PID, version: 1, revision: 1 } });
@@ -93,15 +130,54 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     expect(bound.resume).toMatchObject({ status: 'refused', reason: 'revision_budget_exhausted', scribeTaskId: 'scribe' });
     expect(afterBind.summary).toEqual({ painGroups: 1, candidates: 1, bound: 1, unlinked: 0, blocked: 0 });
   });
-  it('one bind request durably records authenticated identity and starts exactly one revision; replay cannot replenish budget', async () => {
+  it('reports an unreadable historic ledger rather than pretending its rule has no history', async () => {
+    await seedExistingBinding(await bindBody());
+    const ledgerPath = join(workspaceDir, '.state', 'principle_training_state.json');
+    const unreadableBytes = 'deliberately unreadable synthetic ledger';
+    writeFileSync(ledgerPath, unreadableBytes, 'utf8');
+    const before = await handle.stateManager.getTask('scribe');
+    const queue = data(await (await fetch(base.replace(/\/[^/]*$/, ''))).json());
+    expect(queue.items).toMatchObject([{ candidateId, binding: { status: 'attention', reason: 'ledger_unavailable' } }]);
+    const response = await fetch(base + '/review');
+    expect(response.status).toBe(503);
+    const error = await response.text();
+    expect(error).toContain('ledger_unavailable');
+    expect(error).not.toContain('eligibleTargets');
+    expect(readFileSync(ledgerPath, 'utf8')).toBe(unreadableBytes);
+    expect(await handle.stateManager.getTask('scribe')).toEqual(before);
+  });
+
+  it('refuses a new link over the existing POST without a fact or a prior manual decision', async () => {
+    const oldReview = await fetch(base + '/review');
+    expect(oldReview.status).toBe(409);
+    const oldReviewText = await oldReview.text();
+    expect(oldReviewText).toContain('无需手动关联');
+    expect(oldReviewText).not.toContain('eligibleTargets');
+    const body = await bindBody(); // exact accepted pre-upgrade digests, not a malformed request
+    const before = readFileSync(join(workspaceDir, '.state', 'principle_training_state.json'), 'utf8');
+    const oldTask = await handle.stateManager.getTask('scribe');
+    for (const request of [body, { ...body, requestId: 'a-distinct-old-client-request' }]) {
+      const response = await post(request);
+      expect(response.status).toBe(409);
+      expect(await response.text()).toContain('无需手动关联');
+    }
+    expect(readFileSync(join(workspaceDir, '.state', 'principle_training_state.json'), 'utf8')).toBe(before);
+    expect(await handle.stateManager.getTask('scribe')).toEqual(oldTask);
+    const db = handle.stateManager.connection.getDb();
+    expect(db.prepare('SELECT COUNT(*) FROM approvals').pluck().get()).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) FROM activations').pluck().get()).toBe(0);
+  });
+  it('replays a genuine older Owner decision without changing the recorded task or granting a new revision', async () => {
     const body = await bindBody();
-    const result = await post(body);
-    expect(result.status).toBe(200);
-    expect(data(await result.json())).toMatchObject({ status: 'bound', revision: { status: 'revision_started', scribeTaskId: 'scribe' } });
+    await seedExistingBinding(body);
     const first = await handle.stateManager.getTask('scribe');
     expect(first).toMatchObject({ status: 'pending', attemptCount: 0, maxAttempts: 3 });
     expect(first && hydratePITaskRecord(first)?.revisionCount).toBe(1);
-    expect(data(await (await post(body)).json())).toMatchObject({ status: 'already_bound', revision: { status: 'revision_already_started' } });
+    const replay = await post(body);
+    expect(replay.status).toBe(200);
+    expect(data(await replay.json())).toMatchObject({ status: 'already_bound' });
+    expect(await handle.stateManager.getTask('scribe')).toEqual(first);
+    expect((await post({ ...body, requestId: 'stale-different-request' })).status).toBe(409);
     const stored = loadLedger(join(workspaceDir, '.state'));
     expect(stored.tree.ruleCandidateBindings?.[candidateId]?.revisions).toHaveLength(1);
     expect(stored.tree.ruleCandidateBindings?.[candidateId]?.revisions[0]?.owner.actorId).toBe('server-owner');
@@ -118,12 +194,16 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     expect(await handle.stateManager.getTask('scribe')).toMatchObject({ status: 'succeeded', attemptCount: 1 });
   });
   it('revocation is append-only, does not create another revision, and does not deactivate rules', async () => {
-    await post(await bindBody());
+    await seedExistingBinding(await bindBody());
     const result = await post({ action: 'revoke', expectedRevision: 1, reason: 'Withdraw relation.', requestId: 'revoke-request', resumeOnce: false });
     expect(result.status).toBe(200);
     expect(data(await result.json())).toMatchObject({ status: 'revoked', runtimeDeactivated: false, inFlightOperationsMayComplete: true });
     const task = await handle.stateManager.getTask('scribe');
     expect(task && hydratePITaskRecord(task)?.revisionCount).toBe(1);
+    const revokedReview = data(await (await fetch(base + '/review')).json());
+    expect(revokedReview.currentBinding).toMatchObject({ action: 'revoke' });
+    expect(revokedReview.eligibleTargets).toEqual([]);
+    expect(revokedReview.suggestedTarget).toBeNull();
   });
   it('real Scribe revision stamps a new artifact, preserves the old one, and Artificer reads the new successful run', async () => {
     const common = { artifactKind: 'principle' as const, lineageArtifactIds: [], validationStatus: 'validated' as const, createdAt: NOW, updatedAt: NOW };
@@ -135,7 +215,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     await store.upsertArtifact({ ...common, artifactId: 'pi-art-philosopher-old', sourceTaskId: 'philosopher', contentJson: JSON.stringify({ sourceDreamerArtifactId: 'pi-art-dreamer-old', principleCandidates: [] }) });
     const old = await store.upsertArtifact({ ...common, artifactId: 'old-scribe-artifact', sourceTaskId: 'scribe', contentJson: JSON.stringify({ sourceTrace: { dreamerArtifactId: 'pi-art-dreamer-old' }, principleDraft: { statement: 'OLD UNLINKED TEXT' } }) });
     const body = await bindBody();
-    expect((await post(body)).status).toBe(200);
+    await seedExistingBinding(body);
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir: join(workspaceDir, '.state') });
     const ledgerIdentity = { isAvailable: () => adapter.isAvailable(), hasPrinciple: (id: string) => adapter.hasPrinciple(id), listForCandidate: (id: string) => adapter.listForCandidate(id), resolveForCandidate: async (id: string) => adapter.resolveCandidatePrincipleIdentity(id, (await handle.stateManager.getCandidate(id))?.rawRecommendationKind) };
     const runtimeAdapter = new TestDoubleRuntimeAdapter({ onFetchOutput: () => ({ payload: {
@@ -168,7 +248,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     await store.upsertArtifact({ ...common, artifactId: 'pi-art-dreamer-old', sourceTaskId: 'dreamer', contentJson: '{}' });
     await store.upsertArtifact({ ...common, artifactId: 'pi-art-philosopher-old', sourceTaskId: 'philosopher', contentJson: JSON.stringify({ sourceDreamerArtifactId: 'pi-art-dreamer-old', principleCandidates: [] }) });
     const body = await bindBody();
-    expect((await post(body)).status).toBe(200); // real authenticated bind -> scribe revision epoch 1
+    await seedExistingBinding(body); // genuine history -> scribe revision epoch 1
     const scribeAfterBind = await handle.stateManager.getTask('scribe');
     const scribePi = hydratePITaskRecord(scribeAfterBind!);
     await store.upsertArtifact({ ...common, artifactId: 'pi-art-scribe-run4', sourceTaskId: 'scribe', validationStatus: 'pending' as never, contentJson: JSON.stringify({
@@ -237,7 +317,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     expect(await store.listBySourceTaskId('scribe')).toEqual([]);
   });
 
-  it('Step 2 shadow suggestedTarget: unique hit prefills read-only suggestion without writing bindings; ambiguous/dangling warns without pre-fill', async () => {
+  it('the old route never offers a picker for committed unique, ambiguous, dangling, unexposed or ineligible rule sources', async () => {
     const { createHash } = await import('node:crypto');
     const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
     const OTHER_PID = '22222222-3333-4333-8333-333333333333';
@@ -300,6 +380,15 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     const collectionBase = base.replace(/\/[^/]*$/, '');
     const ledgerPath = join(workspaceDir, '.state', 'principle_training_state.json');
 
+    const expectNoPicker = async (id: string) => {
+      const response = await fetch(collectionBase + '/' + id + '/review');
+      expect(response.status).toBe(409);
+      const body = await response.text();
+      expect(body).toContain('source_rule_system_waiting');
+      expect(body).not.toContain('eligibleTargets');
+      expect(body).not.toContain('suggestedTarget');
+    };
+
     // Scenario A: unique canonical_principle hit -> proposed, authorizesGeneration: false, ZERO ledger writes.
     const uniqueOut: DiagnosticianOutputV2 = {
       schemaVersion: 'diagnostician-output-v2',
@@ -327,20 +416,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     });
     const uniqueRule = uniqueCandidates.find(c => c.rawRecommendationKind === 'rule')!;
     const ledgerBeforeUnique = readFileSync(ledgerPath, 'utf8');
-    const uniqueReview = data(await (await fetch(`${collectionBase}/${uniqueRule.candidateId}/review`)).json());
-    expect(uniqueReview.suggestedTarget).toEqual({
-      mode: 'shadow',
-      source: 'source_declared_relation',
-      authorizesGeneration: false,
-      status: 'proposed',
-      reason: 'canonical_identity_proposed',
-      nextAction: null,
-      principleId: PID,
-      principleText: 'Protect the approved scope.',
-      recommendationRef: 'rule-1',
-      targetCandidateId: null,
-      ambiguityWarning: false,
-    });
+    await expectNoPicker(uniqueRule.candidateId);
     // Strict PD-Console-SPEC v0.6 §6.2: GET /review NEVER writes ruleCandidateBindings or touches ledger.
     expect(readFileSync(ledgerPath, 'utf8')).toBe(ledgerBeforeUnique);
     expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[uniqueRule.candidateId]).toBeUndefined();
@@ -371,17 +447,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
       evidenceRefs: ['trace:2'],
     });
     const danglingRule = danglingCandidates.find(c => c.rawRecommendationKind === 'rule')!;
-    const danglingReview = data(await (await fetch(`${collectionBase}/${danglingRule.candidateId}/review`)).json());
-    expect(danglingReview.suggestedTarget).toMatchObject({
-      mode: 'shadow',
-      source: 'source_declared_relation',
-      authorizesGeneration: false,
-      status: 'unresolved',
-      reason: 'target_missing',
-      principleId: null,
-      principleText: null,
-      ambiguityWarning: true,
-    });
+    await expectNoPicker(danglingRule.candidateId);
     expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[danglingRule.candidateId]).toBeUndefined();
 
     // Scenario C: ambiguous recommendation_ref (2 ledger principles derived from the same principle candidate) -> unresolved + ambiguityWarning, no prefill.
@@ -420,45 +486,32 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     addPrincipleToLedger(join(workspaceDir, '.state'), { id: DUP_PID_1, version: 1, text: 'Ambiguous principle A.', triggerPattern: 'exec', action: 'check', status: 'candidate', priority: 'P1', scope: 'general', evaluability: 'deterministic', valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [ambigPrinciple.candidateId], ruleIds: [], conflictsWithPrincipleIds: [], createdAt: NOW, updatedAt: NOW });
     addPrincipleToLedger(join(workspaceDir, '.state'), { id: DUP_PID_2, version: 1, text: 'Ambiguous principle B.', triggerPattern: 'exec', action: 'check', status: 'candidate', priority: 'P1', scope: 'general', evaluability: 'deterministic', valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [ambigPrinciple.candidateId], ruleIds: [], conflictsWithPrincipleIds: [], createdAt: NOW, updatedAt: NOW });
     const ambigLedgerBefore = readFileSync(ledgerPath, 'utf8');
-    const ambigReview = data(await (await fetch(`${collectionBase}/${ambigRule.candidateId}/review`)).json());
-    expect(ambigReview.suggestedTarget).toMatchObject({
-      mode: 'shadow',
-      source: 'source_declared_relation',
-      authorizesGeneration: false,
-      status: 'unresolved',
-      reason: 'ambiguous',
-      principleId: null,
-      principleText: null,
-      ambiguityWarning: true,
-    });
+    await expectNoPicker(ambigRule.candidateId);
     expect(readFileSync(ledgerPath, 'utf8')).toBe(ambigLedgerBefore);
     expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[ambigRule.candidateId]).toBeUndefined();
 
-    // Scenario D: Owner may explicitly override the suggested target with another eligible principle.
+    // Scenario D: a read-only suggestion never enables a first manual link, even to a different eligible principle.
     const basePrincipleCandidate = (await handle.stateManager.getCandidatesByTaskId('diagnosis')).find(c => c.rawRecommendationKind === 'principle')!;
     addPrincipleToLedger(join(workspaceDir, '.state'), { id: OTHER_PID, version: 1, text: 'Owner preferred alternative principle.', triggerPattern: 'write', action: 'confirm', status: 'active', priority: 'P1', scope: 'general', evaluability: 'deterministic', valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [basePrincipleCandidate.candidateId], ruleIds: [], conflictsWithPrincipleIds: [], createdAt: NOW, updatedAt: NOW });
-    const refreshedReview = data(await (await fetch(`${collectionBase}/${uniqueRule.candidateId}/review`)).json());
-    const otherTarget = (refreshedReview.eligibleTargets as { principleId: string; digest: string }[]).find(t => t.principleId === OTHER_PID)!;
-    const overrideRes = await fetch(`${collectionBase}/${uniqueRule.candidateId}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        action: 'bind',
-        principleId: OTHER_PID,
-        expectedRevision: refreshedReview.currentRevision,
-        expectedCandidateDigest: refreshedReview.candidateDigest,
-        expectedPrincipleDigest: otherTarget.digest,
-        reason: 'Owner overrides shadow suggestion with preferred principle.',
-        requestId: 'owner-override-req-1',
-        resumeOnce: true,
-      }),
+    const proposedLink = {
+      ...await bindBody(uniqueRule.candidateId, OTHER_PID),
+      reason: 'An older client tries to choose an alternate target.',
+      requestId: 'owner-override-req-1',
+    };
+    const endpoint = collectionBase + '/' + uniqueRule.candidateId;
+    const overrideRes = await fetch(endpoint, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(proposedLink),
     });
-    expect(overrideRes.status).toBe(200);
-    expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[uniqueRule.candidateId]?.revisions[0]?.principleId).toBe(OTHER_PID);
+    expect(overrideRes.status).toBe(409);
+    expect(loadLedger(join(workspaceDir, '.state')).tree.ruleCandidateBindings?.[uniqueRule.candidateId]).toBeUndefined();
 
+    // Actual pre-upgrade history still retains its original selected target.
+    await writeHistoricalLink(uniqueRule.candidateId, proposedLink);
     // Scenario E (P2-3): once bound, GET /review short-circuits suggestedTarget to null.
     const boundReview = data(await (await fetch(`${collectionBase}/${uniqueRule.candidateId}/review`)).json());
     expect(boundReview.suggestedTarget).toBeNull();
+    expect(boundReview.currentBinding).toMatchObject({ action: 'bind', principleId: OTHER_PID });
+    expect(boundReview.eligibleTargets).toEqual([]);
 
     // Scenario F (P0-A): unexposed canonical_principle in trustedContextReceipt MUST NOT pre-fill!
     const unexposedCandidates = await seedShadowScenario({
@@ -467,16 +520,7 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
       evidenceRefs: ['trace:1'],
     });
     const unexposedRule = unexposedCandidates.find(c => c.rawRecommendationKind === 'rule')!;
-    const unexposedReview = data(await (await fetch(`${collectionBase}/${unexposedRule.candidateId}/review`)).json());
-    expect(unexposedReview.suggestedTarget).toMatchObject({
-      mode: 'shadow',
-      source: 'source_declared_relation',
-      authorizesGeneration: false,
-      status: 'unresolved',
-      reason: 'principle_not_in_context',
-      principleId: null,
-      ambiguityWarning: true,
-    });
+    await expectNoPicker(unexposedRule.candidateId);
 
     // Scenario G (P1-5): status-active principle lacking derivedFromPainIds (ineligible binding target) MUST downgrade to unresolved target_ineligible.
     const UNBINDABLE_PID = '77777777-8888-4888-8888-888888888888';
@@ -504,15 +548,6 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
       evidenceRefs: ['trace:1'],
     });
     const unbindableRule = unbindableCandidates.find(c => c.rawRecommendationKind === 'rule')!;
-    const unbindableReview = data(await (await fetch(`${collectionBase}/${unbindableRule.candidateId}/review`)).json());
-    expect(unbindableReview.suggestedTarget).toMatchObject({
-      mode: 'shadow',
-      source: 'source_declared_relation',
-      authorizesGeneration: false,
-      status: 'unresolved',
-      reason: 'target_ineligible',
-      principleId: null,
-      ambiguityWarning: true,
-    });
+    await expectNoPicker(unbindableRule.candidateId);
   });
 });

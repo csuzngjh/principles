@@ -36,7 +36,6 @@
       "expiresAt": "2027-06-18",
       "consumers": [
         "packages/pd-console/src/server/models/ApprovalsConsoleModel.ts",
-        "packages/pd-console/src/server/models/RuleCandidateBindingConsoleModel.ts",
         "packages/pd-cli/src/commands/runtime-activation.ts",
         "packages/host-runtime/src/internalization-consumer-governance.ts",
         "packages/host-runtime/src/workspace-source-rule-evidence.ts"

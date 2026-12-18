@@ -1,4 +1,3 @@
-import { sourceRuleOwnerReview } from '@principles/core/runtime';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import {
@@ -13,7 +12,7 @@ import type { RuntimeStateManager, RuleCandidateBindingRequest, RuleCandidateBin
 import type {
   RuleBindingReviewView, RuleBindingQueueView, RuleBindingQueueItem, RuleBindingPainSourceView,
   RuleBindingGenerationView, RuleBindingResumeView, RuleBindingQueueBindingView, RuleBindingBoundPrincipleView,
-  RuleBindingSourceCorrectionView, RuleBindingSuggestedTargetView,
+  RuleBindingSourceCorrectionView,
 } from '../../shared/rule-candidate-binding-contract.js';
 import { ActivationsConsoleModel } from './ActivationsConsoleModel.js';
 
@@ -42,14 +41,7 @@ export const SHADOW_AMBIGUITY_OR_DANGLING_REASONS: ReadonlySet<string> = new Set
   'run_output_invalid',
 ]);
 
-function parseJsonSafe(raw: string): unknown {
-  if (raw.trim() === '') return undefined;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
-}
+
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -172,6 +164,7 @@ export class RuleCandidateBindingConsoleModel {
     return new PrincipleTreeLedgerAdapter({
       stateDir: path.join(this.workspaceDir, '.state'),
       reviewSources: {
+        writeMode: 'history_only',
         loadCandidateMaterial: async candidateId => {
           const candidate = await stateManager.getCandidate(candidateId);
           if (!candidate) return null;
@@ -235,7 +228,11 @@ export class RuleCandidateBindingConsoleModel {
    * bindingRevision rides along so the source-correction preview can anchor
    * its eligibility to the CURRENT binding (PRI-1048 R6 #4). */
   private queueBinding(stateManager: RuntimeStateManager, ledgerState: ReturnType<typeof readLedgerFileState>, candidateId: string): { view: RuleBindingQueueBindingView; bindingRevision: number | null } {
-    const identity = this.ledger(stateManager).resolveCandidatePrincipleIdentity(candidateId, 'rule');
+    if (ledgerState.availability.status === 'unreadable') {
+      return { view: { status: 'attention', reason: ledgerState.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable' },
+        bindingRevision: null };
+    }
+    const identity = this.ledger(stateManager).resolveCandidatePrincipleIdentity(candidateId, 'rule', ledgerState);
     if (identity.status === 'resolved') {
       const view = boundPrincipleView(ledgerState, { candidateId, principleId: identity.principleId, revision: identity.bindingRevision ?? 0 });
       if (view) return { view: { status: 'bound', principle: view }, bindingRevision: identity.bindingRevision ?? null };
@@ -243,12 +240,13 @@ export class RuleCandidateBindingConsoleModel {
       // gone — surface as attention, never silently unlinked.
       return { view: { status: 'attention', reason: 'bound_principle_unreadable' }, bindingRevision: identity.bindingRevision ?? null };
     }
-    if (identity.reason === 'missing') return {
-      view: { status: sourceRuleOwnerReview.isSystemReview(stateManager.connection, candidateId) ? 'system_waiting' : 'unlinked' },
-      bindingRevision: null,
-    };
     if (identity.reason === 'binding_revoked') return { view: { status: 'binding_revoked' }, bindingRevision: null };
-    return { view: { status: 'attention', reason: identity.reason }, bindingRevision: null };
+    const histories = ledgerState.ledger.tree.ruleCandidateBindings ?? {};
+    // system_waiting already exists in the preceding Console's wire contract.
+    // No history means no manual work, even when durable proof is still absent.
+    return Object.hasOwn(histories, candidateId)
+      ? { view: { status: 'attention', reason: identity.reason }, bindingRevision: null }
+      : { view: { status: 'system_waiting' }, bindingRevision: null };
   }
 
   /** PRI-1048 R6 #4: read-only eligibility preview for source-correct-once.
@@ -316,7 +314,8 @@ export class RuleCandidateBindingConsoleModel {
       for (const entry of entries) {
         const diagnosisTask = chainContext.byId.get(entry.diagnosisTaskId) ?? null;
         const { view: binding, bindingRevision } = this.queueBinding(stateManager, ledgerState, entry.candidateId);
-        const generation = binding.status === 'unlinked' ? null : deriveGeneration(entry.candidateId, chainContext);
+        const generation = binding.status === 'unlinked' || binding.status === 'system_waiting'
+          ? null : deriveGeneration(entry.candidateId, chainContext);
         const resume = binding.status === 'bound' ? await deriveResume(stateManager, entry.candidateId) : null;
         // PRI-1048 R6 #4: the source-correction entry applies to the bound+blocked
         // shape only (the binding revision budget is typically already spent there).
@@ -344,7 +343,7 @@ export class RuleCandidateBindingConsoleModel {
           painGroups: new Set(items.map(item => item.pain.painId === '' ? `candidate:${item.candidateId}` : item.pain.painId)).size,
           candidates: items.length,
           bound: items.filter(item => item.binding.status === 'bound').length,
-          unlinked: items.filter(item => item.binding.status === 'unlinked').length,
+          unlinked: items.filter(item => item.binding.status === 'unlinked' || item.binding.status === 'system_waiting').length,
           blocked: items.filter(item => item.generation?.stage === 'blocked').length,
         },
         truncated,
@@ -357,10 +356,17 @@ export class RuleCandidateBindingConsoleModel {
     try {
       const {stateManager} = handle;
       const ledger = this.ledger(stateManager);
-      const identity = ledger.resolveCandidatePrincipleIdentity(candidateId, 'rule');
-      if (identity.status === 'unresolved' && identity.reason === 'missing'
-        && sourceRuleOwnerReview.isSystemReview(stateManager.connection, candidateId)) {
-        return { ok: false, reason: 'source_rule_system_waiting', nextAction: '系统会继续核对规则，你不用选择原则。' };
+      const ledgerState = readLedgerFileState(path.join(this.workspaceDir, '.state'));
+      if (ledgerState.availability.status === 'unreadable') {
+        return { ok: false, reason: ledgerState.availability.corrupt ? 'ledger_corrupt' : 'ledger_unavailable',
+          nextAction: '原则记录暂不可读，无法判断已有历史。无需手动关联。' };
+      }
+      const histories = ledgerState.ledger.tree.ruleCandidateBindings ?? {};
+      if (!Object.hasOwn(histories, candidateId)) {
+        const candidate = await stateManager.getCandidate(candidateId);
+        if (candidate?.rawRecommendationKind === 'rule') {
+          return { ok: false, reason: 'source_rule_system_waiting', nextAction: '规则暂未形成可审内容，无需手动关联。' };
+        }
       }
       const result = await ledger.createRuleCandidateBindingReview(candidateId, { search, limit: 20 });
       if (!result.ok) return result;
@@ -373,114 +379,11 @@ export class RuleCandidateBindingConsoleModel {
         source: painLookup.degraded === 'trajectory_unreadable' && painId !== '' ? 'unreadable' : 'unknown',
         createdAt: null,
       };
-      const ledgerState = readLedgerFileState(path.join(this.workspaceDir, '.state'));
       const {currentBinding} = result;
       const isBound = currentBinding?.action === 'bind';
       const boundPrinciple = isBound && currentBinding
         ? boundPrincipleView(ledgerState, { candidateId, principleId: currentBinding.principleId, revision: currentBinding.revision })
         : null;
-      let eligibleTargets = result.eligibleTargets.map(({ principle, reviewedPrincipleDigest }) => ({
-        principleId: principle.id, text: principle.text, status: principle.status, version: principle.version, digest: reviewedPrincipleDigest,
-      }));
-      // P2-3: already-bound reviews (including pruned historical material for
-      // revocation reachability) do not need shadow suggestions — short-circuit
-      // to null without extra SQLite/ledger reads.
-      let suggestedTarget: RuleBindingSuggestedTargetView | null = null;
-      if (!isBound) {
-        const candidateTaskId = stringField(material.candidate, 'taskId');
-        const candidateArtifactId = stringField(material.candidate, 'artifactId');
-        const candidateRunId = stringField(material.candidate, 'sourceRunId');
-        const rawSiblings = candidateTaskId
-          ? (await stateManager.getCandidatesByTaskId(candidateTaskId)).filter(c => c.artifactId === candidateArtifactId)
-          : [];
-        // NIT: dedupe join rows by canonical candidateId while keeping distinct
-        // candidateIds intact so duplicate-candidate corruption still fails loud.
-        const siblingMap = new Map(rawSiblings.map(c => [c.candidateId, c]));
-        const siblingCandidates = [...siblingMap.values()];
-        const shadow = ledger.resolveRuleCandidateShadowAssociation({
-          candidateId,
-          artifactId: candidateArtifactId,
-          taskId: candidateTaskId,
-          runId: candidateRunId,
-          envelope: parseJsonSafe(stringField(material.artifact, 'contentJson')),
-          runOutput: parseJsonSafe(stringField(material.run, 'outputPayload')),
-          candidates: siblingCandidates.map(c => ({
-            candidateId: c.candidateId,
-            artifactId: c.artifactId,
-            recommendationKind: c.rawRecommendationKind,
-            sourceRecommendationJson: c.sourceRecommendationJson,
-          })),
-        });
-        if (shadow.status === 'proposed') {
-          // P1-1 + P1-3: verify the shadow-proposed principle satisfies the
-          // authoritative `eligibleBindingTarget` rule (e.g. derivedFromPainIds
-          // provenance), and when unfiltered (`search === ''`) ensure a valid
-          // target truncated past the 20-item cap is included in eligibleTargets.
-          let inEligible = eligibleTargets.some(t => t.principleId === shadow.principleId);
-          let bindableTarget = inEligible;
-          if (!inEligible) {
-            const probe = await ledger.createRuleCandidateBindingReview(candidateId, { search: shadow.principleId, limit: 20 });
-            const matched = probe.ok
-              ? probe.eligibleTargets.find(({ principle }) => principle.id === shadow.principleId)
-              : undefined;
-            if (matched) {
-              bindableTarget = true;
-              if (search.trim() === '') {
-                const targetView = {
-                  principleId: matched.principle.id,
-                  text: matched.principle.text,
-                  status: matched.principle.status,
-                  version: matched.principle.version,
-                  digest: matched.reviewedPrincipleDigest,
-                };
-                eligibleTargets = [targetView, ...eligibleTargets.slice(0, 19)];
-                inEligible = true;
-              }
-            }
-          }
-          suggestedTarget = bindableTarget
-            ? {
-              mode: 'shadow',
-              source: 'source_declared_relation',
-              authorizesGeneration: false,
-              status: 'proposed',
-              reason: shadow.reason,
-              nextAction: null,
-              principleId: shadow.principleId,
-              principleText: shadow.principleText,
-              recommendationRef: shadow.recommendationRef,
-              targetCandidateId: shadow.targetCandidateId ?? null,
-              ambiguityWarning: false,
-            }
-            : {
-              mode: 'shadow',
-              source: 'source_declared_relation',
-              authorizesGeneration: false,
-              status: 'unresolved',
-              reason: 'target_ineligible',
-              nextAction: 'The declared principle does not satisfy binding target eligibility; select an eligible target manually.',
-              principleId: null,
-              principleText: null,
-              recommendationRef: shadow.recommendationRef,
-              targetCandidateId: null,
-              ambiguityWarning: true,
-            };
-        } else {
-          suggestedTarget = {
-            mode: 'shadow',
-            source: 'source_declared_relation',
-            authorizesGeneration: false,
-            status: 'unresolved',
-            reason: shadow.reason,
-            nextAction: shadow.nextAction,
-            principleId: null,
-            principleText: null,
-            recommendationRef: shadow.recommendationRef ?? null,
-            targetCandidateId: null,
-            ambiguityWarning: SHADOW_AMBIGUITY_OR_DANGLING_REASONS.has(shadow.reason),
-          };
-        }
-      }
       const chainContext = buildChainContext(await stateManager.listTasks());
       const generation = isBound ? deriveGeneration(candidateId, chainContext) : null;
       const resume = isBound ? await deriveResume(stateManager, candidateId) : null;
@@ -495,12 +398,12 @@ export class RuleCandidateBindingConsoleModel {
         currentRevision: result.currentRevision,
         currentBinding,
         boundPrinciple,
-        eligibleTargets,
-        suggestedTarget,
+        eligibleTargets: [],
+        suggestedTarget: null,
         generation,
         resume,
         sourceCorrection,
-        resumeNotice: '关联后自动启动一次现有配置的正文修订与代码生成、验证；沿用现有调用预算和超时。失败会保留关联与旧工件，不会自动循环，也不会批准或启用规则。',
+        resumeNotice: '这是已有归属的历史记录，不会创建新关联，也不会批准或启用规则。',
       } };
     } finally { await handle.close(); }
   }
@@ -515,21 +418,8 @@ export class RuleCandidateBindingConsoleModel {
     const handle = await createRuntimeStateHandle({ workspaceDir: this.workspaceDir });
     try {
       const ledger = this.ledger(handle.stateManager);
-      if (request.action === 'bind' && request.expectedRevision === 0
-        && sourceRuleOwnerReview.isSystemReview(handle.stateManager.connection, candidateId)) {
-        return { ok: false, reason: 'source_rule_system_waiting', nextAction: '系统会继续核对规则，你不用选择原则。' };
-      }
       const result = await ledger.mutateRuleCandidateBinding({ candidateId, request, owner: { actorId, source: 'authenticated_console' } });
-      if (!result.ok) return result;
-      if (request.action === 'bind') {
-        // Replays also resume the same cause: a crash after Ledger commit must not require another consent.
-        try {
-          const revision = await reviseRuleBindingOnce({ stateManager: handle.stateManager, ledger: { resolveForCandidate: async id => ledger.resolveCandidatePrincipleIdentity(id, 'rule') }, candidateId, expectedBindingRevision: result.binding.revision });
-          return { ...result, revision };
-        } catch {
-          return { ...result, revision: { status: 'refused' as const, reason: 'revision_source_unavailable', nextAction: '关联已保存。重试相同请求以恢复同一次修订，或使用恢复入口；不要重新关联。' } };
-        }
-      }
+      if (!result.ok || request.action === 'bind') return result;
       // Revoke is independent of present target eligibility and never generates or deactivates anything.
       let operations: Awaited<ReturnType<ActivationsConsoleModel['getActivations']>>;
       try { operations = await new ActivationsConsoleModel(this.workspaceDir).getActivations(); }

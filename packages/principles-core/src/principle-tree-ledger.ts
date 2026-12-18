@@ -933,6 +933,13 @@ export async function mutateRuleCandidateBinding(
         return same ? success(revision, revision.action === 'bind' ? 'already_bound' : 'already_revoked') : bindingFailure('idempotency_conflict');
       }
       if ((current?.revision ?? 0) !== request.expectedRevision) return bindingFailure('stale_revision');
+      // The stored idempotent Owner decisions above remain replayable. The
+      // current product cannot create a new manual link even before evidence
+      // or a machine fact exists, and the decision is made under this lock.
+      if (request.action === 'bind' && sources.writeMode === 'history_only') {
+        return { ok: false, reason: 'source_rule_system_waiting',
+          nextAction: 'No manual linkage is needed. PD only prepares an approval when evidence supports it.' };
+      }
       let principleId: string;
       let reviewedCandidateDigest: string;
       let reviewedPrincipleDigest: string;

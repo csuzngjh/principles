@@ -748,7 +748,9 @@ export async function handleCandidateInternalize(opts: CandidateInternalizeOptio
               : `ledger_identity_${identity.reason}`;
             const identityNextAction = identity.reason === 'missing'
               ? `pd candidate intake --candidate-id ${opts.candidateId} --workspace "${workspaceDir}"`
-              : identity.nextAction;
+              : rawKind === 'rule' && identity.reason !== 'binding_revoked'
+                ? 'No rule is ready for approval. PD requires verifiable source evidence; no manual linkage is needed.'
+                : identity.nextAction;
             return {
               kind: 'refused',
               headline: `Refusing to internalize candidate ${opts.candidateId}: ${identityReason}`,

@@ -192,7 +192,7 @@ describe('deriveFailureSummary (P1-4 structured Owner diagnosis)', () => {
     expect(summary.nextActionCode).toBe('owner_evidence_required');
   });
 
-  it('marks identity binding as Owner work, never automatic binding', () => {
+  it('keeps an old Scribe association park out of the Owner action queue', () => {
     const summary = deriveFailureSummary(detail({
       taskKind: 'scribe',
       status: 'needs_human_review',
@@ -209,10 +209,11 @@ describe('deriveFailureSummary (P1-4 structured Owner diagnosis)', () => {
       }),
     }));
 
-    expect(summary.problemClass).toBe('owner_identity_binding');
+    expect(summary.problemClass).toBe('rule_review_not_ready');
     expect(summary.autoRetryAllowed).toBe(false);
-    expect(summary.safetyBoundary).toContain('禁止自动绑定');
-    expect(summary.nextActionCode).toBe('owner_binding_required');
+    expect(summary.ownerActionRequired).toBe(false);
+    expect(summary.safetyBoundary).toContain('无需手动关联');
+    expect(summary.nextActionCode).toBe('rule_review_not_ready');
   });
 
   it('a pre-generation identity block says nothing was generated (production scribe rows', () => {
@@ -243,11 +244,28 @@ describe('deriveFailureSummary (P1-4 structured Owner diagnosis)', () => {
       },
     });
 
-    expect(summary.problemClass).toBe('owner_identity_binding');
+    expect(summary.problemClass).toBe('rule_review_not_ready');
     expect(summary.concreteReason).toContain('尚未生成任何产物');
-    expect(summary.concreteReason).toContain('missing');
+    expect(summary.concreteReason).not.toContain('missing');
     expect(summary.concreteReason).not.toBe('');
   });
+
+  it.each(['source_rule_waiting_for_evidence', 'source_rule_dispatch_unconfirmed', 'source_rule_awaiting_independent_quality'])(
+    'does not turn %s into a request to add evidence or retry',
+    reasonCode => {
+      const summary = deriveFailureSummary(detail({
+        taskKind: 'scribe', status: 'needs_human_review',
+        diagnostics: diagnostics({
+          reasonCode, detail: '', missingFields: [], nextAction: null,
+          sourceRunId: null, sourceArtifactId: null, createdAt: null,
+        }),
+      }));
+      expect(summary).toMatchObject({
+        problemClass: 'rule_review_not_ready', nextActionCode: 'rule_review_not_ready',
+        ownerActionRequired: false, autoRetryAllowed: false,
+      });
+    },
+  );
 
   it('keeps a safety failure blocked and non-bypassable', () => {
     const summary = deriveFailureSummary(detail({

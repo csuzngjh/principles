@@ -16,7 +16,6 @@ import { splitReadingTitleBody } from '../../utils/reading-layout.js';
 const COLLAPSED_GROUP_LIMIT = 3;
 
 export type RuleBindingCardState =
-  | 'awaiting_owner'
   | 'system_waiting'
   | 'bound_generating'
   | 'bound_blocked'
@@ -28,7 +27,6 @@ export type RuleBindingCardState =
 
 /** ERR-106: exhaustive display map over the card state union — no default branch. */
 export const RULE_BINDING_CARD_STATE_KEY: Record<RuleBindingCardState, string> = {
-  awaiting_owner: 'pages.focus.ruleBinding.stateAwaitingOwner',
   system_waiting: 'pages.focus.ruleBinding.stateSystemWaiting',
   bound_generating: 'pages.focus.ruleBinding.stateBoundGenerating',
   bound_blocked: 'pages.focus.ruleBinding.stateBoundBlocked',
@@ -40,7 +38,6 @@ export const RULE_BINDING_CARD_STATE_KEY: Record<RuleBindingCardState, string> =
 };
 
 export const RULE_BINDING_CARD_STATE_CLASS: Record<RuleBindingCardState, string> = {
-  awaiting_owner: 'border-gov/40 text-gov',
   system_waiting: 'border-line text-ink-3',
   bound_generating: 'border-green/40 text-green',
   bound_blocked: 'border-amber/45 text-amber',
@@ -53,7 +50,7 @@ export const RULE_BINDING_CARD_STATE_CLASS: Record<RuleBindingCardState, string>
 
 export function deriveRuleBindingCardState(item: RuleBindingQueueItem): RuleBindingCardState {
   switch (item.binding.status) {
-    case 'unlinked': return 'awaiting_owner';
+    case 'unlinked': return 'system_waiting';
     case 'system_waiting': return 'system_waiting';
     case 'binding_revoked': return 'revoked';
     case 'attention': return 'attention';
@@ -151,7 +148,6 @@ export function resolveSelectedTargetAfterSearch(
 
 /** ERR-106: next-step copy and the left bar also use exhaustive maps. */
 const RULE_BINDING_NEXT_STEP_KEY: Record<RuleBindingCardState, string> = {
-  awaiting_owner: 'pages.focus.ruleBinding.nextAwaitingOwner',
   system_waiting: 'pages.focus.ruleBinding.nextSystemWaiting',
   bound_generating: 'pages.focus.ruleBinding.nextBoundGenerating',
   bound_blocked: 'pages.focus.ruleBinding.nextBoundBlocked',
@@ -163,7 +159,6 @@ const RULE_BINDING_NEXT_STEP_KEY: Record<RuleBindingCardState, string> = {
 };
 
 const RULE_BINDING_CARD_STATE_BAR: Record<RuleBindingCardState, string> = {
-  awaiting_owner: 'bg-gov',
   system_waiting: 'bg-line-2',
   bound_generating: 'bg-green',
   bound_blocked: 'bg-amber',
@@ -217,8 +212,6 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
   const [queue, setQueue] = useState<RuleBindingQueueView | null>(null);
   const [review, setReview] = useState<RuleBindingReviewView | null>(null);
   const [openCandidateId, setOpenCandidateId] = useState('');
-  const [search, setSearch] = useState('');
-  const [selectedId, setSelectedId] = useState('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -230,39 +223,34 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
     else setError([result.error, result.nextAction].filter(Boolean).join(' ') || t('pages.focus.ruleBinding.unavailable'));
   }); return () => { active = false; }; }, [t]);
 
-  async function load(candidateId: string, query = '', options: { preserveSelection?: boolean } = {}) {
+  async function load(candidateId: string) {
     setBusy(true); setError('');
-    const result = await fetchRuleBindingReview(candidateId, query);
+    const result = await fetchRuleBindingReview(candidateId);
     if (result.success) {
       setReview(result.data);
       setOpenCandidateId(candidateId);
-      setSelectedId(current => options.preserveSelection
-        ? resolveSelectedTargetAfterSearch(current, result.data)
-        : deriveInitialSelectedTargetId(result.data));
     } else setError([result.error, result.nextAction].filter(Boolean).join(' ') || t('pages.focus.ruleBinding.unavailable'));
     setBusy(false);
   }
-  useEffect(() => { if (candidateId) void load(candidateId); }, [candidateId]);
-  function closeReview() { setOpenCandidateId(''); setReview(null); setSearch(''); setSelectedId(''); setReason(''); }
+  useEffect(() => {
+    const item = queue?.items.find(row => row.candidateId === candidateId);
+    if (item?.binding.status === 'bound' || item?.binding.status === 'binding_revoked') void load(item.candidateId);
+  }, [candidateId, queue]);
+  function closeReview() { setOpenCandidateId(''); setReview(null); setReason(''); }
   async function refreshQueue() {
     const result = await fetchRuleBindingQueue();
     if (result.success) { setQueue(result.data); onChanged?.(); }
   }
-  async function decide(action: 'bind' | 'revoke') {
-    if (!review) return;
-    const target = review.eligibleTargets.find(p => p.principleId === selectedId);
-    if (action === 'bind' && !target) return;
+  async function revokeRecordedBinding() {
+    if (review?.currentBinding?.action !== 'bind') return;
     setBusy(true); setError(''); setMessage('');
-    const requestId = crypto.randomUUID();
-    const common = { expectedRevision: review.currentRevision, reason, requestId };
-    const result = await mutateRuleBinding(review.candidateId, action === 'bind' && target
-      ? { ...common, action: 'bind', resumeOnce: true, principleId: target.principleId, expectedCandidateDigest: review.candidateDigest, expectedPrincipleDigest: target.digest }
-      : { ...common, action: 'revoke', resumeOnce: false });
+    const result = await mutateRuleBinding(review.candidateId, {
+      action: 'revoke', expectedRevision: review.currentRevision, reason, requestId: crypto.randomUUID(), resumeOnce: false,
+    });
     if (result.success) {
-      setMessage(action === 'revoke' ? t('pages.focus.ruleBinding.revoked')
-        : result.data.revisionStatus === 'refused' ? t('pages.focus.ruleBinding.resumeFailed') : t('pages.focus.ruleBinding.bound'));
+      setMessage(t('pages.focus.ruleBinding.revoked'));
       setReason('');
-      await load(review.candidateId, search);
+      await load(review.candidateId);
       await refreshQueue();
     } else setError([result.error, result.nextAction].filter(Boolean).join(' ') || t('pages.focus.ruleBinding.unavailable'));
     setBusy(false);
@@ -281,7 +269,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
       setMessage(result.data.status === 'revision_already_started'
         ? t('pages.focus.ruleBinding.reviseAlreadyStarted')
         : t('pages.focus.ruleBinding.reviseStarted'));
-      await load(review.candidateId, search);
+      await load(review.candidateId);
       await refreshQueue();
     } else setError([result.error, result.nextAction].filter(Boolean).join(' ') || t('pages.focus.ruleBinding.unavailable'));
     setBusy(false);
@@ -307,7 +295,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
       setMessage(result.data.status === 'revision_already_started'
         ? t('pages.focus.ruleBinding.sourceCorrectionAlreadyStarted')
         : t('pages.focus.ruleBinding.sourceCorrectionStarted'));
-      await load(review.candidateId, search);
+      await load(review.candidateId);
       await refreshQueue();
     } else setError([result.error, result.nextAction].filter(Boolean).join(' ') || t('pages.focus.ruleBinding.unavailable'));
     setBusy(false);
@@ -321,7 +309,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
     <h2 className="text-sm font-medium">{t('pages.focus.ruleBinding.title')}</h2>
     <p className="mt-2 text-sm text-ink-3">{t('pages.focus.ruleBinding.separate')}</p>
     {queue && <p className="mt-2 text-body text-ink-3" role="status" data-testid="rule-binding-counts">
-      {t('pages.focus.ruleBinding.countsLine', { candidates: queue.summary.candidates, painGroups: queue.summary.painGroups, bound: queue.summary.bound, unlinked: queue.summary.unlinked, blocked: queue.summary.blocked })}
+      {t('pages.focus.ruleBinding.countsLine', { candidates: queue.summary.candidates, painGroups: queue.summary.painGroups, bound: queue.summary.bound, unlinked: queue.items.filter(item => item.binding.status === 'unlinked' || item.binding.status === 'system_waiting').length, blocked: queue.summary.blocked })}
     </p>}
     {queue?.truncated && <p className="mt-1 text-caption text-amber">{t('pages.focus.ruleBinding.truncatedNote', { count: queue.items.length })}</p>}
     {error && <p role="alert" className="my-2 text-amber">{error}</p>}
@@ -346,6 +334,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
         const cardState = deriveRuleBindingCardState(item);
         const layout = splitReadingTitleBody(item.text);
         const open = openCandidateId === item.candidateId;
+        const hasHistory = item.binding.status === 'bound' || item.binding.status === 'binding_revoked';
         return <article key={item.candidateId} className="relative mt-3 pl-[22px] py-[14px] pr-[18px] bg-panel border border-line rounded-[6px]" data-testid={`rule-binding-card-${item.candidateId}`}>
           <div className={`absolute left-0 top-0 bottom-0 w-[3px] rounded-l-[6px] ${RULE_BINDING_CARD_STATE_BAR[cardState]}`} />
           <div className="flex items-center gap-2 flex-wrap">
@@ -378,7 +367,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
             </details>}
           </div>}
           {cardState === 'attention' && <div className="mt-2 text-caption leading-relaxed text-amber" data-testid={`rule-binding-attention-${item.candidateId}`}>
-            {t('pages.focus.ruleBinding.attentionLine', { reason: item.binding.status === 'attention' ? item.binding.reason : '' })}
+            {t('pages.focus.ruleBinding.attentionLine')}
           </div>}
           <div className="mt-2 text-caption text-ink-3 leading-relaxed" data-testid={`rule-binding-next-${item.candidateId}`}>
             <span className="font-medium">{t('pages.focus.ruleBinding.nextLabel')}</span>{' '}
@@ -386,7 +375,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
               ? t('pages.focus.ruleBinding.nextBoundBlockedNoResume', { reason: codeText(t, 'pages.focus.ruleBinding.resumeReason', item.resume.reason) })
               : t(RULE_BINDING_NEXT_STEP_KEY[cardState])}
           </div>
-          {cardState !== 'system_waiting' && <><details className="mt-2 text-caption text-ink-4">
+          {hasHistory && <><details className="mt-2 text-caption text-ink-4">
             <summary className="cursor-pointer select-none">{t('pages.focus.ruleBinding.techDetails')}</summary>
             <dl className="mt-1 font-mono text-caption break-all">
               <div>candidateId: {item.candidateId}</div>
@@ -397,10 +386,10 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
           </details>
           <button type="button" className="mt-3 inline-flex items-center border border-line bg-surface text-ink rounded-[3px] px-[14px] py-[6px] text-caption hover:border-line-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             disabled={busy} aria-expanded={open}
-            onClick={() => { if (open) closeReview(); else { setSearch(''); setReason(''); void load(item.candidateId); } }}>
+            onClick={() => { if (open) closeReview(); else { setReason(''); void load(item.candidateId); } }}>
             {open ? t('pages.focus.ruleBinding.closeReview') : t('pages.focus.ruleBinding.openReview')}
           </button></>}
-          {cardState !== 'system_waiting' && open && review && review.candidateId === item.candidateId && <div className="mt-4 border-t border-line pt-3">
+          {hasHistory && open && review && review.candidateId === item.candidateId && <div className="mt-4 border-t border-line pt-3">
             <h3 className="font-medium text-body">{t('pages.focus.ruleBinding.candidate')}</h3>
             <p className="mt-1 whitespace-pre-wrap text-sm">{review.candidateText}</p>
             <p className="mt-2 text-sm">{t('pages.focus.ruleBinding.pain')}：{review.sourcePain.text ?? t('pages.focus.ruleBinding.painUnrecorded')}</p>
@@ -424,68 +413,9 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
               </p>}
               {review.generation?.stage === 'in_progress' && <p className="mt-3 text-caption text-ink-3">{t('pages.focus.ruleBinding.nextBoundGenerating')}</p>}
             </>}
-            {!bound && (() => {
-              const suggested = review.suggestedTarget;
-              const suggestedInList = Boolean(
-                suggested?.status === 'proposed' && suggested.principleId
-                && review.eligibleTargets.some(target => target.principleId === suggested.principleId),
-              );
-              const suggestedTitle = suggested?.principleText
-                ? splitReadingTitleBody(suggested.principleText).title
-                : (suggested?.principleId
-                    ? (review.eligibleTargets.find(target => target.principleId === suggested.principleId)?.text ?? suggested.principleId)
-                    : null);
-              return <>
-              {suggested?.status === 'proposed' && <div className="mt-3 rounded border border-gov/40 bg-surface/60 px-3 py-2 text-caption leading-relaxed" data-testid="rule-binding-suggested-target">
-                <div className="font-medium text-ink">
-                  {t('pages.focus.ruleBinding.suggestedTargetTitle')}
-                  {' · '}
-                  <span className="font-mono text-gov">{t('pages.focus.ruleBinding.suggestedStatusProposed')}</span>
-                </div>
-                <p className="mt-1 text-ink-3">{t('pages.focus.ruleBinding.suggestedTargetReadonlyNote')}</p>
-                {suggestedTitle && <p className="mt-1 text-ink-2">{suggestedTitle}</p>}
-                {!suggestedInList && <p className="mt-1 text-amber" data-testid="rule-binding-suggested-not-in-list">
-                  {t('pages.focus.ruleBinding.suggestedTargetNotInList')}
-                </p>}
-              </div>}
-              {suggested?.status === 'unresolved' && <div className={`mt-3 rounded border px-3 py-2 text-caption leading-relaxed ${suggested.ambiguityWarning ? 'border-amber/60 text-amber' : 'border-line text-ink-3'}`} data-testid="rule-binding-suggested-target-warning" role={suggested.ambiguityWarning ? 'alert' : undefined}>
-                <div className="font-medium">
-                  {suggested.ambiguityWarning
-                    ? t('pages.focus.ruleBinding.suggestedTargetAmbiguityTitle')
-                    : t('pages.focus.ruleBinding.suggestedTargetUnresolvedTitle')}
-                  {' · '}
-                  <span className="font-mono">{t('pages.focus.ruleBinding.suggestedStatusUnresolved')}</span>
-                </div>
-                <p className="mt-1">
-                  {t('pages.focus.ruleBinding.suggestedTargetUnresolvedReason', {
-                    reason: codeText(t, 'pages.focus.ruleBinding.suggestionReason', suggested.reason),
-                  })}
-                </p>
-              </div>}
-              <p className="mt-3 text-sm text-ink-3">{t('pages.focus.ruleBinding.chooseTarget')}</p>
-              <form className="mt-3 flex gap-2" onSubmit={event => { event.preventDefault(); void load(review.candidateId, search, { preserveSelection: true }); }}>
-                <input value={search} onChange={event => setSearch(event.target.value)} maxLength={200} aria-label={t('pages.focus.ruleBinding.search')} className="border border-line p-2 text-sm" />
-                <button disabled={busy} type="submit">{t('pages.focus.ruleBinding.search')}</button>
-              </form>
-              {review.eligibleTargets.length === 0 && <p className="mt-2 text-sm">{t('pages.focus.ruleBinding.noTarget')} <Link to="/principles" className="underline">{t('pages.focus.ruleBinding.formation')}</Link></p>}
-              {review.eligibleTargets.map(target => {
-                const isSuggested = suggested?.status === 'proposed' && suggested.principleId === target.principleId;
-                return <label key={target.principleId} className={`my-3 block border p-3 text-sm ${isSuggested ? 'border-gov/60 bg-surface/40' : 'border-line'}`}>
-                  <input type="radio" name={`binding-target-${review.candidateId}`} value={target.principleId} checked={selectedId === target.principleId} onChange={() => setSelectedId(target.principleId)} />
-                  <span className="ml-2">{t(`principles.status${target.status[0]?.toUpperCase()}${target.status.slice(1)}`, { defaultValue: target.status })} · {t('pages.focus.ruleBinding.version')} {target.version}</span>
-                  {isSuggested && <span className="ml-2 inline-flex items-center rounded-[2px] border border-gov/40 px-1.5 py-0.5 font-mono text-eyebrow text-gov" data-testid="rule-binding-suggested-badge">{t('pages.focus.ruleBinding.suggestedTargetBadge')}</span>}
-                  <p className="mt-2 whitespace-pre-wrap">{target.text}</p>
-                </label>;
-              })}
-              <p className="mt-3 text-sm text-ink-3">{review.resumeNotice}</p>
-              <p className="mt-2 text-sm">{t('pages.focus.ruleBinding.declaration')}</p>
-            </>; })()}
-            <label className="mt-3 block text-sm">{t('pages.focus.ruleBinding.reason')}<textarea className="mt-1 block w-full border border-line p-2" maxLength={2000} value={reason} onChange={event => setReason(event.target.value)} /></label>
+            {bound && <label className="mt-3 block text-sm">{t('pages.focus.ruleBinding.reason')}<textarea className="mt-1 block w-full border border-line p-2" maxLength={2000} value={reason} onChange={event => setReason(event.target.value)} /></label>}
             <div className="mt-3 flex gap-2 flex-wrap">
-              {!bound && <button type="button" className="rounded border border-gov px-3 py-2 text-sm disabled:opacity-50" disabled={busy || !reason.trim() || !selectedId} onClick={() => void decide('bind')}>
-                {t('pages.focus.ruleBinding.bind')}
-              </button>}
-              {bound && <button type="button" className="rounded border border-line px-3 py-2 text-sm disabled:opacity-50" disabled={busy || !reason.trim()} onClick={() => void decide('revoke')}>
+              {bound && <button type="button" className="rounded border border-line px-3 py-2 text-sm disabled:opacity-50" disabled={busy || !reason.trim()} onClick={() => void revokeRecordedBinding()}>
                 {t('pages.focus.ruleBinding.revokeSecondary')}
               </button>}
             </div>
