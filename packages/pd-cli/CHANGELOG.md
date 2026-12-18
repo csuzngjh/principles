@@ -1,5 +1,44 @@
 # @principles/pd-cli
 
+## 5.0.6
+
+### Patch Changes
+
+- 11f122a: Fix the Console approval reading entries (Today, the compact reader, the full workbench): a sentence that merely mentions a technical identifier is no longer hidden, the original text is always expandable, and an approval that cannot be adopted says why and where to go next.
+  
+  Add the Owner approval brief behind the `owner_brief_generation` flag (default off, Console settings switch): each pending approval can show a plain-language brief of what happened, what the assistant will do, what adoption means and the risks, with every line resting on the original sentence it cites. The brief is bound to the exact approval revision, is revalidated against current material on every read, is replaced by excerpts when generation fails or the material changes, and is withdrawn when its source is revoked. Adopting or declining records which brief version was shown; a failure to record that is reported, never silent.
+- 899d4b8: Provide the canonical workspace database path to a newly started Companion-managed console so its local feedback draft can stay scoped to the right workspace. This does not submit feedback or change launch output for ordinary clients.
+- 4d14cd3: Resume an interrupted explicitly submitted asynchronous local Pain report only under its original managed workspace ownership. Preserve previous reports and leave unproved pending operations untouched.
+- 6274301: Close the R5 idle-audit evidence gaps across Codex, WorkBuddy and OpenClaw: preserve head and tail tool-output evidence at the source, read structured host failure facts, share one evidence snapshot between priority triage and audit, bind principle visibility to the exact turn and immutable artifact version on every Scribe path, and persist explicit audit failure outcomes instead of no-finding.
+- 8d48082: Recover a rule's verified source principle when its diagnosis was saved before the principle became available, including after a restart. If no exact relationship is supported, PD does not guess or ask the user to link it by hand. Preserve saved human decisions and the existing distinct approvals for observing and enabling a rule.
+- 95c7ebf: Keep verified same-source rule relationships out of the routine manual-link queue. Allow the explicitly reviewed, recorded-write investigation contract to reach the existing Owner review flow only when independently supported by currently authorized, exactly matched observations. Preserve normal Owner approval and the separate activation decision. Unverified previously linked or unsupported rules do not receive automatic authority.
+- 8cd189d: Consolidate argument error handling for Codex, WorkBuddy and OpenClaw workers while preserving their existing messages, output channels and exit codes.
+- Updated dependencies [11f122a]
+- Updated dependencies [67bdbed]
+- Updated dependencies [689ef88]
+- Updated dependencies [f12e3ef]
+- Updated dependencies [4d14cd3]
+- Updated dependencies [6274301]
+- Updated dependencies [aeb1ed8]
+- Updated dependencies [70c0940]
+- Updated dependencies [8d48082]
+- Updated dependencies [c267115]
+- Updated dependencies [95c7ebf]
+- Updated dependencies [c625e7e]
+- Updated dependencies [de3674f]
+- Updated dependencies [15a23db]
+- Updated dependencies [ec12857]
+- Updated dependencies [047b2ff]
+- Updated dependencies [7cc0754]
+- Updated dependencies [8c1c6f8]
+- Updated dependencies [e69de05]
+  - @principles/core@14.1.0
+  - @principles/host-runtime@6.3.0
+  - @principles/codex-adapter@0.17.12
+  - @principles/workbuddy-adapter@0.11.11
+  - principles-disciple@8.2.0
+  - @principles/install-layout@0.12.2
+
 ## 5.0.5
 
 ### Patch Changes

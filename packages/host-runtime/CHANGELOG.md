@@ -1,5 +1,41 @@
 # @principles/host-runtime
 
+## 6.3.0
+
+### Minor Changes
+
+- de3674f: Phase 1 foundation for task-relevant prompt selection: batch SQLite artifact and approval-authority reads (eliminating N+1 queries), surface `principleDraft.applicability` and `title` metadata onto `ActivatedPrinciple`, and add pure two-tier selector `selectPromptDirectivesByTier`.
+- ec12857: Wire opt-in session-level async Decisions principle selection into `buildActivePrinciplePromptContext` / `createProductionHostRuntime` with `tieredSelection` receipts, export `selectPromptDirectivesByTier` from `@principles/core/runtime`, and add OpenClaw `before_prompt_build` `promptContent`/`turnId` forwarding parity.
+- 047b2ff: Add Phase 1+2 foundations for session-level asynchronous task-relevant principle selection: batched SQLite activation/authority reads, `principleDraft.applicability`/`title` metadata surfacing, pure two-tier selector `selectPromptDirectivesByTier`, and bounded `SessionPrincipleSelectionCoordinator` + parallel Decisions batch scorer `scoreCandidatesInBatches`.
+
+### Patch Changes
+
+- 11f122a: Fix the Console approval reading entries (Today, the compact reader, the full workbench): a sentence that merely mentions a technical identifier is no longer hidden, the original text is always expandable, and an approval that cannot be adopted says why and where to go next.
+  
+  Add the Owner approval brief behind the `owner_brief_generation` flag (default off, Console settings switch): each pending approval can show a plain-language brief of what happened, what the assistant will do, what adoption means and the risks, with every line resting on the original sentence it cites. The brief is bound to the exact approval revision, is revalidated against current material on every read, is replaced by excerpts when generation fails or the material changes, and is withdrawn when its source is revoked. Adopting or declining records which brief version was shown; a failure to record that is reported, never silent.
+- 67bdbed: Keep the reported behavior separate from the submission receipt across hosts. Preserve confirmed late receipt observations without reopening completed reports or using unverified evidence.
+- 689ef88: Allow compatible registered Codex installations to resume an interrupted Pain submission using its original receipt, without recording it twice or reusing a revoked authorization. Leave unregistered installations on their existing delivery path.
+- f12e3ef: Keep the original evidence for a pending rule review usable after a session continues with independently verified later activity. Do not proceed when earlier evidence is missing, malformed, out of time, or no longer authorized. Approval and enablement remain separate Owner actions.
+- 6274301: Close the R5 idle-audit evidence gaps across Codex, WorkBuddy and OpenClaw: preserve head and tail tool-output evidence at the source, read structured host failure facts, share one evidence snapshot between priority triage and audit, bind principle visibility to the exact turn and immutable artifact version on every Scribe path, and persist explicit audit failure outcomes instead of no-finding.
+- aeb1ed8: Extend R5 deterministic observable facts with premature-edit ordering and edited-file breadth signals, prioritize those sessions in the daily R5 budget, and add `summarizeIdleTurnAuditEffectiveness` for 7-day audit scorecard reporting.
+- 70c0940: Preserve head and tail summaries in tool previews and R5 idle-turn audit evidence, attach deterministic observable verification facts (`testCommandObserved`, `latestTestOutcome`, `passedCount`, `failedCount`, `hasVerificationClaimMismatch`) to R5 audit payloads, and prioritize idle sessions with observable verification mismatches or tool failures within the daily R5 audit budget.
+- 95c7ebf: Keep verified same-source rule relationships out of the routine manual-link queue. Allow the explicitly reviewed, recorded-write investigation contract to reach the existing Owner review flow only when independently supported by currently authorized, exactly matched observations. Preserve normal Owner approval and the separate activation decision. Unverified previously linked or unsupported rules do not receive automatic authority.
+- Updated dependencies [11f122a]
+- Updated dependencies [67bdbed]
+- Updated dependencies [689ef88]
+- Updated dependencies [4d14cd3]
+- Updated dependencies [6274301]
+- Updated dependencies [8d48082]
+- Updated dependencies [95c7ebf]
+- Updated dependencies [c625e7e]
+- Updated dependencies [de3674f]
+- Updated dependencies [ec12857]
+- Updated dependencies [047b2ff]
+- Updated dependencies [7cc0754]
+- Updated dependencies [e69de05]
+  - @principles/core@14.1.0
+  - @principles/install-layout@0.12.2
+
 ## 6.2.1
 
 ### Patch Changes

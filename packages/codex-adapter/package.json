@@ -1,6 +1,6 @@
 {
   "name": "@principles/codex-adapter",
-  "version": "0.17.11",
+  "version": "0.17.12",
   "pdCodexNativePainDeliveryAbi": "pd.codex-native-pain-delivery.v1",
   "description": "Codex CLI host adapter for Principles Disciple — implements HostAdapter interface for OpenAI Codex CLI's stdin/stdout JSON hook model (ADR-0020).",
   "type": "module",
@@ -34,9 +34,9 @@
     "lint": "eslint \"src/**/*.ts\""
   },
   "dependencies": {
-    "@principles/core": "^14.0.0",
-    "@principles/host-runtime": "^6.2.1",
-    "@principles/install-layout": "^0.12.1"
+    "@principles/core": "^14.1.0",
+    "@principles/host-runtime": "^6.3.0",
+    "@principles/install-layout": "^0.12.2"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
