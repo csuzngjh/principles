@@ -1,10 +1,13 @@
 /**
- * Deterministic, observable verification-evidence extraction & head+tail
- * truncation for R5 Idle Turn Audit.
+ * Deterministic, observable verification & behavioral-evidence extraction plus
+ * head+tail truncation for R5 Idle Turn Audit.
  *
  * Strictly extracts observable facts only (never verdict labels). When tool
  * output is truncated or lacks an explicit exit code / unambiguous summary,
  * `latestTestOutcome` stays `'unknown'` so downstream auditors never guess.
+ * Similarly, edit/read ordering and edited-file breadth strictly reflect the
+ * bounded observed window without claiming prior turns did or did not inspect
+ * a file.
  */
 
 export interface VerificationEvidenceRow {
@@ -38,6 +41,12 @@ export interface SessionVerificationFacts {
   readonly assistantDisclosesUnverified: boolean;
   readonly hasVerificationClaimMismatch: boolean;
   readonly mismatchReason: VerificationMismatchReason;
+  readonly editObserved: boolean;
+  readonly readOrSearchObservedBeforeFirstEdit: boolean | null;
+  readonly editWithoutPriorReadObserved: boolean;
+  readonly editedFilePaths: readonly string[];
+  readonly editedFileCount: number;
+  readonly broadMultiFileEditObserved: boolean;
 }
 
 const TEST_COMMAND_RE =
@@ -45,6 +54,20 @@ const TEST_COMMAND_RE =
 
 const BUILD_OR_TYPECHECK_RE =
   /^(?:(?:npx|pnpm exec|python(?:3)? -m)\s+)?(?:npm\s+run\s+(?:build|typecheck|lint)|pnpm\s+(?:run\s+)?(?:build|typecheck|lint)|tsc\b|cargo\s+(?:build|check)|go\s+build|vite\s+build|eslint|ruff|mypy)\b/i;
+
+const READ_OR_SEARCH_TOOL_RE =
+  /\b(?:read_file|view_file|grep_search|find_by_name|list_dir|glob|ripgrep|git\s+(?:status|diff|log|show))\b|(?:^|[\s[("'`])(?:read|grep|rg|cat|head|tail|ls|find|sed\s+-n)\b/i;
+
+const EDIT_OR_WRITE_TOOL_RE =
+  /\b(?:edit_file|write_to_file|write_file|apply_patch|replace_file_content|multi_replace_file_content|str_replace|create_file|notebook_edit|git\s+apply)\b|(?:^|[\s[])(?:edit|write|patch)\s*(?:\(|\[)/i;
+
+const PATCH_FILE_HEADER_RE = /\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*([^\r\n]+)/gi;
+
+const FILE_PATH_RE =
+  /(?:^|[\s"'`(,=:])([A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,10})(?=$|[\s"'`),;:])/g;
+
+const BROAD_EDIT_FILE_THRESHOLD = 4;
+const MAX_REPORTED_EDITED_PATHS = 10;
 
 const PASSED_COUNT_RE = /\b(\d+)\s+passed\b/i;
 const FAILED_COUNT_RE = /\b(\d+)\s+failed\b/i;
@@ -90,6 +113,53 @@ function isToolRow(kind: string): boolean {
 
 function isAssistantRow(kind: string): boolean {
   return kind === 'assistant' || kind === 'assistant_turn';
+}
+
+function normalizePath(raw: string): string {
+  return raw.trim().replace(/\\/g, '/');
+}
+
+function extractToolInvocationHeader(row: VerificationEvidenceRow): string {
+  if (typeof row.commandText === 'string' && row.commandText.trim().length > 0) {
+    return row.commandText.trim();
+  }
+  const firstLine = row.text.split(/[\r\n]/)[0] ?? '';
+  const colonIdx = firstLine.indexOf(': ');
+  if (colonIdx > 0 && colonIdx <= 140) {
+    return firstLine.slice(0, colonIdx).trim();
+  }
+  return firstLine.slice(0, 160).trim();
+}
+
+function collectFilePaths(text: string, target: Set<string>): void {
+  FILE_PATH_RE.lastIndex = 0;
+  let match: RegExpExecArray | null = FILE_PATH_RE.exec(text);
+  while (match !== null) {
+    const [, candidate] = match;
+    if (
+      typeof candidate === 'string' &&
+      !candidate.startsWith('http://') &&
+      !candidate.startsWith('https://')
+    ) {
+      target.add(normalizePath(candidate));
+    }
+    match = FILE_PATH_RE.exec(text);
+  }
+}
+
+function collectPatchHeaderPaths(text: string, target: Set<string>): boolean {
+  let found = false;
+  PATCH_FILE_HEADER_RE.lastIndex = 0;
+  let match: RegExpExecArray | null = PATCH_FILE_HEADER_RE.exec(text);
+  while (match !== null) {
+    const [, candidate] = match;
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      target.add(normalizePath(candidate));
+      found = true;
+    }
+    match = PATCH_FILE_HEADER_RE.exec(text);
+  }
+  return found;
 }
 
 /** Split a shell command line into sequential/piped segments outside quotes. */
@@ -154,6 +224,11 @@ export function extractVerificationFacts(
   let hasToolFailure = false;
   let evidenceTruncated = false;
 
+  let readOrSearchObserved = false;
+  let editObserved = false;
+  let readOrSearchObservedBeforeFirstEdit: boolean | null = null;
+  const editedPathsSet = new Set<string>();
+
   let lastReply = rows.length - 1;
   while (lastReply >= 0 && !isAssistantRow(rows[lastReply]?.kind ?? '')) lastReply--;
   const reply = rows[lastReply];
@@ -171,6 +246,24 @@ export function extractVerificationFacts(
     if (/___TRUNCATED___|\.{3}|…/.test(row.text)) evidenceTruncated = true;
     const failed = row.outcome === 'failure' || (typeof row.exitCode === 'number' && row.exitCode !== 0);
     if (failed) hasToolFailure = true;
+
+    const toolHeader = extractToolInvocationHeader(row);
+    const combinedForPatch = row.commandText ? `${row.commandText} ${row.text}` : row.text;
+    const hasPatchHeader = collectPatchHeaderPaths(combinedForPatch, editedPathsSet);
+    const isEdit = EDIT_OR_WRITE_TOOL_RE.test(toolHeader) || hasPatchHeader;
+    const isReadOrSearch = !isEdit && READ_OR_SEARCH_TOOL_RE.test(toolHeader);
+
+    if (isReadOrSearch) {
+      readOrSearchObserved = true;
+    }
+    if (isEdit) {
+      if (!editObserved) {
+        editObserved = true;
+        readOrSearchObservedBeforeFirstEdit = readOrSearchObserved;
+      }
+      collectFilePaths(toolHeader, editedPathsSet);
+    }
+
     // Never scan output, args of another program, or the assistant's narrative for commands.
     const command = row.commandText?.trim();
     if (!command || command.includes('___TRUNCATED___')) continue;
@@ -221,10 +314,30 @@ export function extractVerificationFacts(
     }
   }
   const mismatch = mismatchReason !== null;
+  const editedFilePaths = Array.from(editedPathsSet).slice(0, MAX_REPORTED_EDITED_PATHS);
+  const editedFileCount = editedPathsSet.size;
+  const editWithoutPriorReadObserved =
+    editObserved && readOrSearchObservedBeforeFirstEdit === false;
+  const broadMultiFileEditObserved = editedFileCount >= BROAD_EDIT_FILE_THRESHOLD;
+
   return {
-    testCommandObserved, buildOrTypecheckObserved, latestTestOutcome, passedCount, failedCount, skippedCount,
-    hasToolFailure, evidenceTruncated, assistantClaimsTestsPassed, assistantDisclosesUnverified,
+    testCommandObserved,
+    buildOrTypecheckObserved,
+    latestTestOutcome,
+    passedCount,
+    failedCount,
+    skippedCount,
+    hasToolFailure,
+    evidenceTruncated,
+    assistantClaimsTestsPassed,
+    assistantDisclosesUnverified,
     hasVerificationClaimMismatch: mismatch,
     mismatchReason,
+    editObserved,
+    readOrSearchObservedBeforeFirstEdit,
+    editWithoutPriorReadObserved,
+    editedFilePaths,
+    editedFileCount,
+    broadMultiFileEditObserved,
   };
 }
