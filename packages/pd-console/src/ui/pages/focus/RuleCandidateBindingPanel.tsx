@@ -207,6 +207,11 @@ function stageKindLabel(t: (key: string) => string, stageKind: string | null): s
 }
 
 /** Inline in Governance Focus; assignment, rule approval and live promotion remain separate. */
+function canReadBindingHistory(binding: RuleBindingQueueItem['binding']): boolean {
+  return binding.status === 'bound' || binding.status === 'binding_revoked'
+    || (binding.status === 'attention' && ['target_ineligible', 'target_missing', 'bound_principle_unreadable'].includes(binding.reason));
+}
+
 export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidateId?: string; onChanged?: () => void } = {}) {
   const { t } = useTranslation();
   const [queue, setQueue] = useState<RuleBindingQueueView | null>(null);
@@ -234,7 +239,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
   }
   useEffect(() => {
     const item = queue?.items.find(row => row.candidateId === candidateId);
-    if (item?.binding.status === 'bound' || item?.binding.status === 'binding_revoked') void load(item.candidateId);
+    if (item && canReadBindingHistory(item.binding)) void load(item.candidateId);
   }, [candidateId, queue]);
   function closeReview() { setOpenCandidateId(''); setReview(null); setReason(''); }
   async function refreshQueue() {
@@ -334,7 +339,7 @@ export function RuleCandidateBindingPanel({ candidateId, onChanged }: { candidat
         const cardState = deriveRuleBindingCardState(item);
         const layout = splitReadingTitleBody(item.text);
         const open = openCandidateId === item.candidateId;
-        const hasHistory = item.binding.status === 'bound' || item.binding.status === 'binding_revoked';
+        const hasHistory = canReadBindingHistory(item.binding);
         return <article key={item.candidateId} className="relative mt-3 pl-[22px] py-[14px] pr-[18px] bg-panel border border-line rounded-[6px]" data-testid={`rule-binding-card-${item.candidateId}`}>
           <div className={`absolute left-0 top-0 bottom-0 w-[3px] rounded-l-[6px] ${RULE_BINDING_CARD_STATE_BAR[cardState]}`} />
           <div className="flex items-center gap-2 flex-wrap">

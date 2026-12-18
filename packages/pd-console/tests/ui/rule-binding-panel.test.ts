@@ -125,7 +125,7 @@ describe('RuleCandidateBindingPanel pure display logic (PRI-1048)', () => {
     expect(source).toMatch(/canOfferRuleBindingResume\(\{ \.\.\.item, resume: review\.resume \}\)/);
     expect(source).toContain('data-testid="rule-binding-counts"');
     // Only historical entries can open details. No target picker or new-bind CTA.
-    expect(source).toContain("item.binding.status === 'bound' || item.binding.status === 'binding_revoked'");
+    expect(source).toContain('canReadBindingHistory(item.binding)');
     expect(source).not.toContain('binding-target-');
     expect(source).not.toContain("decide('bind')");
     expect(source).toContain('revokeRecordedBinding()');

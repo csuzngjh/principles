@@ -323,6 +323,20 @@ describe('D4 — pd candidate internalize authority gate matrix', () => {
     expect(await listDreamerTasks(tmpDir)).toEqual([]);
   });
 
+  it('an unreadable rule ledger reports a storage recovery action rather than ordinary evidence waiting', async () => {
+    const sm = new RuntimeStateManager({ workspaceDir: tmpDir });
+    await sm.initialize();
+    const candidateId = await seedCandidate(sm, 'pain-d4-rule-unreadable', ruleOutput('pain-d4-rule-unreadable'));
+    await sm.close();
+    fs.mkdirSync(path.join(tmpDir, '.state'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, '.state', 'principle_training_state.json'), '{not-json');
+    await handleCandidateInternalize({ candidateId, workspace: tmpDir, json: true });
+    const lines = consoleLogSpy.mock.calls.map((call) => String(call[0])).filter((line) => line.trim().startsWith('{'));
+    const result = JSON.parse(lines[lines.length - 1] ?? '{}') as Record<string, unknown>;
+    expect(result).toMatchObject({ status:'refused', reason:'ledger_identity_ledger_unavailable', nextAction: expect.stringContaining('read the workspace') });
+    expect(String(result.nextAction)).not.toMatch(/hand.?bind|manual linkage|choose.*principle/i);
+    expect(await listDreamerTasks(tmpDir)).toEqual([]);
+  });
   it('⑦ an EXISTING dreamer task outranks a later identity change → status existing', async () => {
     const sm = new RuntimeStateManager({ workspaceDir: tmpDir });
     await sm.initialize();

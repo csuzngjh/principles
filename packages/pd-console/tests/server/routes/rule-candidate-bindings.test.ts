@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRuntimeStateHandle, createPITaskDiagnosticJson, SqliteDiagnosticianCommitter, hydratePITaskRecord, ScribeRunner, ArtificerRunner, DefaultScribeValidator, TestDoubleRuntimeAdapter, StoreEventEmitter, PrincipleTreeLedgerAdapter, reviseRuleBindingOnce, type RuntimeStateHandle, type DiagnosticianOutputV2 } from '@principles/core/runtime';
-import { addPrincipleToLedger, loadLedger } from '@principles/core/principle-tree-ledger';
+import { addPrincipleToLedger, loadLedger, updatePrinciple } from '@principles/core/principle-tree-ledger';
 import { handleRuleCandidateBindingsRoute } from '../../../src/server/routes/rule-candidate-bindings.js';
 
 const PID = '11111111-2222-4222-8222-222222222222';
@@ -182,6 +182,93 @@ describe('authenticated binding route, real Ledger + real SQLite revision', () =
     expect(stored.tree.ruleCandidateBindings?.[candidateId]?.revisions).toHaveLength(1);
     expect(stored.tree.ruleCandidateBindings?.[candidateId]?.revisions[0]?.owner.actorId).toBe('server-owner');
     expect(Object.keys(stored.tree.principles)).toEqual([PID]);
+  });
+  async function parkUnstartedScribe() {
+    const scribe = await handle.stateManager.getTask('scribe');
+    if (!scribe?.diagnosticJson) throw new Error('Synthetic Scribe missing');
+    const parked = { ...JSON.parse(scribe.diagnosticJson), identityPreflight: {
+      reason: 'awaiting_owner_binding', detail: 'missing', stage: 'preflight_before_generation', generated: false, modelRequests: 0,
+    } };
+    handle.stateManager.connection.getDb().prepare(
+      "UPDATE tasks SET status='needs_human_review', attempt_count=0, diagnostic_json=? WHERE task_id='scribe'",
+    ).run(JSON.stringify(parked));
+  }
+  it('old authenticated exact replay recovers a persisted bind stopped before its first Scribe work exactly once', async () => {
+    const body = await bindBody();
+    await parkUnstartedScribe();
+    const db = handle.stateManager.connection.getDb();
+    expect((await post(body)).status).toBe(409); // new production first bind still unavailable
+    await writeHistoricalLink(candidateId, body); // faithfully stop the old path after its durable ledger commit
+    expect((await handle.stateManager.getTask('scribe'))?.status).toBe('needs_human_review');
+    const ledgerFile = join(workspaceDir,'.state','principle_training_state.json');
+    const bytes = readFileSync(ledgerFile,'utf8');
+    expect((await post({...body,requestId:'new-after-old-receipt'})).status).toBe(409);
+    expect((await handle.stateManager.getTask('scribe'))?.status).toBe('needs_human_review');
+    const [left,right] = await Promise.all([post(body),post(body)]);
+    expect([left.status,right.status]).toEqual([200,200]);
+    const statuses = [data(await left.json()),data(await right.json())];
+    expect(statuses).toEqual(expect.arrayContaining([expect.objectContaining({revision:expect.objectContaining({status:'revision_started'})}),expect.objectContaining({revision:expect.objectContaining({status:'revision_already_started'})})]));
+    const settled = await handle.stateManager.getTask('scribe');
+    expect(settled?.status).toBe('pending');
+    expect(settled && hydratePITaskRecord(settled)?.revisionCount).toBe(1);
+    expect(readFileSync(ledgerFile,'utf8')).toBe(bytes);
+    expect(await handle.stateManager.getRunsByTask('scribe')).toHaveLength(0);
+    expect(db.prepare('SELECT COUNT(*) FROM approvals').pluck().get()).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) FROM activations').pluck().get()).toBe(0);
+  });
+  it.each(['principle version', 'candidate description'] as const)(
+    'keeps the original historical receipt without reopening Scribe after a reviewed %s change',
+    async changed => {
+      const body = await bindBody();
+      await parkUnstartedScribe();
+      await writeHistoricalLink(candidateId, body);
+      const stateDir = join(workspaceDir, '.state');
+      const db = handle.stateManager.connection.getDb();
+      if (changed === 'principle version') {
+        updatePrinciple(stateDir, PID, { version: 2, text: 'An unrelated later principle about minimal logging.' });
+        expect(loadLedger(stateDir).tree.principles[PID]).toMatchObject({ version: 2, text: 'An unrelated later principle about minimal logging.' });
+      } else {
+        const description = 'A revised candidate description not reviewed by the original Owner action.';
+        expect(db.prepare('UPDATE principle_candidates SET description=? WHERE candidate_id=?').run(description, candidateId).changes).toBe(1);
+        expect(await handle.stateManager.getCandidate(candidateId)).toMatchObject({ candidateId, description });
+      }
+      const ledgerFile = join(stateDir, 'principle_training_state.json');
+      const beforeLedger = readFileSync(ledgerFile, 'utf8');
+      const beforeScribe = await handle.stateManager.getTask('scribe');
+      expect(beforeScribe?.status).toBe('needs_human_review');
+      const response = await post(body);
+      expect(response.status).toBe(200);
+      expect(data(await response.json())).toMatchObject({ status: 'already_bound', binding: { requestId: body.requestId },
+        revision: { status: 'refused', reason: 'historical_review_material_changed' } });
+      expect(await handle.stateManager.getTask('scribe')).toEqual(beforeScribe);
+      expect(await handle.stateManager.getRunsByTask('scribe')).toHaveLength(0);
+      expect(readFileSync(ledgerFile, 'utf8')).toBe(beforeLedger);
+      expect(db.prepare('SELECT COUNT(*) FROM approvals').pluck().get()).toBe(0);
+      expect(db.prepare('SELECT COUNT(*) FROM activations').pluck().get()).toBe(0);
+    },
+  );
+  it('does not replay a historical receipt into a Scribe that was already completed', async () => {
+    const body = await bindBody();
+    await writeHistoricalLink(candidateId, body);
+    const before = await handle.stateManager.getTask('scribe');
+    expect(before?.status).toBe('succeeded');
+    const response = await post(body);
+    expect(response.status).toBe(200);
+    expect(data(await response.json())).toMatchObject({status:'already_bound'});
+    expect(await handle.stateManager.getTask('scribe')).toEqual(before);
+  });
+  it('opens readable historical binding details and permits withdrawal even if the old principle is archived', async () => {
+    await writeHistoricalLink(candidateId, await bindBody());
+    updatePrinciple(join(workspaceDir,'.state'),PID,{status:'archived'});
+    const queue = data(await (await fetch(base.replace(/\/[^/]*$/, ''))).json());
+    expect(queue.items).toMatchObject([{candidateId,binding:{status:'attention',reason:'target_ineligible'}}]);
+    const review = await fetch(`${base}/review`);
+    expect(review.status).toBe(200);
+    expect(data(await review.json())).toMatchObject({currentBinding:{action:'bind'},currentRevision:1,eligibleTargets:[],suggestedTarget:null,resume:null,sourceCorrection:null});
+    const response = await post({action:'revoke',expectedRevision:1,reason:'Withdraw archived historical association',requestId:'withdraw-historical-archived',resumeOnce:false});
+    expect(response.status).toBe(200);
+    expect(data(await response.json())).toMatchObject({status:'revoked',runtimeDeactivated:false});
+    expect(loadLedger(join(workspaceDir,'.state')).tree.ruleCandidateBindings?.[candidateId]?.revisions.map(row=>row.action)).toEqual(['bind','revoke']);
   });
   it('authentication and injected authority fields are refused before mutation', async () => {
     const body = await bindBody();

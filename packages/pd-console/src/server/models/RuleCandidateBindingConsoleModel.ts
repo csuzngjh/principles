@@ -160,22 +160,21 @@ function boundPrincipleView(state: ReturnType<typeof readLedgerFileState>, looku
 export class RuleCandidateBindingConsoleModel {
   constructor(private readonly workspaceDir: string) {}
 
+  private async loadCandidateMaterial(stateManager: RuntimeStateManager, candidateId: string) {
+    const candidate = await stateManager.getCandidate(candidateId);
+    if (!candidate) return null;
+    const [task, run, artifact] = await Promise.all([
+      stateManager.getTask(candidate.taskId), stateManager.getRun(candidate.sourceRunId),
+      stateManager.getArtifact(candidate.artifactId),
+    ]);
+    const parentTask = task?.taskKind === 'diag_router' && task.inputRef ? await stateManager.getTask(task.inputRef) : null;
+    return { candidate, task, run, artifact, parentTask };
+  }
+
   private ledger(stateManager: RuntimeStateManager): PrincipleTreeLedgerAdapter {
     return new PrincipleTreeLedgerAdapter({
       stateDir: path.join(this.workspaceDir, '.state'),
-      reviewSources: {
-        writeMode: 'history_only',
-        loadCandidateMaterial: async candidateId => {
-          const candidate = await stateManager.getCandidate(candidateId);
-          if (!candidate) return null;
-          const [task, run, artifact] = await Promise.all([
-            stateManager.getTask(candidate.taskId), stateManager.getRun(candidate.sourceRunId),
-            stateManager.getArtifact(candidate.artifactId),
-          ]);
-          const parentTask = task?.taskKind === 'diag_router' && task.inputRef ? await stateManager.getTask(task.inputRef) : null;
-          return { candidate, task, run, artifact, parentTask };
-        },
-      },
+      reviewSources: { writeMode: 'history_only', loadCandidateMaterial: id => this.loadCandidateMaterial(stateManager, id) },
     });
   }
 
@@ -386,8 +385,10 @@ export class RuleCandidateBindingConsoleModel {
         : null;
       const chainContext = buildChainContext(await stateManager.listTasks());
       const generation = isBound ? deriveGeneration(candidateId, chainContext) : null;
-      const resume = isBound ? await deriveResume(stateManager, candidateId) : null;
-      const sourceCorrection = isBound && generation?.stage === 'blocked' && currentBinding
+      const identity = isBound ? ledger.resolveCandidatePrincipleIdentity(candidateId, 'rule', ledgerState) : null;
+      const canContinue = identity?.status === 'resolved' && identity.decisionId === currentBinding?.decisionId;
+      const resume = canContinue ? await deriveResume(stateManager, candidateId) : null;
+      const sourceCorrection = canContinue && generation?.stage === 'blocked' && currentBinding
         ? await this.sourceCorrectionPreview(stateManager, candidateId, currentBinding.revision)
         : null;
       return { ok: true, review: {
@@ -419,7 +420,23 @@ export class RuleCandidateBindingConsoleModel {
     try {
       const ledger = this.ledger(handle.stateManager);
       const result = await ledger.mutateRuleCandidateBinding({ candidateId, request, owner: { actorId, source: 'authenticated_console' } });
-      if (!result.ok || request.action === 'bind') return result;
+      if (!result.ok) return result;
+      if (request.action === 'bind') {
+        // A real pre-upgrade receipt may have been saved before its one-time Scribe reopen.
+        // New links are still refused by the ledger, including on workspaces without facts.
+        if (result.status !== 'already_bound' || result.binding.action !== 'bind'
+          || result.binding.requestId !== request.requestId || result.binding.owner.actorId !== actorId) return result;
+        try {
+          const revision = await reviseRuleBindingOnce({ stateManager: handle.stateManager,
+            ledger: { resolveForCandidate: async id => ledger.resolveCandidatePrincipleIdentity(id, 'rule') },
+            candidateId, expectedBindingRevision: result.binding.revision,
+            historicalReplay: { receipt: result.binding, loadCandidateMaterial: id => this.loadCandidateMaterial(handle.stateManager, id) } });
+          return { ...result, revision };
+        } catch {
+          return { ...result, revision: { status: 'refused', reason: 'revision_source_unavailable',
+            nextAction: '原关联已保留。可以重试同一请求，不要重新关联。' } };
+        }
+      }
       // Revoke is independent of present target eligibility and never generates or deactivates anything.
       let operations: Awaited<ReturnType<ActivationsConsoleModel['getActivations']>>;
       try { operations = await new ActivationsConsoleModel(this.workspaceDir).getActivations(); }

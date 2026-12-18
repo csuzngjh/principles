@@ -732,10 +732,9 @@ export async function handleCandidateInternalize(opts: CandidateInternalizeOptio
           // Only a PRINCIPLE candidate needs a ledger identity before a
           // Dreamer seed: it is the one kind `pd candidate intake` writes
           // into the ledger. For a rule or prompt candidate an ABSENT
-          // identity is the normal pre-binding state — a new rule candidate
-          // gets its Owner binding at the ScribeRunner preflight
-          // (awaiting_owner_binding), the SAME window PainSignalBridge and
-          // the diagnose seed loop allow, and prompt candidates never enter
+          // identity is normal before the automatic rule source check at
+          // Scribe preflight, the SAME window PainSignalBridge and the
+          // diagnose seed loop allow, and prompt candidates never enter
           // the ledger. Refusing them with `pd candidate intake` as the way
           // out recommended a command that answers `non_principle_kind`
           // (review round 2, P2-1). Every OTHER unresolved reason —
@@ -748,9 +747,11 @@ export async function handleCandidateInternalize(opts: CandidateInternalizeOptio
               : `ledger_identity_${identity.reason}`;
             const identityNextAction = identity.reason === 'missing'
               ? `pd candidate intake --candidate-id ${opts.candidateId} --workspace "${workspaceDir}"`
-              : rawKind === 'rule' && identity.reason !== 'binding_revoked'
-                ? 'No rule is ready for approval. PD requires verifiable source evidence; no manual linkage is needed.'
-                : identity.nextAction;
+              : identity.reason === 'ledger_unavailable' || identity.reason === 'ledger_corrupt'
+                ? 'PD could not read the workspace principle records. Check file access and inspect the ledger diagnostics; restore a verified backup if the records are damaged before retrying.'
+                : rawKind === 'rule' && identity.reason !== 'binding_revoked'
+                  ? 'No rule is ready for approval. PD requires verifiable source evidence; no manual linkage is needed.'
+                  : identity.nextAction;
             return {
               kind: 'refused',
               headline: `Refusing to internalize candidate ${opts.candidateId}: ${identityReason}`,
