@@ -302,6 +302,7 @@ export interface ScribeRunnerDeps extends PeerRunnerDeps {
    */
   readonly ledgerIdentity?: Partial<CandidateIdentityPort> & {
     readonly isAvailable: () => boolean;
+    readonly readPrincipleVersion?: (principleId: string) => number | undefined;
     readonly listForCandidate: (candidateId: string) => readonly { readonly id: string }[];
   };
   /**
@@ -1223,6 +1224,12 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
       }
     }
 
+    // Freeze the ledger version with the artifact. Model output has no version authority.
+    const version = stampedPrincipleId === null ? undefined
+      : this.ledgerIdentity?.readPrincipleVersion?.(stampedPrincipleId);
+    const principleVersion = version !== undefined && Number.isSafeInteger(version) && version >= 0
+      ? version : undefined;
+
     // Write PIArtifact via artifactStore (idempotent upsert)
     const artifactId = `pi-art-${taskId}-${runId}`;
     const now = new Date().toISOString();
@@ -1234,7 +1241,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
         lineageArtifactIds,
         validationStatus: 'pending',
         ...(stampedPrincipleId !== null ? { sourcePrincipleId: stampedPrincipleId } : {}),
-        contentJson: JSON.stringify({ ...finalOutput, ...(receipt ? { identityResolution: receipt } : {}) }),
+        contentJson: JSON.stringify({ ...finalOutput, principleVersion, ...(receipt ? { identityResolution: receipt } : {}) }),
         createdAt: now,
         updatedAt: now,
       });

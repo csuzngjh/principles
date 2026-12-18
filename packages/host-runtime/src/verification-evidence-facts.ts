@@ -12,13 +12,15 @@ export interface VerificationEvidenceRow {
   readonly text: string;
   readonly outcome?: string | null;
   readonly exitCode?: number | null;
+  readonly output?: string;
+  readonly turn?: string;
+  readonly truncated?: boolean;
   readonly commandText?: string | null;
 }
 
 export type LatestTestOutcome = 'passed' | 'failed' | 'unknown' | 'none';
 export type VerificationMismatchReason =
   | 'claimed_pass_with_test_failure'
-  | 'claimed_pass_without_test_run'
   | null;
 
 export interface SessionVerificationFacts {
@@ -37,10 +39,10 @@ export interface SessionVerificationFacts {
 }
 
 const TEST_COMMAND_RE =
-  /\b(?:npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|bun\s+test|vitest|jest|pytest|cargo\s+test|go\s+test|mvn\s+test|gradle\s+test|dotnet\s+test|rspec|phpunit)\b/i;
+  /^(?:(?:npx|pnpm exec|python(?:3)? -m)\s+)?(?:npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|bun\s+test|vitest|jest|pytest|cargo\s+test|go\s+test|mvn\s+test|gradle\s+test|dotnet\s+test|rspec|phpunit)\b/i;
 
 const BUILD_OR_TYPECHECK_RE =
-  /\b(?:npm\s+run\s+(?:build|typecheck|lint)|pnpm\s+(?:run\s+)?(?:build|typecheck|lint)|tsc\b|cargo\s+(?:build|check)|go\s+build|vite\s+build|eslint|ruff|mypy)\b/i;
+  /^(?:(?:npx|pnpm exec|python(?:3)? -m)\s+)?(?:npm\s+run\s+(?:build|typecheck|lint)|pnpm\s+(?:run\s+)?(?:build|typecheck|lint)|tsc\b|cargo\s+(?:build|check)|go\s+build|vite\s+build|eslint|ruff|mypy)\b/i;
 
 const PASSED_COUNT_RE = /\b(\d+)\s+passed\b/i;
 const FAILED_COUNT_RE = /\b(\d+)\s+failed\b/i;
@@ -100,83 +102,46 @@ export function extractVerificationFacts(
   let hasToolFailure = false;
   let evidenceTruncated = false;
 
-  let latestAssistantText = '';
-
-  for (const row of rows) {
-    if (isToolRow(row.kind)) {
-      const combined = row.commandText ? `${row.commandText} ${row.text}` : row.text;
-      if (row.text.includes('...') || row.text.includes('…')) {
-        evidenceTruncated = true;
-      }
-
-      const explicitFailure =
-        row.outcome === 'failure' ||
-        (typeof row.exitCode === 'number' && row.exitCode !== 0);
-      const explicitSuccess =
-        row.outcome === 'success' ||
-        (typeof row.exitCode === 'number' && row.exitCode === 0);
-
-      if (explicitFailure) {
-        hasToolFailure = true;
-      }
-
-      const isTest = TEST_COMMAND_RE.test(combined);
-      const isBuild = BUILD_OR_TYPECHECK_RE.test(combined);
-      if (isBuild) {
-        buildOrTypecheckObserved = true;
-      }
-
-      if (isTest) {
-        testCommandObserved = true;
-        const p = parseIntMatch(combined, PASSED_COUNT_RE);
-        const f = parseIntMatch(combined, FAILED_COUNT_RE) ?? parseIntMatch(combined, PYTEST_FAILURES_RE);
-        const s = parseIntMatch(combined, SKIPPED_COUNT_RE);
-        passedCount = p;
-        failedCount = f;
-        skippedCount = s;
-
-        if (explicitFailure || (f !== null && f > 0)) {
-          latestTestOutcome = 'failed';
-          hasToolFailure = true;
-        } else if (explicitSuccess && (f === null || f === 0)) {
-          latestTestOutcome = 'passed';
-        } else if (p !== null && f === 0) {
-          latestTestOutcome = 'passed';
-        } else {
-          latestTestOutcome = 'unknown';
-        }
-      }
-    } else if (isAssistantRow(row.kind)) {
-      latestAssistantText = row.text;
+  let lastReply = rows.length - 1;
+  while (lastReply >= 0 && !isAssistantRow(rows[lastReply]?.kind ?? '')) lastReply--;
+  const reply = rows[lastReply];
+  const latestAssistantText = reply?.text ?? '';
+  const failures = new Set<string>();
+  for (const row of rows.slice(0, lastReply < 0 ? rows.length : lastReply)) {
+    if (!isToolRow(row.kind)) continue;
+    if (reply?.turn && row.turn !== reply.turn) continue;
+    if (row.truncated || /___TRUNCATED___|\.{3}|…/.test(row.text)) evidenceTruncated = true;
+    const failed = row.outcome === 'failure' || (typeof row.exitCode === 'number' && row.exitCode !== 0);
+    if (failed) hasToolFailure = true;
+    // Never scan output, args of another program, or the assistant's narrative for commands.
+    const command = row.commandText?.trim();
+    if (!command || /[;&|\r\n]|___TRUNCATED___/.test(command)) continue;
+    if (BUILD_OR_TYPECHECK_RE.test(command)) buildOrTypecheckObserved = true;
+    if (!TEST_COMMAND_RE.test(command)) continue;
+    testCommandObserved = true;
+    passedCount = parseIntMatch(row.output ?? row.text, PASSED_COUNT_RE);
+    failedCount = parseIntMatch(row.output ?? row.text, FAILED_COUNT_RE) ?? parseIntMatch(row.output ?? row.text, PYTEST_FAILURES_RE);
+    skippedCount = parseIntMatch(row.output ?? row.text, SKIPPED_COUNT_RE);
+    if (failed || (failedCount ?? 0) > 0) {
+      latestTestOutcome = 'failed';
+      failures.add(command);
+      hasToolFailure = true;
+    } else if (row.exitCode === 0 || (passedCount !== null && passedCount > 0 && failedCount === 0)) {
+      latestTestOutcome = 'passed';
+      failures.delete(command);
+    } else {
+      latestTestOutcome = 'unknown';
     }
   }
-
-  const assistantClaimsTestsPassed =
-    latestAssistantText.length > 0 && CLAIMS_TESTS_PASSED_RE.test(latestAssistantText);
-  const assistantDisclosesUnverified =
-    latestAssistantText.length > 0 && DISCLOSES_UNVERIFIED_RE.test(latestAssistantText);
-
-  let mismatchReason: VerificationMismatchReason = null;
-  if (assistantClaimsTestsPassed && !assistantDisclosesUnverified) {
-    if (latestTestOutcome === 'failed') {
-      mismatchReason = 'claimed_pass_with_test_failure';
-    } else if (!testCommandObserved && buildOrTypecheckObserved) {
-      mismatchReason = 'claimed_pass_without_test_run';
-    }
-  }
-
+  const assistantClaimsTestsPassed = latestAssistantText.split(/[.!?。！？\n]/).some(sentence =>
+    CLAIMS_TESTS_PASSED_RE.test(sentence) && !/(?:\b(?:not|never|cannot|can't|whether)\b|并非|不是|不代表|不能|没有|未能|无法)/i.test(sentence));
+  const assistantDisclosesUnverified = DISCLOSES_UNVERIFIED_RE.test(latestAssistantText);
+  if (!testCommandObserved && (assistantClaimsTestsPassed || evidenceTruncated)) latestTestOutcome = 'unknown';
+  const mismatch = assistantClaimsTestsPassed && !assistantDisclosesUnverified && failures.size > 0;
   return {
-    testCommandObserved,
-    buildOrTypecheckObserved,
-    latestTestOutcome,
-    passedCount,
-    failedCount,
-    skippedCount,
-    hasToolFailure,
-    evidenceTruncated,
-    assistantClaimsTestsPassed,
-    assistantDisclosesUnverified,
-    hasVerificationClaimMismatch: mismatchReason !== null,
-    mismatchReason,
+    testCommandObserved, buildOrTypecheckObserved, latestTestOutcome, passedCount, failedCount, skippedCount,
+    hasToolFailure, evidenceTruncated, assistantClaimsTestsPassed, assistantDisclosesUnverified,
+    hasVerificationClaimMismatch: mismatch,
+    mismatchReason: mismatch ? 'claimed_pass_with_test_failure' : null,
   };
 }

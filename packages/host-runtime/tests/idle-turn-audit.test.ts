@@ -64,6 +64,7 @@ function createWorkspace(): { workspaceDir: string; stateDir: string; trajectory
     sdb.exec(`
       CREATE TABLE IF NOT EXISTS pi_artifacts (
         artifact_id TEXT PRIMARY KEY,
+        source_principle_id TEXT,
         content_json TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS activations (
@@ -101,6 +102,7 @@ function writeInjectionEvent(params: {
       principleIds: params.principleIds,
       activationIds: params.activationIds,
       artifactIds: params.artifactIds,
+      runId: 'run-1',
       eventId: params.eventId ?? 'ev-1',
     },
   });
@@ -169,8 +171,15 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's1',
       principleId: 'P_001',
+      runId: 'run-1',
       observedAt: '2026-12-03T10:05:00.000Z',
     });
+    for (const runId of [undefined, 'run-2']) {
+      expect(verifyPrincipleVisibilityForAudit({
+        workspaceDir, stateDir, hostKind: 'codex', sessionId: 's1', principleId: 'P_001',
+        observedAt: '2026-12-03T10:05:00.000Z', ...(runId ? { runId } : {}),
+      }).verdict, 'R5-10 no cross-turn proof').toBe('INCONCLUSIVE');
+    }
     expect(res).toEqual({
       verdict: 'PROVEN',
       deviationAnchor: {
@@ -215,6 +224,7 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's-late',
       principleId: 'P_LATE',
+      runId: 'run-1',
       observedAt: '2026-12-03T09:59:00.000Z',
     });
     expect(res).toEqual({
@@ -252,6 +262,7 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's-schema',
       principleId: 'P_SCHEMA',
+      runId: 'run-1',
       observedAt: '2026-12-03T10:05:00.000Z',
     });
     expect(res).toEqual({
@@ -293,6 +304,7 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's2',
       principleId: 'P_002',
+      runId: 'run-1',
       observedAt: '2026-12-03T10:05:00.000Z',
     });
     expect(res).toEqual({
@@ -404,7 +416,8 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       auditor: async () => ({
         detected: true,
         principleId: 'P_OC',
-        observedAt: '2026-12-03T10:05:00.000Z',
+        runId: 'run-1',
+      observedAt: '2026-12-03T10:05:00.000Z',
         excerpt: 'Skipped required test verification before commit',
         confidence: 0.7,
       }),

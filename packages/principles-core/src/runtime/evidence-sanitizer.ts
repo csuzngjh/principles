@@ -314,19 +314,39 @@ export function sanitizeString(value: string, workspaceDir?: string, maxChars: n
  *
  * ERR-001: input is `unknown`, narrowed with typeof guards (no `as` casts)
  */
-export function sanitizeValue(
-  value: unknown,
-  depth = 0,
-  workspaceDir?: string,
-): unknown {
-  if (depth > MAX_DEPTH) return '<max-depth>';
+type EvidencePreviewMode = 'head' | 'toolFacts' | 'output';
+
+interface SanitizeWalkContext {
+  readonly depth: number;
+  readonly workspaceDir: string | undefined;
+  readonly preview: EvidencePreviewMode;
+}
+
+function sanitizeStringForPreview(
+  value: string,
+  workspaceDir: string | undefined,
+  preview: EvidencePreviewMode,
+): string {
+  if (preview !== 'output') return sanitizeString(value, workspaceDir);
+  // Redact the entire value before selecting fragments. Keep the existing
+  // storage and consent bound (200 content characters plus the marker).
+  const clean = sanitizeStringUnbounded(value, workspaceDir);
+  if (clean.length <= MAX_EVIDENCE_VALUE_CHARS) return clean;
+  const head = Math.floor(MAX_EVIDENCE_VALUE_CHARS * 0.35);
+  return clean.slice(0, head) + '___TRUNCATED___' + clean.slice(head - MAX_EVIDENCE_VALUE_CHARS);
+}
+
+function sanitizeValueWalk(value: unknown, context: SanitizeWalkContext): unknown {
+  if (context.depth > MAX_DEPTH) return '<max-depth>';
   if (value === null || value === undefined) return value;
-  if (typeof value === 'string') return sanitizeString(value, workspaceDir);
+  if (typeof value === 'string') {
+    return sanitizeStringForPreview(value, context.workspaceDir, context.preview);
+  }
   if (typeof value === 'number' || typeof value === 'boolean') return value;
 
   if (Array.isArray(value)) {
     const items = value.slice(0, MAX_ARRAY_ITEMS);
-    const mapped = items.map((item) => sanitizeValue(item, depth + 1, workspaceDir));
+    const mapped = items.map((item) => sanitizeValueWalk(item, { ...context, depth: context.depth + 1 }));
     if (value.length > MAX_ARRAY_ITEMS) {
       mapped.push(`<${value.length - MAX_ARRAY_ITEMS} more items>`);
     }
@@ -342,13 +362,36 @@ export function sanitizeValue(
         result['<truncated>'] = `${Object.keys(value).length - count} more keys`;
         break;
       }
-      result[k] = isSensitiveKey(k) ? '<sensitive___REDACTED___field>' : sanitizeValue(v, depth + 1, workspaceDir);
+      const mode = context.preview === 'toolFacts'
+        ? (['stdout', 'stderr', 'output', 'result'].includes(k) ? 'output' : 'head')
+        : context.preview;
+      result[k] = isSensitiveKey(k) ? '<sensitive___REDACTED___field>' : sanitizeValueWalk(v, { ...context, depth: context.depth + 1, preview: mode });
       count++;
     }
     return result;
   }
 
   return '<unsupported-type>';
+}
+
+export function sanitizeValue(
+  value: unknown,
+  depth = 0,
+  workspaceDir?: string,
+): unknown {
+  return sanitizeValueWalk(value, { depth, workspaceDir, preview: 'head' });
+}
+
+/**
+ * Sanitize tool output / tool facts while keeping both ends of a bounded
+ * preview. Generic callers keep the head-only `sanitizeValue` contract.
+ */
+export function sanitizeValueWithPreview(
+  value: unknown,
+  preview: 'toolFacts' | 'output',
+  workspaceDir?: string,
+): unknown {
+  return sanitizeValueWalk(value, { depth: 0, workspaceDir, preview });
 }
 
 /**
