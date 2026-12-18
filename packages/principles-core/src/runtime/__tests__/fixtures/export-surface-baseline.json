@@ -377,7 +377,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1972,
+      "count": 1976,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -511,6 +511,7 @@
         "BridgeDecision",
         "BridgeTaskSeed",
         "BridgeTaskStore",
+        "BriefSubjectRows",
         "BrokenLink",
         "BuildL2PrincipleReaderOptions",
         "BuildPromotionEvidenceSnapshotInput",
@@ -1131,6 +1132,7 @@
         "OrphanDetectionResult",
         "OutputLanguage",
         "OverallHealthStatus",
+        "OwnerBriefRunner",
         "OwnerConfigSnapshot",
         "OwnerConfigSnapshotSchema",
         "OwnerDecisionBrief",
@@ -2198,6 +2200,8 @@
         "normalizeRetentionMarker",
         "normalizeRuleHostResult",
         "operatorDeclaredContextWindow",
+        "ownerBrief",
+        "ownerBriefAdapterConfig",
         "ownerIdentityFilePath",
         "ownerRetryNeedsHumanReviewTask",
         "parseAdmissionDocument",
