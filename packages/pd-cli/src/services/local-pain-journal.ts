@@ -283,6 +283,9 @@ function readJob(scope: DbScope, file: string, expected: fs.BigIntStats): JobFil
   } finally { fs.closeSync(fd); }
 }
 
+// A clock step back is not evidence that a prepared record has expired.
+function clockBehindKey(key: string, now = Date.now()): boolean { return Number(key.slice(0,13)) > now; }
+
 export function preparedLocalPainClock(key: string): 'ahead' | 'expired' | 'current' {
   const now = Date.now();
   if (clockBehindKey(key, now)) return 'ahead';
@@ -310,6 +313,26 @@ export function prepareManagedLocalPain(
     const operation = PainToPrincipleService.prepareLocalCliPain(scope.workspaceDir, report.reason, report.score);
     return operation === null ? null : { database: scope.identity, grant, operation };
   } catch { return null; }
+}
+
+async function settleLocalPain(scope: DbScope, job: JobFile): Promise<CliPainSendResult> {
+  const acceptance = await acceptUnderOriginalGrant(scope, job, () => true);
+  if (acceptance.status === 'submit_unconfirmed') return {state:'submit_unconfirmed'};
+  if (acceptance.status === 'refused') {
+    // Preserve the original private operation if grant or fence changed;
+    // a racing/failed authorization check cannot prove safe disposal.
+    if (acceptance.reason === 'not_authorized' || acceptance.reason === 'operation_expired') {
+      return {state:'submit_unconfirmed'};
+    }
+    removeExact(job.file,job.stat);
+    return {state:'refused',reason:acceptance.reason};
+  }
+  // The command emits the authoritative receipt first. If it dies before
+  // removal, the next managed run will reconcile this exact record; the
+  // receipt is not an instruction to resubmit or attach source material.
+  return {state:'submitted',acceptance,acknowledge:() => {
+    if (isCurrentJournal(scope)) removeExact(job.file,job.stat);
+  }};
 }
 
 export async function sendPreparedManagedLocalPain(
@@ -382,29 +405,6 @@ export async function sendNewLocalCliPain(
 
   return settleLocalPain(scope, job);
 }
-
-async function settleLocalPain(scope: DbScope, job: JobFile): Promise<CliPainSendResult> {
-  const acceptance = await acceptUnderOriginalGrant(scope, job, () => true);
-  if (acceptance.status === 'submit_unconfirmed') return {state:'submit_unconfirmed'};
-  if (acceptance.status === 'refused') {
-    // Preserve the original private operation if grant or fence changed;
-    // a racing/failed authorization check cannot prove safe disposal.
-    if (acceptance.reason === 'not_authorized' || acceptance.reason === 'operation_expired') {
-      return {state:'submit_unconfirmed'};
-    }
-    removeExact(job.file,job.stat);
-    return {state:'refused',reason:acceptance.reason};
-  }
-  // The command emits the authoritative receipt first. If it dies before
-  // removal, the next managed run will reconcile this exact record; the
-  // receipt is not an instruction to resubmit or attach source material.
-  return {state:'submitted',acceptance,acknowledge:() => {
-    if (isCurrentJournal(scope)) removeExact(job.file,job.stat);
-  }};
-}
-
-// A clock step back is not evidence that a prepared record has expired.
-function clockBehindKey(key: string, now = Date.now()): boolean { return Number(key.slice(0,13)) > now; }
 
 function keyForName(name: string): string | undefined {
   return FILE.exec(name)?.[1] ?? TEMP.exec(name)?.[1];

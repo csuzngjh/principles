@@ -4,8 +4,8 @@
  * The Electron main process cannot be imported in vitest without starting the
  * application, so this guard proves the negative at the production-source
  * boundary instead: worker reintroduction must either add a child_process call
- * (caught by the AST scan), change the single remaining Console spawn away
- * from its Console-only argv, or restore one of the worker protocol/module
+ * (caught by the AST scan), change either of the two allowed spawns away
+ * from its fixed Console or one-shot feedback argv, or restore one of the worker protocol/module
  * names below. Each path fails loudly.
  */
 import { describe, expect, it } from 'vitest';
@@ -85,11 +85,20 @@ describe('Service-Host-only boundary: Companion never supervises workers', () =>
     }
   });
 
-  it('the only child-process spawn in production source is the Console CLI launch', () => {
+  it('only the Console CLI and bounded one-shot local feedback command may spawn', () => {
     const scanned = scanTree(SRC_ROOT);
     expect(scanned.findings.map((finding) => `${finding.file}:${finding.line} ${finding.fn} — ${finding.verdict}`)).toEqual([]);
-    expect(scanned.files).toEqual(['main/main.ts']);
-    expect(scanned.callSites).toBe(1);
+    expect([...scanned.files].sort()).toEqual(['main/feedback-draft-window.ts', 'main/main.ts']);
+    expect(scanned.callSites).toBe(2);
+    const feedback = fs.readFileSync(path.join(SRC_ROOT,'main','feedback-draft-window.ts'),'utf8');
+    const consoleSite = scanSource('main/main.ts',mainSource());
+    const feedbackSite = scanSource('main/feedback-draft-window.ts',feedback);
+    expect(consoleSite.callSites).toBe(1);
+    expect(feedbackSite.callSites).toBe(1);
+    expect(feedback).toMatch(/spawn\('node', \[entry, '--companion-local-feedback-stdio'\], \{stdio:\['pipe','pipe','ignore'\], windowsHide:true\}/u);
+    expect(feedback).toContain('child.stdin.end(JSON.stringify({...request,workspace}))');
+    expect(feedback).toMatch(/setTimeout\(\(\) => \{ child.kill\(\); resolve\(null\); \}, 10_000\)/u);
+    expect(feedback).not.toMatch(/\bworkerCommand\b|['"]ipc['"]/u);
 
     const source = mainSource();
     expect(source).toMatch(/spawn\(\s*['"]node['"]\s*,\s*args\s*,\s*\{/);
