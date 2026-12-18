@@ -9,7 +9,7 @@ import {
   readCodexPainReservation,
   reserveCodexPainInvocation,
   retireObservedCodexPainReservation,
-} from './codex-attempt-identity.js';
+} from '../src/pain-delivery/codex-attempt-identity.js';
 
 const CUTOFF = 24 * 60 * 60 * 1000;
 const PREPARED = Date.parse('2026-12-01T00:00:00Z');
