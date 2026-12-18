@@ -21,7 +21,9 @@ import { ensureMcpBinding, invalidateMcpBinding } from './core/mcp-binding.js';
 import { scheduleTelemetryExportForWorkspace } from './core/product-telemetry-trigger.js';
 import { scheduleTrajectoryRetentionForWorkspace } from './core/trajectory-retention-trigger.js';
 import { checkConversationAccessConfig, getPluginEntry, isExplicitConversationAccessOptOut, ensureConversationAccessInConfig } from './core/config-health.js';
-export { shouldBlockOpenClawConversationReads } from './core/config-health.js';
+// Keep the published entry point compatible during internal cleanup.
+export { checkConversationAccessConfig, getPluginEntry, ensureConversationAccessInConfig, isExplicitConversationAccessOptOut, shouldBlockOpenClawConversationReads } from './core/config-health.js';
+export type { ConversationAccessCheckResult } from './core/config-health.js';
 // Review round 2 (2026-11-29): pd-cli's `pd openclaw setup` must enforce the
 // SAME experiment containment as the plugin hooks — the guard authority lives
 // here, so it is re-exported rather than reimplemented (no second truth).
@@ -84,6 +86,10 @@ const startedWorkspaces = new Set<string>();
  * PRI-305/PRI-307: Load feature flag from .pd/config.yaml instead of .pd/feature-flags.yaml.
  * Delegates to the shared plugin config loader for consistency.
  */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function loadFeatureFlagFromWorkspace(
   workspaceDir: string,
   flagId: string,
@@ -92,13 +98,13 @@ function loadFeatureFlagFromWorkspace(
   return loadFeatureFlagFromConfig(workspaceDir, flagId, logger);
 }
 
-interface CorrectionObserverGateResult {
+export interface CorrectionObserverGateResult {
   shouldStart: boolean;
   flagSource: string;
   disabledInfo: string | null;
 }
 
-function shouldStartCorrectionObserver(
+export function shouldStartCorrectionObserver(
   workspaceDir: string,
   logger: { info?: (msg: string) => void; warn?: (msg: string) => void },
 ): CorrectionObserverGateResult {
@@ -986,6 +992,10 @@ const plugin = {
     }
   }
 };
+
+// Keep the published aliases without restoring the former local implementations.
+export { PrincipleTreeLedgerAdapter } from '@principles/core/runtime';
+export { loadFeatureFlagFromWorkspace, isRecord };
 
 // Schema initialization exports for `pd runtime init` (unified DB init).
 // These functions open the DB in write mode, apply the full schema, and close the DB.

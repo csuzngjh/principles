@@ -122,7 +122,7 @@ export interface OpenClawWorkerCycleOptions {
 
 // ─── Liveness (worker-owned runtime state, CR-08 §9.3 pattern) ──────────────
 
-const OPENCLAW_WORKER_LIVENESS_FILE = 'openclaw-worker-liveness.json';
+export const OPENCLAW_WORKER_LIVENESS_FILE = 'openclaw-worker-liveness.json';
 
 const LIVENESS_STAGE_DEADLINE_MS = {
   ownership_check: 60_000,
@@ -132,7 +132,7 @@ const LIVENESS_STAGE_DEADLINE_MS = {
   diagnosis_execution: 15 * 60_000,
 } as const;
 
-type OpenClawWorkerStage = keyof typeof LIVENESS_STAGE_DEADLINE_MS;
+export type OpenClawWorkerStage = keyof typeof LIVENESS_STAGE_DEADLINE_MS;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -320,7 +320,7 @@ function workerLogger(logger?: ConsumerCycleLogger): ConsumerCycleLogger {
  * plugin's isolation guard uses). Exported for the readiness check and the
  * pd-cli command.
  */
-function readOpenClawWorkspaceOwnership(workspaceDir: string): WorkspaceBackgroundOwnership {
+export function readOpenClawWorkspaceOwnership(workspaceDir: string): WorkspaceBackgroundOwnership {
   const home = resolvePdHome();
   if (!home.ok) {
     return {
