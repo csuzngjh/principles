@@ -689,6 +689,8 @@ export class SessionPrincipleSelectionCoordinator {
     readonly corpusFingerprint: string;
     /** Token set of the wave's anchor instruction, for same-corpus coalescing checks. */
     readonly anchorTokens: ReadonlySet<string>;
+    /** Activation ids the wave is scoring: a request coalesces only if they cover its candidates. */
+    readonly scoredIds: ReadonlySet<string>;
     readonly controller: AbortController;
     readonly promise: Promise<void>;
   }>();
@@ -815,9 +817,10 @@ export class SessionPrincipleSelectionCoordinator {
     // Scores are reused only while they COVER what this turn could select. A directive that
     // became placeable after the cache was written has no score and would stay withheld until
     // the TTL; rescore instead — the new entry is a superset, so this costs one wave, not one
-    // per turn. A partial entry is not a coverage gap: it retries on its own `partialRetryMs`.
+    // per turn. A short continuation is checked too (the remembered task is there to score
+    // against); a partial entry is not a coverage gap — it retries on its own `partialRetryMs`.
     const coverageGap = !decision.refresh
-      && decision.reason === 'same_topic_cached'
+      && (decision.reason === 'same_topic_cached' || decision.reason === 'short_continuation')
       && existing?.status === 'ok'
       && scoringCandidates.some((principle) => !existing.scores.has(principle.activationId));
     const reason = coverageGap ? 'coverage_gap' : decision.reason;
@@ -858,7 +861,12 @@ export class SessionPrincipleSelectionCoordinator {
       // request unscored. Latest wins — abort the old wave (cancelled waves record no
       // failure) and start this one.
       const sameTopic = this.isSameTopic(currentInflight.anchorTokens, anchorTokens);
-      if (sameCorpus && sameTopic) {
+      // …And only when the wave scores every directive this turn could select: one that started
+      // with a smaller placeable set would land without this turn's newcomer. A wave's anchor is
+      // always the session's remembered task, so "continue" after a topic move re-scores that
+      // topic with the fuller set instead of piggybacking on a wave that misses it.
+      const coversRequest = scoringCandidates.every((principle) => currentInflight.scoredIds.has(principle.activationId));
+      if (sameCorpus && sameTopic && coversRequest) {
         return { scheduled: false, reason: 'inflight_coalesced' };
       }
       currentInflight.controller.abort();
@@ -964,7 +972,13 @@ export class SessionPrincipleSelectionCoordinator {
         });
       });
 
-    this.inflight.set(key, { corpusFingerprint, anchorTokens, controller, promise });
+    this.inflight.set(key, {
+      corpusFingerprint,
+      anchorTokens,
+      scoredIds: new Set(scoringCandidates.map((principle) => principle.activationId)),
+      controller,
+      promise,
+    });
     return { scheduled: true, reason };
   }
 
