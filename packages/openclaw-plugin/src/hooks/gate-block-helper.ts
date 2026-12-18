@@ -114,7 +114,7 @@ export function persistGateBlock(
   // persistGateBlock never-throws invariant holds end to end.
   if (sessionId) {
     try {
-      trackBlock(sessionId);
+      trackBlock(sessionId, wctx.workspaceDir);
     } catch (error: unknown) {
       logWarn(`[PD_GATE] Session block tracking skipped (reasonCode=block_track_failed): ${String(error)}`);
     }

@@ -13,52 +13,84 @@
  * ERR-002: Every rejected decision includes reason + nextAction.
  */
 
+import { normalizeWorkspaceKey } from '../utils/io.js';
+
 const DEFAULT_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
+const MAX_COOLDOWN_ENTRIES = 2048;
 
 /**
- * Episode key format: sessionId:source:errorHash
+ * Episode key format: workspaceKey:sessionId:source:errorHash
  */
 function buildEpisodeKey(
   source: string,
   sessionId: string | undefined,
   errorHash: string | undefined,
+  workspaceDir?: string,
 ): string {
+  const wsKey = workspaceDir && workspaceDir.trim().length > 0
+    ? normalizeWorkspaceKey(workspaceDir)
+    : 'default';
   const sid = sessionId || 'unknown';
   const hash = errorHash || 'no-hash';
-  return `${sid}:${source}:${hash}`;
+  return `${wsKey}:${sid}:${source}:${hash}`;
+}
+
+function evictExpiredOrOldest(cooldownMap: Map<string, number>, now: number): void {
+  for (const [key, ts] of cooldownMap.entries()) {
+    const elapsed = now - ts;
+    if (elapsed < 0 || elapsed >= DEFAULT_COOLDOWN_MS) {
+      cooldownMap.delete(key);
+    }
+  }
+  while (cooldownMap.size >= MAX_COOLDOWN_ENTRIES) {
+    const oldestKey = cooldownMap.keys().next().value;
+    if (oldestKey === undefined) break;
+    cooldownMap.delete(oldestKey);
+  }
 }
 
 /**
  * Check whether cooldown is currently active for a given episode.
+ * Clock-rollback safe: if `now < lastDiagnosedAt` (`elapsed < 0`), cooldown is
+ * treated as expired rather than remaining permanently locked.
  */
 export function isCooldownActive(
   source: string,
   sessionId: string | undefined,
   errorHash: string | undefined,
   cooldownMap: ReadonlyMap<string, number>,
+  workspaceDir?: string,
 ): boolean {
-  const episodeKey = buildEpisodeKey(source, sessionId, errorHash);
+  const episodeKey = buildEpisodeKey(source, sessionId, errorHash, workspaceDir);
   const lastDiagnosedAt = cooldownMap.get(episodeKey);
 
   if (lastDiagnosedAt === undefined) {
     return false;
   }
 
-  const now = Date.now();
-  return now - lastDiagnosedAt < DEFAULT_COOLDOWN_MS;
+  const elapsed = Date.now() - lastDiagnosedAt;
+  return elapsed >= 0 && elapsed < DEFAULT_COOLDOWN_MS;
 }
 
 /**
  * Mark an episode as diagnosed (set cooldown timestamp).
+ * Bounds map size to MAX_COOLDOWN_ENTRIES by evicting expired/oldest entries.
  */
 export function markEpisodeAsDiagnosed(
   source: string,
   sessionId: string | undefined,
   errorHash: string | undefined,
   cooldownMap: Map<string, number>,
+  workspaceDir?: string,
 ): void {
-  const episodeKey = buildEpisodeKey(source, sessionId, errorHash);
-  cooldownMap.set(episodeKey, Date.now());
+  const episodeKey = buildEpisodeKey(source, sessionId, errorHash, workspaceDir);
+  const now = Date.now();
+  if (cooldownMap.has(episodeKey)) {
+    cooldownMap.delete(episodeKey);
+  } else if (cooldownMap.size >= MAX_COOLDOWN_ENTRIES) {
+    evictExpiredOrOldest(cooldownMap, now);
+  }
+  cooldownMap.set(episodeKey, now);
 }
 
 /**
@@ -76,8 +108,9 @@ export function getCooldownTimestamp(
   sessionId: string | undefined,
   errorHash: string | undefined,
   cooldownMap: ReadonlyMap<string, number>,
+  workspaceDir?: string,
 ): number | undefined {
-  const episodeKey = buildEpisodeKey(source, sessionId, errorHash);
+  const episodeKey = buildEpisodeKey(source, sessionId, errorHash, workspaceDir);
   return cooldownMap.get(episodeKey);
 }
 
@@ -97,8 +130,9 @@ export function isSharedCooldownActive(
   source: string,
   sessionId: string | undefined,
   errorHash: string | undefined,
+  workspaceDir?: string,
 ): boolean {
-  return isCooldownActive(source, sessionId, errorHash, SHARED_COOLDOWN_MAP);
+  return isCooldownActive(source, sessionId, errorHash, SHARED_COOLDOWN_MAP, workspaceDir);
 }
 
 /**
@@ -108,8 +142,9 @@ export function markSharedEpisodeAsDiagnosed(
   source: string,
   sessionId: string | undefined,
   errorHash: string | undefined,
+  workspaceDir?: string,
 ): void {
-  markEpisodeAsDiagnosed(source, sessionId, errorHash, SHARED_COOLDOWN_MAP);
+  markEpisodeAsDiagnosed(source, sessionId, errorHash, SHARED_COOLDOWN_MAP, workspaceDir);
 }
 
 /**

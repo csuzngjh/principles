@@ -82,7 +82,7 @@ function resolveSessionCorrectionAnchor(input: {
 }): number | null {
   if (!input.messages.some((message) => hasMessageRole(message, 'assistant'))) return null;
   const turns = input.wctx.trajectory?.listAssistantTurns?.(input.sessionId) ?? [];
-  const toolCalls = input.wctx.trajectory?.listToolCallsForSession?.(input.sessionId) ?? [];
+  const toolCalls = input.wctx.trajectory?.listRecentToolCallSummariesForSession?.(input.sessionId) ?? [];
   // R3 attribution: never assume "most recent" is the turn the Owner is
   // objecting to; a re-correction after an apology must skip back.
   const anchor = resolveCorrectionAnchor(

@@ -14,6 +14,7 @@
  * are surfaced via logger.warn (rc-9).
  */
 import { SqliteConnection } from '@principles/core/runtime';
+import { normalizeWorkspaceKey } from '../utils/io.js';
 
 export interface PrincipleReceiptMetadata {
   /** Resolved display title (fallback chain result; never empty). */
@@ -37,10 +38,11 @@ const metadataCache = new Map<string, CacheEntry>();
 const connections = new Map<string, SqliteConnection>();
 
 function getConnection(workspaceDir: string): SqliteConnection {
-  let conn = connections.get(workspaceDir);
+  const key = normalizeWorkspaceKey(workspaceDir);
+  let conn = connections.get(key);
   if (!conn) {
     conn = new SqliteConnection({ bootstrapIfMissing: false, workspaceDir, readonly: true });
-    connections.set(workspaceDir, conn);
+    connections.set(key, conn);
   }
   return conn;
 }
@@ -108,7 +110,8 @@ export function loadPrincipleReceiptMetadata(
   const fallbackId = principleId ?? ruleId;
   if (!fallbackId) return undefined;
 
-  const cacheKey = `${workspaceDir}|${principleId ?? ''}|${ruleId ?? ''}`;
+  const workspaceKey = normalizeWorkspaceKey(workspaceDir);
+  const cacheKey = `${workspaceKey}|${principleId ?? ''}|${ruleId ?? ''}`;
   const cached = getCached(cacheKey);
   if (cached) return cached.value;
 
@@ -202,6 +205,26 @@ function resolveUncached(
     // rc-9: degrade, never break the block decision. Absence is visible in the
     // block copy itself (falls back to raw id / generic template).
     return undefined;
+  }
+}
+
+/** Dispose cached connection and metadata entries for one workspace. */
+export function disposePrincipleReceiptMetadata(workspaceDir: string): void {
+  const key = normalizeWorkspaceKey(workspaceDir);
+  const prefix = `${key}|`;
+  for (const cacheKey of metadataCache.keys()) {
+    if (cacheKey.startsWith(prefix)) {
+      metadataCache.delete(cacheKey);
+    }
+  }
+  const conn = connections.get(key);
+  if (conn) {
+    try {
+      conn.close();
+    } catch {
+      // already closed — ignore
+    }
+    connections.delete(key);
   }
 }
 

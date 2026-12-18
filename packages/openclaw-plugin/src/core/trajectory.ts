@@ -5,7 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { withLock } from '../utils/file-lock.js';
-import { atomicWriteFileSync } from '../utils/io.js';
+import { atomicWriteFileSync, normalizeWorkspaceKey } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
@@ -852,6 +852,34 @@ export class TrajectoryDatabase {
   }
 
   /**
+   * Lightweight bounded projection for hot-path consumers (e.g. correction-anchor
+   * resolution in before_prompt_build) that only need `{ toolName, createdAt }`.
+   * Avoids reading/parsing `params_json` and caps row scans with `LIMIT`.
+   */
+  listRecentToolCallSummariesForSession(
+    sessionId: string,
+    limit = 200,
+  ): { toolName: string; createdAt: string }[] {
+    const boundedLimit = Number.isInteger(limit) && limit > 0 ? limit : 200;
+    const rows = this.db.prepare(`
+      SELECT tool_name, created_at
+      FROM (
+        SELECT id, tool_name, created_at
+        FROM tool_calls
+        WHERE session_id = ?
+        ORDER BY id DESC
+        LIMIT ?
+      )
+      ORDER BY id ASC
+    `).all(sessionId, boundedLimit) as Record<string, unknown>[];
+
+    return rows.map((row) => ({
+      toolName: String(row.tool_name),
+      createdAt: String(row.created_at),
+    }));
+  }
+
+  /**
    * PRI-482 Phase 3: Query tool_calls for RuleContext v2 history assembly.
    *
    * Reads limit+1 rows (DESC by id) to compute truncated, then reverses to FIFO.
@@ -1556,19 +1584,20 @@ export class TrajectoryRegistry {
 
   static get(workspaceDir: string, opts: Omit<TrajectoryDatabaseOptions, 'workspaceDir'> = {}): TrajectoryDatabase {
     const normalized = path.resolve(workspaceDir);
-    const existing = this.instances.get(normalized);
+    const key = normalizeWorkspaceKey(normalized);
+    const existing = this.instances.get(key);
     if (existing) return existing;
     const created = new TrajectoryDatabase({ workspaceDir: normalized, ...opts });
-    this.instances.set(normalized, created);
+    this.instances.set(key, created);
     return created;
   }
 
   static dispose(workspaceDir: string): void {
-    const normalized = path.resolve(workspaceDir);
-    const instance = this.instances.get(normalized);
+    const key = normalizeWorkspaceKey(workspaceDir);
+    const instance = this.instances.get(key);
     if (instance) {
       instance.dispose();
-      this.instances.delete(normalized);
+      this.instances.delete(key);
     }
   }
 
@@ -1583,7 +1612,8 @@ export class TrajectoryRegistry {
   static use<T>(workspaceDir: string, fn: (_db: TrajectoryDatabase) => T, opts: Omit<TrajectoryDatabaseOptions, 'workspaceDir'> = {}): T {
    
     const normalized = path.resolve(workspaceDir);
-    const existing = this.instances.get(normalized);
+    const key = normalizeWorkspaceKey(normalized);
+    const existing = this.instances.get(key);
     if (existing) {
       return fn(existing);
     }
