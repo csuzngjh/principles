@@ -1617,12 +1617,22 @@ describe('Runtime V2 prompt activation — additional guard tests', () => {
     const principleId = 'princ-v2-wrong-action-102';
 
     insertValidatedPrincipleArtifact({ artifactId, principleId });
-    await insertPromptActivation({
-      artifactId,
-      principleId,
-      channel: 'prompt',
-      action: 'prompt_deactivate',
-    });
+    // Simulate a legacy/corrupt DB row bypassing the write-boundary guard to verify the reader still refuses injection
+    const conn = new SqliteConnection(tempWorkspaceDir);
+    try {
+      conn.getDb().prepare(`
+        INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
+        VALUES (?, ?, ?, 'prompt', 'prompt_deactivate', ?, ?, NULL)
+      `).run(
+        `act_prompt_${principleId}`,
+        `${artifactId}::prompt`,
+        artifactId,
+        `ledger://${principleId}`,
+        '2026-06-01T00:00:00.000Z',
+      );
+    } finally {
+      conn.close();
+    }
 
     const result = await readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true });
 

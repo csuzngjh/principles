@@ -200,6 +200,7 @@ describe('SqliteActivationStateStore', () => {
       const mockGet = vi.fn().mockReturnValue({ exists: 1 });
       mockDb.prepare.mockImplementation((sql: string) => {
         if (sql.includes('SELECT 1 FROM pi_artifacts')) return { get: mockGet };
+        if (sql.includes('SELECT') && sql.includes('FROM activations')) return { get: vi.fn().mockReturnValue(undefined) };
         return { run: mockRun };
       });
 
@@ -236,6 +237,7 @@ describe('SqliteActivationStateStore', () => {
       const mockGet = vi.fn().mockReturnValue({ exists: 1 });
       mockDb.prepare.mockImplementation((sql: string) => {
         if (sql.includes('SELECT 1 FROM pi_artifacts')) return { get: mockGet };
+        if (sql.includes('SELECT') && sql.includes('FROM activations')) return { get: vi.fn().mockReturnValue(undefined) };
         return { run: mockRun };
       });
 

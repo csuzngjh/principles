@@ -2,7 +2,8 @@ import type { ActivationReplacementCommit, ActivationReplacementOutcome, Activat
 import type { ShadowActivationOwnerDecisionCommit } from './activation-types.js';
 import { insertShadowOwnerBindingRow } from './owner-activation-decision-row.js';
 import type { SqliteConnection } from '../store/sqlite-connection.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { assertChannelActionLegal } from './activation-transitions.js';
 import { isArtifactRevisionOf, type ArtifactLineageIdentity } from './activation-types.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -84,6 +85,7 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
   }
 
   async recordActivation(record: ActivationStatusRecord): Promise<void> {
+    assertChannelActionLegal(record.channel, record.action);
     const db = this.connection.getDb();
     // P1-3: Application-layer FK check (DB-layer FK deferred to post-MVP table rebuild).
     // Fail loud if artifact_id references non-existent pi_artifact (ERR-009/ERR-010/ERR-002).
@@ -95,6 +97,17 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     }
     db.exec('BEGIN IMMEDIATE');
     try {
+      // SPEC-003 I1/F2: refuse overwriting an active row under the same idempotency_key
+      // (Bug-Q re-activation of an already-deactivated row remains allowed).
+      const existing: unknown = db.prepare(
+        'SELECT activation_id, deactivated_at FROM activations WHERE idempotency_key = ?',
+      ).get(record.idempotencyKey);
+      if (isRecord(existing) && readStringField(existing, 'deactivated_at') === null) {
+        const existingId = readStringField(existing, 'activation_id') ?? 'unknown';
+        throw new Error(
+          `Activation transition guard refused overwrite of active activation '${existingId}' under idempotency_key '${record.idempotencyKey}'`,
+        );
+      }
       db.prepare(`
         INSERT OR REPLACE INTO activations
           (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
@@ -138,6 +151,15 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     }
     db.exec('BEGIN IMMEDIATE');
     try {
+      const existing: unknown = db.prepare(
+        'SELECT activation_id, deactivated_at FROM activations WHERE idempotency_key = ?',
+      ).get(record.idempotencyKey);
+      if (isRecord(existing) && readStringField(existing, 'deactivated_at') === null) {
+        const existingId = readStringField(existing, 'activation_id') ?? 'unknown';
+        throw new Error(
+          `Activation transition guard refused overwrite of active activation '${existingId}' under idempotency_key '${record.idempotencyKey}'`,
+        );
+      }
       db.prepare(`
         INSERT OR REPLACE INTO activations
           (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
@@ -218,12 +240,56 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
 
   async deactivateActivation(activationId: string, deactivatedAt: string): Promise<boolean> {
     const db = this.connection.getDb();
-    const result = db.prepare(`
-      UPDATE activations
-      SET deactivated_at = ?
-      WHERE activation_id = ? AND deactivated_at IS NULL
-    `).run(deactivatedAt, activationId);
-    return result.changes > 0;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row: unknown = db.prepare(
+        'SELECT artifact_id, channel FROM activations WHERE activation_id = ? AND deactivated_at IS NULL',
+      ).get(activationId);
+      if (!isRecord(row)) {
+        db.exec('COMMIT');
+        return false;
+      }
+      const artifactId = readStringField(row, 'artifact_id');
+      const channel = readStringField(row, 'channel');
+      const result = db.prepare(`
+        UPDATE activations
+        SET deactivated_at = ?
+        WHERE activation_id = ? AND deactivated_at IS NULL
+      `).run(deactivatedAt, activationId);
+      if (result.changes > 0 && channel === 'code_tool_hook' && artifactId !== null) {
+        // SPEC-003 I7 / OD-5: every code_tool_hook deactivation must record an immutable
+        // audit row in activation_decisions inside the same transaction.
+        const priorDecision: unknown = db.prepare(`
+          SELECT artifact_digest FROM activation_decisions
+          WHERE subject_kind = 'activation' AND activation_id = ? AND artifact_digest IS NOT NULL
+          ORDER BY decided_at DESC, rowid DESC LIMIT 1
+        `).get(activationId);
+        const artifactDigest = (isRecord(priorDecision) && readStringField(priorDecision, 'artifact_digest'))
+          || 'sha256:deactivated_without_prior_binding';
+        db.prepare(`
+          INSERT INTO activation_decisions (
+            decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest,
+            decision, principal_kind, owner_id, policy_version, break_glass_reason,
+            authentication_method, credential_id, operator_kind, operator_id,
+            reason_code, note, evidence_snapshot_id, decided_at
+          ) VALUES (?, ?, 'activation', ?, ?, ?, 'emergency_deactivate', 'break_glass', NULL, NULL, 'local_no_auth_emergency',
+            'local_break_glass', NULL, NULL, NULL, 'store_deactivate_activation', ?, NULL, ?)
+        `).run(
+          `decision-deactivate-${randomUUID()}`,
+          `store-deactivate:${activationId}:${deactivatedAt}`,
+          activationId,
+          artifactId,
+          artifactDigest,
+          'Deactivated via activation state store with automatic audit binding.',
+          deactivatedAt,
+        );
+      }
+      db.exec('COMMIT');
+      return result.changes > 0;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* best effort */ }
+      throw error;
+    }
   }
 
   /**
