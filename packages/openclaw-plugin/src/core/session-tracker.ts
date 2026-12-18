@@ -19,7 +19,6 @@ export interface SessionState {
     sessionKey?: string;   // Structured session key from OpenClaw (e.g., agent:main:cron:job-1:run:xxx)
     trigger?: string;      // Trigger source: "user" | "cron" | "heartbeat" | "memory" | "subagent"
     workspaceDir?: string;
-    toolReadsByFile: Record<string, number>;
     llmTurns: number;
     blockedAttempts: number;
     lastActivityAt: number;
@@ -59,7 +58,6 @@ function getOrCreateSession(sessionId: string, workspaceDir?: string, sessionKey
             sessionKey,
             trigger,
             workspaceDir,
-            toolReadsByFile: {},
             llmTurns: 0,
             blockedAttempts: 0,
             lastActivityAt: Date.now(),

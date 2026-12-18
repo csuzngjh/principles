@@ -24,7 +24,7 @@ import type {
   RuleHostUnhealthyEventData,
   RuleHostSkippedEventData,
   TrajectoryObservabilityFailureEventData,
-} from '@principles/core/runtime';
+} from '@principles/core/runtime/types/event-types';
 import type { PluginLogger } from '../openclaw-sdk.js';
 import { redactTelemetryString } from '@principles/core/runtime/feedback/redact-sensitive';
 
