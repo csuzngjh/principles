@@ -293,6 +293,12 @@ function scanCodexPdRecallEntry(configPath, pluginRoot) {
 // (PD content stamps plus the unique host manifest marker) — never by the file
 // NAME or a lexical path. A third-party product may ship the same launcher name.
 const PD_LAUNCHER_ID = 'pd-mcp-launcher.v1';
+const {
+  availableNativePainDelivery, chooseNativePainDeliveryEnrollment,
+  readExistingNativePainBinding, readNativePainEnrollment, rememberNativePainEnrollment,
+} =
+  require('./native-pain-delivery-registration.cjs');
+
 const PD_BINDING_SCHEMA_MARKER = 'pd.mcp-binding.v1';
 const MAX_LAUNCHER_BYTES = 512 * 1024;
 
@@ -540,6 +546,20 @@ async function main() {
   const data = ensurePluginData(args.pluginData, root);
   if (!data.ok) { fail(data.reason, data.nextAction); return; }
 
+  const bindingPath = path.join(root.pluginRoot, 'mcp-binding.json');
+  const persistentBindingPath = path.join(data.pluginData, 'mcp-binding.json');
+  const persistent = readExistingNativePainBinding(persistentBindingPath);
+  const previous = persistent.status === 'absent' ? readExistingNativePainBinding(bindingPath) : persistent;
+  if (previous.status === 'unreadable') {
+    fail('native_pain_delivery_binding_unreadable', 'The existing workspace registration could not be verified. The binding was not replaced.');
+    return;
+  }
+  if (persistent.status === 'absent' && previous.data?.nativePainDelivery !== undefined) {
+    fail('native_pain_delivery_binding_unreadable', 'A managed binding exists only in the replaceable cache. The binding was not replaced.');
+    return;
+  }
+  const priorBinding = previous.data ?? null;
+
   let pins;
   try {
     pins = JSON.parse(fs.readFileSync(path.join(root.pluginRoot, 'runtime-version.json'), 'utf8'));
@@ -735,8 +755,6 @@ async function main() {
   // PRI-1248: PLUGIN_DATA survives a host cache rebuild of the versioned
   // payload. The persistent copy is the launcher's authority; the payload-local
   // copy stays as the legacy mirror/fallback (PRI-1183 keeps working).
-  const bindingPath = path.join(root.pluginRoot, 'mcp-binding.json');
-  const persistentBindingPath = path.join(data.pluginData, 'mcp-binding.json');
   const mcpBinding = {
     schemaVersion: 'pd.mcp-binding.v1',
     host: 'codex',
@@ -746,6 +764,36 @@ async function main() {
     versions: { mcpServer: desired.mcpServer, core: desired.core },
     writtenAt: new Date().toISOString(),
   };
+
+  // Enrollment is explicit and never inferred from native request ids or the
+  // old default boolean. A previously managed binding can't silently become
+  // legacy when its Owner revokes permission or the local runtime is stale.
+  const history = readNativePainEnrollment(data.pluginData, workspaceDir);
+  const supportedDelivery = availableNativePainDelivery(runtimeDir, desired);
+  let grantAlreadyRecorded = false;
+  if (supportedDelivery !== null) {
+    try {
+      const coreRuntime = path.join(runtimeDir, 'node_modules', '@principles', 'core', 'dist', 'runtime', 'index.js');
+      const core = await import(require('node:url').pathToFileURL(coreRuntime).href);
+      const owner = core.resolveOwnerIdentity(process.env, core.defaultOwnerIdentityHomeDir());
+      grantAlreadyRecorded = !!(owner.ownerId && owner.credentialId
+        && core.readActiveNativePainMetadataEpoch(workspaceDir, { ownerId: owner.ownerId, credentialId: owner.credentialId }));
+    } catch {
+      // The existing mode may be kept but a new grant cannot be inferred.
+    }
+  }
+  const enrollment = chooseNativePainDeliveryEnrollment({
+    priorBinding, workspaceDir, available: supportedDelivery, grantRecorded: grantAlreadyRecorded, history,
+  });
+  if (enrollment.status === 'history_unreadable') {
+    fail('native_pain_delivery_history_unreadable', 'The prior workspace enrollment could not be verified. The binding was not replaced.');
+    return;
+  }
+  if (enrollment.status === 'mismatch') {
+    fail('native_pain_delivery_runtime_unavailable', 'Keep the registered binding. Install the matching supported Codex runtime before repairing it.');
+    return;
+  }
+  if (enrollment.status === 'managed') mcpBinding.nativePainDelivery = enrollment.registration;
 
   // The Marketplace installer must register its workspace too: the retired
   // global-hook installer no longer reaches writeInstallManifest. The PD
@@ -763,6 +811,10 @@ async function main() {
   // so a launcher reading concurrently never sees a truncated binding — the
   // same file-integrity discipline as the OpenClaw plugin and WorkBuddy writers.
   try {
+    // Keep the old managed workspace's history even if leaving it revoked.
+    // Record the new cohort before either replaceable binding is published.
+    if (priorBinding?.nativePainDelivery !== undefined) rememberNativePainEnrollment(data.pluginData, priorBinding.workspaceDir);
+    if (enrollment.status === 'managed') rememberNativePainEnrollment(data.pluginData, workspaceDir);
     writeFileAtomic(persistentBindingPath, JSON.stringify(mcpBinding, null, 2) + '\n');
     writeFileAtomic(bindingPath, JSON.stringify(mcpBinding, null, 2) + '\n');
   } catch (error) {

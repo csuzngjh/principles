@@ -341,6 +341,8 @@ export type { TelemetryEvent } from '../telemetry-event.js';
 
 // Runtime integration layer
 export { RuntimeStateManager } from './store/runtime-state-manager.js';
+export { readActiveNativePainMetadataEpoch } from './store/native-pain-metadata-authority.js';
+export type { NativePainMetadataOwner } from './store/native-pain-metadata-authority.js';
 export type { RuntimeStateManagerOptions } from './store/runtime-state-manager.js';
 export type { PainDiagnosisRecord, PainDiagnosisWriteInput } from './store/runtime-state-manager.js';
 

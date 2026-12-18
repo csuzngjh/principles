@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import Database from 'better-sqlite3';
 import { describe, expect, it, afterEach } from 'vitest';
-import { recordPainSignalObservability } from '../pain-signal-observability.js';
+import { recordPainSignalObservability, restoreOriginalMcpPainProjection } from '../pain-signal-observability.js';
 import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
 import { formatForwardObservationAuthorizationFixture } from '../forward-observation-scope.js';
 
@@ -798,5 +798,88 @@ describe('recordPainSignalObservability — correctionEvidence (PRI-844)', () =>
         .get(result.trajectoryPainEventId) as { text: string; reason: string };
       expect(row.text).toContain('Tool bash failed on deploy.sh');
     } finally { db.close(); }
+  });
+});
+
+describe('restoreOriginalMcpPainProjection', () => {
+  const original = {
+    painId: 'mcp_original_projection',
+    taskId: 'diagnostician_mcp_original_projection',
+    reason: 'Preserve the original report and timestamp.',
+    sessionId: 'synthetic-session',
+    createdAt: '2026-12-17T12:00:00.000Z',
+    isCurrent: () => true,
+  };
+
+  it('restores the canonical original once without changing existing session times or appending audit streams', () => {
+    const {workspaceDir,stateDir} = makeWorkspace();
+    const db = new Database(join(stateDir,'trajectory.db'), {fileMustExist: true});
+    try {
+      const session = { startedAt: '2026-12-16T13:00:00.000Z', updatedAt: '2026-12-18T12:00:00.000Z' };
+      db.prepare('INSERT INTO sessions(session_id,started_at,updated_at) VALUES (?,?,?)').run(original.sessionId, session.startedAt, session.updatedAt);
+      expect(restoreOriginalMcpPainProjection({ ...original, workspaceDir })).toBe('restored');
+      expect(restoreOriginalMcpPainProjection({ ...original, workspaceDir })).toBe('present');
+      expect(db.prepare('SELECT runtime_task_id AS taskId, created_at AS createdAt, reason, host_kind AS hostKind FROM pain_events').all()).toEqual([{
+        taskId: original.taskId, createdAt: original.createdAt, reason: original.reason, hostKind: 'codex',
+      }]);
+      expect(db.prepare('SELECT started_at AS startedAt,updated_at AS updatedAt FROM sessions').all()).toEqual([session]);
+      expect(existsSync(join(stateDir,'logs'))).toBe(false);
+      expect(existsSync(join(workspaceDir,'memory','evolution.jsonl'))).toBe(false);
+    } finally { db.close(); }
+  });
+
+  it('rolls back the session and projection when the current receipt no longer permits completion', () => {
+    const {workspaceDir,stateDir} = makeWorkspace();
+    let checks = 0;
+    expect(restoreOriginalMcpPainProjection({
+      ...original, workspaceDir, isCurrent: () => ++checks < 3,
+    })).toBe('deferred');
+    expect(checks).toBe(3);
+    const db = new Database(join(stateDir,'trajectory.db'), {readonly: true,fileMustExist: true});
+    try {
+      expect(db.prepare('SELECT id FROM pain_events').all()).toEqual([]);
+      expect(db.prepare('SELECT session_id FROM sessions').all()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('does not replace an existing differently attributed projection or create a new session', () => {
+    const {workspaceDir,stateDir} = makeWorkspace();
+    const db = new Database(join(stateDir,'trajectory.db'), {fileMustExist: true});
+    try {
+      db.prepare('INSERT INTO pain_events(session_id,source,score,reason,canonical_pain_id,runtime_task_id,host_kind,created_at) VALUES (?,?,?,?,?,?,?,?)')
+        .run('other-session','mcp_agent_assisted',70,'already recorded',original.painId,'other-task','workbuddy',original.createdAt);
+      expect(restoreOriginalMcpPainProjection({ ...original, workspaceDir })).toBe('conflict');
+      expect(db.prepare('SELECT reason, runtime_task_id, host_kind FROM pain_events').all()).toEqual([
+        { reason: 'already recorded', runtime_task_id: 'other-task', host_kind: 'workbuddy' },
+      ]);
+      expect(db.prepare('SELECT session_id FROM sessions').all()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it.each(['session_id','reason','text','created_at'] as const)('flags different existing %s for the same accepted Task, with no overwrite', (field) => {
+    const {workspaceDir,stateDir} = makeWorkspace();
+    const db = new Database(join(stateDir,'trajectory.db'), {fileMustExist: true});
+    try {
+      expect(restoreOriginalMcpPainProjection({ ...original, workspaceDir })).toBe('restored');
+      const changed = field === 'created_at' ? '2026-12-18T12:00:00.000Z' : 'different display';
+      db.prepare(`UPDATE pain_events SET ${field}=? WHERE canonical_pain_id=?`).run(changed,original.painId);
+      const prior = db.prepare('SELECT * FROM pain_events').all();
+      expect(restoreOriginalMcpPainProjection({ ...original, workspaceDir })).toBe('conflict');
+      expect(db.prepare('SELECT * FROM pain_events').all()).toEqual(prior);
+    } finally { db.close(); }
+  });
+
+  it('leaves drifted and missing trajectory storage untouched instead of initializing or repairing it', () => {
+    const {workspaceDir,stateDir} = makeWorkspace();
+    const dbPath = join(stateDir,'trajectory.db');
+    const db = new Database(dbPath, {fileMustExist: true});
+    try { db.exec('DROP INDEX idx_pain_events_canonical_pain_id'); }
+    finally { db.close(); }
+    const driftedHash = hashFile(dbPath);
+    expect(restoreOriginalMcpPainProjection({ ...original, workspaceDir })).toBe('deferred');
+    expect(hashFile(dbPath)).toBe(driftedHash);
+    const absentWorkspace = join(workspaceDir,'uninstalled');
+    expect(restoreOriginalMcpPainProjection({ ...original, workspaceDir: absentWorkspace })).toBe('deferred');
+    expect(existsSync(absentWorkspace)).toBe(false);
   });
 });
