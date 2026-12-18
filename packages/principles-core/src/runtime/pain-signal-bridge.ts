@@ -122,6 +122,14 @@ export interface PainDetectedData {
   provenance?: PainProvenance;
   /** Codex Governance Closure SPEC §12: provenance `host_context_bound` names the host. */
   hostKind?: GovernanceHostKind;
+  /** Only a matched native MCP attempt. Neither source proof nor permission. */
+  mcpDeliveryReceipt?: {
+    readonly version: 'pd.codex.native-pain-attempt.v2';
+    readonly key: string;
+    readonly operationId: string;
+    readonly requestDigest: string;
+    readonly grantEpoch: string;
+  };
   evidence?: PainEvidenceEntry[];
   /** Step 3: deterministic timestamp of the reviewed tool call or host response. */
   decisionBoundaryAt?: string;
@@ -599,6 +607,20 @@ function provenanceReason(provenance: PainProvenance): string {
   }
 }
 
+/** Detect change to the accepted display fields without persisting a second copy. */
+export function mcpOriginalProjectionFingerprint(input: {
+  workspaceDir: string;
+  painId: string;
+  taskId: string;
+  reason: string;
+  sessionId: string | null;
+}): string {
+  return fingerprintMaterial([JSON.stringify([
+    'pd.mcp-original-pain-projection.v2', input.workspaceDir, 'codex', input.painId,
+    input.taskId, 'mcp_agent_assisted', input.reason, input.sessionId,
+  ])]);
+}
+
 function buildDiagnosticJson(
   data: PainDetectedData,
   workspaceDir?: string,
@@ -633,6 +655,14 @@ function buildDiagnosticJson(
       : {}),
     workspaceDir: workspaceDir ?? null,
     ...(localCliReceipt !== undefined ? { localCliReceipt } : {}),
+    ...(data.mcpDeliveryReceipt === undefined ? {} : {
+      mcpDeliveryReceipt: data.mcpDeliveryReceipt,
+      ...(workspaceDir !== undefined && data.hostKind === 'codex' && data.source === 'mcp_agent_assisted'
+        ? { mcpOriginalProjectionFingerprint: mcpOriginalProjectionFingerprint({
+          workspaceDir, painId: data.painId, taskId: data.taskId ?? createDiagnosticianTaskId(data.painId),
+          reason: data.reason, sessionId: data.sessionId ?? null,
+        }) } : {}),
+    }),
     // PRI-844: the Owner's verbatim correction rides as its own top-level
     // field (NOT inside evidence[], whose notes are capped at 200 chars).
     // Absent when the producer had no correction context — never fabricated.
@@ -653,13 +683,13 @@ export async function persistPendingPainSignal(
   stateManager: Pick<RuntimeStateManager, 'createTask'>,
   data: PainDetectedData,
   scope?: string | { workspaceDir: string; localCliReceipt: LocalCliPainReceiptMarker },
-): Promise<{ taskId: string }> {
+): Promise<{ taskId: string; createdAt?: string }> {
   // Existing call sites still pass just the workspace. Only the controlled
   // local receipt caller supplies the marker, inside the same task write.
   const workspaceDir = typeof scope === 'object' ? scope.workspaceDir : scope;
   const localCliReceipt = typeof scope === 'object' ? scope.localCliReceipt : undefined;
   const taskId = data.taskId ?? createDiagnosticianTaskId(data.painId);
-  await stateManager.createTask({
+  const persisted = await stateManager.createTask({
     taskId,
     taskKind: 'diagnostician',
     inputRef: data.painId,
@@ -668,7 +698,14 @@ export async function persistPendingPainSignal(
     maxAttempts: 3,
     diagnosticJson: buildDiagnosticJson(data, workspaceDir, localCliReceipt),
   });
-  return { taskId };
+  // Ordinary submissions do not require a store-returned timestamp. The
+  // registered MCP projection alone needs the exact original Task chronology.
+  if (data.mcpDeliveryReceipt === undefined) return { taskId };
+  const createdAt = persisted?.createdAt;
+  if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) {
+    throw new Error('mcp_delivery_task_created_at_unverified');
+  }
+  return { taskId, createdAt };
 }
 
 /**
