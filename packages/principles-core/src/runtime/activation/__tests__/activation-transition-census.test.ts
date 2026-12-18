@@ -1,10 +1,11 @@
 /**
- * M0 Dynamic Transition Census for Activation & Approval Governance
- * (SPEC-PD-FORMAL-VERIFICATION-003 §4.1).
+ * Dynamic Transition Census & PR B Write-Boundary Guard Verification
+ * (SPEC-PD-FORMAL-VERIFICATION-003 §4.1 & §4.4).
  *
  * Exercises production write paths on a disposable file-backed SQLite database
- * with schema-level triggers installed, capturing the empirical edge set and
- * confirming Reality Audit findings F2, F3, F4, F5, and F6 before any guard change.
+ * with schema-level triggers installed, verifying both the observed transition
+ * graph and enforcement of I1, F2, F3/OD-5, F4/OD-3, F5/OD-2, and F6/I8
+ * (including MemoryActivationStateStore parity).
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -12,6 +13,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteConnection } from '../../store/sqlite-connection.js';
 import { SqliteActivationStateStore } from '../sqlite-activation-state-store.js';
+import { MemoryActivationStateStore } from '../memory-activation-state-store.js';
 import { SqliteActivationSafetyStore } from '../sqlite-activation-safety-store.js';
 import { SqliteApprovalQueueStore } from '../sqlite-approval-store.js';
 import { verifyPiArtifactRowDigest } from '../promotion-evidence-snapshot.js';
@@ -68,8 +70,8 @@ afterEach(() => {
   }
 });
 
-describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
-  it('captures empirical edges across approvals, prompt, shadow, challenger, live, isolate, recover, and global pause', async () => {
+describe('SPEC-003 Dynamic Transition Census & PR B Guards', () => {
+  it('captures legal edges across approvals, prompt, shadow, challenger, live, isolate, recover (F4 fixed), and global pause', async () => {
     const { conn, stateStore, safetyStore, approvalStore, observer } = createWorkspace();
     const now = '2026-12-17T10:00:00.000Z';
 
@@ -78,7 +80,7 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
     const digest1 = seedPiArtifact(conn, 'art-rule-1', rule1Content, now);
     const digest2 = seedPiArtifact(conn, 'art-rule-2', rule2Content, now);
 
-    // 1. Approval queue lifecycle
+    // 1. Approval queue lifecycle (resetToPending allowed BEFORE any active activation exists)
     const a1 = await approvalStore.enqueue({
       artifactId: 'art-rule-1',
       channel: 'code_tool_hook',
@@ -99,7 +101,7 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
     }, now);
     await approvalStore.reject(a2.approvalId, 'owner-1', 'too risky');
 
-    // 2. Prompt activation + deactivate
+    // 2. Prompt activation + deactivate + Bug-Q re-activation of deactivated row
     seedPiArtifact(conn, 'art-prompt-1', JSON.stringify({ prompt: 'P1' }), now);
     await stateStore.recordActivation({
       activationId: 'act-prompt-1',
@@ -112,6 +114,17 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
       deactivatedAt: null,
     });
     await stateStore.deactivateActivation('act-prompt-1', '2026-12-17T10:01:00.000Z');
+    // Re-activating under the same idempotency_key AFTER deactivation remains allowed (Bug-Q)
+    await stateStore.recordActivation({
+      activationId: 'act-prompt-1-re',
+      idempotencyKey: 'idem-prompt-1',
+      artifactId: 'art-prompt-1',
+      channel: 'prompt',
+      action: 'prompt_activate',
+      targetRef: 'ledger://P1',
+      activatedAt: '2026-12-17T10:02:00.000Z',
+      deactivatedAt: null,
+    });
 
     // 3. Shadow activation with owner digest binding -> promote to Live -> global pause/release -> safetyIsolate -> recoverToShadow
     await stateStore.recordShadowActivationWithOwnerDecision({
@@ -244,30 +257,45 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
       decidedAt: '2026-12-17T10:11:00.000Z',
     }, 'idem-rej-chal-1');
 
-    // Empirical evidence assertions on F4 (recoverToShadow):
+    // PR B F4/OD-3 enforcement assertions:
+    // 1. Source isolated live row is atomically deactivated
+    // 2. Newly recovered shadow activation has an Owner continue_observing binding with inherited enforcement_json
     const db = conn.getDb();
     const oldRow = db.prepare(`SELECT deactivated_at FROM activations WHERE activation_id = 'act-hook-1'`).get() as { deactivated_at: string | null };
-    const newDecisions = db.prepare(`SELECT COUNT(*) AS n FROM activation_decisions WHERE activation_id = ?`).get(recovered.shadowActivationId) as { n: number };
-    expect(oldRow.deactivated_at).toBeNull();
-    expect(newDecisions.n).toBe(0);
+    const newBinding = db.prepare(`
+      SELECT decision, principal_kind, artifact_digest, enforcement_json
+      FROM activation_decisions WHERE activation_id = ?
+    `).get(recovered.shadowActivationId) as {
+      decision: string;
+      principal_kind: string;
+      artifact_digest: string;
+      enforcement_json: string | null;
+    } | undefined;
+    expect(oldRow.deactivated_at).toBe('2026-12-17T10:09:00.000Z');
+    expect(newBinding).toEqual({
+      decision: 'continue_observing',
+      principal_kind: 'configured_owner',
+      artifact_digest: digest1,
+      enforcement_json: JSON.stringify({ start: 'block', escalateAfterReminders: null, waiverQuota: 0 }),
+    });
 
-    // Confirm every expected table transition was observed dynamically
     const edges = observer.distinctEdges();
     expect(edges).toContain('[approvals/UPDATE] pending → approved');
     expect(edges).toContain('[approvals/UPDATE] approved → pending');
     expect(edges).toContain('[approvals/UPDATE] pending → rejected');
     expect(edges).toContain('[activations/UPDATE] code_tool_hook:code_tool_hook_shadow_activate:active → code_tool_hook:code_tool_hook_live_activate:active');
+    expect(edges).toContain('[activations/UPDATE] code_tool_hook:code_tool_hook_live_activate:active → code_tool_hook:code_tool_hook_live_activate:deactivated');
     expect(edges).toContain('[activation_control_states/UPDATE] eligible@v2 → safety_isolated@v3');
     expect(edges).toContain('[global_rulecode_pauses/UPDATE] paused@v1 → released@v2');
 
     conn.close();
   });
 
-  it('empirically proves F2 (INSERT OR REPLACE overwrites active row), F3 (deactivateActivation bypasses activation_decisions on code_tool_hook), F5 (safetyIsolate traps challenger), and F6 (resetToPending succeeds after active activation)', async () => {
+  it('enforces PR B guards: F2 (refuse active overwrite + Memory parity), F3/OD-5 (audit on code_tool_hook deactivate), F5/OD-2 (refuse non-live isolate), and F6/I8 (refuse resetToPending when active activation exists)', async () => {
     const { conn, stateStore, safetyStore, approvalStore } = createWorkspace();
     const now = '2026-12-17T11:00:00.000Z';
 
-    // Prove F2: INSERT OR REPLACE silently overwrites an active row under the same idempotency_key
+    // F2 guard (SQLite): refuse overwriting an active row under the same idempotency_key
     seedPiArtifact(conn, 'art-1', JSON.stringify({ prompt: 'P1' }), now);
     seedPiArtifact(conn, 'art-hook-bare', JSON.stringify({ rulePolicy: { ruleId: 'RB' } }), now);
     await stateStore.recordActivation({
@@ -280,7 +308,7 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
       activatedAt: now,
       deactivatedAt: null,
     });
-    await stateStore.recordActivation({
+    await expect(stateStore.recordActivation({
       activationId: 'act-overwritten',
       idempotencyKey: 'shared-idem',
       artifactId: 'art-1',
@@ -289,11 +317,42 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
       targetRef: 'ledger://P1',
       activatedAt: '2026-12-17T11:01:00.000Z',
       deactivatedAt: null,
-    });
-    const rows = await stateStore.listAllActivations();
-    expect(rows.map(r => r.activationId)).toEqual(['act-overwritten']);
+    })).rejects.toThrow(/refused overwrite of active activation/i);
 
-    // Prove F3 bypass: deactivateActivation deactivates a code_tool_hook row without writing activation_decisions
+    // F2 guard (Memory parity + illegal channel/action pair)
+    const memStore = new MemoryActivationStateStore();
+    await expect(memStore.recordActivation({
+      activationId: 'act-bad',
+      idempotencyKey: 'bad-idem',
+      artifactId: 'art-1',
+      channel: 'prompt',
+      action: 'code_tool_hook_live_activate',
+      targetRef: 'ledger://P1',
+      activatedAt: now,
+      deactivatedAt: null,
+    })).rejects.toThrow(/refused illegal/i);
+    await memStore.recordActivation({
+      activationId: 'act-mem-1',
+      idempotencyKey: 'mem-idem',
+      artifactId: 'art-1',
+      channel: 'prompt',
+      action: 'prompt_activate',
+      targetRef: 'ledger://P1',
+      activatedAt: now,
+      deactivatedAt: null,
+    });
+    await expect(memStore.recordActivation({
+      activationId: 'act-mem-2',
+      idempotencyKey: 'mem-idem',
+      artifactId: 'art-1',
+      channel: 'prompt',
+      action: 'prompt_activate',
+      targetRef: 'ledger://P1',
+      activatedAt: '2026-12-17T11:01:00.000Z',
+      deactivatedAt: null,
+    })).rejects.toThrow(/refused overwrite of active activation/i);
+
+    // F3/OD-5 guard: deactivateActivation on code_tool_hook atomically appends an immutable audit decision
     await stateStore.recordActivation({
       activationId: 'act-hook-bare',
       idempotencyKey: 'idem-hook-bare',
@@ -306,12 +365,18 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
     });
     const bareDeactivated = await stateStore.deactivateActivation('act-hook-bare', '2026-12-17T11:01:30.000Z');
     expect(bareDeactivated).toBe(true);
-    const bareDecisions = conn.getDb().prepare(`SELECT COUNT(*) AS n FROM activation_decisions WHERE activation_id = 'act-hook-bare'`).get() as { n: number };
-    expect(bareDecisions.n).toBe(0);
+    const auditRow = conn.getDb().prepare(`
+      SELECT decision, principal_kind, reason_code
+      FROM activation_decisions WHERE activation_id = 'act-hook-bare'
+    `).get() as { decision: string; principal_kind: string; reason_code: string } | undefined;
+    expect(auditRow).toEqual({
+      decision: 'emergency_deactivate',
+      principal_kind: 'break_glass',
+      reason_code: 'store_deactivate_activation',
+    });
 
-    // Prove F5: safetyIsolate accepts a CHALLENGER activation, which recoverToShadow then refuses
+    // F5/OD-2 guard: safetyIsolate refuses a CHALLENGER activation (live-only symmetry)
     const chalDigest = seedPiArtifact(conn, 'art-chal', JSON.stringify({ rulePolicy: { ruleId: 'RC' } }), now);
-    expect(chalDigest.startsWith('sha256:')).toBe(true);
     await safetyStore.startPolicyChallenger({
       activationId: 'act-chal-iso',
       idempotencyKey: 'idem-chal-iso',
@@ -321,7 +386,7 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
       enforcement: { start: 'remind', escalateAfterReminders: 2, waiverQuota: 1 },
       activatedAt: now,
     });
-    const isoState = await safetyStore.safetyIsolate({
+    await expect(safetyStore.safetyIsolate({
       decisionId: 'dec-iso-chal',
       subject: { kind: 'activation', activationId: 'act-chal-iso', artifactId: 'art-chal', artifactDigest: chalDigest },
       decision: 'safety_isolate',
@@ -331,22 +396,9 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
       note: null,
       evidenceSnapshotId: null,
       decidedAt: '2026-12-17T11:02:00.000Z',
-    }, 1);
-    expect(isoState.enforcement).toBe('safety_isolated');
-    await expect(safetyStore.recoverToShadow({
-      decisionId: 'dec-rec-chal',
-      subject: { kind: 'activation', activationId: 'act-chal-iso', artifactId: 'art-chal', artifactDigest: chalDigest },
-      decision: 'recover_to_shadow',
-      principal: { kind: 'configured_owner', ownerId: 'owner-1' },
-      authentication: { method: 'local_owner_session', credentialId: 'cred-1' },
-      reasonCode: 'recover',
-      note: null,
-      evidenceSnapshotId: null,
-      decidedAt: '2026-12-17T11:03:00.000Z',
-    }, { expectedControlVersion: isoState.version, newActivationId: 'act-chal-rec', idempotencyKey: 'idem-rec-chal' }))
-      .rejects.toThrow(/requires one isolated live activation/i);
+    }, 1)).rejects.toThrow(/requires one active live activation/i);
 
-    // Prove F6: resetToPending succeeds even while an active activation exists for (art-1, prompt)
+    // F6/I8 guard: resetToPending refuses rollback while an active activation exists for (art-1, prompt)
     const appr = await approvalStore.enqueue({
       artifactId: 'art-1',
       channel: 'prompt',
@@ -356,7 +408,7 @@ describe('SPEC-003 M0 Dynamic Transition Census (evidence collection)', () => {
     }, now);
     await approvalStore.approve(appr.approvalId, 'owner-1', 'approved');
     const resetRes = await approvalStore.resetToPending(appr.approvalId);
-    expect(resetRes).toEqual({ ok: true });
+    expect(resetRes).toEqual({ ok: false, error: 'not_approved' });
 
     conn.close();
   });
