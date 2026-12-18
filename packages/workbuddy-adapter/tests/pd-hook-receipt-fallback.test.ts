@@ -211,7 +211,7 @@ describe('pd-hook PostToolUse receipt fallback (B2 through the real spawned entr
     expect(Object.hasOwn(diagnostic.painIngress.verifiedHostSession, 'submissionTurnId')).toBe(false);
     expect(Object.hasOwn(diagnostic.painIngress.verifiedHostSession, 'targetTurnId')).toBe(false);
     // No turn pin → the disposition is NOT waiting for an unresolvable turn.
-    expect(diagnostic.recovery.state).toBe('ready_for_diagnosis');
+    expect(diagnostic.recovery).toMatchObject({ state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable' });
     expect(diagnostic.recovery.receiptRef.toolCallId).toBe(CALL_ID);
   });
 
@@ -296,5 +296,37 @@ describe('pd-hook receipt fallback fail-open belt (in-process, forced recovery t
     // The forced throw aborted before any write — the task stays unbound.
     const after = await readTask(governance, taskId);
     expect(JSON.parse(after?.diagnosticJson ?? '{}').sessionIdHint).toBeNull();
+  });
+});
+
+describe('late accepted receipt without target proof', () => {
+  it.each(['leased', 'succeeded'] as const)('workbuddy reports an already-accepted %s task without resubmission', async (status) => {
+
+    const { governance: ws, home } = governanceHome();
+    const painId = 'mcp_1700000000004_ab900004';
+    const taskId = await persistUnboundPain(ws, painId);
+
+    const mgr = new RuntimeStateManager({ workspaceDir: ws });
+    await mgr.initialize();
+    let before;
+    try {
+      const owner = 'synthetic-hook-probe';
+      const { task, leaseGeneration, runId } = await mgr.acquireLeaseDetailed({
+        taskId, owner, runtimeKind: 'test-double', durationMs: 60_000,
+      });
+      before = status === 'succeeded'
+        ? await mgr.markTaskSucceeded(taskId, undefined, { taskId, owner, leaseGeneration }, runId)
+        : task;
+      expect(before.status).toBe(status);
+    } finally { await mgr.close(); }
+    const reasonCode = status === 'leased' ? 'task_leased' : 'task_terminal';
+
+    const result = runEntry(home, postToolUsePayload(makeProjectDir(home, 'late-receipt-hold'), arrayEnvelopeReceipt(painId, ws)), 'PostToolUse');
+    expect(result.status).toBe(0);
+    const line = receiptLines(result.stderr).find(entry => entry.includes('pain_receipt_original_accepted:' + reasonCode));
+    expect(line).toContain('No resubmission is needed.');
+    expect(line).not.toContain('Resubmit pd_submit_pain');
+    expect(await readTask(ws, taskId)).toEqual(before);
+
   });
 });

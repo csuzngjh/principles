@@ -37,6 +37,7 @@ import {
   sendBadRequest,
   errorMessage,
 } from '../utils/response.js';
+import { handleEvidence } from './owner-evidence.js';
 import { readBody } from '../utils/request.js';
 import { OwnerDecisionConsoleModel } from '../models/OwnerDecisionConsoleModel.js';
 
@@ -452,10 +453,29 @@ interface FailureIdentityPreflightProjection {
   generated: boolean | null;
 }
 
+/**
+ * Capacity facts the runner persisted under `output_failure_details`
+ * (`prompt_too_large` from the prompt serializer, `context_overflow` from the
+ * model adapter). Permanent failures write no `terminal_failure`, so this is
+ * the only place the Console can read them. Each field is validated
+ * individually; a missing or malformed field is `null`, never derived.
+ */
+interface FailureOutputFailureProjection {
+  finalFailureReason: string | null;
+  actualChars: number | null;
+  limitChars: number | null;
+  capSource: string | null;
+  estimatedInputTokens: number | null;
+  budgetTokens: number | null;
+  recordedAt: string | null;
+}
+
 interface FailureDiagnosticsProjection {
   terminalReason: string | null;
   terminalErrorCategory: string | null;
   validatorErrors: string[];
+  /** Capacity facts from `output_failure_details`; null when none is usable. */
+  outputFailure: FailureOutputFailureProjection | null;
   failedStage: {
     stageTaskId: string;
     stageTaskKind: string;
@@ -538,6 +558,29 @@ function evidenceLine(label: string, value: string | null): string[] {
   return [`${label}: ${value.length > 500 ? `${value.slice(0, 500)}…` : value}`];
 }
 
+function optionalFiniteNumber(obj: Record<string, unknown>, key: string): number | null {
+  if (!Object.hasOwn(obj, key)) return null;
+  const value = obj[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function projectOutputFailure(outputFailure: Record<string, unknown> | null): FailureOutputFailureProjection | null {
+  if (!outputFailure) return null;
+  const projection: FailureOutputFailureProjection = {
+    finalFailureReason: optionalString(outputFailure, 'finalFailureReason'),
+    actualChars: optionalFiniteNumber(outputFailure, 'actualChars'),
+    limitChars: optionalFiniteNumber(outputFailure, 'limitChars'),
+    capSource: optionalString(outputFailure, 'capSource'),
+    estimatedInputTokens: optionalFiniteNumber(outputFailure, 'estimatedInputTokens'),
+    budgetTokens: optionalFiniteNumber(outputFailure, 'budgetTokens'),
+    recordedAt: optionalString(outputFailure, 'recordedAt'),
+  };
+  // recordedAt is provenance, not a fact: it alone must not create a block.
+  const { recordedAt: _recordedAt, ...facts } = projection;
+  const hasFact = Object.values(facts).some((value) => value !== null);
+  return hasFact ? projection : null;
+}
+
 function projectionFromFailure(
   failed: Record<string, unknown>,
 ): FailureDiagnosticsProjection['failedStage'] {
@@ -612,6 +655,7 @@ function projectFailureDiagnostics(diagnosticJson: string | null | undefined): F
     terminalReason: terminal ? optionalString(terminal, 'reason') : null,
     terminalErrorCategory: terminal ? optionalString(terminal, 'errorCategory') : null,
     validatorErrors: effectiveValidatorErrors,
+    outputFailure: projectOutputFailure(outputFailure),
     failedStage: failedStage ? projectionFromFailure(failedStage) : null,
     humanReview,
     identityPreflight,
@@ -623,6 +667,7 @@ function projectFailureDiagnostics(diagnosticJson: string | null | undefined): F
     projection.terminalReason === null
     && projection.terminalErrorCategory === null
     && projection.validatorErrors.length === 0
+    && projection.outputFailure === null
     && projection.failedStage === null
     && projection.humanReview === null
     && projection.identityPreflight === null
@@ -658,6 +703,15 @@ export async function handleFailedTasksRoute(
 ): Promise<void> {
   const { workspaceDir, subPath } = ctx;
   const method = req.method ?? 'GET';
+
+  const evidence = /^\/([^/]+)\/evidence$/.exec(subPath);
+  if (evidence) {
+    const taskId = decodeTaskIdSegment(evidence[1] ?? '');
+    if (!taskId.ok || !taskId.value) return sendBadRequest(res, 'Invalid task id');
+    if (!stateDbExists(workspaceDir)) return sendNotFound(res);
+    await handleEvidence(req, res, { workspaceDir, taskId: taskId.value });
+    return;
+  }
 
   // Collection: GET /api/failed-tasks
   if (subPath === '' || subPath === '/') {

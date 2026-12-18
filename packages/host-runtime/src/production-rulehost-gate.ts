@@ -361,6 +361,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
         SELECT a.activation_id, a.artifact_id, a.target_ref, a.action,
                c.enforcement, c.isolation_decision_id,
                p.source_rule_id, p.source_principle_id,
+               COUNT(*) FILTER (WHERE c.enforcement = 'eligible') OVER (PARTITION BY a.target_ref) AS eligible_count,
                EXISTS (SELECT 1 FROM approvals ap WHERE ap.artifact_id = a.artifact_id
                  AND ap.channel = 'code_tool_hook' AND ap.status = 'approved') AS owner_approved,
                length(CAST(p.content_json AS BLOB)) AS content_bytes,
@@ -371,25 +372,19 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
         LEFT JOIN activation_control_states c ON a.activation_id = c.activation_id
         LEFT JOIN activation_decisions d ON d.rowid = (${LATEST_APPROVED_DIGEST_DECISION_ROWID_SQL})
         WHERE a.channel = 'code_tool_hook' AND a.deactivated_at IS NULL
-        ORDER BY a.activated_at ASC
+        ORDER BY (c.enforcement = 'eligible') DESC,
+                 (a.action = 'code_tool_hook_live_activate') DESC,
+                 a.activated_at ASC, a.activation_id ASC
         LIMIT ?
       `).all(MAX_ACTIVE_RULES + 1);
       if (!Array.isArray(rows)) {
         addWarning(warnings, 'activation_query_invalid', 'inspect state.db schema and integrity');
-      } else if (rows.length > MAX_ACTIVE_RULES) {
-        return { decision: 'allow', source: event.source, warnings: [boundedWarning(`active_rule_limit_exceeded: maximum ${MAX_ACTIVE_RULES}`, 'deactivate excess active RuleHost rules and retry')], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
       } else {
-        for (const row of rows) {
-          if (!isRecord(row) || typeof row.content_bytes !== 'number' || !Number.isSafeInteger(row.content_bytes) || row.content_bytes < 0) {
-            return { decision: 'allow', source: event.source, warnings: [boundedWarning('artifact_content_size_invalid', 'inspect state.db artifact content integrity')], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
-          }
-          if (row.content_bytes > ARTIFACT_CONTENT_BYTES) {
-            const activation = typeof row.activation_id === 'string' ? row.activation_id : 'unknown';
-            return { decision: 'allow', source: event.source, warnings: [boundedWarning(`artifact_content_budget_exceeded: activation=${activation} bytes=${row.content_bytes} maximum=${ARTIFACT_CONTENT_BYTES}`, 'reduce the active artifact envelope and reactivate the rule')], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
-          }
+        if (rows.length > MAX_ACTIVE_RULES) {
+          addWarning(warnings, `active_rule_limit_exceeded: maximum ${MAX_ACTIVE_RULES}; partial coverage`, 'deactivate excess active RuleHost rules and retry');
         }
         const groups = new Map<string, Record<string, unknown>[]>();
-        for (const row of rows) {
+        for (const row of rows.slice(0, MAX_ACTIVE_RULES)) {
           if (!isRecord(row) || typeof row.target_ref !== 'string' || row.target_ref.length === 0) {
             addWarning(warnings, 'activation_row_invalid', 'deactivate and recreate the malformed activation');
             continue;
@@ -420,7 +415,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           groups.set(row.target_ref, group);
         }
         for (const [targetRef, group] of groups) {
-          if (group.length !== 1) {
+          if (group.length !== 1 || group[0]?.eligible_count !== 1) {
             addWarning(warnings, `duplicate_active_activation: ${targetRef}`, 'deactivate all but one activation for this target_ref');
             for (const duplicate of group) {
               addFault(
@@ -463,6 +458,13 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
             ruleId: typeof row.source_rule_id === 'string' && row.source_rule_id.length > 0 ? row.source_rule_id : artifactId,
             ...(activationMode === 'challenger' ? {} : { mode: activationMode }),
           };
+          if (!Number.isSafeInteger(expectedContentBytes) || expectedContentBytes < 0 || expectedContentBytes > ARTIFACT_CONTENT_BYTES) {
+            const reason = `artifact_content_budget_exceeded: activation=${activationId} bytes=${expectedContentBytes} maximum=${ARTIFACT_CONTENT_BYTES}`;
+            const nextAction = 'inspect the active artifact size and re-approve a smaller rule';
+            addWarning(warnings, reason, nextAction);
+            addFault(evaluationFaults, 'skipped', faultSource, reason, nextAction);
+            continue;
+          }
           const contentRow: unknown = connection.getDb().prepare(`
             SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id,
                    lineage_artifact_ids, validation_status, content_json,
@@ -478,25 +480,12 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           }
           const contentJson = contentRow.content_json;
           const returnedContentBytes = Buffer.byteLength(contentJson, 'utf8');
-          if (contentRow.content_bytes > ARTIFACT_CONTENT_BYTES || returnedContentBytes > ARTIFACT_CONTENT_BYTES) {
-            // CodeRabbit CR-3: a shadow row's envelope overrun must only skip
-            // the shadow observation — pre-PRI-813 this return was unreachable
-            // for shadow rows, and letting it fire now would suppress live
-            // enforcement (shadow may never influence the live outcome).
-            if (activationMode !== 'live') {
-              addWarning(warnings, `artifact_content_budget_exceeded: activation=${activationId} bytes=${Math.max(contentRow.content_bytes, returnedContentBytes)} maximum=${ARTIFACT_CONTENT_BYTES}`, 'reduce the active shadow artifact envelope and reactivate the rule; live enforcement is unaffected');
-              addFault(evaluationFaults, 'skipped', faultSource, `artifact_content_budget_exceeded: activation=${activationId}`, 'reduce the active shadow artifact envelope and reactivate the rule');
-              continue;
-            }
-            return { decision: 'allow', source: event.source, warnings: [boundedWarning(`artifact_content_budget_exceeded: activation=${activationId} bytes=${Math.max(contentRow.content_bytes, returnedContentBytes)} maximum=${ARTIFACT_CONTENT_BYTES}`, 'reduce the active artifact envelope and reactivate the rule')], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
-          }
           if (contentRow.content_bytes !== expectedContentBytes || returnedContentBytes !== contentRow.content_bytes) {
-            if (activationMode !== 'live') {
-              addWarning(warnings, `artifact_content_size_changed: activation=${activationId}`, 'retry after the active shadow artifact update completes; live enforcement is unaffected');
-              addFault(evaluationFaults, 'skipped', faultSource, `artifact_content_size_changed: activation=${activationId}`, 'retry after the active shadow artifact update completes');
-              continue;
-            }
-            return { decision: 'allow', source: event.source, warnings: [boundedWarning(`artifact_content_size_changed: activation=${activationId}`, 'retry after the active artifact update completes')], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
+            const reason = `artifact_content_size_changed: activation=${activationId}`;
+            const nextAction = 'retry after the active artifact update completes';
+            addWarning(warnings, reason, nextAction);
+            addFault(evaluationFaults, 'skipped', faultSource, reason, nextAction);
+            continue;
           }
           // Enforcement-time content binding (security audit run-1,
           // rulecode-approval-content-unbound): the Owner decision recorded

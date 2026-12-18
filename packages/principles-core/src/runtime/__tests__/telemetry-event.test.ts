@@ -58,6 +58,20 @@ describe('TelemetryEvent schema — runner event registration', () => {
     expect(result.event?.eventType).toBe('evaluator_decision_recorded');
   });
 
+  it('accepts evaluator_prompt_size event (pipeline-prompt-capacity; ERR-060: unregistered names are rewritten)', () => {
+    const event = {
+      eventType: 'evaluator_prompt_size',
+      traceId: 'evaluator-task-001',
+      timestamp: new Date().toISOString(),
+      sessionId: 'session-ps',
+      payload: { promptChars: 100, effectiveCapChars: 200_000, capSource: 'runaway_ceiling', ratio: 0.0005, nearLimit: false },
+    };
+    const result = validateTelemetryEvent(event);
+    expect(result.valid).toBe(true);
+    expect(result.errors).toEqual([]);
+    expect(result.event?.eventType).toBe('evaluator_prompt_size');
+  });
+
   it('accepts diag_router_trusted_context_unavailable event (PRI-1146)', () => {
     const event = {
       eventType: 'diag_router_trusted_context_unavailable',

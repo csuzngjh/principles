@@ -69,7 +69,7 @@ export function assertPayloadSourceAuthorization(
   if (
     typeof hostKind === 'string'
     && (GOVERNED_TARGET_HOSTS as readonly string[]).includes(hostKind)
-    && (windowHasReadableText || (window.length > 0 && hasBoundSession))
+    && (payload.diagnosisTarget?.requiresTargetAuthorization === true || windowHasReadableText || (window.length > 0 && hasBoundSession))
   ) {
     const decision = port.isHostSourceMaterialAuthorized(hostKind);
     if (!decision.authorized) {

@@ -288,7 +288,10 @@ describe('launcher experiment isolation', () => {
     expect(fs.readdirSync(outside)).toEqual([]);
   });
 
-  it('refuses a relative experiment root', () => {
+  it.each([
+    ['relative', 'experiment_root_not_absolute'],
+    ['missing absolute', 'experiment_root_missing'],
+  ] as const)('refuses a %s experiment root and explains why with logging enabled', (kind, reason) => {
     const pluginRoot = makePluginRoot('openclaw');
     const runtime = makeRuntime('openclaw');
     const experiment = makeExperiment();
@@ -297,10 +300,15 @@ describe('launcher experiment isolation', () => {
     expectFailure(
       runLauncher(pluginRoot, {
         declareWorkspace: experiment.workspace,
-        extraEnv: { PD_EXPERIMENT_ROOT: 'relative/root', PD_MCP_LOG_DIR: experiment.logDir },
+        extraEnv: {
+          PD_EXPERIMENT_ROOT: kind === 'relative' ? 'relative/root' : path.join(experiment.root, 'does-not-exist'),
+          PD_MCP_LOG_DIR: experiment.logDir,
+          PD_MCP_LOG: '1',
+        },
       }),
-      'experiment_root_not_absolute',
+      reason,
     );
+    expect(fs.existsSync(experiment.logDir)).toBe(false);
   });
 });
 

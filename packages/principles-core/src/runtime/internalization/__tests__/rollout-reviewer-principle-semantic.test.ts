@@ -109,7 +109,14 @@ function makeHarness(options: {
   });
   const stateManager = fenced({
     piArtifactStore: options.artifacts,
-    async acquireLease() { return store.getTask(ROLLOUT_ID); },
+    async acquireLease() {
+        // SPEC-002 harness fidelity: production leasing flips pending → leased
+        // and completion writes are leased-terminal edges. The flip mirrors the
+        // real lifecycle point.
+        const row = await store.getTask(ROLLOUT_ID);
+        if (row !== null && row.status === 'pending') await store.updateTask(ROLLOUT_ID, { status: 'leased' });
+        return store.getTask(ROLLOUT_ID);
+      },
     async getTask(id: string) { return store.getTask(id); },
     async listTasks() { return [] as TaskRecord[]; },
     async getRunsByTask(id: string) { return [...runs.values()].filter((r) => r.taskId === id); },
@@ -132,7 +139,7 @@ function makeHarness(options: {
     {
       stateManager: stateManager,
       runtimeAdapter: runtimeAdapter as never,
-      eventEmitter: eventEmitter as never,
+      eventEmitter: eventEmitter,
       artifactStore: options.artifacts,
       validator: new DefaultRolloutReviewerValidator(),
       dispatchActivation,

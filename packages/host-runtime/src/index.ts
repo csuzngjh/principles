@@ -601,7 +601,7 @@ export * from './behavior-history.js';
 export * from './codex-rule-context-provider.js';
 export * from './cli-recovery-probe.js';
 export * from './workbuddy-rule-context-provider.js';
-export { createWorkspaceBehaviorEvidencePort } from './workspace-behavior-evidence.js';
+export { createWorkspaceBehaviorEvidencePort, listWorkspaceBehaviorExamples, readWorkspaceBehaviorExampleDetail, type WorkspaceBehaviorExampleDetail, type WorkspaceBehaviorExampleDetailItem } from './workspace-behavior-evidence.js';
 
 export * from './explicit-owner-statement-prefix.js';
 

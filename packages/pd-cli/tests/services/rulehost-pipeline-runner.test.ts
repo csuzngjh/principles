@@ -23,7 +23,8 @@ import type { CodeRuleCapability } from '../../src/services/rulehost-pipeline-ru
 import type { PDRuntimeAdapter, RunHandle, RunStatus, PIArtifactStore, RuntimeCapabilities, RuntimeHealth, RuntimeArtifactRef, ContextItem, StructuredRunOutput, StartRunInput } from '@principles/core/runtime';
 import { RuntimeStateManager, createPITaskDiagnosticJson, SqliteApprovalQueueStore, MemoryPIArtifactStore, PrincipleTreeLedgerAdapter, resolveLedgerActivationId, hydratePITaskRecord, reopenTaskForRevision, InternalizationOrchestrator } from '@principles/core/runtime';
 import { addPrincipleToLedger, updatePrinciple, appendReuseEvidence } from '@principles/core/principle-tree-ledger';
-import { saveHostToolDeclaration } from '@principles/host-runtime';
+import { handleActivationApprove } from '../../src/commands/runtime-activation.js';
+import { resolveWorkspaceHostToolSemantics, createProductionRuleHostGate, saveHostToolDeclaration } from '@principles/host-runtime';
 import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -397,6 +398,36 @@ describe('runRuleHostPipeline (PRI-429) — atomic capability + exact pain match
         getTaskDiagnosticJson: async (id: string) => (await verify.getTask(id))?.diagnosticJson ?? null,
       };
       expect(await resolveLedgerActivationId(ruleArt, deps)).toMatchObject({ status: 'resolved', principleId: LEDGER_PRINCIPLE_001 });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const exit = process.exitCode;
+      try {
+        vi.stubEnv('PD_OWNER_ID', 'fixture-owner');
+        vi.stubEnv('PD_OWNER_CREDENTIAL_ID', 'fixture-credential');
+        await handleActivationApprove({ workspace: tmpDir, approvalId: result.approvalId!, json: true, confirmIntent: true });
+        const reported = String(log.mock.calls.at(-1)?.[0]);
+        expect(JSON.parse(reported), reported).toMatchObject({ ok: true });
+      } finally {
+        process.exitCode = exit;
+        vi.unstubAllEnvs();
+        log.mockRestore();
+      }
+      const semantics = resolveWorkspaceHostToolSemantics(tmpDir);
+      if (!semantics.ok) throw new Error(semantics.reason);
+      const gate = createProductionRuleHostGate({ hostKind: 'codex', projectDir: tmpDir, toolSemantics: semantics.registry,
+        ruleContextProvider: () => ({ ...PIPE_RULE_CONTEXT, facts: {
+          ...PIPE_RULE_CONTEXT.facts, sessionWriteTargets: { status: 'available', lowerBound: 2, includesCurrent: true },
+        } }),
+      });
+      const verdict = await gate({
+        kind: 'before_tool_call', source: 'test',
+        context: { workspaceDir: tmpDir, sessionId: 'fixture', toolName: 'Write', toolCallId: 'first' },
+        rawPayload: { toolInput: { toolName: 'Write', params: { path: path.join(tmpDir, 'src/a.ts'), content: 'x' } } },
+      });
+      expect(verdict.decision).toBe('allow');
+      expect(verify.connection.getDb().prepare(`
+        SELECT d.mode, d.expr_result, a.action FROM policy_decisions d JOIN activations a ON a.activation_id=d.activation_id
+        WHERE d.artifact_id=? AND d.tool_call_id='first'
+      `).get(ruleArt.artifactId), JSON.stringify(verdict)).toEqual({ mode: 'shadow', expr_result: 'true', action: 'code_tool_hook_shadow_activate' });
       const content: Record<string, unknown> = JSON.parse(ruleArt.contentJson);
       delete content.sourceTrace;
       // Retaining a receipt/UUID alone cannot replace the system lineage.

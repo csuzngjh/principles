@@ -323,7 +323,7 @@ describe('Journey 6 — Repair 耗尽 → needs_human_review,零副作用', () =
     expect([...tasks.keys()].filter((id) => id.includes('rollout'))).toEqual([]);
 
     // Owner 出道 (INV-3): needs_human_review → pending (retry)
-    await stateManager.updateTask(evalId, { status: 'pending', attemptCount: 0 });
+    await stateManager.updateTask(evalId, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'owner_retry' });
     expect((await stateManager.getTask(evalId))?.status).toBe('pending');
   });
 });
@@ -614,7 +614,7 @@ describe('Journey 8 — 真实 EvaluatorRunner → RolloutReviewerRunner → Act
     expect(pendingApprovals[0]?.artifact_id).not.toBe(evalOwned[0]?.artifactId);
 
     // 幂等重放: reopen rollout 重跑 → 审批队列确定性去重,不产生新行/新激活
-    await stateManager.updateTask(ROLLOUT_TASK_ID, { status: 'pending', attemptCount: 0 });
+    await stateManager.updateTask(ROLLOUT_TASK_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
     const rerun = await rollout.run(ROLLOUT_TASK_ID);
     expect(rerun.status).toBe('succeeded');
     expect(listActivations().length).toBe(0);

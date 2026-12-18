@@ -55,6 +55,18 @@ async function listTaskIds(): Promise<string[]> {
   return (await stateManager.listTasks()).map((t) => t.taskId);
 }
 
+/**
+ * SPEC-002: backoff/terminal states are only reachable through the lease
+ * lifecycle in production — arranging them directly from a pipeline-created
+ * pending row is fixture state arrangement with no production analog, so it
+ * writes SQL explicitly instead of laundering an impossible transition.
+ */
+function forceStateForFixture(taskId: string, status: string, extra: { attemptCount?: number; lastError?: string } = {}): void {
+  const db = stateManager.connection.getDb();
+  db.prepare('UPDATE tasks SET status = ?, attempt_count = COALESCE(?, attempt_count), last_error = COALESCE(?, last_error) WHERE task_id = ?')
+    .run(status, extra.attemptCount ?? null, extra.lastError ?? null, taskId);
+}
+
 describe('B-class automatic_pain_submission gate (SPEC §9.6)', () => {
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-autopain-gate-'));
@@ -91,7 +103,7 @@ describe('B-class automatic_pain_submission gate (SPEC §9.6)', () => {
     // Pre-seed a retry_wait task as if an earlier authorized run exists.
     const authorized = makeBridge({ authorized: () => true });
     const { taskId } = await authorized.submitPainSignal({ painId: 'seeded_rw', ...AUTO_PAIN });
-    await stateManager.updateTask(taskId, { status: 'retry_wait', attemptCount: 3, lastError: 'execution_failed' });
+    forceStateForFixture(taskId, 'retry_wait', { attemptCount: 3, lastError: 'execution_failed' });
     const before = await stateManager.getTask(taskId);
 
     const unauthorized = makeBridge({ authorized: () => false });
@@ -109,7 +121,7 @@ describe('B-class automatic_pain_submission gate (SPEC §9.6)', () => {
   it('unauthorized automatic_hook + existing failed task: no reset/re-trigger', async () => {
     const authorized = makeBridge({ authorized: () => true });
     const { taskId } = await authorized.submitPainSignal({ painId: 'seeded_fail', ...AUTO_PAIN });
-    await stateManager.updateTask(taskId, { status: 'failed', attemptCount: 4, lastError: 'execution_failed' });
+    forceStateForFixture(taskId, 'failed', { attemptCount: 4, lastError: 'execution_failed' });
 
     const unauthorized = makeBridge({ authorized: () => false });
     const result = await unauthorized.onPainDetected({ painId: 'seeded_fail', ...AUTO_PAIN });
@@ -124,7 +136,7 @@ describe('B-class automatic_pain_submission gate (SPEC §9.6)', () => {
   it('unauthorized automatic_hook + existing succeeded task: no re-execution', async () => {
     const authorized = makeBridge({ authorized: () => true });
     const { taskId } = await authorized.submitPainSignal({ painId: 'seeded_ok', ...AUTO_PAIN });
-    await stateManager.updateTask(taskId, { status: 'succeeded' });
+    forceStateForFixture(taskId, 'succeeded');
 
     const unauthorized = makeBridge({ authorized: () => false });
     const result = await unauthorized.onPainDetected({ painId: 'seeded_ok', ...AUTO_PAIN });

@@ -146,6 +146,7 @@ describe('RuntimeStateManager CAS — leaseGeneration precondition', () => {
         expectedLeaseOwner: row.leaseOwner ?? null,
         expectedLeaseExpiresAt: row.leaseExpiresAt ?? null,
         expectedLeaseGeneration: (row.leaseGeneration ?? 0) + 1,
+        transitionAuthority: 'owner_retry',
       },
     );
 
@@ -165,6 +166,7 @@ describe('RuntimeStateManager CAS — leaseGeneration precondition', () => {
         expectedLeaseOwner: row.leaseOwner ?? null,
         expectedLeaseExpiresAt: row.leaseExpiresAt ?? null,
         expectedLeaseGeneration: row.leaseGeneration ?? 0,
+        transitionAuthority: 'owner_retry',
       },
     );
 

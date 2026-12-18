@@ -1,13 +1,17 @@
 import { extractExecutionConditions } from './intent-contract.js';
 import { buildIntentExecutionConditionsBlock } from './intent-execution-conditions.js';
 import { serializePromptInput } from './prompt-serializer.js';
+import { PDRuntimeError } from '../error-categories.js';
 import type { IntentContractV1 } from './intent-contract.js';
 import type { FormationContext } from './formation-context.js';
 import type { LastValidatorErrors } from './pitask-metadata.js';
 import type { OutputLanguage } from '../language-directive.js';
 import { buildLanguageDirective } from '../language-directive.js';
-import { renderRulePolicyCard, rulePolicyCardHostFromArtifact } from './rule-policy/rule-policy-card.js';
-import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
+import { renderRulePolicyCard, rulePolicyCardHostFromArtifact, type RulePolicyCard } from './rule-policy/rule-policy-card.js';
+import { validateRulePolicyArtifactContent, type PolicyArtifactGenerationReport } from './rule-policy/policy-artifact.js';
+import type { RulePolicyV2 } from './rule-policy/rule-policy.js';
+import type { PolicyTestReport } from './rule-policy/policy-testing.js';
+import type { ReplayReport } from './rule-policy/policy-replay.js';
 
 export interface EvaluatorPromptBuilderInput {
   taskId: string;
@@ -165,12 +169,31 @@ interface HostToolKindFact {
   readonly canonicalKind: string;
 }
 
+/** Prompt-only digest of generationReport.attempts: kind, 160-char summary prefix and detail count per failure. */
+export type AttemptsDigest = readonly {
+  readonly round: number;
+  readonly failures: readonly { readonly kind: string; readonly summary: string; readonly detailCount: number }[];
+}[];
+export type EvaluatorGenerationReportProjection = Omit<PolicyArtifactGenerationReport, 'attempts'> & {
+  readonly attempts: AttemptsDigest;
+  readonly evaluatorAttemptsNote: string;
+};
+export interface EvaluatorPolicyReviewProjection {
+  readonly rulePolicy: RulePolicyV2;
+  readonly ruleCard: RulePolicyCard;
+  readonly testReport: PolicyTestReport;
+  readonly replayReport: ReplayReport;
+  readonly generationReport: EvaluatorGenerationReportProjection;
+}
+
 export interface EvaluatorPromptInput {
   taskId: string;
   contextHash: string;
   sourceArtificerArtifactId: string;
   artificerArtifact: unknown;
   scribeArtifact?: unknown;
+  /** Present only when the artificer artifact is a valid RulePolicy artifact. */
+  policyReview?: EvaluatorPolicyReviewProjection;
   previousEvaluation?: PreviousEvaluationContext;
   hostToolCatalog?: HostToolCatalogFacts;
   /** Host tool→kind mapping when the runner carries a host semantic context (review round 2026-10-11). */
@@ -187,6 +210,32 @@ export interface EvaluatorPromptInput {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+const ATTEMPT_SUMMARY_PREFIX_CHARS = 160;
+const EVALUATOR_ATTEMPTS_NOTE = 'generationReport.attempts is a digest in this evaluator prompt only: the details of each failed attempt are omitted, and each failure shows only kind, summary (first 160 characters) and detailCount. The stored artifact and deterministic replay retain the complete original attempts.';
+/**
+ * Deliberately lossy, disclosed prompt-only projection of generationReport.attempts.
+ * Failed attempts describe superseded drafts, not the artifact under review.
+ * Pure: never mutates its input; output size is independent of detail payloads.
+ */
+export function projectAttemptsDigest(attempts: PolicyArtifactGenerationReport['attempts']): AttemptsDigest {
+  return attempts.map((attempt) => ({
+    round: attempt.round,
+    failures: attempt.failures.map((failure) => {
+      if (!isRecord(failure) || typeof failure.kind !== 'string' || typeof failure.summary !== 'string') {
+        throw new PDRuntimeError('input_invalid', 'generationReport.attempts failure must carry string kind and summary', {
+          finalFailureReason: 'attempts_digest_invalid_failure',
+          nextAction: 'Regenerate the policy artifact; its stored generationReport.attempts is malformed.',
+        });
+      }
+      const { details } = failure;
+      return {
+        kind: failure.kind,
+        summary: failure.summary.slice(0, ATTEMPT_SUMMARY_PREFIX_CHARS),
+        detailCount: Array.isArray(details) ? details.length : details === undefined ? 0 : 1,
+      };
+    }),
+  }));
 }
 
 /**
@@ -316,6 +365,24 @@ function projectRepeatedHistoryCallsForEvaluator(artifact: unknown): unknown {
     ? artifact : { ...projected, ...tables };
 }
 
+/**
+ * RulePolicy artifacts carry their full policy payload twice in the evaluator
+ * input: once inside the artifact envelope and once in the purpose-built
+ * policyReview projection. Keep the authoritative policyReview copy and omit
+ * the duplicate envelope copy in the prompt only. The exact payload remains
+ * reconstructible from policyReview.rulePolicy and policyReview.generationReport;
+ * stored artifacts and deterministic replay are unchanged.
+ */
+function projectRulePolicyPayloadForEvaluator(artifact: unknown): unknown {
+  if (!isRecord(artifact)) return artifact;
+  if (!Object.hasOwn(artifact, 'rulePolicy') && !Object.hasOwn(artifact, 'generationReport')) return artifact;
+  const projected: Record<string, unknown> = { ...artifact };
+  delete projected.rulePolicy;
+  delete projected.generationReport;
+  projected.evaluatorPolicyPayloadNote = 'rulePolicy and generationReport are omitted from artificerArtifact in this evaluator prompt only because their exact authoritative copies are carried at policyReview.rulePolicy and policyReview.generationReport. The stored artifact and deterministic replay retain the complete original payload.';
+  return projected;
+}
+
 function artifactHasDesignGate(artifact: unknown): boolean {
   if (!isRecord(artifact) || !Array.isArray(artifact.goldenTraceCases)) return false;
   return artifact.goldenTraceCases.some((entry) => {
@@ -415,6 +482,9 @@ CONSTRAINTS:
 export const EVALUATOR_POLICY_PROTOCOL_INSTRUCTION = `You review a PD rule generated from an Owner principle. You decide whether it is faithful and proportionate. You do not rewrite it.
 
 You receive: the principle, its intent contract, the source pain summary, the rule JSON, the rule card in plain words, the test report, and the replay report (trigger share, budget, sample triggers with explanations).
+
+PAYLOAD PROJECTION: when input.artificerArtifact carries evaluatorPolicyPayloadNote, its rulePolicy and generationReport fields are omitted from that envelope in this prompt only. Treat input.policyReview.rulePolicy and input.policyReview.generationReport as the exact authoritative artifact payload; no rule content or generation evidence was removed. This projection does not change the stored artifact or deterministic replay.
+ATTEMPTS PROJECTION: input.policyReview.generationReport.attempts is a digest in this prompt only. Each failure shows kind, the first 160 characters of summary, and detailCount; the failure details are omitted. The omitted history concerns superseded drafts and is NOT part of the artifact under review. The stored artifact and deterministic replay retain the complete original attempts. Judge the rule from rulePolicy, ruleCard, testReport, replayReport and generationReport.final.
 
 Check each item and report pass or fail with a one-sentence reason:
 1. Trigger fit: the trigger describes the observable situation the principle is about, not a loosely related proxy and not one incident's details.
@@ -579,7 +649,18 @@ PRIOR OUTPUT-CONTRACT REJECTIONS (when \`priorValidatorErrors\` is present):
 // Additive: mismatchFindings is optional on the wire; a run without formation
 // evidence sees only the new CONSTRAINTS clause and the version string.
 // PRI-1047: v13 connects the existing system verification plan before judgment.
-export const EVALUATOR_PROMPT_CONTRACT_VERSION = 'evaluator-output-v1.prompt.v13';
+// v14 compacts valid RulePolicy artifact envelopes in the evaluator prompt:
+// rulePolicy/generationReport remain fully available once under policyReview
+// instead of being duplicated inside artificerArtifact. This is a prompt-only,
+// lossless-reconstructible projection; evaluator output and stored artifacts
+// are unchanged.
+// v15 replaces policyReview.generationReport.attempts with a deliberately
+// lossy, disclosed digest (kind, 160-char summary prefix, detailCount per
+// failure) plus evaluatorAttemptsNote. The omitted history concerns superseded
+// drafts, not the artifact under review. Prompt-only: stored artifacts and
+// deterministic replay keep the complete attempts; rounds, strictness,
+// triggerBudget, final and warnings are carried unchanged.
+export const EVALUATOR_PROMPT_CONTRACT_VERSION = 'evaluator-output-v1.prompt.v15';
 
 export const EVALUATOR_DESIGN_GATE_ADDENDUM = `
 
@@ -589,6 +670,26 @@ DESIGN GATE FACT (when present in an artificer goldenTraceCase ruleContext.facts
 EVALUATOR HISTORY CALL TABLE: a history.calls entry with evaluatorHistoryCallRef refers to a row in artificerArtifact.evaluatorHistoryCalls at that key. Each row is [shapeRef, ...fieldValues]; artificerArtifact.evaluatorHistoryCallColumns[shapeRef] gives the field names in the same order. Reconstruct the exact full call object by pairing those names and values, then apply the normalizedPathSameAsCommand marker: a call carrying normalizedPathSameAsCommand: true had normalizedPath exactly equal to its paramsSummary.command string — restore that string as normalizedPath. Expand each reference in place and keep array order; no call, field or fact was removed. This lossless prompt-only sharing leaves stored artifacts and deterministic replay unchanged.
 
 EVALUATOR DISPLAY NOTE: when a case carries evaluatorDisplayNote, its exact repeated history is abbreviated in this prompt only. Treat it as the same history named by the note; the stored artifact and deterministic replay retain the full original.`;
+
+/**
+ * Longest evaluator system prompt `buildPrompt` can assemble for a policy artifact: the policy
+ * protocol plus every optional addendum (formation evidence, validator feedback, design gate,
+ * a declared design_approval contract with a maximum-length basis) and the review language
+ * directive. The Artificer size gate derives the evaluator's input cap from it so a rule that
+ * passes generation still fits the evaluator on a retry that carries all addenda.
+ */
+export function buildEvaluatorWorstCaseSystemPrompt(): string {
+  const declaredContract = buildIntentExecutionConditionsBlock({
+    version: 1,
+    requiredFacts: [{ factKind: 'design_approval', required: true, textualBasis: 'x'.repeat(240) }],
+  });
+  return EVALUATOR_POLICY_PROTOCOL_INSTRUCTION
+    + EVALUATOR_FORMATION_EVIDENCE_ADDENDUM
+    + EVALUATOR_VALIDATOR_FEEDBACK_ADDENDUM
+    + EVALUATOR_DESIGN_GATE_ADDENDUM
+    + declaredContract
+    + buildLanguageDirective('zh-CN', 'review');
+}
 
 export class EvaluatorPromptBuilder {
   // eslint-disable-next-line @typescript-eslint/class-methods-use-this
@@ -602,13 +703,19 @@ export class EvaluatorPromptBuilder {
       ruleCard: renderRulePolicyCard(policyArtifact.content.rulePolicy, policyArtifact.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policyArtifact.content), input.outputLanguage ?? 'zh-CN'),
       testReport: policyArtifact.content.generationReport.final.test,
       replayReport: policyArtifact.content.generationReport.final.replay,
-      generationReport: policyArtifact.content.generationReport,
-    } : undefined;
+      generationReport: {
+        ...policyArtifact.content.generationReport,
+        attempts: projectAttemptsDigest(policyArtifact.content.generationReport.attempts),
+        evaluatorAttemptsNote: EVALUATOR_ATTEMPTS_NOTE,
+      },
+    } satisfies EvaluatorPolicyReviewProjection : undefined;
     const promptInput: EvaluatorPromptInput = {
       taskId: input.taskId,
       contextHash: input.contextHash,
       sourceArtificerArtifactId: input.sourceArtificerArtifactId,
-      artificerArtifact: projectRepeatedHistoryCallsForEvaluator(projectRepeatedGoldenHistoriesForEvaluator(input.artificerArtifact)),
+      artificerArtifact: policyArtifact.ok
+        ? projectRulePolicyPayloadForEvaluator(input.artificerArtifact)
+        : projectRepeatedHistoryCallsForEvaluator(projectRepeatedGoldenHistoriesForEvaluator(input.artificerArtifact)),
       scribeArtifact: input.scribeArtifact,
       ...(policyReview !== undefined ? { policyReview } : {}),
       previousEvaluation: input.previousEvaluation,

@@ -190,6 +190,12 @@ export async function handleHealthRoute(
         pid: process.pid,
         serverEntry: typeof process.argv[1] === 'string' ? process.argv[1] : null,
         webIndexExists: options.webIndexExists,
+        // The bound workspace is instance identity, not content: without it
+        // `pd console open` cannot tell "a healthy console" from "a healthy
+        // console FOR ANOTHER WORKSPACE" — the exact confusion that hid the
+        // Owner's OpenClaw data behind an empty codex workspace console for
+        // two months (incident 2026-12-15).
+        workspaceDir: options.workspaceDir,
       },
     });
   } catch (error) {

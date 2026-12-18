@@ -61,6 +61,7 @@ export interface RuleReplayOutput {
   readonly artifactTests?: { readonly total: number; readonly passed: number; readonly failed: number; readonly failedCaseIds: readonly string[] };
   readonly fixedMatrix?: { readonly total: number; readonly passed: number; readonly failed: number; readonly failedCaseIds: readonly string[]; readonly notEvaluable?: string };
   readonly skippedUnscopedRows?: number;
+  readonly skippedRoutes?: Record<string, number>;
   readonly integrity?: {
     readonly trajectoryDb: 'unchanged';
     readonly wal: 'unchanged' | 'absent';
@@ -265,6 +266,7 @@ export async function handleRuleReplay(opts: ReplayOptions): Promise<void> {
         failedCaseIds: matrixResults.filter((result) => !result.pass).map((result) => result.id),
       } : { total: 0, passed: 0, failed: 0, failedCaseIds: [], notEvaluable: matrixBuild.reason },
       skippedUnscopedRows: timelines.skippedUnscopedRows,
+      skippedRoutes: timelines.skippedRoutes,
       integrity: { trajectoryDb: 'unchanged', wal: before.wal === null ? 'absent' : 'unchanged', shmNote: 'readonly_open_may_create_shm' },
     };
     emitResult(output, { json, formatText: formatReport });

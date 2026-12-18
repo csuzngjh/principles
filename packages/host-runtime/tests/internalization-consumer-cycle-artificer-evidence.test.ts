@@ -24,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import Database from 'better-sqlite3';
 import { createWorkspaceBehaviorEvidencePort } from '../src/workspace-behavior-evidence.js';
 import {
@@ -496,7 +497,10 @@ describe('runInternalizationConsumerCycle — PRI-982 evidence preflight + chann
     }
     db.prepare('INSERT INTO pain_events (session_id,source,score,canonical_pain_id,created_at) VALUES (?,?,?,?,?)')
       .run('original-session', 'manual', 5, 'pain_001', 'now');
+    db.prepare("UPDATE pain_events SET host_kind='codex', created_at='2026-01-03T00:00:00.000Z'").run();
+    db.prepare("UPDATE tool_calls SET host_kind='codex', project_dir=?, created_at='2026-01-01T00:00:00.000Z'").run(workspaceDir);
     db.close();
+    recordConversationIngestionConsent(workspaceDir, 'codex', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'fixture-v1' });
     const built = buildToolSemanticRegistry([{ rawToolName: 'Bash', canonicalKind: 'execute' }]);
     if (!built.ok) throw new Error('Invalid test host registry');
     const evidence = createWorkspaceBehaviorEvidencePort(workspaceDir, built.registry);
@@ -531,7 +535,10 @@ describe('runInternalizationConsumerCycle — PRI-982 evidence preflight + chann
       db.prepare('INSERT INTO tool_calls (id,session_id,tool_name,outcome,params_json,created_at) VALUES (?,?,?,?,?,?)').run(id, 'original-session', 'Bash', 'success', JSON.stringify({ command }), 'now');
     }
     db.prepare('INSERT INTO pain_events (session_id,source,score,canonical_pain_id,created_at) VALUES (?,?,?,?,?)').run('original-session', 'manual', 5, 'pain_001', 'now');
+    db.prepare("UPDATE pain_events SET host_kind='codex', created_at='2026-01-03T00:00:00.000Z'").run();
+    db.prepare("UPDATE tool_calls SET host_kind='codex', project_dir=?, created_at='2026-01-01T00:00:00.000Z'").run(workspaceDir);
     db.close();
+    recordConversationIngestionConsent(workspaceDir, 'codex', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'fixture-v1' });
     const built = buildToolSemanticRegistry([{ rawToolName: 'Bash', canonicalKind: 'execute' }]);
     if (!built.ok) throw new Error('Invalid test host registry');
     const captured: CapturedRun[] = [];
@@ -556,7 +563,10 @@ describe('runInternalizationConsumerCycle — PRI-982 evidence preflight + chann
     db.prepare('INSERT INTO sessions (session_id,started_at,updated_at) VALUES (?,?,?)').run('original-session', 'now', 'now');
     db.prepare('INSERT INTO tool_calls (id,session_id,tool_name,outcome,params_json,created_at) VALUES (?,?,?,?,?,?)').run(42, 'original-session', 'Bash', 'success', '{', 'now');
     db.prepare('INSERT INTO pain_events (session_id,source,score,canonical_pain_id,created_at) VALUES (?,?,?,?,?)').run('original-session', 'manual', 5, 'pain_001', 'now');
+    db.prepare("UPDATE pain_events SET host_kind='codex', created_at='2026-01-03T00:00:00.000Z'").run();
+    db.prepare("UPDATE tool_calls SET host_kind='codex', project_dir=?, created_at='2026-01-01T00:00:00.000Z'").run(workspaceDir);
     db.close();
+    recordConversationIngestionConsent(workspaceDir, 'codex', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'fixture-v1' });
     const built = buildToolSemanticRegistry([{ rawToolName: 'Bash', canonicalKind: 'execute' }]);
     if (!built.ok) throw new Error('Invalid test host registry');
     const captured: CapturedRun[] = [];

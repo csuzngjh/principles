@@ -16,5 +16,10 @@ export default defineConfig({
     // rather than hand-restated (https://vitest.dev/config/#exclude).
     exclude: [...configDefaults.exclude, 'tests/e2e-fixtures/**'],
     globalSetup: ['scripts/test/temp-lifecycle.mjs'],
+    // Root-level single-file invocation is documented in WORKFLOW.md. Without
+    // this prevention layer it would bypass package-local setupFiles entirely;
+    // pin the user home here too so the supported invocation cannot inherit a
+    // real host config/workspace override.
+    setupFiles: ['scripts/test/sandbox-user-home.setup.mjs'],
   },
 });

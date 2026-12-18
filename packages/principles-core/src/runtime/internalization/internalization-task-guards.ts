@@ -13,7 +13,8 @@
  * @see docs/adr/0003-peer-agent-state-machine-orchestration.md
  */
 
-import type { PDTaskStatus, TaskRecord } from '../task-status.js';
+import type { PDTaskStatus } from '../task-status.js';
+import { NORMAL_STATUS_EDGES } from '../store/task/task-status-transitions.js';
 import type { PITaskRecord, PIArtifact } from './peer-runner-contracts.js';
 
 // ── Lease Acquisition Guards ─────────────────────────────────────────────────
@@ -57,103 +58,44 @@ export function canAcquireLease(task: PITaskRecord): boolean {
 }
 
 // ── Dependency Gate ───────────────────────────────────────────────────────────
-
-/**
- * Returns true if ALL dependency tasks have reached succeeded state.
- *
- * Fail-closed: if ANY dependency is not found in the dependencies array,
- * or is not in succeeded state, returns false.
- *
- * Empty dependencyTaskIds means no gating — returns true.
- */
-export function areDependenciesMet(
-  task: PITaskRecord,
-  dependencies: readonly TaskRecord[],
-): boolean {
-  if (task.dependencyTaskIds.length === 0) {
-    return true;
-  }
-
-  const depMap = new Map(dependencies.map(d => [d.taskId, d]));
-
-  for (const depId of task.dependencyTaskIds) {
-    const dep = depMap.get(depId);
-    if (!dep || dep.status !== 'succeeded') {
-      return false;
-    }
-  }
-
-  return true;
-}
-
 // ── Status Transition Guards ─────────────────────────────────────────────────
 
 /**
- * Returns true if a PDTaskStatus transition is valid per ADR-0003 Section 3.8
- * (+ revision/review 扩展, MVP_CORE_LOOP_CONTRACT INV-02/03/07)。
+ * Returns true if a PDTaskStatus transition is a NORMAL forward edge — one any
+ * writer may perform through generic task-store patches (OD-3, SPEC-002 §4.3).
  *
- * Valid transitions:
- *   pending     → leased
- *   leased      → succeeded
- *   leased      → retry_wait
- *   leased      → failed
- *   leased      → pending   (lease release / force-expire — e.g. LeaseManager.releaseLease)
- *   leased      → needs_human_review  (repair/revision budget exhausted — runner fail-loud)
- *   retry_wait  → pending   (recovery sweep resets)
- *   succeeded   → pending   (revision reopen ONLY: orchestrator.reopenTaskForRevision
- *                            — evaluator repair rounds, rollout revision routing,
- *                            upstream revision cascade. Not a general-purpose edge.)
- *   needs_human_review → pending (owner-initiated retry: pd runtime internalization
- *                            retry — INV-03 出边)
+ * The table delegates to `NORMAL_STATUS_EDGES` in
+ * `store/task/task-status-transitions.ts` — documentation and enforcement
+ * share one source. The M0 census (PR #3083) corrected the pre-enforcement
+ * table this function used to hard-code:
  *
- * Terminal states (failed) cannot transition to any other state.
+ *   ADDED   retry_wait  → leased    acquireLease re-leases directly after
+ *                                   backoff; the old table missed this NORMAL
+ *                                   edge entirely (its own comment admitted
+ *                                   "recovery sweep resets" to pending, which
+ *                                   the sweep never does)
+ *   REMOVED retry_wait  → pending   never a normal edge — only the pain
+ *                                   re-trigger performs it (exceptional,
+ *                                   `pain_retrigger` authority)
+ *   REMOVED succeeded   → pending   exceptional — `revision_reopen` /
+ *                                   `diagnostician_pipeline` /
+ *                                   `diagnostician_family_reopen` authorities
+ *   REMOVED needs_human_review → pending  exceptional — `owner_retry` /
+ *                                   `revision_reopen` /
+ *                                   `diagnostician_family_reopen` authorities
+ *   REMOVED the "failed is terminal" absolutism — `failed_task_recovery`,
+ *                                   `pain_retrigger` and `diagnostician_pipeline`
+ *                                   own sanctioned failed → pending edges
+ *
+ * Exceptional backward/parking edges are not "invalid" — they require their
+ * sanctioned authority at the store. This predicate answers the narrower
+ * question: may ANY writer perform this edge without declaring authority?
  */
 export function canTransitionTo(currentStatus: PDTaskStatus, newStatus: PDTaskStatus): boolean {
-  switch (currentStatus) {
-    case 'pending':
-      return newStatus === 'leased';
-    case 'leased':
-      return (
-        newStatus === 'succeeded' ||
-        newStatus === 'retry_wait' ||
-        newStatus === 'failed' ||
-        newStatus === 'pending' ||
-        newStatus === 'needs_human_review'
-      );
-    case 'retry_wait':
-      return newStatus === 'pending';
-    case 'succeeded':
-      return newStatus === 'pending';
-    case 'needs_human_review':
-      return newStatus === 'pending';
-    case 'failed':
-      return false;
-    default:
-      return false;
-  }
+  return (NORMAL_STATUS_EDGES[currentStatus] ?? []).includes(newStatus);
 }
 
 // ── Immutability Guards ─────────────────────────────────────────────────────
-
-/**
- * Returns true if resultRef is now immutable (task reached succeeded).
- *
- * Per ADR-0003: resultRef becomes immutable after task enters succeeded state.
- * Before succeeded, resultRef may still be set or updated.
- */
-export function isResultRefImmutable(task: PITaskRecord): boolean {
-  return task.status === 'succeeded';
-}
-
-/**
- * Returns true if lastError can be updated for this task.
- *
- * lastError can be updated during retry_wait and failed transitions.
- * It is NOT updated during pending (no error yet) or succeeded (terminal).
- */
-export function canUpdateLastError(task: PITaskRecord): boolean {
-  return task.status === 'retry_wait' || task.status === 'failed';
-}
 
 // ── Artifact Guards ──────────────────────────────────────────────────────────
 
@@ -174,15 +116,6 @@ export const DEFAULT_UNRESOLVABLE_THRESHOLD = 3;
 export function isUnresolvable(task: PITaskRecord, threshold: number = DEFAULT_UNRESOLVABLE_THRESHOLD): boolean {
   const count = task.rejectionCount ?? 0;
   return count >= threshold;
-}
-
-export function recordRejection(task: PITaskRecord): PITaskRecord {
-  const currentCount = task.rejectionCount ?? 0;
-  return {
-    ...task,
-    rejectionCount: currentCount + 1,
-    updatedAt: new Date().toISOString(),
-  };
 }
 
 // ── Retry Wait Staleness TTL (PRI-442) ───────────────────────────────────────

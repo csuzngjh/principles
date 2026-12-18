@@ -111,7 +111,7 @@ describe('InternalizationIntegrityRemediation', () => {
       expect(action).toBeDefined();
       expect(action?.recommendedAction).toBe('requeue');
       expect(action?.previousStatus).toBe('succeeded');
-      expect(action?.newStatus).toBe('retry_wait');
+      expect(action?.newStatus).toBe('pending');
     });
 
     it('reports missing_philosopher_successor with artifact present as enqueue_successor action', () => {
@@ -149,19 +149,19 @@ describe('InternalizationIntegrityRemediation', () => {
   });
 
   describe('confirm', () => {
-    it('requeues succeeded dreamer with missing artifact to retry_wait', () => {
+    it('requeues succeeded dreamer with missing artifact to pending', () => {
       insertTask({ taskId: 'dreamer-001', taskKind: 'dreamer', status: 'succeeded' });
 
       const remediation = new InternalizationIntegrityRemediation({ workspaceDir: tmpDir });
       const result = remediation.repair({ dryRun: false });
 
       expect(result.dryRun).toBe(false);
-      expect(getTaskField('dreamer-001', 'status')).toBe('retry_wait');
+      expect(getTaskField('dreamer-001', 'status')).toBe('pending');
       expect(getTaskField('dreamer-001', 'lease_owner')).toBeNull();
 
       const action = findAction(result.actions, 'dreamer-001', 'missing_dreamer_pi_artifact');
       expect(action?.previousStatus).toBe('succeeded');
-      expect(action?.newStatus).toBe('retry_wait');
+      expect(action?.newStatus).toBe('pending');
       expect(action?.reason).toContain('operator repair');
     });
 
@@ -265,11 +265,11 @@ describe('InternalizationIntegrityRemediation', () => {
       const remediation = new InternalizationIntegrityRemediation({ workspaceDir: tmpDir });
       const result = remediation.repair({ dryRun: false });
 
-      expect(getTaskField('dreamer-maxed', 'status')).toBe('retry_wait');
+      expect(getTaskField('dreamer-maxed', 'status')).toBe('pending');
       expect(getTaskField('dreamer-maxed', 'attempt_count')).toBe(0);
 
       const action = findAction(result.actions, 'dreamer-maxed', 'missing_dreamer_pi_artifact');
-      expect(action?.newStatus).toBe('retry_wait');
+      expect(action?.newStatus).toBe('pending');
     });
   });
 
@@ -416,7 +416,7 @@ describe('InternalizationIntegrityRemediation', () => {
 
       expect(getTaskField('stuck-combo', 'status')).toBe('pending');
       expect(getRunField('run-combo', 'execution_status')).toBe('failed');
-      expect(getTaskField('dreamer-combo', 'status')).toBe('retry_wait');
+      expect(getTaskField('dreamer-combo', 'status')).toBe('pending');
 
       const leaseAction = findAction(result.actions, 'stuck-combo', 'lease_stuck');
       expect(leaseAction).toBeDefined();

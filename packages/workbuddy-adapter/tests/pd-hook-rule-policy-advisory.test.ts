@@ -75,10 +75,10 @@ function preToolUse({ home, project }: Armed, callId: string) {
   return runEntry(home, JSON.stringify(payload), 'PreToolUse');
 }
 
-function ledgerConclusions({ governance, project }: Armed): string[] {
+function ledgerRows({ governance, project }: Armed) {
   const connection = new SqliteConnection(governance);
   try {
-    return new SqliteDecisionLedgerStore(connection).listDecisionsForSession(project, SESSION, 100).map((row) => row.conclusion);
+    return new SqliteDecisionLedgerStore(connection).listDecisionsForSession(project, SESSION, 100);
   } finally {
     connection.close();
   }
@@ -98,7 +98,7 @@ describe('WorkBuddy PreToolUse reminder (task 18.4, V14)', () => {
     expect(result.stderr).toContain('nextAction=');
     expect(result.stderr, 'the reminder text itself is never delivered or echoed').not.toContain(LABEL);
     // Judged as observe: the rule was applicable and recorded, but no reminder was counted toward escalation.
-    expect(ledgerConclusions(setup)).toEqual(['observe']);
+    expect(ledgerRows(setup)).toMatchObject([{ exprResult: 'true', conclusion: 'observe', advisoryDelivered: false }]);
   });
 
   it('keeps judging the rule on the session facts: no earlier write means no degradation to report', async () => {
@@ -109,6 +109,9 @@ describe('WorkBuddy PreToolUse reminder (task 18.4, V14)', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toBe('');
     expect(result.stderr).not.toContain('advisory_channel_unavailable');
-    expect(ledgerConclusions(setup)).toEqual([]);
+    expect(ledgerRows(setup)).toMatchObject([{
+      exprResult: 'false', conclusion: 'observe', advisoryDelivered: false,
+      trace: { notes: expect.arrayContaining(['policy_conclusion:not_triggered']) },
+    }]);
   });
 });

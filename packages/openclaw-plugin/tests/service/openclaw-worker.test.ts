@@ -29,14 +29,15 @@ import {
   runOpenClawWorkspaceWorkerCycle,
 } from '../../src/openclaw-worker.js';
 import { applyTrajectorySchemaBase, createDiagnosticianTaskId, createRuntimeStateHandle, getDefaultPdConfig, SqliteConnection } from '@principles/core/runtime';
+import { submitPainCapability } from '@principles/core/runtime/pain-submit-capability';
 import { AGENT_TOOL_NAMES, HIGH_RISK_TOOL_NAMES, LOW_RISK_WRITE_TOOL_NAMES, READ_ONLY_TOOL_NAMES } from '../../src/constants/tools.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../../src/constants/tool-semantics.js';
 import { SystemLogger } from '../../src/core/system-logger.js';
-import { classifyPainEvidenceCompleteness, recordConversationIngestionConsent, runInternalizationConsumerCycle, runPainEvidenceRecovery, runPendingDiagnosticianOnce } from '@principles/host-runtime';
+import { classifyPainEvidenceCompleteness, listGovernanceConversationTextsForHostTurn, recordConversationIngestionConsent, runInternalizationConsumerCycle, runPainEvidenceRecovery, runPendingDiagnosticianOnce } from '@principles/host-runtime';
 import type { WorkspaceBackgroundOwnership } from '@principles/install-layout';
 import type { InternalizationConsumerCyclePorts } from '@principles/host-runtime';
 import { prepareOpenClawPromptRound } from '../../src/hooks/prompt.js';
-import { readOpenclawTargetTurnEvidence } from '../../src/hooks/pain-receipt-fallback.js';
+import { readOpenclawTargetTurnEvidence, runAfterToolCallReceiptFallback } from '../../src/hooks/pain-receipt-fallback.js';
 import { safeRmDir } from '../test-utils.js';
 import { clearOpenclawRunTurnCorrelationsForTest, confirmOpenclawRunTurnMessage, rememberOpenclawRunTurnCorrelation, resolveOpenclawRunTurnCorrelation } from '../../src/hooks/openclaw-run-turn-correlation.js';
 
@@ -52,6 +53,7 @@ vi.mock('@principles/host-runtime', async (importOriginal) => {
     runPendingDiagnosticianOnce: vi.fn(async (...args: Parameters<typeof actual.runPendingDiagnosticianOnce>) => actual.runPendingDiagnosticianOnce(...args)),
     runPainEvidenceRecovery: vi.fn(async (...args: Parameters<typeof actual.runPainEvidenceRecovery>) => actual.runPainEvidenceRecovery(...args)),
     classifyPainEvidenceCompleteness: vi.fn((...args: Parameters<typeof actual.classifyPainEvidenceCompleteness>) => actual.classifyPainEvidenceCompleteness(...args)),
+    listGovernanceConversationTextsForHostTurn: vi.fn((...args: Parameters<typeof actual.listGovernanceConversationTextsForHostTurn>) => actual.listGovernanceConversationTextsForHostTurn(...args)),
   };
 });
 
@@ -104,10 +106,10 @@ function primeWorkspaceDatabases(): void {
   trajectory.close();
 }
 
-describe('painNeedsRecoveryAttempt — the 2026-12-15 wedge guard', () => {
+describe('painNeedsRecoveryAttempt — public compatibility', () => {
   it('never skips a waiting_for_receipt task even when evidence classifies complete', () => {
-    // The exact production trap: binding + turn evidence complete, recovery
-    // still waiting — skipping here made the wedge permanent.
+    // The public helper keeps its original predicate. The actual patrol
+    // separately excludes tasks owned by Core's exact evidence path.
     expect(painNeedsRecoveryAttempt('complete', true)).toBe(true);
   });
 
@@ -437,67 +439,75 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
   // ledger grant above — these hooks run inside a real host that declared
   // allowConversationAccess=true, so the ctx carries the plugin entry.
   const AUTHORIZED_HOST_API = { pluginEntry: { hooks: { allowConversationAccess: true } } };
-  it('backfills real authorized target evidence on the SAME waiting task before the diagnostician is invoked', async () => {
-    const session = 'oc-session-pri1296';
-    const turn = 'turn-10';
-    const painId = 'mcp_1700000001296_oc001296';
-    const taskId = createDiagnosticianTaskId(painId);
-    const consent = recordConversationIngestionConsent(workspaceDir, 'openclaw', {
-      decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'test-v1', evidenceRef: 'pri-1296-test',
-    });
-    expect(consent.ok).toBe(true);
-
-    // Supporting-host native identity contract: when an OpenClaw path does
-    // supply own currentUserMessage + currentUserMessageId, the production
-    // before_prompt_build pre-selection hook persists that admitted message
-    // and connects it to the exact id the evidence reader later queries. No
-    // direct governance_observations fixture — the row must arrive through the
-    // hook. Embedded OpenClaw 2026.11.1 does NOT supply those fields; the
-    // embedded-shaped negative tests below are the production evidence for
-    // that runtime and must not be overwritten by this supporting-path fixture.
+  const captureSyntheticTurn = (sessionId: string, turn: string, body: string): void => {
     const ordinal = prepareOpenClawPromptRound({
-      prompt: 'prompt',
-      currentUserMessage: 'OC-T10-OWNER-CORRECTION',
+      prompt: 'synthetic rebuilt prompt',
+      currentUserMessage: body,
       currentUserMessageId: turn,
-      messages: [{ role: 'user', content: 'OC-T10-OWNER-CORRECTION' }],
+      messages: [{ role: 'user', content: body }],
     }, {
       workspaceDir,
-      sessionId: session,
+      sessionId,
       trigger: 'user',
-      runId: 'run-pri1296-turn-10',
+      runId: `run-pri1296-${turn}`,
       api: AUTHORIZED_HOST_API,
       logger,
     });
     expect(Number.isInteger(ordinal)).toBe(true);
-    expect(readOpenclawTargetTurnEvidence(workspaceDir, session, turn)).toMatchObject({
-      status: 'available',
-      entries: expect.arrayContaining([expect.objectContaining({ note: 'OC-T10-OWNER-CORRECTION' })]),
+  };
+  const readTask = async (taskId: string) => {
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: true });
+    try {
+      const task = await handle.stateManager.getTask(taskId);
+      if (task === null) throw new Error('fixture task missing');
+      return { task, diagnostic: JSON.parse(task.diagnosticJson ?? '{}') };
+    } finally {
+      await handle.close();
+    }
+  };
+  const runWithoutModel = async (onPick?: () => Promise<void>) => {
+    // Observe the durable state at the real worker's hand-off to diagnosis
+    // without allowing a model or mocking the target evidence read/write.
+    vi.mocked(runPendingDiagnosticianOnce).mockImplementationOnce(async () => {
+      await onPick?.();
+      return { served: false, reason: 'no_candidate' } as never;
     });
-    const stamp = new Date().toISOString();
+    return runOpenClawWorkspaceWorkerCycle({ workspaceDir, logger, ownership: ownership(SERVICE_HOST_OWNED) });
+  };
 
+  it('does not read or promote an authorized reporting turn that a legacy row called its target', async () => {
+    const sessionId = 'oc-session-pri1296-unwitnessed';
+    const reportTurn = 'turn-report-C';
+    const reportBody = 'OC-FIXTURE-C-REPORT-NOT-CORRECTED-ACTION';
+    const painId = 'mcp_1700000001296_oc001296';
+    const taskId = createDiagnosticianTaskId(painId);
+    grantOpenclawConsent();
+    // A real authorized observation is not proof that this was the action
+    // corrected by the report. Keep the ordinary capture path positive, then
+    // prove the waiting-task worker does not even read this body.
+    captureSyntheticTurn(sessionId, reportTurn, reportBody);
+    expect(readOpenclawTargetTurnEvidence(workspaceDir, sessionId, reportTurn)).toMatchObject({
+      status: 'available', entries: [expect.objectContaining({ note: reportBody })],
+    });
+    const reads = vi.mocked(listGovernanceConversationTextsForHostTurn);
+    reads.mockClear();
+
+    // Deliberately malformed historic association: self-labelled verified,
+    // no independent witness, and report C pretending to be action A.
+    const stamp = new Date().toISOString();
     const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: true });
     try {
       await handle.stateManager.createTask({
-        taskId,
-        taskKind: 'diagnostician',
-        status: 'pending',
-        attemptCount: 0,
-        maxAttempts: 3,
-        inputRef: painId,
+        taskId, taskKind: 'diagnostician', status: 'pending', attemptCount: 0, maxAttempts: 3, inputRef: painId,
         diagnosticJson: JSON.stringify({
-          painId,
-          hostKind: 'openclaw',
-          evidence: [],
+          painId, hostKind: 'openclaw', evidence: [],
           painIngress: {
-            verifiedHostSession: { status: 'verified', sessionId: session, targetTurnId: turn },
+            verifiedHostSession: { status: 'verified', sessionId, submissionTurnId: reportTurn, targetTurnId: reportTurn },
             evidenceClass: { status: 'unavailable', reason: 'not_applicable_unbound' },
           },
           recovery: {
-            schemaVersion: 1,
-            state: 'waiting_for_target_evidence',
-            reasonCode: 'target_turn_text_pending',
-            attemptCount: 1,
-            lastCheckedAt: stamp,
+            schemaVersion: 1, state: 'waiting_for_target_evidence', reasonCode: 'target_turn_text_pending',
+            attemptCount: 1, lastCheckedAt: stamp,
           },
         }),
       });
@@ -505,24 +515,111 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
       await handle.close();
     }
 
-    // Keep the paid/model boundary closed: capture that diagnosis is invoked
-    // after reconcile while the evidence write itself uses the real stores.
-    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
-    const result = await runOpenClawWorkspaceWorkerCycle({ workspaceDir, logger, ownership: ownership(SERVICE_HOST_OWNED) });
+    const before = await readTask(taskId);
+    let atPick: unknown;
+    const result = await runWithoutModel(async () => { atPick = await readTask(taskId); });
     expect(result.mode).toBe('ready');
-    expect(result.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 1, backfilled: 1, blocked: 0 });
+    expect(result.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 0, backfilled: 0, blocked: 0, stillWaiting: 1 });
+    expect(reads).not.toHaveBeenCalled();
     expect(runPendingDiagnosticianOnce).toHaveBeenCalledTimes(1);
+    expect(atPick).toEqual(before);
+    expect(await readTask(taskId)).toEqual(before);
+    expect(before.diagnostic.evidence).toEqual([]);
+  });
 
+  it('backfills an independently witnessed synthetic A on the same task before diagnosis, once', async () => {
+    const sessionId = 'oc-session-pri1296-independent';
+    const actionTurn = 'turn-prior-A';
+    const neighborTurn = 'turn-neighbor-B';
+    const reportTurn = 'turn-report-C';
+    const actionBody = 'OC-FIXTURE-A-VERIFIED-CORRECTED-ACTION';
+    const toolCallId = 'call_00000000000000000000000000001296';
+    const painId = 'mcp_1700000001297_oc001297';
+    const taskId = createDiagnosticianTaskId(painId);
+    grantOpenclawConsent();
+    const config = getDefaultPdConfig();
+    config.features.host_identity_minimal_metadata.enabled = true;
+    config.features.internalization_auto_consumer.enabled = true;
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+    // Keep a nearby turn and the reporting turn available; neither should
+    // appear in A's proof. A's independently witnessed identity arrives
+    // before A's body, through the unchanged real receipt recovery.
+    captureSyntheticTurn(sessionId, neighborTurn, 'OC-FIXTURE-B-NEIGHBOR');
+    captureSyntheticTurn(sessionId, reportTurn, 'OC-FIXTURE-C-REPORT');
+    const receipt = await submitPainCapability({
+      workspaceDir, stateDir: path.join(workspaceDir, '.state'), painId, taskId, hostKind: 'openclaw',
+      verifyHostSession: () => ({ status: 'verified', sessionId, submissionTurnId: reportTurn, toolCallId }),
+    }, {
+      reason: 'The fixture reports a distinct prior action.',
+      anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#safety', painType: 'user_frustration',
+    });
+    expect(receipt.status).toBe('submitted');
+    expect(receipt.sessionAssociation).toMatchObject({ status: 'verified', sessionId });
+    expect(receipt.sessionAssociation).not.toHaveProperty('targetTurnId');
+    expect((await readTask(taskId)).diagnostic.recovery).toMatchObject({ state: 'waiting_for_receipt' });
+
+    await runAfterToolCallReceiptFallback({
+      workspaceDir,
+      ctx: { sessionId },
+      event: {
+        toolName: 'pd-recall__pd_submit_pain',
+        toolCallId,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify(receipt) }],
+          details: { mcpServer: 'pd-recall', mcpTool: 'pd_submit_pain' },
+        },
+      },
+    }, (scope) =>
+      // Test-only, independently scoped proof port. Not supplied by the
+      // receipt, model, prompt correlation, or real OpenClaw runtime.
+      scope.workspaceDir === workspaceDir && scope.sessionId === sessionId && scope.toolCallId === toolCallId
+        ? actionTurn
+        : undefined,
+    );
+    const waiting = await readTask(taskId);
+    expect(waiting.task.inputRef).toBe(painId);
+    expect(waiting.diagnostic).toMatchObject({
+      evidence: [],
+      painIngress: {
+        verifiedHostSession: { sessionId, submissionTurnId: reportTurn, targetTurnId: actionTurn, toolCallId },
+        targetWitness: { version: 1, source: 'receipt_adapter', digest: expect.stringMatching(/^[a-f0-9]{64}$/) },
+      },
+      recovery: { state: 'waiting_for_target_evidence', receiptRef: { status: 'submitted', toolCallId } },
+    });
+
+    const reads = vi.mocked(listGovernanceConversationTextsForHostTurn);
+    reads.mockClear();
+    const notYet = await runWithoutModel();
+    expect(notYet.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 0, backfilled: 0, blocked: 0, stillWaiting: 1 });
+    expect(await readTask(taskId)).toEqual(waiting);
+    expect(reads).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rolloutIdentity: sessionId, hostTurnId: actionTurn }));
+
+    captureSyntheticTurn(sessionId, actionTurn, actionBody);
+    reads.mockClear();
+    let readyAtPick: unknown;
+    const cycle = await runWithoutModel(async () => { readyAtPick = await readTask(taskId); });
+    expect(cycle.mode).toBe('ready');
+    expect(cycle.report?.targetEvidenceReconcile).toMatchObject({ checked: 1, flipped: 1, backfilled: 1, blocked: 0, stillWaiting: 0 });
+    expect(reads).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rolloutIdentity: sessionId, hostTurnId: actionTurn }));
+    const ready = await readTask(taskId);
+    expect(readyAtPick).toEqual(ready);
+    expect(ready.task).toMatchObject({ taskId, inputRef: painId, status: 'pending', attemptCount: 0 });
+    expect(ready.diagnostic).toMatchObject({
+      painIngress: { evidenceClass: { status: 'available', entryCount: 1 }, targetWitness: waiting.diagnostic.painIngress.targetWitness },
+      recovery: { state: 'ready_for_diagnosis', reasonCode: 'target_evidence_arrived', receiptRef: waiting.diagnostic.recovery.receiptRef },
+    });
+    expect(ready.diagnostic.evidence).toEqual([
+      { sourceRef: `governance_observation:openclaw|${sessionId}|${actionTurn}|user`, note: actionBody },
+    ]);
+
+    reads.mockClear();
+    const again = await runWithoutModel();
+    expect(again.report?.targetEvidenceReconcile).toMatchObject({ checked: 0, flipped: 0, backfilled: 0 });
+    expect(reads).not.toHaveBeenCalled();
+    expect(await readTask(taskId)).toEqual(ready);
     const verify = await createRuntimeStateHandle({ workspaceDir, readonly: true });
     try {
-      const task = await verify.stateManager.getTask(taskId);
-      expect(task?.inputRef).toBe(painId);
-      const diagnostic = JSON.parse(task?.diagnosticJson ?? '{}') as Record<string, any>;
-      expect(diagnostic.evidence).toEqual([
-        { sourceRef: 'governance_observation:openclaw|oc-session-pri1296|turn-10|user', note: 'OC-T10-OWNER-CORRECTION' },
-      ]);
-      expect(diagnostic.painIngress.evidenceClass).toEqual({ status: 'available', entryCount: 1 });
-      expect(diagnostic.recovery).toMatchObject({ state: 'ready_for_diagnosis', reasonCode: 'target_evidence_arrived' });
+      expect(await verify.stateManager.listTasks({ taskKind: 'diagnostician', limit: 5 })).toHaveLength(1);
     } finally {
       await verify.close();
     }
@@ -928,6 +1025,39 @@ describe('pain evidence recovery patrol — capture-record anchor', () => {
     expect(await readTaskPayload()).toEqual(expect.objectContaining({
       evidenceRecovery: expect.objectContaining({ unrecoverable: expect.objectContaining({ reason: 'binding_anchor_not_found' }) }),
     }));
+  });
+
+  it.each([
+    { state: 'ambiguous_receipt', reasonCode: 'target_turn_identity_conflict', historical: false },
+    { state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable', historical: true },
+    { state: 'blocked_by_consent', reasonCode: 'host_context_invalid', historical: true },
+  ])('does not terminalize or spend retry budget on a Core-owned $state diagnosis without capture correlation', async ({ state, reasonCode, historical }) => {
+    cycleEvents.length = 0;
+    seedCaptureBoundPain('cli');
+    await seedPendingDiagnosis();
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false });
+    const before = {
+      ...(historical ? {} : { source: 'mcp_agent_assisted' }),
+      sourcePainId: PAIN_ID, workspaceDir, hostKind: 'openclaw',
+      evidence: [],
+      recovery: {
+        schemaVersion: 1, state, reasonCode,
+        attemptCount: 1, lastCheckedAt: new Date().toISOString(),
+      },
+    };
+    try {
+      await handle.stateManager.updateTaskDiagnosticJson(TASK_ID, JSON.stringify(before));
+    } finally {
+      await handle.close();
+    }
+
+    vi.mocked(runPendingDiagnosticianOnce).mockResolvedValueOnce({ served: false, reason: 'no_candidate' } as never);
+    await runCycle();
+
+    expect(await readTaskPayload()).toEqual(before);
+    expect(readUserTurns()).toEqual([]);
+    expect(fs.existsSync(path.join(workspaceDir, '.state', 'pain-evidence-recovery-attempts.json'))).toBe(false);
+    expect(cycleEvents.filter((entry) => entry.painId === PAIN_ID && entry.event === 'OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL')).toEqual([]);
   });
 
   // Review finding (PR #3065): recovery wrote the missing Owner turns before it

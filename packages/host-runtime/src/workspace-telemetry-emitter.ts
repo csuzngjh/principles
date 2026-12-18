@@ -43,6 +43,8 @@ import { StoreEventEmitter, type TelemetryEvent } from '@principles/core/runtime
  *     （PRI-1287：Intent 链降级到 not_configured 的唯一可取证记录 — 无快照时
  *     relevance 恒为 not_configured；reason 区分「标题从未被识别」与「模板未
  *     填写」，两者需要完全相反的 Owner 动作）
+ *   - evaluator_prompt_size（pipeline-prompt-capacity：评审提示词离有效上限
+ *     多近、上限来自哪里；每次评审运行一行，容量失败前即可事后取证）
  *
  * 落点 `<workspaceDir>/.pd/telemetry/critical-events.jsonl`（JSONL，一行一
  * 事件，含完整 TelemetryEvent）。同步 append：事件量小（allowlist 限流），
@@ -79,6 +81,12 @@ const CRITICAL_EVENT_ALLOWLIST: ReadonlySet<string> = new Set([
   // (`no_parsed_section` vs `placeholder_only`) and nextAction.
   'diag_rootcause_intent_doc_template_only',
   'diag_rootcause_intent_doc_read_failed',
+  // pipeline-prompt-capacity (Requirement 5): how close the evaluator prompt
+  // was to its Effective_Cap and where that cap came from, visible BEFORE a
+  // capacity failure (a `prompt_too_large` failure also leaves the sizes here).
+  // Low frequency: one small bounded line (~6 scalar fields) per evaluator run
+  // attempt; evaluator tasks are rare and each attempt costs a model call.
+  'evaluator_prompt_size',
 ]);
 
 export type WorkspaceTelemetryPersistFailureSink = (detailJson: string) => void;

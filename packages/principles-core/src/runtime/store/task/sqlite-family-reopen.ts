@@ -7,6 +7,8 @@
  * recovery does not deadlock waiting for a prior sweep. Store-owned SQL (PRI-47).
  */
 import type { SqliteConnection } from '../sqlite-connection.js';
+import { assertStatusTransitionLegal } from './task-status-transitions.js';
+import type { PDTaskStatus } from '../../task-status.js';
 
 interface FamilyReopenInput {
   readonly parentTaskId: string;
@@ -38,6 +40,19 @@ export function reopenDiagnosticianFamilyInConnection(
       if (isLiveLease(row, nowMs)) leased.push(taskId);
     }
     if (leased.length > 0) return false; // rollback: a live diagnosis owns a member
+    // SPEC-002 §4.3 (I1): validate every member's edge BEFORE writing. The
+    // read-then-write ordering is sound here — unlike the general case —
+    // because both ride the same `.immediate()` transaction: SQLite's single
+    // writer lock admits no interleaving writer between the check and the
+    // UPDATEs. A violation throws, rolling the whole reopen back atomically.
+    // Given the closed status enum every reachable edge is legal (this method
+    // is the sanctioned entry point); the assert is defense-in-depth against
+    // enum growth or future misuse, not a runtime-reachable failure.
+    for (const taskId of ids) {
+      const row = db.prepare('SELECT status FROM tasks WHERE task_id = ?').get(taskId) as { status: PDTaskStatus } | undefined;
+      if (row === undefined) continue;
+      assertStatusTransitionLegal(row.status, 'pending', { authority: 'diagnostician_family_reopen', context: `reopenDiagnosticianFamily(${taskId})` });
+    }
     for (const taskId of ids) {
       const exists = db.prepare('SELECT 1 FROM tasks WHERE task_id = ?').get(taskId);
       if (exists === undefined) continue;

@@ -369,7 +369,9 @@ it.each(['openclaw', 'native-openclaw', 'codex', 'workbuddy'] as const)('recover
     // The following gate scenarios exercise one task through several states;
     // simulate the external repair + requeue cycle that the terminal state
     // exists to enable (the recovery authority reopens repaired tasks).
-    await sm.updateTask(taskId, { diagnosticJson: foreign, status: 'pending', lastError: null });
+    // SPEC-002: the simulated external repair + requeue IS the owner_retry
+    // edge (needs_human_review → pending) — declare it as the production path would.
+    await sm.updateTask(taskId, { diagnosticJson: foreign, status: 'pending', lastError: null }, { transitionAuthority: 'owner_retry' });
 
     // Exact legacy payload with opt-in removed: no mutation or model call.
     const legacyJson = JSON.stringify(legacy);

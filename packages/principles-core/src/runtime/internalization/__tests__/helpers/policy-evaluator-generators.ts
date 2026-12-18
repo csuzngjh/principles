@@ -18,6 +18,7 @@ import type { PolicyConclusion, PolicyEnv, PolicyEvaluationRequest } from '../..
 import { evaluateExpression, type Expr, type ExprFacts } from '../../rule-policy/rule-expression.js';
 import { effectiveExemptPrefixes, type PolicyActionKind, type PolicyEnforcement, type RulePolicyV2 } from '../../rule-policy/rule-policy.js';
 import { MODE_DECLARATION_EXEMPT_PREFIXES } from '../../rule-policy/mode-declaration.js';
+import { materialize, slotsArb, validExprArb } from './rule-expression-generators.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -58,6 +59,27 @@ function isUnknownMarker(value: unknown): boolean {
 function markerReason(value: unknown): string {
   const reason: unknown = typeof value === 'object' && value !== null ? Reflect.get(value, 'reason') : undefined;
   return typeof reason === 'string' ? reason : 'unknown';
+}
+
+/** Independent restatement of the largest valid JavaScript Date epoch-ms magnitude. */
+const REFERENCE_MAX_TIME_MS = 8.64e15;
+
+const ISO_TIME_WITH_ZONE = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/i;
+
+function possibleCalendarDay(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  return day <= ([31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 0);
+}
+
+function parseTimeValue(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  if (typeof value === 'string') {
+    const match = ISO_TIME_WITH_ZONE.exec(value);
+    if (match === null || !possibleCalendarDay(Number(match[1]), Number(match[2]), Number(match[3]))) return null;
+  }
+  const ms = typeof value === 'number' ? value : Date.parse(value);
+  return Number.isFinite(ms) && Math.abs(ms) <= REFERENCE_MAX_TIME_MS ? ms : null;
 }
 
 // ─── Options ──────────────────────────────────────────────────────────────────
@@ -101,7 +123,9 @@ const TRIGGERS: readonly Expr[] = [
   { cmp: '==', left: { fact: 'action.bashRisk' }, right: { const: 'dangerous' } },
   FAILURES_AT_LEAST(1),
   FAILURES_AT_LEAST(2),
-  { and: [{ anyIn: { fact: 'action.commandClasses' }, list: { const: ['rm', 'git_push'] } }, { fact: 'session.hasWrites' }] },
+  { and: [{ anyIn: { fact: 'action.commandClasses' }, list: { const: ['vcs_commit', 'vcs_publish'] } }, { fact: 'session.hasWrites' }] },
+  { anyUnder: { fact: 'action.targets' }, prefixes: ['Src/'] },
+  { cmp: '>=', left: { countHistory: { outcome: ['failure'] }, window: 5 }, right: { const: 1 } },
 ];
 
 interface PolicyParts {
@@ -143,12 +167,12 @@ export function policyArb(options: RequestOptions): fc.Arbitrary<RulePolicyV2> {
     .record({
       acts: fc.uniqueArray(fc.constantFrom(...(options.allowEscalate ? ALL_ACTS : SELF_ACTS)), { minLength: 1, maxLength: 4 }),
       checkSlots: fc.array(fc.nat(3), { maxLength: 3 }),
-      trigger: fc.constantFrom(...TRIGGERS),
+      trigger: fc.oneof({ weight: 3, arbitrary: fc.constantFrom(...TRIGGERS) }, { weight: 2, arbitrary: validExprArb }),
       freshAfter: fc.constantFrom<RulePolicyV2['obligation']['freshAfter']>('session', ...TIME_FACTS),
       scopeEnforce: fc.boolean(),
       crossCheck: options.crossCheck === 'off' ? fc.constant(false) : fc.boolean(),
-      appliesTo: fc.subarray<PolicyActionKind>(['write', 'execute', 'agent'], { minLength: 1 }),
-      extraExempt: fc.subarray(['docs/', 'src/b']),
+      appliesTo: fc.subarray<PolicyActionKind>(['write', 'execute', 'agent', 'communicate'], { minLength: 1 }),
+      extraExempt: fc.subarray(['docs/', 'src/b', 'Docs/', 'Src/B']),
     })
     .map(policyOf);
 }
@@ -168,10 +192,13 @@ const numberFactArb: fc.Arbitrary<unknown> = fc.oneof(
 );
 
 const timeFactArb: fc.Arbitrary<unknown> = fc.oneof(
-  { weight: 10, arbitrary: offsetArb.map(iso) },
+  { weight: 8, arbitrary: offsetArb.map(iso) },
+  { weight: 3, arbitrary: offsetArb.map((offset) => BASE_MS + offset) },
+  { weight: 1, arbitrary: fc.constant('2026-01-01T10:00:00+08:00') },
   { weight: 2, arbitrary: fc.constantFrom(...NONEXISTENT_REASONS).map(unknownMarker) },
   { weight: 1, arbitrary: fc.constant(unknownMarker('history_unavailable')) },
-  { weight: 1, arbitrary: fc.constant('not a time') },
+  { weight: 1, arbitrary: fc.constantFrom('not a time', '2026-01-01T10:00:00', '2026-01-01') },
+  { weight: 1, arbitrary: fc.constantFrom(8.64e15 + 1, -8.64e15 - 1) },
   { weight: 1, arbitrary: fc.constant(undefined) },
 );
 
@@ -188,7 +215,7 @@ export const factsArb: fc.Arbitrary<ExprFacts> = fc
     'session.writeTargets': numberFactArb,
     'session.toolFailureStreak': numberFactArb,
     'action.bashRisk': fc.constantFrom('dangerous', 'normal', undefined),
-    'action.commandClasses': fc.option(fc.subarray(['rm', 'git_push', 'read']), { nil: undefined }),
+    'action.commandClasses': fc.option(fc.subarray(['vcs_commit', 'vcs_publish', 'vcs_rewrite']), { nil: undefined }),
     'session.hasWrites': fc.option(fc.boolean(), { nil: undefined }),
     'session.lastWriteAt': timeFactArb,
     'session.toolFailureStreakStartAt': timeFactArb,
@@ -200,16 +227,21 @@ function sortedTimes(offsets: readonly number[]): string[] {
   return [...offsets].sort((a, b) => a - b).map(iso);
 }
 
+const badTimeStringArb = fc.constantFrom('not a time', '2026-01-01T10:00:00', '2026-01-01');
+
 function timeListArb(garbage: boolean): fc.Arbitrary<readonly string[]> {
   const plain = fc.array(offsetArb, { maxLength: 4 }).map(sortedTimes);
   if (!garbage) return plain;
-  return fc.oneof({ weight: 6, arbitrary: plain }, { weight: 1, arbitrary: plain.map((list) => [...list, 'not a time']) });
+  return fc.oneof(
+    { weight: 6, arbitrary: plain },
+    { weight: 1, arbitrary: fc.tuple(plain, badTimeStringArb).map(([list, bad]) => [...list, bad]) },
+  );
 }
 
 type ActRecord = NonNullable<ModeStateFact['acts'][CognitiveActId]>;
 
 function actRecordArb(garbage: boolean): fc.Arbitrary<ActRecord> {
-  const at: fc.Arbitrary<string> = garbage ? fc.oneof({ weight: 9, arbitrary: offsetArb.map(iso) }, { weight: 1, arbitrary: fc.constant('not a time') }) : offsetArb.map(iso);
+  const at: fc.Arbitrary<string> = garbage ? fc.oneof({ weight: 9, arbitrary: offsetArb.map(iso) }, { weight: 1, arbitrary: badTimeStringArb }) : offsetArb.map(iso);
   return fc
     .record({
       recordedAt: at,
@@ -228,7 +260,7 @@ export function modeStateArb(garbage: boolean): fc.Arbitrary<ModeStateFact> {
     .record({
       status: fc.oneof({ weight: 10, arbitrary: fc.constant<ModeStateFact['status']>('declared') }, { weight: 1, arbitrary: fc.constant<ModeStateFact['status']>('absent') }, { weight: 1, arbitrary: fc.constant<ModeStateFact['status']>('unavailable') }),
       records: fc.array(fc.option(actRecordArb(garbage), { nil: undefined, freq: 3 }), { minLength: ALL_ACTS.length, maxLength: ALL_ACTS.length }),
-      scopePaths: fc.oneof(fc.constant(null), fc.subarray(['src/', 'src/a.ts', 'docs', '.principles/modes']).map((list): readonly string[] => list)),
+      scopePaths: fc.oneof(fc.constant(null), fc.subarray(['src/', 'src/a.ts', 'docs', '.principles/modes', 'Src/', 'Docs']).map((list): readonly string[] => list)),
       situation: fc.constantFrom<ModeStateFact['latestSituationClass']>(null, 'routine'),
       ownWaivers: fc.option(timeListArb(garbage), { nil: undefined }),
       otherWaivers: timeListArb(false),
@@ -284,6 +316,7 @@ export const inputArb: fc.Arbitrary<RuleHostInput> = fc
       { weight: 6, arbitrary: fc.constant<RuleHostInput['action']['canonicalKind']>('write') },
       { weight: 1, arbitrary: fc.constant<RuleHostInput['action']['canonicalKind']>('execute') },
       { weight: 1, arbitrary: fc.constant<RuleHostInput['action']['canonicalKind']>('agent') },
+      { weight: 1, arbitrary: fc.constant<RuleHostInput['action']['canonicalKind']>('communicate') },
       { weight: 1, arbitrary: fc.constant<RuleHostInput['action']['canonicalKind']>('read') },
       { weight: 1, arbitrary: fc.constant<RuleHostInput['action']['canonicalKind']>(undefined) },
     ),
@@ -295,13 +328,13 @@ export const inputArb: fc.Arbitrary<RuleHostInput> = fc
   })
   .map(({ kind, targets, recovery }) => inputOf({ kind, targets, recovery }));
 
-function envOf(policy: RulePolicyV2, hostDefault: readonly string[], gate: string | undefined): PolicyEnv {
+function envOf(policy: RulePolicyV2, parts: { readonly hostDefault: readonly string[]; readonly gate: string | undefined; readonly platform: string }): PolicyEnv {
   return {
     locale: 'en',
-    platform: 'linux',
+    platform: parts.platform,
     ruleId: RULE_ID,
-    effectiveExemptPrefixes: effectiveExemptPrefixes(policy, { builtin: BUILTIN_EXEMPT, hostDefault }),
-    designGateResolution: gate,
+    effectiveExemptPrefixes: effectiveExemptPrefixes(policy, { builtin: BUILTIN_EXEMPT, hostDefault: parts.hostDefault }),
+    designGateResolution: parts.gate,
   };
 }
 
@@ -309,7 +342,7 @@ function envOf(policy: RulePolicyV2, hostDefault: readonly string[], gate: strin
 function toObligationShape(request: PolicyEvaluationRequest): PolicyEvaluationRequest {
   const policy: RulePolicyV2 = {
     ...request.policy,
-    appliesTo: ['write', 'execute', 'agent'],
+    appliesTo: ['write', 'execute', 'agent', 'communicate'],
     trigger: ALWAYS_TRUE_TRIGGER,
     extraExemptPrefixes: ['docs/', 'src/b'],
   };
@@ -350,12 +383,15 @@ export function requestArb(options: RequestOptions = GENERAL): fc.Arbitrary<Poli
       enforcement: enforcementArb,
       input: inputArb,
       facts: factsArb,
+      expressionFacts: slotsArb,
       modeState,
       hostDefault: fc.subarray(['docs/', 'src/']),
       gate: fc.constantFrom<string | undefined>('approved', 'pending', 'unknown', undefined),
+      platform: fc.constantFrom('linux', 'win32'),
     })
-    .map(({ policy, enforcement, input, facts, modeState: mode, hostDefault, gate }) => {
-      const base: PolicyEvaluationRequest = { policy, enforcement, input, facts, modeState: mode, env: envOf(policy, hostDefault, gate) };
+    .map(({ policy, enforcement, input, facts, expressionFacts, modeState: mode, hostDefault, gate, platform }) => {
+      const mergedFacts: ExprFacts = { ...materialize(expressionFacts), ...facts };
+      const base: PolicyEvaluationRequest = { policy, enforcement, input, facts: mergedFacts, modeState: mode, env: envOf(policy, { hostDefault, gate, platform }) };
       return adjustModeState(options.shape === 'obligation' ? toObligationShape(base) : base, options);
     });
 }
@@ -373,6 +409,36 @@ function within(key: string, prefix: string): boolean {
   return stripped.length > 0 && (key === stripped || key.startsWith(`${stripped}/`));
 }
 
+/** Own-key shape test that narrows a union, kept local so the reference does not import production helpers. */
+function has<K extends string, T extends object>(value: T, key: K): value is Extract<T, Readonly<Record<K, unknown>>> {
+  return Object.hasOwn(value, key);
+}
+
+function foldPrefixesForPlatform(prefixes: readonly string[], platform: string): readonly string[] {
+  return platform === 'win32' ? prefixes.map((prefix) => prefix.toLowerCase()) : prefixes;
+}
+
+function foldTriggerForPlatform(expr: Expr, platform: string): Expr {
+  if (platform !== 'win32') return expr;
+  const walk = (node: Expr): Expr => {
+    if (has(node, 'and')) return { and: node.and.map(walk) };
+    if (has(node, 'or')) return { or: node.or.map(walk) };
+    if (has(node, 'not')) return { not: walk(node.not) };
+    if (has(node, 'cmp')) return { cmp: node.cmp, left: walk(node.left), right: walk(node.right) };
+    if (has(node, 'in')) return { in: walk(node.in), list: walk(node.list) };
+    if (has(node, 'anyIn')) return { anyIn: walk(node.anyIn), list: walk(node.list) };
+    if (has(node, 'anyUnder')) return { anyUnder: walk(node.anyUnder), prefixes: node.prefixes.map((prefix) => prefix.toLowerCase()) };
+    if (has(node, 'allUnder')) return { allUnder: walk(node.allUnder), prefixes: node.prefixes.map((prefix) => prefix.toLowerCase()) };
+    if (has(node, 'countHistory')) {
+      const filter = node.countHistory;
+      const countHistory = filter.under === undefined ? filter : { ...filter, under: filter.under.map((prefix) => prefix.toLowerCase()) };
+      return node.window === undefined ? { countHistory } : { countHistory, window: node.window };
+    }
+    return node;
+  };
+  return walk(expr);
+}
+
 function outcome(conclusion: PolicyConclusion, reason: string, missing: Reference['missing'] = { acts: [], customChecks: [] }): Reference {
   return { conclusion, reason, missing };
 }
@@ -385,8 +451,8 @@ export function referenceBase(policy: RulePolicyV2, facts: ExprFacts): Base {
   if (fresh === 'session') return { ok: true, t0: null };
   const value: unknown = facts[fresh];
   if (isUnknownMarker(value)) return (NONEXISTENT_REASONS as readonly string[]).includes(markerReason(value)) ? { ok: true, t0: null } : { ok: false };
-  const ms = typeof value === 'string' ? Date.parse(value) : Number.NaN;
-  return Number.isNaN(ms) ? { ok: false } : { ok: true, t0: ms };
+  const ms = parseTimeValue(value);
+  return ms === null ? { ok: false } : { ok: true, t0: ms };
 }
 
 /** Is `time` later than the base (a null base accepts every time)? */
@@ -410,8 +476,8 @@ function judgeAct(request: PolicyEvaluationRequest, act: CognitiveActId, t0: num
   const required = policy.obligation.customChecks.filter((check) => check.act === act).map((check) => check.id);
   const record = modeState?.acts[act];
   if (record === undefined) return { met: false, checks: required, unknown: null };
-  const at = Date.parse(record.recordedAt);
-  if (Number.isNaN(at)) return { met: false, checks: [], unknown: 'declaration_time_unparseable' };
+  const at = parseTimeValue(record.recordedAt);
+  if (at === null) return { met: false, checks: [], unknown: 'declaration_time_unparseable' };
   if (!laterThanBase(at, t0)) return { met: false, checks: required, unknown: null };
   const unanswered = required.filter((id) => !record.customAnswerIds.includes(id));
   const crossNeeded = policy.obligation.requireEvidenceCrossCheck && (act === 'investigate' || act === 'verify');
@@ -422,8 +488,8 @@ function judgeAct(request: PolicyEvaluationRequest, act: CognitiveActId, t0: num
 
 /** Parsed times of one list; null when any entry is not a time. */
 function parseAll(list: readonly string[] | undefined): readonly number[] | null {
-  const times = (list ?? []).map((item) => Date.parse(item));
-  return times.some((time) => Number.isNaN(time)) ? null : times;
+  const times = (list ?? []).map((item) => parseTimeValue(item));
+  return times.some((time) => time === null) ? null : times as readonly number[];
 }
 
 function tierOf(request: PolicyEvaluationRequest, t0: number | null, why: { readonly reason: string; readonly missing: Reference['missing'] }): Reference {
@@ -431,6 +497,7 @@ function tierOf(request: PolicyEvaluationRequest, t0: number | null, why: { read
   const { enforcement, modeState } = request;
   if (enforcement.start === 'observe') return outcome('observe', reason, missing);
   if (enforcement.start === 'block') return outcome('block', reason, missing);
+  if (enforcement.start === 'pushback') return outcome('pushback', reason, missing);
   const threshold = enforcement.escalateAfterReminders;
   if (threshold === null) return outcome('remind', reason, missing);
   const reminders = parseAll(modeState?.remindersByRule[RULE_ID]);
@@ -444,9 +511,9 @@ function writeTargets(request: PolicyEvaluationRequest): readonly string[] {
 }
 
 function drifted(request: PolicyEvaluationRequest, remaining: readonly string[]): boolean {
-  const { policy, modeState } = request;
+  const { policy, modeState, env } = request;
   if (!policy.obligation.scope.enforce || request.input.action.canonicalKind !== 'write') return false;
-  const scope = modeState?.scopePaths ?? [];
+  const scope = foldPrefixesForPlatform(modeState?.scopePaths ?? [], env.platform);
   return scope.length > 0 && remaining.some((target) => !scope.some((prefix) => within(target, prefix)));
 }
 
@@ -477,18 +544,22 @@ export function referenceJudge(request: PolicyEvaluationRequest): Reference {
   const { policy, input, env, modeState } = request;
   const kind = input.action.canonicalKind;
   if (input.action.recoveryControl !== undefined) return outcome('not_triggered', 'recovery_control');
-  if ((kind !== 'write' && kind !== 'execute' && kind !== 'agent') || !policy.appliesTo.includes(kind)) return outcome('not_triggered', 'action_kind_not_applicable');
+  if ((kind !== 'write' && kind !== 'execute' && kind !== 'agent' && kind !== 'communicate') || !policy.appliesTo.includes(kind)) return outcome('not_triggered', 'action_kind_not_applicable');
   let remaining: readonly string[] = [];
   if (kind === 'write') {
     if (input.action.targetPaths === undefined) return outcome('unknown', 'target_unproven');
     const all = writeTargets(request);
-    remaining = all.filter((target) => !env.effectiveExemptPrefixes.some((prefix) => within(target, prefix)));
+    const exempt = foldPrefixesForPlatform(env.effectiveExemptPrefixes, env.platform);
+    remaining = all.filter((target) => !exempt.some((prefix) => within(target, prefix)));
     if (remaining.length === 0) return outcome('not_triggered', all.length === 0 ? 'no_targets' : 'exempt');
   }
   const usable = modeState !== undefined && modeState.status !== 'unavailable';
   const base = referenceBase(policy, request.facts);
   const t0 = base.ok ? base.t0 : null;
-  const trigger = evaluateExpression(policy.trigger, request.facts).result;
+  const triggerFacts = kind === 'write' && !isUnknownMarker(request.facts['action.targets'])
+    ? { ...request.facts, 'action.targets': remaining }
+    : request.facts;
+  const trigger = evaluateExpression(foldTriggerForPlatform(policy.trigger, env.platform), triggerFacts).result;
   if (trigger === 'false') {
     return usable && drifted(request, remaining) ? tierOf(request, t0, { reason: 'scope_drift', missing: { acts: [], customChecks: [] } }) : outcome('not_triggered', 'trigger_false');
   }

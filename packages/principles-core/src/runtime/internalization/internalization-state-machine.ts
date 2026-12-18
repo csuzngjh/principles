@@ -16,10 +16,9 @@
  * @see docs/adr/0003-peer-agent-state-machine-orchestration.md
  */
 
-import type { PDTaskStatus, TaskRecord } from '../task-status.js';
+import type { TaskRecord } from '../task-status.js';
 import type {
   PITaskRecord,
-  PeerRunnerKind,
   RunnerKind,
   InternalizationChannel,
   PipelineTopologyMode,
@@ -31,7 +30,6 @@ import { getAllowedSuccessors, isAcyclic, validateEdge, validateDiagEdge } from 
 
 import {
   canAcquireLease,
-  canTransitionTo,
   canRetryNow,
   isUnresolvable,
 } from './internalization-task-guards.js';
@@ -58,47 +56,6 @@ export interface DependencyGateResult {
   /** For retry_wait_pending: ISO timestamp when the task can be retried */
   retryAfter?: string;
 }
-
-// ── Transition Validation Types ───────────────────────────────────────────────
-
-export interface TransitionValidation {
-  valid: boolean;
-  /** Human-readable reason if invalid */
-  reason?: string;
-}
-
-// ── Rejection Feedback Types ─────────────────────────────────────────────────
-
-/**
- * Action to take when an artifact has been rejected.
- *
- *   create_corrective_task: Re-run the same or corrective runner kind
- *   escalate:               Human review needed
- */
-export type RejectionFeedbackAction = 'create_corrective_task' | 'escalate';
-
-/**
- * Discriminated union for artifact rejection feedback.
- *
- * create_corrective_task: correctiveTaskKind is required
- * escalate: correctiveTaskKind is absent
- */
-export type RejectionFeedbackResult =
-  | {
-      action: 'create_corrective_task';
-      correctiveTaskKind: PeerRunnerKind;
-      rejectedArtifactId: string;
-      sourceTaskId: string;
-      sourceTaskKind: PeerRunnerKind;
-      rejectionReason?: string;
-    }
-  | {
-      action: 'escalate';
-      rejectedArtifactId: string;
-      sourceTaskId: string;
-      sourceTaskKind: PeerRunnerKind;
-      rejectionReason?: string;
-    };
 
 // ── Next Task Proposal Types ─────────────────────────────────────────────────
 
@@ -162,7 +119,7 @@ export interface GraphValidationResult {
  *
  * Combines:
  *   1. canAcquireLease — task status must be pending or retry_wait
- *   2. areDependenciesMet — all dependencyTaskIds must be succeeded
+ *   2. dependency gate — all dependencyTaskIds must be succeeded
  *
  * Note: dependency failure (dependency_failed) does NOT automatically fail
  * the dependent task. The escalation policy (PRI-62 follow-up) decides
@@ -239,101 +196,6 @@ export function validateInternalizationTaskReady(
     ready: true,
     blockedBy: [],
     failedDependencies: [],
-  };
-}
-
-/**
- * Validates whether a task status transition is permitted.
- *
- * Uses canTransitionTo internally and adds human-readable reasons
- * for invalid transitions.
- */
-export function validateTaskTransition(
-  task: PITaskRecord,
-  newStatus: PDTaskStatus,
-): TransitionValidation {
-  if (canTransitionTo(task.status, newStatus)) {
-    return { valid: true };
-  }
-
-  const reason = ((): string => {
-    if (task.status === 'succeeded' || task.status === 'failed') {
-      return `Terminal state: ${task.status} cannot transition to ${newStatus}`;
-    }
-    if (newStatus === 'succeeded' && task.status !== 'leased') {
-      return `Cannot transition directly to succeeded: task must be leased first (currently ${task.status})`;
-    }
-    if (task.status === 'pending' && newStatus !== 'leased') {
-      return `Pending task can only transition to leased (not ${newStatus})`;
-    }
-    return `Invalid transition from ${task.status} to ${newStatus}`;
-  })();
-
-  return { valid: false, reason };
-}
-
-/**
- * Decides what action to take when an artifact has been rejected.
- *
- * Per ADR-0003 Section 3.7 rejection feedback loop:
- *   - Artifact rejected ≠ task failed (they are separate concerns)
- *   - Rejected artifacts can generate corrective task proposals
- *   - Scribe/Artificer rejections → corrective task (re-run)
- *   - Other runners → escalate for human review
- *
- * This function returns a proposal; the Orchestrator decides whether
- * to act on it.
- */
-export function decideArtifactRejectionFeedback(
-  artifact: PIArtifact,
-  task: PITaskRecord,
-): RejectionFeedbackResult {
-  // Only peer runner tasks have artifact rejection feedback.
-  // Diagnostician stage tasks should not reach this path — if they do,
-  // escalate with an explicit reason rather than fabricating a PeerRunnerKind.
-  if (!isPeerRunnerKind(task.taskKind)) {
-    return {
-      action: 'escalate',
-      rejectedArtifactId: artifact.artifactId,
-      sourceTaskId: artifact.sourceTaskId,
-      sourceTaskKind: 'dreamer', // sentinel — diagnostician tasks must not reach here; caller must guard
-      rejectionReason: `unexpected_diagnostician_taskKind:${task.taskKind}`,
-    };
-  }
-
-  const base = {
-    rejectedArtifactId: artifact.artifactId,
-    sourceTaskId: artifact.sourceTaskId,
-    sourceTaskKind: task.taskKind,
-  };
-
-  if (isUnresolvable(task)) {
-    return {
-      ...base,
-      action: 'escalate',
-      rejectionReason: 'unresolvable_threshold_exceeded',
-    };
-  }
-
-  if (task.taskKind === 'scribe') {
-    return {
-      ...base,
-      action: 'create_corrective_task',
-      correctiveTaskKind: 'scribe',
-    };
-  }
-
-  if (task.taskKind === 'artificer') {
-    return {
-      ...base,
-      action: 'create_corrective_task',
-      correctiveTaskKind: 'artificer',
-    };
-  }
-
-  return {
-    ...base,
-    action: 'escalate',
   };
 }
 

@@ -140,13 +140,13 @@ export async function ownerRetryNeedsHumanReviewTask(
       taskId,
       options.expectedDiagnosticJson,
       patch,
-      { expectedStatus: 'needs_human_review' },
+      { expectedStatus: 'needs_human_review', transitionAuthority: 'owner_retry' },
     );
     if (!updated) {
       return { status: 'conflict', taskKind: task.taskKind, previousStatus: task.status };
     }
   } else {
-    await stateManager.updateTask(taskId, patch);
+    await stateManager.updateTask(taskId, patch, { transitionAuthority: 'owner_retry' });
   }
 
   return {

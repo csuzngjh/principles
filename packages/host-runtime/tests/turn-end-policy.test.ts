@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildToolSemanticRegistry } from '@principles/core/runtime/internalization/tool-semantic-registry';
 import { createWorkspace, removeWorkspace, seedPolicy, type Workspace } from './helpers/rule-policy-gate-fixture.js';
+import { readDegradedEnforcement } from '../src/degraded-enforcement-marker.js';
 import { evaluateTurnEndPolicies, type TurnEndSystemRuntime } from '../src/turn-end-policy.js';
 
 const built = buildToolSemanticRegistry();
@@ -57,7 +58,7 @@ function turn(runId: string, options: { userText?: string; write?: boolean; fina
   };
 }
 
-function fakeRuntime(options: { accepted?: boolean; throwInEnqueue?: boolean } = {}) {
+function fakeRuntime(options: { noSettlement?: boolean; accepted?: boolean; throwInEnqueue?: boolean } = {}) {
   const calls: { text: string; options: Record<string, unknown> }[] = [];
   const events: string[] = [];
   const runtime: TurnEndSystemRuntime = {
@@ -71,7 +72,7 @@ function fakeRuntime(options: { accepted?: boolean; throwInEnqueue?: boolean } =
       if (options.throwInEnqueue === true) throw new Error('enqueue exploded');
       return {
         accepted: Promise.resolve(options.accepted === false ? { ok: false, error: 'admission refused' } : { ok: true }),
-        settled: Promise.resolve({ status: 'completed', terminalOutcome: { status: 'ok' }, executionStarted: true }),
+        settled: options.noSettlement ? undefined : Promise.resolve({ status: 'completed', terminalOutcome: { status: 'ok' }, executionStarted: true }),
         cancel: () => undefined,
       };
     },
@@ -271,11 +272,43 @@ describe('evaluateTurnEndPolicies', () => {
     } finally { removeWorkspace(workspace); }
   });
 
-  it('stops at five sent pushbacks in a session day and records pushback_cap_reached', async () => {
+  it('surfaces a deferred ledger failure in both the hook and the enforcement health marker', async () => {
     const workspace = createWorkspace();
     try {
       await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
-      const fake = fakeRuntime();
+      workspace.connection.getDb().exec("CREATE TRIGGER fail_pushback BEFORE INSERT ON policy_decisions BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END");
+      const result = await evaluateAndSettle(inputFor(workspace, turn('write-fails'), fakeRuntime().runtime));
+      expect(result.warnings.join(' ')).toContain('policy_ledger_write_failed');
+      expect(readDegradedEnforcement(workspace.gov)).toMatchObject({ state: 'degraded', reason: 'turn_end_policy_ledger_write_failed' });
+      expect(counter(workspace)).toBe(0);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('times out an unresolved settlement and retains one accepted delivery', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      vi.useFakeTimers();
+      const runtime: TurnEndSystemRuntime = {
+        captureSessionEventTarget: () => ({}),
+        enqueueSessionEvent: () => ({ accepted: { ok: true }, settled: new Promise(() => {}) }),
+      };
+      const input = inputFor(workspace, turn('never-settles'), runtime);
+      const result = await evaluateTurnEndPolicies(input);
+      expect(result.pushback).toBe('sent');
+      await vi.advanceTimersByTimeAsync(30001);
+      await result.background;
+      expect(result.warnings).toContain('pushback_settled:timeout');
+      expect((await evaluateTurnEndPolicies(input)).reason).toBe('turn_end_run_already_evaluated');
+      expect(decisions(workspace)).toHaveLength(1);
+    } finally { vi.useRealTimers(); removeWorkspace(workspace); }
+  });
+
+  it.each([true, false])('missing settlement %s stops at five sent pushbacks in a session day and records pushback_cap_reached', async (noSettlement) => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime({ noSettlement });
       for (let index = 1; index <= 5; index += 1) await evaluateAndSettle(inputFor(workspace, turn(`run-cap-${index}`), fake.runtime));
       expect(fake.calls).toHaveLength(5);
       const sixth = await evaluateAndSettle(inputFor(workspace, turn('run-cap-6'), fake.runtime));

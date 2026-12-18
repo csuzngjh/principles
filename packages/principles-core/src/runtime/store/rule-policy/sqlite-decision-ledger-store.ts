@@ -46,7 +46,7 @@ export type PolicyDecisionMode = 'live' | 'shadow' | 'challenger';
 export type PolicyDecisionConclusion = 'unknown' | 'satisfied' | 'waived' | 'observe' | 'remind' | 'block';
 /**
  * Result of the trigger expression. `false` is stored only for observe/remind/block, which a scope
- * check can produce while the trigger itself was false; a `not_triggered` verdict is not recorded.
+ * check can produce while the trigger itself was false. Explicit non-triggers carry a trace marker.
  */
 export type PolicyDecisionExprResult = 'true' | 'false' | 'unknown';
 export type PolicyLabelTargetKind = 'decision' | 'session' | 'declaration';
@@ -693,6 +693,15 @@ export class SqliteDecisionLedgerStore {
 
   /** Records one verdict. Returns the stored row, read back through the same validation as every later reader. */
   recordDecision(input: RecordDecisionInput, now: Date): PolicyDecisionRecord {
+    return this.persistDecision(input, now, false).record;
+  }
+
+  /** Production gate: decide and count exactly once under the same immediate transaction. */
+  recordApplicable(input: RecordDecisionInput, now: Date): { record: PolicyDecisionRecord; inserted: boolean } {
+    return this.persistDecision(input, now, true);
+  }
+
+  private persistDecision(input: RecordDecisionInput, now: Date, count: boolean) {
     const decidedAt = checkClock(now);
     const session = checkSession(input.projectWorkspacePath, input.hostSessionId);
     const { issues, missing } = collectDecisionIssues(input);
@@ -714,7 +723,15 @@ export class SqliteDecisionLedgerStore {
         WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
           AND tool_call_id = ? AND rule_id = ? AND mode = ?
       `).get(input.hostKind, session.projectWorkspacePath, session.hostSessionId, input.toolCallId, input.ruleId, input.mode);
-      if (existing !== undefined) return parseDecisionRow(existing);
+      if (existing !== undefined) {
+        const record = parseDecisionRow(existing);
+        if (record.activationId !== input.activationId || record.artifactId !== input.artifactId
+          || record.ruleLineageId !== input.ruleLineageId || record.exprResult !== input.exprResult
+          || (count && record.conclusion !== input.conclusion) || JSON.stringify(record.facts) !== JSON.stringify(facts)) {
+          throw invalid('physical_call_identity_conflict', 'Inspect the host call ID and active rule revision before replaying.');
+        }
+        return { record, inserted: false };
+      }
       db.prepare(`
         INSERT INTO policy_decisions (
           decision_id, rule_id, rule_lineage_id, artifact_id, activation_id, mode, host_kind,
@@ -726,7 +743,8 @@ export class SqliteDecisionLedgerStore {
         session.projectWorkspacePath, session.hostSessionId, input.toolCallId, decidedAt, input.exprResult, input.conclusion,
         JSON.stringify(cleanMissing), JSON.stringify(trace), JSON.stringify(facts), input.advisoryDelivered ? 1 : 0,
       );
-      return parseDecisionRow(db.prepare('SELECT * FROM policy_decisions WHERE decision_id = ?').get(decisionId));
+      if (count) this.bumpApplicable(input, now);
+      return { record: parseDecisionRow(db.prepare('SELECT * FROM policy_decisions WHERE decision_id = ?').get(decisionId)), inserted: true };
     });
   }
 
@@ -773,15 +791,20 @@ export class SqliteDecisionLedgerStore {
    * `advisory_delivered = 1` counts, and a physical `tool_call_id` counts once even if
    * the host replays the gate for that call. Undelivered reminders never escalate.
    */
-  listRemindersForSession(hostKind: ModeHostKind, projectWorkspacePath: string, hostSessionId: string): Record<string, string[]> {
+  listRemindersForSession({ hostKind, projectWorkspacePath, hostSessionId, beforeToolCallId }: { hostKind: ModeHostKind; projectWorkspacePath: string; hostSessionId: string; beforeToolCallId?: string }): Record<string, string[]> {
     if (!isHostKind(hostKind)) throw invalid('hostKind must be openclaw, codex or workbuddy.', 'Pass the host that owns the session id.');
     const key = checkSession(projectWorkspacePath, hostSessionId);
     const rows: unknown[] = this.connection.getDb().prepare(`
-      SELECT rule_id, tool_call_id, decided_at FROM policy_decisions
+      SELECT rule_id, tool_call_id, decided_at FROM policy_decisions d
       WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ?
         AND mode = 'live' AND conclusion = 'remind' AND advisory_delivered = 1
+        AND NOT EXISTS (SELECT 1 FROM activations a WHERE a.activation_id=d.activation_id
+          AND (a.artifact_id <> d.artifact_id OR a.activated_at > d.decided_at OR a.deactivated_at IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM policy_decisions prior WHERE prior.host_kind=d.host_kind
+          AND prior.project_workspace_path=d.project_workspace_path AND prior.host_session_id=d.host_session_id
+          AND prior.tool_call_id=? AND prior.rule_id=d.rule_id AND prior.mode=d.mode AND prior.rowid <= d.rowid)
       ORDER BY decided_at ASC, rowid ASC
-    `).all(hostKind, key.projectWorkspacePath, key.hostSessionId);
+    `).all(hostKind, key.projectWorkspacePath, key.hostSessionId, beforeToolCallId ?? null);
     const reminders = new Map<string, string[]>();
     const counted = new Set<string>();
     for (const row of rows) {
@@ -901,18 +924,30 @@ export class SqliteDecisionLedgerStore {
   }
 
   /**
-   * Applicable judgments at or after `since` (trigger-rate denominator), summed from
-   * the durable per-session counters. A counter row overlapping the window contributes
-   * its whole monotonically increasing count because the schema intentionally stores no
-   * per-judgment rows for not-triggered applicability; this is the best available
-   * durable denominator and is deliberately over-inclusive at window boundaries.
+   * Count physical judgments by event time. Returns `null` when session counters
+   * overlapping the window prove per-event history is incomplete (e.g., retention
+   * pruning deleted rows inside the requested window), so callers never divide by
+   * a truncated subset or fall back to unwindowed aggregate counters.
    */
-  countApplicableJudgements(ruleId: string, mode: PolicyDecisionMode, since: Date): number {
+  countApplicableJudgements(ruleId: string, mode: PolicyDecisionMode, { since, until }: { since: Date; until: Date }): number | null {
     const rule = checkId(ruleId, 'ruleId');
     if (!isOneOf(MODES, mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
-    const row: unknown = this.connection.getDb().prepare(`
-      SELECT COALESCE(SUM(applicable_count), 0) AS n FROM policy_session_counters WHERE rule_id = ? AND mode = ? AND last_at >= ?
-    `).get(rule, mode, checkClock(since));
+    const from = checkClock(since);
+    const to = checkClock(until);
+    const db = this.connection.getDb();
+    const incomplete = db.prepare(`
+      SELECT 1 FROM policy_session_counters c
+      WHERE c.rule_id = ? AND c.mode = ? AND c.last_at >= ? AND c.first_at <= ?
+        AND c.applicable_count > (
+          SELECT COUNT(*) FROM policy_decisions d
+          WHERE d.rule_id = c.rule_id AND d.mode = c.mode AND d.host_session_id = c.host_session_id
+        )
+      LIMIT 1
+    `).get(rule, mode, from, to);
+    if (incomplete !== undefined) return null;
+    const row: unknown = db.prepare(`
+      SELECT COUNT(*) AS n FROM policy_decisions WHERE rule_id = ? AND mode = ? AND decided_at >= ? AND decided_at <= ?
+    `).get(rule, mode, from, to);
     return readCount(row, 'n');
   }
 

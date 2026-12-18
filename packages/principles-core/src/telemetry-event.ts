@@ -448,6 +448,9 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('evaluator_no_dependencies'),
   Type.Literal('evaluator_no_principle_bearer_found'),
   Type.Literal('evaluator_owner_resolution_applying'),
+  // pipeline-prompt-capacity (Requirement 5): evaluator prompt size vs the
+  // Effective_Cap, one event per assembled prompt (or per over-ceiling failure).
+  Type.Literal('evaluator_prompt_size'),
   Type.Literal('evaluator_owner_resolution_rejected_by_policy'),
   Type.Literal('evaluator_owner_resolution_stale_input'),
   // PRI-861: the painReasonSummary echo degrades observably at rule assembly

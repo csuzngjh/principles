@@ -116,7 +116,8 @@ async function resetRolloutForRerun(): Promise<void> {
       mergePITaskMetadata(pi, { runnerDecision: undefined, completionIntent: undefined }),
     ));
   }
-  await stateManager.updateTask(ROLLOUT_ID, { status: 'pending', attemptCount: 0 });
+  // SPEC-002: the reset simulates a sanctioned revision reopen — fixture arrangement.
+  await stateManager.updateTask(ROLLOUT_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
 }
 
 function makeRunner(injected: typeof stateManager): RolloutReviewerRunner {
@@ -307,7 +308,8 @@ describe('B — revision intent materialization state machine', () => {
       completionIntent: { decision: 'needs_revision', sourceRunId, revisionEpoch: pi.revisionCount ?? 0, status: 'pending', revisionIteration: 1 },
       rolloutRevisionPayload: { ...payload, status: 'pending' as const },
     })));
-    await stateManager.updateTask(ROLLOUT_ID, { status: 'pending', attemptCount: 0 });
+    // SPEC-002: the reset simulates a sanctioned revision reopen — fixture arrangement.
+  await stateManager.updateTask(ROLLOUT_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
 
     // restart 后重放: 必须识别 r1 已 materialize (target causeId 匹配)
     const r2 = await makeRunner(stateManager).run(ROLLOUT_ID);

@@ -287,6 +287,33 @@ describe('PRI-467: INTENT.md prompt injection production path', () => {
     expect(append).toContain('behavior internalization system');
   });
 
+  it('uses the replacement intent on the next turn, but never injects cached text when disabled', async () => {
+    writeConfig(workspaceDir, true);
+    writeIntentMd(workspaceDir, VALID_INTENT);
+    const file = path.join(workspaceDir, '.principles', 'INTENT.zh-CN.md');
+    const stamp = 1_700_000_000;
+    fs.utimesSync(file, stamp, stamp);
+    const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
+    const first = await handleBeforePromptBuild(makeEvent() as never, makeCtx(workspaceDir) as never);
+    expect(first?.appendSystemContext).toContain('behavior internalization system');
+
+    const replacement = file + '.new';
+    const updatedIntent = VALID_INTENT.replace('behavior internalization system', 'decision internalization system');
+    fs.writeFileSync(replacement, updatedIntent, 'utf8');
+    fs.utimesSync(replacement, stamp, stamp);
+    expect(fs.statSync(replacement)).toMatchObject({ size: fs.statSync(file).size, mtimeMs: fs.statSync(file).mtimeMs });
+    fs.renameSync(replacement, file);
+
+    const second = await handleBeforePromptBuild(makeEvent() as never, makeCtx(workspaceDir) as never);
+    expect(second?.appendSystemContext).toContain('decision internalization system');
+    expect(second?.appendSystemContext).not.toContain('behavior internalization system');
+
+    writeConfig(workspaceDir, false);
+    const disabled = await handleBeforePromptBuild(makeEvent() as never, makeCtx(workspaceDir) as never);
+    expect(disabled?.appendSystemContext ?? '').not.toContain('<intent_anchor>');
+    expect(disabled?.appendSystemContext ?? '').not.toContain('decision internalization system');
+  });
+
   // SPEC §23.11 case 4: flag on + oversized INTENT.md → no injection, debug reason logged
   it('flag on + oversized INTENT.md: no injection, debug reason logged', async () => {
     writeConfig(workspaceDir, true);

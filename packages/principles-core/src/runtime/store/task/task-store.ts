@@ -6,6 +6,7 @@
  */
 import type { TaskRecord } from '../../task-status.js';
 import type { PDTaskStatus } from '../../task-status.js';
+import type { TaskTransitionAuthority, TransitionWriteOptions } from './task-status-transitions.js';
 
 export interface TaskStoreFilter {
   status?: PDTaskStatus;
@@ -84,6 +85,7 @@ export type TaskStoreUpdatePatch = Partial<
 };
 
 export interface TaskStore {
+  readonly workspaceDir?: string;
   /**
    * Create a new task record.
    * createdAt / updatedAt are set by the store implementation.
@@ -96,8 +98,14 @@ export interface TaskStore {
   /**
    * Apply a partial update to a task. Returns the updated record.
    * @throws PDRuntimeError{storage_unavailable} if the task does not exist.
+   * @throws PDRuntimeError{input_invalid} if `patch.status` is an illegal
+   *   transition for the row's current status — census-normal forward edges
+   *   need no authority; exceptional edges require the matching
+   *   `options.transitionAuthority` (SPEC-PD-FORMAL-VERIFICATION-002 §4.3).
+   *   The legality predicate rides the UPDATE's own WHERE clause, so the
+   *   check is atomic with the write.
    */
-  updateTask(taskId: string, patch: TaskStoreUpdatePatch): Promise<TaskRecord>;
+  updateTask(taskId: string, patch: TaskStoreUpdatePatch, options?: TransitionWriteOptions): Promise<TaskRecord>;
 
   /**
    * Narrow compare-and-swap (PRI-629 owner-resolution concurrency):
@@ -127,6 +135,16 @@ export interface TaskStore {
       readonly expectedLeaseExpiresAt?: string | null;
       /** PRI-1274 review round 2 (directive G1): lease generation fencing. */
       readonly expectedLeaseGeneration?: number;
+      /**
+       * SPEC-002 §4.3: exceptional-edge authority. When `patch.status` is
+       * present the transition is validated before any write: with
+       * `expectedStatus` pinned, the exact edge is validated in memory (the
+       * write can only land while the row sits in that status, so the check
+       * is race-free); without it, a legality predicate joins the conditional
+       * UPDATE itself. An illegal edge throws `input_invalid` instead of
+       * returning null — it is a programming error, not a CAS miss.
+       */
+      readonly transitionAuthority?: TaskTransitionAuthority;
     },
   ): Promise<TaskRecord | null>;
 

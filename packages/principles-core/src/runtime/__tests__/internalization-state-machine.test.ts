@@ -105,57 +105,7 @@ describe('canAcquireLease', () => {
   });
 });
 
-// ── areDependenciesMet ────────────────────────────────────────────────────────
 
-describe('areDependenciesMet', () => {
-  it('empty dependencyTaskIds returns true', async () => {
-    const { areDependenciesMet } = await import('../internalization/internalization-task-guards.js');
-    expect(areDependenciesMet(makePITask({ dependencyTaskIds: [] }), [])).toBe(true);
-  });
-
-  it('all dependencies succeeded returns true', async () => {
-    const { areDependenciesMet } = await import('../internalization/internalization-task-guards.js');
-    const deps = [
-      makeTask({ taskId: 'dep-1', status: 'succeeded' }),
-      makeTask({ taskId: 'dep-2', status: 'succeeded' }),
-    ];
-    expect(areDependenciesMet(makePITask({ dependencyTaskIds: ['dep-1', 'dep-2'] }), deps)).toBe(true);
-  });
-
-  it('dependency still pending returns false', async () => {
-    const { areDependenciesMet } = await import('../internalization/internalization-task-guards.js');
-    const deps = [
-      makeTask({ taskId: 'dep-1', status: 'succeeded' }),
-      makeTask({ taskId: 'dep-2', status: 'pending' }),
-    ];
-    expect(areDependenciesMet(makePITask({ dependencyTaskIds: ['dep-1', 'dep-2'] }), deps)).toBe(false);
-  });
-
-  it('dependency failed returns false (fail closed)', async () => {
-    const { areDependenciesMet } = await import('../internalization/internalization-task-guards.js');
-    const deps = [
-      makeTask({ taskId: 'dep-1', status: 'succeeded' }),
-      makeTask({ taskId: 'dep-2', status: 'failed' }),
-    ];
-    expect(areDependenciesMet(makePITask({ dependencyTaskIds: ['dep-1', 'dep-2'] }), deps)).toBe(false);
-  });
-
-  it('dependency not found returns false (fail closed)', async () => {
-    const { areDependenciesMet } = await import('../internalization/internalization-task-guards.js');
-    const deps = [makeTask({ taskId: 'dep-1', status: 'succeeded' })];
-    // dep-2 does not exist in deps array
-    expect(areDependenciesMet(makePITask({ dependencyTaskIds: ['dep-1', 'dep-2'] }), deps)).toBe(false);
-  });
-
-  it('one dep succeeded, one dep in retry_wait returns false (fail closed)', async () => {
-    const { areDependenciesMet } = await import('../internalization/internalization-task-guards.js');
-    const deps = [
-      makeTask({ taskId: 'dep-1', status: 'succeeded' }),
-      makeTask({ taskId: 'dep-2', status: 'retry_wait' }),
-    ];
-    expect(areDependenciesMet(makePITask({ dependencyTaskIds: ['dep-1', 'dep-2'] }), deps)).toBe(false);
-  });
-});
 
 // ── canTransitionTo ──────────────────────────────────────────────────────────
 
@@ -185,15 +135,17 @@ describe('canTransitionTo', () => {
     expect(canTransitionTo('leased', 'pending')).toBe(true);
   });
 
-  it('retry_wait → pending is valid (recovery sweep reset)', async () => {
+  it('retry_wait → leased is the normal post-backoff edge; retry_wait → pending is exceptional-only (SPEC-002 OD-3 census correction)', async () => {
     const { canTransitionTo } = await import('../internalization/internalization-task-guards.js');
-    expect(canTransitionTo('retry_wait', 'pending')).toBe(true);
+    expect(canTransitionTo('retry_wait', 'leased')).toBe(true);
+    expect(canTransitionTo('retry_wait', 'pending')).toBe(false);
   });
 
   it('succeeded → pending allowed ONLY as revision reopen; other transitions invalid (P0-D contract)', async () => {
     const { canTransitionTo } = await import('../internalization/internalization-task-guards.js');
-    // 契约变更 (2026-08-18, INV-02): succeeded→pending 是 revision reopen 出边
-    expect(canTransitionTo('succeeded', 'pending')).toBe(true);
+    // SPEC-002 OD-3: succeeded→pending remains possible ONLY through the
+    // revision_reopen authority — it is not a normal edge any writer may use.
+    expect(canTransitionTo('succeeded', 'pending')).toBe(false);
     expect(canTransitionTo('succeeded', 'leased')).toBe(false);
     expect(canTransitionTo('succeeded', 'retry_wait')).toBe(false);
     expect(canTransitionTo('succeeded', 'failed')).toBe(false);
@@ -268,95 +220,9 @@ describe('validateInternalizationTaskReady', () => {
   });
 });
 
-// ── validateTaskTransition ───────────────────────────────────────────────────
 
-describe('validateTaskTransition', () => {
-  it('valid transition returns valid=true', async () => {
-    const { validateTaskTransition } = await import('../internalization/internalization-state-machine.js');
-    const task = makePITask({ status: 'pending' });
-    const result = validateTaskTransition(task, 'leased');
-    expect(result.valid).toBe(true);
-    expect(result.reason).toBeUndefined();
-  });
 
-  it('terminal state transition returns valid=false with reason', async () => {
-    const { validateTaskTransition } = await import('../internalization/internalization-state-machine.js');
-    const task = makePITask({ status: 'succeeded' });
-    const result = validateTaskTransition(task, 'failed');
-    expect(result.valid).toBe(false);
-    expect(result.reason).toBeDefined();
-  });
 
-  it('illegal pending → succeeded returns invalid', async () => {
-    const { validateTaskTransition } = await import('../internalization/internalization-state-machine.js');
-    const task = makePITask({ status: 'pending' });
-    const result = validateTaskTransition(task, 'succeeded');
-    expect(result.valid).toBe(false);
-  });
-});
-
-// ── decideArtifactRejectionFeedback ───────────────────────────────────────────
-
-describe('decideArtifactRejectionFeedback', () => {
-  it('rejected artifact does NOT set task to failed', async () => {
-    const { decideArtifactRejectionFeedback } = await import('../internalization/internalization-state-machine.js');
-    const artifact = {
-      artifactId: 'art-1',
-      artifactKind: 'principle' as const,
-      sourceTaskId: 'scribe-task',
-      lineageRefs: [] as LineageRef[],
-      validationStatus: 'rejected' as const,
-    };
-    const task = makePITask({ taskKind: 'scribe', status: 'succeeded' });
-    const result = decideArtifactRejectionFeedback(artifact, task);
-    // Key assertion: decision is about corrective task, not task failure
-    expect(result.action).not.toBe('task_failed');
-  });
-
-  it('scribe artifact rejected → create corrective scribe task', async () => {
-    const { decideArtifactRejectionFeedback } = await import('../internalization/internalization-state-machine.js');
-    const artifact = {
-      artifactId: 'art-1',
-      artifactKind: 'rule' as const,
-      sourceTaskId: 'scribe-task',
-      lineageRefs: [] as LineageRef[],
-      validationStatus: 'rejected' as const,
-    };
-    const task = makePITask({ taskKind: 'scribe', status: 'succeeded' });
-    const result = decideArtifactRejectionFeedback(artifact, task);
-    expect(result.action).toBe('create_corrective_task');
-    expect((result as { correctiveTaskKind: string }).correctiveTaskKind).toBe('scribe');
-  });
-
-  it('artificer artifact rejected → create corrective artificer task', async () => {
-    const { decideArtifactRejectionFeedback } = await import('../internalization/internalization-state-machine.js');
-    const artifact = {
-      artifactId: 'art-1',
-      artifactKind: 'patch' as const,
-      sourceTaskId: 'artificer-task',
-      lineageRefs: [] as LineageRef[],
-      validationStatus: 'rejected' as const,
-    };
-    const task = makePITask({ taskKind: 'artificer', status: 'succeeded' });
-    const result = decideArtifactRejectionFeedback(artifact, task);
-    expect(result.action).toBe('create_corrective_task');
-    expect((result as { correctiveTaskKind: string }).correctiveTaskKind).toBe('artificer');
-  });
-
-  it('other runner artifact rejected → escalate', async () => {
-    const { decideArtifactRejectionFeedback } = await import('../internalization/internalization-state-machine.js');
-    const artifact = {
-      artifactId: 'art-1',
-      artifactKind: 'principle' as const,
-      sourceTaskId: 'dreamer-task',
-      lineageRefs: [] as LineageRef[],
-      validationStatus: 'rejected' as const,
-    };
-    const task = makePITask({ taskKind: 'dreamer', status: 'succeeded' });
-    const result = decideArtifactRejectionFeedback(artifact, task);
-    expect(result.action).toBe('escalate');
-  });
-});
 
 // ── createNextTaskProposal ────────────────────────────────────────────────────
 
@@ -583,42 +449,8 @@ describe('validateInternalizationGraph', () => {
   });
 });
 
-// ── isResultRefImmutable / canUpdateLastError ────────────────────────────────
 
-describe('isResultRefImmutable', () => {
-  it('succeeded task has immutable resultRef', async () => {
-    const { isResultRefImmutable } = await import('../internalization/internalization-task-guards.js');
-    expect(isResultRefImmutable(makePITask({ status: 'succeeded' }))).toBe(true);
-  });
 
-  it('pending task resultRef is not yet set', async () => {
-    const { isResultRefImmutable } = await import('../internalization/internalization-task-guards.js');
-    // Immutable check is only meaningful after succeeded; pending can still be set
-    expect(isResultRefImmutable(makePITask({ status: 'pending' }))).toBe(false);
-  });
-});
-
-describe('canUpdateLastError', () => {
-  it('retry_wait task can update lastError', async () => {
-    const { canUpdateLastError } = await import('../internalization/internalization-task-guards.js');
-    expect(canUpdateLastError(makePITask({ status: 'retry_wait' }))).toBe(true);
-  });
-
-  it('failed task can update lastError', async () => {
-    const { canUpdateLastError } = await import('../internalization/internalization-task-guards.js');
-    expect(canUpdateLastError(makePITask({ status: 'failed' }))).toBe(true);
-  });
-
-  it('pending task cannot update lastError', async () => {
-    const { canUpdateLastError } = await import('../internalization/internalization-task-guards.js');
-    expect(canUpdateLastError(makePITask({ status: 'pending' }))).toBe(false);
-  });
-
-  it('succeeded task cannot update lastError', async () => {
-    const { canUpdateLastError } = await import('../internalization/internalization-task-guards.js');
-    expect(canUpdateLastError(makePITask({ status: 'succeeded' }))).toBe(false);
-  });
-});
 
 // ── isArtifactRejected ───────────────────────────────────────────────────────
 

@@ -5,10 +5,13 @@
  * install.json, transactions/backups listings, the OpenClaw extension slot)
  * plus the host config files installer fixtures can overwrite (openclaw.json,
  * principles-disciple.json, Codex config.toml, WorkBuddy mcp/settings/plugin
- * registry) before a test file runs and asserts they are byte-identical
- * afterwards. In the package vitest config this
- * file must precede sandbox-user-home.setup.mjs; otherwise the snapshot would
- * observe the sandbox rather than the real profile.
+ * registry) before a test file runs and asserts their guarded state is
+ * unchanged afterwards. Static config/payload files are content digests;
+ * volatile host-runtime trees use bounded structural watches so a live host
+ * app's telemetry, SQLite journals, or in-use markers do not make the suite
+ * flaky. In the package vitest config this file must precede
+ * sandbox-user-home.setup.mjs; otherwise the snapshot would observe the
+ * sandbox rather than the real profile.
  *
  * Why this exists next to per-file sandboxing: a test that forgets to pin a
  * home authority — or pins only `HOME` while a consumer reads `os.homedir()`

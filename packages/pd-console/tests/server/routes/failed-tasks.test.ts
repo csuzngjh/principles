@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import Database from 'better-sqlite3';
+import { applyTrajectorySchemaBase, ARTIFICER_EVIDENCE_NHR_SOURCE_RUN_ID } from '@principles/core/runtime';
+import { recordConversationIngestionConsent, saveHostToolDeclaration } from '@principles/host-runtime';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -16,7 +19,10 @@ import {
   hydratePITaskRecord,
   listRecoveryActions,
 } from '@principles/core/runtime';
+import { PDRuntimeError } from '@principles/core/runtime';
 import type { SqliteTaskStore, PITaskMetadata } from '@principles/core/runtime';
+import { validateFailedTaskDetail } from '../../../src/ui/utils/validators.js';
+import { deriveFailureSummary } from '../../../src/ui/pages/failed-tasks/failure-summary.js';
 
 // ---------------------------------------------------------------------------
 // Test utilities
@@ -617,6 +623,160 @@ describe('handleFailedTasksRoute', () => {
       expect(data.diagnostics).toBeUndefined();
     });
 
+    describe('capacity failures (pipeline-prompt-capacity 6.3)', () => {
+      type OutputFailureWire = {
+        finalFailureReason: string | null;
+        actualChars: number | null;
+        limitChars: number | null;
+        capSource: string | null;
+        estimatedInputTokens: number | null;
+        budgetTokens: number | null;
+        recordedAt: string | null;
+      };
+
+      async function fetchDiagnostics(outputFailureDetails: unknown): Promise<{ diagnostics?: { outputFailure: OutputFailureWire | null } }> {
+        const mockDetail = {
+          task: {
+            taskId: 'task-cap',
+            taskKind: 'evaluator',
+            status: 'failed',
+            createdAt: '2026-07-01T00:00:00.000Z',
+            updatedAt: '2026-07-03T12:00:00.000Z',
+            attemptCount: 1,
+            maxAttempts: 3,
+            lastError: 'x',
+            // Permanent failure: output_failure_details only, NO terminal_failure.
+            diagnosticJson: JSON.stringify({ output_failure_details: outputFailureDetails }),
+          },
+          runs: [],
+          lastError: 'x',
+          pendingAgentDraft: null,
+        };
+        const store = createMockStore({ getFailedTaskDetail: vi.fn().mockResolvedValue(mockDetail) });
+        const res = createMockResponse();
+        await handleFailedTasksRoute(createMockRequest('GET', '/api/failed-tasks/task-cap'), res, { workspaceDir, subPath: '/task-cap', sqliteTaskStore: store });
+        expect(res.statusCode).toBe(200);
+        return okEnvelope(res);
+      }
+
+      it('projects prompt_too_large facts from output_failure_details (no terminal_failure present)', async () => {
+        const data = await fetchDiagnostics({
+          recordedAt: '2026-07-03T12:00:00.000Z',
+          errorCategory: 'input_invalid',
+          finalFailureReason: 'prompt_too_large',
+          actualChars: 251_234,
+          limitChars: 200_000,
+          capSource: 'runaway_ceiling',
+          nextAction: 'x',
+        });
+        expect(data.diagnostics?.outputFailure).toEqual({
+          finalFailureReason: 'prompt_too_large',
+          actualChars: 251_234,
+          limitChars: 200_000,
+          capSource: 'runaway_ceiling',
+          estimatedInputTokens: null,
+          budgetTokens: null,
+          recordedAt: '2026-07-03T12:00:00.000Z',
+        });
+      });
+
+      it('projects context_overflow facts', async () => {
+        const data = await fetchDiagnostics({
+          finalFailureReason: 'context_overflow',
+          estimatedInputTokens: 910_000,
+          budgetTokens: 885_254,
+          contextWindowTokens: 1_000_000,
+        });
+        expect(data.diagnostics?.outputFailure).toMatchObject({
+          finalFailureReason: 'context_overflow',
+          estimatedInputTokens: 910_000,
+          budgetTokens: 885_254,
+          actualChars: null,
+        });
+      });
+
+      it('omits malformed fields (never invents or coerces) and keeps the valid ones', async () => {
+        const data = await fetchDiagnostics({
+          finalFailureReason: 42,
+          actualChars: '251234',
+          limitChars: Number.POSITIVE_INFINITY,
+          capSource: { nested: true },
+          estimatedInputTokens: 1234,
+          budgetTokens: null,
+        });
+        expect(data.diagnostics?.outputFailure).toEqual({
+          finalFailureReason: null,
+          actualChars: null,
+          limitChars: null,
+          capSource: null,
+          estimatedInputTokens: 1234,
+          budgetTokens: null,
+          recordedAt: null,
+        });
+      });
+
+      it('does not create an outputFailure block from recordedAt alone (provenance is not a capacity fact)', async () => {
+        const data = await fetchDiagnostics({ recordedAt: '2026-07-03T12:00:00.000Z', errorCategory: 'output_invalid', validatorErrors: [] });
+        expect(data.diagnostics).toBeUndefined();
+      });
+
+      it('has no outputFailure and no diagnostics block when none of the capacity fields are usable', async () => {
+        const data = await fetchDiagnostics({ errorCategory: 'input_invalid', nextAction: 'x', actualChars: 'many' });
+        expect(data.diagnostics).toBeUndefined();
+      });
+
+      it('carries the real PDRuntimeError details field names end to end (route -> validator -> summary)', async () => {
+        // Details exactly as the producers build them (prompt-serializer.ts and
+        // pi-ai-runtime-adapter.ts); the base runner persists them as
+        // { recordedAt, errorCategory, errorMessage, ...details }.
+        const cases: Array<{ error: PDRuntimeError; expected: Record<string, unknown> }> = [
+          {
+            error: new PDRuntimeError('input_invalid', 'prompt input exceeds 200000 characters', {
+              finalFailureReason: 'prompt_too_large',
+              actualChars: 312_345,
+              limitChars: 200_000,
+              capSource: 'runaway_ceiling',
+              nextAction: 'Reduce the artifact or evaluator input; this task is not retried automatically.',
+            }),
+            expected: { kind: 'prompt_too_large', actualChars: 312_345, limitChars: 200_000 },
+          },
+          {
+            error: new PDRuntimeError('input_invalid', 'LLM context overflow (pre-flight estimate)', {
+              contextOverflow: true,
+              contextWindowTokens: 1_000_000,
+              budgetTokens: 885_254,
+              reserveOutputTokens: 16_384,
+              estimatedInputTokens: 901_000,
+              nextAction: 'reduce_context',
+              finalFailureReason: 'context_overflow',
+            }),
+            expected: { kind: 'context_overflow', estimatedInputTokens: 901_000, budgetTokens: 885_254 },
+          },
+        ];
+        for (const { error, expected } of cases) {
+          const persisted = { recordedAt: '2026-07-03T12:00:00.000Z', errorCategory: error.category, errorMessage: error.message, ...error.details };
+          const mockDetail = {
+            task: {
+              taskId: 'task-cap', taskKind: 'evaluator', status: 'failed',
+              createdAt: '2026-07-01T00:00:00.000Z', updatedAt: '2026-07-03T12:00:00.000Z',
+              attemptCount: 1, maxAttempts: 3, lastError: error.message,
+              diagnosticJson: JSON.stringify({ output_failure_details: persisted }),
+            },
+            runs: [], lastError: error.message, pendingAgentDraft: null,
+          };
+          const store = createMockStore({ getFailedTaskDetail: vi.fn().mockResolvedValue(mockDetail) });
+          const res = createMockResponse();
+          await handleFailedTasksRoute(createMockRequest('GET', '/api/failed-tasks/task-cap'), res, { workspaceDir, subPath: '/task-cap', sqliteTaskStore: store });
+          const validated = validateFailedTaskDetail(okEnvelope<unknown>(res));
+          expect(validated).not.toBeNull();
+          if (!validated) return;
+          const summary = deriveFailureSummary(validated);
+          expect(summary.capacity).toEqual(expected);
+          expect(summary.problemClass).toBe('product_defect');
+          expect(summary.nextActionCode).toBe('system_fix_in_progress');
+        }
+      });
+    });
     it('returns 404 when task does not exist', async () => {
       const store = createMockStore({
         getFailedTaskDetail: vi.fn().mockResolvedValue(null),
@@ -744,6 +904,56 @@ describe('handleFailedTasksRoute', () => {
       });
       return req;
     }
+
+    it('reviews an actual scoped example pair and resumes once without approving anything', async () => {
+      const manager = new RuntimeStateManager({ workspaceDir });
+      await manager.initialize();
+      try {
+        const metadata = { channel: 'code_tool_hook' as const, timeoutMs: 300000, inputArtifactRefs: [], outputArtifactRefs: [] };
+        await manager.createTask({ taskId: 'origin', taskKind: 'scribe', status: 'succeeded', attemptCount: 1, maxAttempts: 3,
+          diagnosticJson: JSON.stringify({ sourcePainId: 'p1', pi_metadata: { ...metadata, dependencyTaskIds: [] } }) });
+        await manager.createTask({ taskId: 'waiting', taskKind: 'artificer', status: 'needs_human_review', attemptCount: 1, maxAttempts: 3,
+          diagnosticJson: createPITaskDiagnosticJson({ ...metadata, dependencyTaskIds: ['origin'], humanReviewContext: {
+            reasonCode: 'owner_behavior_examples_required', sourceRunId: ARTIFICER_EVIDENCE_NHR_SOURCE_RUN_ID,
+            revisionEpoch: 0, detail: 'missing', createdAt: new Date().toISOString(),
+          } }) });
+        const now = new Date().toISOString();
+        expect(saveHostToolDeclaration(workspaceDir, { version: 1, hostKind: 'codex', mappings: [{ rawToolName: 'Bash', canonicalKind: 'execute' }], declaredAt: now }).ok).toBe(true);
+        expect(recordConversationIngestionConsent(workspaceDir, 'codex', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'fixture-v1' }).ok).toBe(true);
+        fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
+        const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+        try {
+          applyTrajectorySchemaBase(db);
+          db.prepare("INSERT INTO sessions (session_id,started_at,updated_at) VALUES ('s',?,?)").run(now, now);
+          db.prepare("INSERT INTO pain_events (session_id,source,score,canonical_pain_id,created_at,host_kind) VALUES ('s','manual',5,'p1',?,'codex')").run(now);
+          for (const command of ['git status', 'git commit']) {
+            db.prepare("INSERT INTO tool_calls (session_id,tool_name,outcome,params_json,created_at,project_dir,host_kind) VALUES ('s','Bash','success',?,?,?,'codex')")
+              .run(JSON.stringify({ command }), now, path.join(workspaceDir, 'project'));
+          }
+        } finally { db.close(); }
+        const subPath = '/waiting/evidence';
+        async function call(payload?: object) {
+          const res = createMockResponse();
+          await handleFailedTasksRoute(payload ? createMockPostRequest(subPath, JSON.stringify(payload)) : createMockRequest('GET', subPath), res, { workspaceDir, subPath });
+          return res;
+        }
+        const view = okEnvelope<{ examples: unknown[] }>(await call());
+        expect(view.examples).toHaveLength(2);
+        expect(JSON.stringify(view)).not.toContain('git commit');
+        const choice = { revision: 0, negative: 2, positives: [1], outcome: 'verify before delivery' };
+        const preview = okEnvelope<{ digest: string }>(await call({ ...choice, action: 'preview', confirm: false }));
+        const attach = { ...choice, action: 'attach', confirm: true, digest: preview.digest };
+        expect((await call({ ...attach, digest: 'changed' })).statusCode).toBe(409);
+        expect(okEnvelope(await call(attach))).toMatchObject({ status: 'attached', revision: 1 });
+        expect((await call(attach)).statusCode).toBe(409);
+        expect((await manager.getTask('waiting'))?.status).toBe('needs_human_review');
+        const resume = { action: 'resume', confirm: true, revision: 1 };
+        expect(okEnvelope(await call(resume))).toMatchObject({ status: 'resumed' });
+        expect((await call(resume)).statusCode).toBe(409);
+        expect((await manager.getTask('waiting'))?.status).toBe('pending');
+        expect(manager.connection.getDb().prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({ n: 0 });
+      } finally { await manager.close(); }
+    });
 
     async function seedTask(opts: {
       taskId: string;

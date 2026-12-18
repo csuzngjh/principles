@@ -365,7 +365,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
                 nextAction: identity.nextAction,
               },
             }),
-          }, { expectedStatus: task.status, expectedLeaseOwner: null, expectedLeaseExpiresAt: null });
+          }, { expectedStatus: task.status, expectedLeaseOwner: null, expectedLeaseExpiresAt: null, transitionAuthority: 'owner_attention_park' });
           this.emitEvent('identity_preflight_blocked', taskId, { reason, detail: identity.reason, stage: 'preflight_before_generation', modelRequests: 0 });
           return { status: 'failed', taskId, errorCategory: 'input_invalid', failureReason: `${reason}:${identity.reason}`, attemptCount: task.attemptCount };
         }

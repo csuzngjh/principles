@@ -217,9 +217,11 @@ describe('attemptPainReceiptFallback — array envelope decode and recovery', ()
     if (result.outcome.status !== 'recovered') return;
     expect(result.outcome.taskId).toBe(taskId);
     expect(result.outcome.painId).toBe(painId);
-    // No submission/target turn exists (generation_id is not mapped), so the
-    // recovery is not pinned to an unproven evidence wait.
-    expect(result.outcome.disposition.state).toBe('ready_for_diagnosis');
+    // No action reference exists. Keep the session and await proof; do
+    // not read an arbitrary turn or invent an id from generation_id.
+    expect(result.outcome.disposition).toMatchObject({
+      state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable',
+    });
 
     // Spy-through: the adapter→Core hand-off carries the WORKBUDDY host kind
     // and the NORMALIZED event identity (same values the envelope decode used).
