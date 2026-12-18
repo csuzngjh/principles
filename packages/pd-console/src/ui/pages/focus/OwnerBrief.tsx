@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { fetchApprovalBrief } from '../../api.js';
 import type { ApprovalReviewGuard } from '../../utils/approval-review.js';
-import type { ApprovalBrief, BriefLine } from '../../../shared/owner-brief.js';
+import type { ApprovalBrief, BriefLine, BriefResponse } from '../../../shared/owner-brief.js';
 import { TechnicalText } from '../review/TechnicalText.js';
 
 export function useApprovalBrief(guard: ApprovalReviewGuard | undefined, principleId: string) {
@@ -13,9 +13,16 @@ export function useApprovalBrief(guard: ApprovalReviewGuard | undefined, princip
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
     async function refresh(version: ApprovalReviewGuard & {artifactState:'present'}) {
-      const response = await fetchApprovalBrief(version.approvalId).catch(() => null);
+      // A brief that cannot be read never blocks the original reading: it shows
+      // as "unavailable" and the approval material below stays fully usable.
+      let value: BriefResponse | undefined;
+      try {
+        const response = await fetchApprovalBrief(version.approvalId);
+        value = response?.success ? response.data : undefined;
+      } catch {
+        value = undefined;
+      }
       if (!current) return;
-      const value = response?.success ? response.data : null;
       const data = value && 'receipt' in value && value.approvalId === version.approvalId && value.principleId === principleId
         && value.channel === version.channel && value.artifactId === version.artifactId && value.artifactDigest === version.artifactDigest ? value : null;
       setState({guard:version,data,unavailable: !data && value?.status !== 'off'});
@@ -25,7 +32,7 @@ export function useApprovalBrief(guard: ApprovalReviewGuard | undefined, princip
     return () => { current = false; clearTimeout(timer); };
   },[guard,principleId]);
   const data = state && state.guard === guard && state.data?.principleId === principleId ? state.data : null;
-  return { data, unavailable:state?.guard === guard && state?.unavailable, acknowledged:!!data && accepted === data.receipt,
+  return { data, unavailable: state !== undefined && state.guard === guard && state.unavailable, acknowledged:!!data && accepted === data.receipt,
     setAcknowledged:(yes:boolean) => setAccepted(yes ? data?.receipt : undefined) };
 }
 
