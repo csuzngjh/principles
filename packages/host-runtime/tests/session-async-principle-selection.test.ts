@@ -1235,4 +1235,116 @@ describe('CodeRabbit incremental review on #3107 (2026-12-18)', () => {
     expect(already.reason).toBe('aborted');
     expect(calls()).toBe(1);
   });
+
+  it('replaces an in-flight wave that does not cover the candidates of this turn', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const gated = makeScriptedDecisionsFetch(async (): Promise<ScriptedAnswer> => { await gate; return 'ok'; });
+
+    const scheduleWithScoring = (scoringCandidates: readonly ActivatedPrinciple[], fetchImpl: typeof fetch) =>
+      coordinator.scheduleBackgroundRefresh({
+        workspaceDir: REVIEW_WS,
+        sessionId: REVIEW_SESSION,
+        turnId: 'turn',
+        currentInstruction: TOPIC_A,
+        candidates: REVIEW_PRINCIPLES,
+        scoringCandidates,
+        model: TEST_MODEL,
+        fetchImpl,
+      });
+
+    // Wave 1 scores the first directive only and stays in flight behind the gate.
+    expect(scheduleWithScoring(REVIEW_PRINCIPLES.slice(0, 1), gated.fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await Promise.resolve();
+    expect(gated.calls()).toBe(1);
+
+    // Same topic, but a directive became placeable in between. Old behavior: coalesced, and
+    // wave 1 landed without the newcomer.
+    const answered = makeScriptedDecisionsFetch(() => 'ok');
+    expect(scheduleWithScoring(REVIEW_PRINCIPLES.slice(0, 2), answered.fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    release();
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the replaced wave settle
+    const lookup = lookupFor(coordinator);
+    expect(lookup.hit && [...lookup.scores.keys()].sort()).toEqual(['act-1', 'act-2']);
+    expect(answered.calls()).toBe(1);
+  });
+
+  it('a short continuation fills a coverage gap when nothing is in flight', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    // The corpus stays the whole set (it is the cache identity); only the scored subset moves.
+    const { fetchImpl, calls } = makeMockDecisionsFetch(() => 0.8);
+    const scheduleWithScoring = (scoringCandidates: readonly ActivatedPrinciple[], currentInstruction: string) =>
+      coordinator.scheduleBackgroundRefresh({
+        workspaceDir: REVIEW_WS,
+        sessionId: REVIEW_SESSION,
+        turnId: 'turn',
+        currentInstruction,
+        candidates: REVIEW_PRINCIPLES,
+        scoringCandidates,
+        model: TEST_MODEL,
+        fetchImpl,
+      });
+
+    // Wave 1 anchors TOPIC_A and scores the first directive only.
+    expect(scheduleWithScoring(REVIEW_PRINCIPLES.slice(0, 1), TOPIC_A)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+
+    // Nothing in flight: "继续" with a newly placeable directive is rescored against the
+    // remembered task. Old behavior: `short_continuation`, and the newcomer stayed withheld.
+    expect(scheduleWithScoring(REVIEW_PRINCIPLES.slice(0, 2), '继续')).toEqual({ scheduled: true, reason: 'coverage_gap' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+
+    expect(calls.map(instructionSentOn)).toEqual([TOPIC_A, TOPIC_A]);
+    const covered = lookupFor(coordinator);
+    expect(covered.hit && [...covered.scores.keys()].sort()).toEqual(['act-1', 'act-2']);
+  });
+
+  it('a continuation after a topic move re-scores that topic with the fuller set', async () => {
+    const diagnostics: SessionSelectionDiagnostic[] = [];
+    const coordinator = new SessionPrincipleSelectionCoordinator({
+      now: () => 1_700_000_000_000,
+      onDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
+    });
+    const schedule = (turnId: string, currentInstruction: string, fetchImpl: typeof fetch, scoringCandidates: readonly ActivatedPrinciple[]) =>
+      coordinator.scheduleBackgroundRefresh({
+        workspaceDir: REVIEW_WS,
+        sessionId: REVIEW_SESSION,
+        turnId,
+        currentInstruction,
+        candidates: REVIEW_PRINCIPLES,
+        scoringCandidates,
+        model: TEST_MODEL,
+        fetchImpl,
+      });
+    const topicB = '把季度复盘邮件发给非技术高管';
+
+    // A is cached, scored for the first directive only.
+    const answered = makeScriptedDecisionsFetch(() => 'ok');
+    expect(schedule('turn-a', TOPIC_A, answered.fetchImpl, REVIEW_PRINCIPLES.slice(0, 1))).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+
+    // The user turns to B; its wave stays in flight scoring two directives.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gated = makeScriptedDecisionsFetch(async (): Promise<ScriptedAnswer> => { await gate; return 'ok'; });
+    expect(schedule('turn-b', topicB, gated.fetchImpl, REVIEW_PRINCIPLES.slice(0, 2))).toEqual({ scheduled: true, reason: 'topic_shift' });
+    await Promise.resolve();
+    expect(gated.calls()).toBe(1);
+
+    // "继续" now points at B (the last substantive instruction). B's wave misses the third
+    // directive, so it is replaced by a wave over the fuller set instead of piggybacked.
+    const recorded = makeMockDecisionsFetch(() => 0.8);
+    expect(schedule('turn-b2', '继续', recorded.fetchImpl, REVIEW_PRINCIPLES.slice(0, 3))).toEqual({ scheduled: true, reason: 'coverage_gap' });
+    release();
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the replaced wave settle
+
+    const afterB = lookupFor(coordinator);
+    expect(afterB.hit && [...afterB.scores.keys()].sort()).toEqual(['act-1', 'act-2', 'act-3']);
+    expect(afterB.hit && afterB.anchorTurnId).toBe('turn-b2');
+    expect(diagnostics.some((diagnostic) => diagnostic.outcomeStatus === 'discarded_corpus_drift'
+      && diagnostic.outcomeReason === 'aborted_by_newer_refresh')).toBe(true);
+  });
 });
