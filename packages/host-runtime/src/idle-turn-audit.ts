@@ -1251,7 +1251,7 @@ export function summarizeIdleTurnAuditEffectiveness(
           ) {
             continue;
           }
-          const n = r.n;
+          const { n } = r;
           inbox.totalAdmitted += n;
           const hostBucket = isIdleHostKind(r.host_kind) ? byHost[r.host_kind] : null;
           if (hostBucket !== null) hostBucket.admitted += n;

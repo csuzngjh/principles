@@ -113,7 +113,7 @@ function collectFilePaths(text: string, target: Set<string>): void {
   FILE_PATH_RE.lastIndex = 0;
   let match: RegExpExecArray | null = FILE_PATH_RE.exec(text);
   while (match !== null) {
-    const candidate = match[1];
+    const [, candidate] = match;
     if (typeof candidate === 'string' && !candidate.startsWith('http://') && !candidate.startsWith('https://')) {
       target.add(candidate);
     }
