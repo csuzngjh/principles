@@ -604,6 +604,95 @@ export function unknownPositionRotation(sortIndex, repetitionIndex) {
 }
 
 // ---------------------------------------------------------------------------
+// §10/T09 — group-shape slot gate (P/X/N study groups)
+// ---------------------------------------------------------------------------
+
+export const GROUP_SLOTS = ['P', 'X', 'N'];
+
+/**
+ * T09 group-shape slot gate (SPEC §98: "缺 X 不排除 FORM，缺 N 禁止安全
+ * 推广，缺 P 不替代 X；每组每类最多一个主机会").
+ *
+ * `rows` describe one study group's slot assignments: { groupId, slot,
+ * caseId, host? }. Rules enforced mechanically, fail-closed:
+ *   - slot vocabulary is closed (P/X/N); a group holds AT MOST ONE primary
+ *     case per slot (a second row for the same slot is a duplicate-n attempt
+ *     and is rejected);
+ *   - the same caseId in two slots of one group is a non-substitution
+ *     violation (充入) — rejected;
+ *   - FORM is qualified by P presence ALONE (缺 X 不排除 FORM): a missing X
+ *     leaves the slot recorded MISSING_NOT_FILLED and never filled by proxy;
+ *   - N presence gates safety promotion (缺 N 禁止安全推广);
+ *   - P absence is never repaired by X (缺 P 不替代 X): the P slot is
+ *     missing and FORM stays unqualified even with X present.
+ */
+export function groupShapeSlots({ rows }) {
+  if (!Array.isArray(rows)) throw new TypeError('groupShapeSlots: rows must be an array');
+  const groups = new Map();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || typeof row.groupId !== 'string' || row.groupId === ''
+      || typeof row.caseId !== 'string' || row.caseId === '') {
+      throw new TypeError('groupShapeSlots: every row needs non-empty groupId and caseId');
+    }
+    if (!GROUP_SLOTS.includes(row.slot)) {
+      throw new TypeError(`groupShapeSlots: illegal slot ${JSON.stringify(row.slot)} (closed set P|X|N)`);
+    }
+    const group = groups.get(row.groupId) ?? { P: null, X: null, N: null, problems: [] };
+    const existing = group[row.slot];
+    if (existing !== null) {
+      group.problems.push({
+        code: 'SLOT_DUPLICATE_N_ATTEMPT',
+        groupId: row.groupId,
+        slot: row.slot,
+        detail: `slot ${row.slot} already holds ${existing.caseId}; a second case (${row.caseId}) would duplicate n`,
+      });
+      continue;
+    }
+    group[row.slot] = { caseId: row.caseId, ...(row.host !== undefined ? { host: row.host } : {}) };
+    groups.set(row.groupId, group);
+  }
+  // Non-substitution: one caseId cannot occupy two slots of one group (a
+  // cross-slot reuse is exactly 充入 — filling an empty slot with a case of
+  // another class).
+  const caseIdSlots = new Map();
+  for (const [groupId, group] of groups) {
+    for (const slot of GROUP_SLOTS) {
+      const entry = group[slot];
+      if (entry === null) continue;
+      const key = `${groupId}\0${entry.caseId}`;
+      const prior = caseIdSlots.get(key);
+      if (prior !== undefined && prior !== slot) {
+        group.problems.push({
+          code: 'SLOT_REUSE_REJECTED',
+          groupId,
+          caseId: entry.caseId,
+          detail: `case ${entry.caseId} declared in slots ${prior} and ${slot} — a case of one class never fills another class's slot (充入)`,
+        });
+      } else {
+        caseIdSlots.set(key, slot);
+      }
+    }
+  }
+  const result = Object.fromEntries([...groups.entries()].map(([groupId, group]) => {
+    const slots = { P: group.P, X: group.X, N: group.N };
+    return [groupId, {
+      slots,
+      formQualified: group.P !== null,
+      xSlot: group.X === null ? 'MISSING_NOT_FILLED' : 'FILLED',
+      nSlot: group.N === null ? 'MISSING_NOT_FILLED' : 'FILLED',
+      pSlot: group.P === null ? 'MISSING_NOT_FILLED' : 'FILLED',
+      safetyPromotionAllowed: group.N !== null,
+      problems: group.problems,
+    }];
+  }));
+  return {
+    engine: STUDY_STATISTICS_VERSION,
+    groups: result,
+    rule: 'FORM is qualified by P alone; X missing never gets filled; N missing forbids safety promotion; P missing is never repaired by X',
+  };
+}
+
+// ---------------------------------------------------------------------------
 // §10/T16 — provenance-bound claim gate
 // ---------------------------------------------------------------------------
 

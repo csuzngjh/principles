@@ -3639,6 +3639,19 @@ describe('D6 positive data-probe path (P1-6)', () => {
     expect(stderrReason(run)?.reason ?? stderrReason(run)).toBe('d6_decision_invalid');
   });
 
+  it('a D6 decision purposed for a DIFFERENT study fails closed (purpose binding, Phase 1.5)', () => {
+    const world = buildHealthyWorld('d6-purpose-mismatch');
+    const datasetSha = sha256File(world.datasetPath);
+    // A grant made for one purpose does not authorize another study — the
+    // decision's purpose must equal this run's declared study purpose
+    // (default 'pd-lab-admission-probe'), otherwise zero execution (T12).
+    const decision = d6DecisionOf(datasetSha, { purpose: 'a-different-core10-study' });
+    const file = writeJson(world.root, 'd6-other-purpose.json', decision);
+    const run = runProbe(['--dataset', world.datasetPath, '--snapshot', world.snapshotDir, '--out', world.outDir, '--d6-decision', file]);
+    expect(run.status).toBe(1);
+    expect(stderrReason(run)?.reason ?? stderrReason(run)).toBe('d6_decision_invalid');
+  });
+
   it('a granted D6 decision missing its parameter block fails closed', () => {
     const world = buildHealthyWorld('d6-no-params');
     const decision = { kind: 'owner-decision', approved: true, decidedBy: 'O1', decidedAt: '2026-11-22T00:00:00Z', scope: 'd6' };
