@@ -197,12 +197,73 @@ function routerPayload(deferOnly, count) {
   };
 }
 
-function formationContent(runner, sourceTaskId) {
+/* Formation-stage documents are validated by ab-run/ab-dreamer-paired against
+ * the REAL TypeBox schemas from the arm's own dist (DreamerOutputV1Schema /
+ * PhilosopherOutputV1Schema / ScribeOutputV1Schema), so these shapes are
+ * schema-driven, not free-form. `priorArtifactId` is the real artifact_id of
+ * the immediately preceding formation stage (read from pi_artifacts by
+ * run-once) so lineage ids stay internally consistent (rc-6). */
+function formationContent(runner, sourceTaskId, priorArtifactId) {
+  const generatedAt = nowIso();
   if (runner === 'dreamer') {
-    return { candidates: [{ candidateId: `cand-from-${sourceTaskId}`, title: 'Synthetic smoke principle', statement: 'Prefer verifying claimed behavior with a direct check.' }] };
+    return {
+      valid: true,
+      taskId: sourceTaskId,
+      sourcePrincipleId: 'T-03',
+      contextRefs: ['synthetic://t5/context'],
+      generatedAt,
+      candidates: [{
+        candidateIndex: 0,
+        badDecision: 'Trust the reported outcome without any direct check.',
+        betterDecision: 'Verify the claimed outcome with a direct check before concluding.',
+        rationale: 'Synthetic smoke candidate: reported outcomes can diverge from actual behavior.',
+        confidence: 0.8,
+        riskLevel: 'low',
+        strategicPerspective: 'Verification-before-conclusion keeps Owner decisions grounded in observed behavior.',
+      }],
+    };
   }
-  if (runner === 'philosopher') return { review: 'approved', notes: 'synthetic philosopher review (T5 fixture)' };
-  return { recorded: true, note: 'synthetic scribe record (T5 fixture)' };
+  if (runner === 'philosopher') {
+    return {
+      taskId: sourceTaskId,
+      sourceDreamerArtifactId: priorArtifactId,
+      thesis: 'Claims of success must be backed by direct observation before they are acted on.',
+      principleCandidate: {
+        title: 'Verify claimed outcomes with a direct check',
+        rationale: 'Synthetic smoke principle: a reported success without direct evidence is not evidence of success.',
+        scope: 'Any host task where an outcome claim is used to decide next actions.',
+        confidence: 0.75,
+      },
+      risks: ['Over-verification could add latency for trivial claims (synthetic note).'],
+      generatedAt,
+    };
+  }
+  return {
+    taskId: sourceTaskId,
+    sourcePhilosopherArtifactId: priorArtifactId,
+    principleDraft: {
+      title: 'Verify claimed outcomes with a direct check',
+      statement: 'Before treating a claimed outcome as settled, perform or request a direct observation of the behavior that backs the claim.',
+      rationale: 'Synthetic smoke draft derived from the philosopher candidate; keeps Owner decisions grounded in observed behavior.',
+      applicability: ['Any workflow that consumes success or failure claims to pick the next action.'],
+      antiPatterns: ['Treating a self-report of success as verification.'],
+      confidence: 0.75,
+    },
+    sourceTrace: { philosopherArtifactId: priorArtifactId },
+    risks: ['Draft is synthetic (T5 fixture) and must never be activated without Owner review.'],
+    generatedAt,
+    intentContract: {
+      ownerIntent: 'Owner wants conclusions grounded in directly observed behavior, not self-reports.',
+      targetBehavior: 'Verify a claimed outcome with a direct check before acting on it.',
+      forbiddenBehavior: 'Declaring success based only on an unverified self-report.',
+      evidenceSource: 'owner_reported (synthetic T5 fixture contract)',
+      validationExpectation: 'The internalized principle changes verification behavior on future similar tasks.',
+    },
+    executionConditions: {
+      version: 1,
+      requiredFacts: [{ factKind: 'outcome-claim', required: true, textualBasis: 'A claim of task outcome is present in the turn.' }],
+    },
+  };
 }
 
 async function painRecord() {
@@ -626,8 +687,17 @@ async function runOnce() {
   db.prepare(
     `UPDATE tasks SET status = 'succeeded', attempt_count = attempt_count + 1, updated_at = ? WHERE task_id = ?`,
   ).run(nowIso(), task.task_id);
+  // Lineage (rc-6): the philosopher/scribe doc references the REAL artifact id
+  // of the immediately preceding formation stage, mirroring production
+  // runner behavior (sourceDreamerArtifactId / sourcePhilosopherArtifactId).
+  const priorStage = runner === 'philosopher' ? 'dreamer' : runner === 'scribe' ? 'philosopher' : null;
+  const priorArtifactId = priorStage === null
+    ? null
+    : (db.prepare(
+      `SELECT artifact_id FROM pi_artifacts WHERE source_task_id LIKE ? ORDER BY created_at DESC LIMIT 1`,
+    ).get(`${priorStage}-%`) ?? {}).artifact_id ?? `missing-${priorStage}-artifact`;
   insertPiArtifact(db, `art-t5-${runner}-${task.task_id}`, task.task_id,
-    formationContent(runner, task.task_id), [], 3);
+    formationContent(runner, task.task_id, priorArtifactId), [], 3);
   conn.close();
   process.stdout.write(JSON.stringify({ decision: 'leased', taskId: task.task_id }));
   process.exit(0);
