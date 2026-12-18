@@ -48,6 +48,7 @@ import {
   RuntimeStateManager,
   SqliteApprovalQueueStore,
   SqliteActivationStateStore,
+  SqliteActivationSafetyStore,
   SqlitePIArtifactStore,
   ActivationDispatcher,
   ApprovalCompletionService,
@@ -578,12 +579,63 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
       expect.objectContaining({ activationId: activationRecord!.activationId }),
     );
 
-    // ── Step 7b: Promote shadow → live (PRI-489) ──────────────────────────
-    // This lower-level store call verifies the persistence transition only;
-    // production callers must enter through RuleCodeOwnerDecisionService.
+    // ── Step 7b: Promote shadow → live via authoritative SqliteActivationSafetyStore.commitPromotion ──
     const activationId = activationRecord!.activationId;
-    const promoteResult = await stateStore.promoteActivation(activationId, new Date().toISOString());
-    expect(promoteResult).toBe(true);
+    const boundRow = sm2.connection.getDb().prepare(
+      'SELECT artifact_digest, enforcement_json FROM activation_decisions WHERE activation_id = ? ORDER BY decided_at DESC, rowid DESC LIMIT 1',
+    ).get(activationId) as { artifact_digest: string; enforcement_json: string | null } | undefined;
+    expect(boundRow).toBeDefined();
+    const promotedAt = new Date().toISOString();
+    const safetyStore = new SqliteActivationSafetyStore(sm2.connection);
+    const controlBefore = await safetyStore.getControlState(activationId);
+    expect(controlBefore).not.toBeNull();
+    const promoteCommit = await safetyStore.commitPromotion({
+      decision: {
+        decisionId: `dec-xpkg-promote-${activationId}`,
+        subject: {
+          kind: 'activation',
+          activationId,
+          artifactId: revisedArtifactId,
+          artifactDigest: boundRow!.artifact_digest,
+        },
+        decision: 'promote_live',
+        principal: { kind: 'configured_owner', ownerId: 'owner-xpkg' },
+        authentication: { method: 'cli_owner_credential', credentialId: 'cred-xpkg' },
+        reasonCode: 'owner_accepts_shadow_evidence',
+        note: 'Cross-package acceptance promotion',
+        evidenceSnapshotId: `snap-xpkg-${activationId}`,
+        ...(boundRow!.enforcement_json ? { enforcement: JSON.parse(boundRow!.enforcement_json) } : {}),
+        decidedAt: promotedAt,
+      },
+      evidenceSnapshot: {
+        snapshotId: `snap-xpkg-${activationId}`,
+        snapshotDigest: 'sha256:xpkg-snapshot',
+        artifactDigest: boundRow!.artifact_digest,
+        lineageRefs: [revisedArtifactId],
+        hostRuntimeVersion: 'openclaw@xpkg',
+        safetyGateResults: [{ checkId: 'host_liveness', status: 'passed' }],
+        shadowSummary: {
+          observed: 10,
+          matched: 2,
+          wouldBlock: 1,
+          wouldAllow: 9,
+          requireApproval: 0,
+          autoCorrect: 0,
+          errors: 0,
+          neutralControl: 0,
+          firstObservedAt: promotedAt,
+          lastObservedAt: promotedAt,
+        },
+        configurationVersion: 'config-v1',
+        redaction: { version: 'redaction-v1', rawParametersStored: false },
+        createdAt: promotedAt,
+      },
+      readinessEvaluationId: `ready-xpkg-${activationId}`,
+      evidenceSnapshotDigest: 'sha256:xpkg-snapshot',
+      expectedControlVersion: controlBefore!.version,
+      idempotencyKey: `promote-xpkg-${activationId}`,
+    });
+    expect(promoteCommit.activationId).toBe(activationId);
 
 
     // Verify the action is now live
