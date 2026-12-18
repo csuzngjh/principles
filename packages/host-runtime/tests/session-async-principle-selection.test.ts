@@ -517,6 +517,7 @@ function cachedAt(anchorTokens: readonly string[], nowMs = 5_000): SessionSelect
     sessionKey: '/ws::sess',
     corpusFingerprint: 'fp',
     anchorTokens: new Set(anchorTokens),
+    attemptedIds: new Set<string>(),
     anchorTurnId: 'anchor',
     scores: new Map(),
     updatedAt: nowMs,
@@ -1346,5 +1347,228 @@ describe('CodeRabbit incremental review on #3107 (2026-12-18)', () => {
     expect(afterB.hit && afterB.anchorTurnId).toBe('turn-b2');
     expect(diagnostics.some((diagnostic) => diagnostic.outcomeStatus === 'discarded_corpus_drift'
       && diagnostic.outcomeReason === 'aborted_by_newer_refresh')).toBe(true);
+  });
+});
+
+describe('CodeRabbit third round on #3107 (2026-12-18)', () => {
+  const lookupFor = (coordinator: SessionPrincipleSelectionCoordinator, corpus: readonly ActivatedPrinciple[] = REVIEW_PRINCIPLES) =>
+    coordinator.getCachedScoresForTurn({
+      workspaceDir: REVIEW_WS,
+      sessionId: REVIEW_SESSION,
+      corpusFingerprint: computePrincipleCorpusFingerprint(corpus),
+    });
+  const scheduleFor = (
+    coordinator: SessionPrincipleSelectionCoordinator,
+    turnId: string,
+    currentInstruction: string,
+    fetchImpl: typeof fetch,
+    scoringCandidates: readonly ActivatedPrinciple[] = REVIEW_PRINCIPLES,
+  ) =>
+    coordinator.scheduleBackgroundRefresh({
+      workspaceDir: REVIEW_WS,
+      sessionId: REVIEW_SESSION,
+      turnId,
+      currentInstruction,
+      candidates: REVIEW_PRINCIPLES,
+      scoringCandidates,
+      model: TEST_MODEL,
+      fetchImpl,
+    });
+
+  it('a wave aborted after its last batch still reports the abort', async () => {
+    const controller = new AbortController();
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => {
+      controller.abort();
+      throw new Error('aborted in transport');
+    });
+    const outcome = await scoreCandidatesInBatches({
+      candidates: makePrinciples(12),
+      currentInstruction: TOPIC_A,
+      model: TEST_MODEL,
+      fetchImpl,
+      signal: controller.signal,
+    });
+    // Old behavior: the transport code, because both cancelled-checks had already run.
+    expect(outcome.status).toBe('degraded');
+    expect(outcome.reason).toBe('aborted');
+    expect(outcome.scores.size).toBe(0);
+    expect(calls()).toBe(1);
+  });
+
+  it('a cancelled wave does not double-count insufficient-context batches', async () => {
+    const controller = new AbortController();
+    const inner = makeMockDecisionsFetch(() => 0.8, { insufficientOnBatch: 0 });
+    let seen = 0;
+    const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+      seen += 1;
+      const response = await inner.fetchImpl(_url, init);
+      // The race the finding describes: batch 2 answers while the host aborts.
+      if (seen === 2) controller.abort();
+      return response;
+    });
+    const outcome = await scoreCandidatesInBatches({
+      candidates: makePrinciples(13),
+      currentInstruction: TOPIC_A,
+      model: TEST_MODEL,
+      fetchImpl,
+      signal: controller.signal,
+      maxConcurrency: 1,
+    });
+    expect(outcome.status).toBe('degraded');
+    expect(outcome.reason).toBe('aborted');
+    expect(outcome.batchesTotal).toBe(2);
+    expect(outcome.batchesSucceeded).toBe(0);
+    // The insufficient batch is counted once, not twice.
+    expect(outcome.insufficientContextBatches).toBe(1);
+    expect(outcome.batchesFailed).toBe(1);
+  });
+
+  it('compares topics over the same bounded text on both sides', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    // 6,000 chars of repeated 'alpha' fill the bounded instruction; a few distinct words ride
+    // along at the tail. Old behavior: the anchor tokens covered only the head, so resubmitting
+    // the SAME instruction read its tail as a topic shift.
+    const long = `${'alpha '.repeat(1200)}extra words about something else entirely`;
+    expect(scheduleFor(coordinator, 'turn-1', long, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(scheduleFor(coordinator, 'turn-2', long, fetchImpl)).toEqual({ scheduled: false, reason: 'same_topic_cached' });
+    expect(calls()).toBe(1);
+  });
+
+  it('still checks candidate coverage when the topic is incomparable', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    const arabic = 'مهمة بلا كلمات قابلة للمقارنة';
+    // Old behavior: `topic_uncomparable` skipped the coverage check, so the newcomer stayed
+    // withheld until the TTL.
+    expect(scheduleFor(coordinator, 'turn-1', arabic, fetchImpl, REVIEW_PRINCIPLES.slice(0, 1))).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(scheduleFor(coordinator, 'turn-2', arabic, fetchImpl, REVIEW_PRINCIPLES.slice(0, 2))).toEqual({ scheduled: true, reason: 'coverage_gap' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(2);
+    const lookup = lookupFor(coordinator);
+    expect(lookup.hit && [...lookup.scores.keys()].sort()).toEqual(['act-1', 'act-2']);
+  });
+
+  it('fills coverage from a partial entry only for candidates never attempted', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const corpus = makePrinciples(26);
+    // 2 batches; batch 2 fails, so wave 1 ends partial with batch 1's scores.
+    const { fetchImpl, calls } = makeMockDecisionsFetch(() => 0.8, { httpErrorOnBatch: 1 });
+    const scheduleWith = (scoringCandidates: readonly ActivatedPrinciple[]) => coordinator.scheduleBackgroundRefresh({
+      workspaceDir: REVIEW_WS,
+      sessionId: REVIEW_SESSION,
+      turnId: 'turn',
+      currentInstruction: TOPIC_A,
+      candidates: corpus,
+      scoringCandidates,
+      model: TEST_MODEL,
+      fetchImpl,
+    });
+    expect(scheduleWith(corpus.slice(0, 24))).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    const partial = lookupFor(coordinator, corpus);
+    expect(partial.hit && partial.status).toBe('partial');
+    const afterFirst = calls.length;
+    // A newcomer that was never attempted is a gap even on a partial entry; the persistently
+    // failing batch's candidates are failures, not gaps.
+    expect(scheduleWith(corpus.slice(0, 25))).toEqual({ scheduled: true, reason: 'coverage_gap' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    const covered = lookupFor(coordinator, corpus);
+    expect(covered.hit && [...covered.scores.keys()].sort()).toEqual(corpus.slice(0, 25).map((p) => p.activationId).sort());
+    expect(scheduleWith(corpus.slice(0, 25))).toEqual({ scheduled: false, reason: 'same_topic_cached' });
+    expect(calls.length).toBe(afterFirst + 3);
+  });
+
+  it('remembers the substantive task even when no wave starts', async () => {
+    let clock = 1_700_000_000_000;
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => clock });
+    const topicB = '把季度复盘邮件发给非技术高管';
+    const answered = makeScriptedDecisionsFetch(() => 'ok');
+    expect(scheduleFor(coordinator, 'turn-a', TOPIC_A, answered.fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    // Turn to B: substantive, stores B, starts a wave behind the gate.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gated = makeScriptedDecisionsFetch(async (): Promise<ScriptedAnswer> => { await gate; return 'ok'; });
+    expect(scheduleFor(coordinator, 'turn-b', topicB, gated.fetchImpl)).toEqual({ scheduled: true, reason: 'topic_shift' });
+    await Promise.resolve();
+    // Back to A: cache hit cancels B's wave; the remembered task must go back to A.
+    expect(scheduleFor(coordinator, 'turn-a2', TOPIC_A, answered.fetchImpl)).toEqual({ scheduled: false, reason: 'same_topic_cached' });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // A's cache expires; "继续" must score against A, not B. Old behavior: against B.
+    clock += SESSION_SELECTION_DEFAULTS.cacheTtlMs;
+    const recorded = makeMockDecisionsFetch(() => 0.8);
+    expect(scheduleFor(coordinator, 'turn-a3', '继续', recorded.fetchImpl)).toEqual({ scheduled: true, reason: 'ttl_expired' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(recorded.calls.map(instructionSentOn)).toEqual([TOPIC_A]);
+  });
+
+  it('snapshots the candidate set so a mutated array cannot desynchronise the wave', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    const mutable = REVIEW_PRINCIPLES.slice(0, 2);
+    expect(scheduleFor(coordinator, 'turn-1', TOPIC_A, fetchImpl, mutable)).toEqual({ scheduled: true, reason: 'cold_start' });
+    mutable.pop(); // the caller mutates its own array before the microtask starts
+    // Same topic, fresh array with both: coalescing is now safe because the wave and the
+    // coverage record come from the same snapshot. Old behavior: the record claimed both,
+    // the request sent one, and the cache landed without the newcomer.
+    expect(scheduleFor(coordinator, 'turn-2', TOPIC_A, fetchImpl, REVIEW_PRINCIPLES.slice(0, 2))).toEqual({ scheduled: false, reason: 'inflight_coalesced' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const lookup = lookupFor(coordinator);
+    expect(lookup.hit && [...lookup.scores.keys()].sort()).toEqual(['act-1', 'act-2']);
+    expect(calls()).toBe(1);
+  });
+
+  it('keeps same-anchor scores when a coverage wave replaces the entry', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    expect(scheduleFor(coordinator, 'turn-1', TOPIC_A, fetchImpl, REVIEW_PRINCIPLES.slice(0, 2))).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    // A coverage wave for {act-1, act-3} must not drop the score of act-2, which it did not re-score.
+    expect(scheduleFor(coordinator, 'turn-2', TOPIC_A, fetchImpl, REVIEW_PRINCIPLES.slice(0, 1).concat(REVIEW_PRINCIPLES.slice(2, 3)))).toEqual({ scheduled: true, reason: 'coverage_gap' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    const afterGap = lookupFor(coordinator);
+    expect(afterGap.hit && [...afterGap.scores.keys()].sort()).toEqual(['act-1', 'act-2', 'act-3']);
+    // Back to {act-1, act-2}: covered — no wave. Old behavior: a gap wave, again.
+    expect(scheduleFor(coordinator, 'turn-3', TOPIC_A, fetchImpl, REVIEW_PRINCIPLES.slice(0, 2))).toEqual({ scheduled: false, reason: 'same_topic_cached' });
+    expect(calls()).toBe(2);
+  });
+
+  it('unregisters before aborting so a re-scheduling transport is not deleted', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
+    const topicB = '把季度复盘邮件发给非技术高管';
+    const topicC = '把发布 checklist 跑一遍并记录结果';
+    const answered = makeScriptedDecisionsFetch(() => 'ok');
+    expect(scheduleFor(coordinator, 'turn-a', TOPIC_A, answered.fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    // B in flight; its transport re-schedules C from inside the abort listener.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gated: typeof fetch = vi.fn(async (_url, init) => {
+      const signal = init?.signal;
+      if (signal !== undefined) {
+        signal.addEventListener('abort', () => {
+          scheduleFor(coordinator, 'turn-c', topicC, answered.fetchImpl);
+        });
+      }
+      await gate;
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    expect(scheduleFor(coordinator, 'turn-b', topicB, gated)).toEqual({ scheduled: true, reason: 'topic_shift' });
+    await Promise.resolve(); // B reaches its transport and attaches the listener
+    // Returning to A cancels B; B's listener re-schedules C from inside abort().
+    expect(scheduleFor(coordinator, 'turn-a2', TOPIC_A, answered.fetchImpl)).toEqual({ scheduled: false, reason: 'same_topic_cached' });
+    // C is registered now; a shutdown must still see it.
+    coordinator.abortAll();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const lookup = lookupFor(coordinator);
+    // Old behavior: the outer cancel deleted C instead of B, so abortAll() missed it and C committed.
+    expect(lookup.hit && lookup.anchorTurnId).toBe('turn-a');
+    expect(answered.calls()).toBe(1);
   });
 });
