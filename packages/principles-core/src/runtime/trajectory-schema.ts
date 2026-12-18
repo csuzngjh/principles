@@ -533,6 +533,8 @@ interface TrajectoryEnvironmentSnapshotInput {
   captureSchemaVersion: string;
   capturedAt: string;
   payload: Record<string, string | null>;
+  /** Internal grant generation only; arbitrary payload metadata remains excluded. */
+  authorizationGenerationDigest?: string;
   conflictSignal?: (reason: string) => void;
 }
 
@@ -583,6 +585,12 @@ export function recordEnvironmentSnapshot(db: Database, input: TrajectoryEnviron
     if (value !== null && typeof value !== 'string') {
       throw new Error(`recordEnvironmentSnapshot: payload.${key} must be a string or null`);
     }
+  }
+  if (input.authorizationGenerationDigest !== undefined) {
+    if (!/^[a-f0-9]{64}$/.test(input.authorizationGenerationDigest) || !input.opportunityId) {
+      throw new Error('recordEnvironmentSnapshot: authorization generation requires a valid event-scoped digest');
+    }
+    payload.authorizationGenerationDigest = input.authorizationGenerationDigest;
   }
   if (input.opportunityId !== undefined && input.opportunityId !== null) payload.opportunityId = input.opportunityId;
   const payloadJson = JSON.stringify(payload);

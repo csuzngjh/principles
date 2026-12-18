@@ -48,11 +48,12 @@ afterEach(() => {
 });
 
 describe('SPEC-003 M1 Pure Kernel & Schema Verification', () => {
-  it('exhaustively projects all 270 channel × action × deactivated × control × globalPause states and enforces I3/I5/I6', () => {
-    const channels: readonly RefChannel[] = ['prompt', 'skill', 'code_tool_hook'];
+  it('exhaustively projects all 432 channel × action × deactivated × control × globalPause states and enforces I3/I5/I6', () => {
+    const channels: readonly RefChannel[] = ['prompt', 'skill', 'defer_archive', 'code_tool_hook'];
     const actions: readonly string[] = [
       'prompt_activate',
       'skill_activate',
+      'defer_archive',
       'code_tool_hook_shadow_activate',
       'code_tool_hook_challenger_activate',
       'code_tool_hook_live_activate',
@@ -103,7 +104,7 @@ describe('SPEC-003 M1 Pure Kernel & Schema Verification', () => {
         }
       }
     }
-    expect(count).toBe(270);
+    expect(count).toBe(432);
   });
 
   it('exhaustively verifies SQLite activation_decisions CHECK constraints against the independent Reference Oracle (I2, I7)', () => {

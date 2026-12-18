@@ -24,8 +24,11 @@
 import { readWorkspaceIdentity } from '../workspace-identity.js';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isIPv4 } from 'node:net';
 import {
+  defaultOwnerIdentityHomeDir,
   pdProviderCatalog,
+  resolveOwnerIdentity,
   pdProviderCredentials,
   probeProviderConnection,
 } from '@principles/core/runtime';
@@ -49,6 +52,7 @@ import {
   getPrinciplesOutputLanguage,
   updatePrinciplesOutputLanguage,
   updateFeatureFlag,
+  updateManagedNativePainMetadataSetting,
   updateAdaptiveActivationSettings,
   isAdaptiveActivationHost,
   type AdaptiveActivationHost,
@@ -227,6 +231,15 @@ export function buildPainPerceptionView(dir: string): PainPerceptionView {
       workbuddy: buildHostStatus('workbuddy', 'host.workbuddy', 'workbuddy_conversation_ingestion'),
     },
   };
+}
+
+// Reject granting managed authority from an HTTP request that only claims a
+// localhost Host header. The existing local Owner model still owns identity.
+function loopbackSocketAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  if (address === '::1') return true;
+  const ip = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address;
+  return isIPv4(ip) && ip.startsWith('127.');
 }
 
 export async function handleConfigRoute(
@@ -448,7 +461,17 @@ export async function handleConfigRoute(
       sendBadRequest(res, 'enabled must be a boolean');
       return;
     }
-    const result = updateFeatureFlag(workspaceDir, featureName, body.enabled);
+    // This handler is reached through the existing local Console API guard.
+    // Only this setting uses a configured Owner actor to write its durable
+    // native-delivery epoch; a requester cannot provide an actor in the body.
+    const localOwner = featureName === 'host_identity_minimal_metadata'
+      && loopbackSocketAddress(req.socket?.localAddress) && loopbackSocketAddress(req.socket?.remoteAddress)
+      ? resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir()) : null;
+    const result = localOwner?.ownerId && localOwner.credentialId
+      ? await updateManagedNativePainMetadataSetting(workspaceDir, body.enabled, {
+        ownerId: localOwner.ownerId, credentialId: localOwner.credentialId,
+      })
+      : updateFeatureFlag(workspaceDir, featureName, body.enabled);
     if (!result.ok) {
       sendError(res, result.statusCode, result.error, result.message);
       return;

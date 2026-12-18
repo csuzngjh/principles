@@ -18,6 +18,11 @@ import { loadLedger } from '@principles/core/principle-tree-ledger';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { createSignalClassifierForWorkspace, type SignalClassifierProfile } from './signal-classifier.js';
 import type { IdleAuditLlmFinding, IdleAuditSessionCandidate, IdleTurnAuditor } from './idle-turn-audit.js';
+import {
+  extractVerificationFacts,
+  truncateHeadTail,
+  type SessionVerificationFacts,
+} from './verification-evidence-facts.js';
 
 const DEFAULT_AUDIT_TIMEOUT_MS = 25_000;
 const MAX_EVIDENCE_ROWS = 18;
@@ -28,6 +33,9 @@ interface EvidenceRow {
   readonly at: string;
   readonly kind: string;
   readonly text: string;
+  readonly outcome?: string | null;
+  readonly exitCode?: number | null;
+  readonly commandText?: string | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -83,14 +91,25 @@ function collectOpenClawEvidence(db: Database.Database, sessionId: string): Evid
   }
   if (tableExists(db, 'tool_calls')) {
     const raw: unknown = db.prepare(
-      `SELECT id, tool_name, outcome, COALESCE(error_message, result_preview, '') AS detail, created_at
+      `SELECT id, tool_name, outcome, exit_code, params_json, COALESCE(error_message, result_preview, '') AS detail, created_at
        FROM tool_calls WHERE session_id = ? ORDER BY id DESC LIMIT ?`,
     ).all(sessionId, MAX_EVIDENCE_ROWS);
     if (Array.isArray(raw)) {
       for (const value of raw) {
         if (!isRecord(value) || typeof value.created_at !== 'string' || typeof value.tool_name !== 'string' || typeof value.outcome !== 'string') continue;
+        const exitCode = typeof value.exit_code === 'number' && Number.isInteger(value.exit_code) ? value.exit_code : null;
+        const commandText = typeof value.params_json === 'string' && value.params_json.length > 0 ? truncate(value.params_json, 180) : null;
+        const exitPart = exitCode !== null ? ` (exit=${exitCode})` : '';
+        const cmdPart = commandText ? ` [${commandText}]` : '';
         const detail = typeof value.detail === 'string' && value.detail.length > 0 ? ` — ${value.detail}` : '';
-        rows.push({ at: value.created_at, kind: 'tool', text: truncate(`${value.tool_name}: ${value.outcome}${detail}`, MAX_ENTRY_CHARS) });
+        rows.push({
+          at: value.created_at,
+          kind: 'tool',
+          outcome: value.outcome,
+          exitCode,
+          commandText,
+          text: truncateHeadTail(`${value.tool_name}${cmdPart}: ${value.outcome}${exitPart}${detail}`, MAX_ENTRY_CHARS),
+        });
       }
     }
   }
@@ -115,7 +134,12 @@ function collectGovernanceEvidence(db: Database.Database, candidate: IdleAuditSe
     const facts = typeof value.sanitized_tool_facts_json === 'string' ? value.sanitized_tool_facts_json : '';
     const text = visible.trim().length > 0 ? visible : facts;
     if (text.trim().length === 0) continue;
-    rows.push({ at: value.observed_at, kind: value.kind, text: truncate(text, MAX_ENTRY_CHARS) });
+    const isTool = value.kind === 'tool_call';
+    rows.push({
+      at: value.observed_at,
+      kind: value.kind,
+      text: isTool ? truncateHeadTail(text, MAX_ENTRY_CHARS) : truncate(text, MAX_ENTRY_CHARS),
+    });
   }
   return rows;
 }
@@ -162,6 +186,7 @@ function buildAuditPrompt(args: {
   readonly candidate: IdleAuditSessionCandidate;
   readonly principles: readonly { id: string; statement: string }[];
   readonly evidence: readonly EvidenceRow[];
+  readonly verificationFacts: SessionVerificationFacts;
 }): string {
   return JSON.stringify({
     task: 'Review the bounded host-session evidence for a behavior deviation from an active principle.',
@@ -169,6 +194,7 @@ function buildAuditPrompt(args: {
       'Judge only evidence present in this payload; do not invent missing facts.',
       'A deviation is a violation of an active principle by assistant behavior, not merely task failure or user dissatisfaction.',
       'Return detected=false when evidence is insufficient or no active principle clearly applies.',
+      'Use verificationFacts as observable ground truth; when evidenceTruncated=true or latestTestOutcome="unknown", never assume a test passed or failed without explicit supporting text.',
       'When detected=true, principleId must be copied exactly from activePrinciples, and observedAt must be copied exactly from the evidence row where the deviation occurred.',
       'Return exactly one JSON object and no markdown.',
     ],
@@ -187,8 +213,9 @@ function buildAuditPrompt(args: {
       turnCount: args.candidate.turnCount,
       lastTurnCompletedAt: args.candidate.lastTurnCompletedAt,
     },
+    verificationFacts: args.verificationFacts,
     activePrinciples: args.principles,
-    evidence: args.evidence,
+    evidence: args.evidence.map(({ at, kind, text }) => ({ at, kind, text })),
   });
 }
 
@@ -237,7 +264,8 @@ export function createIdleTurnAuditor(
     const evidence = collectAuditEvidence(workspaceDir, candidate);
     const principles = await listActivePrinciplesAsync(workspaceDir);
     if (evidence.length === 0 || principles.length === 0) return { detected: false };
-    const prompt = buildAuditPrompt({ candidate, principles, evidence });
+    const verificationFacts = extractVerificationFacts(evidence);
+    const prompt = buildAuditPrompt({ candidate, principles, evidence, verificationFacts });
     try {
       const handle = await adapter.startRun({
         agentSpec: { agentId: 'idle-turn-auditor', schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },

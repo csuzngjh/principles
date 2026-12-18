@@ -58,6 +58,29 @@ describe('forward observation real authorization scope', () => {
     }
   });
 
+  it('does not restore an old observation generation when identical bytes are authorized again', () => {
+    const dir = workspace();
+    try {
+      const authorization = realAuthorization(dir);
+      writeAuthorization(dir, authorization);
+      const original = inspectForwardObservationAuthorization(dir, 'codex').generationDigest;
+      expect(original).toMatch(/^[a-f0-9]{64}$/);
+      expect(inspectForwardObservationAuthorization(dir, 'codex').generationDigest).toBe(original);
+      expect(inspectForwardObservationAuthorization(dir, 'workbuddy').generationDigest).toBeUndefined();
+
+      writeAuthorization(dir, { ...authorization, withdrawnAt: '2026-01-02T00:00:00.000Z' });
+      expect(inspectForwardObservationAuthorization(dir, 'codex')).toMatchObject({ ok: false, reason: 'authorization_withdrawn' });
+      expect(inspectForwardObservationAuthorization(dir, 'codex').generationDigest).toBeUndefined();
+      const replacement = path.join(dir, '.state', 'replacement-test-fixture.json');
+      fs.writeFileSync(replacement, `${JSON.stringify(authorization, null, 2)}\n`);
+      fs.renameSync(replacement, path.join(dir, '.state', 'forward-observation-authorization.json'));
+      expect(inspectForwardObservationAuthorization(dir, 'codex').generationDigest).toMatch(/^[a-f0-9]{64}$/);
+      expect(inspectForwardObservationAuthorization(dir, 'codex').generationDigest).not.toBe(original);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('fails closed for copied, expired, not-yet-effective, withdrawn, and malformed real authorizations', () => {
     const dir = workspace();
     const copied = workspace();

@@ -61,6 +61,8 @@ export type SourceAuthorizationState =
  */
 export interface SourceMaterialAuthorizationPort {
   isHostSourceMaterialAuthorized(hostKind: SourceMaterialHostKind): SourceAuthorizationState;
+  /** Synchronize a short private-draft decision with the actual consent writer. No provider calls. */
+  withCurrentDraftConsent?<T>(hosts: readonly SourceMaterialHostKind[], use: (generation: string) => T): T | null;
 }
 
 /** Fail-closed default used when no port is wired: every host is denied. */

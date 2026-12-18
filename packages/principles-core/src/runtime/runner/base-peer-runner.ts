@@ -156,7 +156,7 @@ function resolvePeerRunnerOptions(
  * TContext — the type returned by buildContext(). Must include contextHash.
  * TOutput — the type of the validated LLM output.
  */
-export abstract class BasePeerRunner<TContext extends { contextHash: string }, TOutput> {
+export abstract class BasePeerRunner<TContext extends { contextHash: string }, TOutput, TWait extends 'waiting' = never> {
   // ── Shared dependencies (protected for subclass access) ──
   protected readonly stateManager: RuntimeStateManager;
   protected readonly runtimeAdapter: PDRuntimeAdapter;
@@ -264,6 +264,12 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
   /** Validate the LLM output. Receives untrusted data — must perform runtime validation. */
   abstract validateOutput(output: unknown, taskId: string, context: TContext): Promise<PeerRunnerValidationResult>;
 
+  /** Private drafts must not spill rejected model output into the ordinary run store. */
+  protected retainRejectedOutput?(): boolean;
+
+  /** Optional terminal decision for an explicitly deferred, never-started invocation. */
+  protected deferInvocation?(input: { taskId: string; task: TaskRecord; error: unknown }): Promise<PeerRunnerResult<TOutput, TWait> | null>;
+
   /** Commit artifact + mark task succeeded. Runner-specific commit strategy. */
   abstract succeedTask(
     taskId: string,
@@ -272,7 +278,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
     task: TaskRecord,
     contextHash: string,
     context: TContext,
-  ): Promise<PeerRunnerResult<TOutput>>;
+  ): Promise<PeerRunnerResult<TOutput, TWait>>;
 
   // ── Optional hooks (default no-op) ─────────────────────────────────────────
 
@@ -288,7 +294,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
   protected async maybeResumePendingIntent(
     _taskId: string,
     _leasedTask: TaskRecord,
-  ): Promise<PeerRunnerResult<TOutput> | null> {
+  ): Promise<PeerRunnerResult<TOutput, TWait> | null> {
     return null;
   }
 
@@ -356,7 +362,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
    *
    * Each invocation is independent — no mutable state between run() calls.
    */
-  async run(taskId: string): Promise<PeerRunnerResult<TOutput>> {
+  async run(taskId: string): Promise<PeerRunnerResult<TOutput, TWait>> {
     return this.runInternal(taskId, undefined);
   }
 
@@ -367,14 +373,14 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
    * step (invoke, poll bound, commit). A deadline that has already passed
    * refuses to start.
    */
-  async runWithDeadline(taskId: string, parentDeadlineMonotonic: number): Promise<PeerRunnerResult<TOutput>> {
+  async runWithDeadline(taskId: string, parentDeadlineMonotonic: number): Promise<PeerRunnerResult<TOutput, TWait>> {
     return this.runInternal(taskId, parentDeadlineMonotonic);
   }
 
   private async runInternal(
     taskId: string,
     parentDeadlineMonotonic: number | undefined,
-  ): Promise<PeerRunnerResult<TOutput>> {
+  ): Promise<PeerRunnerResult<TOutput, TWait>> {
     this.phase = RunnerPhase.Idle;
     this.leaseFence = null;
     this.executionRunId = null;
@@ -486,6 +492,8 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
 
       // 6. Handle non-success terminal states
       if (finalStatus.status !== 'succeeded') {
+        const deferred = await this.deferInvocation?.({ taskId, task: leasedTask, error: finalStatus });
+        if (deferred) return deferred;
         return await this.handleRuntimeFailure(taskId, leasedTask, finalStatus);
       }
 
@@ -505,6 +513,8 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
       this.phase = RunnerPhase.Validating;
       const validationResult = await this.validateOutput(untrustedOutput, taskId, context);
       if (!validationResult.valid) {
+        const deferred = await this.deferInvocation?.({ taskId, task: leasedTask, error: validationResult });
+        if (deferred) return deferred;
         return await this.handleValidationError({
           taskId,
           task: leasedTask,
@@ -514,7 +524,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
           // in scope here. Without it a runner-level rejection leaves
           // `runs.output_payload` NULL and nothing to diagnose (the adapter's
           // evidence pack only covers adapter-level failures, which fail earlier).
-          rawOutput: rawOutputSnapshot,
+          rawOutput: (this.retainRejectedOutput?.() ?? true) ? rawOutputSnapshot : undefined,
         });
       }
 
@@ -553,6 +563,8 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
       }
       return result;
     } catch (error) {
+      const deferred = await this.deferInvocation?.({ taskId, task: leasedTask, error });
+      if (deferred) return deferred;
       // Post-lease errors use retryOrFail with the real leasedTask
       return await this.handlePostLeaseError(taskId, leasedTask, error);
     } finally {
@@ -770,7 +782,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
    * Report the loss as a lease conflict instead of claiming this worker's own
    * failure was persisted, and keep the refusal observable (rc-9).
    */
-  private staleTerminalWriteResult(ctx: FailureContext, phase: string): PeerRunnerResult<TOutput> {
+  private staleTerminalWriteResult(ctx: FailureContext, phase: string): PeerRunnerResult<TOutput, TWait> {
     this.emitStaleCommitRejected(ctx.taskId, phase);
     return {
       status: 'failed',
@@ -790,7 +802,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
     ctx: FailureContext,
     error: unknown,
     write: { phase: string; isRetryWrite?: boolean },
-  ): PeerRunnerResult<TOutput> {
+  ): PeerRunnerResult<TOutput, TWait> {
     if (this.isLeaseConflictError(error)) {
       return this.staleTerminalWriteResult(ctx, write.phase);
     }
@@ -972,7 +984,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
   private async handleLeaseOrPhaseError(
     taskId: string,
     error: unknown,
-  ): Promise<PeerRunnerResult<TOutput>> {
+  ): Promise<PeerRunnerResult<TOutput, TWait>> {
     const classified = this.classifyError(error);
 
     // lease_conflict is concurrent-access conflict, not a state change.
@@ -1012,7 +1024,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
     taskId: string,
     task: TaskRecord,
     error: unknown,
-  ): Promise<PeerRunnerResult<TOutput>> {
+  ): Promise<PeerRunnerResult<TOutput, TWait>> {
     const classified = this.classifyError(error);
 
     this.emitEvent('run_failed', taskId, {
@@ -1038,7 +1050,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
     taskId: string,
     task: TaskRecord,
     runStatus: RunStatus,
-  ): Promise<PeerRunnerResult<TOutput>> {
+  ): Promise<PeerRunnerResult<TOutput, TWait>> {
     const errorCategory = this.mapRunStatusToErrorCategory(runStatus.status, runStatus.reason);
 
     this.emitEvent('run_failed', taskId, {
@@ -1069,7 +1081,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
      * invalid text there would break lineage verification).
      */
     rawOutput?: unknown;
-  }): Promise<PeerRunnerResult<TOutput>> {
+  }): Promise<PeerRunnerResult<TOutput, TWait>> {
     const category = ctx.errorCategory ?? 'output_invalid';
 
     this.emitEvent('output_invalid', ctx.taskId, {
@@ -1150,7 +1162,7 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
    * If state manager operations fail, returns storage_unavailable instead of
    * propagating the exception (ERR-002: graceful degradation with reason).
    */
-  protected async retryOrFail(ctx: FailureContext): Promise<PeerRunnerResult<TOutput>> {
+  protected async retryOrFail(ctx: FailureContext): Promise<PeerRunnerResult<TOutput, TWait>> {
     // Permanent errors — never retry
     if (this.permanentErrorCategories.has(ctx.errorCategory)) {
       try {

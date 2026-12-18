@@ -1006,11 +1006,11 @@ interface RunStageOptions {
   readonly pollIntervalMs: number;
 }
 
-async function runStage(
-  runner: { run(id: string): Promise<PeerRunnerResult<unknown>> },
+async function runStage<TWait extends 'waiting'>(
+  runner: { run(id: string): Promise<PeerRunnerResult<unknown, TWait>> },
   taskId: string,
   opts: RunStageOptions,
-): Promise<PeerRunnerResult<unknown>> {
+): Promise<PeerRunnerResult<unknown, TWait>> {
   let attempt = 0;
   // First attempt is not a retry — it's the initial run.
   let result = await runner.run(taskId);
@@ -1028,13 +1028,16 @@ async function runStage(
 function stageFromResult(
   name: RuleHostPipelineStage['name'],
   taskId: string,
-  result: PeerRunnerResult<unknown>,
+  result: PeerRunnerResult<unknown, 'waiting'>,
 ): RuleHostPipelineStage {
   // `retried` after exhausting retries is a transient-exhausted state, not a
   // hard failure. Mark as 'degraded' so the caller can distinguish "stage
   // failed permanently" from "stage exhausted transient retries".
   if (result.status === 'succeeded') {
     return { name, taskId, status: 'succeeded' };
+  }
+  if (result.status === 'waiting') {
+    return { name, taskId, status: 'degraded', reason: 'system_rule_checks_pending' };
   }
   if (result.status === 'retried') {
     return {

@@ -57,8 +57,10 @@ export function observeRuleCodeSafety(input: { workspaceDir: string; activationI
   });
   states.set(key, evaluated.state);
   if (!evaluated.trip) return false;
+  let connection: SqliteConnection | null = null;
+  let handedOff = false;
   try {
-    const connection = new SqliteConnection({ bootstrapIfMissing: false, workspaceDir: input.workspaceDir, readonly: false });
+    connection = new SqliteConnection({ bootstrapIfMissing: false, workspaceDir: input.workspaceDir, readonly: false });
     const db = connection.getDb();
     const row: unknown = db.prepare(`SELECT a.artifact_id, a.activation_id, p.content_json, c.version FROM activations a JOIN pi_artifacts p ON p.artifact_id = a.artifact_id JOIN activation_control_states c ON c.activation_id = a.activation_id WHERE a.activation_id = ? AND a.action = 'code_tool_hook_live_activate' AND a.deactivated_at IS NULL AND c.enforcement = 'eligible'`).get(input.activationId);
     if (!isRecord(row)) throw new Error('Circuit-breaker activation facts unavailable');
@@ -67,15 +69,20 @@ export function observeRuleCodeSafety(input: { workspaceDir: string; activationI
     const version = Object.hasOwn(row, 'version') ? row.version : undefined;
     if (typeof artifactId !== 'string' || typeof contentJson !== 'string' || typeof version !== 'number') throw new Error('Circuit-breaker activation facts malformed');
     const artifactDigest = `sha256:${createHash('sha256').update(contentJson, 'utf8').digest('hex')}`;
-    void new SqliteActivationSafetyStore(connection).safetyIsolate({
+    const activeConnection = connection;
+    handedOff = true;
+    void new SqliteActivationSafetyStore(activeConnection).safetyIsolate({
       decisionId: `decision-${randomUUID()}`,
       subject: { kind: 'activation', activationId: input.activationId, artifactId, artifactDigest },
       decision: 'safety_isolate', principal: { kind: 'system_safety', policyVersion: 'rulecode-circuit-v1' },
       authentication: { method: 'system' }, reasonCode: evaluated.trip, note: 'Automatic fail-open isolation protected host liveness.',
       evidenceSnapshotId: null, decidedAt: new Date().toISOString(),
-    }, version).catch(error => input.logger?.warn?.(`[PD_GATE] Circuit isolation failed: ${String(error)}`)).finally(() => connection.close());
+    }, version).catch(error => input.logger?.warn?.(`[PD_GATE] Circuit isolation failed: ${String(error)}`)).finally(() => activeConnection.close());
     return true;
   } catch (error: unknown) {
+    if (connection && !handedOff) {
+      try { connection.close(); } catch { /* best effort */ }
+    }
     input.logger?.warn?.(`[PD_GATE] Circuit breaker tripped but durable isolation failed; current host call remains fail-open: ${String(error)}`);
     return true;
   }

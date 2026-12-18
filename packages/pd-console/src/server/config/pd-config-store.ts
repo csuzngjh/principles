@@ -18,6 +18,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import {
+  RuntimeStateManager,
   validatePdConfig,
   computeEffectivePdConfig,
   computeFeatureFlagsFromConfig,
@@ -40,6 +41,7 @@ import type {
   FeatureFlagsResult,
   PiAiOutputPathStrategy,
 } from '@principles/core/runtime';
+import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { errorMessage } from '../utils/response.js';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -1611,9 +1613,9 @@ export function updateFeatureFlag(
   const category = (isRecord(existingEntry) && Object.hasOwn(existingEntry, 'category') && typeof existingEntry.category === 'string')
     ? existingEntry.category
     : (DEFAULT_FLAG_CATEGORY.get(featureName) ?? 'quiet');
-  // PRI-637: the Console toggle is the canonical Owner action — an authenticated
-  // server writes this override under an explicit owner intent, so it records
-  // `source: 'owner'` (OWNER_PIN). This also upgrades a previously source-less
+  // PRI-637: the Console toggle is a local settings action, so the existing
+  // override records `source: 'owner'` (OWNER_PIN). That label is not a
+  // durable managed-delivery authorization. This also upgrades a source-less
   // LEGACY_UNKNOWN or system override: an explicit Owner action converts it to
   // OWNER_PIN, which graduation must forever respect.
   existingFeatures[featureName] = { category, enabled, source: 'owner' };
@@ -1660,6 +1662,55 @@ export function updateFeatureFlag(
     feature: featureName,
     enabled: confirmedEnabled,
   };
+}
+
+/**
+ * Only the configured local Owner's normal setting can advance the native
+ * metadata epoch. The generic/raw flag continues to control legacy behavior.
+ * An on mirror is published before its grant; an off grant commits before its
+ * mirror. This biases every partial write towards withholding managed work.
+ */
+export async function updateManagedNativePainMetadataSetting(
+  workspaceDir: string,
+  enabled: boolean,
+  owner: { readonly ownerId: string; readonly credentialId: string },
+): Promise<FeatureFlagUpdateResult> {
+  const feature = 'host_identity_minimal_metadata';
+  if (!fs.existsSync(resolveStateDbPath(workspaceDir))) return updateFeatureFlag(workspaceDir, feature, enabled);
+  const state = new RuntimeStateManager({ workspaceDir, bootstrapIfMissing: false });
+  try {
+    await state.initialize();
+    if (!enabled) {
+      const revoked = await state.withWriteTransaction(async () => state.recordNativePainMetadataAuthority(owner, false));
+      return await state.withWriteTransaction(async () => {
+        // A later real Owner decision must not be overwritten by this mirror.
+        if (state.readNativePainMetadataAuthority()?.epoch !== revoked.epoch) {
+          return {
+            ok: false, statusCode: 409, error: 'native_pain_metadata_setting_changed',
+            message: 'The setting changed again. Refresh before retrying.',
+          };
+        }
+        return updateFeatureFlag(workspaceDir, feature, false);
+      });
+    }
+    return await state.withWriteTransaction(async () => {
+      const saved = updateFeatureFlag(workspaceDir, feature, true);
+      if (!saved.ok) return saved;
+      if (!saved.enabled) {
+        return { ok: false, statusCode: 409, error: 'native_pain_metadata_setting_changed', message: 'The setting changed before it could be confirmed.' };
+      }
+      state.recordNativePainMetadataAuthority(owner, true);
+      return saved;
+    });
+  } catch {
+    return {
+      ok: false, statusCode: 503, error: 'native_pain_metadata_authority_unavailable',
+      message: 'The authorization change could not be confirmed.',
+      nextAction: 'Refresh this workspace setting before retrying.',
+    };
+  } finally {
+    await state.close().catch(() => undefined);
+  }
 }
 
 // ── Runtime Profile CRUD ─────────────────────────────────────────────────────

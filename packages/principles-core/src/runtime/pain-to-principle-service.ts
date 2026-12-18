@@ -9,7 +9,8 @@
  */
 import { createPainSignalBridge } from './pain-signal-runtime-factory.js';
 import { acceptLocalCliPain, isExpiredLocalCliPainKey, prepareLocalCliPain, type LocalCliPainAcceptance, type PreparedLocalCliPain } from './controlled-pain-submission.js';
-import { recordPainSignalObservability } from './pain-signal-observability.js';
+import type { NativePainMetadataOwner } from './store/native-pain-metadata-authority.js';
+import { recordAcceptedMcpPainObservability, recordPainSignalObservability } from './pain-signal-observability.js';
 import { FAILURE_CATEGORY_MAP } from './error-categories.js';
 import { createDiagnosticianTaskId, inferProvenance, persistPendingPainSignal } from './pain-signal-bridge.js';
 import { RuntimeStateManager } from './store/runtime-state-manager.js';
@@ -120,6 +121,9 @@ export interface PainToPrincipleInput {
    */
   correctionEvidence?: PainDetectedData['correctionEvidence'];
   recordObservability?: boolean;
+  mcpDeliveryReceipt?: PainDetectedData['mcpDeliveryReceipt'];
+  mcpDeliveryOwner?: NativePainMetadataOwner;
+  isMcpDeliveryCurrent?: () => boolean;
   /** PRI-642 SPEC §9: validated rev-2 ingress facts persisted under painIngress.v1. */
   painIngress?: PainIngressV1Payload;
   /** SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §5.6: principle reference for principle_deviation. */
@@ -244,6 +248,7 @@ export class PainToPrincipleService {
       provenance: input.provenance,
       hostKind: input.hostKind,
       evidence: input.evidence,
+      ...(input.mcpDeliveryReceipt === undefined ? {} : { mcpDeliveryReceipt: input.mcpDeliveryReceipt }),
       ...(input.correctionEvidence ? { correctionEvidence: input.correctionEvidence } : {}),
       painIngress: input.painIngress,
       ...(input.deviationAnchor ? { deviationAnchor: input.deviationAnchor } : {}),
@@ -275,10 +280,28 @@ export class PainToPrincipleService {
       // ── Async mode: create task as pending, return immediately ──
       if (this.opts.asyncMode) {
         const observabilityWarnings: string[] = [];
+        let nativeCreatedAt: string | undefined;
         const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir: this.opts.workspaceDir });
         try {
           await stateManager.initialize();
-          await persistPendingPainSignal(stateManager, painData, this.opts.workspaceDir);
+          if (input.mcpDeliveryReceipt === undefined) {
+            await persistPendingPainSignal(stateManager, painData, this.opts.workspaceDir);
+          } else {
+            const receipt = input.mcpDeliveryReceipt;
+            const owner = input.mcpDeliveryOwner;
+            nativeCreatedAt = await stateManager.withWriteTransaction(async () => {
+              // The configured Owner setting and the Task commit share this
+              // SQLite writer. A different grant cannot race the Task commit.
+              const allowed = () => owner !== undefined
+                && stateManager.activeNativePainMetadataEpoch(owner) === receipt.grantEpoch
+                && input.isMcpDeliveryCurrent?.() === true;
+              if (!allowed()) throw new Error('mcp_delivery_authority_changed');
+              const pending = await persistPendingPainSignal(stateManager, painData, this.opts.workspaceDir);
+              if (!allowed()) throw new Error('mcp_delivery_authority_changed');
+              if (pending.createdAt === undefined) throw new Error('mcp_delivery_task_created_at_unverified');
+              return pending.createdAt;
+            });
+          }
         } finally {
           // The pending write is authoritative even if cleanup fails.
           await stateManager.close().catch(() => {
@@ -288,13 +311,16 @@ export class PainToPrincipleService {
 
         // Record observability
         if (input.recordObservability !== false) {
-          const obs = recordPainSignalObservability({
+          const observation = {
             workspaceDir: this.opts.workspaceDir,
             stateDir: this.opts.stateDir,
             data: painData,
             canonicalPainId: painId,
             runtimeTaskId: taskId,
-          });
+          };
+          const obs = nativeCreatedAt === undefined
+            ? recordPainSignalObservability(observation)
+            : recordAcceptedMcpPainObservability(observation, nativeCreatedAt);
           observabilityWarnings.push(...obs.warnings);
         }
 

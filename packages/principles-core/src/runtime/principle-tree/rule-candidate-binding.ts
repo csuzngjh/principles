@@ -107,7 +107,15 @@ export function isRuleCandidateMaterial(material: unknown, candidateId: string, 
 }
 export function validateCandidateIdentityReceipt(receipt: unknown, current: CandidatePrincipleIdentityResolution): boolean {
   if (!record(receipt) || current.status !== 'resolved') return false;
-  return receipt.candidateId === current.candidateId && receipt.basis === current.basis && receipt.principleId === current.principleId
+  const sourceDigestValid = current.basis === 'source_declared_relation'
+    ? typeof current.sourceAssociationDigest === 'string'
+      && /^[a-f0-9]{64}$/.test(current.sourceAssociationDigest)
+      && receipt.sourceAssociationDigest === current.sourceAssociationDigest
+      && receipt.bindingRevision === undefined && receipt.decisionId === undefined
+      && current.bindingRevision === undefined && current.decisionId === undefined
+    : receipt.sourceAssociationDigest === undefined && current.sourceAssociationDigest === undefined;
+  return sourceDigestValid && receipt.candidateId === current.candidateId && receipt.basis === current.basis
+    && receipt.principleId === current.principleId
     && receipt.bindingRevision === current.bindingRevision && receipt.decisionId === current.decisionId;
 }
 export function isCanonicalBindingPrincipleId(value: unknown): value is string { return typeof value === 'string' && UUID.test(value); }

@@ -25,7 +25,7 @@ import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { isRulePolicyArtifactContent } from '@principles/core/runtime/internalization/rule-policy-gate';
 import type { ActivationStatusRecord, PIArtifactRecord, PIArtifactSnapshot, PromotionReadinessResult, PromotionEvidenceSnapshot, ActivationControlState, ActivationDecisionRecord, GlobalRuleCodePause, OwnerPromotionActor, OwnerPromotionResult } from '@principles/core/runtime';
 import type { RecoveryCapabilityEvidence, RecoveryReachabilityEvidence } from '@principles/core/runtime';
-import { resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
+import { createWorkspaceSourceRuleGovernance, resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
 import { PROMPT_BUDGET_HOST_KINDS } from '@principles/core/runtime';
 import { loadPdConfig, computeFlagsFromLoadResult } from '../config/pd-config-store.js';
 import { errorMessage } from '../utils/response.js';
@@ -1053,7 +1053,7 @@ export class ActivationsConsoleModel {
     const flags = computeFlagsFromLoadResult(loadPdConfig(this.workspaceDir));
     const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: false });
     try {
-      const store = new SqliteActivationSafetyStore(conn);
+      const store = this.createSourceBoundSafetyStore(conn);
       const service = new RuleCodeOwnerDecisionService({
         ownerLiveDecisionEnabled: () => isFeatureEnabled(flags, 'rulecode_owner_live_decision'),
         safetyControlsEnabled: () => isFeatureEnabled(flags, 'rulecode_safety_controls'),
@@ -1118,6 +1118,11 @@ export class ActivationsConsoleModel {
     }
   }
 
+  private createSourceBoundSafetyStore(conn: SqliteConnection): SqliteActivationSafetyStore {
+    const { machineSourceDecisionAuthority } = createWorkspaceSourceRuleGovernance(this.workspaceDir)(conn);
+    return new SqliteActivationSafetyStore(conn, machineSourceDecisionAuthority);
+  }
+
   private async withMutableRuleCode<T>(activationId: string, action: (store: SqliteActivationSafetyStore, activation: ActivationStatusRecord, artifactDigest: string) => Promise<T>): Promise<T> {
     const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: false });
     try {
@@ -1130,7 +1135,7 @@ export class ActivationsConsoleModel {
       const artifact = await artifactStore.getArtifactById(activation.artifactId);
       if (!artifact) throw new Error(`Artifact not found for activation: ${activation.artifactId}`);
       const artifactDigest = `sha256:${createHash('sha256').update(JSON.stringify(artifact), 'utf8').digest('hex')}`;
-      return await action(new SqliteActivationSafetyStore(conn), activation, artifactDigest);
+      return await action(this.createSourceBoundSafetyStore(conn), activation, artifactDigest);
     } finally { try { conn.close(); } catch { /* best effort */ } }
   }
 

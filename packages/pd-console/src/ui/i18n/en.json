@@ -616,6 +616,8 @@
           "textual_basis_unanchored": "draft citation check failed (the claimed Owner quote cannot be anchored in the material)"
         },
         "blockReasonUnknown": "generation blocked (server gave no reason code)",
+        "stateSystemWaiting": "Not ready for approval",
+        "nextSystemWaiting": "The system will ask you to approve the rule only when it can verify its basis. You do not need to find or link a principle.",
         "attentionLine": "Material problem ({{reason}}): shown as the server reports it; do not infer the attribution state from this.",
         "nextLabel": "Next step: ",
         "nextAwaitingOwner": "Choose which formal principle this rule implements - attribution only; it approves no code and enables no interception.",

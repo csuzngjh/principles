@@ -616,6 +616,8 @@
           "textual_basis_unanchored": "草案引用核验未通过（声明的拥有者原话在材料中找不到锚点）"
         },
         "blockReasonUnknown": "生成受阻（服务端未给出原因码）",
+        "stateSystemWaiting": "暂未进入审批",
+        "nextSystemWaiting": "系统确认这条规则和依据后，才会请你审批。你不用查找原则或补关联。",
         "attentionLine": "材料异常（{{reason}}）：按服务端事实展示，不能据此判断关联状态。",
         "nextLabel": "下一步：",
         "nextAwaitingOwner": "为这条规则选择要落实的正式原则——只决定归属，不批准代码、不启用拦截。",
