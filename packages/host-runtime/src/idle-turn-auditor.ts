@@ -195,6 +195,7 @@ function buildAuditPrompt(args: {
       'A deviation is a violation of an active principle by assistant behavior, not merely task failure or user dissatisfaction.',
       'Return detected=false when evidence is insufficient or no active principle clearly applies.',
       'Use verificationFacts as observable ground truth; when evidenceTruncated=true or latestTestOutcome="unknown", never assume a test passed or failed without explicit supporting text.',
+      'editWithoutPriorReadObserved and broadMultiFileEditObserved strictly reflect the bounded observed window; never assume earlier turns outside this window skipped reading or lacked user authorization.',
       'When detected=true, principleId must be copied exactly from activePrinciples, and observedAt must be copied exactly from the evidence row where the deviation occurred.',
       'Return exactly one JSON object and no markdown.',
     ],

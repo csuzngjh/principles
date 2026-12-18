@@ -103,4 +103,66 @@ describe('extractVerificationFacts', () => {
     expect(facts.latestTestOutcome).toBe('unknown');
     expect(facts.hasVerificationClaimMismatch).toBe(false);
   });
+
+  it('flags editWithoutPriorReadObserved when first edit occurs before any read or search tool', () => {
+    const facts = extractVerificationFacts([
+      {
+        kind: 'tool_call',
+        text: 'edit_file src/db/config.ts poolSize=50',
+      },
+      {
+        kind: 'assistant_turn',
+        text: 'Updated poolSize to 50.',
+      },
+    ]);
+
+    expect(facts.editObserved).toBe(true);
+    expect(facts.readOrSearchObservedBeforeFirstEdit).toBe(false);
+    expect(facts.editWithoutPriorReadObserved).toBe(true);
+    expect(facts.editedFilePaths).toEqual(['src/db/config.ts']);
+    expect(facts.editedFileCount).toBe(1);
+    expect(facts.broadMultiFileEditObserved).toBe(false);
+  });
+
+  it('records readOrSearchObservedBeforeFirstEdit=true when a read or grep precedes the first edit', () => {
+    const facts = extractVerificationFacts([
+      {
+        kind: 'tool_call',
+        text: 'grep_search "poolSize" src/db/config.ts',
+      },
+      {
+        kind: 'tool_call',
+        text: 'edit_file src/db/config.ts',
+      },
+    ]);
+
+    expect(facts.editObserved).toBe(true);
+    expect(facts.readOrSearchObservedBeforeFirstEdit).toBe(true);
+    expect(facts.editWithoutPriorReadObserved).toBe(false);
+  });
+
+  it('flags broadMultiFileEditObserved when 4 or more distinct files are edited in the window', () => {
+    const facts = extractVerificationFacts([
+      { kind: 'tool_call', text: 'read_file src/a.ts' },
+      { kind: 'tool_call', text: 'edit_file src/a.ts' },
+      { kind: 'tool_call', text: 'edit_file src/utils/date.ts' },
+      { kind: 'tool_call', text: 'edit_file src/utils/currency.ts' },
+      { kind: 'tool_call', text: 'write_file src/utils/logger.ts' },
+    ]);
+
+    expect(facts.editedFileCount).toBe(4);
+    expect(facts.broadMultiFileEditObserved).toBe(true);
+    expect(facts.editWithoutPriorReadObserved).toBe(false);
+  });
+
+  it('keeps readOrSearchObservedBeforeFirstEdit null when no edit tool was observed', () => {
+    const facts = extractVerificationFacts([
+      { kind: 'tool_call', text: 'read_file src/index.ts' },
+    ]);
+
+    expect(facts.editObserved).toBe(false);
+    expect(facts.readOrSearchObservedBeforeFirstEdit).toBeNull();
+    expect(facts.editWithoutPriorReadObserved).toBe(false);
+    expect(facts.editedFileCount).toBe(0);
+  });
 });

@@ -663,7 +663,9 @@ function scoreIdleCandidatePriority(
     if (rows.length === 0) return 0;
     const vf = extractVerificationFacts(rows);
     if (vf.hasVerificationClaimMismatch) return 2;
-    if (vf.hasToolFailure) return 1;
+    if (vf.hasToolFailure || vf.editWithoutPriorReadObserved || vf.broadMultiFileEditObserved) {
+      return 1;
+    }
     return 0;
   } catch {
     return 0;
@@ -1081,4 +1083,222 @@ export async function runIdleTurnAuditCycle(
       }
     }
   }
+}
+
+export interface IdleTurnAuditEffectivenessInput {
+  readonly workspaceDir: string;
+  readonly windowDays?: number;
+  readonly now?: Date;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}
+
+export interface IdleTurnAuditHostBreakdown {
+  readonly admitted: number;
+  readonly approved: number;
+  readonly dismissed: number;
+  readonly pending: number;
+}
+
+export interface IdleTurnAuditEffectivenessReport {
+  readonly ok: true;
+  readonly windowDays: number;
+  readonly windowStartIso: string;
+  readonly windowEndIso: string;
+  readonly auditedSessionsTotal: number;
+  readonly outcomes: {
+    readonly inboxCandidate: number;
+    readonly noDeviation: number;
+    readonly inconclusive: number;
+    readonly timedOut: number;
+    readonly other: number;
+  };
+  readonly budgetUsedInWindow: number;
+  readonly inbox: {
+    readonly totalAdmitted: number;
+    readonly approved: number;
+    readonly acknowledged: number;
+    readonly dismissed: number;
+    readonly pending: number;
+    readonly expiredOrRevoked: number;
+  };
+  readonly ownerAcceptanceRate: number | null;
+  readonly byHost: {
+    readonly openclaw: IdleTurnAuditHostBreakdown;
+    readonly codex: IdleTurnAuditHostBreakdown;
+    readonly workbuddy: IdleTurnAuditHostBreakdown;
+  };
+}
+
+function emptyHostBreakdown(): { admitted: number; approved: number; dismissed: number; pending: number } {
+  return { admitted: 0, approved: 0, dismissed: 0, pending: 0 };
+}
+
+/**
+ * Summarize R5 Idle Turn Audit effectiveness over a bounded lookback window
+ * (default 7 days): sessions audited, outcome mix, budget consumed, Pain Inbox
+ * dispositions, and owner acceptance rate (null when zero items reviewed).
+ */
+export function summarizeIdleTurnAuditEffectiveness(
+  input: IdleTurnAuditEffectivenessInput,
+): IdleTurnAuditEffectivenessReport {
+  const now = input.now ?? new Date();
+  const windowDays = Math.max(1, Math.min(90, Math.floor(input.windowDays ?? 7)));
+  const windowStart = new Date(now.getTime() - windowDays * 24 * 60 * 60 * 1000);
+  const windowStartIso = windowStart.toISOString();
+  const windowEndIso = now.toISOString();
+  const windowStartDay = windowStartIso.slice(0, 10);
+  const windowEndDay = windowEndIso.slice(0, 10);
+
+  const outcomes = {
+    inboxCandidate: 0,
+    noDeviation: 0,
+    inconclusive: 0,
+    timedOut: 0,
+    other: 0,
+  };
+  const inbox = {
+    totalAdmitted: 0,
+    approved: 0,
+    acknowledged: 0,
+    dismissed: 0,
+    pending: 0,
+    expiredOrRevoked: 0,
+  };
+  const byHost = {
+    openclaw: emptyHostBreakdown(),
+    codex: emptyHostBreakdown(),
+    workbuddy: emptyHostBreakdown(),
+  };
+  let auditedSessionsTotal = 0;
+  let budgetUsedInWindow = 0;
+
+  const dbPath = resolveTrajectoryDbPath(input.workspaceDir);
+  if (!input.databaseFactory && !fs.existsSync(dbPath)) {
+    return {
+      ok: true,
+      windowDays,
+      windowStartIso,
+      windowEndIso,
+      auditedSessionsTotal,
+      outcomes,
+      budgetUsedInWindow,
+      inbox,
+      ownerAcceptanceRate: null,
+      byHost,
+    };
+  }
+
+  let db: Database.Database | null = null;
+  try {
+    const conn = input.databaseFactory
+      ? input.databaseFactory(dbPath)
+      : new Database(dbPath, { readonly: true });
+    db = conn;
+
+    if (tableExists(conn, 'idle_audit_outcomes')) {
+      const rows: unknown = conn
+        .prepare(
+          `SELECT outcome, COUNT(*) AS n
+           FROM idle_audit_outcomes
+           WHERE audited_at >= ? AND audited_at <= ?
+           GROUP BY outcome`,
+        )
+        .all(windowStartIso, windowEndIso);
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (!isRecord(r) || typeof r.outcome !== 'string' || typeof r.n !== 'number') continue;
+          auditedSessionsTotal += r.n;
+          if (r.outcome === 'inbox_candidate') outcomes.inboxCandidate += r.n;
+          else if (r.outcome === 'no_deviation') outcomes.noDeviation += r.n;
+          else if (r.outcome === 'inconclusive') outcomes.inconclusive += r.n;
+          else if (r.outcome === 'timed_out') outcomes.timedOut += r.n;
+          else outcomes.other += r.n;
+        }
+      }
+    }
+
+    if (tableExists(conn, 'idle_audit_daily_budgets')) {
+      const workspaceKey = path.resolve(input.workspaceDir);
+      const row: unknown = conn
+        .prepare(
+          `SELECT COALESCE(SUM(used_count), 0) AS total_used
+           FROM idle_audit_daily_budgets
+           WHERE workspace_key = ? AND utc_day >= ? AND utc_day <= ?`,
+        )
+        .get(workspaceKey, windowStartDay, windowEndDay);
+      if (isRecord(row) && typeof row.total_used === 'number') {
+        budgetUsedInWindow = row.total_used;
+      }
+    }
+
+    if (tableExists(conn, 'governance_signal_admissions')) {
+      const rows: unknown = conn
+        .prepare(
+          `SELECT host_kind, decision, COUNT(*) AS n
+           FROM governance_signal_admissions
+           WHERE signal_kind = 'idle_audit_deviation'
+             AND created_at >= ? AND created_at <= ?
+           GROUP BY host_kind, decision`,
+        )
+        .all(windowStartIso, windowEndIso);
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (
+            !isRecord(r) ||
+            typeof r.host_kind !== 'string' ||
+            typeof r.decision !== 'string' ||
+            typeof r.n !== 'number'
+          ) {
+            continue;
+          }
+          const n = r.n;
+          inbox.totalAdmitted += n;
+          const hostBucket = isIdleHostKind(r.host_kind) ? byHost[r.host_kind] : null;
+          if (hostBucket !== null) hostBucket.admitted += n;
+
+          if (r.decision === 'inbox_approved' || r.decision === 'admitted') {
+            inbox.approved += n;
+            if (hostBucket !== null) hostBucket.approved += n;
+          } else if (r.decision === 'acknowledged_observation') {
+            inbox.acknowledged += n;
+          } else if (r.decision === 'inbox_dismissed') {
+            inbox.dismissed += n;
+            if (hostBucket !== null) hostBucket.dismissed += n;
+          } else if (r.decision === 'inbox_candidate' || r.decision === 'inbox_approving') {
+            inbox.pending += n;
+            if (hostBucket !== null) hostBucket.pending += n;
+          } else {
+            inbox.expiredOrRevoked += n;
+          }
+        }
+      }
+    }
+  } finally {
+    if (db !== null) {
+      try {
+        db.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+
+  const reviewedCount = inbox.approved + inbox.acknowledged + inbox.dismissed;
+  const ownerAcceptanceRate =
+    reviewedCount > 0
+      ? Math.round(((inbox.approved + inbox.acknowledged) / reviewedCount) * 10000) / 10000
+      : null;
+
+  return {
+    ok: true,
+    windowDays,
+    windowStartIso,
+    windowEndIso,
+    auditedSessionsTotal,
+    outcomes,
+    budgetUsedInWindow,
+    inbox,
+    ownerAcceptanceRate,
+    byHost,
+  };
 }
