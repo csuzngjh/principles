@@ -111,6 +111,16 @@ it('rechecks frozen evidence after 200 same-session calls without ignoring lost 
       expect(reader.read(frozen)).toBeNull();
       trajectory.exec('INSERT INTO environment_snapshots SELECT * FROM fixture_known_pre');
       expect(reader.read(frozen)).toEqual(initial);
+      // Matching persisted bytes do not turn a non-TEXT turn identity into a native interval.
+      const setToolTurn = trajectory.prepare("UPDATE tool_calls SET turn_id=? WHERE host_kind='codex' AND tool_use_id='positive-1'");
+      const setPreTurn = trajectory.prepare("UPDATE observation_opportunities SET turn_id=? WHERE host_kind='codex' AND native_tool_call_id='positive-1'");
+      const malformedTurn = Buffer.from('turn-positive-1');
+      expect(setToolTurn.run(malformedTurn).changes).toBe(1);
+      expect(setPreTurn.run(malformedTurn).changes).toBe(1);
+      expect.soft(reader.read(frozen), 'a retained interval with a non-TEXT native turn must fail closed').toBeNull();
+      expect(setToolTurn.run('turn-positive-1').changes).toBe(1);
+      expect(setPreTurn.run('turn-positive-1').changes).toBe(1);
+      expect(reader.read(frozen)).toEqual(initial);
       // The lookup of the source row must keep the old replay decoder's type protections.
       const changeSource = trajectory.prepare('UPDATE tool_calls SET params_json=? WHERE id=?');
       const sourceParams: unknown = trajectory.prepare('SELECT params_json FROM tool_calls WHERE id=?').pluck().get(sourceId);

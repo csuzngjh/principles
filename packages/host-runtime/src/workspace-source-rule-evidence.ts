@@ -63,9 +63,6 @@ const exactNativeLinks = `
         AND s.host_kind=c.host_kind AND s.session_id=c.session_id AND s.captured_at=o.pre_received_at
     `;
 
-type FrozenNativeRow = Pick<PolicyReplayTrajectoryRow,'id'|'toolName'|'outcome'|'paramsJson'|'createdAt'|'toolUseId'> &
-  {turnId:string|null;before:string|null;after:string|null};
-
 /**
  * Recheck a frozen occurrence against a complete causal prefix, not against
  * the length of the session today. Only positively linked, same-grant
@@ -109,18 +106,30 @@ function readNativeActionIntervals(scope:{workspaceDir:string;host:GovernanceHos
     const read=()=>{
     const params={postKind:SOURCE_RULE_QUALITY_POST_CAPTURE_KIND,host,project,sessionId,
       generation:grant.generationDigest,limit:completeSessionRowLimit+1};
-    const frozenRows=frozenId===undefined?null:db.prepare(frozenNativeWindow).all({...params,frozenId,observedAt,
-      effectiveAt:new Date(grant.effectiveAtMs).toISOString(),expiresAt:new Date(grant.expiresAtMs).toISOString()}) as FrozenNativeRow[];
-    if(frozenRows?.some(row=>!Number.isSafeInteger(row.id)||typeof row.toolName!=='string'||typeof row.outcome!=='string'
-      ||typeof row.paramsJson!=='string'||typeof row.createdAt!=='string'||!canonicalInstant(row.createdAt)
-      ||(observedAt!==undefined&&row.createdAt>observedAt)))return null;
-    const rows=frozenRows ?? db.prepare(`${exactNativeLinks} ORDER BY c.id LIMIT @limit`).all(params) as NativeActionInterval[];
+    const rows:unknown[]=frozenId===undefined
+      ? db.prepare(`${exactNativeLinks} ORDER BY c.id LIMIT @limit`).all(params)
+      : db.prepare(frozenNativeWindow).all({...params,frozenId,observedAt,
+        effectiveAt:new Date(grant.effectiveAtMs).toISOString(),expiresAt:new Date(grant.expiresAtMs).toISOString()});
     if(rows.length>completeSessionRowLimit)return null;
     const result=new Map<number,NativeActionInterval>();
+    const history:PolicyReplayTrajectoryRow[]|null=frozenId===undefined?null:[];
     for(const row of rows){
-      if(result.has(row.id)||!row.turnId||row.before===null||row.after===null||!canonicalInstant(row.before)||!canonicalInstant(row.after)||row.before>=row.after
+      if(row===null||typeof row!=='object'||Array.isArray(row)
+        ||!('id' in row)||typeof row.id!=='number'||!Number.isSafeInteger(row.id)
+        ||!('turnId' in row)||typeof row.turnId!=='string'||!row.turnId
+        ||!('before' in row)||typeof row.before!=='string'||!canonicalInstant(row.before)
+        ||!('after' in row)||typeof row.after!=='string'||!canonicalInstant(row.after)
+        ||result.has(row.id)||row.before>=row.after
         ||Date.parse(row.before)<grant.effectiveAtMs||Date.parse(row.after)>=grant.expiresAtMs)return null;
       result.set(row.id,{id:row.id,turnId:row.turnId,before:row.before,after:row.after});
+      if(history!==null){
+        if(!('toolName' in row)||typeof row.toolName!=='string'||!('outcome' in row)||typeof row.outcome!=='string'
+          ||!('paramsJson' in row)||typeof row.paramsJson!=='string'||!('createdAt' in row)||typeof row.createdAt!=='string'
+          ||!canonicalInstant(row.createdAt)||(observedAt!==undefined&&row.createdAt>observedAt)
+          ||!('toolUseId' in row)||(row.toolUseId!==null&&typeof row.toolUseId!=='string'))return null;
+        history.push({id:row.id,sessionId,toolName:row.toolName,outcome:row.outcome,paramsJson:row.paramsJson,
+          createdAt:row.createdAt,projectDir:project,hostKind:host,...(row.toolUseId?{toolUseId:row.toolUseId}:{})});
+      }
     }
     const open=db.prepare(`
       SELECT o.tool_name AS toolName,o.pre_received_at AS before
@@ -139,9 +148,6 @@ function readNativeActionIntervals(scope:{workspaceDir:string;host:GovernanceHos
       return kind==='write'||kind==='other';
     });
     if(pendingWrites.some(entry=>!canonicalInstant(entry.before)))return null;
-    const history:PolicyReplayTrajectoryRow[]|null=frozenRows?.map(row=>({id:row.id,sessionId,toolName:row.toolName,
-      outcome:row.outcome,paramsJson:row.paramsJson,createdAt:row.createdAt,projectDir:project,hostKind:host,
-      ...(typeof row.toolUseId==='string'&&row.toolUseId?{toolUseId:row.toolUseId}:{})}))??null;
     return {result,pendingWrites,history};
     };
     return trajectorySnapshot?read():db.transaction(read).deferred();
