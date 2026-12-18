@@ -486,8 +486,13 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     // cached verdict.
     assertPayloadSourceAuthorization(context.painPayload, this.sourceMaterialAuthorization, taskId);
 
-    // Core principle grounding is unconditionally enabled (retired in Wave 2G).
-    const coreGrounding = true;
+    // Core principle grounding: option-driven with the production default of
+    // true (the retired `internalization_core_grounding` flag is NOT revived —
+    // this honors the constructor option the base resolver already carries).
+    // CORE-10 experiment arm builds (SPEC-PD-LAB-CORE-10-v0.2 §4.1) pass
+    // `coreGrounding: false` for E-suppressing arms; production callers never
+    // set it, so the shipped prompt stays byte-identical.
+    const coreGrounding = this.resolvedOptions.coreGrounding ?? true;
     // Pain Diagnosis Persistence: Evidence First Attribution rules in the
     // Stage A prompt. Flag off (default) keeps the prompt byte-identical.
     let evidenceFirstAttribution = false;
