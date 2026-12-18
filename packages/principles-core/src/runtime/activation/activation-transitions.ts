@@ -25,7 +25,7 @@ export type EffectiveActivationState =
 export const VALID_CHANNEL_ACTIONS = Object.freeze({
   prompt: ['prompt_activate'],
   skill: ['skill_activate'],
-  defer_archive: ['defer_archive_activate'],
+  defer_archive: ['defer_archive'],
   code_tool_hook: [
     'code_tool_hook_shadow_activate',
     'code_tool_hook_challenger_activate',

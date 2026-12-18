@@ -457,11 +457,17 @@ export class SqliteActivationSafetyStore {
       // SPEC-003 F5 / OD-2: safety isolation applies strictly to active LIVE code_tool_hook activations
       // (symmetric with recoverToShadow; shadow/challenger rows use reject/deactivate).
       const subjectRow: unknown = db.prepare(`
-        SELECT COUNT(*) AS count FROM activations
-        WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook'
-          AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL
-      `).get(decision.subject.activationId, decision.subject.artifactId);
-      if (!isRecord(subjectRow) || typeof subjectRow.count !== 'number' || subjectRow.count !== 1) {
+        SELECT artifact_id, channel, action, deactivated_at FROM activations
+        WHERE activation_id = ?
+      `).get(decision.subject.activationId);
+      if (!isRecord(subjectRow) || subjectRow.artifact_id !== decision.subject.artifactId) {
+        throw new Error(`Safety isolation subject mismatch for activation ${decision.subject.activationId}`);
+      }
+      if (
+        subjectRow.channel !== 'code_tool_hook'
+        || subjectRow.action !== 'code_tool_hook_live_activate'
+        || subjectRow.deactivated_at !== null
+      ) {
         throw new Error(`Safety isolation requires one active live activation: ${decision.subject.activationId}`);
       }
       db.prepare(`

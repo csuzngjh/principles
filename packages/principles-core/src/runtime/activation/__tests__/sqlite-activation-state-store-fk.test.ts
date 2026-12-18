@@ -43,7 +43,7 @@ function makeActivationRecord(artifactId: string): ActivationStatusRecord {
     idempotencyKey: 'idem_test_001',
     artifactId,
     channel: 'prompt',
-    action: 'inject_prompt',
+    action: 'prompt_activate',
     targetRef: 'thinking-os.md',
     activatedAt: '2026-01-01T00:00:00Z',
     deactivatedAt: null,
