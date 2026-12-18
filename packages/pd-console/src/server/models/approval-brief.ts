@@ -11,9 +11,15 @@ const key = randomBytes(32);
 function sign(parts:readonly string[]) {
   return createHmac('sha256',key).update(JSON.stringify(parts)).digest('hex');
 }
+// Discriminating on `status` (a user type guard, because the unavailable
+// member's `status` is itself a literal union that `===` does not split) keeps
+// this an rc-5 shape: no `in` test and no cast on a value that came over IPC.
+type BriefRead = Awaited<ReturnType<typeof readOwnerBrief>>;
+const unavailable = (data: BriefRead): data is { status: 'off' | 'unavailable' } =>
+  data.status === 'off' || data.status === 'unavailable';
 export async function approvalBrief(workspace:string, id:string, read:typeof readOwnerBrief = readOwnerBrief): Promise<BriefResponse> {
   const data = await read(workspace,id);
-  if (data.status === 'off' || data.status === 'unavailable') return data;
+  if (unavailable(data)) return data;
   const { brief, subject, digest, artifactDigest, status, events, risks, execution, statement, gate } = data;
   const { origin } = brief;
   const version = createHash('sha256').update(JSON.stringify([digest,brief])).digest('hex');

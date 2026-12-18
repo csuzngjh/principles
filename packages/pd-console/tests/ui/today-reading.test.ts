@@ -215,10 +215,20 @@ describe('No false empty state', () => {
     await screen.findByTestId('today-empty');
     expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
   });
-  it('distinguishes technical-filtered notes from missing source on Today', async () => {
-    const tech = episode('first');
-    tech.correctionEvidence.text = 'Do not edit /packages/pd-console/src/ui/App.tsx directly';
-    api.fetchEvidenceChain.mockResolvedValue(ok({ records: [tech] }));
+  it('reads a note that merely mentions a file path; only a bare machine value is a technical source', async () => {
+    // D-01: an identifier inside a sentence only changes how it is displayed, never
+    // whether the Owner's own words are shown.
+    const sentence = episode('first');
+    sentence.correctionEvidence.text = 'Do not edit /packages/pd-console/src/ui/App.tsx directly';
+    api.fetchEvidenceChain.mockResolvedValue(ok({ records: [sentence] }));
+    await renderToday();
+    await screen.findByText('Do not edit /packages/pd-console/src/ui/App.tsx directly');
+    expect(screen.queryByText('pages.today.technicalSource')).toBeNull();
+    expect(screen.queryByText('pages.today.noSource')).toBeNull();
+    cleanup();
+    const bare = episode('first');
+    bare.correctionEvidence.text = '/packages/pd-console/src/ui/App.tsx';
+    api.fetchEvidenceChain.mockResolvedValue(ok({ records: [bare] }));
     await renderToday();
     await screen.findByTestId('today-source-gap');
     expect(screen.getByText('pages.today.technicalSource')).toBeTruthy();

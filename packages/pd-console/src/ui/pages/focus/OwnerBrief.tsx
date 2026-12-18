@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { fetchApprovalBrief } from '../../api.js';
 import type { ApprovalReviewGuard } from '../../utils/approval-review.js';
 import type { ApprovalBrief, BriefLine } from '../../../shared/owner-brief.js';
+import { TechnicalText } from '../review/TechnicalText.js';
 
 export function useApprovalBrief(guard: ApprovalReviewGuard | undefined, principleId: string) {
   const [state, setState] = useState<{ guard:ApprovalReviewGuard; data:ApprovalBrief|null; unavailable:boolean }>();
@@ -31,10 +32,10 @@ export function useApprovalBrief(guard: ApprovalReviewGuard | undefined, princip
 function Citation({line}:{line:BriefLine}) {
   const { t } = useTranslation();
   return <div className="mt-2 break-words">
-    <p className={line.high ? 'font-medium text-amber' : undefined}>{line.high && t('pages.brief.high')}{line.text}</p>
+    <p className={line.high ? 'font-medium text-amber' : undefined}>{line.high && t('pages.brief.high')}<TechnicalText text={line.text}/></p>
     {line.sources.length > 0 && <details className="mt-1 text-caption text-ink-3">
       <summary className="cursor-pointer text-gov">{t('pages.brief.source')}</summary>
-      {line.sources.map((source,index) => <p key={index} className="mt-1 whitespace-pre-wrap border-l-2 border-line pl-3 text-body text-ink-2">{source}</p>)}
+      {line.sources.map((source,index) => <p key={index} className="mt-1 whitespace-pre-wrap border-l-2 border-line pl-3 text-body text-ink-2"><TechnicalText text={source}/></p>)}
     </details>}
   </div>;
 }

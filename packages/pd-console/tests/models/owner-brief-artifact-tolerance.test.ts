@@ -3,8 +3,9 @@
  *
  * The brief artifact is a derived cache: it must never join a principle's
  * governance facts. The runner writes it with no sourcePrincipleId and no
- * lineage; these tests pin that (a) such a row changes nothing the projection or
- * the decision view reports, and (b) why the link must stay absent.
+ * lineage, binding the approval subject inside the content instead; these tests
+ * pin that (a) the row as committed changes nothing the projection or the
+ * decision view reports, and (b) why both links must stay absent.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
@@ -35,36 +36,44 @@ function writeLedger(): void {
   }));
 }
 
-function seedTask(db: ReturnType<SqliteConnection['getDb']>, taskId: string, taskKind: string, status: string): void {
+function seedTask(db: ReturnType<SqliteConnection['getDb']>, taskId: string, taskKind: string, status: string, inputArtifactRefs: { artifactType: string; ref: string }[] = []): void {
   const diagnosticJson = createPITaskDiagnosticJson({
-    dependencyTaskIds: [], channel: 'prompt', timeoutMs: 30_000, inputArtifactRefs: [], outputArtifactRefs: [],
+    dependencyTaskIds: [], channel: 'prompt', timeoutMs: 30_000, inputArtifactRefs, outputArtifactRefs: [],
   });
   db.prepare(`INSERT INTO tasks
     (task_id, task_kind, status, created_at, updated_at, attempt_count, max_attempts, diagnostic_json)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(taskId, taskKind, status, '2026-12-17T08:30:00.000Z', '2026-12-17T08:45:00.000Z', 1, 3, diagnosticJson);
 }
 
-function seedArtifact(db: ReturnType<SqliteConnection['getDb']>, row: { id: string; kind: string; taskId: string; principleId: string | null; content: string }): void {
+function seedArtifact(db: ReturnType<SqliteConnection['getDb']>, row: { id: string; kind: string; taskId: string; principleId: string | null; content: string; lineage?: string[] }): void {
   db.prepare(`INSERT INTO pi_artifacts
     (artifact_id, artifact_kind, source_task_id, source_principle_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
-    VALUES (?, ?, ?, ?, '[]', 'validated', ?, '2026-12-17T08:40:00.000Z', '2026-12-17T08:45:00.000Z')`)
-    .run(row.id, row.kind, row.taskId, row.principleId, row.content);
+    VALUES (?, ?, ?, ?, ?, 'validated', ?, '2026-12-17T08:40:00.000Z', '2026-12-17T08:45:00.000Z')`)
+    .run(row.id, row.kind, row.taskId, row.principleId, JSON.stringify(row.lineage ?? []), row.content);
 }
 
 const SCRIBE = JSON.stringify({ principleDraft: { title: '备份优先', statement: '修改配置文件前先备份原文件。' }, risks: [] });
 
-/** A principle with a bound scribe artifact; optionally plus a (failed) owner_brief task and artifact. */
-function seed(options: { brief?: 'none' | 'unlinked' | 'linked' } = {}): void {
+/**
+ * A principle with a bound scribe artifact; optionally plus an owner_brief task
+ * and artifact. `runner` is exactly what OwnerBriefRunner.succeedTask commits
+ * (status succeeded, no principle, EMPTY lineage, subject bound in the content).
+ * `lineage` is the rejected alternative: the same row with a lineage edge to the
+ * approval subject artifact. `unlinked`/`linked` are hand-shaped rows.
+ */
+function seed(options: { brief?: 'none' | 'unlinked' | 'linked' | 'runner' | 'lineage' } = {}): void {
   const connection = new SqliteConnection({ workspaceDir, readonly: false });
   const db = connection.getDb();
   seedTask(db, 'scribe-task', 'scribe', 'succeeded');
   seedArtifact(db, { id: 'scribe-artifact', kind: 'principle', taskId: 'scribe-task', principleId: 'principle-1', content: SCRIBE });
   if (options.brief !== undefined && options.brief !== 'none') {
-    seedTask(db, 'brief-task', 'owner_brief', 'failed');
+    const real = options.brief === 'runner' || options.brief === 'lineage';
+    seedTask(db, 'brief-task', 'owner_brief', real ? 'succeeded' : 'failed', real ? [{ artifactType: 'approval_subject', ref: 'apr-1' }] : []);
     seedArtifact(db, {
       id: 'brief-artifact', kind: 'owner_brief', taskId: 'brief-task',
       principleId: options.brief === 'linked' ? 'principle-1' : null,
-      content: JSON.stringify({ schemaVersion: 1, kind: 'owner_brief' }),
+      ...(options.brief === 'lineage' ? { lineage: ['scribe-artifact'] } : {}),
+      content: JSON.stringify({ schemaVersion: 1, kind: 'owner_brief', ...(real ? { subject: { approvalId: 'apr-1', artifactId: 'scribe-artifact', channel: 'prompt', principleId: 'principle-1' } } : {}) }),
     });
   }
   connection.close();
@@ -86,7 +95,7 @@ async function facts() {
 }
 
 describe('governance projection', () => {
-  it('an unlinked owner_brief artifact (as the runner writes it) changes nothing', async () => {
+  it('an unlinked owner_brief artifact changes nothing', async () => {
     seed();
     const without = await facts();
     fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
@@ -95,6 +104,36 @@ describe('governance projection', () => {
     expect(withBrief).toEqual(without);
     expect(withBrief.tasks.map((t) => t.taskKind)).not.toContain('owner_brief');
     expect(deriveOwnerGovernanceView(withBrief)).toEqual(deriveOwnerGovernanceView(without));
+  });
+
+  it('the row OwnerBriefRunner commits (unlinked, subject bound in the content) changes nothing', async () => {
+    seed();
+    const without = await facts();
+    fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
+    seed({ brief: 'runner' });
+    const withBrief = await facts();
+    expect(withBrief).toEqual(without);
+    expect(withBrief.lineage.artifactIds).not.toContain('brief-artifact');
+    expect(deriveOwnerGovernanceView(withBrief)).toEqual(deriveOwnerGovernanceView(without));
+  });
+
+  // Characterisation (why the runner keeps lineageArtifactIds empty): the
+  // collector grows a principle's lineage by transitive lineage edges, so a brief
+  // that names the approval subject artifact as its parent IS claimed as principle
+  // lineage — weak confidence and a malformed-metadata issue on every principle
+  // that has a brief. Binding the subject inside the content avoids this.
+  it('a lineage edge from the brief to the approval subject degrades the principle projection', async () => {
+    seed();
+    const without = await facts();
+    fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
+    seed({ brief: 'lineage' });
+    const edged = await facts();
+    expect(edged.lineage.artifactIds).toContain('brief-artifact');
+    expect(edged.lineage.confidence).toBe('weak');
+    expect(without.lineage.confidence).toBe('strong');
+    expect(edged.collectionIssues).toContainEqual(expect.objectContaining({
+      source: 'task', reasonCode: 'metadata_malformed', sourceRef: { type: 'task', id: 'brief-task' },
+    }));
   });
 
   // Characterisation (why the runner never sets sourcePrincipleId): the collector
@@ -118,6 +157,15 @@ describe('Owner decision view', () => {
     const without = await new OwnerDecisionViewModel(workspaceDir).getView('principle-1', AS_OF);
     fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
     seed({ brief: 'unlinked' });
+    const withBrief = await new OwnerDecisionViewModel(workspaceDir).getView('principle-1', AS_OF);
+    expect(withBrief).toEqual(without);
+  });
+
+  it('the row OwnerBriefRunner commits changes nothing in the principle view', async () => {
+    seed();
+    const without = await new OwnerDecisionViewModel(workspaceDir).getView('principle-1', AS_OF);
+    fs.rmSync(path.join(workspaceDir, '.pd'), { recursive: true, force: true });
+    seed({ brief: 'runner' });
     const withBrief = await new OwnerDecisionViewModel(workspaceDir).getView('principle-1', AS_OF);
     expect(withBrief).toEqual(without);
   });
