@@ -859,7 +859,7 @@ describe('CodeRabbit review findings on #3107 — regressions for the fixes land
     });
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    const { fetchImpl, calls } = makeScriptedDecisionsFetch(async () => { await gate; return 'ok'; });
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(async (): Promise<ScriptedAnswer> => { await gate; return 'ok'; });
 
     // Wave 1 anchors TOPIC_A and stays in flight behind the gate.
     expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
@@ -893,7 +893,7 @@ describe('CodeRabbit review findings on #3107 — regressions for the fixes land
     });
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    const { fetchImpl } = makeScriptedDecisionsFetch(async () => { await gate; return 'http_500'; });
+    const { fetchImpl } = makeScriptedDecisionsFetch(async (): Promise<ScriptedAnswer> => { await gate; return 'http_500'; });
     expect(scheduleReviewRefresh(coordinator, fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
     coordinator.abortAll();
     release();
