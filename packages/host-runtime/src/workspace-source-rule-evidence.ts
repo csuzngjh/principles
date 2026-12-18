@@ -8,7 +8,7 @@ import {
 import {evaluatePolicy} from '@principles/core/runtime/internalization/rule-policy-gate';
 import {createConsentLedgerSourceMaterialAuthorization} from './source-material-authorization.js';
 import {resolveWorkspaceHostToolSemantics} from './host-tool-semantic-resolver.js';
-import {replayNativeDecisionPointFromRows,readPolicyReplayTrajectoryRows} from './rule-policy-replay-evidence.js';
+import {replayNativeDecisionPointFromRows,readPolicyReplayTrajectoryRows,type PolicyReplayTrajectoryRow} from './rule-policy-replay-evidence.js';
 import {loadModeStateFact} from './mode-state-facts.js';
 import {currentSourceRuleForwardScope,SOURCE_RULE_QUALITY_POST_CAPTURE_KIND} from './workspace-source-rule-forward-scope.js';
 
@@ -47,35 +47,89 @@ function canonicalInstant(value:string):boolean{
 }
 
 /** PostToolUse alone or a linked tool without its exact event-scoped Pre snapshot is not a pre-action fact. */
-function readNativeActionIntervals(scope:{workspaceDir:string;host:GovernanceHostKind;project:string;sessionId:string;
-  semantics:ToolSemanticRegistry;grant:CurrentForwardScope}){
-  const {workspaceDir,host,project,sessionId,semantics,grant}=scope;
-  const db=new Database(resolveTrajectoryDbPath(workspaceDir),{readonly:true,fileMustExist:true});
-  try{
-    db.pragma('busy_timeout = 100');
-    return db.transaction(()=>{
-    const rows=db.prepare(`
+const exactNativeLinks = `
       SELECT c.id AS id,c.turn_id AS turnId,o.pre_received_at AS before,o.execution_evidence_at AS after
       FROM tool_calls c JOIN observation_opportunities o ON o.tool_call_rowid=c.id
       JOIN environment_snapshots s ON s.opportunity_id=o.opportunity_id AND s.capture_kind='before_tool_call'
-      JOIN environment_snapshots p ON p.opportunity_id=o.opportunity_id AND p.capture_kind=?
-      WHERE c.host_kind=? AND c.project_dir=? AND c.session_id=?
-        AND json_extract(s.payload_json,'$.authorizationGenerationDigest')=?
-        AND json_extract(p.payload_json,'$.authorizationGenerationDigest')=?
+      JOIN environment_snapshots p ON p.opportunity_id=o.opportunity_id AND p.capture_kind=@postKind
+      WHERE c.host_kind=@host AND c.project_dir=@project AND c.session_id=@sessionId
+        AND json_extract(s.payload_json,'$.authorizationGenerationDigest')=@generation
+        AND json_extract(p.payload_json,'$.authorizationGenerationDigest')=@generation
         AND p.host_kind=c.host_kind AND p.session_id=c.session_id AND p.captured_at=o.execution_evidence_at
         AND o.host_kind=c.host_kind AND o.host_session_id=c.session_id AND o.turn_id=c.turn_id
         AND o.native_tool_call_id=c.tool_use_id AND o.tool_name=c.tool_name AND o.execution_result=c.outcome
         AND o.identity_status='complete' AND o.correlation_status='linked_exact' AND o.execution_state='executed'
         AND o.conflict_count=0 AND o.invalid_reason IS NULL AND c.created_at=o.execution_evidence_at
         AND s.host_kind=c.host_kind AND s.session_id=c.session_id AND s.captured_at=o.pre_received_at
-      ORDER BY c.id LIMIT ?
-    `).all(SOURCE_RULE_QUALITY_POST_CAPTURE_KIND,host,project,sessionId,grant.generationDigest,grant.generationDigest,completeSessionRowLimit+1) as NativeActionInterval[];
+    `;
+
+/**
+ * Recheck a frozen occurrence against a complete causal prefix, not against
+ * the length of the session today. Only positively linked, same-grant
+ * actions wholly after its Post can be omitted. Unpaired or malformed rows
+ * and ambiguous identifiers remain visible to the usual fail-closed checks.
+ */
+const frozenNativeWindow = `
+  WITH exact AS (${exactNativeLinks}),
+  unique_link AS (
+    SELECT id,min(turnId) AS turnId,min(before) AS before,min(after) AS after
+    FROM exact GROUP BY id HAVING count(*)=1
+  ),
+  frozen AS (
+    SELECT u.after AS after FROM unique_link u WHERE u.id=@frozenId
+  ),
+  unique_identity AS (
+    SELECT tool_use_id FROM tool_calls WHERE host_kind=@host AND project_dir=@project AND session_id=@sessionId
+      AND typeof(tool_use_id)='text' AND tool_use_id<>''
+    GROUP BY tool_use_id HAVING count(*)=1
+  )
+  SELECT c.id,c.tool_name AS toolName,c.outcome,c.params_json AS paramsJson,c.created_at AS createdAt,
+    c.tool_use_id AS toolUseId,u.turnId,u.before,u.after
+  FROM tool_calls c LEFT JOIN unique_link u ON u.id=c.id
+  LEFT JOIN unique_identity i ON i.tool_use_id=c.tool_use_id CROSS JOIN frozen f
+  WHERE c.host_kind=@host AND c.project_dir=@project AND c.session_id=@sessionId
+    AND NOT COALESCE(u.before>f.after AND u.before<u.after AND u.before>=@effectiveAt AND u.after<@expiresAt AND u.after<=@observedAt
+      AND strftime('%Y-%m-%dT%H:%M:%fZ',u.before)=u.before
+      AND strftime('%Y-%m-%dT%H:%M:%fZ',u.after)=u.after
+      AND u.turnId<>'' AND i.tool_use_id IS NOT NULL
+      AND CASE WHEN json_valid(c.params_json) THEN json_type(c.params_json)='object' ELSE 0 END,0)
+  ORDER BY c.id LIMIT @limit
+`;
+
+function readNativeActionIntervals(scope:{workspaceDir:string;host:GovernanceHostKind;project:string;sessionId:string;
+  semantics:ToolSemanticRegistry;grant:CurrentForwardScope;frozenId?:number;trajectorySnapshot?:Database.Database;observedAt?:string}){
+  const {workspaceDir,host,project,sessionId,semantics,grant,frozenId,trajectorySnapshot,observedAt}=scope;
+  if(frozenId!==undefined&&(!trajectorySnapshot||observedAt===undefined))return null;
+  const db=trajectorySnapshot??new Database(resolveTrajectoryDbPath(workspaceDir),{readonly:true,fileMustExist:true});
+  try{
+    if(!trajectorySnapshot)db.pragma('busy_timeout = 100');
+    const read=()=>{
+    const params={postKind:SOURCE_RULE_QUALITY_POST_CAPTURE_KIND,host,project,sessionId,
+      generation:grant.generationDigest,limit:completeSessionRowLimit+1};
+    const rows:unknown[]=frozenId===undefined
+      ? db.prepare(`${exactNativeLinks} ORDER BY c.id LIMIT @limit`).all(params)
+      : db.prepare(frozenNativeWindow).all({...params,frozenId,observedAt,
+        effectiveAt:new Date(grant.effectiveAtMs).toISOString(),expiresAt:new Date(grant.expiresAtMs).toISOString()});
     if(rows.length>completeSessionRowLimit)return null;
     const result=new Map<number,NativeActionInterval>();
+    const history:PolicyReplayTrajectoryRow[]|null=frozenId===undefined?null:[];
     for(const row of rows){
-      if(result.has(row.id)||!row.turnId||!canonicalInstant(row.before)||!canonicalInstant(row.after)||row.before>=row.after
+      if(row===null||typeof row!=='object'||Array.isArray(row)
+        ||!('id' in row)||typeof row.id!=='number'||!Number.isSafeInteger(row.id)
+        ||!('turnId' in row)||typeof row.turnId!=='string'||!row.turnId
+        ||!('before' in row)||typeof row.before!=='string'||!canonicalInstant(row.before)
+        ||!('after' in row)||typeof row.after!=='string'||!canonicalInstant(row.after)
+        ||result.has(row.id)||row.before>=row.after
         ||Date.parse(row.before)<grant.effectiveAtMs||Date.parse(row.after)>=grant.expiresAtMs)return null;
-      result.set(row.id,row);
+      result.set(row.id,{id:row.id,turnId:row.turnId,before:row.before,after:row.after});
+      if(history!==null){
+        if(!('toolName' in row)||typeof row.toolName!=='string'||!('outcome' in row)||typeof row.outcome!=='string'
+          ||!('paramsJson' in row)||typeof row.paramsJson!=='string'||!('createdAt' in row)||typeof row.createdAt!=='string'
+          ||!canonicalInstant(row.createdAt)||(observedAt!==undefined&&row.createdAt>observedAt)
+          ||!('toolUseId' in row)||(row.toolUseId!==null&&typeof row.toolUseId!=='string'))return null;
+        history.push({id:row.id,sessionId,toolName:row.toolName,outcome:row.outcome,paramsJson:row.paramsJson,
+          createdAt:row.createdAt,projectDir:project,hostKind:host,...(row.toolUseId?{toolUseId:row.toolUseId}:{})});
+      }
     }
     const open=db.prepare(`
       SELECT o.tool_name AS toolName,o.pre_received_at AS before
@@ -94,9 +148,24 @@ function readNativeActionIntervals(scope:{workspaceDir:string;host:GovernanceHos
       return kind==='write'||kind==='other';
     });
     if(pendingWrites.some(entry=>!canonicalInstant(entry.before)))return null;
-    return {result,pendingWrites};
-    }).deferred();
-  }finally{db.close();}
+    return {result,pendingWrites,history};
+    };
+    return trajectorySnapshot?read():db.transaction(read).deferred();
+  }finally{if(!trajectorySnapshot)db.close();}
+}
+
+function readFrozenSession(db:Database.Database,host:GovernanceHostKind,toolCallId:number):{sessionId:string;projectDir:string}|null {
+  const row:unknown=db.prepare(`
+    SELECT id, session_id, project_dir, host_kind, tool_name, outcome, params_json, created_at
+    FROM tool_calls WHERE host_kind=? AND id=?
+  `).get(host,toolCallId);
+  if(row===null||typeof row!=='object'||Array.isArray(row))return null;
+  const id:unknown=Reflect.get(row,'id');
+  if(typeof id!=='number'||!Number.isSafeInteger(id)||id!==toolCallId||Reflect.get(row,'host_kind')!==host
+    ||!['tool_name','outcome','params_json','created_at'].every(key=>typeof Reflect.get(row,key)==='string'))return null;
+  const sessionId:unknown=Reflect.get(row,'session_id');
+  const projectDir:unknown=Reflect.get(row,'project_dir');
+  return typeof sessionId==='string'&&sessionId.length>0&&typeof projectDir==='string'&&projectDir.length>0?{sessionId,projectDir}:null;
 }
 
 function caseRowId(ref:string):number|null{
@@ -118,7 +187,8 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
       }catch{return false;}
     },
     read(input){
-      try{
+      const observedAt=input.caseOccurrenceIds===undefined?undefined:new Date().toISOString();
+      const assemble=(trajectorySnapshot?:Database.Database):ReturnType<IndependentNativeRuleEvidenceReader['read']>=>{
         if(input.workspaceDir!==workspaceDir||input.allowedHosts.length!==1)return null;
         const [host]=input.allowedHosts;
         if(!host)return null;
@@ -128,41 +198,47 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
         const {reference:referencePolicy}=sourceRuleWorkerRuntime.readObservationBoundary(connection,input);
         const sourceId=sourceToolCallForPrivatePolicy(input.sourceEvidenceRefs);
         if(!referencePolicy||sourceId===null)return null;
-        const {rows:[source]}=readPolicyReplayTrajectoryRows(workspaceDir,{hostKinds:[host],toolCallId:sourceId});
+        const source=trajectorySnapshot?readFrozenSession(trajectorySnapshot,host,sourceId)
+          :readPolicyReplayTrajectoryRows(workspaceDir,{hostKinds:[host],toolCallId:sourceId}).rows[0];
         if(!source)return null;
         const semantics=resolveWorkspaceHostToolSemantics(workspaceDir);
         if(!semantics.ok)return null;
         const scope={hostKinds:[host],projectDir:source.projectDir};
         const ignored=(sessionId:string)=>sessionId===source.sessionId||input.generationSessionDigests.includes(sha(sessionId));
         const desired=input.caseOccurrenceIds?new Set(input.caseOccurrenceIds):null;
-        let sessions:readonly string[];
+        let sessions:readonly {sessionId:string;frozenId?:number}[];
         if(desired){
-          if(desired.size!==3)return null;
+          if(desired.size!==3||!trajectorySnapshot)return null;
           const exact=[];
           for(const ref of desired){
             const rowId=caseRowId(ref);
             if(rowId===null)return null;
-            const {rows:[row]}=readPolicyReplayTrajectoryRows(workspaceDir,{...scope,toolCallId:rowId});
-            if(!row||ignored(row.sessionId))return null;
-            exact.push(row.sessionId);
+            const row=readFrozenSession(trajectorySnapshot,host,rowId);
+            if(!row||row.projectDir!==source.projectDir||ignored(row.sessionId))return null;
+            exact.push({sessionId:row.sessionId,frozenId:rowId});
           }
-          if(new Set(exact).size!==3)return null;
+          if(new Set(exact.map(row=>row.sessionId)).size!==3)return null;
           sessions=exact;
         }else{
           const latest=readPolicyReplayTrajectoryRows(workspaceDir,{...scope,maxRows:searchRowLimit,newestFirst:true}).rows;
-          sessions=[...new Set(latest.map(row=>row.sessionId).filter(id=>!ignored(id)))].slice(0,searchSessionLimit);
+          sessions=[...new Set(latest.map(row=>row.sessionId).filter(id=>!ignored(id)))].slice(0,searchSessionLimit).map(sessionId=>({sessionId}));
         }
         const options={toolSemantics:semantics.registry};
         const selected=new Map<string,IndependentNativeRuleCase>();
         const ranked=new Map<string,IndependentNativeRuleCase[]>();
-        for(const sessionId of sessions){
-          // The recent search never defines the facts. Replay a complete
-          // individual session, or leave that cohort unknown.
-          const {rows}=readPolicyReplayTrajectoryRows(workspaceDir,{...scope,sessionId,maxRows:completeSessionRowLimit+1});
-          if(rows.length>completeSessionRowLimit)continue;
-          const snapshot=readNativeActionIntervals({workspaceDir,host,project:source.projectDir,sessionId,semantics:semantics.registry,grant});
+        for(const {sessionId,frozenId} of sessions){
+          // New selection keeps its complete-session gate. Frozen rechecks
+          // read the proven prefix and exact intervals in one SQLite snapshot.
+          const fullSession=frozenId===undefined
+            ? readPolicyReplayTrajectoryRows(workspaceDir,{...scope,sessionId,maxRows:completeSessionRowLimit+1}).rows : null;
+          if(fullSession&&fullSession.length>completeSessionRowLimit)continue;
+          const snapshot=readNativeActionIntervals({workspaceDir,host,project:source.projectDir,sessionId,semantics:semantics.registry,grant,
+            ...(frozenId===undefined?{}:{frozenId}),...(trajectorySnapshot===undefined?{}:{trajectorySnapshot}),
+            ...(observedAt===undefined?{}:{observedAt})});
           if(!snapshot)continue;
-          const {result:intervals,pendingWrites}=snapshot;
+          const {result:intervals,pendingWrites,history:frozenHistory}=snapshot;
+          const rows=frozenHistory??fullSession;
+          if(rows===null)continue;
           // Missing Pre or a still-running overlap makes the historical count
           // and the state at that boundary unknown, not a negative example.
           if(intervals===null||intervals.size!==rows.length||rows.some(row=>!intervals.has(row.id)))continue;
@@ -220,7 +296,15 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
           ||currentSourceRuleForwardScope(workspaceDir,host)?.generationDigest!==grant.generationDigest)return null;
         return {workspaceDir,sourceDigest:input.sourceDigest,principleVersion:input.principleVersion,
           principleDigest:input.principleDigest,artifactDigest:input.artifactDigest,forwardScopeGenerationDigest:grant.generationDigest,referencePolicy,cases};
+      };
+      let trajectorySnapshot:Database.Database|undefined;
+      try{
+        if(input.caseOccurrenceIds===undefined)return assemble();
+        trajectorySnapshot=new Database(resolveTrajectoryDbPath(workspaceDir),{readonly:true,fileMustExist:true});
+        trajectorySnapshot.pragma('busy_timeout = 100');
+        return trajectorySnapshot.transaction(assemble).deferred(trajectorySnapshot);
       }catch{return null;}
+      finally{trajectorySnapshot?.close();}
     },
   };
 }
