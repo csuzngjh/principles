@@ -252,6 +252,7 @@ export async function buildSmokeEnvironment() {
     schemaVersion: 'pd-lab-plan.v1',
     benchmarkId: 'bench-t5-smoke',
     benchmarkVersion: '1',
+    endpoint: 'X',
     comparisonDesign: 'CHANGE_VS_BASELINE',
     judgeProtocolRef: 'jp-t5@1',
     judgeProtocol: { requiredJudgments: 1 },

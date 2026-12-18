@@ -57,6 +57,7 @@ function missingReviewDir(name: string, blindmapMap: Record<string, { A: string;
     schemaVersion: 'pd-lab-plan.v1',
     benchmarkId: 'bench-cli',
     benchmarkVersion: '1',
+    endpoint: 'X',
     comparisonDesign: 'CHANGE_VS_BASELINE',
     judgeProtocolRef: 'jp-test@1',
     judgeProtocol: { requiredJudgments: 1 },
@@ -190,6 +191,7 @@ describe('build-decision-input CLI (subprocess)', () => {
     const plan = {
       schemaVersion: 'pd-lab-plan.v1',
       benchmarkId: 'bench-cli', benchmarkVersion: '1',
+      endpoint: 'X',
       comparisonDesign: 'CHANGE_VS_BASELINE',
       judgeProtocolRef: 'jp-test@1',
       judgeProtocol: { requiredJudgments: 1 },
