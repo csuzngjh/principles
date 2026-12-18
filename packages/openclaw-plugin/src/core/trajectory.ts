@@ -886,15 +886,17 @@ export class TrajectoryDatabase {
 
     // Later read-only activity must not erase the last write a correction
     // can refer to. Keep the bounded window plus at most one relevant row.
-    const anchor = this.db.prepare(
+    const anchor: unknown = this.db.prepare(
       'SELECT tool_name, created_at FROM tool_calls WHERE session_id = ? AND created_at <= ?'
       + ' AND outcome = ? AND lower(tool_name) IN (SELECT value FROM json_each(?))'
       + ' ORDER BY created_at DESC, id DESC LIMIT 1',
-    ).get(sessionId, correctionThrough, 'success', JSON.stringify(CORRECTION_WRITE_TOOL_NAMES)) as Record<string, unknown> | undefined;
-    if (anchor !== undefined) {
-      const toolName = String(anchor.tool_name);
-      const createdAt = String(anchor.created_at);
-      if (!summaries.some((entry) => entry.toolName === toolName && entry.createdAt === createdAt)) {
+    ).get(sessionId, correctionThrough, 'success', JSON.stringify(CORRECTION_WRITE_TOOL_NAMES));
+    if (typeof anchor === 'object' && anchor !== null && !Array.isArray(anchor)
+      && Object.hasOwn(anchor, 'tool_name') && Object.hasOwn(anchor, 'created_at')) {
+      const toolName: unknown = Reflect.get(anchor, 'tool_name');
+      const createdAt: unknown = Reflect.get(anchor, 'created_at');
+      if (typeof toolName === 'string' && typeof createdAt === 'string'
+        && !summaries.some((entry) => entry.toolName === toolName && entry.createdAt === createdAt)) {
         summaries.unshift({ toolName, createdAt });
       }
     }
