@@ -29,6 +29,12 @@ function absent(error: unknown): boolean {
   return typeof error === 'object' && error !== null && Reflect.get(error, 'code') === 'ENOENT';
 }
 
+function hasDraftFields(value: unknown): value is { version: unknown; boundScope: unknown; text: unknown; revision: unknown } {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).length === 4
+    && Object.hasOwn(value, 'version') && Object.hasOwn(value, 'boundScope')
+    && Object.hasOwn(value, 'text') && Object.hasOwn(value, 'revision');
+}
+
 function validText(text: unknown): text is string {
   return typeof text === 'string' && text.length <= MAX_TEXT && text.trim().length > 0;
 }
@@ -77,8 +83,8 @@ export function localFeedbackDraftStore(privateDir: string, readCurrentScope: Lo
       const buffer = Buffer.alloc(entry.size);
       if (readSync(fd, buffer, 0, buffer.length, 0) !== buffer.length || fstatSync(fd).size !== entry.size) return { state: 'unavailable' };
       const payload: unknown = JSON.parse(cryptor.decrypt(buffer));
-      if (typeof payload !== 'object' || payload === null || Object.keys(payload).length !== 4) return { state: 'unavailable' };
-      const { version, boundScope, text, revision } = payload as Record<string, unknown>;
+      if (!hasDraftFields(payload)) return { state: 'unavailable' };
+      const { version, boundScope, text, revision } = payload;
       return version === 2 && boundScope === scope && validText(text)
         && typeof revision === 'string' && /^[0-9a-f-]{36}$/u.test(revision)
         ? { state: 'draft_saved_not_recorded', text, revision }
