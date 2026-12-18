@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  selectPromptDirectivesByTier,
   type ActivatedPrinciple,
 } from '@principles/core/runtime';
 import {
@@ -166,7 +165,7 @@ describe('scoreCandidatesInBatches', () => {
   });
 });
 
-describe('SessionPrincipleSelectionCoordinator + selectPromptDirectivesByTier integration', () => {
+describe('SessionPrincipleSelectionCoordinator lifecycle', () => {
   it('serves cold-start via fallback, caches background Decisions scores, keeps cache on short continuations, refreshes on topic shift, and invalidates on corpus drift', async () => {
     let clock = 1_700_000_000_000;
     const diagnostics: SessionSelectionDiagnostic[] = [];
@@ -178,7 +177,6 @@ describe('SessionPrincipleSelectionCoordinator + selectPromptDirectivesByTier in
 
     const principles = makePrinciples(6);
     const fingerprint = computePrincipleCorpusFingerprint(principles);
-    const costs = new Map(principles.map((p) => [p.activationId, 400]));
     const { fetchImpl, calls } = makeMockDecisionsFetch((text) =>
       text.includes('Principle #5') ? 0.94 : 0.12,
     );
@@ -191,14 +189,10 @@ describe('SessionPrincipleSelectionCoordinator + selectPromptDirectivesByTier in
     });
     expect(lookup1).toEqual({ hit: false, reason: 'cold_start' });
 
-    const tier1Result = selectPromptDirectivesByTier({
-      candidates: principles,
-      budgetChars: 2000, // base 1000 + 2 items (800) = 1800 < 3400 total
-      baseChars: 1000,
-      blockCharsByActivationId: costs,
-      alwaysOnPrincipleIds: new Set(['p-1']),
-    });
-    expect(tier1Result.mode).toBe('fallback_scan');
+    // Selector wiring (tier ordering, threshold filtering) is asserted in the
+    // phase-3 production wiring tests: the selector's first production
+    // consumer lives there, and the export-surface admission gate keeps the
+    // core barrel export-free until then.
 
     const sched1 = coordinator.scheduleBackgroundRefresh({
       workspaceDir: '/ws',
@@ -248,17 +242,11 @@ describe('SessionPrincipleSelectionCoordinator + selectPromptDirectivesByTier in
     expect(lookup2.hit).toBe(true);
     if (!lookup2.hit) return;
 
-    const tier2Result = selectPromptDirectivesByTier({
-      candidates: principles,
-      budgetChars: 2000,
-      baseChars: 1000,
-      blockCharsByActivationId: costs,
-      alwaysOnPrincipleIds: new Set(['p-1']),
-      relevanceScores: lookup2.scores,
-    });
-    expect(tier2Result.mode).toBe('scored_tiered');
-    // Always-on p-1 + high-relevance p-5 (0.94); low-score principles withheld.
-    expect(tier2Result.included.map((p) => p.principleId)).toEqual(['p-1', 'p-5']);
+    // The refreshed cache carries task-relevant scores: the mock scores
+    // Principle #5 high (0.94) and the rest low (0.12).
+    expect(lookup2.scores.size).toBe(6);
+    expect(lookup2.scores.get('act-5')).toBeGreaterThan(0.9);
+    expect(lookup2.scores.get('act-1')).toBeLessThan(0.2);
 
     // Turn 3: clear topic shift — triggers a fresh background wave.
     clock += 5_000;
