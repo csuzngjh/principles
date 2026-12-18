@@ -955,4 +955,34 @@ describe('CodeRabbit review findings on #3107 — regressions for the fixes land
     expect(outcome.batchesFailed).toBe(1);
     expect(outcome.failureCodes).toEqual(['INPUT_REFUSED']);
   });
+
+  it('a refused single-candidate batch is counted and named beside a successful one', async () => {
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    // Same double escaping as above. The plain candidate still fits beside an instruction of
+    // 4,400 backslashes; a candidate whose text is itself all backslashes does not fit even
+    // alone, so bisection ends in one refused single-candidate batch and one sendable batch.
+    const plain = REVIEW_PRINCIPLES[0];
+    if (!plain) throw new Error('fixture: REVIEW_PRINCIPLES is empty');
+    const heavy: ActivatedPrinciple = {
+      ...plain,
+      activationId: 'act-heavy',
+      text: '\\'.repeat(600),
+      artifactContentSha256: 'sha-heavy',
+    };
+    const outcome = await scoreCandidatesInBatches({
+      candidates: [heavy, plain],
+      currentInstruction: '\\'.repeat(4400),
+      model: TEST_MODEL,
+      fetchImpl,
+    });
+
+    expect(calls()).toBe(1);
+    expect(outcome.status).toBe('partial');
+    expect(outcome.batchesTotal).toBe(2);
+    expect(outcome.batchesSucceeded).toBe(1);
+    expect(outcome.batchesFailed).toBe(1);
+    // The subscriber can tell this partial apart from a transport failure.
+    expect(outcome.failureCodes).toEqual(['INPUT_REFUSED']);
+    expect([...outcome.scores.keys()]).toEqual(['act-1']);
+  });
 });
