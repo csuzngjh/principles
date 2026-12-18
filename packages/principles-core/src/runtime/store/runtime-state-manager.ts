@@ -18,6 +18,10 @@
  * ```
  */
 import type { LateReceiptWriteDecision, LateReceiptWriteResult } from './sqlite-late-pain-receipt-store.js';
+import {
+  nativePainMetadataOwnerDigest, readNativePainMetadataAuthority, recordNativePainMetadataAuthority,
+  type NativePainMetadataAuthority, type NativePainMetadataOwner,
+} from './native-pain-metadata-authority.js';
 import type { SqliteConnection } from './sqlite-connection.js';
 import type { TaskStore, TaskStoreFilter, TaskStoreUpdatePatch } from './task/task-store.js';
 import type { TaskTransitionAuthority, TransitionWriteOptions } from './task/task-status-transitions.js';
@@ -243,6 +247,21 @@ export class RuntimeStateManager {
   async withWriteTransaction<T>(fn: () => Promise<T>): Promise<T> {
     this.assertInitialized();
     return this._taskStore.withWriteTransaction(fn);
+  }
+
+  readNativePainMetadataAuthority(): NativePainMetadataAuthority | null {
+    this.assertInitialized();
+    return readNativePainMetadataAuthority(this._connection);
+  }
+
+  activeNativePainMetadataEpoch(owner: NativePainMetadataOwner): string | null {
+    const grant = this.readNativePainMetadataAuthority();
+    return grant?.enabled === true && grant.ownerDigest === nativePainMetadataOwnerDigest(owner) ? grant.epoch : null;
+  }
+
+  recordNativePainMetadataAuthority(owner: NativePainMetadataOwner, enabled: boolean): NativePainMetadataAuthority {
+    this.assertInitialized();
+    return recordNativePainMetadataAuthority(this._connection, owner, enabled);
   }
 
   async recordLatePainReceipt(
