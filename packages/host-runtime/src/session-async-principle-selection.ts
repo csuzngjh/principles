@@ -10,6 +10,17 @@
  *     partial entry older than `partialRetryMs`, or detected topic shift —
  *     never on short continuations ("继续", "好的") and never within
  *     `failureBackoffMs` of a failed wave on the same session + corpus.
+ *   - A wave fired by expiry or retry rather than by a new task keeps the task
+ *     context: on a short continuation it scores against the session's last
+ *     substantive instruction (kept in memory only — bounded to 6,000 chars
+ *     and `maxSessions` entries — and never diagnosed).
+ *   - Cached scores are reused only while they cover what this turn could
+ *     select; a directive that became placeable later is rescored
+ *     (`coverage_gap`). A wave still running for a topic the user has left is
+ *     cancelled when the already-cached topic is requested again, so it cannot
+ *     overwrite the cache.
+ *   - A wave is registered before it starts and is cancellable from its first
+ *     moment; a cancelled wave commits nothing.
  *   - Reuses the single verified Decisions transport & protocol
  *     (`createDecisionSelector`, `buildDecisionRequest`, `ADAPTIVE_SELECTION_LIMITS`)
  *     in bounded parallel batches (<=12 candidates, <=20,000 chars each,
@@ -307,6 +318,11 @@ export interface ScoreCandidatesInBatchesInput {
   readonly model: AdaptiveSelectionModel;
   readonly fetchImpl?: typeof fetch;
   readonly now?: () => number;
+  /**
+   * Cancels the wave. It is observed directly — before a batch is claimed and before a batch
+   * result is accepted — so it holds without `outerDeadlineAt` and against a transport that
+   * answers with a valid body after the abort. A cancelled wave resolves `degraded` / `aborted`.
+   */
   readonly signal?: AbortSignal;
   readonly outerDeadlineAt?: number;
   readonly requestTimeoutMs?: number;
@@ -314,6 +330,7 @@ export interface ScoreCandidatesInBatchesInput {
 }
 
 export interface BatchScoringOutcome {
+  /** `degraded` with reason `aborted` = the wave was cancelled: no batch result is committed. */
   readonly status: 'ok' | 'partial' | 'insufficient_context' | 'degraded';
   readonly reason: string;
   readonly scores: ReadonlyMap<string, number>;
@@ -419,9 +436,9 @@ export async function scoreCandidatesInBatches(
     };
   }
 
-  const boundedInstruction = trimmedInstruction.length <= ADAPTIVE_SELECTION_LIMITS.maxInputChars
-    ? trimmedInstruction
-    : `${trimmedInstruction.slice(0, ADAPTIVE_SELECTION_LIMITS.maxInputChars - 1)}…`;
+  // Same single source as the coordinator's remembered anchor: whitespace-normalized, cut at
+  // maxInputChars — the documented shape of `state.currentInstruction`.
+  const boundedInstruction = boundText(trimmedInstruction, ADAPTIVE_SELECTION_LIMITS.maxInputChars);
   // Bound EACH prior message like the adaptive-selection production path does: four
   // 6,000-char messages would otherwise refuse every batch on payload size alone.
   const priorMessages = (input.priorMessages ?? [])
@@ -460,9 +477,17 @@ export async function scoreCandidatesInBatches(
   let batchesFailed = skippedCount;
   let insufficientContextBatches = 0;
   let nextIndex = 0;
+  let cancelled = false;
+  // The selector only reads a caller signal through its deadline check, which needs
+  // `outerDeadlineAt`; a plain signal must stop the wave here instead.
+  const aborted = (): boolean => input.signal?.aborted === true;
 
   const runWorker = async (): Promise<void> => {
     while (nextIndex < batches.length) {
+      if (aborted()) {
+        cancelled = true;
+        break;
+      }
       const idx = nextIndex;
       nextIndex += 1;
       const batch = batches[idx];
@@ -486,6 +511,13 @@ export async function scoreCandidatesInBatches(
         batchesFailed += 1;
         if (rep.failure) failureCodes.push(rep.failure);
         continue;
+      }
+
+      // A valid response that raced the abort is not a result of this wave any more.
+      if (aborted()) {
+        cancelled = true;
+        batchesFailed += 1;
+        break;
       }
 
       const rep = selector.report();
@@ -520,6 +552,20 @@ export async function scoreCandidatesInBatches(
   if (skippedCount > 0) failureCodes.push('INPUT_REFUSED');
 
   const batchesTotal = batches.length + skippedCount;
+  if (cancelled) {
+    // Nothing is committed for a cancelled wave; the batches it never got to are "not run",
+    // reported as failed so the totals still add up.
+    return {
+      status: 'degraded',
+      reason: 'aborted',
+      scores: new Map(),
+      batchesTotal,
+      batchesSucceeded,
+      batchesFailed: batchesTotal - batchesSucceeded,
+      insufficientContextBatches,
+      failureCodes,
+    };
+  }
   if (insufficientContextBatches > 0 && batchesSucceeded === 0) {
     return {
       status: 'insufficient_context',
@@ -572,8 +618,10 @@ export interface SessionSelectionDiagnostic {
   readonly sessionKey: string;
   readonly refreshReason: string;
   /**
-   * `'discarded_*'` marks a wave whose result was thrown away: `corpus_drift` when a newer
-   * refresh replaced it, `shutdown` when `abortAll()` cancelled it and nothing took its place.
+   * `'discarded_*'` marks a wave whose result was thrown away: `shutdown` when `abortAll()`
+   * cancelled it and nothing took its place, `corpus_drift` when a later scheduling decision
+   * superseded it (a newer refresh on another corpus / topic, or the user returning to the
+   * already-cached topic while it ran — told apart by `outcomeReason`).
    */
   readonly outcomeStatus:
     | BatchScoringOutcome['status']
@@ -616,6 +664,18 @@ export interface SessionCoordinatorOptions {
   readonly onDiagnostic?: (diagnostic: SessionSelectionDiagnostic) => void;
 }
 
+/** A wave cancelled before it started: nothing was built, sent or scored. */
+const NOT_STARTED_OUTCOME: BatchScoringOutcome = {
+  status: 'degraded',
+  reason: 'aborted_before_start',
+  scores: new Map(),
+  batchesTotal: 0,
+  batchesSucceeded: 0,
+  batchesFailed: 0,
+  insufficientContextBatches: 0,
+  failureCodes: [],
+};
+
 /**
  * Bounded in-memory coordinator for session-level asynchronous Decisions
  * scoring. Synchronous lookups take <1ms; background refreshes coalesce only
@@ -636,6 +696,14 @@ export class SessionPrincipleSelectionCoordinator {
   private readonly failures = new Map<string, { readonly corpusFingerprint: string; readonly at: number }>();
   /** Controllers aborted by abortAll(): their discard diagnostics say "shutdown", not "newer refresh". */
   private readonly shutdownAborts = new WeakSet<AbortController>();
+  /** Controllers aborted because a later turn asked for the already-cached topic instead. */
+  private readonly cacheHitAborts = new WeakSet<AbortController>();
+  /**
+   * Last substantive instruction per session key (bounded like the cache, in memory only, never
+   * diagnosed): a wave fired by expiry or retry on a bare continuation scores against it. It is
+   * the user's task, not a property of the principle corpus, so it outlives a corpus change.
+   */
+  private readonly anchors = new Map<string, string>();
   private readonly now: () => number;
   private readonly maxSessions: number;
   private readonly cacheTtlMs: number;
@@ -743,8 +811,25 @@ export class SessionPrincipleSelectionCoordinator {
       minTopicShiftPromptChars: this.minTopicShiftPromptChars,
       topicShiftOverlapThreshold: this.topicShiftOverlapThreshold,
     });
-    if (!decision.refresh) {
-      return { scheduled: false, reason: decision.reason };
+
+    // Scores are reused only while they COVER what this turn could select. A directive that
+    // became placeable after the cache was written has no score and would stay withheld until
+    // the TTL; rescore instead — the new entry is a superset, so this costs one wave, not one
+    // per turn. A partial entry is not a coverage gap: it retries on its own `partialRetryMs`.
+    const coverageGap = !decision.refresh
+      && decision.reason === 'same_topic_cached'
+      && existing?.status === 'ok'
+      && scoringCandidates.some((principle) => !existing.scores.has(principle.activationId));
+    const reason = coverageGap ? 'coverage_gap' : decision.reason;
+
+    if (!decision.refresh && !coverageGap) {
+      // The cache already serves this prompt's topic. A wave still running for a DIFFERENT topic
+      // (the user turned away and came back before it landed) must not overwrite it: cancel that
+      // wave and keep the cached scores — nothing is re-sent.
+      if (decision.reason === 'same_topic_cached') {
+        this.cancelDivergedInflight(key, tokenizeForTopicOverlap(input.currentInstruction));
+      }
+      return { scheduled: false, reason };
     }
 
     // A failed (or fully failed retry) wave left no cache entry behind, so the decision above is
@@ -756,7 +841,12 @@ export class SessionPrincipleSelectionCoordinator {
       return { scheduled: false, reason: 'failure_backoff' };
     }
 
-    const anchorTokens = tokenizeForTopicOverlap(input.currentInstruction);
+    // A wave fired by expiry or retry rather than by a new task must keep the task context: a
+    // bare "继续" says nothing to score against (Decisions would answer insufficient_context, or
+    // anchor the scores on the continuation word). Score against the session's last substantive
+    // instruction; a substantive prompt becomes the new anchor.
+    const scoringInstruction = this.resolveScoringInstruction(key, input.currentInstruction);
+    const anchorTokens = tokenizeForTopicOverlap(scoringInstruction);
 
     const currentInflight = this.inflight.get(key);
     if (currentInflight) {
@@ -767,9 +857,7 @@ export class SessionPrincipleSelectionCoordinator {
       // piggyback: the wave would land the OLD instruction's scores and leave this
       // request unscored. Latest wins — abort the old wave (cancelled waves record no
       // failure) and start this one.
-      const sameTopic = anchorTokens.size === 0
-        || (currentInflight.anchorTokens.size > 0
-          && tokenJaccard(currentInflight.anchorTokens, anchorTokens) >= this.topicShiftOverlapThreshold);
+      const sameTopic = this.isSameTopic(currentInflight.anchorTokens, anchorTokens);
       if (sameCorpus && sameTopic) {
         return { scheduled: false, reason: 'inflight_coalesced' };
       }
@@ -781,19 +869,24 @@ export class SessionPrincipleSelectionCoordinator {
     const startedAt = this.now();
     const outerDeadlineAt = startedAt + this.backgroundWaveTimeoutMs;
 
-    const promise = scoreCandidatesInBatches({
-      candidates: scoringCandidates,
-      currentInstruction: input.currentInstruction,
-      priorMessages: input.priorMessages,
-      principleContext: input.principleContext,
-      model: input.model,
-      fetchImpl: input.fetchImpl,
-      now: this.now,
-      signal: controller.signal,
-      outerDeadlineAt,
-      requestTimeoutMs: input.requestTimeoutMs,
-      maxConcurrency: this.maxConcurrency,
-    })
+    // Register the wave BEFORE anything can run, and start it in a microtask.
+    // scoreCandidatesInBatches works synchronously up to its first await (batch building, the
+    // first fetch): called inline, a request would leave — and a synchronously re-entrant
+    // abortAll() would find nothing to cancel — before this.inflight knows about the wave.
+    const promise = Promise.resolve()
+      .then(() => (controller.signal.aborted ? NOT_STARTED_OUTCOME : scoreCandidatesInBatches({
+        candidates: scoringCandidates,
+        currentInstruction: scoringInstruction,
+        priorMessages: input.priorMessages,
+        principleContext: input.principleContext,
+        model: input.model,
+        fetchImpl: input.fetchImpl,
+        now: this.now,
+        signal: controller.signal,
+        outerDeadlineAt,
+        requestTimeoutMs: input.requestTimeoutMs,
+        maxConcurrency: this.maxConcurrency,
+      })))
       .then((outcome) => {
         const finishedAt = this.now();
         const active = this.inflight.get(key);
@@ -801,14 +894,16 @@ export class SessionPrincipleSelectionCoordinator {
           this.inflight.delete(key);
         }
         if (controller.signal.aborted) {
-          // Distinguish a clean-shutdown abort from a replacement by a newer refresh: a
-          // shutdown cancels the wave without any corpus or topic drift behind it.
+          // Three ways a wave is thrown away, told apart by its reason: a clean shutdown, the
+          // user returning to the already-cached topic, a newer refresh on another corpus/topic.
           const byShutdown = this.shutdownAborts.has(controller);
           this.emitDiagnostic({
             sessionKey: key,
-            refreshReason: decision.reason,
+            refreshReason: reason,
             outcomeStatus: byShutdown ? 'discarded_shutdown' : 'discarded_corpus_drift',
-            outcomeReason: byShutdown ? 'aborted_by_shutdown' : 'aborted_by_newer_refresh',
+            outcomeReason: byShutdown
+              ? 'aborted_by_shutdown'
+              : this.cacheHitAborts.has(controller) ? 'aborted_by_cached_topic' : 'aborted_by_newer_refresh',
             batchesTotal: outcome.batchesTotal,
             batchesSucceeded: outcome.batchesSucceeded,
             batchesFailed: outcome.batchesFailed,
@@ -837,7 +932,7 @@ export class SessionPrincipleSelectionCoordinator {
         }
         this.emitDiagnostic({
           sessionKey: key,
-          refreshReason: decision.reason,
+          refreshReason: reason,
           outcomeStatus: outcome.status,
           outcomeReason: outcome.reason,
           batchesTotal: outcome.batchesTotal,
@@ -857,7 +952,7 @@ export class SessionPrincipleSelectionCoordinator {
         if (!controller.signal.aborted) this.recordFailure(key, corpusFingerprint, this.now());
         this.emitDiagnostic({
           sessionKey: key,
-          refreshReason: decision.reason,
+          refreshReason: reason,
           outcomeStatus: 'degraded',
           outcomeReason: 'unexpected_background_error',
           batchesTotal: 0,
@@ -870,7 +965,7 @@ export class SessionPrincipleSelectionCoordinator {
       });
 
     this.inflight.set(key, { corpusFingerprint, anchorTokens, controller, promise });
-    return { scheduled: true, reason: decision.reason };
+    return { scheduled: true, reason };
   }
 
   /** Wait for an in-flight refresh on a session (primarily for deterministic tests). */
@@ -910,10 +1005,57 @@ export class SessionPrincipleSelectionCoordinator {
    */
   private emitDiagnostic(diagnostic: SessionSelectionDiagnostic): void {
     try {
-      this.onDiagnostic?.(diagnostic);
+      const returned: unknown = this.onDiagnostic?.(diagnostic);
+      // An `async` subscriber is assignable to the `=> void` option type, but its rejection is
+      // not caught by this try/catch and would surface as an unhandledRejection. Contain it
+      // without waiting for the subscriber: flush() tracks the wave, not its observers.
+      if (returned !== undefined) void Promise.resolve(returned).catch(() => undefined);
     } catch {
       // Contained by design; the wave's own outcome stays authoritative.
     }
+  }
+
+  /** Same rule on both sides of an in-flight check: tokenless prompts are never "a different topic". */
+  private isSameTopic(running: ReadonlySet<string>, requested: ReadonlySet<string>): boolean {
+    return requested.size === 0
+      || (running.size > 0 && tokenJaccard(running, requested) >= this.topicShiftOverlapThreshold);
+  }
+
+  /**
+   * Cancels the session's running wave when it serves another topic than the one being served
+   * from cache; a wave on the same topic (or an incomparable one) is left alone.
+   */
+  private cancelDivergedInflight(key: string, anchorTokens: ReadonlySet<string>): boolean {
+    const currentInflight = this.inflight.get(key);
+    if (!currentInflight || this.isSameTopic(currentInflight.anchorTokens, anchorTokens)) return false;
+    this.cacheHitAborts.add(currentInflight.controller);
+    currentInflight.controller.abort();
+    this.inflight.delete(key);
+    return true;
+  }
+
+  /**
+   * The instruction a wave scores against. A substantive prompt is the anchor and is remembered
+   * for the session; a short continuation ("继续") reuses the remembered anchor of the same
+   * corpus, because on its own it carries no task to score against.
+   */
+  private resolveScoringInstruction(key: string, currentInstruction: string): string {
+    if (isShortContinuation(currentInstruction, this.minTopicShiftPromptChars)) {
+      return this.anchors.get(key) ?? currentInstruction;
+    }
+    const instruction = boundText(currentInstruction, ADAPTIVE_SELECTION_LIMITS.maxInputChars);
+    // Re-insert so the bound below evicts the least recently anchored session first.
+    this.anchors.delete(key);
+    this.anchors.set(key, instruction);
+    while (this.anchors.size > this.maxSessions) {
+      const oldestKey = this.anchors.keys().next().value;
+      if (typeof oldestKey === 'string') {
+        this.anchors.delete(oldestKey);
+      } else {
+        break;
+      }
+    }
+    return instruction;
   }
 
   private recordFailure(key: string, corpusFingerprint: string, at: number): void {
