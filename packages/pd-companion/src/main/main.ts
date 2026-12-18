@@ -9,6 +9,8 @@
  * with the SYSTEM Node (better-sqlite3 ABI constraint) and supervises it.
  */
 
+import { createFeedbackDraftWindow } from './feedback-draft-window.js';
+import type { LocalDraftScopeReader } from '../lib/local-feedback-draft.js';
 import { app, BrowserWindow, Menu, Notification, Tray, nativeImage } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
 import * as path from 'node:path';
@@ -239,6 +241,8 @@ function killSpawnedTree(child: ChildProcess | undefined): void {
 }
 
 function stopServer(): void {
+  feedbackScope = null;
+  feedbackDraftWindow.hideIfBindingChanged();
   // Cancelling a pending retry is part of stopping: an Owner-initiated restart
   // must not be joined later by the timer of the chain it replaced. An Owner
   // stop likewise cancels an in-flight version-change hand-over — the next
@@ -524,7 +528,7 @@ function spawnCli(): void {
     if (parsed === undefined) return;
     resultSeen = true;
     clearTimeout(timeout);
-    handleLaunchResult(parsed);
+    if (cliChild === child && child.exitCode === null) handleLaunchResult(parsed);
   });
 
   child.stderr?.on('data', (chunk: Buffer) => {
@@ -565,7 +569,17 @@ function spawnCli(): void {
   });
 }
 
+let feedbackScope: ReturnType<LocalDraftScopeReader> = null;
+const feedbackDraftWindow = createFeedbackDraftWindow(() => {
+  const current = supervisor.getState();
+  const release = readActiveRecord();
+  return current.kind === 'running' && current.mode === 'managed' && cliChild?.exitCode === null
+    && release.ok && serverStartedRelease !== undefined && release.identity.releaseId === serverStartedRelease.releaseId
+    && release.identity.generation === serverStartedRelease.generation ? feedbackScope : null;
+});
+
 function handleLaunchResult(parsed: ConsoleOpenResult): void {
+  feedbackScope = null;
   if (parsed.status === 'started') {
     serverStartedVersion = readInstalledVersion();
     const record = readActiveRecord();
@@ -589,6 +603,9 @@ function handleLaunchResult(parsed: ConsoleOpenResult): void {
     }
     pendingTargetRelease = undefined;
     supervisor.onLaunchStarted({ url: parsed.url, port: parsed.port, serverPid: parsed.serverPid, startedVersion: serverStartedVersion });
+    if (parsed.companionDraftStateDbPath && path.isAbsolute(parsed.companionDraftStateDbPath) && path.isAbsolute(parsed.workspaceDir)) {
+      feedbackScope = { workspaceDir: parsed.workspaceDir, stateDbPath: parsed.companionDraftStateDbPath };
+    }
     const after = supervisor.getState();
     log('console_started', {
       port: parsed.port,
@@ -636,6 +653,7 @@ function handleLaunchResult(parsed: ConsoleOpenResult): void {
 }
 
 function reflectSupervisorState(): void {
+  feedbackDraftWindow.hideIfBindingChanged();
   const s = supervisor.getState();
   if (s.kind === 'degraded') {
     showDegradedPage(s.reason, s.detail, s.nextAction);
@@ -878,6 +896,7 @@ function rebuildTrayMenu(): void {
   const autoStart = app.getLoginItemSettings().openAtLogin;
   const template: MenuItemConstructorOptions[] = [
     { label: '打开控制台', click: () => showWindow() },
+    { label: '记一条反馈', click: () => { void feedbackDraftWindow.open(); } },
     { label: '重启控制台服务', enabled: supervisor.canRestart(), click: () => restartFromTray() },
     { type: 'separator' },
     {
