@@ -277,8 +277,8 @@ const BRIEF_PRINCIPLE = 'abc12345-abcd-4abc-9abc-123456789abc';
 const BRIEF_STATEMENT = '变更前先给出影响范围。';
 const BRIEF_REVISED = '修改后的做法。';
 const briefArtifact = (statement: string): string => JSON.stringify({ principleId:BRIEF_PRINCIPLE,principleDraft:{statement},intentContract:{targetBehavior:statement} });
-const briefTasks = (workspace: string): Promise<{ task_id: string; status: string }[]> =>
-  withState(workspace, async sm => sm.connection.getDb().prepare("SELECT task_id,status FROM tasks WHERE task_kind='owner_brief' ORDER BY created_at,task_id").all() as { task_id: string; status: string }[]);
+const briefTasks = (workspace: string): Promise<{ task_id: string; status: string; last_error: string | null }[]> =>
+  withState(workspace, async sm => sm.connection.getDb().prepare("SELECT task_id,status,last_error FROM tasks WHERE task_kind='owner_brief' ORDER BY created_at,task_id").all() as { task_id: string; status: string; last_error: string | null }[]);
 
 /** One pending prompt approval whose artifact is a scribe output; both flags the brief stage needs are on. */
 async function seedBriefSubject(): Promise<string> {
@@ -333,11 +333,17 @@ it('a queued brief whose subject changed before it runs fails without a model ca
   await withState(workspace,async sm => {
     sm.connection.getDb().prepare("UPDATE pi_artifacts SET content_json=? WHERE artifact_id='art'").run(briefArtifact(BRIEF_REVISED));
   });
+  const warnings: string[] = [];
+  logger.warn = (message: string) => { warnings.push(message); };
   const invoke = vi.spyOn(OwnerBriefRunner.prototype, 'invokeRuntime');
-  expect(await cycle(workspace)).toMatchObject({ran:true,taskKind:'owner_brief'});
-  // The superseded task never reaches the pipeline; the Owner only ever sees excerpts of the current material.
+  expect(await cycle(workspace)).toMatchObject({ran:true,taskKind:'owner_brief',runStatus:'failed'});
+  // The superseded task never reaches the pipeline and says why it was refused
+  // (not the misleading "approval subject was not found").
   expect(invoke).not.toHaveBeenCalled();
-  expect((await briefTasks(workspace)).map(task => task.status)).toEqual(['failed','pending']);
+  const tasks = await briefTasks(workspace);
+  expect(tasks.map(task => task.status)).toEqual(['failed','pending']);
+  expect(warnings.join('\n')).toContain('owner_brief_subject_changed');
+  expect(warnings.join('\n')).not.toContain('was not found');
   // The current revision already has its own queued task, so the Owner sees excerpts
   // of the current material with "being prepared", never anything from the old revision.
   expect(await readOwnerBrief(workspace,'apr')).toMatchObject({status:'pending',statement:BRIEF_REVISED});
