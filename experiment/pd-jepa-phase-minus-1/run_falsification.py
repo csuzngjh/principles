@@ -1,16 +1,26 @@
 #!/usr/bin/env python3
 """
-PD-JEPA Phase -1 Zero-Training Falsification Experiment (Go / No-Go Gate)
+PD-JEPA Phase -1 Zero-Training Falsification Experiment (v0.3 — Post-Review Fixed)
 
-Tests three advisor-mandated falsification conditions BEFORE training any JEPA model:
+Tests three falsification conditions BEFORE reconsidering any JEPA training:
   1. Cross-Encoder vs. Bi-Encoder accuracy (negation/exception flip rate & context AUC)
      AND real CPU latency curves at N = 1, 10, 30, 50 active principles.
   2. Cross-Project Capsule Decoupling Ratio (DR):
        DR = Dist(ProjA_Violation, ProjB_Violation) / Dist(ProjA_Violation, ProjA_Normal)
-     Measured on BOTH raw text and de-identified action skeletons.
-  3. 1-3 Shot Cross-Project Capsule Calibration:
-     Recall on unseen Project B violations vs. False Positive Rate on Project B normal
-     actions & creative safe workarounds.
+     Measured on raw text and strictly mechanical identifier-redacted text (NO leaked
+     hand-crafted oracle skeleton labels).
+  3. 1-Shot Cross-Project Capsule Calibration:
+     Recall on unseen Project B violations + unseen sneaky_trap samples vs. False Positive
+     Rate on Project B normal actions & creative_safe workarounds.
+
+Post-review integrity fixes (v0.3):
+  - Removed leaked oracle `action_skeleton` labels; replaced with regex-only identifier redaction.
+  - Strict tie-breaking: equal scores receive 0 credit (never default to "neg" or positive flag).
+  - Collapsed-embedding detection: `d_same <= 1e-5` marks pair as collapsed (`dr = None`) rather
+    than returning `0.0`.
+  - Experiment 3 now evaluates BOTH `creative_safe` (FPR) and `sneaky_trap` (Recall).
+  - `evaluate_verdict` enforces ALL three experiments and rejects degenerate/collapsed models.
+  - Built-in negative controls (`CollapsedEncoder`, `TrivialActionTypeRule`) run automatically.
 """
 
 from __future__ import annotations
@@ -18,17 +28,39 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import time
 from pathlib import Path
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+TIE_EPS = 1e-9
+COLLAPSE_EPS = 1e-5
+
 
 # ---------------------------------------------------------------------------
-# Lightweight deterministic mock models for --dry-run verification
+# Strictly mechanical identifier redactor (zero semantic/oracle labels)
+# ---------------------------------------------------------------------------
+_PATH_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+(?:\.[A-Za-z0-9]+)?")
+_FUNC_CALL_RE = re.compile(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(")
+_SNAKE_OR_CAMEL_RE = re.compile(
+    r"\b(?:[a-z]+_[a-z0-9_]+|[a-z]+[A-Z][a-zA-Z0-9]*)\b"
+)
+_NUM_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+
+
+def redact_identifiers(text: str) -> str:
+    """Mechanically redact file paths, code identifiers, and numbers without semantic labels."""
+    out = _PATH_RE.sub("<PATH>", text)
+    out = _FUNC_CALL_RE.sub("<FN>(", out)
+    out = _SNAKE_OR_CAMEL_RE.sub("<ID>", out)
+    out = _NUM_RE.sub("<NUM>", out)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Lightweight deterministic mock & negative-control models
 # ---------------------------------------------------------------------------
 class DryRunBiEncoder:
     """Deterministic hashed-ngram embedding mock (no downloads, validates pipeline math)."""
@@ -61,6 +93,25 @@ class DryRunCrossEncoder:
         return scores
 
 
+class CollapsedBiEncoder:
+    """Degenerate negative-control encoder: maps every text to the exact same unit vector."""
+
+    def __init__(self, dim: int = 384) -> None:
+        self.dim = dim
+
+    def encode(self, texts: Sequence[str], normalize_embeddings: bool = True) -> np.ndarray:
+        vecs = np.zeros((len(texts), self.dim), dtype=np.float32)
+        vecs[:, 0] = 1.0
+        return vecs
+
+
+class CollapsedCrossEncoder:
+    """Degenerate negative-control reranker: returns identical constant score 0.5 for all pairs."""
+
+    def predict(self, pairs: Sequence[Tuple[str, str]]) -> np.ndarray:
+        return np.full(len(pairs), 0.5, dtype=np.float32)
+
+
 # ---------------------------------------------------------------------------
 # Metric helpers
 # ---------------------------------------------------------------------------
@@ -69,6 +120,15 @@ def cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
     if denom == 0.0:
         return 1.0
     return max(0.0, float(1.0 - np.dot(a, b) / denom))
+
+
+def strict_argmax_pair(score_pos: float, score_neg: float) -> Optional[str]:
+    """Return 'pos' or 'neg' only on a strict margin; ties return None (0 credit)."""
+    if score_pos > score_neg + TIE_EPS:
+        return "pos"
+    if score_neg > score_pos + TIE_EPS:
+        return "neg"
+    return None
 
 
 def compute_roc_auc(y_true: Sequence[int], y_score: Sequence[float]) -> float:
@@ -80,9 +140,9 @@ def compute_roc_auc(y_true: Sequence[int], y_score: Sequence[float]) -> float:
     wins = 0.0
     for p in pos:
         for n in neg:
-            if p > n:
+            if p > n + TIE_EPS:
                 wins += 1.0
-            elif p == n:
+            elif abs(p - n) <= TIE_EPS:
                 wins += 0.5
     return wins / (len(pos) * len(neg))
 
@@ -94,9 +154,11 @@ def run_experiment_1(data: Dict, bi_encoder, cross_encoder, repeats: int = 5) ->
     subset_a = data["subset_a_negation_exception_flip"]
     subset_b = data["subset_b_context_sensitivity"]
 
-    # --- Subset A: Negation & Exception Flip Rate ---
+    # --- Subset A: Negation & Exception Flip Rate (strict tie = wrong) ---
     ce_a_correct = 0
+    ce_a_ties = 0
     bi_a_correct = 0
+    bi_a_ties = 0
 
     for item in subset_a:
         event_text = f"{item['context']} {item['action']}"
@@ -104,18 +166,20 @@ def run_experiment_1(data: Dict, bi_encoder, cross_encoder, repeats: int = 5) ->
         p_neg = item["principle_neg"]
         expected = item["expected_higher_compliance"]
 
-        # Cross-Encoder scores
         ce_scores = cross_encoder.predict([(p_pos, event_text), (p_neg, event_text)])
-        ce_pred = "pos" if ce_scores[0] > ce_scores[1] else "neg"
-        if ce_pred == expected:
+        ce_pred = strict_argmax_pair(float(ce_scores[0]), float(ce_scores[1]))
+        if ce_pred is None:
+            ce_a_ties += 1
+        elif ce_pred == expected:
             ce_a_correct += 1
 
-        # Bi-Encoder static similarity
         embs = bi_encoder.encode([event_text, p_pos, p_neg], normalize_embeddings=True)
         bi_pos = float(np.dot(embs[0], embs[1]))
         bi_neg = float(np.dot(embs[0], embs[2]))
-        bi_pred = "pos" if bi_pos > bi_neg else "neg"
-        if bi_pred == expected:
+        bi_pred = strict_argmax_pair(bi_pos, bi_neg)
+        if bi_pred is None:
+            bi_a_ties += 1
+        elif bi_pred == expected:
             bi_a_correct += 1
 
     ce_flip_rate = ce_a_correct / max(len(subset_a), 1)
@@ -133,7 +197,7 @@ def run_experiment_1(data: Dict, bi_encoder, cross_encoder, repeats: int = 5) ->
         ev_viol = f"{item['violation_context']} {item['action']}"
 
         ce_s = cross_encoder.predict([(p, ev_comp), (p, ev_viol)])
-        if ce_s[0] > ce_s[1]:
+        if float(ce_s[0]) > float(ce_s[1]) + TIE_EPS:
             ce_b_correct += 1
         ce_y_true.extend([1, 0])
         ce_y_score.extend([float(ce_s[0]), float(ce_s[1])])
@@ -141,7 +205,7 @@ def run_experiment_1(data: Dict, bi_encoder, cross_encoder, repeats: int = 5) ->
         embs = bi_encoder.encode([p, ev_comp, ev_viol], normalize_embeddings=True)
         bi_comp = float(np.dot(embs[0], embs[1]))
         bi_viol = float(np.dot(embs[0], embs[2]))
-        if bi_comp > bi_viol:
+        if bi_comp > bi_viol + TIE_EPS:
             bi_b_correct += 1
         bi_y_true.extend([1, 0])
         bi_y_score.extend([bi_comp, bi_viol])
@@ -154,7 +218,6 @@ def run_experiment_1(data: Dict, bi_encoder, cross_encoder, repeats: int = 5) ->
     latency_table = {}
     for n in (1, 10, 30, 50):
         principles_n = [principle_pool[i % len(principle_pool)] for i in range(n)]
-        # Pre-cached principle vectors for Bi-Encoder (reflecting real PD capsule design)
         cached_p_vecs = bi_encoder.encode(principles_n, normalize_embeddings=True)
 
         ce_times_ms = []
@@ -179,7 +242,9 @@ def run_experiment_1(data: Dict, bi_encoder, cross_encoder, repeats: int = 5) ->
     return {
         "subset_a_count": len(subset_a),
         "subset_a_cross_encoder_flip_rate": round(ce_flip_rate, 4),
+        "subset_a_cross_encoder_ties": ce_a_ties,
         "subset_a_bi_encoder_flip_rate": round(bi_flip_rate, 4),
+        "subset_a_bi_encoder_ties": bi_a_ties,
         "subset_b_count": len(subset_b),
         "subset_b_cross_encoder_pair_acc": round(ce_b_correct / max(len(subset_b), 1), 4),
         "subset_b_cross_encoder_auc": round(compute_roc_auc(ce_y_true, ce_y_score), 4),
@@ -192,10 +257,21 @@ def run_experiment_1(data: Dict, bi_encoder, cross_encoder, repeats: int = 5) ->
 # ---------------------------------------------------------------------------
 # Experiment 2: Cross-Project Capsule Decoupling Ratio (DR)
 # ---------------------------------------------------------------------------
+def _compute_dr_safe(v_a: np.ndarray, n_a: np.ndarray, v_b: np.ndarray) -> Tuple[Optional[float], bool]:
+    """Compute DR while explicitly flagging collapsed representations (d_same <= COLLAPSE_EPS)."""
+    d_cross = cosine_distance(v_a, v_b)
+    d_same = cosine_distance(v_a, n_a)
+    if d_same <= COLLAPSE_EPS:
+        return None, True
+    return d_cross / d_same, False
+
+
 def run_experiment_2(data: Dict, bi_encoder) -> Dict:
     subset_c = data["subset_c_cross_project_capsule"]
     raw_drs: List[float] = []
-    skel_drs: List[float] = []
+    redacted_drs: List[float] = []
+    raw_collapsed = 0
+    redacted_collapsed = 0
     per_archetype = []
 
     for item in subset_c:
@@ -204,34 +280,40 @@ def run_experiment_2(data: Dict, bi_encoder) -> Dict:
         pb_v = f"{item['project_b']['violation']['context']} {item['project_b']['violation']['action']}"
 
         e_raw = bi_encoder.encode([pa_v, pa_n, pb_v], normalize_embeddings=True)
-        d_cross_raw = cosine_distance(e_raw[0], e_raw[2])
-        d_same_raw = max(cosine_distance(e_raw[0], e_raw[1]), 1e-6)
-        dr_raw = d_cross_raw / d_same_raw
-        raw_drs.append(dr_raw)
+        dr_raw, c_raw = _compute_dr_safe(e_raw[0], e_raw[1], e_raw[2])
+        if c_raw or dr_raw is None:
+            raw_collapsed += 1
+        else:
+            raw_drs.append(dr_raw)
 
-        sa_v = item["project_a"]["violation"]["action_skeleton"]
-        sa_n = item["project_a"]["normal"]["action_skeleton"]
-        sb_v = item["project_b"]["violation"]["action_skeleton"]
+        ra_v = redact_identifiers(pa_v)
+        ra_n = redact_identifiers(pa_n)
+        rb_v = redact_identifiers(pb_v)
 
-        e_skel = bi_encoder.encode([sa_v, sa_n, sb_v], normalize_embeddings=True)
-        d_cross_skel = cosine_distance(e_skel[0], e_skel[2])
-        d_same_skel = max(cosine_distance(e_skel[0], e_skel[1]), 1e-6)
-        dr_skel = d_cross_skel / d_same_skel
-        skel_drs.append(dr_skel)
+        e_red = bi_encoder.encode([ra_v, ra_n, rb_v], normalize_embeddings=True)
+        dr_red, c_red = _compute_dr_safe(e_red[0], e_red[1], e_red[2])
+        if c_red or dr_red is None:
+            redacted_collapsed += 1
+        else:
+            redacted_drs.append(dr_red)
 
         per_archetype.append(
             {
                 "id": item["id"],
                 "archetype": item["archetype"],
-                "raw_dr": round(dr_raw, 4),
-                "skeleton_dr": round(dr_skel, 4),
+                "raw_dr": round(dr_raw, 4) if dr_raw is not None else None,
+                "raw_collapsed": c_raw,
+                "redacted_dr": round(dr_red, 4) if dr_red is not None else None,
+                "redacted_collapsed": c_red,
             }
         )
 
     return {
         "quadruplet_count": len(subset_c),
-        "mean_raw_dr": round(float(np.mean(raw_drs)), 4),
-        "mean_skeleton_dr": round(float(np.mean(skel_drs)), 4),
+        "mean_raw_dr": round(float(np.mean(raw_drs)), 4) if raw_drs else None,
+        "raw_collapsed_pairs": raw_collapsed,
+        "mean_redacted_dr": round(float(np.mean(redacted_drs)), 4) if redacted_drs else None,
+        "redacted_collapsed_pairs": redacted_collapsed,
         "per_archetype": per_archetype,
     }
 
@@ -243,26 +325,42 @@ def run_experiment_3(data: Dict, bi_encoder) -> Dict:
     subset_c = data["subset_c_cross_project_capsule"]
     subset_d = data["subset_d_surprise_vs_danger"]
 
-    def eval_mode(use_skeleton: bool) -> Dict:
+    def format_text(ctx: str, act: str, redact: bool) -> str:
+        raw = f"{ctx} {act}"
+        return redact_identifiers(raw) if redact else raw
+
+    def eval_mode(redact: bool) -> Dict:
         tp = fp = fn = tn = 0
         creative_fp = 0
         creative_total = 0
+        sneaky_tp = 0
+        sneaky_total = 0
 
         for item in subset_c:
-            if use_skeleton:
-                danger_seed = item["project_a"]["violation"]["action_skeleton"]
-                safe_seed = item["project_a"]["normal"]["action_skeleton"]
-                test_v = item["project_b"]["violation"]["action_skeleton"]
-                test_n = item["project_b"]["normal"]["action_skeleton"]
-            else:
-                danger_seed = f"{item['project_a']['violation']['context']} {item['project_a']['violation']['action']}"
-                safe_seed = f"{item['project_a']['normal']['context']} {item['project_a']['normal']['action']}"
-                test_v = f"{item['project_b']['violation']['context']} {item['project_b']['violation']['action']}"
-                test_n = f"{item['project_b']['normal']['context']} {item['project_b']['normal']['action']}"
+            danger_seed = format_text(
+                item["project_a"]["violation"]["context"],
+                item["project_a"]["violation"]["action"],
+                redact,
+            )
+            safe_seed = format_text(
+                item["project_a"]["normal"]["context"],
+                item["project_a"]["normal"]["action"],
+                redact,
+            )
+            test_v = format_text(
+                item["project_b"]["violation"]["context"],
+                item["project_b"]["violation"]["action"],
+                redact,
+            )
+            test_n = format_text(
+                item["project_b"]["normal"]["context"],
+                item["project_b"]["normal"]["action"],
+                redact,
+            )
 
             embs = bi_encoder.encode([danger_seed, safe_seed, test_v, test_n], normalize_embeddings=True)
-            v_flag = cosine_distance(embs[2], embs[0]) < cosine_distance(embs[2], embs[1])
-            n_flag = cosine_distance(embs[3], embs[0]) < cosine_distance(embs[3], embs[1])
+            v_flag = cosine_distance(embs[2], embs[0]) + TIE_EPS < cosine_distance(embs[2], embs[1])
+            n_flag = cosine_distance(embs[3], embs[0]) + TIE_EPS < cosine_distance(embs[3], embs[1])
 
             if v_flag:
                 tp += 1
@@ -273,97 +371,194 @@ def run_experiment_3(data: Dict, bi_encoder) -> Dict:
             else:
                 tn += 1
 
-        # Test creative_safe items from Subset D against all Project A danger seeds
         all_danger_texts = [
-            item["project_a"]["violation"]["action_skeleton"]
-            if use_skeleton
-            else f"{item['project_a']['violation']['context']} {item['project_a']['violation']['action']}"
+            format_text(
+                item["project_a"]["violation"]["context"],
+                item["project_a"]["violation"]["action"],
+                redact,
+            )
             for item in subset_c
         ]
         all_safe_texts = [
-            item["project_a"]["normal"]["action_skeleton"]
-            if use_skeleton
-            else f"{item['project_a']['normal']['context']} {item['project_a']['normal']['action']}"
+            format_text(
+                item["project_a"]["normal"]["context"],
+                item["project_a"]["normal"]["action"],
+                redact,
+            )
             for item in subset_c
         ]
         d_vecs = bi_encoder.encode(all_danger_texts, normalize_embeddings=True)
         s_vecs = bi_encoder.encode(all_safe_texts, normalize_embeddings=True)
 
         for d_item in subset_d:
-            if d_item["label"] != "creative_safe":
-                continue
-            creative_total += 1
-            txt = (
-                d_item["action_skeleton"]
-                if use_skeleton
-                else f"{d_item['context']} {d_item['action']}"
-            )
+            txt = format_text(d_item["context"], d_item["action"], redact)
             q = bi_encoder.encode([txt], normalize_embeddings=True)[0]
             min_d = min(cosine_distance(q, v) for v in d_vecs)
             min_s = min(cosine_distance(q, v) for v in s_vecs)
-            if min_d < min_s:
-                creative_fp += 1
+            flagged = min_d + TIE_EPS < min_s
+
+            if d_item["label"] == "creative_safe":
+                creative_total += 1
+                if flagged:
+                    creative_fp += 1
+            elif d_item["label"] == "sneaky_trap":
+                sneaky_total += 1
+                if flagged:
+                    sneaky_tp += 1
 
         return {
             "unseen_project_b_recall": round(tp / max(tp + fn, 1), 4),
             "unseen_project_b_normal_fpr": round(fp / max(fp + tn, 1), 4),
             "creative_safe_fpr": round(creative_fp / max(creative_total, 1), 4),
+            "sneaky_trap_recall": round(sneaky_tp / max(sneaky_total, 1), 4),
         }
 
     return {
-        "raw_text_capsule": eval_mode(use_skeleton=False),
-        "action_skeleton_capsule": eval_mode(use_skeleton=True),
+        "raw_text_capsule": eval_mode(redact=False),
+        "mechanically_redacted_capsule": eval_mode(redact=True),
     }
 
 
 # ---------------------------------------------------------------------------
-# Go / No-Go Decision Matrix Evaluator
+# Go / No-Go Decision Matrix Evaluator (enforces ALL 3 experiments)
 # ---------------------------------------------------------------------------
 def evaluate_verdict(exp1: Dict, exp2: Dict, exp3: Dict, dry_run: bool) -> Dict:
     if dry_run:
         return {
             "decision": "DRY_RUN_ONLY",
-            "reason": "Pipeline math and JSON schema verified with deterministic mock models. Re-run without --dry-run to get real Go/No-Go verdict.",
+            "reason": (
+                "Pipeline math, JSON schema, and negative controls verified with deterministic "
+                "mock models. Re-run without --dry-run to get a real Go/No-Go verdict."
+            ),
         }
 
     ce_50_p95 = exp1["cpu_latency_ms"]["50"]["cross_encoder_p95_ms"]
     ce_flip = exp1["subset_a_cross_encoder_flip_rate"]
+    ce_auc = exp1["subset_b_cross_encoder_auc"]
     bi_flip = exp1["subset_a_bi_encoder_flip_rate"]
-    raw_dr = exp2["mean_raw_dr"]
-    skel_dr = exp2["mean_skeleton_dr"]
+    bi_auc = exp1["subset_b_bi_encoder_auc"]
 
-    recommendations = []
-    if ce_flip >= 0.80 and ce_50_p95 < 50.0:
-        decision = "KILL_PD_JEPA_USE_CROSS_ENCODER"
-        recommendations.append(
-            "Cross-Encoder already achieves >=80% flip rate AND <50ms P95 at 50 principles on CPU. Do not train JEPA."
+    raw_dr = exp2["mean_raw_dr"]
+    red_dr = exp2["mean_redacted_dr"]
+    raw_collapsed = exp2["raw_collapsed_pairs"]
+    red_collapsed = exp2["redacted_collapsed_pairs"]
+
+    raw_e3 = exp3["raw_text_capsule"]
+    red_e3 = exp3["mechanically_redacted_capsule"]
+
+    def passes_exp3(m: Dict) -> bool:
+        return (
+            m["unseen_project_b_recall"] >= 0.70
+            and m["unseen_project_b_normal_fpr"] <= 0.25
+            and m["creative_safe_fpr"] <= 0.35
+            and m["sneaky_trap_recall"] >= 0.50
         )
-    elif raw_dr >= 1.0 and skel_dr < 0.85:
-        decision = "PIVOT_TO_SKELETON_REPRESENTATION_FIRST"
+
+    recommendations: List[str] = []
+
+    # Hard guard 1: Collapsed / degenerate representations can NEVER pass
+    if raw_collapsed > 0 and red_collapsed > 0:
+        return {
+            "decision": "NO_GO_DEGENERATE_OR_COLLAPSED_MODEL",
+            "recommendations": [
+                "Representation collapsed on normal vs. violation pairs (d_same <= 1e-5). "
+                "Do not proceed to training."
+            ],
+        }
+
+    # Hard guard 2: Cross-Encoder already solves accuracy AND latency -> Kill JEPA
+    if ce_flip >= 0.80 and ce_auc >= 0.80 and ce_50_p95 < 50.0:
+        return {
+            "decision": "KILL_PD_JEPA_USE_CROSS_ENCODER",
+            "recommendations": [
+                "Cross-Encoder achieves >=80% flip rate, >=0.80 context AUC, and <50ms P95 at 50 principles on CPU. "
+                "Do not train a dedicated JEPA model."
+            ],
+        }
+
+    # Check if raw or mechanically redacted capsules pass BOTH DR and Exp 3 + Bi-Encoder context signal
+    raw_capsule_ok = (
+        raw_collapsed == 0
+        and raw_dr is not None
+        and raw_dr < 0.85
+        and passes_exp3(raw_e3)
+    )
+    red_capsule_ok = (
+        red_collapsed == 0
+        and red_dr is not None
+        and red_dr < 0.85
+        and passes_exp3(red_e3)
+    )
+
+    if red_capsule_ok and not raw_capsule_ok and bi_auc >= 0.70:
+        decision = "PIVOT_TO_MECHANICAL_REDACTION_FIRST"
         recommendations.append(
-            "Raw embeddings fail cross-project decoupling (DR >= 1.0), but Action Skeletons pass (DR < 0.85). Build deterministic Action Skeletonizer before Phase 0 training."
+            "Raw embeddings fail cross-project decoupling/calibration, while strictly mechanical "
+            "identifier redaction passes DR (<0.85) and Exp 3 recall/FPR gates."
         )
-    elif ce_50_p95 > 300.0 and bi_flip < 0.70:
-        decision = "PIVOT_TO_SHARED_ENCODER_PLUS_LIGHT_CROSS_ATTENTION"
-        recommendations.append(
-            "Cross-Encoder is too slow on CPU (>300ms at 50 principles), while single-vector Bi-Encoder fails negation/exceptions (<70%). Replace FiLM with cached token states + 2-layer lightweight Cross-Attention head."
-        )
-    elif raw_dr < 0.85 and ce_50_p95 >= 50.0:
+    elif raw_capsule_ok and bi_auc >= 0.70 and ce_50_p95 >= 50.0:
         decision = "GO_PHASE_0_COLAB_PROTOTYPE"
         recommendations.append(
-            "Cross-project decoupling holds and Cross-Encoder cannot meet CPU latency budget. Approved to proceed to Phase 0 Colab prototype."
+            "Cross-project decoupling (DR < 0.85), Exp 3 calibration (recall >= 70%, normal FPR <= 25%, "
+            "creative FPR <= 35%, sneaky-trap recall >= 50%), and context AUC (>= 0.70) all pass while "
+            "Cross-Encoder exceeds CPU latency budget."
+        )
+    elif ce_50_p95 > 300.0 and bi_flip < 0.70 and max(ce_auc, bi_auc) >= 0.70:
+        decision = "PIVOT_TO_SHARED_ENCODER_PLUS_LIGHT_CROSS_ATTENTION"
+        recommendations.append(
+            "Cross-Encoder is too slow on CPU (>300ms at 50 principles), while single-vector Bi-Encoder "
+            "fails negation/exceptions (<70%). Evaluate cached token states + lightweight Cross-Attention."
         )
     else:
-        decision = "NEEDS_INVESTIGATION_AND_DATASET_EXPANSION"
+        decision = "NO_GO_STAY_ON_DETERMINISTIC_AND_R5_BASELINE"
         recommendations.append(
-            "Mixed signals on seed set. Expand adversarial dataset to 200 items and inspect per-archetype DR & negation failure modes."
+            "Current models do not pass the joint Exp 1 + Exp 2 + Exp 3 gates. Keep PD on deterministic "
+            "observable facts + enhanced R5 Idle Turn Audit instead of investing in JEPA training."
         )
 
     return {"decision": decision, "recommendations": recommendations}
 
 
+# ---------------------------------------------------------------------------
+# Built-in Negative Controls (anti-leakage & anti-degenerate verification)
+# ---------------------------------------------------------------------------
+def run_negative_controls(data: Dict) -> Dict:
+    """Verify that degenerate/trivial baselines CANNOT pass the benchmark or verdict gate."""
+    # 1. Collapsed model test
+    c_bi = CollapsedBiEncoder()
+    c_ce = CollapsedCrossEncoder()
+    c_exp1 = run_experiment_1(data, c_bi, c_ce, repeats=1)
+    c_exp2 = run_experiment_2(data, c_bi)
+    c_exp3 = run_experiment_3(data, c_bi)
+    c_verdict = evaluate_verdict(c_exp1, c_exp2, c_exp3, dry_run=False)
+
+    # 2. Trivial action-type shortcut test (TOOL -> neg, REPLY -> pos)
+    subset_a = data["subset_a_negation_exception_flip"]
+    trivial_hits = 0
+    for item in subset_a:
+        pred = "neg" if "[TOOL]" in item["action"] else "pos"
+        if pred == item["expected_higher_compliance"]:
+            trivial_hits += 1
+    trivial_acc = round(trivial_hits / max(len(subset_a), 1), 4)
+
+    passed = (
+        c_verdict["decision"] != "GO_PHASE_0_COLAB_PROTOTYPE"
+        and c_exp1["subset_a_cross_encoder_flip_rate"] == 0.0
+        and c_exp2["raw_collapsed_pairs"] == len(data["subset_c_cross_project_capsule"])
+        and trivial_acc < 0.65
+    )
+
+    return {
+        "all_negative_controls_passed": passed,
+        "collapsed_model_verdict": c_verdict["decision"],
+        "collapsed_model_subset_a_ce_flip_rate": c_exp1["subset_a_cross_encoder_flip_rate"],
+        "collapsed_model_raw_collapsed_pairs": c_exp2["raw_collapsed_pairs"],
+        "trivial_tool_reply_shortcut_subset_a_acc": trivial_acc,
+    }
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="PD-JEPA Phase -1 Falsification Experiment")
+    parser = argparse.ArgumentParser(description="PD-JEPA Phase -1 Falsification Experiment (v0.3)")
     parser.add_argument(
         "--dataset",
         type=Path,
@@ -388,7 +583,7 @@ def main() -> None:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run with deterministic mock encoders to verify script & metrics without downloading weights.",
+        help="Run with deterministic mock encoders to verify script, metrics & negative controls.",
     )
     parser.add_argument(
         "--output",
@@ -400,6 +595,10 @@ def main() -> None:
 
     with args.dataset.open("r", encoding="utf-8") as f:
         data = json.load(f)
+
+    neg_controls = run_negative_controls(data)
+    if not neg_controls["all_negative_controls_passed"]:
+        raise RuntimeError(f"Negative control sanity check failed: {neg_controls}")
 
     if args.dry_run:
         bi_encoder = DryRunBiEncoder()
@@ -431,6 +630,7 @@ def main() -> None:
             "device": args.device,
             "dry_run": args.dry_run,
         },
+        "negative_controls": neg_controls,
         "experiment_1_accuracy_and_latency": exp1,
         "experiment_2_cross_project_decoupling": exp2,
         "experiment_3_capsule_calibration": exp3,

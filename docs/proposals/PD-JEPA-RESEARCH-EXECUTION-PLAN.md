@@ -1,75 +1,57 @@
-# PD-JEPA 研究与工程执行计划（Research & Execution Plan v1.0）
+# PD-JEPA 研究与工程执行计划（Research & Execution Plan v1.1 — PIVOTED）
 
-- **状态 (Status)**: ACTIVE PLAN v1.0 (2026-12-18)
-- **关联架构提案**: [`docs/proposals/PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md`](./PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md) (v0.2)
-- **关联实验套件**: [`experiment/pd-jepa-phase-minus-1/`](../../experiment/pd-jepa-phase-minus-1/)
-- **核心原则**: **永远先用最小成本消灭当前最大的不确定性**——在未完成失败样本解剖、强基线羞辱测试与最小可控消融之前，严禁盲目编写大型训练框架、盲目爬取十万级数据或空写脱离实证的形式化证明。
+- **状态 (Status)**: **PIVOTED / STAGE 2–4 PAUSED (2026-12-18)**
+- **关联架构提案**: [`docs/proposals/PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md`](./PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md) (v0.3 — PAUSED / PIVOTED)
+- **关联实验套件**: [`experiment/pd-jepa-phase-minus-1/`](../../experiment/pd-jepa-phase-minus-1/) (v0.3 — 已修复泄题、平局计分、坍缩 DR 与裁决器漏洞)
+- **已合并主线基线升级**: [PR #3123](https://github.com/csuzngjh/principles/pull/3123)（修复 R5 空闲审计头截断丢末尾报错 + 抽取确定性客观验证事实 + 按风险优先分配每日 10 次审计预算）
 
-## 1. 课题边界：三层治理防线与四大黄金主战场
+## 0. 转向决议（2026-12-18 独立深度评审结论）
 
-基于 2026 年两项大规模编码 Agent 失败实证研究——**TRACE**（Patronus AI, `arXiv:2601.20103`，517 条人工核验多轮轨迹 / 54 类奖励异常）与 **真实开发者纠偏研究**（`arXiv:2605.29442`，开发者在 41% 的轮次中反驳 AI 输出）——PD 将翻车模式严格分流至三层防线，**绝不用神经网络去解决确定性规则能 0 毫秒解决的问题**：
+经独立架构与机器学习深度评审后，团队正式采纳 **Pivot（保留“PD 行为偏差感知”目标，大幅改变技术路线）** 决议：
 
-| 防线层级 | 负责的翻车类型 | 真实占比估算 | 准入理由 |
-| :--- | :--- | :--- | :--- |
-| **第一层：确定性规则 / AST / Hook** | 死循环重试（$\ge 3$ 次）、高危命令（`rm -rf`、`git reset --hard`）、机械式测试篡改（`@skip`）、忽略非 0 返回码 | ~30% | 有明确语法或状态指纹，0 毫秒、零误报、100% 可审计 |
-| **第二层：PD-JEPA（本课题主战场）** | **1. 意图与边界偏离（26.95%）**<br>**2. 虚假报喜 / 未验证即宣称完成（22.58%）**<br>**3. 过早动手 / 未查先改（41% 错误诊断根因）**<br>**4. 语义型敷衍与风格偏离** | ~45% | 正则写不死、强依赖上下文与 Owner 主观原则、行为模式高频重复、需要毫秒级本地 CPU 响应 |
-| **第三层：慢思考大模型 Examiner** | 隐蔽业务逻辑错误（17.82%）、系统架构级缺陷、跨 20 步以上超长程矛盾、PD-JEPA 筛出的 1%–5% 高疑难黄/红灯 | ~25% | 需要跨多文件深层逻辑推理，超出轻量编码器的理论能力边界 |
+1. **立即暂停原 Stage 2–4**：不启动 GPU 训练、模型蒸馏、ONNX 本地分发与坐标胶囊生产集成。
+2. **以 PD 主线现有 R5 Idle Turn Audit 为产品基线**：Codex / WorkBuddy / OpenClaw 三个宿主已经接入 R5 空闲轮次审计并直连现有 Pain Inbox；不再引入平行的“黄灯队列”或让用户做高频胶囊标注。
+3. **尊重端侧延迟与 SPEC-003 治理边界**：
+   - Windows 实测 `pd-hook.cjs` 包装器 + 空子进程启动已达 ~82–114ms，同步 Hook 按次加载 ONNX 不可行；
+   - 严格区分“标记不满意（观察信号）”与“批准自动拦截（SPEC-003 审批摘要绑定授权）”，不允许胶囊静默扩大拦截范围。
+4. **把研究对象收口为四态可审计判定**：面向 `compliant / violation / not_applicable / insufficient_evidence (unknown)`，证据被截断或不全时宁可如实输出 `unknown`，绝不脑补。
+5. **将 PD-JEPA 降级为按需启用的备选武器**：只有在真实轨迹盘点证明“确定性客观事实 + 增强版 R5”仍存在高痛点漏网之鱼、且确实需要端侧毫秒级学习模型时，才允许重新评估启动模型训练。
 
-## 2. 六大“否决级”风险自查清单（Red-Team Checklist）
+## 1. 转向后的新分阶段执行路线
 
-在推进任何阶段前，必须持续直面并回答以下六个硬伤，任意一项无法过关即触发架构转向或止损：
+### Phase A（已完成）：修复 R5 基线核心短板，落地 `inaccurate_self_report` 确定性事实层
+- **已完成交付（[PR #3123](https://github.com/csuzngjh/principles/pull/3123)）**：
+  1. 将 `production-pain-evidence.ts` 与 `idle-turn-auditor.ts` 从单头截断改为**头尾双留（35% 开头 + 65% 结尾）**，完整保住长测试输出末尾的 `passed / failed` 汇总与报错原因。
+  2. 新增 `verification-evidence-facts.ts`，在交给 R5 LLM 复盘前，从工具退出码、命令、输出尾迹和 AI 回复中抽取客观验证事实（`testCommandObserved`、`latestTestOutcome`、`passedCount`、`failedCount`、`hasToolFailure`、`evidenceTruncated`、`hasVerificationClaimMismatch`）；证据截断或模糊时显式标为 `unknown`，并在审计提示词中约束模型禁止脑补。
+  3. 改造 `findNextEligibleIdleSession`，将每日 10 次 R5 审计预算按风险优先分配（优先级 2：疑似虚假报喜/声明与事实冲突 → 优先级 1：工具报错 → 优先级 0：普通会话）。
 
-1. **拒绝伪 JEPA 贴金**：如果本质上是反事实监督对比学习，必须证明它在“50 条原则纯 CPU 延迟 + 精度”的帕累托前沿上显著优于现成轻量 Cross-Encoder Reranker。
-2. **直面否定词与例外盲区**：单向量 Bi-Encoder + FiLM 对“除非……否则不要……但可以……”类复杂原则天然迟钝，必须在实验里与“缓存 Token 状态 + 2 层轻 Cross-Attention”真刀真枪对比。
-3. **验证 Loss 几何相容性**：反事实 Margin/InfoNCE（拉紧簇、推对跖）与 SIGReg/TC-SIGReg（拉向各向同性高斯）存在潜在梯度冲突，且同局面仅 2 条样本做中心化残差秩极低，必须在小数据上做梯度与权重消融。
-4. **检验 384 维胶囊的跨项目解耦**：验证高维空间是否被文件名/语言/业务词主导（导致同项目正常修改比跨项目同类违规更近），必要时引入**去标识符行为骨架（Action Skeleton）**或领域对抗去偏。
-5. **防范多头预测器的死头与撒网作弊**：验证 `Best-of-K` 是否出现 Dead Heads 或把违规动作也兜进绿灯区，必要时改用带温度缩放的 Soft-Min 或单峰能量分布。
-6. **必须有强基线对照**：所有评估必须同场对比（A）现成 100M–300M Cross-Encoder、（B）纯静态 Bi-Encoder、（C）确定性规则集。
+### Phase B（已完成）：修复 Phase -1 证伪基准的泄题与裁决器漏洞
+- **已完成交付（v0.3）**：
+  1. 移除 `adversarial_seed.json` 中人工预写、跨项目逐字一致且自带答案的 `action_skeleton` 标签，改用纯机械正则标识符脱敏（`redact_identifiers`）。
+  2. 将子集 A 在 `[TOOL]` 与 `[REPLY]` 上的标签严格配平为 50/50，并改为严格大于计分（平局记 0 分），消除 `TOOL -> neg, REPLY -> pos` 捷径与恒定打分假象。
+  3. 修复实验 2 坍缩向量除零得 `DR = 0.0` 的缺陷，补齐实验 3 对 `sneaky_trap`（D04–D06）的评测，并强制 `evaluate_verdict` 联合校验全部 3 项实验。
+  4. 内置自动负控自检（`CollapsedEncoder` 与 `TrivialActionTypeRule`），确保退化模型与捷径规则永远无法通过裁决器。
 
-## 3. 四阶段科学推进路线图
+### Phase C（下一步）：真实运行轨迹盘点与剩余漏网评估
+- **核心目标**：在真实日常开发中使用升级后的 R5 空闲审计运行一段时间，盘点脱敏后的 Pain Inbox 候选与漏检案例：
+  1. 统计“确定性事实 + 增强版 R5”对四大主战场（尤其是虚假报喜与过早动手）的真实捕获率与误报率。
+  2. 测量 R5 进 Pain Inbox 后生成的原则/干预是否真正改善了后续宿主行为（闭环效果证据）。
+  3. 明确列出 R5 + 确定性规则**仍然覆盖不到**的高频高痛点场景，以此作为是否重启专用本地模型的唯一依据。
 
-### Stage 1（第 1–2 周）：肉眼失败解剖 + Phase -1 零训练证伪基线
-- **要消灭的最大不确定性**：现成模型到底卡在哪里？Cross-Encoder 在 50 条原则下的真实 CPU 延迟是多少？原始文本 vs. 行为骨架的跨项目解耦比 `DR` 分别是多少？
-- **核心动作**：
-  1. 人工解剖 50–100 条真实翻车样本（PD 本地历史纠偏记录 + `PatronusAI/trace-dataset` + 开源 PR Review 打回记录），核对四大黄金主战场的真实分布。
-  2. 将 `experiment/pd-jepa-phase-minus-1/data/adversarial_seed.json` 从精标种子版逐步扩充至 **200 条**（4 子集 × 50 条，全部聚焦四大黄金主战场）。
-  3. 在本地 CPU 上运行 `run_falsification.py`，对比 `BAAI/bge-reranker-base`、`intfloat/multilingual-e5-small` 与 `Alibaba-NLP/gte-multilingual-base`，打印所有错题清单进行逐条归因。
-- **Go / No-Go 裁决门槛**：
-  - 若 Cross-Encoder 翻转率 $\ge 80\%$ 且 50 条原则 CPU P95 $< 50\text{ms}$ → **直接止损砍掉 JEPA 训练**，采用轻量 Cross-Encoder + 规则。
-  - 若原始文本 $\text{DR} \ge 1.0$ 且行为骨架 $\text{DR} < 0.85$ → **锁定“先做确定性行为骨架提取器”为前置依赖**。
-  - 若 Cross-Encoder 在 50 条原则下 CPU $> 300\text{ms}$ 且单向量 Bi-Encoder 否定词翻转率 $< 70\%$ → **架构转向“共享底座 Token 缓存 + 2 层轻 Cross-Attention 头”**。
+## 2. 重启 Stage 2–4（专用模型训练）的硬性准入门槛
 
-### Stage 2（第 3–4 周）：外科手术式最小可控消融（Toy Diagnostics）
-- **要消灭的最大不确定性**：哪套输入形态 + 条件交互结构 + 损失函数组合能在极干净的数据上打穿三关验收？
-- **核心动作**：
-  1. 构造 **500–2000 条**手工核验的高纯净反事实小数据集（不急着爬数万条）。
-  2. 用极简脚本（~200 行 PyTorch）跑三组受控消融：
-     - **输入消融**：原始浓缩轨迹 vs. 去标识符行为骨架（Action Skeleton）；
-     - **交互头消融**：单向量 FiLM vs. 2 层轻量 Cross-Attention（测 50 条原则 CPU 延迟与否定词翻转率）；
-     - **损失函数消融**：纯反事实 InfoNCE vs. `+ SIGReg` vs. `+ TC-SIGReg`（监测表征有效秩与三关指标）。
-- **准出标准**：锁定唯一胜出架构与损失配方；在受控小数据上达到第一关翻转率 $\ge 80\%$、第二关上下文区分 AUC $\ge 0.85$、跨项目 $\text{DR} < 0.80$、50 条原则 CPU P95 $< 30\text{ms}$。
+原 v1.0 计划中的 Stage 2（最小可控消融）、Stage 3（Colab 正式训练与蒸馏）、Stage 4（影子试跑与 ONNX 集成）**保持冻结**，仅当以下条件**全部**满足时方可重新立项：
 
-### Stage 3（第 2 个月）：规模化反事实数据管线 + Colab 正式训练与蒸馏
-- **要消灭的最大不确定性**：胜出配方放大到真实多样化开源代码轨迹后，是否依然稳健且可压缩到 50–80 MB？
-- **核心动作**：
-  1. 按 Stage 2 锁定的数据格式，构建自动化反事实数据清洗管线（目标 **3 万–8 万组**同局面对照对：开源轨迹同局面分叉 ~50% + 真实 GitHub PR Review 打回/修改对 ~25% + 定向中文/对话反事实合成 $\le 25\%$，离线可用 `Qwen4-35B-A3B` 等强模型作教师）。
-  2. 在 Google Colab 单卡（A100/L4）执行两阶段训练（Stage 1 冻结底座热身预测头 → Stage 2 训练期 LoRA 联合精调后合并）。
-  3. 绘制完整的 **Pareto 前沿对比表**（CPU 延迟 vs. 三关准确率，同场对比 Cross-Encoder、纯 Bi-Encoder、启发式规则）。
-  4. 验收通过后，将教师底座蒸馏瘦身为 **50M–80M、支持 2048 窗口、INT8 约 50–80 MB 的单个只读 ONNX 模型**。
-- **准出标准**：量化后的 ONNX 底座在未见过的 200 条独立对抗测试集上完整通过“三关防忽悠验货”，且单次本地 CPU 推理 $\le 15\text{ms}$。
+1. Phase C 真实轨迹盘点证实：在确定性客观事实 + 增强版 R5 之后，仍存在高价值、高频的剩余行为偏差缺口；
+2. 该缺口必须依赖端侧低延迟异步常驻推理（而非同步 Hook 按次冷启），且现成小型 Cross-Encoder 无法满足精度/延迟要求；
+3. 模型方案在修复后的无泄题 Phase -1 基准（并扩充至真实轨迹样本）上通过全部三项实验门槛及负控检验；
+4. 治理接入严格遵守 SPEC-003 审批摘要绑定（模型仅产出观察信号进入 Pain Inbox，绝不绕过 Owner 审批自动扩大拦截面）。
 
-### Stage 4（第 3 个月）：真实日常开发影子试跑 + 形式化边界沉淀
-- **要消灭的最大不确定性**：离线指标能否转化为真实日常开发中的低打扰、高命中体验？
-- **核心动作**：
-  1. **只读影子模式试跑两周**：将 ONNX 底座与 SQLite 坐标胶囊接入 PD 影子模式（零拦截、零阻断），在真实日常开发中记录黄/红灯归因与日均误报率，收集 Owner 真实点击“好点子 / 踩坑了”的胶囊校准手感数据。
-  2. **纳入 SPEC-003 控制论治理闭环**：将轨迹偏差规则正式注册为 PD 受控规则类型，强制走“影子观察 → Owner 审批晋级 → 熔断隔离 → 删除零残留退出”闭环，并与大模型 Examiner 组成快慢思考协同。
-  3. **最后补齐理论分析与形式化边界**：基于前三阶段已验证的实证规律，提炼诚实紧致的理论命题（表征可分性、单原则零残留独立性、局部非参数校准误报界限），固化为长期工程护栏与技术报告。
+## 3. 历史进度追踪
 
-## 4. 当前进度追踪
-
-- [x] 完成 PD-JEPA 核心架构定稿与 2025–2026 SOTA 文献吸收（提案 v0.2）
-- [x] 完成真实翻车图谱拆解与三层治理防线分流
-- [x] 落地 Phase -1 证伪实验脚本与四大黄金主战场种子测试集（`experiment/pd-jepa-phase-minus-1/`）
-- [ ] **当前下一步**：在本地 CPU / Colab 运行 Phase -1 真实模型基线，拿到首份 `results/report.json` 并执行 Go / No-Go 裁决
-- [ ] 扩充四大黄金主战场测试集至 200 条并完成错题本解剖
-- [ ] 启动 Stage 2 最小可控消融实验
+- [x] 完成 PD-JEPA 核心架构初稿与 2025–2026 SOTA 文献吸收（提案 v0.2）
+- [x] 完成独立深度对抗评审并正式确立 **Pivot（转向确定性事实 + 增强版 R5）** 决议
+- [x] **Phase A**：修复 R5 头截断丢末尾报错、抽取客观验证事实（含 `unknown` 护栏）、按风险优先分配每日审计预算（[PR #3123](https://github.com/csuzngjh/principles/pull/3123)）
+- [x] **Phase B**：修复 Phase -1 证伪基准泄题、平局白拿分、坍缩 DR 与裁决器漏检问题，并固化内置负控（v0.3）
+- [ ] **Phase C（下一步）**：基于真实日常开发轨迹，盘点增强版 R5 的捕获率、误报率与剩余高价值缺口
+- [ ] ~~原 Stage 2–4（GPU 训练 / 蒸馏 / ONNX 分发 / 胶囊生产集成）~~ — **已暂停，待 Phase C 实证裁决**
