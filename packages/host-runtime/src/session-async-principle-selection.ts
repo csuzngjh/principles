@@ -247,6 +247,12 @@ export interface SessionSelectionCacheEntry {
   readonly anchorTurnId: string;
   readonly scores: ReadonlyMap<string, number>;
   readonly updatedAt: number;
+  /**
+   * Timestamp of the earliest unresolved partial gap still present in `attemptedIds \ scores`.
+   * Preserved across same-anchor coverage-gap commits so scoring newcomers does not push back
+   * `partialRetryMs` for candidates that already failed.
+   */
+  readonly partialSince?: number;
   readonly turnsServed: number;
   readonly status: 'ok' | 'partial';
 }
@@ -289,7 +295,8 @@ export function shouldRefreshSessionSelection(input: {
   // once it is older than `partialRetryMs` — even on a short continuation, because the gap is
   // this session's own missing scores rather than anything the new prompt says.
   const partialRetryMs = input.partialRetryMs ?? SESSION_SELECTION_DEFAULTS.partialRetryMs;
-  if (cached.status === 'partial' && input.nowMs - cached.updatedAt >= partialRetryMs) {
+  const partialAnchorAt = cached.partialSince ?? cached.updatedAt;
+  if (cached.status === 'partial' && input.nowMs - partialAnchorAt >= partialRetryMs) {
     return { refresh: true, reason: 'partial_retry' };
   }
   const minTopicChars = input.minTopicShiftPromptChars ?? SESSION_SELECTION_DEFAULTS.minTopicShiftPromptChars;
@@ -433,6 +440,18 @@ export async function scoreCandidatesInBatches(
     return {
       status: 'degraded',
       reason: 'empty_instruction',
+      scores: new Map(),
+      batchesTotal: 0,
+      batchesSucceeded: 0,
+      batchesFailed: 0,
+      insufficientContextBatches: 0,
+      failureCodes: [],
+    };
+  }
+  if (input.signal?.aborted === true) {
+    return {
+      status: 'degraded',
+      reason: 'aborted',
       scores: new Map(),
       batchesTotal: 0,
       batchesSucceeded: 0,
@@ -723,6 +742,8 @@ export class SessionPrincipleSelectionCoordinator {
   private readonly shutdownAborts = new WeakSet<AbortController>();
   /** Controllers aborted because a later turn asked for the already-cached topic instead. */
   private readonly cacheHitAborts = new WeakSet<AbortController>();
+  /** Monotonic counter bumped by abortAll() so a shutdown inside an abort listener stops replacement registration. */
+  private shutdownEpoch = 0;
   /**
    * Last substantive instruction per session key (bounded like the cache, in memory only, never
    * diagnosed): a wave fired by expiry or retry on a bare continuation scores against it. It is
@@ -818,10 +839,13 @@ export class SessionPrincipleSelectionCoordinator {
   }): { readonly scheduled: boolean; readonly reason: string } {
     const key = SessionPrincipleSelectionCoordinator.makeSessionKey(input.workspaceDir, input.sessionId);
     const corpusFingerprint = computePrincipleCorpusFingerprint(input.candidates);
+    const isSubstantiveInstruction = !isShortContinuation(input.currentInstruction, this.minTopicShiftPromptChars);
+    const rememberedBeforeSchedule = this.anchors.get(key);
     // Record the session's substantive task BEFORE any early return: a turn with nothing
     // scoreable (all Always-On, or nothing that fits) still tells the session what the user
     // is doing, and a later continuation must not score against an older task.
     const scoringInstruction = this.resolveScoringInstruction(key, input.currentInstruction);
+    const instructionDigest = hash(scoringInstruction);
     const anchorTokens = tokenizeForTopicOverlap(scoringInstruction);
     // Nothing a score could change → no wave: never a request, never an empty "ok" cache entry,
     // and never a reason to cancel a wave that IS scoring something for this session.
@@ -866,7 +890,7 @@ export class SessionPrincipleSelectionCoordinator {
       // (the user turned away and came back before it landed) must not overwrite it: cancel that
       // wave and keep the cached scores — nothing is re-sent.
       if (decision.reason === 'same_topic_cached') {
-        this.cancelDivergedInflight(key, anchorTokens);
+        this.cancelDivergedInflight(key, corpusFingerprint, anchorTokens);
       }
       return { scheduled: false, reason };
     }
@@ -902,17 +926,52 @@ export class SessionPrincipleSelectionCoordinator {
       // register its own wave instead of being deleted by the outer cancel. If the abort
       // listener registered a wave during the abort, cancel THAT wave instead of overwriting
       // its registration with the replacement.
+      const epochBeforeAbort = this.shutdownEpoch;
       this.inflight.delete(key);
       currentInflight.controller.abort();
-      const registeredDuringAbort = this.inflight.get(key);
-      if (registeredDuringAbort !== undefined) {
+      let hadReentrantRegistration = false;
+      for (let guard = 0; guard < 8; guard += 1) {
+        const registeredDuringAbort = this.inflight.get(key);
+        if (registeredDuringAbort === undefined) break;
+        hadReentrantRegistration = true;
         this.inflight.delete(key);
         registeredDuringAbort.controller.abort();
       }
+      if (this.shutdownEpoch !== epochBeforeAbort) {
+        return { scheduled: false, reason: 'aborted_by_shutdown' };
+      }
+      if (hadReentrantRegistration) {
+        if (isSubstantiveInstruction) {
+          this.rememberAnchor(key, scoringInstruction);
+        } else if (rememberedBeforeSchedule !== undefined) {
+          this.rememberAnchor(key, rememberedBeforeSchedule);
+        } else {
+          this.anchors.delete(key);
+        }
+      }
     }
 
-    const controller = new AbortController();
     const startedAt = this.now();
+    const sameAnchorAtSchedule = existing !== undefined
+      && existing.corpusFingerprint === corpusFingerprint
+      && existing.anchorInstructionDigest === instructionDigest
+      && startedAt - existing.updatedAt < this.cacheTtlMs;
+    // On a same-anchor coverage gap, send only the never-attempted newcomers so failed
+    // candidates from a partial entry still wait for `partialRetryMs` instead of re-firing early.
+    const candidatesToScore = coverageGap && sameAnchorAtSchedule
+      ? snapshot.filter((principle) =>
+        !existing.scores.has(principle.activationId)
+        && !existing.attemptedIds.has(principle.activationId))
+      : snapshot;
+    const inflightCoveredIds = coverageGap && sameAnchorAtSchedule
+      ? new Set([
+        ...existing.scores.keys(),
+        ...existing.attemptedIds,
+        ...candidatesToScore.map((principle) => principle.activationId),
+      ])
+      : new Set(snapshot.map((principle) => principle.activationId));
+
+    const controller = new AbortController();
     const outerDeadlineAt = startedAt + this.backgroundWaveTimeoutMs;
 
     // Register the wave BEFORE anything can run, and start it in a microtask.
@@ -921,7 +980,7 @@ export class SessionPrincipleSelectionCoordinator {
     // abortAll() would find nothing to cancel — before this.inflight knows about the wave.
     const promise = Promise.resolve()
       .then(() => (controller.signal.aborted ? NOT_STARTED_OUTCOME : scoreCandidatesInBatches({
-        candidates: snapshot,
+        candidates: candidatesToScore,
         currentInstruction: scoringInstruction,
         priorMessages: input.priorMessages,
         principleContext: input.principleContext,
@@ -984,18 +1043,36 @@ export class SessionPrincipleSelectionCoordinator {
           // A usable result ends any backoff for this session (a later corpus flip back must
           // not be held by a failure that no longer describes reality).
           this.failures.delete(key);
-          // Same anchor identity (same corpus, same scoring instruction) → keep the scores AND
-          // the attempt records already held for directives this wave did not re-score; a new
-          // anchor replaces everything, because scores belong to the anchor that produced them.
-          const instructionDigest = hash(scoringInstruction);
+          // Same anchor identity (same corpus, same scoring instruction, and previous entry
+          // still within TTL) → keep the scores AND attempt records already held for directives
+          // this wave did not re-score; an expired entry or a new anchor is never resurrected.
           const previous = this.cache.get(key);
-          const sameAnchor = previous !== undefined
+          const previousStillFresh = previous !== undefined
+            && startedAt - previous.updatedAt < this.cacheTtlMs
+            && finishedAt - previous.updatedAt < this.cacheTtlMs;
+          const sameAnchor = previousStillFresh
             && previous.corpusFingerprint === corpusFingerprint
-            && previous.anchorInstructionDigest === instructionDigest;
+            && previous.anchorInstructionDigest === instructionDigest
+            && reason !== 'ttl_expired';
           const scores = sameAnchor ? new Map([...previous.scores, ...outcome.scores]) : outcome.scores;
           const attemptedIds = sameAnchor
-            ? new Set([...previous.attemptedIds, ...snapshot.map((p) => p.activationId)])
-            : new Set(snapshot.map((p) => p.activationId));
+            ? new Set([...previous.attemptedIds, ...candidatesToScore.map((p) => p.activationId)])
+            : new Set(candidatesToScore.map((p) => p.activationId));
+          let hasUnscoredAttempted = false;
+          for (const id of attemptedIds) {
+            if (!scores.has(id)) {
+              hasUnscoredAttempted = true;
+              break;
+            }
+          }
+          const mergedStatus: 'ok' | 'partial' =
+            outcome.status === 'partial' || hasUnscoredAttempted ? 'partial' : 'ok';
+          const preservePreviousPartialSince = sameAnchor
+            && previous.status === 'partial'
+            && reason !== 'partial_retry';
+          const partialSince = mergedStatus === 'partial'
+            ? (preservePreviousPartialSince ? (previous.partialSince ?? previous.updatedAt) : finishedAt)
+            : undefined;
           this.putCacheEntry({
             sessionKey: key,
             corpusFingerprint,
@@ -1005,8 +1082,9 @@ export class SessionPrincipleSelectionCoordinator {
             anchorTurnId: input.turnId,
             scores,
             updatedAt: finishedAt,
+            ...(partialSince !== undefined ? { partialSince } : {}),
             turnsServed: 0,
-            status: outcome.status,
+            status: mergedStatus,
           });
         } else {
           this.recordFailure(key, corpusFingerprint, finishedAt);
@@ -1048,7 +1126,7 @@ export class SessionPrincipleSelectionCoordinator {
     this.inflight.set(key, {
       corpusFingerprint,
       anchorTokens,
-      scoredIds: new Set(snapshot.map((principle) => principle.activationId)),
+      scoredIds: inflightCoveredIds,
       controller,
       promise,
     });
@@ -1064,6 +1142,7 @@ export class SessionPrincipleSelectionCoordinator {
 
   /** Cancel all in-flight background refreshes (clean shutdown). */
   abortAll(): void {
+    this.shutdownEpoch += 1;
     for (const active of this.inflight.values()) {
       this.shutdownAborts.add(active.controller);
       active.controller.abort();
@@ -1112,9 +1191,19 @@ export class SessionPrincipleSelectionCoordinator {
    * Cancels the session's running wave when it serves another topic than the one being served
    * from cache; a wave on the same topic (or an incomparable one) is left alone.
    */
-  private cancelDivergedInflight(key: string, anchorTokens: ReadonlySet<string>): boolean {
+  private cancelDivergedInflight(
+    key: string,
+    corpusFingerprint: string,
+    anchorTokens: ReadonlySet<string>,
+  ): boolean {
     const currentInflight = this.inflight.get(key);
-    if (!currentInflight || this.isSameTopic(currentInflight.anchorTokens, anchorTokens)) return false;
+    if (
+      !currentInflight
+      || (currentInflight.corpusFingerprint === corpusFingerprint
+        && this.isSameTopic(currentInflight.anchorTokens, anchorTokens))
+    ) {
+      return false;
+    }
     this.cacheHitAborts.add(currentInflight.controller);
     // Unregister BEFORE notifying: a transport that re-schedules from its abort listener must
     // register its own wave instead of being deleted by the outer cancel.
@@ -1133,6 +1222,11 @@ export class SessionPrincipleSelectionCoordinator {
       return this.anchors.get(key) ?? currentInstruction;
     }
     const instruction = boundText(currentInstruction, ADAPTIVE_SELECTION_LIMITS.maxInputChars);
+    this.rememberAnchor(key, instruction);
+    return instruction;
+  }
+
+  private rememberAnchor(key: string, instruction: string): void {
     // Re-insert so the bound below evicts the least recently anchored session first.
     this.anchors.delete(key);
     this.anchors.set(key, instruction);
@@ -1144,7 +1238,6 @@ export class SessionPrincipleSelectionCoordinator {
         break;
       }
     }
-    return instruction;
   }
 
   private recordFailure(key: string, corpusFingerprint: string, at: number): void {
