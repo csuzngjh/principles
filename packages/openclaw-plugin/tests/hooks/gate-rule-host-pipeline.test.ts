@@ -72,7 +72,8 @@ vi.mock('../../src/core/rulecode-safety-circuit.js', () => ({
 
 // The receipt-ledger flag is ON so the shared deny accounting's ledger write is
 // observable (the flag itself is covered by gate-receipt-integration).
-vi.mock('../../src/core/pd-config-loader.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   loadPdConfigForPlugin: vi.fn(() => ({ ok: false, errors: [{ reason: 'test: no config' }] })),
   loadFeatureFlagFromConfig: vi.fn(() => ({ enabled: true })),
 }));

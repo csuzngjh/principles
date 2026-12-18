@@ -1,5 +1,5 @@
-import type { PD_FILES } from './paths.js';
-import { resolvePdPath } from './paths.js';
+import type { PD_FILES } from '@principles/core/runtime/storage-paths';
+import { resolvePdPath } from '@principles/core/runtime/storage-paths';
 import { PathResolver } from './path-resolver.js';
 import { validateWorkspaceDir } from './workspace-dir-validation.js';
 import type { EventLog } from './event-log.js';

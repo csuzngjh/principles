@@ -22,12 +22,10 @@ import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // PRI-1137 retired the plugin-local activation reader; the shared runtime is
 // the only ordinary Runtime principle authority (main's resolution, kept).
 import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
-import { buildSituationGuidanceInjection, isAutomaticPainSubmissionAuthorized } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, loadFeatureFlagFromConfig, loadPdConfigForPlugin, resolveHostIntentLang } from '@principles/host-runtime';
 import { resolveCorrectionAnchor } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
-import { loadPdConfigForPlugin, loadFeatureFlagFromConfig } from '../core/pd-config-loader.js';
 import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
-import { resolveIntentLang } from '../core/intent-doc-reader-adapter.js';
 import { buildIntentFrictionBlock } from '@principles/core/runtime';
 import { isMinimalTrigger } from '@principles/core/prompt-builder';
 import {
@@ -40,7 +38,6 @@ import { isConversationCaptureAuthorized } from '../core/conversation-capture-au
 import { createLiveSignalKeywordStore } from '../core/signal-keyword-store.js';
 import { captureOpenclawUserTurnForTargetEvidence } from './openclaw-target-turn-capture.js';
 import { confirmOpenclawRunTurnMessage, rememberOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
-import { CorrectionCueLearner } from '../core/correction-cue-learner.js';
 import type { PromptHookApi } from './prompt-types.js';
 import {
   appliedPrincipleBudgetChars,
@@ -832,7 +829,7 @@ export async function handleBeforePromptBuild(
   try {
     const intentFlag = loadFeatureFlagFromConfig(workspaceDir, 'intent_engineering', logger);
     if (intentFlag.enabled) {
-      const intentLang = resolveIntentLang(workspaceDir);
+      const intentLang = resolveHostIntentLang(workspaceDir);
       const intentResult = safeReadIntentDoc(workspaceDir, intentLang, { logger });
       if (intentResult.ok && intentResult.doc) {
         // Same deterministic section classification as Stage A: template /

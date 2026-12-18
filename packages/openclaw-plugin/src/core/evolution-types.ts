@@ -13,14 +13,6 @@
  * subsystems were retired (PRI-737) and no consumer remained.
  */
 
-import type {
-  EvolutionPrinciple as EvolutionPrincipleType,
-  EvolutionPrincipleStatus as EvolutionPrincipleStatusType,
-  EvolutionPrincipleSuggestedRule as EvolutionPrincipleSuggestedRuleType,
-  EvolutionPrincipleValueMetricsSnapshot as EvolutionPrincipleValueMetricsSnapshotType,
-  EvolutionPainDetectedData as EvolutionPainDetectedDataType,
-} from '@principles/core/runtime';
-
 export {
   isCompleteDetectorMetadata,
 } from '@principles/core/runtime';
@@ -43,20 +35,3 @@ export type {
   LegacyImportData,
   EvolutionLoopEvent,
 } from '@principles/core/runtime';
-
-// ── Backward-compatible aliases ──────────────────────────────────────────────
-
-/** @deprecated Use EvolutionPrinciple instead. Alias for backward compatibility. */
-export type Principle = EvolutionPrincipleType;
-
-/** @deprecated Use EvolutionPrincipleStatus instead. Alias for backward compatibility. */
-export type PrincipleStatus = EvolutionPrincipleStatusType;
-
-/** @deprecated Use EvolutionPrincipleSuggestedRule instead. Alias for backward compatibility. */
-export type PrincipleSuggestedRule = EvolutionPrincipleSuggestedRuleType;
-
-/** @deprecated Use EvolutionPrincipleValueMetricsSnapshot instead. Alias for backward compatibility. */
-export type PrincipleValueMetricsSnapshot = EvolutionPrincipleValueMetricsSnapshotType;
-
-/** @deprecated Use EvolutionPainDetectedData instead. Alias for backward compatibility. */
-export type PainDetectedData = EvolutionPainDetectedDataType;

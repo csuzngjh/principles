@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { isolatePdCanonicalConfig } from './utils/isolate-pd-canonical.js';
 isolatePdCanonicalConfig();
 import plugin from '../src/index';
-import { checkConversationAccessConfig } from '../src/index';
+import { checkConversationAccessConfig } from '../src/core/config-health.js';
 import type { PluginCommandDefinition, OpenClawPluginApi } from '../src/openclaw-sdk.js';
 
 function createMockApi(): { registeredCommands: PluginCommandDefinition[]; registeredEvents: string[]; api: OpenClawPluginApi } {

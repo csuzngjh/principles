@@ -7,11 +7,11 @@ import {
   saveCorrectionKeywordStore,
   _resetCorrectionCueCache,
   _resetCorrectionCueLearnerInstance,
-} from '../../src/core/correction-cue-learner.js';
+} from '@principles/host-runtime';
 import {
   CORRECTION_SEED_KEYWORDS,
   MAX_CORRECTION_KEYWORDS,
-} from '../../src/core/correction-types.js';
+} from '@principles/core/runtime';
 
 // ── Mock fs (hoisted — vi.mock runs before imports) ──────────────────────────
 

@@ -1,7 +1,4 @@
  
-import * as path from 'path';
-import * as fs from 'fs';
-import { atomicWriteFileSync } from '../utils/io.js';
 import { SystemLogger } from './system-logger.js';
 import { TWO_HOURS_MS } from '../config/defaults/runtime.js';
 
@@ -46,19 +43,6 @@ export interface SessionState {
 
 const sessions = new Map<string, SessionState>();
 
-/** Directory for persisting session state */
-let persistDir: string | null = null;
-
-/** Debounce timers for persistence, one per session */
-const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-function logSessionTrackerWarning(message: string, error?: unknown): void {
-    const detail = error instanceof Error ? error.message : error ? String(error) : '';
-    const suffix = detail ? `: ${detail}` : '';
-     
-    console.warn(`[PD:SessionTracker] ${message}${suffix}`);
-}
-
 function touchActivity(state: SessionState, kind: 'general' | 'control' = 'general'): void {
     const now = Date.now();
     state.lastActivityAt = now;
@@ -67,110 +51,6 @@ function touchActivity(state: SessionState, kind: 'general' | 'control' = 'gener
     }
 }
 
-/**
- * Initialize persistence for session state.
- * Call this once during plugin startup.
- */
-export function initPersistence(stateDir: string): void {
-    persistDir = path.join(stateDir, 'sessions');
-    if (!fs.existsSync(persistDir)) {
-        fs.mkdirSync(persistDir, { recursive: true });
-    }
-    
-    // Load all existing sessions
-     
-     
-    loadAllSessions();
-}
-
-/**
- * Get the file path for a session's persisted state.
- */
-function getSessionPath(sessionId: string): string {
-    if (!persistDir) return '';
-    // Sanitize sessionId for filesystem
-    const safeId = sessionId.replace(/[/\\:]/g, '_');
-    return path.join(persistDir, `${safeId}.json`);
-}
-
-/**
- * Load all persisted sessions from disk.
- */
-function loadAllSessions(): void {
-    if (!persistDir || !fs.existsSync(persistDir)) return;
-    
-    try {
-        const files = fs.readdirSync(persistDir).filter(f => f.endsWith('.json'));
-        const now = Date.now();
-        const twoHoursAgo = now - TWO_HOURS_MS;
-        
-        for (const file of files) {
-            try {
-                const content = fs.readFileSync(path.join(persistDir, file), 'utf-8');
-                const state = JSON.parse(content) as SessionState;
-                
-                // Skip abandoned sessions
-                if (state.lastActivityAt < twoHoursAgo) {
-                    continue;
-                }
-                
-                sessions.set(state.sessionId, state);
-            } catch (error) {
-                logSessionTrackerWarning(`Failed to load session snapshot ${file}`, error);
-            }
-        }
-    } catch (err) {
-        logSessionTrackerWarning('Failed to load persisted sessions', err);
-    }
-}
-
-/**
- * Persist a single session to disk.
- */
-function persistSession(state: SessionState): void {
-    if (!persistDir) return;
-    
-    const sessionPath = getSessionPath(state.sessionId);
-    if (!sessionPath) return;
-    
-    try {
-        atomicWriteFileSync(sessionPath, JSON.stringify(state, null, 2));
-    } catch (error) {
-        logSessionTrackerWarning(`Failed to persist session ${state.sessionId}`, error);
-    }
-}
-
-/**
- * Schedule persistence with debounce.
- */
-function schedulePersistence(state: SessionState): void {
-    const existing = persistTimers.get(state.sessionId);
-    if (existing) {
-        clearTimeout(existing);
-    }
-    const timer = setTimeout(() => {
-        persistSession(state);
-        persistTimers.delete(state.sessionId);
-    }, 1000);  // 1 second debounce
-    timer.unref(); // Don't keep process alive for persistence
-    persistTimers.set(state.sessionId, timer);
-}
-
-/**
- * Force persist all sessions immediately.
- */
-export function flushAllSessions(): void {
-    for (const timer of persistTimers.values()) {
-        clearTimeout(timer);
-    }
-    persistTimers.clear();
-    for (const state of sessions.values()) {
-        persistSession(state);
-    }
-}
-
- 
- 
 function getOrCreateSession(sessionId: string, workspaceDir?: string, sessionKey?: string, trigger?: string): SessionState {
     let state = sessions.get(sessionId);
     if (!state) {
@@ -207,16 +87,6 @@ function getOrCreateSession(sessionId: string, workspaceDir?: string, sessionKey
     return state;
 }
 
-export function trackToolRead(sessionId: string, filePath: string, workspaceDir?: string): SessionState {
-    const state = getOrCreateSession(sessionId, workspaceDir);
-    const normalizedPath = path.posix.normalize(filePath.replace(/\\/g, '/'));
-    state.toolReadsByFile[normalizedPath] = (state.toolReadsByFile[normalizedPath] || 0) + 1;
-    touchActivity(state);
-    return state;
-}
-
- 
-     
 export function trackLlmOutput(sessionId: string, usage: TokenUsage | undefined, workspaceDir?: string, sessionKey?: string, trigger?: string): SessionState {
     const state = getOrCreateSession(sessionId, workspaceDir, sessionKey, trigger);
     state.llmTurns += 1;
@@ -257,7 +127,6 @@ export function trackLlmOutput(sessionId: string, usage: TokenUsage | undefined,
 export function trackSessionControlActivity(sessionId: string, workspaceDir?: string): SessionState {
     const state = getOrCreateSession(sessionId, workspaceDir);
     touchActivity(state, 'control');
-    schedulePersistence(state);
     return state;
 }
 
@@ -265,14 +134,11 @@ export function trackSessionControlActivity(sessionId: string, workspaceDir?: st
 // hasRecentThinking / SessionState.lastThinkingTimestamp were removed. The only
 // consumer (RuleHostInput.session.recentThinking and rule-real-diagnosis-first
 // v1's regex-proxy fallback) was migrated to RuleContextV2 history evidence.
-// Old persisted session JSON files may still carry a lastThinkingTimestamp
-// field; the loader tolerates extra fields, so no destructive migration.
 
 export function trackBlock(sessionId: string): SessionState {
     const state = getOrCreateSession(sessionId);
     state.blockedAttempts += 1;
     touchActivity(state, 'control');
-    schedulePersistence(state);
     return state;
 }
 
@@ -302,7 +168,6 @@ export function setInjectedPrincipleIds(
     state.injectedPrincipleIds = [...ids];
     state.injectedActivationIds = activationIds ? [...activationIds] : [];
     touchActivity(state, 'control');
-    schedulePersistence(state);
 }
 
 /** PRI-534: count one applied live auto-correction in this session. */
@@ -311,7 +176,6 @@ export function trackReceiptAutoCorrect(sessionId: string | undefined, workspace
     const state = getOrCreateSession(sessionId, workspaceDir);
     state.receiptAutoCorrects = (state.receiptAutoCorrects ?? 0) + 1;
     touchActivity(state, 'control');
-    schedulePersistence(state);
 }
 
 /**
@@ -344,27 +208,7 @@ export function getSession(sessionId: string): SessionState | undefined {
     return sessions.get(sessionId);
 }
 
-export function listSessions(workspaceDir?: string): SessionState[] {
-    return [...sessions.values()]
-        .filter((state) => !workspaceDir || !state.workspaceDir || state.workspaceDir === workspaceDir)
-        .map((state) => ({
-            ...state,
-            toolReadsByFile: { ...state.toolReadsByFile },
-            // PRI-899: the two paired arrays are cloned TOGETHER or not at all.
-            // Pairing is by index, so handing out a live alias of one while
-            // cloning the other lets a caller reorder the principle ids and
-            // silently point every activation at the wrong principle.
-            injectedPrincipleIds: state.injectedPrincipleIds ? [...state.injectedPrincipleIds] : undefined,
-            injectedActivationIds: state.injectedActivationIds ? [...state.injectedActivationIds] : undefined,
-        }));
-}
-
 export function clearSession(sessionId: string): void {
-    const timer = persistTimers.get(sessionId);
-    if (timer) {
-        clearTimeout(timer);
-        persistTimers.delete(sessionId);
-    }
     sessions.delete(sessionId);
 }
 
@@ -385,27 +229,10 @@ export function seedSessionForTest(sessionId: string, workspaceDir?: string, las
 
 // Memory cleanup for abandoned sessions (older than 2 hours)
 export function garbageCollectSessions(): void {
-    const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+    const twoHoursAgo = Date.now() - TWO_HOURS_MS;
     for (const [id, state] of sessions.entries()) {
         if (state.lastActivityAt < twoHoursAgo) {
-            const timer = persistTimers.get(id);
-            if (timer) {
-                clearTimeout(timer);
-                persistTimers.delete(id);
-            }
             sessions.delete(id);
-            
-            // Also delete persisted file
-            if (persistDir) {
-                const sessionPath = getSessionPath(id);
-                if (sessionPath && fs.existsSync(sessionPath)) {
-                    try {
-                        fs.unlinkSync(sessionPath);
-                    } catch (error) {
-                        logSessionTrackerWarning(`Failed to delete session snapshot for ${id}`, error);
-                    }
-                }
-            }
         }
     }
 }

@@ -19,7 +19,7 @@ import {
   updateImplementation,
   updateRule,
 } from '../../src/core/principle-tree-ledger.js';
-import type { PrincipleTreeStore } from '../../src/types/principle-tree-schema.js';
+import type { PrincipleTreeStore } from '@principles/core/runtime';
 import { safeRmDir } from '../test-utils.js';
 
 function createLedgerPrinciple(overrides: Partial<LedgerPrinciple> = {}): LedgerPrinciple {

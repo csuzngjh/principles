@@ -7,7 +7,7 @@ import {
 } from '@principles/host-runtime';
 import { openClawKeywordOptimizationPorts } from './keyword-optimization-service.js';
 import { SystemLogger } from '../core/system-logger.js';
-import { resolveObserverConfig } from '../core/pd-config-loader.js';
+import { resolveObserverConfig } from '@principles/host-runtime';
 import { createSignalLlmClassifierFromConfig } from '../core/signal-collector-host.js';
 import { getSignalCollectorHost } from '../hooks/prompt.js';
 import { reportSignalHealthWriteError, updateSignalHealth } from '../core/signal-health.js';
@@ -272,13 +272,11 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
             workspaceDir,
             'correction_observer',
             'correctionObserver',
-            logger,
         );
         const consumerConfig = resolveObserverConfig(
             workspaceDir,
             'signal_collector',
             'signalCollector',
-            logger,
         );
         const confirmConsumerEnabled = consumerConfig.enabled;
 
