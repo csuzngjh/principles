@@ -50,7 +50,9 @@ function getConnection(workspaceDir: string): SqliteConnection {
 function getCached(cacheKey: string): CacheEntry | undefined {
   const entry = metadataCache.get(cacheKey);
   if (!entry) return undefined;
-  if (entry.expiresAt < Date.now()) {
+  const remaining = entry.expiresAt - Date.now();
+  // Clock-rollback resilient: if remaining > CACHE_TTL_MS, clock moved backward → expire.
+  if (remaining <= 0 || remaining > CACHE_TTL_MS) {
     metadataCache.delete(cacheKey);
     return undefined;
   }

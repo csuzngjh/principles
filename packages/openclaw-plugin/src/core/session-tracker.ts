@@ -188,7 +188,7 @@ export function flushAllSessions(): void {
 
  
  
-function evictLeastRecentlyActiveSession(): void {
+function evictLeastRecentlyActiveSession(): boolean {
     let oldestKey: string | undefined;
     let oldestActivity = Number.POSITIVE_INFINITY;
     for (const [key, entry] of sessions.entries()) {
@@ -197,14 +197,21 @@ function evictLeastRecentlyActiveSession(): void {
             oldestKey = key;
         }
     }
-    if (oldestKey !== undefined) {
-        const timer = persistTimers.get(oldestKey);
-        if (timer) {
-            clearTimeout(timer);
-            persistTimers.delete(oldestKey);
-        }
-        sessions.delete(oldestKey);
+    // Fallback to first key if all entries have non-finite/NaN lastActivityAt
+    // so eviction always makes progress and can never spin infinitely.
+    if (oldestKey === undefined) {
+        oldestKey = sessions.keys().next().value;
     }
+    if (oldestKey === undefined) {
+        return false;
+    }
+    const timer = persistTimers.get(oldestKey);
+    if (timer) {
+        clearTimeout(timer);
+        persistTimers.delete(oldestKey);
+    }
+    sessions.delete(oldestKey);
+    return true;
 }
 
 function getOrCreateSession(sessionId: string, workspaceDir?: string, sessionKey?: string, trigger?: string): SessionState {
@@ -213,8 +220,8 @@ function getOrCreateSession(sessionId: string, workspaceDir?: string, sessionKey
     if (!state) {
         if (sessions.size >= MAX_SESSIONS) {
             garbageCollectSessions();
-            while (sessions.size >= MAX_SESSIONS) {
-                evictLeastRecentlyActiveSession();
+            while (sessions.size >= MAX_SESSIONS && evictLeastRecentlyActiveSession()) {
+                // Bounded eviction loop
             }
         }
         state = {

@@ -15,6 +15,7 @@ import {
   loadPrincipleReceiptMetadata,
   clearPrincipleReceiptMetadataCache,
 } from '../../src/core/principle-receipt-metadata.js';
+import { normalizeWorkspaceKey } from '../../src/utils/io.js';
 import {
   trackToolRead,
   trackBlock,
@@ -24,6 +25,7 @@ import {
   getSession,
   listSessions,
   clearSession,
+  seedSessionForTest,
 } from '../../src/core/session-tracker.js';
 import {
   describeExperimentWorkspaceViolation,
@@ -65,19 +67,26 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
       const baseDir = makeTempDir('pd-inv1-singleton-');
       tempDirs.push(baseDir);
 
+      const trailingArb = process.platform === 'win32'
+        ? fc.constantFrom('', '/', '\\', '//')
+        : fc.constantFrom('', '/', '//', '/.');
+
       fc.assert(
         fc.property(
           fc.boolean(),
           fc.boolean(),
-          fc.constantFrom('', '/', '\\', '//'),
+          trailingArb,
           (useForwardSlash, toggleCase, trailingSep) => {
             WorkspaceContext.clearCache();
 
-            let variant = useForwardSlash
-              ? baseDir.replace(/\\/g, '/')
-              : baseDir.replace(/\//g, '\\');
-            if (process.platform === 'win32' && toggleCase) {
-              variant = flipPathCasing(variant);
+            let variant = baseDir;
+            if (process.platform === 'win32') {
+              variant = useForwardSlash
+                ? baseDir.replace(/\\/g, '/')
+                : baseDir.replace(/\//g, '\\');
+              if (toggleCase) {
+                variant = flipPathCasing(variant);
+              }
             }
             variant = `${variant}${trailingSep}`;
 
@@ -95,6 +104,34 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
           },
         ),
         { numRuns: 20 },
+      );
+    });
+
+    it('normalizeWorkspaceKey canonicalizes Windows drive/case/slash/trailing-sep and UNC variants on all platforms', () => {
+      const segArb = fc.stringMatching(/^[a-zA-Z0-9_-]{1,10}$/);
+      fc.assert(
+        fc.property(
+          segArb,
+          segArb,
+          fc.constantFrom('/', '\\'),
+          fc.constantFrom('', '/', '\\', '//', '\\\\'),
+          (dirA, dirB, sep, trailing) => {
+            const canonicalWin = normalizeWorkspaceKey(`C:\\${dirA}\\${dirB}`, 'win32');
+            const variantWin = normalizeWorkspaceKey(
+              `${flipPathCasing(`c:${sep}${dirA}${sep}${dirB}`)}${trailing}`,
+              'win32',
+            );
+            expect(variantWin).toBe(canonicalWin);
+
+            const canonicalUnc = normalizeWorkspaceKey(`\\\\Server\\Share\\${dirA}`, 'win32');
+            const variantUnc = normalizeWorkspaceKey(
+              `\\\\${flipPathCasing('server')}\\${flipPathCasing('share')}${sep}${flipPathCasing(dirA)}${trailing}`,
+              'win32',
+            );
+            expect(variantUnc).toBe(canonicalUnc);
+          },
+        ),
+        { numRuns: 40 },
       );
     });
 
@@ -137,23 +174,35 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
       // Bootstrap state.db and trajectory.db as runtime entrypoints use bootstrapIfMissing: false
       primeOpenclawTestDatabases(wsDir);
 
+      const variant = process.platform === 'win32'
+        ? `${flipPathCasing(wsDir.replace(/\\/g, '/'))}/`
+        : `${wsDir}/`;
+
       const wctx = WorkspaceContext.fromHookContext({ workspaceDir: wsDir });
       // Open trajectory DB
       expect(wctx.trajectory.isOpen).toBe(true);
-      // Open principle-application-ledger SqliteConnection
-      const recorded = recordPrincipleApplication(wsDir, {
+      // Open principle-application-ledger SqliteConnection via BOTH canonical and variant spellings
+      const recordedA = recordPrincipleApplication(wsDir, {
         principleId: 'P-DISPOSE-1',
         channel: 'prompt',
         level: 'presence',
         kind: 'prompt_injected',
         sessionId: 'sess-dispose',
       });
-      expect(recorded).toBe(true);
-      // Open principle-receipt-metadata SqliteConnection
+      const recordedB = recordPrincipleApplication(variant, {
+        principleId: 'P-DISPOSE-2',
+        channel: 'prompt',
+        level: 'presence',
+        kind: 'prompt_injected',
+        sessionId: 'sess-dispose',
+      });
+      expect(recordedA).toBe(true);
+      expect(recordedB).toBe(true);
+      // Open principle-receipt-metadata SqliteConnection via BOTH spellings
       loadPrincipleReceiptMetadata(wsDir, 'rule-1', 'P-DISPOSE-1');
+      loadPrincipleReceiptMetadata(variant, 'rule-2', 'P-DISPOSE-2');
 
       // Dispose via WorkspaceContext ONLY (without calling test-only clear*Cache helpers)
-      const variant = process.platform === 'win32' ? flipPathCasing(wsDir.replace(/\\/g, '/')) : wsDir;
       WorkspaceContext.dispose(variant);
 
       // On Windows, any unclosed SqliteConnection locks .pd/state.db and throws EBUSY on rmSync.
@@ -174,6 +223,26 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
         }
         // Must enforce a bounded cap (<= 1000) automatically
         expect(listSessions().length).toBeLessThanOrEqual(1000);
+      } finally {
+        for (const sid of createdIds) {
+          clearSession(sid);
+        }
+      }
+    });
+
+    it('eviction terminates cleanly even if existing sessions have NaN lastActivityAt', () => {
+      const createdIds: string[] = [];
+      try {
+        for (let i = 0; i < 1000; i++) {
+          const sid = `prop-nan-sess-${i}`;
+          createdIds.push(sid);
+          seedSessionForTest(sid, `/ws-nan-${i % 2}`, Number.NaN);
+        }
+        const extraSid = 'prop-nan-sess-overflow';
+        createdIds.push(extraSid);
+        trackToolRead(extraSid, 'src/b.ts', '/ws-nan-0');
+        expect(listSessions().length).toBeLessThanOrEqual(1000);
+        expect(getSession(extraSid, '/ws-nan-0')).toBeDefined();
       } finally {
         for (const sid of createdIds) {
           clearSession(sid);

@@ -19,7 +19,8 @@ const DEFAULT_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_COOLDOWN_ENTRIES = 2048;
 
 /**
- * Episode key format: workspaceKey:sessionId:source:errorHash
+ * Canonical episode key tuple: JSON-serialized [workspaceKey|null, sessionId, source, errorHash].
+ * Avoids delimiter collisions with Windows drive colons and OpenClaw session keys (`agent:main:...`).
  */
 function buildEpisodeKey(
   source: string,
@@ -29,10 +30,10 @@ function buildEpisodeKey(
 ): string {
   const wsKey = workspaceDir && workspaceDir.trim().length > 0
     ? normalizeWorkspaceKey(workspaceDir)
-    : 'default';
+    : null;
   const sid = sessionId || 'unknown';
   const hash = errorHash || 'no-hash';
-  return `${wsKey}:${sid}:${source}:${hash}`;
+  return JSON.stringify([wsKey, sid, source, hash]);
 }
 
 function evictExpiredOrOldest(cooldownMap: Map<string, number>, now: number): void {

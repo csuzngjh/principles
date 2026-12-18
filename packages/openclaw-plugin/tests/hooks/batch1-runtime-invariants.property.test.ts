@@ -91,6 +91,15 @@ describe('Batch 1 Property Invariants — Cooldown, Clock Rollback, Patrol Conve
         { numRuns: 30 },
       );
     });
+
+    it('does not suffer delimiter collisions when sessionId or errorHash contains colons (e.g. OpenClaw session keys)', () => {
+      const map = new Map<string, number>();
+      markEpisodeAsDiagnosed('src', 'agent:main:a', 'b', map, '/ws/one');
+      expect(isCooldownActive('src', 'agent:main', 'a:b', map, '/ws/one')).toBe(false);
+      expect(isCooldownActive('src', 'agent:main:a', 'b', map, undefined)).toBe(false);
+      markEpisodeAsDiagnosed('src', 'agent:main:a', 'b', map, undefined);
+      expect(isCooldownActive('src', 'agent:main:a', 'b', map, 'default')).toBe(false);
+    });
   });
 
   describe('Invariant 4: Bounded recovery patrol eligibility & receipt fallback idempotency (ERR-229)', () => {

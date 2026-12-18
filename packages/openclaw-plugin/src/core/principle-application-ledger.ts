@@ -208,17 +208,22 @@ const SELF_REPORT_MARKER = /📌\s*应用了你的原则「([^」]{1,200})」[�
  * module caches must be Map-keyed with path normalization, not single-valued
  * slots) — capture runs on every llm_output turn, avoid a disk read each time.
  */
+const SELF_REPORT_FLAG_TTL_MS = 60_000;
 const selfReportFlagCache = new Map<string, { expiresAt: number; enabled: boolean }>();
 
 function isSelfReportEnabled(workspaceDir: string, logger?: { warn?: (m: string) => void }): boolean {
   const now = Date.now();
   const cacheKey = normalizeWorkspaceKey(workspaceDir);
   const cached = selfReportFlagCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
-    return cached.enabled;
+  if (cached) {
+    const remaining = cached.expiresAt - now;
+    // Clock-rollback resilient: if remaining > TTL, clock moved backward → recompute.
+    if (remaining > 0 && remaining <= SELF_REPORT_FLAG_TTL_MS) {
+      return cached.enabled;
+    }
   }
   const enabled = loadFeatureFlagFromConfig(workspaceDir, 'principle_receipt_self_report', logger).enabled;
-  selfReportFlagCache.set(cacheKey, { expiresAt: now + 60_000, enabled });
+  selfReportFlagCache.set(cacheKey, { expiresAt: now + SELF_REPORT_FLAG_TTL_MS, enabled });
   return enabled;
 }
 
