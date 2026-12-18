@@ -28,6 +28,7 @@ export interface IndependentNativeRuleEvidence {
   readonly principleVersion: number;
   readonly principleDigest: string;
   readonly artifactDigest: string;
+  readonly forwardScopeGenerationDigest?: string;
   readonly referencePolicy: RulePolicyV2;
   readonly cases: readonly IndependentNativeRuleCase[];
 }

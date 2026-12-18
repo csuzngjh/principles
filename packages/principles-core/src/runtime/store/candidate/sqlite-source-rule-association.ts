@@ -24,6 +24,22 @@ type NativeRow = {
   recommendation_kind: string; source_recommendation_json: string; description: string; trigger_pattern: string | null; action: string | null;
 };
 type SourceRow = { task_id: string; run_id: string; content_json: string; output_payload: string };
+function isNativeRow(value: unknown): value is NativeRow {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  return ['candidate_id', 'artifact_id', 'task_id', 'source_run_id', 'recommendation_kind', 'source_recommendation_json', 'description']
+    .every(key => Object.hasOwn(value, key) && typeof Reflect.get(value, key) === 'string')
+    && ['trigger_pattern', 'action'].every(key => {
+      const field: unknown = Reflect.get(value, key);
+      return Object.hasOwn(value, key) && (field === null || typeof field === 'string');
+    });
+}
+
+function isSourceRow(value: unknown): value is SourceRow {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && ['task_id', 'run_id', 'content_json', 'output_payload']
+      .every(key => Object.hasOwn(value, key) && typeof Reflect.get(value, key) === 'string');
+}
+
 export interface SourceRuleAssociationFact {
   readonly schema: 'source-rule-association-fact-v1';
   readonly candidateId: string;
@@ -67,20 +83,26 @@ function recordSourceRuleAssociationInSnapshot(input: SourceRuleAssociationInput
   const { connection, candidateId } = input;
   const db = connection.getDb();
   const ledger = new PrincipleTreeLedgerAdapter({ stateDir: resolvePdPath(connection.workspaceDir,'STATE_DIR') });
-  const rule = db.prepare("SELECT * FROM principle_candidates WHERE candidate_id = ? AND recommendation_kind = 'rule'").get(candidateId) as NativeRow | undefined;
-  if (!rule) return waiting('source_rule_missing');
-  const source = db.prepare(`
+  const rule: unknown = db.prepare("SELECT * FROM principle_candidates WHERE candidate_id = ? AND recommendation_kind = 'rule'").get(candidateId);
+  if (rule === undefined) return waiting('source_rule_missing');
+  if (!isNativeRow(rule)) return waiting('source_round_unreadable');
+  const source: unknown = db.prepare(`
     SELECT a.task_id, a.run_id, a.content_json, r.output_payload
     FROM artifacts a JOIN runs r ON r.run_id = a.run_id AND r.task_id = a.task_id
     WHERE a.artifact_id = ? AND a.task_id = ? AND a.run_id = ?
       AND a.artifact_kind = 'diagnostician_output' AND r.execution_status = 'succeeded'
-  `).get(rule.artifact_id, rule.task_id, rule.source_run_id) as SourceRow | undefined;
-  if (!source?.output_payload) return waiting('source_round_missing');
-  const peers = db.prepare(`
+  `).get(rule.artifact_id, rule.task_id, rule.source_run_id);
+  if (source === undefined || (source !== null && typeof source === 'object' && Reflect.get(source, 'output_payload') === null)) {
+    return waiting('source_round_missing');
+  }
+  if (!isSourceRow(source)) return waiting('source_round_unreadable');
+  if (!source.output_payload) return waiting('source_round_missing');
+  const peers: unknown[] = db.prepare(`
     SELECT candidate_id, artifact_id, task_id, source_run_id, recommendation_kind,
       source_recommendation_json, description, trigger_pattern, action FROM principle_candidates
     WHERE artifact_id = ? ORDER BY candidate_id
-  `).all(rule.artifact_id) as NativeRow[];
+  `).all(rule.artifact_id);
+  if (!peers.every(isNativeRow)) return waiting('source_round_unreadable');
   if (peers.some(row => row.task_id !== source.task_id || row.source_run_id !== source.run_id)) return waiting('source_peers_conflicting');
   let envelope: unknown;
   let runOutput: unknown;

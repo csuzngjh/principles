@@ -1,7 +1,6 @@
 import {createHash} from 'node:crypto';
 import Database from 'better-sqlite3';
 import {resolveTrajectoryDbPath} from '@principles/core/runtime/storage-paths';
-import {inspectForwardObservationAuthorization} from '@principles/core/runtime/forward-observation-scope';
 import {
   sourceRuleOwnerReview,sourceRuleWorkerRuntime,
   type GovernanceHostKind,type SqliteConnection,type ToolSemanticRegistry,
@@ -11,6 +10,7 @@ import {createConsentLedgerSourceMaterialAuthorization} from './source-material-
 import {resolveWorkspaceHostToolSemantics} from './host-tool-semantic-resolver.js';
 import {replayNativeDecisionPointFromRows,readPolicyReplayTrajectoryRows} from './rule-policy-replay-evidence.js';
 import {loadModeStateFact} from './mode-state-facts.js';
+import {currentSourceRuleForwardScope,SOURCE_RULE_QUALITY_POST_CAPTURE_KIND} from './workspace-source-rule-forward-scope.js';
 
 /** Existing native trajectory reference, not a nearest timestamp guess. */
 export function sourceToolCallForPrivatePolicy(refs:readonly string[]):number|null {
@@ -30,12 +30,7 @@ type Advance = Parameters<typeof sourceRuleWorkerRuntime.advance>[0];
 type SourceRuleAssociationFact = Parameters<Advance['qualify']>[0];
 type IndependentNativeRuleEvidenceReader = Advance['evidence'];
 type IndependentNativeRuleCase = NonNullable<ReturnType<IndependentNativeRuleEvidenceReader['read']>>['cases'][number];
-const qualityForwardPurpose='pd_source_rule_independent_quality';
-function qualityForwardAuthorized(workspaceDir:string,host:GovernanceHostKind):boolean{
-  if(host!=='codex'&&host!=='workbuddy')return false;
-  const grant=inspectForwardObservationAuthorization(workspaceDir,host);
-  return grant.ok&&(grant.mode==='synthetic_fixture'||(grant.mode==='real_pilot'&&grant.purpose===qualityForwardPurpose));
-}
+type CurrentForwardScope=NonNullable<ReturnType<typeof currentSourceRuleForwardScope>>;
 
 const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
 const searchRowLimit=500;
@@ -52,8 +47,9 @@ function canonicalInstant(value:string):boolean{
 }
 
 /** PostToolUse alone or a linked tool without its exact event-scoped Pre snapshot is not a pre-action fact. */
-function readNativeActionIntervals(scope:{workspaceDir:string;host:GovernanceHostKind;project:string;sessionId:string;semantics:ToolSemanticRegistry}){
-  const {workspaceDir,host,project,sessionId,semantics}=scope;
+function readNativeActionIntervals(scope:{workspaceDir:string;host:GovernanceHostKind;project:string;sessionId:string;
+  semantics:ToolSemanticRegistry;grant:CurrentForwardScope}){
+  const {workspaceDir,host,project,sessionId,semantics,grant}=scope;
   const db=new Database(resolveTrajectoryDbPath(workspaceDir),{readonly:true,fileMustExist:true});
   try{
     db.pragma('busy_timeout = 100');
@@ -62,18 +58,23 @@ function readNativeActionIntervals(scope:{workspaceDir:string;host:GovernanceHos
       SELECT c.id AS id,c.turn_id AS turnId,o.pre_received_at AS before,o.execution_evidence_at AS after
       FROM tool_calls c JOIN observation_opportunities o ON o.tool_call_rowid=c.id
       JOIN environment_snapshots s ON s.opportunity_id=o.opportunity_id AND s.capture_kind='before_tool_call'
+      JOIN environment_snapshots p ON p.opportunity_id=o.opportunity_id AND p.capture_kind=?
       WHERE c.host_kind=? AND c.project_dir=? AND c.session_id=?
+        AND json_extract(s.payload_json,'$.authorizationGenerationDigest')=?
+        AND json_extract(p.payload_json,'$.authorizationGenerationDigest')=?
+        AND p.host_kind=c.host_kind AND p.session_id=c.session_id AND p.captured_at=o.execution_evidence_at
         AND o.host_kind=c.host_kind AND o.host_session_id=c.session_id AND o.turn_id=c.turn_id
         AND o.native_tool_call_id=c.tool_use_id AND o.tool_name=c.tool_name AND o.execution_result=c.outcome
         AND o.identity_status='complete' AND o.correlation_status='linked_exact' AND o.execution_state='executed'
         AND o.conflict_count=0 AND o.invalid_reason IS NULL AND c.created_at=o.execution_evidence_at
         AND s.host_kind=c.host_kind AND s.session_id=c.session_id AND s.captured_at=o.pre_received_at
       ORDER BY c.id LIMIT ?
-    `).all(host,project,sessionId,completeSessionRowLimit+1) as NativeActionInterval[];
+    `).all(SOURCE_RULE_QUALITY_POST_CAPTURE_KIND,host,project,sessionId,grant.generationDigest,grant.generationDigest,completeSessionRowLimit+1) as NativeActionInterval[];
     if(rows.length>completeSessionRowLimit)return null;
     const result=new Map<number,NativeActionInterval>();
     for(const row of rows){
-      if(result.has(row.id)||!row.turnId||!canonicalInstant(row.before)||!canonicalInstant(row.after)||row.before>=row.after)return null;
+      if(result.has(row.id)||!row.turnId||!canonicalInstant(row.before)||!canonicalInstant(row.after)||row.before>=row.after
+        ||Date.parse(row.before)<grant.effectiveAtMs||Date.parse(row.after)>=grant.expiresAtMs)return null;
       result.set(row.id,row);
     }
     const open=db.prepare(`
@@ -108,11 +109,12 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
   IndependentNativeRuleEvidenceReader & {hasCurrentReviewedBoundary:(fact:SourceRuleAssociationFact)=>boolean} {
   const authorization=createConsentLedgerSourceMaterialAuthorization(workspaceDir);
   return {
+    readCurrentForwardScopeGeneration:host=>currentSourceRuleForwardScope(workspaceDir,host)?.generationDigest??null,
     hasCurrentReviewedBoundary(fact){
       try{
         const {nativeSource,reference}=sourceRuleWorkerRuntime.readObservationBoundary(connection,fact,fact);
         return nativeSource!==null&&authorization.isHostSourceMaterialAuthorized(nativeSource.host).authorized
-          &&qualityForwardAuthorized(workspaceDir,nativeSource.host)&&reference!==null;
+          &&currentSourceRuleForwardScope(workspaceDir,nativeSource.host)!==null&&reference!==null;
       }catch{return false;}
     },
     read(input){
@@ -120,7 +122,9 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
         if(input.workspaceDir!==workspaceDir||input.allowedHosts.length!==1)return null;
         const [host]=input.allowedHosts;
         if(!host)return null;
-        if(!authorization.isHostSourceMaterialAuthorized(host).authorized||!qualityForwardAuthorized(workspaceDir,host))return null;
+        if(!authorization.isHostSourceMaterialAuthorized(host).authorized)return null;
+        const grant=currentSourceRuleForwardScope(workspaceDir,host);
+        if(!grant)return null;
         const {reference:referencePolicy}=sourceRuleWorkerRuntime.readObservationBoundary(connection,input);
         const sourceId=sourceToolCallForPrivatePolicy(input.sourceEvidenceRefs);
         if(!referencePolicy||sourceId===null)return null;
@@ -156,7 +160,7 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
           // individual session, or leave that cohort unknown.
           const {rows}=readPolicyReplayTrajectoryRows(workspaceDir,{...scope,sessionId,maxRows:completeSessionRowLimit+1});
           if(rows.length>completeSessionRowLimit)continue;
-          const snapshot=readNativeActionIntervals({workspaceDir,host,project:source.projectDir,sessionId,semantics:semantics.registry});
+          const snapshot=readNativeActionIntervals({workspaceDir,host,project:source.projectDir,sessionId,semantics:semantics.registry,grant});
           if(!snapshot)continue;
           const {result:intervals,pendingWrites}=snapshot;
           // Missing Pre or a still-running overlap makes the historical count
@@ -172,7 +176,7 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
               const competing=intervals.get(other.id);
               return !competing||(competing.before<=interval.before&&competing.after>=interval.before);
             }))continue;
-            const occurrence=`native-trajectory-v1:${row.id}:${sha(JSON.stringify([group,row.toolUseId,interval.turnId,interval.before,interval.after]))}`;
+            const occurrence=`native-trajectory-v1:${row.id}:${sha(JSON.stringify([group,row.toolUseId,interval.turnId,interval.before,interval.after,grant.generationDigest]))}`;
             if(desired&&!desired.has(occurrence))continue;
             // Replay takes the current row's timestamp as the fact cutoff.
             // Prior rows keep their verified completion time; the current row
@@ -212,9 +216,10 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
             }
           }
         }
-        if(cases.length!==3||!authorization.isHostSourceMaterialAuthorized(host).authorized||!qualityForwardAuthorized(workspaceDir,host))return null;
+        if(cases.length!==3||!authorization.isHostSourceMaterialAuthorized(host).authorized
+          ||currentSourceRuleForwardScope(workspaceDir,host)?.generationDigest!==grant.generationDigest)return null;
         return {workspaceDir,sourceDigest:input.sourceDigest,principleVersion:input.principleVersion,
-          principleDigest:input.principleDigest,artifactDigest:input.artifactDigest,referencePolicy,cases};
+          principleDigest:input.principleDigest,artifactDigest:input.artifactDigest,forwardScopeGenerationDigest:grant.generationDigest,referencePolicy,cases};
       }catch{return null;}
     },
   };

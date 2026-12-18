@@ -460,28 +460,50 @@ export function usingSourceRuleQualityDraft<T>(input:PrivateScribeScope,use:(dra
     }))??null;
 }
 
+/** Old cards remain audit records; only a system replacement uses this note. */
+export const SOURCE_RULE_FORWARD_REPLACED_NOTE = 'Replaced with new independently verified evidence before any Owner decision.';
+
+interface SourceRuleWorkerPosition {
+  scribeTaskId:string; candidateId:string; readyAt:string; resumeOnly:number; previouslyReviewed:number;
+}
+
 /** Bounded restart-stable selection; no draft bodies or active task state read. */
-export function sourceRuleWorkerWindow(connection:SqliteConnection,now:string):readonly {
-  scribeTaskId:string; candidateId:string; readyAt:string; resumeOnly:number;
-}[] {
+export function sourceRuleWorkerWindow(connection:SqliteConnection,now:string,
+  forward:{codex:string|null;workbuddy:string|null}):readonly SourceRuleWorkerPosition[] {
   const db=connection.getDb();
   const row=db.prepare('SELECT after_id FROM source_rule_worker_cursor WHERE singleton=1').get() as {after_id:string}|undefined;
   return db.prepare(`
     SELECT d.task_id AS scribeTaskId,
       json_extract(t.diagnostic_json,'$.identityPreflight.candidateId') AS candidateId,t.updated_at AS readyAt,
-      CASE WHEN d.phase='expired_or_withdrawn' THEN 1 ELSE 0 END AS resumeOnly
+      CASE WHEN d.phase='expired_or_withdrawn' THEN 1 ELSE 0 END AS resumeOnly,
+      EXISTS(SELECT 1 FROM source_rule_review_receipts r WHERE r.scribe_task_id=d.task_id) AS previouslyReviewed
     FROM source_rule_private_drafts d JOIN tasks t ON t.task_id=d.task_id
     LEFT JOIN source_rule_private_policies p ON p.task_id=d.task_id
     LEFT JOIN source_rule_quality_resume q ON q.task_id=d.task_id
-    WHERE ((d.phase='awaiting_quality' AND d.expires_at>=? AND (p.task_id IS NULL OR p.content_json IS NOT NULL))
+    WHERE ((d.phase='awaiting_quality' AND d.expires_at>=@now AND (p.task_id IS NULL OR p.content_json IS NOT NULL))
       OR(d.phase='expired_or_withdrawn' AND q.task_id IS NOT NULL AND p.content_json IS NULL)) AND t.status='needs_human_review'
     AND CASE WHEN json_valid(t.diagnostic_json) THEN
       json_extract(t.diagnostic_json,'$.identityPreflight.reason')='source_rule_awaiting_independent_quality'
       AND json_type(t.diagnostic_json,'$.identityPreflight.candidateId')='text'
     ELSE 0 END
-    AND NOT EXISTS(SELECT 1 FROM source_rule_review_receipts r WHERE r.scribe_task_id=d.task_id)
-    ORDER BY (d.task_id<=?),d.task_id LIMIT 8
-  `).all(now,row?.after_id??'') as {scribeTaskId:string;candidateId:string;readyAt:string;resumeOnly:number}[];
+    AND NOT EXISTS (
+      SELECT 1 FROM source_rule_review_receipts r
+      LEFT JOIN approvals a ON a.artifact_id=r.artifact_id AND a.channel='code_tool_hook'
+      LEFT JOIN pi_artifacts ap ON ap.artifact_id=r.artifact_id
+      WHERE r.scribe_task_id=d.task_id AND NOT COALESCE(CASE
+        WHEN a.status='cancelled' AND a.decided_by IS NULL AND a.decision_note=@replaced
+          AND NOT EXISTS(SELECT 1 FROM activations act WHERE act.artifact_id=r.artifact_id) THEN 1
+        WHEN a.status='pending' AND a.decided_by IS NULL AND a.decided_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM activations act WHERE act.artifact_id=r.artifact_id)
+          AND json_valid(ap.content_json) THEN
+            json_type(ap.content_json,'$.inputContract.forwardScopeGenerationDigest')='text'
+            AND length(json_extract(ap.content_json,'$.inputContract.forwardScopeGenerationDigest'))=64
+            AND CASE r.source_hosts_json WHEN '["codex"]' THEN @codex WHEN '["workbuddy"]' THEN @workbuddy ELSE NULL END
+              <> json_extract(ap.content_json,'$.inputContract.forwardScopeGenerationDigest')
+        ELSE 0 END,0)
+    )
+    ORDER BY (d.task_id<=@afterId),d.task_id LIMIT 8
+  `).all({now,afterId:row?.after_id??'',...forward,replaced:SOURCE_RULE_FORWARD_REPLACED_NOTE}) as SourceRuleWorkerPosition[];
 }
 
 export function markSourceRuleWorkerExamined(connection:SqliteConnection,scribeTaskId:string):void {

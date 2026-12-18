@@ -390,9 +390,15 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
         input.effectDescription ?? null,
         input.rejectionEffect ?? null,
       );
-      const row = db.prepare('SELECT * FROM approvals WHERE approval_id = ?').get(approvalId) as ApprovalRow | undefined;
-      if (!row) throw new Error('ApprovalQueue enqueue failed: no row found for ' + approvalId);
-      return rowToRecord(row);
+      const row: unknown = db.prepare('SELECT * FROM approvals WHERE approval_id = ?').get(approvalId);
+      if (row === undefined) throw new Error('ApprovalQueue enqueue failed: no row found for ' + approvalId);
+      const record = mapRowToRecord(row);
+      if (!record || record.approvalId !== approvalId || record.artifactId !== input.artifactId || record.channel !== input.channel
+        || !isApprovalStatsKey(record.status)
+        || !['low', 'medium', 'high', 'critical'].includes(record.riskLevel)) {
+        throw new Error('ApprovalQueue enqueue failed: invalid row for ' + approvalId);
+      }
+      return record;
     };
     return input.expectedArtifactDigest === undefined ? write() : db.transaction(write).immediate();
   }

@@ -59,13 +59,17 @@ type AdvanceWorkerScope = WorkerScope & {
 /** Select and advance at most one managed rule without exposing private drafts or scheduler internals. */
 async function advanceWorkerScope(input: AdvanceWorkerScope): Promise<{ readonly taskId: string } | null> {
   const { connection, sourceMaterialAuthorization } = input;
-  const positions = sourceRuleWorkerWindow(connection, input.now);
+  const positions = sourceRuleWorkerWindow(connection, input.now, {
+    codex: input.evidence.readCurrentForwardScopeGeneration?.('codex') ?? null,
+    workbuddy: input.evidence.readCurrentForwardScopeGeneration?.('workbuddy') ?? null,
+  });
   if (!positions.length || !takeSourceRuleWorkerSlot(connection, input.ordinaryReady)) return null;
   for (const position of positions) {
     if (!Number.isFinite(Date.parse(position.readyAt))) continue;
     markSourceRuleWorkerExamined(connection, position.scribeTaskId);
     const scope = { connection, sourceMaterialAuthorization, scribeTaskId: position.scribeTaskId, candidateId: position.candidateId };
-    if (position.resumeOnly === 1) {
+    if (position.previouslyReviewed === 1 && !input.isCapabilityEnabled()) continue;
+    if (position.resumeOnly === 1 || position.previouslyReviewed === 1) {
       if (enqueueIndependentlyVerifiedSourceRule({ ...scope, independentEvidence: input.evidence }).status === 'pending_owner') {
         return { taskId: position.scribeTaskId };
       }

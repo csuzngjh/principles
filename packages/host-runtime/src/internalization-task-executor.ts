@@ -158,6 +158,26 @@ export type SelectedInternalizationTaskRunResult =
   | RolloutReviewerRunnerResult
   | PolicyRefinerRunnerResult;
 
+function createArtificerRunner(...args: ConstructorParameters<typeof ArtificerRunner>): ArtificerRunner {
+  return new ArtificerRunner(...args);
+}
+
+type PrivateSourceArtificerInput = Pick<SelectedInternalizationTaskBaseDeps,
+  'stateManager' | 'runtimeAdapter' | 'eventEmitter' | 'artifactStore' | 'workspaceDir'> & {
+  readonly evidenceScope: NonNullable<Parameters<typeof createRulePolicyGenerationEvidenceProvider>[1]>;
+  readonly runnerOptions: SelectedInternalizationTaskRunnerOptions;
+  readonly work: Parameters<ArtificerRunner['generatePrivateSourcePolicy']>[0];
+};
+
+/** Assemble the same runner without entering the ordinary lease/artifact path. */
+export function executePrivateSourceArtificer(input: PrivateSourceArtificerInput): ReturnType<ArtificerRunner['generatePrivateSourcePolicy']> {
+  const { stateManager, runtimeAdapter, eventEmitter, artifactStore, workspaceDir } = input;
+  return createArtificerRunner({
+    stateManager, runtimeAdapter, eventEmitter, artifactStore,
+    policyEvidence: createRulePolicyGenerationEvidenceProvider(workspaceDir, input.evidenceScope),
+  }, input.runnerOptions).generatePrivateSourcePolicy(input.work);
+}
+
 /**
  * Scribe/Artificer/Evaluator 共用的 ledger 身份装配 — 与两个入口此前内联的
  * 闭包逐字等价 (每次调用新开 PrincipleTreeLedgerAdapter 读盘，无跨周期缓存)。
@@ -237,7 +257,7 @@ export async function executeSelectedInternalizationTask(
         runnerOptions,
       ).run(taskId);
     case 'artificer':
-      return new ArtificerRunner(
+      return createArtificerRunner(
         {
           stateManager, runtimeAdapter, eventEmitter, artifactStore,
           ledgerIdentity,

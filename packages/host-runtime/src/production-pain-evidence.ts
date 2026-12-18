@@ -8,10 +8,11 @@ import {
   sanitizeValue,
 } from '@principles/core/runtime';
 import { claimFirstWriterProvenance, jsonEvidenceTextEquivalent, linkToolCallToOpportunity, recordCoverageDiagnostic } from '@principles/core/runtime/forward-evidence';
-import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
+import { forwardObservationScopeAuthorized, inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
 // PRI-1135: the canonical column declaration lives with the DDL owner. Import
 // the subpath directly so the public runtime barrel surface stays unchanged.
-import { TRAJECTORY_REQUIRED_COLUMNS, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
+import { TRAJECTORY_REQUIRED_COLUMNS, convergeTrajectorySchemaVersion, recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
+import { currentSourceRuleForwardScope, sourceRuleForwardScopeForGrant, SOURCE_RULE_QUALITY_POST_CAPTURE_KIND } from './workspace-source-rule-forward-scope.js';
 import type { GovernanceHostKind } from '@principles/core/runtime';
 import type { HostEvent, HostEventEmitter, HostEventResult } from '@principles/core/host';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -633,7 +634,8 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
         // time the durable write begins. Forward evidence must follow the
         // authorization state at the write boundary, not the earlier hook
         // entry point.
-        const forwardAuthorizedAtWrite = forwardObservationScopeAuthorized(event.context.workspaceDir, options.hostKind);
+        const writeGrant = inspectForwardObservationAuthorization(event.context.workspaceDir, options.hostKind);
+        const forwardAuthorizedAtWrite = writeGrant.ok;
         // CR-01: the host tool-call id is the stable join key for the
         // consent-gated transcript upgrade (recordVerifiedToolOutcomes);
         // content-shape probing stays the fallback for hosts without ids.
@@ -802,6 +804,36 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
             paramsJson,
             evidenceAt: createdAt,
           });
+          // Only a first native, exactly-linked Post written under this
+          // purpose can introduce its provenance. Duplicate and transcript
+          // backfill branches cannot collect a new generation retroactively.
+          if (correlation.status === 'linked' && correlation.opportunityId !== undefined) {
+            const grant = sourceRuleForwardScopeForGrant(writeGrant, options.hostKind);
+            const time = Date.parse(createdAt);
+            if (grant && time >= grant.effectiveAtMs && time < grant.expiresAtMs
+              && currentSourceRuleForwardScope(event.context.workspaceDir, options.hostKind)?.generationDigest === grant.generationDigest) {
+              // Quality metadata is optional for the tool event itself.
+              // Losing it must not roll back the ordinary Post or its pain evidence.
+              db.exec('SAVEPOINT source_rule_quality_receipt');
+              try {
+                recordEnvironmentSnapshot(db, {
+                  captureKind: SOURCE_RULE_QUALITY_POST_CAPTURE_KIND,
+                  captureSchemaVersion: 'pd-source-rule-quality-tool-completion.v1',
+                  capturedAt: createdAt,
+                  sessionId: event.context.sessionId,
+                  hostKind: options.hostKind,
+                  opportunityId: correlation.opportunityId,
+                  authorizationGenerationDigest: grant.generationDigest,
+                  payload: {},
+                });
+              } catch {
+                db.exec('ROLLBACK TO source_rule_quality_receipt');
+                warnings.push('source_rule_quality_receipt_unavailable');
+              } finally {
+                db.exec('RELEASE source_rule_quality_receipt');
+              }
+            }
+          }
           let quarantinedExactAssociation = false;
           if (event.context.turnId === undefined && event.context.toolCallId !== undefined) {
             // A newly inserted turn-less row cannot be attributed to a host

@@ -24,7 +24,7 @@
  */
 import {
   createRuntimeStateHandle,
-  ArtificerRunner, sourceRuleWorkerRuntime,
+  sourceRuleWorkerRuntime,
   InternalizationOrchestrator,
   buildArtificerHostSemanticContext,
   // PRI-1301: 六种 Peer Runner 与 Default<X>Validator 的 executor 专用导入
@@ -68,13 +68,12 @@ import { loadPdConfigForPlugin, loadFeatureFlagFromConfig } from './pd-config.js
 import { createEvaluatorRepairDeps, createRolloutGovernanceDeps, type ConsumerGovernanceLogger } from './internalization-consumer-governance.js';
 // PRI-1301: 单步 Runner 执行器唯一权威实现 (PRI-1293 Phase 2B 收编本体)
 // 独立成模块 — 本 cycle 只做选择/调度/装配, 构造执行经同一入口。
-import { executeSelectedInternalizationTask, type ExecuteSelectedInternalizationTaskInput } from './internalization-task-executor.js';
+import { executePrivateSourceArtificer, executeSelectedInternalizationTask, type ExecuteSelectedInternalizationTaskInput } from './internalization-task-executor.js';
 import { scanPolicyRefinementTriggers } from './policy-refinement-scan.js';
 import { scanDeclarationAudits } from './declaration-audit-scan.js';
 import { syncPolicyChallengerCandidates } from './rule-policy-challenger.js';
 import { WorkspaceTelemetryEmitter } from './workspace-telemetry-emitter.js';
 import { createWorkspaceSourceRuleEvidence,sourceToolCallForPrivatePolicy } from './workspace-source-rule-evidence.js';
-import { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 
 export const INTERNALIZATION_AUTO_CONSUMER_FLAG_ID = 'internalization_auto_consumer';
@@ -591,11 +590,16 @@ async function executeConsumerCycle(
               getEnvVar:(name:string)=>envGetter(name),ignoreAgentEnabled:true,
             });
             if(isRuntimeConfigError(profile)||profile.runtimeKind!=='pi-ai')return false;
-            const runner=new ArtificerRunner({stateManager,runtimeAdapter:createConsumerPiAiAdapter(profile,workspaceDir),
-              eventEmitter:storeEmitter,artifactStore:stateManager.piArtifactStore,policyEvidence:createRulePolicyGenerationEvidenceProvider(workspaceDir,{hostKinds:scope.consentHosts,sourceToolCallId})},
-              {owner,runtimeKind:profile.runtimeKind,effectiveConfig:configResult.effective,timeoutMs:profile.timeoutMs,
-                outputLanguage:resolveOutputLanguage(configResult.effective.config.principles?.outputLanguage).outputLanguage});
-            await runner.generatePrivateSourcePolicy(scope);
+            await executePrivateSourceArtificer({
+              stateManager, runtimeAdapter: createConsumerPiAiAdapter(profile, workspaceDir),
+              eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore, workspaceDir,
+              evidenceScope: { hostKinds: scope.consentHosts, sourceToolCallId },
+              runnerOptions: {
+                owner, runtimeKind: profile.runtimeKind, effectiveConfig: configResult.effective, timeoutMs: profile.timeoutMs,
+                outputLanguage: resolveOutputLanguage(configResult.effective.config.principles?.outputLanguage).outputLanguage,
+              },
+              work: scope,
+            });
             return true;
           },
         });
