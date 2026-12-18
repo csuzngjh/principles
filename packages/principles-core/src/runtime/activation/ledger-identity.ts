@@ -21,7 +21,9 @@
  * activation commit as a non-fatal ledger upgrade.
  */
 import { resolveArtifactCandidateIdentity, readCandidateIdentityReceipt } from '../internalization/candidate-identity.js';
-import { validateCandidateIdentityReceipt, type CandidatePrincipleIdentityResolution } from '../adapter/principle-tree-ledger-adapter.js';
+import { resolvePdPath } from '../store/storage-paths.js';
+import { PrincipleTreeLedgerAdapter, validateCandidateIdentityReceipt, type CandidatePrincipleIdentityResolution } from '../adapter/principle-tree-ledger-adapter.js';
+import type { SqliteConnection } from '../store/sqlite-connection.js';
 import type { PIArtifactSnapshot } from './activation-types.js';
 import { resolveActivationPrincipleId } from './low-risk-writers.js';
 
@@ -39,8 +41,14 @@ export interface LedgerIdentityChecker {
   listForCandidate(candidateId: string): { id: string }[];
 }
 
+/** Holds the current source, evidence, and principle authority until the durable write settles. */
+export interface MachineSourceRuleDecisionAuthority {
+  withVerifiedArtifact<T>(artifact: PIArtifactSnapshot, write: () => T): T | null;
+}
+
 export interface LedgerIdentityLookupDeps {
   ledger: LedgerIdentityChecker;
+  machineSourceDecisionAuthority?: MachineSourceRuleDecisionAuthority;
   getCandidateKind?: (candidateId: string) => unknown | Promise<unknown>;
   getArtifactById: (artifactId: string) => Promise<PIArtifactSnapshot | null>;
   /**
@@ -51,14 +59,70 @@ export interface LedgerIdentityLookupDeps {
    * bridge naming).
    */
   getTaskDiagnosticJson?: (taskId: string) => string | null | Promise<string | null>;
+  /**
+   * Optional internal authority: reconstruct the exact source and principle
+   * revision and run an independently backed quality check against the
+   * current artifact and source authorization. Never an input from a model,
+   * CLI parameter or Owner-approval impersonation. Absence retains refusal.
+   * The same authority must be present for approval completion and use.
+   */
+  readVerifiedSourceRuleIdentity?: (
+    candidateId: string,
+    artifact: PIArtifactSnapshot,
+  ) => Promise<CandidatePrincipleIdentityResolution>;
+}
+
+/** Compose the current reader and write authority from the SAME local connection. */
+export type WorkspaceMachineSourceRuleComposition = (connection:SqliteConnection) => Pick<
+  LedgerIdentityLookupDeps,'readVerifiedSourceRuleIdentity'|'machineSourceDecisionAuthority'
+>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Reuse the same workspace and persisted facts for queue, Owner decision, and completion. */
+export function makeWorkspaceLedgerIdentityDeps(input: {
+  workspaceDir: string;
+  connection: SqliteConnection;
+  getArtifactById: LedgerIdentityLookupDeps['getArtifactById'];
+  readVerifiedSourceRuleIdentity?: LedgerIdentityLookupDeps['readVerifiedSourceRuleIdentity'];
+  machineSourceDecisionAuthority?: MachineSourceRuleDecisionAuthority;
+}): LedgerIdentityLookupDeps {
+  const { workspaceDir, connection, getArtifactById, readVerifiedSourceRuleIdentity, machineSourceDecisionAuthority } = input;
+  return {
+    ledger: new PrincipleTreeLedgerAdapter({ stateDir: resolvePdPath(workspaceDir, 'STATE_DIR') }),
+    getCandidateKind: (candidateId: string): unknown => {
+      const row: unknown = connection.getDb().prepare('SELECT recommendation_kind FROM principle_candidates WHERE candidate_id = ?').get(candidateId);
+      return isRecord(row) ? row.recommendation_kind : undefined;
+    },
+    getArtifactById,
+    getTaskDiagnosticJson: (taskId: string): string | null => {
+      try {
+        const row: unknown = connection.getDb().prepare('SELECT diagnostic_json FROM tasks WHERE task_id = ?').get(taskId);
+        return isRecord(row) && typeof row.diagnostic_json === 'string' ? row.diagnostic_json : null;
+      } catch { return null; }
+    },
+    ...(readVerifiedSourceRuleIdentity === undefined ? {} : { readVerifiedSourceRuleIdentity }),
+    ...(machineSourceDecisionAuthority === undefined ? {} : { machineSourceDecisionAuthority }),
+  };
 }
 
 export type LedgerActivationResolution =
   | { status: 'resolved'; principleId: string; how: 'direct_validated' | 'candidate_lineage' }
   | { status: 'unresolved'; reason: string };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+/** A durable machine receipt cannot be treated as legacy if its envelope stamp is edited. */
+export function hasRecordedMachineSourceRuleReceipt(connection:SqliteConnection,artifactId:string):boolean {
+  const db=connection.getDb();
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_rule_review_receipts'").get()!==undefined
+    && db.prepare('SELECT 1 FROM source_rule_review_receipts WHERE artifact_id=?').get(artifactId)!==undefined;
+}
+
+/** A machine identity claim must never inherit the older direct-UUID fallback. */
+export function hasMachineSourceIdentityReceipt(contentJson: string): boolean {
+  const receipt = readCandidateIdentityReceipt(contentJson);
+  return isRecord(receipt) && receipt.basis === 'source_declared_relation';
 }
 
 const DREAMER_TASK_PREFIX = 'dreamer-';
@@ -161,13 +225,29 @@ export async function resolveLedgerActivationId(
   const resolveForCandidate = deps.ledger.resolveForCandidate ?? (resolveCandidatePrincipleIdentity && getCandidateKind
     ? async (id: string) => resolveCandidatePrincipleIdentity.call(deps.ledger, id, await getCandidateKind(id))
     : undefined);
+  if (hasMachineSourceIdentityReceipt(artifact.contentJson) && (!resolveForCandidate || !deps.readVerifiedSourceRuleIdentity)) {
+    return { status: 'unresolved', reason: 'source_association_authority_missing' };
+  }
   if (resolveForCandidate) {
     if (!deps.ledger.isAvailable()) return { status: 'unresolved', reason: 'ledger_unavailable' };
     if (direct && !deps.ledger.hasPrinciple(direct)) return { status: 'unresolved', reason: `principle_not_in_ledger: ${direct}` };
-    const current = await resolveArtifactCandidateIdentity(artifact, {
-      ...deps, ledger: { resolveForCandidate },
-    });
     const receipt = readCandidateIdentityReceipt(artifact.contentJson);
+    const current = await resolveArtifactCandidateIdentity(artifact, {
+      ...deps,
+      ledger: { resolveForCandidate: async (candidateId) => {
+        const ordinary = await resolveForCandidate(candidateId);
+        if (ordinary.status !== 'unresolved' || ordinary.reason !== 'missing'
+          || artifact.artifactKind !== 'rule' || !deps.readVerifiedSourceRuleIdentity
+          || !isRecord(receipt) || receipt.basis !== 'source_declared_relation' || receipt.candidateId !== candidateId) return ordinary;
+        try {
+          const verified = await deps.readVerifiedSourceRuleIdentity(candidateId, artifact);
+          if (verified.status === 'resolved' && verified.basis === 'source_declared_relation'
+            && verified.candidateId === candidateId && deps.ledger.hasPrinciple(verified.principleId)
+            && validateCandidateIdentityReceipt(receipt, verified)) return verified;
+        } catch { /* A missing or damaged proof cannot authorize a rule identity. */ }
+        return ordinary;
+      } },
+    });
     // Pre-receipt prompt artifacts may have only their system-written Ledger column.
     // Keep that established authority; rule artifacts and binding receipts never use it.
     if (current.status === 'unresolved' && current.reason === 'candidate_missing'
@@ -176,7 +256,7 @@ export async function resolveLedgerActivationId(
     }
     if (current.status !== 'resolved') return current;
     if (direct && direct !== current.principleId) return { status: 'unresolved', reason: 'conflicting_authorities' };
-    if ((receipt !== undefined || current.basis === 'owner_rule_binding')
+    if ((receipt !== undefined || current.basis === 'owner_rule_binding' || current.basis === 'source_declared_relation')
       && !validateCandidateIdentityReceipt(receipt, current)) {
       return { status: 'unresolved', reason: 'identity_receipt_stale_or_missing' };
     }

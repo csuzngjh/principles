@@ -36,6 +36,7 @@ import type { DreamerSeedSuppression } from './candidate-seed-suppression.js';
 import { buildDreamerSeedFromCandidate, findExistingDreamerTask, ROUTE_CHANNEL_MAP, CANDIDATE_KIND_TO_ROUTE, MVP_ENABLED_CHANNELS } from './internalization/intake-to-internalization-bridge.js';
 import { isRetryWaitBackoffElapsed } from './internalization/internalization-task-guards.js';
 import { shapeBridgeResult } from './bridge-result-shaper.js';
+import { recordSourceRuleAssociationFact } from './store/candidate/sqlite-source-rule-association.js';
 import { isPrincipleLedgerEligibleKind } from './store/candidate/recommendation-kind-resolver.js';
 import { validateRecommendationKind } from './store/candidate/recommendation-kind-resolver.js';
 import {
@@ -122,6 +123,14 @@ export interface PainDetectedData {
   provenance?: PainProvenance;
   /** Codex Governance Closure SPEC §12: provenance `host_context_bound` names the host. */
   hostKind?: GovernanceHostKind;
+  /** Only a matched native MCP attempt. Neither source proof nor permission. */
+  mcpDeliveryReceipt?: {
+    readonly version: 'pd.codex.native-pain-attempt.v2';
+    readonly key: string;
+    readonly operationId: string;
+    readonly requestDigest: string;
+    readonly grantEpoch: string;
+  };
   evidence?: PainEvidenceEntry[];
   /** Step 3: deterministic timestamp of the reviewed tool call or host response. */
   decisionBoundaryAt?: string;
@@ -317,6 +326,7 @@ export interface PainSignalBridgeOptions {
   autoIntakeEnabled?: boolean;
   /** Workspace directory — written into diagnosticJson so the diagnostician can locate files. */
   workspaceDir?: string;
+  sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
   /**
    * Pain Diagnosis Persistence: persist the diagnostician's root-cause
    * attribution into state.db pain_diagnoses (keyed by the canonical pain_id)
@@ -599,6 +609,20 @@ function provenanceReason(provenance: PainProvenance): string {
   }
 }
 
+/** Detect change to the accepted display fields without persisting a second copy. */
+export function mcpOriginalProjectionFingerprint(input: {
+  workspaceDir: string;
+  painId: string;
+  taskId: string;
+  reason: string;
+  sessionId: string | null;
+}): string {
+  return fingerprintMaterial([JSON.stringify([
+    'pd.mcp-original-pain-projection.v2', input.workspaceDir, 'codex', input.painId,
+    input.taskId, 'mcp_agent_assisted', input.reason, input.sessionId,
+  ])]);
+}
+
 function buildDiagnosticJson(
   data: PainDetectedData,
   workspaceDir?: string,
@@ -633,6 +657,14 @@ function buildDiagnosticJson(
       : {}),
     workspaceDir: workspaceDir ?? null,
     ...(localCliReceipt !== undefined ? { localCliReceipt } : {}),
+    ...(data.mcpDeliveryReceipt === undefined ? {} : {
+      mcpDeliveryReceipt: data.mcpDeliveryReceipt,
+      ...(workspaceDir !== undefined && data.hostKind === 'codex' && data.source === 'mcp_agent_assisted'
+        ? { mcpOriginalProjectionFingerprint: mcpOriginalProjectionFingerprint({
+          workspaceDir, painId: data.painId, taskId: data.taskId ?? createDiagnosticianTaskId(data.painId),
+          reason: data.reason, sessionId: data.sessionId ?? null,
+        }) } : {}),
+    }),
     // PRI-844: the Owner's verbatim correction rides as its own top-level
     // field (NOT inside evidence[], whose notes are capped at 200 chars).
     // Absent when the producer had no correction context — never fabricated.
@@ -653,13 +685,13 @@ export async function persistPendingPainSignal(
   stateManager: Pick<RuntimeStateManager, 'createTask'>,
   data: PainDetectedData,
   scope?: string | { workspaceDir: string; localCliReceipt: LocalCliPainReceiptMarker },
-): Promise<{ taskId: string }> {
+): Promise<{ taskId: string; createdAt?: string }> {
   // Existing call sites still pass just the workspace. Only the controlled
   // local receipt caller supplies the marker, inside the same task write.
   const workspaceDir = typeof scope === 'object' ? scope.workspaceDir : scope;
   const localCliReceipt = typeof scope === 'object' ? scope.localCliReceipt : undefined;
   const taskId = data.taskId ?? createDiagnosticianTaskId(data.painId);
-  await stateManager.createTask({
+  const persisted = await stateManager.createTask({
     taskId,
     taskKind: 'diagnostician',
     inputRef: data.painId,
@@ -668,7 +700,14 @@ export async function persistPendingPainSignal(
     maxAttempts: 3,
     diagnosticJson: buildDiagnosticJson(data, workspaceDir, localCliReceipt),
   });
-  return { taskId };
+  // Ordinary submissions do not require a store-returned timestamp. The
+  // registered MCP projection alone needs the exact original Task chronology.
+  if (data.mcpDeliveryReceipt === undefined) return { taskId };
+  const createdAt = persisted?.createdAt;
+  if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) {
+    throw new Error('mcp_delivery_task_created_at_unverified');
+  }
+  return { taskId, createdAt };
 }
 
 /**
@@ -1122,6 +1161,7 @@ export class PainSignalBridge {
   private notifyIdle: (() => void) | undefined;
   private readonly capabilityDisabled: PainSignalBridgeOptions['capabilityDisabled'];
   private readonly isAutoPainSubmissionAuthorized: PainSignalBridgeOptions['isAutoPainSubmissionAuthorized'];
+  private readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 
   constructor(opts: PainSignalBridgeOptions) {
     this.stateManager = opts.stateManager;
@@ -1152,6 +1192,7 @@ export class PainSignalBridge {
     this.ownedResources = opts.ownedResources ?? [];
     this.capabilityDisabled = opts.capabilityDisabled;
     this.isAutoPainSubmissionAuthorized = opts.isAutoPainSubmissionAuthorized;
+    this.sourceMaterialAuthorization = opts.sourceMaterialAuthorization;
   }
 
   /**
@@ -2562,6 +2603,22 @@ export class PainSignalBridge {
       });
     }
 
+    // Principle ledger intake is complete for this diagnosis. Resolve after the
+    // batch, so rules written before their sibling need no human to link them.
+    // This is a source fact only; a separate independent quality gate is required.
+    let sourceAssociationStorageUnavailable = false;
+    if (this.autoIntakeEnabled) {
+      for (const outcome of admissionResults) {
+        if (outcome.admission.decision !== 'admitted' || outcome.recommendationKind !== 'rule'
+          || admissionPersistBlocked.has(outcome.candidateId)) continue;
+        try {
+          recordSourceRuleAssociationFact({
+            connection: this.stateManager.connection, candidateId: outcome.candidateId,
+            sourceMaterialAuthorization: this.sourceMaterialAuthorization,
+          });
+        } catch { sourceAssociationStorageUnavailable = true; }
+      }
+    }
     const seedFailureNote = seedFailureCandidateIds.length > 0
       ? `dreamer_seed_failed:${seedFailureCandidateIds.join(',')}`
       : '';
@@ -2653,6 +2710,10 @@ export class PainSignalBridge {
     // carry them in observabilityWarnings (rc-9: degraded reuse protection
     // must be visible, not silent; learning still proceeds under Rule 4).
     const observabilityWarnings: string[] = [];
+    if (sourceAssociationStorageUnavailable) {
+      observabilityWarnings.push('PD could not save a verified rule association. No rule was approved.');
+    }
+
     for (const candidate of candidates) {
       const autoRecommendation = reuseRecommendationByCandidate.get(candidate.candidateId);
       if (autoRecommendation?.status === 'unavailable') {

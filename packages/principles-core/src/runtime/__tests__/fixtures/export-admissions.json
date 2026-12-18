@@ -3,6 +3,83 @@
   "_comment": "Export admissions for packages/principles-core. Schema and rules: scripts/check-core-export-surface.mjs. Every record needs expiresAt; consumers are parsed and must import AND use the symbol.",
   "admissions": [
     {
+      "entry": "./runtime/pain-submit-capability",
+      "symbol": "readActiveNativePainMetadataEpoch",
+      "kind": "value",
+      "addedIn": "PRI-1272",
+      "expiresAt": "2027-06-15",
+      "consumers": [
+        "packages/pd-mcp-server/src/submit-assembly.ts"
+      ],
+      "whyNotInternal": "The real MCP submit adapter rechecks the original Core-owned Owner grant epoch synchronously at receipt admission and recovery. Reading through this existing write-capability subpath keeps authorization and persisted state interpretation in Core.",
+      "alternativeConsidered": "A broad runtime root export unnecessarily exposes an internal receipt-specific grant read. Duplicating the SQLite lookup in the transport would make revocation behavior drift."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "sourceRuleWorkerRuntime",
+      "kind": "value",
+      "addedIn": "PRI-1352",
+      "expiresAt": "2027-06-18",
+      "consumers": [
+        "packages/host-runtime/src/internalization-consumer-cycle.ts",
+        "packages/host-runtime/src/workspace-source-rule-evidence.ts",
+        "packages/host-runtime/src/source-revocation-sweep.ts"
+      ],
+      "whyNotInternal": "Host Runtime owns the scheduled cycles, native observation and cleanup entry points. The facade applies the same Core rule identity, accounting, settlement and privacy contracts rather than asking its callers to perform separate database mutations.",
+      "alternativeConsidered": "Publishing individual readers, cursor and draft mutation functions was rejected: state transitions and the durable source proof belong behind a coordinated worker service. A new package subpath was rejected as a broader compatibility promise."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "sourceRuleOwnerReview",
+      "kind": "value",
+      "addedIn": "PRI-1352",
+      "expiresAt": "2027-06-18",
+      "consumers": [
+        "packages/pd-console/src/server/models/ApprovalsConsoleModel.ts",
+        "packages/pd-cli/src/commands/runtime-activation.ts",
+        "packages/host-runtime/src/internalization-consumer-governance.ts",
+        "packages/host-runtime/src/workspace-source-rule-evidence.ts"
+      ],
+      "whyNotInternal": "The existing authenticated Console and CLI review flows, alongside Host Runtime settlement, need one workspace-scoped verifier and the same distinction between a recorded Owner decision and an automatic relation; the facade keeps the evidence and decision persistence details private.",
+      "alternativeConsidered": "Keeping eligibility and machine-source receipt checks separately in the Console, CLI and Host Runtime would permit them to drift. Separate persistence and predicate exports were rejected in favor of this grouped review boundary."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "selectPromptDirectivesByTier",
+      "kind": "value",
+      "addedIn": "PRI-1353",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/active-principle-prompt.ts"
+      ],
+      "whyNotInternal": "The phase-3 production wiring (buildActivePrinciplePromptContext) is the first real consumer: it feeds cached Decisions relevance scores into the pure two-tier selector on the prompt-assembly hot path. Keeping the selector core-internal would force host-runtime to either duplicate the selection contract (threshold filtering, Always-On protection, budget-ceiling semantics) or deep-import core activation internals, both of which drift from the core tests that pin the four invariants.",
+      "alternativeConsidered": "Duplicating the tier logic inside host-runtime was rejected as a second source of truth that could silently diverge from the core-verified invariants; deep-importing the activation module was rejected because it bypasses the package export contract the gate exists to freeze."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "TieredSelectionMode",
+      "kind": "type",
+      "addedIn": "PRI-1353",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/active-principle-prompt.ts"
+      ],
+      "whyNotInternal": "The Owner-facing TieredSelectionReceipt (mode: 'under_budget_passthrough' | 'scored_tiered' | 'fallback_scan') is built in host-runtime and must name the exact mode union core produces; an untyped or duplicated union would let the receipt drift from what the selector actually returns (rc-9: the mode is the explicit-degradation signal).",
+      "alternativeConsidered": "Declaring a local copy of the mode union in host-runtime was rejected because two independent unions can drift silently; widening the receipt to string was rejected because it loses the compile-time coupling the gate's consumer-usage rule is designed to protect."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "TieredWithheldEntry",
+      "kind": "type",
+      "addedIn": "PRI-1353",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/active-principle-prompt.ts"
+      ],
+      "whyNotInternal": "The receipt's withheld list (reason codes: oversized / cost_unavailable / below_relevance_threshold / unscored_while_scored_active / budget_exhausted) is surfaced to the Owner verbatim from the selector result; host-runtime must type against the core-declared entry shape so the bounded diagnostic ids and reason codes cannot drift from the selector contract.",
+      "alternativeConsidered": "Typing the withheld list as an ad-hoc local interface was rejected because the reason-code union is owned by core and a local copy would silently drift; omitting the type (any) was rejected as it defeats the observability contract entirely."
+    },
+    {
       "entry": "./runtime",
       "symbol": "OwnerBriefRunner",
       "kind": "value",

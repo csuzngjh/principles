@@ -1,3 +1,4 @@
+import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import * as path from 'path';
 import * as fs from 'fs';
 import { spawn, type ChildProcess } from 'child_process';
@@ -737,7 +738,9 @@ export async function handleConsoleOpen(opts: ConsoleOpenOptions = {}): Promise<
 
   if (opts.json) {
     // Single JSON object on stdout, then keep child attached.
-    console.log(JSON.stringify(out, null, 2));
+    console.log(JSON.stringify(out.status === 'started' && process.env.PD_INVOCATION_SOURCE === 'companion'
+      ? { ...out, companionDraftStateDbPath: resolveStateDbPath(workspaceDir) }
+      : out, null, 2));
   } else {
     console.log(`\nConsole ready: ${plan.url}`);
     console.log(`Workspace:    ${workspaceDir}`);

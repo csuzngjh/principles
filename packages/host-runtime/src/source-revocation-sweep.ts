@@ -91,9 +91,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import type { Database as DatabaseHandle } from 'better-sqlite3';
-import { readConversationIngestionConsent } from './conversation-ingestion/consent.js';
+import { readConversationIngestionConsent, withCurrentConversationRevocation } from './conversation-ingestion/consent.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
-import { RuntimeStateManager } from '@principles/core/runtime';
+import { sourceRuleWorkerRuntime, RuntimeStateManager } from '@principles/core/runtime';
+import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 import {
   GOVERNANCE_OBSERVATION_SOURCE_REF_PREFIX,
   isOwnerExplicitStatementReason,
@@ -148,6 +149,10 @@ export interface SourceRevocationSweepCounts {
   piArtifacts: number;
   /** evidence entries removed from pi_artifacts. */
   piArtifactEvidenceEntries: number;
+  /** Derived private Scribe bodies purged after the source's permission changed. */
+  privateRuleDraftBodies: number;
+  /** Pending machine reviews withdrawn by the current host consent decision, never human decisions. */
+  machineSourceReviewsWithdrawn: number;
   /**
    * Fix-E (P0 consent re-audit 2026-11-29): trajectory turn rows
    * (user_turns + assistant_turns) whose body columns were NULLed. Turn
@@ -241,6 +246,8 @@ function emptyCounts(): SourceRevocationSweepCounts {
     runEvidenceEntries: 0,
     piArtifacts: 0,
     piArtifactEvidenceEntries: 0,
+    privateRuleDraftBodies: 0,
+    machineSourceReviewsWithdrawn: 0,
     trajectoryTurnRows: 0,
     trajectoryBlobFiles: 0,
     trajectorySignalConfirmationRows: 0,
@@ -845,6 +852,40 @@ async function sweepStateDb(args: {
     const likePattern = `%${GOVERNANCE_OBSERVATION_SOURCE_REF_PREFIX}${logicalKeyPrefix}%`;
     const tableExists = (name: string): boolean =>
       db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name) !== undefined;
+
+    if (tableExists('source_rule_review_receipts') && tableExists('approvals')) {
+      try {
+        const known = createConsentLedgerSourceMaterialAuthorization(workspaceDir).isHostSourceMaterialAuthorized(hostKind);
+        if (!known.authorized && known.reason === 'consent_revoked') {
+          // A pending review tied to this host's withdrawn evidence cannot stay
+          // in the Owner's inbox. No explicit approval/rejection is rewritten.
+          const scope = `status='pending' AND channel='code_tool_hook' AND EXISTS (
+            SELECT 1 FROM source_rule_review_receipts r
+            WHERE r.artifact_id=approvals.artifact_id
+            AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(r.source_hosts_json) THEN r.source_hosts_json ELSE '[]' END) WHERE value=?)
+          )`;
+          if (stateManager !== null) {
+            counts.machineSourceReviewsWithdrawn = withCurrentConversationRevocation({workspaceDir,host:hostKind,decidedAt},()=>
+              db.prepare(`
+                UPDATE approvals SET status='cancelled',decided_at=?,decision_note='The source consent was withdrawn.'
+                WHERE ${scope}
+              `).run(nowIso,hostKind).changes)??0;
+          } else {
+            const matched = db.prepare(`SELECT COUNT(*) AS n FROM approvals WHERE ${scope}`).get(hostKind) as { n:number };
+            counts.machineSourceReviewsWithdrawn = matched.n;
+          }
+        }
+      } catch { failures.push('machine_source_review_withdrawal_failed'); }
+    }
+
+    if (stateManager !== null && tableExists('source_rule_private_drafts')) {
+      try {
+        counts.privateRuleDraftBodies = sourceRuleWorkerRuntime.withdrawPrivateBodies({
+          connection: stateManager.connection, sourceHost: hostKind,
+          sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(workspaceDir),
+        });
+      } catch { failures.push('private_rule_draft_cleanup_failed'); }
+    }
 
     // 4. tasks.diagnostic_json — via the manager's CAS authority.
     if (!tableExists('tasks')) {

@@ -173,7 +173,14 @@ export async function handleActivationsRoute(
         if (!result.ok) { sendError(res, 409, result.reasonCode, result.summary, { failedChecks: result.failedChecks, nextAction: result.nextAction }); return; }
         sendSuccess(res, result);
       }
-    } catch (err: unknown) { const message = errorMessage(err); sendError(res, message.includes('expected version') || message.includes('requires exactly one') ? 409 : 500, 'owner_decision_failed', message, { nextAction: 'Refresh the Owner review; no partial decision was applied.' }); }
+    } catch (err: unknown) {
+      const message = errorMessage(err);
+      if (operation === 'recover-to-shadow' && message === 'machine_source_rule_evidence_not_current') {
+        sendError(res, 409, message, 'Current source evidence could not be verified. The rule stays isolated.', { nextAction: 'Wait for PD to verify current evidence before resuming observation.' });
+      } else {
+        sendError(res, message.includes('expected version') || message.includes('requires exactly one') ? 409 : 500, 'owner_decision_failed', message, { nextAction: 'Refresh the Owner review; no partial decision was applied.' });
+      }
+    }
     return;
   }
 

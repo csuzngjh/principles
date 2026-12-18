@@ -1697,6 +1697,14 @@ export {
   // (`readStrategicConflictGate`) and its read connection types stay
   // core-internal — the console must never be able to run the server gate.
   readStrategicConflictView,
+  // Phase-3 production wiring (buildActivePrinciplePromptContext) is the first
+  // real consumer of the tiered selector, so its value export lands here,
+  // narrowed to EXACTLY the symbols that consumer imports and uses (the
+  // export-surface admission gate rejects widening without import-AND-use
+  // proof). DEFAULT_TIERED_RELEVANCE_THRESHOLD, SelectPromptDirectivesByTierInput/Result
+  // and TieredWithheldReason have no production consumer yet and stay core-internal.
+  // Admission records (with a real PRI ticket) must land before retarget to main.
+  selectPromptDirectivesByTier,
 } from './activation/index.js';
 
 export type {
@@ -1716,6 +1724,8 @@ export type {
   ApprovalCompletionInput,
   ApprovalCompletionResult,
   ArtifactDigestCheck,
+  TieredSelectionMode,
+  TieredWithheldEntry,
 } from './activation/index.js';
 
 // ── Schema Conformance Read Model (PRI-95) ──────────────────────────────────
@@ -2388,3 +2398,4 @@ export { OwnerBriefRunner } from './internalization/owner-brief-runner.js';
 export { ownerBrief } from './internalization/owner-brief/projection.js';
 export { ownerBriefAdapterConfig } from './internalization/owner-brief/owner-brief-adapter-config.js';
 export type { BriefSubjectRows } from './internalization/owner-brief/owner-brief-input.js';
+export { sourceRuleWorkerRuntime, sourceRuleOwnerReview } from './internalization/rule-policy/source-rule-runtime-services.js';

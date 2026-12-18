@@ -59,8 +59,10 @@ import {
   type RolloutReviewerRunnerResult,
   type PolicyRefinerRunnerResult,
   type SourceMaterialAuthorizationPort,
+  type sourceRuleWorkerRuntime,
 } from '@principles/core/runtime';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
+import { loadFeatureFlagFromConfig } from './pd-config.js';
 import { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
 import { briefReader } from './owner-brief.js';
 import { createPolicyRefinerEvidenceProvider } from './rule-policy-refiner-evidence.js';
@@ -124,7 +126,7 @@ export interface SelectedRolloutGovernanceDeps {
 export type ExecuteSelectedInternalizationTaskInput =
   | ({ readonly taskKind: 'dreamer' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
   | ({ readonly taskKind: 'philosopher' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
-  | ({ readonly taskKind: 'scribe' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
+  | ({ readonly taskKind: 'scribe'; readonly qualifiesSourceRuleDraft?: (fact:SourceRuleAssociationFact)=>boolean } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
   | ({
       readonly taskKind: 'artificer';
       /** 仅 preflight 通过的入口传入 (consumer evidence ready)；run-once 无此能力则缺省。 */
@@ -146,6 +148,8 @@ export type ExecuteSelectedInternalizationTaskInput =
     } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
   | ({ readonly taskKind: 'owner_brief' | 'policy_refiner' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions });
 
+type SourceRuleAssociationFact = Parameters<Parameters<typeof sourceRuleWorkerRuntime.advance>[0]['qualify']>[0];
+
 export type SelectedInternalizationTaskRunResult =
   | DreamerRunnerResult
   | PhilosopherRunnerResult
@@ -155,6 +159,30 @@ export type SelectedInternalizationTaskRunResult =
   | RolloutReviewerRunnerResult
   | Awaited<ReturnType<OwnerBriefRunner['run']>>
   | PolicyRefinerRunnerResult;
+
+function createArtificerRunner(...args: ConstructorParameters<typeof ArtificerRunner>): ArtificerRunner {
+  return new ArtificerRunner(...args);
+}
+
+type PrivateSourceArtificerInput = Pick<SelectedInternalizationTaskBaseDeps,
+  'stateManager' | 'runtimeAdapter' | 'eventEmitter' | 'artifactStore' | 'workspaceDir'> & {
+  readonly evidenceScope: NonNullable<Parameters<typeof createRulePolicyGenerationEvidenceProvider>[1]>;
+  readonly runnerOptions: SelectedInternalizationTaskRunnerOptions;
+  readonly hostSemanticContext?: ArtificerHostSemanticContext;
+  readonly work: Parameters<ArtificerRunner['generatePrivateSourcePolicy']>[0];
+};
+
+/** Assemble the same runner without entering the ordinary lease/artifact path. */
+export function executePrivateSourceArtificer(input: PrivateSourceArtificerInput): ReturnType<ArtificerRunner['generatePrivateSourcePolicy']> {
+  const { stateManager, runtimeAdapter, eventEmitter, artifactStore, workspaceDir } = input;
+  return createArtificerRunner({
+    stateManager, runtimeAdapter, eventEmitter, artifactStore,
+    policyEvidence: createRulePolicyGenerationEvidenceProvider(workspaceDir, input.evidenceScope),
+  }, {
+    ...input.runnerOptions,
+    ...(input.hostSemanticContext === undefined ? {} : { hostSemanticContext: input.hostSemanticContext }),
+  }).generatePrivateSourcePolicy(input.work);
+}
 
 /**
  * Scribe/Artificer/Evaluator 共用的 ledger 身份装配 — 与两个入口此前内联的
@@ -167,6 +195,7 @@ function buildWorkspaceLedgerIdentity(
   resolveForCandidate: (candidateId: string) => Promise<ReturnType<PrincipleTreeLedgerAdapter['resolveCandidatePrincipleIdentity']>>;
   isAvailable: () => boolean;
   listForCandidate: (candidateId: string) => ReturnType<PrincipleTreeLedgerAdapter['listForCandidate']>;
+  readPrincipleVersion: (principleId: string) => number | undefined;
   hasPrinciple: (principleId: string) => boolean;
 } {
   const ledger = (): PrincipleTreeLedgerAdapter => new PrincipleTreeLedgerAdapter({ stateDir: `${workspaceDir}/.state` });
@@ -179,6 +208,10 @@ function buildWorkspaceLedgerIdentity(
     // unresolved chain.
     isAvailable: (): boolean => ledger().isAvailable(),
     listForCandidate: (candidateId: string) => ledger().listForCandidate(candidateId),
+    readPrincipleVersion: (principleId) => {
+      const snapshot = ledger().readTrustedPrinciples();
+      return snapshot.status === 'ok' ? snapshot.principles.find(p => p.principleId === principleId)?.version : undefined;
+    },
     hasPrinciple: (principleId: string) => ledger().hasPrinciple(principleId),
   };
 }
@@ -227,11 +260,15 @@ export async function executeSelectedInternalizationTask(
           // (resolveForCandidate / isAvailable / listForCandidate)。
           ledgerIdentity,
           sourceMaterialAuthorization,
+          ...(input.qualifiesSourceRuleDraft===undefined?{}:{
+            qualifiesSourceRuleDraft:input.qualifiesSourceRuleDraft,
+            isSourceRuleDraftCapabilityEnabled:()=>loadFeatureFlagFromConfig(workspaceDir,'code_rule_capability').enabled,
+          }),
         },
         runnerOptions,
       ).run(taskId);
     case 'artificer':
-      return new ArtificerRunner(
+      return createArtificerRunner(
         {
           stateManager, runtimeAdapter, eventEmitter, artifactStore,
           ledgerIdentity,

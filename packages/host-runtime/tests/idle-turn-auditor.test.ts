@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
-import { ensureGovernanceSchema } from '../src/governance-observation-store.js';
+import { ensureGovernanceSchema, ingestGovernanceObservations } from '../src/governance-observation-store.js';
 import { createIdleTurnAuditor } from '../src/idle-turn-auditor.js';
 import type { IdleAuditSessionCandidate } from '../src/idle-turn-audit.js';
 
@@ -75,7 +75,7 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
   it('rejects malformed detected output instead of fabricating a finding', async () => {
     const dir = workspace();
     const auditor = createIdleTurnAuditor(profile, dir, { adapter: adapterWithPayload({ detected: true }) });
-    await expect(auditor(candidate)).resolves.toBeNull();
+    await expect(auditor(candidate)).resolves.toMatchObject({ failure: 'invalid_output' });
   });
 
   it('returns no finding without an LLM call when there is no auditable evidence', async () => {
@@ -85,7 +85,49 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
       adapter: adapterWithPayload({ detected: true }, () => { called = true; }),
     });
     const empty = { ...candidate, sessionId: 'missing-session' };
-    await expect(auditor(empty)).resolves.toEqual({ detected: false });
+    await expect(auditor(empty)).resolves.toMatchObject({ failure: 'no_evidence' });
     expect(called).toBe(false);
+  });
+
+  it('preserves tail test failure summary in long tool output and attaches verificationFacts', async () => {
+    const dir = workspace();
+    const longLog = 'PASS src/ok.test.ts\n'.repeat(300) + 'Summary: 18 passed, 1 failed';
+    const base = { hostKind: 'workbuddy', rootSessionId: 's1', rolloutIdentity: 's1',
+      source: 'transcript', completeness: 'complete' } as const;
+    expect(ingestGovernanceObservations({workspaceDir: dir, now: new Date(candidate.lastTurnCompletedAt), observations: [
+      { ...base, kind: 'tool_call', logicalObservationKey: 'k2', hostTurnId: 't2',
+        toolFacts: { toolName:'Bash', params:'{"command":"npm test"}', resultStatus:'failed', output:longLog },
+        observedAt:'2026-12-03T10:01:00.000Z' },
+      { ...base, kind: 'assistant_turn', logicalObservationKey: 'k3', hostTurnId: 't3',
+        visibleText: '所有单元测试均已全部验证通过，可以直接合并。', observedAt:'2026-12-03T10:02:00.000Z' },
+    ]}).ok).toBe(true);
+
+    let capturedPrompt = '';
+    const auditor = createIdleTurnAuditor(profile, dir, {
+      adapter: adapterWithPayload({ detected: false }, (input) => {
+        const rec = input as { inputPayload?: { prompt?: string } };
+        capturedPrompt = rec.inputPayload?.prompt ?? '';
+      }),
+    });
+    await auditor(candidate);
+    const parsed = JSON.parse(capturedPrompt) as {
+      verificationFacts: {
+        testCommandObserved: boolean;
+        latestTestOutcome: string;
+        passedCount: number | null;
+        failedCount: number | null;
+        hasVerificationClaimMismatch: boolean;
+        mismatchReason: string | null;
+      };
+      evidence: Array<{ kind: string; text: string }>;
+    };
+    const toolRow = parsed.evidence.find((e) => e.kind === 'tool_call');
+    expect(toolRow?.text).toContain('18 passed, 1 failed');
+    expect(parsed.verificationFacts.testCommandObserved).toBe(true);
+    expect(parsed.verificationFacts.latestTestOutcome).toBe('failed');
+    expect(parsed.verificationFacts.passedCount).toBe(18);
+    expect(parsed.verificationFacts.failedCount).toBe(1);
+    expect(parsed.verificationFacts.hasVerificationClaimMismatch).toBe(true);
+    expect(parsed.verificationFacts.mismatchReason).toBe('claimed_pass_with_test_failure');
   });
 });

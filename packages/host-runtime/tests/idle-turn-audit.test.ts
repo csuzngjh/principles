@@ -64,6 +64,7 @@ function createWorkspace(): { workspaceDir: string; stateDir: string; trajectory
     sdb.exec(`
       CREATE TABLE IF NOT EXISTS pi_artifacts (
         artifact_id TEXT PRIMARY KEY,
+        source_principle_id TEXT,
         content_json TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS activations (
@@ -101,6 +102,7 @@ function writeInjectionEvent(params: {
       principleIds: params.principleIds,
       activationIds: params.activationIds,
       artifactIds: params.artifactIds,
+      runId: 'run-1',
       eventId: params.eventId ?? 'ev-1',
     },
   });
@@ -169,8 +171,15 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's1',
       principleId: 'P_001',
+      runId: 'run-1',
       observedAt: '2026-12-03T10:05:00.000Z',
     });
+    for (const runId of [undefined, 'run-2']) {
+      expect(verifyPrincipleVisibilityForAudit({
+        workspaceDir, stateDir, hostKind: 'codex', sessionId: 's1', principleId: 'P_001',
+        observedAt: '2026-12-03T10:05:00.000Z', ...(runId ? { runId } : {}),
+      }).verdict, 'R5-10 no cross-turn proof').toBe('INCONCLUSIVE');
+    }
     expect(res).toEqual({
       verdict: 'PROVEN',
       deviationAnchor: {
@@ -215,6 +224,7 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's-late',
       principleId: 'P_LATE',
+      runId: 'run-1',
       observedAt: '2026-12-03T09:59:00.000Z',
     });
     expect(res).toEqual({
@@ -252,6 +262,7 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's-schema',
       principleId: 'P_SCHEMA',
+      runId: 'run-1',
       observedAt: '2026-12-03T10:05:00.000Z',
     });
     expect(res).toEqual({
@@ -293,6 +304,7 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's2',
       principleId: 'P_002',
+      runId: 'run-1',
       observedAt: '2026-12-03T10:05:00.000Z',
     });
     expect(res).toEqual({
@@ -404,7 +416,8 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       auditor: async () => ({
         detected: true,
         principleId: 'P_OC',
-        observedAt: '2026-12-03T10:05:00.000Z',
+        runId: 'run-1',
+      observedAt: '2026-12-03T10:05:00.000Z',
         excerpt: 'Skipped required test verification before commit',
         confidence: 0.7,
       }),
@@ -531,6 +544,33 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
     const result = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now: new Date('2026-12-03T11:00:00.000Z'), auditor: async (candidate) => { auditedSession = candidate.sessionId; return { detected: false }; } });
     expect(result.auditedSessions).toBe(1);
     expect(auditedSession).toBe('eligible-late');
+  });
+
+  it('keeps scanning when a legacy tool_calls schema breaks priority evidence', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    recordConversationIngestionConsent(workspaceDir, 'openclaw', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'oc-v1' });
+    const db = new Database(trajectoryDbPath);
+    try {
+      db.exec(`DROP TABLE tool_calls; CREATE TABLE tool_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL,
+        outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT,
+        error_message TEXT, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL,
+        project_dir TEXT, tool_use_id TEXT
+      )`);
+      const insert = db.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)');
+      for (let i = 1; i <= 5; i += 1) insert.run('legacy-session', i, `2026-12-03T10:0${i}:00.000Z`);
+    } finally { db.close(); }
+    recordIdleAuditTurnCompleted({
+      workspaceDir, hostKind: 'openclaw', sessionId: 'legacy-session', turnEndSource: 'agent_end',
+      completedAt: new Date('2026-12-03T10:10:00.000Z'), hasActiveRun: false,
+    });
+    let audited = false;
+    const result = await runIdleTurnAuditCycle({
+      workspaceDir, stateDir, now: new Date('2026-12-03T10:20:00.000Z'),
+      auditor: async () => { audited = true; return { detected: false }; },
+    });
+    expect(result).toMatchObject({ ok: true, auditedSessions: 1 });
+    expect(audited).toBe(true);
   });
 
 });

@@ -1015,6 +1015,7 @@ async function constructBridge(
     // (prompt_full_pipeline flag; Owner switch via Console / config file).
     fullPipelinePromptSeeds: construction.fullPipelinePromptSeeds,
     isAutoPainSubmissionAuthorized: opts.isAutoPainSubmissionAuthorized,
+    sourceMaterialAuthorization: opts.sourceMaterialAuthorization,
     // rc-9: the persistence path must degrade observably in production. Only
     // the persistence degradation events are forwarded (see
     // createBridgeTelemetryEventEmitter); other bridge events stay dormant as on main.

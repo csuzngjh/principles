@@ -39,16 +39,24 @@ import {
   computeFeatureFlagsFromConfig,
   hostSessionClaimConflictsWithContext,
   isSentinelSessionId,
+  RuntimeStateManager,
   resolveHostSubmissionContext,
   type TargetTurnEvidenceRead,
 } from '@principles/core/runtime';
-import { submitPainCapability, type HostSessionClaim, type HostSessionVerification } from '@principles/core/runtime/pain-submit-capability';
-import type { SubmitCapabilityCall } from './server.js';
+import {
+  readActiveNativePainMetadataEpoch, submitPainCapability, type HostSessionClaim, type HostSessionVerification,
+} from '@principles/core/runtime/pain-submit-capability';
+import {
+  CODEX_NATIVE_PAIN_DELIVERY_ABI_ENV, isAdmittedCodexPainReservationCurrent, matchesRegisteredCodexPainDelivery,
+  readCodexPainInvocation, readCodexPainReservation, resolveCodexNativePainOwner, retireObservedCodexPainReservation,
+} from '@principles/host-runtime';
+import type { ResolveNativeMcpDelivery, SubmitCapabilityCall } from './server.js';
 import type { PdMcpHost } from './workspace.js';
 
 export interface SubmitAssemblyResult {
   readonly ok: boolean;
   readonly call?: SubmitCapabilityCall;
+  readonly resolveNativeMcpDelivery?: ResolveNativeMcpDelivery;
   /**
    * Fixed, closed reason code — the ONLY failure detail safe to log. The
    * loader's raw `reason` strings can embed absolute config paths (fs errors)
@@ -244,9 +252,63 @@ export function assembleSubmitCapability(
     };
   };
 
+  // A legacy or another host invocation never acquires a replay key from
+  // requester-supplied metadata. Codex's native identifiers find an exact
+  // same-workspace PreToolUse reservation, not an approval or source claim.
+  const metadataGranted = () => {
+    const current = loadPdConfigForPlugin(workspaceDir);
+    return current.ok && computeFeatureFlagsFromConfig(current.effective).flags.host_identity_minimal_metadata?.enabled === true;
+  };
+  const declaredNativeDelivery = host === 'codex' && Object.hasOwn(env, CODEX_NATIVE_PAIN_DELIVERY_ABI_ENV);
+  const resolveNativeMcpDelivery: ResolveNativeMcpDelivery = async ({ submission, requestMeta }) => {
+    if (!matchesRegisteredCodexPainDelivery(workspaceDir, env)) return { status: 'inconclusive' };
+    const invocation = readCodexPainInvocation(requestMeta);
+    if (invocation === null) return { status: 'inconclusive' };
+    const owner = resolveCodexNativePainOwner(env);
+    const epoch = owner === null ? null : readActiveNativePainMetadataEpoch(workspaceDir, owner);
+    if (owner === null || epoch === null || !metadataGranted()) return { status: 'not_authorized' };
+    const originalAuthority = () => {
+      const liveOwner = resolveCodexNativePainOwner(env);
+      return liveOwner !== null && liveOwner.ownerId === owner.ownerId && liveOwner.credentialId === owner.credentialId
+        && metadataGranted() && readActiveNativePainMetadataEpoch(workspaceDir, liveOwner) === epoch;
+    };
+    const lookup = { workspaceDir, invocation, request: submission, metadataGranted: originalAuthority, grantEpoch: epoch };
+    const prepared = readCodexPainReservation(lookup);
+    if (prepared.status === 'expired' && prepared.observation !== undefined) {
+      const expired = prepared.observation;
+      const authority = new RuntimeStateManager({ workspaceDir, bootstrapIfMissing: false });
+      try {
+        await authority.initialize();
+        const status = await authority.withWriteTransaction(async () => {
+          if (authority.activeNativePainMetadataEpoch(owner) !== epoch) return 'not_authorized' as const;
+          const retired = retireObservedCodexPainReservation(lookup, expired);
+          return retired.status === 'expired' ? 'expired' as const : 'inconclusive' as const;
+        });
+        return { status };
+      } catch {
+        return { status: 'inconclusive' };
+      } finally {
+        await authority.close().catch(() => undefined);
+      }
+    }
+    if (prepared.status !== 'reserved') {
+      return { status: prepared.status === 'absent' ? 'inconclusive' : prepared.status };
+    }
+    const { version, key, operationId, requestDigest, preparedAt, grantEpoch } = prepared.reservation;
+    return {
+      status: 'reserved',
+      painId: 'mcp_' + preparedAt + '_' + operationId.replaceAll('-', '').slice(0, 8),
+      delivery: {
+        receipt: { version, key, operationId, requestDigest, grantEpoch },
+        owner,
+        isCurrent: () => isAdmittedCodexPainReservationCurrent(lookup, prepared.reservation),
+      },
+    };
+  };
   return {
     ok: true,
-    call: ({ workspaceDir: boundWorkspaceDir, painId, taskId, submission, requestMeta, observeSessionAssociation }) => {
+    ...(declaredNativeDelivery ? { resolveNativeMcpDelivery } : {}),
+    call: ({ workspaceDir: boundWorkspaceDir, painId, taskId, submission, requestMeta, mcpDelivery, observeSessionAssociation }) => {
       // PRI-1275 review round (Devin): the minimal identity authorization is
       // resolved PER REQUEST from the CURRENT workspace config — a Workspace
       // admin revoking `host_identity_minimal_metadata` stops binding on the
@@ -266,7 +328,6 @@ export function assembleSubmitCapability(
       // One resolution seam for every host: the trusted `_meta` context when
       // present, the legal unbound reason when not. Codex never consults
       // model-supplied claims (its identity is host meta or unbound).
-      const verification = resolveSessionVerification(requestMeta, submission, { minimalMetadataGranted, painId, taskId });
       return submitPainCapability(
         {
           workspaceDir: boundWorkspaceDir,
@@ -279,7 +340,8 @@ export function assembleSubmitCapability(
             const value = env[name];
             return typeof value === 'string' ? value : undefined;
           },
-          verifyHostSession: () => verification,
+          verifyHostSession: () => resolveSessionVerification(requestMeta, submission, { minimalMetadataGranted, painId, taskId }),
+          ...(mcpDelivery === undefined ? {} : { mcpDelivery }),
           ...(observeSessionAssociation === undefined ? {} : { observeSessionAssociation }),
         },
         submission,

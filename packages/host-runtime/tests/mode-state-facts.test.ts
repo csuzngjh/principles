@@ -444,3 +444,30 @@ describe('toScopeKeys realpath canonicalization', () => {
     }
   });
 });
+
+
+describe('pre-occurrence native mode projection for independent replay', () => {
+  it('uses only same-scope declarations before the physical action', () => {
+    const baseline = declare(2, { verify: verifyAct('fail') }, { situation: 'routine' });
+    const later = declare(4, { verify: verifyAct('pass') }, { situation: 'high_stakes' });
+    modeStore.declare({
+      hostKind: 'workbuddy', projectWorkspacePath: project, hostSessionId: SESSION,
+      declaration: declaration({verify:verifyAct('pass')}), now:T(1),
+    });
+    expect(loadModeStateFact(query({beforeNativeOccurrenceAt:T(1).toISOString()})).status).toBe('absent');
+    const earlier = loadModeStateFact(query({beforeNativeOccurrenceAt:T(3).toISOString()}));
+    expect(earlier.status).toBe('declared');
+    expect(earlier.acts.verify?.revision).toBe(baseline.revision);
+    expect(loadModeStateFact(query()).acts.verify?.revision).toBe(later.revision);
+  });
+
+  it('fails closed instead of reading simultaneous or malformed occurrences as earlier', () => {
+    declare(3, { verify: verifyAct('pass') });
+    expect(loadModeStateFact(query({beforeNativeOccurrenceAt:T(3).toISOString()}))).toMatchObject({
+      status:'unavailable',unavailableReason:'native_occurrence_order_unverified',
+    });
+    expect(loadModeStateFact(query({beforeNativeOccurrenceAt:'not-a-host-timestamp'}))).toMatchObject({
+      status:'unavailable',unavailableReason:'native_occurrence_boundary_unverified',
+    });
+  });
+});

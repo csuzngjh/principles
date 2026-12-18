@@ -56,7 +56,11 @@ function validIdentityReceipt(value: unknown): value is CandidateIdentityReceipt
     && text(value.principleId)
     && (basis === 'derived_candidate' || basis === 'principle_reuse' || basis === 'owner_rule_binding' || basis === 'source_declared_relation')
     && (value.bindingRevision === undefined || positiveInt(value.bindingRevision))
-    && (value.decisionId === undefined || text(value.decisionId));
+    && (value.decisionId === undefined || text(value.decisionId))
+    && (basis === 'source_declared_relation'
+      ? typeof value.sourceAssociationDigest === 'string' && /^[a-f0-9]{64}$/.test(value.sourceAssociationDigest)
+        && value.bindingRevision === undefined && value.decisionId === undefined
+      : value.sourceAssociationDigest === undefined);
 }
 
 function validSourceTrace(value: unknown): value is RulePolicyArtifactSourceTrace {

@@ -8,7 +8,7 @@ import {
 import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import type { AdaptivePriorityProvider } from './adaptive-priority-provider.js';
-import { buildActivePrinciplePromptContext } from './active-principle-prompt.js';
+import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
 import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
 import { createProductionRuleHostGate, type ProductionRuleHostGateOptions, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
 import { createProductionPainEvidenceHandler, type PainDatabaseFactory, type PainEnrichmentProvider } from './production-pain-evidence.js';
@@ -68,6 +68,7 @@ export * from './source-material-authorization.js';
 // PRI-1283 R3: consent-revocation sweep over persisted source-material excerpts.
 export * from './source-revocation-sweep.js';
 export * from './governance-signal-admission.js';
+export { CODEX_NATIVE_PAIN_DELIVERY_ABI, CODEX_NATIVE_PAIN_DELIVERY_ABI_ENV, CODEX_NATIVE_PAIN_DELIVERY_WORKSPACE_ENV, isAdmittedCodexPainReservationCurrent, retireObservedCodexPainReservation, matchesRegisteredCodexPainDelivery, resolveCodexNativePainOwner, readCodexPainInvocation, readCodexPainReservation, reserveCodexPainInvocation } from './pain-delivery/codex-attempt-identity.js';
 export * from './signal-classifier.js';
 export * from './signal-rate-limiter.js';
 export * from './adaptive-selection.js';
@@ -77,6 +78,7 @@ export * from './adaptive-priority-provider.js';
 // first request goes out as Native and one directive may be appended later in
 // the same turn.
 export * from './adaptive-background-append.js';
+export * from './session-async-principle-selection.js';
 export * from './stage2-context-hydrator.js';
 export * from './signal-stage2-cycle.js';
 export * from './pain-inbox.js';
@@ -393,6 +395,11 @@ export function createProductionHostRuntime(
       deadlineAt?: number;
     } | undefined>;
     /**
+     * Phase 3: optional opt-in session-level async Decisions tiered selection.
+     * When absent, prompt assembly keeps existing fair_rotation_v1 / FIFO behavior.
+     */
+    sessionSelection?: Omit<SessionSelectionOptions, 'sessionId' | 'turnId' | 'currentInstruction'>;
+    /**
      * PRI-750: optional event emission port. When present, the shared-path
      * handlers record injection/tool events carrying the host's natural
      * turn/tool ids (turnId/toolCallId) in the same events_*.jsonl format as
@@ -526,6 +533,14 @@ export function createProductionHostRuntime(
           ...(adaptivePriority.signal ? { signal: adaptivePriority.signal } : {}),
           ...(adaptivePriority.deadlineAt !== undefined ? { deadlineAt: adaptivePriority.deadlineAt } : {}),
           ...(adaptivePriority.hookInvocationId ? { hookInvocationId: adaptivePriority.hookInvocationId } : {}),
+        } : {}),
+        ...(options.sessionSelection ? {
+          sessionSelection: {
+            ...options.sessionSelection,
+            sessionId: event.context.sessionId,
+            ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),
+            ...(typeof event.context.promptContent === 'string' ? { currentInstruction: event.context.promptContent } : {}),
+          },
         } : {}),
         promptBudget: resolvePromptBudget({
           // SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001: resolve ONCE per request
@@ -663,3 +678,4 @@ export { createWorkspaceFactRequestRecorder } from './fact-request-recorder.js';
 export { evaluateRuleActivation, type RuleActivationEvaluability } from './rule-activation-evaluability.js';
 
 export { readOwnerBrief } from './owner-brief.js';
+export { createWorkspaceSourceRuleEvidence, createWorkspaceSourceRuleGovernance } from './workspace-source-rule-evidence.js';

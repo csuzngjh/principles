@@ -38,7 +38,7 @@ const bound = (generation: RuleBindingQueueItem['generation'], resume: RuleBindi
 
 describe('RuleCandidateBindingPanel pure display logic (PRI-1048)', () => {
   it('derives every card state exhaustively from binding × generation', () => {
-    expect(deriveRuleBindingCardState(makeItem())).toBe('awaiting_owner');
+    expect(deriveRuleBindingCardState(makeItem())).toBe('system_waiting');
     expect(deriveRuleBindingCardState(makeItem({ binding: { status: 'binding_revoked' } }))).toBe('revoked');
     expect(deriveRuleBindingCardState(makeItem({ binding: { status: 'attention', reason: 'ledger_unavailable' } }))).toBe('attention');
     expect(deriveRuleBindingCardState(bound(null, null))).toBe('bound_not_built');
@@ -87,7 +87,7 @@ describe('RuleCandidateBindingPanel pure display logic (PRI-1048)', () => {
   it('maps every card state to an i18n key present in BOTH locales (EP-11/ERR-106)', () => {
     const zh = parseJsonRecord(readFileSync(join(I18N_ROOT, 'zh-CN.json'), 'utf8'));
     const en = parseJsonRecord(readFileSync(join(I18N_ROOT, 'en.json'), 'utf8'));
-    const states: RuleBindingCardState[] = ['awaiting_owner', 'bound_generating', 'bound_blocked', 'bound_advanced', 'bound_not_built', 'bound_ambiguous', 'revoked', 'attention'];
+    const states: RuleBindingCardState[] = ['system_waiting', 'bound_generating', 'bound_blocked', 'bound_advanced', 'bound_not_built', 'bound_ambiguous', 'revoked', 'attention'];
     const resolve = (root: Record<string, unknown>, key: string): unknown =>
       key.split('.').reduce<unknown>((acc, part) => (acc && typeof acc === 'object' && Object.hasOwn(acc as Record<string, unknown>, part) ? (acc as Record<string, unknown>)[part] : undefined), root);
     for (const state of states) {
@@ -124,12 +124,12 @@ describe('RuleCandidateBindingPanel pure display logic (PRI-1048)', () => {
     // The resume CTA must be gated on real eligibility, not rendered unconditionally.
     expect(source).toMatch(/canOfferRuleBindingResume\(\{ \.\.\.item, resume: review\.resume \}\)/);
     expect(source).toContain('data-testid="rule-binding-counts"');
-    // Step 2: form pre-fill goes through deriveInitialSelectedTargetId, search preserves manual choice, radio names are scoped per candidate.
-    expect(source).toContain('deriveInitialSelectedTargetId(result.data)');
-    expect(source).toContain('resolveSelectedTargetAfterSearch(current, result.data)');
-    expect(source).toContain('name={`binding-target-${review.candidateId}`}');
-    expect(source).toContain('data-testid="rule-binding-suggested-target"');
-    expect(source).toContain('data-testid="rule-binding-suggested-target-warning"');
+    // Only historical entries can open details. No target picker or new-bind CTA.
+    expect(source).toContain('canReadBindingHistory(item.binding)');
+    expect(source).not.toContain('binding-target-');
+    expect(source).not.toContain("decide('bind')");
+    expect(source).toContain('revokeRecordedBinding()');
+
   });
 
   it('Step 2 shadow suggestedTarget pre-fills ONLY unique eligible proposed hits and NEVER pre-fills on ambiguity, dangling targets, or revoked candidates', () => {

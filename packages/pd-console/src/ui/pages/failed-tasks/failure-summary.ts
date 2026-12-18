@@ -32,6 +32,7 @@ export type FailureNextActionCode =
   | 'investigate_runtime'
   | 'owner_evidence_required'
   | 'owner_binding_required'
+  | 'rule_review_not_ready'
   | 'blocked_safety'
   | 'system_fix_in_progress';
 
@@ -39,6 +40,7 @@ export type FailureProblemClass =
   | 'product_defect'
   | 'owner_evidence_required'
   | 'owner_identity_binding'
+  | 'rule_review_not_ready'
   | 'budget_exhausted'
   | 'safety_blocked'
   | 'unknown';
@@ -138,6 +140,13 @@ function summaryForClass(problemClass: FailureProblemClass): Pick<FailureSummary
         autoRetryAllowed: false,
         safetyBoundary: '必须先补齐缺失证据再重试；系统不会代填或伪造证据。',
         nextActionCode: 'owner_evidence_required',
+      };
+    case 'rule_review_not_ready':
+      return {
+        ownerActionRequired: false,
+        autoRetryAllowed: false,
+        safetyBoundary: '规则暂未形成可审内容，无需手动关联或重试。系统不会替你批准规则。',
+        nextActionCode: 'rule_review_not_ready',
       };
     case 'owner_identity_binding':
       return {
@@ -272,6 +281,12 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
     ?? diagnostics?.identityPreflight?.reasonCode
     ?? diagnostics?.terminalErrorCategory
     ?? (capacity ? capacity.kind : null);
+  const sourceRulePark = data.taskKind === 'scribe' && (
+    reasonCode === 'awaiting_owner_binding'
+    || reasonCode === 'source_rule_waiting_for_evidence'
+    || reasonCode === 'source_rule_dispatch_unconfirmed'
+    || reasonCode === 'source_rule_awaiting_independent_quality'
+  );
   const humanReviewDetail = diagnostics?.humanReview?.detail ?? null;
   // P1-3: a pre-generation identity block says so explicitly. `generated:false`
   // means NO artifact exists yet — never present it as a failed generation.
@@ -279,7 +294,10 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
     && diagnostics.identityPreflight.generated === false
     ? `生成前身份预检阻断（尚未生成任何产物）：缺少可绑定的正式 Principle 身份（detail=${diagnostics.identityPreflight.detail ?? 'unknown'}）。`
     : null;
-  const concreteReason = (humanReviewDetail !== null && humanReviewDetail.trim() !== '' ? humanReviewDetail : null)
+  const ruleNarrative = sourceRulePark
+    ? (diagnostics?.identityPreflight?.generated === false ? '尚未生成任何产物，规则暂未形成可审内容。' : '规则暂未形成可审内容。')
+    : null;
+  const concreteReason = ruleNarrative ?? (humanReviewDetail !== null && humanReviewDetail.trim() !== '' ? humanReviewDetail : null)
     ?? identityNarrative
     ?? diagnostics?.identityPreflight?.detail
     ?? latestError;
@@ -287,7 +305,8 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
   const evidenceSummary = diagnostics?.evidenceSummary ?? [];
   // A capacity failure is permanent and a product defect whatever the attempt
   // budget says: retrying the same oversized input cannot succeed.
-  const problemClass = capacity ? 'product_defect' : classifyProblem(reasonCode, errorCategory, budgetExhausted);
+  const problemClass = capacity ? 'product_defect'
+    : sourceRulePark ? 'rule_review_not_ready' : classifyProblem(reasonCode, errorCategory, budgetExhausted);
   const classSummary = summaryForClass(problemClass);
 
   let budgetActionCode: FailureNextActionCode;

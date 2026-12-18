@@ -9,6 +9,7 @@ import type {
   ApprovalRecord,
   ApprovalStatus,
   ApprovalReviewGuard,
+  LedgerIdentityLookupDeps,
 } from '@principles/core/runtime';
 import {
   SqliteConnection,
@@ -29,6 +30,7 @@ import {
   PrincipleTreeLedgerAdapter,
   MVP_CHANNELS,
   computeArtifactDigest,
+  sourceRuleOwnerReview,
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import type { ApprovalWithContext, ActivationDecision, DispatchInput, PIArtifactSnapshot } from '@principles/core/runtime';
@@ -45,6 +47,7 @@ import {
   selectConsoleRuntimeBudgetFacts,
   type PromptArtifactDeliverability,
   type PromptInjectionTargetHost,
+  createWorkspaceSourceRuleGovernance,
 } from '@principles/host-runtime';
 import { PROMPT_BUDGET_HOST_KINDS, type PromptBudgetResolution } from '@principles/core/runtime';
 
@@ -197,7 +200,12 @@ function stateDbExists(workspaceDir: string): boolean {
 export class ApprovalsConsoleModel {
   private readonly workspaceDir: string;
 
-  constructor(workspaceDir: string) {
+  constructor(
+    workspaceDir: string,
+    private readonly readVerifiedSourceRuleIdentity?: LedgerIdentityLookupDeps['readVerifiedSourceRuleIdentity'],
+    private readonly composeMachineRuleProof?: (connection:SqliteConnection)=>Pick<LedgerIdentityLookupDeps,
+      'readVerifiedSourceRuleIdentity'|'machineSourceDecisionAuthority'>,
+  ) {
     this.workspaceDir = workspaceDir;
   }
 
@@ -209,8 +217,14 @@ export class ApprovalsConsoleModel {
 
   private createWriteContext(): { queue: ApprovalQueue; connection: SqliteConnection } {
     const connection = new SqliteConnection({ workspaceDir: this.workspaceDir });
-    const store = new SqliteApprovalQueueStore(connection);
-    return { queue: new ApprovalQueue(store), connection };
+    const piArtifactStore = new SqlitePIArtifactStore(connection);
+    const ledgerIdentity = sourceRuleOwnerReview.workspaceIdentity({
+      workspaceDir: this.workspaceDir, connection,
+      getArtifactById: (id) => piArtifactStore.getArtifactById(id),
+      readVerifiedSourceRuleIdentity: this.readVerifiedSourceRuleIdentity,
+      ...(this.composeMachineRuleProof??createWorkspaceSourceRuleGovernance(this.workspaceDir))(connection),
+    });
+    return { queue: new ApprovalQueue(new SqliteApprovalQueueStore(connection, ledgerIdentity)), connection };
   }
 
   async listApprovals(filter?: ApprovalListFilter): Promise<ApprovalListResult> {
@@ -379,10 +393,25 @@ export class ApprovalsConsoleModel {
     }
     const { queue: writeQueue, connection: writeConnection } = this.createWriteContext();
     let approvalResult: ApprovalDecisionResult;
+    let preserveMachineDecision=false;
     try {
+      const authOwner=options?.shadowOwnerDecision;
+      const snapshot=authOwner?await new SqlitePIArtifactStore(writeConnection).getArtifactById(existing.artifactId):null;
+      const guard=options?.expectedReview;
+      const supportedReviewedPrompt=authOwner&&snapshot&&existing.channel==='prompt'&&existing.status==='pending'
+        &&guard?.artifactState==='present'&&guard.artifactId===snapshot.artifactId
+        &&sourceRuleOwnerReview.canCaptureReviewedPrompt(snapshot.contentJson);
+      const approvedBy=authOwner&&snapshot&&(sourceRuleOwnerReview.isMachineArtifact(snapshot.contentJson)||supportedReviewedPrompt)?authOwner.ownerId:decidedBy;
       approvalResult = existing.channel === 'prompt' && existing.status === 'approved' && options?.retryActivation === true
         ? { ok: true, record: existing }
-        : await writeQueue.approve(approvalId, decidedBy, note, options?.expectedReview);
+        : await writeQueue.approve(approvalId, approvedBy, note, options?.expectedReview);
+      if(approvalResult.ok){
+        preserveMachineDecision=sourceRuleOwnerReview.preserveRecordedDecision(writeConnection,approvalResult.record.artifactId);
+        if(supportedReviewedPrompt&&authOwner&&guard?.artifactState==='present'){
+          sourceRuleOwnerReview.captureExplicitPromptReview({connection:writeConnection,approvalId,
+            authenticatedOwnerId:authOwner.ownerId,reviewedArtifactDigest:guard.artifactDigest});
+        }
+      }
     } finally {
       try { writeConnection.close(); } catch { /* best-effort */ }
     }
@@ -403,6 +432,10 @@ export class ApprovalsConsoleModel {
     if (!isActivationSuccess(activation)) {
       // eslint-disable-next-line no-restricted-syntax -- 'in' required for discriminated union narrowing (ActivationDecision)
       const detail = 'reason' in activation ? activation.reason : activation.decision;
+      if(preserveMachineDecision){
+        return {ok:false,error:'activation_failed',reason:'系统没有启动观察，你的批准已保留。',approvalRolledBack:false,
+          nextAction:'来源证据和权限重新核实之前，这条规则不会启动。你不需要重新关联或批准。'};
+      }
       if (existing.channel === 'prompt') {
         return { ok: false, error: 'activation_failed', reason: detail, approvalRolledBack: false,
           nextAction: `Approval remains approved. Retry with pd runtime activation approve --approval-id ${approvalId} --retry-activation${targetHost === undefined ? '' : ` --target-host ${targetHost}`}.` };
@@ -806,6 +839,8 @@ export class ApprovalsConsoleModel {
         // rc-9: surface the reason instead of silently returning.
         return `ledger_activate_skipped: artifact ${artifactId} not found in artifact store`;
       }
+      // Starting the machine rule's shadow never changes the principle’s own status.
+      if (sourceRuleOwnerReview.isMachineArtifact(artifact.contentJson)) return undefined;
       // PRI-768 v5 follow-up (F4): extractPrincipleId's title fallback used to
       // flow straight into ledger.activatePrinciple, which always failed
       // ("Cannot update missing principle <title>") because ledger keys are
@@ -948,8 +983,15 @@ export class ApprovalsConsoleModel {
           };
         },
       };
-      const activationStateStore = new SqliteActivationStateStore(connection);
-      const approvalQueueStore = new SqliteApprovalQueueStore(connection);
+      const machineProof=(this.composeMachineRuleProof??createWorkspaceSourceRuleGovernance(this.workspaceDir))(connection);
+      const activationStateStore = new SqliteActivationStateStore(connection,machineProof?.machineSourceDecisionAuthority);
+      const ledgerIdentity = sourceRuleOwnerReview.workspaceIdentity({
+        workspaceDir: this.workspaceDir, connection,
+        getArtifactById: artifactReadModel.getArtifactById,
+        readVerifiedSourceRuleIdentity: this.readVerifiedSourceRuleIdentity,
+        ...machineProof,
+      });
+      const approvalQueueStore = new SqliteApprovalQueueStore(connection, ledgerIdentity);
       // PRI-634-F R3 (SPEC P1-1): the Console resolves tool semantics through
       // the SAME workspace host-declaration resolver as the CLI — never guess
       // a host, never validate against the bare baseline. A code_tool_hook
@@ -977,32 +1019,7 @@ export class ApprovalsConsoleModel {
             new DeferArchiveWriter(),
           ],
           approvalQueueStore,
-          // I3 upgrade (Owner review of PR #1856, P1): the Console approve
-          // path verifies ledger membership BEFORE the activation commit.
-          // Until now the ledger identity was only resolved AFTER the commit
-          // (upgradeLedgerPrinciple, non-fatal warning) — a stamped-but-unknown
-          // UUID or an unstamped artifact could commit an activation first and
-          // warn later. The dispatcher gate now blocks both, and the existing
-          // post-commit upgrade below keeps its role unchanged.
-          ledgerIdentity: {
-            getCandidateKind: (candidateId: string): unknown => {
-              const row: unknown = connection.getDb().prepare('SELECT recommendation_kind FROM principle_candidates WHERE candidate_id = ?').get(candidateId);
-              return row !== null && typeof row === 'object' && Object.hasOwn(row, 'recommendation_kind') ? Reflect.get(row, 'recommendation_kind') : undefined;
-            },
-            ledger: new PrincipleTreeLedgerAdapter({ stateDir: `${this.workspaceDir}/.state` }),
-            getArtifactById: artifactReadModel.getArtifactById,
-            getTaskDiagnosticJson: (taskId: string): string | null => {
-              try {
-                const row = connection
-                  .getDb()
-                  .prepare('SELECT diagnostic_json FROM tasks WHERE task_id = ?')
-                  .get(taskId) as { diagnostic_json?: string | null } | undefined;
-                return row?.diagnostic_json ?? null;
-              } catch {
-                return null;
-              }
-            },
-          },
+          ledgerIdentity,
         },
       );
 

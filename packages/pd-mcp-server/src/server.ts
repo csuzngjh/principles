@@ -33,6 +33,7 @@ import {
   deriveSubmitTaskId,
   recheckSubmittedTask,
   type PainSubmitReceipt,
+  type PainSubmitCapabilityOptions,
   type SubmittedTaskRecheck,
 } from '@principles/core/runtime/pain-submit-capability';
 import { runWithDeadline, OrphanLimiter, AdmissionLimiter, DEFAULT_DEADLINE_MS } from './deadline.js';
@@ -224,12 +225,22 @@ export function createMcpPainId(nowMs: number = Date.now(), randomHex: () => str
  * production always uses the real Core capability. */
 type SubmitReceiptSessionAssociation = NonNullable<PainSubmitReceipt['sessionAssociation']>;
 
+type NativeMcpDelivery = NonNullable<PainSubmitCapabilityOptions['mcpDelivery']>;
+type PreparedNativeMcpDelivery = { readonly status: 'absent' }
+  | { readonly status: 'reserved'; readonly painId: string; readonly delivery: NativeMcpDelivery }
+  | { readonly status: 'conflict' | 'expired' | 'not_authorized' | 'inconclusive' };
+export type ResolveNativeMcpDelivery = (input: {
+  readonly submission: SubmitToolInput;
+  readonly requestMeta: unknown;
+}) => PreparedNativeMcpDelivery | Promise<PreparedNativeMcpDelivery>;
+
 export type SubmitCapabilityCall = (input: {
   readonly workspaceDir: string;
   readonly painId: string;
   readonly taskId: string;
   readonly submission: SubmitToolInput;
   readonly requestMeta?: Readonly<Record<string, unknown>>;
+  readonly mcpDelivery?: NativeMcpDelivery;
   /** Per-request observation point used by the deadline wrapper: the
    * production assembly reports the exact association verdict it resolved
    * immediately before invoking the write. A timeout receipt can then retain
@@ -242,6 +253,7 @@ export type SubmitRecheckCall = (input: {
   readonly workspaceDir: string;
   readonly painId: string;
   readonly taskId: string;
+  readonly mcpDeliveryReceipt?: NativeMcpDelivery['receipt'];
 }) => Promise<SubmittedTaskRecheck>;
 
 /** The capability entry the server calls — injectable for adapter-contract
@@ -269,6 +281,7 @@ export interface PdMcpServerOptions {
    * `.pd/config.yaml` (see `submit-assembly.ts`). Opting in without this
    * injection fails closed at construction time. */
   readonly callSubmitCapability?: SubmitCapabilityCall;
+  readonly resolveNativeMcpDelivery?: ResolveNativeMcpDelivery;
   /** Bounded read-back entry used after a write timeout (§5.7). */
   readonly recheckSubmitTask?: SubmitRecheckCall;
 }
@@ -324,6 +337,7 @@ export function createPdMcpServer(options: PdMcpServerOptions): PdMcpServerHandl
     logSink = stderrSink,
     enableSubmitTool = false,
     callSubmitCapability,
+    resolveNativeMcpDelivery,
     recheckSubmitTask = recheckSubmittedTask,
   } = options;
 
@@ -596,16 +610,32 @@ export function createPdMcpServer(options: PdMcpServerOptions): PdMcpServerHandl
 
         // §5.5 step 5 — identity exists BEFORE the write, so a timeout can be
         // reconciled by id instead of guessing (§5.7).
-        const painId = createMcpPainId();
+        const requestMeta = ctx.mcpReq._meta;
+        const prepared = (await resolveNativeMcpDelivery?.({ submission, requestMeta })) ?? { status: 'absent' as const };
+        if (prepared.status !== 'absent' && prepared.status !== 'reserved') {
+          admissions.release();
+          const receipt = buildRefusedSubmitReceipt({
+            painId: null, taskId: null, workspaceDir,
+            code: 'native_delivery_' + prepared.status,
+            message: 'The original native delivery could not be safely resumed. Nothing was written.',
+            nextAction: 'Check the original report before trying again.',
+          });
+          const assembled = assembleSubmitResult(receipt);
+          logSubmitCall({ startedAt, result: assembled.result, status: receipt.status,
+            errorCode: receipt.error?.code ?? 'native_delivery_refused', degraded: assembled.degraded, level: 'warn' });
+          return assembled.result;
+        }
+        const painId = prepared.status === 'reserved' ? prepared.painId : createMcpPainId();
+        const mcpDelivery = prepared.status === 'reserved' ? prepared.delivery : undefined;
         const taskId = deriveSubmitTaskId(painId);
         let sessionAssociation: SubmitReceiptSessionAssociation | undefined;
 
         const outcome = await runWithDeadline(
           async () => {
             try {
-              const requestMeta = ctx.mcpReq._meta;
               const receipt = await submitCall({ workspaceDir, painId, taskId, submission,
                 ...(requestMeta === undefined ? {} : { requestMeta }),
+                ...(mcpDelivery === undefined ? {} : { mcpDelivery }),
                 observeSessionAssociation: (association) => {
                   sessionAssociation = association;
                 },
@@ -659,11 +689,15 @@ export function createPdMcpServer(options: PdMcpServerOptions): PdMcpServerHandl
         // §5.7 — write deadline exceeded. One bounded read-back, then report.
         // Never a plain failure, never an automatic resubmission.
         const recheck = await runWithDeadline(
-          () => recheckSubmitTask({ workspaceDir, painId, taskId }),
+          () => mcpDelivery !== undefined && !mcpDelivery.isCurrent()
+            ? Promise.resolve('unreadable' as const)
+            : recheckSubmitTask({ workspaceDir, painId, taskId,
+              ...(mcpDelivery === undefined ? {} : { mcpDeliveryReceipt: mcpDelivery.receipt }),
+            }),
           SUBMIT_RECHECK_DEADLINE_MS
         );
 
-        if (recheck.ok && recheck.value === 'found') {
+        if (recheck.ok && recheck.value === 'found' && (mcpDelivery === undefined || mcpDelivery.isCurrent())) {
           const reconciled = buildReconciledSubmitReceipt({
             painId,
             taskId,

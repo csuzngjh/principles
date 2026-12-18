@@ -874,6 +874,9 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
     }
 
     const output = buildOutput(wakeResult, runnerResult);
+    if (runnerResult?.status === 'waiting') {
+      output.nextAction = 'PD is waiting for the rule checks. No manual principle link is needed.';
+    }
     // PRI-1221 (cli-6/rc-9): an EXPLICIT --runner can filter out candidates of
     // other kinds. Surface that as a next action instead of a bare
     // no_ready_tasks that reads as "the whole chain is idle". Only fires when
