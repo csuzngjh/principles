@@ -274,4 +274,12 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'An approved small-batch run card shows the frozen protocol completes inside 10 s with the right assembly outcome, then an explicit Owner default-on decision',
     retirementCriteria: 'Adaptive Activation descoped for Codex, or graduated into the host.codex contract (flag collapses into the existing host flag)',
   },
+  owner_brief_generation: {
+    decision: 'KEEP_QUIET',
+    consumers: ['host-runtime/internalization-consumer-cycle and pd-console approval reader'],
+    evidence: 'Owner-brief generation (2026-12-17). Purpose: gate the stage that asks a model to restate each pending approval subject in plain language. Default: OFF — nothing seeds or leases a brief task, the approval flow is unchanged. Rollback: leave the flag off (or enabled: false in .pd/config.yaml); existing owner_brief artifacts stay inert. Why a flag: the stage makes extra model calls and cost per pending subject, so independent runtime disablement is a real risk control (AGENTS §16). Owner confirmed 2026-12-17 that a templated brief is an acceptable fallback when generation or validation fails.',
+    decided: '2026-12-17',
+    graduationCriteria: 'A trial run shows the generated-brief pass rate and cost; the Owner sets the acceptance threshold after the trial and decides default-on in writing',
+    retirementCriteria: 'After the generated-brief pass rate reaches the Owner-approved threshold and the Owner agrees in writing, remove the templated fallback branch; retire the flag if the brief stage is descoped',
+  },
 };

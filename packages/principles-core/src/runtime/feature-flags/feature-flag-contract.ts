@@ -222,6 +222,14 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // `.pd/config.yaml` features section. Distinct from internalization_full_chain,
   // which gates the auto-consumer's leased runner scope, not chain topology.
   { id: 'prompt_full_pipeline', category: 'quiet', enabled: false, since: '2026-09-15', description: 'PRI-720: force prompt/defer_archive internalization chains through the full legacy pipeline (artificer + evaluator + replay) instead of the channel-aware short path. Default OFF (channel-aware); flag ON affects only newly seeded chains. Owner-facing switch: Console settings toggle or `.pd/config.yaml` features section.' },
+  // Owner-brief generation stage (Owner-brief module, phase 1). Gates the stage that
+  // asks a model for a plain-language brief of each pending approval subject — extra
+  // model calls and cost per subject, so independent disablement is a real risk
+  // control. Default OFF and STAGED: this phase registers the flag and the
+  // owner_brief tasks and the Console projection.
+  // flag-off must stay byte-identical to the pre-brief behavior. Roll back = leave
+  // it off (or set enabled: false in .pd/config.yaml).
+  { id: 'owner_brief_generation', category: 'quiet', enabled: false, since: '2026-12-17', description: 'Owner-brief generation stage: model calls that restate a pending approval subject in plain language, with a deterministic templated fallback. Default off; flag-off = no brief task is seeded or leased, and the approval flow is unchanged.' },
 
   // MVP-Quiet — opt-in or opt-out via config; enabled value varies per flag
   // Only flags with real consumption paths are registered (PRI-239 constraint)

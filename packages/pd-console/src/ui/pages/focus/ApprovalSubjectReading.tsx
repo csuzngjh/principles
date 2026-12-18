@@ -1,3 +1,4 @@
+import { OwnerBrief, useApprovalBrief } from './OwnerBrief.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -6,7 +7,7 @@ import { approvalRouteId, isTodayReview } from '../review/review-items.js';
 import { reflectionActions, exactPrompt, reviewedActivation } from '../reflection/reflection-source.js';
 import { rememberReviewAction } from '../review/review-session.js';
 import { fullMaterialsPath, JudgmentSectionTitle } from '../reflection/JudgmentSheet.js';
-import { looksTechnical } from '../review/review-narrative.js';
+import { isPurelyTechnical } from '../review/review-narrative.js';
 import { readReflectionReview, reflectionReviewMatches } from './reflection-review.js';
 import { localizeApprovalWarning } from '../../utils/approval-warning-localization.js';
 import { truncateByCodePoints } from '../../utils/reading-layout.js';
@@ -60,6 +61,9 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   const location = useLocation();
   const navigate = useNavigate();
   const [review, setReview] = useState<ApprovalReviewData | null>(null);
+  const reader = useApprovalBrief(review?.approval.status === 'pending' ? review.expectedReview : undefined, principleId);
+  const mustAcknowledge = reader.data?.gate === 'acknowledge_risks' && !reader.acknowledged;
+  const original = useRef<HTMLDetailsElement>(null);
   const [view, setView] = useState<OwnerDecisionViewCore | null>(null);
   const [viewSettled, setViewSettled] = useState(false);
   const [deferred, setDeferred] = useState<'saved' | 'unavailable' | null>(null);
@@ -152,7 +156,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   // scope, trigger, outcome or enforcement. The original stays in materials.
   const readableText = (text: string | null | undefined): string => {
     const value = text?.trim() ?? '';
-    return !value || looksTechnical(value) ? '' : value.replace(/\b(Owner|Agent|prompt)\b/g,
+    return !value || isPurelyTechnical(value) ? '' : value.replace(/\b(Owner|Agent|prompt)\b/g,
       role => t('pages.judgment.term.' + role.toLowerCase()));
   };
   const incident = view?.incidentSummary?.status === 'known'
@@ -160,20 +164,20 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   const summary = readableText(incident);
   const exact = review?.material.exactBody;
   const plainProposal = exact?.kind !== 'rule_code' ? readableText(exact?.text) : readableText(review?.material.targetBehavior);
-  const fullNeeded = focused && Boolean(revisionReview || exact?.kind === 'rule_code'
-    || Array.from(plainProposal).length > 190 || review?.material.risks?.some(value => !readableText(value) || Array.from(readableText(value)).length > 125) || (review?.material.risks?.length ?? 0) > 2);
+  const fullNeeded = focused && Boolean(reader.data?.gate === 'read_full' || revisionReview || exact?.kind === 'rule_policy' || exact?.kind === 'rule_code'
+    || (reader.data?.origin !== 'generated' && (Array.from(plainProposal).length > 190 || review?.material.risks?.some(value => !readableText(value) || Array.from(readableText(value)).length > 125) || (review?.material.risks?.length ?? 0) > 2)));
   const exactBinding = review?.expectedReview.approvalId === approvalId
     && review?.expectedReview.artifactId === artifactId && review?.expectedReview.channel === channel;
   // A quiet approval must have a readable binding to both the event and this
   // version. The full expert reader still owns all previously legal actions.
-  const quietGap = focused && (!exactBinding ? 'subject' : reflectionBlock ? 'material' : !reflecting && !summary ? 'source' : !plainProposal ? 'wording' : null);
+  const quietGap = focused && (!exactBinding ? 'subject' : reflectionBlock ? 'material' : !reflecting && !view ? 'unavailable' : !reflecting && !subject ? 'subject' : !reflecting && !summary ? 'source' : !plainProposal ? 'wording' : null);
   const submitting = useRef(false);
 
   async function submit(action: 'approve' | 'reject' | 'edit') {
     if (!review || busy || submitting.current || lockedReason || review.approval.status !== 'pending') return;
     if (reflectionMismatch) return;
     if (!may(action === 'approve' ? 'approve' : action === 'reject' ? 'reject' : 'edit_approval')) return;
-    if (action === 'approve' && (!approveReady || quietGap || (fullNeeded && !materialsOpen) || (revisionReview && !intentReviewed))) return;
+    if (action === 'approve' && (!approveReady || mustAcknowledge || quietGap || (fullNeeded && !materialsOpen) || (revisionReview && !intentReviewed))) return;
     if (action !== 'approve' && !reason.trim()) return;
     if (action === 'edit' && !newArtifact.trim()) return;
     submitting.current = true;
@@ -189,9 +193,9 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           return;
         }
       }
-      const result = action === 'approve' ? await approveApproval(approvalId, approveNote.trim() || undefined, { expectedReview: snapshot.expectedReview, targetHost,
+      const result = action === 'approve' ? await approveApproval(approvalId, approveNote.trim() || undefined, { briefReceipt:reader.data?.receipt, expectedReview: snapshot.expectedReview, targetHost,
         ...(revisionReview ? { intentReviewed, reviewedArtifactId: snapshot.expectedReview.artifactId } : {}) })
-        : action === 'reject' ? await rejectApproval(approvalId, reason.trim(), snapshot.expectedReview)
+        : action === 'reject' ? await rejectApproval(approvalId, reason.trim(), snapshot.expectedReview, reader.data?.receipt)
         : await editApproval(approvalId, newArtifact.trim(), { reason: reason.trim(), expectedReview: snapshot.expectedReview });
       if (current !== epoch.current) return;
       const fresh = await read();
@@ -220,6 +224,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           message += ` ${warning.title} ${warning.body ?? warning.detail}`;
         }
         if (trackDay && ownOutcome) rememberReviewAction(action, dailyId, [dailyId]);
+        if (result.success && result.data.briefAuditFailed) message += ' ' + t('pages.brief.auditFailed');
         setResultText(message); onResolved?.(message); return;
       }
       if (!result.success) setError(t(result.status === undefined ? 'pages.focus.workbench.resultUnknown' : 'pages.focus.workbench.notRecorded') + ' ' + [result.error, result.nextAction].filter(Boolean).join(' '));
@@ -274,20 +279,23 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     const materials = fullMaterialsPath('approval:' + approvalId);
     const targetBehavior = review.material.targetBehavior;
     return <>
-      {!reflecting && <section className="judgment-panel reflection-incident" data-evidence={summary ? 'available' : 'missing'} data-testid="judgment-evidence">
+      <OwnerBrief reader={reader} showEvent={!reflecting} allowAdvice={!missing && !readOnly} original={() => {
+        if (original.current) { original.current.open = true; original.current.scrollIntoView({block:'start'}); }
+      }}/>
+      {!reader.data && !reflecting && <section className="judgment-panel reflection-incident" data-evidence={summary ? 'available' : 'missing'} data-testid="judgment-evidence">
         <JudgmentSectionTitle cue="evidence">{t('pages.judgment.incident')}</JudgmentSectionTitle>
-        <p className="judgment-lead">{summary ? truncateByCodePoints(summary, 180) : t('pages.judgment.gap.source')}</p>
+        <p className="judgment-lead break-words">{summary ? truncateByCodePoints(summary, 180) : t(!view ? 'pages.judgment.gap.unavailable' : 'pages.judgment.gap.source')}</p>
         {summary && <p className="text-caption text-ink-3">{t('pages.judgment.sourceSummary')}</p>}
       </section>}
       <section className="judgment-panel judgment-proposal" data-testid="reflection-proposal">
-        <JudgmentSectionTitle cue="behavior">{t('pages.judgment.behavior')}</JudgmentSectionTitle>
+        {!reader.data && <><JudgmentSectionTitle cue="behavior">{t('pages.judgment.behavior')}</JudgmentSectionTitle>
         <p className="judgment-lead whitespace-pre-wrap" data-testid="judgment-wording">
           {plainProposal ? truncateByCodePoints(plainProposal, 190) : t('pages.judgment.gap.wording')}
         </p>
         <JudgmentSectionTitle cue="effect">{t('pages.judgment.effect')}</JudgmentSectionTitle>
-        <p className="mt-1">{t('pages.judgment.effects.' + affect)}</p>
+        <p className="mt-1">{t('pages.judgment.effects.' + affect)}</p></>}
         {budgetNotice && <p className="mt-2 text-amber">{budgetNotice}</p>}
-        {risk.length > 0 && <div className="mt-2 text-amber">
+        {!reader.data && risk.length > 0 && <div className="mt-2 text-amber">
           {risk.slice(0, 2).filter(value => readableText(value)).map(value =>
             <p key={value}>{truncateByCodePoints(readableText(value), 125)}</p>)}
           {(risk.length > 2 || risk.some(value => Array.from(readableText(value)).length > 125 || !readableText(value))) && <p>{t('pages.judgment.hasRisks')}</p>}
@@ -295,7 +303,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
         {review.material.risks === null && <p className="mt-2 text-ink-3">{t('pages.reflection.unknownRisk')}</p>}
         {strategicBlocked && <p role="alert" className="mt-2 text-amber">{t('pages.focus.workbench.strategicConflictBlocked')}</p>}
         {(readOnly || missing) && <div className="judgment-gap" data-testid="judgment-blocked">
-          <strong>{t('pages.judgment.blocked')}</strong><p>{reasonForBlock}</p>
+          <strong>{t('pages.judgment.blocked')}</strong><p>{reasonForBlock}</p>{!readOnly && <Link className="reflection-link" state={trackDay ? { todayReviewId: dailyId } : undefined} to={materials}>{t('pages.judgment.workbench')}</Link>}
         </div>}
       </section>
       <section className="judgment-actions" data-testid="judgment-actions">
@@ -306,7 +314,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           {t('pages.focus.workbench.intentReviewed')}
         </label>}
         {review.approval.status === 'pending' && !mode && <div className="reflection-decisions">
-          {!readOnly && !missing && <button type="button" data-reflection-choice disabled={busy || (fullNeeded && !materialsOpen) || Boolean(revisionReview && !intentReviewed)}
+          {!readOnly && !missing && <button type="button" data-reflection-choice disabled={busy || mustAcknowledge || (fullNeeded && !materialsOpen) || Boolean(revisionReview && !intentReviewed)}
             data-testid={`approve-btn-${principleId}`} onClick={() => { void submit('approve'); }}>{t('pages.judgment.adopt')}</button>}
           {!readOnly && readiness.canReject && <button type="button" data-reflection-choice disabled={busy}
             data-testid={`reject-btn-${principleId}`} onClick={startReject}>{t('pages.judgment.decline')}</button>}
@@ -325,10 +333,10 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           <button type="button" disabled={busy} onClick={() => setMode(null)} className="ml-3 reflection-link">{t('pages.focus.workbench.cancel')}</button>
         </form>}
       </section>
-      <details className="judgment-material" data-testid="judgment-material" onToggle={event => { if (event.currentTarget.open) setMaterialsOpen(true); }}>
+      <details ref={original} className="judgment-material" data-testid="judgment-material" onToggle={event => { if (event.currentTarget.open) setMaterialsOpen(true); }}>
         <summary className="reflection-link">{t('pages.judgment.materials')}</summary>
         <div className="mt-3 space-y-3">
-          {summary && !reflecting && <p className="whitespace-pre-wrap">{incident}</p>}
+          {incident && !reflecting && <p className="whitespace-pre-wrap">{incident}</p>}
           {bodyText && <section data-testid={comparison ? 'approval-comparison' : 'judgment-exact-version'}>
             <h3>{t('pages.judgment.exactVersion')}</h3>
             {comparison && <p className="whitespace-pre-wrap">{comparison.oldStatement}</p>}
@@ -348,12 +356,13 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           {!readOnly && readiness.canApprove && <label className="block">{t('pages.reflection.note')}
             <textarea value={approveNote} maxLength={2000} onChange={event => setApproveNote(event.target.value)} className="mt-2 block w-full rounded border border-line bg-panel px-3 py-2" />
           </label>}
-          <Link to={materials} state={trackDay ? { todayReviewId: dailyId } : undefined} className="reflection-link">{t('pages.judgment.workbench')}</Link>
+          {(readOnly || !missing) && <Link to={materials} state={trackDay ? { todayReviewId: dailyId } : undefined} className="reflection-link">{t('pages.judgment.workbench')}</Link>}
         </div>
       </details>
     </>;
   }
   return <div className="owner-work-approval space-y-7 pb-40">
+    <OwnerBrief reader={reader} showEvent allowAdvice={readiness.canApprove && !lockedReason}/>
     {/* ① 是什么 — the object itself, before any judgement */}
     <section id="approval-section-what" data-testid="approval-section-what">
       <h3 className="mb-3 text-reading font-medium text-ink">{t('pages.focus.workbench.proposal')}</h3>
@@ -478,7 +487,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
         <div className="flex flex-wrap items-center gap-3">
           {readiness.primary === 'look_at_gaps' && <button type="button" onClick={revealGaps} data-testid={`view-missing-btn-${principleId}`} className="rounded-[4px] border border-gov bg-gov px-4 py-2.5 text-body text-paper hover:bg-gov-2">{t('pages.focus.workbench.viewMissing')}</button>}
           {readiness.primary === 'reject' && <button type="button" disabled={primaryDisabled || !readiness.canReject} data-testid={`reject-btn-${principleId}`} onClick={startReject} className="rounded-[4px] border border-danger bg-danger px-4 py-2.5 text-body text-paper disabled:opacity-50">{t('pages.focus.workbench.rejectOne')}</button>}
-          <button type="button" disabled={!readiness.canApprove || busy || Boolean(lockedReason) || Boolean(revisionReview && !intentReviewed)} data-testid={`approve-btn-${principleId}`} onClick={() => { void submit('approve'); }} className={`rounded-[4px] px-4 py-2.5 text-body ${readiness.primary === 'approve' ? 'border border-gov bg-gov text-paper' : 'border border-line text-ink'} disabled:opacity-50`}>{t(channel === 'defer_archive' ? 'pages.focus.workbench.approveArchive' : 'pages.focus.workbench.approveOne')}</button>
+          <button type="button" disabled={!readiness.canApprove || mustAcknowledge || busy || Boolean(lockedReason) || Boolean(revisionReview && !intentReviewed)} data-testid={`approve-btn-${principleId}`} onClick={() => { void submit('approve'); }} className={`rounded-[4px] px-4 py-2.5 text-body ${readiness.primary === 'approve' ? 'border border-gov bg-gov text-paper' : 'border border-line text-ink'} disabled:opacity-50`}>{t(channel === 'defer_archive' ? 'pages.focus.workbench.approveArchive' : 'pages.focus.workbench.approveOne')}</button>
           {readiness.primary !== 'reject' && <button type="button" disabled={busy || Boolean(lockedReason) || !readiness.canReject} data-testid={`reject-btn-${principleId}`} onClick={startReject} className="rounded-[4px] border border-line px-4 py-2.5 text-body text-ink disabled:opacity-50">{t('pages.focus.workbench.rejectOne')}</button>}
           {trackDay && !mode && <button type="button" disabled={busy} className="reflection-link" onClick={() => {
             const { saved } = rememberReviewAction('defer', dailyId, [dailyId]);

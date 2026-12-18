@@ -81,6 +81,54 @@
     },
     {
       "entry": "./runtime",
+      "symbol": "OwnerBriefRunner",
+      "kind": "value",
+      "addedIn": "PRI-1355",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/internalization-task-executor.ts"
+      ],
+      "whyNotInternal": "The Owner approval brief is executed by the host-runtime internalization task executor through the same internalization task queue and the same BasePeerRunner family as every other stage; keeping the runner core-internal would force host-runtime to re-implement the briefer/reviewer pipeline, its call budget and its validated fallback outside the package that owns the internalization runners.",
+      "alternativeConsidered": "A narrow core subpath export was rejected because it needs separate Owner approval and splits the runner family across two import surfaces; duplicating the pipeline in host-runtime was rejected as a second implementation of the validation and fallback rules."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ownerBrief",
+      "kind": "value",
+      "addedIn": "PRI-1355",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/owner-brief.ts"
+      ],
+      "whyNotInternal": "The brief projection (revision digest, revalidation of a stored brief against current material and the deterministic excerpt fallback) must be computed identically by the stage that writes a brief and by the host-runtime approval reader that serves it; keeping it core-internal would leave host-runtime without the one function that keeps both sides on the same fingerprint and the same validator.",
+      "alternativeConsidered": "Recomputing the digest in host-runtime was rejected because two fingerprints would let a stale brief read as current; a new subpath export was rejected because it needs separate Owner approval for one symbol."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ownerBriefAdapterConfig",
+      "kind": "value",
+      "addedIn": "PRI-1355",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/internalization-consumer-cycle.ts"
+      ],
+      "whyNotInternal": "host-runtime assembles the runtime adapter per stage in the consumer cycle; the brief stage must not inherit the profile system prompt, repair retries or output-path switching that the shared adapter applies by default, because those make uncounted model calls outside the stage's call budget.",
+      "alternativeConsidered": "Passing the same overrides inline in host-runtime was rejected because the constraints belong to the stage contract and would drift from the runner tests; a subpath export was rejected as needing separate Owner approval."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "BriefSubjectRows",
+      "kind": "type",
+      "addedIn": "PRI-1355",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/owner-brief.ts"
+      ],
+      "whyNotInternal": "host-runtime's approval reader builds the exact row shape the core projection and runner consume (approval identity, artifact content, lineage evidence refs and the context of other principles); without the public type the producer and the consumer would agree only by structural accident.",
+      "alternativeConsidered": "A host-runtime-local duplicate of the row shape was rejected as a second source of truth; a subpath export was rejected as needing separate Owner approval."
+    },
+    {
+      "entry": "./runtime",
       "symbol": "VALID_PI_AI_OUTPUT_PATH_STRATEGIES",
       "kind": "value",
       "addedIn": "PRI-1337",
@@ -1937,10 +1985,9 @@
       "addedIn": "PRI-1338",
       "expiresAt": "2027-12-08",
       "consumers": [
-        "packages/host-runtime/src/internalization-task-executor.ts",
-        "packages/pd-cli/src/commands/runtime-internalization-run-once.ts"
+        "packages/host-runtime/src/internalization-task-executor.ts"
       ],
-      "whyNotInternal": "The shared executor and the run-once CLI must type their policy_refiner branch against the runner's real result union; structural local copies would drift from the core runner contract.",
+      "whyNotInternal": "The shared executor must type its policy_refiner branch against the runner's real result union; structural local copies would drift from the core runner contract. The run-once CLI stopped being a direct consumer in PRI-1355: it now derives the runner result from the executor's return type instead of restating the union.",
       "alternativeConsidered": "Using a generic PeerRunnerResult or redeclaring the union locally was rejected because both hide the revision/no_change distinction at the production dispatch boundary."
     },
     {

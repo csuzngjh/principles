@@ -677,4 +677,5 @@ export { createWorkspaceFactRequestRecorder } from './fact-request-recorder.js';
 // shares the gate's own decision join and digest check (pd activation list).
 export { evaluateRuleActivation, type RuleActivationEvaluability } from './rule-activation-evaluability.js';
 
-export {createWorkspaceSourceRuleEvidence,createWorkspaceSourceRuleGovernance} from './workspace-source-rule-evidence.js';
+export { readOwnerBrief } from './owner-brief.js';
+export { createWorkspaceSourceRuleEvidence, createWorkspaceSourceRuleGovernance } from './workspace-source-rule-evidence.js';

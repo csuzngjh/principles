@@ -103,6 +103,29 @@
     }
   },
   "pages": {
+    "brief": {
+      "title": "审批简报",
+      "description": "为待审批的建议整理经过、做法和风险。开启后，后台会把已授权的材料交给当前配置的模型，可能产生调用费用。可随时关闭并继续使用原文审批。",
+      "by": "PD 整理",
+      "source": "查看出处",
+      "original": "查看原文",
+      "high": "重要风险 · ",
+      "risks": "需要留意",
+      "unknown": "尚未确认",
+      "pending": "正在整理，先看原文摘录",
+      "stale": "材料有变化，已切换到新版摘录",
+      "failed": "整理失败，当前为原文摘录",
+      "generated": "模型简报",
+      "templated": "原文摘录",
+      "unavailable": "简报暂不可用，请核对下方原始材料。",
+      "ack": "我已核对以上风险和适用范围",
+      "adopt": "建议采用",
+      "decline": "建议不采用",
+      "defer": "建议先放放",
+      "saved": "审批简报设置已保存。重新打开审批即可查看。",
+      "saveFailed": "保存失败，请检查工作区配置后重试。",
+      "auditFailed": "本次决定已记录，但简报版本留档失败。"
+    },
     "judgment": {
       "eyebrow": "一天的回看",
       "title": "只看这一件事",
@@ -138,6 +161,7 @@
         "unknown": "目前无法确认采用后的影响，请先核对完整材料。"
       },
       "gap": {
+        "unavailable": "现场记录暂时无法读取，请稍后重试或到完整工作台核对。",
         "source": "暂时没有能核对的现场记录，不用凭记忆决定。",
         "wording": "还没有能看明白的行为说明。",
         "subject": "还没有确认这是要决定的那一版。",
@@ -358,8 +382,8 @@
         "scope": "涉及：{{tools}}。",
         "prompt1": "在每次回复前，PD 会对照这条原则。",
         "prompt2": "如果偏离，会先按这条原则调整。",
-        "code1": "在每次代码修改前，PD 会检查是否涉及。",
-        "code2": "如果涉及，会先提醒你。",
+        "code1": "采用后先试跑，只记录，不会拦截。",
+        "code2": "上线需另行确认，执行力度以届时设置为准。",
         "archive1": "这条原则不会立刻执行。",
         "archive2": "它只作为记录保存，随时可以再启用。"
       },
@@ -849,6 +873,7 @@
       "decidedRejected": "已拒绝",
       "approveQueueBadge": "批准后可能排队：提示词注入位已满（{{used}}/{{budget}} 字符）。",
       "approveQueueBadgeRotation": "批准后可能排队：提示词注入位已满（{{used}}/{{budget}} 字符）。当前按公平轮转选取，轮次记录持续成功时新原则会在后续轮次自行轮到（降级轮不前进），无需停用旧原则。",
+      "approveQueueBadgeRotationModelDependent": "批准后可能排队：提示词注入位已满（{{used}}/{{budget}} 字符）。这条原则能否送达，取决于您所用的模型和可用容量，目前还无法确定；批准后请在生效情况里确认。",
       "approveQueueBadgeOversized": "批准后可能排队：提示词注入位已满（{{used}}/{{budget}} 字符）。但这条原则本身已超出注入位上限，轮转也装不下它——需要先精简它的内容。",
       "approveQueueBadgeRotationUnknown": "批准后可能排队：提示词注入位已满（{{used}}/{{budget}} 字符）。工作区绑定多个宿主，无法归属单一轮转事实——OpenClaw 会在后续轮次轮到，Codex/WorkBuddy 需腾出容量；详见逐宿主容量明细。",
       "approveWarningDetail": "原始信息",
@@ -1999,7 +2024,7 @@
         "suggestion": "建议：{{start}} · {{escalation}} · 每会话申辩 {{quota}} 次",
         "suggestionUnavailable": "工件中没有可读取的执行力度建议；你仍然可以显式选择。",
         "startLabel": "起始力度",
-        "escalateLabel": "忽略提醒后升级",
+        "escalateLabel": "提醒送达后升级",
         "quotaLabel": "每会话申辩额度",
         "choose": "请选择…",
         "start": {
@@ -2009,7 +2034,7 @@
         },
         "remindHosts": "工具调用前的提醒可提交到 Codex 上下文。OpenClaw 和 WorkBuddy 仅观察，不发送提醒，也不累计升级次数。实际行动需另行验证。",
         "escalateNever": "永不升级",
-        "escalateCount": "忽略 {{count}} 次后升级",
+        "escalateCount": "提醒送达 {{count}} 次后升级",
         "quotaCount": "{{count}} 次",
         "incomplete": "确认前请选择起始力度、相关时的升级行为以及申辩额度。"
       },
@@ -3724,7 +3749,7 @@
       "currentEnforcement": "当前生效执行力度：{{value}}",
       "enforcementStart": "起始力度",
       "escalation": "升级次数",
-      "waiverQuota": "豁免配额",
+      "waiverQuota": "每会话申辩额度",
       "notePlaceholder": "拥有者决策说明",
       "approve": "批准挑战者",
       "reject": "拒绝挑战者",

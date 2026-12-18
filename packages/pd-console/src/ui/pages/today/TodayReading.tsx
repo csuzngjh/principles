@@ -7,7 +7,7 @@ import { reflectionReviewTarget } from '../focus/reflection-review.js';
 import { reflectionChoices, sourceKey } from '../reflection/reflection-source.js';
 import { readReflectionMaterial } from '../reflection/reflection-material.js';
 import type { ReviewItem } from '../review/review-items.js';
-import { deriveReviewNarrative, looksTechnical } from '../review/review-narrative.js';
+import { deriveReviewNarrative, isPurelyTechnical } from '../review/review-narrative.js';
 
 /** Read only the card the existing Start/Resume action will open. The
  * reflection list has a different ordering; never borrow its first result. */
@@ -21,13 +21,13 @@ async function readOpening(item: ReviewItem, approvals: ApprovalsGroupedData, ac
   const { group, record, episode } = choice;
   const original = episode.correctionEvidence;
   if (!original) return null;
-  if (looksTechnical(original.text)) return { kind: 'technical' as const };
+  if (isPurelyTechnical(original.text)) return { kind: 'technical' as const };
   const verified = await readReflectionMaterial(group.principleId, record, episode);
   if (verified.kind !== 'ready') return null;
   const proposal = verified.candidate.material.exactBody?.text;
   const target = reflectionReviewTarget(verified.candidate.expectedReview);
   if (!target || !proposal) return null;
-  if (looksTechnical(proposal)) return { kind: 'technical' as const };
+  if (isPurelyTechnical(proposal)) return { kind: 'technical' as const };
   return {
     kind: 'ready' as const,
     host: episode.hostKind, date: new Date(original.occurredAt || episode.observedAt),

@@ -39,7 +39,7 @@ import {
   isRuntimeConfigError,
   type RuntimeConfigResult,
   type RuntimeConfigError,
-  computeConsumerDecision,
+  computeConsumerDecision, ownerBriefAdapterConfig,
   FULL_CHAIN_CONSUMER_RUNNER_KINDS,
   DEFAULT_CONSUMER_RUNNER_KINDS,
   InternalizationQueueReadModel,
@@ -69,6 +69,7 @@ import { createEvaluatorRepairDeps, createRolloutGovernanceDeps, type ConsumerGo
 // PRI-1301: 单步 Runner 执行器唯一权威实现 (PRI-1293 Phase 2B 收编本体)
 // 独立成模块 — 本 cycle 只做选择/调度/装配, 构造执行经同一入口。
 import { executePrivateSourceArtificer, executeSelectedInternalizationTask, type ExecuteSelectedInternalizationTaskInput } from './internalization-task-executor.js';
+import { scanOwnerBriefs } from './owner-brief.js';
 import { scanPolicyRefinementTriggers } from './policy-refinement-scan.js';
 import { scanDeclarationAudits } from './declaration-audit-scan.js';
 import { syncPolicyChallengerCandidates } from './rule-policy-challenger.js';
@@ -379,8 +380,12 @@ async function runReconciliationBudget(
  * single object that the inner cycle mutates, so the recovery sweep (finally
  * block, after the return value is built) is still visible to the caller.
  */
-function createConsumerPiAiAdapter(runtime:Exclude<RuntimeConfigResult,RuntimeConfigError>,workspaceDir:string):PDRuntimeAdapter {
-  return new PiAiRuntimeAdapter({
+function createConsumerPiAiAdapter(
+  runtime: Exclude<RuntimeConfigResult, RuntimeConfigError>,
+  workspaceDir: string,
+  taskKind?: string,
+): PDRuntimeAdapter {
+  const adapterOptions = {
     provider: runtime.provider ?? 'openai',
     model: runtime.model ?? 'gpt-4o',
     apiKeyEnv: runtime.apiKeyEnv ?? 'OPENAI_API_KEY',
@@ -395,7 +400,8 @@ function createConsumerPiAiAdapter(runtime:Exclude<RuntimeConfigResult,RuntimeCo
     ...(runtime.outputPathStrategy !== undefined ? { outputPathStrategy: runtime.outputPathStrategy } : {}),
     // PRI-633: profile systemPrompt rides as the append layer.
     ...(runtime.systemPrompt ? { systemPrompt: runtime.systemPrompt } : {}),
-});
+  };
+  return new PiAiRuntimeAdapter(taskKind === 'owner_brief' ? ownerBriefAdapterConfig(adapterOptions) : adapterOptions);
 }
 
 export async function runInternalizationConsumerCycle(
@@ -555,10 +561,15 @@ async function executeConsumerCycle(
       }
     }
 
+    const briefs = fullChainFlag.enabled && loadFeatureFlagFromConfig(workspaceDir,'owner_brief_generation').enabled;
+    if (briefs) {
+      try { await scanOwnerBriefs(workspaceDir,stateManager); }
+      catch (error) { logger.warn('[PD] Owner brief scan incomplete. Check source consent and approval lineage. ' + (error instanceof Error ? error.message : 'unknown')); }
+    }
     const readModel = new InternalizationQueueReadModel(stateManager);
     readModel.setPolicy({
       enabledChannels: new Set(['prompt', 'code_tool_hook', 'defer_archive']),
-      actionableTaskKinds: new Set(MVP_CORE_TASK_KINDS),
+      actionableTaskKinds: new Set(briefs ? [...MVP_CORE_TASK_KINDS,'owner_brief'] : MVP_CORE_TASK_KINDS),
     });
     const snapshot = await readModel.getSnapshot();
     // SPEC §4: scheduling facts come from the SAME snapshot the decision used.
@@ -619,7 +630,7 @@ async function executeConsumerCycle(
     const decision = computeConsumerDecision({
       autoConsumerEnabled: true,
       readyTaskCount: snapshot.readyTasks.length,
-      runnerKinds: consumerRunnerKinds,
+      runnerKinds: briefs ? [...consumerRunnerKinds, 'owner_brief'] : consumerRunnerKinds,
     });
 
     if (!decision.shouldConsume) {
@@ -969,7 +980,7 @@ async function executeConsumerCycle(
           },
         );
       } else {
-        adapter = createConsumerPiAiAdapter(taskRuntimeConfig,workspaceDir);
+        adapter = createConsumerPiAiAdapter(taskRuntimeConfig, workspaceDir, wakeResult.taskKind);
       }
     } else {
       // ADR-0029 retired every backend except pi-ai; the resolver can only hand
@@ -1072,6 +1083,7 @@ async function executeConsumerCycle(
           ...(artificerHostSemanticContext !== undefined ? { hostSemanticContext: artificerHostSemanticContext } : {}),
         };
         break;
+      case 'owner_brief':
       case 'policy_refiner':
         executionInput = {
           taskKind, taskId, workspaceDir, stateManager, runtimeAdapter: adapter,

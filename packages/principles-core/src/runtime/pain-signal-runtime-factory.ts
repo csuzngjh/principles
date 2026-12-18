@@ -221,6 +221,8 @@ export const AGENT_NAME_FOR_TASK_KIND: Readonly<Record<string, InternalAgentName
   evaluator: 'evaluator',
   rollout_reviewer: 'rolloutReviewer',
   policy_refiner: 'artificer',
+  // Owner-brief stage: briefer and reviewer share one profile for now (Owner decision 2026-12-17).
+  owner_brief: 'artificer',
 };
 
 interface ResolveRuntimeConfigForAgentOptions {
