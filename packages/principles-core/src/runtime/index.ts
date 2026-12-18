@@ -1705,8 +1705,11 @@ export {
   // (`readStrategicConflictGate`) and its read connection types stay
   // core-internal — the console must never be able to run the server gate.
   readStrategicConflictView,
-  DEFAULT_TIERED_RELEVANCE_THRESHOLD,
-  selectPromptDirectivesByTier,
+  // prompt-tiered-selection.ts intentionally stays core-internal until phase 2
+  // wires a production consumer: the export-surface gate
+  // (scripts/check-core-export-surface.mjs) rejects admissions whose consumers
+  // are test-only, so the public exports land together with the first real
+  // caller instead of widening the barrel ahead of demand.
 } from './activation/index.js';
 
 export type {
@@ -1726,11 +1729,6 @@ export type {
   ApprovalCompletionInput,
   ApprovalCompletionResult,
   ArtifactDigestCheck,
-  TieredSelectionMode,
-  TieredWithheldReason,
-  TieredWithheldEntry,
-  SelectPromptDirectivesByTierInput,
-  SelectPromptDirectivesByTierResult,
 } from './activation/index.js';
 
 // ── Schema Conformance Read Model (PRI-95) ──────────────────────────────────
