@@ -1,4 +1,4 @@
-# PD-JEPA Phase -1：零训练证伪实验（v0.3 — 已转向 & 修复泄题/裁决器漏洞）
+# PD-JEPA Phase -1：零训练证伪实验（v0.4 — 新增 INTACT 4 槽位双意图对照实验）
 
 > **当前状态：PAUSED / PIVOTED（2026-12-18）**
 > 经独立对抗评审后，PD 行为偏差感知路线已正式转向 **“确定性客观验证事实 + 增强版 R5 空闲轮次审计 + 现有 Pain Inbox”**（首期工程落地见 [PR #3123](https://github.com/csuzngjh/principles/pull/3123)）。Stage 2–4（GPU 训练、蒸馏、ONNX 分发与坐标胶囊生产集成）现已暂停。
@@ -34,3 +34,11 @@ python3 experiment/pd-jepa-phase-minus-1/run_falsification.py \
   --bi-encoder intfloat/multilingual-e5-small \
   --cross-encoder BAAI/bge-reranker-base
 ```
+
+## v0.4 新增：实验 4（INTACT 4 槽位双意图 MLP 对照与消融）
+
+受 *INTACT: Isomorphic Intent-to-Action Learning for Search-Free World Models*（arXiv:2607.26056）启发，v0.4 在冻结 Bi-Encoder 之上新增了纯 NumPy 轻量级 4 槽位判别头实验（**严格只在 `project_a` 上训练、在未见过的 `project_b` 与 `subset_d` 上评测，零泄漏**）：
+- **同构 4 槽位特征**：`[z_t, m_t, z_t ⊙ m_t, a_{t-1}]`，其中 `z_g = sg(enc(principle))` 天然停梯度；
+- **消融对照**：对比 `dual_intent`（`m_local = z_{t+1} - z_t` + `m_goal = sg(z_g) - z_t` 联合训练）与 `goal_only`（仅原则目标分支）；
+- **背景脱敏对照**：对比 `raw_text` 与 `mechanically_redacted`（呼应社区复杂背景复现结论）；
+- **Direct 推理延迟**：汇报单次前向推理 P95 耗时（ms），用于评估作为 R5 异步预筛器的实时开销。

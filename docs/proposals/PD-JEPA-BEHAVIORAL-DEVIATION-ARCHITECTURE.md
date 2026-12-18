@@ -1,6 +1,16 @@
 # PD-JEPA：基于原则锚点的轻量级行为偏差预测架构构想
 
-- **状态 (Status)**: **PAUSED / PIVOTED — v0.3 (2026-12-18)**（历史架构提案归档；当前执行路线已转向“确定性客观验证事实 + 增强版 R5 空闲轮次审计 + 现有 Pain Inbox”，详见 [`PD-JEPA-RESEARCH-EXECUTION-PLAN.md`](./PD-JEPA-RESEARCH-EXECUTION-PLAN.md) v1.1 与已合并的 [PR #3123](https://github.com/csuzngjh/principles/pull/3123)）
+- **状态 (Status)**: **PAUSED / PIVOTED — v0.4 (2026-12-18)**（历史架构提案归档 + INTACT 双意图与 Direct/Guarded 预筛架构增补；当前主线执行仍以“确定性客观验证事实 + 增强版 R5 空闲轮次审计 + 现有 Pain Inbox”为基线，详见 [`PD-JEPA-RESEARCH-EXECUTION-PLAN.md`](./PD-JEPA-RESEARCH-EXECUTION-PLAN.md) v1.2 与已合并的 [PR #3123](https://github.com/csuzngjh/principles/pull/3123) / [PR #3126](https://github.com/csuzngjh/principles/pull/3126) / [PR #3127](https://github.com/csuzngjh/principles/pull/3127)）
+
+> ### v0.4 架构增补：吸收 INTACT（arXiv:2607.26056）的双意图同构判别与 Direct/Guarded 预筛定位
+> 参考浙江大学 ZJU3DV 团队论文 *INTACT: Isomorphic Intent-to-Action Learning for Search-Free World Models*（arXiv:2607.26056, v2 2026-12-03）及社区 2026-12-15 复杂背景复现结论，若未来真实 R5 记分卡证明需要重启轻量模型路线，PD-JEPA 将采纳以下三项修正（**仍维持 Stage 2–4 暂停与 SPEC-003 治理红线不变**）：
+> 1. **同构双意图 + 远期原则停梯度（Isomorphic Dual-Intent with Stop-Gradient）**：
+>    - 共享轻量判别头 $G_\eta$（3 层 MLP）统一接收 4 槽位输入 $x_t(m_t) = [z_t,\; m_t,\; z_t \odot m_t,\; A(a_{t-1})]$，输出四态/偏离嫌疑概率分布（而非机器人的连续单峰高斯动作均值）。
+>    - 训练采用不对称双分支：**局部行为因果分支** $m_t^{\text{local}} = z_{t+1} - z_t$（梯度打通，保留真实工程因果）与**远期原则目标分支** $m_t^{\text{goal}} = \operatorname{sg}(z_{\text{principle}}) - z_t$（对原则锚点停梯度，防作弊且天然保留“单原则可插拔、一键回滚、不混入权重”的治理底线）。
+> 2. **Direct + Guarded 双挡位定位（彻底绕开同步 Hook 延迟与 SPEC-003 拦截红线）**：
+>    - **Direct 挡位（异步毫秒级预筛）**：不再放入 Windows 同步 Hook，而是在空闲轮次异步给当天会话打“隐蔽偏离嫌疑分”，仅用于取代硬编码启发式，**决定每日 R5 大模型审计预算的优先排序**（容错率极高，绝不静默拦截）。
+>    - **Guarded 挡位（现有 R5 + 确定性事实复核）**：高嫌疑会话交给 R5 大模型结合头尾证据与客观验证事实做出可审计的四态结论（`compliant / violation / not_applicable / insufficient_evidence`），再进入 Pain Inbox 走 Owner 审批。
+> 3. **复杂背景防坍缩约束**：社区复现表明 INTACT 在复杂自然背景下极易坍缩（1 Epoch 成功率跌至 22–24%）。代码仓库与业务日志属于极端复杂的“自然背景”，因此未来任何训练必须将**跨仓库标识符脱敏/随机化**与 **SIGReg / SADL 防坍缩正则**作为前置硬约束；现已在 `experiment/pd-jepa-phase-minus-1/` v0.4 新增 **Exp 4（INTACT 4 槽位双意图 MLP 对照与消融实验）**。
 
 > ### 独立评审转向说明（2026-12-18 Pivot 决议）
 > 经对照 PD 真实代码库与宿主运行时的深度对抗评审，本提案中“训练专用轻量级 JEPA 底座 + ONNX 分发 + 坐标胶囊生产集成”路线**正式暂停并降级为按需备选方案**，原因与修正如下：

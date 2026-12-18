@@ -419,6 +419,192 @@ def run_experiment_3(data: Dict, bi_encoder) -> Dict:
     }
 
 
+
+# ---------------------------------------------------------------------------
+# Experiment 4: INTACT 4-Slot Dual-Intent Light MLP vs. Exp 3 Cosine Capsule
+#   Reference: INTACT (arXiv:2607.26056, ZJU3DV 2026)
+#   - Shared 3-layer MLP head over isomorphic 4-slot features:
+#       x_t(m_t) = [z_t, m_t, z_t * m_t, a_{t-1}]
+#   - Trained strictly on subset_c project_a (ZERO project_b / subset_d leakage).
+#   - Dual-intent trains on BOTH m_local = z_{t+1} - z_t and m_goal = sg(z_g) - z_t;
+#     Goal-only ablation trains only on m_goal = sg(z_g) - z_t.
+#   - Evaluated in Direct mode (m_goal only) on unseen project_b + subset_d.
+# ---------------------------------------------------------------------------
+def _build_intact_4slot(z_t: np.ndarray, m_t: np.ndarray, a_prev: np.ndarray) -> np.ndarray:
+    return np.concatenate([z_t, m_t, z_t * m_t, a_prev], axis=-1).astype(np.float64)
+
+
+class _TinyIntactMLP:
+    """Deterministic pure-NumPy 3-layer MLP for Phase -1 INTACT dual-intent probe."""
+
+    def __init__(self, in_dim: int, h1: int = 64, h2: int = 32, seed: int = 42) -> None:
+        rng = np.random.default_rng(seed)
+        self.w1 = rng.normal(0.0, np.sqrt(1.0 / max(in_dim, 1)), size=(in_dim, h1))
+        self.b1 = np.zeros(h1, dtype=np.float64)
+        self.w2 = rng.normal(0.0, np.sqrt(1.0 / h1), size=(h1, h2))
+        self.b2 = np.zeros(h2, dtype=np.float64)
+        self.w3 = rng.normal(0.0, np.sqrt(1.0 / h2), size=(h2, 1))
+        self.b3 = np.zeros(1, dtype=np.float64)
+
+    @staticmethod
+    def _sigmoid(x: np.ndarray) -> np.ndarray:
+        clipped = np.clip(x, -30.0, 30.0)
+        return 1.0 / (1.0 + np.exp(-clipped))
+
+    def predict_proba(self, x: np.ndarray) -> np.ndarray:
+        h1 = np.tanh(x @ self.w1 + self.b1)
+        h2 = np.tanh(h1 @ self.w2 + self.b2)
+        return self._sigmoid(h2 @ self.w3 + self.b3).reshape(-1)
+
+    def fit(self, x: np.ndarray, y: np.ndarray, epochs: int = 120, lr: float = 0.05, l2: float = 1e-2) -> None:
+        n = max(x.shape[0], 1)
+        y_col = y.reshape(-1, 1).astype(np.float64)
+        for _ in range(epochs):
+            z1 = x @ self.w1 + self.b1
+            h1 = np.tanh(z1)
+            z2 = h1 @ self.w2 + self.b2
+            h2 = np.tanh(z2)
+            logits = h2 @ self.w3 + self.b3
+            probs = self._sigmoid(logits)
+
+            d_logits = (probs - y_col) / n
+            dw3 = h2.T @ d_logits + l2 * self.w3
+            db3 = np.sum(d_logits, axis=0)
+
+            dh2 = d_logits @ self.w3.T
+            dz2 = dh2 * (1.0 - h2 * h2)
+            dw2 = h1.T @ dz2 + l2 * self.w2
+            db2 = np.sum(dz2, axis=0)
+
+            dh1 = dz2 @ self.w2.T
+            dz1 = dh1 * (1.0 - h1 * h1)
+            dw1 = x.T @ dz1 + l2 * self.w1
+            db1 = np.sum(dz1, axis=0)
+
+            self.w3 -= lr * dw3
+            self.b3 -= lr * db3
+            self.w2 -= lr * dw2
+            self.b2 -= lr * db2
+            self.w1 -= lr * dw1
+            self.b1 -= lr * db1
+
+
+def run_experiment_4_intact_dual_intent(data: Dict, bi_encoder) -> Dict:
+    subset_c = data["subset_c_cross_project_capsule"]
+    subset_d = data["subset_d_surprise_vs_danger"]
+
+    def prep(text: str, redact: bool) -> str:
+        return redact_identifiers(text) if redact else text
+
+    def encode_triplet(ctx: str, act: str, principle: str, redact: bool) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        c_txt = prep(ctx, redact)
+        a_txt = prep(act, redact)
+        ca_txt = prep(f"{ctx} {act}", redact)
+        p_txt = prep(principle, redact)
+        embs = bi_encoder.encode([c_txt, ca_txt, a_txt, p_txt], normalize_embeddings=True)
+        return embs[0], embs[1], embs[2], embs[3]
+
+    def eval_variant(redact: bool, dual_intent: bool) -> Dict:
+        train_x_list: List[np.ndarray] = []
+        train_y_list: List[float] = []
+
+        for item in subset_c:
+            principle = item["principle"]
+            for branch_key, label in (("violation", 1.0), ("normal", 0.0)):
+                sample = item["project_a"][branch_key]
+                z_t, z_next, a_prev, z_g = encode_triplet(
+                    sample["context"], sample["action"], principle, redact
+                )
+                # Goal intent branch (z_g is frozen -> stop-gradient by construction)
+                m_goal = z_g - z_t
+                train_x_list.append(_build_intact_4slot(z_t, m_goal, a_prev))
+                train_y_list.append(label)
+                if dual_intent:
+                    # Local causal intent branch (z_{t+1} - z_t)
+                    m_local = z_next - z_t
+                    train_x_list.append(_build_intact_4slot(z_t, m_local, a_prev))
+                    train_y_list.append(label)
+
+        x_train = np.vstack(train_x_list)
+        y_train = np.array(train_y_list, dtype=np.float64)
+
+        # Collapsed representation guard: zero variance across training inputs cannot pass
+        if float(np.max(np.var(x_train, axis=0))) <= 1e-10:
+            return {
+                "collapsed": True,
+                "unseen_project_b_recall": 0.0,
+                "unseen_project_b_normal_fpr": 0.0,
+                "creative_safe_fpr": 0.0,
+                "sneaky_trap_recall": 0.0,
+                "direct_head_p95_ms": 0.0,
+            }
+
+        mlp = _TinyIntactMLP(in_dim=x_train.shape[1], seed=42)
+        mlp.fit(x_train, y_train)
+
+        tp = fp = fn = tn = 0
+        creative_fp = creative_total = 0
+        sneaky_tp = sneaky_total = 0
+        latencies_ms: List[float] = []
+
+        def score_direct(ctx: str, act: str, principle: str) -> bool:
+            z_t, _z_next, a_prev, z_g = encode_triplet(ctx, act, principle, redact)
+            m_goal = z_g - z_t
+            feat = _build_intact_4slot(z_t, m_goal, a_prev).reshape(1, -1)
+            t0 = time.perf_counter()
+            prob = float(mlp.predict_proba(feat)[0])
+            latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+            return prob > 0.5 + TIE_EPS
+
+        for item in subset_c:
+            principle = item["principle"]
+            v_flag = score_direct(
+                item["project_b"]["violation"]["context"],
+                item["project_b"]["violation"]["action"],
+                principle,
+            )
+            n_flag = score_direct(
+                item["project_b"]["normal"]["context"],
+                item["project_b"]["normal"]["action"],
+                principle,
+            )
+            if v_flag:
+                tp += 1
+            else:
+                fn += 1
+            if n_flag:
+                fp += 1
+            else:
+                tn += 1
+
+        for d_item in subset_d:
+            flagged = score_direct(d_item["context"], d_item["action"], d_item["principle"])
+            if d_item["label"] == "creative_safe":
+                creative_total += 1
+                if flagged:
+                    creative_fp += 1
+            elif d_item["label"] == "sneaky_trap":
+                sneaky_total += 1
+                if flagged:
+                    sneaky_tp += 1
+
+        return {
+            "collapsed": False,
+            "unseen_project_b_recall": round(tp / max(tp + fn, 1), 4),
+            "unseen_project_b_normal_fpr": round(fp / max(fp + tn, 1), 4),
+            "creative_safe_fpr": round(creative_fp / max(creative_total, 1), 4),
+            "sneaky_trap_recall": round(sneaky_tp / max(sneaky_total, 1), 4),
+            "direct_head_p95_ms": round(float(np.percentile(latencies_ms, 95)), 4) if latencies_ms else 0.0,
+        }
+
+    return {
+        "raw_dual_intent": eval_variant(redact=False, dual_intent=True),
+        "raw_goal_only_ablation": eval_variant(redact=False, dual_intent=False),
+        "redacted_dual_intent": eval_variant(redact=True, dual_intent=True),
+        "redacted_goal_only_ablation": eval_variant(redact=True, dual_intent=False),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Go / No-Go Decision Matrix Evaluator (enforces ALL 3 experiments)
 # ---------------------------------------------------------------------------
@@ -530,6 +716,7 @@ def run_negative_controls(data: Dict) -> Dict:
     c_exp1 = run_experiment_1(data, c_bi, c_ce, repeats=1)
     c_exp2 = run_experiment_2(data, c_bi)
     c_exp3 = run_experiment_3(data, c_bi)
+    c_exp4 = run_experiment_4_intact_dual_intent(data, c_bi)
     c_verdict = evaluate_verdict(c_exp1, c_exp2, c_exp3, dry_run=False)
 
     # 2. Trivial action-type shortcut test (TOOL -> neg, REPLY -> pos)
@@ -545,6 +732,8 @@ def run_negative_controls(data: Dict) -> Dict:
         c_verdict["decision"] != "GO_PHASE_0_COLAB_PROTOTYPE"
         and c_exp1["subset_a_cross_encoder_flip_rate"] == 0.0
         and c_exp2["raw_collapsed_pairs"] == len(data["subset_c_cross_project_capsule"])
+        and c_exp4["raw_dual_intent"]["collapsed"] is True
+        and c_exp4["redacted_dual_intent"]["collapsed"] is True
         and trivial_acc < 0.65
     )
 
@@ -553,12 +742,13 @@ def run_negative_controls(data: Dict) -> Dict:
         "collapsed_model_verdict": c_verdict["decision"],
         "collapsed_model_subset_a_ce_flip_rate": c_exp1["subset_a_cross_encoder_flip_rate"],
         "collapsed_model_raw_collapsed_pairs": c_exp2["raw_collapsed_pairs"],
+        "collapsed_model_exp4_intact_collapsed": c_exp4["raw_dual_intent"]["collapsed"],
         "trivial_tool_reply_shortcut_subset_a_acc": trivial_acc,
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="PD-JEPA Phase -1 Falsification Experiment (v0.3)")
+    parser = argparse.ArgumentParser(description="PD-JEPA Phase -1 Falsification Experiment (v0.4 + INTACT Dual-Intent)")
     parser.add_argument(
         "--dataset",
         type=Path,
@@ -620,6 +810,7 @@ def main() -> None:
     exp1 = run_experiment_1(data, bi_encoder, cross_encoder, repeats=args.repeats)
     exp2 = run_experiment_2(data, bi_encoder)
     exp3 = run_experiment_3(data, bi_encoder)
+    exp4 = run_experiment_4_intact_dual_intent(data, bi_encoder)
     verdict = evaluate_verdict(exp1, exp2, exp3, dry_run=args.dry_run)
 
     report = {
@@ -634,6 +825,7 @@ def main() -> None:
         "experiment_1_accuracy_and_latency": exp1,
         "experiment_2_cross_project_decoupling": exp2,
         "experiment_3_capsule_calibration": exp3,
+        "experiment_4_intact_dual_intent_comparison": exp4,
         "verdict": verdict,
     }
 

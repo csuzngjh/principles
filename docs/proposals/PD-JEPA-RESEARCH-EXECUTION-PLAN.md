@@ -1,9 +1,14 @@
-# PD-JEPA 研究与工程执行计划（Research & Execution Plan v1.1 — PIVOTED）
+# PD-JEPA 研究与工程执行计划（Research & Execution Plan v1.2 — PIVOTED + INTACT 预筛增补）
 
 - **状态 (Status)**: **PIVOTED / STAGE 2–4 PAUSED (2026-12-18)**
-- **关联架构提案**: [`docs/proposals/PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md`](./PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md) (v0.3 — PAUSED / PIVOTED)
-- **关联实验套件**: [`experiment/pd-jepa-phase-minus-1/`](../../experiment/pd-jepa-phase-minus-1/) (v0.3 — 已修复泄题、平局计分、坍缩 DR 与裁决器漏洞)
-- **已合并主线基线升级**: [PR #3123](https://github.com/csuzngjh/principles/pull/3123)（修复 R5 空闲审计头截断丢末尾报错 + 抽取确定性客观验证事实 + 按风险优先分配每日 10 次审计预算）
+- **关联架构提案**: [`docs/proposals/PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md`](./PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md) (v0.4 — PAUSED / PIVOTED + INTACT 增补)
+- **关联实验套件**: [`experiment/pd-jepa-phase-minus-1/`](../../experiment/pd-jepa-phase-minus-1/) (v0.4 — 新增 Exp 4 INTACT 4 槽位双意图 MLP 对照与消融实验)
+- **已合并主线基线升级**: [PR #3123](https://github.com/csuzngjh/principles/pull/3123)、[PR #3126](https://github.com/csuzngjh/principles/pull/3126)、[PR #3127](https://github.com/csuzngjh/principles/pull/3127)（R5 头尾证据保留、确定性客观验证事实与先改后读/多文件 BREADTH 信号、风险优先预算分配、7 天有效性记分卡）
+
+> ### v1.2 增补：INTACT（arXiv:2607.26056）融合进 Phase -1 与未来重启门槛
+> - **目标收敛**：未来若重启模型路线，不再替代 R5 或进入同步 Hook，而是定位为 **R5 的异步毫秒级 Direct 预筛器**（只排序每日审计预算，最终由 R5 + 确定性事实担任 Guarded 复核）。
+> - **数据闭环**：新版 R5 落盘的真实三宿主轨迹 + 确定性客观事实 + 7 天记分卡，将在 1–2 周内自然提供高质量带标签数据，解决 INTACT 依赖标注轨迹的前置瓶颈。
+> - **新增 Phase -1 Exp 4**：在冻结嵌入上对比简单余弦胶囊（Exp 3）vs INTACT 4 槽位双意图轻量 MLP（含 `goal_only` vs `dual_intent` 消融与 `raw` vs `redacted` 复杂背景对照），专门验证其在 `sneaky_trap` 隐蔽违规与跨项目泛化上的净增益。
 
 ## 0. 转向决议（2026-12-18 独立深度评审结论）
 
