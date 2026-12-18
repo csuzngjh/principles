@@ -229,10 +229,10 @@ describe('SPEC-003 M1 Pure Kernel & Schema Verification', () => {
     const safetyStore = new SqliteActivationSafetyStore(conn);
 
     // I2 Reference Oracle check: system_safety & break_glass can NEVER promote_live or release global pause
-    expect(referencePrincipalAuthorizedForDecision('promote_live', 'activation', 'system_safety', 'system')).toBe(false);
-    expect(referencePrincipalAuthorizedForDecision('promote_live', 'activation', 'break_glass', 'local_break_glass')).toBe(false);
-    expect(referencePrincipalAuthorizedForDecision('global_emergency_pause_release', 'all_live_rulecode', 'break_glass', 'local_break_glass')).toBe(false);
-    expect(referencePrincipalAuthorizedForDecision('global_emergency_pause_release', 'all_live_rulecode', 'system_safety', 'system')).toBe(false);
+    expect(referencePrincipalAuthorizedForDecision({ decision: 'promote_live', subjectKind: 'activation', principalKind: 'system_safety', authMethod: 'system' })).toBe(false);
+    expect(referencePrincipalAuthorizedForDecision({ decision: 'promote_live', subjectKind: 'activation', principalKind: 'break_glass', authMethod: 'local_break_glass' })).toBe(false);
+    expect(referencePrincipalAuthorizedForDecision({ decision: 'global_emergency_pause_release', subjectKind: 'all_live_rulecode', principalKind: 'break_glass', authMethod: 'local_break_glass' })).toBe(false);
+    expect(referencePrincipalAuthorizedForDecision({ decision: 'global_emergency_pause_release', subjectKind: 'all_live_rulecode', principalKind: 'system_safety', authMethod: 'system' })).toBe(false);
 
     // I2 Store Negative Control: non-owner promote_live must be refused
     await expect(safetyStore.commitPromotion({

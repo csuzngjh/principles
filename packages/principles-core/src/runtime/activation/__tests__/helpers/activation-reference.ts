@@ -135,12 +135,13 @@ export function referenceCheckDecisionSchema(input: {
 /**
  * I2 / I5 / I6: Domain sovereignty rule — which principals may issue which decisions.
  */
-export function referencePrincipalAuthorizedForDecision(
-  decision: RefDecisionKind,
-  subjectKind: RefSubjectKind,
-  principalKind: RefPrincipalKind,
-  authMethod: RefAuthMethod,
-): boolean {
+export function referencePrincipalAuthorizedForDecision(input: {
+  readonly decision: RefDecisionKind;
+  readonly subjectKind: RefSubjectKind;
+  readonly principalKind: RefPrincipalKind;
+  readonly authMethod: RefAuthMethod;
+}): boolean {
+  const { decision, subjectKind, principalKind, authMethod } = input;
   const isOwnerAuth =
     authMethod === 'console_token'
     || authMethod === 'cli_owner_credential'
