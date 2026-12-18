@@ -83,16 +83,6 @@ async function historicalReviewStillMatches(args: RevisionRequest, replay: Histo
     && computeRuleCandidateReviewDigest(candidate) === current.reviewedCandidateDigest;
 }
 
-/** Binding grants one bounded revision of the existing task; never copies artifacts. */
-export async function reviseRuleBindingOnce(args: RevisionRequest): Promise<RevisionResult> {
-  if (args.historicalReplay === undefined) return reviseCurrentBinding(args);
-  const stateDir = resolvePdPath(args.stateManager.connection.workspaceDir, 'STATE_DIR');
-  // Keep the original Owner decision and both reviewed sources current through the SQLite CAS.
-  // Ledger first, then the existing immediate transaction; no runner/provider in either lock.
-  return withLockAsync(getLedgerFilePathPublic(stateDir),
-    () => args.stateManager.withWriteTransaction(() => reviseCurrentBinding(args)));
-}
-
 async function reviseCurrentBinding(args: RevisionRequest): Promise<RevisionResult> {
   const target = await resolveRuleBindingRevisionTarget(args.stateManager, args.candidateId);
   if (target.status !== 'ready') return target;
@@ -151,4 +141,14 @@ async function reviseCurrentBinding(args: RevisionRequest): Promise<RevisionResu
   }
   const fresh = await args.stateManager.getTask(task.taskId);
   return { status: 'revision_started', scribeTaskId: task.taskId, taskRevisionEpoch: fresh ? hydratePITaskRecord(fresh)?.revisionCount ?? 0 : 0 };
+}
+
+/** Binding grants one bounded revision of the existing task; never copies artifacts. */
+export async function reviseRuleBindingOnce(args: RevisionRequest): Promise<RevisionResult> {
+  if (args.historicalReplay === undefined) return reviseCurrentBinding(args);
+  const stateDir = resolvePdPath(args.stateManager.connection.workspaceDir, 'STATE_DIR');
+  // Keep the original Owner decision and both reviewed sources current through the SQLite CAS.
+  // Ledger first, then the existing immediate transaction; no runner/provider in either lock.
+  return withLockAsync(getLedgerFilePathPublic(stateDir),
+    () => args.stateManager.withWriteTransaction(() => reviseCurrentBinding(args)));
 }

@@ -156,25 +156,25 @@ function boundPrincipleView(state: ReturnType<typeof readLedgerFileState>, looku
   };
 }
 
+async function loadCandidateMaterial(stateManager: RuntimeStateManager, candidateId: string) {
+  const candidate = await stateManager.getCandidate(candidateId);
+  if (!candidate) return null;
+  const [task, run, artifact] = await Promise.all([
+    stateManager.getTask(candidate.taskId), stateManager.getRun(candidate.sourceRunId),
+    stateManager.getArtifact(candidate.artifactId),
+  ]);
+  const parentTask = task?.taskKind === 'diag_router' && task.inputRef ? await stateManager.getTask(task.inputRef) : null;
+  return { candidate, task, run, artifact, parentTask };
+}
+
 /** Derived review only. Binding authority stays inside the locked core Ledger writer. */
 export class RuleCandidateBindingConsoleModel {
   constructor(private readonly workspaceDir: string) {}
 
-  private async loadCandidateMaterial(stateManager: RuntimeStateManager, candidateId: string) {
-    const candidate = await stateManager.getCandidate(candidateId);
-    if (!candidate) return null;
-    const [task, run, artifact] = await Promise.all([
-      stateManager.getTask(candidate.taskId), stateManager.getRun(candidate.sourceRunId),
-      stateManager.getArtifact(candidate.artifactId),
-    ]);
-    const parentTask = task?.taskKind === 'diag_router' && task.inputRef ? await stateManager.getTask(task.inputRef) : null;
-    return { candidate, task, run, artifact, parentTask };
-  }
-
   private ledger(stateManager: RuntimeStateManager): PrincipleTreeLedgerAdapter {
     return new PrincipleTreeLedgerAdapter({
       stateDir: path.join(this.workspaceDir, '.state'),
-      reviewSources: { writeMode: 'history_only', loadCandidateMaterial: id => this.loadCandidateMaterial(stateManager, id) },
+      reviewSources: { writeMode: 'history_only', loadCandidateMaterial: id => loadCandidateMaterial(stateManager, id) },
     });
   }
 
@@ -430,7 +430,7 @@ export class RuleCandidateBindingConsoleModel {
           const revision = await reviseRuleBindingOnce({ stateManager: handle.stateManager,
             ledger: { resolveForCandidate: async id => ledger.resolveCandidatePrincipleIdentity(id, 'rule') },
             candidateId, expectedBindingRevision: result.binding.revision,
-            historicalReplay: { receipt: result.binding, loadCandidateMaterial: id => this.loadCandidateMaterial(handle.stateManager, id) } });
+            historicalReplay: { receipt: result.binding, loadCandidateMaterial: id => loadCandidateMaterial(handle.stateManager, id) } });
           return { ...result, revision };
         } catch {
           return { ...result, revision: { status: 'refused', reason: 'revision_source_unavailable',

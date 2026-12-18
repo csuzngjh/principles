@@ -106,6 +106,8 @@ export function isRuleCandidateMaterial(material: unknown, candidateId: string, 
       && committed.recommendations.some(rec => computeRuleCandidateReviewDigest(rec) === expected);
   } catch { return false; }
 }
+export function isCanonicalBindingPrincipleId(value: unknown): value is string { return typeof value === 'string' && UUID.test(value); }
+
 export async function isEligibleRuleBindingTarget(
   principle: LedgerPrinciple, sources: Pick<RuleCandidateBindingSources, 'loadCandidateMaterial'>,
 ): Promise<boolean> {
@@ -131,5 +133,4 @@ export function validateCandidateIdentityReceipt(receipt: unknown, current: Cand
     && receipt.principleId === current.principleId
     && receipt.bindingRevision === current.bindingRevision && receipt.decisionId === current.decisionId;
 }
-export function isCanonicalBindingPrincipleId(value: unknown): value is string { return typeof value === 'string' && UUID.test(value); }
 export function isBindingDigest(value: unknown): value is string { return typeof value === 'string' && DIGEST.test(value); }
