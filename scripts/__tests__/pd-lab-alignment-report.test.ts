@@ -97,6 +97,9 @@ function makePlan(assignments: Array<ReturnType<typeof unit>>, options: PlanOpti
   };
   if (!options.omitEndpoint) {
     plan.endpoint = options.endpoint ?? 'X';
+    plan.opportunities = [...new Map(assignments.map(({caseId, caseVersion, opportunityId}) => [
+      JSON.stringify([caseId,caseVersion,opportunityId]), {caseId, caseVersion, opportunityId, endpoint:plan.endpoint},
+    ])).values()];
   }
   if (!options.omitAnalysisPolicy) {
     plan.analysisPolicy = { alpha: options.alpha ?? 0.05 };
@@ -1654,7 +1657,7 @@ describe('B4 canonical digest strictness (PR #2696 remediation)', () => {
       judgeProtocol: ordered.judgeProtocol,
       judgeProtocolRef: ordered.judgeProtocolRef,
       comparisonDesign: ordered.comparisonDesign,
-      endpoint: ordered.endpoint,
+      endpoint: ordered.endpoint, opportunities: ordered.opportunities,
       benchmarkVersion: ordered.benchmarkVersion,
       benchmarkId: ordered.benchmarkId,
       schemaVersion: ordered.schemaVersion,

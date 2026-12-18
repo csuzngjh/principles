@@ -916,7 +916,8 @@ describe('ab-run — ingress contract + global arm order + run-manifest (subproc
     // Layout B: S04+S03 alone — S03's local index is 1 while its global
     // index is 2 (opposite parity → OPPOSITE local-index prediction; only
     // the global index keeps the order stable).
-    const b = runAbRun(fx, 'cf12-run', ['S04', 'S03'], '1');
+    // Separate experiment root: layout B is not an interrupted unit of layout A.
+    const b = runAbRun(buildFixture('cf12-layout-b'), 'cf12-run', ['S04', 'S03'], '1');
     expect(b.status).toBe(0);
     const orderB = firstArmPerSampleFromStdout(b.stdout);
 
@@ -955,13 +956,14 @@ describe('ab-run — ingress contract + global arm order + run-manifest (subproc
     expect(manifest.arms.wtbase.head).toBe(fx.headBase);
     expect(manifest.arms.wtbase.expectedHead).toBe(fx.headBase);
     expect(manifest.arms.wtcand.head).toBe(fx.headCand);
-    expect(manifest.arms.wtcand.derivedConfigSha256).toBe(sha256File(path.join(fx.experimentRoot, 'workspaces', 'wtcand-s0', '.pd', 'config.yaml')));
+    const workspace = Object.keys(manifest.arms.wtcand.unitConfigs)[0];
+    expect(manifest.arms.wtcand.derivedConfigSha256).toBe(sha256File(path.join(fx.experimentRoot, 'workspaces', workspace, '.pd', 'config.yaml')));
     expect(manifest.datasetSha256).toBe(sha256File(fx.datasetFile));
     expect(manifest.snapshot.sha256.state).toBe(sha256File(path.join(fx.snapshotDir, 'state.db')));
     expect(manifest.snapshot.sha256.blobManifest).toBe(sha256File(path.join(fx.snapshotDir, 'blob-manifest.json')));
     expect(manifest.heads).toBeUndefined(); // the hardcoded heads.v1/v2 field is gone
     // candidate workspaceFiles landed with the declared digest
-    const intent = path.join(fx.experimentRoot, 'workspaces', 'wtcand-s0', '.principles', 'INTENT.synth.md');
+    const intent = path.join(fx.experimentRoot, 'workspaces', workspace, '.principles', 'INTENT.synth.md');
     expect(fs.existsSync(intent)).toBe(true);
     expect(sha256File(intent)).toBe(sha256File(fx.wsSource));
   });

@@ -142,8 +142,9 @@ describe('CORE-10 T07 — upstream checkpoint modes through the real paired entr
       expect(clone.status, JSON.stringify(clone.verification)).toBe('done');
       expect(clone.verification.checks.dreamerNeverRerunOnClone).toBe(true);
       expect(clone.upstreamCheckpoint.pairingDigest).toBe(upstream.checkpoint.pairingDigest);
-      const cloneShardFragment = `${arm}-psmoke-s1-r0`;
+      const cloneShardFragment = path.basename(clone.workspace);
       const cloneLines = fixtureLog.filter((l) => String(l.ws ?? '').includes(cloneShardFragment));
+      expect(cloneLines.some(l => l.args.includes("philosopher"))).toBe(true);
       expect(cloneLines.some((l) => l.args.includes('--runner') && l.args[l.args.indexOf('--runner') + 1] === 'dreamer'), 'clone must never invoke dreamer').toBe(false);
     }
   }, 420_000);

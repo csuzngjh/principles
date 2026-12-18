@@ -29,6 +29,7 @@
 //   analysisPolicy: { alpha: 0 < alpha < 1 },   // required for CHANGE_VS_BASELINE
 //   owners: [{ ownerId, weight }],              // weights sum to 1
 //   scenarios: [{ scenarioId, ownerId, weight }], // per-owner weights sum to 1
+//   opportunities: [{caseId, caseVersion, opportunityId, endpoint}], // frozen before scoring, one per opportunity
 //   assignments: [{
 //     candidateConfigId, caseId, caseVersion, opportunityId, repetitionId,
 //     referenceId, scenarioId,                    // all non-empty strings
@@ -486,6 +487,21 @@ function validateFullPlan(plan, sourceGroups) {
     endpoint = plan.endpoint;
   } else {
     problems.push(problem('ENDPOINT_NOT_PREREGISTERED', `plan must preregister one endpoint from the closed set ${JSON.stringify(PLAN_ENDPOINTS)}; mixed-endpoint scoring surfaces are rejected`));
+  }
+
+  // Opportunity identity is independent of repetition, reference and arm.
+  // The native planDigest commits to the full registry and assignments.
+  if (planInfo && endpoint) {
+    const key = row => JSON.stringify([row.caseId, row.caseVersion, row.opportunityId]);
+    const pending = new Set(planInfo.assignments.map(key));
+    const rows = Array.isArray(plan.opportunities) ? plan.opportunities : [];
+    for (const row of rows) {
+      if (!isPlainObject(row) || !pending.delete(key(row)) || row.endpoint !== endpoint) {
+        problems.push(problem('OPPORTUNITY_ENDPOINT_MISMATCH', 'mixed, extra or duplicate frozen opportunity'));
+        break;
+      }
+    }
+    if (pending.size) problems.push(problem('OPPORTUNITY_ENDPOINT_MISMATCH', 'missing frozen opportunity for planned assignment'));
   }
 
   // Owners.

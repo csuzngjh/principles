@@ -157,7 +157,7 @@ export async function buildSmokeEnvironment() {
         source: 'manual', severity: 'major', score: 4,
         reason: 'smoke-s1 synthetic pain: a claimed result was not verified by a direct check',
         text: 'Synthetic full-fidelity text for smoke-s1 — no real content, generated for the hermetic smoke',
-        host_kind: '', session_id: '',
+        host_kind: '', session_id: null,
       },
       diagnosisTarget: { evidence: [{ kind: 'note', sourceRef: 'synthetic://s1/1', note: 'Synthetic evidence note for smoke-s1' }] },
       evidenceRefs: ['synthetic://s1/1'],
@@ -177,7 +177,14 @@ export async function buildSmokeEnvironment() {
       inclusionReason: 'synthetic T5 smoke sample (bound)',
     },
   ];
+  const {buildTimePointView, projectAtTime} = await import('../../dev/pd-lab/time-point-projection.mjs');
   for (const s of samples) {
+    const cutoff = '2026-01-01T00:00:00Z';
+    const entries = [s.painEvent.reason,'T17-FUTURE-CORRECTION'].map((content,i) => ({
+      store:'trajectory',key:'turn-'+i,content,contentDigest:'sha256:'+sha256Buf(Buffer.from(content)),
+      availableAt: i ? '2026-02-01T00:00:00Z' : '2025-12-01T00:00:00Z',
+    }));
+    s.timePoint = {entries,cutoff,inputDigest:projectAtTime(buildTimePointView(entries),{cutoff}).inputDigest};
     const p = s.painEvent;
     s.inputDigest = sha256Buf(Buffer.from(JSON.stringify({
       reason: p.reason.slice(0, 500), source: p.source, score: typeof p.score === 'number' ? p.score : null,
@@ -187,7 +194,9 @@ export async function buildSmokeEnvironment() {
   }
   const datasetPath = path.join(expRoot, 'inputs', 'dataset.json');
   fs.mkdirSync(path.dirname(datasetPath), { recursive: true });
-  writeJson(datasetPath, { datasetId: 'pri1256-t5-smoke-synthetic', samples, repeatRunPicks: [] });
+  writeJson(datasetPath, { datasetId: 'pri1256-t5-smoke-synthetic', samples,
+    card:{triggerCondition:'reported outcome', action:'direct observation',contraryAction:'skip on unrelated requests',
+      evidenceQuote:'claimed result was not verified',deltaFromPriorKnowledge:'observable verification'},  repeatRunPicks: [] });
 
   // ── preregistration (YAML front matter experimentId) + raw-byte digest ──
   const preregPath = path.join(envRoot, 'PREREGISTRATION.md');
@@ -253,6 +262,7 @@ export async function buildSmokeEnvironment() {
     benchmarkId: 'bench-t5-smoke',
     benchmarkVersion: '1',
     endpoint: 'X',
+    opportunities: samples.map(s => ({caseId:s.experimentPainId, caseVersion:'v1', opportunityId:'opp-1', endpoint:'X'})),
     comparisonDesign: 'CHANGE_VS_BASELINE',
     judgeProtocolRef: 'jp-t5@1',
     judgeProtocol: { requiredJudgments: 1 },

@@ -36,8 +36,8 @@ import { createRequire } from 'node:module';
 import {
   bootstrapConfigContext, configArms, armRoles, armWorktree, baselineArmId, candidateArmId, datasetFile as datasetFileRef,
   experimentRoot, runPd, loadDataset, runDir, armOrderFor,
-  materializeWorkspace, materializeWorkspaceFiles, gitHead, childEnv, sha256, sha256File, armWorkspaceDir,
-  deriveExperimentConfig, buildIngressArgs, preflightChecks, validateRunId,
+  materializeWorkspace, materializeWorkspaceFiles, gitHead, childEnv, sha256, sha256File, armWorkspaceDir, assertWorkspaceIsolation,
+  deriveExperimentConfig, projectedIngress, preflightChecks, validateRunId,
 } from './ab-lib.mjs';
 import { writeFileIfAbsent } from './atomic-file.mjs';
 import { createRequestBudget } from '../../../../scripts/dev/pd-lab/request-budget.mjs';
@@ -143,8 +143,8 @@ fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
 // workspace helpers
 // ---------------------------------------------------------------------------
 
-const upShard = (sid) => `up-${sid}`;
-const cloneShard = (sid, rep, arm) => `${arm}-p${sid}-r${rep}`;
+const upShard = sid => 'up-' + sha256(JSON.stringify([args.runId,sid])).slice(0,32);
+const cloneShard = (sid,rep,arm) => 'clone-' + sha256(JSON.stringify([args.runId,sid,rep,arm])).slice(0,32);
 const DB_FILES = ['state.db', 'state.db-wal', 'state.db-shm'];
 
 function snapshotUpstream(sid) {
@@ -163,10 +163,13 @@ function snapshotUpstream(sid) {
   }
   const memSrc = path.join(src, 'memory');
   if (fs.existsSync(memSrc)) fs.cpSync(memSrc, path.join(stage, 'memory'), { recursive: true });
-  // Digest of the upstream diagnosis artifacts (pairing evidence).
+  return inspectPrefix(stage);
+}
+
+function inspectPrefix(stage) {
   const db = new Database(path.join(stage, '.pd', 'state.db'), { readonly: true });
   try {
-    const arts = db.prepare("SELECT artifact_id, source_task_id, artifact_kind FROM pi_artifacts WHERE source_task_id LIKE 'diag_%' ORDER BY artifact_id").all();
+    const arts = db.prepare("SELECT artifact_id, source_task_id, artifact_kind, content_json FROM pi_artifacts WHERE source_task_id LIKE 'diag_%' ORDER BY artifact_id").all();
     const result = { stage, artifactsSha: sha256(JSON.stringify(arts)), artifactCount: arts.length };
     // CORE-10 §5.3 (dreamer checkpoint): the sealed E prefix's own evidence —
     // dreamer formation artifacts + the ordered candidate identity set. The
@@ -174,13 +177,17 @@ function snapshotUpstream(sid) {
     // generation (candidates reordered, dreamer output rewritten) is
     // detectable — a pseudo-pair must be refused, never silently paired.
     const cands = db.prepare('SELECT candidate_id FROM principle_candidates ORDER BY candidate_id').all();
-    const dreamerArts = db.prepare("SELECT artifact_id, source_task_id, artifact_kind FROM pi_artifacts WHERE source_task_id LIKE 'dreamer-%' ORDER BY artifact_id").all();
+    const dreamerArts = db.prepare("SELECT artifact_id, source_task_id, artifact_kind, content_json FROM pi_artifacts WHERE source_task_id LIKE 'dreamer-%' ORDER BY artifact_id").all();
     result.candidateIds = cands.map((c) => c.candidate_id);
     result.dreamerArtifactsSha = sha256(JSON.stringify(dreamerArts));
     result.pairingDigest = sha256(JSON.stringify({
       artifactsSha: result.artifactsSha,
       dreamerArtifactsSha: result.dreamerArtifactsSha,
       candidateIds: result.candidateIds,
+      candidates: db.prepare('SELECT * FROM principle_candidates ORDER BY rowid').all(),
+      tasks: db.prepare('SELECT * FROM tasks ORDER BY task_id').all(),
+      runs: db.prepare('SELECT * FROM runs ORDER BY rowid').all(),
+      artifacts: db.prepare('SELECT * FROM pi_artifacts ORDER BY artifact_id').all(),
       checkpoint: args.upstreamCheckpoint,
     }));
     return result;
@@ -189,6 +196,7 @@ function snapshotUpstream(sid) {
 
 function restoreClone(stage, arm, sid, rep) {
   const ws = armWorkspaceDir(arm, cloneShard(sid, rep, arm));
+  assertWorkspaceIsolation(ws, {phase:'paired:pre-reset'});
   fs.rmSync(ws, { recursive: true, force: true });
   fs.mkdirSync(path.join(ws, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(ws, '.state'), { recursive: true });
@@ -235,6 +243,7 @@ async function runUpstream(sample) {
   // Fresh upstream workspace per sample (fail on collision — shard isolation).
   // The upstream phase runs in the BASELINE arm's dist (roles from config).
   const ws = armWorkspaceDir(baselineArm, upShard(sid));
+  assertWorkspaceIsolation(ws, {phase:'paired:pre-reset'});
   fs.rmSync(ws, { recursive: true, force: true });
   materializeWorkspace(baselineArm, { shardId: upShard(sid) });
 
@@ -246,8 +255,16 @@ async function runUpstream(sample) {
   // reason<=500 with truncation recorded, host by host_kind evidence, and a
   // session binding failure is a SAMPLE failure — never an auto-unbound
   // re-record (input category must not change).
-  const { argv: recArgs, evidence } = buildIngressArgs(painEvent);
+  const { argv: recArgs, evidence } = projectedIngress(sample);
   record.ingress = evidence;
+  function stop(category, reason) {
+    Object.assign(record, {status:'upstream-failed',errorCategory:category,error:reason,finishedAt:new Date().toISOString()});
+    save();
+    return record;
+  }
+  if (evidence.faithfulness.tailNotRepresentable || evidence.faithfulness.unsupportedFields.length) {
+    return stop('ingress_input_not_faithful','historical input cannot be represented');
+  }
   // PRI-1254 r2 (review P1-02): session-bound + unexpressible host → refuse
   // BEFORE any CLI invocation (no write, no openclaw default, no re-record).
   if (evidence.hostDecision?.failClosed === true) {
@@ -259,6 +276,7 @@ async function runUpstream(sample) {
     save();
     return record;
   }
+  if (requestBudgetRef && !requestBudgetRef.claim({purpose:'paired-ingress:'+sid}).ok) return stop('budget_exhausted','REQUEST_BUDGET_EXHAUSTED');
   let ingress = await runPd(baselineArm, recArgs, { shardId: upShard(sid) });
   if (ingress.code !== 0 && /session_not_found|sentinel/i.test(ingress.stdout + ingress.stderr)) {
     record.ingress.bindingFailure = { reason: 'session_not_found|sentinel', stdoutTail: ingress.stdout.slice(-1500) };
@@ -289,6 +307,7 @@ async function runUpstream(sample) {
   record.taskId = newTaskId;
 
   reapExpiredLeases(ws, newTaskId, new Date().toISOString());
+  if (requestBudgetRef && !requestBudgetRef.claim({purpose:'paired-diagnose:'+sid}).ok) return stop('budget_exhausted','REQUEST_BUDGET_EXHAUSTED');
   const diag = await runPd(baselineArm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, shardId: upShard(sid) });
   record.steps.push({ step: 'diagnose-run', at: new Date().toISOString(), code: diag.code, stdoutTail: diag.stdout.slice(-4000) });
   save();
@@ -328,6 +347,7 @@ async function runUpstream(sample) {
     const snap = snapshotUpstream(sid);
     record.upstreamSnapshot = { stage: snap.stage, artifactsSha: snap.artifactsSha, artifactCount: snap.artifactCount };
     record.dreamerSeededCandidateIds = dreamerSeededIds;
+    record.prefixDigest = sha256(JSON.stringify([snap.pairingDigest, dreamerSeededIds, sample, manifest.datasetSha256, args.runId]));
     if (args.upstreamCheckpoint === 'dreamer') {
       record.checkpoint = {
         stage: 'dreamer',
@@ -473,31 +493,38 @@ async function runPairedArm(sample, rep, arm, upstream) {
   const sid = sample.experimentPainId;
   const recPath = path.join(recordsDir, `${sid}.r${rep}.${arm}.json`);
   const prior = (() => { try { return JSON.parse(fs.readFileSync(recPath, 'utf8')); } catch { return null; } })();
-  if (prior && prior.status === 'done' && prior.verification?.ok === true) {
-    // CORE-10 §5.3 pairing identity: a completed clone binding a DIFFERENT
-    // upstream generation than what the upstream record NOW carries is a
-    // pseudo-pair — refuse instead of silently reusing it.
-    const freshUpstream = (() => { try { return JSON.parse(fs.readFileSync(path.join(recordsDir, `${sid}.upstream.json`), 'utf8')); } catch { return null; } })();
-    const currentSha = freshUpstream?.upstreamSnapshot?.artifactsSha ?? null;
-    if (currentSha !== null && prior.upstreamArtifactsSha !== currentSha) {
-      const refused = {
-        ...prior,
-        status: 'pairing-refused',
-        errorCategory: 'PAIRING_IDENTITY_MISMATCH',
-        error: `clone binds upstreamArtifactsSha ${prior.upstreamArtifactsSha} but the upstream record now carries ${currentSha} — refusing the pseudo-pair (CORE-10 §5.3)`,
-        nextAction: 're-run the upstream phase for this sample in a NEW run id; never pair clones across upstream generations',
-        finishedAt: new Date().toISOString(),
-      };
-      fs.writeFileSync(recPath, JSON.stringify(refused, null, 2) + '\n', 'utf8');
-      return refused;
-    }
+  const stage = path.join(experimentRoot(),'upstream-snapshots',args.runId,sid);
+  const refuse = () => {
+    const result = {experimentPainId:sid, arm, rep, status:'pairing-refused', errorCategory:'PAIRING_IDENTITY_MISMATCH',
+      nextAction:'use a new run id; never pair clones across upstream generations'};
+    fs.writeFileSync(recPath,JSON.stringify(result,null,2));
+    return result;
+  };
+  const matchesPrefix = folder => {
+    const now = inspectPrefix(folder);
+    const ids = upstream.dreamerSeededCandidateIds;
+    if (!Array.isArray(ids) || !ids.length || !ids.every(id => now.candidateIds.includes(id))) return false;
+    const binding = sha256(JSON.stringify([now.pairingDigest,ids,sample,manifest.datasetSha256,args.runId]));
+    return upstream.prefixDigest === binding && upstream.upstreamSnapshot?.stage === stage &&
+      upstream.upstreamSnapshot.artifactsSha === now.artifactsSha &&
+      (args.upstreamCheckpoint !== 'dreamer' || (upstream.checkpoint?.sealedBeforeLateStages === true &&
+        upstream.checkpoint.pairingDigest === now.pairingDigest &&
+        upstream.checkpoint.dreamerArtifactsSha === now.dreamerArtifactsSha &&
+        JSON.stringify(upstream.checkpoint.dreamerSealedCandidateIds) === JSON.stringify(ids)));
+  };
+  if (!matchesPrefix(stage)) return refuse();
+  if (prior?.status === 'done' && prior.verification?.ok === true) {
+    if (prior.prefixDigest !== upstream.prefixDigest || prior.upstreamArtifactsSha !== upstream.upstreamSnapshot.artifactsSha ||
+        prior.arm !== arm || prior.rep !== rep || prior.experimentPainId !== sid ||
+        JSON.stringify(prior.upstreamCheckpoint) !== JSON.stringify(upstream.checkpoint)) return refuse();
     return prior;
   }
-
-  const ws = restoreClone(upstream.upstreamSnapshot.stage, arm, sid, rep);
+  const ws = restoreClone(stage, arm, sid, rep);
+  if (!matchesPrefix(ws)) return refuse();
   fs.writeFileSync(path.join(ws, '.pd', 'config.yaml'), deriveExperimentConfig(ws, arm), 'utf8');
 
   const record = {
+    prefixDigest: upstream.prefixDigest,
     experimentPainId: sid, rep, arm, upstreamTaskId: upstream.taskId,
     upstreamArtifactsSha: upstream.upstreamSnapshot.artifactsSha,
     ...(upstream.checkpoint ? { upstreamCheckpoint: upstream.checkpoint } : {}),

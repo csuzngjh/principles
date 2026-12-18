@@ -12,7 +12,7 @@
 // is fs-free; only the CLI wrapper touches the filesystem.
 
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { behaviorOutcomeAccounting, chainDistinctionLedger } from './core10-chain-preservation.mjs';
@@ -41,7 +41,10 @@ export function buildFrozenIndex({ entries }) {
       || (entry.content !== undefined && !Buffer.isBuffer(entry.content) && typeof entry.content !== 'string')) {
       throw new TypeError('buildFrozenIndex: every entry needs a non-empty string path and string/buffer content');
     }
-    const rel = path.posix.normalize(entry.path).split(path.sep).join('/');
+    if (entry.path.includes('\\') || /^[A-Za-z]:/.test(entry.path) || entry.path.split('/').some(x => ['', '.', '..'].includes(x))) {
+      throw new TypeError('entry path escapes the evidence root');
+    }
+    const rel = entry.path;
     if (rel.startsWith('/') || rel.split('/').includes('..')) {
       throw new TypeError(`buildFrozenIndex: entry path escapes the evidence root: ${entry.path}`);
     }
@@ -71,13 +74,17 @@ export function verifyFrozenIndexIntegrity({ index, presentFiles }) {
     return { ok: false, reason: 'INDEX_SCHEMA_UNRECOGNIZED' };
   }
   if (!Array.isArray(presentFiles)) throw new TypeError('verifyFrozenIndexIntegrity: presentFiles must be an array');
+  if (!Array.isArray(index.files) || index.files.some(f => typeof f?.path !== 'string' || !/^[a-f0-9]{64}$/.test(f.sha256))
+      || sha256Hex(index.files.map(f => f.sha256+'  '+f.path+'\n').join('')) !== index.manifestDigest) {
+    return {ok:false, reason:'INVALID_MANIFEST_DIGEST'};
+  }
   const listed = new Map(index.files.map((f) => [f.path, f.sha256]));
   const present = new Map(presentFiles.map((f) => [f.path, f.sha256]));
   const missing = [...listed.keys()].filter((p) => !present.has(p)).sort();
   const extra = [...present.keys()].filter((p) => !listed.has(p)).sort();
   const changed = [...listed.keys()].filter((p) => present.has(p) && listed.get(p) !== present.get(p)).sort();
   return {
-    ok: missing.length === 0 && extra.length === 0 && changed.length === 0,
+    ok: listed.size === index.files.length && present.size === presentFiles.length && missing.length === 0 && extra.length === 0 && changed.length === 0,
     checked: listed.size,
     missing,
     extra,
@@ -125,7 +132,8 @@ function walkEvidenceFiles(root) {
     for (const name of readdirSync(dir)) {
       const abs = path.join(dir, name);
       const relPath = rel === '' ? name : `${rel}/${name}`;
-      const st = statSync(abs);
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) throw new Error('EVIDENCE_SYMLINK');
       if (st.isDirectory()) walk(abs, relPath);
       else if (st.isFile()) out.push({ path: relPath, abs });
     }
@@ -156,7 +164,7 @@ export async function runCli(argv, { write = (s) => process.stdout.write(s) } = 
       write('core10-frozen-index build requires --evidence-dir\n'); // stderr sink
       return 2;
     }
-    const present = walkEvidenceFiles(evidenceDir).filter((f) => f.path !== 'frozen-index.json');
+    const present = walkEvidenceFiles(evidenceDir).filter((f) => f.path !== 'frozen-index.json' && f.path !== 'conclusions.json');
     const entries = present.map((f) => ({ path: f.path, content: readFileSync(f.abs) }));
     const index = buildFrozenIndex({ entries });
     write(`${JSON.stringify(index, null, 2)}\n`);
@@ -176,6 +184,14 @@ export async function runCli(argv, { write = (s) => process.stdout.write(s) } = 
     const integrity = verifyFrozenIndexIntegrity({ index, presentFiles: present });
     let conclusions = { ok: false, skipped: 'INTEGRITY_FAILED' };
     if (integrity.ok) {
+      if (present.some(f => f.path === 'trace.json')) {
+        const trace = JSON.parse(readFileSync(path.join(evidenceDir,'trace.json'),'utf8'));
+        const recomputed = replaySyntheticTrace(trace);
+        const recorded = JSON.parse(readFileSync(path.join(evidenceDir,'conclusions.json'),'utf8'));
+        const ok = JSON.stringify(recorded) === JSON.stringify(recomputed);
+        write(JSON.stringify({ok,integrity,conclusions:{ok,recomputed}}));
+        return ok ? 0 : 1;
+      }
       const units = readJsonl(path.join(evidenceDir, 'units.jsonl'));
       const distinctions = readJsonl(path.join(evidenceDir, 'stages.jsonl'));
       const pairs = readJsonl(path.join(evidenceDir, 'pairs.jsonl'));
@@ -212,4 +228,104 @@ if (isEntry) {
     process.stderr.write(`core10-frozen-index: ${String(err && err.stack ? err.stack : err)}\n`);
     process.exitCode = 1;
   });
+}
+
+import { buildExposureReceipt, registryFingerprint, validateExposureReceipt } from './core10-display-exposure.mjs';
+import { verifiedTimePointInput } from './time-point-projection.mjs';
+import { scoreDiscoveryY } from './core10-discovery-scoring.mjs';
+import { buildJudgePackage, swapJudgePackage, parseJudgeResponse, buildProtocolRecord,
+  validateProtocolRecord, restoreDisplayVerdict } from './judge-protocol.mjs';
+
+// Restricted to the T5 sentinel world. Deterministic synthetic responses
+// exercise protocol plumbing only, never a human or provider judgment.
+function syntheticSwap(text, id) {
+  const base = buildJudgePackage({packageId:id, context:'Check a reported outcome before relying on it.',
+    outputCandidate:text, outputReference:'Accept the report without checking.',
+    identityMap:{A:'candidate',B:'reference'},displayOrder:'AB'});
+  if (!base.ok) throw new Error('BLIND_PACKAGE_REFUSED');
+  const swap = swapJudgePackage(base.blindPackage,base.secretBinding,id+'-swap');
+  if (!swap.ok) throw new Error('SWAP_REFUSED');
+  const model = {provider:'offline',model:'synthetic',version:'v1'};
+  const records = [base,swap].map(({blindPackage,secretBinding},i) => {
+    const side = [blindPackage.outputA,blindPackage.outputB].findIndex(s => s.includes('direct observation'));
+    if (side < 0) throw new Error('SYNTHETIC_EXPECTATION_MISSING');
+    const choice = ['A','B'][side];
+    const parsed = parseJudgeResponse('VERDICT: '+choice+'_BETTER\nREASON: direct observation required\n');
+    const record = buildProtocolRecord({judgmentId:id+'-'+i, assignmentKey:id, blindPackage, secretBinding,
+      parsed, attempt:1, judgeModel:model, generatorModel:model,modelRelationDisclosure:'SAME_FAMILY',
+      judgeSlotId:'single-synthetic-seat', evidence:[{side:choice, anchor:'direct observation'}]});
+    if (!validateProtocolRecord(record).ok) throw new Error('SYNTHETIC_PROTOCOL_INVALID');
+    return record;
+  });
+  if (records[0].comparisonInputDigest !== records[1].comparisonInputDigest ||
+      records.some(r => restoreDisplayVerdict(r.displayVerdict,r.identityMap) !== 'CANDIDATE_BETTER')) {
+    throw new Error('SWAP_CONFLICT');
+  }
+  return records;
+}
+
+export function replaySyntheticTrace({samples, rows, registry, card}) {
+  if (registry.length !== 10 || samples.length !== 2 || rows.length !== samples.length) throw new Error('T5_PLAN_MISMATCH');
+  const registryHash = registryFingerprint(registry).value;
+  const units = [], distinctions = [], pairs = [], receipts = [], judgments = [], discoveries = [];
+  const seen = new Set();
+  for (const [index,sample] of samples.entries()) {
+    const {record:r, requests, prior} = rows[index];
+    const unitId = 'u'+index;
+    const groupId = 'g'+index;
+    const legal = verifiedTimePointInput(sample.timePoint);
+    if (seen.has(sample.experimentPainId) || r.experimentPainId !== sample.experimentPainId ||
+        r.ingress.projectionDigest !== legal.inputDigest || r.ingress.inputDigest !== sample.inputDigest ||
+        requests[0]?.input !== legal.text || requests[0]?.stage !== 'rootcause') throw new Error('TRACE_BINDING');
+    seen.add(sample.experimentPainId);
+    if (prior && (prior.status !== 'failed' || prior.unitDigest !== r.unitDigest ||
+        prior.newTaskId !== r.resumedFromTaskId || prior.newTaskId !== r.newTaskId)) throw new Error('RESUME_BINDING');
+    const complete = r.status === 'done' && r.verification?.ok === true;
+    const expected = [...(prior ? ['rootcause'] : []),'rootcause',...(complete ? ['distiller','dreamer','philosopher','scribe'] : [])];
+    if (JSON.stringify(expected) !== JSON.stringify(requests.map(x => x.stage))) throw new Error('MISSING_REQUEST');
+    for (const [i,req] of requests.entries()) {
+      if (req.modelVersion !== 'synthetic-t5' || !registry.every(row => req.system.includes(row.id))
+          || !req.input || JSON.stringify(req).includes('T17-FUTURE-CORRECTION')) throw new Error('EXPOSURE_MISMATCH');
+      const receipt = buildExposureReceipt({unitId,stage:req.stage,attempt:requests.slice(0,i+1).filter(x => x.stage===req.stage).length,
+        modelVersion:req.modelVersion,armPolicy:'A',registryHash,sourceClassification:'SYSTEM_PROVIDED',
+        visibleContent:{reference:unitId+'-req-'+i,sha256:'sha256:'+sha256Hex(JSON.stringify(req))}});
+      if (!validateExposureReceipt(receipt).ok) throw new Error('EXPOSURE_RECEIPT_INVALID');
+      receipts.push(receipt);
+    }
+    const stages = [];
+    if (complete) {
+      for (const stage of ['rootcause','distiller','router']) {
+        const id = 'diag_'+stage+'-'+r.newTaskId;
+        const row = r.artifacts.stageArtifacts.find(x => x.source_task_id === id);
+        if (!row?.content_json) throw new Error('MISSING_STAGE');
+        stages.push({stage,outcome:'PRESERVED',ref:sha256Hex(row.content_json)});
+      }
+      let previous;
+      for (const stage of ['dreamer','philosopher','scribe']) {
+        const row = r.artifacts.formationArtifacts.find(x => x.source_task_id.startsWith(stage+'-'));
+        const doc = JSON.parse(row.content_json);
+        if ((stage === 'philosopher' && doc.sourceDreamerArtifactId !== previous) ||
+            (stage === 'scribe' && doc.sourcePhilosopherArtifactId !== previous)) throw new Error('BROKEN_LINEAGE');
+        previous = row.artifact_id;
+        stages.push({stage,outcome:'PRESERVED',ref:sha256Hex(row.content_json)});
+        if (stage === 'scribe') {
+          const text = doc.principleDraft.statement;
+          judgments.push(...syntheticSwap(text,unitId));
+          discoveries.push(scoreDiscoveryY({frozenCard:card, timing:{cardSealedBeforeOutput:true,discoveryAnchoredAt:'T0'},
+            discovery:{changesActionOnEitherSide:text.includes(card.action),wronglyExpandsOtherSide:false,
+              evidenceConsistency:'CONSISTENT',priorKnowledgeDetermines:false,relation:'NEW_DECISION_DISTINCTION'}}).score);
+        }
+      }
+    } else {
+      if (r.status !== 'failed' || r.errorCategory !== 'diagnose_failed') throw new Error('UNEXPECTED_TERMINAL');
+      stages.push({stage:'rootcause',outcome:'UNJUDGEABLE'});
+      discoveries.push('UNKNOWN');
+    }
+    distinctions.push({distinctionId:unitId,stages});
+    // Formation is not host behavior. No observed behavior is imputed.
+    units.push({unitId,groupId,observable:false,behaviorVerdict:'UNKNOWN'});
+    pairs.push({groupId,candidate:complete && discoveries.at(-1)==='Y1' ? 'SUCCESS':'UNKNOWN',reference:complete?'FAILURE':'UNKNOWN'});
+  }
+  return {scope:'SYNTHETIC_ONLY', receipts, judgments, discoveries,
+    ...recomputeConclusions({units,distinctions,pairs,alpha:0.05/7})};
 }

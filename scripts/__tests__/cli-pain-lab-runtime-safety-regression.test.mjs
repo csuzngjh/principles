@@ -696,7 +696,7 @@ describe('P1-05 terminal recovery — the closed completed set resumes; failures
 
   it.each([
     ['failed', 'S01'],
-    ['incomplete', 'S02'],
+    ['incomplete', 'S04'],
   ])('%s record re-executes (ingress re-attempted through the stub CLI)', (status, sid) => {
     plantRecord(`r2-rerun-${status}`, sid, 'wtbase', status);
     resetStubLog();
@@ -706,6 +706,15 @@ describe('P1-05 terminal recovery — the closed completed set resumes; failures
     expect(painCalls.length, `${status} record must be re-executed`).toBeGreaterThanOrEqual(1);
   });
 
+  it('an incomplete record cannot replay S02 via a truncated CLI request', () => {
+    plantRecord('r2-rerun-long','S02','wtbase','incomplete');
+    resetStubLog();
+    const res = runRepoScript(ENTRY_AB_RUN, ['--config',writeConfig(),'--run-id','r2-rerun-long','--shard-id','0','--samples','S02']);
+    expect(res.status).toBe(0);
+    expect(readStubLog()).toHaveLength(0);
+    const rec = JSON.parse(fs.readFileSync(path.join(experimentRoot,'runs','r2-rerun-long','records','S02.wtbase.json'),'utf8'));
+    expect(rec.status).toBe('ingress_input_not_faithful');
+  });
   it('a done record with verification.ok=false is NOT resumed (re-executes)', () => {
     const sid = 'S04';
     const recordsDir = path.join(experimentRoot, 'runs', 'r2-okfalse', 'records');

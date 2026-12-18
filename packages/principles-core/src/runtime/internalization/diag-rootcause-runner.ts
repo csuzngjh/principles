@@ -1,3 +1,4 @@
+import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
 /**
  * DiagRootCauseRunner — Stage A runner for the split diagnostician pipeline.
  *
@@ -165,7 +166,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
   private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
 
   constructor(deps: DiagRootCauseRunnerDeps, options: DiagRootCauseRunnerOptions) {
-    super(deps, options, {
+    super(deps, { ...options, coreGrounding: options.coreGrounding ?? CORE_DISPLAY.early }, {
       runnerName: 'diag_rootcause',
       expectedTaskKind: 'diag_rootcause',
       // Use 'main' (the default OpenClaw agent) for CLI invocation.

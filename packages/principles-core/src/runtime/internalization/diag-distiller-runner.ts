@@ -1,3 +1,4 @@
+import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
 /**
  * DiagDistillerRunner — Stage B runner for the split diagnostician pipeline.
  *
@@ -129,7 +130,7 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
   private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
 
   constructor(deps: DiagDistillerRunnerDeps, options: DiagDistillerRunnerOptions) {
-    super(deps, options, {
+    super(deps, { ...options, coreGrounding: options.coreGrounding ?? CORE_DISPLAY.early }, {
       runnerName: 'diag_distiller',
       expectedTaskKind: 'diag_distiller',
       // Use 'main' (the default OpenClaw agent) for CLI invocation.

@@ -152,6 +152,7 @@ describe('CORE-10 §4.2 — E-stage runners honor the coreGrounding option at th
         sourceTaskId: ROOTCAUSE_TASK_ID,
         artifactKind: 'principle',
         contentJson: JSON.stringify(makeRootCauseOutput()),
+        lineageArtifactIds: [], validationStatus: 'validated', updatedAt: new Date().toISOString(),
         createdAt: new Date().toISOString(),
       });
       const stateManager = makeMockStateManager([

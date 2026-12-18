@@ -38,7 +38,7 @@ import { createRequire } from 'node:module';
 import {
   bootstrapConfigContext, currentConfig, configArms, armWorktree, runPd, loadDataset,
   runDir, armOrderFor, materializeWorkspace, gitHead, childEnv, sha256, sha256File,
-  armWorkspaceDir, preflightChecks, assertWorkspaceIsolation,
+  unitWorkspaceDir, preflightChecks, assertWorkspaceIsolation,
 } from './ab-lib.mjs';
 import { createRequestBudget } from '../../../../scripts/dev/pd-lab/request-budget.mjs';
 
@@ -183,15 +183,6 @@ manifest.budget = { reps: args.reps, formationDepth: args.formationDepth };
 manifest.updatedAt = new Date().toISOString();
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
-// Materialize this shard's OWN arm workspaces (never shared across shards);
-// the derived-config digest per arm is recorded after materialization.
-for (const arm of arms) {
-  const m = materializeWorkspace(arm, { shardId: args.shardId });
-  manifest.arms[arm].derivedConfigSha256 = m.configSha256;
-}
-manifest.updatedAt = new Date().toISOString();
-fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-
 const samples = dataset.samples.filter((s) => (args.samples ? args.samples.includes(s.experimentPainId) : true));
 
 function recordPath(sampleId, arm, rep) {
@@ -204,8 +195,7 @@ function recordPath(sampleId, arm, rep) {
  * `<runDir>/units/` so the next unit's workspace wipe cannot destroy this
  * unit's evidence. Returns the run-relative path recorded on the unit record.
  */
-function archiveUnitDb(arm, sampleId, rep) {
-  const ws = armWorkspaceDir(arm, args.shardId);
+function archiveUnitDb(ws, arm, sampleId, rep) {
   const suffix = rep > 0 ? `.rep${rep}` : '';
   const unitsDir = path.join(runDir(args.runId), 'units');
   fs.mkdirSync(unitsDir, { recursive: true });
@@ -218,8 +208,8 @@ function archiveUnitDb(arm, sampleId, rep) {
 }
 
 /** Single conditional UPDATE (CAS) — only EXPIRED leases of THIS chain's tasks. */
-function reapExpiredLeases(arm, shardId, taskId, nowIso) {
-  const db = new Database(armWorkspaceDir(arm, shardId) + '/.pd/state.db');
+function reapExpiredLeases(ws, taskId, nowIso) {
+  const db = new Database(ws + '/.pd/state.db');
   try {
     const info = db.prepare(
       `UPDATE tasks SET status = 'retry_wait', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
@@ -229,8 +219,7 @@ function reapExpiredLeases(arm, shardId, taskId, nowIso) {
   } finally { db.close(); }
 }
 
-function collectArtifacts(arm, shardId, taskId) {
-  const ws = armWorkspaceDir(arm, shardId);
+function collectArtifacts(ws, taskId) {
   const state = new Database(path.join(ws, '.pd', 'state.db'), { readonly: true, fileMustExist: true });
   try {
     const stageIds = [taskId, `diag_rootcause-${taskId}`, `diag_distiller-${taskId}`, `diag_router-${taskId}`];
@@ -320,7 +309,7 @@ async function validateStageArtifacts(arm, artifacts, taskId) {
 // session-binding failure is a sample failure, host by host_kind evidence.
 // ---------------------------------------------------------------------------
 
-import { buildIngressArgs, classifyTerminal, detectDeferOnly, verifyCandidateLinkage } from './ab-lib.mjs';
+import { projectedIngress, classifyTerminal, detectDeferOnly, verifyCandidateLinkage } from './ab-lib.mjs';
 
 /**
  * The closed set of completed terminals resume may honor from a PERSISTED
@@ -332,31 +321,29 @@ const COMPLETED_TERMINAL_STATUSES = ['done', 'done-admission-refused', 'done-no-
 
 async function runSampleArm(sample, arm, rep) {
   const repPath = recordPath(sample.experimentPainId, arm, rep);
-  let resumedTaskId = null;
-  const priorExists = (() => { try { fs.statSync(repPath); return true; } catch { return false; } })();
-  if (priorExists) {
-    const prior = JSON.parse(fs.readFileSync(repPath, 'utf8'));
-    // PRI-1254 r2 (review 0007 / P1-05): resume ONLY the closed set of
-    // legitimate completed terminals with verified ok — no prefix matching,
-    // no implied extension. failed / incomplete / ok=false records follow
-    // the original re-execution logic.
-    if (COMPLETED_TERMINAL_STATUSES.includes(prior.status) && prior.verification?.ok === true) return prior;
-    if (prior.newTaskId) resumedTaskId = prior.newTaskId;
+  const identity = {runId:args.runId, arm, shardId:args.shardId, sampleId:sample.experimentPainId, rep};
+  const ws = unitWorkspaceDir(identity);
+  const unitDigest = sha256(JSON.stringify([identity, cfg.verification.configSha256, cfg.dataset.sha256, sample]));
+  const prior = fs.existsSync(repPath) ? JSON.parse(fs.readFileSync(repPath, 'utf8')) : null;
+  const matches = prior?.unitDigest === unitDigest && prior.workspaceName === path.basename(ws)
+    && prior.experimentPainId === identity.sampleId && prior.rep === rep && prior.arm === arm && prior.shardId === args.shardId;
+  if (prior?.unitDigest && !matches) throw new Error('UNIT_IDENTITY_MISMATCH: use a new run id');
+  const taskProof = path.join(ws, 'unit-task.json');
+  const resumedTaskId = matches && prior.newTaskId ? prior.newTaskId : null;
+  assertWorkspaceIsolation(ws, {phase:'unit:pre-resume'});
+  if (resumedTaskId) {
+    const proof = JSON.parse(fs.readFileSync(taskProof, 'utf8'));
+    if (proof.unitDigest !== unitDigest || proof.taskId !== resumedTaskId) throw new Error('UNIT_TASK_MISMATCH');
   }
-  // CORE-10 §4.3.3 (T06) — per-unit re-materialization. Every FRESH unit
-  // starts from its own materialized snapshot: the shard workspace path is
-  // shared across samples AND across runIds, so without this wipe a previous
-  // unit (or an earlier run on the same shard id) leaks tasks/artifacts into
-  // the next unit's diagnosis input. Only the SAME unit's interrupted
-  // recovery (resumedTaskId above) may reuse its validated state.
-  if (!resumedTaskId) {
-    const ws = armWorkspaceDir(arm, args.shardId);
-    assertWorkspaceIsolation(ws, { phase: 'unit-rematerialize:pre-wipe' });
-    fs.rmSync(ws, { recursive: true, force: true });
-    materializeWorkspace(arm, { shardId: args.shardId, force: true });
-  }
+  const materialized = materializeWorkspace(arm, {workspaceDir:ws, force:!resumedTaskId});
+  manifest.arms[arm].derivedConfigSha256 ??= materialized.configSha256;
+  manifest.arms[arm].unitConfigs ??= {};
+  manifest.arms[arm].unitConfigs[path.basename(ws)] = materialized.configSha256;
+  if (matches && resumedTaskId && COMPLETED_TERMINAL_STATUSES.includes(prior.status) && prior.verification?.ok === true) return prior;
   const record = {
     experimentPainId: sample.experimentPainId, arm, armRole: arm === cfg.baselineArm ? 'baseline' : 'candidate', rep, shardId: args.shardId,
+    unitDigest, workspaceName:path.basename(ws), runId:args.runId,
+    armOrder:armOrderFor(args.runId, globalIndexById.get(sample.experimentPainId), arms),
     originalPainId: sample.originalPainId,
     inputDigest: sample.inputDigest,
     steps: [], status: 'running', startedAt: new Date().toISOString(),
@@ -377,7 +364,7 @@ async function runSampleArm(sample, arm, rep) {
     let newTaskId = resumedTaskId;
     if (!newTaskId) {
       const painEvent = sample.painEvent;
-      const { argv: recArgs, evidence } = buildIngressArgs(painEvent);
+      const { argv: recArgs, evidence } = projectedIngress(sample);
       record.ingress = evidence; // evidence FIRST: even a failed ingress keeps its facts
       // CORE-10 §4.3.1 (T03): a reason the CLI limit truncates is not a
       // faithful parameterized input — the dropped tail may carry key
@@ -388,6 +375,10 @@ async function runSampleArm(sample, arm, rep) {
       // `legacy` to a {batch} object or null — truthiness of the object is
       // the exemption).
       const isLegacyBatch = Boolean(cfg.legacy && cfg.legacy.batch);
+      if (evidence.faithfulness.unsupportedFields.length && !isLegacyBatch) {
+        return fail('ingress_input_not_faithful', 'Unsupported event fields: ' + evidence.faithfulness.unsupportedFields.join(','),
+          {status:'ingress_input_not_faithful', nextAction:'bind verified historical evidence before replay'});
+      }
       if (evidence.faithfulness?.tailNotRepresentable === true && !isLegacyBatch) {
         record.ingressMode = 'ingress_input_not_faithful';
         log('ingress-input-not-faithful', {
@@ -423,7 +414,7 @@ async function runSampleArm(sample, arm, rep) {
         }
         log('budget-claim', { purpose: `ingress:${sample.experimentPainId}`, spent: verdict.spent, requestCap: verdict.requestCap });
       }
-      const ingress = await runPd(arm, recArgs, { shardId: args.shardId });
+      const ingress = await runPd(arm, recArgs, { workspaceDir: ws });
       // Full-trajectory contract: a binding failure is a SAMPLE failure —
       // never auto-re-record without the session (that changes the input
       // category of the research subject; TECH §7 / T3b §5.8C).
@@ -464,6 +455,8 @@ async function runSampleArm(sample, arm, rep) {
       log('ingress', { mode: 'resumed', reusedTaskId: newTaskId });
     }
     record.newTaskId = newTaskId;
+    if (!resumedTaskId) fs.writeFileSync(taskProof, JSON.stringify({unitDigest,taskId:newTaskId}));
+    else record.ingress = prior.ingress;
 
     // 2) Diagnosis chain with lease-reaper CAS + one lease_conflict retry.
     // Recovery fix 2026-11-22 (intent ON/OFF pilot): `pain record` runs the
@@ -474,7 +467,7 @@ async function runSampleArm(sample, arm, rep) {
     // expected pending/retry_wait"). Skip it and synthesize the diag evidence
     // from the ingress JSON instead of waiting 10 minutes for a doomed retry.
     const chainAlreadyDiagnosed = (() => {
-      const wsDbPre = new Database(path.join(armWorkspaceDir(arm, args.shardId), '.pd', 'state.db'), { readonly: true });
+      const wsDbPre = new Database(path.join(ws, '.pd', 'state.db'), { readonly: true });
       try {
         const parent = wsDbPre.prepare('SELECT status FROM tasks WHERE task_id = ?').get(newTaskId)?.status;
         const router = wsDbPre.prepare('SELECT status FROM tasks WHERE task_id = ?').get(`diag_router-${newTaskId}`)?.status;
@@ -492,7 +485,7 @@ async function runSampleArm(sample, arm, rep) {
       });
       diag = { code: 0, stdout: JSON.stringify(record.ingressJson ?? { status: 'succeeded', taskId: newTaskId }), stderr: '' };
     } else {
-      const reapNow = () => reapExpiredLeases(arm, args.shardId, newTaskId, new Date().toISOString());
+      const reapNow = () => reapExpiredLeases(ws, newTaskId, new Date().toISOString());
       const reaped = reapNow();
       if (reaped > 0) log('lease-reap', { reaped });
       // CORE-10 §9.3: atomic pre-deduction BEFORE the model-facing call.
@@ -503,13 +496,13 @@ async function runSampleArm(sample, arm, rep) {
         }
         log('budget-claim', { purpose: `diagnose:${newTaskId}`, spent: verdict.spent, requestCap: verdict.requestCap });
       }
-      diag = await runPd(arm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, shardId: args.shardId });
+      diag = await runPd(arm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, workspaceDir: ws });
       // A lease_conflict against an ALREADY-succeeded task is the spurious
       // inline-consumer condition — verify from the DB BEFORE burning the
       // 10-minute retry sleep; only a genuinely held lease waits and retries.
       if (diag.code !== 0 && /lease_conflict/i.test(diag.stdout + diag.stderr)) {
         const recheck = (() => {
-          const wsDbRe = new Database(path.join(armWorkspaceDir(arm, args.shardId), '.pd', 'state.db'), { readonly: true });
+          const wsDbRe = new Database(path.join(ws, '.pd', 'state.db'), { readonly: true });
           try {
             return {
               parent: wsDbRe.prepare('SELECT status FROM tasks WHERE task_id = ?').get(newTaskId)?.status,
@@ -524,10 +517,14 @@ async function runSampleArm(sample, arm, rep) {
           await new Promise((r2) => setTimeout(r2, 10 * 60_000));
           const reaped2 = reapNow();
           log('lease-reap-retry', { reaped: reaped2 });
-          diag = await runPd(arm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, shardId: args.shardId });
+          if (requestBudget) {
+            const retry = requestBudget.claim({purpose:'diagnosis-retry:' + newTaskId});
+            if (!retry.ok) return fail('budget_exhausted', retry.reasonCode, {status:'budget_refused',nextAction:retry.nextAction});
+          }
+          diag = await runPd(arm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, workspaceDir: ws });
           if (diag.code !== 0 && /lease_conflict/i.test(diag.stdout + diag.stderr)) {
             const recheck2 = (() => {
-              const wsDbRe2 = new Database(path.join(armWorkspaceDir(arm, args.shardId), '.pd', 'state.db'), { readonly: true });
+              const wsDbRe2 = new Database(path.join(ws, '.pd', 'state.db'), { readonly: true });
               try {
                 return {
                   parent: wsDbRe2.prepare('SELECT status FROM tasks WHERE task_id = ?').get(newTaskId)?.status,
@@ -574,7 +571,7 @@ async function runSampleArm(sample, arm, rep) {
     // The optional --formation-depth N stops after N complete candidate
     // chains (dreamer->philosopher->scribe) for upstream request-budget
     // control.
-    const wsDb = path.join(armWorkspaceDir(arm, args.shardId), '.pd', 'state.db');
+    const wsDb = path.join(ws, '.pd', 'state.db');
     const chainFormationSnapshot = () => {
       const sdb = new Database(wsDb, { readonly: true });
       try {
@@ -649,7 +646,7 @@ async function runSampleArm(sample, arm, rep) {
           }
           log('budget-claim', { purpose: `run-once:${runner}`, spent: verdict.spent, requestCap: verdict.requestCap });
         }
-        const once = await runPd(arm, ['runtime', 'internalization', 'run-once', '--runner', runner, '--only-candidates', snap.cands.join(',')], { timeoutMs: 30 * 60_000, shardId: args.shardId });
+        const once = await runPd(arm, ['runtime', 'internalization', 'run-once', '--runner', runner, '--only-candidates', snap.cands.join(',')], { timeoutMs: 30 * 60_000, workspaceDir: ws });
         let j = null;
         try { j = JSON.parse(once.stdout.slice(once.stdout.indexOf('{'))); } catch { /* raw */ }
         const decision = j?.decision ?? 'unknown';
@@ -675,11 +672,11 @@ async function runSampleArm(sample, arm, rep) {
     log('internalization-loop', { rounds: loopLog.length, formationDepth: args.formationDepth, formationOutcome, formationComplete, chainTasks: [...finalSnap.byTaskId.values()].map((t) => ({ kind: t.task_kind, status: t.status })), tail: loopLog.slice(-10) });
 
     // 4) Collect + STRICT terminal verification.
-    record.artifacts = collectArtifacts(arm, args.shardId, newTaskId);
+    record.artifacts = collectArtifacts(ws, newTaskId);
     // CORE-10 §4.3.3 (T06): archive THIS unit's database into the run dir
     // before the next unit wipes the shared shard workspace — metrics and
     // audits must read the unit's own frozen state, never the last writer's.
-    record.unitDbRel = archiveUnitDb(arm, sample.experimentPainId, rep);
+    record.unitDbRel = archiveUnitDb(ws, arm, sample.experimentPainId, rep);
     const chainDb = new Database(wsDb, { readonly: true });
     const finalRouter = chainDb.prepare('SELECT status FROM tasks WHERE task_id = ?').get(`diag_router-${newTaskId}`)?.status;
     const routerRun = record.artifacts.routerRun;

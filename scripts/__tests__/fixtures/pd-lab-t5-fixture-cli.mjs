@@ -304,11 +304,25 @@ async function painRecord() {
   const taskId = `diagnosis_t5-${String(n).padStart(4, '0')}`;
   const marker = (reason.match(/smoke-s\d+/) || [path.basename(ws)])[0];
   state.markerByTask[taskId] = marker;
+  state.reason = reason;
   writeState(state);
   upsertTask(db, taskId, 'pending', 'diagnosis');
   conn.close();
   process.stdout.write(JSON.stringify({ ok: true, taskId }));
   process.exit(0);
+}
+
+// T17 captures the exact synthetic request at the fixture boundary. No
+// provider is installed here. A T5 trace never attests a real model call.
+async function captureRequest(stage, input) {
+  const load = name => import(pathToFileURL(coreDist('runtime','core-principles',name+'.js')).href);
+  const {buildCoreAxiomBlock} = await load('core-axiom-block');
+  const {CORE_DISPLAY} = await load('core-display-policy');
+  const early = ['rootcause','distiller','dreamer'].includes(stage);
+  const system = buildCoreAxiomBlock({coreGrounding:early ? CORE_DISPLAY.early : CORE_DISPLAY.late});
+  const file = path.join(ws,'fixture-requests.jsonl');
+  const request = {stage,system,input,modelVersion:'synthetic-t5'};
+  fs.appendFileSync(file,JSON.stringify(request)+'\n');
 }
 
 async function diagnoseRun() {
@@ -326,6 +340,7 @@ async function diagnoseRun() {
   // Deterministic failure injection (T5 control): the FIRST diagnose attempt
   // for a matching unit fails; every later attempt succeeds. This is what
   // lets the suite drive the real resume path without any environment flag.
+  await captureRequest('rootcause',state.reason);
   const shouldFail = controlMatches(control.failDiagnoseOnce, marker, armHint)
     && !state.failedDiagnoseTasks.includes(taskId);
   if (shouldFail) {
@@ -352,6 +367,7 @@ async function diagnoseRun() {
   // transaction boundary — it does not execute the production Stage C code;
   // `failCommitOnce` injects a one-shot fault INSIDE the unit (a test-only
   // control the real runner has no equivalent of).
+  await captureRequest('distiller',state.reason);
   const stageTaskIds = {
     rootcause: `diag_rootcause-${taskId}`,
     distiller: `diag_distiller-${taskId}`,
@@ -696,6 +712,7 @@ async function runOnce() {
     : (db.prepare(
       `SELECT artifact_id FROM pi_artifacts WHERE source_task_id LIKE ? ORDER BY created_at DESC LIMIT 1`,
     ).get(`${priorStage}-%`) ?? {}).artifact_id ?? `missing-${priorStage}-artifact`;
+  await captureRequest(runner,priorArtifactId ?? task.task_id);
   insertPiArtifact(db, `art-t5-${runner}-${task.task_id}`, task.task_id,
     formationContent(runner, task.task_id, priorArtifactId), [], 3);
   conn.close();

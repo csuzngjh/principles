@@ -11,12 +11,12 @@ const OLD_FAMILY_ALPHA = 0.05 / 3; // the pre-CORE-10 three-comparison family
 const ALPHA_STAR = 0.05 / 7;
 
 /** Build the SPEC T01 world: 120 groups; P unit wins everywhere; X unit ties on 74, loses on 46. */
-function makeCore10World({ endpoint, scenarioSplit = false } = {}) {
+function makeCore10World({ endpoint, ties = 74, scenarioSplit = false } = {}) {
   const assignments: Array<Record<string, unknown>> = [];
   const finalComparisons: Array<Record<string, unknown>> = [];
   const groups: Record<string, string> = {};
   const rationales: Record<string, string> = {};
-  const xVerdictFor = (i: number) => (i < 74 ? 'TIE' : 'REFERENCE_BETTER');
+  const xVerdictFor = (i: number) => (i < ties ? 'TIE' : 'REFERENCE_BETTER');
   let jid = 0;
   for (let i = 0; i < 120; i += 1) {
     const caseId = `case-${String(i + 1).padStart(3, '0')}`;
@@ -61,11 +61,36 @@ function makeCore10World({ endpoint, scenarioSplit = false } = {}) {
       : [{ scenarioId: 'scn-mixed', ownerId: 'owner-1', weight: 1 }],
     assignments,
   };
+  plan.opportunities = assignments.map(({caseId, caseVersion, opportunityId}) => ({
+    caseId, caseVersion, opportunityId, endpoint: String(opportunityId).startsWith('p-') ? 'P' : 'X',
+  }));
   if (endpoint !== undefined) plan.endpoint = endpoint;
   return { plan, finalComparisons, sourceGroups: { groups, rationales } };
 }
 
 describe('CORE-10 T01 — mixed-endpoint masking is structurally impossible post-fix', () => {
+  it.each([74, 76])('rejects a mixed P/X plan mislabeled X even at %i nominal wins', (ties) => {
+    const world = makeCore10World({ ties });
+    world.plan.endpoint = 'X';
+    world.plan.analysisPolicy = { alpha: ALPHA_STAR };
+    const report = buildAlignmentReport(world);
+    expect(report.status).toBe('INVALID');
+    expect(report.problems).toContainEqual(expect.objectContaining({code:'OPPORTUNITY_ENDPOINT_MISMATCH'}));
+    expect(report.decision).toBeNull();
+    const onlyX = buildAlignmentReport(makeCore10World({endpoint:'X', ties}));
+    expect(onlyX.decision).toMatchObject({definiteWins:0, definiteLosses:120-ties, outcome:'INCONCLUSIVE'});
+  });
+  it('rejects missing, duplicate, unplanned and stale opportunity bindings', () => {
+    for (const change of ['missing','duplicate','extra','stale']) {
+      const world = makeCore10World({endpoint:'X'});
+      const rows = world.plan.opportunities;
+      if (change === 'missing') rows.pop();
+      if (change === 'duplicate') rows.push(rows[0]);
+      if (change === 'extra') rows.push({...rows[0], caseId:'extra'});
+      if (change === 'stale') rows[0].caseVersion = 'v0';
+      expect(buildAlignmentReport(world).status).toBe('INVALID');
+    }
+  });
   it('RED REPRODUCTION BOUNDARY: the endpoint-less mixed plan (old surface) is INVALID — no decision, no recommendation', () => {
     // Pre-fix this exact input scored 65.4167 / 74 definite wins / threshold 74
     // / IMPROVED (see .tmp/core10/red/red-evidence.json, captured before the
@@ -150,6 +175,7 @@ describe('CORE-10 T09 — grouping recomputability, no double-n, missing-X stays
     const plan = {
       schemaVersion: 'pd-lab-plan.v1', benchmarkId: 'b', benchmarkVersion: '1',
       endpoint: 'Y',
+      opportunities: assignments.map(({caseId, caseVersion, opportunityId}) => ({caseId, caseVersion, opportunityId, endpoint:'Y'})),
       comparisonDesign: 'CHANGE_VS_BASELINE', judgeProtocolRef: 'jp-test@1',
       judgeProtocol: { requiredJudgments: 1 }, analysisPolicy: { alpha: ALPHA_STAR },
       owners: [{ ownerId: 'O1', weight: 1 }],
@@ -188,6 +214,7 @@ describe('CORE-10 T09 — grouping recomputability, no double-n, missing-X stays
     const yPlan: Record<string, unknown> = {
       ...(world.plan as Record<string, unknown>),
       endpoint: 'Y',
+      opportunities: world.plan.opportunities.map(row => ({...row, endpoint:'Y'})),
       benchmarkId: 'bench-form-only',
     };
     const report = buildAlignmentReport({ ...world, plan: yPlan } as never);

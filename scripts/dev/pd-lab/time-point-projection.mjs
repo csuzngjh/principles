@@ -104,7 +104,7 @@ export function projectAtTime(view, { cutoff }) {
   for (const [t, group] of byTimestamp) {
     if (group.length < 2) continue;
     const sequences = new Set(group.map((g) => g.nativeSequence));
-    if (sequences.size !== group.length) {
+    if (sequences.size !== group.length || group.some(g => !Number.isSafeInteger(g.nativeSequence))) {
       problems.push({
         code: 'ORDER_UNRESOLVABLE',
         blockedBranch: group.map((g) => g.id),
@@ -115,7 +115,7 @@ export function projectAtTime(view, { cutoff }) {
   const inputDigest = `sha256:${createHash('sha256')
     .update(JSON.stringify(canonical({
       cutoff,
-      included: included.map((e) => ({ id: e.id, contentDigest: e.contentDigest, nativeSequence: e.nativeSequence ?? null })),
+      included: included.map((e) => ({ id: e.id, availableAt:e.availableAt, contentDigest: e.contentDigest, nativeSequence: e.nativeSequence ?? null })),
     })), 'utf8')
     .digest('hex')}`;
   return {
@@ -149,4 +149,23 @@ export function verifyEntryIntegrity(entry, actualContent) {
     declaredDigest: entry.contentDigest,
     nextAction: actual === entry.contentDigest ? null : 'Refuse the entry — tampered or mis-declared snapshot content; never silently accept',
   };
+}
+
+// Sidecar entries are private. Return only the legal view to the caller,
+// never the excluded raw content. The frozen plan pins the projected digest.
+export function verifiedTimePointInput({entries, cutoff, inputDigest}) {
+  const view = buildTimePointView(entries);
+  const projection = projectAtTime(view,{cutoff});
+  if (projection.blocked) throw new Error('ORDER_UNRESOLVABLE');
+  if (inputDigest !== projection.inputDigest) throw new Error('TIME_POINT_DIGEST_MISMATCH');
+  const content = [];
+  for (const entry of view.entries) {
+    if (!projection.includedKeys.includes(entry.id)) continue;
+    if (typeof entry.content !== 'string' || !verifyEntryIntegrity(entry,entry.content).ok) {
+      throw new Error('ENTRY_DIGEST_MISMATCH');
+    }
+    content.push(entry.content);
+  }
+  if (!content.length) throw new Error('EMPTY_LEGAL_VIEW');
+  return {inputDigest, text:content.join('\n')};
 }

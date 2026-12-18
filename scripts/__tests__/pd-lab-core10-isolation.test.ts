@@ -4,6 +4,7 @@
 // stub CLI; no real data, network, or model.
 import { describe, expect, it, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -283,6 +284,13 @@ describe('CORE-10 T06 — per-unit workspace scoping and re-materialization', ()
     expect(() => unitWorkspaceDir({ runId: 'run-1', arm: 'wtbase', shardId: 'a/b', sampleId: 'U1' })).toThrow(/shardId/);
   });
 
+  it.each(['canonical_pain_id','created_at','anchor'])('refuses unrepresentable historical %s even for short reasons', (key) => {
+    const entry = {reason:'unchanged',session_id:'s',host_kind:'openclaw'};
+    const a = buildIngressArgs({...entry,[key]:'first'});
+    const b = buildIngressArgs({...entry,[key]:'second'});
+    expect(a.evidence.faithfulness.unsupportedFields).toEqual([key]);
+    expect(a.evidence.faithfulness.sourceDigest).not.toBe(b.evidence.faithfulness.sourceDigest);
+  });
   it('per-unit re-materialization: a previous unit marker never survives into the next unit', async () => {
     // Child env: inherit the parent and add the synthetic modelEnv sentinel.
     const childEnvWithSentinel = (): NodeJS.ProcessEnv => ({ ...process.env, PD_LAB_CORE10_ISO_KEY: 'synthetic-value-not-a-credential' });
@@ -291,23 +299,21 @@ describe('CORE-10 T06 — per-unit workspace scoping and re-materialization', ()
     ], { encoding: 'utf8', cwd: REPO_ROOT, env: childEnvWithSentinel() });
     // Unit U1 (both arms) writes its markers.
     runIso('iso-run-1', 'U1');
-    const wsU1 = path.join(fx.experimentRoot, 'workspaces', 'iso-run-1', 'wtbase-s0-uU1');
-    void wsU1; // per-unit dirs are exported but the run uses re-materialization on the shard workspace
-    const shardWs = path.join(fx.experimentRoot, 'workspaces', 'wtbase-s0');
+    const shardWs = unitWorkspaceDir({runId:'iso-run-1',arm:'wtbase',shardId:'0',sampleId:'U1'});
     const marker1 = path.join(shardWs, '.pd', 'markers', `${createHash('sha256').update('iso reason one for U1|sess-1').digest('hex')}.marker`);
     expect(fs.existsSync(marker1), 'U1 marker must exist after its unit').toBe(true);
-    // Unit U2 reuses the SAME shard workspace path — the wipe must have
-    // removed U1's marker before U2 wrote its own.
     runIso('iso-run-2', 'U2');
-    expect(fs.existsSync(marker1), 'U1 marker must NOT survive into U2 (per-unit re-materialization)').toBe(false);
-    const marker2 = path.join(shardWs, '.pd', 'markers', `${createHash('sha256').update('iso reason two for U2|sess-2').digest('hex')}.marker`);
+    const second = unitWorkspaceDir({runId:'iso-run-2',arm:'wtbase',shardId:'0',sampleId:'U2'});
+    expect(fs.existsSync(marker1)).toBe(true);
+    expect(fs.existsSync(path.join(second,'.pd','markers',path.basename(marker1)))).toBe(false);
+    const marker2 = path.join(second, '.pd', 'markers', `${createHash('sha256').update('iso reason two for U2|sess-2').digest('hex')}.marker`);
     expect(fs.existsSync(marker2)).toBe(true);
   }, 240_000);
 
   it('ab-run with an exhausted ledger refuses the unit BEFORE any CLI send (zero external sends)', () => {
     const ledger = path.join(fxDir(), 'budget-abrun.json');
     try { fs.rmSync(ledger, { force: true }); } catch { /* fresh */ }
-    fs.writeFileSync(ledger, `${JSON.stringify({ schemaVersion: 'pd-lab-request-budget-ledger.v1', requestCap: 2, spent: 2, claims: [] }, null, 1)}
+    fs.writeFileSync(ledger, `${JSON.stringify({ schemaVersion: 'pd-lab-request-budget-ledger.v1', requestCap: 2, spent: 2, claims: [{claimId:'one'},{claimId:'two'}] }, null, 1)}
 `, 'utf8');
     const childEnvWithSentinel2 = (): NodeJS.ProcessEnv => ({ ...process.env, PD_LAB_CORE10_ISO_KEY: 'synthetic-value-not-a-credential', PD_LAB_REQUEST_BUDGET_FILE: ledger });
     const res = execFileSync(process.execPath, [
@@ -356,6 +362,29 @@ describe('CORE-10 T06 — request budget ledger', () => {
     expect(fresh.remaining()).toBe(0);
     expect(fresh.claim({ purpose: 'again' }).ok).toBe(false);
     fs.rmSync(ledger, { force: true });
+  });
+
+  it('four simultaneous callers can obtain only one send permission', async () => {
+    const ledgerPath = path.join(fxDir(), 'race.json');
+    const budget = createRequestBudget({ ledgerPath, requestCap: 1 });
+    const barrier = new SharedArrayBuffer(4);
+    const moduleUrl = new URL('../dev/pd-lab/request-budget.mjs', import.meta.url).href;
+    const results = await Promise.all(Array.from({length:4}, () => new Promise((resolve,reject) => {
+      const worker = new Worker(`
+        const {workerData: data, parentPort} = require('node:worker_threads');
+        import(data.moduleUrl).then(({createRequestBudget}) => {
+          const budget = createRequestBudget(data);
+          const barrier = new Int32Array(data.barrier);
+          if (Atomics.add(barrier,0,1) === 3) Atomics.notify(barrier,0);
+          while(Atomics.load(barrier,0)<4) Atomics.wait(barrier,0,Atomics.load(barrier,0),100);
+          parentPort.postMessage(budget.claim().ok);
+        });
+      `, {eval:true, workerData:{ledgerPath, barrier, moduleUrl}});
+      worker.once('message',resolve).once('error',reject);
+    })));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(budget.snapshot()).toMatchObject({spent:1, remaining:0});
+    fs.unlinkSync(ledgerPath);
   });
 
   it('concurrent processes never both hold the same unit (child-process contention)', () => {

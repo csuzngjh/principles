@@ -780,10 +780,8 @@ export function unitWorkspaceDir({ runId, arm, shardId, sampleId, rep = 0 }) {
   if (!Number.isInteger(rep) || rep < 0 || rep > 999) {
     throw new Error(`unitWorkspaceDir: rejected unsafe rep ${JSON.stringify(rep)}`);
   }
-  return path.join(
-    experimentRoot(), 'workspaces', runId,
-    `${arm}-s${shardId}-u${sampleId}${rep > 0 ? `-r${rep}` : ''}`,
-  );
+  const identity = sha256(JSON.stringify([runId, arm, shardId, sampleId, rep]));
+  return path.join(experimentRoot(), 'workspaces', arm + '-u' + identity.slice(0, 32));
 }
 
 // ---------------------------------------------------------------------------
@@ -1193,9 +1191,9 @@ export function spawnPdChild({ arm = null, worktree, ws, args, timeoutMs = 45 * 
 }
 
 /** Run a pd-cli command from an arm's configured worktree against its experiment workspace. */
-export function runPd(arm, args, { timeoutMs = 45 * 60_000, shardId = null } = {}) {
+export function runPd(arm, args, { timeoutMs = 45 * 60_000, shardId = null, workspaceDir } = {}) {
   const worktree = armWorktree(arm);
-  const ws = armWorkspaceDir(arm, shardId);
+  const ws = workspaceDir ?? armWorkspaceDir(arm, shardId);
   return spawnPdChild({ arm, worktree, ws, args, timeoutMs });
 }
 
@@ -1369,6 +1367,17 @@ export function decideHostArg(painEvent) {
  * truncation recorded; the input digest covers the parameterized CLI input
  * (byte-stable, credential-free).
  */
+import { verifiedTimePointInput } from '../../../../scripts/dev/pd-lab/time-point-projection.mjs';
+
+export function projectedIngress(sample) {
+  if (!Object.hasOwn(sample,'timePoint')) return buildIngressArgs(sample.painEvent);
+  const legal = verifiedTimePointInput(sample.timePoint);
+  const result = buildIngressArgs({...sample.painEvent,reason:legal.text});
+  if (result.evidence.inputDigest !== sample.inputDigest) throw new Error('PROJECTED_INGRESS_MISMATCH');
+  result.evidence.projectionDigest = legal.inputDigest;
+  return result;
+}
+
 export function buildIngressArgs(painEvent) {
   const rawReason = String(painEvent.reason ?? painEvent.text ?? '');
   const truncated = rawReason.length > REASON_CLI_MAX;
@@ -1404,6 +1413,11 @@ export function buildIngressArgs(painEvent) {
     faithfulness: {
       reasonTruncated: truncated,
       tailNotRepresentable: truncated,
+      // The pain CLI has no switches for historical identity, time or
+      // structured anchors. Never imply they reached the agent.
+      unsupportedFields: ['canonical_pain_id','created_at','anchor','pain_id','eventId','occurredAt','anchors']
+        .filter(key => painEvent[key] != null),
+      sourceDigest: sha256(JSON.stringify(painEvent)),
       originalSha256: sha256(rawReason),
       sentSha256: sha256(reason),
       note: truncated

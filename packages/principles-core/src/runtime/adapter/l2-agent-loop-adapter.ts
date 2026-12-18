@@ -1,3 +1,4 @@
+import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
 /**
  * PRI-419 §M2+§M3 — L2AgentLoopAdapter.
  *
@@ -407,7 +408,9 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     const toolInstruction =
       '--- Tool protocol (L2 mode) ---\n' +
       'You have read-only tools to ground your output:\n' +
-      '  - read_principles: read the core axioms (T-01..T-10) + already-internalized principles. Call BEFORE proposing candidates.\n' +
+      (CORE_DISPLAY.early
+        ? '  - read_principles: read the core axioms (T-01..T-10) + already-internalized principles. Call BEFORE proposing candidates.\n'
+        : '  - read_principles: read already-internalized principles. Call BEFORE proposing candidates.\n') +
       '  - read_artifact: read a predecessor pipeline artifact by artifactId or sourceTaskId to verify the evidence chain.\n' +
       '  - submit_output: submit your final DreamerOutputV1. You MUST call this exactly once with a complete object; the loop stops after you call it.\n' +
       'Do not emit your final answer as free text — call submit_output.';

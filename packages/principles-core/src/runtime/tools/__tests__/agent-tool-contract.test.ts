@@ -189,3 +189,27 @@ describe('PRI-419 read-only-by-construction', () => {
     expect(typeof reader.listBySourceTaskId).toBe('function');
   });
 });
+
+it('CORE-10 suppressed build retains active guidance through errors and retries', async () => {
+  const { vi } = await import('vitest');
+  vi.resetModules();
+  vi.doMock('../../core-principles/core-display-policy.js', () => ({CORE_DISPLAY:{early:false,late:true}}));
+  try {
+    const {buildDreamerL2Tools: build} = await import('../agent-tool-contract.js');
+    let calls = 0;
+    const tool = findTool(build(makeContext({principleReader:{listActivePrinciples:async () => {
+      if (++calls === 1) throw new Error('injected T-01');
+      return [{id:'active',statement:'preserve approved guidance'}];
+    }}})), 'read_principles');
+    expect(tool.description).not.toMatch(/axioms|T-01/);
+    const first = resultText(await tool.execute('try', {}));
+    expect(first).toContain('failed');
+    expect(first).not.toMatch(/axioms|T-01/);
+    const retry = resultText(await tool.execute('retry', {}));
+    expect(retry).toContain('preserve approved guidance');
+    expect(retry).not.toMatch(/axioms|T-01/);
+  } finally {
+    vi.doUnmock('../../core-principles/core-display-policy.js');
+    vi.resetModules();
+  }
+});
