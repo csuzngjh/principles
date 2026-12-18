@@ -1,5 +1,11 @@
 # @principles/install-layout
 
+## 0.12.2
+
+### Patch Changes
+
+- 689ef88: Allow compatible registered Codex installations to resume an interrupted Pain submission using its original receipt, without recording it twice or reusing a revoked authorization. Leave unregistered installations on their existing delivery path.
+
 ## 0.12.1
 
 ### Patch Changes

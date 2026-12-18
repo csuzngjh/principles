@@ -1,5 +1,32 @@
 # @principles/codex-adapter
 
+## 0.17.12
+
+### Patch Changes
+
+- 67bdbed: Keep the reported behavior separate from the submission receipt across hosts. Preserve confirmed late receipt observations without reopening completed reports or using unverified evidence.
+- 689ef88: Allow compatible registered Codex installations to resume an interrupted Pain submission using its original receipt, without recording it twice or reusing a revoked authorization. Leave unregistered installations on their existing delivery path.
+- c267115: Clarify that a first transcript rejected as unsupported will not be retried in the background; a later authenticated Codex event is processed as a fresh event when its format is supported.
+- Updated dependencies [11f122a]
+- Updated dependencies [67bdbed]
+- Updated dependencies [689ef88]
+- Updated dependencies [f12e3ef]
+- Updated dependencies [4d14cd3]
+- Updated dependencies [6274301]
+- Updated dependencies [aeb1ed8]
+- Updated dependencies [70c0940]
+- Updated dependencies [8d48082]
+- Updated dependencies [95c7ebf]
+- Updated dependencies [c625e7e]
+- Updated dependencies [de3674f]
+- Updated dependencies [ec12857]
+- Updated dependencies [047b2ff]
+- Updated dependencies [7cc0754]
+- Updated dependencies [e69de05]
+  - @principles/core@14.1.0
+  - @principles/host-runtime@6.3.0
+  - @principles/install-layout@0.12.2
+
 ## 0.17.11
 
 ### Patch Changes

@@ -1,5 +1,19 @@
 # principles-disciple
 
+## 8.2.0
+
+### Minor Changes
+
+- ec12857: Wire opt-in session-level async Decisions principle selection into `buildActivePrinciplePromptContext` / `createProductionHostRuntime` with `tieredSelection` receipts, export `selectPromptDirectivesByTier` from `@principles/core/runtime`, and add OpenClaw `before_prompt_build` `promptContent`/`turnId` forwarding parity.
+
+### Patch Changes
+
+- 67bdbed: Keep the reported behavior separate from the submission receipt across hosts. Preserve confirmed late receipt observations without reopening completed reports or using unverified evidence.
+- 689ef88: Allow compatible registered Codex installations to resume an interrupted Pain submission using its original receipt, without recording it twice or reusing a revoked authorization. Leave unregistered installations on their existing delivery path.
+- 15a23db: Preserve the startup error message when the MCP launcher refuses an invalid experiment workspace. Access and launch rules are unchanged.
+- 7cc0754: Enforce declarative activation transition guards and atomic write-boundary checks across SQLite and Memory stores and the OpenClaw safety circuit (SPEC-PD-FORMAL-VERIFICATION-003 PR B).
+- 8c1c6f8: Close the SQLite connection reliably when the RuleCode safety circuit exits early before invoking safety isolation.
+
 ## 8.1.6
 
 ### Patch Changes

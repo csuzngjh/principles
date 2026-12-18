@@ -1,5 +1,28 @@
 # Changelog
 
+## 14.1.0
+
+### Minor Changes
+
+- de3674f: Phase 1 foundation for task-relevant prompt selection: batch SQLite artifact and approval-authority reads (eliminating N+1 queries), surface `principleDraft.applicability` and `title` metadata onto `ActivatedPrinciple`, and add pure two-tier selector `selectPromptDirectivesByTier`.
+- ec12857: Wire opt-in session-level async Decisions principle selection into `buildActivePrinciplePromptContext` / `createProductionHostRuntime` with `tieredSelection` receipts, export `selectPromptDirectivesByTier` from `@principles/core/runtime`, and add OpenClaw `before_prompt_build` `promptContent`/`turnId` forwarding parity.
+- 047b2ff: Add Phase 1+2 foundations for session-level asynchronous task-relevant principle selection: batched SQLite activation/authority reads, `principleDraft.applicability`/`title` metadata surfacing, pure two-tier selector `selectPromptDirectivesByTier`, and bounded `SessionPrincipleSelectionCoordinator` + parallel Decisions batch scorer `scoreCandidatesInBatches`.
+
+### Patch Changes
+
+- 11f122a: Fix the Console approval reading entries (Today, the compact reader, the full workbench): a sentence that merely mentions a technical identifier is no longer hidden, the original text is always expandable, and an approval that cannot be adopted says why and where to go next.
+  
+  Add the Owner approval brief behind the `owner_brief_generation` flag (default off, Console settings switch): each pending approval can show a plain-language brief of what happened, what the assistant will do, what adoption means and the risks, with every line resting on the original sentence it cites. The brief is bound to the exact approval revision, is revalidated against current material on every read, is replaced by excerpts when generation fails or the material changes, and is withdrawn when its source is revoked. Adopting or declining records which brief version was shown; a failure to record that is reported, never silent.
+- 67bdbed: Keep the reported behavior separate from the submission receipt across hosts. Preserve confirmed late receipt observations without reopening completed reports or using unverified evidence.
+- 689ef88: Allow compatible registered Codex installations to resume an interrupted Pain submission using its original receipt, without recording it twice or reusing a revoked authorization. Leave unregistered installations on their existing delivery path.
+- 4d14cd3: Resume an interrupted explicitly submitted asynchronous local Pain report only under its original managed workspace ownership. Preserve previous reports and leave unproved pending operations untouched.
+- 6274301: Close the R5 idle-audit evidence gaps across Codex, WorkBuddy and OpenClaw: preserve head and tail tool-output evidence at the source, read structured host failure facts, share one evidence snapshot between priority triage and audit, bind principle visibility to the exact turn and immutable artifact version on every Scribe path, and persist explicit audit failure outcomes instead of no-finding.
+- 8d48082: Recover a rule's verified source principle when its diagnosis was saved before the principle became available, including after a restart. If no exact relationship is supported, PD does not guess or ask the user to link it by hand. Preserve saved human decisions and the existing distinct approvals for observing and enabling a rule.
+- 95c7ebf: Keep verified same-source rule relationships out of the routine manual-link queue. Allow the explicitly reviewed, recorded-write investigation contract to reach the existing Owner review flow only when independently supported by currently authorized, exactly matched observations. Preserve normal Owner approval and the separate activation decision. Unverified previously linked or unsupported rules do not receive automatic authority.
+- c625e7e: Corroborate omitted-source host `contextTokenBudget` with unanimous `modelId` catalog window when an exact `providerId/modelId` lookup misses, preventing unnecessary `legacy_fallback` (4000 chars) on hosts like OpenClaw while preserving SPEC §2.2 shrunk-proxy protection.
+- 7cc0754: Enforce declarative activation transition guards and atomic write-boundary checks across SQLite and Memory stores and the OpenClaw safety circuit (SPEC-PD-FORMAL-VERIFICATION-003 PR B).
+- e69de05: Remove the unused, unguarded `SqliteActivationStateStore.promoteActivation` legacy method so all RuleCode promotions go through the audited `SqliteActivationSafetyStore.commitPromotion` boundary (SPEC-PD-FORMAL-VERIFICATION-003 PR D / OD-4).
+
 ## 14.0.0
 
 ### Major Changes
