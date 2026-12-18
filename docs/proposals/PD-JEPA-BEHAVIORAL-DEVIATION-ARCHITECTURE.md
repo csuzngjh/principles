@@ -1,6 +1,15 @@
 # PD-JEPA：基于原则锚点的轻量级行为偏差预测架构构想
 
-- **状态 (Status)**: PROPOSAL v0.2 (2026-12-18) — 已吸收 2025–2026 前沿 JEPA 论文（LeJEPA/SIGReg、TC-LeWM、LLM-JEPA/DLLM-JEPA、V-JEPA 2.1、Auto-JEPA），并补全数据集构建、基模选型、FiLM 多头网络结构、反事实损失函数与理论边界分析
+- **状态 (Status)**: **PAUSED / PIVOTED — v0.3 (2026-12-18)**（历史架构提案归档；当前执行路线已转向“确定性客观验证事实 + 增强版 R5 空闲轮次审计 + 现有 Pain Inbox”，详见 [`PD-JEPA-RESEARCH-EXECUTION-PLAN.md`](./PD-JEPA-RESEARCH-EXECUTION-PLAN.md) v1.1 与已合并的 [PR #3123](https://github.com/csuzngjh/principles/pull/3123)）
+
+> ### 独立评审转向说明（2026-12-18 Pivot 决议）
+> 经对照 PD 真实代码库与宿主运行时的深度对抗评审，本提案中“训练专用轻量级 JEPA 底座 + ONNX 分发 + 坐标胶囊生产集成”路线**正式暂停并降级为按需备选方案**，原因与修正如下：
+> 1. **产品基线对齐**：PD 主线已在 Codex / WorkBuddy / OpenClaw 三个宿主中接入 **R5 Idle Turn Audit（空闲轮次审计）** 并直连现有 Pain Inbox。团队已优先通过 [PR #3123](https://github.com/csuzngjh/principles/pull/3123) 修复 R5 头截断丢末尾报错、抽取客观验证事实（含 `unknown` 护栏）并按风险优先分配每日 10 次审计预算；不再新增平行“黄灯队列”。
+> 2. **端侧延迟与 SPEC-003 治理红线**：Windows 实测同步 hook 包装器冷启动已达 ~82–114ms，不支持同步按次加载 ONNX 模型；同时，SPEC-003 审批摘要绑定机制要求严格分离“标记不满意（观察信号）”与“批准自动拦截（治理授权）”，胶囊不可静默扩大拦截面。
+> 3. **研究对象修正**：未来若需模型介入，判定目标应为四态可审计输出（`compliant` / `violation` / `not_applicable` / `insufficient_evidence`），而非单纯预测“下一步动作坐标”。
+> 4. **基准漏洞已修复**：`experiment/pd-jepa-phase-minus-1/` 已升级至 v0.3（移除泄题骨架标签、配平子集 A 消除捷径、平局计 0 分、修复坍缩 DR、纳入实验 3 联合裁决并内置自动负控）。
+>
+> 以下保留原 v0.2 架构构想全文作为技术归档参考。
 - **定位**: 探索一种**零用户显卡门槛、支持单原则可逆治理**的轻量级内化路线，替代早期设想的“用户端本地小模型 LoRA 微调”方案。
 
 ## 1. 背景与第一性原理

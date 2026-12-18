@@ -302,6 +302,7 @@ export interface ScribeRunnerDeps extends PeerRunnerDeps {
    */
   readonly ledgerIdentity?: Partial<CandidateIdentityPort> & {
     readonly isAvailable: () => boolean;
+    readonly readPrincipleVersion?: (principleId: string) => number | undefined;
     readonly listForCandidate: (candidateId: string) => readonly { readonly id: string }[];
   };
   /**
@@ -377,10 +378,9 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
           return super.run(taskId);
         }
         if (identity && identity.status !== 'resolved') {
-          // P1-3: `awaiting_owner_binding` must mean "the Owner has to bind an
-          // identity", not "something broke". Chain/data defects keep their own
-          // code, and the record states that NOTHING was generated yet — this
-          // preflight runs before any model request.
+          // Keep the historical machine-readable park code for recovery.
+          // It never instructs the Owner to link a principle. Chain/data
+          // failures retain their own code and no model has been used.
           const ownerBindable = identity.reason === 'missing'
             || identity.reason === 'ambiguous'
             || identity.reason === 'conflicting_authorities'
@@ -402,7 +402,9 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
                 stage: 'preflight_before_generation',
                 generated: false,
                 modelRequests: 0,
-                nextAction: identity.nextAction,
+                nextAction: ownerBindable
+                  ? 'No draft is ready for approval. PD requires verifiable source evidence; no manual linkage is needed.'
+                  : identity.nextAction,
               },
             }),
           }, { expectedStatus: task.status, expectedLeaseOwner: null, expectedLeaseExpiresAt: null, transitionAuthority: 'owner_attention_park' });
@@ -1223,6 +1225,12 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
       }
     }
 
+    // Freeze the ledger version with the artifact. Model output has no version authority.
+    const version = stampedPrincipleId === null ? undefined
+      : this.ledgerIdentity?.readPrincipleVersion?.(stampedPrincipleId);
+    const principleVersion = version !== undefined && Number.isSafeInteger(version) && version >= 0
+      ? version : undefined;
+
     // Write PIArtifact via artifactStore (idempotent upsert)
     const artifactId = `pi-art-${taskId}-${runId}`;
     const now = new Date().toISOString();
@@ -1234,7 +1242,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
         lineageArtifactIds,
         validationStatus: 'pending',
         ...(stampedPrincipleId !== null ? { sourcePrincipleId: stampedPrincipleId } : {}),
-        contentJson: JSON.stringify({ ...finalOutput, ...(receipt ? { identityResolution: receipt } : {}) }),
+        contentJson: JSON.stringify({ ...finalOutput, principleVersion, ...(receipt ? { identityResolution: receipt } : {}) }),
         createdAt: now,
         updatedAt: now,
       });

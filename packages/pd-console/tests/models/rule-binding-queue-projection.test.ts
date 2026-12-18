@@ -220,7 +220,7 @@ describe('rule binding queue projection (PRI-1048)', () => {
     expect(item.sourceCorrection?.scribeArtifactDigest).toMatch(/^sha256:[0-9a-f]{64}$/);
 
     const twin = queue.items.find(entry => entry.candidateId === fixture.twinCandidateId);
-    expect(twin?.binding).toEqual({ status: 'unlinked' });
+    expect(twin?.binding).toEqual({ status: 'system_waiting' });
     expect(twin?.generation).toBeNull();
     expect(twin?.resume).toBeNull();
     expect(twin?.sourceCorrection).toBeNull();

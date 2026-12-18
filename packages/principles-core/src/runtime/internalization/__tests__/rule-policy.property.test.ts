@@ -42,6 +42,17 @@ const sentenceArb = fc.array(fc.constantFrom(...WORDS), { minLength: 1, maxLengt
 const segmentArb = fc.constantFrom('src', 'docs', 'notes', 'a-b', 'x_y', 'Memory.md');
 const prefixArb = fc.array(segmentArb, { minLength: 1, maxLength: 3 }).map((parts) => parts.join('/'));
 
+// Generate human-readable labels by construction. A character whitelist alone
+// can generate command words; do not use the validator to filter the generator.
+const obligationLabelArb = fc.oneof(
+  fc.constantFrom('核', 'V', 'x'.repeat(40)),
+  fc.tuple(
+    fc.constantFrom('Impact', 'Scope', 'Change', '变更', '核验'),
+    fc.constantFrom('review', 'check', 'results', '范围', '确认'),
+    fc.nat({ max: 9999 }),
+  ).map(([subject, description, edition]) => `${subject} ${description} (${edition})`),
+);
+
 const caseFactsArb = fc
   .tuple(valueSlotsArb, fc.subarray(ALL_FACT_IDS), fc.array(fc.boolean(), { minLength: ALL_FACT_IDS.length, maxLength: ALL_FACT_IDS.length }))
   .map(([slots, ids, markers]) => {
@@ -87,9 +98,7 @@ const obligationArb = actsArb.chain((baseActs) =>
         .tuple(
           fc.array(fc.tuple(fc.constantFrom(...finalActs), sentenceArb), { maxLength: 3 }),
           fc.constantFrom<string>('session', ...TIME_FACTS),
-          // The validator refuses commands, angle brackets, format characters and
-          // approval claims in the host-facing label; generate within that contract.
-          fc.stringMatching(/^[A-Za-z0-9 _(),.:;\u4e00-\u9fff-]{1,40}$/).filter((text) => text.trim().length > 0),
+          obligationLabelArb,
         )
         .map(([checks, freshAfter, label]) => ({
           label,
@@ -369,6 +378,18 @@ describe('Property 8: rule policy validation', () => {
           expect(result.errors.some((e) => e.path === path || e.path.startsWith(path)), `${mutation.label} #${n}: ${path}`).toBe(true);
         }
       }
+    }
+  });
+
+  it('rejects the command-like label found by the original positive generator', () => {
+    const [draft] = fc.sample(draftArb, { seed: 1376345791, numRuns: 1 });
+    if (!draft) throw new Error('no sample');
+    expect(validateRulePolicyV2(draft).ok).toBe(true);
+    draft.obligation.label = 'Rm a';
+    const result = validateRulePolicyV2(draft);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors).toContainEqual({ path: 'obligation.label', message: 'must not contain a command' });
     }
   });
 

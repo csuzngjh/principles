@@ -8,6 +8,7 @@ import { denyAllSourceMaterialAuthorization, findUnauthorizedSourceRef, type Sou
 import type { SqliteConnection } from '../sqlite-connection.js';
 import { SqliteReconciliationCursorStore } from '../reconciliation-cursor-store.js';
 import { parsePITaskMetadata } from '../../internalization/pitask-metadata.js';
+import { currentEvaluation, parseAdmissionDocument } from './admission-document.js';
 
 const DDL = `
   CREATE TABLE IF NOT EXISTS source_rule_association_facts (
@@ -203,6 +204,73 @@ export function withRecordedSourceRuleAssociation<T>(
   const db = input.connection.getDb();
   return withLockedSourceRuleLedger(input.connection, ledgerSnapshot =>
     db.transaction(() => use(recordSourceRuleAssociationInSnapshot(input, ledgerSnapshot, true))).deferred());
+}
+
+const COMMITTED_SOURCE_ASSOCIATION_SCOPE = 'committed-source-rule-association';
+const COMMITTED_SOURCE_ASSOCIATION_BATCH = 8;
+
+function isCandidateRecoveryRow(value: unknown): value is { candidate_id: string; admission_json?: unknown } {
+  return value !== null && typeof value === 'object'
+    && Object.hasOwn(value, 'candidate_id') && typeof Reflect.get(value, 'candidate_id') === 'string';
+}
+
+/**
+ * Repair the hand-off from a committed diagnosis to the source-fact write.
+ * A missing or later-created Scribe is not evidence that this hand-off ran.
+ * This sweep neither creates tasks nor consumes forward-observation authority.
+ */
+export function recoverCommittedSourceRuleAssociationFacts(
+  input: Required<Pick<SourceRuleAssociationInput, 'connection' | 'sourceMaterialAuthorization'>>,
+): number {
+  const { connection } = input;
+  const db = connection.getDb();
+  if (!db.prepare(`
+    SELECT 1 FROM principle_candidates
+    WHERE typeof(candidate_id) = 'text' AND candidate_id <> '' AND recommendation_kind = 'rule'
+      AND status IN ('pending', 'consumed') AND admission_json IS NOT NULL
+    LIMIT 1
+  `).get()) return 0;
+  return withLockedSourceRuleLedger(connection, ledgerSnapshot => db.transaction(() => {
+    const cursors = new SqliteReconciliationCursorStore(connection);
+    const cursor = cursors.get(COMMITTED_SOURCE_ASSOCIATION_SCOPE);
+    const hasFacts = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'source_rule_association_facts'").get() !== undefined;
+    // Prepare complete fixed statements. SQL cannot name an as-yet absent fact table.
+    const page = hasFacts
+      ? db.prepare(`
+        SELECT c.candidate_id, c.admission_json FROM principle_candidates c
+        WHERE typeof(c.candidate_id) = 'text' AND c.candidate_id <> '' AND c.recommendation_kind = 'rule'
+          AND c.status IN ('pending', 'consumed') AND c.admission_json IS NOT NULL AND c.candidate_id > ?
+          AND NOT EXISTS (SELECT 1 FROM source_rule_association_facts f WHERE f.candidate_id = c.candidate_id)
+        ORDER BY c.candidate_id LIMIT ?
+      `)
+      : db.prepare(`
+        SELECT c.candidate_id, c.admission_json FROM principle_candidates c
+        WHERE typeof(c.candidate_id) = 'text' AND c.candidate_id <> '' AND c.recommendation_kind = 'rule'
+          AND c.status IN ('pending', 'consumed') AND c.admission_json IS NOT NULL AND c.candidate_id > ?
+        ORDER BY c.candidate_id LIMIT ?
+      `);
+    const rows: unknown[] = page.all(cursor?.lastTaskId ?? '', COMMITTED_SOURCE_ASSOCIATION_BATCH);
+    // Continuation depends only on the stable key, not whether that row's
+    // payload is known; the normal parser below refuses unreadable material.
+    const last = rows.at(-1);
+    if (last === undefined) {
+      if (cursor !== null) cursors.clear(COMMITTED_SOURCE_ASSOCIATION_SCOPE);
+      return 0;
+    }
+    if (!isCandidateRecoveryRow(last)) throw new Error('committed_source_association_cursor_row_unreadable');
+    let recovered = 0;
+    for (const row of rows) {
+      if (!isCandidateRecoveryRow(row)) continue;
+      const admission = parseAdmissionDocument(row.admission_json);
+      if (!admission.ok || currentEvaluation(admission.document)?.decision !== 'admitted') continue;
+      const result = recordSourceRuleAssociationInSnapshot({ ...input, candidateId: row.candidate_id }, ledgerSnapshot);
+      if (result.status === 'recorded') recovered++;
+    }
+    // The immutable candidate key uses its existing primary index. Completing
+    // a pass revisits missing targets or evidence arriving behind the cursor.
+    cursors.set(COMMITTED_SOURCE_ASSOCIATION_SCOPE, { lastUpdatedAt: '', lastTaskId: last.candidate_id });
+    return recovered;
+  }).immediate());
 }
 
 type ParkedTask = { task_id: string; diagnostic_json: string; updated_at: string };

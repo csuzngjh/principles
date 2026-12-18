@@ -419,7 +419,7 @@ export function recordVerifiedToolOutcomes(args: {
           ? undefined
           : candidate;
         const boundedPreview = typeof input.outputPreview === 'string' && input.outputPreview.length > 0
-          ? input.outputPreview.slice(0, MAX_PREVIEW)
+          ? sanitizeValue(input.outputPreview, 0, { workspaceDir: args.workspaceDir, preview: 'output' })
           : null;
         if (existing !== undefined) {
           if (existing.outcome === 'unknown') {
@@ -631,7 +631,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
     });
     const createdAt = new Date().toISOString();
     const paramsJson = stable(sanitizedParams);
-    const resultPreview = preview({ eventId, result: sanitizeValue(outcome.result, 0, event.context.workspaceDir) });
+    const resultPreview = preview({ eventId, result: sanitizeValue(outcome.result, 0, { workspaceDir: event.context.workspaceDir, preview: 'output' }) });
     let duplicate = false;
     let identityConflict = false;
 
