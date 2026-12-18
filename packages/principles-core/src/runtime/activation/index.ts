@@ -146,6 +146,18 @@ export type {
   TrimToBudgetResult,
 } from './prompt-activation-reader-contract.js';
 
+export {
+  DEFAULT_TIERED_RELEVANCE_THRESHOLD,
+  selectPromptDirectivesByTier,
+} from './prompt-tiered-selection.js';
+export type {
+  TieredSelectionMode,
+  TieredWithheldReason,
+  TieredWithheldEntry,
+  SelectPromptDirectivesByTierInput,
+  SelectPromptDirectivesByTierResult,
+} from './prompt-tiered-selection.js';
+
 // SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001: model-context-aware budget policy.
 export {
   PROMPT_BUDGET_POLICY_VERSION,

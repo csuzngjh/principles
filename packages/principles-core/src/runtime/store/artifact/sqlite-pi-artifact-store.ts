@@ -179,6 +179,31 @@ export class SqlitePIArtifactStore implements PIArtifactStore {
     return mapPiArtifactRow(row);
   }
 
+  /**
+   * Batch lookup for N activations without N+1 SQLite round-trips.
+   * Chunks at 500 ids to stay well below SQLITE_MAX_VARIABLE_NUMBER (999)
+   * and validates every returned row through `isPiArtifactRow` (rc-1).
+   */
+  async getArtifactsByIds(artifactIds: readonly string[]): Promise<Map<string, PIArtifactRecord>> {
+    const result = new Map<string, PIArtifactRecord>();
+    const uniqueIds = [...new Set(artifactIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (uniqueIds.length === 0) return result;
+    const db = this.connection.getDb();
+    const CHUNK_SIZE = 500;
+    for (let offset = 0; offset < uniqueIds.length; offset += CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(offset, offset + CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(',');
+      const rows: unknown[] = db.prepare(`
+        SELECT artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at
+        FROM pi_artifacts WHERE artifact_id IN (${placeholders})
+      `).all(...chunk);
+      for (const record of mapValidatedPiArtifactRows(rows)) {
+        result.set(record.artifactId, record);
+      }
+    }
+    return result;
+  }
+
   async listBySourceTaskId(sourceTaskId: string): Promise<PIArtifactRecord[]> {
     const db = this.connection.getDb();
     const columns: unknown[] = db.prepare('PRAGMA table_info(pi_artifacts)').all();
