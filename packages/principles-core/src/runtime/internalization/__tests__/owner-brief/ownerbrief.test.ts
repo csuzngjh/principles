@@ -414,9 +414,20 @@ function defineSuite(principles: OB.OwnerBriefPrinciple[]): void {
     const failed = principles.filter((p) => !OB.validateTemplated(OB.buildTemplatedBrief(p, ctx, G)).ok).map((p) => p.id);
     expect(failed).toEqual([]);
   });
-  it('#38 模板兜底:无残留 Owner / T-nn / UUID', () => {
-    const left = principles.filter((p) => /\bOwner\b|T-\d+|[0-9a-f]{8}-[0-9a-f]{4}/.test(JSON.stringify(OB.buildTemplatedBrief(p, ctx, G)))).map((p) => p.id);
-    expect(left).toEqual([]);
+  it('#38 模板兜底:无残留 Owner / T-nn;指向原则的 UUID 全部换成简称,无法确认是原则的编号原样保留', () => {
+    const texts = principles.map((p) => JSON.stringify(OB.buildTemplatedBrief(p, ctx, G)));
+    expect(texts.filter((text) => /\bOwner\b|T-\d+/.test(text))).toEqual([]);
+    // 原断言是"没有任何 UUID 残留",它成立的前提是把每个认不出的编号都改写成"另一条候选原则"——
+    // 那是替材料编造事实(Owner 评审 P1)。现在只有恰好指向本数据集某条原则的 UUID 被替换成简称;
+    // 其余编号(会话、任务等,或不在本数据集里的原则)原样保留,界面以等宽样式显示。
+    const uuidOf = (text: string): string[] => text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) ?? [];
+    const ids = principles.map((p) => p.id.toLowerCase());
+    const names = (ref: string): boolean => ids.some((id) => id.startsWith(ref) || ref.startsWith(id));
+    const leftover = new Set(texts.flatMap((text) => uuidOf(text).map((ref) => ref.toLowerCase())));
+    expect([...leftover].filter(names)).toEqual([]);
+    const sourceRefs = new Set(principles.flatMap((p) => [...(p.risks ?? []), ...(p.gaps ?? []), ...(p.mismatches ?? [])])
+      .flatMap((text) => uuidOf(text).map((ref) => ref.toLowerCase())));
+    expect(leftover).toEqual(new Set([...sourceRefs].filter((ref) => !names(ref))));
   });
 
   // ── 提示词 ──
@@ -807,6 +818,28 @@ describe('B3 已知原则 ID 前缀识别(仅当 8 位十六进制串恰好等�
     expect(both).toContain('tech-shortid');
     expect(both).not.toContain('known-principle-prefix');
     expect(OB.findProhibited('参见 12345678-1111-4111-8111-000000000009', G, [], ids).map((h) => h.id)).not.toContain('known-principle-prefix');
+  });
+  const STRANGER = '5e0f1c2a-7777-4888-9999-00000000abcd'; // 会话/任务一类的编号,不是任何一条原则
+  const STRANGER_TEXT = `同一问题在会话 ${STRANGER} 中重复出现。`;
+  it('B3-11 完整 UUID 不指向任何已知原则时不算原则引用:不判重叠,不建立关系(传了已知 ID 才这样判断)', () => {
+    expect(OB.extractPrincipleRefs(STRANGER_TEXT, ids)).toEqual([]);
+    expect(OB.extractPrincipleRefs(`与 ${X} 重叠`, ids)).toEqual([X]);
+    // 不传已知 ID 时保持迁移前行为
+    expect(OB.extractPrincipleRefs(STRANGER_TEXT)).toEqual([STRANGER]);
+    expect(OB.classifyRisk(STRANGER_TEXT, { knownIds: ids })).toBe('ordinary');
+    expect(OB.classifyRisk(STRANGER_TEXT)).toBe('overlap');
+    expect(OB.computeRelations([mk(Y, [STRANGER_TEXT]), x]).relations.get(Y)).toMatchObject({ overlapsPending: [], conflicts: [] });
+  });
+  it('B3-12 模板不改写事实:这样的编号原样保留,不会变成"另一条候选原则";送给模型时也不是必留的重叠风险', () => {
+    const p = mk(Y, [STRANGER_TEXT]);
+    const others = PS.filter((q) => q.id !== Y);
+    const brief = OB.buildTemplatedBrief(p, { principles: [p, ...others] }, G);
+    expect(brief.costAndRisk.at(-1)).toMatchObject({ text: STRANGER_TEXT, kind: 'ordinary', sources: [{ handle: 'R1' }] });
+    expect(JSON.stringify(brief)).not.toContain('另一条候选原则');
+    const input = OB.buildBrieferInput(p, ctxOf([p, ...others]));
+    expect(input.risks.at(-1)).toMatchObject({ text: '同一问题在会话 〔内部编号〕 中重复出现。', mustKeep: null });
+    expect(input.facts.overlapsWithPending).toEqual([]);
+    expect(BRIEFER_SYSTEM_PROMPT).toContain('〔内部编号〕');
   });
 });
 

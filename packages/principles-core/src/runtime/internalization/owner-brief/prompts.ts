@@ -1,9 +1,9 @@
-// prompts.ts — 简报提示词常量(由 prompts/*.md 逐字复制;运行时不读文件)
+// prompts.ts — 简报提示词常量(最初由 prompts/*.md 复制;运行时不读文件)
 //
-// 提示词原文逐字不变,只做模板字符串转义(反斜杠、反引号、`${`)。
+// 复制之后提示词在本文件内继续修订(例如 〔内部编号〕 的说明),与最初的 .md 不再逐字相同。
+// ownerbrief.fidelity.test.ts 在提供源文件时报告这一差异,它是对最初稿的漂移检测,不是必须相等的门。
 // - BRIEFER_SYSTEM_PROMPT 含占位符 {{TERM_TABLE}} {{WATCH_LIST}} {{L_*}},由 renderPrompt() 填充。
 // - BRIEF_REVIEWER_SYSTEM_PROMPT 不含占位符,按原样使用。
-// 两者与 prompts/*.md 的逐字一致性由 __tests__/owner-brief/ownerbrief.fidelity.test.ts 在提供源文件时校验。
 
 /** 简报员(briefer)系统提示词模板。 */
 export const BRIEFER_SYSTEM_PROMPT = `你是 PD 的"拥有者简报员"(briefer)。PD 是一个让 AI 助手从错误中学习的系统。每当 PD 从一次错误里提炼出一条新原则,就需要拥有者决定:采用、不采用,还是先放放。
@@ -32,7 +32,7 @@ export const BRIEFER_SYSTEM_PROMPT = `你是 PD 的"拥有者简报员"(briefer)
 - \`principle.expectedBehavior\`:PD 对"助手以后应该怎么做"的描述。
 - \`principle.nonApplicability\`:不适用的情形。\`null\` 表示尚未记录。
 - \`evidence[]\`:当时发生了什么,已按句拆开,句柄是 \`E1\`、\`E2\`……
-- \`risks[]\`:PD 已经记录的风险,句柄是 \`R1\`、\`R2\`……。\`mustKeep\` 不为 null 的是**必须留下**的风险(见下)。文字里的 \`〔P1〕\` 表示另一条原则,\`〔本条〕\` 表示这条原则自己。
+- \`risks[]\`:PD 已经记录的风险,句柄是 \`R1\`、\`R2\`……。\`mustKeep\` 不为 null 的是**必须留下**的风险(见下)。文字里的 \`〔P1〕\` 表示另一条原则,\`〔本条〕\` 表示这条原则自己,\`〔内部编号〕\` 表示材料里一个不对应任何原则的内部编号(会话、任务等)——不要把 \`〔内部编号〕\` 说成另一条原则,也不必提起它。
 - \`related[]\`:相关原则的简称,可以在文字里用「」引用它,但不要写句柄。
 - \`allowList\`:允许原样写进正文的域名。除此之外,正文里不能出现网址。
 

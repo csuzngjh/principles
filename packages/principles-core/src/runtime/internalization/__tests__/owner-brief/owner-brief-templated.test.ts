@@ -44,9 +44,10 @@ describe('T5.1 a risk that names the principle itself reads "这条原则自身"
     expect(riskTexts(templated(p, [other()]))).toEqual(['与候选原则这条原则自身的适用范围有重叠,需要合并。']);
   });
 
-  it('a different known principle keeps its short label; an unknown id keeps the neutral wording (golden)', () => {
+  it('a different known principle gets its short label; an id that is not a known principle stays verbatim (golden)', () => {
     const p = principle({ risks: [`与既有候选原则 ${OTHER_ID} 重叠。`, `与既有候选原则 ${STRANGER_ID} 重叠。`] });
-    expect(riskTexts(templated(p, [other()]))).toEqual(['与既有候选原则「修剪玫瑰时先消毒剪刀」重叠。', '与既有候选原则另一条候选原则重叠。']);
+    // The template never turns an id it cannot resolve into a claim about "另一条候选原则".
+    expect(riskTexts(templated(p, [other()]))).toEqual(['与既有候选原则「修剪玫瑰时先消毒剪刀」重叠。', `与既有候选原则 ${STRANGER_ID} 重叠。`]);
   });
 
   it('the same sentence can name itself and another principle', () => {

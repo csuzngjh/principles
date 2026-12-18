@@ -140,7 +140,10 @@ describe('happy path: briefer passes validation, reviewer passes', () => {
     expect(record.validationStatus).toBe('validated');
     expect(record.sourcePrincipleId).toBeUndefined();
     expect(record.sourceRuleId).toBeUndefined();
-    expect(record.lineageArtifactIds).toEqual([content.subject.artifactId]);
+    // Unlinked on purpose: the approval subject is bound inside the content, so
+    // no lineage-closure reader (Console governance projection) claims the brief.
+    expect(record.lineageArtifactIds).toEqual([]);
+    expect(record.contentJson).toContain(content.subject.artifactId);
     expect(record.sourceTaskId).toBe(TASK_ID);
     expect(content.subject).toEqual({ approvalId: 'approval-prompt-1', artifactId: 'artifact-prompt-1', channel: 'prompt', principleId: 'principle-self' });
     expect(content.brief.origin).toBe('generated');
@@ -521,13 +524,16 @@ describe('validateOutput is the last gate before the artifact is written', () =>
   });
 });
 describe('artifact contract', () => {
-  it('writes exactly one row per task and binds it to the approval artifact only', async () => {
+  it('writes exactly one row per task, unlinked, with the approval subject bound in the content', async () => {
     const rows = promptRows();
     const { runner, artifactStore } = makeRunner({ rows, script: { briefer: [goodFor(rows)], reviewer: [reviewAnswer('pass')] } });
     await runner.run(TASK_ID);
     const records = await artifactStore.listBySourceTaskId(TASK_ID);
     expect(records).toHaveLength(1);
-    expect(records.every((r) => r.artifactKind === 'owner_brief' && r.lineageArtifactIds.length === 1 && r.sourcePrincipleId === undefined)).toBe(true);
+    expect(records.every((r) => r.artifactKind === 'owner_brief' && r.lineageArtifactIds.length === 0 && r.sourcePrincipleId === undefined)).toBe(true);
+    const [record] = records;
+    if (!record) throw new Error('no artifact written');
+    expect(JSON.parse(record.contentJson)).toMatchObject({ kind: 'owner_brief', subject: { artifactId: 'artifact-prompt-1', approvalId: 'approval-prompt-1' } });
   });
 
   it('a task of another kind is refused by the base lease check', async () => {

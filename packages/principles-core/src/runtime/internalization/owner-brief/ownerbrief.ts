@@ -1,9 +1,11 @@
-// ownerbrief.ts — ownerBrief 核心模块(v0.3 草案实现,由 ownerbrief.mjs 原样迁移为 TypeScript)
+// ownerbrief.ts — ownerBrief 核心模块(由 ownerbrief.mjs 迁移为 TypeScript)
 //
 // 说明:
-// - 纯函数,无 I/O、无模型调用。模型调用只发生在 briefer / reviewer 两个阶段,由调用方负责。
-// - 迁移只做两件事:JSDoc 类型提升为 interface/type;术语表与提示词改为 TS 常量(见 glossary.ts / prompts.ts)。逻辑与原模块一致。
-// - 本模块目前没有生产调用方(未接 orchestrator、未接模型、未接 UI)。
+// - 纯函数,无 I/O、无模型调用。模型调用只发生在 briefer / reviewer 两个阶段(见 owner-brief-runner.ts)。
+// - JSDoc 类型提升为 interface/type;术语表与提示词是 TS 常量(见 glossary.ts / prompts.ts)。
+// - 迁移之后在本文件内继续修订(输入句柄化、校验规则、模板兜底),与原模块不再逐字一致。
+// - 生产调用方:OwnerBriefRunner(生成与校验)、projection.ts(审批简报的指纹、复核与模板兜底,
+//   经 host-runtime 的审批读取进入 pd-console)。
 import { createHash } from 'node:crypto';
 
 export const SCHEMA_VERSION = 1;
@@ -454,6 +456,7 @@ function stripAllowed(text: Text, allowList: readonly string[]): string {
 }
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const sameId = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
 
 /** 已知原则 ID 的前 8 位(小写十六进制);不是 8 位十六进制的 ID 忽略。 */
 const knownPrefixes = (knownIds: readonly string[]): Set<string> =>
@@ -536,16 +539,20 @@ const SHORT_RE = /(?<![0-9a-f-])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{8}(?![
 
 /**
  * 抽取文字里对原则的引用(完整 UUID,以及同时含字母和数字的 8 位短 ID)。
- * 传入 knownIds(已知原则 ID 列表)时,另外识别"恰好等于某条已知原则 ID 前 8 位"的 8 位串,
- * 其余 8 位串(日期、电话、订单号等)仍不识别。不传时行为与原来完全一致。
+ * 传入 knownIds(已知原则 ID 列表)时,一个编号只有恰好指向其中一条原则才算原则引用:
+ *  - "恰好等于某条已知原则 ID 前 8 位"的 8 位串按前缀识别;
+ *  - 其余 8 位串(日期、电话、订单号等)不识别;
+ *  - 不指向任何已知原则的完整 UUID(会话、任务、候选等编号)也不识别。
+ * 材料里除原则以外还有许多 UUID。把这种编号当成原则,会让一条风险凭空变成"重叠",模板还会把它
+ * 改写成"另一条候选原则"——那是改写事实。不传 knownIds 时行为与原来完全一致。
  */
 export function extractPrincipleRefs(text: Text, knownIds?: readonly string[]): string[] {
   const t = String(text ?? '');
   const full = [...t.matchAll(UUID_RE)].map((m) => m[0].toLowerCase());
   const shortOnly = [...t.replace(UUID_RE, ' ').matchAll(SHORT_RE)].map((m) => m[0].toLowerCase());
-  const base = [...new Set([...full, ...shortOnly])];
-  if (knownIds === undefined) return base;
-  return [...new Set([...full, ...knownPrefixTokens(t, knownIds).filter(ref => knownIds.filter(id => id.toLowerCase().startsWith(ref)).length === 1)])];
+  if (knownIds === undefined) return [...new Set([...full, ...shortOnly])];
+  const resolvable = (ref: string): boolean => knownIds.filter((id) => sameId(id.toLowerCase(), ref)).length === 1;
+  return [...new Set([...full, ...knownPrefixTokens(t, knownIds)].filter(resolvable))];
 }
 
 export const MUST_KEEP: readonly MustKeepKind[] = Object.freeze(['owner_requirement_gap', 'mismatch_finding', 'derived_mechanism', 'overlap', 'conflict'] as const);
@@ -569,8 +576,6 @@ export function classifyRisk(text: Text, known: { kind?: RiskKind; knownIds?: re
   }
   return 'ordinary';
 }
-
-const sameId = (a: string, b: string): boolean => a.startsWith(b) || b.startsWith(a);
 
 /**
  * 对全部原则计算关系,并报告上游数据质量问题(风险文字引用了自己)。
@@ -1110,14 +1115,13 @@ export function buildTemplatedBrief(p: OwnerBriefPrinciple, ctx: TemplatedContex
     const kind = classifyRisk(t, { ...known, knownIds });
     t = t.replace(/^\s*derived_mechanism\s*:\s*/i, 'PD 自己设计的保障措施,不是您提出的要求:');
     const legacyRefs = extractPrincipleRefs(t);
+    // Only a reference that resolves to exactly one known principle is rewritten. An id that is
+    // not a principle stays verbatim: the template never invents "另一条候选原则" for it.
     for (const ref of extractPrincipleRefs(t, knownIds)) {
       // 风险文字点名的是这条原则自己(上游数据把自己当成"另一条候选原则"):如实说"这条原则自身",不要写成另一条
       const label = sameId(p.id.toLowerCase(), ref)
         ? '这条原则自身'
-        : (() => {
-          const other = ctx.principles.find((q) => sameId(q.id.toLowerCase(), ref));
-          return other ? `「${shortLabel(other.statement, G)}」` : '另一条候选原则';
-        })();
+        : `「${shortLabel(ctx.principles.find((q) => sameId(q.id.toLowerCase(), ref))?.statement, G)}」`;
       t = t.split(refRegExp(ref, !legacyRefs.includes(ref))).join(label);
     }
     costAndRisk.push({ text: rw(t, TEMPLATED_LIMITS.risk), severity: SEVERITY_FLOOR[kind] === 'medium' ? 'medium' : 'low', kind, sources: [{ kind, handle: `R${costAndRisk.length + 1}` }] });

@@ -330,7 +330,14 @@ export class OwnerBriefRunner extends BasePeerRunner<OwnerBriefContext, OwnerBri
           artifactId,
           artifactKind: 'owner_brief',
           sourceTaskId: taskId,
-          lineageArtifactIds: [output.subject.artifactId],
+          // Deliberately unlinked. The brief is a presentation cache of ONE
+          // approval subject, not a stage of the principle's formation: a lineage
+          // edge to the subject artifact makes every lineage-closure reader treat
+          // it as principle lineage (the Console governance projection then
+          // reports weak lineage confidence and malformed task metadata).
+          // Revocation locates the brief by content instead: `subject` and
+          // `evidenceSourceRefs` below drive source-revocation-sweep.
+          lineageArtifactIds: [],
           validationStatus: 'validated',
           contentJson: JSON.stringify(output),
           createdAt: now,
