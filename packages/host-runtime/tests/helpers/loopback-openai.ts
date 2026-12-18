@@ -2,6 +2,10 @@ import { createServer, type Server } from 'node:http';
 
 const MODEL = 'pd-test-model';
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 interface FakeOpenAi {
   readonly baseUrl: string;
   readonly requests: Array<Record<string, unknown>>;
@@ -18,7 +22,8 @@ export function startFakeOpenAi(responsePayloads: string[]): Promise<FakeOpenAi>
       req.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8');
         try {
-          requests.push(JSON.parse(raw) as Record<string, unknown>);
+          const parsed: unknown = JSON.parse(raw);
+          requests.push(isRecord(parsed) ? parsed : { raw });
         } catch {
           requests.push({ raw });
         }
