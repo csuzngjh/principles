@@ -75,9 +75,17 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function containsAsciiControl(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function boundedId(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 && value.length <= 200
-    && value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value) ? value : undefined;
+    && value === value.trim() && !containsAsciiControl(value) ? value : undefined;
 }
 
 /** This is just the claim on the native wire; a caller must still match the
@@ -94,17 +102,19 @@ function hash(domain: string, value: string): string {
   return createHash('sha256').update(VERSION).update('\0').update(domain).update('\0').update(value).digest('hex');
 }
 
+type RequestField = readonly [string, string];
+
 /** Canonicalizes a bounded MCP argument object independently of property
  * ordering. The tool's existing strict argument validation still owns
  * admission. The only nested field in the ordinary contract is hostSession. */
 function digestRequest(request: unknown): string | null {
   if (!record(request) || Object.keys(request).length > 6) return null;
-  const entries: Array<readonly [string, string | Array<readonly [string, string]>]> = [];
+  const entries: (readonly [string, string | RequestField[]])[] = [];
   for (const key of Object.keys(request).sort()) {
     const val = request[key];
     if (typeof val === 'string' && val.length <= 2000) entries.push([key, val]);
     else if (key === 'hostSession' && record(val) && Object.keys(val).length <= 4) {
-      const ids: Array<readonly [string, string]> = [];
+      const ids: RequestField[] = [];
       for (const name of Object.keys(val).sort()) {
         const id: unknown = val[name];
         if (!['threadId', 'sessionId', 'windowId', 'itemId'].includes(name) || typeof id !== 'string'

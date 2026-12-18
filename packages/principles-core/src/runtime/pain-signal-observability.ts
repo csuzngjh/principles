@@ -121,7 +121,10 @@ interface TrajectoryRecordOptions {
   runtimeTaskId?: string;
 }
 
-function writeTrajectorySession(db: Database.Database, sessionId: string, timestamp: string, preserveExisting = false): void {
+function writeTrajectorySession(
+  db: Database.Database,
+  { sessionId, timestamp, preserveExisting = false }: { sessionId: string; timestamp: string; preserveExisting?: boolean },
+): void {
   const keepOriginalSession = Number(preserveExisting);
   if (getSessionsColumns(db).includes('metadata_json')) {
     db.prepare(`
@@ -177,7 +180,7 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
     ensureTrajectorySchema(db);
 
     const sessionId = data.sessionId ?? 'cli';
-    writeTrajectorySession(db, sessionId, timestamp);
+    writeTrajectorySession(db, { sessionId, timestamp });
 
     // Try INSERT; on UNIQUE constraint violation for canonical_pain_id, do UPDATE instead.
     // SQLite UPSERT (ON CONFLICT) does not support partial unique indexes, so we
@@ -291,7 +294,9 @@ export function restoreOriginalMcpPainProjection(input: {
         // The normal writer also claims first-writer provenance for a forward
         // pilot. Do not preempt that broader writer from this repair path.
         if (input.sessionId !== null && forwardObservationScopeAuthorized(input.workspaceDir, 'codex')) return 'deferred';
-        writeTrajectorySession(db, input.sessionId ?? 'cli', input.createdAt, true);
+        writeTrajectorySession(db, {
+          sessionId: input.sessionId ?? 'cli', timestamp: input.createdAt, preserveExisting: true,
+        });
         insertTrajectoryPainEvent(db, {
           workspaceDir: input.workspaceDir, stateDir, timestamp: input.createdAt,
           canonicalPainId: input.painId, runtimeTaskId: input.taskId,
@@ -309,25 +314,6 @@ export function restoreOriginalMcpPainProjection(input: {
   } catch {
     return 'deferred';
   }
-}
-
-/**
- * Record observability for a Runtime v2 pain signal without reviving the legacy
- * `evolution_tasks` queue. Best-effort: failures are returned as warnings so
- * diagnosis can still proceed.
- */
-export function recordPainSignalObservability(
-  opts: RecordPainSignalObservabilityOptions,
-): PainSignalObservabilityResult {
-  return writePainSignalObservability(opts);
-}
-
-/** Native MCP uses the persisted Task time for its recoverable canonical row, never for append-only audit events. */
-export function recordAcceptedMcpPainObservability(
-  opts: RecordPainSignalObservabilityOptions,
-  taskCreatedAt: string,
-): PainSignalObservabilityResult {
-  return writePainSignalObservability(opts, taskCreatedAt);
 }
 
 function writePainSignalObservability(
@@ -400,4 +386,23 @@ function writePainSignalObservability(
   }
 
   return result;
+}
+
+/**
+ * Record observability for a Runtime v2 pain signal without reviving the legacy
+ * `evolution_tasks` queue. Best-effort: failures are returned as warnings so
+ * diagnosis can still proceed.
+ */
+export function recordPainSignalObservability(
+  opts: RecordPainSignalObservabilityOptions,
+): PainSignalObservabilityResult {
+  return writePainSignalObservability(opts);
+}
+
+/** Native MCP uses the persisted Task time for its recoverable canonical row, never for append-only audit events. */
+export function recordAcceptedMcpPainObservability(
+  opts: RecordPainSignalObservabilityOptions,
+  taskCreatedAt: string,
+): PainSignalObservabilityResult {
+  return writePainSignalObservability(opts, taskCreatedAt);
 }
