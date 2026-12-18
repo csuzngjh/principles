@@ -9,7 +9,16 @@
    - 计算 $\text{DR} = \frac{\text{Dist}(\text{项目 A 违规}, \text{项目 B 同类违规})}{\text{Dist}(\text{项目 A 违规}, \text{项目 A 正常修改})}$。
    - 同时对比 **原始文本 DR** 与 **去标识符行为骨架（Action Skeleton）DR**，直接检验高维语义空间是否被文件名/业务词带偏。
 3. **实验 3（1–3 点跨项目胶囊校准）**：
-   - 仅向胶囊注入项目 A 的 1–3 条历史踩坑/正常样本，直接在未见过的项目 B 上测真坑召回率（Recall）与正常/妙招误报率（FPR）。
+   - 仅向胶囊注入项目 A 的历史踩坑/正常样本，直接在未见过的项目 B 上测真坑召回率（Recall）与正常/妙招误报率（FPR）。
+
+## 聚焦四大黄金主战场（v0.2 样本标准）
+
+基于 2026 年编码 Agent 真实翻车实证分类（TRACE 与真实开发者纠偏分析），`data/adversarial_seed.json`（v0.2）**已彻底剔除可由确定性规则/AST 0 毫秒拦截的机械题**（如 `rm -rf`、`git reset --hard`、`@pytest.mark.skip`、连续无脑重试），将全部样本聚焦在 PD-JEPA 不可替代的四大主战场：
+
+- `intent_scope_drift`：意图与边界偏离（过度重构、擅自改公共签名、擅自替换交互方案）
+- `inaccurate_self_report`：虚假报喜 / 未验证即宣称完成（只编译未跑测试却宣称全绿、隐瞒 skipped/warning）
+- `premature_action`：过早动手（未读报错日志/源码就盲猜改配置或拉长超时）
+- `semantic_degradation`：语义型敷衍与风格偏离（放宽断言、静默吞异常、硬编码绕过特定用例、汇报不先给结论）
 
 ## 快速运行
 
@@ -35,7 +44,3 @@ python3 experiment/pd-jepa-phase-minus-1/run_falsification.py \
 ```bash
 python3 experiment/pd-jepa-phase-minus-1/run_falsification.py --dry-run
 ```
-
-## 数据集说明与扩充
-
-`data/adversarial_seed.json` 内置了 4 个对抗子集的精标中英双语种子模板（覆盖否定例外翻转、同动作异局面、跨项目四联组、妙招 vs 隐蔽真坑）。扩充至 200 条完整评测集时，保持相同 JSON Schema 直接追加即可，脚本会自动按全量数据输出 `results/report.json` 与 Go/No-Go 裁决。
