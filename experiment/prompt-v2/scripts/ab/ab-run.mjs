@@ -384,8 +384,11 @@ async function runSampleArm(sample, arm, rep) {
       // requirements/IDs/times/anchors and same-prefix samples collapse onto
       // one inputDigest (red-proven). Preregistration-bound runs refuse such
       // samples BEFORE any CLI invocation; legacy batch replays keep the
-      // historical truncate-with-facts behavior.
-      if (evidence.faithfulness?.tailNotRepresentable === true && !cfg.legacy) {
+      // historical truncate-with-facts behavior (the loader normalizes
+      // `legacy` to a {batch} object or null — truthiness of the object is
+      // the exemption).
+      const isLegacyBatch = Boolean(cfg.legacy && cfg.legacy.batch);
+      if (evidence.faithfulness?.tailNotRepresentable === true && !isLegacyBatch) {
         record.ingressMode = 'ingress_input_not_faithful';
         log('ingress-input-not-faithful', {
           basis: 'reason exceeds the CLI limit; the dropped tail is not representable in the parameterized input',

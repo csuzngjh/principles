@@ -981,6 +981,27 @@ describe('ab-run — ingress contract + global arm order + run-manifest (subproc
     expect(manifest.preregistrationSha256).toBeNull(); // never a forged digest
   });
 
+  it('CORE-10 §4.3.1: a legacy batch replay keeps truncate-with-facts (faithfulness refusal exempt)', () => {
+    const fx = buildFixture('legacy-truncate');
+    const configFile = fx.writeConfig((raw) => {
+      delete raw.preregistration;
+      raw.legacy = { batch: 'dreamer-v21-round2' };
+    });
+    const res = runRepoScript(ENTRY_AB_RUN, ['--config', configFile, '--run-id', 't3b-legacy-truncate', '--samples', 'S02', '--shard-id', '0']);
+    expect(res.status, `stderr=${res.stderr.slice(0, 400)}`).toBe(0);
+    // Historical replay contract: the truncated reason reaches the CLI with
+    // the truncation facts recorded (the OLD behavior, preserved for legacy).
+    const call = readStubLog(fx).find((l) => l.cmd === 'pain record' && (l.args[l.args.indexOf('--reason') + 1] ?? '').includes('T3B-long-reason'));
+    expect(call).toBeTruthy();
+    expect(call.args[call.args.indexOf('--reason') + 1].length).toBe(500);
+    for (const arm of ['wtbase', 'wtcand']) {
+      const rec = recordFor(fx, 't3b-legacy-truncate', 'S02', arm);
+      expect(rec.ingress.faithfulness.reasonTruncated).toBe(true);
+      expect(rec.ingress.faithfulness.tailNotRepresentable).toBe(true);
+      expect(rec.status).not.toBe('ingress_input_not_faithful');
+    }
+  });
+
   it('the two committed historical configs fail preflight itemized (no uncaught exception)', () => {
     const r1cfg = path.join(HISTORICAL_CONFIGS, 'prompt-v2-round1.json');
     const r1 = runRepoScript(ENTRY_AB_PREFLIGHT, ['--config', r1cfg]);
