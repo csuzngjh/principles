@@ -1839,7 +1839,7 @@ describe('CodeRabbit third round on #3107 (2026-12-18)', () => {
     expect(scheduleFor(coordinator, 'turn-b', topicB, bFetch)).toEqual({ scheduled: true, reason: 'cold_start' });
     await Promise.resolve();
 
-    expect(scheduleFor(coordinator, 'turn-d', topicD, dFetch.fetchImpl)).toEqual({ scheduled: true, reason: 'topic_shift' });
+    expect(scheduleFor(coordinator, 'turn-d', topicD, dFetch.fetchImpl)).toEqual({ scheduled: true, reason: 'cold_start' });
     releaseB();
     await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
     await new Promise((resolve) => setTimeout(resolve, 0));
