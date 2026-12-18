@@ -571,7 +571,14 @@ export async function scoreCandidatesInBatches(
 export interface SessionSelectionDiagnostic {
   readonly sessionKey: string;
   readonly refreshReason: string;
-  readonly outcomeStatus: BatchScoringOutcome['status'] | 'discarded_corpus_drift';
+  /**
+   * `'discarded_*'` marks a wave whose result was thrown away: `corpus_drift` when a newer
+   * refresh replaced it, `shutdown` when `abortAll()` cancelled it and nothing took its place.
+   */
+  readonly outcomeStatus:
+    | BatchScoringOutcome['status']
+    | 'discarded_corpus_drift'
+    | 'discarded_shutdown';
   readonly outcomeReason: string;
   readonly batchesTotal: number;
   readonly batchesSucceeded: number;
@@ -794,14 +801,14 @@ export class SessionPrincipleSelectionCoordinator {
           this.inflight.delete(key);
         }
         if (controller.signal.aborted) {
+          // Distinguish a clean-shutdown abort from a replacement by a newer refresh: a
+          // shutdown cancels the wave without any corpus or topic drift behind it.
+          const byShutdown = this.shutdownAborts.has(controller);
           this.emitDiagnostic({
             sessionKey: key,
             refreshReason: decision.reason,
-            outcomeStatus: 'discarded_corpus_drift',
-            // Distinguish a clean-shutdown abort from a replacement by a newer refresh.
-            outcomeReason: this.shutdownAborts.has(controller)
-              ? 'aborted_by_shutdown'
-              : 'aborted_by_newer_refresh',
+            outcomeStatus: byShutdown ? 'discarded_shutdown' : 'discarded_corpus_drift',
+            outcomeReason: byShutdown ? 'aborted_by_shutdown' : 'aborted_by_newer_refresh',
             batchesTotal: outcome.batchesTotal,
             batchesSucceeded: outcome.batchesSucceeded,
             batchesFailed: outcome.batchesFailed,

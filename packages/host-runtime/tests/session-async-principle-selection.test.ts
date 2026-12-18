@@ -881,7 +881,9 @@ describe('CodeRabbit review findings on #3107 — regressions for the fixes land
     });
     expect(lookup.hit).toBe(true);
     expect(calls()).toBe(2);
-    expect(diagnostics.some((d) => d.outcomeReason === 'aborted_by_newer_refresh')).toBe(true);
+    // A wave replaced by a newer refresh is corpus drift; a shutdown abort is not (next test).
+    expect(diagnostics.some((d) => d.outcomeStatus === 'discarded_corpus_drift'
+      && d.outcomeReason === 'aborted_by_newer_refresh')).toBe(true);
   });
 
   it('labels a clean-shutdown abort as aborted_by_shutdown, not as a newer refresh', async () => {
@@ -898,7 +900,10 @@ describe('CodeRabbit review findings on #3107 — regressions for the fixes land
     coordinator.abortAll();
     release();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(diagnostics).toEqual([expect.objectContaining({ outcomeReason: 'aborted_by_shutdown' })]);
+    // Nothing drifted and nothing replaced the wave: the status must say so too.
+    expect(diagnostics).toEqual([expect.objectContaining({
+      outcomeStatus: 'discarded_shutdown', outcomeReason: 'aborted_by_shutdown',
+    })]);
   });
 
   it("hands the wave's structured failure codes to the diagnostic subscriber", async () => {
@@ -929,5 +934,25 @@ describe('CodeRabbit review findings on #3107 — regressions for the fixes land
       batchesFailed: 1,
       failureCodes: ['TRANSPORT_HTTP_ERROR'],
     });
+  });
+
+  it('an all-refused wave counts the refused batch and names the refusal', async () => {
+    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    // `state` is JSON inside JSON: each backslash is escaped twice, so an instruction that is
+    // within maxInputChars (6,000) still overflows maxPayloadChars (20,000) once serialized.
+    const outcome = await scoreCandidatesInBatches({
+      candidates: REVIEW_PRINCIPLES.slice(0, 1),
+      currentInstruction: '\\'.repeat(6000),
+      model: TEST_MODEL,
+      fetchImpl,
+    });
+
+    expect(calls()).toBe(0);
+    expect(outcome.status).toBe('degraded');
+    expect(outcome.reason).toBe('payload_refused_all_batches');
+    // The refused batch IS a batch: same accounting as a wave with sendable batches.
+    expect(outcome.batchesTotal).toBe(1);
+    expect(outcome.batchesFailed).toBe(1);
+    expect(outcome.failureCodes).toEqual(['INPUT_REFUSED']);
   });
 });
