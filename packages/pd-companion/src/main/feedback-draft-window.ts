@@ -1,4 +1,4 @@
-import { app, BrowserWindow, safeStorage, dialog } from 'electron';
+import { app, BrowserWindow, safeStorage, dialog, type IpcMainInvokeEvent } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { localFeedbackDraftStore, type LocalDraftScopeReader } from '../lib/local-feedback-draft.js';
 
@@ -81,15 +81,17 @@ export function createFeedbackDraftWindow(readScope: LocalDraftScopeReader) {
     contents.on('will-redirect', event => event.preventDefault());
     contents.session.setPermissionRequestHandler((_request, _permission, callback) => callback(false));
     contents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*', 'ftp://*/*'] }, (_details, callback) => callback({ cancel: true }));
-    const authorized = (event: Electron.IpcMainInvokeEvent) =>
+    const authorized = (event: IpcMainInvokeEvent) =>
       !window.isDestroyed() && current === window && event.sender === contents
       && event.senderFrame === contents.mainFrame && event.senderFrame?.url === target;
     contents.ipc.handle('pd-feedback-draft-read', (event, ...unexpected: unknown[]) =>
       authorized(event) && unexpected.length === 0 ? store.read() : { state: 'unavailable' });
-    contents.ipc.handle('pd-feedback-draft-save', (event, text: unknown, revision: unknown, ...unexpected: unknown[]) =>
-      authorized(event) && window.isFocused() && unexpected.length === 0 && typeof text === 'string'
+    contents.ipc.handle('pd-feedback-draft-save', (event, ...args: unknown[]) => {
+      const [text, revision] = args;
+      return authorized(event) && window.isFocused() && args.length === 2 && typeof text === 'string'
         && (revision === null || (typeof revision === 'string' && revision.length === 36))
-        ? store.saveExplicitText(text, revision) : { state: 'unavailable' });
+        ? store.saveExplicitText(text, revision) : { state: 'unavailable' };
+    });
     window.on('closed', () => { if (current === window) { current = undefined; bindingStillCurrent = undefined; } });
     try { await window.loadURL(target); if (!window.isDestroyed() && !hideIfBindingChanged()) window.show(); }
     catch { if (!window.isDestroyed()) window.destroy(); }
