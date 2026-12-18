@@ -1,5 +1,8 @@
 import type { ActivationReplacementCommit, ActivationReplacementOutcome, ActivationStateReadModel, ActivationStatusRecord, PromptReplacementCommit, PromptReplacementOutcome } from './activation-types.js';
 import type { ShadowActivationOwnerDecisionCommit } from './activation-types.js';
+import { isPiArtifactRow, mapPiArtifactRow } from '../store/artifact/sqlite-pi-artifact-store.js';
+import { hasMachineSourceIdentityReceipt, hasRecordedMachineSourceRuleReceipt, type MachineSourceRuleDecisionAuthority } from './ledger-identity.js';
+import { computeArtifactDigest } from './promotion-evidence-snapshot.js';
 import { insertShadowOwnerBindingRow } from './owner-activation-decision-row.js';
 import type { SqliteConnection } from '../store/sqlite-connection.js';
 import { createHash } from 'node:crypto';
@@ -67,7 +70,13 @@ function mapRowToRecord(row: unknown): ActivationStatusRecord | null {
 }
 
 export class SqliteActivationStateStore implements ActivationStateReadModel {
-  constructor(private readonly connection: SqliteConnection) {}
+  constructor(private readonly connection: SqliteConnection,
+    private readonly machineSourceDecisionAuthority?:MachineSourceRuleDecisionAuthority) {}
+
+  private isMachineSource(artifactId:string,raw:unknown):boolean {
+    return (isRecord(raw)&&typeof raw.content_json==='string'&&hasMachineSourceIdentityReceipt(raw.content_json))
+      ||hasRecordedMachineSourceRuleReceipt(this.connection,artifactId);
+  }
 
   async getActivationStatus(idempotencyKey: string): Promise<ActivationStatusRecord | null> {
     const db = this.connection.getDb();
@@ -95,6 +104,9 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     }
     db.exec('BEGIN IMMEDIATE');
     try {
+      if(this.isMachineSource(record.artifactId,db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId))) {
+        throw new Error('machine_source_rule_requires_verified_shadow_decision');
+      }
       db.prepare(`
         INSERT OR REPLACE INTO activations
           (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
@@ -132,12 +144,21 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
       throw new Error('recordShadowActivationWithOwnerDecision requires a code_tool_hook shadow activation record');
     }
     const db = this.connection.getDb();
-    const artifactExists = db.prepare('SELECT 1 FROM pi_artifacts WHERE artifact_id = ?').get(record.artifactId);
-    if (!artifactExists) {
-      throw new Error(`activations.artifact_id references non-existent pi_artifact: ${record.artifactId}`);
-    }
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    const preview:unknown=db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId);
+    const machine=this.isMachineSource(record.artifactId,preview);
+    const commit=db.transaction(()=>{
+      const current:unknown=db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId);
+      if(!current)throw new Error(`activations.artifact_id references non-existent pi_artifact: ${record.artifactId}`);
+      if(machine||this.isMachineSource(record.artifactId,current)){
+        if(!machine||!isPiArtifactRow(current)||computeArtifactDigest(mapPiArtifactRow(current))!==input.artifactDigest) {
+          throw new Error('machine_source_rule_evidence_not_current');
+        }
+        const approved=db.prepare(`
+          SELECT 1 FROM approvals WHERE approval_id=? AND artifact_id=? AND status='approved' AND channel='code_tool_hook'
+          AND artifact_digest=? AND decided_by=?
+        `).get(input.sourceApprovalId??null,record.artifactId,input.artifactDigest,input.ownerId);
+        if(!approved)throw new Error('machine_source_rule_approved_owner_binding_missing');
+      }
       db.prepare(`
         INSERT OR REPLACE INTO activations
           (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
@@ -153,12 +174,15 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
         VALUES (?, 'eligible', NULL, 1, ?)
       `).run(record.activationId, record.activatedAt);
       insertShadowOwnerBindingRow(db, record, input);
-      db.exec('COMMIT');
       return { decisionId: input.decisionId };
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch { /* best effort */ }
-      throw error;
+    });
+    if(machine){
+      const proof=isPiArtifactRow(preview)&&this.machineSourceDecisionAuthority
+        ?this.machineSourceDecisionAuthority.withVerifiedArtifact(mapPiArtifactRow(preview),()=>commit.immediate()):null;
+      if(proof===null)throw new Error('machine_source_rule_evidence_not_current');
+      return proof;
     }
+    return commit.immediate();
   }
 
   async listPromptActivations(includeDeactivated = false): Promise<ActivationStatusRecord[]> {
@@ -290,6 +314,9 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
       }
       const newArtifact = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(newRecord.artifactId);
       if (!isRecord(newArtifact)) throw new Error(`${cfg.errorPrefix}: new artifact is unavailable`);
+      if(this.isMachineSource(newRecord.artifactId,newArtifact)) {
+        throw new Error('machine_source_rule_requires_verified_shadow_decision');
+      }
       // Known source identities must agree even when lineage points at the old
       // artifact. Missing legacy identities are not invented or migrated.
       if (typeof oldArtifact.source_principle_id === 'string' && typeof newArtifact.source_principle_id === 'string'

@@ -14,6 +14,7 @@
  * dedupes by `${artifactId}::${channel}`; reopen idempotency is owned by
  * orchestrator.reopenTaskForRevision.
  */
+import type { LedgerIdentityLookupDeps } from '@principles/core/runtime';
 import {
   ActivationDispatcher,
   PromptWriter,
@@ -23,7 +24,7 @@ import {
   SqliteActivationStateStore,
   SqliteApprovalQueueStore,
   SqlitePIArtifactStore,
-  PrincipleTreeLedgerAdapter,
+  sourceRuleOwnerReview,
   createRepairTask,
   repairSeedErrorMessage,
   type PIArtifactSnapshot,
@@ -65,7 +66,11 @@ function normalizeDecision(decision: ActivationDecision): RolloutAutoDispatchOut
 export async function dispatchRolloutActivation(
   workspaceDir: string,
   input: RolloutAutoDispatchInput,
-  options: { logger?: ConsumerGovernanceLogger; toolSemantics?: ToolSemanticRegistry } = {},
+  options: {
+    logger?: ConsumerGovernanceLogger;
+    toolSemantics?: ToolSemanticRegistry;
+    readVerifiedSourceRuleIdentity?: LedgerIdentityLookupDeps['readVerifiedSourceRuleIdentity'];
+  } = {},
 ): Promise<RolloutAutoDispatchOutcome> {
   const connection = new SqliteConnection({ workspaceDir, bootstrapIfMissing: false });
   try {
@@ -89,32 +94,11 @@ export async function dispatchRolloutActivation(
       },
     };
     const activationStateStore = new SqliteActivationStateStore(connection);
-    const approvalQueueStore = new SqliteApprovalQueueStore(connection);
-
-    // I3 upgrade (Owner review of PR #1856, P1): the production dispatch path
-    // verifies ledger membership BEFORE the approval record and the activation
-    // commit. The ledger SSOT lives in <workspace>/.state (same dir the intake
-    // used to mint the principle UUID); candidate lineage reuses the artifact
-    // read model plus raw diagnostic_json reads.
-    const ledgerIdentity = {
-      getCandidateKind: (candidateId: string): unknown => {
-      const row: unknown = connection.getDb().prepare('SELECT recommendation_kind FROM principle_candidates WHERE candidate_id = ?').get(candidateId);
-      return row !== null && typeof row === 'object' && Object.hasOwn(row, 'recommendation_kind') ? Reflect.get(row, 'recommendation_kind') : undefined;
-    },
-    ledger: new PrincipleTreeLedgerAdapter({ stateDir: `${workspaceDir}/.state` }),
-      getArtifactById: artifactReadModel.getArtifactById,
-      getTaskDiagnosticJson: (taskId: string): string | null => {
-        try {
-          const row = connection
-            .getDb()
-            .prepare('SELECT diagnostic_json FROM tasks WHERE task_id = ?')
-            .get(taskId) as { diagnostic_json?: string | null } | undefined;
-          return row?.diagnostic_json ?? null;
-        } catch {
-          return null;
-        }
-      },
-    };
+    const ledgerIdentity = sourceRuleOwnerReview.workspaceIdentity({
+      workspaceDir, connection, getArtifactById: artifactReadModel.getArtifactById,
+      readVerifiedSourceRuleIdentity: options.readVerifiedSourceRuleIdentity,
+    });
+    const approvalQueueStore = new SqliteApprovalQueueStore(connection, ledgerIdentity);
 
     const dispatcher = new ActivationDispatcher(
       artifactReadModel,

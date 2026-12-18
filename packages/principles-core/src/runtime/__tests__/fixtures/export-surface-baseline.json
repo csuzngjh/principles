@@ -377,7 +377,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1972,
+      "count": 1974,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -2305,6 +2305,8 @@
         "sharedDirectiveBaseChars",
         "shouldCreateTask",
         "shouldShortCircuitEmptyEvidence",
+        "sourceRuleOwnerReview",
+        "sourceRuleWorkerRuntime",
         "status",
         "storeEmitter",
         "stripFabricatedCorePrincipleIds",

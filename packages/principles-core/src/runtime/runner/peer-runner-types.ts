@@ -148,8 +148,8 @@ export type PeerRunnerResultStatus = 'succeeded' | 'failed' | 'retried';
  * Generic result type for all peer runners.
  * Replaces the per-runner result interfaces (DreamerRunnerResult, etc.).
  */
-export interface PeerRunnerResult<TOutput> {
-  readonly status: PeerRunnerResultStatus;
+export interface PeerRunnerResult<TOutput, TWait extends 'waiting' = never> {
+  readonly status: PeerRunnerResultStatus | TWait;
   readonly taskId: string;
   readonly runId?: string;
   readonly artifactId?: string;

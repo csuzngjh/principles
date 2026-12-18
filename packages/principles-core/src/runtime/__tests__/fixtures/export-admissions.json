@@ -4,6 +4,36 @@
   "admissions": [
     {
       "entry": "./runtime",
+      "symbol": "sourceRuleWorkerRuntime",
+      "kind": "value",
+      "addedIn": "PRI-1352",
+      "expiresAt": "2027-06-18",
+      "consumers": [
+        "packages/host-runtime/src/internalization-consumer-cycle.ts",
+        "packages/host-runtime/src/workspace-source-rule-evidence.ts",
+        "packages/host-runtime/src/source-revocation-sweep.ts"
+      ],
+      "whyNotInternal": "Host Runtime owns the scheduled cycles, native observation and cleanup entry points. The facade applies the same Core rule identity, accounting, settlement and privacy contracts rather than asking its callers to perform separate database mutations.",
+      "alternativeConsidered": "Publishing individual readers, cursor and draft mutation functions was rejected: state transitions and the durable source proof belong behind a coordinated worker service. A new package subpath was rejected as a broader compatibility promise."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "sourceRuleOwnerReview",
+      "kind": "value",
+      "addedIn": "PRI-1352",
+      "expiresAt": "2027-06-18",
+      "consumers": [
+        "packages/pd-console/src/server/models/ApprovalsConsoleModel.ts",
+        "packages/pd-console/src/server/models/RuleCandidateBindingConsoleModel.ts",
+        "packages/pd-cli/src/commands/runtime-activation.ts",
+        "packages/host-runtime/src/internalization-consumer-governance.ts",
+        "packages/host-runtime/src/workspace-source-rule-evidence.ts"
+      ],
+      "whyNotInternal": "The existing authenticated Console and CLI review flows, alongside Host Runtime settlement, need one workspace-scoped verifier and the same distinction between a recorded Owner decision and an automatic relation; the facade keeps the evidence and decision persistence details private.",
+      "alternativeConsidered": "Keeping eligibility and machine-source receipt checks separately in the Console, CLI and Host Runtime would permit them to drift. Separate persistence and predicate exports were rejected in favor of this grouped review boundary."
+    },
+    {
+      "entry": "./runtime",
       "symbol": "VALID_PI_AI_OUTPUT_PATH_STRATEGIES",
       "kind": "value",
       "addedIn": "PRI-1337",

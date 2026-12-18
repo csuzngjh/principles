@@ -1,3 +1,4 @@
+import { readVerifiedSourcePrivateScribeDesign } from '../store/candidate/sqlite-source-rule-private-draft.js';
 /**
  * RulePolicy Artificer generation contract, P-5 prompt rendering, and deterministic
  * draft assessment (SPEC-PD-RULE-POLICY-001 Requirement 15.1-15.3). Pure: no I/O.
@@ -452,5 +453,47 @@ export function policyArtifactContent(input: {
     meta: { ruleId, versionSequence: input.versionSequence, ruleLineageId: input.ruleLineageId },
     inputContract: input.inputContract ?? null,
     generationReport: input.generationReport,
+  };
+}
+
+/**
+ * Assemble the *native* Artificer prompt from a verified Scribe design and
+ * genuine source replay, with no Owner ExamplePack prerequisite. Nothing
+ * in this preparatory step invokes a model or publishes a policy. The source
+ * case is generation context, never the independent grade.
+ */
+export async function preparePrivateSourceArtificerRequest(input:
+  Parameters<typeof readVerifiedSourcePrivateScribeDesign>[0] & {
+    readonly policyEvidence: Pick<PolicyGenerationEvidenceProvider, 'prepareSource'>;
+    readonly strictness: WorkspaceStrictness;
+  }): Promise<
+    | { readonly status: 'waiting'; readonly reason: 'private_scribe_unavailable' | 'source_case_unavailable' | 'private_scribe_changed' }
+    | { readonly status: 'prepared'; readonly designDigest: string; readonly systemPrompt: string; readonly message: string;
+        readonly usesIndependentGrade: false }
+  > {
+  const initial = readVerifiedSourcePrivateScribeDesign(input);
+  if (!initial) return { status: 'waiting', reason: 'private_scribe_unavailable' };
+  // The ordinary provider matches by tool-call ID. A machine must not guess
+  // the first ID when this single relation contains several possible sources.
+  if (initial.evidenceRefs.filter(ref => /^tool_call:\d+$/.test(ref)).length !== 1) {
+    return { status: 'waiting', reason: 'source_case_unavailable' };
+  }
+  let sourceEvidence: PolicyGenerationSourceEvidence;
+  try { sourceEvidence = await input.policyEvidence.prepareSource({ evidenceRefs: initial.evidenceRefs }); }
+  catch { return { status: 'waiting', reason: 'source_case_unavailable' }; }
+  const current = readVerifiedSourcePrivateScribeDesign(input);
+  if (!current || current.designDigest !== initial.designDigest || current.fact.sourceDigest !== initial.fact.sourceDigest) {
+    return { status: 'waiting', reason: 'private_scribe_changed' };
+  }
+  return {
+    status: 'prepared', designDigest: current.designDigest, systemPrompt: renderArtificerPolicyPrompt(),
+    message: buildPolicyGenerationInputPayload({
+      principle: current.output.principleDraft,
+      intentContract: current.output.intentContract,
+      sourcePainSummary: 'A source-linked behavior has been verified in the original diagnosis.',
+      sourceCase: sourceEvidence.sourceCase,
+      strictness: input.strictness,
+    }),
+    usesIndependentGrade: false,
   };
 }

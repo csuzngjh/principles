@@ -59,8 +59,10 @@ import {
   type RolloutReviewerRunnerResult,
   type PolicyRefinerRunnerResult,
   type SourceMaterialAuthorizationPort,
+  type sourceRuleWorkerRuntime,
 } from '@principles/core/runtime';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
+import { loadFeatureFlagFromConfig } from './pd-config.js';
 import { createRulePolicyGenerationEvidenceProvider } from './rule-policy-generation-evidence.js';
 import { createPolicyRefinerEvidenceProvider } from './rule-policy-refiner-evidence.js';
 import { createWorkspaceFactRequestRecorder } from './fact-request-recorder.js';
@@ -123,7 +125,7 @@ export interface SelectedRolloutGovernanceDeps {
 export type ExecuteSelectedInternalizationTaskInput =
   | ({ readonly taskKind: 'dreamer' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
   | ({ readonly taskKind: 'philosopher' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
-  | ({ readonly taskKind: 'scribe' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
+  | ({ readonly taskKind: 'scribe'; readonly qualifiesSourceRuleDraft?: (fact:SourceRuleAssociationFact)=>boolean } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
   | ({
       readonly taskKind: 'artificer';
       /** 仅 preflight 通过的入口传入 (consumer evidence ready)；run-once 无此能力则缺省。 */
@@ -144,6 +146,8 @@ export type ExecuteSelectedInternalizationTaskInput =
       readonly governanceDeps: SelectedRolloutGovernanceDeps;
     } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions })
   | ({ readonly taskKind: 'policy_refiner' } & SelectedInternalizationTaskBaseDeps & { readonly runnerOptions: SelectedInternalizationTaskRunnerOptions });
+
+type SourceRuleAssociationFact = Parameters<Parameters<typeof sourceRuleWorkerRuntime.advance>[0]['qualify']>[0];
 
 export type SelectedInternalizationTaskRunResult =
   | DreamerRunnerResult
@@ -225,6 +229,10 @@ export async function executeSelectedInternalizationTask(
           // (resolveForCandidate / isAvailable / listForCandidate)。
           ledgerIdentity,
           sourceMaterialAuthorization,
+          ...(input.qualifiesSourceRuleDraft===undefined?{}:{
+            qualifiesSourceRuleDraft:input.qualifiesSourceRuleDraft,
+            isSourceRuleDraftCapabilityEnabled:()=>loadFeatureFlagFromConfig(workspaceDir,'code_rule_capability').enabled,
+          }),
         },
         runnerOptions,
       ).run(taskId);
