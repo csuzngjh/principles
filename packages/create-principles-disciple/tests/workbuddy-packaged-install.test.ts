@@ -43,6 +43,27 @@ let packError: string | undefined;
 let tarEntries: Set<string> = new Set();
 const tempDirs: string[] = [];
 
+const INPLACE_PACK_TRACKED_FILES = [
+  'package.json',
+  'console/package.json',
+  'core/package.json',
+  'install-layout/package.json',
+  'pd-cli/package.json',
+] as const;
+
+function snapshotInplacePackTrackedFiles(): Map<string, Buffer> {
+  return new Map(INPLACE_PACK_TRACKED_FILES.map((relative) => [
+    relative,
+    fs.readFileSync(path.join(INSTALLER_DIR, relative)),
+  ]));
+}
+
+function restoreInplacePackTrackedFiles(snapshot: Map<string, Buffer>): void {
+  for (const [relative, content] of snapshot) {
+    fs.writeFileSync(path.join(INSTALLER_DIR, relative), content);
+  }
+}
+
 function npmPack(): { tarball?: string; error?: string } {
   const nodeDir = path.dirname(process.execPath);
   const prefixDir = path.dirname(nodeDir);
@@ -54,11 +75,22 @@ function npmPack(): { tarball?: string; error?: string } {
   if (!npmCli) return { error: 'npm-cli.js not found next to the running Node binary' };
   const dest = fs.mkdtempSync(path.join(TMPDIR, 'pd-wb-pack-'));
   tempDirs.push(dest);
+  const trackedSnapshot = snapshotInplacePackTrackedFiles();
   try {
     const stdout = execFileSync(process.execPath, [npmCli, 'pack', '--pack-destination', dest], {
       cwd: INSTALLER_DIR,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        // npm pack runs prepack in-place because the payload directories must
+        // be visible to the tar writer. That transient refresh is inherent to
+        // npm pack, but it must not LEAVE tracked source manifests rewritten
+        // after the test. The assertions here are about payload shape, not
+        // registry version sync; the finally block below restores the few
+        // tracked package manifests even when the pack fails.
+        PD_BUNDLE_PRESERVE_SOURCE_VERSIONS: '1',
+      },
       timeout: 300_000,
     });
     const name = stdout.split('\n').map((l) => l.trim()).filter((l) => l.endsWith('.tgz')).at(-1);
@@ -67,6 +99,8 @@ function npmPack(): { tarball?: string; error?: string } {
   } catch (error) {
     const err = error as { stderr?: string; message?: string };
     return { error: `${err.message ?? String(error)} :: stderr tail: ${(err.stderr ?? '').slice(-400)}` };
+  } finally {
+    restoreInplacePackTrackedFiles(trackedSnapshot);
   }
 }
 

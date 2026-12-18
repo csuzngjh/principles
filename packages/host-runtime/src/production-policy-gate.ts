@@ -8,7 +8,7 @@
  *   1. loads the session's `modeState` and assembles the facts ONCE for all candidates;
  *   2. judges each candidate with core's `evaluatePolicy` and converts the verdict with the
  *      real message renderer (`createPolicyMessageRenderer`, never the minimal default);
- *   3. writes one Decision_Ledger row per verdict that is not `not_triggered` and bumps the
+ *   3. writes one Decision_Ledger row per applicable verdict and bumps the
  *      session counter of every applicable judgement. A failed write never changes a verdict
  *      (Requirement 13.6): it becomes a warning and an observation;
  *   4. reports observations, degradations and the live reminder text.
@@ -280,7 +280,7 @@ function ledgerRecordOf(
   ctx: LedgerContext,
 ): LedgerRecordInput | null {
   const { active, evaluation } = outcome;
-  if (evaluation.conclusion === 'not_triggered') return null;
+  const neutral = evaluation.conclusion === 'not_triggered';
   // turn_end pushback is not a tool-call decision and is outside this production gate.
   if (evaluation.conclusion === 'pushback') return null;
   const unknown = evaluation.conclusion === 'unknown';
@@ -296,11 +296,11 @@ function ledgerRecordOf(
     toolCallId: ctx.toolCallId ?? '',
     // The store keeps `unknown` conclusions with exprResult `unknown`; the real value stays in the trace notes.
     exprResult: unknown ? 'unknown' : evaluation.exprResult,
-    conclusion: evaluation.conclusion,
+    conclusion: evaluation.conclusion === 'not_triggered' ? 'observe' : evaluation.conclusion,
     missing: { acts: [...evaluation.missing.acts], customChecks: [...evaluation.missing.customChecks] },
     trace: {
       ...evaluation.trace,
-      notes: [...evaluation.trace.notes, `policy_reason:${evaluation.reason}`, ...(unknown ? [`policy_expr_result:${evaluation.exprResult}`] : [])],
+      notes: [...(neutral ? ['policy_conclusion:not_triggered'] : []), ...evaluation.trace.notes, `policy_reason:${evaluation.reason}`, ...(unknown ? [`policy_expr_result:${evaluation.exprResult}`] : [])],
     },
     facts: factsSnapshot(active, ctx.facts),
     // Delivery is a later host fact. The gate has only produced reminder text at this point,
@@ -310,15 +310,16 @@ function ledgerRecordOf(
 }
 
 /** Writes ledger rows and counters. Returns one bounded message per failure; never throws. */
-function writeLedger(outcomes: readonly PolicyRuleOutcome[], ctx: LedgerContext): string[] {
+function writeLedger(outcomes: readonly PolicyRuleOutcome[], ctx: LedgerContext, duplicates: Set<PolicyRuleOutcome>): { reason: string; subject: PolicyRuleOutcome }[] {
   const recordable = outcomes.filter((outcome) => isApplicable(outcome.evaluation));
   if (recordable.length === 0) return [];
   const { hostKind } = ctx;
-  if (hostKind === undefined) return ['policy_ledger_skipped: the gate was created without a host kind, so decisions cannot be attributed'];
+  const failed = (reason: string) => recordable.map(subject => ({ reason, subject }));
+  if (hostKind === undefined) return failed('policy_ledger_skipped: the gate was created without a host kind, so decisions cannot be attributed');
   if (ctx.toolCallId === undefined || ctx.toolCallId.trim().length === 0) {
-    return ['policy_ledger_skipped: the host did not provide a physical toolCallId, so decisions cannot be made idempotent or delivery-confirmed'];
+    return failed('policy_ledger_skipped: the host did not provide a physical toolCallId, so decisions cannot be made idempotent or delivery-confirmed');
   }
-  const failures: string[] = [];
+  const failures: { reason: string; subject: PolicyRuleOutcome }[] = [];
   let connection: SqliteConnection | null = null;
   try {
     connection = new SqliteConnection({ workspaceDir: ctx.workspaceDir, readonly: false, bootstrapIfMissing: false });
@@ -327,19 +328,19 @@ function writeLedger(outcomes: readonly PolicyRuleOutcome[], ctx: LedgerContext)
       const { active } = outcome;
       try {
         const record = ledgerRecordOf(outcome, hostKind, ctx);
-        if (record !== null) ledger.recordDecision(record, ctx.now);
-        ledger.bumpApplicable({ ruleId: active.ruleId, mode: active.mode, hostSessionId: ctx.sessionId }, ctx.now);
+        if (record !== null && !ledger.recordApplicable(record, ctx.now).inserted) duplicates.add(outcome);
       } catch (error: unknown) {
-        failures.push(`rule ${active.ruleId} (${active.mode}): ${errorText(error)}`);
+        if (error instanceof Error && error.message.includes('physical_call_identity_conflict')) duplicates.add(outcome);
+        failures.push({ subject: outcome, reason: `rule ${active.ruleId} (${active.mode}): ${errorText(error)}` });
       }
     }
   } catch (error: unknown) {
-    failures.push(`ledger unavailable: ${errorText(error)}`);
+    failures.push(...failed(`ledger unavailable: ${errorText(error)}`));
   } finally {
     try {
       connection?.close();
     } catch (error: unknown) {
-      failures.push(`ledger connection close failed: ${errorText(error)}`);
+      failures.push(...failed(`ledger connection close failed: ${errorText(error)}`));
     }
   }
   return failures;
@@ -371,6 +372,7 @@ function currentFacts(args: PolicyEvaluationArgs, targetPaths: readonly string[]
     ...(commandClasses !== undefined ? { commandClasses } : {}),
     bashRisk: args.bashRisk,
     isSensitivePath: args.hostInput.workspace.isRiskPath,
+    commandParams: args.hostInput.action.paramsSummary,
   };
 }
 
@@ -402,6 +404,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
       governanceWorkspaceDir: args.workspaceDir,
       // The raw absolute shim: how it is written into a command is core's recovery-command renderer's job.
       pdBin: resolvePdBinary().trusted[0] ?? null,
+      beforeToolCallId: args.toolCallId,
       ruleIds: args.candidates.map((candidate) => candidate.ruleId),
       // Only a live rule may name the suggested file: a shadow or challenger label must never reach the live message.
       ...(firstLive !== undefined ? { labelHint: firstLive.policy.obligation.label } : {}),
@@ -465,9 +468,6 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
     }
 
     const live = outcomes.filter((outcome) => outcome.active.mode === 'live');
-    const collectedAdvisory = collectAdvisory(live);
-    const advisory = collectedAdvisory?.text;
-    const advisoryRuleIds = collectedAdvisory?.ruleIds ?? [];
     const observations = observationsOf(outcomes);
 
     const degraded = degradationOf(live, modeState);
@@ -495,6 +495,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
       observations.push({ kind: 'policy_degraded', ruleId: active.ruleId, activationId: active.activationId, mode: active.mode, reason: reason.slice(0, MAX_REASON), nextAction });
     }
 
+    const duplicates = new Set<PolicyRuleOutcome>();
     const ledgerFailures = writeLedger(outcomes, {
       workspaceDir: args.workspaceDir,
       projectRoot: args.projectRoot,
@@ -503,14 +504,14 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
       hostKind,
       facts,
       now: options?.now?.() ?? new Date(),
-    });
-    for (const failure of ledgerFailures) {
-      const nextAction = 'the verdict was applied without a ledger row; check that state.db of the governance workspace is writable';
+    }, duplicates);
+    const collectedAdvisory = collectAdvisory(live.filter(outcome => !duplicates.has(outcome)));
+    const advisory = collectedAdvisory?.text;
+    const advisoryRuleIds = collectedAdvisory?.ruleIds ?? [];
+    for (const { reason: failure, subject } of ledgerFailures) {
+      const nextAction = 'check the host call identity and the governance ledger before relying on this verdict as evidence';
       warnings.push({ reason: `policy_ledger_write_failed: ${failure}`, nextAction });
-      const [subject] = outcomes;
-      if (subject !== undefined) {
-        observations.push({ kind: 'policy_ledger_write_failed', ruleId: subject.active.ruleId, activationId: subject.active.activationId, mode: subject.active.mode, reason: failure.slice(0, MAX_REASON), nextAction });
-      }
+      observations.push({ kind: 'policy_ledger_write_failed', ruleId: subject.active.ruleId, activationId: subject.active.activationId, mode: subject.active.mode, reason: failure.slice(0, MAX_REASON), nextAction });
     }
     return { outcomes, observations: observations.slice(0, MAX_OBSERVATIONS), warnings, advisory, advisoryRuleIds };
   };

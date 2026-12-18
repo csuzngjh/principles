@@ -52,6 +52,7 @@ export interface ModeStateQuery {
   pdBin: string | null;
   /** Rules relevant to this session; reminders are grouped for these only. */
   ruleIds: readonly string[];
+  beforeToolCallId?: string;
   /** Obligation label used to name the suggested declaration file. */
   labelHint?: string;
   /** Path key platform; defaults to `process.platform`. */
@@ -209,7 +210,7 @@ export function loadModeStateFact(q: ModeStateQuery): ModeStateFact {
     if (q.hostKind === undefined) return unavailable('host_kind_unavailable: the gate did not identify the host, so mode state cannot be attributed');
     const platform = q.platform ?? process.platform;
     const records = new SqliteModeDeclarationStore(q.governanceDb, { platform }).listForSession(q.hostKind, q.projectRoot, session.sessionId);
-    const allReminders = new SqliteDecisionLedgerStore(q.governanceDb).listRemindersForSession(q.hostKind, q.projectRoot, session.sessionId);
+    const allReminders = new SqliteDecisionLedgerStore(q.governanceDb).listRemindersForSession({ hostKind: q.hostKind, projectWorkspacePath: q.projectRoot, hostSessionId: session.sessionId, beforeToolCallId: q.beforeToolCallId });
 
     const acts: ModeStateFact['acts'] = {};
     let latestSituationClass: ModeStateFact['latestSituationClass'] = null;

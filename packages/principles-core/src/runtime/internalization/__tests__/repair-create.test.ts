@@ -165,7 +165,8 @@ describe('createRepairTask — RepairSuccessorIdentity', () => {
     const r1 = await createRepairTask(sm, request(source, 1));
     expect(r1.outcome).toBe('created');
     if (r1.outcome !== 'created') return;
-    await sm.updateTask(r1.task.taskId, { status: 'succeeded' });
+    // SPEC-002: completion end state is fixture SQL — direct pending → succeeded is impossible in production.
+    sm.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded' WHERE task_id = ?").run(r1.task.taskId);
     const r2 = await createRepairTask(sm, request(source, 2));
 
     expect(r2.outcome).toBe('created');

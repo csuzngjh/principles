@@ -153,6 +153,56 @@ describe('createHostIntentDocReader', () => {
     expect(fs.existsSync).not.toHaveBeenCalled();
   });
 
+  it('an off entry config cannot reuse a reference cached by an enabled entry', () => {
+    writeIntent(workspaceDir, 'zh-CN', AUTHORED_DOC);
+    const enabled = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(true) });
+    const loaded = enabled.readIntentDoc();
+    expect(loaded).toEqual({
+      ok: true, found: true, flagEnabled: true,
+      doc: {
+        raw: AUTHORED_DOC,
+        contentHash: computeIntentContentHash(AUTHORED_DOC),
+        path: path.join(workspaceDir, '.principles', 'INTENT.zh-CN.md'),
+      },
+    });
+
+    const disabled = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(false) });
+    vi.mocked(fs.statSync).mockClear();
+    vi.mocked(fs.openSync).mockClear();
+    vi.mocked(fs.existsSync).mockClear();
+    expect(disabled.readIntentDoc()).toEqual({
+      ok: false, found: false, flagEnabled: false, reason: 'flag_disabled',
+      nextAction: 'Enable the intent_engineering feature flag in .pd/config.yaml to read the INTENT document.',
+    });
+    expect(fs.statSync).not.toHaveBeenCalled();
+    expect(fs.openSync).not.toHaveBeenCalled();
+    expect(fs.existsSync).not.toHaveBeenCalled();
+    expect(enabled.readIntentDoc().doc).toBe(loaded.doc);
+  });
+
+  it('revalidates a cached reference after an equal-size replacement with the original modification time', () => {
+    writeIntent(workspaceDir, 'en', AUTHORED_DOC_EN);
+    const file = path.join(workspaceDir, '.principles', 'INTENT.en.md');
+    const stamp = 1_700_000_000;
+    fs.utimesSync(file, stamp, stamp);
+    const reader = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(true), lang: 'en' });
+    const first = reader.readIntentDoc();
+    expect(first.doc?.raw).toBe(AUTHORED_DOC_EN);
+
+    const replaced = AUTHORED_DOC_EN.replace('user trust', 'team trust');
+    expect(replaced).not.toBe(AUTHORED_DOC_EN);
+    const temp = file + '.replacement';
+    fs.writeFileSync(temp, replaced, 'utf8');
+    fs.utimesSync(temp, stamp, stamp);
+    expect(fs.statSync(temp)).toMatchObject({ size: fs.statSync(file).size, mtimeMs: fs.statSync(file).mtimeMs });
+    fs.renameSync(temp, file);
+
+    expect(reader.readIntentDoc()).toEqual({
+      ok: true, found: true, flagEnabled: true,
+      doc: { raw: replaced, contentHash: computeIntentContentHash(replaced), path: file },
+    });
+  });
+
   it('undefined effectiveConfig behaves as flag-off (zero filesystem access)', () => {
     writeIntent(workspaceDir, 'zh-CN', AUTHORED_DOC);
     const reader = createHostIntentDocReader({ workspaceDir, effectiveConfig: undefined });

@@ -146,6 +146,54 @@ describe('safeReadIntentDoc (PRI-467)', () => {
     expect(result.doc).toBeUndefined();
   });
 
+  it('does not return or read cached intent once the workspace setting is disabled or malformed', () => {
+    writeConfig(workspaceDir, true);
+    const file = writeIntentMd(workspaceDir, VALID_INTENT);
+    const first = safeReadIntentDoc(workspaceDir, 'zh-CN');
+    expect(first).toMatchObject({
+      ok: true, found: true, flagEnabled: true,
+      doc: { raw: VALID_INTENT, path: file, contentHash: expect.stringMatching(/^sha256:[a-f0-9]{64}$/), readAt: expect.any(String) },
+      warnings: first.doc?.warnings,
+    });
+    const read = vi.spyOn(fs, 'readSync');
+    try {
+      writeConfig(workspaceDir, false);
+      read.mockClear();
+      for (const malformed of [false, true]) {
+        if (malformed) fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), 'features: [');
+        expect(safeReadIntentDoc(workspaceDir, 'zh-CN')).toEqual({
+          ok: false, found: false, flagEnabled: false, reason: 'flag_disabled',
+          nextAction: 'Enable the intent_engineering feature flag in .pd/config.yaml to read INTENT.zh-CN.md.',
+          warnings: [],
+        });
+        expect(read).not.toHaveBeenCalled();
+      }
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('reads an atomic replacement even when its size and modification time are unchanged', () => {
+    writeConfig(workspaceDir, true);
+    const file = writeIntentMd(workspaceDir, VALID_INTENT);
+    const replaced = VALID_INTENT.replace('Reduce repeated', 'Handle repeated');
+    const stamp = 1_700_000_000;
+    fs.utimesSync(file, stamp, stamp);
+    const first = safeReadIntentDoc(workspaceDir, 'zh-CN');
+    expect(first.doc?.raw).toBe(VALID_INTENT);
+
+    const temp = file + '.replacement';
+    fs.writeFileSync(temp, replaced, 'utf8');
+    fs.utimesSync(temp, stamp, stamp);
+    expect(fs.statSync(temp)).toMatchObject({ size: fs.statSync(file).size, mtimeMs: fs.statSync(file).mtimeMs });
+    fs.renameSync(temp, file);
+
+    const second = safeReadIntentDoc(workspaceDir, 'zh-CN');
+    expect(second.doc?.raw).toBe(replaced);
+    expect(second.doc?.contentHash).not.toBe(first.doc?.contentHash);
+    expect(second.doc).not.toBe(first.doc);
+  });
+
   // SPEC §12 — flag on + missing file → not_found with nextAction
   it('returns not_found when INTENT.md does not exist (flag on), with shell-safe separated workspace guidance', () => {
     const dollarWorkspace = path.join(workspaceDir, 'Client $100');

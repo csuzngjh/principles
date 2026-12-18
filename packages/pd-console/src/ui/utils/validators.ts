@@ -81,6 +81,7 @@ export type {
   RedactedAgentSummaryData,
   ConfigSource,
   ConfigSummaryData,
+  ConfigSummaryWorkspaceIdentity,
   ConfigCatalogData,
   AgentBindingUpdateData,
   FeatureFlagUpdateData,
@@ -112,6 +113,7 @@ export type {
   FailedHumanReviewProjection,
   FailedIdentityPreflightProjection,
   FailedTaskDiagnostics,
+  FailedOutputFailureProjection,
   FailedTaskDetailData,
   RecoveryResultData,
 } from './validators/governance-queue.js';

@@ -8,6 +8,7 @@
  * Produces template-generated ambiguityNotes for data quality issues.
  * Validates output with TypeBox Value.Check() before returning.
  */
+import { resolvePersistedBehaviorTarget } from '../../behavior-target-provenance.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { Value } from '@sinclair/typebox/value';
 import type { TaskStore } from '../task/task-store.js';
@@ -52,6 +53,9 @@ import {
   type HostTimelineEvent,
   type HostTimelineEventKind,
 } from '../../internalization/formation-context.js';
+
+// A serialized prompt-context label, not a StoreEventEmitter telemetry event.
+const SEALED_MCP_TARGET_EXCERPT_CONTEXT_TYPE = 'sealed_mcp_target_excerpt' as const;
 
 const PAIN_PROVENANCE_VALUES = ['host_context_bound', 'owner_reported_no_host_trace', 'automatic_hook'] as const;
 
@@ -171,7 +175,9 @@ export class SqliteContextAssembler implements ContextAssembler {
 
     const ambiguityNotes: string[] = [];
 
-    const dt = SqliteContextAssembler.reconstructDiagnosticianRecord(task, ambiguityNotes);
+    const original = SqliteContextAssembler.reconstructDiagnosticianRecord(task, ambiguityNotes);
+    const target = resolvePersistedBehaviorTarget(task, this.taskStore.workspaceDir);
+    const mcp = target.status !== 'not_mcp';
 
     const runs = await this.runStore.listRunsByTask(taskId);
     const runIds = runs.map((r) => r.runId);
@@ -181,13 +187,20 @@ export class SqliteContextAssembler implements ContextAssembler {
       ? runs.reduce((earliest, r) => r.startedAt < earliest ? r.startedAt : earliest, firstRunStartedAt)
       : task.createdAt;
 
-    const historyResult = await this.historyQuery.query(taskId, undefined, {
+    // A prior diagnosis run or whole-session trace must not replace an exact behavior turn.
+    const historyResult = mcp ? { entries: [], truncated: false } : await this.historyQuery.query(taskId, undefined, {
       timeWindowStart: earliestStart,
     });
 
     const contextId = randomUUID();
     let conversationEntries = historyResult.entries;
 
+    const unresolvedMcpTarget = mcp && (target.status !== 'verified'
+      || !this.sourceMaterialAuthorization.isHostSourceMaterialAuthorized(target.hostKind).authorized);
+    const dt = unresolvedMcpTarget ? {
+      ...original, targetTurnId: undefined, decisionBoundaryAt: undefined, evidence: [],
+      correctionEvidence: isOwnerManualCorrectionEvidence(original.correctionEvidence) ? original.correctionEvidence : undefined,
+    } : original;
     const diagnosisTarget: DiagnosisTarget = {
       reasonSummary: dt.reasonSummary || undefined,
       source: dt.source || undefined,
@@ -197,6 +210,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       sessionIdHint: dt.sessionIdHint || undefined,
       provenance: normalizedProvenance(dt) || undefined,
       hostKind: dt.hostKind,
+      ...(target.status === 'verified' ? { requiresTargetAuthorization: true as const } : {}),
       provenanceReason: dt.provenanceReason || undefined,
       evidence: dt.evidence,
       correctionEvidence: dt.correctionEvidence,
@@ -232,7 +246,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       }
     }
 
-    const convAmbiguityNotes = SqliteContextAssembler.buildAmbiguityNotes(
+    const convAmbiguityNotes = mcp ? [] : SqliteContextAssembler.buildAmbiguityNotes(
       taskId,
       historyResult.entries,
       historyResult.truncated,
@@ -246,7 +260,7 @@ export class SqliteContextAssembler implements ContextAssembler {
     // PRI-1283 R2: rows of a host whose consent is no longer granted are
     // excluded at the query boundary — revoked conversation material must not
     // enter the window at all, not be filtered after reading.
-    const promotedWindow = typeof dt.sourcePainId === 'string' && dt.sourcePainId.length > 0 && dt.workspaceDir !== '<unknown>'
+    const promotedWindow = !mcp && typeof dt.sourcePainId === 'string' && dt.sourcePainId.length > 0 && dt.workspaceDir !== '<unknown>'
       ? readPromotedEvidenceWindow({
         workspaceDir: dt.workspaceDir,
         painId: dt.sourcePainId,
@@ -302,7 +316,42 @@ export class SqliteContextAssembler implements ContextAssembler {
     const historyHasUsableText = conversationEntries.some((entry) => typeof entry.text === 'string' && entry.text.trim().length > 0);
     let usedTrajectoryFallback = false;
     let conversationUserTurnIndices: readonly (number | undefined)[] | undefined;
-    if (!usedPromotedWindow && !historyHasUsableText && dt.sessionIdHint && dt.workspaceDir !== '<unknown>' && this.trajectoryTurnReader) {
+    let sealedSourceRefs: readonly string[] = [];
+    // A trusted MCP session is not authority to substitute other turns for
+    // a missing action, even when an independent statement admits diagnosis.
+    if (unresolvedMcpTarget) ambiguityNotes.push('MCP action identity unavailable; session-wide substitution skipped');
+    if (target.status === 'verified' && !unresolvedMcpTarget) {
+      const { authorized } = this.sourceMaterialAuthorization.isHostSourceMaterialAuthorized(target.hostKind);
+      const excerpts = new Map(target.sealedExcerpts.map((entry) => [
+        entry.sourceRef, authorized ? sanitizeString(entry.note, dt.workspaceDir, DEFAULT_PROMPT_BUILDER_LIMITS.maxEntryTextChars) : '',
+      ]));
+      // The two prompt faces must project the same admitted snapshot. Keep
+      // independent evidence as-is; sanitize the target once, then apply its
+      // existing per-face size bounds. A later lookup is never a substitute.
+      diagnosisTarget.evidence = diagnosisTarget.evidence?.flatMap((entry) => {
+        const text = excerpts.get(entry.sourceRef);
+        return text === undefined ? [entry] : text.length === 0
+          ? [] : [{ ...entry, note: text.slice(0, MAX_EVIDENCE_NOTE_CHARS) }];
+      });
+      const projected = target.sealedExcerpts.filter((entry) => excerpts.get(entry.sourceRef))
+        .slice(-DEFAULT_PROMPT_BUILDER_LIMITS.maxConversationEntries);
+      conversationEntries = projected.map((entry) => {
+        const kind = target.hostKind === 'workbuddy' ? undefined : entry.sourceRef.split('|')[3];
+        const role = kind === 'user' || kind === 'user_turn' ? 'user'
+          : kind === 'assistant' || kind === 'assistant_turn' ? 'assistant' : 'system';
+        return {
+          // Capture/registration time is not original action time and cannot
+          // anchor a boundary; an unknown speaker isn't named as user.
+          ts: entry.capturedAt ?? task.createdAt, role, eventType: SEALED_MCP_TARGET_EXCERPT_CONTEXT_TYPE,
+          text: excerpts.get(entry.sourceRef),
+        };
+      });
+      sealedSourceRefs = projected.map((entry) => entry.sourceRef);
+      if (conversationEntries.length === 0) {
+        ambiguityNotes.push(`MCP target turn ${target.targetTurnId} has no readable text in the authorized sealed snapshot; session-wide substitution skipped`);
+      }
+    }
+    if (!mcp && !usedPromotedWindow && !historyHasUsableText && dt.sessionIdHint && dt.workspaceDir !== '<unknown>' && this.trajectoryTurnReader) {
       // PRI-1274 (B1 / P1-3): a NAMED target turn narrows the read to that
       // exact (session, turn) — never the whole session (the other turns
       // must not substitute the target), and never a guessed "latest" turn.
@@ -338,7 +387,7 @@ export class SqliteContextAssembler implements ContextAssembler {
         reason: 'CLI-submitted pain has no authenticated host session provenance; conversation trace cannot be bound to an OpenClaw session',
         nextAction: 'Report pain from within an OpenClaw session to enable context-bound trace, or rely on owner reason alone for diagnosis',
       };
-    } else if (dt.sourcePainId) {
+    } else if (!mcp && dt.sourcePainId) {
       // Build fullTrace from source pain trajectory (PRI-171 / PRI-189).
       // Source trace comes from the original execution that caused the pain signal,
       // NOT from the diagnostician task's own runs.
@@ -590,7 +639,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       contextHash,
       taskId,
       workspaceDir: dt.workspaceDir,
-      sourceRefs: [taskId, ...runIds, ...evidenceSourceRefs],
+      sourceRefs: [taskId, ...runIds, ...(sealedSourceRefs.length === 0 ? evidenceSourceRefs : new Set([...evidenceSourceRefs, ...sealedSourceRefs]))],
       diagnosisTarget,
       conversationWindow: conversationEntries,
       ambiguityNotes: ambiguityNotes.length > 0 ? ambiguityNotes : undefined,

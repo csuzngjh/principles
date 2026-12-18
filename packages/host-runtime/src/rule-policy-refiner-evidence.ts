@@ -60,7 +60,7 @@ function readHostCapabilities(contract: unknown): { readonly exemptPrefixes: rea
 }
 
 
-function readOwnerRejectionReasons(connection: SqliteConnection, ruleLineageId: string): readonly string[] {
+export function readOwnerRejectionReasons(connection: SqliteConnection, ruleLineageId: string): readonly string[] {
   const rows: unknown = connection.getDb().prepare(`
     SELECT d.reason_code, d.note, d.decided_at
     FROM activation_decisions d
@@ -169,7 +169,7 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         const appeals = readPolicyAppealsInWindow(connection, active.ruleId, since);
         const metrics: PolicyMetrics = computePolicyMetrics({
           decisions,
-          applicableCount: ledger.countApplicableJudgements(active.ruleId, active.mode, since),
+          applicableCount: ledger.countApplicableJudgements(active.ruleId, active.mode, { since, until: now }),
           labels: metricLabels,
           appeals,
           now,

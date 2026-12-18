@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -76,7 +76,18 @@ describe('PRI-1283 core — model-boundary source authorization', () => {
     expect(() => assertPayloadSourceAuthorization(payloadFixture({ evidenceSourceRefs: ['governance_observation:wb|s|t'] }), deny('codex'), 'task-1')).not.toThrow();
   });
 
-  it('allows unbound governed host task whose conversationWindow only has empty-text diagnostician run stubs', async () => {
+  it('allows an unbound authorization payload with empty-text run stubs, not readable history', () => {
+    const base = payloadFixture({ hostKind: 'codex' });
+    const stub = { ts: '2026-12-06T11:12:45.996Z', role: 'system' as const };
+    expect(() => assertPayloadSourceAuthorization({
+      ...base, conversationWindow: [stub, { ...stub, text: '' }],
+    }, denyAllSourceMaterialAuthorization, 'task-1')).not.toThrow();
+    expect(() => assertPayloadSourceAuthorization({
+      ...base, conversationWindow: [{ ...stub, text: 'synthetic host text' }],
+    }, denyAllSourceMaterialAuthorization, 'task-1')).toThrowError(/source_authorization_revoked/);
+  });
+
+  it('does not query or borrow run history for unbound governed tasks', async () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-unbound-stub-'));
     const sm = new RuntimeStateManager({ workspaceDir: ws });
     try {
@@ -111,14 +122,16 @@ describe('PRI-1283 core — model-boundary source authorization', () => {
           startedAt: '2026-12-06T11:12:45.996Z',
           executionStatus: 'running',
         });
+        const history = new SqliteHistoryQuery(sm.connection);
+        const query = vi.spyOn(history, 'query');
         const assembled = await new SqliteContextAssembler(
           sm.taskStore,
-          new SqliteHistoryQuery(sm.connection),
+          history,
           sm.runStore,
           { sourceMaterialAuthorization: denyAllSourceMaterialAuthorization },
         ).assemble(taskId);
-        // SqliteHistoryQuery maps empty run payloads to undefined-text stubs
-        expect(assembled.conversationWindow.length).toBeGreaterThan(0);
+        expect(query).not.toHaveBeenCalled();
+        expect(assembled.conversationWindow).toEqual([]);
         expect(() => assertPayloadSourceAuthorization(assembled, denyAllSourceMaterialAuthorization, `diag_rootcause-${taskId}`)).not.toThrow();
       }
     } finally {

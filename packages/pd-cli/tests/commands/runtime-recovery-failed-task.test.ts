@@ -559,12 +559,11 @@ describe('P1-02 (r2) — a second recovery never destroys an unprojected prior f
       // The consumer runs the task again and it fails again (real store).
       const handle = await createRuntimeStateHandle({ workspaceDir: ws, readonly: false });
       try {
-        await handle.stateManager.updateTask(TASK_ID, {
-          status: 'failed',
-          attemptCount: 6,
-          maxAttempts: 6,
-          lastError: 'max_attempts_exceeded',
-        });
+        // SPEC-002: the re-fail arrangement is fixture SQL — direct pending → failed
+        // is impossible in production (a run must lease first).
+        handle.stateManager.connection.getDb()
+          .prepare("UPDATE tasks SET status = 'failed', attempt_count = 6, max_attempts = 6, last_error = 'max_attempts_exceeded' WHERE task_id = ?")
+          .run(TASK_ID);
       } finally {
         await handle.close();
       }
@@ -593,7 +592,10 @@ describe('P1-02 (r2) — a second recovery never destroys an unprojected prior f
       await seedTask(ws, failedArtificer({ taskId: TASK_ID, attemptCount: 1, maxAttempts: 3 }));
       const r1 = await recoverSingleFailedTask(handle.stateManager, TASK_ID, { resetBudget: true, operator: 'owner/core-1' });
       expect(r1.status).toBe('recovered');
-      await handle.stateManager.updateTask(TASK_ID, { status: 'failed', attemptCount: 6, maxAttempts: 6, lastError: 'max_attempts_exceeded' });
+      // SPEC-002: the re-fail arrangement is fixture SQL — direct pending → failed is impossible in production.
+      handle.stateManager.connection.getDb()
+        .prepare("UPDATE tasks SET status = 'failed', attempt_count = 6, max_attempts = 6, last_error = 'max_attempts_exceeded' WHERE task_id = ?")
+        .run(TASK_ID);
       const r2 = await recoverSingleFailedTask(handle.stateManager, TASK_ID, { resetBudget: true, operator: 'owner/core-2' });
       expect(r2.status).toBe('recovered');
       const task = await handle.stateManager.getTask(TASK_ID);

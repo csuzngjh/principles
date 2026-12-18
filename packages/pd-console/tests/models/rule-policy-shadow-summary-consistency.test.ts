@@ -42,12 +42,12 @@ describe('Console RulePolicy shadow-summary consistency', () => {
     for (let index = 0; index < 5; index += 1) {
       ledger.bumpApplicable({ ruleId: RULE_ID, mode: 'shadow', hostSessionId: 'session-policy-console-consistency' }, new Date(base + index));
     }
-    for (const [toolCallId, offset, exprResult] of [['tool-console-1', 1, 'true'], ['tool-console-2', 2, 'true'], ['tool-console-3', 3, 'unknown']] as const) {
+    for (const [toolCallId, offset, exprResult] of [['tool-console-1', 1, 'true'], ['tool-console-2', 2, 'true'], ['tool-console-3', 3, 'unknown'], ['neutral-0', 0, 'false'], ['neutral-4', 4, 'false']] as const) {
       ledger.recordDecision({
         ruleId: RULE_ID, ruleLineageId: 'lineage-policy-console', artifactId: ARTIFACT_ID, activationId: ACTIVATION_ID,
         mode: 'shadow', hostKind: 'openclaw', projectWorkspacePath: workspaceDir, hostSessionId: 'session-policy-console-consistency', toolCallId,
         exprResult, conclusion: exprResult === 'unknown' ? 'unknown' : 'observe', missing: { acts: [], customChecks: [] },
-        trace: { conditions: [], unknownFacts: [], notes: [] }, facts: {}, advisoryDelivered: false,
+        trace: { conditions: [], unknownFacts: [], notes: exprResult === 'false' ? ['policy_conclusion:not_triggered'] : [] }, facts: {}, advisoryDelivered: false,
       }, new Date(base + offset));
     }
     connection.close();

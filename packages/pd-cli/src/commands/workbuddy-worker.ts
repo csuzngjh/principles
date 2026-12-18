@@ -17,6 +17,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { validateStatusWorkerMode } from './worker-contract-error.js';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { resolvePdHome, parseInstallManifest } from '@principles/install-layout';
 import { runWorkbuddyWorkspaceWorkerCycle, type WorkbuddyWorkerCycleResult } from '@principles/workbuddy-adapter';
@@ -198,28 +199,8 @@ function printCycleReport(result: WorkbuddyWorkerCycleResult, json: boolean): vo
   console.log(lines.join('\n'));
 }
 
-function printModeError(options: WorkbuddyWorkerOptions, reason: string, nextAction: string): void {
-  const error = {
-    generatedAt: new Date().toISOString(),
-    host: 'workbuddy',
-    error: 'cli_contract',
-    reason,
-    nextAction,
-  };
-  if (options.json === true) console.log(JSON.stringify(error));
-  else console.error(`[PD:WorkbuddyWorker] ${reason}: ${nextAction}`);
-  process.exitCode = 1;
-}
-
 export async function handleWorkbuddyWorker(options: WorkbuddyWorkerOptions): Promise<void> {
-  if (options.once === true && options.status === true) {
-    printModeError(options, 'once_and_status_mutually_exclusive', 'Choose --once (one bounded consuming cycle) or --status (no-op scan), not both.');
-    return;
-  }
-  if (options.once !== true && options.status !== true) {
-    printModeError(options, 'mode_required', 'The WorkBuddy worker is bounded by design: pass --once for one cycle or --status for the no-op scan. There is no continuous mode — the PD Service Host owns triggering.');
-    return;
-  }
+  if (!validateStatusWorkerMode('workbuddy', options)) return;
 
   // SPEC §4.1: the default workspace is the OD-07 governance workspace —
   // NEVER the generic config default. Resolve it through the same fail-closed

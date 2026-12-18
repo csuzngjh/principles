@@ -1821,6 +1821,7 @@ export class InternalizationOrchestrator {
           // PRI-1293 R7 (P2-3): leaseOwner/leaseExpiresAt 相同的重租场景只有
           // leaseGeneration 单调递增可区分 — 缺失此前提则旧 CAS 会覆盖新租约。
           expectedLeaseGeneration: artificerTask.leaseGeneration ?? 0,
+          transitionAuthority: 'revision_reopen',
         },
       );
       if (updated) {

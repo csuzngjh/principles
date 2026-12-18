@@ -283,7 +283,7 @@ function makeInMemoryStateManager(tasks: TaskRecord[], artifacts: MemoryPIArtifa
     async getTask(id: string) { return store.getTask(id); },
     async listTasks(filter?: Parameters<MemoryTaskStore['listTasks']>[0]) { return store.listTasks(filter); },
     async getRunsByTask(id: string) { return [...runs.values()].filter((r) => r.taskId === id); },
-    async updateTask(id: string, patch: Parameters<MemoryTaskStore['updateTask']>[1]) { return store.updateTask(id, patch); },
+    async updateTask(id: string, patch: Parameters<MemoryTaskStore['updateTask']>[1], options?: Parameters<MemoryTaskStore['updateTask']>[2]) { return store.updateTask(id, patch, options); },
     async updateTaskDiagnosticJson(id: string, json: string) { await store.updateTask(id, { diagnosticJson: json }); },
     updateTaskIfDiagnosticJsonUnchanged: store.updateTaskIfDiagnosticJsonUnchanged.bind(store),
     async updateTaskIfDiagnosticJsonAndArtifactsUnchanged(input: {
@@ -296,6 +296,7 @@ function makeInMemoryStateManager(tasks: TaskRecord[], artifacts: MemoryPIArtifa
         contentJson: string;
       }[],
       patch: Parameters<MemoryTaskStore['updateTask']>[1];
+      transitionAuthority?: 'owner_retry' | 'revision_reopen' | 'owner_attention_park' | 'failed_task_recovery' | 'pain_retrigger' | 'diagnostician_pipeline' | 'diagnostician_family_reopen';
     }) {
       for (const bound of input.artifacts) {
         const current = await artifacts.getArtifactById(bound.artifactId);
@@ -304,7 +305,7 @@ function makeInMemoryStateManager(tasks: TaskRecord[], artifacts: MemoryPIArtifa
           || JSON.stringify(current.lineageArtifactIds) !== bound.lineageArtifactIdsJson
           || current.contentJson !== bound.contentJson) return null;
       }
-      return store.updateTaskIfDiagnosticJsonUnchanged(input.taskId, input.expectedDiagnosticJson, input.patch);
+      return store.updateTaskIfDiagnosticJsonUnchanged(input.taskId, input.expectedDiagnosticJson, input.patch, { transitionAuthority: input.transitionAuthority });
     },
     async markTaskSucceeded(id: string, resultRef: string) { await store.updateTask(id, { status: 'succeeded', resultRef }); },
   };

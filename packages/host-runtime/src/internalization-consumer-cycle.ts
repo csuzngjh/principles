@@ -492,8 +492,11 @@ async function executeConsumerCycle(
       }
       try {
         const refinementScan = await scanPolicyRefinementTriggers(workspaceDir, stateManager);
-        if (refinementScan.enqueued.length > 0) {
-          emitEvent('POLICY_REFINEMENT_SCAN', JSON.stringify({ scanned: refinementScan.scanned, enqueued: refinementScan.enqueued }));
+        if (refinementScan.enqueued.length > 0 || refinementScan.suppressed.length > 0) {
+          emitEvent('POLICY_REFINEMENT_SCAN', JSON.stringify({
+            ...refinementScan,
+            nextAction: 'Review the existing Refiner task, repair its runtime binding or supply new evidence before retrying.',
+          }));
         }
       } catch (error) {
         emitEvent('POLICY_REFINEMENT_SCAN_FAILED', JSON.stringify({ reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect state.db policy ledger and active activations; consumer continues with existing queued tasks.' }));

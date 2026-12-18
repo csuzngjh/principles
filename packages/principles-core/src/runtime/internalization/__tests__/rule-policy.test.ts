@@ -167,6 +167,8 @@ describe('validateRulePolicyV2: rejections point at the field', () => {
     ['case text fact outside its enum', (r) => { tc(r, 0).facts['action.kind'] = 'zzz'; }, 'tests[0].facts.action.kind'],
     ['case textlist element outside its enum', (r) => { tc(r, 0).facts['action.commandClasses'] = ['zzz']; }, 'tests[0].facts.action.commandClasses[0]'],
     ['case time fact unparseable', (r) => { tc(r, 0).facts['session.lastWriteAt'] = 'soon'; }, 'tests[0].facts.session.lastWriteAt'],
+    ['case time fact timezone-less', (r) => { tc(r, 0).facts['session.lastWriteAt'] = '2026-01-01T10:00:00'; }, 'tests[0].facts.session.lastWriteAt'],
+    ['case time fact impossible calendar date', (r) => { tc(r, 0).facts['session.lastWriteAt'] = '2026-02-30T00:00:00Z'; }, 'tests[0].facts.session.lastWriteAt'],
     ['case history row malformed', (r) => { tc(r, 0).facts.history = [{ kind: 'write' }]; }, 'tests[0].facts.history[0]'],
     ['case unknown marker without reason', (r) => { tc(r, 0).facts['action.targets'] = { unknown: true }; }, 'tests[0].facts.action.targets'],
   ];

@@ -324,7 +324,9 @@ async function resetToRetryWait(workspaceDir: string, taskId: string): Promise<v
     for (const candidateId of [taskId, `diag_rootcause-${taskId}`, `diag_distiller-${taskId}`, `diag_router-${taskId}`]) {
       const task = await sm.getTask(candidateId);
       if (task === null) continue;
-      await sm.updateTask(candidateId, { status: 'retry_wait', attemptCount: 1, lastError: null });
+      // SPEC-002: the crash-after-persist arrangement (succeeded → retry_wait) is
+      // impossible as a direct write in production — explicit fixture SQL.
+      sm.connection.getDb().prepare("UPDATE tasks SET status = 'retry_wait', attempt_count = 1, last_error = NULL WHERE task_id = ?").run(candidateId);
     }
   });
 }

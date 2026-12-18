@@ -12,7 +12,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { handlePipelineHealthRoute, disposePipelineHealthModels } from '../../../src/server/routes/pipeline-health.js';
-import { RuntimeStateManager } from '@principles/core/runtime';
+import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
+import { RuntimeStateManager, SqliteConnection } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 
 function createMockRequest(method: string, url: string): IncomingMessage {
@@ -62,6 +63,28 @@ afterEach(() => {
 });
 
 describe('handlePipelineHealthRoute', () => {
+  it('separates accepted turn reminders from successful settlements and actual host outcomes', async () => {
+    const connection = new SqliteConnection({ workspaceDir });
+    connection.getDb();
+    try {
+      const ledger = new SqliteDecisionLedgerStore(connection);
+      for (const id of ['completed:ok', 'timeout', 'missing']) {
+        ledger.recordApplicable({
+          ruleId: 'policy', ruleLineageId: 'lineage', artifactId: 'art', activationId: 'act',
+          mode: 'live', hostKind: 'openclaw', projectWorkspacePath: workspaceDir, hostSessionId: 's', toolCallId: id,
+          exprResult: 'true', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+          trace: { conditions: [], unknownFacts: [], notes: ['pushback_sent', 'pushback_settled:' + id] },
+          facts: {}, advisoryDelivered: false,
+        }, new Date());
+      }
+    } finally { connection.close(); }
+    const res = createMockResponse();
+    await handlePipelineHealthRoute(createMockRequest('GET', '/api/pipeline-health'), res, { workspaceDir });
+    expect(body<unknown>(res)).toMatchObject({ outcomes: {
+      decisions: [{ accepted: 3, settled: 1, delivered: 0, observations: 3 }], hostOutcome: 'INCONCLUSIVE',
+    } });
+  });
+
   it('rejects non-GET requests', async () => {
     const res = createMockResponse();
     await handlePipelineHealthRoute(createMockRequest('POST', '/api/pipeline-health'), res, { workspaceDir });
@@ -109,6 +132,12 @@ describe('handlePipelineHealthRoute', () => {
 
     const res = createMockResponse();
     await handlePipelineHealthRoute(createMockRequest('GET', '/api/pipeline-health?window=6'), res, { workspaceDir });
+    expect(body<unknown>(res)).toMatchObject({ outcomes: {
+      queue: expect.arrayContaining([expect.objectContaining({ kind: 'diagnostician', status: 'retry_wait', count: 1, attempts: 1 })]),
+      cohort: expect.arrayContaining([expect.objectContaining({ kind: 'diagnostician', total: 2, succeeded: 0, successRate: 0, measuredWaits: 0, meanWaitMs: null })]),
+      modelCalls: null, modelCost: null, reviewedApprovals: 0,
+      decisions: [], hostOutcome: 'INCONCLUSIVE', labels: 0,
+    } });
     expect(res.statusCode).toBe(200);
 
     const data = body<{

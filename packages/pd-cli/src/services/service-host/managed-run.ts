@@ -37,6 +37,7 @@ import {
 } from './install-identity.js';
 import { discoverWorkspaces, type WorkspaceDiscoveryEntry, type WorkspaceDiscoveryResult } from './workspace-discovery.js';
 import { projectWorkspaceOwnerAliases } from './owner-projection.js';
+import { replayOneLocalCliPain } from '../local-pain-journal.js';
 import {
   buildEmptyDiscovery,
   claimOptionsFor,
@@ -66,6 +67,7 @@ import {
   writeServiceRunStatus,
   type ActiveReleaseFacts,
   type HostRootReport,
+  AGED_LOCAL_REPORT_REVIEW_NOTE,
   type ManagedExecutionRecord,
   type ServiceRunOutcome,
   type ServiceRunStatus,
@@ -213,6 +215,7 @@ function buildManagedStatus(args: {
   executions: readonly ManagedExecutionRecord[];
   progressCarryVerdict: ShadowProgressVerdict | 'not_evaluated';
   emptyReason?: 'no_service_host_owned_workspaces';
+  agedLocalReportNeedsReview?: true;
   /** Structured terminal refusal/failure reason (never console-only). */
   reason?: string;
   /** True when discovery never ran; empty workspace data is incomplete evidence. */
@@ -257,6 +260,7 @@ function buildManagedStatus(args: {
       perWorkspaceTimeoutMs: args.timeoutMs,
       progressCarryVerdict: args.progressCarryVerdict,
       ...(args.emptyReason !== undefined ? { emptyReason: args.emptyReason } : {}),
+      ...(args.agedLocalReportNeedsReview === true ? { agedLocalReportNeedsReview: true as const } : {}),
       executions: args.executions,
     },
     ...(args.reason !== undefined ? { reason: boundedStatusReason(args.reason) } : {}),
@@ -467,6 +471,7 @@ async function completeManagedRun(identity: InstallIdentity, context: {
   // ── Ownership-based admission (task §4 matrix) + shared bounded dispatch ──
   const previousProgress = readPreviousProgress(identity.pdHome);
   const executions: ManagedExecutionRecord[] = [];
+  let agedLocalReportNeedsReview = false;
   const isAborted = (): boolean => options.signal?.aborted === true;
 
   for (const entry of discovery.workspaces) {
@@ -518,11 +523,22 @@ async function completeManagedRun(identity: InstallIdentity, context: {
         );
         continue;
       }
+      const workspaceStartedAt = performance.now();
+      // This is the existing authenticated, write-enabled scheduler path,
+      // not a new trigger, and never the dry-run/read-only coordinator.
+      // Keep the synchronous SQLite busy timeout inside the overall budget.
+      if (timeoutMs >= 6000) {
+        const recovery = await replayOneLocalCliPain(entry.canonicalDir, identity, {
+          authority: () => !isAborted() && context.holdsLock(context.handle),
+          canBeginReceive: () => timeoutMs - (performance.now() - workspaceStartedAt) >= 5500,
+        });
+        agedLocalReportNeedsReview ||= recovery.agedReportNeedsReview;
+      }
       const dispatch = await dispatchWorkspaceAdapters({
         workspaceDir: entry.canonicalDir,
         descriptor: buildDescriptor(entry),
         hostKinds: [...MANAGED_WORKER_HOST_KINDS],
-        timeoutMs,
+        timeoutMs: Math.max(0, timeoutMs - (performance.now() - workspaceStartedAt)),
         adapters: context.adapters,
         activeRelease,
         identity,
@@ -657,7 +673,8 @@ async function completeManagedRun(identity: InstallIdentity, context: {
     executions,
     progressCarryVerdict: previousProgress.verdict,
     ...(empty ? { emptyReason: 'no_service_host_owned_workspaces' as const } : {}),
-    nextAction: `${managedNextAction(executions, empty)}${progressWriteNote}`,
+    ...(agedLocalReportNeedsReview ? { agedLocalReportNeedsReview: true } : {}),
+    nextAction: `${managedNextAction(executions, empty)}${progressWriteNote}${agedLocalReportNeedsReview ? ' ' + AGED_LOCAL_REPORT_REVIEW_NOTE : ''}`,
   });
   const statusWrite = writeServiceRunStatus(identity.pdHome, status);
   return {

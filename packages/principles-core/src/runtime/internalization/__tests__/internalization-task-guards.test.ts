@@ -1,16 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import type { PITaskRecord, LineageRef } from '../peer-runner-contracts.js';
-import type { TaskRecord } from '../../task-status.js';
 import {
   canRetryNow,
   canAcquireLease,
-  areDependenciesMet,
   canTransitionTo,
-  isResultRefImmutable,
-  canUpdateLastError,
   isArtifactRejected,
   isUnresolvable,
-  recordRejection,
   DEFAULT_UNRESOLVABLE_THRESHOLD,
 } from '../internalization-task-guards.js';
 
@@ -50,24 +45,6 @@ function makePITask(overrides: Partial<PITaskRecord> = {}): PITaskRecord {
   } as PITaskRecord;
 }
 
-function makeTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
-  const {
-    taskId = 'dep-task',
-    status = 'succeeded',
-    createdAt = new Date().toISOString(),
-    updatedAt = new Date().toISOString(),
-    attemptCount = 0,
-    maxAttempts = 3,
-  } = overrides;
-  return {
-    taskId,
-    status,
-    createdAt,
-    updatedAt,
-    attemptCount,
-    maxAttempts,
-  } as TaskRecord;
-}
 
 describe('Internalization Task Guards (PRI-62)', () => {
   describe('canRetryNow', () => {
@@ -114,63 +91,6 @@ describe('Internalization Task Guards (PRI-62)', () => {
     });
   });
 
-  describe('areDependenciesMet', () => {
-    it('returns true for empty dependencyTaskIds', () => {
-      const task = makePITask({ dependencyTaskIds: [] });
-      expect(areDependenciesMet(task, [])).toBe(true);
-    });
-
-    it('returns true when all dependencies are succeeded', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1', 'dep2'] });
-      const dependencies = [
-        makeTask({ taskId: 'dep1', status: 'succeeded' }),
-        makeTask({ taskId: 'dep2', status: 'succeeded' }),
-      ];
-      expect(areDependenciesMet(task, dependencies)).toBe(true);
-    });
-
-    it('returns false when dependency is missing (fail closed)', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1', 'dep2'] });
-      const dependencies = [makeTask({ taskId: 'dep1', status: 'succeeded' })];
-      expect(areDependenciesMet(task, dependencies)).toBe(false);
-    });
-
-    it('returns false when dependency is not succeeded', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1', 'dep2'] });
-      const dependencies = [
-        makeTask({ taskId: 'dep1', status: 'succeeded' }),
-        makeTask({ taskId: 'dep2', status: 'pending' }),
-      ];
-      expect(areDependenciesMet(task, dependencies)).toBe(false);
-    });
-
-    it('returns false when dependency is failed', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1'] });
-      const dependencies = [makeTask({ taskId: 'dep1', status: 'failed' })];
-      expect(areDependenciesMet(task, dependencies)).toBe(false);
-    });
-
-    it('returns false when dependency is leased', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1'] });
-      const dependencies = [makeTask({ taskId: 'dep1', status: 'leased' })];
-      expect(areDependenciesMet(task, dependencies)).toBe(false);
-    });
-
-    it('returns false when dependency is in retry_wait', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1'] });
-      const dependencies = [makeTask({ taskId: 'dep1', status: 'retry_wait' })];
-      expect(areDependenciesMet(task, dependencies)).toBe(false);
-    });
-
-    it('ignores extra dependencies not referenced by task', () => {
-      const task = makePITask({ dependencyTaskIds: ['dep1'] });
-      const dependencies = [
-        makeTask({ taskId: 'dep1', status: 'succeeded' }),
-        makeTask({ taskId: 'dep-extra', status: 'pending' }),
-      ];
-      expect(areDependenciesMet(task, dependencies)).toBe(true);
-    });
-  });
 
   describe('canTransitionTo', () => {
     it('allows pending -> leased', () => {
@@ -193,8 +113,8 @@ describe('Internalization Task Guards (PRI-62)', () => {
       expect(canTransitionTo('leased', 'pending')).toBe(true);
     });
 
-    it('allows retry_wait -> pending', () => {
-      expect(canTransitionTo('retry_wait', 'pending')).toBe(true);
+    it('retry_wait -> pending is NOT a normal edge (SPEC-002 OD-3 census correction: only the pain re-trigger performs it, exceptional)', () => {
+      expect(canTransitionTo('retry_wait', 'pending')).toBe(false);
     });
 
     it('disallows pending -> succeeded', () => {
@@ -217,8 +137,8 @@ describe('Internalization Task Guards (PRI-62)', () => {
       expect(canTransitionTo('leased', 'leased')).toBe(false);
     });
 
-    it('disallows retry_wait -> leased', () => {
-      expect(canTransitionTo('retry_wait', 'leased')).toBe(false);
+    it('allows retry_wait -> leased (SPEC-002 OD-3 census correction: acquireLease re-leases directly after backoff — the pre-census table missed this NORMAL edge)', () => {
+      expect(canTransitionTo('retry_wait', 'leased')).toBe(true);
     });
 
     it('disallows retry_wait -> succeeded', () => {
@@ -233,19 +153,25 @@ describe('Internalization Task Guards (PRI-62)', () => {
       expect(canTransitionTo('retry_wait', 'retry_wait')).toBe(false);
     });
 
-    it('allows succeeded -> pending ONLY for revision reopen (P0-D, INV-02); disallows other successors', () => {
+    it('succeeded -> pending is exceptional-only (needs authority), no normal succeeded out-edges (SPEC-002 OD-3)', () => {
       // 契约变更 (2026-08-18, MVP core-loop closure): succeeded → pending 是
       // revision reopen 的合法出边 (orchestrator.reopenTaskForRevision:
       // evaluator repair 轮、rollout revision 路由、上游修订级联)。
       // 其余 succeeded 出边仍然全部禁止。
-      expect(canTransitionTo('succeeded', 'pending')).toBe(true);
+      // SPEC-002 OD-3: succeeded → pending is an EXCEPTIONAL edge — it needs
+      // revision_reopen / diagnostician_pipeline authority at the store, so it
+      // no longer appears in the normal-edge predicate. Still possible; never
+      // authority-free.
+      expect(canTransitionTo('succeeded', 'pending')).toBe(false);
       expect(canTransitionTo('succeeded', 'leased')).toBe(false);
       expect(canTransitionTo('succeeded', 'failed')).toBe(false);
       expect(canTransitionTo('succeeded', 'retry_wait')).toBe(false);
     });
 
-    it('allows needs_human_review -> pending (owner retry out-edge, INV-03); disallows others', () => {
-      expect(canTransitionTo('needs_human_review', 'pending')).toBe(true);
+    it('needs_human_review -> pending is exceptional-only (needs authority), no normal NHR out-edges (SPEC-002 OD-3)', () => {
+      // SPEC-002 OD-3: NHR → pending is exceptional (owner_retry /
+      // revision_reopen authority) — absent from the normal-edge predicate.
+      expect(canTransitionTo('needs_human_review', 'pending')).toBe(false);
       expect(canTransitionTo('needs_human_review', 'leased')).toBe(false);
       expect(canTransitionTo('needs_human_review', 'failed')).toBe(false);
     });
@@ -258,40 +184,7 @@ describe('Internalization Task Guards (PRI-62)', () => {
     });
   });
 
-  describe('isResultRefImmutable', () => {
-    it('returns true when status is succeeded', () => {
-      expect(isResultRefImmutable(makePITask({ status: 'succeeded' }))).toBe(true);
-    });
 
-    it('returns false for other statuses', () => {
-      expect(isResultRefImmutable(makePITask({ status: 'pending' }))).toBe(false);
-      expect(isResultRefImmutable(makePITask({ status: 'leased' }))).toBe(false);
-      expect(isResultRefImmutable(makePITask({ status: 'retry_wait' }))).toBe(false);
-      expect(isResultRefImmutable(makePITask({ status: 'failed' }))).toBe(false);
-    });
-  });
-
-  describe('canUpdateLastError', () => {
-    it('returns true for retry_wait', () => {
-      expect(canUpdateLastError(makePITask({ status: 'retry_wait' }))).toBe(true);
-    });
-
-    it('returns true for failed', () => {
-      expect(canUpdateLastError(makePITask({ status: 'failed' }))).toBe(true);
-    });
-
-    it('returns false for pending', () => {
-      expect(canUpdateLastError(makePITask({ status: 'pending' }))).toBe(false);
-    });
-
-    it('returns false for leased', () => {
-      expect(canUpdateLastError(makePITask({ status: 'leased' }))).toBe(false);
-    });
-
-    it('returns false for succeeded', () => {
-      expect(canUpdateLastError(makePITask({ status: 'succeeded' }))).toBe(false);
-    });
-  });
 
   describe('isArtifactRejected', () => {
     it('returns true when validationStatus is rejected', () => {
@@ -356,30 +249,8 @@ describe('Internalization Task Guards (PRI-62)', () => {
       expect(isUnresolvable(makePITask({ rejectionCount: 1 }), 2)).toBe(false);
     });
 
-    it('recordRejection increments rejectionCount', () => {
-      const task = makePITask({ rejectionCount: 2 });
-      const result = recordRejection(task);
-      expect(result.rejectionCount).toBe(3);
-    });
 
-    it('recordRejection handles undefined rejectionCount', () => {
-      const task = makePITask({ rejectionCount: undefined });
-      const result = recordRejection(task);
-      expect(result.rejectionCount).toBe(1);
-    });
 
-    it('recordRejection updates updatedAt', () => {
-      const task = makePITask({ rejectionCount: 0, updatedAt: '2024-01-01T00:00:00.000Z' });
-      const result = recordRejection(task);
-      expect(result.updatedAt).not.toBe('2024-01-01T00:00:00.000Z');
-      expect(new Date(result.updatedAt).getTime()).toBeGreaterThan(0);
-    });
 
-    it('recordRejection does not mutate the original task', () => {
-      const task = makePITask({ rejectionCount: 2 });
-      const result = recordRejection(task);
-      expect(task.rejectionCount).toBe(2);
-      expect(result.rejectionCount).toBe(3);
-    });
   });
 });

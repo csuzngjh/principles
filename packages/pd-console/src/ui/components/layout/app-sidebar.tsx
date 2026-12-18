@@ -22,6 +22,7 @@ import { useTheme } from "../theme-provider.js";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../../lib/utils.js";
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "../ui/sheet.js";
+import { WorkspaceIdentityBadge } from "./workspace-identity-badge.js";
 
 function ThresholdMark({ className }: { className?: string }) {
   return (
@@ -110,6 +111,10 @@ function SidebarContent({
 
   return (
     <>
+      {/* Workspace identity — always visible answer to "which room am I in"
+          (incident 2026-12-15: two months of invisible data behind a console
+          bound to the wrong workspace, because nothing named it). */}
+      <WorkspaceIdentityBadge />
       {/* Main nav */}
       <nav className="flex-1 py-2 overflow-y-auto" aria-label={t("components.sidebar.navigation", { defaultValue: "主导航" })}>
         <div className="px-2">

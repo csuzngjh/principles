@@ -41,6 +41,8 @@ import {
   disposePainSignalBridgesForWorkspace,
   getDefaultPdConfig,
   PiAiRuntimeAdapter,
+  recoverTaskIdentityFromReceipt,
+  validatePainSubmitReceipt,
 } from '@principles/core/runtime';
 import {
   MOCK_ROOT_CAUSE_OUTPUTS,
@@ -48,7 +50,7 @@ import {
   MOCK_ROUTER_OUTPUTS,
 } from '../../../principles-core/src/runtime/adapter/split-pipeline-fixtures.js';
 import { runCodexWorkspaceWorkerCycle } from '../../src/worker/workspace-worker.js';
-import { readGovernanceCheckpoint } from '@principles/host-runtime';
+import { createConsentLedgerSourceMaterialAuthorization, readGovernanceCheckpoint } from '@principles/host-runtime';
 import { runHookExecutable } from '../helpers/pd-hook-runner.js';
 import { writeGrantedCodexConsent } from '../helpers/consent.js';
 import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
@@ -71,6 +73,35 @@ const ROLLOUT_SESSION_PARTS = [
 ];
 const ROLLOUT_FILENAME_TIMESTAMP = ROLLOUT_START_ISO.slice(0, 19).replace(/:/g, '-');
 const turnId = (n: number): string => `e27d3a10-0000-4000-8000-1273e2t${String(n).padStart(4, '0')}`;
+function reportMeta() {
+  return { threadId: ROOT_SESSION, 'x-codex-turn-metadata': { turn_id: turnId(12) } };
+}
+
+// A client-supplied hint alone must not authorize backfill. This synthetic
+// witness models a separate host receipt; it is not a Codex capability claim.
+async function attachIndependentWitness(workspaceDir: string, raw: unknown): Promise<void> {
+  const result = validatePainSubmitReceipt(raw, { workspaceDir });
+  if (!result.ok) throw new Error(result.reasonCode);
+  expect(result.receipt.sessionAssociation).toEqual({
+    status: 'verified', sessionId: ROOT_SESSION, submissionTurnId: turnId(12),
+  });
+  const row = diagnosticRow(workspaceDir, result.receipt.taskId);
+  const initial = JSON.parse(row?.diagnostic_json ?? '{}');
+  expect(initial.recovery).toMatchObject({ state: 'waiting_for_receipt', reasonCode: 'target_turn_identity_unavailable' });
+  expect(initial.evidence).toEqual([]);
+  const outcome = await recoverTaskIdentityFromReceipt({
+    workspaceDir, hostKind: 'codex', receipt: result.receipt,
+    identity: {
+      sessionId: ROOT_SESSION, submissionTurnId: turnId(12),
+      toolCallId: 'backfill-case-10', targetTurnId: turnId(10),
+    },
+    authorization: { minimalMetadataGranted: true },
+    sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(workspaceDir),
+    readTargetTurnEvidence: () => ({ status: 'not_found' }),
+  });
+  expect(outcome.status).toBe('already_bound');
+}
+
 const userMarker = (n: number): string => `E2E-1273-T${n}-USER-MARKER`;
 const assistantMarker = (n: number): string => `E2E-1273-T${n}-ASSISTANT-MARKER`;
 /** Lines the initial fixture holds (header + `turns` × 5 records) — appended
@@ -391,10 +422,7 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
             painType: 'user_frustration',
             targetTurnId: turnId(10),
           },
-          _meta: {
-            threadId: ROOT_SESSION,
-            'x-codex-turn-metadata': { turn_id: turnId(12) },
-          },
+          _meta: reportMeta(),
         });
         expect(result.isError).toBeFalsy();
         const [block] = result.content;
@@ -407,11 +435,12 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
         expect(receipt.status, JSON.stringify(receipt.error)).toBe('submitted');
         expect(receipt.sessionAssociation).toEqual({
           status: 'verified', sessionId: ROOT_SESSION,
-          submissionTurnId: turnId(12), targetTurnId: turnId(10),
+          submissionTurnId: turnId(12),
         });
         if (receipt.painId === null || receipt.taskId === null) throw new Error('receipt identity missing');
         painId = receipt.painId;
         taskId = receipt.taskId;
+        await attachIndependentWitness(ws.root, receipt);
       } finally {
         try { await client.close(); } catch { /* the child may already be gone */ }
       }
@@ -515,13 +544,14 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
             anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#safety',
             painType: 'user_frustration', targetTurnId: turnId(10),
           },
-          _meta: { threadId: ROOT_SESSION, 'x-codex-turn-metadata': { turn_id: turnId(12) } },
+          _meta: reportMeta(),
         });
         const [block] = result.content;
         if (block === undefined || block.type !== 'text') throw new Error('expected text content');
         const receipt = JSON.parse(block.text) as { taskId: string | null };
         if (receipt.taskId === null) throw new Error('receipt identity missing');
         taskId = receipt.taskId;
+        await attachIndependentWitness(ws.root, receipt);
       } finally {
         try { await client.close(); } catch { /* already gone */ }
       }
@@ -571,13 +601,14 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
             anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#safety',
             painType: 'user_frustration', targetTurnId: turnId(10),
           },
-          _meta: { threadId: ROOT_SESSION, 'x-codex-turn-metadata': { turn_id: turnId(12) } },
+          _meta: reportMeta(),
         });
         const [block] = result.content;
         if (block === undefined || block.type !== 'text') throw new Error('expected text content');
         const receipt = JSON.parse(block.text) as { taskId: string | null };
         if (receipt.taskId === null) throw new Error('receipt identity missing');
         taskId = receipt.taskId;
+        await attachIndependentWitness(ws.root, receipt);
       } finally {
         try { await client.close(); } catch { /* already gone */ }
       }
@@ -725,13 +756,14 @@ describe('PRI-1273 (A2) — target body late: submit → catch-up → auto-backf
             anchorType: 'agent_instruction', anchorRef: 'AGENTS.md#safety',
             painType: 'user_frustration', targetTurnId: turnId(10),
           },
-          _meta: { threadId: ROOT_SESSION, 'x-codex-turn-metadata': { turn_id: turnId(12) } },
+          _meta: reportMeta(),
         });
         const [block] = result.content;
         if (block === undefined || block.type !== 'text') throw new Error('expected text content');
         const receipt = JSON.parse(block.text) as { taskId: string | null };
         if (receipt.taskId === null) throw new Error('receipt identity missing');
         taskId = receipt.taskId;
+        await attachIndependentWitness(ws.root, receipt);
       } finally {
         try { await client.close(); } catch { /* already gone */ }
       }

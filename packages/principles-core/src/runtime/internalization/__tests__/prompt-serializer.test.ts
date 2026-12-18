@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { serializePromptInput } from '../prompt-serializer.js';
+import { PDRuntimeError } from '../../error-categories.js';
+import { PROMPT_RUNAWAY_CEILING_CHARS, serializePromptInput } from '../prompt-serializer.js';
 
 /**
  * EP002-R2 finding: the artificer/evaluator prompt inputs legitimately contain
@@ -93,9 +94,24 @@ describe('serializePromptInput — DAG vs cycle', () => {
     expect(out).toEqual(['1n', { count: '2n' }]);
   });
 
-  it('returns "null" for an undefined root and still caps oversized output', () => {
+  it('returns "null" for an undefined root, passes a 60,000-char value, and rejects above the runaway ceiling', () => {
     expect(serializePromptInput(undefined)).toBe('null');
-    const big = { blob: 'x'.repeat(60_000) };
-    expect(() => serializePromptInput(big)).toThrow(RangeError);
+    const mid = { blob: 'x'.repeat(60_000) };
+    expect(serializePromptInput(mid)).toBe(JSON.stringify(mid));
+    const big = { blob: 'x'.repeat(PROMPT_RUNAWAY_CEILING_CHARS + 1) };
+    let thrown: unknown;
+    try {
+      serializePromptInput(big);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(PDRuntimeError);
+    expect((thrown as PDRuntimeError).category).toBe('input_invalid');
+    expect((thrown as PDRuntimeError).details).toMatchObject({
+      finalFailureReason: 'prompt_too_large',
+      actualChars: JSON.stringify(big).length,
+      limitChars: PROMPT_RUNAWAY_CEILING_CHARS,
+      capSource: 'runaway_ceiling',
+    });
   });
 });

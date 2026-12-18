@@ -183,6 +183,7 @@ function failedRecoveryPreconditions(task: TaskRecord, expectedStatus: string): 
   expectedMaxAttempts: number;
   expectedLeaseOwner: string | null;
   expectedLeaseExpiresAt: string | null;
+  transitionAuthority: 'failed_task_recovery';
 } {
   return {
     expectedStatus,
@@ -190,6 +191,7 @@ function failedRecoveryPreconditions(task: TaskRecord, expectedStatus: string): 
     expectedMaxAttempts: task.maxAttempts,
     expectedLeaseOwner: task.leaseOwner ?? null,
     expectedLeaseExpiresAt: task.leaseExpiresAt ?? null,
+    transitionAuthority: 'failed_task_recovery',
   };
 }
 

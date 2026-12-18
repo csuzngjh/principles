@@ -10,10 +10,16 @@ import { TaskRecordSchema, type TaskRecord, type PDTaskStatus } from '../../task
 import { PDRuntimeError } from '../../error-categories.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
 import type { TaskStore, TaskStoreFilter, TaskStoreUpdatePatch } from './task-store.js';
+import { assertStatusTransitionLegal, isStatusTransitionLegal, legalTransitionSql, type TaskTransitionAuthority, type TransitionWriteOptions } from './task-status-transitions.js';
 import type { FailedTaskSummary, FailedTaskFilter, FailedTaskDetail } from './task-types.js';
 import type { RunRecord } from '../run/run-store.js';
 import { SqliteRunStore } from '../run/sqlite-run-store.js';
 import { parseSeedSourcePainId } from '../../internalization/pitask-metadata.js';
+import {
+  appendLatePainReceiptObservation,
+  type LateReceiptWriteDecision,
+  type LateReceiptWriteResult,
+} from '../sqlite-late-pain-receipt-store.js';
 
 interface ArtifactContentPrecondition {
   readonly artifactId: string;
@@ -27,6 +33,8 @@ export interface TaskArtifactCasInput {
   readonly expectedDiagnosticJson: string | null;
   readonly artifacts: readonly ArtifactContentPrecondition[];
   readonly patch: TaskStoreUpdatePatch;
+  /** SPEC-002 §4.3: exceptional-edge authority — see task-status-transitions.ts. */
+  readonly transitionAuthority?: TaskTransitionAuthority;
 }
 
 // ── Field-level runtime readers for failed-task summary rows (rc-1, rc-3) ────
@@ -79,6 +87,7 @@ interface SqliteWriteTransactionContext {
 }
 
 export class SqliteTaskStore implements TaskStore {
+  get workspaceDir(): string { return this.connection.workspaceDir; }
   private readonly transactionContext = new AsyncLocalStorage<SqliteWriteTransactionContext>();
 
   constructor(private readonly connection: SqliteConnection) {}
@@ -142,6 +151,10 @@ export class SqliteTaskStore implements TaskStore {
   }
 
   async getTask(taskId: string): Promise<TaskRecord | null> {
+    return this.readTaskById(taskId);
+  }
+
+  private readTaskById(taskId: string): TaskRecord | null {
     const db = this.connection.getDb();
     const row = db
       .prepare('SELECT * FROM tasks WHERE task_id = ?')
@@ -150,7 +163,32 @@ export class SqliteTaskStore implements TaskStore {
     return this.rowToRecord(row);
   }
 
-  async updateTask(taskId: string, patch: TaskStoreUpdatePatch): Promise<TaskRecord> {
+  /**
+   * Re-read and validate the root under the same SQLite write lock as the
+   * observation append. Sync callback on purpose: yielding with a write
+   * lock can block this process on another connection's synchronous open.
+   * No lifecycle columns or execution outputs are changed by this lane.
+   */
+  async recordLatePainReceipt(
+    taskId: string,
+    decide: (snapshot: TaskRecord | null) => LateReceiptWriteDecision,
+  ): Promise<LateReceiptWriteResult> {
+    return this.runWriteUnit(async (): Promise<LateReceiptWriteResult> => {
+      const db = this.connection.getDb();
+      if (db.inTransaction) return { status: 'rejected', reasonCode: 'late_receipt_outer_transaction_active' };
+      return db.transaction((): LateReceiptWriteResult => {
+        const decision = decide(this.readTaskById(taskId));
+        if (decision.status === 'rejected') return decision;
+        if (decision.fact.taskId !== taskId) return { status: 'rejected', reasonCode: 'late_receipt_root_mismatch' };
+        const written = appendLatePainReceiptObservation(this.connection, decision.fact);
+        return written === 'conflict'
+          ? { status: 'rejected', reasonCode: 'late_receipt_observation_conflict' }
+          : { status: 'recorded', inserted: written === 'inserted' };
+      }).immediate();
+    });
+  }
+
+  async updateTask(taskId: string, patch: TaskStoreUpdatePatch, options?: TransitionWriteOptions): Promise<TaskRecord> {
     return this.runWriteUnit(async () => {
       const db = this.connection.getDb();
       const now = patch.updatedAt ?? new Date().toISOString();
@@ -169,11 +207,27 @@ export class SqliteTaskStore implements TaskStore {
 
       values.push(taskId);
 
+      // SPEC-002 §4.3 (I1): the transition-legality predicate rides the same
+      // atomic UPDATE — no read-then-write window (Companion and CLI are
+      // separate processes; runWriteUnit is process-local).
+      let transitionSql = '';
+      if (patch.status !== undefined) {
+        const legality = legalTransitionSql(patch.status, options?.transitionAuthority);
+        transitionSql = ` ${legality.sql}`;
+        values.push(...legality.params);
+      }
+
       const result = db
-        .prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE task_id = ?`)
+        .prepare(`UPDATE tasks SET ${sets.join(', ')} WHERE task_id = ?${transitionSql}`)
         .run(...values);
 
       if (result.changes === 0) {
+        if (patch.status !== undefined) {
+          const current = await this.getTask(taskId);
+          if (current !== null) {
+            assertStatusTransitionLegal(current.status, patch.status, { authority: options?.transitionAuthority, context: `updateTask(${taskId})` });
+          }
+        }
         throw new PDRuntimeError('storage_unavailable', `Task not found: ${taskId}`);
       }
 
@@ -202,6 +256,8 @@ export class SqliteTaskStore implements TaskStore {
        * state.
        */
       readonly expectedLeaseGeneration?: number;
+      /** SPEC-002 §4.3: exceptional-edge authority — see TaskStore. */
+      readonly transitionAuthority?: TaskTransitionAuthority;
     },
   ): Promise<TaskRecord | null> {
     return this.updateTaskWithPreconditions({
@@ -215,6 +271,7 @@ export class SqliteTaskStore implements TaskStore {
       expectedLeaseOwner: options?.expectedLeaseOwner,
       expectedLeaseExpiresAt: options?.expectedLeaseExpiresAt,
       expectedLeaseGeneration: options?.expectedLeaseGeneration,
+      transitionAuthority: options?.transitionAuthority,
     });
   }
 
@@ -249,11 +306,24 @@ export class SqliteTaskStore implements TaskStore {
       readonly expectedLeaseOwner?: string | null;
       readonly expectedLeaseExpiresAt?: string | null;
       readonly expectedLeaseGeneration?: number;
+      /** SPEC-002 §4.3: exceptional-edge authority — see TaskStore. */
+      readonly transitionAuthority?: TaskTransitionAuthority;
     },
   ): Promise<TaskRecord | null> {
     return this.runWriteUnit(async () => {
       const { taskId, expectedDiagnosticJson, artifacts, patch } = input;
       const db = this.connection.getDb();
+    // SPEC-002 §4.3 (I1): with expectedStatus pinned, the exact edge is known
+    // statically — the conditional UPDATE can only land while the row sits in
+    // that status — so validate in memory before writing. An illegal edge is a
+    // programming error, not a CAS miss: it throws rather than returning null.
+    if (patch.status !== undefined && input.expectedStatus !== undefined) {
+      assertStatusTransitionLegal(
+        input.expectedStatus as TaskRecord['status'],
+        patch.status,
+        { authority: input.transitionAuthority, context: `updateTaskWithPreconditions(${taskId})` },
+      );
+    }
     const now = patch.updatedAt ?? new Date().toISOString();
     const sets: string[] = ['updated_at = ?'];
     const values: unknown[] = [now];
@@ -302,6 +372,17 @@ export class SqliteTaskStore implements TaskStore {
       );
     }
 
+    // SPEC-002 §4.3: when expectedStatus is NOT pinned, the source status is
+    // unknown at write time — the legality predicate joins the conditional
+    // UPDATE itself, exactly like the plain-patch path. (With expectedStatus
+    // pinned, the in-memory validation above already covers the exact edge.)
+    let transitionSql = '';
+    if (patch.status !== undefined && input.expectedStatus === undefined) {
+      const legality = legalTransitionSql(patch.status, input.transitionAuthority);
+      transitionSql = ` ${legality.sql}`;
+      values.push(...legality.params);
+    }
+
     // Single conditional mutation: `IS` gives NULL-safe equality, so the
     // precondition covers both a NULL column and a byte-equal JSON string.
     const result = db
@@ -312,10 +393,21 @@ export class SqliteTaskStore implements TaskStore {
         ${leaseOwnerCondition}
         ${leaseExpiresCondition}
         ${leaseGenerationCondition}
-        ${artifactConditions.map((condition) => `AND ${condition}`).join('\n')}`)
+        ${artifactConditions.map((condition) => `AND ${condition}`).join('\n')}${transitionSql}`)
       .run(...values);
 
       if (result.changes === 0) {
+        if (patch.status !== undefined) {
+          // A null return conflates a genuine CAS miss with an illegal-edge
+          // refusal. Disambiguate for diagnostics: if the row exists and the
+          // edge its CURRENT status would form is illegal, the write could
+          // never have been legal for this caller — fail loud instead of
+          // silently reporting a stale snapshot.
+          const current = await this.getTask(taskId);
+          if (current !== null && !isStatusTransitionLegal(current.status, patch.status, input.transitionAuthority)) {
+            assertStatusTransitionLegal(current.status, patch.status, { authority: input.transitionAuthority, context: `updateTaskWithPreconditions(${taskId})` });
+          }
+        }
         return null;
       }
       return (await this.getTask(taskId));

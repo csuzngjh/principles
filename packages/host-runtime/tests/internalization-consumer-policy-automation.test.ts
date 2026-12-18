@@ -36,7 +36,7 @@ describe('consumer policy automation failure isolation', () => {
   it('reports challenger sync failure distinctly and still runs the refinement scan', async () => {
     process.env.BASE_KEY = 'test-key';
     mocks.sync.mockRejectedValue(new Error('challenger store unavailable'));
-    mocks.scan.mockResolvedValue({ scanned: 0, enqueued: [] });
+    mocks.scan.mockResolvedValue({ scanned: 1, enqueued: [], suppressed: [{ ruleLineageId: 'rule', reason: 'refinement_revision_already_attempted' }] });
     const events: string[] = [];
     const outcome = await runInternalizationConsumerCycle(workspace(), {
       owner: 'test', logLabel: 'TEST',
@@ -46,6 +46,7 @@ describe('consumer policy automation failure isolation', () => {
     expect(outcome.ran).toBe(false);
     expect(mocks.scan).toHaveBeenCalledTimes(1);
     expect(events).toContain('POLICY_CHALLENGER_SYNC_FAILED');
+    expect(events).toContain('POLICY_REFINEMENT_SCAN');
     expect(events).not.toContain('POLICY_REFINEMENT_SCAN_FAILED');
     delete process.env.BASE_KEY;
   });

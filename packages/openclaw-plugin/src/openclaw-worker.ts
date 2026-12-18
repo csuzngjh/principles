@@ -67,6 +67,7 @@ import {
   resolveAgentRuntimeBinding,
   resolveRuntimeConfigForAgent,
   reconcileWaitingTargetEvidenceTasks,
+  usesExactPainEvidenceRecovery,
   type InternalAgentName,
   type TargetEvidenceReconcileReport,
 } from '@principles/core/runtime';
@@ -137,17 +138,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * Patrol skip decision (production incident 2026-12-15).
- *
- * Evidence completeness alone is NOT sufficient proof that a pain is
- * progressing: a task can hold a full session binding and complete turn
- * evidence while `recovery.state` stays `waiting_for_receipt` because the
- * exact target-turn identity was never joined — the wedge that silently
- * killed the 2026-12-15 PR-template pain. A still-waiting task is never
- * complete, so the patrol must keep attempting recovery for it (the runner
- * owns the bounded exact derivation; the retry budget bounds the cost).
- */
+/** Public legacy completeness predicate. Core's exact-evidence ownership
+ * is checked separately before the patrol calls this predicate. */
 export function painNeedsRecoveryAttempt(
   classificationStatus: string,
   waitingForReceipt: boolean,
@@ -709,7 +701,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
         try {
           const taskId = `diagnosis_${painId}`;
           const task = await patrolHandle.stateManager.getTask(taskId);
-          if (!task) return;
+          if (!task || usesExactPainEvidenceRecovery(task, workspaceDir)) return;
           let payload: Record<string, unknown> = {};
           try {
             const parsed: unknown = JSON.parse(task.diagnosticJson ?? '{}');
@@ -719,7 +711,9 @@ export async function runOpenClawWorkspaceWorkerCycle(
             ...(isPlainRecord(payload.evidenceRecovery) ? payload.evidenceRecovery : {}),
             unrecoverable: { reason, classifiedAt: new Date().toISOString() },
           };
-          await patrolHandle.stateManager.updateTaskDiagnosticJson(taskId, JSON.stringify(payload));
+          await patrolHandle.stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, task.diagnosticJson ?? null, {
+            diagnosticJson: JSON.stringify(payload),
+          });
         } catch { /* terminal marking is best-effort; the sidecar record remains authoritative for patrol skipping */ }
       };
       // One recovery run and its bookkeeping. A pain reaches the runner two
@@ -735,7 +729,8 @@ export async function runOpenClawWorkspaceWorkerCycle(
         // in flight) and must not use up that execution: a diagnosis that stays
         // leased over several cycles would otherwise take the slot every time
         // and starve every pain behind it — a pending reopen request included.
-        if (outcome.status !== 'deferred') executedThisCycle = true;
+        const delegated = outcome.status === 'refused' && outcome.reason === 'exact_target_recovery_only';
+        if (outcome.status !== 'deferred' && !delegated) executedThisCycle = true;
         if (outcome.status === 'recovered') {
           writeRecoveryAttempt(workspaceDir, painId, {
             attempts: (prior?.attempts ?? 0) + 1,
@@ -756,7 +751,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
           // Consent-class refusals are the Owner's explicit choice — never
           // burn retry budget on them. Permanent evidence-loss refusals go
           // terminal immediately; transient ones consume budget.
-          if (outcome.reason === 'consent_not_granted') {
+          if (outcome.reason === 'consent_not_granted' || delegated) {
             patrolReport.skipped = (patrolReport.skipped as number) + 1;
             emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId, reason: outcome.reason }));
           } else {
@@ -798,6 +793,10 @@ export async function runOpenClawWorkspaceWorkerCycle(
       };
       try {
       for (const pain of pains) {
+        const task = await patrolHandle.stateManager.getTask(`diagnosis_${pain.painId}`);
+        // Before reopening, probing transcript, or spending/classifying any
+        // retry, leave exact receipt/target tasks to the canonical worker.
+        if (task && usesExactPainEvidenceRecovery(task, workspaceDir)) continue;
         const prior = attempts[pain.painId];
         // A durable reopen request means recovered evidence sits in the store
         // with no diagnosis owning it. The runner fulfills it before anything
@@ -853,23 +852,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
           (patrolReport.errors as string[]).push(`evidence_classification_failed:${pain.painId}:${classification.reason}`);
           continue;
         }
-        // A still-waiting task is never complete — see painNeedsRecoveryAttempt
-        // (the complete-skip below is subsumed by that decision; a waiting
-        // task must fall through to recovery even when evidence is complete).
-        let waitingForReceipt = false;
-        try {
-          const task = await patrolHandle.stateManager.getTask(`diagnosis_${pain.painId}`);
-          if (task?.diagnosticJson) {
-            const parsed: unknown = JSON.parse(task.diagnosticJson);
-            if (isPlainRecord(parsed) && isPlainRecord(parsed.recovery) && parsed.recovery.state === 'waiting_for_receipt') {
-              waitingForReceipt = true;
-            }
-          }
-        } catch { /* unreadable task state degrades to the evidence classification */ }
-        if (!painNeedsRecoveryAttempt(classification.status, waitingForReceipt)) continue;
-        if (classification.status === 'complete' && waitingForReceipt) {
-          patrolReport.waitingReceipt = ((patrolReport.waitingReceipt as number | undefined) ?? 0) + 1;
-        }
+        if (!painNeedsRecoveryAttempt(classification.status, false)) continue;
         patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
 
         if (classification.status === 'unrecoverable_no_correlation') {

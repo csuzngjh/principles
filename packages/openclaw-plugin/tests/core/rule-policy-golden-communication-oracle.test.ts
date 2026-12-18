@@ -144,6 +144,7 @@ function reconstruct(policy: RulePolicyV2, toolCallId: number) {
       toolSemantics: OPENCLAW_TOOL_SEMANTICS,
       platform: 'win32',
       neededFactIds: new Set<FactId>(['action.kind', 'action.tool']),
+      allowNonAdmittedRoute: true,
     },
   });
   expect(reconstructed, `row ${toolCallId} must reconstruct`).not.toBeNull();
@@ -193,6 +194,7 @@ function measureCommunicationTraffic(policy: RulePolicyV2) {
   const timelines = buildPolicyReplaySessionTimelines(COMMUNICATION_TRAFFIC_ROWS, policy, {
     toolSemantics: OPENCLAW_TOOL_SEMANTICS,
     platform: 'win32',
+    allowNonAdmittedRoute: true,
   });
   expect(timelines).toHaveLength(1);
   const modeState = replayAbsentModeState();
@@ -301,6 +303,7 @@ describe('golden communication oracle — production rows 215/1686/1896', () => 
     const timelines = buildPolicyReplaySessionTimelines(GOLDEN_ROWS, messageTriggerProbe, {
       toolSemantics: OPENCLAW_TOOL_SEMANTICS,
       platform: 'win32',
+      allowNonAdmittedRoute: true,
     });
     expect(timelines).toHaveLength(1);
     expect(timelines[0]?.calls.map((call) => [call.toolCallId, call.input.action.canonicalKind])).toEqual([

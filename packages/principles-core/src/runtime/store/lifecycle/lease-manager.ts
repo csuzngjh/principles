@@ -14,6 +14,7 @@
 import { Value } from '@sinclair/typebox/value';
 import { RuntimeKindSchema } from '../../runtime-protocol.js';
 import { PDRuntimeError } from '../../error-categories.js';
+import { assertStatusTransitionLegal, legalTransitionSql } from '../task/task-status-transitions.js';
 import type { TaskRecord } from '../../task-status.js';
 import type { TaskStore } from '../task/task-store.js';
 import type { RunStore } from '../run/run-store.js';
@@ -37,7 +38,7 @@ export interface AcquireLeaseOptions {
    * judgment for entry gates that must not race a read→check→lease window —
    * the caller's earlier pre-checks remain fast-path conveniences only.
    */
-  refuseIf?: (taskRow: { status: string; attemptCount: number; leaseGeneration: number; diagnosticJson: string | null }) => string | null;
+  refuseIf?: (taskRow: { inputRef?: string; status: string; attemptCount: number; leaseGeneration: number; diagnosticJson: string | null }) => string | null;
 }
 
 /**
@@ -156,7 +157,7 @@ export class DefaultLeaseManager implements LeaseManager {
     // connections racing for the same task cannot both observe 'pending'.
     const tx = db.transaction((): { attemptNumber: number; runId: string; leaseGeneration: number } => {
       const row = db.prepare(
-        'SELECT task_id, status, attempt_count, lease_generation, diagnostic_json FROM tasks WHERE task_id = ?',
+        'SELECT task_id, input_ref, status, attempt_count, lease_generation, diagnostic_json FROM tasks WHERE task_id = ?',
       ).get(taskId) as Record<string, unknown> | undefined;
 
       if (!row) {
@@ -177,6 +178,7 @@ export class DefaultLeaseManager implements LeaseManager {
       // byte-untouched (the reconcile path stays the owner of the state).
       if (options.refuseIf !== undefined) {
         const refusal = options.refuseIf({
+          ...(typeof row.input_ref === 'string' ? { inputRef: row.input_ref } : {}),
           status: currentStatus,
           attemptCount: Number(row.attempt_count ?? 0),
           leaseGeneration: Number(row.lease_generation ?? 0),
@@ -367,11 +369,22 @@ export class DefaultLeaseManager implements LeaseManager {
     // (b) the next acquisition minting a strictly greater generation.
     const db = this.connection.getDb();
     const nowIso = new Date().toISOString();
-    db.prepare(`
+    // SPEC-002 §4.3 (I1): forceExpire is only ever legitimate from `leased`
+    // (a stuck-lease repair). The legality predicate rides the UPDATE — a
+    // non-leased row is no longer silently dragged back to pending.
+    const legality = legalTransitionSql('pending');
+    const { changes } = db.prepare(`
       UPDATE tasks
       SET status = 'pending', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
       WHERE task_id = ?
-    `).run(nowIso, taskId);
+      ${legality.sql}
+    `).run(nowIso, taskId, ...legality.params);
+    if (changes === 0) {
+      const current = await this.taskStore.getTask(taskId);
+      if (current !== null) {
+        assertStatusTransitionLegal(current.status, 'pending', { context: `forceExpire(${taskId})` });
+      }
+    }
 
     const updated = await this.taskStore.getTask(taskId);
     if (!updated) throw new PDRuntimeError('storage_unavailable', `Task not found: ${taskId}`);

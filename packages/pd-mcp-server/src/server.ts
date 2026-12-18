@@ -169,7 +169,7 @@ export const submitToolInputJsonSchema = {
       type: 'string',
       minLength: 1,
       maxLength: 200,
-      description: '可选。反馈指向同一 Codex 会话中的早前一轮时，填写已知的宿主轮次 ID；不要猜测。省略时以提交轮为目标。',
+      description: '可选。只填写已知的目标轮次作为线索，不要猜测。系统须独立核实，不会默认指向提交轮。',
     },
     hostSession: {
       type: 'object',
@@ -181,7 +181,7 @@ export const submitToolInputJsonSchema = {
         windowId: { type: 'string', minLength: 1, maxLength: 200 },
         itemId: { type: 'string', minLength: 1, maxLength: 200 },
       },
-      description: '旧版兼容参数。Codex 的提交身份由宿主随调用提供，无需填写。其他宿主仅在通过本工作区授权轨迹校验时才关联此声明。',
+      description: '旧版兼容参数，无需填写。会话身份由宿主随调用提供，历史记录不能证明本次提交。',
     },
   },
   required: ['reason', 'anchorType', 'anchorRef', 'painType'],

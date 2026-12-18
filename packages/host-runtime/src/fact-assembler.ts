@@ -67,6 +67,7 @@ export interface CurrentActionFacts {
   normalizedPath?: string | null;
   targetEvidence?: string;
   commandClasses?: readonly CommandClass[];
+  commandParams?: Readonly<Record<string, unknown>>;
   bashRisk?: BashRiskLevel;
   isSensitivePath?: boolean;
 }
@@ -191,6 +192,14 @@ function isClassified(value: ReturnType<typeof classifyCommand>): value is { rea
 function commandOf(params: Record<string, unknown>): string | undefined {
   if (typeof params.command === 'string') return params.command;
   return typeof params.args === 'string' ? params.args : undefined;
+}
+
+/** Bounded category hints only. Absence of a category is not an allow decision. */
+export function classifiedCommandHints(params: Record<string, unknown>): readonly CommandClass[] {
+  const command = commandOf(params);
+  if (command === undefined) return [];
+  const result = classifyCommand(command);
+  return isClassified(result) ? result.classes : [];
 }
 
 type HighImpact = { result: 'yes' | 'no' } | { result: 'unknown'; reason: string };
@@ -344,7 +353,16 @@ export function assembleFacts(q: FactQuery): AssembledFacts {
     else out['action.targets'] = targets;
   }
   if (wants('action.commandClasses')) {
-    out['action.commandClasses'] = current.commandClasses ?? unknownFact('host_did_not_provide');
+    const command = current.commandParams && commandOf(current.commandParams);
+    if (command && /\[(?:REDACTED|TRUNCATED)\]|<(?:redacted|truncated)>/i.test(command)) {
+      out['action.commandClasses'] = unknownFact('command_redacted_or_truncated');
+    } else if (current.commandClasses !== undefined) {
+      out['action.commandClasses'] = current.commandClasses;
+    } else if (!command) {
+      out['action.commandClasses'] = unknownFact('host_did_not_provide');
+    } else {
+      out['action.commandClasses'] = unknownFact(/[$\x60]/.test(command) ? 'command_dynamic_unresolved' : 'command_unparsed');
+    }
   }
   if (wants('action.bashRisk')) out['action.bashRisk'] = current.bashRisk ?? unknownFact('host_did_not_provide');
   if (wants('action.isSensitivePath')) {

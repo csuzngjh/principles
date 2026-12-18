@@ -327,12 +327,12 @@ describe('Chain Integrity Attack Tests (PRI-209)', () => {
     const result1 = remediation.repair({ dryRun: false });
 
     expect(result1.repairedCount).toBeGreaterThanOrEqual(1);
-    expect(getTaskStatus('dreamer-001')).toBe('retry_wait');
+    expect(getTaskStatus('dreamer-001')).toBe('pending');
 
     const result2 = remediation.repair({ dryRun: false });
 
     expect(result2.repairedCount).toBe(0);
-    expect(getTaskStatus('dreamer-001')).toBe('retry_wait');
+    expect(getTaskStatus('dreamer-001')).toBe('pending');
   });
 
   it('test artifacts schema matches production: has task_id, no source_task_id', () => {

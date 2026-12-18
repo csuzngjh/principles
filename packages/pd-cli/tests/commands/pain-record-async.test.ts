@@ -16,6 +16,16 @@ let mockRecordPainResult: PainToPrincipleOutput;
 let lastServiceOpts: Record<string, unknown> | null = null;
 let mockIsFeatureEnabledReturn = false;
 
+const { localSender, managedInstall } = vi.hoisted(() => ({
+  localSender: vi.fn(),
+  managedInstall: vi.fn(),
+}));
+const managedScope = { manifestPath: '/tmp/synthetic-managed-install/install.json' };
+vi.mock('../../src/services/local-pain-journal.js', () => ({
+  sendNewLocalCliPain: localSender,
+  findManagedPainInstall: managedInstall,
+}));
+
 vi.mock('../../src/resolve-workspace.js', () => ({
   resolveWorkspaceDir: vi.fn().mockReturnValue('/tmp/fake-workspace'),
 }));
@@ -56,6 +66,7 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
     }),
     isRuntimeConfigError: vi.fn().mockReturnValue(false),
     resolveOutputLanguage: vi.fn().mockReturnValue({ outputLanguage: 'zh-CN' }),
+    resolveDiagnosticianCapability: vi.fn().mockReturnValue({ available: true }),
     isFeatureEnabled: vi.fn().mockImplementation(() => mockIsFeatureEnabledReturn),
   };
 });
@@ -113,18 +124,93 @@ const SUCCEEDED_RESULT: PainToPrincipleOutput = {
 describe('pd pain record async mode (PRI-369)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localSender.mockReset();
+    managedInstall.mockReset().mockReturnValue(managedScope);
     mockRecordPainResult = { ...SUBMITTED_RESULT };
     lastServiceOpts = null;
     mockIsFeatureEnabledReturn = false;
   });
 
-  // 1. --json output is a single parseable JSON object in async mode
+  it.each([true,false])('the eligible %s JSON output flushes before journal acknowledgement', async (json) => {
+    mockIsFeatureEnabledReturn = true;
+    let outputWritten = false;
+    const output: string[] = [];
+    const stdout = vi.spyOn(process.stdout,'write').mockImplementation((chunk, encodingOrCallback, callback) => {
+      output.push(String(chunk));
+      expect(acknowledge).not.toHaveBeenCalled();
+      // Simulate the queued write separately from completion.
+      setImmediate(() => {
+        outputWritten=true;
+        (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.(null);
+      });
+      return false;
+    });
+    const err = vi.spyOn(console,'error').mockImplementation(() => {});
+    const acknowledge = vi.fn(() => expect(outputWritten).toBe(true));
+    localSender.mockResolvedValue({
+      state: 'submitted', acceptance: { status: 'accepted', painId: SUBMITTED_RESULT.painId, taskId: SUBMITTED_RESULT.taskId, taskStatus: 'pending' },
+      acknowledge,
+    });
+    try {
+      await handlePainRecord({ reason: 'test pain', json });
+      expect(localSender).toHaveBeenCalledTimes(1);
+      expect(output).toHaveLength(1);
+      if (json) expect(JSON.parse(output[0]!)).toMatchObject({ status:'submitted', taskId:SUBMITTED_RESULT.taskId });
+      else expect(output[0]).toContain('Task ID: '+SUBMITTED_RESULT.taskId);
+      expect(acknowledge).toHaveBeenCalledTimes(1);
+    } finally { stdout.mockRestore(); err.mockRestore(); }
+  });
+
+  it.each([true,false])('keeps the exact report when %s JSON stdout never flushes successfully', async (json) => {
+    mockIsFeatureEnabledReturn = true;
+    const priorExit = process.exitCode;
+    const acknowledge = vi.fn();
+    const stdout = vi.spyOn(process.stdout,'write').mockImplementation((_chunk, encodingOrCallback, callback) => {
+      const failure = new Error('synthetic closed stdout');
+      setImmediate(() => {
+        (typeof encodingOrCallback === 'function' ? encodingOrCallback : callback)?.(failure);
+        process.stdout.emit('error',failure);
+      });
+      return false;
+    });
+    const err = vi.spyOn(console,'error').mockImplementation(() => {});
+    localSender.mockResolvedValue({
+      state: 'submitted', acceptance: { status: 'accepted', painId: SUBMITTED_RESULT.painId, taskId: SUBMITTED_RESULT.taskId, taskStatus: 'pending' },
+      acknowledge,
+    });
+    try {
+      await handlePainRecord({ reason:'test pain',json });
+      expect(acknowledge).not.toHaveBeenCalled();
+      expect(err).toHaveBeenCalledWith(expect.stringContaining('Do not submit it again'));
+      expect(process.exitCode).toBe(1);
+    } finally { process.exitCode=priorExit; stdout.mockRestore(); err.mockRestore(); }
+  });
+
+  it('ambiguous local acceptance tells the caller not to create a new report', async () => {
+    mockIsFeatureEnabledReturn = true;
+    localSender.mockResolvedValue({ state:'submit_unconfirmed' });
+    const previousExit = process.exitCode;
+    const logSpy = vi.spyOn(console,'log').mockImplementation(() => {});
+    try {
+      await handlePainRecord({ reason:'test pain', json:true });
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      const result = JSON.parse(logSpy.mock.calls[0]![0]);
+      expect(result).toMatchObject({status:'submit_unconfirmed'});
+      expect(result.message).toContain('do not submit it again');
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = previousExit;
+      logSpy.mockRestore();
+    }
+  });
+
+  // 1. --json output is a single parseable JSON object in legacy async mode
   it('--json output is a single parseable JSON object with status=submitted', async () => {
     mockIsFeatureEnabledReturn = true;
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const exitSpy = mockProcessExit();
 
-    await handlePainRecord({ reason: 'test pain', json: true });
+    await handlePainRecord({ reason: 'test pain', source: 'existing_external_caller', json: true });
 
     expect(logSpy).toHaveBeenCalledTimes(1);
     const jsonOutput = JSON.parse(logSpy.mock.calls[0][0]);
@@ -153,7 +239,7 @@ describe('pd pain record async mode (PRI-369)', () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const exitSpy = mockProcessExit();
 
-    await handlePainRecord({ reason: 'test pain' });
+    await handlePainRecord({ reason: 'test pain', source: 'existing_external_caller' });
 
     const allOutput = logSpy.mock.calls.map(c => c.join(' ')).join(' ');
     expect(allOutput).toContain('[SUBMITTED]');
@@ -212,7 +298,7 @@ describe('pd pain record async mode (PRI-369)', () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const exitSpy = mockProcessExit();
 
-    await handlePainRecord({ reason: 'test pain', json: true });
+    await handlePainRecord({ reason: 'test pain', source: 'existing_external_caller', json: true });
 
     expect(lastServiceOpts).toBeTruthy();
     expect(lastServiceOpts!.asyncMode).toBe(true);
@@ -323,5 +409,14 @@ describe('pd pain record async mode (PRI-369)', () => {
     logSpy.mockRestore();
     errorSpy.mockRestore();
     exitSpy.mockRestore();
+  });
+  it('keeps ordinary unmanaged explicit reporting on its existing path', async () => {
+    managedInstall.mockReturnValue(null);
+    mockIsFeatureEnabledReturn = true;
+    const log = vi.spyOn(console,'log').mockImplementation(() => undefined);
+    await handlePainRecord({ reason: 'unmanaged Owner report', workspace: '/tmp/fake-workspace', json: true });
+    expect(localSender).not.toHaveBeenCalled();
+    expect(lastServiceOpts?.asyncMode).toBe(true);
+    expect(log).toHaveBeenCalledTimes(1);
   });
 });
