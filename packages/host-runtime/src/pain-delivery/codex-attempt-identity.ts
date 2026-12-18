@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
-import { defaultOwnerIdentityHomeDir, resolveOwnerIdentity, type NativePainMetadataOwner } from '@principles/core/runtime';
+import { defaultOwnerIdentityHomeDir, resolveOwnerIdentity } from '@principles/core/runtime';
 
 export const CODEX_NATIVE_PAIN_DELIVERY_ABI = 'pd.codex-native-pain-delivery.v1' as const;
 export const CODEX_NATIVE_PAIN_DELIVERY_ABI_ENV = 'PD_CODEX_NATIVE_PAIN_DELIVERY_ABI' as const;
@@ -31,7 +31,7 @@ export function matchesRegisteredCodexPainDelivery(workspaceDir: string, env: Re
   } catch { return false; }
 }
 
-export function resolveCodexNativePainOwner(env: Record<string, unknown>): NativePainMetadataOwner | null {
+export function resolveCodexNativePainOwner(env: Record<string, unknown>): { ownerId: string; credentialId: string } | null {
   try {
     const known: Record<string, string> = {};
     for (const key of ['PD_OWNER_ID', 'PD_OWNER_CREDENTIAL_ID', 'PD_EXPERIMENT_ROOT']) {

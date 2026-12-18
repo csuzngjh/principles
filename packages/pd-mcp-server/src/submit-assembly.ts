@@ -39,12 +39,13 @@ import {
   computeFeatureFlagsFromConfig,
   hostSessionClaimConflictsWithContext,
   isSentinelSessionId,
-  readActiveNativePainMetadataEpoch,
   RuntimeStateManager,
   resolveHostSubmissionContext,
   type TargetTurnEvidenceRead,
 } from '@principles/core/runtime';
-import { submitPainCapability, type HostSessionClaim, type HostSessionVerification } from '@principles/core/runtime/pain-submit-capability';
+import {
+  readActiveNativePainMetadataEpoch, submitPainCapability, type HostSessionClaim, type HostSessionVerification,
+} from '@principles/core/runtime/pain-submit-capability';
 import {
   CODEX_NATIVE_PAIN_DELIVERY_ABI_ENV, isAdmittedCodexPainReservationCurrent, matchesRegisteredCodexPainDelivery,
   readCodexPainInvocation, readCodexPainReservation, resolveCodexNativePainOwner, retireObservedCodexPainReservation,

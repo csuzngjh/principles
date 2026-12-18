@@ -2801,7 +2801,7 @@
     {
       "entry": "./runtime/pain-submit-capability",
       "source": "src/runtime/pain-submit-capability.ts",
-      "count": 21,
+      "count": 22,
       "symbols": [
         "AnchorValidationResult",
         "HostSessionClaim",
@@ -2821,6 +2821,7 @@
         "buildRefusedSubmitReceipt",
         "buildUnconfirmedSubmitReceipt",
         "deriveSubmitTaskId",
+        "readActiveNativePainMetadataEpoch",
         "recheckSubmittedTask",
         "submitPainCapability",
         "validateSubmissionAnchor"

@@ -30,6 +30,7 @@ import {
 import { evaluatePainIngress } from './pain-ingress.js';
 import { restoreOriginalMcpPainProjection } from './pain-signal-observability.js';
 import type { NativePainMetadataOwner } from './store/native-pain-metadata-authority.js';
+
 import type { TaskRecord } from './task-status.js';
 import { resolveBehaviorTarget } from './host-submission-context.js';
 import {
@@ -45,6 +46,9 @@ import { validateScopedTargetTurnEvidenceEntries } from './pain-target-evidence-
 import type { GovernanceHostKind } from './pain-signal-bridge.js';
 import type { SourceMaterialDenialReason } from './source-material-authorization.js';
 import type { PainAnchor, PainAnchorType } from './context-payload.js';
+
+// Narrow transport read port: the canonical grant is never inferred from MCP metadata.
+export { readActiveNativePainMetadataEpoch } from './store/native-pain-metadata-authority.js';
 
 export const SUBMIT_PAIN_CAPABILITY_ID = 'pd_submit_pain' as const;
 export const SUBMIT_PAIN_RECEIPT_SCHEMA_VERSION = 'pd.pain-submit-receipt.v1' as const;

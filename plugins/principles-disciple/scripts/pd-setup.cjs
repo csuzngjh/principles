@@ -776,8 +776,15 @@ async function main() {
       const coreRuntime = path.join(runtimeDir, 'node_modules', '@principles', 'core', 'dist', 'runtime', 'index.js');
       const core = await import(require('node:url').pathToFileURL(coreRuntime).href);
       const owner = core.resolveOwnerIdentity(process.env, core.defaultOwnerIdentityHomeDir());
-      grantAlreadyRecorded = !!(owner.ownerId && owner.credentialId
-        && core.readActiveNativePainMetadataEpoch(workspaceDir, { ownerId: owner.ownerId, credentialId: owner.credentialId }));
+      if (owner.ownerId && owner.credentialId) {
+        const state = new core.RuntimeStateManager({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+        try {
+          await state.initialize();
+          grantAlreadyRecorded = state.activeNativePainMetadataEpoch({ ownerId: owner.ownerId, credentialId: owner.credentialId }) !== null;
+        } finally {
+          await state.close().catch(() => { /* closing the read cannot grant authority */ });
+        }
+      }
     } catch {
       // The existing mode may be kept but a new grant cannot be inferred.
     }

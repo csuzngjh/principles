@@ -122,19 +122,19 @@ interface TrajectoryRecordOptions {
 }
 
 function writeTrajectorySession(db: Database.Database, sessionId: string, timestamp: string, preserveExisting = false): void {
-  const onConflict = preserveExisting ? 'DO NOTHING' : 'DO UPDATE SET updated_at = excluded.updated_at';
+  const keepOriginalSession = Number(preserveExisting);
   if (getSessionsColumns(db).includes('metadata_json')) {
     db.prepare(`
       INSERT INTO sessions (session_id, started_at, updated_at, metadata_json)
       VALUES (?, ?, ?, ?)
-      ON CONFLICT(session_id) ${onConflict}
-    `).run(sessionId, timestamp, timestamp, JSON.stringify({ source: 'pd-runtime-v2' }));
+      ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at WHERE ? = 0
+    `).run(sessionId, timestamp, timestamp, JSON.stringify({ source: 'pd-runtime-v2' }), keepOriginalSession);
   } else {
     db.prepare(`
       INSERT INTO sessions (session_id, started_at, updated_at)
       VALUES (?, ?, ?)
-      ON CONFLICT(session_id) ${onConflict}
-    `).run(sessionId, timestamp, timestamp);
+      ON CONFLICT(session_id) DO UPDATE SET updated_at = excluded.updated_at WHERE ? = 0
+    `).run(sessionId, timestamp, timestamp, keepOriginalSession);
   }
 }
 

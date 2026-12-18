@@ -683,7 +683,7 @@ export async function persistPendingPainSignal(
   stateManager: Pick<RuntimeStateManager, 'createTask'>,
   data: PainDetectedData,
   scope?: string | { workspaceDir: string; localCliReceipt: LocalCliPainReceiptMarker },
-): Promise<{ taskId: string; createdAt: string }> {
+): Promise<{ taskId: string; createdAt?: string }> {
   // Existing call sites still pass just the workspace. Only the controlled
   // local receipt caller supplies the marker, inside the same task write.
   const workspaceDir = typeof scope === 'object' ? scope.workspaceDir : scope;
@@ -698,7 +698,14 @@ export async function persistPendingPainSignal(
     maxAttempts: 3,
     diagnosticJson: buildDiagnosticJson(data, workspaceDir, localCliReceipt),
   });
-  return { taskId, createdAt: persisted.createdAt };
+  // Ordinary submissions do not require a store-returned timestamp. The
+  // registered MCP projection alone needs the exact original Task chronology.
+  if (data.mcpDeliveryReceipt === undefined) return { taskId };
+  const createdAt = persisted?.createdAt;
+  if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) {
+    throw new Error('mcp_delivery_task_created_at_unverified');
+  }
+  return { taskId, createdAt };
 }
 
 /**
@@ -1466,10 +1473,7 @@ export class PainSignalBridge {
    * PRI-369: async pain-record CLI — fire-and-forget submission.
    */
   async submitPainSignal(data: PainDetectedData): Promise<{ taskId: string }> {
-    return this.trackOperation(async () => {
-      const { taskId } = await persistPendingPainSignal(this.stateManager, data, this.workspaceDir);
-      return { taskId };
-    });
+    return this.trackOperation(() => persistPendingPainSignal(this.stateManager, data, this.workspaceDir));
   }
 
   private async onPainDetectedInner(data: PainDetectedData): Promise<PainSignalBridgeResult> {

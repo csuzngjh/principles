@@ -298,6 +298,7 @@ export class PainToPrincipleService {
               if (!allowed()) throw new Error('mcp_delivery_authority_changed');
               const pending = await persistPendingPainSignal(stateManager, painData, this.opts.workspaceDir);
               if (!allowed()) throw new Error('mcp_delivery_authority_changed');
+              if (pending.createdAt === undefined) throw new Error('mcp_delivery_task_created_at_unverified');
               return pending.createdAt;
             });
           }
