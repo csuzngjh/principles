@@ -388,6 +388,7 @@ describe('runRuleHostPipeline (PRI-429) — atomic capability + exact pain match
           .find((a) => a.artifactKind === 'principle')!.artifactId,
       );
       expect(scribeArt?.sourcePrincipleId).toBe(LEDGER_PRINCIPLE_001);
+      expect(JSON.parse(scribeArt?.contentJson ?? '{}')).toMatchObject({ principleVersion: 1 });
       const ruleArt = await verify.piArtifactStore.getArtifactById(result.ruleArtifactId!);
       expect(ruleArt?.sourcePrincipleId).toBe(LEDGER_PRINCIPLE_001);
       if (!ruleArt) throw new Error('Production evaluator rule artifact missing');

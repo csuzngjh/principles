@@ -193,6 +193,7 @@ function buildWorkspaceLedgerIdentity(
   resolveForCandidate: (candidateId: string) => Promise<ReturnType<PrincipleTreeLedgerAdapter['resolveCandidatePrincipleIdentity']>>;
   isAvailable: () => boolean;
   listForCandidate: (candidateId: string) => ReturnType<PrincipleTreeLedgerAdapter['listForCandidate']>;
+  readPrincipleVersion: (principleId: string) => number | undefined;
   hasPrinciple: (principleId: string) => boolean;
 } {
   const ledger = (): PrincipleTreeLedgerAdapter => new PrincipleTreeLedgerAdapter({ stateDir: `${workspaceDir}/.state` });
@@ -205,6 +206,10 @@ function buildWorkspaceLedgerIdentity(
     // unresolved chain.
     isAvailable: (): boolean => ledger().isAvailable(),
     listForCandidate: (candidateId: string) => ledger().listForCandidate(candidateId),
+    readPrincipleVersion: (principleId) => {
+      const snapshot = ledger().readTrustedPrinciples();
+      return snapshot.status === 'ok' ? snapshot.principles.find(p => p.principleId === principleId)?.version : undefined;
+    },
     hasPrinciple: (principleId: string) => ledger().hasPrinciple(principleId),
   };
 }
