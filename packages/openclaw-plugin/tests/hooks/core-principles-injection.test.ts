@@ -50,12 +50,6 @@ vi.mock('../../src/core/session-tracker.js', () => ({
   getGfiDecayElapsed: vi.fn().mockReturnValue(0),
 }));
 
-vi.mock('../../src/core/path-resolver.js', () => {
-  const MockPathResolver = vi.fn().mockImplementation(() => ({}));
-  MockPathResolver.getExtensionRoot = vi.fn().mockReturnValue('/fake/extension');
-  return { PathResolver: MockPathResolver, __esModule: true };
-});
-
 vi.mock('../../src/core/workspace-context.js', () => {
   const mockWctx = {
     workspaceDir: '/fake/workspace',

@@ -18,7 +18,6 @@
 
 import type { OpenClawPluginApi, PluginCommandContext } from '../openclaw-sdk.js';
 import { isDriveQualifiedWorkspacePath, validateWorkspaceDir, type WorkspaceResolutionContext } from '../core/workspace-dir-validation.js';
-import { resolveWorkspaceDirFromApi } from '../core/path-resolver.js';
 import {
   assertExperimentWorkspaceIsolation,
   describeExperimentWorkspaceViolation,
@@ -26,6 +25,112 @@ import {
 import * as path from 'path';
 import * as fs from 'fs';
 import { resolvePdHome } from '@principles/host-runtime';
+
+// ── Cross-Platform Path Normalization & Extension Root Anchor ─────────
+
+let extensionRoot: string | null = null;
+
+function isWindowsPath(inputPath: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(inputPath) || inputPath.startsWith('\\\\');
+}
+
+function isPosixAbsolutePath(inputPath: string): boolean {
+  return inputPath.startsWith('/');
+}
+
+function getPathApi(inputPath: string): typeof path.posix | typeof path.win32 | typeof path {
+  if (isWindowsPath(inputPath)) {
+    return path.win32;
+  }
+  if (isPosixAbsolutePath(inputPath)) {
+    return path.posix;
+  }
+  return path;
+}
+
+export function setExtensionRoot(extensionRootPath: string): void {
+  if (!extensionRootPath || !extensionRootPath.trim()) {
+    return;
+  }
+  const trimmed = extensionRootPath.trim();
+  const pathApi = getPathApi(trimmed);
+  extensionRoot = pathApi.normalize(trimmed);
+}
+
+export function getExtensionRoot(): string | null {
+  return extensionRoot;
+}
+
+export function normalizeWorkspacePath(inputPath: string): string {
+  const pathApi = getPathApi(inputPath);
+  let normalized = pathApi === path ? path.resolve(inputPath) : pathApi.normalize(inputPath);
+  const problematicSuffixes = ['/memory', '/docs', '\\memory', '\\docs'];
+  for (const suffix of problematicSuffixes) {
+    if (normalized.endsWith(suffix)) {
+      normalized = pathApi.dirname(normalized);
+      break;
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Fallback workspace resolution for legacy callers (e.g. WorkspaceContext.fromHookContext
+ * when workspaceDir is absent, or resolveWorkspaceDirFromApi final fallback).
+ *
+ * Uses the canonical PD resolution order (PD_WORKSPACE_DIR → OPENCLAW_WORKSPACE →
+ * principles-disciple.json → ~/.openclaw/workspace), normalizes the path, and enforces
+ * experiment-root isolation.
+ */
+export function resolveFallbackWorkspaceDir(): string {
+  const canonical = resolveCanonicalWorkspaceDir();
+  const workspaceDir = canonical
+    ? normalizeWorkspacePath(canonical.workspaceDir)
+    : normalizeWorkspacePath(path.join(requirePdHomePaths().openclawHome, 'workspace'));
+  assertExperimentWorkspaceIsolation(workspaceDir, 'WorkspaceResolver');
+  return workspaceDir;
+}
+
+/**
+ * Resolve workspace directory via OpenClaw's official API.
+ *
+ * Priority: api.runtime.agent.resolveAgentWorkspaceDir(agentId)
+ *           → api.config.workspaceDir
+ *           → resolveFallbackWorkspaceDir() (PD env vars, config file, default)
+ *
+ * @param api - Plugin API instance
+ * @param agentId - Agent ID (defaults to 'main' if not provided)
+ * @returns Resolved workspace directory, or `undefined` if all resolution paths fail
+ */
+export function resolveWorkspaceDirFromApi(
+  api: OpenClawPluginApi | undefined,
+  agentId?: string,
+): string | undefined {
+  if (!api) return undefined;
+
+  // 1. Official API: api.runtime.agent.resolveAgentWorkspaceDir
+  const officialAgent = (api.runtime as { agent?: { resolveAgentWorkspaceDir?: (cfg: unknown, id: string) => string } }).agent;
+  if (officialAgent?.resolveAgentWorkspaceDir) {
+    try {
+      return officialAgent.resolveAgentWorkspaceDir(api.config, agentId ?? 'main');
+    } catch {
+      // Fall through to config check
+    }
+  }
+
+  // 2. Direct config workspaceDir (for tests and programmatic usage)
+  const cfgWorkspaceDir = (api.config as { workspaceDir?: string })?.workspaceDir;
+  if (cfgWorkspaceDir && cfgWorkspaceDir.trim()) {
+    return cfgWorkspaceDir.trim();
+  }
+
+  // 3. Fallback: canonical PD workspace resolution (PD_WORKSPACE_DIR env, config file, default)
+  try {
+    return resolveFallbackWorkspaceDir();
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Resolve workspace directory for command execution.

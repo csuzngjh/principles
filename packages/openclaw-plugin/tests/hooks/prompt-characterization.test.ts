@@ -138,10 +138,6 @@ function setSessionGfi(gfi: number) {
   sessionGfiValue = gfi;
 }
 
-vi.mock('../../src/core/path-resolver.js', () => ({
-  PathResolver: { getExtensionRoot: vi.fn().mockReturnValue('/fake/extension') },
-}));
-
 vi.mock('../../src/core/correction-cue-learner.js', () => ({
   CorrectionCueLearner: {
     get: vi.fn().mockReturnValue({

@@ -4,6 +4,7 @@
   "pdCodexNativePainDeliveryAbi": "pd.codex-native-pain-delivery.v1",
   "description": "Pure-logic core of Principles Disciple, an AI Agent Governance System - pain signal capture and principle proposal (no I/O)",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

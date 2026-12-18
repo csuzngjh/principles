@@ -50,8 +50,12 @@ import { persistOpenClawToolDeclaration } from './core/openclaw-tool-declaration
 import { TrajectoryService } from './service/trajectory-service.js';
 import { ensureWorkspaceTemplates } from './core/init.js';
 import { SystemLogger } from './core/system-logger.js';
-import { PathResolver } from './core/path-resolver.js';
-import { resolveExplicitPdWorkspaceDir, resolveHookWorkspaceDir } from './utils/workspace-resolver.js';
+import {
+  getExtensionRoot,
+  resolveExplicitPdWorkspaceDir,
+  resolveHookWorkspaceDir,
+  setExtensionRoot,
+} from './utils/workspace-resolver.js';
 import { validateWorkspaceDir } from './core/workspace-dir-validation.js';
 import { checkSurfaceGuard, guardHook, guardService, safeStringifyPreview } from '@principles/core/runtime';
 import { createOpenClawHostRuntime } from './host-runtime/openclaw-host-runtime.js';
@@ -377,7 +381,7 @@ const plugin = {
 
   register(api: OpenClawPluginApi) {
     api.logger.info(`Principles Disciple Plugin registered. (Path: ${api.rootDir ?? '(unknown)'})`);
-    PathResolver.setExtensionRoot(api.rootDir ?? '.');
+    setExtensionRoot(api.rootDir ?? '.');
 
     // ── Startup Health Check: MCP binding requires an EXPLICIT PD workspace ──
     // Gate 4 (PRI-1071): this host-wide binding may only record an owner-declared
@@ -387,7 +391,7 @@ const plugin = {
     // removed so the launcher fails closed (SPEC §3.5).
     const healthCheckTimer = setTimeout(() => {
       try {
-        const extensionRoot = PathResolver.getExtensionRoot() ?? process.cwd();
+        const extensionRoot = getExtensionRoot() ?? process.cwd();
         const decision = syncMcpBindingFromExplicitWorkspace({
           extensionRoot,
           homeDir: os.homedir(),

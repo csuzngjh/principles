@@ -12,7 +12,7 @@
 import { chmodSync, closeSync, existsSync, lstatSync, openSync, realpathSync, renameSync, statSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { homedir } from 'os';
-import { withLock } from '../utils/file-lock.js';
+import { withLock } from '@principles/core/principle-tree-ledger';
 import { resolveOpenClawConfigPath } from '@principles/install-layout';
 import { readOpenClawEffectiveConfig } from './openclaw-config-loader.js';
 
