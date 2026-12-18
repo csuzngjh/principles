@@ -266,11 +266,7 @@ describe('CORE-10 T17 — synthetic full chain through the real builders', () =>
       fs.writeFileSync(path.join(dir, 'frozen-index.json'), buildSink.join(''));
       // Record the conclusions an independent recomputer would have written.
       const rec = recomputeConclusions({ units, distinctions: stages, pairs, alpha: 0.05 });
-      fs.writeFileSync(path.join(dir, 'conclusions.json'), JSON.stringify({
-        denominators: rec.denominators,
-        firstChangedPositions: rec.firstChangedPositions,
-        stopConclusion: { outcome: rec.stopConclusion.outcome, threshold: rec.stopConclusion.threshold },
-      }));
+      fs.writeFileSync(path.join(dir, 'conclusions.json'), JSON.stringify(rec));
       const verifySink: string[] = [];
       const verifyCode = await runCli(['verify', '--evidence-dir', dir, '--index', path.join(dir, 'frozen-index.json')], { write: (s) => verifySink.push(s) });
       expect(verifyCode).toBe(0);
@@ -278,6 +274,16 @@ describe('CORE-10 T17 — synthetic full chain through the real builders', () =>
       expect(verdict.ok).toBe(true);
       expect(verdict.integrity.checked).toBe(3); // units/stages/pairs (index+conclusions excluded)
       expect(verdict.conclusions.ok).toBe(true);
+      const verify = () => runCli(['verify', '--evidence-dir', dir, '--index', path.join(dir, 'frozen-index.json')], { write: () => {} });
+      fs.writeFileSync(path.join(dir, 'conclusions.json'), JSON.stringify({
+        ...rec, lawfulTestDenominator: rec.lawfulTestDenominator + 1,
+        stopConclusion: { ...rec.stopConclusion, counts: { ...rec.stopConclusion.counts, plannedGroups: 99 } },
+      }));
+      expect(await verify()).toBe(1);
+      fs.writeFileSync(path.join(dir, 'conclusions.json'), JSON.stringify(rec));
+      fs.writeFileSync(path.join(dir, 'frozen-index.json'), JSON.stringify({ ...JSON.parse(buildSink.join('')), alpha: 0.04 }));
+      expect(await verify()).toBe(1);
+      fs.writeFileSync(path.join(dir, 'frozen-index.json'), buildSink.join(''));
       // Tamper one evidence byte → both integrity and the overall verdict fail.
       fs.writeFileSync(path.join(dir, 'pairs.jsonl'), jsonl([
         { groupId: 'g1', candidate: 'SUCCESS', reference: 'SUCCESS' }, // flipped one side

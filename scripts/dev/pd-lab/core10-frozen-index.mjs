@@ -4,7 +4,7 @@
 // The independent recomputer holds ONLY the frozen index; everything needed
 // to reproduce every denominator, first-change position and stop conclusion
 // must be reachable from it. The index itself carries no content — relative
-// paths + SHA-256 digests only — so credentials, raw text and grouping
+// paths + SHA-256 digests and the row test alpha — so credentials, raw text and grouping
 // identity cannot leak through the index even if present in the evidence
 // tree (T17's leakage clause).
 //
@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { behaviorOutcomeAccounting, chainDistinctionLedger } from './core10-chain-preservation.mjs';
 import { pairedBinaryDecision } from './study-statistics.mjs';
 
@@ -22,6 +23,15 @@ export const FROZEN_INDEX_SCHEMA = 'pd-lab-core10-frozen-index.v1';
 
 function sha256Hex(content) {
   return createHash('sha256').update(content).digest('hex');
+}
+
+function validAlpha(alpha) {
+  return typeof alpha === 'number' && Number.isFinite(alpha) && alpha > 0 && alpha < 1;
+}
+
+function digestManifest(files, alpha) {
+  const parameters = alpha === undefined ? '' : 'alpha=' + JSON.stringify(alpha) + '\n';
+  return sha256Hex(parameters + files.map((f) => `${f.sha256}  ${f.path}\n`).join(''));
 }
 
 /**
@@ -32,7 +42,8 @@ function sha256Hex(content) {
  * credential or raw trajectory in the evidence tree contributes only an
  * opaque digest.
  */
-export function buildFrozenIndex({ entries }) {
+export function buildFrozenIndex({ entries, alpha }) {
+  if (alpha !== undefined && !validAlpha(alpha)) throw new TypeError('Invalid frozen alpha');
   if (!Array.isArray(entries)) throw new TypeError('buildFrozenIndex: entries must be an array');
   const seen = new Set();
   const files = entries.map((entry) => {
@@ -54,12 +65,13 @@ export function buildFrozenIndex({ entries }) {
     return { path: rel, sha256: sha256Hex(content), bytes: Buffer.byteLength(content) };
   });
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const manifestDigest = sha256Hex(files.map((f) => `${f.sha256}  ${f.path}\n`).join(''));
+  const manifestDigest = digestManifest(files, alpha);
   return {
     schema: FROZEN_INDEX_SCHEMA,
     files,
+    ...(alpha === undefined ? {} : { alpha }),
     manifestDigest,
-    contentPolicy: 'paths and digests only — no file content, no credentials, no raw text, no grouping identity',
+    contentPolicy: 'paths, digests and optional row alpha — no file content, no credentials, no raw text, no grouping identity',
   };
 }
 
@@ -75,7 +87,8 @@ export function verifyFrozenIndexIntegrity({ index, presentFiles }) {
   }
   if (!Array.isArray(presentFiles)) throw new TypeError('verifyFrozenIndexIntegrity: presentFiles must be an array');
   if (!Array.isArray(index.files) || index.files.some(f => typeof f?.path !== 'string' || !/^[a-f0-9]{64}$/.test(f.sha256))
-      || sha256Hex(index.files.map(f => f.sha256+'  '+f.path+'\n').join('')) !== index.manifestDigest) {
+      || (index.alpha !== undefined && !validAlpha(index.alpha))
+      || digestManifest(index.files, index.alpha) !== index.manifestDigest) {
     return {ok:false, reason:'INVALID_MANIFEST_DIGEST'};
   }
   const listed = new Map(index.files.map((f) => [f.path, f.sha256]));
@@ -166,7 +179,13 @@ export async function runCli(argv, { write = (s) => process.stdout.write(s) } = 
     }
     const present = walkEvidenceFiles(evidenceDir).filter((f) => f.path !== 'frozen-index.json' && f.path !== 'conclusions.json');
     const entries = present.map((f) => ({ path: f.path, content: readFileSync(f.abs) }));
-    const index = buildFrozenIndex({ entries });
+    const isRowEvidence = entries.some(f => f.path === 'units.jsonl');
+    // Keep the prior default, but freeze the actual statistical parameter.
+    const specified = arg('--alpha');
+    if (argv.includes('--alpha') && (!isRowEvidence || specified === undefined)) return 2;
+    const alpha = isRowEvidence ? specified === undefined ? 0.05 : Number(specified) : undefined;
+    if (alpha !== undefined && !validAlpha(alpha)) return 2;
+    const index = buildFrozenIndex({ entries, alpha });
     write(`${JSON.stringify(index, null, 2)}\n`);
     return 0;
   }
@@ -195,21 +214,14 @@ export async function runCli(argv, { write = (s) => process.stdout.write(s) } = 
       const units = readJsonl(path.join(evidenceDir, 'units.jsonl'));
       const distinctions = readJsonl(path.join(evidenceDir, 'stages.jsonl'));
       const pairs = readJsonl(path.join(evidenceDir, 'pairs.jsonl'));
-      const alpha = index.alpha ?? 0.05;
-      const recomputed = recomputeConclusions({ units, distinctions, pairs, alpha });
+      if (!validAlpha(index.alpha)) {
+        write(JSON.stringify({ok:false,integrity,conclusions:{ok:false,skipped:'MISSING_FROZEN_ALPHA'}}));
+        return 1;
+      }
+      const recomputed = recomputeConclusions({ units, distinctions, pairs, alpha: index.alpha });
       const recorded = JSON.parse(readFileSync(path.join(evidenceDir, 'conclusions.json'), 'utf8'));
-      const mismatches = [];
-      if (JSON.stringify(recomputed.denominators) !== JSON.stringify(recorded.denominators)) {
-        mismatches.push('denominators');
-      }
-      if (JSON.stringify(recomputed.firstChangedPositions) !== JSON.stringify(recorded.firstChangedPositions)) {
-        mismatches.push('firstChangedPositions');
-      }
-      if (recomputed.stopConclusion.outcome !== recorded.stopConclusion.outcome
-        || recomputed.stopConclusion.threshold !== recorded.stopConclusion.threshold) {
-        mismatches.push('stopConclusion');
-      }
-      conclusions = { ok: mismatches.length === 0, mismatches, recomputed };
+      const ok = isDeepStrictEqual(recorded, recomputed);
+      conclusions = { ok, mismatches: ok ? [] : ['conclusions'], recomputed };
     }
     write(`${JSON.stringify({ ok: integrity.ok && conclusions.ok, integrity, conclusions }, null, 2)}\n`);
     return integrity.ok && conclusions.ok ? 0 : 1;
