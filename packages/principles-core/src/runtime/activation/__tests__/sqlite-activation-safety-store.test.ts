@@ -8,6 +8,7 @@ import { SqliteActivationStateStore } from '../sqlite-activation-state-store.js'
 import type { ActivationDecisionRecord } from '../activation-control-types.js';
 import type { PromotionCommitInput } from '../rulecode-owner-decision-service.js';
 import type { ActivationStatusRecord } from '../activation-types.js';
+import { ensureSourceRulePrivateDraftSchema } from '../../store/candidate/sqlite-source-rule-private-draft.js';
 
 const tempDirs: string[] = [];
 
@@ -331,6 +332,43 @@ describe('SqliteActivationSafetyStore', () => {
     expect(connection.getDb().prepare("SELECT action FROM activations WHERE activation_id = 'activation-recovery-1'").get()).toEqual({ action: 'code_tool_hook_shadow_activate' });
     await expect(store.getControlState('activation-1')).resolves.toMatchObject({ enforcement: 'safety_isolated' });
     await expect(store.getControlState('activation-recovery-1')).resolves.toMatchObject({ enforcement: 'eligible' }); connection.close();
+  });
+
+  it('keeps an isolated machine rule unchanged when only its durable review receipt identifies it', async () => {
+    const connection = new SqliteConnection(makeWorkspace());
+    try {
+      seedArtifact(connection);
+      await new SqliteActivationStateStore(connection).recordActivation(liveActivation());
+      ensureSourceRulePrivateDraftSchema(connection);
+      const db = connection.getDb();
+      db.prepare(`
+        INSERT INTO source_rule_review_receipts (
+          artifact_id, scribe_task_id, candidate_id, source_fact_digest, formal_artifact_digest,
+          private_artifact_digest, independent_evidence_digest, consent_epoch, source_hosts_json,
+          case_refs_json, generation_sessions_json
+        ) VALUES ('artifact-1','task-1','fixture-candidate','fact','digest','private','quality','old-epoch','[]','[]','[]')
+      `).run();
+      const store = new SqliteActivationSafetyStore(connection);
+      await store.safetyIsolate(isolateDecision(), 1);
+      const before = await store.listDecisions('activation-1');
+      const recovery: ActivationDecisionRecord = {
+        ...isolateDecision(),
+        decisionId: 'fixture-owner-recovery',
+        decision: 'recover_to_shadow',
+        principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+        authentication: { method: 'local_owner_session', credentialId: 'fixture-owner' },
+      };
+      await expect(store.recoverToShadow(recovery, {
+        expectedControlVersion: 2, newActivationId: 'refused-shadow', idempotencyKey: 'fixture-recovery-key',
+      })).rejects.toThrow('machine_source_rule_evidence_not_current');
+      expect(db.prepare('SELECT activation_id, deactivated_at FROM activations').all())
+        .toEqual([{ activation_id: 'activation-1', deactivated_at: null }]);
+      expect(await store.listDecisions('activation-1')).toEqual(before);
+      expect(await store.listDecisions('refused-shadow')).toEqual([]);
+      expect(await store.getControlState('activation-1')).toMatchObject({ enforcement: 'safety_isolated', version: 2 });
+    } finally {
+      connection.close();
+    }
   });
 
   it('commitPromotion rolls back all changes when the activation_decisions INSERT fails (P0-3 rollback)', async () => {

@@ -550,11 +550,27 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
 
   async resetToPending(approvalId: string): Promise<{ ok: true } | { ok: false; error: 'not_found' | 'not_approved' }> {
     const db = this.connection.getDb();
-    const existing = db.prepare('SELECT status,artifact_id FROM approvals WHERE approval_id = ?').get(approvalId) as { status: string;artifact_id:string } | undefined;
-    if (!existing) return { ok: false, error: 'not_found' };
-    if (existing.status !== 'approved'||hasRecordedMachineSourceRuleReceipt(this.connection,existing.artifact_id)) return { ok: false, error: 'not_approved' };
-    db.prepare("UPDATE approvals SET status = 'pending', decided_at = NULL, decided_by = NULL, decision_note = NULL, artifact_digest = NULL WHERE approval_id = ? AND status = 'approved'").run(approvalId);
-    return { ok: true };
+    return db.transaction(() => {
+      const existing = db.prepare('SELECT status,artifact_id FROM approvals WHERE approval_id = ?').get(approvalId) as { status: string; artifact_id: string } | undefined;
+      if (!existing) return { ok: false, error: 'not_found' } as const;
+      if (existing.status !== 'approved' || hasRecordedMachineSourceRuleReceipt(this.connection, existing.artifact_id)) {
+        return { ok: false, error: 'not_approved' } as const;
+      }
+      // SPEC-003 I8/F6: never reset an approval with an active activation for
+      // the same artifact and channel; machine decisions above stay immutable.
+      const result = db.prepare(`
+        UPDATE approvals
+        SET status = 'pending', decided_at = NULL, decided_by = NULL, decision_note = NULL, artifact_digest = NULL
+        WHERE approval_id = ? AND status = 'approved'
+          AND NOT EXISTS (
+            SELECT 1 FROM activations
+            WHERE artifact_id = approvals.artifact_id
+              AND channel = approvals.channel
+              AND deactivated_at IS NULL
+          )
+      `).run(approvalId);
+      return result.changes === 1 ? { ok: true } as const : { ok: false, error: 'not_approved' } as const;
+    }).immediate();
   }
 
   async edit(input: ApprovalEditInput): Promise<ApprovalDecisionResult> {

@@ -21,7 +21,6 @@ const mockApprovalGetById = vi.fn();
 const mockApprovalApprove = vi.fn();
 const mockApprovalResetToPending = vi.fn();
 const mockCompletionComplete = vi.fn();
-const mockPromoteActivation = vi.fn().mockResolvedValue(true);
 const mockListCodeToolHookActivations = vi.fn().mockResolvedValue([
   { activationId: 'act-hook-1', artifactId: 'art-002', channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', targetRef: 'rule-001', activatedAt: '2026-06-18T00:00:00.000Z', promotedAt: null, deactivatedAt: null },
 ]);
@@ -82,7 +81,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
           { activationId: 'act-prompt-1', artifactId: 'art-001', channel: 'prompt', action: 'prompt', targetRef: 'P_001', activatedAt: '2026-06-18T00:00:00.000Z', deactivatedAt: null },
         ]),
         listCodeToolHookActivations: mockListCodeToolHookActivations,
-        promoteActivation: mockPromoteActivation,
         listAllActivations: vi.fn().mockResolvedValue([
           { activationId: 'act-prompt-1', artifactId: 'art-001', channel: 'prompt', action: 'prompt', targetRef: 'P_001', activatedAt: '2026-06-18T00:00:00.000Z', deactivatedAt: null },
           { activationId: 'act-hook-1', artifactId: 'art-002', channel: 'code_tool_hook', action: 'block', targetRef: 'rule-001', activatedAt: '2026-06-18T00:00:00.000Z', deactivatedAt: null },
@@ -896,7 +894,6 @@ describe('handleRuntimeActivationPromote', () => {
     mockListCodeToolHookActivations.mockResolvedValue([
       { activationId: 'act-hook-1', artifactId: 'art-002', channel: 'code_tool_hook', action: 'code_tool_hook_shadow_activate', targetRef: 'rule-001', activatedAt: '2026-06-18T00:00:00.000Z', promotedAt: null, deactivatedAt: null },
     ]);
-    mockPromoteActivation.mockResolvedValue(true);
     consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockFeatureFlags.flags.rulecode_owner_live_decision.enabled = false;
@@ -919,14 +916,12 @@ describe('handleRuntimeActivationPromote', () => {
     expect(output.decision).toBe('refused');
     expect(output.reasonCode).toBe('feature_not_enabled');
     expect(RuntimeStateManager).not.toHaveBeenCalled();
-    expect(mockPromoteActivation).not.toHaveBeenCalled();
   });
 
   it('feature-off refuses confirmed promotion without legacy mutation', async () => {
     await handleRuntimeActivationPromote({ workspace: WS, activationId: 'act-hook-1', confirm: true, json: true });
     const output = JSON.parse(consoleLogSpy.mock.calls[0][0]);
     expect(output.reasonCode).toBe('feature_not_enabled');
-    expect(mockPromoteActivation).not.toHaveBeenCalled();
   });
 
   it('feature-on without a registered Owner identity still refuses (identity is the gate, not a token)', async () => {
@@ -938,7 +933,6 @@ describe('handleRuntimeActivationPromote', () => {
     });
     const output = JSON.parse(consoleLogSpy.mock.calls[0][0]);
     expect(output.reasonCode).toBe('owner_authentication_required');
-    expect(mockPromoteActivation).not.toHaveBeenCalled();
   });
 
   it('refuses RulePolicy promotion from the CLI with console_promotion_required before readiness evaluation', async () => {
@@ -956,7 +950,6 @@ describe('handleRuntimeActivationPromote', () => {
     });
     const output = JSON.parse(consoleLogSpy.mock.calls[0][0]);
     expect(output).toMatchObject({ decision: 'refused', reasonCode: 'console_promotion_required', nextAction: '请在 Console 激活页完成上线' });
-    expect(mockPromoteActivation).not.toHaveBeenCalled();
   });
 
   it('feature-on authenticated CLI uses the real readiness reader and reports missing artifact', async () => {
@@ -979,7 +972,6 @@ describe('handleRuntimeActivationPromote', () => {
     });
     expect(output.criteria.filter((item: { status: string }) => item.status === 'not_evaluated')).toHaveLength(9);
     expect(mockClose).toHaveBeenCalledOnce();
-    expect(mockPromoteActivation).not.toHaveBeenCalled();
   });
 
   it('renders the same criteria line-by-line in text mode', async () => {
@@ -1011,12 +1003,10 @@ describe('handleRuntimeActivationPromote', () => {
     });
 
     expect(RuntimeStateManager).toHaveBeenCalledWith(expect.objectContaining({ readonly: true }));
-    expect(mockPromoteActivation).not.toHaveBeenCalled();
   });
 
   it('rejects mutually exclusive dry-run and confirm without mutation', async () => {
     await handleRuntimeActivationPromote({ workspace: WS, activationId: 'act-hook-1', dryRun: true, confirm: true, json: true });
-    expect(mockPromoteActivation).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
   });
 
@@ -1103,7 +1093,6 @@ describe('handleRuntimeActivationPromote', () => {
       expect(observed?.shortfall).toBe((observed?.threshold ?? 0) - (observed?.current ?? 0));
       expect((output.criteria ?? []).find(item => item.criterionId === 'emergency_controls')?.status).toBe('failed');
       expect(process.exitCode).toBe(1);
-      expect(mockPromoteActivation).not.toHaveBeenCalled();
     } finally {
       try { rmSync(wsDir, { recursive: true, force: true }); } catch { /* best effort */ }
     }

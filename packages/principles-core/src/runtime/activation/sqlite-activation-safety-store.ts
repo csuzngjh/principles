@@ -8,6 +8,7 @@ import type { ActivationControlState, ActivationDecisionKind, ActivationDecision
 import type { PromotionCommitInput } from './rulecode-owner-decision-service.js';
 import { createHash } from 'node:crypto';
 import { insertOwnerActivationDecisionRow } from './owner-activation-decision-row.js';
+import { assertActivationDecisionAuthorized } from './activation-transitions.js';
 
 type Authentication = ActivationDecisionRecord['authentication'];
 type CredentialAuthentication = Extract<Authentication, { credentialId: string }>;
@@ -404,19 +405,59 @@ export class SqliteActivationSafetyStore {
       || decision.principal.kind !== 'configured_owner' || !isConsoleOwnerAuthentication(decision.authentication)) {
       throw new Error('recoverToShadow requires authenticated configured_owner recovery decision');
     }
-    const db = this.connection.getDb(); db.exec('BEGIN IMMEDIATE');
-    try {
-      const source: unknown = db.prepare(`SELECT artifact_id, target_ref FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL`).get(decision.subject.activationId, decision.subject.artifactId);
-      if (!isRecord(source) || requiredString(source, 'artifact_id') !== decision.subject.artifactId) throw new Error(`Recovery requires one isolated live activation: ${decision.subject.activationId}`);
-      const control: unknown = db.prepare(`SELECT enforcement, version FROM activation_control_states WHERE activation_id = ?`).get(decision.subject.activationId);
+    const { subject, principal, authentication } = decision;
+    const db = this.connection.getDb();
+    const preview: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(subject.artifactId);
+    const isMachineSource = (row: unknown): boolean =>
+      (isRecord(row) && typeof row.content_json === 'string' && hasMachineSourceIdentityReceipt(row.content_json))
+      || hasRecordedMachineSourceRuleReceipt(this.connection, subject.artifactId);
+    const machine = isMachineSource(preview);
+    const commit = db.transaction(() => {
+      const current: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(subject.artifactId);
+      // SPEC-003 recovery creates a usable new shadow. Treat that write like
+      // initial machine-source shadow and promotion: never inherit stale proof.
+      if ((machine || isMachineSource(current)) && (
+        !machine || !hasRecordedMachineSourceRuleReceipt(this.connection, subject.artifactId)
+        || !isPiArtifactRow(current) || computeArtifactDigest(mapPiArtifactRow(current)) !== subject.artifactDigest
+      )) {
+        throw new Error('machine_source_rule_evidence_not_current');
+      }
+      const source: unknown = db.prepare(`SELECT artifact_id, target_ref FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL`).get(subject.activationId, subject.artifactId);
+      if (!isRecord(source) || requiredString(source, 'artifact_id') !== subject.artifactId) throw new Error(`Recovery requires one isolated live activation: ${subject.activationId}`);
+      const control: unknown = db.prepare(`SELECT enforcement, version FROM activation_control_states WHERE activation_id = ?`).get(subject.activationId);
       if (!isRecord(control) || control.enforcement !== 'safety_isolated' || control.version !== input.expectedControlVersion) throw new Error(`Recovery expected isolated control version ${input.expectedControlVersion}`);
+      assertActivationDecisionAuthorized(decision);
+      // SPEC-003 F4 / OD-3: inherit Owner-approved enforcement_json from source activation so
+      // the newly created shadow activation is immediately digest-bound for loadActivePolicies.
+      const priorOwnerDecision: unknown = db.prepare(`
+        SELECT enforcement_json FROM activation_decisions
+        WHERE subject_kind = 'activation' AND activation_id = ?
+          AND principal_kind = 'configured_owner'
+          AND decision IN ('promote_live', 'continue_observing', 'recover_to_shadow')
+          AND enforcement_json IS NOT NULL
+        ORDER BY decided_at DESC, rowid DESC LIMIT 1
+      `).get(subject.activationId);
+      const inheritedEnforcementJson = decision.enforcement !== undefined
+        ? JSON.stringify(decision.enforcement)
+        : (isRecord(priorOwnerDecision) ? optionalString(priorOwnerDecision, 'enforcement_json') : null);
       db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, 'recover_to_shadow', 'configured_owner', ?, ?, ?, ?, ?, ?, ?)`)
-        .run(decision.decisionId, input.idempotencyKey, decision.subject.activationId, decision.subject.artifactId, decision.subject.artifactDigest, decision.principal.ownerId, decision.authentication.method, decision.authentication.credentialId, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
+        .run(decision.decisionId, input.idempotencyKey, subject.activationId, subject.artifactId, subject.artifactDigest, principal.ownerId, authentication.method, authentication.credentialId, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
+      db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`)
+        .run(decision.decidedAt, subject.activationId);
       db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at) VALUES (?, ?, ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', ?, ?, NULL, NULL)`)
-        .run(input.newActivationId, `recovery:${decision.subject.activationId}:${input.idempotencyKey}`, decision.subject.artifactId, requiredString(source, 'target_ref'), decision.decidedAt);
+        .run(input.newActivationId, `recovery:${subject.activationId}:${input.idempotencyKey}`, subject.artifactId, requiredString(source, 'target_ref'), decision.decidedAt);
       db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, isolation_decision_id, version, updated_at) VALUES (?, 'eligible', NULL, 1, ?)`).run(input.newActivationId, decision.decidedAt);
-      db.exec('COMMIT'); return { sourceActivationId: decision.subject.activationId, shadowActivationId: input.newActivationId, decisionId: decision.decisionId };
-    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* best effort */ } throw error; }
+      db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, ?, 'continue_observing', 'configured_owner', ?, ?, ?, 'recovered_shadow_binding', ?, ?, ?)`)
+        .run(`${decision.decisionId}:shadow`, `${input.idempotencyKey}:shadow`, input.newActivationId, subject.artifactId, subject.artifactDigest, inheritedEnforcementJson, principal.ownerId, authentication.method, authentication.credentialId, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
+      return { sourceActivationId: subject.activationId, shadowActivationId: input.newActivationId, decisionId: decision.decisionId };
+    });
+    if (machine) {
+      const result = isPiArtifactRow(preview)
+        ? this.machineSourceDecisionAuthority?.withVerifiedArtifact(mapPiArtifactRow(preview), () => commit.immediate()) : null;
+      if (!result) throw new Error('machine_source_rule_evidence_not_current');
+      return result;
+    }
+    return commit.immediate();
   }
 
   async listDecisions(activationId: string): Promise<ActivationDecisionRecord[]> {
@@ -437,12 +478,22 @@ export class SqliteActivationSafetyStore {
     const db = this.connection.getDb();
     db.exec('BEGIN IMMEDIATE');
     try {
+      assertActivationDecisionAuthorized(decision);
+      // SPEC-003 F5 / OD-2: safety isolation applies strictly to active LIVE code_tool_hook activations
+      // (symmetric with recoverToShadow; shadow/challenger rows use reject/deactivate).
       const subjectRow: unknown = db.prepare(`
-        SELECT COUNT(*) AS count FROM activations
-        WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND deactivated_at IS NULL
-      `).get(decision.subject.activationId, decision.subject.artifactId);
-      if (!isRecord(subjectRow) || typeof subjectRow.count !== 'number' || subjectRow.count !== 1) {
-        throw new Error(`Safety isolation subject mismatch or duplicate activation: ${decision.subject.activationId}`);
+        SELECT artifact_id, channel, action, deactivated_at FROM activations
+        WHERE activation_id = ?
+      `).get(decision.subject.activationId);
+      if (!isRecord(subjectRow) || subjectRow.artifact_id !== decision.subject.artifactId) {
+        throw new Error(`Safety isolation subject mismatch for activation ${decision.subject.activationId}`);
+      }
+      if (
+        subjectRow.channel !== 'code_tool_hook'
+        || subjectRow.action !== 'code_tool_hook_live_activate'
+        || subjectRow.deactivated_at !== null
+      ) {
+        throw new Error(`Safety isolation requires one active live activation: ${decision.subject.activationId}`);
       }
       db.prepare(`
         INSERT INTO activation_decisions
@@ -460,7 +511,7 @@ export class SqliteActivationSafetyStore {
       const result = db.prepare(`
         UPDATE activation_control_states
         SET enforcement = 'safety_isolated', isolation_decision_id = ?, version = version + 1, updated_at = ?
-        WHERE activation_id = ? AND version = ?
+        WHERE activation_id = ? AND enforcement = 'eligible' AND version = ?
       `).run(decision.decisionId, decision.decidedAt, decision.subject.activationId, expectedVersion);
       if (result.changes !== 1) throw new Error(`Safety isolation expected version ${expectedVersion} for activation ${decision.subject.activationId}`);
       const state = mapControl(db.prepare(`

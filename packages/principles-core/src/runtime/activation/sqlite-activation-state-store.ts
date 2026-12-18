@@ -5,7 +5,8 @@ import { hasMachineSourceIdentityReceipt, hasRecordedMachineSourceRuleReceipt, t
 import { computeArtifactDigest } from './promotion-evidence-snapshot.js';
 import { insertShadowOwnerBindingRow } from './owner-activation-decision-row.js';
 import type { SqliteConnection } from '../store/sqlite-connection.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { assertChannelActionLegal } from './activation-transitions.js';
 import { isArtifactRevisionOf, type ArtifactLineageIdentity } from './activation-types.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -78,6 +79,19 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
       ||hasRecordedMachineSourceRuleReceipt(this.connection,artifactId);
   }
 
+  /** Run only inside the caller's immediate write transaction (SPEC-003 I1/F2). */
+  private assertActivationReplaceable(idempotencyKey: string): void {
+    const existing: unknown = this.connection.getDb().prepare(
+      'SELECT activation_id, deactivated_at FROM activations WHERE idempotency_key = ?',
+    ).get(idempotencyKey);
+    if (isRecord(existing) && readStringField(existing, 'deactivated_at') === null) {
+      const existingId = readStringField(existing, 'activation_id') ?? 'unknown';
+      throw new Error(
+        `Activation transition guard refused overwrite of active activation '${existingId}' under idempotency_key '${idempotencyKey}'`,
+      );
+    }
+  }
+
   async getActivationStatus(idempotencyKey: string): Promise<ActivationStatusRecord | null> {
     const db = this.connection.getDb();
     // Bug-Q fix: filter out deactivated records so that dispatcher allows re-activation.
@@ -93,6 +107,7 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
   }
 
   async recordActivation(record: ActivationStatusRecord): Promise<void> {
+    assertChannelActionLegal(record.channel, record.action);
     const db = this.connection.getDb();
     // P1-3: Application-layer FK check (DB-layer FK deferred to post-MVP table rebuild).
     // Fail loud if artifact_id references non-existent pi_artifact (ERR-009/ERR-010/ERR-002).
@@ -104,9 +119,10 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     }
     db.exec('BEGIN IMMEDIATE');
     try {
-      if(this.isMachineSource(record.artifactId,db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId))) {
+      if (this.isMachineSource(record.artifactId, db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId))) {
         throw new Error('machine_source_rule_requires_verified_shadow_decision');
       }
+      this.assertActivationReplaceable(record.idempotencyKey);
       db.prepare(`
         INSERT OR REPLACE INTO activations
           (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
@@ -159,6 +175,7 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
         `).get(input.sourceApprovalId??null,record.artifactId,input.artifactDigest,input.ownerId);
         if(!approved)throw new Error('machine_source_rule_approved_owner_binding_missing');
       }
+      this.assertActivationReplaceable(record.idempotencyKey);
       db.prepare(`
         INSERT OR REPLACE INTO activations
           (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
@@ -242,12 +259,56 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
 
   async deactivateActivation(activationId: string, deactivatedAt: string): Promise<boolean> {
     const db = this.connection.getDb();
-    const result = db.prepare(`
-      UPDATE activations
-      SET deactivated_at = ?
-      WHERE activation_id = ? AND deactivated_at IS NULL
-    `).run(deactivatedAt, activationId);
-    return result.changes > 0;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row: unknown = db.prepare(
+        'SELECT artifact_id, channel FROM activations WHERE activation_id = ? AND deactivated_at IS NULL',
+      ).get(activationId);
+      if (!isRecord(row)) {
+        db.exec('COMMIT');
+        return false;
+      }
+      const artifactId = readStringField(row, 'artifact_id');
+      const channel = readStringField(row, 'channel');
+      const result = db.prepare(`
+        UPDATE activations
+        SET deactivated_at = ?
+        WHERE activation_id = ? AND deactivated_at IS NULL
+      `).run(deactivatedAt, activationId);
+      if (result.changes > 0 && channel === 'code_tool_hook' && artifactId !== null) {
+        // SPEC-003 I7 / OD-5: every code_tool_hook deactivation must record an immutable
+        // audit row in activation_decisions inside the same transaction.
+        const priorDecision: unknown = db.prepare(`
+          SELECT artifact_digest FROM activation_decisions
+          WHERE subject_kind = 'activation' AND activation_id = ? AND artifact_digest IS NOT NULL
+          ORDER BY decided_at DESC, rowid DESC LIMIT 1
+        `).get(activationId);
+        const artifactDigest = (isRecord(priorDecision) && readStringField(priorDecision, 'artifact_digest'))
+          || 'sha256:deactivated_without_prior_binding';
+        db.prepare(`
+          INSERT INTO activation_decisions (
+            decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest,
+            decision, principal_kind, owner_id, policy_version, break_glass_reason,
+            authentication_method, credential_id, operator_kind, operator_id,
+            reason_code, note, evidence_snapshot_id, decided_at
+          ) VALUES (?, ?, 'activation', ?, ?, ?, 'emergency_deactivate', 'break_glass', NULL, NULL, 'local_no_auth_emergency',
+            'local_break_glass', NULL, NULL, NULL, 'store_deactivate_activation', ?, NULL, ?)
+        `).run(
+          `decision-deactivate-${randomUUID()}`,
+          `store-deactivate:${activationId}:${deactivatedAt}`,
+          activationId,
+          artifactId,
+          artifactDigest,
+          'Deactivated via activation state store with automatic audit binding.',
+          deactivatedAt,
+        );
+      }
+      db.exec('COMMIT');
+      return result.changes > 0;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* best effort */ }
+      throw error;
+    }
   }
 
   /**
@@ -397,55 +458,6 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
       return { status: existing === null ? 'replaced' : 'already_replaced', newActivationId: newRecord.activationId, supersededActivationId: old.activationId, supersedeDecisionId: supersedeKey };
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch { /* best effort */ }
-      throw error;
-    }
-  }
-  async promoteActivation(activationId: string, promotedAt: string): Promise<boolean> {
-    const db = this.connection.getDb();
-    // Wrap COUNT guard + UPDATE in a single IMMEDIATE transaction (CodeRabbit
-    // PR #1122 finding): activation_id is NOT unique, so a shadow row inserted
-    // between the COUNT and UPDATE would be silently promoted alongside the
-    // original. BEGIN IMMEDIATE acquires a write lock so no concurrent insert
-    // can sneak in, and the post-UPDATE row-count check (changes === 1) catches
-    // any pre-existing duplicate that slipped past the COUNT guard inside the
-    // same atomic window. ERR-083 (shared store contract): cross-package callers
-    // must not observe a half-promoted state.
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const countRow = db.prepare(`
-        SELECT COUNT(*) as cnt
-        FROM activations
-        WHERE activation_id = ?
-          AND channel = 'code_tool_hook'
-          AND action = 'code_tool_hook_shadow_activate'
-          AND deactivated_at IS NULL
-      `).get(activationId) as { cnt: number } | undefined;
-      if (!countRow || countRow.cnt === 0) {
-        db.exec('COMMIT');
-        return false;
-      }
-      if (countRow.cnt > 1) {
-        throw new Error(
-          `promoteActivation refused: ${countRow.cnt} shadow activations share activation_id=${activationId}; resolve duplicates before promoting.`,
-        );
-      }
-      const result = db.prepare(`
-        UPDATE activations
-        SET action = 'code_tool_hook_live_activate', promoted_at = ?
-        WHERE activation_id = ?
-          AND channel = 'code_tool_hook'
-          AND action = 'code_tool_hook_shadow_activate'
-          AND deactivated_at IS NULL
-      `).run(promotedAt, activationId);
-      if (result.changes !== 1) {
-        throw new Error(
-          `promoteActivation expected to update 1 row, updated ${result.changes}; activation_id=${activationId} (concurrent modification detected within transaction)`,
-        );
-      }
-      db.exec('COMMIT');
-      return true;
-    } catch (error) {
-      try { db.exec('ROLLBACK'); } catch { /* best-effort: tx may already be rolled back */ }
       throw error;
     }
   }
