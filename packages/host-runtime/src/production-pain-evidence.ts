@@ -121,7 +121,10 @@ function parseEnrichment(value: unknown): ProductionPainEnrichment | null {
 
 function stable(value: unknown, seen = new WeakSet<object>()): string {
   if (value === null || typeof value !== 'object') {
-    if (typeof value === 'string') return JSON.stringify(value.slice(0, 2_000));
+    if (typeof value === 'string') {
+      if (value.length <= 2_000) return JSON.stringify(value);
+      return JSON.stringify(`${value.slice(0, 700)} ... ${value.slice(-1_295)}`);
+    }
     if (typeof value === 'number' || typeof value === 'boolean') return JSON.stringify(value);
     return JSON.stringify(String(value));
   }
@@ -135,7 +138,13 @@ function stable(value: unknown, seen = new WeakSet<object>()): string {
 function preview(value: unknown): string | null {
   try {
     const text = stable(value);
-    return text.length > MAX_PREVIEW ? `${text.slice(0, MAX_PREVIEW - 3)}...` : text;
+    if (text.length <= MAX_PREVIEW) return text;
+    // Preserve both head context and tail summary (where test/build outcomes live).
+    const marker = ' ... ';
+    const avail = MAX_PREVIEW - marker.length;
+    const headLen = Math.floor(avail * 0.35);
+    const tailLen = avail - headLen;
+    return `${text.slice(0, headLen)}${marker}${text.slice(-tailLen)}`;
   } catch {
     return '[result_preview_unavailable]';
   }

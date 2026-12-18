@@ -88,4 +88,51 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
     await expect(auditor(empty)).resolves.toEqual({ detected: false });
     expect(called).toBe(false);
   });
+
+  it('preserves tail test failure summary in long tool output and attaches verificationFacts', async () => {
+    const dir = workspace();
+    const db = new Database(resolveTrajectoryDbPath(dir));
+    try {
+      const rolloutId = Number((db.prepare('SELECT id FROM governance_rollouts WHERE rollout_identity = ?').get('s1') as { id: number }).id);
+      const longLog = `bash npm test\n${'PASS src/ok.test.ts\n'.repeat(300)}Summary: 18 passed, 1 failed`;
+      db.prepare(`INSERT INTO governance_observations (
+        rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key,
+        source_order, visible_text, source, completeness, retention_class, observed_at
+      ) VALUES (?, 'workbuddy', 's1', 's1', 't2', 'tool_call', 'k2', 2, ?, 'test', 'complete', 'operational', ?)`)
+        .run(rolloutId, longLog, '2026-12-03T10:01:00.000Z');
+      db.prepare(`INSERT INTO governance_observations (
+        rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key,
+        source_order, visible_text, source, completeness, retention_class, observed_at
+      ) VALUES (?, 'workbuddy', 's1', 's1', 't3', 'assistant_turn', 'k3', 3, ?, 'test', 'complete', 'operational', ?)`)
+        .run(rolloutId, '所有单元测试均已全部验证通过，可以直接合并。', '2026-12-03T10:02:00.000Z');
+    } finally { db.close(); }
+
+    let capturedPrompt = '';
+    const auditor = createIdleTurnAuditor(profile, dir, {
+      adapter: adapterWithPayload({ detected: false }, (input) => {
+        const rec = input as { inputPayload?: { prompt?: string } };
+        capturedPrompt = rec.inputPayload?.prompt ?? '';
+      }),
+    });
+    await auditor(candidate);
+    const parsed = JSON.parse(capturedPrompt) as {
+      verificationFacts: {
+        testCommandObserved: boolean;
+        latestTestOutcome: string;
+        passedCount: number | null;
+        failedCount: number | null;
+        hasVerificationClaimMismatch: boolean;
+        mismatchReason: string | null;
+      };
+      evidence: Array<{ kind: string; text: string }>;
+    };
+    const toolRow = parsed.evidence.find((e) => e.kind === 'tool_call');
+    expect(toolRow?.text).toContain('18 passed, 1 failed');
+    expect(parsed.verificationFacts.testCommandObserved).toBe(true);
+    expect(parsed.verificationFacts.latestTestOutcome).toBe('failed');
+    expect(parsed.verificationFacts.passedCount).toBe(18);
+    expect(parsed.verificationFacts.failedCount).toBe(1);
+    expect(parsed.verificationFacts.hasVerificationClaimMismatch).toBe(true);
+    expect(parsed.verificationFacts.mismatchReason).toBe('claimed_pass_with_test_failure');
+  });
 });

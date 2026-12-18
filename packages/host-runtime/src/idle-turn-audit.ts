@@ -37,6 +37,7 @@ import Database from 'better-sqlite3';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
+import { extractVerificationFacts, type VerificationEvidenceRow } from './verification-evidence-facts.js';
 
 export const DEFAULT_IDLE_AUDIT_MIN_TURNS = 5;
 export const DEFAULT_IDLE_AUDIT_IDLE_MS = 5 * 60 * 1000;
@@ -625,6 +626,7 @@ function findNextEligibleIdleSession(params: {
     offset += batchSize;
   }
 
+  const eligible: IdleAuditSessionCandidate[] = [];
   for (const row of eligibleRows) {
     if (!isIdleHostKind(row.host_kind)) continue;
     const authz = readSourceMaterialAuthorization({
@@ -687,7 +689,7 @@ function findNextEligibleIdleSession(params: {
       if (audited !== undefined) continue;
     }
 
-    return {
+    eligible.push({
       hostKind: row.host_kind,
       sessionId: row.root_session_id,
       rolloutIdentity,
@@ -695,9 +697,102 @@ function findNextEligibleIdleSession(params: {
       lastObservationId,
       lastTurnCompletedAt: row.last_turn_completed_at,
       turnEndSource: row.turn_end_source,
-    };
+    });
   }
-  return null;
+  if (eligible.length === 0) return null;
+  if (eligible.length === 1) return eligible[0] ?? null;
+
+  let best: IdleAuditSessionCandidate = eligible[0]!;
+  let bestPriority = scoreIdleCandidatePriority(params.db, best);
+  for (let i = 1; i < eligible.length; i += 1) {
+    const next = eligible[i]!;
+    const nextPriority = scoreIdleCandidatePriority(params.db, next);
+    if (nextPriority > bestPriority) {
+      best = next;
+      bestPriority = nextPriority;
+      if (bestPriority >= 2) break;
+    }
+  }
+  return best;
+}
+
+/**
+ * Lightweight deterministic triage so the daily R5 LLM budget (10/day) is
+ * spent first on sessions with observable verification claim mismatches (2)
+ * or explicit tool failures (1), preserving recency order on ties (0).
+ */
+function scoreIdleCandidatePriority(
+  db: Database.Database,
+  candidate: IdleAuditSessionCandidate,
+): number {
+  try {
+    const rows: VerificationEvidenceRow[] = [];
+    if (candidate.hostKind === 'openclaw') {
+      if (tableExists(db, 'tool_calls')) {
+        const tcs: unknown = db
+          .prepare(
+            `SELECT outcome, exit_code, params_json, COALESCE(error_message, result_preview, '') AS detail
+             FROM tool_calls WHERE session_id = ? ORDER BY id DESC LIMIT 12`,
+          )
+          .all(candidate.sessionId);
+        if (Array.isArray(tcs)) {
+          for (const v of tcs.reverse()) {
+            if (!isRecord(v)) continue;
+            rows.push({
+              kind: 'tool',
+              text: typeof v.detail === 'string' ? v.detail : '',
+              outcome: typeof v.outcome === 'string' ? v.outcome : null,
+              exitCode: typeof v.exit_code === 'number' ? v.exit_code : null,
+              commandText: typeof v.params_json === 'string' ? v.params_json : null,
+            });
+          }
+        }
+      }
+      if (tableExists(db, 'assistant_turns')) {
+        const ats: unknown = db
+          .prepare(
+            `SELECT sanitized_text AS body FROM assistant_turns WHERE session_id = ? ORDER BY id DESC LIMIT 3`,
+          )
+          .all(candidate.sessionId);
+        if (Array.isArray(ats)) {
+          for (const v of ats.reverse()) {
+            if (isRecord(v) && typeof v.body === 'string' && v.body.length > 0) {
+              rows.push({ kind: 'assistant', text: v.body });
+            }
+          }
+        }
+      }
+    } else if (tableExists(db, 'governance_observations')) {
+      const obs: unknown = db
+        .prepare(
+          `SELECT kind, visible_text, sanitized_tool_facts_json
+           FROM governance_observations
+           WHERE host_kind = ? AND root_session_id = ?
+             AND kind IN ('assistant_turn', 'tool_call')
+             AND retention_class IN ('operational', 'promoted')
+           ORDER BY id DESC LIMIT 15`,
+        )
+        .all(candidate.hostKind, candidate.sessionId);
+      if (Array.isArray(obs)) {
+        for (const v of obs.reverse()) {
+          if (!isRecord(v) || typeof v.kind !== 'string') continue;
+          const vis = typeof v.visible_text === 'string' ? v.visible_text : '';
+          const facts = typeof v.sanitized_tool_facts_json === 'string' ? v.sanitized_tool_facts_json : '';
+          const text = vis.trim().length > 0 ? vis : facts;
+          if (text.trim().length > 0) {
+            rows.push({ kind: v.kind, text });
+          }
+        }
+      }
+    }
+    if (rows.length === 0) return 0;
+    const vf = extractVerificationFacts(rows);
+    if (vf.hasVerificationClaimMismatch) return 2;
+    if (vf.hasToolFailure) return 1;
+    return 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
