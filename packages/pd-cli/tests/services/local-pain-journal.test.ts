@@ -7,7 +7,9 @@ import { getDefaultPdConfig, PainToPrincipleService, RuntimeStateManager } from 
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { acquireBackgroundExecutionCasLock, getInstallLayoutPaths, withInstallManifestWriteLock, transitionWorkspaceBackgroundExecution } from '@principles/install-layout';
 import { resolveCoordinatorInstallIdentity, type InstallIdentity } from '../../src/services/service-host/install-identity.js';
-import { replayOneLocalCliPain, sendNewLocalCliPain } from '../../src/services/local-pain-journal.js';
+import { prepareManagedLocalPain, replayOneLocalCliPain, sendNewLocalCliPain, sendPreparedManagedLocalPain } from '../../src/services/local-pain-journal.js';
+import * as reviewJournal from '../../src/services/local-pain-journal.js';
+import { runCompanionFeedbackWire as reviewWire } from '../../src/services/companion-feedback-stdio.js';
 
 let workspace: string;
 let dir: string;
@@ -403,4 +405,87 @@ describe('local controlled PREPARED: bounded selection, independent receipt and 
     expect(pending()).toHaveLength(1);
     expect(pending()[0]).toMatch(/^\.aged-/u);
   });
+});
+
+describe('reopen the same locally prepared manual feedback operation', () => {
+  it('prepares without writing and a lost post-commit reply reopens the same task', async () => {
+    const original = prepareManagedLocalPain(workspace, {reason,score:80}, install);
+    if (original === null) throw new Error('expected a managed plan');
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(await roots()).toHaveLength(0);
+    vi.spyOn(PainToPrincipleService,'acceptLocalCliPain').mockImplementationOnce(async (input) => {
+      expect((await exactAccept(input)).status).toBe('accepted');
+      return {status:'submit_unconfirmed'};
+    });
+    expect(await sendPreparedManagedLocalPain(workspace,original,install)).toEqual({state:'submit_unconfirmed'});
+    const saved = (await roots())[0];
+    const resumed = await sendPreparedManagedLocalPain(workspace,structuredClone(original),install);
+    expect(resumed).toMatchObject({state:'submitted',acceptance:{status:'already_accepted',taskId:saved?.taskId}});
+    expect(await roots()).toEqual([saved]);
+    if (resumed.state !== 'submitted') throw new Error('expected acknowledged receipt');
+    resumed.acknowledge();
+    expect(pending()).toEqual([]);
+    expect(await sendPreparedManagedLocalPain(workspace,structuredClone(original),install))
+      .toMatchObject({state:'submitted',acceptance:{status:'already_accepted',taskId:saved?.taskId}});
+    expect(await roots()).toEqual([saved]);
+    const second = prepareManagedLocalPain(workspace,{reason,score:80},install);
+    if (second === null) throw new Error('expected another explicit plan');
+    expect(await sendPreparedManagedLocalPain(workspace,second,install)).toMatchObject({state:'submitted'});
+    expect(await roots()).toHaveLength(2);
+  });
+
+  it('refuses an old authorization generation without publishing its prepared intent', async () => {
+    const original = prepareManagedLocalPain(workspace, {reason,score:80}, install);
+    if (original === null) throw new Error('expected a managed plan');
+    reprovisionForFixture();
+    expect(await sendPreparedManagedLocalPain(workspace,original,install)).toEqual({state:'refused',reason:'not_authorized'});
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(await roots()).toHaveLength(0);
+  });
+});
+
+it('an exact repeated confirmation does not republish a report already held by the scheduler', async () => {
+  const now = Date.now();
+  const wall = vi.spyOn(Date, 'now').mockReturnValue(now);
+  const plan = prepareManagedLocalPain(workspace, { reason, score: 80 }, install);
+  if (plan === null) throw new Error('expected plan');
+  const receive = vi.spyOn(PainToPrincipleService, 'acceptLocalCliPain').mockResolvedValueOnce({ status: 'submit_unconfirmed' });
+  expect(await sendPreparedManagedLocalPain(workspace, plan, install)).toEqual({ state: 'submit_unconfirmed' });
+  wall.mockReturnValue(now + 24 * 60 * 60 * 1000);
+  expect(await replayOneLocalCliPain(workspace, install, { authority: grant })).toEqual({ state: 'idle', agedReportNeedsReview: true });
+  const terminalEntries = pending();
+  expect(terminalEntries).toHaveLength(1);
+  expect(terminalEntries[0]).toMatch(/^\.aged-/u);
+  const heldPath = path.join(dir, terminalEntries[0]!);
+  const heldBytes = fs.readFileSync(heldPath);
+  const heldIno = fs.statSync(heldPath).ino;
+  wall.mockReturnValue(now + 1);
+  expect(await sendPreparedManagedLocalPain(workspace, structuredClone(plan), install)).toEqual({ state: 'refused', reason: 'operation_expired' });
+  expect(await roots()).toHaveLength(0);
+  expect(fs.readFileSync(heldPath)).toEqual(heldBytes);
+  expect(fs.statSync(heldPath).ino).toBe(heldIno);
+  expect(pending()).toEqual(terminalEntries);
+  expect(receive).toHaveBeenCalledTimes(1);
+});
+
+it('local clock rollback keeps a recoverable prepared feedback nonterminal', async () => {
+  const now = Date.now();
+  const wall = vi.spyOn(Date, 'now').mockReturnValue(now);
+  const plan = prepareManagedLocalPain(workspace, { reason, score: 80 }, install);
+  if (!plan) throw new Error('missing plan');
+  vi.spyOn(PainToPrincipleService,'acceptLocalCliPain').mockResolvedValueOnce({status:'submit_unconfirmed'});
+  expect(await sendPreparedManagedLocalPain(workspace, plan, install)).toEqual({state:'submit_unconfirmed'});
+  vi.spyOn(reviewJournal, 'findManagedPainInstall').mockReturnValue(install);
+  wall.mockReturnValue(now - 1000);
+  async function* request() {
+    yield Buffer.from(JSON.stringify({kind:'send',workspace,plan:JSON.stringify(plan)}));
+  }
+  const observed = await reviewWire(request());
+  expect(await sendPreparedManagedLocalPain(workspace, plan, install)).toEqual({state:'submit_unconfirmed'});
+  expect(await replayState(workspace, install, grant)).toBe('retry_later');
+  expect(await roots()).toHaveLength(0);
+  wall.mockReturnValue(now + 1000);
+  expect(await replayState(workspace, install, grant)).toBe('settled');
+  expect(await roots()).toHaveLength(1);
+  expect(observed).toEqual({state:'unconfirmed'});
 });
