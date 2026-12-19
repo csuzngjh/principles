@@ -22,7 +22,7 @@ import * as fs from 'fs';
 const RENAME_MAX_RETRIES = 3;
 const RENAME_BASE_DELAY_MS = 50;
 
-export function atomicWriteFileSync(filePath: string, data: string | Buffer): void {
+export function atomicWriteFileSync(filePath: string, data: string | Buffer, options?: { mode?: number }): void {
     const dir = path.dirname(filePath);
     const base = path.basename(filePath);
     // Private staging directory (unique + unpredictable + owner-only). A
@@ -32,7 +32,9 @@ export function atomicWriteFileSync(filePath: string, data: string | Buffer): vo
     const tmpPath = path.join(stagingDir, `${base}.tmp`);
     try {
         // 'wx' = exclusive create inside the private staging dir.
-        const fd = fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
+        const fd = options?.mode === undefined
+            ? fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL)
+            : fs.openSync(tmpPath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, options.mode);
         try {
             if (typeof data === 'string') {
                 fs.writeFileSync(fd, data, 'utf8');
