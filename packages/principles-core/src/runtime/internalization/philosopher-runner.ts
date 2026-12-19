@@ -1,3 +1,4 @@
+import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
 /**
  * PhilosopherRunner — Second peer runner for the Internalization Engine (PRI-90).
  *
@@ -129,7 +130,7 @@ export const DEFAULT_PHILOSOPHER_RUNNER_OPTIONS: Readonly<Omit<ResolvedPhilosoph
   timeoutMs: 300_000,
   defaultMaxAttempts: 3,
   agentId: 'philosopher',
-  coreGrounding: true,
+  coreGrounding: CORE_DISPLAY.late,
 } as const;
 
 export function resolvePhilosopherRunnerOptions(options: PhilosopherRunnerOptions): ResolvedPhilosopherRunnerOptions {

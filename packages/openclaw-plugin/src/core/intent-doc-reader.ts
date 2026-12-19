@@ -14,7 +14,7 @@ import {
   type IntentLang,
 } from '@principles/core/runtime';
 import { createHostIntentDocReader, resetHostIntentDocCacheForTest } from '@principles/host-runtime';
-import { loadPdConfigForPlugin } from './pd-config-loader.js';
+import { loadPdConfigForPlugin } from '@principles/host-runtime';
 
 export type SafeReadIntentDocReason =
   | 'flag_disabled'

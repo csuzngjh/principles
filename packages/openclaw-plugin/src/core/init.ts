@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import type { OpenClawPluginApi, PluginLogger } from '../openclaw-sdk.js';
-import { PD_DIRS } from './paths.js';
+import { PD_DIRS } from '@principles/core/runtime/storage-paths';
 import { addPrincipleToLedger, loadLedger } from './principle-tree-ledger.js';
 import type { LedgerPrinciple } from './principle-tree-ledger.js';
 import { CORE_PRINCIPLES } from '@principles/core/runtime';

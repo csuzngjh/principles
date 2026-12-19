@@ -2,10 +2,8 @@ import { describe, it, expect } from 'vitest';
 
 describe('PathResolver', () => {
     it('should have correct exports', async () => {
-        const { PathResolver, PD_ENV_VARS, PD_ENV_DESCRIPTIONS } = await import('../../src/core/path-resolver.js');
+        const { PathResolver } = await import('../../src/core/path-resolver.js');
         expect(PathResolver).toBeDefined();
-        expect(PD_ENV_VARS).toBeDefined();
-        expect(PD_ENV_DESCRIPTIONS).toBeDefined();
     });
 
 

@@ -17,7 +17,7 @@
 import { PainToPrincipleService, PrincipleTreeLedgerAdapter, type TrajectoryTurnReader } from '@principles/core/runtime';
 import { resolveWorkspacePipelineHostDeps } from '@principles/host-runtime';
 import type { WorkspaceContext } from './workspace-context.js';
-import { loadPdConfigForPlugin } from './pd-config-loader.js';
+import { loadPdConfigForPlugin } from '@principles/host-runtime';
 import { shouldBlockOpenClawConversationReads } from './config-health.js';
 
 /**

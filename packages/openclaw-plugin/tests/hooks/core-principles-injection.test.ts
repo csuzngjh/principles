@@ -77,7 +77,8 @@ vi.mock('../../src/core/workspace-context.js', () => {
   };
 });
 
-vi.mock('../../src/core/correction-cue-learner.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   CorrectionCueLearner: {
     get: vi.fn().mockReturnValue({ recordTruePositive: vi.fn(), flush: vi.fn() }),
   },
@@ -177,7 +178,7 @@ describe('PR 2A retired static prompt injection anti-regression', () => {
     try {
       await installWorkspaceContextMock(workspaceDir);
       const { handleBeforePromptBuild, resetPromptStateForTest } = await import('../../src/hooks/prompt.js');
-      const { loadPdConfigForPlugin } = await import('../../src/core/pd-config-loader.js');
+      const { loadPdConfigForPlugin } = await import('@principles/host-runtime');
       resetPromptStateForTest(workspaceDir);
 
       expect(loadPdConfigForPlugin(workspaceDir).effective.resolvedContextInjection.thinkingOs).toBe(true);

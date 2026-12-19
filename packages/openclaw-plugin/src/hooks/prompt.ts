@@ -21,12 +21,10 @@ import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // PRI-1137 retired the plugin-local activation reader; the shared runtime is
 // the only ordinary Runtime principle authority (main's resolution, kept).
 import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
-import { buildSituationGuidanceInjection, isAutomaticPainSubmissionAuthorized } from '@principles/host-runtime';
-import { resolveCorrectionAnchor } from '../core/correction-anchor.js';
+import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, loadFeatureFlagFromConfig, loadPdConfigForPlugin, resolveHostIntentLang } from '@principles/host-runtime';
+import { hasBackReference, resolveCorrectionAnchor } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
-import { loadFeatureFlagFromConfig } from '../core/pd-config-loader.js';
 import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
-import { resolveIntentLang } from '../core/intent-doc-reader-adapter.js';
 import { buildIntentFrictionBlock } from '@principles/core/runtime';
 import { isMinimalTrigger } from '@principles/core/prompt-builder';
 import {
@@ -39,7 +37,6 @@ import { isConversationCaptureAuthorized } from '../core/conversation-capture-au
 import { createLiveSignalKeywordStore } from '../core/signal-keyword-store.js';
 import { captureOpenclawUserTurnForTargetEvidence } from './openclaw-target-turn-capture.js';
 import { confirmOpenclawRunTurnMessage, rememberOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
-import { CorrectionCueLearner } from '../core/correction-cue-learner.js';
 import type { PromptHookApi } from './prompt-types.js';
 import {
   appliedPrincipleBudgetChars,
@@ -81,7 +78,11 @@ function resolveSessionCorrectionAnchor(input: {
 }): number | null {
   if (!input.messages.some((message) => hasMessageRole(message, 'assistant'))) return null;
   const turns = input.wctx.trajectory?.listAssistantTurns?.(input.sessionId) ?? [];
-  const toolCalls = input.wctx.trajectory?.listToolCallsForSession?.(input.sessionId) ?? [];
+  const correctionThrough = hasBackReference(input.userMessage)
+    ? turns.reduce<string | undefined>((latest, turn) =>
+      turn.createdAt && (latest === undefined || turn.createdAt > latest) ? turn.createdAt : latest, undefined)
+    : undefined;
+  const toolCalls = input.wctx.trajectory?.listRecentToolCallSummariesForSession?.(input.sessionId, undefined, correctionThrough) ?? [];
   // R3 attribution: never assume "most recent" is the turn the Owner is
   // objecting to; a re-correction after an apology must skip back.
   const anchor = resolveCorrectionAnchor(
@@ -819,7 +820,7 @@ export async function handleBeforePromptBuild(
   try {
     const intentFlag = loadFeatureFlagFromConfig(workspaceDir, 'intent_engineering', logger);
     if (intentFlag.enabled) {
-      const intentLang = resolveIntentLang(workspaceDir);
+      const intentLang = resolveHostIntentLang(workspaceDir);
       const intentResult = safeReadIntentDoc(workspaceDir, intentLang, { logger });
       if (intentResult.ok && intentResult.doc) {
         // Same deterministic section classification as Stage A: template /

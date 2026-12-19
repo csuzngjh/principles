@@ -108,9 +108,22 @@ export function collectArm(arm, recordsDir, { experimentRoot: rootOverride = nul
       try { rec = JSON.parse(fs.readFileSync(path.join(recordsDir, f), 'utf8')); } catch (e) { invalid(`record-unreadable: ${e?.message ?? e}`); continue; }
       const taskId = rec?.newTaskId ?? rec?.targetTaskId;
       if (typeof taskId !== 'string' || taskId.length === 0) { invalid('no-task-id'); continue; }
-      const shardEntry = dbFor(rec?.shardId ?? null);
-      if (!shardEntry.db) { invalid(shardEntry.error ? `db-open-failed: ${shardEntry.error}` : `workspace-db-missing: ${shardEntry.path}`); continue; }
-      const db = shardEntry.db;
+      // CORE-10 §4.3.3: per-unit re-materialization wipes the shared shard
+      // workspace between units, so records carry their OWN archived unit DB
+      // (units/<sample>.<arm>[.repN].state.db). Legacy records without the
+      // archive fall back to the shard workspace path.
+      let dbPathForUnit = null;
+      let db = null;
+      if (typeof rec?.unitDbRel === 'string' && rec.unitDbRel !== '') {
+        dbPathForUnit = path.resolve(recordsDir, '..', rec.unitDbRel);
+        if (!fs.existsSync(dbPathForUnit)) { invalid(`unit-db-missing: ${dbPathForUnit}`); continue; }
+        try { db = new Database(dbPathForUnit, { readonly: true }); } catch (e) { invalid(`db-open-failed: ${String(e?.message ?? e)}`); continue; }
+      } else {
+        const shardEntry = dbFor(rec?.shardId ?? null);
+        if (!shardEntry.db) { invalid(shardEntry.error ? `db-open-failed: ${shardEntry.error}` : `workspace-db-missing: ${shardEntry.path}`); continue; }
+        dbPathForUnit = shardEntry.path;
+        db = shardEntry.db;
+      }
 
       try {
         const stages = {};
@@ -135,6 +148,11 @@ export function collectArm(arm, recordsDir, { experimentRoot: rootOverride = nul
         });
       } catch (e) {
         invalid(`db-query-failed: ${e?.message ?? e}`);
+      } finally {
+        // Unit DBs are opened per record (they are not in the shared cache).
+        if (typeof rec?.unitDbRel === 'string' && rec.unitDbRel !== '') {
+          try { db.close(); } catch { /* already closed */ }
+        }
       }
     }
   } finally {
@@ -343,7 +361,30 @@ export function buildPerAgentPairing(entriesByArm, { arms = null } = {}) {
   return { pairs, byStage, missing, missingCount: missing.length, recordsPerArm, arms: { baseline: base, candidate: cand } };
 }
 
-function readFormationTasks(experimentRoot, arm) {
+function readFormationTasks(experimentRoot, arm, runId = null) {
+  // CORE-10 §4.3.3: unit workspaces are wiped between units; formation-task
+  // truth lives in the run's archived unit DBs (units/*.state.db, names
+  // `<sample>.<arm>[.repN].state.db`). Legacy runs without the archive keep
+  // reading the shared shard workspace.
+  const unitDir = runId ? path.join(experimentRoot, 'runs', runId, 'units') : null;
+  if (unitDir && fs.existsSync(unitDir)) {
+    const byKind = {};
+    let total = 0;
+    for (const f of fs.readdirSync(unitDir)) {
+      // Unit archives are named `<sampleId>.<arm>[.repN].state.db`.
+      if (!f.endsWith('.state.db') || !f.includes(`.${arm}.`)) continue;
+      let db;
+      try { db = new Database(path.join(unitDir, f), { readonly: true }); } catch { continue; }
+      try {
+        const rows = db.prepare("SELECT task_kind, status FROM tasks WHERE task_kind IN ('dreamer','philosopher','scribe') AND status != 'missing'").all();
+        for (const r of rows) {
+          byKind[r.task_kind] = (byKind[r.task_kind] ?? 0) + 1;
+          total += 1;
+        }
+      } catch { continue; } finally { try { db.close(); } catch { /* closed */ } }
+    }
+    return { total, byKind };
+  }
   const dbPath = armDbPath(arm, experimentRoot);
   if (!fs.existsSync(dbPath)) return null;
   let db;
@@ -373,7 +414,7 @@ export function computeMetrics({ runId, experimentRoot: rootOverride = null, exp
       out.full[arm] = layer1(samples);
       out.full[arm].filesMatched = collected.filesMatched;
       out.full[arm].invalidFileCount = collected.invalidFiles.length;
-      out.full[arm].formationTasks = readFormationTasks(root, arm);
+      out.full[arm].formationTasks = readFormationTasks(root, arm, runId);
       out.full[arm].perSample = samples.map((s) => ({
         id: s.experimentPainId,
         rep: s.primaryRep,

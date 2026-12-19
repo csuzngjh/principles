@@ -55,7 +55,8 @@ vi.mock('@principles/core/runtime', async () => {
   };
 });
 
-vi.mock('../../src/core/pd-config-loader.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   loadPdConfigForPlugin: vi.fn(() => ({
     ok: true,
     source: 'mock',
@@ -63,11 +64,6 @@ vi.mock('../../src/core/pd-config-loader.js', () => ({
     errors: [],
   })),
   loadFeatureFlagFromConfig: vi.fn(() => ({ enabled: false, source: 'mock' })),
-}));
-
-vi.mock('../../src/core/intent-doc-reader-adapter.js', () => ({
-  createIntentDocReader: vi.fn(() => () => null),
-  resolveIntentLang: vi.fn(() => 'en'),
 }));
 
 // ── Helpers ─────────────────────────────────────────────────────────────────

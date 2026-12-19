@@ -47,7 +47,8 @@ vi.mock('../../src/core/principle-application-ledger.js', () => ({
   recordSelfReportFromText: mockRecordSelfReport,
 }));
 
-vi.mock('../../src/core/pd-config-loader.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   loadFeatureFlagFromConfig: vi.fn(() => ({ enabled: false, source: 'default' })),
 }));
 

@@ -53,14 +53,15 @@ const BACK_REFERENCE = /(刚才|刚刚|上次|之前你|你上一条|上一条|�
  * Tools that change state. A correction that says "你刚才…" and follows an
  * explanation is almost always objecting to one of these executions.
  */
-const WRITE_TOOL = /^(edit|write|apply_patch|patch|multi_edit|create|exec|shell|bash|terminal)$/i;
+export const CORRECTION_WRITE_TOOL_NAMES = ['edit', 'write', 'apply_patch', 'patch', 'multi_edit', 'create', 'exec', 'shell', 'bash', 'terminal'] as const;
+const WRITE_TOOL_NAMES = new Set<string>(CORRECTION_WRITE_TOOL_NAMES);
 
 export function hasBackReference(userMessage: string): boolean {
   return BACK_REFERENCE.test(userMessage);
 }
 
-function isWriteTool(toolName: string): boolean {
-  return WRITE_TOOL.test(toolName);
+export function isCorrectionWriteTool(toolName: string): boolean {
+  return WRITE_TOOL_NAMES.has(toolName.toLowerCase());
 }
 
 /**
@@ -77,7 +78,7 @@ function turnsWithExecution(
 ): Set<number> {
   const executed = new Set<number>();
   for (const call of toolCalls) {
-    if (!isWriteTool(call.toolName)) continue;
+    if (!isCorrectionWriteTool(call.toolName)) continue;
     const owner = turns.find((turn) => turn.createdAt !== undefined && turn.createdAt >= call.createdAt);
     if (owner) executed.add(owner.id);
   }

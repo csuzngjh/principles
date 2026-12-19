@@ -58,7 +58,8 @@ vi.mock('../../src/core/event-log.js', () => ({
 
 // The handler owns the shared-path recording; keep every sink observable and
 // side-effect free so the tests assert the handler's calls, not disk state.
-vi.mock('../../src/core/pd-config-loader.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   loadPdConfigForPlugin: vi.fn(() => ({ ok: false, errors: [{ reason: 'test: no config' }] })),
   loadFeatureFlagFromConfig: vi.fn(() => ({ enabled: true })),
 }));

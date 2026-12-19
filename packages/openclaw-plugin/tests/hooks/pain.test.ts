@@ -8,15 +8,19 @@ import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { EventLogService } from '../../src/core/event-log.js';
 import { clearSession } from '../../src/core/session-tracker.js';
 import { resetSharedCooldownForTest } from '../../src/hooks/trigger-cooldown-tracker.js';
-import { buildToolFailureObservation, resolveSourceKind } from '../../src/hooks/raw-observation-adapter.js';
-import { loadFeatureFlagFromConfig, loadPdConfigForPlugin } from '../../src/core/pd-config-loader.js';
+import { buildToolFailureObservation, resolveSourceKind } from '@principles/core/runtime';
+import { loadFeatureFlagFromConfig, loadPdConfigForPlugin } from '@principles/host-runtime';
 
 vi.mock('fs');
 vi.mock('../../src/utils/io.js');
-vi.mock('../../src/core/pd-config-loader.js', () => ({
-  loadPdConfigForPlugin: vi.fn(() => ({ ok: true, source: 'mock', effective: {}, errors: [] })),
-  loadFeatureFlagFromConfig: vi.fn(() => ({ enabled: false, source: 'mock' })),
-}));
+vi.mock('@principles/host-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@principles/host-runtime')>();
+  return {
+    ...actual,
+    loadPdConfigForPlugin: vi.fn(() => ({ ok: true, source: 'mock', effective: {}, errors: [] })),
+    loadFeatureFlagFromConfig: vi.fn(() => ({ enabled: false, source: 'mock' })),
+  };
+});
 vi.mock('../../src/utils/trace-id.js', () => ({
   createTraceId: vi.fn(() => 'trace-123'),
 }));

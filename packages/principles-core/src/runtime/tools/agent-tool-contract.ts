@@ -1,3 +1,4 @@
+import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
 /**
  * PRI-419 §M1 — L2 agent tool contract (core, pure logic).
  *
@@ -127,10 +128,11 @@ async function readArtifactText(ctx: PdL2ToolContext, params: { artifactId?: str
  * write the final answer into the outputCapture (which the adapter owns).
  */
 export function buildDreamerL2Tools(ctx: PdL2ToolContext): AgentTool[] {
+  const showCore = CORE_DISPLAY.early;
   const readPrinciplesTool: AgentTool<typeof readPrinciplesSchema, undefined> = {
     label: 'Read principles',
     name: 'read_principles',
-    description:
+    description: !showCore ? 'Read active internalized principles before proposing candidates. Returns a list of {id, statement}.' :
       'Read the core axioms (T-01..T-10) plus already-internalized active principles. Call this BEFORE proposing candidates so your output is grounded in the existing principle hierarchy and does not duplicate or contradict it. Returns a list of {id, statement}.',
     parameters: readPrinciplesSchema,
     execute: async (): Promise<AgentToolResult<undefined>> => {
@@ -138,9 +140,9 @@ export function buildDreamerL2Tools(ctx: PdL2ToolContext): AgentTool[] {
         const active = await ctx.principleReader.listActivePrinciples();
         const core = CORE_PRINCIPLES.map(p => ({ id: p.id, statement: p.statement }));
         const text = [
-          'Core axioms (T-01..T-10):',
+          ...(showCore ? ['Core axioms (T-01..T-10):',
           ...core.map(p => `  ${p.id}: ${p.statement}`),
-          '',
+          ''] : []),
           active.length > 0
             ? `Already-internalized active principles (${active.length}):`
             : 'No internalized active principles yet.',
@@ -157,7 +159,7 @@ export function buildDreamerL2Tools(ctx: PdL2ToolContext): AgentTool[] {
         return {
           // Graceful degradation WITH a reason (Runtime Contract R9): surface the error
           // to the model rather than silently returning empty data.
-          content: [{ type: 'text', text: `read_principles failed: ${error}. Proceed using only the core axioms you already know.` }],
+          content: [{ type: 'text', text: !showCore ? 'read_principles failed: active principles unavailable.' : `read_principles failed: ${error}. Proceed using only the core axioms you already know.` }],
           details: undefined,
         };
       }

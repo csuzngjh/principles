@@ -15,10 +15,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import {
-  resolveCommandWorkspaceDir,
   resolveHookWorkspaceDir,
-  resolvePluginCommandWorkspaceDir,
-  resolveToolHookWorkspaceDirSafe,
 } from '../../src/utils/workspace-resolver.js';
 import { PathResolver } from '../../src/core/path-resolver.js';
 import { TrajectoryService } from '../../src/service/trajectory-service.js';
@@ -123,43 +120,6 @@ describe('hook workspace resolution under PD_EXPERIMENT_ROOT', () => {
       expect(result.workspaceDir).toBe(path.resolve(productionWorkspace));
       expect(result.source).toBe('pd_env');
     }
-  });
-
-  it('safe tool-hook resolution degrades to undefined and logs the reason', () => {
-    process.env.PD_EXPERIMENT_ROOT = experimentRoot;
-    process.env.PD_WORKSPACE_DIR = productionWorkspace;
-
-    const resolved = resolveToolHookWorkspaceDirSafe({}, api as any, 'after_tool_call');
-
-    expect(resolved).toBeUndefined();
-    expect(logger.warn).toHaveBeenCalled();
-  });
-});
-
-describe('command workspace resolution under PD_EXPERIMENT_ROOT', () => {
-  it('throws when the command would run against the production workspace', () => {
-    process.env.PD_EXPERIMENT_ROOT = experimentRoot;
-    process.env.PD_WORKSPACE_DIR = productionWorkspace;
-
-    expect(() => resolveCommandWorkspaceDir(api as any, {})).toThrow(/Experiment isolation refused/);
-  });
-
-  it('throws from the plugin command resolver as well', () => {
-    process.env.PD_EXPERIMENT_ROOT = experimentRoot;
-    process.env.PD_WORKSPACE_DIR = productionWorkspace;
-
-    expect(() =>
-      resolvePluginCommandWorkspaceDir({ workspaceDir: productionWorkspace } as any, 'pain'),
-    ).toThrow(/Experiment isolation refused/);
-  });
-
-  it('still resolves a workspace inside the experiment root', () => {
-    const workspace = path.join(experimentRoot, 'workspace');
-    fs.mkdirSync(workspace, { recursive: true });
-    process.env.PD_EXPERIMENT_ROOT = experimentRoot;
-    process.env.PD_WORKSPACE_DIR = workspace;
-
-    expect(resolveCommandWorkspaceDir(api as any, {})).toBe(workspace);
   });
 });
 

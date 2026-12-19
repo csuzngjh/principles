@@ -1228,6 +1228,25 @@ describe("calibration evidence re-derivation (P1-2)", () => {
     expect(result.blockedReasons).toContain("EVIDENCE_ARTIFACT_INVALID");
   });
 
+  it("a FAILED calibration invocation served by a different model is also invalid (DV6: the freeze covers failed calls)", () => {
+    const input = grantedInput();
+    const ev = resolvedFor(input) as Record<string, any>;
+    // A technically failed call was still a REAL model invocation under the
+    // D2-frozen judge model — a different model serving it invalidates the
+    // single-seat calibration claim (T11: different models must not be
+    // mixed into one calibration report).
+    const invocation = ev.judgeCalibration.document.invocations[5];
+    invocation.status = "FAILED";
+    invocation.model = {
+      provider: "other-provider",
+      modelId: "other-model",
+      version: "9.9.9",
+    };
+    const result = qualifyT6(input, ev as never);
+    expect(result.status).toBe("BLOCKED");
+    expect(result.blockedReasons).toContain("EVIDENCE_ARTIFACT_INVALID");
+  });
+
   it("a declared PASSED precision target contradicted by the raw metrics is rejected", () => {
     const input = grantedInput();
     const ev = resolvedFor(input) as Record<string, any>;
@@ -2288,4 +2307,47 @@ describe("source-group artifacts that cannot produce a false sample size (P1-2)"
     expect(result.status).toBe("BLOCKED");
     expect(flags(result).unknownCase).toBe("case-ghost");
   });
+});
+
+it('CORE-10 T12 binds fresh D3/D4 evidence and spends only at a single-send boundary', async () => {
+  const {createRequestBudget,sendQualifiedRequest} = await import('../dev/pd-lab/request-budget.mjs');
+  const {createHash} = await import('node:crypto');
+  const input = grantedInput();
+  const evidence = resolvedFor(input);
+  const ledgerPath = path.join(tempRoot,'single-send.json');
+  const budget = createRequestBudget({ledgerPath,requestCap:10000,costCapMicros:300});
+  const now = '2026-11-23T00:00:00Z';
+  const shared = {experimentId:'syn',purpose:'synthetic',datasetSha256:DATASET_SHA,withdrawn:false,expiresAt:'2026-12-01T00:00:00Z'};
+  const snapshot = {snapshotPath:'snapshot',snapshotSha256:'c'.repeat(64),operator:'fixture',storage:'private'};
+  const intent = {intentPath:'INTENT.md',intentVersion:'fixture',intentBytes:Buffer.from('synthetic')};
+  const {d2,d5,d6} = evidence.approvals;
+  Object.assign(d2.document,shared,{ledgerPath,costCapMicros:300,maxRequestMicros:200,currency:'USD'});
+  Object.assign(d5.document,shared);
+  Object.assign(d6.document,shared,{snapshotSha256:snapshot.snapshotSha256});
+  const decisions = {
+    d2:d2.document,d5:d5.document,d6:d6.document,
+    d3:{...APPROVAL_BASE(true,'d3'),...shared,...snapshot,windowStart:'2026-11-22T00:00:00Z',windowEnd:shared.expiresAt},
+    d4:{...APPROVAL_BASE(true,'d4'),...shared,...intent,visibleAt:'2026-11-22T00:00:00Z',intentSha256:createHash('sha256').update(intent.intentBytes).digest('hex')},
+  };
+  const binding = {...shared,...snapshot,...intent,cutoff:now,mode:'confirmatory',currency:'USD'};
+  let sends = 0;
+  const request = {input,evidence,binding,decisions,now,budget,model:JUDGE_MODEL,
+    verifyAuthority:() => true,sendOnce:() => { sends++; return {ok:true}; }};
+  for (const [patch,reason] of [
+    [{binding:{...binding,intentBytes:Buffer.from('changed')}},'D4_CONTENT_MISMATCH'],
+    [{binding:{...binding,intentPath:'changed'}},'D4_SCOPE_MISMATCH'],
+    [{binding:{...binding,operator:'changed'}},'D3_SNAPSHOT_MISMATCH'],
+    [{binding:{...binding,mode:'exploratory'}},'T6_NOT_PERMITTED'],
+    [{model:{...JUDGE_MODEL,version:'changed'}},'D2_BUDGET_OR_MODEL_MISMATCH'],
+    [{decisions:{...decisions,d3:{...decisions.d3,withdrawn:true}}},'D3_DECISION_INVALID'],
+    [{binding:{...binding,purpose:'different'}},'D2_DECISION_INVALID'],
+    [{now:shared.expiresAt},'D2_DECISION_INVALID'],
+    [{verifyAuthority:() => false},'D2_DECISION_INVALID'],
+  ] as const) expect(sendQualifiedRequest({...request,...patch})).toMatchObject({ok:false,reasonCode:reason});
+  expect(sends).toBe(0);
+  expect(budget.spent()).toBe(0);
+  expect(sendQualifiedRequest(request)).toEqual({ok:true});
+  expect(sendQualifiedRequest(request)).toMatchObject({ok:false,reasonCode:'COST_CAP_REFUSED'});
+  expect(sends).toBe(1);
+  expect(budget.snapshot()).toMatchObject({spent:1,reservedMicros:200});
 });
