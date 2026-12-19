@@ -244,6 +244,8 @@
       "noSource": "No verified wording from this moment.",
       "technicalSource": "This record includes code or path details; review the exact wording in the workbench.",
       "partial": "Some of today’s records couldn’t be read.",
+      "rulesNotReviewable": "Some rules aren’t ready for review.",
+      "requestFailed": "Not all records loaded this time.",
       "elsewhere": "There are decisions in the full workbench.",
       "earlier": "Earlier: {{count}}",
       "thought": "A thought to consider",
