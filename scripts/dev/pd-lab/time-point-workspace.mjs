@@ -13,6 +13,11 @@
 //     carries no session or the event's own session;
 //   - a row is kept only when the table's birth column parses to an instant
 //     at or before the cutoff; an undatable value is dropped and counted;
+//   - a kept row whose content was REWRITTEN after the cutoff (a modification
+//     column such as updated_at parsing past the cutoff) cannot be projected
+//     back — UPDATE in place leaves no history — so the sample is refused,
+//     like a table that cannot be placed in time; expiry-style columns are
+//     exempt (a row may legitimately point at a later expiry from birth);
 //   - a non-meta table that carries rows but no birth column cannot be
 //     placed in time: the sample is NOT isolatable and is refused
 //     (TIME_POINT_ISOLATION_IMPOSSIBLE) — retrospective analysis only;
@@ -28,7 +33,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
 
-export const TIME_POINT_WORKSPACE_VERSION = 'pd-lab-time-point-workspace.v1';
+export const TIME_POINT_WORKSPACE_VERSION = 'pd-lab-time-point-workspace.v2';
 
 // First match wins: the column that records WHEN the row came into existence.
 // Expiry-type columns (expires_at, lease_expires_at, resolved_at, ...) are
@@ -44,10 +49,10 @@ export const BIRTH_COLUMN_PREFERENCE = Object.freeze([
 // Schema bookkeeping: carried verbatim, never time-filtered.
 const META_TABLES = new Set(['schema_version']);
 
-// Runtime bookkeeping, not world state: a worker's resume position records
-// where processing had got to at CAPTURE time (after the cutoff) and is not
-// something a model can read. A time-point view drops it, never carries it.
-const CHECKPOINT_TABLES = new Set(['source_rule_worker_cursor']);
+// Runtime bookkeeping, not world state: cursors and checkpoints record where
+// processing had got to at CAPTURE time (after the cutoff) and are not
+// something a model can read. A time-point view drops them, never carries them.
+const CHECKPOINT_TABLES = new Set(['source_rule_worker_cursor', 'ingest_checkpoint', 'reconciliation_cursor']);
 
 // A column named like this marks a CONVERSATION-scoped table: its rows belong
 // to one host session. An event's view keeps only its own session's rows, so
@@ -96,6 +101,23 @@ export function birthColumn(columns) {
 /** The column that scopes a table to one conversation, or null when the table is not conversation-scoped. */
 export function sessionColumn(columns) {
   return SESSION_COLUMNS.find((name) => columns.includes(name)) ?? null;
+}
+
+// A time-like column that can record a REWRITE of the row (as opposed to its
+// birth). Over-inclusive by design: a false rewrite marker only over-refuses
+// (the safe direction), a missed one silently leaks post-cutoff content.
+const TIME_LIKE_COLUMN = /(_at|_time|_ts|_date|timestamp|time_ms|_on)$/i;
+// Expiry-style columns are exempt: a row may legitimately point at a later
+// expiry FROM BIRTH (same rule as BIRTH_COLUMN_PREFERENCE above).
+const EXPIRY_COLUMN = /^(expires_at|lease_expires_at)$/i;
+
+/**
+ * The table's rewrite-tracking columns: time-like, not the birth column, not
+ * expiry-style. A kept row carrying one of these parsed past the cutoff has
+ * been rewritten after it — its current content is not its cutoff content.
+ */
+export function modificationColumns(columns, birth) {
+  return columns.filter((c) => c !== birth && TIME_LIKE_COLUMN.test(c) && !EXPIRY_COLUMN.test(c));
 }
 
 // A session-scoped row belongs to the event only when it carries no session
@@ -156,7 +178,8 @@ export function buildTimePointDatabase({ source, target, cutoff, eventSession })
   for (const suffix of ['', '-wal']) {
     if (fs.existsSync(source + suffix)) fs.copyFileSync(source + suffix, scratch + suffix);
   }
-  const report = { kept: 0, dropped: 0, undatable: 0, foreignSession: 0, tablesWithoutBirth: [], tables: {} };
+  const report = { kept: 0, dropped: 0, undatable: 0, foreignSession: 0, modifiedAfterCutoff: 0, tablesWithoutBirth: [], tablesModifiedAfterCutoff: [], tables: {} };
+  const modifiedTables = new Set();
   let src = null;
   let dst = null;
   let completed = false;
@@ -176,7 +199,7 @@ export function buildTimePointDatabase({ source, target, cutoff, eventSession })
       const birth = birthColumn(columns);
       const scope = sessionColumn(columns);
       const rows = src.prepare(`SELECT * FROM ${ident(table.name)}`).all();
-      const stats = { birthColumn: birth, sessionColumn: scope, kept: 0, dropped: 0, undatable: 0, foreignSession: 0 };
+      const stats = { birthColumn: birth, sessionColumn: scope, kept: 0, dropped: 0, undatable: 0, foreignSession: 0, modifiedAfterCutoff: 0 };
       const insert = () => dst.prepare(`INSERT INTO ${ident(table.name)} (${columns.map(ident).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`);
       if (META_TABLES.has(table.name)) {
         // Schema bookkeeping is carried verbatim WHATEVER time-like column it
@@ -193,6 +216,7 @@ export function buildTimePointDatabase({ source, target, cutoff, eventSession })
         stats.dropped = rows.length;
         if (rows.length > 0) report.tablesWithoutBirth.push(table.name);
       } else {
+        const modified = modificationColumns(columns, birth);
         const statement = insert();
         for (const row of rows) {
           if (scope !== null && !belongsToEvent(row[scope], eventSession)) {
@@ -205,6 +229,18 @@ export function buildTimePointDatabase({ source, target, cutoff, eventSession })
           if (born === null || born > cutoffMs) {
             stats.dropped += 1;
             continue;
+          }
+          // A row born before the cutoff whose content was rewritten after it
+          // cannot be shown at its cutoff state — UPDATE in place leaves no
+          // history to project — so it is counted and the sample refused.
+          const rewritten = modified.some((col) => {
+            const at = toEpochMs(row[col]);
+            return at !== null && at > cutoffMs;
+          });
+          if (rewritten) {
+            stats.modifiedAfterCutoff += 1;
+            report.modifiedAfterCutoff += 1;
+            modifiedTables.add(table.name);
           }
           statement.run(...columns.map((c) => row[c]));
           stats.kept += 1;
@@ -229,11 +265,17 @@ export function buildTimePointDatabase({ source, target, cutoff, eventSession })
     // A refused or failed build leaves no target behind.
     if (!completed) for (const suffix of ['', '-wal', '-shm']) fs.rmSync(target + suffix, { force: true });
   }
-  if (report.tablesWithoutBirth.length > 0) {
+  report.tablesModifiedAfterCutoff = [...modifiedTables].sort();
+  if (report.tablesWithoutBirth.length > 0 || report.tablesModifiedAfterCutoff.length > 0) {
+    const problems = [];
+    if (report.tablesWithoutBirth.length > 0) {
+      problems.push(`populated tables carry no birth column and cannot be placed at the cutoff: ${report.tablesWithoutBirth.join(', ')}`);
+    }
+    if (report.tablesModifiedAfterCutoff.length > 0) {
+      problems.push(`rows born before the cutoff were rewritten after it (UPDATE in place leaves no history to project): ${report.tablesModifiedAfterCutoff.join(', ')}`);
+    }
     fs.rmSync(target, { force: true });
-    throw isolationRefusal([
-      `populated tables carry no birth column and cannot be placed at the cutoff: ${report.tablesWithoutBirth.join(', ')}`,
-    ]);
+    throw isolationRefusal(problems);
   }
   return report;
 }
@@ -246,7 +288,8 @@ function looksBinary(buf) {
 /**
  * Verify a materialized workspace from its own read boundary.
  *   phase 'materialized' (before any CLI call): no row may be born after the
- *     cutoff, no conversation-scoped row may belong to another session, and
+ *     cutoff, no kept row may carry a post-cutoff rewrite (modification
+ *     column), no conversation-scoped row may belong to another session, and
  *     no future entry text may appear in any cell or file;
  *   phase 'after-run' (resume / terminal): the run's own rows are dated by
  *     the real clock and carry the run's own session, so only the future-text
@@ -315,10 +358,20 @@ export function verifyTimePointWorkspace({ workspace, cutoff, forbiddenTexts = [
         }
         const birth = birthColumn(columns);
         if (birth === null || META_TABLES.has(table)) continue;
-        for (const row of db.prepare(`SELECT ${ident(birth)} AS born FROM ${ident(table)}`).all()) {
-          const born = toEpochMs(row.born);
+        const modified = modificationColumns(columns, birth);
+        const selectCols = [birth, ...modified];
+        for (const row of db.prepare(`SELECT ${selectCols.map(ident).join(', ')} FROM ${ident(table)}`).all()) {
+          const born = toEpochMs(row[birth]);
           if (born === null || born > cutoffMs) {
-            problems.push(`ROW_AFTER_CUTOFF: ${rel}/${table} (${birth}=${String(row.born).slice(0, 40)})`);
+            problems.push(`ROW_AFTER_CUTOFF: ${rel}/${table} (${birth}=${String(row[birth]).slice(0, 40)})`);
+            break;
+          }
+          const touched = modified.find((col) => {
+            const at = toEpochMs(row[col]);
+            return at !== null && at > cutoffMs;
+          });
+          if (touched !== undefined) {
+            problems.push(`ROW_MODIFIED_AFTER_CUTOFF: ${rel}/${table} (${touched}=${String(row[touched]).slice(0, 40)})`);
             break;
           }
         }

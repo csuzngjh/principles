@@ -582,6 +582,27 @@ describe('CORE-10 review 2 — T04: the workspace is a per-event, per-time-point
     }
   }, 420_000);
 
+  it('NEGATIVE a row born before the cutoff but rewritten after it → refused before any CLI call (real schema table)', async () => {
+    const stale = await buildSmokeEnvironment({ staleStateRow: true });
+    try {
+      const fixtureBefore = readLog(stale);
+      const paired = runPaired('core10-stale-row', [], {}, 420_000, stale);
+      expect(paired.status).toBe(0); // a structured refusal, not a crash
+      const upstream = record('core10-stale-row', 'smoke-s1.upstream.json', stale);
+      expect(upstream).toMatchObject({ status: 'upstream-failed', errorCategory: 'time_point_isolation_impossible' });
+      expect(upstream.error).toContain('pi_artifacts');
+      const normal = runAb(stale.configPath, 'core10-stale-row-ab', 'smoke-s1', stale);
+      expect(normal.status).toBe(0);
+      expect(record('core10-stale-row-ab', 'smoke-s1.base.json', stale)).toMatchObject({ status: 'failed', errorCategory: 'time_point_isolation_impossible' });
+      // Not one CLI call in either entry, and no half-built workspace database.
+      expect(readLog(stale)).toBe(fixtureBefore);
+      const ws = path.join(stale.expRoot, 'workspaces', `${BASELINE_ARM}-sup-${shardHash(['core10-stale-row', 'smoke-s1', 0])}`);
+      expect(fs.existsSync(path.join(ws, '.pd', 'state.db'))).toBe(false);
+    } finally {
+      try { stale.dispose(); } catch { /* best effort */ }
+    }
+  }, 420_000);
+
   it('NEGATIVE a run that pulls later information into the workspace is a terminal failure — normal run, paired upstream and paired clone', () => {
     const text = `${FUTURE} pulled in by the runtime`;
     try {

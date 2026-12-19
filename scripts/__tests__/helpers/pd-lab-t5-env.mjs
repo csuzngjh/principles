@@ -62,7 +62,7 @@ async function initArmWorktree(armDir, armName) {
  * Build the whole synthetic environment. Returns the paths the suite (or a
  * probe) needs plus a dispose() that removes BOTH temp roots (best effort).
  */
-export async function buildSmokeEnvironment({ repeatRunPicks = [], untimedStateTable = false } = {}) {
+export async function buildSmokeEnvironment({ repeatRunPicks = [], untimedStateTable = false, staleStateRow = false } = {}) {
   // realpath the tmpdir base: os.tmpdir() can carry an 8.3 short-name
   // component on Windows (C:\Users\ADMINI~1\...); the harness's containment
   // fence compares the realpath'd experiment root against the canonical
@@ -107,6 +107,17 @@ export async function buildSmokeEnvironment({ repeatRunPicks = [], untimedStateT
     try {
       db.exec('CREATE TABLE t5_untimed_facts (id INTEGER PRIMARY KEY, note TEXT)');
       db.prepare('INSERT INTO t5_untimed_facts (note) VALUES (?)').run('a fact with no time');
+    } finally { db.close(); }
+  }
+  if (staleStateRow) {
+    // A row born BEFORE the cutoff whose content was REWRITTEN after it
+    // (CORE-10 T04 negative control, real schema table): UPDATE in place
+    // leaves no history, so the time-point view cannot project it back.
+    const db = createRequire(import.meta.url)('better-sqlite3')(path.join(snapDir, 'state.db'));
+    try {
+      db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, content_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)`)
+        .run('art-t5-stale', 'diagnosis', 'task-t5-stale', '{"note":"rewritten after the cutoff"}', '2025-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z');
     } finally { db.close(); }
   }
 

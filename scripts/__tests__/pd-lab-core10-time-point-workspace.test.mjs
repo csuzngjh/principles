@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  buildTimePointDatabase, verifyTimePointWorkspace, forbiddenTimePointTexts, toEpochMs, birthColumn,
+  buildTimePointDatabase, verifyTimePointWorkspace, forbiddenTimePointTexts, toEpochMs, birthColumn, modificationColumns,
 } from '../dev/pd-lab/time-point-workspace.mjs';
 import { buildTimePointView, projectAtTime } from '../dev/pd-lab/time-point-projection.mjs';
 
@@ -84,7 +84,7 @@ describe('CORE-10 T04 — per-event, per-time-point database views', () => {
     expect(table(view, 'SELECT note FROM space_form ORDER BY id').map((r) => r.note)).toEqual(['before']);
     // sessions: the other event's and the future session are not this event's
     // conversation; turns: the same two, plus the event's own later turn.
-    expect(report.tables.sessions).toEqual({ birthColumn: 'started_at', sessionColumn: 'session_id', kept: 1, dropped: 2, undatable: 0, foreignSession: 2 });
+    expect(report.tables.sessions).toEqual({ birthColumn: 'started_at', sessionColumn: 'session_id', kept: 1, dropped: 2, undatable: 0, foreignSession: 2, modifiedAfterCutoff: 0 });
     expect(report.tables.user_turns).toMatchObject({ kept: 1, dropped: 3, foreignSession: 2 });
     // space_form has no session column: the pure time filter — after the
     // cutoff dropped, and the row whose birth value cannot be placed in time.
@@ -124,12 +124,75 @@ describe('CORE-10 T04 — per-event, per-time-point database views', () => {
     try { db2.exec('DELETE FROM untimed_facts'); } finally { db2.close(); }
   });
 
+  it('refuses a row born before the cutoff that was REWRITTEN after it, while expiry-style future values stay legitimate', () => {
+    // UPDATE in place leaves no history: a kept row carrying a modification
+    // column parsed past the cutoff cannot be projected back to its cutoff
+    // state, so the sample is refused — but an expiry-style future value set
+    // FROM BIRTH is not a rewrite, and runtime cursors are dropped outright.
+    const src = path.join(tmpRoot, 'mut-source.db');
+    const db = new Database(src);
+    try {
+      db.exec('CREATE TABLE mutable (id INTEGER PRIMARY KEY, note TEXT, created_at TEXT, updated_at TEXT)');
+      const ins = db.prepare('INSERT INTO mutable (note, created_at, updated_at) VALUES (?, ?, ?)');
+      ins.run('rewritten after the cutoff', '2025-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z');
+      ins.run('untouched', '2025-06-01T00:00:00.000Z', '2025-06-01T00:00:00.000Z');
+      db.exec('CREATE TABLE drafts (id INTEGER PRIMARY KEY, note TEXT, created_at TEXT, expires_at TEXT)');
+      db.prepare('INSERT INTO drafts (note, created_at, expires_at) VALUES (?, ?, ?)').run('expires next week', '2025-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z');
+      db.exec('CREATE TABLE reconciliation_cursor (scope TEXT PRIMARY KEY, last_updated_at TEXT, last_task_id TEXT, updated_at TEXT)');
+      db.prepare('INSERT INTO reconciliation_cursor VALUES (?, ?, ?, ?)').run('fair-share', '2026-06-01T00:00:00.000Z', 'task-9', '2026-06-01T00:00:00.000Z');
+      db.exec('CREATE TABLE ingest_checkpoint (id INTEGER PRIMARY KEY, imported_at TEXT)');
+      db.prepare('INSERT INTO ingest_checkpoint (imported_at) VALUES (?)').run('2026-06-01T00:00:00.000Z');
+    } finally { db.close(); }
+    let caught = null;
+    try {
+      buildTimePointDatabase({ source: src, target: path.join(tmpRoot, 'mut-view.db'), cutoff: CUTOFF, eventSession: null });
+    } catch (error) { caught = error; }
+    expect(caught?.code).toBe('TIME_POINT_ISOLATION_IMPOSSIBLE');
+    expect(caught?.problems.join(' ')).toContain('mutable');
+    expect(fs.existsSync(path.join(tmpRoot, 'mut-view.db'))).toBe(false);
+    // Without the rewritten table the same source builds: the expiry-style
+    // future value is kept, the cursors are dropped whatever they carry.
+    const db2 = new Database(src);
+    try { db2.exec('DELETE FROM mutable'); } finally { db2.close(); }
+    const report = buildTimePointDatabase({ source: src, target: path.join(tmpRoot, 'mut-view-2.db'), cutoff: CUTOFF, eventSession: null });
+    expect(table(path.join(tmpRoot, 'mut-view-2.db'), 'SELECT note FROM drafts')).toEqual([{ note: 'expires next week' }]);
+    expect(report.tables.drafts).toMatchObject({ kept: 1, modifiedAfterCutoff: 0 });
+    expect(report.tables.reconciliation_cursor).toMatchObject({ kept: 0, dropped: 1 });
+    expect(report.tables.ingest_checkpoint).toMatchObject({ kept: 0, dropped: 1 });
+    expect(report.tablesModifiedAfterCutoff).toEqual([]);
+  });
+
+  it('the read-boundary verification reports a kept row rewritten after the cutoff', () => {
+    // A workspace built by hand (bypassing the builder) still cannot pass:
+    // the materialized-phase verification mirrors the builder's rewrite rule.
+    const ws = path.join(tmpRoot, 'ws-mutated');
+    fs.mkdirSync(path.join(ws, '.pd'), { recursive: true });
+    fs.mkdirSync(path.join(ws, '.state'), { recursive: true });
+    const db = new Database(path.join(ws, '.pd', 'state.db'));
+    try {
+      db.exec('CREATE TABLE mutable (id INTEGER PRIMARY KEY, note TEXT, created_at TEXT, updated_at TEXT)');
+      db.prepare('INSERT INTO mutable (note, created_at, updated_at) VALUES (?, ?, ?)').run('rewritten', '2025-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z');
+    } finally { db.close(); }
+    new Database(path.join(ws, '.state', 'trajectory.db')).close(); // present, no tables
+    const v = verifyTimePointWorkspace({ workspace: ws, cutoff: CUTOFF, eventSession: null });
+    expect(v.ok).toBe(false);
+    expect(v.problems.some((p) => p.startsWith('ROW_MODIFIED_AFTER_CUTOFF:') && p.includes('mutable'))).toBe(true);
+    // And a row that was not rewritten passes: the finding is about the rewrite.
+    const fix = new Database(path.join(ws, '.pd', 'state.db'));
+    try { fix.prepare('UPDATE mutable SET updated_at = ?').run('2025-06-01T00:00:00.000Z'); } finally { fix.close(); }
+    expect(verifyTimePointWorkspace({ workspace: ws, cutoff: CUTOFF, eventSession: null }).problems).toEqual([]);
+  });
+
   it('reads the cutoff as an instant, not as a string prefix', () => {
     expect(toEpochMs('2026-01-01T00:00:00Z')).toBe(toEpochMs('2026-01-01 00:00:00'));
     expect(toEpochMs('2025-12-31T23:59:59.999Z')).toBeLessThan(toEpochMs(CUTOFF));
     expect(toEpochMs('bogus')).toBeNull();
     expect(birthColumn(['lease_expires_at', 'updated_at', 'created_at'])).toBe('created_at');
     expect(birthColumn(['expires_at'])).toBeNull();
+    // Rewrite tracking: time-like, not the birth column, expiry-style exempt.
+    expect(modificationColumns(['created_at', 'updated_at', 'expires_at', 'lease_expires_at', 'decided_at'], 'created_at'))
+      .toEqual(['updated_at', 'decided_at']);
+    expect(modificationColumns(['created_at'], 'created_at')).toEqual([]);
   });
 
   it('carries schema bookkeeping verbatim even when its own time column is dated after the cutoff', () => {
