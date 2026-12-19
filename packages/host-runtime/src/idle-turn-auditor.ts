@@ -34,7 +34,7 @@ function truncate(text: string, maxChars: number): string {
   return collapsed.length <= maxChars ? collapsed : `${collapsed.slice(0, maxChars - 1)}…`;
 }
 
-function collectAuditEvidence(workspaceDir: string, candidate: IdleAuditSessionCandidate): EvidenceRow[] {
+function collectAuditEvidence(workspaceDir: string, candidate: IdleAuditSessionCandidate): readonly EvidenceRow[] {
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   if (!fs.existsSync(dbPath)) return [];
   let db: Database.Database | null = null;
@@ -97,7 +97,7 @@ function buildAuditPrompt(args: {
   });
 }
 
-function parseFinding(payload: unknown, evidence: EvidenceRow[], principles: readonly { id: string }[]): IdleAuditLlmFinding | null {
+function parseFinding(payload: unknown, evidence: readonly EvidenceRow[], principles: readonly { id: string }[]): IdleAuditLlmFinding | null {
   if (!isRecord(payload) || typeof payload.detected !== 'boolean') return null;
   if (!payload.detected) return { detected: false };
   if (typeof payload.principleId !== 'string' || payload.principleId.trim().length === 0) return null;
@@ -146,12 +146,13 @@ export function createIdleTurnAuditor(
   });
 
   return async (candidate) => {
-    const evidence = collectAuditEvidence(workspaceDir, candidate);
+    const evidence = candidate.preloadedEvidence ?? collectAuditEvidence(workspaceDir, candidate);
     const principles = await listActivePrinciplesAsync(workspaceDir);
     if (!principles) return { detected: false, failure: 'ledger_unavailable' };
     if (evidence.length === 0) return { detected: false, failure: 'no_evidence' };
     if (principles.length === 0) return { detected: false, failure: 'no_active_principles' };
-    const verificationFacts = extractVerificationFacts(evidence);
+    const verificationFacts =
+      candidate.preloadedVerificationFacts ?? extractVerificationFacts(evidence);
     const prompt = buildAuditPrompt({ candidate, principles, evidence, verificationFacts });
     try {
       const handle = await adapter.startRun({
