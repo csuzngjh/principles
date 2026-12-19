@@ -50,6 +50,15 @@ import {
   discoverOpenclawAgentDbs,
   countOpenclawTranscriptUserTurns,
   readSourceMaterialAuthorization,
+  WORKER_LIVENESS_STAGE_DEADLINE_MS,
+  createWorkerLogger,
+  directoryExists,
+  finalizeWorkerLiveness,
+  invocationIdLivenessPatch,
+  isPlainRecord,
+  readWorkerLiveness,
+  resolveWorkerCycleDriver,
+  writeWorkerLiveness,
 } from '@principles/host-runtime';
 import {
   getInstallLayoutPathsFromPdHome,
@@ -124,19 +133,12 @@ export interface OpenClawWorkerCycleOptions {
 
 export const OPENCLAW_WORKER_LIVENESS_FILE = 'openclaw-worker-liveness.json';
 
-const LIVENESS_STAGE_DEADLINE_MS = {
-  ownership_check: 60_000,
-  declaration: 60_000,
-  downstream_cycle: 10 * 60_000,
-  pain_evidence_recovery: 5 * 60_000,
-  diagnosis_execution: 15 * 60_000,
-} as const;
-
-export type OpenClawWorkerStage = keyof typeof LIVENESS_STAGE_DEADLINE_MS;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+export type OpenClawWorkerStage =
+  | 'ownership_check'
+  | 'declaration'
+  | 'downstream_cycle'
+  | 'pain_evidence_recovery'
+  | 'diagnosis_execution';
 
 /** Public legacy completeness predicate. Core's exact-evidence ownership
  * is checked separately before the patrol calls this predicate. */
@@ -213,68 +215,18 @@ export function patrolRecoveryEligibility(
  * those records keep parsing; readers must treat unknown/legacy driver
  * strings as historical fact, never as a reason to resurrect a runtime.
  */
-export function openclawWorkerCycleDriver(): 'service_host' | 'manual' {
-  return process.env.PD_INVOCATION_SOURCE === 'service_host' ? 'service_host' : 'manual';
-}
-
-function invocationIdLivenessPatch(): Record<string, unknown> {
-  const invocationId = process.env.PD_INVOCATION_ID;
-  return typeof invocationId === 'string' && invocationId.length > 0
-    ? { lastInvocationId: invocationId }
-    : { lastInvocationId: null };
-}
+export { resolveWorkerCycleDriver as openclawWorkerCycleDriver };
 
 export function readOpenClawWorkerLiveness(workspaceDir: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(
-      fs.readFileSync(path.join(path.resolve(workspaceDir), '.state', OPENCLAW_WORKER_LIVENESS_FILE), 'utf8'),
-    );
-    return isPlainRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeLiveness(workspaceDir: string, patch: Record<string, unknown>): void {
-  try {
-    const root = path.resolve(workspaceDir);
-    const stateDir = path.join(root, '.state');
-    const file = path.join(stateDir, OPENCLAW_WORKER_LIVENESS_FILE);
-    if (!file.startsWith(root + path.sep)) return;
-    if (!directoryExists(stateDir)) fs.mkdirSync(stateDir, { recursive: true });
-    let current: Record<string, unknown> = {};
-    try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (isPlainRecord(parsed)) current = parsed;
-    } catch {
-      current = {};
-    }
-    const merged = { ...current, ...patch, updatedAt: new Date().toISOString() };
-    // O_EXCL random temp + rename (CodeQL insecure-temp-file posture, same as
-    // the Codex worker's liveness writer).
-    const tmp = path.join(
-      stateDir,
-      `${OPENCLAW_WORKER_LIVENESS_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 10)}.tmp`,
-    );
-    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
-    try {
-      fs.writeFileSync(fd, JSON.stringify(merged));
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, file);
-  } catch {
-    // Liveness bookkeeping must never break the cycle (rc-9: the cycle report
-    // remains the observable degradation channel).
-  }
+  return readWorkerLiveness(workspaceDir, OPENCLAW_WORKER_LIVENESS_FILE);
 }
 
 function beginStage(workspaceDir: string, stage: OpenClawWorkerStage): void {
-  writeLiveness(workspaceDir, {
+  writeWorkerLiveness(workspaceDir, OPENCLAW_WORKER_LIVENESS_FILE, {
     runningStage: stage,
-    stageDeadline: new Date(Date.now() + LIVENESS_STAGE_DEADLINE_MS[stage]).toISOString(),
+    stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS[stage]).toISOString(),
     lastCycleStartedAt: new Date().toISOString(),
-    lastCycleDriver: openclawWorkerCycleDriver(),
+    lastCycleDriver: resolveWorkerCycleDriver(),
     ...invocationIdLivenessPatch(),
   });
 }
@@ -284,32 +236,10 @@ function finalizeLiveness(
   cycleStartedAt: Date,
   settlement: { mode: OpenClawWorkerMode; reason?: string },
 ): void {
-  writeLiveness(workspaceDir, {
-    runningStage: null,
-    stageDeadline: null,
-    lastCycleCompletedAt: new Date().toISOString(),
-    lastCycleDurationMs: Date.now() - cycleStartedAt.getTime(),
-    lastCycleMode: settlement.mode,
-    lastCycleDriver: openclawWorkerCycleDriver(),
-    ...(settlement.reason !== undefined ? { lastDegradedReason: settlement.reason } : {}),
-    ...invocationIdLivenessPatch(),
+  finalizeWorkerLiveness(workspaceDir, OPENCLAW_WORKER_LIVENESS_FILE, {
+    cycleStartedAt,
+    ...settlement,
   });
-}
-
-function directoryExists(dir: string): boolean {
-  try {
-    return fs.statSync(dir).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function workerLogger(logger?: ConsumerCycleLogger): ConsumerCycleLogger {
-  return logger ?? {
-    info: () => undefined,
-    warn: () => undefined,
-    error: () => undefined,
-  };
 }
 
 // ─── Ownership gate ──────────────────────────────────────────────────────────
@@ -526,7 +456,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
   options: OpenClawWorkerCycleOptions,
 ): Promise<OpenClawWorkerCycleResult> {
   const workspaceDir = path.resolve(options.workspaceDir);
-  const logger = workerLogger(options.logger);
+  const logger = createWorkerLogger(options.logger);
   const emitEvent = options.emitEvent ?? ((event: string, payloadJson: string) => SystemLogger.log(workspaceDir, event, payloadJson));
   const cycleStartedAt = options.now ?? new Date();
 
@@ -643,7 +573,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
   } catch (error) {
     cycleError = error instanceof Error ? error : new Error(String(error));
     logger.error(`[PD:OpenClawWorker] Internalization consumer cycle failed: ${cycleError.message}`);
-    emitEvent('INTERNALIZATION_CONSUMER_CYCLE_FAILED', JSON.stringify({ message: cycleError.message.slice(0, 200), driver: openclawWorkerCycleDriver() }));
+    emitEvent('INTERNALIZATION_CONSUMER_CYCLE_FAILED', JSON.stringify({ message: cycleError.message.slice(0, 200), driver: resolveWorkerCycleDriver() }));
   }
 
   // ── SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001 — automatic pain evidence
