@@ -141,6 +141,17 @@ describe('2A · one scan pass yields candidates AND the legacy output (collectSy
     }
   });
 
+  it('2B · a store-assigned cue identity is the identity in a match; without one the store key is used', () => {
+    const identified = makeStore(6, [['这是错的', 'high'], ['不对', 'ambiguous']]);
+    const seedEntry = identified.terms['这是错的'];
+    if (!seedEntry) throw new Error('fixture term missing');
+    identified.terms['这是错的'] = { ...seedEntry, cueId: 'cue-7' };
+    expect(detect('这是错的', identified).candidates?.[0]?.matches).toEqual([match('cue-7', 0, 4)]);
+    // The legacy routing still echoes the store key, never the identity.
+    expect(detect('这是错的', identified).matchedTerms).toEqual(['这是错的']);
+    expect(detect('这是错的', makeStore(6, [['这是错的', 'high']])).candidates?.[0]?.matches).toEqual([match('这是错的', 0, 4)]);
+  });
+
   it('positions are JavaScript UTF-16 indices (astral characters count as two units)', () => {
     const out = detect('😀 again', nested);
     expect(out.candidates?.[0]?.matches).toEqual([match('again', 3, 8)]);

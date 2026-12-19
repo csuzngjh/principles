@@ -9,6 +9,13 @@ export interface UnifiedKeyword {
   weight: number;       // 0-1
   precision: 'high' | 'ambiguous';   // 评审意见4: 高精度 vs 歧义词
   source: TermSource;
+  /**
+   * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.2: stable identity of this cue instance,
+   * assigned by the lexicon owner. Ordinary updates keep it; delete + re-add of
+   * the same term gets a NEW id, so old feedback never transfers. When absent
+   * (stores without an identity owner) the store key is the identity.
+   */
+  readonly cueId?: string;
 }
 
 export interface UnifiedKeywordStore {
