@@ -2350,6 +2350,46 @@
       ],
       "whyNotInternal": "OpenClaw turn-end evaluation lives in host-runtime because it owns agent_end I/O, ledger connections and enqueueSessionEvent delivery, but the pure policy judgment and fixed P-13 rendering must remain the same core authority used by validation, replay and tests.",
       "alternativeConsidered": "Duplicating the evaluator or renderer in host-runtime was rejected as a second source of truth; a separate narrow subpath was rejected because these symbols are parts of the existing rule-policy gate contract."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "createResearchSendGateFetch",
+      "kind": "value",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-19",
+      "consumers": [
+        "scripts/dev/pd-lab/core10-calibrate.mjs"
+      ],
+      "whyNotInternal": "The offline pd-lab calibration harness wraps PiAiRuntimeAdapterConfig.fetch with this gate so every physical wire attempt is authorized and accounted against the shared request-budget ledger before sending.",
+      "alternativeConsidered": "Duplicating the send gate inside scripts/dev/pd-lab would create a second authorization path that could drift from Core transport and unit tests."
+    },
+    {
+      "entry": "./runtime/request-budget",
+      "symbol": "./runtime/request-budget",
+      "kind": "subpath",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-19",
+      "consumers": [
+        "scripts/dev/pd-lab/core10-calibrate.mjs",
+        "experiment/prompt-v2/scripts/ab/ab-dreamer-paired.mjs",
+        "experiment/prompt-v2/scripts/ab/ab-run.mjs"
+      ],
+      "whyNotInternal": "The canonical request-budget ledger must be shared across the Core send gate, the pd-lab calibration harness, and the A/B experiment scripts so all research callers enforce identical cap, cost, and revocation semantics.",
+      "alternativeConsidered": "Widening the ./runtime barrel with all request-budget symbols was rejected to keep the root runtime export surface minimal."
+    },
+    {
+      "entry": "./runtime/request-budget",
+      "symbol": "createRequestBudget",
+      "kind": "value",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-19",
+      "consumers": [
+        "scripts/dev/pd-lab/core10-calibrate.mjs",
+        "experiment/prompt-v2/scripts/ab/ab-dreamer-paired.mjs",
+        "experiment/prompt-v2/scripts/ab/ab-run.mjs"
+      ],
+      "whyNotInternal": "The calibration harness and A/B scripts open the shared request-budget ledger through this factory so every research process attaches to the same atomic ledger contract.",
+      "alternativeConsidered": "Keeping a separate copy in scripts/dev/pd-lab/request-budget.mjs was rejected because Core and the harness would diverge on ledger validation."
     }
   ],
   "removals": [
