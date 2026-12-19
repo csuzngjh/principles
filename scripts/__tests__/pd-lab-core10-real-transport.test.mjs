@@ -277,9 +277,10 @@ describe('ab-preflight CORE-10 no-send rehearsal', () => {
     expect(byName['core10:transport-mode'].detail.mode).toBe('blocked');
     expect(byName['core10:transport-mode'].detail.error).toContain('CORE10_TRANSPORT_UNVERIFIED');
     expect(byName['core10:plan-and-request-upper-bounds'].ok).toBe(true);
-    // one provisional group × default r=3
-    expect(byName['core10:plan-and-request-upper-bounds'].detail.slots).toEqual({ mainPrefixes: 6, lateBranches: 12, aaPrefixes: 6 });
-    expect(byName['core10:plan-and-request-upper-bounds'].detail.worstCaseRequestsUpperBound).toBe(6 + 12 + 6 + 96);
+    // one provisional group, NOT in repeatRunPicks → rep0 only (frozen
+    // repeatRunPicks semantics): prefix 2, late 4, aa 2.
+    expect(byName['core10:plan-and-request-upper-bounds'].detail.slots).toEqual({ mainPrefixes: 2, lateBranches: 4, aaPrefixes: 2 });
+    expect(byName['core10:plan-and-request-upper-bounds'].detail.worstCaseRequestsUpperBound).toBe(2 + 4 + 2 + 96);
     expect(byName['core10:batch-identity-summary'].ok).toBe(true);
     expect(byName['core10:batch-identity-summary'].detail.experimentId).toBe('core10-rehearsal-probe');
     expect(byName['core10:authorization-gaps'].ok).toBe(true);

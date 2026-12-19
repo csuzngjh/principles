@@ -185,7 +185,9 @@ if ((cfg.legacy === undefined || cfg.legacy === null) && (/core[-_]?10/i.test(cf
   }
   add('core10:transport-mode', transportMode !== 'unknown', { mode: transportMode, ...transportDetail });
 
-  // (2) plan shape + request upper bounds from the frozen dataset facts.
+  // (2) plan shape + request upper bounds from the frozen dataset facts —
+  // computed through core10-plan-slots (single slot-arithmetic authority;
+  // the rehearsal never re-implements the formulas).
   {
     let plan = null;
     try {
@@ -193,22 +195,38 @@ if ((cfg.legacy === undefined || cfg.legacy === null) && (/core[-_]?10/i.test(cf
       const samples = dataset.samples ?? [];
       const namedGroups = new Set(samples.map(s => s?.sourceGroupId).filter(Boolean));
       const groupBasis = namedGroups.size > 0 ? 'sourceGroupId' : 'provisional-per-sample';
-      const groups = namedGroups.size > 0 ? namedGroups : new Set(samples.map(s => s?.experimentPainId).filter(Boolean));
+      // Rehearsal basis: named groups use each group's first sample as the
+      // provisional main event; without groups, group == event per sample.
+      const eventOf = new Map();
+      for (const s of samples) {
+        if (!s?.experimentPainId) continue;
+        const key = s.sourceGroupId ?? s.experimentPainId;
+        if (!eventOf.has(key)) eventOf.set(key, s.experimentPainId);
+      }
+      const groups = namedGroups.size > 0 ? [...namedGroups] : [...new Set(samples.map(s => s?.experimentPainId).filter(Boolean))];
       const picks = Array.isArray(dataset.repeatRunPicks) ? dataset.repeatRunPicks : [];
       const repsPerGroup = (dataset.core10?.repetitionsPerGroup ?? 3);
-      const fullRepsEvents = picks.length > 0 ? picks.length : (dataset.samples ?? []).length;
-      // v0.3 §5.2 plan slots (planned slots, NOT request counts): main
-      // prefixes 2gr, late branches 4gr, independent A/A prefixes 2gr, plus
-      // the calibration base of 96 judge calls (24 comparisons × 2 seats ×
-      // 2 orders) when D2 approves it.
-      const g = groups.size;
+      const { buildStudyPlan } = await import('../../../../scripts/dev/pd-lab/core10-plan-slots.mjs');
+      const studyPlan = buildStudyPlan({
+        groups: groups.map((groupId) => ({ groupId, eventId: eventOf.get(groupId) ?? groupId })),
+        repetitionsPerGroup: repsPerGroup,
+        pickFullRepetitions: picks,
+        configs: {
+          pairs: { pair1: { baseline: 'A', candidate: 'D' }, pair2: { baseline: 'B', candidate: 'C' } },
+          aa: { arm1: 'A1', arm2: 'A2' },
+        },
+        seed: dataset.core10?.seed ?? 'unseeded-rehearsal',
+        comparisonId: dataset.core10?.comparisonId ?? 'unbound-comparison',
+      });
+      const stageCount = (stage) => studyPlan.slots.filter((slot) => slot.stage === stage).length;
       plan = {
-        sourceGroups: g,
+        sourceGroups: groups.length,
         sourceGroupBasis: groupBasis,
         repetitionsPerGroup: repsPerGroup,
-        fullRepetitionEvents: fullRepsEvents,
-        note: 'slot formulas assume r full repetitions per group; partial picks reduce late/A-A counts proportionally (reconcile with core10-plan-slots)',
-        slots: { mainPrefixes: 2 * g * repsPerGroup, lateBranches: 4 * g * repsPerGroup, aaPrefixes: 2 * g * repsPerGroup },
+        planDigest: studyPlan.planDigest,
+        fullRepetitionEvents: picks.length > 0 ? picks.length : samples.length,
+        note: 'slot totals from core10-plan-slots (frozen arm order included); reconcile run records with its --reconcile entry',
+        slots: { mainPrefixes: stageCount('prefix'), lateBranches: stageCount('late'), aaPrefixes: stageCount('full') },
         calibrationBaseJudgeCalls: 96,
       };
       plan.worstCaseRequestsUpperBound =
