@@ -188,12 +188,12 @@ function SidebarContent({
           const items = technicalNavItems;
           if (items.length === 0) return null;
           return (
-            <details className="mt-4 border-t border-line mx-4 pt-3" data-testid="nav-group-technical">
+            <details className="group mt-4 border-t border-line mx-4 pt-3" data-testid="nav-group-technical">
               <summary className="cursor-pointer list-none px-1 pb-1 text-caption font-mono tracking-[0.1em] uppercase text-ink-4 flex items-center justify-between gap-2">
                 <span>{t("components.sidebar.technical", { defaultValue: "Technical" })}</span>
                 {isUpdateRunning && (
                   <span
-                    className="inline-flex items-center gap-1 text-[10px] font-sans normal-case tracking-normal text-gov"
+                    className="inline-flex group-open:hidden items-center gap-1 text-[10px] font-sans normal-case tracking-normal text-gov"
                     data-testid="nav-technical-updating"
                   >
                     <span className="h-1.5 w-1.5 rounded-full bg-gov animate-pulse" aria-hidden="true" />

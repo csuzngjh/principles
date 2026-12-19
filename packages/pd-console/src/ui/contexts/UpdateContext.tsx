@@ -153,16 +153,20 @@ function saveUpdatedVersionBanner(version: string): void {
   }
 }
 
-function consumeUpdatedVersionBanner(): string | null {
+function readUpdatedVersionBanner(): string | null {
   try {
     const value = window.sessionStorage.getItem(UPDATED_VERSION_STORAGE_KEY);
-    if (value && value.length > 0) {
-      window.sessionStorage.removeItem(UPDATED_VERSION_STORAGE_KEY);
-      return value;
-    }
-    return null;
+    return value && value.length > 0 ? value : null;
   } catch {
     return null;
+  }
+}
+
+function clearUpdatedVersionBanner(): void {
+  try {
+    window.sessionStorage.removeItem(UPDATED_VERSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
   }
 }
 
@@ -193,7 +197,7 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [updateResult, setUpdateResult] = useState<UpdateResultState | null>(null);
   const [recentlyUpdatedVersion, setRecentlyUpdatedVersion] = useState<string | null>(() =>
-    enableGlobalDiscovery ? consumeUpdatedVersionBanner() : null,
+    enableGlobalDiscovery ? readUpdatedVersionBanner() : null,
   );
 
   const previousTransfer = useRef<TransferSample | null>(null);
@@ -285,7 +289,20 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
 
   const dismissRecentlyUpdated = useCallback(() => {
     setRecentlyUpdatedVersion(null);
-  }, []);
+    if (enableGlobalDiscovery) clearUpdatedVersionBanner();
+  }, [enableGlobalDiscovery]);
+
+  // Announce a just-completed update globally (e.g. if the browser reloaded
+  // while the user was on /focus rather than /update) and clear storage once
+  // mounted so StrictMode double-init never drops the banner.
+  const announcedUpdatedVersionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!enableGlobalDiscovery || recentlyUpdatedVersion === null) return;
+    clearUpdatedVersionBanner();
+    if (announcedUpdatedVersionRef.current === recentlyUpdatedVersion) return;
+    announcedUpdatedVersionRef.current = recentlyUpdatedVersion;
+    toast.success(t("pages.update.updatedBanner", { version: recentlyUpdatedVersion }));
+  }, [enableGlobalDiscovery, recentlyUpdatedVersion, t]);
 
   // Global startup discovery: reattach across F5 refresh or a newly opened tab
   // if an update transaction is already running in the background.
@@ -344,6 +361,7 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
           unreadablePolls += 1;
           if (unreadablePolls >= TRANSACTION_UNREADABLE_POLL_CEILING) {
             setPolling(false);
+            if (enableGlobalDiscovery) clearStoredActiveUpdate();
             return;
           }
           const lostContactPolls = unreadablePolls;
@@ -375,16 +393,21 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
 
         setPolling(false);
         setInProgress(null);
-        if (enableGlobalDiscovery) clearStoredActiveUpdate();
 
         if (tx.lastState === "confirmed") {
           toast.success(t("pages.update.fullUpdateSuccess"));
           const version = tx.productVersion ?? "";
           const owner = tx.handover ?? "manual";
           if (owner !== "manual" && tx.serverPid !== undefined && tx.serverPid !== predecessorPid) {
-            if (enableGlobalDiscovery && version) saveUpdatedVersionBanner(version);
+            if (enableGlobalDiscovery) {
+              clearStoredActiveUpdate();
+              if (version) saveUpdatedVersionBanner(version);
+            }
             reloadPage();
             return;
+          }
+          if (owner === "manual" && enableGlobalDiscovery) {
+            clearStoredActiveUpdate();
           }
           setHandoverWait(owner === "manual"
             ? { transactionId, version, predecessorPid, owner, pollMs: MANUAL_HANDOVER_POLL_INTERVAL_MS, limit: MANUAL_HANDOVER_POLL_LIMIT }
@@ -399,6 +422,7 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
           if (owner === "manual") await showRestartRequired(version);
           return;
         }
+        if (enableGlobalDiscovery) clearStoredActiveUpdate();
         setUpdateResult({ success: false, message: t("pages.update.inProgressEnded", { state: tx.lastState ?? "" }) });
         await triggerReloadAfterUpdate();
       } finally {
@@ -432,6 +456,7 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
           cancelled = true;
           clearInterval(timer);
           setHandoverWait(null);
+          if (enableGlobalDiscovery) clearStoredActiveUpdate();
           if (owner !== "manual") await showRestartRequired(version);
           return;
         }
@@ -440,7 +465,10 @@ function useUpdateTrackerState(options: { readonly enableGlobalDiscovery: boolea
         const tx = result.success ? validateUpdateTransaction(result.data) : null;
         if (tx !== null && tx.exists && tx.serverPid !== undefined && tx.serverPid !== predecessorPid) {
           cancelled = true;
-          if (enableGlobalDiscovery && version) saveUpdatedVersionBanner(version);
+          if (enableGlobalDiscovery) {
+            clearStoredActiveUpdate();
+            if (version) saveUpdatedVersionBanner(version);
+          }
           reloadPage();
         }
       } finally {
