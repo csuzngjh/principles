@@ -1,3 +1,4 @@
+import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
 /**
  * DiagDistillerRunner — Stage B runner for the split diagnostician pipeline.
  *
@@ -129,7 +130,7 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
   private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
 
   constructor(deps: DiagDistillerRunnerDeps, options: DiagDistillerRunnerOptions) {
-    super(deps, options, {
+    super(deps, { ...options, coreGrounding: options.coreGrounding ?? CORE_DISPLAY.early }, {
       runnerName: 'diag_distiller',
       expectedTaskKind: 'diag_distiller',
       // Use 'main' (the default OpenClaw agent) for CLI invocation.
@@ -209,8 +210,11 @@ export class DiagDistillerRunner extends BasePeerRunner<DiagDistillerContext, Di
     }
     rootCauseOutput = parsedRootCause;
 
-    // Core principle grounding is unconditionally enabled (retired in Wave 2G).
-    const coreGrounding = true;
+    // Core principle grounding: option-driven with the production default of
+    // true (see diag-rootcause-runner.ts — the retired PRI-751 flag is not
+    // revived). CORE-10 E-suppressing arm builds pass `coreGrounding: false`
+    // via the constructor option; production callers stay byte-identical.
+    const coreGrounding = this.resolvedOptions.coreGrounding ?? true;
 
     // Compute contextHash
     const contextRefs: string[] = [rootCauseArtifactId];

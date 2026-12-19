@@ -73,6 +73,9 @@ interface PlanOptions {
   /** Preregistered judge slot ids (plan.judgeProtocol.judgeSlots, round 3). */
   judgeSlots?: string[];
   omitAnalysisPolicy?: boolean;
+  /** CORE-10 §7.1 endpoint; omitEndpoint builds a legacy (now-invalid) plan. */
+  endpoint?: string;
+  omitEndpoint?: boolean;
 }
 
 function makePlan(assignments: Array<ReturnType<typeof unit>>, options: PlanOptions = {}) {
@@ -92,6 +95,12 @@ function makePlan(assignments: Array<ReturnType<typeof unit>>, options: PlanOpti
     scenarios: options.scenarios ?? [{ scenarioId: 'SC1', ownerId: 'O1', weight: 1 }],
     assignments,
   };
+  if (!options.omitEndpoint) {
+    plan.endpoint = options.endpoint ?? 'X';
+    plan.opportunities = [...new Map(assignments.map(({caseId, caseVersion, opportunityId}) => [
+      JSON.stringify([caseId,caseVersion,opportunityId]), {caseId, caseVersion, opportunityId, endpoint:plan.endpoint},
+    ])).values()];
+  }
   if (!options.omitAnalysisPolicy) {
     plan.analysisPolicy = { alpha: options.alpha ?? 0.05 };
   }
@@ -1648,6 +1657,7 @@ describe('B4 canonical digest strictness (PR #2696 remediation)', () => {
       judgeProtocol: ordered.judgeProtocol,
       judgeProtocolRef: ordered.judgeProtocolRef,
       comparisonDesign: ordered.comparisonDesign,
+      endpoint: ordered.endpoint, opportunities: ordered.opportunities,
       benchmarkVersion: ordered.benchmarkVersion,
       benchmarkId: ordered.benchmarkId,
       schemaVersion: ordered.schemaVersion,

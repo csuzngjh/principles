@@ -176,6 +176,8 @@ function minimalPlan(requiredJudgments = 1) {
     schemaVersion: "pd-lab-plan.v1",
     benchmarkId: "bench-protocol",
     benchmarkVersion: "1",
+    endpoint: "X",
+    opportunities: [{ caseId:"case-1", caseVersion:"v1", opportunityId:"opp-1", endpoint:"X" }],
     comparisonDesign: "CHANGE_VS_BASELINE",
     judgeProtocolRef: JUDGE_PROTOCOL_REF,
     judgeProtocol: { requiredJudgments },

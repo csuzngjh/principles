@@ -56,7 +56,9 @@ function missingReviewDir(name: string, blindmapMap: Record<string, { A: string;
   const plan = {
     schemaVersion: 'pd-lab-plan.v1',
     benchmarkId: 'bench-cli',
+    opportunities: [{ caseId:'case-1', caseVersion:'v1', opportunityId:'opp-1', endpoint:'X' }],
     benchmarkVersion: '1',
+    endpoint: 'X',
     comparisonDesign: 'CHANGE_VS_BASELINE',
     judgeProtocolRef: 'jp-test@1',
     judgeProtocol: { requiredJudgments: 1 },
@@ -190,12 +192,14 @@ describe('build-decision-input CLI (subprocess)', () => {
     const plan = {
       schemaVersion: 'pd-lab-plan.v1',
       benchmarkId: 'bench-cli', benchmarkVersion: '1',
+      endpoint: 'X',
       comparisonDesign: 'CHANGE_VS_BASELINE',
       judgeProtocolRef: 'jp-test@1',
       judgeProtocol: { requiredJudgments: 1 },
       analysisPolicy: { alpha: 0.05 },
       owners: [{ ownerId: 'O1', weight: 1 }],
       scenarios: [{ scenarioId: 'SC1', ownerId: 'O1', weight: 1 }],
+      opportunities: assignments.map(({caseId,caseVersion,opportunityId}) => ({caseId,caseVersion,opportunityId,endpoint:'X'})),
       assignments,
     };
     fs.writeFileSync(path.join(dir, 'plan.json'), `${JSON.stringify(plan, null, 2)}\n`, 'utf8');

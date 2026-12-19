@@ -1,3 +1,4 @@
+import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
 /**
  * DreamerRunner — First real peer runner for the Internalization Engine (PRI-67).
  *
@@ -204,7 +205,7 @@ export const DEFAULT_DREAMER_RUNNER_OPTIONS: Readonly<Omit<ResolvedDreamerRunner
   timeoutMs: 300_000,
   defaultMaxAttempts: 3,
   agentId: 'dreamer',
-  coreGrounding: true,
+  coreGrounding: CORE_DISPLAY.early,
 } as const;
 
 export function resolveDreamerRunnerOptions(options: DreamerRunnerOptions): ResolvedDreamerRunnerOptions {
