@@ -1,0 +1,160 @@
+/**
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 phase 2A — OpenClaw host characterization.
+ *
+ * The host's Stage-1 output now carries the §3.1 candidates (it is the unchanged
+ * `collectSync` output). 2A must not move what the host DOES with it: the same
+ * inputs take the same routing, the classifier is called exactly as often as
+ * before, per-word feedback still reports the legacy matched terms, and the
+ * STRONG limiter is untouched by detection.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { SignalCollectorConfig, UnifiedKeywordStore } from '@principles/core/runtime';
+
+vi.mock('../../src/hooks/pain.js', () => ({
+  emitPainDetectedEvent: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('../../src/core/session-tracker.js', () => ({
+  trackFriction: vi.fn(),
+  getSession: vi.fn(() => ({ currentGfi: 0 })),
+}));
+vi.mock('../../src/core/system-logger.js', () => ({
+  SystemLogger: { log: vi.fn() },
+}));
+vi.mock('../../src/utils/trace-id.js', () => ({
+  createTraceId: vi.fn(() => 'trace-mock'),
+}));
+vi.mock('../../src/core/conversation-capture-auth.js', () => ({
+  isConversationCaptureAuthorized: vi.fn(() => ({ authorized: true })),
+}));
+
+import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
+import { SignalCollectorHost, type SignalLlmClassifier } from '../../src/core/signal-collector-host.js';
+
+const store: UnifiedKeywordStore = {
+  version: 1,
+  terms: {
+    again: { term: 'again', weight: 0.5, precision: 'ambiguous', source: 'seed' },
+    'try again': { term: 'try again', weight: 0.5, precision: 'ambiguous', source: 'seed' },
+    'please try again': { term: 'please try again', weight: 0.9, precision: 'high', source: 'seed' },
+    'wrong file': { term: 'wrong file', weight: 0.6, precision: 'ambiguous', source: 'seed' },
+  },
+};
+
+const config: SignalCollectorConfig = {
+  enableLlmStage: true,
+  llmTimeoutMs: 30_000,
+  promptTemplate: '',
+  strongPainScore: 70,
+  strongRateLimitPerHour: 5,
+};
+
+let tmpRoot: string;
+
+beforeEach(() => {
+  tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-signal-2a-cues-'));
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+type CueFeedback = (terms: readonly string[], wasCorrection: boolean) => void;
+
+function makeHost(storeOverride: UnifiedKeywordStore, classifier: SignalLlmClassifier | null, feedback?: CueFeedback) {
+  const recordUserTurn = vi.fn(() => 101);
+  const enqueueSignalConfirmation = vi.fn();
+  const wctx = {
+    workspaceDir: path.join(tmpRoot, 'ws'),
+    stateDir: path.join(tmpRoot, 'state'),
+    trajectory: { recordUserTurn, enqueueSignalConfirmation },
+  };
+  const host = new SignalCollectorHost(wctx as never, {
+    keywordStore: storeOverride,
+    config,
+    isAutoPainAuthorized: () => true,
+    llmClassifier: classifier,
+    ...(feedback ? { cueFeedbackRecorder: feedback } : {}),
+  });
+  return { host, recordUserTurn, enqueueSignalConfirmation };
+}
+
+/** Let fire-and-forget classification (and its microtask bookkeeping) settle. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 4; i += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
+describe('2A · Stage-1 candidates ride along; routing, model calls and feedback are unchanged', () => {
+  it('nested / repeat / zero-hit inputs keep the legacy routing and call the classifier exactly as often as before', async () => {
+    const classifier = vi.fn<SignalLlmClassifier>(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.95, reason: 'ordinary message' }));
+    const feedback = vi.fn<CueFeedback>();
+    const { host, recordUserTurn, enqueueSignalConfirmation } = makeHost(store, classifier, feedback);
+
+    // 1. Nested high phrase → direct STRONG: no model call, no per-word feedback.
+    host.detectSync('Please try again', 'sess-2a', 'user', { captureAuthorized: true, turnIndex: 1 });
+    expect(classifier).not.toHaveBeenCalled();
+    expect(feedback).not.toHaveBeenCalled();
+    expect(recordUserTurn).toHaveBeenLastCalledWith(expect.objectContaining({
+      correctionDetected: true,
+      correctionCue: 'please try again',
+    }));
+
+    // 2. Repeats → ambiguous: exactly one confirmation call; feedback reports the legacy matched terms.
+    host.detectSync('try again. again', 'sess-2a', 'user', { captureAuthorized: true, turnIndex: 2 });
+    await settle();
+    expect(classifier).toHaveBeenCalledTimes(1);
+    expect(feedback).toHaveBeenCalledTimes(1);
+    expect(feedback).toHaveBeenCalledWith(['again', 'try again'], false);
+    expect(recordUserTurn).toHaveBeenLastCalledWith(expect.objectContaining({
+      correctionDetected: false,
+      correctionCue: 'again, try again',
+    }));
+
+    // 3. Zero-hit → one discovery call; nothing to feed back, nothing queued.
+    host.detectSync('请帮我修复 PR', 'sess-2a', 'user', { captureAuthorized: true, turnIndex: 3 });
+    await settle();
+    expect(classifier).toHaveBeenCalledTimes(2);
+    expect(feedback).toHaveBeenCalledTimes(1);
+    expect(enqueueSignalConfirmation).not.toHaveBeenCalled();
+  });
+
+  it('a longer phrase that subsumes shorter cues is still routed by the legacy high-precision rule', async () => {
+    const classifier = vi.fn<SignalLlmClassifier>(async () => ({ is_feedback: true, type: 'correction' as const, confidence: 0.99, reason: 'real correction' }));
+    const feedback = vi.fn<CueFeedback>();
+    const { host } = makeHost(store, classifier, feedback);
+
+    // The attribution keeps only `please try again` + `wrong file`; the host still sees
+    // the legacy high-precision hit and goes STRONG without a model call.
+    host.detectSync('please try again, wrong file', 'sess-2a-b', 'user', { captureAuthorized: true, turnIndex: 1 });
+    await settle();
+    expect(classifier).not.toHaveBeenCalled();
+    expect(vi.mocked(emitPainDetectedEvent).mock.calls[0]?.[1]).toMatchObject({
+      type: 'pain_detected',
+      data: { reason: 'User correction detected: please try again' },
+    });
+
+    // Independent ambiguous cue only → one confirmation call, then STRONG via the model verdict.
+    host.detectSync('the wrong file again', 'sess-2a-b', 'user', { captureAuthorized: true, turnIndex: 2 });
+    await settle();
+    expect(classifier).toHaveBeenCalledTimes(1);
+    expect(feedback).toHaveBeenCalledWith(['again', 'wrong file'], true);
+  });
+
+  it('detection never rebuilds the session STRONG limiter: the sixth STRONG of a session is still suppressed', async () => {
+    const highOnly: UnifiedKeywordStore = {
+      version: 1,
+      terms: { '这是错的': { term: '这是错的', weight: 0.9, precision: 'high', source: 'seed' } },
+    };
+    const { host } = makeHost(highOnly, null);
+    for (let turnIndex = 1; turnIndex <= 6; turnIndex += 1) {
+      host.detectSync('这是错的', 'sess-limit', 'user', { captureAuthorized: true, turnIndex });
+    }
+    await settle();
+    expect(vi.mocked(emitPainDetectedEvent)).toHaveBeenCalledTimes(config.strongRateLimitPerHour);
+  });
+});
