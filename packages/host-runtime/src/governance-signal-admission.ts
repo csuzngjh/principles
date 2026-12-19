@@ -33,7 +33,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 import {
   collectSync,
@@ -73,6 +73,13 @@ import {
 } from './production-pain-evidence.js';
 import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { promoteGovernanceEvidence, ensureGovernanceSchema, type ObservationDatabaseFactory } from './governance-observation-store.js';
+import { assignCueIdentities } from './cue-state.js';
+import {
+  applyCueVerdictToRecordedDetection,
+  recordCueFeedback,
+  type CueDetectionFacts,
+  type CueFeedbackOutcome,
+} from './cue-feedback.js';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import { readConversationIngestionConsent } from './conversation-ingestion/consent.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
@@ -87,6 +94,22 @@ export const GOVERNANCE_STRONG_PAIN_SCORE = 70;
 const EXPLICIT_OWNER_STATEMENT_RULE_VERSION = 9001;
 export const GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR = 5;
 export const GOVERNANCE_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.2: the admission RULE version is defined by
+ * the admission rules and changes only when their semantics change. The STRONG
+ * rate-limit bucket is keyed by `root_session_id + rule_version`, so a growing
+ * lexicon snapshot revision must never be passed as the rule version. The
+ * initial split keeps the current value: existing limiter windows carry over.
+ */
+export const SHARED_CORRECTION_RULE_VERSION = 2;
+
+/**
+ * The first scenario of SPEC-PD-ADAPTIVE-CUE-ENGINE-001: Owner correction
+ * detection is the domain, `correction` its single fixed target (§3.1).
+ */
+export const CORRECTION_CUE_DOMAIN_ID = 'owner_correction';
+export const CORRECTION_CUE_TARGET_ID = 'correction';
 
 /** Sync-only detection config: ambiguous candidates are NOT signals here (§12). */
 const SYNC_DETECTION_CONFIG: SignalCollectorConfig = {
@@ -294,6 +317,46 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
   let cachedMtimeMs: number | null = null;
   let learnedCount = 0;
   let lastReloadedAt: string | null = null;
+  // §5.2 snapshot revision: published only when the EFFECTIVE term set changes
+  // (add / remove / retire / restore / precision). Monotonic per store instance;
+  // used for tracing and refresh only — never an admission or rate-limit key.
+  let revision = 0;
+  let revisionDigest: string | null = null;
+  // §5.2 cue identities of the current effective term set (null = not assignable).
+  let cueIdentities: Readonly<Record<string, string>> | null = null;
+  const publish = (store: UnifiedKeywordStore): UnifiedKeywordStore => {
+    const { terms } = store;
+    const digest = createHash('sha256')
+      .update(Object.keys(terms).sort().map((term) => `${term}\u0000${String(terms[term]?.precision)}\n`).join(''), 'utf8')
+      .digest('hex');
+    if (digest !== revisionDigest) {
+      revisionDigest = digest;
+      revision += 1;
+    }
+    // §5.2: identities are (re)assigned on every publish — i.e. on every reload
+    // of the lexicon file, never on the steady-state sync path. Re-assignment is
+    // idempotent, picks up an instance another process rebuilt meanwhile, and
+    // retries after a transient failure; storeRevision follows the digest only.
+    // A failure degrades to the store-key identity and never blocks detection.
+    const assigned = assignCueIdentities({
+      workspaceDir: options.workspaceDir,
+      domain: CORRECTION_CUE_DOMAIN_ID,
+      targetId: CORRECTION_CUE_TARGET_ID,
+      terms: Object.keys(terms),
+    });
+    if (assigned.ok) {
+      cueIdentities = assigned.ids;
+    } else {
+      cueIdentities = null;
+      options.onDegradation?.('CUE_IDENTITY_UNAVAILABLE', assigned.reason);
+    }
+    if (cueIdentities === null) return { ...store, version: revision };
+    const identified: UnifiedKeywordStore['terms'] = {};
+    for (const [term, keyword] of Object.entries(terms)) {
+      identified[term] = { ...keyword, cueId: cueIdentities[term] ?? keyword.cueId };
+    }
+    return { ...store, terms: identified, version: revision };
+  };
 
   const reload = (): void => {
     let raw: unknown;
@@ -301,7 +364,7 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
       raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
     } catch {
       options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `cannot read ${KEYWORD_STORE_FILE}; using seed-only store (first run before the optimizer writes is normal)`);
-      cached = buildSharedSeedKeywordStore();
+      cached = publish(buildSharedSeedKeywordStore());
       learnedCount = 0;
       lastReloadedAt = new Date().toISOString();
       return;
@@ -309,7 +372,7 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
     const projected = projectLearnedStore(raw);
     if (!projected) {
       options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `${KEYWORD_STORE_FILE} malformed (keywords[] missing/invalid); using seed-only store`);
-      cached = buildSharedSeedKeywordStore();
+      cached = publish(buildSharedSeedKeywordStore());
       learnedCount = 0;
       lastReloadedAt = new Date().toISOString();
       return;
@@ -318,7 +381,7 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
     for (const [term, entry] of Object.entries(projected.terms)) {
       store.terms[term] = entry;
     }
-    cached = store;
+    cached = publish(store);
     ({ learnedCount } = projected);
     lastReloadedAt = new Date().toISOString();
     options.logger?.debug?.(`[PD:Signal] keyword store reloaded: ${Object.keys(store.terms).length} terms (${learnedCount} learned)`);
@@ -352,7 +415,10 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
 
 export interface CorrectionDetectionResult {
   readonly output: SignalCollectorOutput;
+  /** Admission rule version (§5.2): the only version that keys the rate-limit bucket. */
   readonly ruleVersion: number;
+  /** Lexicon snapshot revision that produced the candidates (§5.2): trace and refresh only. */
+  readonly storeRevision: number;
 }
 
 /**
@@ -375,7 +441,7 @@ export function evaluateCorrectionSignal(input: {
     ...(input.onDegradation ? { onDegradation: input.onDegradation } : {}),
   }).resolve();
   const output = collectSync(input.text, input.sessionId, store, SYNC_DETECTION_CONFIG, input.detectedAt);
-  return { output, ruleVersion: store.version };
+  return { output, ruleVersion: SHARED_CORRECTION_RULE_VERSION, storeRevision: store.version };
 }
 
 // ─── Admission schema ───────────────────────────────────────────────────────
@@ -1212,6 +1278,77 @@ function convergeOnAdmittedMarker(args: { db: Database.Database; logicalObservat
 
 // ─── Per-kind admission (inside one transaction each) ───────────────────────
 
+// ─── SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1 / §6.1 · cue feedback binding ──────
+
+/** What became of the cue feedback for a settled verdict (additive, never gates admission). */
+export type CueFeedbackNote =
+  | { readonly outcome: CueFeedbackOutcome; readonly reason: string | null }
+  | { readonly skipped: string };
+
+/** The detection facts of the fixed correction target, exactly as this scan produced them. */
+function cueDetectionFactsFor(
+  candidate: GovernanceCorrectionCandidate,
+  detection: CorrectionDetectionResult,
+): CueDetectionFacts | null {
+  const matches = detection.output.candidates?.find((entry) => entry.targetId === CORRECTION_CUE_TARGET_ID)?.matches;
+  if (matches === undefined) return null;
+  return {
+    detectionKey: candidate.logicalObservationKey,
+    hostKind: candidate.hostKind,
+    recalled: matches.length > 0,
+    storeRevision: detection.storeRevision,
+    attribution: matches.map((match) => ({ cueId: match.cueId, start: match.start, end: match.end })),
+  };
+}
+
+/**
+ * Record the detection facts BEFORE the marker can reach a terminal state that
+ * clears its trigger details (§4.1). No verdict yet: the contribution waits for
+ * one. A failure here never changes the admission outcome — it only means the
+ * later verdict finds nothing to bind to and is skipped as `source_unlinked`.
+ */
+function recordCueDetectionAtPending(args: {
+  workspaceDir: string;
+  candidate: GovernanceCorrectionCandidate;
+  detection: CorrectionDetectionResult;
+  nowIso: string;
+  onDegradation?: (code: string, message: string) => void;
+}): void {
+  const facts = cueDetectionFactsFor(args.candidate, args.detection);
+  if (facts === null) return;
+  const recorded = recordCueFeedback({
+    workspaceDir: args.workspaceDir,
+    domain: CORRECTION_CUE_DOMAIN_ID,
+    target: { id: CORRECTION_CUE_TARGET_ID, active: true },
+    source: { kind: 'classifier', evidenceRef: 'pending:' + args.candidate.logicalObservationKey },
+    verdict: 'unknown',
+    detection: facts,
+    now: new Date(args.nowIso),
+  });
+  if (!recorded.ok) args.onDegradation?.('CUE_DETECTION_NOT_RECORDED', recorded.reason);
+}
+
+/** Apply a durable Stage-2 verdict to the recorded detection. Additive: reported, never thrown. */
+function applyStage2Verdict(args: {
+  workspaceDir: string;
+  logicalObservationKey: string;
+  verdict: 'positive' | 'negative';
+  nowIso: string;
+}): CueFeedbackNote {
+  const applied = applyCueVerdictToRecordedDetection({
+    workspaceDir: args.workspaceDir,
+    domain: CORRECTION_CUE_DOMAIN_ID,
+    targetId: CORRECTION_CUE_TARGET_ID,
+    detectionKey: args.logicalObservationKey,
+    source: { kind: 'classifier', evidenceRef: 'stage2:' + args.logicalObservationKey },
+    verdict: args.verdict,
+    now: new Date(args.nowIso),
+  });
+  if (!applied.ok) return { skipped: applied.reason };
+  if (applied.reason === 'source_unlinked') return { skipped: 'source_unlinked' };
+  return { outcome: applied.outcome, reason: applied.reason };
+}
+
 interface AdmitCorrectionArgs {
   db: Database.Database;
   candidate: GovernanceCorrectionCandidate;
@@ -1219,10 +1356,16 @@ interface AdmitCorrectionArgs {
   now: Date;
   nowIso: string;
   keywordStore?: UnifiedKeywordStore;
+  /**
+   * A detection the trusted caller already computed for THIS input after
+   * validating the native event (§6.1). Internal only: the public admission API
+   * never accepts detection results from a payload.
+   */
+  presetDetection?: CorrectionDetectionResult;
   onDegradation?: (code: string, message: string) => void;
 }
 
-function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDegradation }: AdmitCorrectionArgs): GovernanceAdmissionOutcome {
+function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStore, presetDetection, onDegradation }: AdmitCorrectionArgs): GovernanceAdmissionOutcome {
   // SPEC-CODEX-PAIN-CLOSURE-001 CR-07: an EXPLICIT Owner statement
   // (`PD记录痛苦：<text>` in the current Codex message) does not pass through
   // keyword detection at all — the explicit request IS the signal. Ordinary
@@ -1234,14 +1377,14 @@ function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStor
   // signal (CR-07), so there is no detection result and no rule version.
   const detection = isExplicit
     ? undefined
-    : evaluateCorrectionSignal({
+    : (presetDetection ?? evaluateCorrectionSignal({
       workspaceDir,
       text: candidate.text,
       sessionId: candidate.rootSessionId,
       detectedAt: nowIso,
       ...(keywordStore ? { store: keywordStore } : {}),
       ...(onDegradation ? { onDegradation } : {}),
-    });
+    }));
   const isStrongHighPrecision = isExplicit
     || (detection !== undefined
       && detection.output.isSignal
@@ -1390,6 +1533,9 @@ function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStor
       }
       throw error;
     }
+    if (detection !== undefined) {
+      recordCueDetectionAtPending({ workspaceDir, candidate, detection, nowIso, ...(onDegradation ? { onDegradation } : {}) });
+    }
     return { disposition: 'pending_llm_review', kind: 'user_correction', logicalObservationKey: candidate.logicalObservationKey, duplicate: false };
   }
 
@@ -1453,9 +1599,10 @@ interface AdmitOneArgs {
   keywordStore?: UnifiedKeywordStore;
   onDegradation?: (code: string, message: string) => void;
   trustedWorkbuddyLive?: boolean;
+  presetDetection?: CorrectionDetectionResult;
 }
 
-function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDegradation, trustedWorkbuddyLive }: AdmitOneArgs): GovernanceAdmissionOutcome {
+function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDegradation, trustedWorkbuddyLive, presetDetection }: AdmitOneArgs): GovernanceAdmissionOutcome {
   if (candidate.hostKind !== 'codex' && !(candidate.hostKind === 'workbuddy' && candidate.kind === 'user_correction' && (candidate.explicitOwnerStatement === true || trustedWorkbuddyLive === true))) {
     return { ok: false, reason: 'unsupported_host_kind', nextAction: 'governance signal admission accepts Codex observations or explicit WorkBuddy Owner statements' };
   }
@@ -1488,7 +1635,7 @@ function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDe
   }
 
   try {
-    return admitCorrection({ db, candidate, workspaceDir, now, nowIso, ...(keywordStore ? { keywordStore } : {}), ...(onDegradation ? { onDegradation } : {}) });
+    return admitCorrection({ db, candidate, workspaceDir, now, nowIso, ...(keywordStore ? { keywordStore } : {}), ...(presetDetection ? { presetDetection } : {}), ...(onDegradation ? { onDegradation } : {}) });
   } catch (error) {
     // RateLimitedSignal never reaches here — admitCorrection converts it to a
     // rate_limited outcome internally. A store-level failure (e.g. the loser
@@ -1521,7 +1668,11 @@ export type AdmitGovernanceSignalsResult =
  * trajectory.db transaction (marker + pain row + quota together), so one
  * failing candidate never rolls back another's admission.
  */
-function admitGovernanceSignalsInternal(input: AdmitGovernanceSignalsInput, trustedWorkbuddyLive = false): AdmitGovernanceSignalsResult {
+function admitGovernanceSignalsInternal(
+  input: AdmitGovernanceSignalsInput,
+  trustedWorkbuddyLive = false,
+  presetDetection?: CorrectionDetectionResult,
+): AdmitGovernanceSignalsResult {
   const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
   if (!('db' in opened)) return opened;
   const { db, close } = opened;
@@ -1536,7 +1687,7 @@ function admitGovernanceSignalsInternal(input: AdmitGovernanceSignalsInput, trus
   const outcomes: GovernanceAdmissionOutcome[] = [];
   try {
     for (const candidate of input.candidates) {
-      outcomes.push(admitOne({ db, candidate, workspaceDir, now, nowIso, ...(input.keywordStore ? { keywordStore: input.keywordStore } : {}), ...(input.onDegradation ? { onDegradation: input.onDegradation } : {}), trustedWorkbuddyLive }));
+      outcomes.push(admitOne({ db, candidate, workspaceDir, now, nowIso, ...(input.keywordStore ? { keywordStore: input.keywordStore } : {}), ...(input.onDegradation ? { onDegradation: input.onDegradation } : {}), trustedWorkbuddyLive, ...(presetDetection ? { presetDetection } : {}) }));
     }
     return { ok: true, outcomes };
   } catch (error) {
@@ -1563,6 +1714,8 @@ export interface PendingReviewResult {
   readonly taskId?: string;
   readonly attempts: number;
   readonly reason: string | null;
+  /** SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1: what became of the cue feedback for a settled verdict. */
+  readonly cueFeedback?: CueFeedbackNote;
 }
 
 export type PendingReviewCallResult = PendingReviewResult | Degradation;
@@ -2068,7 +2221,14 @@ export async function settlePendingCorrection(input: SettlePendingReviewInput): 
       if (changes !== 1) {
         return { ok: true, disposition: 'concurrent_loss', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: 'cas_lost' };
       }
-      return { ok: true, disposition: 'resolved_none', logicalObservationKey: input.logicalObservationKey, attempts: payload.review.attempts, reason: review.reason };
+      return {
+        ok: true,
+        disposition: 'resolved_none',
+        logicalObservationKey: input.logicalObservationKey,
+        attempts: payload.review.attempts,
+        reason: review.reason,
+        cueFeedback: applyStage2Verdict({ workspaceDir, logicalObservationKey: input.logicalObservationKey, verdict: 'negative', nowIso }),
+      };
     }
 
     // Correction → Pain Admission. The canonical id was derived pre-review from
@@ -2150,6 +2310,9 @@ export async function settlePendingCorrection(input: SettlePendingReviewInput): 
       }
       throw error;
     }
+    // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1: the verdict is durable — apply it to the
+    // recorded detection before anything else can fail. Additive: never blocks admission.
+    const cueFeedback = applyStage2Verdict({ workspaceDir, logicalObservationKey: input.logicalObservationKey, verdict: 'positive', nowIso });
     // eslint-disable-next-line @typescript-eslint/no-use-before-define -- declared below; function declarations are hoisted
     const ensured = await ensureGovernanceDiagnosticianTask({
       workspaceDir,
@@ -2164,6 +2327,7 @@ export async function settlePendingCorrection(input: SettlePendingReviewInput): 
       canonicalPainId: painId,
       attempts: payload.review.attempts,
       reason: duplicate ? 'duplicate_pain' : reason,
+      cueFeedback,
       ...(ensured.ok ? { taskId: ensured.taskId } : {}),
     };
   } catch (error) {
@@ -2218,6 +2382,20 @@ export type WorkbuddyCorrectionCandidateKind = 'strong' | 'ambiguous' | 'none';
  * `none` writes nothing. Detection delegates position safety to the shared
  * keyword-stage guards (quotes / third person / negation / conditional context).
  */
+/** The pre-check verdict derived from ONE detection output (shared with the trusted live entry). */
+function workbuddyCandidateKindOf(output: SignalCollectorOutput): {
+  kind: WorkbuddyCorrectionCandidateKind;
+  reason: 'matched' | 'not_a_signal' | 'prompt_too_large';
+} {
+  const strong = output.isSignal && output.strength === 'STRONG' &&
+    output.type === 'correction' && output.matchedPrecision === 'high';
+  if (strong) return { kind: 'strong', reason: 'matched' };
+  if (output.matchedPrecision === 'ambiguous' && output.matchedTerms.length > 0) {
+    return { kind: 'ambiguous', reason: 'matched' };
+  }
+  return { kind: 'none', reason: 'not_a_signal' };
+}
+
 export function assessWorkbuddyCorrectionCandidate(
   text: string,
   sessionId: string,
@@ -2231,13 +2409,7 @@ export function assessWorkbuddyCorrectionCandidate(
   }
   const resolved = store ?? workbuddyP0KeywordStore();
   const out = collectSync(text, sessionId, resolved, SYNC_DETECTION_CONFIG, new Date().toISOString());
-  const strong = out.isSignal && out.strength === 'STRONG' &&
-    out.type === 'correction' && out.matchedPrecision === 'high';
-  if (strong) return { kind: 'strong', reason: 'matched' };
-  if (out.matchedPrecision === 'ambiguous' && out.matchedTerms.length > 0) {
-    return { kind: 'ambiguous', reason: 'matched' };
-  }
-  return { kind: 'none', reason: 'not_a_signal' };
+  return workbuddyCandidateKindOf(out);
 }
 
 /** Backward-compatible boolean view: only `strong` counts as matched. */
@@ -2290,8 +2462,23 @@ export function admitTrustedWorkbuddyLiveCorrection(input: {
   // AUDIT-P3-01: 预检与准入共用同一份共享 live 词库（单一真理源）——预检命中
   // 词与 admitOne 的检测判定不会漂移。自动 Pain 仍只允许 high 精度 correction
   // 词（两道门各自强制），无 LLM、无 transcript 读取。
+  if (Buffer.byteLength(prompt, 'utf8') > WORKBUDDY_MAX_PROMPT_BYTES) {
+    return { ok: true, outcomes: [] };
+  }
+  // §6.1: ONE detection serves both the pre-check and the admission. The trusted
+  // entry computes it after validating the native event, so a host payload can
+  // never report its own hits, scores or revisions, and a lexicon refresh between
+  // the two steps cannot re-judge the same input.
   const sharedStore = resolveSharedCorrectionKeywordStoreForDetection(input.workspaceDir);
-  const assessment = assessWorkbuddyCorrectionCandidate(prompt, sessionId, sharedStore);
+  const now = input.now ?? new Date();
+  const detection = evaluateCorrectionSignal({
+    workspaceDir: input.workspaceDir,
+    text: prompt,
+    sessionId,
+    detectedAt: now.toISOString(),
+    store: sharedStore,
+  });
+  const assessment = workbuddyCandidateKindOf(detection.output);
   if (assessment.kind === 'none') {
     return { ok: true, outcomes: [] };
   }
@@ -2306,12 +2493,12 @@ export function admitTrustedWorkbuddyLiveCorrection(input: {
       rootSessionId: sessionId,
       hostTurnId: nativeIdentity,
       text: prompt,
-      observedAt: (input.now ?? new Date()).toISOString(),
+      observedAt: now.toISOString(),
     }],
     keywordStore: sharedStore,
     ...(input.now ? { now: input.now } : {}),
     ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
-  }, true);
+  }, true, detection);
 }
 // ─── Diagnostician continuation (one pain → exactly one pending task) ───────
 

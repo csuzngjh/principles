@@ -31,7 +31,7 @@ vi.mock('../../src/core/conversation-capture-auth.js', () => ({
 }));
 
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
-import { SignalCollectorHost, type SignalLlmClassifier } from '../../src/core/signal-collector-host.js';
+import { SignalCollectorHost, type CueVerdictDelivery, type SignalLlmClassifier } from '../../src/core/signal-collector-host.js';
 
 const store: UnifiedKeywordStore = {
   version: 1,
@@ -64,7 +64,15 @@ afterEach(() => {
 
 type CueFeedback = (terms: readonly string[], wasCorrection: boolean) => void;
 
-function makeHost(storeOverride: UnifiedKeywordStore, classifier: SignalLlmClassifier | null, feedback?: CueFeedback) {
+type QueuedDetection = CueVerdictDelivery['detection'];
+
+function makeHost(
+  storeOverride: UnifiedKeywordStore,
+  classifier: SignalLlmClassifier | null,
+  feedback?: CueFeedback,
+  verdictRecorder?: (delivery: CueVerdictDelivery) => void,
+  detectionRecorder?: (recorded: { sessionId: string; userTurnRowid: number; occurrenceId: string; detection: NonNullable<QueuedDetection> }) => void,
+) {
   const recordUserTurn = vi.fn(() => 101);
   const enqueueSignalConfirmation = vi.fn();
   const wctx = {
@@ -78,6 +86,8 @@ function makeHost(storeOverride: UnifiedKeywordStore, classifier: SignalLlmClass
     isAutoPainAuthorized: () => true,
     llmClassifier: classifier,
     ...(feedback ? { cueFeedbackRecorder: feedback } : {}),
+    ...(verdictRecorder ? { cueVerdictRecorder: verdictRecorder } : {}),
+    ...(detectionRecorder ? { cueDetectionRecorder: detectionRecorder } : {}),
   });
   return { host, recordUserTurn, enqueueSignalConfirmation };
 }
@@ -143,6 +153,81 @@ describe('2A · Stage-1 candidates ride along; routing, model calls and feedback
     await settle();
     expect(classifier).toHaveBeenCalledTimes(1);
     expect(feedback).toHaveBeenCalledWith(['again', 'wrong file'], true);
+  });
+
+  it('2B · the realtime verdict reaches the shared feedback path with the facts of the ORIGINAL scan', async () => {
+    const classifier = vi.fn<SignalLlmClassifier>(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.95, reason: 'ordinary message' }));
+    const verdicts: CueVerdictDelivery[] = [];
+    const { host } = makeHost(store, classifier, undefined, (delivery) => { verdicts.push(delivery); });
+
+    host.detectSync('try again. again', 'sess-2b', 'user', { captureAuthorized: true, turnIndex: 7 });
+    await settle();
+    expect(verdicts).toHaveLength(1);
+    expect(verdicts[0]).toMatchObject({
+      sessionId: 'sess-2b',
+      userTurnRowid: 101,
+      occurrenceId: '7',
+      verdict: 'negative',
+      detection: { storeRevision: 1, recalled: true },
+    });
+    // The attributed hits of the original scan — not the legacy matched-term list.
+    expect(verdicts[0]?.detection?.attribution).toEqual([
+      { cueId: 'try again', start: 0, end: 9 },
+      { cueId: 'again', start: 11, end: 16 },
+    ]);
+
+    // A direct STRONG (no model verdict) produces no cue verdict at all.
+    host.detectSync('Please try again', 'sess-2b', 'user', { captureAuthorized: true, turnIndex: 8 });
+    await settle();
+    expect(verdicts).toHaveLength(1);
+  });
+
+  it('2B · a verdict without a persisted turn row carries no row id (nothing to bind to)', async () => {
+    const classifier = vi.fn<SignalLlmClassifier>(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.95, reason: 'ordinary message' }));
+    const verdicts: CueVerdictDelivery[] = [];
+    const wctx = {
+      workspaceDir: path.join(tmpRoot, 'ws'),
+      stateDir: path.join(tmpRoot, 'state'),
+      trajectory: { recordUserTurn: vi.fn(() => undefined), enqueueSignalConfirmation: vi.fn() },
+    };
+    const host = new SignalCollectorHost(wctx as never, {
+      keywordStore: store, config, isAutoPainAuthorized: () => true, llmClassifier: classifier,
+      cueVerdictRecorder: (delivery) => { verdicts.push(delivery); },
+    });
+    host.detectSync('again and again', 'sess-2b', 'user', { captureAuthorized: true, turnIndex: 9 });
+    await settle();
+    expect(verdicts).toHaveLength(1);
+    expect(verdicts[0]?.userTurnRowid).toBeUndefined();
+  });
+
+  it('2B · a candidate queued for batch confirmation records the facts of the original scan (no verdict yet)', async () => {
+    const verdicts: CueVerdictDelivery[] = [];
+    const recorded: Array<{ sessionId: string; userTurnRowid: number; occurrenceId: string; detection: NonNullable<QueuedDetection> }> = [];
+    // LLM unavailable: the ambiguous candidate takes the durable batch queue.
+    const { host, enqueueSignalConfirmation } = makeHost(store, null, undefined, (d) => { verdicts.push(d); }, (r) => { recorded.push(r); });
+    host.detectSync('try again. again', 'sess-queue', 'user', { captureAuthorized: true, turnIndex: 11 });
+    await settle();
+    expect(enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ sessionId: 'sess-queue', userTurnRowid: 101, occurrenceId: '11', detection: { storeRevision: 1, recalled: true } });
+    expect(recorded[0]?.detection.attribution).toEqual([
+      { cueId: 'try again', start: 0, end: 9 },
+      { cueId: 'again', start: 11, end: 16 },
+    ]);
+    expect(verdicts).toHaveLength(0);
+  });
+
+  it('2B · a batch confirmation verdict travels by the original identity only (facts were recorded at enqueue)', async () => {
+    const verdicts: CueVerdictDelivery[] = [];
+    const classifier = vi.fn<SignalLlmClassifier>(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.95, reason: 'ordinary message' }));
+    const { host } = makeHost(store, classifier, undefined, (d) => { verdicts.push(d); });
+    const outcome = await host.confirmPendingSignal({
+      sessionId: 'sess-batch', userTurnRowid: 101, occurrenceId: '12', excerpt: 'again and again',
+      terms: ['again'], termsVerified: true,
+      contextSnapshot: { priorAssistantTurnCount: 1, recentAssistantTurns: [], snapshotCapturedAt: '2026-12-19T00:00:00.000Z' },
+    }, classifier);
+    expect(outcome.disposition).toBe('rejected');
+    expect(verdicts).toEqual([{ sessionId: 'sess-batch', userTurnRowid: 101, occurrenceId: '12', verdict: 'negative', detection: null }]);
   });
 
   it('detection never rebuilds the session STRONG limiter: the sixth STRONG of a session is still suppressed', async () => {

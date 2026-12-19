@@ -68,6 +68,7 @@ export * from './source-material-authorization.js';
 // PRI-1283 R3: consent-revocation sweep over persisted source-material excerpts.
 export * from './source-revocation-sweep.js';
 export * from './governance-signal-admission.js';
+export * from './cue-feedback.js';
 export { CODEX_NATIVE_PAIN_DELIVERY_ABI, CODEX_NATIVE_PAIN_DELIVERY_ABI_ENV, CODEX_NATIVE_PAIN_DELIVERY_WORKSPACE_ENV, isAdmittedCodexPainReservationCurrent, retireObservedCodexPainReservation, matchesRegisteredCodexPainDelivery, resolveCodexNativePainOwner, readCodexPainInvocation, readCodexPainReservation, reserveCodexPainInvocation } from './pain-delivery/codex-attempt-identity.js';
 export * from './signal-classifier.js';
 export * from './signal-rate-limiter.js';

@@ -21,7 +21,7 @@ import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // PRI-1137 retired the plugin-local activation reader; the shared runtime is
 // the only ordinary Runtime principle authority (main's resolution, kept).
 import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
-import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, loadFeatureFlagFromConfig, loadPdConfigForPlugin, resolveHostIntentLang } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, loadFeatureFlagFromConfig, loadPdConfigForPlugin, resolveHostIntentLang, applyCueVerdictToRecordedDetection, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, recordCueFeedback } from '@principles/host-runtime';
 import { hasBackReference, resolveCorrectionAnchor } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
 import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
@@ -303,6 +303,63 @@ export function getSignalCollectorHost(wctx: WorkspaceContext, logger?: PluginLo
             );
           }
         }
+      },
+      // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1 / §6.1: the same verdict as ONE
+      // contribution bound to the original turn (shared write path, idempotent).
+      // A delivery without a persisted turn row, with a legacy content-hash
+      // occurrence id, or without the original attribution has nothing to bind
+      // to and is skipped — never learned from.
+      cueVerdictRecorder: (delivery) => {
+        if (delivery.userTurnRowid === undefined || delivery.occurrenceId.startsWith('legacy:')) return;
+        if (delivery.detection === null) {
+          // Batch confirmation: the facts were recorded when the candidate was
+          // queued; without that record there is nothing to bind the verdict to.
+          const appliedBatch = applyCueVerdictToRecordedDetection({
+            workspaceDir: wctx.workspaceDir,
+            domain: CORRECTION_CUE_DOMAIN_ID,
+            targetId: CORRECTION_CUE_TARGET_ID,
+            detectionKey: `openclaw|${delivery.sessionId}|user_turn:${delivery.userTurnRowid}`,
+            source: { kind: 'classifier', evidenceRef: `openclaw-batch:${delivery.occurrenceId}` },
+            verdict: delivery.verdict,
+          });
+          if (!appliedBatch.ok) logger?.warn?.(`[PD:SignalCollector] batch cue feedback not applied: ${appliedBatch.reason}`);
+          return;
+        }
+        const applied = recordCueFeedback({
+          workspaceDir: wctx.workspaceDir,
+          domain: CORRECTION_CUE_DOMAIN_ID,
+          target: { id: CORRECTION_CUE_TARGET_ID, active: true },
+          source: { kind: 'classifier', evidenceRef: `openclaw:${delivery.sessionId}:${delivery.userTurnRowid}` },
+          verdict: delivery.verdict,
+          detection: {
+            detectionKey: `openclaw|${delivery.sessionId}|user_turn:${delivery.userTurnRowid}`,
+            hostKind: 'openclaw',
+            recalled: delivery.detection.recalled,
+            storeRevision: delivery.detection.storeRevision,
+            attribution: delivery.detection.attribution,
+          },
+        });
+        if (!applied.ok) logger?.warn?.(`[PD:SignalCollector] cue feedback not recorded: ${applied.reason}`);
+      },
+      // §4.1: a candidate queued for batch confirmation records the facts of its
+      // original scan now (the queue row carries no attribution); the verdict is
+      // applied to that record when the batch confirmation settles.
+      cueDetectionRecorder: ({ sessionId, userTurnRowid, occurrenceId, detection }) => {
+        const recorded = recordCueFeedback({
+          workspaceDir: wctx.workspaceDir,
+          domain: CORRECTION_CUE_DOMAIN_ID,
+          target: { id: CORRECTION_CUE_TARGET_ID, active: true },
+          source: { kind: 'classifier', evidenceRef: `openclaw-pending:${occurrenceId}` },
+          verdict: 'unknown',
+          detection: {
+            detectionKey: `openclaw|${sessionId}|user_turn:${userTurnRowid}`,
+            hostKind: 'openclaw',
+            recalled: detection.recalled,
+            storeRevision: detection.storeRevision,
+            attribution: detection.attribution,
+          },
+        });
+        if (!recorded.ok) logger?.warn?.(`[PD:SignalCollector] queued cue detection not recorded: ${recorded.reason}`);
       },
       // B-class authorization (Pain Ingress SPEC §9.6): the Workspace's own
       // .pd/config.yaml features.automatic_pain_submission flag — read lazily

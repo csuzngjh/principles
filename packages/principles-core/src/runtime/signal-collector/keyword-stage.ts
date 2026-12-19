@@ -361,7 +361,7 @@ function correctionTarget(store: UnifiedKeywordStore): CueTargetInput {
     if (!Object.hasOwn(store.terms, term)) continue;  // rc-5
     const kw = store.terms[term];
     if (!kw) continue;
-    terms.push({ cueId: term, term, precision: kw.precision === 'high' ? 'high' : 'ambiguous' });
+    terms.push({ cueId: kw.cueId ?? term, term, precision: kw.precision === 'high' ? 'high' : 'ambiguous' });
   }
   return { targetId: CORRECTION_CUE_TARGET_ID, terms };
 }

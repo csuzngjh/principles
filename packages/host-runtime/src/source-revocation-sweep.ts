@@ -169,6 +169,8 @@ export interface SourceRevocationSweepCounts {
    * turn tables.
    */
   trajectorySignalConfirmationRows: number;
+  /** SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.3: cue-feedback contributions removed with their revoked source. */
+  cueFeedbackRows: number;
 }
 
 export interface SourceRevocationSweepHostReport {
@@ -251,6 +253,7 @@ function emptyCounts(): SourceRevocationSweepCounts {
     trajectoryTurnRows: 0,
     trajectoryBlobFiles: 0,
     trajectorySignalConfirmationRows: 0,
+    cueFeedbackRows: 0,
   };
 }
 
@@ -493,6 +496,28 @@ function sweepTrajectoryDb(args: {
         purge();
       } else if (observationIds.length > 0) {
         counts.governanceObservations = observationIds.length;
+      }
+    }
+
+    // 1a. SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.3: cue feedback is a DERIVED
+    // learning reference. When the source that supported it is revoked, its
+    // contributions of THIS host go with it, so no stale statistic survives and
+    // an old snapshot restore cannot bypass the purge. Other hosts' contributions
+    // stay untouched.
+    if (!tableExists('governance_cue_feedback')) {
+      notApplicable.push('governance_cue_feedback');
+    } else {
+      const feedbackKeys = db.prepare('SELECT contribution_key FROM governance_cue_feedback WHERE host_kind = ?')
+        .all(hostKind) as { contribution_key: string }[];
+      if (apply && feedbackKeys.length > 0) {
+        db.transaction((): void => {
+          const stmt = db.prepare('DELETE FROM governance_cue_feedback WHERE contribution_key = ?');
+          for (const row of feedbackKeys) {
+            if (stmt.run(row.contribution_key).changes === 1) counts.cueFeedbackRows += 1;
+          }
+        })();
+      } else if (feedbackKeys.length > 0) {
+        counts.cueFeedbackRows = feedbackKeys.length;
       }
     }
 

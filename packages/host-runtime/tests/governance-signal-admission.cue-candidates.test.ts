@@ -21,6 +21,7 @@ import {
   type UnifiedKeywordStore,
 } from '@principles/core/runtime';
 import {
+  SHARED_CORRECTION_RULE_VERSION,
   admitTrustedWorkbuddyLiveCorrection,
   assessWorkbuddyCorrectionCandidate,
   evaluateCorrectionSignal,
@@ -87,12 +88,14 @@ describe('2A · shared admission entry (evaluateCorrectionSignal) yields candida
       expect(routingOf(detection.output), testCase.text).toBe(testCase.routing);
       expect(detection.output.candidates, testCase.text).toEqual([{ targetId: 'correction', matches: testCase.matches }]);
       expect(detection.output.storeRevision, testCase.text).toBe(2);
-      // 2A does not split the versions (that is 2B / §5.2): the rule version is still the store version.
-      expect(detection.ruleVersion, testCase.text).toBe(sharedStore.version);
+      // §5.2 (2B): the rule version is the constant admission rule version; the
+      // snapshot revision travels separately.
+      expect(detection.ruleVersion, testCase.text).toBe(SHARED_CORRECTION_RULE_VERSION);
+      expect(detection.storeRevision, testCase.text).toBe(sharedStore.version);
     }
   });
 
-  it('the rule version never depends on the input — a later snapshot cannot re-key the limiter in 2A', () => {
+  it('a later snapshot revision never changes the rule version (§5.2)', () => {
     const later = makeStore(3, [['这是错的', 'high']]);
     const a = evaluateCorrectionSignal({ workspaceDir: UNUSED_WORKSPACE, text: '这是错的', sessionId: 's', detectedAt: DETECTED_AT, store: sharedStore });
     const b = evaluateCorrectionSignal({ workspaceDir: UNUSED_WORKSPACE, text: '这是错的', sessionId: 's', detectedAt: DETECTED_AT, store: later });
@@ -100,7 +103,9 @@ describe('2A · shared admission entry (evaluateCorrectionSignal) yields candida
     expect(a.output.storeRevision).toBe(2);
     expect(b.output.storeRevision).toBe(3);
     expect(a.ruleVersion).toBe(2);
-    expect(b.ruleVersion).toBe(3);
+    expect(b.ruleVersion).toBe(SHARED_CORRECTION_RULE_VERSION);
+    expect(a.storeRevision).toBe(2);
+    expect(b.storeRevision).toBe(3);
   });
 });
 
@@ -169,9 +174,14 @@ describe('2A · native WorkBuddy gateway carries the candidate-bearing detection
     // Same store, same text: the pre-check and the shared entry attribute the same candidates.
     const text = '这是错的，wrong file';
     const detection = evaluateCorrectionSignal({ workspaceDir, text, sessionId: 'wb-2a', detectedAt: DETECTED_AT, store });
+    // Matches carry the stable cue identities of the workspace snapshot (§5.2),
+    // so they are read from the same store the detection used.
+    const zhId = store.terms['这是错的']?.cueId;
+    const enId = store.terms['wrong file']?.cueId;
+    expect(zhId?.startsWith('cue_') && enId?.startsWith('cue_')).toBe(true);
     expect(detection.output.candidates?.[0]?.matches).toEqual([
-      { cueId: '这是错的', start: 0, end: 4 },
-      { cueId: 'wrong file', start: 5, end: 15 },
+      { cueId: zhId, start: 0, end: 4 },
+      { cueId: enId, start: 5, end: 15 },
     ]);
     expect(assessWorkbuddyCorrectionCandidate(text, 'wb-2a', store)).toEqual({ kind: 'strong', reason: 'matched' });
 
