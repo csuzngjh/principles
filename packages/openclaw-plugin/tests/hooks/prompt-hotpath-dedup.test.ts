@@ -84,6 +84,7 @@ describe('W2-2 prompt hot-path deduplication', () => {
     recordUserTurn: ReturnType<typeof vi.fn>;
     listAssistantTurns: ReturnType<typeof vi.fn>;
     listToolCallsForSession: ReturnType<typeof vi.fn>;
+    listRecentToolCallSummariesForSession: ReturnType<typeof vi.fn>;
     listUserTurnsForSession: ReturnType<typeof vi.fn>;
     getAssistantTurnContext: ReturnType<typeof vi.fn>;
   };
@@ -95,11 +96,15 @@ describe('W2-2 prompt hot-path deduplication', () => {
     captureAuthSpy.mockReturnValue({ authorized: true });
     resolveUserMessageSpy.mockClear();
 
+    // Shared spy so assertions hold both before and after #3131 switched
+    // resolveSessionCorrectionAnchor to listRecentToolCallSummariesForSession.
+    const listToolCallsSpy = vi.fn(() => []);
     spyTrajectory = {
       recordSession: vi.fn(),
       recordUserTurn: vi.fn(() => 1),
       listAssistantTurns: vi.fn(() => []),
-      listToolCallsForSession: vi.fn(() => []),
+      listToolCallsForSession: listToolCallsSpy,
+      listRecentToolCallSummariesForSession: listToolCallsSpy,
       listUserTurnsForSession: vi.fn(() => []),
       getAssistantTurnContext: vi.fn(() => ({
         priorTurnCount: 0,
