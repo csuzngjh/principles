@@ -4,8 +4,8 @@ import * as fs from 'fs';
 import { createHash } from 'node:crypto';
 import { atomicWriteFileSync, normalizeWorkspaceKey } from '../utils/io.js';
 import { SystemLogger } from './system-logger.js';
-import { TWO_HOURS_MS } from '../config/defaults/runtime.js';
 
+const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_COGNITIVE_PARALYSIS_INPUT_THRESHOLD = 8000;
 const MAX_SESSIONS = 1000;
 
