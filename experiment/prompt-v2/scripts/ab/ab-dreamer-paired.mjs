@@ -41,7 +41,9 @@ import {
   manifestIdentity, executionIdentity, assertRunIdentity, writeJsonFileSyncAtomic,
 } from './ab-lib.mjs';
 import { writeFileIfAbsent } from './atomic-file.mjs';
-import { createRequestBudget } from '../../../../scripts/dev/pd-lab/request-budget.mjs';
+// v0.3 §6.2: canonical budget ledger engine lives in core (shared with the
+// pd-cli child); lab-side send authorization is research-send-authorization.mjs.
+import { createRequestBudget } from '@principles/core/runtime/request-budget';
 import { verifyTimePointWorkspace, forbiddenTimePointTexts } from '../../../../scripts/dev/pd-lab/time-point-workspace.mjs';
 
 const require = createRequire(import.meta.url);

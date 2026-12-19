@@ -38,7 +38,7 @@ import { runAgentLoop } from '@earendil-works/pi-agent-core';
 import type { AgentMessage, AgentLoopConfig, AgentEvent } from '@earendil-works/pi-agent-core';
 import { getModel, getProviders, completeSimple, streamSimple } from '@earendil-works/pi-ai/compat';
 import type { Model, Message, KnownProvider, Context } from '@earendil-works/pi-ai/compat';
-import type { Api, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import type { Api, SimpleStreamOptions, FetchFunction } from '@earendil-works/pi-ai';
 import type { StoreEventEmitter } from '../store/event-emitter.js';
 import { storeEmitter } from '../store/event-emitter.js';
 import { PDRuntimeError } from '../error-categories.js';
@@ -103,6 +103,15 @@ export interface L2AgentLoopAdapterConfig {
    * in agentContext.systemPrompt. Omitted when unset.
    */
   systemPrompt?: string;
+  /**
+   * SPEC-PD-LAB-CORE-10 v0.3 §6.2: optional research transport override —
+   * applied at EVERY L2 outbound boundary (each agent-loop turn via
+   * pdStreamSimple and the L1 fallback completeSimple), mirroring the
+   * PiAiRuntimeAdapter's config.fetch seam (PRI-966 G2 P1-01). Production
+   * default is unchanged: when unset the per-API PRI-683 transport is used
+   * exactly as before. Constructed only by research callers (send gate).
+   */
+  fetch?: FetchFunction;
 }
 
 /**
@@ -284,8 +293,14 @@ function extractLastAssistantText(messages: AgentMessage[]): string | null {
  * fetch at entry, so those APIs keep Node's global fetch instead of failing
  * every L2 call.
  */
-export function pdStreamSimple(model: Model<Api>, context: Context, options?: SimpleStreamOptions) {
-  return streamSimple(model, context, { ...options, fetch: getPiAiFetchForApi(model.api) });
+// eslint-disable-next-line @typescript-eslint/max-params -- 4th param is the optional research fetch override (v0.3 §6.2); keeping (model, context, options) positional preserves the existing exported signature and all call sites
+export function pdStreamSimple(
+  model: Model<Api>,
+  context: Context,
+  options?: SimpleStreamOptions,
+  fetchOverride?: FetchFunction,
+) {
+  return streamSimple(model, context, { ...options, fetch: fetchOverride ?? getPiAiFetchForApi(model.api) });
 }
 
 export class L2AgentLoopAdapter implements PDRuntimeAdapter {
@@ -528,7 +543,10 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
           loopConfig,
           async (event: AgentEvent) => { void event; },
           abortController.signal,
-          pdStreamSimple,
+          // v0.3 §6.2: thread the research fetch override (if any) through
+          // every turn; when unset this resolves to the same PRI-683
+          // transport pdStreamSimple has always used.
+          (model, context, options) => pdStreamSimple(model, context, options, this.config.fetch),
         );
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
@@ -694,7 +712,9 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     const response = await completeSimple(model, context, {
       apiKey,
       signal: AbortSignal.timeout(120_000),
-      fetch: getPiAiFetchForApi(model.api),
+      // v0.3 §6.2: the research fetch override (if any) governs the L1
+      // fallback too — no L2 outbound path may bypass the send gate.
+      fetch: this.config.fetch ?? getPiAiFetchForApi(model.api),
       ...(maxTokens !== undefined ? { maxTokens } : {}),
     });
     // Extract the text content from the response and parse JSON.

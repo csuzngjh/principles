@@ -3,6 +3,57 @@
   "_comment": "Export admissions for packages/principles-core. Schema and rules: scripts/check-core-export-surface.mjs. Every record needs expiresAt; consumers are parsed and must import AND use the symbol.",
   "admissions": [
     {
+      "entry": "./runtime/request-budget",
+      "symbol": "./runtime/request-budget",
+      "kind": "subpath",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-30",
+      "consumers": [
+        "experiment/prompt-v2/scripts/ab/ab-run.mjs",
+        "experiment/prompt-v2/scripts/ab/ab-dreamer-paired.mjs",
+        "scripts/dev/pd-lab/core10-calibrate.mjs"
+      ],
+      "whyNotInternal": "The PD-Lab A/B harness and the calibration CLI run outside the core package and must attach to the SAME ledger engine semantics as the pd-cli research child — one shared budget truth (SPEC-PD-LAB-CORE-10 v0.3 §6.2-1) that a core-internal import cannot cross.",
+      "alternativeConsidered": "Re-exporting the ledger through the wide ./runtime barrel was rejected: every barrel symbol needs its own live consumer and the budget types have none. A second scripts-layer ledger implementation was rejected as a forbidden second source of truth."
+    },
+    {
+      "entry": "./runtime/research-send-gate",
+      "symbol": "./runtime/research-send-gate",
+      "kind": "subpath",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-30",
+      "consumers": [
+        "scripts/dev/pd-lab/core10-calibrate.mjs"
+      ],
+      "whyNotInternal": "The live calibration executor (and, at launch, the pd-cli research child) must construct the send gate as the injected fetch so Owner authorization and the attempt budget cover every physical wire attempt; the gate is a research-only decorator that no production runtime path may construct for itself.",
+      "alternativeConsidered": "Widening the ./runtime barrel with the gate factory was rejected by the same consumer rule; keeping the gate scripts-side was rejected because the pd-cli child must share the identical refusal semantics (one physical send = one claim)."
+    },
+    {
+      "entry": "./runtime/request-budget",
+      "symbol": "createRequestBudget",
+      "kind": "value",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-30",
+      "consumers": [
+        "experiment/prompt-v2/scripts/ab/ab-run.mjs",
+        "experiment/prompt-v2/scripts/ab/ab-dreamer-paired.mjs"
+      ],
+      "whyNotInternal": "The A/B experiment runner and the paired-dreamer driver create the attempt-level budget ledger outside the core package and pass it into the research child, so the harness-side pre-deduction and the in-child gate claims reconcile against one ledger file instead of two divergent engines.",
+      "alternativeConsidered": "A scripts-layer ledger module (the v0.2 location) was rejected: the pd-cli child cannot attach to scripts-internal state, which is exactly the v0.3 §6.2-1 single-ledger requirement this move closes."
+    },
+    {
+      "entry": "./runtime/research-send-gate",
+      "symbol": "createResearchSendGateFetch",
+      "kind": "value",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-30",
+      "consumers": [
+        "scripts/dev/pd-lab/core10-calibrate.mjs"
+      ],
+      "whyNotInternal": "The live calibration executor wraps the model transport with the send gate so every judge send is covered by the authorization window, the attempt budget and the fresh revocation re-read; the gate must be constructed by the research caller, never by production runtime code.",
+      "alternativeConsidered": "Re-implementing the refusal chain scripts-side was rejected as a second enforcement truth; exporting through the ./runtime barrel was rejected because the barrel surface would grow without a per-symbol live consumer."
+    },
+    {
       "entry": "./runtime/pain-submit-capability",
       "symbol": "readActiveNativePainMetadataEpoch",
       "kind": "value",

@@ -395,6 +395,12 @@ export type { PiAiRuntimeAdapterConfig } from './adapter/pi-ai-runtime-adapter.j
 // (Learning Lab request ledger) can wrap it as PiAiRuntimeAdapterConfig.fetch
 // instead of bypassing the PRI-683 undici transport.
 export { getPiAiFetchForApi } from './adapter/pi-ai-http-transport.js';
+// SPEC-PD-LAB-CORE-10 v0.3 §6.2/§6.3: the research send gate and the
+// request-budget ledger engine are NOT re-exported here. They ship through
+// their narrow subpaths only (`./runtime/request-budget`,
+// `./runtime/research-send-gate` — core export-surface gate: every admitted
+// public symbol needs a live external consumer, and these have exactly the
+// research callers listed in export-admissions.json).
 // PRI-621 PR2 review: core capability wrapper so cross-package callers query
 // the pi-ai builtin catalog without declaring pi-ai themselves (EP-06).
 export { builtinPiAiProviderIds, isBuiltinPiAiProvider, getPromptModelCatalog } from './adapter/pi-ai-catalog.js';

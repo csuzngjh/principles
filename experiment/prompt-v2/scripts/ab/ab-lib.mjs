@@ -37,6 +37,7 @@ import { load as yamlLoad, dump as yamlDump } from 'js-yaml';
 import { DEFAULT_FEATURE_FLAGS } from '@principles/core/runtime';
 import { loadExperimentConfig } from '../../../../scripts/dev/pd-lab/experiment-config.mjs';
 import { buildTimePointDatabase } from '../../../../scripts/dev/pd-lab/time-point-workspace.mjs';
+import { assertRevocationsFresh } from '../../../../scripts/dev/pd-lab/research-send-authorization.mjs';
 
 export { loadExperimentConfig };
 
@@ -1181,7 +1182,14 @@ export function spawnPdChild({ arm = null, worktree, ws, args, timeoutMs = 45 * 
   assertWorkspaceFileIdentity(ws, 'spawn:pre-spawn');
   const cli = path.join(worktree, 'packages/pd-cli/dist/index.js');
   if (!fs.existsSync(cli)) throw new Error(`pd-cli dist missing in ${arm ?? 'unknown'} arm: ${cli}`);
-  if (offlineConfigs.has(currentConfig())) requireOfflineTransport(currentConfig(),arm);
+  const cfg = currentConfig();
+  if (offlineConfigs.has(cfg)) {
+    requireOfflineTransport(cfg, arm);
+  } else if (realTransportConfigs.has(cfg)) {
+    // Fresh window + revocation verification at EVERY spawn — a withdrawal
+    // between units stops the next child, not just the next attempt.
+    verifyExecutionProof(cfg);
+  }
   const env = childEnv({ PD_WORKSPACE_DIR: ws }, ws);
   if (env['PD_WORKSPACE_DIR'] !== ws) {
     throw new Error(`spawn env PD_WORKSPACE_DIR does not match the validated workspace `
@@ -1230,6 +1238,67 @@ function requireOfflineTransport(config, arm) {
 }
 
 const offlineConfigs = new WeakSet();
+const realTransportConfigs = new WeakSet();
+
+const DEFAULT_REVOCATION_REGISTRY = path.resolve(here, '../../../../scripts/dev/pd-lab/decision-revocations.json');
+
+/**
+ * SPEC-PD-LAB-CORE-10 v0.3 §6.2: the ONLY alternative to the fixture-byte
+ * offline lock. An approved-real transport requires a config `executionProof`
+ * whose facts are re-verified FRESH at every use — never trusted from the
+ * config bytes alone: the authorization window must cover now, the bound D2
+ * decision artifact must exist at its recorded digest and carry the bound
+ * model/budget, and the revocation registry must show no bound decision
+ * revoked. This proves the HARNESS layer; the in-child per-attempt gate is
+ * the research send gate injected at the adapter boundary (still requiring a
+ * D2-carrying launch).
+ */
+export function verifyExecutionProof(config, { now = new Date() } = {}) {
+  const proof = config?.executionProof;
+  const fail = reason => { throw new Error(`CORE10_REAL_TRANSPORT_UNAUTHORIZED: ${reason} [nextAction: an approved D2 decision artifact and a fresh revocation registry are required — an experiment name, env boolean or fixture marker is not a permission]`); };
+  if (!proof || typeof proof !== 'object') fail('config.executionProof is absent');
+  if (proof.version !== 'pd-lab-core10-execution-proof.v1') fail(`executionProof.version must be pd-lab-core10-execution-proof.v1`);
+  const instant = now.getTime();
+  const effectiveAt = Date.parse(proof.window?.effectiveAt);
+  const expiresAt = Date.parse(proof.window?.expiresAt);
+  if (Number.isNaN(effectiveAt) || Number.isNaN(expiresAt) || !(effectiveAt <= instant && instant < expiresAt)) {
+    fail(`execution window ${proof.window?.effectiveAt}..${proof.window?.expiresAt} does not cover ${now.toISOString()}`);
+  }
+  const declaredEnv = Array.isArray(proof.modelEnvNames) ? [...proof.modelEnvNames].sort() : [];
+  const configuredEnv = [...(config.modelEnv ?? [])].sort();
+  if (JSON.stringify(declaredEnv) !== JSON.stringify(configuredEnv)) {
+    fail(`executionProof.modelEnvNames ${JSON.stringify(declaredEnv)} does not match config.modelEnv ${JSON.stringify(configuredEnv)}`);
+  }
+  const d2File = proof.d2Ref?.file;
+  if (typeof d2File !== 'string' || !fs.existsSync(d2File)) fail(`D2 decision artifact missing at ${d2File}`);
+  if (sha256File(d2File) !== proof.d2Ref.sha256) fail(`D2 decision artifact digest drift at ${d2File}`);
+  let d2;
+  try { d2 = JSON.parse(fs.readFileSync(d2File, 'utf8')); } catch (error) { fail(`D2 decision artifact unreadable: ${error.message}`); }
+  if (d2?.scope !== 'd2' || d2?.approved !== true) fail('D2 decision artifact is not an approved d2-scope owner decision');
+  if (!Array.isArray(proof.decisionRefs) || !proof.decisionRefs.includes(d2.decisionId)) fail(`D2 decisionId ${d2?.decisionId} is not bound in executionProof.decisionRefs`);
+  for (const key of ['provider', 'modelId', 'version']) {
+    if (d2.parameters?.model?.[key] !== proof.model?.[key]) fail(`D2 model ${key} does not match the executionProof model binding`);
+  }
+  if (d2.parameters?.callBudget !== proof.budget?.requestCap) fail('D2 callBudget does not match the executionProof budget ledger cap');
+  const registryPath = proof.revocationRegistry ?? DEFAULT_REVOCATION_REGISTRY;
+  assertRevocationsFresh(registryPath, proof.decisionRefs);
+  return Object.freeze({
+    batchId: proof.batchId,
+    endpoint: proof.endpoint,
+    model: { ...proof.model },
+    window: { ...proof.window },
+    decisionRefs: Object.freeze([...proof.decisionRefs]),
+    registryPath,
+    verifiedAt: now.toISOString(),
+  });
+}
+
+/** The transport mode a loaded config resolved to for CORE-10 forcing. */
+export function core10TransportMode(config) {
+  if (offlineConfigs.has(config)) return 'offline-fixture';
+  if (realTransportConfigs.has(config)) return 'approved-real';
+  return null;
+}
 
 /**
  * Load the FULL-fidelity dataset from the configured path — fail-closed:
@@ -1253,8 +1322,17 @@ export function loadDataset() {
   const cfg = currentConfig();
   const projected = dataset.samples.some(s => s && Object.hasOwn(s,'timePoint'));
   if (projected || dataset.core10 || /core[-_]?10/i.test(cfg.experimentId)) {
-    for (const arm of configArms()) requireOfflineTransport(cfg,arm);
-    offlineConfigs.add(cfg);
+    // v0.3 §6.2: fixture-byte offline lock first; the ONLY alternative is a
+    // fresh-verified executionProof (approved-real transport). An experiment
+    // name alone never authorizes a real provider.
+    try {
+      for (const arm of configArms()) requireOfflineTransport(cfg,arm);
+      offlineConfigs.add(cfg);
+    } catch (offlineError) {
+      if (!cfg.executionProof) throw offlineError;
+      verifyExecutionProof(cfg);
+      realTransportConfigs.add(cfg);
+    }
     if (projected && !dataset.samples.every(s => s?.timePoint)) throw new Error('TIME_POINT_MISSING');
   }
   const seenIds = new Set();
@@ -1933,13 +2011,39 @@ export function assertRunIdentity({ runId, recordsDir, executionIdentity, digest
     }
   }
   if (manifestProblems) foreign.push(...manifestProblems);
-  for (const name of fs.readdirSync(recordsDir).filter((f) => f.endsWith('.json')).sort()) {
-    let record = null;
-    try { record = JSON.parse(fs.readFileSync(path.join(recordsDir, name), 'utf8')); } catch { /* unreadable: reported as having no identity binding */ }
-    const drift = record?.executionIdentity ? identityDrift(record.executionIdentity, executionIdentity) : [];
-    if (!record?.unit || record.unitDigest !== digestOf(record.unit)) {
-      foreign.push(`${name}${drift.length ? ` (changed: ${drift.join(', ')})` : ' (no identity binding)'}`);
+  // A sibling shard can be MID-WRITE on a unit record when this scan runs:
+  // the record file is written with one non-atomic writeFileSync, so a
+  // concurrent reader can observe it truncated (JSON.parse fails). That torn
+  // shape gets the same brief-retry treatment as a torn manifest — the grid
+  // contract says concurrent shards of one run must not refuse each other.
+  // A record that PARSES but lacks its binding is real drift and fails
+  // immediately; a tear that survives the retry window still fails closed.
+  const scanRecords = () => {
+    const problems = [];
+    let tornRead = false;
+    for (const name of fs.readdirSync(recordsDir).filter((f) => f.endsWith('.json')).sort()) {
+      let record = null;
+      try {
+        record = JSON.parse(fs.readFileSync(path.join(recordsDir, name), 'utf8'));
+      } catch {
+        problems.push(`${name} (unreadable — possibly torn by a concurrent sibling writer)`);
+        tornRead = true;
+        continue;
+      }
+      const drift = record?.executionIdentity ? identityDrift(record.executionIdentity, executionIdentity) : [];
+      if (!record?.unit || record.unitDigest !== digestOf(record.unit)) {
+        problems.push(`${name}${drift.length ? ` (changed: ${drift.join(', ')})` : ' (no identity binding)'}`);
+      }
     }
+    return { problems, tornRead };
+  };
+  {
+    let scan = scanRecords();
+    for (let attempt = 0; scan.tornRead && attempt < 11; attempt += 1) {
+      sleepSync(150);
+      scan = scanRecords();
+    }
+    foreign.push(...scan.problems);
   }
   if (foreign.length === 0) return { ok: true, foreign: [] };
   const incidentsDir = path.join(path.dirname(recordsDir), 'incidents');

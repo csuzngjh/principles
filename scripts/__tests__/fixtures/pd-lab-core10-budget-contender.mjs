@@ -4,7 +4,9 @@
  * as argv[2] and prints {claimed, refused} as JSON. Used by the isolation
  * suite to prove concurrent processes can never both hold the same unit.
  */
-import { createRequestBudget } from '../../../scripts/dev/pd-lab/request-budget.mjs';
+// v0.3 §6.2: the ledger engine is the canonical core implementation (the
+// same one a pd-cli child attaches to).
+import { createRequestBudget } from '@principles/core/runtime/request-budget';
 
 const ledgerPath = process.argv[2];
 const wanted = Number(process.argv[3] ?? '3');

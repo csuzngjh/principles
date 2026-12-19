@@ -19,27 +19,30 @@ const hoisted = vi.hoisted((): {
   lastLoopConfig: LoopCfg;
   mockReturn: { role: string; content: unknown }[];
   impl: LoopImpl;
+  lastStreamFn: ((...args: unknown[]) => unknown) | null;
 } => {
   return {
     lastLoopConfig: {},
     mockReturn: [],
     impl: null,
+    lastStreamFn: null,
   };
 });
 
-/* eslint-disable @typescript-eslint/max-params -- runAgentLoop mock mirrors the real 5-param signature */
+/* eslint-disable @typescript-eslint/max-params -- runAgentLoop mock mirrors the real 6-param signature (stream function included) */
 // Mock runAgentLoop — the adapter's only entry into pi-agent-core.
 // adapter-chain-mock-exempt: structural-only — mocks runAgentLoop; two cases depend on pathological transcripts a real loop cannot produce (content: null, no assistant message) — those assertions need a redesign, not fabricated input. No defect injection was run for this file.
 vi.mock('@earendil-works/pi-agent-core', () => ({
-   
   runAgentLoop: vi.fn(async (
     prompts: unknown,
     context: unknown,
     config: typeof hoisted.lastLoopConfig,
     emit: unknown,
     signal?: AbortSignal,
+    streamFn?: (...args: unknown[]) => unknown,
   ) => {
     hoisted.lastLoopConfig = config;
+    hoisted.lastStreamFn = streamFn ?? null;
     // Per-test override via mockImplementation takes precedence; otherwise return the staged transcript.
     if (typeof hoisted.impl === 'function') {
       const fn = hoisted.impl as (p: unknown, c: unknown, cfg: unknown, e: unknown, sig?: AbortSignal) => Promise<unknown[]>;
@@ -65,7 +68,7 @@ vi.mock('../../store/event-emitter.js', () => ({
 }));
 
 import { storeEmitter } from '../../store/event-emitter.js';
-import { completeSimple } from '@earendil-works/pi-ai/compat';
+import { completeSimple, streamSimple } from '@earendil-works/pi-ai/compat';
 import { L2AgentLoopAdapter } from '../l2-agent-loop-adapter.js';
 import type { StartRunInput } from '../../runtime-protocol.js';
 import type { PdL2ArtifactReader, PdL2PrincipleReader } from '../../tools/agent-tool-contract.js';
@@ -104,7 +107,7 @@ function makeStartRun(overrides: Partial<StartRunInput> = {}): StartRunInput {
   };
 }
 
-function makeAdapter(overrides: { maxTurns?: number; totalBudgetMs?: number; maxEmptyRetries?: number; l2FallbackToL1?: boolean; systemPrompt?: string } = {}): L2AgentLoopAdapter {
+function makeAdapter(overrides: { maxTurns?: number; totalBudgetMs?: number; maxEmptyRetries?: number; l2FallbackToL1?: boolean; systemPrompt?: string; fetch?: unknown } = {}): L2AgentLoopAdapter {
   return new L2AgentLoopAdapter(
     {
       // Custom baseUrl so resolveL2Model builds the model inline (no getModel lookup).
@@ -117,6 +120,7 @@ function makeAdapter(overrides: { maxTurns?: number; totalBudgetMs?: number; max
       l2FallbackToL1: overrides.l2FallbackToL1,
       totalBudgetMs: overrides.totalBudgetMs ?? 60_000,
       systemPrompt: overrides.systemPrompt,
+      ...(overrides.fetch !== undefined ? { fetch: overrides.fetch as never } : {}),
     },
     { artifactReader, principleReader },
   );
@@ -127,6 +131,7 @@ beforeEach(() => {
   hoisted.mockReturn = [];
   hoisted.impl = null;
   hoisted.lastLoopConfig = {};
+  hoisted.lastStreamFn = null;
   process.env.TEST_API_KEY = 'test-key';
 });
 
@@ -530,5 +535,60 @@ describe('PRI-633 — layered systemPrompt placement', () => {
     expect(output?.payload).toMatchObject({ valid: true });
     const [, context] = mockComplete.mock.calls[0] as [unknown, { systemPrompt?: string }];
     expect(context.systemPrompt).toBe('BASE ROLE LAYER\n\nPROFILE APPEND LAYER');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SPEC-PD-LAB-CORE-10 v0.3 §6.2 — research fetch threading (V13 调用覆盖).
+// The optional config.fetch must govern EVERY L2 outbound boundary: each
+// agent-loop turn (via the injected stream function) and the L1 fallback.
+// ---------------------------------------------------------------------------
+
+describe('CORE-10 v0.3 — L2 research fetch threading', () => {
+  it('threads config.fetch through the stream function handed to runAgentLoop', async () => {
+    const override = async () => new Response('{}', { status: 200 });
+    const adapter = makeAdapter({ fetch: override });
+    hoisted.mockReturn = [{ role: 'assistant', content: JSON.stringify(VALID_DREAMER_OUTPUT) }];
+
+    const handle = await adapter.startRun(makeStartRun());
+    (streamSimple as unknown as ReturnType<typeof vi.fn>).mockClear();
+    const output = await adapter.fetchOutput(handle.runId);
+    expect(output?.payload).toMatchObject({ valid: true });
+
+    // The loop received a stream function; invoking it must reach streamSimple
+    // with the override in the fetch slot (NOT the per-API transport).
+    expect(hoisted.lastStreamFn).toBeTypeOf('function');
+    const streamMock = streamSimple as unknown as ReturnType<typeof vi.fn>;
+    const modelStub = { api: 'openai-completions' } as never;
+    (hoisted.lastStreamFn as (...args: unknown[]) => unknown)(modelStub, { messages: [] }, {});
+    expect(streamMock).toHaveBeenCalledTimes(1);
+    const options = streamMock.mock.calls[0]?.[2] as { fetch?: unknown } | undefined;
+    expect(options?.fetch).toBe(override);
+  });
+
+  it('keeps the PRI-683 per-API transport when no research fetch is configured', async () => {
+    const adapter = makeAdapter();
+    hoisted.mockReturn = [{ role: 'assistant', content: JSON.stringify(VALID_DREAMER_OUTPUT) }];
+    const handle = await adapter.startRun(makeStartRun());
+    expect((await adapter.fetchOutput(handle.runId))?.payload).toMatchObject({ valid: true });
+    expect(hoisted.lastStreamFn).toBeTypeOf('function');
+    (streamSimple as unknown as ReturnType<typeof vi.fn>).mockClear();
+    (hoisted.lastStreamFn as (...args: unknown[]) => unknown)({ api: 'openai-completions' }, { messages: [] }, {});
+    const streamMock = streamSimple as unknown as ReturnType<typeof vi.fn>;
+    const options = streamMock.mock.calls[0]?.[2] as { fetch?: unknown } | undefined;
+    expect(typeof options?.fetch).toBe('function'); // per-API transport resolved, not undefined
+  });
+
+  it('L1 fallback completeSimple honors config.fetch (no bypass path)', async () => {
+    const override = async () => new Response('{}', { status: 200 });
+    const adapter = makeAdapter({ maxEmptyRetries: 0, l2FallbackToL1: true, fetch: override });
+    hoisted.mockReturn = [{ role: 'assistant', content: '' }]; // L2 empty → fallback
+    mockComplete.mockResolvedValueOnce({ content: JSON.stringify(VALID_DREAMER_OUTPUT) });
+
+    const handle = await adapter.startRun(makeStartRun());
+    const output = await adapter.fetchOutput(handle.runId);
+    expect(output?.payload).toMatchObject({ valid: true });
+    const options = mockComplete.mock.calls[0]?.[2] as { fetch?: unknown } | undefined;
+    expect(options?.fetch).toBe(override);
   });
 });
