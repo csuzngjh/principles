@@ -195,7 +195,8 @@ describe('§4.1 · one observation contributes once', () => {
     const missed = detect(storeOf(1, [['unrelated cue', 'high']]), INPUT, 'det-miss-ref');
     expect(deliver(missed, { kind: 'owner_semantic', evidenceRef: 'inbox:pending' }, 'unknown')).toMatchObject({ ok: true, outcome: 'unknown' });
     expect(deliver(missed, classifier('verdict:miss'), 'positive')).toMatchObject({ ok: true, outcome: 'miss' });
-    expect(statsOf().ok && statsOf().stats.missRefs).toEqual(['verdict:miss']);
+    const missStats = statsOf();
+    expect(missStats.ok && missStats.stats.missRefs).toEqual(['verdict:miss']);
   });
 
   it('an attribution above the kept capacity is refused, never silently truncated', () => {
@@ -206,7 +207,8 @@ describe('§4.1 · one observation contributes once', () => {
     expect(deliver(overflow, classifier('verdict:overflow'), 'positive')).toEqual({
       ok: false, reason: 'cue_feedback_attribution_overflow', nextAction: expect.any(String),
     });
-    expect(statsOf().ok && statsOf().stats.counts.tp).toBe(0);
+    const overflowStats = statsOf();
+    expect(overflowStats.ok && overflowStats.stats.counts.tp).toBe(0);
   });
 
   it('revoking one record keeps the support that other valid sources still give', () => {
@@ -215,7 +217,8 @@ describe('§4.1 · one observation contributes once', () => {
     expect(deliver(det, { kind: 'owner_semantic', evidenceRef: 'inbox:1' }, 'positive')).toMatchObject({ ok: true, outcome: 'tp' });
     // Revoking the classifier record must not delete the Owner's valid answer.
     expect(removeCueFeedbackByEvidence({ workspaceDir, evidenceRefs: ['realtime:1'] })).toEqual({ ok: true, removed: 0 });
-    expect(statsOf().ok && statsOf().stats.counts).toMatchObject({ tp: 1, fp: 0 });
+    const revokeStats = statsOf();
+    expect(revokeStats.ok && revokeStats.stats.counts).toMatchObject({ tp: 1, fp: 0 });
 
     const conflicting = detect(storeOf(3, [[SHARED_PHRASE, 'high']]), INPUT, 'det-revoke-conflict');
     expect(deliver(conflicting, classifier('realtime:a'), 'positive')).toMatchObject({ ok: true, outcome: 'tp' });
