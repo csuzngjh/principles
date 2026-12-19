@@ -5,8 +5,9 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { withLock } from '../utils/file-lock.js';
-import { atomicWriteFileSync } from '../utils/io.js';
+import { atomicWriteFileSync, normalizeWorkspaceKey } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
+import { CORRECTION_WRITE_TOOL_NAMES, isCorrectionWriteTool } from './correction-anchor.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
@@ -852,6 +853,57 @@ export class TrajectoryDatabase {
   }
 
   /**
+   * Lightweight bounded projection for hot-path consumers (e.g. correction-anchor
+   * resolution in before_prompt_build) that only need `{ toolName, createdAt }`.
+   * Avoids reading/parsing `params_json` and caps row scans with `LIMIT`.
+   */
+  listRecentToolCallSummariesForSession(
+    sessionId: string,
+    limit = 200,
+    correctionThrough?: string,
+  ): { toolName: string; createdAt: string }[] {
+    const boundedLimit = Number.isInteger(limit) && limit > 0 ? limit : 200;
+    const rows = this.db.prepare(`
+      SELECT tool_name, created_at, outcome
+      FROM (
+        SELECT id, tool_name, created_at, outcome
+        FROM tool_calls
+        WHERE session_id = ?
+        ORDER BY id DESC
+        LIMIT ?
+      )
+      ORDER BY id ASC
+    `).all(sessionId, boundedLimit) as Record<string, unknown>[];
+
+    const summaries = rows
+      .filter((row) => correctionThrough === undefined || row.outcome === 'success'
+        || !isCorrectionWriteTool(String(row.tool_name)))
+      .map((row) => ({
+        toolName: String(row.tool_name),
+        createdAt: String(row.created_at),
+      }));
+    if (correctionThrough === undefined) return summaries;
+
+    // Later read-only activity must not erase the last write a correction
+    // can refer to. Keep the bounded window plus at most one relevant row.
+    const anchor: unknown = this.db.prepare(
+      'SELECT tool_name, created_at FROM tool_calls WHERE session_id = ? AND created_at <= ?'
+      + ' AND outcome = ? AND lower(tool_name) IN (SELECT value FROM json_each(?))'
+      + ' ORDER BY created_at DESC, id DESC LIMIT 1',
+    ).get(sessionId, correctionThrough, 'success', JSON.stringify(CORRECTION_WRITE_TOOL_NAMES));
+    if (typeof anchor === 'object' && anchor !== null && !Array.isArray(anchor)
+      && Object.hasOwn(anchor, 'tool_name') && Object.hasOwn(anchor, 'created_at')) {
+      const toolName: unknown = Reflect.get(anchor, 'tool_name');
+      const createdAt: unknown = Reflect.get(anchor, 'created_at');
+      if (typeof toolName === 'string' && typeof createdAt === 'string'
+        && !summaries.some((entry) => entry.toolName === toolName && entry.createdAt === createdAt)) {
+        summaries.unshift({ toolName, createdAt });
+      }
+    }
+    return summaries;
+  }
+
+  /**
    * PRI-482 Phase 3: Query tool_calls for RuleContext v2 history assembly.
    *
    * Reads limit+1 rows (DESC by id) to compute truncated, then reverses to FIFO.
@@ -1556,19 +1608,20 @@ export class TrajectoryRegistry {
 
   static get(workspaceDir: string, opts: Omit<TrajectoryDatabaseOptions, 'workspaceDir'> = {}): TrajectoryDatabase {
     const normalized = path.resolve(workspaceDir);
-    const existing = this.instances.get(normalized);
+    const key = normalizeWorkspaceKey(normalized);
+    const existing = this.instances.get(key);
     if (existing) return existing;
     const created = new TrajectoryDatabase({ workspaceDir: normalized, ...opts });
-    this.instances.set(normalized, created);
+    this.instances.set(key, created);
     return created;
   }
 
   static dispose(workspaceDir: string): void {
-    const normalized = path.resolve(workspaceDir);
-    const instance = this.instances.get(normalized);
+    const key = normalizeWorkspaceKey(workspaceDir);
+    const instance = this.instances.get(key);
     if (instance) {
       instance.dispose();
-      this.instances.delete(normalized);
+      this.instances.delete(key);
     }
   }
 
@@ -1583,7 +1636,8 @@ export class TrajectoryRegistry {
   static use<T>(workspaceDir: string, fn: (_db: TrajectoryDatabase) => T, opts: Omit<TrajectoryDatabaseOptions, 'workspaceDir'> = {}): T {
    
     const normalized = path.resolve(workspaceDir);
-    const existing = this.instances.get(normalized);
+    const key = normalizeWorkspaceKey(normalized);
+    const existing = this.instances.get(key);
     if (existing) {
       return fn(existing);
     }

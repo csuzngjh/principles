@@ -396,7 +396,7 @@ describe('PRI-569 gate-block trajectory persistence', () => {
 
     const warns = logger.lines.filter((l) => l.startsWith('[warn]')).join('\n');
     expect(warns).toContain('block_track_failed');
-    expect(vi.mocked(trackBlock)).toHaveBeenCalledWith('s-block-track');
+    expect(vi.mocked(trackBlock)).toHaveBeenCalledWith('s-block-track', dir);
     // trajectory row + event log still land despite tracker failure
     const rows = readGateBlocks(dir);
     expect(rows).toHaveLength(1);

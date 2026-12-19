@@ -429,7 +429,7 @@ function handleManualPain(
   const rawObs = buildManualPainObservation({ sessionId });
   const sourceKind = resolveSourceKind(rawObs); // → 'owner_reported'
   const triage = evaluateEvidenceTriage(sourceKind, 100); // → 'admit'
-  const cooldownActive = isSharedCooldownActive(sourceKind, sessionId, 'manual_pain');
+  const cooldownActive = isSharedCooldownActive(sourceKind, sessionId, 'manual_pain', workspaceDir);
   const triggerDecision = evaluateTriggerController({
     triageResult: triage,
     isOwnerManual: true,
@@ -454,7 +454,7 @@ function handleManualPain(
   }
 
   if (triggerDecision.shouldCreateDiagnosticTask) {
-    markSharedEpisodeAsDiagnosed(sourceKind, sessionId, 'manual_pain');
+    markSharedEpisodeAsDiagnosed(sourceKind, sessionId, 'manual_pain', workspaceDir);
     emitPainDetectedEvent(wctx, {
       ts: new Date().toISOString(),
       type: 'pain_detected',

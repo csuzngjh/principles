@@ -184,7 +184,10 @@ export function patrolRecoveryEligibility(
 ): PatrolRecoveryEligibility {
   if (prior === undefined) return { eligible: true, cooldownRetry: false };
   const lastMs = typeof prior.lastAttemptAt === 'string' ? Date.parse(prior.lastAttemptAt) : Number.NaN;
-  const sinceLast = Number.isFinite(lastMs) ? nowMs - lastMs : Number.POSITIVE_INFINITY;
+  const rawDelta = Number.isFinite(lastMs) ? nowMs - lastMs : Number.POSITIVE_INFINITY;
+  // Clock-rollback resilience: if system clock moves behind lastAttemptAt,
+  // treat the wait window as elapsed so recovery is never deadlocked.
+  const sinceLast = rawDelta < 0 ? Number.POSITIVE_INFINITY : rawDelta;
   if (prior.terminalReason != null) {
     if (prior.terminalReason !== 'recovery_budget_exhausted') {
       return { eligible: false, reason: 'terminal_permanent' };

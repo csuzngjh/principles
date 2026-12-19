@@ -113,7 +113,7 @@ export function handleLlmOutput(
     // (same source as presence receipts), taskId is the host run id so the
     // row joins assistant_turns.run_id. Observability only — never throws.
     try {
-        const injectedIds = getInjectedPrincipleIds(sessionId);
+        const injectedIds = getInjectedPrincipleIds(sessionId, workspaceDir);
         wctx.trajectory?.recordTaskOutcome?.({
             sessionId,
             taskId: event.runId ?? null,
