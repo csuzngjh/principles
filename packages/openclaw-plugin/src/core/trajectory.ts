@@ -414,10 +414,12 @@ export class TrajectoryDatabase {
   }
 
   recordAssistantTurn(input: TrajectoryAssistantTurnInput): number {
-    const rawStorage = this.storeRawText('assistant', input.rawText);
     const createdAt = input.createdAt ?? nowIso();
 
     return this.withWrite(() => {
+      // Publish blob and commit row under the same lock as pruneUnreferencedBlobs
+      // so a concurrent scan can never see a newly written blob as unreferenced.
+      const rawStorage = this.storeRawText('assistant', input.rawText);
       this.upsertSessionUnlocked(input.sessionId, input.createdAt ?? createdAt);
       return this.db.transaction(() => {
         const result = this.db.prepare(`
@@ -460,9 +462,11 @@ export class TrajectoryDatabase {
   }
 
   recordUserTurn(input: TrajectoryUserTurnInput): number {
-    const rawStorage = this.storeRawText('user', input.rawText);
     const createdAt = input.createdAt ?? nowIso();
     return this.withWrite(() => {
+      // Publish blob and commit row under the same lock as pruneUnreferencedBlobs
+      // so a concurrent scan can never see a newly written blob as unreferenced.
+      const rawStorage = this.storeRawText('user', input.rawText);
       this.upsertSessionUnlocked(input.sessionId, input.createdAt ?? createdAt);
       return this.db.transaction(() => {
         const result = this.db.prepare(`
@@ -1555,45 +1559,46 @@ export class TrajectoryDatabase {
   }
 
   private pruneUnreferencedBlobs(): { removedFiles: number; reclaimedBytes: number } {
-    if (!fs.existsSync(this.blobDir)) {
-      return { removedFiles: 0, reclaimedBytes: 0 };
-    }
-
-    const referenced = new Set<string>();
-    const rows = this.db.prepare(`
-      SELECT blob_ref FROM assistant_turns WHERE blob_ref IS NOT NULL
-      UNION
-      SELECT blob_ref FROM user_turns WHERE blob_ref IS NOT NULL
-    `).all() as { blob_ref?: string | null }[];
-    for (const row of rows) {
-      if (row.blob_ref) referenced.add(String(row.blob_ref));
-    }
-
-    const now = Date.now();
-    let removedFiles = 0;
-    let reclaimedBytes = 0;
-
-    for (const entry of fs.readdirSync(this.blobDir)) {
-      if (referenced.has(entry)) continue;
-      const fullPath = path.join(this.blobDir, entry);
-       
-       
-      let stat: fs.Stats;
-      try {
-        stat = fs.statSync(fullPath);
-      } catch {
-        continue;
+    return this.withWrite(() => {
+      if (!fs.existsSync(this.blobDir)) {
+        return { removedFiles: 0, reclaimedBytes: 0 };
       }
-      if (!stat.isFile()) continue;
-      const ageMs = now - stat.mtimeMs;
-      // Negative ageMs indicates a wall-clock rollback / future mtime; do not preserve orphans indefinitely.
-      if (this.orphanBlobGraceMs > 0 && ageMs >= 0 && ageMs < this.orphanBlobGraceMs) continue;
-      reclaimedBytes += stat.size;
-      removedFiles += 1;
-      fs.rmSync(fullPath, { force: true });
-    }
 
-    return { removedFiles, reclaimedBytes };
+      const referenced = new Set<string>();
+      const rows = this.db.prepare(`
+        SELECT blob_ref FROM assistant_turns WHERE blob_ref IS NOT NULL
+        UNION
+        SELECT blob_ref FROM user_turns WHERE blob_ref IS NOT NULL
+      `).all() as { blob_ref?: string | null }[];
+      for (const row of rows) {
+        if (row.blob_ref) referenced.add(String(row.blob_ref));
+      }
+
+      const now = Date.now();
+      let removedFiles = 0;
+      let reclaimedBytes = 0;
+
+      for (const entry of fs.readdirSync(this.blobDir)) {
+        if (referenced.has(entry)) continue;
+        const fullPath = path.join(this.blobDir, entry);
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(fullPath);
+        } catch {
+          continue;
+        }
+        if (!stat.isFile()) continue;
+        const ageMs = now - stat.mtimeMs;
+        // Negative ageMs indicates a wall-clock rollback / future mtime; do not preserve orphans indefinitely.
+        // Holding withWrite guarantees recordUserTurn/recordAssistantTurn cannot publish an uncommitted blob mid-scan.
+        if (this.orphanBlobGraceMs > 0 && ageMs >= 0 && ageMs < this.orphanBlobGraceMs) continue;
+        reclaimedBytes += stat.size;
+        removedFiles += 1;
+        fs.rmSync(fullPath, { force: true });
+      }
+
+      return { removedFiles, reclaimedBytes };
+    });
   }
 
   private withWrite<T>(fn: () => T): T {

@@ -327,7 +327,8 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
         const wctx = WorkspaceContext.fromHookContext({ workspaceDir, ...ctx.config });
         const resolvePluginEntry = () =>
             (ctx.api as { pluginEntry?: unknown } | undefined)?.pluginEntry
-            ?? getPluginEntry(ctx.api?.config ?? ctx.config, 'principles-disciple');
+            ?? getPluginEntry(ctx.api?.config, 'principles-disciple')
+            ?? getPluginEntry(ctx.config, 'principles-disciple');
         if (logger) logger.info(`[PD:CorrectionObserver] Starting with workspaceDir=${wctx.workspaceDir}, stateDir=${wctx.stateDir}`);
 
         const interval = CORRECTION_OBSERVER_INTERVAL_MS;

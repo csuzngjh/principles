@@ -336,4 +336,80 @@ describe('W2-1 TrajectoryDatabase property invariants', () => {
     dbB.dispose();
     expect(fs.existsSync(orphanPath)).toBe(true);
   });
+
+  it('Bug 5 race guard: storeRawText (user/assistant) and pruneUnreferencedBlobs share withWrite lock', () => {
+    const workspaceDir = makeTempWorkspace('pd-traj-blob-mutex-');
+    const traj = new TrajectoryDatabase({ workspaceDir, blobInlineThresholdBytes: 10 });
+    try {
+      const internal = traj as unknown as {
+        withWrite: <T>(fn: () => T) => T;
+        storeRawText: (kind: 'assistant' | 'user', text: string) => unknown;
+        pruneUnreferencedBlobs: () => { removedFiles: number; reclaimedBytes: number };
+      };
+      const originalWithWrite = internal.withWrite.bind(internal);
+      const originalStoreRawText = internal.storeRawText.bind(internal);
+
+      let lockDepth = 0;
+      let storeLockDepths: number[] = [];
+      let pruneCalls = 0;
+
+      internal.withWrite = <T>(fn: () => T): T => {
+        lockDepth += 1;
+        try {
+          return originalWithWrite(fn);
+        } finally {
+          lockDepth -= 1;
+        }
+      };
+      internal.storeRawText = (kind, text) => {
+        storeLockDepths.push(lockDepth);
+        return originalStoreRawText(kind, text);
+      };
+
+      const userText = 'u'.repeat(64);
+      const assistantText = 'a'.repeat(64);
+      const userRowid = traj.recordUserTurn({
+        sessionId: 'sess-mutex',
+        turnIndex: 1,
+        rawText: userText,
+        correctionDetected: false,
+        correctionCue: null,
+        referencesAssistantTurnId: null,
+      });
+      traj.recordAssistantTurn({
+        sessionId: 'sess-mutex',
+        runId: 'run-mutex',
+        provider: 'test',
+        model: 'test',
+        rawText: assistantText,
+        sanitizedText: assistantText,
+        usageJson: {},
+        empathySignalJson: {},
+      });
+
+      // Both turn writers must publish blobs strictly inside withWrite.
+      expect(storeLockDepths).toEqual([1, 1]);
+
+      // Referenced blobs must survive pruning even with a future mtime (ageMs < 0).
+      const blobDir = resolvePdPath(workspaceDir, 'TRAJECTORY_BLOBS_DIR');
+      const futureSec = (Date.now() + 60_000) / 1000;
+      for (const entry of fs.readdirSync(blobDir)) {
+        const full = path.join(blobDir, entry);
+        fs.utimesSync(full, futureSec, futureSec);
+      }
+
+      const prevWithWrite = internal.withWrite;
+      internal.withWrite = <T>(fn: () => T): T => {
+        pruneCalls += 1;
+        return prevWithWrite(fn);
+      };
+      const result = internal.pruneUnreferencedBlobs();
+      expect(pruneCalls).toBe(1);
+      expect(result.removedFiles).toBe(0);
+      expect(traj.getCorrectionTurnByRowid(userRowid)?.text).toBe(userText);
+      expect(traj.listAssistantTurns('sess-mutex')[0]?.rawText).toBe(assistantText);
+    } finally {
+      traj.dispose();
+    }
+  });
 });
