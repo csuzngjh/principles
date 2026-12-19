@@ -1266,7 +1266,7 @@ export class TrajectoryDatabase {
       LIMIT ?
     `).all(limit);
     return rows.map((row) => {
-      if (!isStringRecord(row)) {
+      if (!isRecord(row)) {
         throw new Error('Invalid signal_confirmations row shape: expected object');
       }
       return rowToSignalConfirmation(row);
@@ -1285,7 +1285,7 @@ export class TrajectoryDatabase {
       'SELECT attempts FROM signal_confirmations WHERE id = ?',
     ).get(id);
     if (row === undefined) return 0;
-    if (!isStringRecord(row) || typeof row.attempts !== 'number' || !Number.isFinite(row.attempts)) {
+    if (!isRecord(row) || typeof row.attempts !== 'number' || !Number.isFinite(row.attempts)) {
       throw new Error(`Invalid signal_confirmations attempts row for id=${id}`);
     }
     return row.attempts;
@@ -1317,7 +1317,7 @@ export class TrajectoryDatabase {
       SELECT COUNT(*) AS n FROM signal_confirmations
       WHERE ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
     `).get();
-    if (!isStringRecord(row) || typeof row.n !== 'number' || !Number.isFinite(row.n)) {
+    if (!isRecord(row) || typeof row.n !== 'number' || !Number.isFinite(row.n)) {
       throw new Error('Invalid signal_confirmations count row shape');
     }
     return row.n;
