@@ -293,62 +293,6 @@ export interface UpdateRecoveryData {
   nextAction?: string;
 }
 
-export function validateUpdateRecovery(v: unknown): UpdateRecoveryData | null {
-  if (!isObject(v)) return null;
-  if (!Object.hasOwn(v, 'needsRecovery') || typeof v.needsRecovery !== 'boolean') return null;
-  const unfinished: UpdateRecoveryItem[] = [];
-  if (Object.hasOwn(v, 'unfinished') && Array.isArray(v.unfinished)) {
-    for (const item of v.unfinished) {
-      if (!isObject(item) || !Object.hasOwn(item, 'transactionId') || !isString(item.transactionId)) continue;
-      unfinished.push({
-        transactionId: item.transactionId,
-        lastState: Object.hasOwn(item, 'lastState') && isString(item.lastState) ? item.lastState : null,
-        lastAt: Object.hasOwn(item, 'lastAt') && isString(item.lastAt) ? item.lastAt : null,
-        productVersion: Object.hasOwn(item, 'productVersion') && isString(item.productVersion) ? item.productVersion : null,
-        tornTailDetected: Object.hasOwn(item, 'tornTailDetected') && typeof item.tornTailDetected === 'boolean' ? item.tornTailDetected : false,
-      });
-    }
-  }
-  const broken: { transactionId: string; reason: string }[] = [];
-  if (Object.hasOwn(v, 'broken') && Array.isArray(v.broken)) {
-    for (const item of v.broken) {
-      if (!isObject(item) || !Object.hasOwn(item, 'transactionId') || !isString(item.transactionId)) continue;
-      if (!Object.hasOwn(item, 'reason') || !isString(item.reason)) continue;
-      broken.push({ transactionId: item.transactionId, reason: item.reason });
-    }
-  }
-  const superseded: UpdateRecoverySuperseded[] = [];
-  if (Object.hasOwn(v, 'superseded') && Array.isArray(v.superseded)) {
-    for (const item of v.superseded) {
-      if (!isObject(item) || !Object.hasOwn(item, 'transactionId') || !isString(item.transactionId)) continue;
-      if (!Object.hasOwn(item, 'reason') || !isString(item.reason)) continue;
-      superseded.push({ transactionId: item.transactionId, reason: item.reason });
-    }
-  }
-  const recoveryRequired: { transactionId: string; reason: string }[] = [];
-  if (Object.hasOwn(v, 'recoveryRequired') && Array.isArray(v.recoveryRequired)) {
-    for (const item of v.recoveryRequired) {
-      if (!isObject(item) || !Object.hasOwn(item, 'transactionId') || !isString(item.transactionId)) continue;
-      if (!Object.hasOwn(item, 'reason') || !isString(item.reason)) continue;
-      recoveryRequired.push({ transactionId: item.transactionId, reason: item.reason });
-    }
-  }
-  const result: UpdateRecoveryData = { needsRecovery: v.needsRecovery, unfinished, broken, superseded, recoveryRequired };
-  if (Object.hasOwn(v, 'activeTransactions') && Array.isArray(v.activeTransactions)) {
-    const activeTransactions: UpdateTransactionData[] = [];
-    for (const item of v.activeTransactions) {
-      const validated = validateUpdateTransaction(item);
-      if (validated !== null && validated.exists) activeTransactions.push(validated);
-    }
-    result.activeTransactions = activeTransactions;
-  }
-  if (Object.hasOwn(v, 'activeRecordUnreadable') && typeof v.activeRecordUnreadable === 'boolean') {
-    result.activeRecordUnreadable = v.activeRecordUnreadable;
-  }
-  if (Object.hasOwn(v, 'nextAction') && isString(v.nextAction)) result.nextAction = v.nextAction;
-  return result;
-}
-
 // ── Update transaction validators (PRI-848/853, SPEC §12.1) ─────────────────
 
 /** How far along its current stage an update is. Observational: absent whenever it is unknown. */
@@ -431,5 +375,61 @@ export function validateUpdateTransaction(v: unknown): UpdateTransactionData | n
     handover: isUpdateHandoverOwner(v.handover) ? v.handover : undefined,
     progress: Object.hasOwn(v, 'progress') && v.progress !== null ? validateUpdateTransactionProgress(v.progress) : null,
   };
+  return result;
+}
+
+export function validateUpdateRecovery(v: unknown): UpdateRecoveryData | null {
+  if (!isObject(v)) return null;
+  if (!Object.hasOwn(v, 'needsRecovery') || typeof v.needsRecovery !== 'boolean') return null;
+  const unfinished: UpdateRecoveryItem[] = [];
+  if (Object.hasOwn(v, 'unfinished') && Array.isArray(v.unfinished)) {
+    for (const item of v.unfinished) {
+      if (!isObject(item) || !Object.hasOwn(item, 'transactionId') || !isString(item.transactionId)) continue;
+      unfinished.push({
+        transactionId: item.transactionId,
+        lastState: Object.hasOwn(item, 'lastState') && isString(item.lastState) ? item.lastState : null,
+        lastAt: Object.hasOwn(item, 'lastAt') && isString(item.lastAt) ? item.lastAt : null,
+        productVersion: Object.hasOwn(item, 'productVersion') && isString(item.productVersion) ? item.productVersion : null,
+        tornTailDetected: Object.hasOwn(item, 'tornTailDetected') && typeof item.tornTailDetected === 'boolean' ? item.tornTailDetected : false,
+      });
+    }
+  }
+  const broken: { transactionId: string; reason: string }[] = [];
+  if (Object.hasOwn(v, 'broken') && Array.isArray(v.broken)) {
+    for (const item of v.broken) {
+      if (!isObject(item) || !Object.hasOwn(item, 'transactionId') || !isString(item.transactionId)) continue;
+      if (!Object.hasOwn(item, 'reason') || !isString(item.reason)) continue;
+      broken.push({ transactionId: item.transactionId, reason: item.reason });
+    }
+  }
+  const superseded: UpdateRecoverySuperseded[] = [];
+  if (Object.hasOwn(v, 'superseded') && Array.isArray(v.superseded)) {
+    for (const item of v.superseded) {
+      if (!isObject(item) || !Object.hasOwn(item, 'transactionId') || !isString(item.transactionId)) continue;
+      if (!Object.hasOwn(item, 'reason') || !isString(item.reason)) continue;
+      superseded.push({ transactionId: item.transactionId, reason: item.reason });
+    }
+  }
+  const recoveryRequired: { transactionId: string; reason: string }[] = [];
+  if (Object.hasOwn(v, 'recoveryRequired') && Array.isArray(v.recoveryRequired)) {
+    for (const item of v.recoveryRequired) {
+      if (!isObject(item) || !Object.hasOwn(item, 'transactionId') || !isString(item.transactionId)) continue;
+      if (!Object.hasOwn(item, 'reason') || !isString(item.reason)) continue;
+      recoveryRequired.push({ transactionId: item.transactionId, reason: item.reason });
+    }
+  }
+  const result: UpdateRecoveryData = { needsRecovery: v.needsRecovery, unfinished, broken, superseded, recoveryRequired };
+  if (Object.hasOwn(v, 'activeTransactions') && Array.isArray(v.activeTransactions)) {
+    const activeTransactions: UpdateTransactionData[] = [];
+    for (const item of v.activeTransactions) {
+      const validated = validateUpdateTransaction(item);
+      if (validated !== null && validated.exists) activeTransactions.push(validated);
+    }
+    result.activeTransactions = activeTransactions;
+  }
+  if (Object.hasOwn(v, 'activeRecordUnreadable') && typeof v.activeRecordUnreadable === 'boolean') {
+    result.activeRecordUnreadable = v.activeRecordUnreadable;
+  }
+  if (Object.hasOwn(v, 'nextAction') && isString(v.nextAction)) result.nextAction = v.nextAction;
   return result;
 }

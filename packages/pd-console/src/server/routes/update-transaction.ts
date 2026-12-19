@@ -178,11 +178,11 @@ async function recoveryStatus(res: ServerResponse): Promise<void> {
   })();
   if (entries === null) return;
 
-  const activeTransactions: Array<JournalFact & {
+  const activeTransactions: (JournalFact & {
     readonly serverPid: number;
     readonly handover: ReleaseHandoverOwner;
     readonly progress: TransactionProgress;
-  }> = [];
+  })[] = [];
   const unfinished: JournalFact[] = [];
   const superseded: { transactionId: string; reason: string }[] = [];
   const broken: { transactionId: string; reason: string }[] = [];
