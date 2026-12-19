@@ -66,7 +66,10 @@ beforeEach(() => {
       targetRefs: [{ kind: 'approval', relation: 'exact_id', id }, { kind: 'pi_artifact', relation: 'exact_id', id: 'artifact-' + id }] }] });
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe('Today reads one moment without taking over the queue', () => {
   it('starts on the oldest current card, not the latest reflection, with no session or assistant read', async () => {
@@ -175,6 +178,7 @@ describe('Today reads one moment without taking over the queue', () => {
     api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [], note: 'state.db not found' }));
     await renderToday();
     await screen.findByTestId('today-partial');
+    expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull();
     expect(screen.queryByTestId('today-empty')).toBeNull();
     expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
   });
@@ -189,12 +193,87 @@ describe('Today reads one moment without taking over the queue', () => {
 });
 
 describe('No false empty state', () => {
+  it.each(['rule-not-ready', 'unknown-reason', 'legacy-no-issues'] as const)(
+    'uses the real HTTP 200 validator for %s', async state => {
+      const { fetchOwnerDecisions } = await vi.importActual<typeof import('../../src/ui/api.js')>('../../src/ui/api.js');
+      const data = {
+        generatedAt: new Date().toISOString(), items: [], total: 0,
+        ...(state !== 'legacy-no-issues' ? { readIssues: [{
+          scope: 'rulecode_shadow', sampleActivationIds: [], count: 1,
+          reason: state === 'rule-not-ready' ? 'readiness_not_actionable' : 'unknown_reason',
+          detail: 'readiness=unavailable',
+        }] } : {}),
+      };
+      const fetchResponse = vi.fn(async () => Response.json({ success: true, data }));
+      vi.stubGlobal('fetch', fetchResponse);
+      api.fetchOwnerDecisions.mockImplementation(fetchOwnerDecisions);
+      api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [] }));
+      await renderToday();
+      expect(fetchResponse).toHaveBeenCalledWith('/api/governance/owner-decisions', expect.anything());
+      expect(Boolean(screen.queryByText('pages.today.rulesNotReviewable'))).toBe(state === 'rule-not-ready');
+      expect(Boolean(screen.queryByRole('button', { name: 'common.retry' }))).toBe(state === 'unknown-reason');
+      expect(Boolean(screen.queryByTestId('today-empty'))).toBe(state === 'legacy-no-issues');
+    },
+  );
   it('does not treat a skipped shadow read as an empty day', async () => {
     api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [] }));
     api.fetchOwnerDecisions.mockResolvedValue(ok({ items: [], readIssues: [{ reason: 'shadow_scan_unavailable' }] }));
     await renderToday();
     await screen.findByTestId('today-partial');
     expect(screen.queryByTestId('today-empty')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull();
+  });
+  it.each(['unavailable', 'blocked'])('separates rule readiness %s from a failed read and keeps the recap', async readiness => {
+    const now = new Date();
+    writeReviewSession({ date: localDateKey(now), queueIds: ['a:done'], currentIndex: 1, skippedIds: [],
+      decisions: [{ id: 'a:done', action: 'approve', at: now.toISOString() }], lastSeenAt: now.toISOString() });
+    api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [] }));
+    api.fetchOwnerDecisions.mockResolvedValue(ok({ items: [], readIssues: [
+      { reason: 'readiness_not_actionable', count: 2, detail: 'readiness=' + readiness },
+    ] }));
+    await renderToday();
+    expect(screen.getByText('pages.today.rulesNotReviewable')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull();
+    expect(screen.queryByTestId('today-empty')).toBeNull();
+    expect(screen.getByTestId('today-session-recap')).toBeTruthy();
+    expect(api.fetchOwnerDecisions).toHaveBeenCalledTimes(1);
+  });
+  it('keeps mixed rule and server read notices distinct from a genuine retry', async () => {
+    api.fetchOwnerDecisions.mockResolvedValue(ok({ items: [], readIssues: [
+      { reason: 'readiness_not_actionable', count: 2, detail: 'readiness=unavailable' },
+      { reason: 'owner_review_read_failed', count: 1 },
+    ] }));
+    api.fetchApprovalsGrouped.mockResolvedValueOnce({ success: false, error: 'HTTP 503' });
+    await renderToday();
+    const retry = screen.getByRole('button', { name: 'common.retry' });
+    expect(screen.getByText('pages.today.rulesNotReviewable')).toBeTruthy();
+    expect(screen.getByText('pages.today.partial')).toBeTruthy();
+    await act(async () => { fireEvent.click(retry); });
+    expect(screen.getByTestId('today-start')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'common.retry' })).toBeNull();
+    expect(screen.getByText('pages.today.rulesNotReviewable')).toBeTruthy();
+    expect(api.fetchApprovalsGrouped).toHaveBeenCalledTimes(2);
+  });
+  it('leaves a readable card usable when the other request fails to parse', async () => {
+    api.fetchOwnerDecisions.mockResolvedValue({ success: false, error: 'Response validation failed' });
+    await renderToday();
+    expect(screen.getByText('Original words first')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'common.retry' })).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByTestId('today-start')); });
+    expect(selection()).toMatchObject({ search: '?review=approval%3Afirst&from=reflection' });
+  });
+  it('keeps the same-day recap but does not show stale actions after both reads fail', async () => {
+    const now = new Date();
+    writeReviewSession({ date: localDateKey(now), queueIds: ['a:done'], currentIndex: 1, skippedIds: [],
+      decisions: [{ id: 'a:done', action: 'approve', at: now.toISOString() }], lastSeenAt: now.toISOString() });
+    api.fetchOwnerDecisions.mockResolvedValue({ success: false, error: 'HTTP 503' });
+    api.fetchApprovalsGrouped.mockResolvedValue({ success: false, error: 'HTTP 503' });
+    await renderToday();
+    expect(screen.getByTestId('today-error-state')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'common.retry' })).toBeTruthy();
+    expect(screen.getByTestId('today-session-recap')).toBeTruthy();
+    expect(screen.queryByTestId('today-start')).toBeNull();
+    expect(screen.queryByTestId('today-finished')).toBeNull();
   });
   it('keeps an unmatched approval visible even after a prior session', async () => {
     const now = new Date();

@@ -43,6 +43,7 @@ vi.mock('../../src/ui/pages/review/review-data.js', () => ({
   loadReviewData: vi.fn(async () => ({
     items: [newItem],
     unavailable: [],
+    statusNotices: [],
     fatal: null,
     lockedReason: null,
     generatedAt: new Date(),
