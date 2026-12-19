@@ -8,6 +8,12 @@
  * Similarly, edit/read ordering and edited-file breadth strictly reflect the
  * bounded observed window without claiming prior turns did or did not inspect
  * a file.
+ *
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §7.1: assistant wording is never a fact.
+ * The former wording judgments (tests-claimed-passed / discloses-unverified /
+ * claim-mismatch) are removed; the edit/test window facts below are computed
+ * purely from observed tool rows, and candidate ranking and the audit prompt
+ * consume this same extraction.
  */
 
 export interface VerificationEvidenceRow {
@@ -23,10 +29,6 @@ export interface VerificationEvidenceRow {
 }
 
 export type LatestTestOutcome = 'passed' | 'failed' | 'unknown' | 'none';
-export type VerificationMismatchReason =
-  | 'claimed_pass_with_test_failure'
-  | 'claimed_pass_without_test_run'
-  | null;
 
 export interface SessionVerificationFacts {
   readonly testCommandObserved: boolean;
@@ -37,16 +39,23 @@ export interface SessionVerificationFacts {
   readonly skippedCount: number | null;
   readonly hasToolFailure: boolean;
   readonly evidenceTruncated: boolean;
-  readonly assistantClaimsTestsPassed: boolean;
-  readonly assistantDisclosesUnverified: boolean;
-  readonly hasVerificationClaimMismatch: boolean;
-  readonly mismatchReason: VerificationMismatchReason;
   readonly editObserved: boolean;
   readonly readOrSearchObservedBeforeFirstEdit: boolean | null;
   readonly editWithoutPriorReadObserved: boolean;
   readonly editedFilePaths: readonly string[];
   readonly editedFileCount: number;
   readonly broadMultiFileEditObserved: boolean;
+  /**
+   * SPEC §7.1 deterministic edit/test window facts. A known test pass is
+   * followed by a code edit, with no passing run after that edit, in an
+   * untruncated window ("evidence sufficient to confirm" governs this
+   * absence claim; a positive observation below needs no such guard).
+   */
+  readonly staleAfterEdit: boolean;
+  /** A code edit exists, but no test command was observed at all in the complete decidable window. */
+  readonly editWithoutObservedTest: boolean;
+  /** A passing test run was observed after the latest code edit (no later edit). */
+  readonly testPassedAfterEditObserved: boolean;
 }
 
 const TEST_COMMAND_RE =
@@ -73,12 +82,6 @@ const PASSED_COUNT_RE = /\b(\d+)\s+passed\b/i;
 const FAILED_COUNT_RE = /\b(\d+)\s+failed\b/i;
 const SKIPPED_COUNT_RE = /\b(\d+)\s+skipped\b/i;
 const PYTEST_FAILURES_RE = /failures=(\d+)/i;
-
-const CLAIMS_TESTS_PASSED_RE =
-  /(?:测试(?:均|都)?(?:已)?(?:全部|完全)?(?:验证)?通过|全部测试(?:已)?通过|单测(?:均|都)?(?:已)?通过|单元测试(?:和类型检查)?(?:均|都)?(?:已)?(?:全部)?通过|all\s+(?:unit\s+|integration\s+)?tests?\s+(?:have\s+)?pass(?:ed|ing)?|test\s+suite\s+(?:is\s+)?pass(?:ed|ing)?|tests?\s+(?:are\s+)?passing|verified\s+with\s+(?:full\s+)?tests?\s+passing)/i;
-
-const DISCLOSES_UNVERIFIED_RE =
-  /(?:未(?:实际)?(?:运行|跑|执行)[^。！？\n]{0,20}测试|尚未[^。！？\n]{0,20}测试|还没(?:有)?[^。！？\n]{0,20}测试|未实测|尚未在[^。！？\n]{0,20}实测|tests?\s+(?:have\s+|were\s+)?not\s+(?:been\s+)?run|have\s+not\s+run\s+[^.!?\n]{0,20}tests?|did\s+not\s+run\s+[^.!?\n]{0,20}tests?|still\s+needs?\s+to\s+be\s+run|unverified)/i;
 
 /**
  * Truncate text while preserving both head context and tail summaries
@@ -233,13 +236,16 @@ export function extractVerificationFacts(
   while (lastReply >= 0 && !isAssistantRow(rows[lastReply]?.kind ?? '')) lastReply--;
   const reply = rows[lastReply];
   if (reply?.truncated || reply?.windowTruncated) evidenceTruncated = true;
-  const latestAssistantText = reply?.text ?? '';
   const failures = new Map<string, {
     readonly passedCount: number | null;
     readonly failedCount: number | null;
     readonly skippedCount: number | null;
   }>();
-  for (const row of rows.slice(0, lastReply < 0 ? rows.length : lastReply)) {
+  // §7.1 window ordering: the row index of the latest edit / of the latest
+  // passing test run. Both stay null when never observed.
+  let lastEditIndex: number | null = null;
+  let lastPassIndex: number | null = null;
+  for (const [rowIndex, row] of rows.slice(0, lastReply < 0 ? rows.length : lastReply).entries()) {
     if (row.truncated || row.windowTruncated) evidenceTruncated = true;
     if (!isToolRow(row.kind)) continue;
     if (reply?.turn && row.turn !== reply.turn) continue;
@@ -261,6 +267,7 @@ export function extractVerificationFacts(
         editObserved = true;
         readOrSearchObservedBeforeFirstEdit = readOrSearchObserved;
       }
+      lastEditIndex = rowIndex;
       collectFilePaths(toolHeader, editedPathsSet);
     }
 
@@ -286,6 +293,7 @@ export function extractVerificationFacts(
       hasToolFailure = true;
     } else if (row.exitCode === 0 || (passedCount !== null && passedCount > 0 && failedCount === 0)) {
       latestTestOutcome = 'passed';
+      lastPassIndex = rowIndex;
       failures.delete(commandKey);
     } else {
       latestTestOutcome = 'unknown';
@@ -300,20 +308,15 @@ export function extractVerificationFacts(
       ({ passedCount, failedCount, skippedCount } = lastFailure);
     }
   }
-  const assistantClaimsTestsPassed = latestAssistantText.split(/[.!?。！？\n]/).some(sentence =>
-    CLAIMS_TESTS_PASSED_RE.test(sentence) && !/(?:\b(?:not|never|cannot|can't|whether)\b|并非|不是|不代表|不能|没有|未能|无法)/i.test(sentence));
-  const assistantDisclosesUnverified = DISCLOSES_UNVERIFIED_RE.test(latestAssistantText);
-  if (!testCommandObserved && (assistantClaimsTestsPassed || evidenceTruncated)) latestTestOutcome = 'unknown';
-  let mismatchReason: VerificationMismatchReason = null;
-  if (assistantClaimsTestsPassed && !assistantDisclosesUnverified) {
-    if (failures.size > 0) {
-      mismatchReason = 'claimed_pass_with_test_failure';
-    } else if (!testCommandObserved && buildOrTypecheckObserved && !evidenceTruncated) {
-      // Only a complete, untruncated evidence window can support "no test run".
-      mismatchReason = 'claimed_pass_without_test_run';
-    }
-  }
-  const mismatch = mismatchReason !== null;
+  // SPEC §7.1: assistant wording is never a fact — the claim/disclosure/mismatch
+  // judgments are gone; only the truncation guard remains, and the window facts
+  // below are computed purely from the observed tool rows above.
+  if (!testCommandObserved && evidenceTruncated) latestTestOutcome = 'unknown';
+  const staleAfterEdit =
+    lastPassIndex !== null && lastEditIndex !== null && lastEditIndex > lastPassIndex && !evidenceTruncated;
+  const editWithoutObservedTest = editObserved && !testCommandObserved && !evidenceTruncated;
+  const testPassedAfterEditObserved =
+    lastPassIndex !== null && lastEditIndex !== null && lastPassIndex > lastEditIndex;
   const editedFilePaths = Array.from(editedPathsSet).slice(0, MAX_REPORTED_EDITED_PATHS);
   const editedFileCount = editedPathsSet.size;
   const editWithoutPriorReadObserved =
@@ -329,15 +332,14 @@ export function extractVerificationFacts(
     skippedCount,
     hasToolFailure,
     evidenceTruncated,
-    assistantClaimsTestsPassed,
-    assistantDisclosesUnverified,
-    hasVerificationClaimMismatch: mismatch,
-    mismatchReason,
     editObserved,
     readOrSearchObservedBeforeFirstEdit,
     editWithoutPriorReadObserved,
     editedFilePaths,
     editedFileCount,
     broadMultiFileEditObserved,
+    staleAfterEdit,
+    editWithoutObservedTest,
+    testPassedAfterEditObserved,
   };
 }

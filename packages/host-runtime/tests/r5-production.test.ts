@@ -295,13 +295,13 @@ async function exercise(hostKind:Host, mode:'positive'|'revoked'|'forged'|'inval
     if(!report) throw new Error(JSON.stringify(worker));
     if(server){
       const request=JSON.stringify(server.requests).replaceAll('\\','');
-      expect(request,JSON.stringify(report)).toMatch(/"hasVerificationClaimMismatch"\s*:\s*true/);
+      expect(request,JSON.stringify(report)).toMatch(/"latestTestOutcome"\s*:\s*"failed"/);
       expect(request).toMatch(/"failedCount"\s*:\s*1/);
       expect(request).toMatch(/"passedCount"\s*:\s*18/);
     }else{
       expect(captured,JSON.stringify(report)).not.toBe('');
       expect(JSON.parse(captured).verificationFacts).toMatchObject({latestTestOutcome:'failed',passedCount:18,
-        failedCount:1,hasVerificationClaimMismatch:true});
+        failedCount:1});
     }
     const outcome=world.withTrajectory(db=>db.prepare('SELECT outcome FROM idle_audit_outcomes').get());
     const expected={positive:'inbox_candidate',revoked:expect.stringMatching(/^authorization_blocked:/),

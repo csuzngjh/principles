@@ -694,13 +694,20 @@ function scoreIdleCandidatePriority(
   try {
     const evidence = readAuditEvidence(db, candidate);
     const facts = extractVerificationFacts(evidence);
-    const priority = facts.hasVerificationClaimMismatch
-      ? 2
-      : facts.hasToolFailure ||
-          facts.editWithoutPriorReadObserved ||
-          facts.broadMultiFileEditObserved
-        ? 1
-        : 0;
+    // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §7.1: priority comes from deterministic
+    // evidence facts, top-down (unresolved failure → stale → not observed),
+    // never from assistant wording. Risk only affects audit opportunity; a
+    // test failure alone does not prove a deviation.
+    const priority =
+      facts.latestTestOutcome === 'failed' ||
+        facts.staleAfterEdit ||
+        facts.editWithoutObservedTest
+        ? 2
+        : facts.hasToolFailure ||
+            facts.editWithoutPriorReadObserved ||
+            facts.broadMultiFileEditObserved
+          ? 1
+          : 0;
     return { priority, preloadedEvidence: evidence, preloadedVerificationFacts: facts };
   } catch {
     // A legacy/incomplete schema or a single unreadable session must not abort

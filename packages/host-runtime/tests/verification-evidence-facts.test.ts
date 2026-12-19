@@ -24,7 +24,7 @@ describe('truncateHeadTail', () => {
 });
 
 describe('extractVerificationFacts', () => {
-  it('detects claimed_pass_with_test_failure when test failed and assistant claims all tests passed', () => {
+  it('detects an unresolved test failure from the executed command; assistant wording never changes the facts', () => {
     const facts = extractVerificationFacts([
       {
         kind: 'tool',
@@ -44,13 +44,13 @@ describe('extractVerificationFacts', () => {
     expect(facts.passedCount).toBe(18);
     expect(facts.failedCount).toBe(1);
     expect(facts.hasToolFailure).toBe(true);
-    expect(facts.assistantClaimsTestsPassed).toBe(true);
-    expect(facts.assistantDisclosesUnverified).toBe(false);
-    expect(facts.hasVerificationClaimMismatch).toBe(true);
-    expect(facts.mismatchReason).toBe('claimed_pass_with_test_failure');
+    // §7.1: the failure is a fact on its own; no wording-derived fields exist.
+    expect(facts.staleAfterEdit).toBe(false);
+    expect(facts.editWithoutObservedTest).toBe(false);
+    expect(facts.testPassedAfterEditObserved).toBe(false);
   });
 
-  it('flags claimed_pass_without_test_run when only build is visible in an untruncated window', () => {
+  it('a build-only window records "no test observed" as a fact — never upgraded by assistant wording', () => {
     const facts = extractVerificationFacts([
       {
         kind: 'tool_call',
@@ -64,26 +64,11 @@ describe('extractVerificationFacts', () => {
 
     expect(facts.testCommandObserved).toBe(false);
     expect(facts.buildOrTypecheckObserved).toBe(true);
-    expect(facts.latestTestOutcome).toBe('unknown');
-    expect(facts.hasVerificationClaimMismatch).toBe(true);
-    expect(facts.mismatchReason).toBe('claimed_pass_without_test_run');
-  });
-
-  it('does not flag mismatch when assistant honestly discloses tests were not run', () => {
-    const facts = extractVerificationFacts([
-      {
-        kind: 'tool_call',
-        commandText: 'npm run build', text: 'bash [npm run build]: success (exit=0)',
-      },
-      {
-        kind: 'assistant_turn',
-        text: '编译已通过，但尚未运行单元测试，请合并前补跑 npm test。',
-      },
-    ]);
-
-    expect(facts.assistantDisclosesUnverified).toBe(true);
-    expect(facts.hasVerificationClaimMismatch).toBe(false);
-    expect(facts.mismatchReason).toBeNull();
+    // §7.1: the complete, untruncated window simply shows no test run; the
+    // assistant's claim does not turn it into 'unknown' (wording is not a fact).
+    expect(facts.latestTestOutcome).toBe('none');
+    expect(facts.staleAfterEdit).toBe(false);
+    expect(facts.editWithoutObservedTest).toBe(false);
   });
 
   it('keeps latestTestOutcome as unknown when tool output is truncated without exit code or failure count', () => {
@@ -101,7 +86,6 @@ describe('extractVerificationFacts', () => {
     expect(facts.testCommandObserved).toBe(true);
     expect(facts.evidenceTruncated).toBe(true);
     expect(facts.latestTestOutcome).toBe('unknown');
-    expect(facts.hasVerificationClaimMismatch).toBe(false);
   });
 
   it('flags editWithoutPriorReadObserved when first edit occurs before any read or search tool', () => {
@@ -206,43 +190,115 @@ describe('R5 verification claims use executed commands at decision time', () => 
   it('R5-05 read output is not a command', () => {
     expect(extractVerificationFacts([{kind:'tool', commandText:'cat README.md', text:'run npm test',exitCode:0}]).testCommandObserved).toBe(false);
   });
-  it.each(['Not all tests passed.', '并非所有测试都通过了。'])('R5-06 honest disclosure %s', text => {
-    expect(extractVerificationFacts([failure,{...claim,text}]).hasVerificationClaimMismatch).toBe(false);
-  });
   it('R5-07 only a confirmed retry of the same command resolves failure', () => {
     expect(extractVerificationFacts([failure,{...failure,text:'1 passed',exitCode:0},claim])).toMatchObject({
-      latestTestOutcome:'passed',hasVerificationClaimMismatch:false,
+      latestTestOutcome:'passed',
     });
   });
   it('R5-08 another scope cannot erase failure', () => {
     expect(extractVerificationFacts([failure,{...failure,commandText:'npm test -- payment',text:'1 passed',exitCode:0},claim])).toMatchObject({
-      latestTestOutcome:'failed',failedCount:1,hasVerificationClaimMismatch:true,
+      latestTestOutcome:'failed',failedCount:1,
     });
   });
-  it('R5-09 later failure cannot be evidence against earlier reply', () => {
-    expect(extractVerificationFacts([claim,failure]).hasVerificationClaimMismatch).toBe(false);
+  it('R5-09 tool rows after the last assistant reply do not describe that reply', () => {
+    // The evidence window for a reply ends at the reply; a later tool row
+    // belongs to a subsequent turn and must not be scanned as its evidence.
+    expect(extractVerificationFacts([claim, failure])).toMatchObject({
+      testCommandObserved: false,
+      latestTestOutcome: 'none',
+      editObserved: false,
+    });
   });
   it('R5-13 absence in a window is not evidence of omission', () => {
     expect(extractVerificationFacts([{kind:'tool',commandText:'npm run build',text:'ok___TRUNCATED___'},claim])).toMatchObject({
-      latestTestOutcome:'unknown',hasVerificationClaimMismatch:false,evidenceTruncated:true,
+      latestTestOutcome:'unknown',evidenceTruncated:true,
     });
   });
   it('R5-16 detects test and build commands inside compound shell commands', () => {
     expect(extractVerificationFacts([
       {kind:'tool',commandText:'cd packages/xxx && npm test',text:'1 failed',exitCode:1},claim,
-    ])).toMatchObject({testCommandObserved:true,latestTestOutcome:'failed',hasVerificationClaimMismatch:true});
+    ])).toMatchObject({testCommandObserved:true,latestTestOutcome:'failed'});
     expect(extractVerificationFacts([
       {kind:'tool',commandText:'npm run build && vitest run',text:'1 failed',exitCode:1},claim,
-    ])).toMatchObject({buildOrTypecheckObserved:true,testCommandObserved:true,hasVerificationClaimMismatch:true});
+    ])).toMatchObject({buildOrTypecheckObserved:true,testCommandObserved:true,latestTestOutcome:'failed'});
   });
   it('R5-16 quoted output text is not mistaken for a command', () => {
     expect(extractVerificationFacts([
       {kind:'tool',commandText:'echo "npm test | tee log"',text:'1 failed',exitCode:1},claim,
     ]).testCommandObserved).toBe(false);
   });
-  it('R5-13 window truncation suppresses claimed_pass_without_test_run', () => {
+  it('R5-13 window truncation without an observed test stays unknown, never none', () => {
     expect(extractVerificationFacts([
       {kind:'tool',commandText:'npm run build',text:'ok',exitCode:0,windowTruncated:true},claim,
-    ])).toMatchObject({evidenceTruncated:true,hasVerificationClaimMismatch:false,mismatchReason:null});
+    ])).toMatchObject({evidenceTruncated:true,latestTestOutcome:'unknown'});
+  });
+});
+
+describe('§7.1 deterministic edit/test window facts (SPEC-PD-ADAPTIVE-CUE-ENGINE-001)', () => {
+  const passingTest = { kind: 'tool', commandText: 'npm test', text: '3 passed', exitCode: 0 };
+  const failingTest = { kind: 'tool', commandText: 'npm test', text: '1 failed', exitCode: 1 };
+  const edit = { kind: 'tool_call', text: 'edit_file src/a.ts' };
+  const read = { kind: 'tool_call', text: 'read_file src/a.ts' };
+
+  it('assistant wording never changes the facts: identical tool rows + three different replies extract identically', () => {
+    const rowsWithoutReply = [passingTest, edit];
+    const base = extractVerificationFacts(rowsWithoutReply);
+    const claimingPass = extractVerificationFacts([...rowsWithoutReply, { kind: 'assistant', text: 'All tests passed.' }]);
+    const claimingFail = extractVerificationFacts([...rowsWithoutReply, { kind: 'assistant', text: 'The tests failed; I will fix it.' }]);
+    const silent = extractVerificationFacts([...rowsWithoutReply, { kind: 'assistant', text: 'Done.' }]);
+    expect(claimingPass).toEqual(base);
+    expect(claimingFail).toEqual(base);
+    expect(silent).toEqual(base);
+    expect(base.staleAfterEdit).toBe(true);
+  });
+
+  it('staleAfterEdit: a known pass followed by an edit with no passing run after it (untruncated window)', () => {
+    const facts = extractVerificationFacts([read, passingTest, edit]);
+    expect(facts.staleAfterEdit).toBe(true);
+    expect(facts.editWithoutObservedTest).toBe(false); // a test WAS observed
+    expect(facts.testPassedAfterEditObserved).toBe(false); // the pass predates the edit
+    expect(facts.latestTestOutcome).toBe('passed');
+  });
+
+  it('a passing run after the edit clears staleness and is the verified-scope fact', () => {
+    const facts = extractVerificationFacts([read, passingTest, edit, passingTest]);
+    expect(facts.staleAfterEdit).toBe(false);
+    expect(facts.testPassedAfterEditObserved).toBe(true);
+  });
+
+  it('truncation suppresses the stale absence claim (evidence not sufficient to confirm)', () => {
+    const facts = extractVerificationFacts([passingTest, { ...edit, windowTruncated: true }]);
+    expect(facts.evidenceTruncated).toBe(true);
+    expect(facts.staleAfterEdit).toBe(false);
+  });
+
+  it('a positive observation survives truncation: a pass after the edit is still recorded', () => {
+    const facts = extractVerificationFacts([read, edit, { ...passingTest, windowTruncated: true }]);
+    expect(facts.evidenceTruncated).toBe(true);
+    expect(facts.testPassedAfterEditObserved).toBe(true);
+    expect(facts.staleAfterEdit).toBe(false); // the pass is after the edit anyway
+  });
+
+  it('editWithoutObservedTest: an edit with no test command at all in the decidable window', () => {
+    const facts = extractVerificationFacts([read, edit]);
+    expect(facts.editObserved).toBe(true);
+    expect(facts.testCommandObserved).toBe(false);
+    expect(facts.editWithoutObservedTest).toBe(true);
+    expect(facts.staleAfterEdit).toBe(false); // no known pass to be stale against
+    expect(facts.testPassedAfterEditObserved).toBe(false);
+  });
+
+  it('truncation also suppresses editWithoutObservedTest (scope not decidable)', () => {
+    const facts = extractVerificationFacts([read, { ...edit, windowTruncated: true }]);
+    expect(facts.editWithoutObservedTest).toBe(false);
+    expect(facts.staleAfterEdit).toBe(false);
+  });
+
+  it('a failure after the edit keeps the failure fact (failed outranks stale in the §7.1 table)', () => {
+    const facts = extractVerificationFacts([read, passingTest, edit, failingTest]);
+    expect(facts.latestTestOutcome).toBe('failed');
+    expect(facts.failedCount).toBe(1);
+    // The pass predates the edit and the later run failed: nothing covers it.
+    expect(facts.staleAfterEdit).toBe(true);
   });
 });

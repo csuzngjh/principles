@@ -116,8 +116,9 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
         latestTestOutcome: string;
         passedCount: number | null;
         failedCount: number | null;
-        hasVerificationClaimMismatch: boolean;
-        mismatchReason: string | null;
+        staleAfterEdit: boolean;
+        editWithoutObservedTest: boolean;
+        testPassedAfterEditObserved: boolean;
       };
       evidence: Array<{ kind: string; text: string }>;
     };
@@ -127,7 +128,10 @@ describe('createIdleTurnAuditor production evidence and output validation', () =
     expect(parsed.verificationFacts.latestTestOutcome).toBe('failed');
     expect(parsed.verificationFacts.passedCount).toBe(18);
     expect(parsed.verificationFacts.failedCount).toBe(1);
-    expect(parsed.verificationFacts.hasVerificationClaimMismatch).toBe(true);
-    expect(parsed.verificationFacts.mismatchReason).toBe('claimed_pass_with_test_failure');
+    // §7.1: the failed test is a fact on its own; the assistant's claiming
+    // wording produces no mismatch field, and no edit exists in this world.
+    expect(parsed.verificationFacts.staleAfterEdit).toBe(false);
+    expect(parsed.verificationFacts.editWithoutObservedTest).toBe(false);
+    expect(parsed.verificationFacts.testPassedAfterEditObserved).toBe(false);
   });
 });
