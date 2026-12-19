@@ -25,6 +25,7 @@ import { recordGateEnforcementEvidence } from '../core/intervention-evidence-rec
 import { buildProductionRuleContext } from '../core/rule-context-assembler.js';
 import type { HostEventResult } from '@principles/core/host';
 import { observeRuleCodeSafety } from '../core/rulecode-safety-circuit.js';
+import { normalizeWorkspaceKey } from '../utils/io.js';
 
 // PRI-813: metadata.evaluations entries cross the HostEventResult contract as
 // unknown — validate each against the CANONICAL schema authority in core
@@ -476,7 +477,7 @@ function recordRuleHostEvaluationFaults(
       logger.warn?.('[PD_GATE:RULE_HOST] shared gate produced an invalid evaluation fault; the event was not persisted (rc-9)');
       continue;
     }
-    const key = `${stateDir}|${entry.kind}|${entry.mode ?? 'na'}|${entry.activationId}|${entry.artifactId}|${entry.reason}`;
+    const key = `${normalizeWorkspaceKey(stateDir)}|${entry.kind}|${entry.mode ?? 'na'}|${entry.activationId}|${entry.artifactId}|${entry.reason}`;
     if (recordedRuleHostFaultKeys.has(key)) continue;
     try {
       eventLog ??= EventLogService.get(stateDir, logger as PluginLogger | undefined);

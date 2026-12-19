@@ -40,6 +40,7 @@ import { createHash } from 'node:crypto';
 import { emitPainDetectedEvent } from '../hooks/pain.js';
 import { SystemLogger } from './system-logger.js';
 import { createTraceId } from '../utils/trace-id.js';
+import { normalizeWorkspaceKey } from '../utils/io.js';
 import { updateSignalHealth } from './signal-health.js';
 import type { PluginLogger } from '../openclaw-sdk.js';
 import type { WorkspaceContext } from './workspace-context.js';
@@ -1243,7 +1244,7 @@ export function createSignalLlmClassifierFromConfig(
       // PRI-797: needs_setup / config_malformed = 配置不完整，语义确认链停摆——
       // 这是 Owner 必须看见的状态（ERR-101 静默失败家族），升 WARN 并去重。
       const message = `[PD:Signal] 语义纠正检测降级为关键词-only (${resolution.readiness}): ${resolution.reason}. ${resolution.nextAction}`;
-      const warnKey = `${wctx.workspaceDir}:${resolution.readiness}`;
+      const warnKey = `${normalizeWorkspaceKey(wctx.workspaceDir)}:${resolution.readiness}`;
       if (!signalClassifierWarnedWorkspaces.has(warnKey)) {
         signalClassifierWarnedWorkspaces.add(warnKey);
         logger?.warn?.(message);

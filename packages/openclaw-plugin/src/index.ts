@@ -52,6 +52,7 @@ import { ensureWorkspaceTemplates } from './core/init.js';
 import { SystemLogger } from './core/system-logger.js';
 import { PathResolver } from './core/path-resolver.js';
 import { resolveExplicitPdWorkspaceDir, resolveHookWorkspaceDir } from './utils/workspace-resolver.js';
+import { normalizeWorkspaceKey } from './utils/io.js';
 import { validateWorkspaceDir } from './core/workspace-dir-validation.js';
 import { checkSurfaceGuard, guardHook, guardService, safeStringifyPreview } from '@principles/core/runtime';
 import { createOpenClawHostRuntime } from './host-runtime/openclaw-host-runtime.js';
@@ -575,8 +576,9 @@ const plugin = {
           api.logger.warn(`[PD:before_prompt_build] ${wsResult.consistencyWarning}`);
         }
         try {
-          if (!startedWorkspaces.has(workspaceDir)) {
-            startedWorkspaces.add(workspaceDir);
+          const workspaceKey = normalizeWorkspaceKey(workspaceDir);
+          if (!startedWorkspaces.has(workspaceKey)) {
+            startedWorkspaces.add(workspaceKey);
             // migrateStaleWorkspaceGuidance removed in PRI-776: the PLAN.md-era
             // guidance migration ran at every startup for months (all existing
             // workspaces already migrated) and current templates cannot produce

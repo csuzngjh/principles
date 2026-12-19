@@ -37,6 +37,7 @@ import {
 } from './prompt-helpers.js';
 import { SignalCollectorHost, createSignalLlmClassifierFromConfig, isUserInteractionTrigger } from '../core/signal-collector-host.js';
 import { isConversationCaptureAuthorized } from '../core/conversation-capture-auth.js';
+import { normalizeWorkspaceKey } from '../utils/io.js';
 import { createLiveSignalKeywordStore } from '../core/signal-keyword-store.js';
 import { captureOpenclawUserTurnForTargetEvidence } from './openclaw-target-turn-capture.js';
 import { confirmOpenclawRunTurnMessage, rememberOpenclawRunTurnCorrelation } from './openclaw-run-turn-correlation.js';
@@ -220,10 +221,11 @@ function nextUserTurnIndex(wctx: WorkspaceContext, sessionId: string, messages: 
 }
 
 function claimSignalRun(workspaceDir: string, sessionIdentity: string, runId: string, ordinal?: number): boolean {
-  let runKeys = _processedSignalRunKeys.get(workspaceDir);
+  const workspaceKey = normalizeWorkspaceKey(workspaceDir);
+  let runKeys = _processedSignalRunKeys.get(workspaceKey);
   if (!runKeys) {
     runKeys = new Map<string, number | undefined>();
-    _processedSignalRunKeys.set(workspaceDir, runKeys);
+    _processedSignalRunKeys.set(workspaceKey, runKeys);
   }
   const runKey = `${sessionIdentity}\u0000${runId}`;
   if (runKeys.has(runKey)) return false;
@@ -237,7 +239,7 @@ function claimSignalRun(workspaceDir: string, sessionIdentity: string, runId: st
 }
 
 function hasClaimedSignalRun(workspaceDir: string, sessionIdentity: string, runId: string): boolean {
-  return _processedSignalRunKeys.get(workspaceDir)?.has(`${sessionIdentity}\u0000${runId}`) ?? false;
+  return _processedSignalRunKeys.get(normalizeWorkspaceKey(workspaceDir))?.has(`${sessionIdentity}\u0000${runId}`) ?? false;
 }
 
 /**
@@ -246,7 +248,7 @@ function hasClaimedSignalRun(workspaceDir: string, sessionIdentity: string, runI
  * recorded by a code path that did not read the ordinal).
  */
 function claimedSignalRunOrdinal(workspaceDir: string, sessionIdentity: string, runId: string): number | undefined {
-  return _processedSignalRunKeys.get(workspaceDir)?.get(`${sessionIdentity}\u0000${runId}`);
+  return _processedSignalRunKeys.get(normalizeWorkspaceKey(workspaceDir))?.get(`${sessionIdentity}\u0000${runId}`);
 }
 
 /**
@@ -255,7 +257,7 @@ function claimedSignalRunOrdinal(workspaceDir: string, sessionIdentity: string, 
  */
 export function resetPromptStateForTest(workspaceDir?: string): void {
   if (workspaceDir) {
-    _processedSignalRunKeys.delete(workspaceDir);
+    _processedSignalRunKeys.delete(normalizeWorkspaceKey(workspaceDir));
     resetIntentDocCacheForTest(workspaceDir);
   } else {
     _processedSignalRunKeys.clear();
@@ -272,7 +274,8 @@ export function resetPromptStateForTest(workspaceDir?: string): void {
 const _signalCollectorHosts = new Map<string, SignalCollectorHost>();
 
 export function getSignalCollectorHost(wctx: WorkspaceContext, logger?: PluginLogger): SignalCollectorHost {
-  let host = _signalCollectorHosts.get(wctx.workspaceDir);
+  const workspaceKey = normalizeWorkspaceKey(wctx.workspaceDir);
+  let host = _signalCollectorHosts.get(workspaceKey);
   if (!host) {
     // 从 .pd/config.yaml 的 signalCollector runtimeProfile 构造 LLM classifier(配置单轨化)。
     // 未配置/降级时返回 null,host 走纯关键词模式(spec §3.3 决策3)。
@@ -306,7 +309,7 @@ export function getSignalCollectorHost(wctx: WorkspaceContext, logger?: PluginLo
       // per signal, so enabling/revoking never needs a host restart.
       isAutoPainAuthorized: () => isAutomaticPainSubmissionAuthorized(wctx.workspaceDir),
     });
-    _signalCollectorHosts.set(wctx.workspaceDir, host);
+    _signalCollectorHosts.set(workspaceKey, host);
   }
   return host;
 }

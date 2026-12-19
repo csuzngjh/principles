@@ -3,8 +3,21 @@ import * as path from 'path';
 import * as fs from 'fs';
 import type { OpenClawPluginApi } from '../openclaw-sdk.js';
 import { resolvePdHome } from '@principles/host-runtime';
-import { PathResolutionError } from '../config/index.js';
+import type { PDErrorCategory } from '@principles/core';
 import { atomicWriteFileSync } from '../utils/io.js';
+
+/**
+ * Thrown when a path key cannot be resolved.
+ */
+export class PathResolutionError extends Error {
+    readonly code = 'PATH_RESOLUTION_ERROR';
+    readonly category: PDErrorCategory = 'workspace_invalid';
+
+    constructor(key: string, options?: { cause?: unknown }) {
+        super(`[PD:Path] Unknown path key: ${key}`, options);
+        this.name = 'PathResolutionError';
+    }
+}
 import {
     assertExperimentPathInsideRoot,
     assertExperimentWorkspaceIsolation,
