@@ -81,6 +81,14 @@ const startedWorkspaces = new Set<string>();
 // Re-exported from core/config-health.ts for backward compatibility.
 // Implementation moved to avoid circular imports with trajectory-collector.ts.
 
+export function loadFeatureFlagFromWorkspace(
+  workspaceDir: string,
+  flagId: string,
+  logger?: { warn?: (msg: string) => void; info?: (msg: string) => void },
+): { enabled: boolean; source: string } {
+  return loadFeatureFlagFromConfig(workspaceDir, flagId, logger);
+}
+
 export interface CorrectionObserverGateResult {
   shouldStart: boolean;
   flagSource: string;
@@ -981,6 +989,10 @@ const plugin = {
     }
   }
 };
+
+// Retain the published compatibility surface while sharing internal implementations.
+export { PrincipleTreeLedgerAdapter } from '@principles/core/runtime';
+export { isRecord } from './utils/io.js';
 
 // Schema initialization exports for `pd runtime init` (unified DB init).
 // These functions open the DB in write mode, apply the full schema, and close the DB.

@@ -5,8 +5,8 @@ import path from 'path';
 import Database from 'better-sqlite3';
 
 const withLockSpy = vi.hoisted(() => vi.fn());
-vi.mock('../../src/utils/file-lock.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../src/utils/file-lock.js')>();
+vi.mock('@principles/core/principle-tree-ledger', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@principles/core/principle-tree-ledger')>();
   withLockSpy.mockImplementation(actual.withLock);
   return {
     ...actual,

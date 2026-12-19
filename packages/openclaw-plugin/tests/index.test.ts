@@ -14,6 +14,9 @@ import plugin, {
   ensureConversationAccessInConfig,
   getPluginEntry,
   isExplicitConversationAccessOptOut,
+  isRecord,
+  loadFeatureFlagFromWorkspace,
+  PrincipleTreeLedgerAdapter,
   shouldStartCorrectionObserver,
 } from '../src/index';
 import { OPENCLAW_WORKER_LIVENESS_FILE, readOpenClawWorkspaceOwnership } from '../src/openclaw-worker.js';
@@ -54,7 +57,7 @@ describe('OpenClaw Plugin Scaffolding', () => {
 it('keeps the previously published OpenClaw entrypoint names during cleanup', () => {
   expect(publicCheckConversationAccessConfig).toBe(checkConversationAccessConfig);
   for (const exported of [ensureConversationAccessInConfig, getPluginEntry, isExplicitConversationAccessOptOut,
-    shouldStartCorrectionObserver,
+    isRecord, loadFeatureFlagFromWorkspace, PrincipleTreeLedgerAdapter, shouldStartCorrectionObserver,
     readOpenClawWorkspaceOwnership]) {
     expect(typeof exported).toBe('function');
   }
