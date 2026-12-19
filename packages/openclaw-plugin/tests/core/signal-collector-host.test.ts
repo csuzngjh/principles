@@ -29,7 +29,7 @@ vi.mock('../../src/core/conversation-capture-auth.js', () => ({
     : { authorized: false, reason: 'consent:consent_missing' }),
 }));
 
-import { SignalCollectorHost, DEFAULT_SIGNAL_CONFIG, buildDefaultKeywordStore } from '../../src/core/signal-collector-host.js';
+import { SignalCollectorHost, DEFAULT_SIGNAL_CONFIG } from '../../src/core/signal-collector-host.js';
 import { readSignalHealth } from '../../src/core/signal-health.js';
 import { buildSharedSeedKeywordStore } from '@principles/host-runtime';
 import { safeRmDir } from '../test-utils.js';
@@ -1530,7 +1530,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = confirmedClassifier();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1546,7 +1546,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
   it('B · confirmed candidate becomes a user_correction Pain', async () => {
     setup();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6 },
       isAutoPainAuthorized: () => true,
       llmClassifier: confirmedClassifier(),
@@ -1565,7 +1565,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = confirmedClassifier();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6, discoveryRateLimitPerSessionPerHour: 2 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1589,7 +1589,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.9, reason: '普通讨论' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1606,7 +1606,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.9, reason: '普通讨论' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 20 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1632,7 +1632,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 1, reason: '普通' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6, discoveryRateLimitPerSessionPerHour: 1 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1655,7 +1655,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
   it('G · a retried identical message produces one Pain, not duplicates', async () => {
     setup();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier: confirmedClassifier(),
@@ -1669,21 +1669,20 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
   });
 });
 
-describe('buildDefaultKeywordStore shared store unification', () => {
+describe('buildSharedSeedKeywordStore integration', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('delegates to buildSharedSeedKeywordStore (identical terms and version, 44 unique seeds after the 2026-12-15 enrichment)', () => {
-    expect(buildDefaultKeywordStore()).toEqual(buildSharedSeedKeywordStore());
+  it('has 44 unique seeds after the 2026-12-15 enrichment', () => {
     // Change-detector count: 32 pre-incident seeds + 11 interrogative/
     // comprehension cues added for incident 2026-12-15. Update deliberately.
-    expect(Object.keys(buildDefaultKeywordStore().terms)).toHaveLength(44);
+    expect(Object.keys(buildSharedSeedKeywordStore().terms)).toHaveLength(44);
   });
 
   it('English seed term absent from the retired v1 store reaches Stage-2 as a candidate (no Pain without confirmation)', async () => {
     const wctx = makeMockWctx();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.9, reason: 'ordinary request' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: testConfig,
       llmClassifier,
     });

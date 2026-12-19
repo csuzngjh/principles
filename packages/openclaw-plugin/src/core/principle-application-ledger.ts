@@ -19,6 +19,7 @@ import * as nodePath from 'node:path';
 import { loadFeatureFlagFromConfig } from './pd-config-loader.js';
 import { getInjectedPrincipleIds, getInjectedActivationIds } from './session-tracker.js';
 import { recordSelfReportEvidence } from './intervention-evidence-recorder.js';
+import { isRecord } from '../utils/io.js';
 
 export type PrincipleApplicationLevel = 'effect' | 'presence';
 export type PrincipleApplicationKind =
@@ -364,10 +365,6 @@ function getSelfReportMirrorState(
   } catch {
     return 'invalid';
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isSelfReportSourceRow(value: unknown): value is Record<string, unknown> & {

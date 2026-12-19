@@ -5,7 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { withLock } from '../utils/file-lock.js';
-import { atomicWriteFileSync } from '../utils/io.js';
+import { atomicWriteFileSync, isRecord } from '../utils/io.js';
 import { resolvePdPath } from './paths.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
@@ -98,17 +98,8 @@ interface PainEventRow {
   created_at: unknown;
 }
 
-/**
- * Pure structural narrowing from `unknown` to `Record<string, unknown>` with
- * no `as` cast (ERR-001 / rc-2). The returned type allows indexed access in
- * subsequent code without further casts.
- */
-function isStringRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isPainEventRow(value: unknown): value is PainEventRow {
-  if (!isStringRecord(value)) return false;
+  if (!isRecord(value)) return false;
   if (typeof value.id !== 'number') return false;
   if (typeof value.session_id !== 'string') return false;
   // The remaining fields are accessed via String()/Number() which tolerate any
@@ -762,7 +753,7 @@ export class TrajectoryDatabase {
     const countRow: unknown = this.db.prepare(
       'SELECT COUNT(*) AS total FROM assistant_turns WHERE session_id = ?',
     ).get(sessionId);
-    const priorTurnCount = isStringRecord(countRow) && countRow.total != null
+    const priorTurnCount = isRecord(countRow) && countRow.total != null
       ? Number(countRow.total)
       : null;
     const rawRows: unknown = this.db.prepare(`
@@ -772,7 +763,7 @@ export class TrajectoryDatabase {
       ORDER BY id DESC
       LIMIT ?
     `).all(sessionId, limit);
-    const rows = Array.isArray(rawRows) ? rawRows.filter(isStringRecord) : [];
+    const rows = Array.isArray(rawRows) ? rawRows.filter(isRecord) : [];
     // Oldest → newest, preserving the ordering callers previously got from
     // `listAssistantTurns` (ASC).
     const recentTurns = rows
@@ -784,7 +775,7 @@ export class TrajectoryDatabase {
       const anchorRow: unknown = this.db.prepare(
         'SELECT id, sanitized_text FROM assistant_turns WHERE session_id = ? AND id = ?',
       ).get(sessionId, anchorId);
-      if (isStringRecord(anchorRow)) {
+      if (isRecord(anchorRow)) {
         anchorTurn = {
           id: Number(anchorRow.id),
           sanitizedText: String(anchorRow.sanitized_text ?? ''),
@@ -892,7 +883,7 @@ export class TrajectoryDatabase {
       WHERE id = ?
       LIMIT 1
     `).get(id);
-    if (!isStringRecord(row)) return null;
+    if (!isRecord(row)) return null;
     if (typeof row.id !== 'number' || typeof row.session_id !== 'string') return null;
     if (typeof row.tool_name !== 'string' || typeof row.outcome !== 'string' || typeof row.params_json !== 'string') return null;
     return {
@@ -947,7 +938,7 @@ export class TrajectoryDatabase {
     if (!Array.isArray(nameRows)) throw new Error('session_write_query_invalid');
     const writeNames: string[] = [];
     for (const row of nameRows) {
-      if (!isStringRecord(row) || typeof row.tool_name !== 'string') throw new Error('session_write_tool_name_malformed');
+      if (!isRecord(row) || typeof row.tool_name !== 'string') throw new Error('session_write_tool_name_malformed');
       if (isWriteTool(row.tool_name)) writeNames.push(row.tool_name);
     }
     if (writeNames.length === 0) return [];
@@ -960,7 +951,7 @@ export class TrajectoryDatabase {
     `).all(sessionId, beforeId, ...writeNames);
     if (!Array.isArray(rows)) throw new Error('session_write_query_invalid');
     return rows.map((row) => {
-      if (!isStringRecord(row)
+      if (!isRecord(row)
         || typeof row.id !== 'number'
         || typeof row.tool_name !== 'string'
         || typeof row.outcome !== 'string'
@@ -993,7 +984,7 @@ export class TrajectoryDatabase {
     `).all(sessionId, beforeId, limit + 1);
     if (!Array.isArray(fetched)) throw new Error('session_activity_query_invalid');
     const rows = fetched.slice(0, limit).map((row: unknown) => {
-      if (!isStringRecord(row)
+      if (!isRecord(row)
         || typeof row.id !== 'number'
         || typeof row.tool_name !== 'string'
         || typeof row.outcome !== 'string'
@@ -1486,7 +1477,7 @@ export class TrajectoryDatabase {
     try {
       const raw = fs.readFileSync(markerPath, 'utf8');
       const parsed: unknown = JSON.parse(raw);
-      if (isStringRecord(parsed) && Object.hasOwn(parsed, 'lastPruneAt')) {
+      if (isRecord(parsed) && Object.hasOwn(parsed, 'lastPruneAt')) {
         const value = parsed.lastPruneAt;
         if (typeof value === 'string') {
           const parsedMs = Date.parse(value);

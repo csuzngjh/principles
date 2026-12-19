@@ -3,7 +3,6 @@
 import type { PluginHookBeforePromptBuildEvent, PluginHookAgentContext, PluginHookBeforePromptBuildResult, PluginLogger } from '../openclaw-sdk.js';
 import { WorkspaceContext } from '../core/workspace-context.js';
 import { describeExperimentWorkspaceViolation } from '../core/experiment-workspace-guard.js';
-import type { ContextInjectionConfig } from '../types.js';
 // local-worker-routing module and its routing helpers removed entirely per PRI-448.
 // Routing guidance is no longer injected into prompts.
 // Principle Context (SPEC v1.1 §8/§9.2, Batch 1): the legacy CURRENT_FOCUS
@@ -25,7 +24,7 @@ import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
 import { buildSituationGuidanceInjection, isAutomaticPainSubmissionAuthorized } from '@principles/host-runtime';
 import { resolveCorrectionAnchor } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
-import { loadPdConfigForPlugin, loadFeatureFlagFromConfig } from '../core/pd-config-loader.js';
+import { loadFeatureFlagFromConfig } from '../core/pd-config-loader.js';
 import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
 import { resolveIntentLang } from '../core/intent-doc-reader-adapter.js';
 import { buildIntentFrictionBlock } from '@principles/core/runtime';
@@ -315,18 +314,6 @@ export function getSignalCollectorHost(wctx: WorkspaceContext, logger?: PluginLo
  * OpenClaw API Prompt Hook
  * Constructs the system prompt injected into LLM context for Principles Disciple
  */
-
-
-/**
- * Loads context injection config from .pd/config.yaml via loadPdConfigForPlugin.
- * The resolved config is computed by the core config layer (pd-config-effective.ts),
- * which merges user partial input with DEFAULT_CONTEXT_INJECTION defaults.
- * @internal Used by evolution engine for context settings
- */
-export function loadContextInjectionConfig(workspaceDir: string): ContextInjectionConfig {
-  const result = loadPdConfigForPlugin(workspaceDir);
-  return { ...result.effective.resolvedContextInjection };
-}
 
 /**
  * PRI-1137: native hook events whose PRE-SELECTION round preparation already

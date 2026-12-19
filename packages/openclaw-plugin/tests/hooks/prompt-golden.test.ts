@@ -253,33 +253,6 @@ describe('Golden fixture: prompt output', () => {
     }
   });
 
-  it('rejects malformed contextInjection fields from .pd/config.yaml', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-prompt-profile-'));
-    try {
-      fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-      const yaml = await import('js-yaml');
-      fs.writeFileSync(
-        path.join(workspaceDir, '.pd', 'config.yaml'),
-        yaml.dump({
-          contextInjection: {
-            thinkingOs: 'true',
-            projectFocus: 'full',
-          },
-        }),
-        'utf-8',
-      );
-
-      const { loadContextInjectionConfig, resetPromptStateForTest } = await import('../../src/hooks/prompt.js');
-      resetPromptStateForTest(workspaceDir);
-      const config = loadContextInjectionConfig(workspaceDir);
-
-      expect(config.thinkingOs).toBe(false);
-      expect(config.projectFocus).toBe('off');
-    } finally {
-      fs.rmSync(workspaceDir, { recursive: true, force: true });
-    }
-  });
-
   it('4. deprecated thinkingOs/projectFocus config plus real files produce zero legacy injection', async () => {
     const { WorkspaceContext } = await import('../../src/core/workspace-context.js');
     const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-prompt-golden-'));

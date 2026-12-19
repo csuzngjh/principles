@@ -2,6 +2,11 @@ import * as path from 'path';
 // Read-only OpenClaw satellites also use this module; keep the import on the leaf.
 export { atomicWriteFileSync } from '@principles/host-runtime/atomic-write-file';
 
+/** Narrow an unknown value to a non-null, non-array object record. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 export function normalizePath(filePath: string, projectDir: string): string {
   if (!filePath) return '';
 

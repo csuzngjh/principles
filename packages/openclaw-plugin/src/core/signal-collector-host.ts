@@ -130,10 +130,6 @@ function zeroSignalOutput(detectedAt: string): SignalCollectorOutput {
   };
 }
 
-export function buildDefaultKeywordStore(): UnifiedKeywordStore {
-  return buildSharedSeedKeywordStore();
-}
-
 // ── STRONG 信号 rate limit 门控 (spec §7.2) ──────────────────────────────────
 // 单个 session 每小时最多触发 N 次 STRONG → emitPainDetectedEvent (防泛滥,N 可配,默认 5)。
 // 纯内存计数,不引入新子系统。
@@ -261,7 +257,7 @@ export class SignalCollectorHost {
   constructor(wctx: WorkspaceContext, options: SignalCollectorHostOptions = {}) {
     this.wctx = wctx;
     this.storeProvider = options.keywordStoreProvider
-      ?? (options.keywordStore ? () => options.keywordStore as UnifiedKeywordStore : () => buildDefaultKeywordStore());
+      ?? (options.keywordStore ? () => options.keywordStore as UnifiedKeywordStore : () => buildSharedSeedKeywordStore());
     this.config = options.config ?? DEFAULT_SIGNAL_CONFIG;
     this.llmClassifier = options.llmClassifier ?? null;
     this.cueFeedbackRecorder = options.cueFeedbackRecorder;
@@ -283,6 +279,39 @@ export class SignalCollectorHost {
         );
       },
     });
+  }
+
+  private lookupOrConflictRun(
+    idempotencyKey: string | undefined,
+    userMessage: string,
+  ): {
+    readonly userMessageDigest: string;
+    readonly cachedRun?: ProcessedSignalRun;
+    readonly shortCircuit?: SignalSyncOutcome;
+  } {
+    const userMessageDigest = createHash('sha256').update(userMessage, 'utf8').digest('hex');
+    const cachedRun = idempotencyKey ? this.processedRuns.get(idempotencyKey) : undefined;
+    if (cachedRun && cachedRun.userMessageDigest !== userMessageDigest) {
+      const reason = 'run_id_reused_with_different_message';
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_RUN_ID_CONFLICT', reason);
+      return { userMessageDigest, shortCircuit: { status: 'user_turn_persist_failed', reason } };
+    }
+    if (cachedRun?.userTurnRowid !== undefined) {
+      return {
+        userMessageDigest,
+        cachedRun,
+        shortCircuit: { status: 'user_turn_persisted', userTurnRowid: cachedRun.userTurnRowid },
+      };
+    }
+    return { userMessageDigest, cachedRun };
+  }
+
+  private rememberRun(idempotencyKey: string, runState: ProcessedSignalRun): void {
+    this.processedRuns.set(idempotencyKey, runState);
+    if (this.processedRuns.size > MAX_PROCESSED_SIGNAL_RUNS) {
+      const oldestKey = this.processedRuns.keys().next().value;
+      if (typeof oldestKey === 'string') this.processedRuns.delete(oldestKey);
+    }
   }
 
   /**
@@ -342,16 +371,8 @@ export class SignalCollectorHost {
     // 2. Stage1 关键词快扫 (同步,零成本)。The first invocation snapshots
     // the live keyword store; a retry reuses that exact classification.
     const idempotencyKey = options?.idempotencyKey;
-    const userMessageDigest = createHash('sha256').update(userMessage, 'utf8').digest('hex');
-    const cachedRun = idempotencyKey ? this.processedRuns.get(idempotencyKey) : undefined;
-    if (cachedRun && cachedRun.userMessageDigest !== userMessageDigest) {
-      const reason = 'run_id_reused_with_different_message';
-      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_RUN_ID_CONFLICT', reason);
-      return { status: 'user_turn_persist_failed', reason };
-    }
-    if (cachedRun?.userTurnRowid !== undefined) {
-      return { status: 'user_turn_persisted', userTurnRowid: cachedRun.userTurnRowid };
-    }
+    const { userMessageDigest, cachedRun, shortCircuit } = this.lookupOrConflictRun(idempotencyKey, userMessage);
+    if (shortCircuit) return shortCircuit;
     const output = cachedRun?.output ?? (isMachineGeneratedUserTurn(userMessage)
       // Machine-composed pseudo-user turns are persisted but never scanned:
       // they cannot be Owner corrections, and letting them hit Stage1/the
@@ -365,11 +386,7 @@ export class SignalCollectorHost {
       ? { userMessageDigest, output, occurrenceId }
       : undefined);
     if (!cachedRun && idempotencyKey && runState) {
-      this.processedRuns.set(idempotencyKey, runState);
-      if (this.processedRuns.size > MAX_PROCESSED_SIGNAL_RUNS) {
-        const oldestKey = this.processedRuns.keys().next().value;
-        if (typeof oldestKey === 'string') this.processedRuns.delete(oldestKey);
-      }
+      this.rememberRun(idempotencyKey, runState);
     }
 
     // 3. 写 user_turns (复用 recordUserTurn)
@@ -486,16 +503,8 @@ export class SignalCollectorHost {
     options?: { referencesAssistantTurnId?: number | null; turnIndex?: number; idempotencyKey?: string; captureDenyReason?: string },
   ): SignalSyncOutcome {
     const idempotencyKey = options?.idempotencyKey;
-    const userMessageDigest = createHash('sha256').update(userMessage, 'utf8').digest('hex');
-    const cachedRun = idempotencyKey ? this.processedRuns.get(idempotencyKey) : undefined;
-    if (cachedRun && cachedRun.userMessageDigest !== userMessageDigest) {
-      const reason = 'run_id_reused_with_different_message';
-      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_RUN_ID_CONFLICT', reason);
-      return { status: 'user_turn_persist_failed', reason };
-    }
-    if (cachedRun?.userTurnRowid !== undefined) {
-      return { status: 'user_turn_persisted', userTurnRowid: cachedRun.userTurnRowid };
-    }
+    const { userMessageDigest, shortCircuit } = this.lookupOrConflictRun(idempotencyKey, userMessage);
+    if (shortCircuit) return shortCircuit;
     const turnInput: TrajectoryUserTurnInput = {
       sessionId,
       turnIndex: options?.turnIndex ?? Date.now(),
@@ -508,27 +517,14 @@ export class SignalCollectorHost {
       const rowid = this.wctx.trajectory?.recordUserTurn?.(turnInput);
       if (typeof rowid === 'number' && Number.isInteger(rowid)) {
         if (idempotencyKey) {
-          this.processedRuns.set(idempotencyKey, {
+          this.rememberRun(idempotencyKey, {
             userMessageDigest,
             // A fact-only run has no classification output; a zero output
             // keeps the ProcessedSignalRun shape without ever carrying body.
-            output: {
-              isSignal: false,
-              type: null,
-              strength: null,
-              matchedTerms: [],
-              matchedPrecision: null,
-              detectionSource: 'none',
-              needsLlmConfirmation: false,
-              evidence: { excerpt: '', detectedAt: new Date().toISOString() },
-            },
+            output: zeroSignalOutput(new Date().toISOString()),
             occurrenceId: `fact-only:${rowid}`,
             userTurnRowid: rowid,
           });
-          if (this.processedRuns.size > MAX_PROCESSED_SIGNAL_RUNS) {
-            const oldestKey = this.processedRuns.keys().next().value;
-            if (typeof oldestKey === 'string') this.processedRuns.delete(oldestKey);
-          }
         }
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CAPTURE_FACT_ONLY', JSON.stringify({
           reason: options?.captureDenyReason ?? 'capture_unauthorized',
