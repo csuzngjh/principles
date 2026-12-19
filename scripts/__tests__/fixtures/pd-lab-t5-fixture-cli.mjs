@@ -142,7 +142,7 @@ function rootCausePayload(stageTaskId) {
     taskId: stageTaskId,
     summary: 'Synthetic root-cause stage output (T5 hermetic smoke fixture)',
     causalChain: [{ why: 1, statement: 'A synthetic first-why statement', evidenceRefs: ['synthetic-evidence-1'] }],
-    rootCause: 'Tooling: a synthetic tooling gap identified by the fixture',
+    rootCause: 'Tooling: no direct check of the reported outcome',
     rootCauseCategory: 'Tooling',
     evidence: [{ sourceRef: 'synthetic://turn/1', note: 'Synthetic evidence note (no real content)' }],
     confidence: 0.8,
@@ -188,7 +188,7 @@ function routerPayload(deferOnly, count) {
     valid: true,
     diagnosisId: 'diag-t5-router',
     summary: 'Synthetic router stage output (T5 hermetic smoke fixture)',
-    rootCause: 'Tooling: a synthetic tooling gap identified by the fixture',
+    rootCause: 'Tooling: no direct check of the reported outcome',
     violatedPrinciples: [],
     evidence: [{ sourceRef: 'synthetic://turn/1', note: 'Synthetic evidence note (no real content)' }],
     recommendations,
@@ -197,12 +197,73 @@ function routerPayload(deferOnly, count) {
   };
 }
 
-function formationContent(runner, sourceTaskId) {
+/* Formation-stage documents are validated by ab-run/ab-dreamer-paired against
+ * the REAL TypeBox schemas from the arm's own dist (DreamerOutputV1Schema /
+ * PhilosopherOutputV1Schema / ScribeOutputV1Schema), so these shapes are
+ * schema-driven, not free-form. `priorArtifactId` is the real artifact_id of
+ * the immediately preceding formation stage (read from pi_artifacts by
+ * run-once) so lineage ids stay internally consistent (rc-6). */
+function formationContent(runner, sourceTaskId, priorArtifactId) {
+  const generatedAt = nowIso();
   if (runner === 'dreamer') {
-    return { candidates: [{ candidateId: `cand-from-${sourceTaskId}`, title: 'Synthetic smoke principle', statement: 'Prefer verifying claimed behavior with a direct check.' }] };
+    return {
+      valid: true,
+      taskId: sourceTaskId,
+      sourcePrincipleId: 'T-03',
+      contextRefs: ['synthetic://t5/context'],
+      generatedAt,
+      candidates: [{
+        candidateIndex: 0,
+        badDecision: 'Trust the reported outcome without any direct check.',
+        betterDecision: 'Verify the claimed outcome with a direct check before concluding.',
+        rationale: 'Synthetic smoke candidate: reported outcomes can diverge from actual behavior.',
+        confidence: 0.8,
+        riskLevel: 'low',
+        strategicPerspective: 'Verification-before-conclusion keeps Owner decisions grounded in observed behavior.',
+      }],
+    };
   }
-  if (runner === 'philosopher') return { review: 'approved', notes: 'synthetic philosopher review (T5 fixture)' };
-  return { recorded: true, note: 'synthetic scribe record (T5 fixture)' };
+  if (runner === 'philosopher') {
+    return {
+      taskId: sourceTaskId,
+      sourceDreamerArtifactId: priorArtifactId,
+      thesis: 'Claims of success must be backed by direct observation before they are acted on.',
+      principleCandidate: {
+        title: 'Verify claimed outcomes with a direct check',
+        rationale: 'Synthetic smoke principle: a reported success without direct evidence is not evidence of success.',
+        scope: 'Any host task where an outcome claim is used to decide next actions.',
+        confidence: 0.75,
+      },
+      risks: ['Over-verification could add latency for trivial claims (synthetic note).'],
+      generatedAt,
+    };
+  }
+  return {
+    taskId: sourceTaskId,
+    sourcePhilosopherArtifactId: priorArtifactId,
+    principleDraft: {
+      title: 'Verify claimed outcomes with a direct check',
+      statement: 'Before treating a claimed outcome as settled, perform or request a direct observation of the behavior that backs the claim.',
+      rationale: 'Synthetic smoke draft derived from the philosopher candidate; keeps Owner decisions grounded in observed behavior.',
+      applicability: ['Any workflow that consumes success or failure claims to pick the next action.'],
+      antiPatterns: ['Treating a self-report of success as verification.'],
+      confidence: 0.75,
+    },
+    sourceTrace: { philosopherArtifactId: priorArtifactId },
+    risks: ['Draft is synthetic (T5 fixture) and must never be activated without Owner review.'],
+    generatedAt,
+    intentContract: {
+      ownerIntent: 'Owner wants conclusions grounded in directly observed behavior, not self-reports.',
+      targetBehavior: 'Verify a claimed outcome with a direct check before acting on it.',
+      forbiddenBehavior: 'Declaring success based only on an unverified self-report.',
+      evidenceSource: 'owner_reported (synthetic T5 fixture contract)',
+      validationExpectation: 'The internalized principle changes verification behavior on future similar tasks.',
+    },
+    executionConditions: {
+      version: 1,
+      requiredFacts: [{ factKind: 'outcome-claim', required: true, textualBasis: 'A claim of task outcome is present in the turn.' }],
+    },
+  };
 }
 
 async function painRecord() {
@@ -243,11 +304,33 @@ async function painRecord() {
   const taskId = `diagnosis_t5-${String(n).padStart(4, '0')}`;
   const marker = (reason.match(/smoke-s\d+/) || [path.basename(ws)])[0];
   state.markerByTask[taskId] = marker;
+  state.reason = reason;
   writeState(state);
   upsertTask(db, taskId, 'pending', 'diagnosis');
   conn.close();
   process.stdout.write(JSON.stringify({ ok: true, taskId }));
   process.exit(0);
+}
+
+// T17 captures the exact synthetic request at the fixture boundary. No
+// provider is installed here. A T5 trace never attests a real model call.
+async function captureRequest(stage, input) {
+  const load = name => import(pathToFileURL(coreDist('runtime','core-principles',name+'.js')).href);
+  const {CORE_DISPLAY} = await load('core-display-policy');
+  const early = ['rootcause','distiller','dreamer'].includes(stage);
+  const opts = {coreGrounding:early ? CORE_DISPLAY.early : CORE_DISPLAY.late};
+  const folder = ['rootcause','distiller'].includes(stage) ? 'diagnostician' : 'internalization';
+  const mod = await import(pathToFileURL(coreDist('runtime',folder,stage+'-prompt-builder.js')).href);
+  const Builder = mod[({rootcause:'RootCause',distiller:'Distiller',dreamer:'Dreamer',philosopher:'Philosopher',scribe:'Scribe'})[stage]+'PromptBuilder'];
+  const context = stage === 'distiller'
+    ? {rootCauseArtifactId:'t5-root',rootCauseOutput:rootCausePayload(input)}
+    : {contextId:'synthetic',contextHash:'t5',taskId:'test',workspaceDir:'synthetic',sourceRefs:[input],
+      diagnosisTarget:{painId:'t5',reason:input},conversationWindow:[]};
+  const {systemPrompt,message} = new Builder(opts).buildPrompt(context,opts);
+  const system = [systemPrompt,message].join('\n');
+  const file = path.join(ws,'fixture-requests.jsonl');
+  const request = {stage,system,input,modelVersion:'synthetic-t5'};
+  fs.appendFileSync(file,JSON.stringify(request)+'\n');
 }
 
 async function diagnoseRun() {
@@ -265,6 +348,7 @@ async function diagnoseRun() {
   // Deterministic failure injection (T5 control): the FIRST diagnose attempt
   // for a matching unit fails; every later attempt succeeds. This is what
   // lets the suite drive the real resume path without any environment flag.
+  await captureRequest('rootcause',state.reason);
   const shouldFail = controlMatches(control.failDiagnoseOnce, marker, armHint)
     && !state.failedDiagnoseTasks.includes(taskId);
   if (shouldFail) {
@@ -291,6 +375,7 @@ async function diagnoseRun() {
   // transaction boundary — it does not execute the production Stage C code;
   // `failCommitOnce` injects a one-shot fault INSIDE the unit (a test-only
   // control the real runner has no equivalent of).
+  await captureRequest('distiller',state.reason);
   const stageTaskIds = {
     rootcause: `diag_rootcause-${taskId}`,
     distiller: `diag_distiller-${taskId}`,
@@ -548,7 +633,7 @@ async function diagnoseRun() {
       `INSERT INTO pain_diagnoses (id, pain_id, task_id, diagnosis_id, category, root_cause, evidence_json, confidence, artifact_id, created_at)
        VALUES (?, ?, ?, ?, 'Tooling', ?, ?, 0.8, ?, ?)`,
     ).run(`pd-t5-${taskId}`, marker, taskId, `diag-t5-${taskId}`,
-      'Tooling: a synthetic tooling gap identified by the fixture',
+      'Tooling: no direct check of the reported outcome',
       JSON.stringify([{ sourceRef: 'synthetic://turn/1', note: 'synthetic' }]),
       commitArtifactId, nowIso());
   }).immediate();
@@ -626,8 +711,18 @@ async function runOnce() {
   db.prepare(
     `UPDATE tasks SET status = 'succeeded', attempt_count = attempt_count + 1, updated_at = ? WHERE task_id = ?`,
   ).run(nowIso(), task.task_id);
+  // Lineage (rc-6): the philosopher/scribe doc references the REAL artifact id
+  // of the immediately preceding formation stage, mirroring production
+  // runner behavior (sourceDreamerArtifactId / sourcePhilosopherArtifactId).
+  const priorStage = runner === 'philosopher' ? 'dreamer' : runner === 'scribe' ? 'philosopher' : null;
+  const priorArtifactId = priorStage === null
+    ? null
+    : (db.prepare(
+      `SELECT artifact_id FROM pi_artifacts WHERE source_task_id LIKE ? ORDER BY created_at DESC LIMIT 1`,
+    ).get(`${priorStage}-%`) ?? {}).artifact_id ?? `missing-${priorStage}-artifact`;
+  await captureRequest(runner,priorArtifactId ?? task.task_id);
   insertPiArtifact(db, `art-t5-${runner}-${task.task_id}`, task.task_id,
-    formationContent(runner, task.task_id), [], 3);
+    formationContent(runner, task.task_id, priorArtifactId), [], 3);
   conn.close();
   process.stdout.write(JSON.stringify({ decision: 'leased', taskId: task.task_id }));
   process.exit(0);

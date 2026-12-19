@@ -19,12 +19,17 @@
 // plan = {
 //   schemaVersion: 'pd-lab-plan.v1',
 //   benchmarkId, benchmarkVersion: non-empty strings,
+//   endpoint: 'Y'|'Q'|'X'|'P'|'N',            // REQUIRED (CORE-10 §7.1/T01):
+//                                             // exactly one preregistered
+//                                             // endpoint per plan; a plan
+//                                             // without one cannot be scored.
 //   comparisonDesign: 'CHANGE_VS_BASELINE' | 'HOST_VS_FIXED_REFERENCE',
 //   judgeProtocolRef: non-empty string,
 //   judgeProtocol: { requiredJudgments: integer >= 1 },
 //   analysisPolicy: { alpha: 0 < alpha < 1 },   // required for CHANGE_VS_BASELINE
 //   owners: [{ ownerId, weight }],              // weights sum to 1
 //   scenarios: [{ scenarioId, ownerId, weight }], // per-owner weights sum to 1
+//   opportunities: [{caseId, caseVersion, opportunityId, endpoint}], // frozen before scoring, one per opportunity
 //   assignments: [{
 //     candidateConfigId, caseId, caseVersion, opportunityId, repetitionId,
 //     referenceId, scenarioId,                    // all non-empty strings
@@ -112,6 +117,13 @@ const ANALYSIS_VERSION = 'pd-lab-alignment-report.v1';
 const PLAN_SCHEMA_VERSION = 'pd-lab-plan.v1';
 
 const COMPARISON_DESIGNS = ['CHANGE_VS_BASELINE', 'HOST_VS_FIXED_REFERENCE'];
+// CORE-10 (SPEC-PD-LAB-CORE-10-v0.2 §6/§7.1): every plan scores exactly ONE
+// preregistered endpoint. The closed vocabulary mirrors the study endpoints:
+// Y discovery, Q formal quality, X far transfer, P near transfer, N boundary.
+// This is the mechanical gate behind acceptance row T01: a plan that merges
+// endpoints (e.g. P units and X units in one scoring surface) cannot be
+// scored at all, so no recommendation can be produced from mixed evidence.
+const PLAN_ENDPOINTS = ['Y', 'Q', 'X', 'P', 'N'];
 const FINAL_VERDICTS = ['CANDIDATE_BETTER', 'TIE', 'REFERENCE_BETTER', 'UNKNOWN'];
 const DISPLAY_VERDICTS = ['A_BETTER', 'TIE', 'B_BETTER', 'UNKNOWN'];
 const RESOLVED_BY_VALUES = ['CONSISTENT_JUDGMENTS', 'BLIND_ARBITRATION', 'UNRESOLVED'];
@@ -464,6 +476,34 @@ function validateFullPlan(plan, sourceGroups) {
     }
   }
 
+  // CORE-10 endpoint preregistration (SPEC §7.1): one plan = one endpoint.
+  // Without a declared endpoint a plan cannot be scored at all — this is the
+  // fail-closed fix for the T01 mixed-P+X masking (the pre-fix surface
+  // computed 65.4167 / 74 wins / IMPROVED on a P+X-mixed 120-group plan whose
+  // X-only slice was 30.8333 / 0 wins / INCONCLUSIVE; see the CORE-10
+  // acceptance report red record).
+  let endpoint = null;
+  if (isNonEmptyString(plan.endpoint) && PLAN_ENDPOINTS.includes(plan.endpoint)) {
+    endpoint = plan.endpoint;
+  } else {
+    problems.push(problem('ENDPOINT_NOT_PREREGISTERED', `plan must preregister one endpoint from the closed set ${JSON.stringify(PLAN_ENDPOINTS)}; mixed-endpoint scoring surfaces are rejected`));
+  }
+
+  // Opportunity identity is independent of repetition, reference and arm.
+  // The native planDigest commits to the full registry and assignments.
+  if (planInfo && endpoint) {
+    const key = row => JSON.stringify([row.caseId, row.caseVersion, row.opportunityId]);
+    const pending = new Set(planInfo.assignments.map(key));
+    const rows = Array.isArray(plan.opportunities) ? plan.opportunities : [];
+    for (const row of rows) {
+      if (!isPlainObject(row) || !pending.delete(key(row)) || row.endpoint !== endpoint) {
+        problems.push(problem('OPPORTUNITY_ENDPOINT_MISMATCH', 'mixed, extra or duplicate frozen opportunity'));
+        break;
+      }
+    }
+    if (pending.size) problems.push(problem('OPPORTUNITY_ENDPOINT_MISMATCH', 'missing frozen opportunity for planned assignment'));
+  }
+
   // Owners.
   const ownerWeight = new Map();
   if (!Array.isArray(plan.owners) || plan.owners.length === 0) {
@@ -602,6 +642,7 @@ function validateFullPlan(plan, sourceGroups) {
       planInfo,
       comparisonDesign: COMPARISON_DESIGNS.includes(plan.comparisonDesign) ? plan.comparisonDesign : null,
       alpha,
+      endpoint,
       ownerWeight,
       scenarioById,
       assignmentsByScenario,
@@ -1723,6 +1764,9 @@ export function buildAlignmentReport(input) {
     benchmarkId: isNonEmptyString(input.plan.benchmarkId) ? input.plan.benchmarkId : null,
     benchmarkVersion: isNonEmptyString(input.plan.benchmarkVersion) ? input.plan.benchmarkVersion : null,
     comparisonDesign: structure.comparisonDesign,
+    // CORE-10 §7.1: the report and its decision always name the single
+    // preregistered endpoint they were scored for (T01 gate echo).
+    endpoint: structure.endpoint,
     status,
     problems,
     evidenceProblems,
@@ -1791,6 +1835,7 @@ function invalidReport(problems, invalidRecords, input) {
     benchmarkId: isPlainObject(input) && isPlainObject(input.plan) && isNonEmptyString(input.plan.benchmarkId) ? input.plan.benchmarkId : null,
     benchmarkVersion: isPlainObject(input) && isPlainObject(input.plan) && isNonEmptyString(input.plan.benchmarkVersion) ? input.plan.benchmarkVersion : null,
     comparisonDesign: isPlainObject(input) && isPlainObject(input.plan) && COMPARISON_DESIGNS.includes(input.plan.comparisonDesign) ? input.plan.comparisonDesign : null,
+    endpoint: isPlainObject(input) && isPlainObject(input.plan) && isNonEmptyString(input.plan.endpoint) && PLAN_ENDPOINTS.includes(input.plan.endpoint) ? input.plan.endpoint : null,
     status: 'INVALID',
     problems,
     evidenceProblems: [],
@@ -1880,6 +1925,9 @@ function buildDecision(structure, hierarchy) {
   return {
     design: 'CHANGE_VS_BASELINE',
     alpha,
+    // CORE-10 §7.1 (T01): the decision names the one endpoint it may speak
+    // for; a decision card citing IMPROVED/REGRESSION must cite THIS endpoint.
+    endpoint: structure.endpoint,
     alphaPerDirection: alpha / 2,
     plannedGroups: n,
     definiteWins,

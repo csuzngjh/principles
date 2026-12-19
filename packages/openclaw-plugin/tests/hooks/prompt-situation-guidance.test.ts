@@ -60,6 +60,7 @@ vi.mock('../../src/core/workspace-context.js', () => {
       listAssistantTurns: mockListAssistantTurns,
       listUserTurnsForSession: mockListUserTurnsForSession,
       listToolCallsForSession: mockListToolCalls,
+      listRecentToolCallSummariesForSession: mockListToolCalls,
     },
     config: { get: vi.fn() },
     eventLog: {

@@ -748,6 +748,42 @@ export function armWorkspaceDir(arm, shardId = null) {
     : path.join(experimentRoot(), 'workspaces', arm);
 }
 
+/**
+ * CORE-10 §4.3.3 (T06): per-UNIT isolated arm workspace.
+ * `<experimentRoot>/workspaces/<runId>/<arm>-s<shardId>-u<sampleId>[-r<rep>]`.
+ *
+ * The shard-scoped layout above is shared across samples AND across runIds —
+ * two runs with the same arm+shard resolve onto one mutable database, sample
+ * order leaks into later samples, and reverse-order replays differ. Unit
+ * scoping closes all three: independent runs cannot inherit each other's
+ * mutable DBs, every sample/rep starts from its own materialized snapshot,
+ * and only the SAME unit's interrupted recovery may reuse its (validated)
+ * state.
+ *
+ * The shard-scoped path stays available for the harness's own non-sample
+ * flows (e.g. ab-dreamer-paired's upstream/clone shards already encode the
+ * unit in their shard id) and for legacy read paths.
+ */
+export function unitWorkspaceDir({ runId, arm, shardId, sampleId, rep = 0 }) {
+  currentConfig(); // fail loud when no config is installed
+  if (typeof runId !== 'string' || !/^[A-Za-z0-9._-]+$/.test(runId) || runId === '.' || runId === '..') {
+    throw new Error(`unitWorkspaceDir: rejected unsafe runId ${JSON.stringify(runId)} [nextAction: pass the run's validated run id]`);
+  }
+  if (typeof arm !== 'string' || !PATH_COMPONENT_RE.test(arm) || !Object.hasOwn(currentConfig().arms, arm)) {
+    throw new Error(`unitWorkspaceDir: rejected unsafe or unknown arm ${JSON.stringify(arm)}`);
+  }
+  for (const [name, value] of [['shardId', shardId], ['sampleId', sampleId]]) {
+    if (typeof value !== 'string' || !PATH_COMPONENT_RE.test(value)) {
+      throw new Error(`unitWorkspaceDir: rejected unsafe ${name} ${JSON.stringify(value)} — must match ${PATH_COMPONENT_RE}`);
+    }
+  }
+  if (!Number.isInteger(rep) || rep < 0 || rep > 999) {
+    throw new Error(`unitWorkspaceDir: rejected unsafe rep ${JSON.stringify(rep)}`);
+  }
+  const identity = sha256(JSON.stringify([runId, arm, shardId, sampleId, rep]));
+  return path.join(experimentRoot(), 'workspaces', arm + '-u' + identity.slice(0, 32));
+}
+
 // ---------------------------------------------------------------------------
 // File identity / provenance (PRI-1252 r4 — unchanged mechanics)
 // ---------------------------------------------------------------------------
@@ -981,10 +1017,10 @@ export function materializeWorkspaceFiles(armId, ws, { force = false } = {}) {
  * atomic-placement path. Reuse additionally requires provenance-backed
  * file identity (PRI-1252 r4).
  */
-export function materializeWorkspace(arm, { force = false, shardId = null } = {}) {
+export function materializeWorkspace(arm, { force = false, shardId = null, workspaceDir = null } = {}) {
   const worktree = armWorktree(arm);
   if (!fs.existsSync(worktree)) throw new Error(`arm worktree missing: ${worktree}`);
-  const ws = armWorkspaceDir(arm, shardId); // structural fence: safe path components
+  const ws = workspaceDir ?? armWorkspaceDir(arm, shardId); // structural fence: safe path components
   assertWorkspaceIsolation(ws, { phase: 'materialize:pre-create' });
   fs.mkdirSync(path.join(ws, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(ws, '.state'), { recursive: true });
@@ -1132,6 +1168,7 @@ export function spawnPdChild({ arm = null, worktree, ws, args, timeoutMs = 45 * 
   assertWorkspaceFileIdentity(ws, 'spawn:pre-spawn');
   const cli = path.join(worktree, 'packages/pd-cli/dist/index.js');
   if (!fs.existsSync(cli)) throw new Error(`pd-cli dist missing in ${arm ?? 'unknown'} arm: ${cli}`);
+  if (offlineConfigs.has(currentConfig())) requireOfflineTransport(currentConfig(),arm);
   const env = childEnv({ PD_WORKSPACE_DIR: ws }, ws);
   if (env['PD_WORKSPACE_DIR'] !== ws) {
     throw new Error(`spawn env PD_WORKSPACE_DIR does not match the validated workspace `
@@ -1155,15 +1192,31 @@ export function spawnPdChild({ arm = null, worktree, ws, args, timeoutMs = 45 * 
 }
 
 /** Run a pd-cli command from an arm's configured worktree against its experiment workspace. */
-export function runPd(arm, args, { timeoutMs = 45 * 60_000, shardId = null } = {}) {
+export function runPd(arm, args, { timeoutMs = 45 * 60_000, shardId = null, workspaceDir } = {}) {
   const worktree = armWorktree(arm);
-  const ws = armWorkspaceDir(arm, shardId);
+  const ws = workspaceDir ?? armWorkspaceDir(arm, shardId);
   return spawnPdChild({ arm, worktree, ws, args, timeoutMs });
 }
 
 // ---------------------------------------------------------------------------
 // Dataset (full fidelity, every sample probed — TECH §7 / T3b §5.11)
 // ---------------------------------------------------------------------------
+
+// CLI invocation counts cannot certify provider attempts (SDK retries,
+// repairs and tool turns). A CORE-10 CLI replay is offline-only until a
+// provider can attest the single-send boundary. Check the actual executable,
+// not a label in the dataset. Applies equally to grid, direct and paired.
+function requireOfflineTransport(config, arm) {
+  const entry = path.join(armWorktree(arm),'packages','pd-cli','dist','index.js');
+  const fixtures = path.resolve(here,'../../../../scripts/__tests__/fixtures');
+  const fixture = ['pd-lab-t5-fixture-cli.mjs','pd-lab-core10-isolation-stub-cli.mjs']
+    .some(file => sha256File(path.join(fixtures,file)) === sha256File(entry));
+  if (!fixture || config.modelEnv.some(name => !['PD_LAB_T5_MODEL_ENV_SENTINEL','PD_LAB_CORE10_ISO_KEY'].includes(name))) {
+    throw new Error('CORE10_TRANSPORT_UNVERIFIED: no unmetered CLI, verify authorization at each single-send boundary');
+  }
+}
+
+const offlineConfigs = new WeakSet();
 
 /**
  * Load the FULL-fidelity dataset from the configured path — fail-closed:
@@ -1184,7 +1237,21 @@ export function loadDataset() {
   if (!Array.isArray(dataset.samples) || dataset.samples.length === 0) {
     throw new Error(`Dataset at ${file} has no samples.`);
   }
+  const cfg = currentConfig();
+  const projected = dataset.samples.some(s => s && Object.hasOwn(s,'timePoint'));
+  if (projected || dataset.core10 || /core[-_]?10/i.test(cfg.experimentId)) {
+    for (const arm of configArms()) requireOfflineTransport(cfg,arm);
+    offlineConfigs.add(cfg);
+    if (projected && !dataset.samples.every(s => s?.timePoint)) throw new Error('TIME_POINT_MISSING');
+  }
+  const seenIds = new Set();
   for (let i = 0; i < dataset.samples.length; i++) {
+    const sid = dataset.samples[i]?.experimentPainId;
+    if (typeof sid !== 'string' || !PATH_COMPONENT_RE.test(sid) || sid.endsWith('.') ||
+        /^(?:CON|PRN|AUX|NUL|COM\d|LPT\d)(?:\.|$)/i.test(sid) || seenIds.has(sid.toLowerCase())) {
+      throw new Error('INVALID_SAMPLE_ID: expected unique safe experimentPainId at index ' + i);
+    }
+    seenIds.add(sid.toLowerCase());
     const probe = JSON.stringify(dataset.samples[i]?.painEvent ?? {}).slice(0, 2000);
     if (probe.includes('«redacted') || probe.includes('anon-')) {
       throw new Error(`Dataset at ${file} carries redaction markers in sample[${i}] (painEvent ${JSON.stringify(dataset.samples[i]?.experimentPainId ?? i)}) — refusing to run an experiment on redacted data (remediation §6.1; every sample is probed since T3b).`);
@@ -1274,6 +1341,21 @@ export function runDir(runId) {
  * dataset (not the shard-local list position) — that is what makes the
  * order invariant under different shard layouts (CF-12).
  */
+import { pairArmOrder } from '../../../../scripts/dev/pd-lab/study-statistics.mjs';
+
+// Freeze the whole source list before sharding. Rank, not digest parity,
+// determines which arm goes first. Duplicate events never add another rank.
+export function plannedArmOrder(dataset, sample, rep, runId, arms) {
+  if (!dataset.core10) return armOrderFor(runId,dataset.samples.findIndex(s=>s.experimentPainId===sample.experimentPainId),arms);
+  const {seed,comparisonId} = dataset.core10;
+  const ids = [...new Set(dataset.samples.map(s=>s.sourceGroupId))];
+  const sorted = ids.map(groupId => ({groupId, ...pairArmOrder({seed,comparisonId,groupId,candidateArm:arms[1],referenceArm:arms[0]})}))
+    .sort((a,b) => a.digestHex.localeCompare(b.digestHex));
+  const rank = sorted.findIndex(row=>row.groupId===sample.sourceGroupId);
+  if (rank < 0) throw new Error('GROUP_NOT_REGISTERED');
+  return (rank+rep)%2 ? [...arms].reverse() : [...arms];
+}
+
 export function armOrderFor(runId, globalSampleIndex, arms = ['v1', 'v2']) {
   const h = parseInt(sha256(runId).slice(0, 8), 16);
   const flip = (h + globalSampleIndex) % 2;
@@ -1331,6 +1413,17 @@ export function decideHostArg(painEvent) {
  * truncation recorded; the input digest covers the parameterized CLI input
  * (byte-stable, credential-free).
  */
+import { verifiedTimePointInput } from '../../../../scripts/dev/pd-lab/time-point-projection.mjs';
+
+export function projectedIngress(sample) {
+  if (!Object.hasOwn(sample,'timePoint')) return buildIngressArgs(sample.painEvent);
+  const legal = verifiedTimePointInput(sample.timePoint);
+  const result = buildIngressArgs({...sample.painEvent,reason:legal.text});
+  if (result.evidence.inputDigest !== sample.inputDigest) throw new Error('PROJECTED_INGRESS_MISMATCH');
+  result.evidence.projectionDigest = legal.inputDigest;
+  return result;
+}
+
 export function buildIngressArgs(painEvent) {
   const rawReason = String(painEvent.reason ?? painEvent.text ?? '');
   const truncated = rawReason.length > REASON_CLI_MAX;
@@ -1356,6 +1449,27 @@ export function buildIngressArgs(painEvent) {
     reasonOriginalLength: rawReason.length,
     reasonSentLength: reason.length,
     inputDigest,
+    // CORE-10 §4.3.1 (T03): a reason the CLI limit truncates is NOT a
+    // faithful parameterized input — the dropped tail may carry the key
+    // requirements/IDs/times/anchors, and two same-prefix samples collapse
+    // onto one inputDigest (proven pre-fix in the CORE-10 red record).
+    // Callers running formal studies must refuse such samples BEFORE any
+    // CLI invocation (legacy batch replays keep the historical
+    // truncate-with-facts behavior).
+    faithfulness: {
+      reasonTruncated: truncated,
+      tailNotRepresentable: truncated,
+      // The pain CLI has no switches for historical identity, time or
+      // structured anchors. Never imply they reached the agent.
+      unsupportedFields: ['canonical_pain_id','created_at','anchor','pain_id','eventId','occurredAt','anchors']
+        .filter(key => painEvent[key] != null),
+      sourceDigest: sha256(JSON.stringify(painEvent)),
+      originalSha256: sha256(rawReason),
+      sentSha256: sha256(reason),
+      note: truncated
+        ? 'the reason tail beyond the CLI limit is dropped — same-prefix samples share this inputDigest'
+        : null,
+    },
     inputArgsSummary: {
       source: String(painEvent.source ?? 'manual'),
       score: typeof painEvent.score === 'number' ? painEvent.score : null,
