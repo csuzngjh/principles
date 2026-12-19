@@ -85,11 +85,13 @@ import {
   isCalibrationAuthorizationShape,
   sendCalibrationRequest,
 } from './research-send-authorization.mjs';
+// The send gate ships through its own narrow core subpath (core export-surface
+// gate), so this static import loads only the gate module + its contracts —
+// not the full runtime barrel — and keeps the real-mode boundary parseable.
+import { createResearchSendGateFetch } from '@principles/core/runtime/research-send-gate';
 
 // The canonical request-budget ledger engine lives in @principles/core
-// (single implementation shared with the pd-cli child). The send gate is
-// imported dynamically in real mode only, so the offline synthetic walk
-// never loads the full runtime index.
+// (single implementation shared with the pd-cli child).
 const require_ = createRequire(import.meta.url);
 const { createRequestBudget } = require_('@principles/core/runtime/request-budget');
 
@@ -784,7 +786,7 @@ async function runRealMode({ set, setSha256, outDir, authorizationDoc, budgetLed
 
   // Fresh window re-check at execution time (the shape gate parsed the
   // dates; the gate re-verifies per attempt from the trusted clock anyway).
-  const { createResearchSendGateFetch, getPiAiFetchForApi } = await import('@principles/core/runtime');
+  const { getPiAiFetchForApi } = await import('@principles/core/runtime');
   const binding = {
     batchId: authorizationDoc.batchId,
     role: 'calibration',

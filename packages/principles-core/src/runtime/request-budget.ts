@@ -32,62 +32,22 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  LEDGER_SCHEMA,
+  BUDGET_ROLES,
+  type BudgetRole,
+  type RequestBudgetClaim,
+  type RequestBudgetClient,
+  type RequestBudgetLedger,
+  type RequestBudgetStep,
+} from './request-budget-contracts.js';
 
-export const REQUEST_BUDGET_VERSION = 'pd-lab-request-budget.v1';
+// Public surface note (core export-surface gate): the ONLY public export of
+// this module is createRequestBudget, exposed via the narrow subpath
+// `./runtime/request-budget`. Contract types live in request-budget-contracts
+// and stay core-internal — every admitted public symbol needs a live external
+// consumer, and these types have none (callers bind structurally).
 
-const LEDGER_SCHEMA = 'pd-lab-request-budget-ledger.v1';
-
-/** Research roles a send can be bound to (v0.3 §6.1: judge and generation
- *  permissions are separate; calibration is its own pre-approved purpose). */
-export const BUDGET_ROLES = ['calibration', 'generation', 'judge', 'aux'] as const;
-export type BudgetRole = (typeof BUDGET_ROLES)[number];
-
-export type AttemptOutcomeStatus = 'sent' | 'failed' | 'unknown';
-
-export interface RequestBudgetModelBinding {
-  provider: string;
-  modelId: string;
-  version: string;
-}
-
-export interface RequestBudgetClaim {
-  claimId: string;
-  purpose: string;
-  owner: string;
-  at: string;
-  costMicros?: number;
-  /** v0.3: present on physical-attempt claims only. */
-  attemptId?: string;
-  role?: BudgetRole;
-  model?: RequestBudgetModelBinding;
-  endpoint?: string;
-  parentStepId?: string;
-  outcome?: {
-    status: AttemptOutcomeStatus;
-    at: string;
-    httpStatus?: number;
-    detailDigest?: string;
-  };
-}
-
-export interface RequestBudgetStep {
-  stepId: string;
-  purpose: string;
-  owner: string;
-  at: string;
-}
-
-export interface RequestBudgetLedger {
-  schemaVersion: typeof LEDGER_SCHEMA;
-  requestCap: number;
-  spent: number;
-  claims: RequestBudgetClaim[];
-  createdAt: string;
-  costCapMicros?: number;
-  reservedMicros?: number;
-  roleCaps?: Partial<Record<BudgetRole, number>>;
-  steps?: RequestBudgetStep[];
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -237,27 +197,6 @@ function exclusive<T>(file: string, operation: () => T): T {
     }
   }
   try { return operation(); } finally { fs.rmdirSync(lock); }
-}
-
-export interface RequestBudgetClient {
-  ledgerPath: string;
-  requestCap: number;
-  spent(): number;
-  remaining(): number;
-  claim(input?: { costMicros?: number; purpose?: string }): { ok: true; claim: RequestBudgetClaim; spent: number; requestCap: number } | { ok: false; reasonCode: string; nextAction: string; spent?: number; requestCap?: number };
-  claimAttempt(input: {
-    role: BudgetRole;
-    purpose?: string;
-    model: RequestBudgetModelBinding;
-    endpoint: string;
-    costMicros: number;
-    parentStepId?: string;
-  }): { ok: true; claim: RequestBudgetClaim; spent: number; requestCap: number } | { ok: false; reasonCode: string; nextAction: string; spent?: number; requestCap?: number };
-  recordStep(input: { purpose: string }): { stepId: string };
-  settleAttempt(input: { claimId: string; status: AttemptOutcomeStatus; httpStatus?: number; detailDigest?: string }): { ok: true; claim: RequestBudgetClaim } | { ok: false; reasonCode: string; nextAction: string; kept?: RequestBudgetClaim['outcome'] };
-  checkEmergencyStop(): { stopped: boolean; reason?: string; at?: string };
-  requestEmergencyStop(input: { reason: string }): { ok: true } | { ok: false; reasonCode: string; kept?: { reason: string; at: string } };
-  snapshot(): RequestBudgetLedger & { remaining: number };
 }
 
 /**

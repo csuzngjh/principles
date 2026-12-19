@@ -27,58 +27,21 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { FetchFunction } from '@earendil-works/pi-ai';
-import { BUDGET_ROLES, type BudgetRole, type RequestBudgetModelBinding } from '../request-budget.js';
+import {
+  BUDGET_ROLES,
+  REVOCATION_SCHEMA,
+  ResearchSendRefusal,
+  type ResearchSendGateInput,
+  type RevocationEntry,
+} from '../request-budget-contracts.js';
 
-export const RESEARCH_SEND_GATE_VERSION = 'pd-lab-research-send-gate.v1';
+// Public surface note (core export-surface gate): the ONLY public export of
+// this module is createResearchSendGateFetch, exposed via the narrow subpath
+// `./runtime/research-send-gate`. Contract types (bindings, budget surface,
+// refusal class) live in request-budget-contracts and stay core-internal —
+// every admitted public symbol needs a live external consumer, and scripts
+// consume the factory and bind structurally.
 
-/** Revocation registry schema shared with scripts/dev/pd-lab/decision-revocations.json. */
-const REVOCATION_SCHEMA = 'pd-lab-decision-revocations.v1';
-
-export interface RevocationEntry {
-  decisionId: string;
-  revokedAt: string;
-  reason?: string;
-}
-
-export interface ResearchSendBinding {
-  /** Batch identity the gate is bound to; recorded on every attempt claim. */
-  batchId: string;
-  role: BudgetRole;
-  purpose: string;
-  model: RequestBudgetModelBinding;
-  /** The single https endpoint attempts may target. */
-  endpoint: string;
-  window: { effectiveAt: string; expiresAt: string };
-  /** Decision ids whose revocation status must stay fresh at every send. */
-  decisionRefs: string[];
-  /** Per-attempt maximum charge in millionths of the D2 currency. */
-  costMicrosMax: number;
-}
-
-/** Minimal budget surface the gate needs (satisfied by createRequestBudget). */
-export interface ResearchSendGateBudget {
-  claimAttempt(input: {
-    role: BudgetRole;
-    purpose?: string;
-    model: RequestBudgetModelBinding;
-    endpoint: string;
-    costMicros: number;
-    parentStepId?: string;
-  }): { ok: true; claim: { claimId: string; attemptId?: string } } | { ok: false; reasonCode: string; nextAction: string; spent?: number; requestCap?: number };
-  settleAttempt(input: { claimId: string; status: 'sent' | 'failed' | 'unknown'; httpStatus?: number; detailDigest?: string }): { ok: true; claim: unknown } | { ok: false; reasonCode: string; nextAction: string; kept?: unknown };
-  checkEmergencyStop(): { stopped: boolean; reason?: string; at?: string };
-}
-
-export class ResearchSendRefusal extends Error {
-  readonly reasonCode: string;
-  readonly attemptId?: string;
-  constructor(reasonCode: string, message: string, attemptId?: string) {
-    super(message);
-    this.name = 'ResearchSendRefusal';
-    this.reasonCode = reasonCode;
-    this.attemptId = attemptId;
-  }
-}
 
 function readRevocationsFresh(registryPath: string): RevocationEntry[] {
   let raw: string;
@@ -120,16 +83,6 @@ function assertRevocationsFresh(registryPath: string, decisionRefs: string[]): v
       );
     }
   }
-}
-
-export interface ResearchSendGateInput {
-  budget: ResearchSendGateBudget;
-  binding: ResearchSendBinding;
-  innerFetch: FetchFunction;
-  /** Fresh-read revocation registry path; when omitted, revocation checking is skipped. */
-  revocationRegistryPath?: string;
-  now?: () => Date;
-  parentStepId?: string;
 }
 
 /**

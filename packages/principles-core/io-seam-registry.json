@@ -112,6 +112,7 @@
       "description": "SPEC-PD-LAB-CORE-10 v0.3 §6.2/§6.3 research-only budget ledger and send gate. request-budget.ts owns the atomic pre-deduction ledger file (locked read-modify-rename, attempt claims with role/model/endpoint bindings, settle evidence, emergency stop marker) at an execution-side controlled path — the single ledger implementation shared by the lab harness, the calibration CLI and the pd-cli child via @principles/core/runtime/request-budget. research-send-gate.ts is a FetchFunction decorator (the last position that can stop a send) with no direct I/O beyond fresh-read-only revocation-registry checks; it is injected as PiAiRuntimeAdapterConfig.fetch / L2AgentLoopAdapter fetch so authorization covers every physical wire attempt. Production default behavior is unchanged: the gate exists only when a research caller constructs and injects it.",
       "files": [
         "runtime/request-budget.ts",
+        "runtime/request-budget-contracts.ts",
         "runtime/adapter/research-send-gate.ts"
       ]
     }

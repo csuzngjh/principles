@@ -11,10 +11,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequestBudget } from '../../request-budget.js';
-import {
-  createResearchSendGateFetch,
-  type ResearchSendBinding,
-} from '../research-send-gate.js';
+import { type ResearchSendBinding } from '../../request-budget-contracts.js';
+import { createResearchSendGateFetch } from '../research-send-gate.js';
 
 function fxDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'pd-research-send-gate-'));

@@ -88,6 +88,10 @@
       "types": "./dist/runtime/request-budget.d.ts",
       "default": "./dist/runtime/request-budget.js"
     },
+    "./runtime/research-send-gate": {
+      "types": "./dist/runtime/adapter/research-send-gate.d.ts",
+      "default": "./dist/runtime/adapter/research-send-gate.js"
+    },
     "./runtime/storage-paths": {
       "types": "./dist/runtime/storage-paths.d.ts",
       "default": "./dist/runtime/storage-paths.js"
