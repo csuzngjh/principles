@@ -46,7 +46,7 @@ beforeAll(async () => {
     applyTrajectorySchemaBase(db);
     convergeTrajectorySchemaVersion(db);
     const insSession = db.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?)');
-    const insTurn = db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?)');
+    const insTurn = db.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)');
     insSession.run('sess-a', '2025-12-01T00:00:00.000Z', '2025-12-01T00:00:00.000Z');
     insTurn.run('sess-a', 0, 'a turn visible at the cutoff', '2025-12-01T00:10:00.000Z');
     // a legal time-placed table
@@ -79,11 +79,11 @@ beforeAll(async () => {
     // a declared authorized time version -> REBUILD
     db.exec('CREATE TABLE rebuild_metrics (id INTEGER PRIMARY KEY, value TEXT, created_at TEXT)');
     db.prepare('INSERT INTO rebuild_metrics (value, created_at) VALUES (?, ?)').run('v1', '2025-06-01T00:00:00.000Z');
-    // all three runtime cursors of the projection's drop list
+    // all three runtime cursors of the projection's drop list; the trajectory
+    // schema base already creates ingest_checkpoint (source_key, imported_at)
     db.exec('CREATE TABLE source_rule_worker_cursor (singleton INTEGER PRIMARY KEY, after_id TEXT, turn INTEGER)');
     db.prepare('INSERT INTO source_rule_worker_cursor (singleton, after_id, turn) VALUES (1, ?, ?)').run('turn-900', 12);
-    db.exec('CREATE TABLE ingest_checkpoint (id INTEGER PRIMARY KEY, imported_at TEXT)');
-    db.prepare('INSERT INTO ingest_checkpoint (imported_at) VALUES (?)').run('2026-06-01T00:00:00.000Z');
+    db.prepare('INSERT INTO ingest_checkpoint (source_key, imported_at) VALUES (?, ?)').run('trajectory', '2026-06-01T00:00:00.000Z');
     db.exec('CREATE TABLE reconciliation_cursor (scope TEXT PRIMARY KEY, last_updated_at TEXT, last_task_id TEXT, updated_at TEXT)');
     db.prepare('INSERT INTO reconciliation_cursor VALUES (?, ?, ?, ?)').run('fair-share', '2026-06-01T00:00:00.000Z', 'task-9', '2026-06-01T00:00:00.000Z');
   } finally { db.close(); }
@@ -166,12 +166,15 @@ describe('CORE-10 WP1 table policy — the five-decision cascade (V03)', () => {
       expect(row.consumer).toBe('');
       expect(row.reviewer).toBe('mechanical-default');
     }
-    // the whole real state schema is unregistered here except three tables:
-    const unregisteredState = policy.rows.filter((r) => r.db === 'state'
-      && !['schema_version', 'tasks', 'reconciliation_cursor'].includes(r.table));
+    // the whole real state schema is unregistered here except four tables:
+    const registeredState = ['schema_version', 'tasks', 'reconciliation_cursor', 'source_rule_worker_cursor'];
+    const unregisteredState = policy.rows.filter((r) => r.db === 'state' && !registeredState.includes(r.table));
     expect(unregisteredState.length).toBeGreaterThan(20);
     expect(unregisteredState.every((r) => r.decision === 'REJECT')).toBe(true);
-    expect(policy.summary.rejectReasons.CONSUMER_UNREGISTERED).toBe(unregisteredState.length + 4);
+    // every unregistered trajectory table (real schema + the orphan fixture) is rejected too
+    const unregisteredTrajectory = policy.rows.filter((r) => r.db === 'trajectory' && r.consumer === '');
+    expect(unregisteredTrajectory.every((r) => r.decision === 'REJECT' && r.proofRef.includes('CONSUMER_UNREGISTERED'))).toBe(true);
+    expect(policy.summary.rejectReasons.CONSUMER_UNREGISTERED).toBe(unregisteredState.length + unregisteredTrajectory.length);
   });
 
   it('KEEPs a registered, time-placed, unrewritten table as a pending-owner research-input row', () => {
@@ -213,9 +216,12 @@ describe('CORE-10 WP1 table policy — the five-decision cascade (V03)', () => {
       expect(row.proofRef).toContain(CURSOR_TERMINAL_PROOF_MARKER);
       expect(row.proofRef).toContain(`rowcount=`);
     }
-    // the state db's own reconciliation_cursor is the same runtime bookkeeping
+    // the real state baseline carries reconciliation_cursor AND
+    // source_rule_worker_cursor: the same runtime bookkeeping, the same
+    // disposition — cursor purpose is owned by the projection, registered or not
     expect(rowOf('state', 'reconciliation_cursor').decision).toBe('EXCLUDE_AS_NON_CAUSAL');
-    expect(policy.summary.decisions.EXCLUDE_AS_NON_CAUSAL).toBe(CORE10_CHECKPOINT_TABLES.length + 1);
+    expect(rowOf('state', 'source_rule_worker_cursor').decision).toBe('EXCLUDE_AS_NON_CAUSAL');
+    expect(policy.summary.decisions.EXCLUDE_AS_NON_CAUSAL).toBe(CORE10_CHECKPOINT_TABLES.length + 2);
   });
 
   it('KEEPs zero-row tables with rowcount=0 proof — even without a birth column', () => {
@@ -306,7 +312,7 @@ describe('CORE-10 WP1 table policy — RulePolicy subtable verification (V04)', 
       requiredConsumerEntries: [{ db: 'trajectory', table: 'rule_policy_claimed_but_absent' }],
     });
     expect(p.summary.rulePolicy.status).toBe(RULE_POLICY_TABLES_UNVERIFIED);
-    expect(p.summary.rulePolicy.notInDatabase).toEqual([['trajectory', 'rule_policy_claimed_but_absent']]);
+    expect(p.summary.rulePolicy.notInDatabase).toEqual([{ db: 'trajectory', table: 'rule_policy_claimed_but_absent' }]);
     expect(p.summary.rulePolicy.notInConsumerMap).toEqual([]);
   });
 });
@@ -379,7 +385,7 @@ describe('CORE-10 WP1 table policy — cursor drop terminality and exclusion neu
       build.prepare('INSERT INTO user_turns (session_id, raw_text, created_at) VALUES (?, ?, ?)').run('sess-a', 'visible turn', '2025-12-01T00:10:00.000Z');
       for (const [table, ddl] of Object.entries({
         source_rule_worker_cursor: '(singleton INTEGER PRIMARY KEY, after_id TEXT, turn INTEGER)',
-        ingest_checkpoint: '(id INTEGER PRIMARY KEY, imported_at TEXT)',
+        ingest_checkpoint: '(id INTEGER PRIMARY KEY, imported_at TEXT, note TEXT)',
         reconciliation_cursor: '(scope TEXT PRIMARY KEY, last_updated_at TEXT, updated_at TEXT)',
       })) {
         build.exec(`CREATE TABLE ${table} ${ddl}`);
@@ -388,7 +394,8 @@ describe('CORE-10 WP1 table policy — cursor drop terminality and exclusion neu
     } finally { build.close(); }
 
     const view = (name) => path.join(tmpRoot, name);
-    buildTimePointDatabase({ source, target: view('cursor-view.db'), cutoff: CUTOFF, eventSession: null });
+    // bound to the event's own session, so its conversation rows are kept
+    buildTimePointDatabase({ source, target: view('cursor-view.db'), cutoff: CUTOFF, eventSession: 'sess-a' });
     const cursorRows = (dbFile) => {
       const db = new Database(dbFile, { readonly: true });
       try {
@@ -415,7 +422,7 @@ describe('CORE-10 WP1 table policy — cursor drop terminality and exclusion neu
       more.prepare('INSERT INTO ingest_checkpoint (imported_at) VALUES (?)').run('2026-07-01T00:00:00.000Z');
     } finally { more.close(); }
     fs.rmSync(view('cursor-view.db'), { force: true });
-    expect(() => buildTimePointDatabase({ source, target: view('cursor-view.db'), cutoff: CUTOFF, eventSession: null })).not.toThrow();
+    expect(() => buildTimePointDatabase({ source, target: view('cursor-view.db'), cutoff: CUTOFF, eventSession: 'sess-a' })).not.toThrow();
     expect(cursorRows(view('cursor-view.db'))).toEqual([0, 0, 0]);
     expect(projectionDigestOf(view('cursor-view.db'))).toBe(baselineDigest);
   });
@@ -440,8 +447,9 @@ describe('CORE-10 WP1 table policy — cursor drop terminality and exclusion neu
     const result = verifyExclusionNeutrality({ policy, projectFn });
     expect(result.version).toBe(TABLE_POLICY_VERSION);
     const mechanical = result.results.filter((r) => r.method === 'mechanical-projection');
-    // four excluded rows: three trajectory cursors + the state cursor
-    expect(mechanical.length).toBe(CORE10_CHECKPOINT_TABLES.length + 1);
+    // every excluded row in this policy is a checkpoint-named cursor (three
+    // trajectory + the two the real state baseline carries)
+    expect(mechanical.length).toBe(policy.rows.filter((r) => r.decision === 'EXCLUDE_AS_NON_CAUSAL').length);
     expect(mechanical.every((r) => CORE10_CHECKPOINT_TABLES.includes(r.table))).toBe(true);
     expect(result.allNeutral).toBe(true);
     expect(result.needsManualProof).toBe(0);

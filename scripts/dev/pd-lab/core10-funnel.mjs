@@ -387,10 +387,12 @@ export function computeFunnel({ admissionReport, expectations, authorizations, s
   const independent = sourceGroups.independent ?? {};
 
   // Pass 1 — mechanical gates up to level 7, per candidate (first gate wins).
-  // Duplicate keys are lost at uniqueEvents on their second occurrence.
-  const terminal = new Map(); // opaqueEventKey -> {stage, reason}
+  // Duplicate keys are lost at uniqueEvents on their SECOND occurrence only:
+  // the terminal stage is keyed by the ledger INDEX, never by the opaque key
+  // (a key is not unique — that is exactly what the duplicate gate is for).
+  const terminal = new Array(eventLedger.length);
   const seenKeys = new Set();
-  for (const entry of eventLedger) {
+  eventLedger.forEach((entry, index) => {
     let stage = 10;
     let reason = null;
     const record = (candidateStage, candidateReason) => {
@@ -427,8 +429,8 @@ export function computeFunnel({ admissionReport, expectations, authorizations, s
     if (reasons.has('SOURCE_GROUP_NOT_INDEPENDENT')) record(7, 'SOURCE_GROUP_NOT_INDEPENDENT');
     if (reasons.has('SOURCE_GROUP_INDEPENDENCE_UNVERIFIED')) record(7, 'SOURCE_GROUP_INDEPENDENCE_UNVERIFIED');
 
-    terminal.set(entry.opaqueEventKey, { stage, reason });
-  }
+    terminal[index] = { stage, reason };
+  });
 
   // Pass 2 — group facts from ALL of the group's candidates (a group is only
   // exploratoryEligible when every case is COMPLETE_FOR_ANALYSIS and every
@@ -442,15 +444,18 @@ export function computeFunnel({ admissionReport, expectations, authorizations, s
     const group = groups.get(entry.sourceGroupId);
     if (!PROBE_PATHS.every((p) => entry.threeLanes[p] === 'READY')) group.lanesOk = false;
   }
-  for (const group of groups.values()) {
-    group.eligible = group.completenessOk && group.lanesOk;
+  for (const [groupId, group] of groups) {
+    // exploration needs a VERIFIED independent source as a precondition:
+    // completeness and lane readiness alone do not make a dependent group
+    // explorable (the lineage-audit verdict gates eligibility too)
+    group.eligible = independent[groupId] === true && group.completenessOk && group.lanesOk;
   }
 
   // Pass 3 — the group-gated tail: exploratoryEligible (8) and the explicit
   // first-batch registration (9). Declared GROUP_*/registration codes count too.
-  for (const entry of eventLedger) {
-    const current = terminal.get(entry.opaqueEventKey);
-    if (current.stage <= 7) continue; // already lost upstream
+  eventLedger.forEach((entry, index) => {
+    const current = terminal[index];
+    if (current.stage <= 7) return; // already lost upstream
     const reasons = new Set(entry.allReasons);
     let { stage, reason } = current;
     const record = (candidateStage, candidateReason) => {
@@ -463,13 +468,12 @@ export function computeFunnel({ admissionReport, expectations, authorizations, s
     if (reasons.has('GROUP_LANES_NOT_READY')) record(8, 'GROUP_LANES_NOT_READY');
     if (entry.registeredFirstBatch !== true) record(9, 'NOT_REGISTERED_FIRST_BATCH');
     if (reasons.has('NOT_REGISTERED_FIRST_BATCH')) record(9, 'NOT_REGISTERED_FIRST_BATCH');
-    terminal.set(entry.opaqueEventKey, { stage, reason });
-  }
+    terminal[index] = { stage, reason };
+  });
 
   // Assemble the nine levels with closure: count + sum(lostTo) = previous count.
   const lostToByLevel = Object.fromEntries(FUNNEL_LEVELS.map((name) => [name, {}]));
-  for (const entry of eventLedger) {
-    const { stage, reason } = terminal.get(entry.opaqueEventKey);
+  for (const { stage, reason } of terminal) {
     if (stage >= 2 && stage <= 9) {
       const levelName = FUNNEL_LEVELS[stage - 1];
       lostToByLevel[levelName][reason] = (lostToByLevel[levelName][reason] ?? 0) + 1;
@@ -500,7 +504,7 @@ export function computeFunnel({ admissionReport, expectations, authorizations, s
     }
     return account;
   };
-  const registeredEntries = eventLedger.filter((entry) => terminal.get(entry.opaqueEventKey).stage > 9);
+  const registeredEntries = eventLedger.filter((entry, index) => terminal[index].stage > 9);
   const lanesAll = laneAccounting(eventLedger);
   const lanesRegistered = laneAccounting(registeredEntries);
   // The natural sample n per lane: DERIVED/SYNTHETIC candidates never count.

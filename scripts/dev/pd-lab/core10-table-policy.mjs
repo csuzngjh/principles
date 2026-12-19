@@ -147,15 +147,15 @@ function sessionColumnFor(columns) {
 // Decision cascade (SPEC §4.2) — first matching rule wins; every rule names
 // its proof and its research-input impact.
 // ---------------------------------------------------------------------------
-function decideRow({ db, table, columns, rowCount, birthValues, entry, cutoffMs }) {
+function decideRow({ dbLabel, conn, table, columns, rowCount, birthValues, entry, cutoffMs }) {
   const consumer = entry?.consumer ?? '';
   const birth = birthColumn(columns);
   const sessionKey = sessionColumnFor(columns);
   const modification = birth === null ? [] : modificationColumns(columns, birth);
-  const schemaDigest = sha256Of(createTableSql(db, table));
+  const schemaDigest = sha256Of(createTableSql(conn, table));
 
   const base = {
-    db,
+    db: dbLabel,
     table,
     schemaDigest,
     consumer,
@@ -166,18 +166,9 @@ function decideRow({ db, table, columns, rowCount, birthValues, entry, cutoffMs 
     sourceVersion: entry?.rebuildFrom ?? '',
   };
 
-  // 1. Purpose unknown → REJECT before any softer decision is considered.
-  if (!isPlainObject(entry) || !nonEmptyString(entry.consumer)) {
-    return {
-      ...base,
-      decision: 'REJECT',
-      proofRef: `CONSUMER_UNREGISTERED: no consumer entry for ${db}/${table} — purpose unknown, rejected first`,
-      impact: 'study-blocking: an unregistered table never enters the experiment input; register its consumer purpose or exclude it deliberately',
-      reviewer: 'mechanical-default',
-      rejectReason: 'CONSUMER_UNREGISTERED',
-    };
-  }
-  // 2. Runtime cursors: not world state, excluded from every time-point view.
+  // 1. Runtime cursors: their purpose is NOT unknown — the projection owns
+  //    their disposition (dropped from every time-point view) — so they are
+  //    excluded in every database, registered or not.
   if (CORE10_CHECKPOINT_TABLES.includes(table)) {
     return {
       ...base,
@@ -185,6 +176,17 @@ function decideRow({ db, table, columns, rowCount, birthValues, entry, cutoffMs 
       proofRef: `${CURSOR_TERMINAL_PROOF_MARKER}; cursor rows (${rowCount}) are CAPTURE-time runtime bookkeeping, dropped by the projection, proven neutral by exclusion (rowcount=${rowCount} excluded)`,
       impact: 'none on pre-input: cursor rows never enter any time-point view; replay never writes them back and no background process re-fetches them',
       reviewer: 'mechanical-default',
+    };
+  }
+  // 2. Purpose unknown → REJECT before any softer decision is considered.
+  if (!isPlainObject(entry) || !nonEmptyString(entry.consumer)) {
+    return {
+      ...base,
+      decision: 'REJECT',
+      proofRef: `CONSUMER_UNREGISTERED: no consumer entry for ${dbLabel}/${table} — purpose unknown, rejected first`,
+      impact: 'study-blocking: an unregistered table never enters the experiment input; register its consumer purpose or exclude it deliberately',
+      reviewer: 'mechanical-default',
+      rejectReason: 'CONSUMER_UNREGISTERED',
     };
   }
   // 3. Schema bookkeeping: carried verbatim, no research-input semantics.
@@ -335,9 +337,12 @@ export function buildTablePolicy({ databases, consumerMap, now, requiredConsumer
     if (!isPlainObject(entry) || !nonEmptyString(entry.db) || !nonEmptyString(entry.table) || !nonEmptyString(entry.consumer)) {
       throw new TypeError('buildTablePolicy: every consumerMap entry needs non-empty db, table and consumer strings');
     }
-    for (const field of ['orderSensitive', 'immutableParent', 'rebuildFrom']) {
-      if (entry[field] !== undefined && entry[field] !== false && !nonEmptyString(entry[field])) {
-        throw new TypeError(`buildTablePolicy: consumerMap entry ${entry.db}/${entry.table} field ${field} must be a non-empty string or boolean`);
+    if (entry.orderSensitive !== undefined && typeof entry.orderSensitive !== 'boolean') {
+      throw new TypeError(`buildTablePolicy: consumerMap entry ${entry.db}/${entry.table} field orderSensitive must be a boolean when present`);
+    }
+    for (const field of ['immutableParent', 'rebuildFrom']) {
+      if (entry[field] !== undefined && !nonEmptyString(entry[field])) {
+        throw new TypeError(`buildTablePolicy: consumerMap entry ${entry.db}/${entry.table} field ${field} must be a non-empty string when present`);
       }
     }
     const key = `${entry.db}\u0000${entry.table}`;
@@ -358,20 +363,21 @@ export function buildTablePolicy({ databases, consumerMap, now, requiredConsumer
   const rows = [];
   const databasesSummary = [];
   for (const { label, path: dbPath } of databases) {
-    const { db, close } = openPrivateCopy(dbPath);
+    const { db: conn, close } = openPrivateCopy(dbPath);
     try {
-      const tables = tableNames(db);
+      const tables = tableNames(conn);
       databasesSummary.push({ label, path: dbPath, tables: tables.length });
       for (const table of tables) {
-        const columns = db.prepare(`PRAGMA table_info(${ident(table)})`).all().map((c) => c.name);
-        const rowCount = db.prepare(`SELECT count(*) AS c FROM ${ident(table)}`).get().c;
+        const columns = conn.prepare(`PRAGMA table_info(${ident(table)})`).all().map((c) => c.name);
+        const rowCount = conn.prepare(`SELECT count(*) AS c FROM ${ident(table)}`).get().c;
         const birth = birthColumn(columns);
         const modification = birth === null ? [] : modificationColumns(columns, birth);
         const birthValues = rowCount === 0 || birth === null
           ? []
-          : db.prepare(`SELECT ${[birth, ...modification].map(ident).join(', ')} FROM ${ident(table)}`).all();
+          : conn.prepare(`SELECT ${[birth, ...modification].map(ident).join(', ')} FROM ${ident(table)}`).all();
         const row = decideRow({
-          db,
+          dbLabel: label,
+          conn,
           table,
           columns,
           rowCount,
@@ -396,6 +402,7 @@ export function buildTablePolicy({ databases, consumerMap, now, requiredConsumer
   // never a prefix heuristic. Anything missing from the consumer map or from
   // the measured databases keeps the whole rule-policy surface UNVERIFIED.
   const knownTables = new Set(rows.map((r) => `${r.db}\u0000${r.table}`));
+  const entryKey = (entry) => `${entry.db}\u0000${entry.table}`;
   const notInConsumerMap = required.filter((key) => !consumers.has(key));
   const notInDatabase = required.filter((key) => consumers.has(key) && !knownTables.has(key));
   const rulePolicyVerified = notInConsumerMap.length === 0 && notInDatabase.length === 0;
@@ -422,8 +429,8 @@ export function buildTablePolicy({ databases, consumerMap, now, requiredConsumer
       rulePolicy: {
         required: required.length,
         status: rulePolicyVerified ? 'VERIFIED' : RULE_POLICY_TABLES_UNVERIFIED,
-        notInConsumerMap: notInConsumerMap.map((key) => key.split('\u0000')),
-        notInDatabase: notInDatabase.map((key) => key.split('\u0000')),
+        notInConsumerMap: notInConsumerMap.map((key) => ({ db: key.split('\u0000')[0], table: key.split('\u0000')[1] })),
+        notInDatabase: notInDatabase.map((key) => ({ db: key.split('\u0000')[0], table: key.split('\u0000')[1] })),
         nextAction: rulePolicyVerified
           ? null
           : 'Measure the actual RulePolicy subtable names and count against the snapshot databases, then list every one in consumerMap and requiredConsumerEntries — a prefix match is not evidence.',
@@ -460,29 +467,38 @@ export function writeTablePolicyCsv(policy, outPath) {
 
 export function parseTablePolicyCsv(text) {
   if (typeof text !== 'string') throw new TypeError('parseTablePolicyCsv: text required');
-  const lines = text.split('\n').filter((line, index, all) => !(line === '' && index === all.length - 1));
-  const parseLine = (line) => {
-    const fields = [];
-    let current = '';
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i += 1) {
-      const char = line[i];
-      if (inQuotes) {
-        if (char === '"' && line[i + 1] === '"') { current += '"'; i += 1; } else if (char === '"') inQuotes = false;
-        else current += char;
-      } else if (char === '"') inQuotes = true;
-      else if (char === ',') { fields.push(current); current = ''; }
-      else current += char;
-    }
-    fields.push(current);
-    return fields;
-  };
-  const header = parseLine(lines[0]);
+  // Single pass over the whole text: records split on newlines OUTSIDE quotes,
+  // fields on commas outside quotes, "" inside quotes is a literal quote.
+  const records = [];
+  let record = [];
+  let field = '';
+  let inQuotes = false;
+  let started = false;
+  const endField = () => { record.push(field); field = ''; started = false; };
+  const endRecord = () => { endField(); records.push(record); record = []; };
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (inQuotes) {
+      if (char === '"') {
+        if (text[i + 1] === '"') { field += '"'; i += 1; } else inQuotes = false;
+      } else field += char;
+      started = true;
+    } else if (char === '"' && field === '' && !started) {
+      inQuotes = true;
+      started = true;
+    } else if (char === ',') endField();
+    else if (char === '\n') endRecord();
+    else if (char === '\r') { /* normalized away; \n carries the break */ }
+    else { field += char; started = true; }
+  }
+  if (field !== '' || record.length > 0 || inQuotes) endRecord();
+  if (records.length > 0 && records[records.length - 1].length === 1 && records[records.length - 1][0] === '') records.pop();
+  if (records.length === 0) throw new TypeError('parseTablePolicyCsv: empty CSV text');
+  const header = records[0];
   if (header.join(',') !== CSV_COLUMNS.join(',')) {
     throw new TypeError(`parseTablePolicyCsv: header must be ${CSV_COLUMNS.join(',')}`);
   }
-  return lines.slice(1).map((line) => {
-    const fields = parseLine(line);
+  return records.slice(1).map((fields) => {
     if (fields.length !== CSV_COLUMNS.length) throw new TypeError(`parseTablePolicyCsv: row has ${fields.length} fields, expected ${CSV_COLUMNS.length}`);
     return Object.fromEntries(CSV_COLUMNS.map((column, index) => [column, fields[index]]));
   });
@@ -501,14 +517,17 @@ export function assertCursorDropIsTerminal(policy) {
   const problems = [];
   const verified = [];
   for (const table of CORE10_CHECKPOINT_TABLES) {
-    const row = policy.rows.find((r) => r.table === table);
-    if (row === undefined) { problems.push(`CHECKPOINT_TABLE_MISSING_FROM_POLICY: ${table}`); continue; }
-    if (row.decision !== 'EXCLUDE_AS_NON_CAUSAL') {
-      problems.push(`CHECKPOINT_TABLE_NOT_EXCLUDED: ${table} is ${row.decision}`);
+    // every table so named, in ANY database of the policy, must be excluded
+    const rows = policy.rows.filter((r) => r.table === table);
+    if (rows.length === 0) { problems.push(`CHECKPOINT_TABLE_MISSING_FROM_POLICY: ${table}`); continue; }
+    const notExcluded = rows.filter((r) => r.decision !== 'EXCLUDE_AS_NON_CAUSAL');
+    if (notExcluded.length > 0) {
+      problems.push(`CHECKPOINT_TABLE_NOT_EXCLUDED: ${notExcluded.map((r) => `${r.db}/${r.table} is ${r.decision}`).join(', ')}`);
       continue;
     }
-    if (!row.proofRef.includes(CURSOR_TERMINAL_PROOF_MARKER)) {
-      problems.push(`CHECKPOINT_PROOF_INCOMPLETE: ${table} proofRef lacks "${CURSOR_TERMINAL_PROOF_MARKER}"`);
+    const withoutProof = rows.filter((r) => !r.proofRef.includes(CURSOR_TERMINAL_PROOF_MARKER));
+    if (withoutProof.length > 0) {
+      problems.push(`CHECKPOINT_PROOF_INCOMPLETE: ${withoutProof.map((r) => `${r.db}/${r.table} proofRef lacks "${CURSOR_TERMINAL_PROOF_MARKER}"`).join(', ')}`);
       continue;
     }
     verified.push(table);
