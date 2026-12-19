@@ -2683,7 +2683,10 @@
       "cleanupSuccess": "Removed {{count}} history entries",
       "cleanupFailed": "Cleanup failed: {{message}}",
       "viewRemainingHistory": "Show remaining {{count}}",
-      "collapseHistory": "Collapse"
+      "collapseHistory": "Collapse",
+      "updatingBadge": "Updating",
+      "updatedBanner": "Successfully updated to {{version}}. You are now running the new version.",
+      "dismiss": "Dismiss"
     },
     "intent": {
       "currentPlan": "Current goals and boundaries",

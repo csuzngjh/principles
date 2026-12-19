@@ -267,6 +267,8 @@ export interface UpdateRecoverySuperseded {
 
 export interface UpdateRecoveryData {
   needsRecovery: boolean;
+  /** Actively running update transactions with a fresh progress sidecar. */
+  activeTransactions?: UpdateTransactionData[];
   unfinished: UpdateRecoveryItem[];
   broken: { transactionId: string; reason: string }[];
   /**
@@ -332,6 +334,14 @@ export function validateUpdateRecovery(v: unknown): UpdateRecoveryData | null {
     }
   }
   const result: UpdateRecoveryData = { needsRecovery: v.needsRecovery, unfinished, broken, superseded, recoveryRequired };
+  if (Object.hasOwn(v, 'activeTransactions') && Array.isArray(v.activeTransactions)) {
+    const activeTransactions: UpdateTransactionData[] = [];
+    for (const item of v.activeTransactions) {
+      const validated = validateUpdateTransaction(item);
+      if (validated !== null && validated.exists) activeTransactions.push(validated);
+    }
+    result.activeTransactions = activeTransactions;
+  }
   if (Object.hasOwn(v, 'activeRecordUnreadable') && typeof v.activeRecordUnreadable === 'boolean') {
     result.activeRecordUnreadable = v.activeRecordUnreadable;
   }

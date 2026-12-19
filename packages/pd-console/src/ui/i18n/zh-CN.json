@@ -2683,7 +2683,10 @@
       "cleanupSuccess": "已清理 {{count}} 条历史记录",
       "cleanupFailed": "清理失败：{{message}}",
       "viewRemainingHistory": "显示其余 {{count}} 条",
-      "collapseHistory": "收起"
+      "collapseHistory": "收起",
+      "updatingBadge": "更新中",
+      "updatedBanner": "已成功更新至 {{version}}，当前正在运行新版本。",
+      "dismiss": "知道了"
     },
     "intent": {
       "currentPlan": "当前目标与边界",

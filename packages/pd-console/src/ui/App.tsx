@@ -3,6 +3,7 @@ import { HashRouter, Routes, Route, Navigate, useLocation, useNavigate } from "r
 import { I18nextProvider, useTranslation } from "react-i18next";
 import i18n from "./i18n/index.js";
 import { ThemeProvider } from "./components/theme-provider.js";
+import { UpdateProvider } from "./contexts/UpdateContext.js";
 import { AppSidebar, MobileNav } from "./components/layout/app-sidebar.js";
 import { SplashScreen } from "./components/auth/splash-screen.js";
 import { ErrorBoundary } from "./components/error-boundary.js";
@@ -244,7 +245,9 @@ export function App() {
     <ThemeProvider>
       <I18nextProvider i18n={i18n}>
         <HashRouter>
-          <AuthRoutes />
+          <UpdateProvider>
+            <AuthRoutes />
+          </UpdateProvider>
         </HashRouter>
         <Toaster />
       </I18nextProvider>
