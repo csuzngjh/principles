@@ -1152,6 +1152,9 @@ describe('PRI-1284 — budget flags forwarded + persisted through ab-grid (lab:r
     expect(repCalls().length).toBe(6);
   });
 
+  // Two sequential grid runs over real child processes: comfortably above
+  // 5s under load (observed 5.6–9s with CPU saturated by parallel vitest
+  // runs), so this carries an explicit timeout instead of the flaky default.
   it('resume with an OMITTED flag adopts the recorded budget — rep1/rep2 never scheduled', () => {
     const cfg = writeRepsDataset();
     resetStubLog();
@@ -1172,7 +1175,7 @@ describe('PRI-1284 — budget flags forwarded + persisted through ab-grid (lab:r
     expect(repCalls().length).toBe(0);
     const grid = JSON.parse(fs.readFileSync(path.join(experimentRoot, 'runs', 'r2-budget-adopt', 'grid-manifest.json'), 'utf8'));
     expect(grid.budget).toEqual({ reps: 1, formationDepth: null });
-  });
+  }, 30_000);
 
   it('resume with an explicitly DIFFERENT budget is REFUSED — no shard launched, no records touched', () => {
     const cfg = writeRepsDataset();
