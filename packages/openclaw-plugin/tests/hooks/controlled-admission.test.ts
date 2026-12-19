@@ -2,7 +2,21 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'node:crypto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+const fsMocks = vi.hoisted(() => ({
+  renameSync: vi.fn(),
+}));
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  fsMocks.renameSync.mockImplementation(
+    ((from: fs.PathLike, to: fs.PathLike) =>
+      (actual.renameSync as unknown as (...a: unknown[]) => void)(from, to)) as typeof actual.renameSync,
+  );
+  return {
+    ...actual,
+    renameSync: fsMocks.renameSync,
+  };
+});
 import { canonicalAdaptiveMappingSha256 } from '@principles/core/runtime';
 import type { PluginHookBeforePromptBuildEvent } from '../../src/openclaw-sdk.js';
 import {
@@ -294,5 +308,52 @@ describe('controlled admission — rejected inputs', () => {
     const rejected = claim({ sessionId: undefined });
     expect(rejected.status).toBe('rejected');
     if (rejected.status === 'rejected') expect(rejected.reason).toBe('admission_session_mismatch');
+  });
+});
+
+describe('controlled admission — atomic claim write (W2-4)', () => {
+  it('succeeds without leaving staging residue and leaves a pre-planted .claim.tmp untouched', () => {
+    const plantedTemp = `${fixture.admissionPath}.claim.tmp`;
+    fs.writeFileSync(plantedTemp, 'foreign-temp', 'utf8');
+
+    const hostEvent = event(fixture.inputText);
+    const result = claim({ event: hostEvent });
+    expect(result.status).toBe('claimed');
+    expect(fs.readFileSync(plantedTemp, 'utf8')).toBe('foreign-temp');
+    expect(fs.readdirSync(fixture.root).filter((f) => f.includes('.staging.'))).toEqual([]);
+    expect(fs.existsSync(`${fixture.admissionPath}.claim.lock`)).toBe(false);
+  });
+
+  it('rejects oversize consumed payload with admission_claim_write_failed without consuming or caching', () => {
+    const hostEvent = event(fixture.inputText);
+    const result = claim({ event: hostEvent, runId: 'r'.repeat(16 * 1024) });
+    expect(result.status).toBe('rejected');
+    if (result.status === 'rejected') {
+      expect(result.reason).toBe('admission_claim_write_failed');
+    }
+    expect(JSON.parse(fs.readFileSync(fixture.admissionPath, 'utf8')).consumedAt).toBeNull();
+    expect(takeControlledAdmissionHandoff(hostEvent, 'hook-1')).toBeNull();
+    expect(fs.existsSync(`${fixture.admissionPath}.claim.lock`)).toBe(false);
+    expect(fs.readdirSync(fixture.root).filter((f) => f.includes('.staging.'))).toEqual([]);
+  });
+
+  it('rejects atomic rename failure with admission_claim_write_failed, releases lock, and leaves no residue', () => {
+    fsMocks.renameSync.mockImplementationOnce((() => {
+      const err = new Error('EINVAL test injection') as NodeJS.ErrnoException;
+      err.code = 'EINVAL';
+      throw err;
+    }) as typeof fs.renameSync);
+
+    const hostEvent = event(fixture.inputText);
+    const result = claim({ event: hostEvent });
+    expect(result.status).toBe('rejected');
+    if (result.status === 'rejected') {
+      expect(result.reason).toBe('admission_claim_write_failed');
+      expect(result.detail).toContain('EINVAL test injection');
+    }
+    expect(JSON.parse(fs.readFileSync(fixture.admissionPath, 'utf8')).consumedAt).toBeNull();
+    expect(takeControlledAdmissionHandoff(hostEvent, 'hook-1')).toBeNull();
+    expect(fs.existsSync(`${fixture.admissionPath}.claim.lock`)).toBe(false);
+    expect(fs.readdirSync(fixture.root).filter((f) => f.includes('.staging.'))).toEqual([]);
   });
 });
