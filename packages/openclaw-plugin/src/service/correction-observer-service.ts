@@ -141,6 +141,17 @@ export async function batchConfirmPendingSignals(
                 classifier,
             );
             if (result.disposition === 'failed') {
+                if (result.authDenied === true) {
+                    // Authorization denial / in-flight revocation must produce
+                    // zero DB writes: do not bump attempts or abandon pending
+                    // rows, and stop the batch cleanly (rc-9 observable).
+                    SystemLogger.log(
+                        wctx.workspaceDir,
+                        'SIGNAL_CONFIRMATION_BATCH_SKIPPED_UNAUTHORIZED',
+                        `${item.id}: ${result.detail}`,
+                    );
+                    break;
+                }
                 recordFailedAttempt(item.id, result.detail);
                 continue;
             }
@@ -314,7 +325,8 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
         const myEpoch = correctionObserverEpoch;
 
         const wctx = WorkspaceContext.fromHookContext({ workspaceDir, ...ctx.config });
-        const pluginEntry = (ctx.api as { pluginEntry?: unknown } | undefined)?.pluginEntry
+        const resolvePluginEntry = () =>
+            (ctx.api as { pluginEntry?: unknown } | undefined)?.pluginEntry
             ?? getPluginEntry(ctx.api?.config ?? ctx.config, 'principles-disciple');
         if (logger) logger.info(`[PD:CorrectionObserver] Starting with workspaceDir=${wctx.workspaceDir}, stateDir=${wctx.stateDir}`);
 
@@ -329,7 +341,7 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
             if (correctionObserverCycleRunning) return;
             correctionObserverCycleRunning = true;
             try {
-                await runCorrectionObserverCycle(wctx, logger, isStale, pluginEntry);
+                await runCorrectionObserverCycle(wctx, logger, isStale, resolvePluginEntry());
             } finally {
                 correctionObserverCycleRunning = false;
             }

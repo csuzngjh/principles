@@ -901,14 +901,14 @@ export class SignalCollectorHost {
       pluginEntry?: unknown;
     },
     classifier: SignalLlmClassifier,
-  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed' | 'inbox_candidate'; detail: string; terminalCommitted?: boolean }> {
+  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed' | 'inbox_candidate'; detail: string; terminalCommitted?: boolean; authDenied?: boolean }> {
     // B-class authorization (SPEC §9.6) and live capture consent: batch
     // confirmation is the same automatic-submission path — no LLM call while
-    // unauthorized; the item stays pending (failed ⇒ retryable) so a later
-    // authorization can still confirm it.
+    // unauthorized; the item stays pending without consuming retry attempts
+    // so a later authorization can still confirm it.
     const preAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
     if (!preAwaitAuth.authorized) {
-      return { disposition: 'failed', detail: preAwaitAuth.reason };
+      return { disposition: 'failed', detail: preAwaitAuth.reason, authDenied: true };
     }
     // AUDIT-P2-02: 批量确认的补跑同样是一次真实的 Stage2 分类调用（花钱），
     // 与 realtime 路径共用 stage2Invocations 计数。
@@ -920,6 +920,15 @@ export class SignalCollectorHost {
       // prior assistant behavior — the pre-snapshot behaviour, unchanged.
       llmResult = await classifier(item.excerpt, item.contextSnapshot);
     } catch (e) {
+      const postAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
+      if (!postAwaitAuth.authorized) {
+        SystemLogger.log(
+          this.wctx.workspaceDir,
+          'SIGNAL_CONFIRMATION_REVOKED_IN_FLIGHT',
+          `${item.id ?? item.occurrenceId}: ${postAwaitAuth.reason} (classifier threw)`,
+        );
+        return { disposition: 'failed', detail: postAwaitAuth.reason, authDenied: true };
+      }
       return { disposition: 'failed', detail: `classifier threw: ${String(e)}` };
     }
     // Post-await live re-check (Bug 2): consent or automatic_pain_submission
@@ -933,7 +942,7 @@ export class SignalCollectorHost {
         'SIGNAL_CONFIRMATION_REVOKED_IN_FLIGHT',
         `${item.id ?? item.occurrenceId}: ${postAwaitAuth.reason}`,
       );
-      return { disposition: 'failed', detail: postAwaitAuth.reason };
+      return { disposition: 'failed', detail: postAwaitAuth.reason, authDenied: true };
     }
     if (!llmResult) return { disposition: 'failed', detail: 'classifier unavailable' };
     // SPEC v0.3 §3.3 P-3：低置信度不是终态——failed 让调用方 attempts++，

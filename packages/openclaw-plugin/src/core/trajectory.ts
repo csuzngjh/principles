@@ -250,8 +250,34 @@ function parseRecentAssistantTurns(raw: unknown): readonly Stage2AssistantTurnSu
   }
 }
 
-/** signal_confirmations 行 → camelCase 投影（terms_json 校验为 unknown，rc-1/2）。 */
+const VALID_SIGNAL_CONFIRMATION_STATUSES = new Set<string>([
+  'pending',
+  'confirmed',
+  'rejected',
+  'abandoned',
+]);
+
+function isSignalConfirmationStatus(value: unknown): value is SignalConfirmationStatus {
+  return typeof value === 'string' && VALID_SIGNAL_CONFIRMATION_STATUSES.has(value);
+}
+
+/** signal_confirmations 行 → camelCase 投影（校验必填列与 terms_json 为 unknown，rc-1/2/3）。 */
 function rowToSignalConfirmation(row: Record<string, unknown>): SignalConfirmationRow {
+  if (
+    typeof row.id !== 'string'
+    || typeof row.session_id !== 'string'
+    || typeof row.user_turn_rowid !== 'number'
+    || !Number.isFinite(row.user_turn_rowid)
+    || typeof row.occurrence_id !== 'string'
+    || typeof row.excerpt !== 'string'
+    || typeof row.suggested_type !== 'string'
+    || !isSignalConfirmationStatus(row.status)
+    || typeof row.created_at !== 'string'
+    || (row.attempts !== null && row.attempts !== undefined && (typeof row.attempts !== 'number' || !Number.isFinite(row.attempts)))
+  ) {
+    throw new Error('Invalid signal_confirmations row shape: missing or malformed required column');
+  }
+  const status = row.status;
   let terms: string[] = [];
   let termsVerified = false;
   try {
@@ -279,17 +305,17 @@ function rowToSignalConfirmation(row: Record<string, unknown>): SignalConfirmati
     termsVerified = false;
   }
   return {
-    id: String(row.id),
-    sessionId: String(row.session_id),
-    userTurnRowid: Number(row.user_turn_rowid),
-    occurrenceId: String(row.occurrence_id),
-    excerpt: String(row.excerpt),
+    id: row.id,
+    sessionId: row.session_id,
+    userTurnRowid: row.user_turn_rowid,
+    occurrenceId: row.occurrence_id,
+    excerpt: row.excerpt,
     terms,
     termsVerified,
-    suggestedType: String(row.suggested_type),
-    status: String(row.status) as SignalConfirmationStatus,
-    attempts: Number(row.attempts ?? 0),
-    createdAt: String(row.created_at),
+    suggestedType: row.suggested_type,
+    status,
+    attempts: row.attempts === null || row.attempts === undefined ? 0 : Number(row.attempts),
+    createdAt: row.created_at,
     resolvedAt: row.resolved_at === null || row.resolved_at === undefined ? null : String(row.resolved_at),
     resolution: row.resolution === null || row.resolution === undefined ? null : String(row.resolution),
     // §6.3: legacy rows have NULL here. UNKNOWN stays null — coercing it to 0

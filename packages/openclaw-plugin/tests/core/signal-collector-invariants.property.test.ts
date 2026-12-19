@@ -277,9 +277,17 @@ describe('W2-1 SignalCollectorHost property invariants', () => {
           }
 
           if (batchPromise) {
-            const batchResult = (await batchPromise) as { disposition: string; detail: string };
-            if (verdictKind !== 'threw') {
-              expect(batchResult.disposition).toBe('failed');
+            const batchResult = (await batchPromise) as {
+              disposition: string;
+              detail: string;
+              authDenied?: boolean;
+            };
+            expect(batchResult.disposition).toBe('failed');
+            expect(batchResult.authDenied).toBe(true);
+            if (revokeTarget === 'autoPain' || revokeTarget === 'both') {
+              expect(batchResult.detail).toBe('auto_pain_unauthorized');
+            } else {
+              expect(batchResult.detail).toMatch(/^capture_not_authorized:/);
             }
           }
           await flushAsync();

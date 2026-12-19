@@ -63,6 +63,7 @@ describe('W2-1 TrajectoryDatabase property invariants', () => {
     type Op =
       | { kind: 'markInboxCandidate' }
       | { kind: 'beginInboxApprove' }
+      | { kind: 'completeInboxApprove' }
       | { kind: 'revoke' }
       | { kind: 'acknowledgeObservation' }
       | { kind: 'confirmSignalAndMarkTurn'; status: 'confirmed' | 'rejected' | 'abandoned'; resolution: string; cue: string | null }
@@ -72,6 +73,7 @@ describe('W2-1 TrajectoryDatabase property invariants', () => {
     const opArb: fc.Arbitrary<Op> = fc.oneof(
       fc.constant<Op>({ kind: 'markInboxCandidate' }),
       fc.constant<Op>({ kind: 'beginInboxApprove' }),
+      fc.constant<Op>({ kind: 'completeInboxApprove' }),
       fc.constant<Op>({ kind: 'revoke' }),
       fc.constant<Op>({ kind: 'acknowledgeObservation' }),
       fc.record({
@@ -132,6 +134,10 @@ describe('W2-1 TrajectoryDatabase property invariants', () => {
             } else if (op.kind === 'beginInboxApprove') {
               rawDb.prepare(
                 "UPDATE signal_confirmations SET resolution = 'inbox_approving' WHERE id = ? AND status = 'pending' AND resolution = 'inbox_candidate'",
+              ).run(signalId);
+            } else if (op.kind === 'completeInboxApprove') {
+              rawDb.prepare(
+                "UPDATE signal_confirmations SET resolution = 'inbox_approved' WHERE id = ? AND status = 'pending' AND resolution = 'inbox_approving'",
               ).run(signalId);
             } else if (op.kind === 'revoke') {
               rawDb.prepare(
@@ -211,6 +217,31 @@ describe('W2-1 TrajectoryDatabase property invariants', () => {
       expect(() => traj.listPendingSignalConfirmations(5)).toThrow(/Invalid signal_confirmations row shape/);
       expect(() => traj.bumpSignalConfirmationAttempt('sq_bad')).toThrow(/Invalid signal_confirmations attempts row/);
       expect(() => traj.countPendingSignalConfirmations()).toThrow(/Invalid signal_confirmations count row shape/);
+
+      // Empty object and invalid status enum must also fail loud (rc-1/rc-2/rc-3).
+      let nextRow: unknown = {};
+      dbInternal.prepare = ((sql: string) => {
+        if (sql.includes('SELECT * FROM signal_confirmations')) {
+          return { all: () => [nextRow] };
+        }
+        return originalPrepare(sql);
+      }) as typeof dbInternal.prepare;
+
+      expect(() => traj.listPendingSignalConfirmations(5)).toThrow(/Invalid signal_confirmations row shape/);
+
+      nextRow = {
+        id: 'sq_bad_status',
+        session_id: 's1',
+        user_turn_rowid: 1,
+        occurrence_id: '1',
+        excerpt: 'e',
+        terms_json: '[]',
+        suggested_type: 'correction',
+        status: 'bogus_status',
+        attempts: 0,
+        created_at: '2026-12-19T00:00:00.000Z',
+      };
+      expect(() => traj.listPendingSignalConfirmations(5)).toThrow(/Invalid signal_confirmations row shape/);
     } finally {
       traj.dispose();
     }
