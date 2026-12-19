@@ -22,7 +22,8 @@ import type {
 } from './prompt-types.js';
 
 /** Read an own property without collapsing an explicit undefined into a fallback. */
-export function getOwnValue(value: object, key: string): unknown {
+export function getOwnValue(value: unknown, key: string): unknown {
+  if (typeof value !== 'object' || value === null) return undefined;
   if (!Object.hasOwn(value, key)) return undefined;
   return Object.getOwnPropertyDescriptor(value, key)?.value;
 }

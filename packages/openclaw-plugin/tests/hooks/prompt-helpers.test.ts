@@ -9,6 +9,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   extractUserMessageFromPrompt,
+  getOwnValue,
   resolveCurrentUserMessage,
   assembleAppendSystemContext,
 } from '../../src/hooks/prompt-helpers.js';
@@ -172,6 +173,35 @@ describe('resolveCurrentUserMessage admission boundary', () => {
     const event = { prompt: 'old correction' };
     Object.defineProperty(event, 'currentUserMessage', { get: () => { touched = true; return 'unsafe'; } });
     expect(resolveCurrentUserMessage(event, 'session').message).toBe('');
+    expect(touched).toBe(false);
+  });
+});
+
+describe('getOwnValue', () => {
+  it('returns undefined without throwing for null, undefined, primitives, and functions', () => {
+    expect(getOwnValue(null, 'a')).toBeUndefined();
+    expect(getOwnValue(undefined, 'a')).toBeUndefined();
+    expect(getOwnValue('abc', '0')).toBeUndefined();
+    expect(getOwnValue(42, 'toString')).toBeUndefined();
+    expect(getOwnValue(true, 'valueOf')).toBeUndefined();
+    expect(getOwnValue(() => 'x', 'name')).toBeUndefined();
+  });
+
+  it('reads own data properties (including null-prototype objects) without invoking getters or walking prototypes', () => {
+    const nullProto = Object.create(null) as Record<string, unknown>;
+    nullProto.id = 'msg-1';
+    nullProto.empty = undefined;
+    expect(getOwnValue(nullProto, 'id')).toBe('msg-1');
+    expect(getOwnValue(nullProto, 'empty')).toBeUndefined();
+    expect(getOwnValue({}, 'toString')).toBeUndefined();
+
+    let touched = false;
+    const obj: Record<string, unknown> = { zero: 0, blank: '', flag: false };
+    Object.defineProperty(obj, 'lazy', { get: () => { touched = true; return 'nope'; } });
+    expect(getOwnValue(obj, 'zero')).toBe(0);
+    expect(getOwnValue(obj, 'blank')).toBe('');
+    expect(getOwnValue(obj, 'flag')).toBe(false);
+    expect(getOwnValue(obj, 'lazy')).toBeUndefined();
     expect(touched).toBe(false);
   });
 });

@@ -19,6 +19,7 @@ import { closeSync, openSync, readSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isSurfaceEnabled } from '@principles/core/runtime';
+import { isRecord } from '../utils/io.js';
 
 export type AdaptiveEvidenceCoverage = 'complete' | 'partial' | 'unknown';
 
@@ -98,10 +99,6 @@ export function setManifestReadProbeForTest(probe: ((bytesRead: number) => void)
   manifestReadProbe = probe;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function readManifestFile(filePath: string): { manifest?: ParsedManifest; reason?: string } {
   let fd: number | undefined;
   try {
@@ -117,7 +114,7 @@ function readManifestFile(filePath: string): { manifest?: ParsedManifest; reason
     }
     const raw = buffer.subarray(0, bytesRead).toString('utf8');
     const parsed: unknown = JSON.parse(raw);
-    if (!isPlainRecord(parsed)) {
+    if (!isRecord(parsed)) {
       return { reason: 'manifest_invalid_shape' };
     }
     const name = parsed['name'];
@@ -127,7 +124,7 @@ function readManifestFile(filePath: string): { manifest?: ParsedManifest; reason
     }
     return { manifest: { name, version } };
   } catch (error) {
-    const code = isPlainRecord(error) && typeof error['code'] === 'string' ? error['code'] : null;
+    const code = isRecord(error) && typeof error['code'] === 'string' ? error['code'] : null;
     return { reason: code ? `manifest_${code}` : 'manifest_unreadable' };
   } finally {
     if (fd !== undefined) {

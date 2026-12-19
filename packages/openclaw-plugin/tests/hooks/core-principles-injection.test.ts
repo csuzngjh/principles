@@ -171,10 +171,11 @@ describe('PR 2A retired static prompt injection anti-regression', () => {
     const workspaceDir = makeLegacyWorkspace();
     try {
       await installWorkspaceContextMock(workspaceDir);
-      const { handleBeforePromptBuild, resetPromptStateForTest, loadContextInjectionConfig } = await import('../../src/hooks/prompt.js');
+      const { handleBeforePromptBuild, resetPromptStateForTest } = await import('../../src/hooks/prompt.js');
+      const { loadPdConfigForPlugin } = await import('@principles/host-runtime');
       resetPromptStateForTest(workspaceDir);
 
-      expect(loadContextInjectionConfig(workspaceDir).thinkingOs).toBe(true);
+      expect(loadPdConfigForPlugin(workspaceDir).effective.resolvedContextInjection.thinkingOs).toBe(true);
       const { ctx, logger } = makeCtx(workspaceDir, trigger);
       const result = await handleBeforePromptBuild(makeEvent(trigger), ctx);
 
