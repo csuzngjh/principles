@@ -37,13 +37,88 @@ import Database from 'better-sqlite3';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
-import { readAuditEvidence } from './idle-audit-evidence.js';
-import { extractVerificationFacts } from './verification-evidence-facts.js';
+import { readAuditEvidence, type EvidenceRow } from './idle-audit-evidence.js';
+import { extractVerificationFacts, type SessionVerificationFacts } from './verification-evidence-facts.js';
+import { loadPdConfigForPlugin } from './pd-config.js';
 
 export const DEFAULT_IDLE_AUDIT_MIN_TURNS = 5;
 export const DEFAULT_IDLE_AUDIT_IDLE_MS = 5 * 60 * 1000;
 export const DEFAULT_IDLE_AUDIT_DAILY_LIMIT = 10;
 export const DEFAULT_IDLE_AUDIT_TIMEOUT_MS = 25_000;
+export const DEFAULT_IDLE_AUDIT_MAX_SESSIONS_PER_CYCLE = 1;
+
+export interface ResolvedIdleAuditConfig {
+  readonly dailyLimit: number;
+  readonly minTurns: number;
+  readonly idleThresholdMs: number;
+  readonly auditTimeoutMs: number;
+  readonly maxSessionsPerCycle: number;
+}
+
+function clampConfigNumber(args: {
+  readonly value: unknown;
+  readonly fallback: number;
+  readonly min: number;
+  readonly max: number;
+}): number {
+  if (typeof args.value !== 'number' || !Number.isFinite(args.value)) return args.fallback;
+  return Math.min(args.max, Math.max(args.min, args.value));
+}
+
+/**
+ * Resolve the workspace's optional `idleAudit` config with strict fallback to
+ * the historical defaults. Missing config, unreadable config or a config that
+ * fails validation all resolve to the same defaults (never throws).
+ */
+export function resolveIdleAuditConfig(workspaceDir: string): ResolvedIdleAuditConfig {
+  let raw: {
+    readonly dailyLimit?: unknown;
+    readonly minTurns?: unknown;
+    readonly idleThresholdMs?: unknown;
+    readonly auditTimeoutMs?: unknown;
+    readonly maxSessionsPerCycle?: unknown;
+  } | undefined;
+  try {
+    const loaded = loadPdConfigForPlugin(workspaceDir);
+    if (loaded.ok) {
+      raw = loaded.effective.config.idleAudit;
+    }
+  } catch {
+    raw = undefined;
+  }
+  return {
+    dailyLimit: clampConfigNumber({
+      value: raw?.dailyLimit,
+      fallback: DEFAULT_IDLE_AUDIT_DAILY_LIMIT,
+      min: 1,
+      max: 100,
+    }),
+    minTurns: clampConfigNumber({
+      value: raw?.minTurns,
+      fallback: DEFAULT_IDLE_AUDIT_MIN_TURNS,
+      min: 1,
+      max: 50,
+    }),
+    idleThresholdMs: clampConfigNumber({
+      value: raw?.idleThresholdMs,
+      fallback: DEFAULT_IDLE_AUDIT_IDLE_MS,
+      min: 0,
+      max: 86_400_000,
+    }),
+    auditTimeoutMs: clampConfigNumber({
+      value: raw?.auditTimeoutMs,
+      fallback: DEFAULT_IDLE_AUDIT_TIMEOUT_MS,
+      min: 1_000,
+      max: 120_000,
+    }),
+    maxSessionsPerCycle: clampConfigNumber({
+      value: raw?.maxSessionsPerCycle,
+      fallback: DEFAULT_IDLE_AUDIT_MAX_SESSIONS_PER_CYCLE,
+      min: 1,
+      max: 5,
+    }),
+  };
+}
 
 export type IdleAuditHostKind = 'codex' | 'workbuddy' | 'openclaw';
 export type IdleTurnEndSource = 'agent_end' | 'stop_hook' | 'legacy_idle_check';
@@ -119,6 +194,10 @@ export interface IdleAuditSessionCandidate {
   readonly lastObservationId: string;
   readonly lastTurnCompletedAt: string;
   readonly turnEndSource: string;
+  /** Optional read-only cache from candidate scoring (winner only); avoids re-reading trajectory.db. */
+  readonly preloadedEvidence?: readonly EvidenceRow[];
+  /** Optional read-only cache paired with `preloadedEvidence`. */
+  readonly preloadedVerificationFacts?: SessionVerificationFacts;
 }
 
 export interface IdleAuditLlmFinding {
@@ -146,6 +225,7 @@ export interface RunIdleTurnAuditCycleInput {
   readonly idleThresholdMs?: number;
   readonly dailyLimit?: number;
   readonly auditTimeoutMs?: number;
+  readonly maxSessionsPerCycle?: number;
   readonly now?: Date;
   readonly databaseFactory?: ObservationDatabaseFactory;
   readonly stateDbFactory?: ObservationDatabaseFactory;
@@ -596,26 +676,46 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<{ timed
  * spent first on sessions with observable verification claim mismatches (2)
  * or explicit tool failures (1), preserving recency order on ties (0).
  */
+interface ScoredIdleCandidate {
+  readonly priority: number;
+  readonly preloadedEvidence?: readonly EvidenceRow[];
+  readonly preloadedVerificationFacts?: SessionVerificationFacts;
+}
+
 function scoreIdleCandidatePriority(
   db: Database.Database,
   candidate: IdleAuditSessionCandidate,
-): number {
+): ScoredIdleCandidate {
   try {
-    const facts = extractVerificationFacts(readAuditEvidence(db, candidate));
-    if (facts.hasVerificationClaimMismatch) return 2;
-    if (
-      facts.hasToolFailure ||
-      facts.editWithoutPriorReadObserved ||
-      facts.broadMultiFileEditObserved
-    ) {
-      return 1;
-    }
-    return 0;
+    const evidence = readAuditEvidence(db, candidate);
+    const facts = extractVerificationFacts(evidence);
+    const priority = facts.hasVerificationClaimMismatch
+      ? 2
+      : facts.hasToolFailure ||
+          facts.editWithoutPriorReadObserved ||
+          facts.broadMultiFileEditObserved
+        ? 1
+        : 0;
+    return { priority, preloadedEvidence: evidence, preloadedVerificationFacts: facts };
   } catch {
     // A legacy/incomplete schema or a single unreadable session must not abort
     // the whole candidate scan; keep it eligible at the base priority.
-    return 0;
+    return { priority: 0 };
   }
+}
+
+function withPreloadedEvidence(
+  candidate: IdleAuditSessionCandidate,
+  score: ScoredIdleCandidate,
+): IdleAuditSessionCandidate {
+  if (score.preloadedEvidence === undefined || score.preloadedVerificationFacts === undefined) {
+    return candidate;
+  }
+  return {
+    ...candidate,
+    preloadedEvidence: score.preloadedEvidence,
+    preloadedVerificationFacts: score.preloadedVerificationFacts,
+  };
 }
 
 function findNextEligibleIdleSession(params: {
@@ -623,6 +723,7 @@ function findNextEligibleIdleSession(params: {
   readonly workspaceDir: string;
   readonly minTurns: number;
   readonly idleCutoffIso: string;
+  readonly excludeIdempotencyKeys?: ReadonlySet<string>;
 }): IdleAuditSessionCandidate | null {
   if (!tableExists(params.db, 'idle_audit_session_activity')) return null;
 
@@ -705,6 +806,7 @@ function findNextEligibleIdleSession(params: {
     if (latestObservedAt.length > 0 && latestObservedAt > row.last_turn_completed_at) continue;
 
     const idempotencyKey = `idle_audit:${row.host_kind}:${row.root_session_id}:${lastObservationId}`;
+    if (params.excludeIdempotencyKeys?.has(idempotencyKey)) continue;
     if (tableExists(params.db, 'governance_signal_admissions')) {
       const exists: unknown = params.db
         .prepare('SELECT 1 FROM governance_signal_admissions WHERE logical_observation_key = ? LIMIT 1')
@@ -728,45 +830,48 @@ function findNextEligibleIdleSession(params: {
   }
   const [first, ...rest] = eligible;
   if (!first) return null;
-  if (rest.length === 0) return first;
+  if (rest.length === 0) return withPreloadedEvidence(first, scoreIdleCandidatePriority(params.db, first));
 
   let best: IdleAuditSessionCandidate = first;
-  let bestPriority = scoreIdleCandidatePriority(params.db, best);
-  for (const next of rest) {
-    const nextPriority = scoreIdleCandidatePriority(params.db, next);
-    if (nextPriority > bestPriority) {
-      best = next;
-      bestPriority = nextPriority;
-      if (bestPriority >= 2) break;
+  let bestScore = scoreIdleCandidatePriority(params.db, best);
+  if (bestScore.priority < 2) {
+    for (const next of rest) {
+      const nextScore = scoreIdleCandidatePriority(params.db, next);
+      if (nextScore.priority > bestScore.priority) {
+        best = next;
+        bestScore = nextScore;
+        if (bestScore.priority >= 2) break;
+      }
     }
   }
-  return best;
+  // Only the winning candidate keeps its scored evidence/facts; discarded
+  // candidates' arrays fall out of scope instead of being retained.
+  return withPreloadedEvidence(best, bestScore);
 }
 
-/**
- * Run one bounded Idle Turn Audit cycle (at most 1 eligible idle session per
- * worker tick, zero new background daemons).
- */
-export async function runIdleTurnAuditCycle(
-  input: RunIdleTurnAuditCycleInput,
-): Promise<RunIdleTurnAuditCycleReport> {
-  if (input.auditor === null) {
-    return {
-      ok: true,
-      auditedSessions: 0,
-      admittedInboxCandidates: 0,
-      inconclusiveCount: 0,
-      timedOutCount: 0,
-      budgetReserved: false,
-      skippedReason: 'llm_not_configured',
-    };
-  }
+interface EffectiveIdleAuditLimits {
+  readonly dailyLimit: number;
+  readonly minTurns: number;
+  readonly idleThresholdMs: number;
+  readonly auditTimeoutMs: number;
+  readonly maxSessionsPerCycle: number;
+}
 
-  const now = input.now ?? new Date();
-  const minTurns = Math.max(1, input.minTurns ?? DEFAULT_IDLE_AUDIT_MIN_TURNS);
-  const idleThresholdMs = Math.max(0, input.idleThresholdMs ?? DEFAULT_IDLE_AUDIT_IDLE_MS);
-  const idleCutoffIso = new Date(now.getTime() - idleThresholdMs).toISOString();
-  const timeoutMs = Math.max(100, input.auditTimeoutMs ?? DEFAULT_IDLE_AUDIT_TIMEOUT_MS);
+interface IdleAuditStepParams {
+  readonly input: RunIdleTurnAuditCycleInput;
+  readonly auditor: IdleTurnAuditor;
+  readonly limits: EffectiveIdleAuditLimits;
+  readonly now: Date;
+  readonly excludeIdempotencyKeys?: ReadonlySet<string>;
+}
+
+async function runSingleIdleTurnAuditStep(
+  params: IdleAuditStepParams,
+): Promise<RunIdleTurnAuditCycleReport> {
+  const { input, limits, now } = params;
+  const {minTurns} = limits;
+  const idleCutoffIso = new Date(now.getTime() - limits.idleThresholdMs).toISOString();
+  const timeoutMs = limits.auditTimeoutMs;
   const dbPath = resolveTrajectoryDbPath(input.workspaceDir);
 
   if (!input.databaseFactory && !fs.existsSync(dbPath)) {
@@ -792,6 +897,9 @@ export async function runIdleTurnAuditCycle(
       workspaceDir: input.workspaceDir,
       minTurns,
       idleCutoffIso,
+      ...(params.excludeIdempotencyKeys !== undefined
+        ? { excludeIdempotencyKeys: params.excludeIdempotencyKeys }
+        : {}),
     });
   } catch {
     return {
@@ -828,7 +936,7 @@ export async function runIdleTurnAuditCycle(
   // Reserve 1 atomic daily budget slot BEFORE calling the LLM (W6: timeouts still bill 1 unit)
   const reservation = reserveIdleAuditDailyBudget({
     workspaceDir: input.workspaceDir,
-    ...(input.dailyLimit !== undefined ? { dailyLimit: input.dailyLimit } : {}),
+    dailyLimit: limits.dailyLimit,
     now,
     ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
   });
@@ -867,7 +975,7 @@ export async function runIdleTurnAuditCycle(
 
   let finding: IdleAuditLlmFinding | null;
   try {
-    const raced = await withTimeout(input.auditor(candidate), timeoutMs);
+    const raced = await withTimeout(params.auditor(candidate), timeoutMs);
     if (raced.timedOut) return finish('timeout');
     finding = raced.value;
   } catch {
@@ -986,6 +1094,98 @@ export async function runIdleTurnAuditCycle(
       }
     }
   }
+}
+
+/**
+ * Run one bounded Idle Turn Audit cycle (by default at most 1 eligible idle
+ * session per worker tick, zero new background daemons). `maxSessionsPerCycle`
+ * (workspace config or explicit override, clamped 1..5) allows draining a
+ * small backlog in the same tick while still respecting the atomic daily
+ * budget and stopping when no more eligible candidates remain.
+ */
+export async function runIdleTurnAuditCycle(
+  input: RunIdleTurnAuditCycleInput,
+): Promise<RunIdleTurnAuditCycleReport> {
+  if (input.auditor === null) {
+    return {
+      ok: true,
+      auditedSessions: 0,
+      admittedInboxCandidates: 0,
+      inconclusiveCount: 0,
+      timedOutCount: 0,
+      budgetReserved: false,
+      skippedReason: 'llm_not_configured',
+    };
+  }
+
+  const now = input.now ?? new Date();
+  const config = resolveIdleAuditConfig(input.workspaceDir);
+  const limits: EffectiveIdleAuditLimits = {
+    // Explicit caller values keep their historical bounds; config values are
+    // clamped in resolveIdleAuditConfig before reaching here.
+    dailyLimit: input.dailyLimit !== undefined ? Math.max(1, input.dailyLimit) : config.dailyLimit,
+    minTurns: input.minTurns !== undefined ? Math.max(1, input.minTurns) : config.minTurns,
+    idleThresholdMs:
+      input.idleThresholdMs !== undefined ? Math.max(0, input.idleThresholdMs) : config.idleThresholdMs,
+    auditTimeoutMs:
+      input.auditTimeoutMs !== undefined ? Math.max(100, input.auditTimeoutMs) : config.auditTimeoutMs,
+    maxSessionsPerCycle:
+      input.maxSessionsPerCycle !== undefined
+        ? Math.min(5, Math.max(1, input.maxSessionsPerCycle))
+        : config.maxSessionsPerCycle,
+  };
+
+  const first = await runSingleIdleTurnAuditStep({
+    input,
+    auditor: input.auditor,
+    limits,
+    now,
+  });
+  if (limits.maxSessionsPerCycle <= 1 || first.auditedSessions === 0) return first;
+
+  const totals = {
+    ok: first.ok,
+    auditedSessions: first.auditedSessions,
+    admittedInboxCandidates: first.admittedInboxCandidates,
+    inconclusiveCount: first.inconclusiveCount,
+    timedOutCount: first.timedOutCount,
+    budgetReserved: first.budgetReserved,
+  };
+  let {skippedReason} = first;
+  let {idempotencyKey} = first;
+  const excludeIdempotencyKeys = new Set<string>();
+  if (first.idempotencyKey !== undefined) excludeIdempotencyKeys.add(first.idempotencyKey);
+
+  for (let index = 1; index < limits.maxSessionsPerCycle; index += 1) {
+    const step = await runSingleIdleTurnAuditStep({
+      input,
+      auditor: input.auditor,
+      limits,
+      now,
+      excludeIdempotencyKeys,
+    });
+    if (step.auditedSessions === 0) break;
+    totals.ok = totals.ok && step.ok;
+    totals.auditedSessions += step.auditedSessions;
+    totals.admittedInboxCandidates += step.admittedInboxCandidates;
+    totals.inconclusiveCount += step.inconclusiveCount;
+    totals.timedOutCount += step.timedOutCount;
+    totals.budgetReserved = totals.budgetReserved || step.budgetReserved;
+    const { skippedReason: stepSkippedReason, idempotencyKey: stepIdempotencyKey } = step;
+    if (stepSkippedReason !== undefined && skippedReason === undefined) {
+      skippedReason = stepSkippedReason;
+    }
+    if (stepIdempotencyKey !== undefined) {
+      idempotencyKey = stepIdempotencyKey;
+      excludeIdempotencyKeys.add(stepIdempotencyKey);
+    }
+  }
+
+  return {
+    ...totals,
+    ...(skippedReason !== undefined ? { skippedReason } : {}),
+    ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+  };
 }
 
 export interface IdleTurnAuditEffectivenessInput {
