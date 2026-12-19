@@ -24,7 +24,10 @@ import {
   verifyPendingClaimForClassification,
   type PendingCorrectionCandidate,
   type PendingReviewResult,
+  CORRECTION_CUE_DOMAIN_ID,
+  CORRECTION_CUE_TARGET_ID,
 } from './governance-signal-admission.js';
+import { projectSettledVerdictsToCueFeedback } from './cue-feedback.js';
 
 const DEFAULT_MAX_CANDIDATES = 2;
 const DEFAULT_AGGREGATE_BUDGET_MS = 60_000;
@@ -272,6 +275,20 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
       degradations.push(`${candidate.logicalObservationKey}:stage2_failed:${detail}`);
       skipped += 1;
     }
+  }
+
+  // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1: complete cue-feedback applications a
+  // crash left behind (bounded and idempotent; the verdicts are already durable).
+  try {
+    const projected = projectSettledVerdictsToCueFeedback({
+      workspaceDir: input.workspaceDir,
+      domain: CORRECTION_CUE_DOMAIN_ID,
+      targetId: CORRECTION_CUE_TARGET_ID,
+      now,
+    });
+    if (!projected.ok) degradations.push('cue_feedback_projection:' + projected.reason);
+  } catch (error) {
+    degradations.push('cue_feedback_projection:' + (error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)));
   }
 
   // SPEC-PD-PAIN-DETECTION-UPGRADE-001 R4 (W5): bounded trajectory stall scan

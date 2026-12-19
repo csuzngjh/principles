@@ -394,6 +394,152 @@ export function recordCueFeedback(input: RecordCueFeedbackInput): RecordCueFeedb
   }
 }
 
+export type ApplyCueVerdictResult =
+  | { readonly ok: true; readonly changed: boolean; readonly outcome: CueFeedbackOutcome; readonly reason: string | null }
+  | CueDegradation;
+
+interface VerdictApplicationInput {
+  readonly domain: string;
+  readonly targetId: string;
+  readonly detectionKey: string;
+  readonly source: { readonly kind: CueVerdictSourceKind; readonly evidenceRef: string };
+  readonly verdict: CueVerdict;
+  readonly nowIso: string;
+}
+
+/**
+ * Apply a verdict to a detection whose facts were recorded earlier (phase 2B
+ * wiring). Without a recorded detection the verdict has nothing to bind to: the
+ * sample is skipped as `source_unlinked` and nothing is written — the facts are
+ * never re-derived from the current lexicon or from history.
+ */
+function applyVerdictOnConnection(db: Database.Database, input: VerdictApplicationInput): ApplyCueVerdictResult {
+  const key = contributionKey(input.domain, input.targetId, input.detectionKey);
+  const existing = readContribution(db, key);
+  if (existing === null) return { ok: true, changed: false, outcome: 'unknown', reason: 'source_unlinked' };
+  const applied = applyDelivery(existing, { source: input.source, verdict: input.verdict });
+  const resolved = resolveOutcome(existing.recalled === null ? null : existing.recalled === 1, applied.state);
+  if (applied.changed) {
+    writeContribution(db, {
+      key,
+      domain: input.domain,
+      targetId: input.targetId,
+      detectionKey: existing.detectionKey,
+      hostKind: existing.hostKind,
+      recalled: existing.recalled,
+      storeRevision: existing.storeRevision,
+      attributionJson: existing.attributionJson,
+      state: applied.state,
+      outcome: resolved.outcome,
+      reason: resolved.reason,
+      nowIso: input.nowIso,
+      createdAt: input.nowIso,
+    });
+  }
+  return { ok: true, changed: applied.changed, outcome: resolved.outcome, reason: resolved.reason };
+}
+
+function validateVerdictDelivery(input: {
+  readonly domain: string;
+  readonly targetId: string;
+  readonly detectionKey: string;
+  readonly source: VerdictApplicationInput['source'];
+  readonly verdict: CueVerdict;
+}): CueDegradation | null {
+  const { domain, targetId, detectionKey, source, verdict } = input;
+  if (!isBoundedIdentity(domain) || !isBoundedIdentity(targetId) || !isBoundedIdentity(detectionKey)) {
+    return { ok: false, reason: 'cue_feedback_identity_invalid', nextAction: 'Provide non-empty domain, target and detection identifiers.' };
+  }
+  if ((source.kind !== 'owner_semantic' && source.kind !== 'classifier') || !isBoundedIdentity(source.evidenceRef)) {
+    return { ok: false, reason: 'cue_feedback_source_invalid', nextAction: 'Provide the verdict source class and a checkable original record reference.' };
+  }
+  if (verdict !== 'positive' && verdict !== 'negative' && verdict !== 'unknown') {
+    return { ok: false, reason: 'cue_feedback_verdict_invalid', nextAction: 'Provide positive, negative or unknown.' };
+  }
+  return null;
+}
+
+/** Apply a verdict to an already recorded detection (see applyVerdictOnConnection). */
+export function applyCueVerdictToRecordedDetection(input: {
+  readonly workspaceDir: string;
+  readonly domain: string;
+  readonly targetId: string;
+  readonly detectionKey: string;
+  readonly source: { readonly kind: CueVerdictSourceKind; readonly evidenceRef: string };
+  readonly verdict: CueVerdict;
+  readonly now?: Date;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}): ApplyCueVerdictResult {
+  const invalid = validateVerdictDelivery(input);
+  if (invalid !== null) return invalid;
+  const opened = openFeedbackStore(input.workspaceDir, input.databaseFactory);
+  if (!opened.ok) return opened;
+  const { db, close } = opened;
+  const nowIso = (input.now ?? new Date()).toISOString();
+  try {
+    return db.transaction(() => applyVerdictOnConnection(db, {
+      domain: input.domain, targetId: input.targetId, detectionKey: input.detectionKey,
+      source: input.source, verdict: input.verdict, nowIso,
+    })).immediate();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
+    return { ok: false, reason: `cue_feedback_store_unavailable:${detail}`, nextAction: 'retry later from the saved verdict; no partial contribution was written' };
+  } finally {
+    close();
+  }
+}
+
+export type ProjectSettledVerdictsResult = { readonly ok: true; readonly projected: number } | CueDegradation;
+
+/**
+ * Crash recovery (§4.1): a verdict that became durable while its feedback
+ * application did not happen is re-applied from the ORIGINAL record. A settled
+ * marker (`admitted` from Stage 2 or `resolved_none`) that still has a recorded
+ * detection without a valid verdict is completed here; replay changes nothing.
+ */
+export function projectSettledVerdictsToCueFeedback(input: {
+  readonly workspaceDir: string;
+  readonly domain: string;
+  readonly targetId: string;
+  readonly limit?: number;
+  readonly now?: Date;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}): ProjectSettledVerdictsResult {
+  const opened = openFeedbackStore(input.workspaceDir, input.databaseFactory);
+  if (!opened.ok) return opened;
+  const { db, close } = opened;
+  const limit = Math.max(1, Math.min(input.limit ?? 50, 500));
+  const nowIso = (input.now ?? new Date()).toISOString();
+  try {
+    const hasAdmissions = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'governance_signal_admissions'").get() !== undefined;
+    if (!hasAdmissions) return { ok: true, projected: 0 };
+    const rows = db.prepare(`SELECT f.detection_key AS detection_key, a.decision AS decision
+      FROM governance_cue_feedback f
+      JOIN governance_signal_admissions a ON a.logical_observation_key = f.detection_key
+      WHERE f.domain = ? AND f.target_id = ? AND f.outcome = 'unknown'
+        AND a.decision IN ('admitted', 'resolved_none')
+      ORDER BY a.updated_at ASC LIMIT ?`).all(input.domain, input.targetId, limit) as { detection_key: string; decision: string }[];
+    let projected = 0;
+    for (const row of rows) {
+      const applied = db.transaction(() => applyVerdictOnConnection(db, {
+        domain: input.domain,
+        targetId: input.targetId,
+        detectionKey: row.detection_key,
+        source: { kind: 'classifier', evidenceRef: 'stage2:' + row.detection_key },
+        verdict: row.decision === 'admitted' ? 'positive' : 'negative',
+        nowIso,
+      })).immediate();
+      if (applied.ok && applied.changed) projected += 1;
+    }
+    return { ok: true, projected };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
+    return { ok: false, reason: `cue_feedback_projection_failed:${detail}`, nextAction: 'retry the projection in the next worker cycle; settled verdicts stay durable' };
+  } finally {
+    close();
+  }
+}
+
 type MutableCounts = { -readonly [K in keyof CueFeedbackStats['counts']]: CueFeedbackStats['counts'][K] };
 
 function emptyCounts(): MutableCounts {
