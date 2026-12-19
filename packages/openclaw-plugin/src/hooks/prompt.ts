@@ -338,6 +338,17 @@ export function loadContextInjectionConfig(workspaceDir: string): ContextInjecti
  * where the run-claim key cannot distinguish two hook calls.
  */
 const _roundPreparedEvents = new WeakSet<object>();
+/**
+ * W2-2: native hook events where `prepareOpenClawPromptRound` invoked
+ * `SignalCollectorHost.detectSync()` and persisted a `user_turns` row
+ * (which already runs anchor resolution and upserts the session via
+ * `recordUserTurn`). Kept separate from `_roundPreparedEvents` because
+ * `_roundPreparedEvents` is also populated on early returns (idempotent
+ * replay, empty message, non-interactive trigger, unresolvable message,
+ * agent-to-agent) and failed `user_turns` writes where `handleBeforePromptBuild`
+ * must still record the session.
+ */
+const _roundDetectSyncEvents = new WeakSet<object>();
 
 /**
  * PRI-1137 PRE-SELECTION phase for the OpenClaw shared prompt route.
@@ -448,10 +459,6 @@ export function prepareOpenClawPromptRound(
     logger?.warn?.(`[PD:Prompt] pre-selection user message resolution failed: ${String(error)} → legacy_fifo_prefix_v1`);
   }
   const isUserInteraction = isUserInteractionTrigger(trigger);
-  // Fix-A (P0 consent re-audit): resolve capture authorization ONCE per
-  // invocation; the signal collector persists body only when authorized,
-  // otherwise a fact-only round row.
-  const captureAuth = isConversationCaptureAuthorized(workspaceDir, ctx.api?.pluginEntry);
   _roundPreparedEvents.add(event);
 
   if (!messageResolvable) return undefined;
@@ -466,6 +473,10 @@ export function prepareOpenClawPromptRound(
     }
     return undefined;
   }
+  // Fix-A (P0 consent re-audit): resolve capture authorization ONCE per
+  // persisting invocation; the signal collector persists body only when
+  // authorized, otherwise a fact-only round row.
+  const captureAuth = isConversationCaptureAuthorized(workspaceDir, ctx.api?.pluginEntry);
   if (!runId) {
     logger?.warn?.(`[PD:Prompt] runId missing; signal collection cannot be deduplicated: sessionId=${sessionId.substring(0, 20)}`);
   }
@@ -495,7 +506,8 @@ export function prepareOpenClawPromptRound(
     if (outcome?.status !== 'user_turn_persisted') {
       // The write did not land (threw / no rowid / stub returned nothing):
       // no new round exists to key on, and the run must NOT be claimed so a
-      // later retry can still collect.
+      // later retry can still collect. Do not add to _roundDetectSyncEvents so
+      // handleBeforePromptBuild still records the session.
       const reason = outcome?.status === 'user_turn_persist_failed'
         ? outcome.reason
         : `collector_status_${String(outcome?.status ?? 'missing')}`;
@@ -504,6 +516,7 @@ export function prepareOpenClawPromptRound(
       );
       return undefined;
     }
+    _roundDetectSyncEvents.add(event);
     captureOpenclawTargetTurnForRun({
       event,
       workspaceDir: wctx.workspaceDir,
@@ -564,6 +577,8 @@ export async function handleBeforePromptBuild(
   const wctx = WorkspaceContext.fromHookContext(ctx);
   const { runId, sessionKey, trigger, sessionId } = ctx;
   const isUserInteraction = isUserInteractionTrigger(trigger);
+  const detectSyncAlreadyRan = _roundDetectSyncEvents.delete(event);
+  const roundPrepared = _roundPreparedEvents.delete(event);
   const preparedAdaptive = prepareAdaptiveDelivery({
     ctx,
     wctx,
@@ -589,30 +604,32 @@ export async function handleBeforePromptBuild(
   // model-visible user input in event.prompt; event.messages contains prepared
   // history and must only be used for lineage and turn indexing.
   let correctionReferencesAssistantTurnId: number | null = null;
-  try {
-    if (sessionId) {
-      wctx.trajectory?.recordSession?.({ sessionId });
-    }
-    if (sessionId && isUserInteraction) {
-      correctionReferencesAssistantTurnId = resolveSessionCorrectionAnchor({
-        wctx,
+  if (!detectSyncAlreadyRan) {
+    try {
+      if (sessionId) {
+        wctx.trajectory?.recordSession?.({ sessionId });
+      }
+      if (sessionId && isUserInteraction && !roundPrepared) {
+        correctionReferencesAssistantTurnId = resolveSessionCorrectionAnchor({
+          wctx,
+          sessionId,
+          messages: event.messages,
+          userMessage: event.prompt ?? '',
+        });
+      }
+    } catch (trajectoryErr) {
+      // PRI-647 observability: record the trajectory side-channel failure as a
+      // structured event (never throws) so the state stays observable without
+      // changing the fail-open behavior.
+      wctx.eventLog.recordTrajectoryObservabilityFailure({
         sessionId,
-        messages: event.messages,
-        userMessage: event.prompt ?? '',
+        reason: String(trajectoryErr).slice(0, 200),
+        nextAction: 'Restart the plugin services or repair the trajectory database connection; prompt injection continues without turn anchoring.',
       });
+      logger?.warn?.(
+        `[PD:Prompt] Trajectory observability unavailable, continuing without turn anchoring: ${String(trajectoryErr)}`
+      );
     }
-  } catch (trajectoryErr) {
-    // PRI-647 observability: record the trajectory side-channel failure as a
-    // structured event (never throws) so the state stays observable without
-    // changing the fail-open behavior.
-    wctx.eventLog.recordTrajectoryObservabilityFailure({
-      sessionId,
-      reason: String(trajectoryErr).slice(0, 200),
-      nextAction: 'Restart the plugin services or repair the trajectory database connection; prompt injection continues without turn anchoring.',
-    });
-    logger?.warn?.(
-      `[PD:Prompt] Trajectory observability unavailable, continuing without turn anchoring: ${String(trajectoryErr)}`
-    );
   }
 
   // Minimal mode: heartbeat and subagents skip most context to reduce tokens
@@ -641,27 +658,30 @@ export async function handleBeforePromptBuild(
   // (no message-scoped behavior) instead of failing the whole prompt build —
   // the shared selection already degraded to FIFO via the pre-selection phase.
   let currentUserMessage = '';
+  // Invariant: stays `false` when `detectSyncAlreadyRan` is true because
+  // `prepareOpenClawPromptRound` returns early on agent-to-agent traffic
+  // (never adding it to `_roundDetectSyncEvents`), and the branch below skips
+  // signal collection whenever `detectSyncAlreadyRan` is true.
   let isAgentToAgent = false;
-  try {
-    ({ message: currentUserMessage, isAgentToAgent } = resolveCurrentUserMessage(event, sessionId));
-  } catch (error) {
-    logger?.warn?.(`[PD:Prompt] post-selection user message resolution failed: ${String(error)} — message-scoped injection skipped`);
+  if (!detectSyncAlreadyRan) {
+    try {
+      ({ message: currentUserMessage, isAgentToAgent } = resolveCurrentUserMessage(event, sessionId));
+    } catch (error) {
+      logger?.warn?.(`[PD:Prompt] post-selection user message resolution failed: ${String(error)} — message-scoped injection skipped`);
+    }
   }
 
   // 在 isAgentToAgent 解析之后调用,避免 agent-to-agent 流量被误当用户纠正(CodeRabbit #7)。
-  if (currentUserMessage && sessionId && isUserInteraction && !isAgentToAgent) {
-    // Fix-A: same unified capture authority as the pre-selection phase; the
-    // in-memory dedup below means this usually re-derives for nothing, but a
-    // non-prepared event (direct dispatch) still gets the correct gate.
-    const captureAuth = isConversationCaptureAuthorized(workspaceDir, ctx.api?.pluginEntry);
-    if (_roundPreparedEvents.has(event)) {
-      // PRI-1137: the shared route's pre-selection phase already ran
-      // SignalCollectorHost for this invocation (it must, because the round
-      // key is resolved before the shared prompt context is built). Repeating
-      // it here would double-write user_turns and double-dispatch STRONG
-      // signals — including when no runId exists, where the run-claim key
-      // cannot deduplicate.
-      _roundPreparedEvents.delete(event);
+  if (detectSyncAlreadyRan) {
+    // PRI-1137 / W2-2: the shared route's pre-selection phase already ran
+    // SignalCollectorHost (and anchor resolution, captureAuth, session upsert,
+    // and message extraction) for this invocation. Repeating any of them here
+    // would duplicate hot-path work and could double-write user_turns.
+    logger?.info?.('[PD:Prompt] signal collection already performed by the pre-selection round phase');
+  } else if (currentUserMessage && sessionId && isUserInteraction && !isAgentToAgent) {
+    if (roundPrepared) {
+      // Early-return prepared event (e.g. idempotent replay): still record the
+      // session above, but skip captureAuth and avoid re-running detectSync.
       logger?.info?.('[PD:Prompt] signal collection already performed by the pre-selection round phase');
     } else if (runId && hasClaimedSignalRun(wctx.workspaceDir, sessionKey ?? sessionId, runId)) {
       confirmOpenclawRunTurnMessage({
@@ -672,6 +692,9 @@ export async function handleBeforePromptBuild(
       });
       logger?.info?.(`[PD:Prompt] duplicate signal run skipped: runId=${runId}, sessionId=${sessionId.substring(0, 20)}`);
     } else {
+      // Fix-A: resolve capture authority only on the non-prepared, unclaimed
+      // path that will actually invoke detectSync.
+      const captureAuth = isConversationCaptureAuthorized(workspaceDir, ctx.api?.pluginEntry);
       if (!runId) {
         logger?.warn?.(`[PD:Prompt] runId missing; signal collection cannot be deduplicated: sessionId=${sessionId.substring(0, 20)}`);
       }

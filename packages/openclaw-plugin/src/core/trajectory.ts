@@ -520,45 +520,53 @@ export class TrajectoryDatabase {
   }
 
   recordToolCall(input: TrajectoryToolCallInput): number {
-    this.recordSession({ sessionId: input.sessionId, startedAt: input.createdAt });
     const createdAt = input.createdAt ?? nowIso();
-    // PD Phase 1.5: additive turn_id ensure — the plugin's own schema path
-    // (applyTrajectorySchema → applyTrajectorySchemaBase) adds the column,
-    // but a workspace opened by an older plugin build then written by this
-    // one must not fail on the new INSERT. Same guard the raw host-runtime
-    // open paths use.
-    this.ensureTurnIdColumn();
-    const rowId = this.withWrite(() => this.db.transaction(() => {
-      const result = this.db.prepare(`
-        INSERT INTO tool_calls (
-          session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message,
-          params_json, result_preview, created_at, turn_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        input.sessionId,
-        input.toolName,
-        input.outcome,
-        input.durationMs ?? null,
-        input.exitCode ?? null,
-        input.errorType ?? null,
-        input.errorMessage ?? null,
-        safeJson(input.paramsJson),
-        input.resultPreview ?? null,
-        createdAt,
-        input.turnId ?? null,
-      );
-      const insertedRowId = Number(result.lastInsertRowid);
-      if (this.forwardEvidenceAuthorized()) claimFirstWriterProvenance(this.db, {
-        hostKind: 'openclaw',
-        sessionId: input.sessionId,
-        writerKind: 'legacy_plugin_tool_call_writer',
-        evidenceTable: 'tool_calls',
-        evidenceRowid: insertedRowId,
-        sourceEventIdentity: { sessionId: input.sessionId, turnId: input.turnId ?? null, toolName: input.toolName },
-        writeTime: createdAt,
-      });
-      return insertedRowId;
-    })());
+    const rowId = this.withWrite(() => {
+      this.upsertSessionUnlocked(input.sessionId, createdAt);
+      const insertToolCall = () => this.db.transaction(() => {
+        const result = this.db.prepare(`
+          INSERT INTO tool_calls (
+            session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message,
+            params_json, result_preview, created_at, turn_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          input.sessionId,
+          input.toolName,
+          input.outcome,
+          input.durationMs ?? null,
+          input.exitCode ?? null,
+          input.errorType ?? null,
+          input.errorMessage ?? null,
+          safeJson(input.paramsJson),
+          input.resultPreview ?? null,
+          createdAt,
+          input.turnId ?? null,
+        );
+        const insertedRowId = Number(result.lastInsertRowid);
+        if (this.forwardEvidenceAuthorized()) claimFirstWriterProvenance(this.db, {
+          hostKind: 'openclaw',
+          sessionId: input.sessionId,
+          writerKind: 'legacy_plugin_tool_call_writer',
+          evidenceTable: 'tool_calls',
+          evidenceRowid: insertedRowId,
+          sourceEventIdentity: { sessionId: input.sessionId, turnId: input.turnId ?? null, toolName: input.toolName },
+          writeTime: createdAt,
+        });
+        return insertedRowId;
+      })();
+      try {
+        return insertToolCall();
+      } catch (err: unknown) {
+        if (err instanceof Error && /no column named|no such column/i.test(err.message)) {
+          // Schema convergence already ran on DB open; only re-run the
+          // authoritative fail-closed check inside the write lock when a
+          // missing-column error indicates post-open drift, then retry once.
+          convergeTrajectorySchemaVersion(this.db);
+          return insertToolCall();
+        }
+        throw err;
+      }
+    });
 
     if (input.outcome === 'success') {
       this.maybeCreateCorrectionSample(input.sessionId);
@@ -566,22 +574,11 @@ export class TrajectoryDatabase {
     return rowId;
   }
 
-  /**
-   * PD Phase 1.5: additive turn_id column guard for the plugin write path
-   * (legacy rows stay NULL; never backfilled).
-   */
-  private ensureTurnIdColumn(): void {
-    // PD Phase 1.5 (review round 2 — single migration authority): the local
-    // PRAGMA/ALTER copy was removed — the ensure lives with the DDL owner
-    // (@principles/core/runtime/trajectory-schema) and covers the turn_id
-    // column, its index, and the environment_snapshots table.
-    convergeTrajectorySchemaVersion(this.db);
-  }
-
   recordPainEvent(input: TrajectoryPainEventInput): number {
-    this.recordSession({ sessionId: input.sessionId, startedAt: input.createdAt });
+    const createdAt = input.createdAt ?? nowIso();
     let insertedId = -1;
     this.withWrite(() => {
+    this.upsertSessionUnlocked(input.sessionId, createdAt);
     this.db.transaction(() => {
     // Try INSERT; on UNIQUE constraint violation for canonical_pain_id, do UPDATE instead.
     // SQLite UPSERT (ON CONFLICT) does not support partial unique indexes, so we
@@ -601,7 +598,7 @@ export class TrajectoryDatabase {
         input.origin ?? null,
         input.confidence ?? null,
         input.text ?? null,
-        input.createdAt ?? nowIso(),
+        createdAt,
         input.canonicalPainId ?? null,
         input.runtimeTaskId ?? null,
         input.hostKind ?? null,
