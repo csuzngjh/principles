@@ -115,56 +115,71 @@ function validStopMarker(raw: string): boolean {
 
 function assertLedgerShape(ledger: unknown): string | null {
   if (!isPlainObject(ledger)) return 'ledger must be an object';
-  const l = ledger as unknown as RequestBudgetLedger;
-  if (l.schemaVersion !== LEDGER_SCHEMA) return `schemaVersion must be ${LEDGER_SCHEMA}`;
-  if (!Number.isInteger(l.requestCap) || l.requestCap < 1) return 'requestCap must be an integer >= 1';
-  if (!Number.isInteger(l.spent) || l.spent < 0) return 'spent must be a non-negative integer';
-  if (l.spent > l.requestCap) return 'spent must never exceed requestCap';
-  const {claims} = l;
-  if (!Array.isArray(claims) || claims.length !== l.spent ||
-      claims.some(c => !isPlainObject(c) || typeof (c as { claimId?: unknown }).claimId !== 'string') ||
-      new Set(claims.map(c => (c as { claimId: string }).claimId)).size !== l.spent) {
+  if (ledger.schemaVersion !== LEDGER_SCHEMA) return `schemaVersion must be ${LEDGER_SCHEMA}`;
+  const { requestCap, spent, claims, costCapMicros, reservedMicros, roleCaps, steps } = ledger;
+  if (typeof requestCap !== 'number' || !Number.isInteger(requestCap) || requestCap < 1) return 'requestCap must be an integer >= 1';
+  if (typeof spent !== 'number' || !Number.isInteger(spent) || spent < 0) return 'spent must be a non-negative integer';
+  if (spent > requestCap) return 'spent must never exceed requestCap';
+  if (!Array.isArray(claims) || claims.length !== spent) {
     return 'claims must have unique ids and match spent';
   }
-  if (l.costCapMicros !== undefined) {
-    if (!Number.isSafeInteger(l.costCapMicros) ||
-        !Number.isSafeInteger(l.reservedMicros) || (l.reservedMicros ?? 0) < 0 ||
-        (l.reservedMicros ?? 0) > l.costCapMicros) {
+  const claimIds = new Set<string>();
+  const attemptIds = new Set<string>();
+  let reservedTotal = 0;
+  for (const rawClaim of claims) {
+    if (!isPlainObject(rawClaim) || typeof rawClaim.claimId !== 'string') {
+      return 'claims must have unique ids and match spent';
+    }
+    if (claimIds.has(rawClaim.claimId)) {
+      return 'claims must have unique ids and match spent';
+    }
+    claimIds.add(rawClaim.claimId);
+    if (costCapMicros !== undefined) {
+      if (typeof rawClaim.costMicros !== 'number' || !Number.isSafeInteger(rawClaim.costMicros) || rawClaim.costMicros < 1) {
+        return 'invalid cost reservations';
+      }
+      reservedTotal += rawClaim.costMicros;
+    }
+    if (typeof rawClaim.attemptId === 'string') {
+      if (attemptIds.has(rawClaim.attemptId)) return 'attemptIds must be unique across claims';
+      attemptIds.add(rawClaim.attemptId);
+    }
+    if (rawClaim.outcome !== undefined) {
+      if (!isPlainObject(rawClaim.outcome)) return 'claim outcome status must be sent/failed/unknown';
+      const { status, at } = rawClaim.outcome;
+      if (typeof status !== 'string' || !['sent', 'failed', 'unknown'].includes(status)) {
+        return 'claim outcome status must be sent/failed/unknown';
+      }
+      if (typeof at !== 'string' || Number.isNaN(Date.parse(at))) return 'claim outcome at must be an ISO time';
+      if (rawClaim.attemptId === undefined) return 'only attempt claims can carry an outcome';
+    }
+  }
+  if (costCapMicros !== undefined) {
+    if (typeof costCapMicros !== 'number' || !Number.isSafeInteger(costCapMicros) ||
+        typeof reservedMicros !== 'number' || !Number.isSafeInteger(reservedMicros) ||
+        reservedMicros < 0 || reservedMicros > costCapMicros ||
+        reservedTotal !== reservedMicros) {
       return 'invalid cost reservations';
     }
-    for (const c of claims) {
-      if (!Number.isSafeInteger(c.costMicros) || (c.costMicros ?? 0) < 1) return 'invalid cost reservations';
-    }
-    const total = (claims).reduce((sum, c) => sum + (c.costMicros ?? 0), 0);
-    if (total !== l.reservedMicros) return 'invalid cost reservations';
   }
   // v0.3 additive fields — validated whenever present.
-  if (l.roleCaps !== undefined) {
-    const {roleCaps} = l;
+  if (roleCaps !== undefined) {
     if (!isPlainObject(roleCaps)) return 'roleCaps must be an object';
     for (const [role, cap] of Object.entries(roleCaps)) {
       if (!(BUDGET_ROLES as readonly string[]).includes(role)) return `unknown role '${role}' in roleCaps`;
-      if (!Number.isInteger(cap) || (cap) < 0) return 'roleCaps entries must be integers >= 0';
-      if ((cap) > l.requestCap) return 'roleCaps entries must not exceed requestCap';
+      if (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 0) return 'roleCaps entries must be integers >= 0';
+      if (cap > requestCap) return 'roleCaps entries must not exceed requestCap';
     }
   }
-  if (l.steps !== undefined) {
-    const {steps} = l;
-    if (!Array.isArray(steps) ||
-        steps.some(s => !isPlainObject(s) || typeof (s as { stepId?: unknown }).stepId !== 'string' || String((s as { stepId?: unknown }).stepId).trim() === '') ||
-        new Set(steps.map(s => (s as { stepId: string }).stepId)).size !== steps.length) {
-      return 'steps must have unique non-empty stepIds';
-    }
-  }
-  const attemptIds = claims
-    .map(c => (c as { attemptId?: string }).attemptId)
-    .filter((a): a is string => typeof a === 'string');
-  if (attemptIds.length !== new Set(attemptIds).size) return 'attemptIds must be unique across claims';
-  for (const claim of claims) {
-    if (claim.outcome !== undefined) {
-      if (!['sent', 'failed', 'unknown'].includes(claim.outcome.status)) return 'claim outcome status must be sent/failed/unknown';
-      if (Number.isNaN(Date.parse(claim.outcome.at))) return 'claim outcome at must be an ISO time';
-      if (claim.attemptId === undefined) return 'only attempt claims can carry an outcome';
+  if (steps !== undefined) {
+    if (!Array.isArray(steps)) return 'steps must have unique non-empty stepIds';
+    const stepIds = new Set<string>();
+    for (const rawStep of steps) {
+      if (!isPlainObject(rawStep) || typeof rawStep.stepId !== 'string' || rawStep.stepId.trim() === '') {
+        return 'steps must have unique non-empty stepIds';
+      }
+      if (stepIds.has(rawStep.stepId)) return 'steps must have unique non-empty stepIds';
+      stepIds.add(rawStep.stepId);
     }
   }
   return null;
