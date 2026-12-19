@@ -36,6 +36,7 @@ import { fileURLToPath } from 'node:url';
 import { load as yamlLoad, dump as yamlDump } from 'js-yaml';
 import { DEFAULT_FEATURE_FLAGS } from '@principles/core/runtime';
 import { loadExperimentConfig } from '../../../../scripts/dev/pd-lab/experiment-config.mjs';
+import { buildTimePointDatabase } from '../../../../scripts/dev/pd-lab/time-point-workspace.mjs';
 
 export { loadExperimentConfig };
 
@@ -1017,7 +1018,7 @@ export function materializeWorkspaceFiles(armId, ws, { force = false } = {}) {
  * atomic-placement path. Reuse additionally requires provenance-backed
  * file identity (PRI-1252 r4).
  */
-export function materializeWorkspace(arm, { force = false, shardId = null, workspaceDir = null } = {}) {
+export function materializeWorkspace(arm, { force = false, shardId = null, workspaceDir = null, timePoint = null, eventSession = null } = {}) {
   const worktree = armWorktree(arm);
   if (!fs.existsSync(worktree)) throw new Error(`arm worktree missing: ${worktree}`);
   const ws = workspaceDir ?? armWorkspaceDir(arm, shardId); // structural fence: safe path components
@@ -1066,7 +1067,15 @@ export function materializeWorkspace(arm, { force = false, shardId = null, works
     provenanceDirty = true;
     return 'created';
   };
-  const trajState = placeAtomic(path.join('.state', 'trajectory.db'), (t) => fs.copyFileSync(path.join(snapshotDir(), 'trajectory.db'), t));
+  // CORE-10 §4.3 (T04): a time-point sample gets the per-event view visible
+  // at its cutoff — its own conversation and nothing from later — never the
+  // whole later capture. Every other sample keeps the byte-identical snapshot
+  // copy (the Phase 1.5 contract below).
+  const view = { cutoff: timePoint?.cutoff, eventSession };
+  const placeTrajectory = (t) => (timePoint
+    ? buildTimePointDatabase({ source: path.join(snapshotDir(), 'trajectory.db'), target: t, ...view })
+    : fs.copyFileSync(path.join(snapshotDir(), 'trajectory.db'), t));
+  const trajState = placeAtomic(path.join('.state', 'trajectory.db'), placeTrajectory);
   // PD Phase 1.5 (SPEC R8 — arm state consistency): each arm STARTS from the
   // SAME controlled snapshot for BOTH databases. The old behavior left
   // .pd/state.db to be created empty by the runtime on first use, so the arm
@@ -1122,9 +1131,13 @@ export function materializeWorkspace(arm, { force = false, shardId = null, works
     stateState = 'reused';
   } else {
     const tmp = `${stateDbTarget}.${process.pid}.tmp`;
-    fs.copyFileSync(snapshotStateDb, tmp);
+    if (timePoint) buildTimePointDatabase({ source: snapshotStateDb, target: tmp, ...view });
+    else fs.copyFileSync(snapshotStateDb, tmp);
     fs.renameSync(tmp, stateDbTarget); // same-volume atomic placement, same discipline as placeAtomic
-    provenance[stateDbRel] = { seeded: true, sha256: sha256File(stateDbTarget), snapshotStateSha256: snapshotStateSha };
+    provenance[stateDbRel] = {
+      seeded: true, sha256: sha256File(stateDbTarget), snapshotStateSha256: snapshotStateSha,
+      ...(timePoint ? { timePointCutoff: timePoint.cutoff, eventSession } : {}),
+    };
     provenanceDirty = true;
     stateState = 'created';
   }
@@ -1424,6 +1437,16 @@ export function projectedIngress(sample) {
   return result;
 }
 
+/**
+ * The event's own host session — the only conversation a time-point view may
+ * show it (null for an unbound Owner report, which owns no conversation).
+ * The same rule buildIngressArgs uses to call a sample session-bound.
+ */
+export function eventSessionOf(sample) {
+  const id = sample?.painEvent?.session_id;
+  return typeof id === 'string' && id !== '' ? id : null;
+}
+
 export function buildIngressArgs(painEvent) {
   const rawReason = String(painEvent.reason ?? painEvent.text ?? '');
   const truncated = rawReason.length > REASON_CLI_MAX;
@@ -1708,15 +1731,18 @@ export function classifyTerminal({
  * required for legacy manifests; preregistrationSha256 must be null when
  * present; VERIFIED is never fabricated.
  *
- * Fail-closed: every mismatch is collected and thrown at once.
+ * Fail-closed: every mismatch is collected and thrown at once (also exposed
+ * as `error.problems` for the run identity guard).
  */
 export function assertRunManifestIdentity(config, runId, { requireManifest = true } = {}) {
   const runsDir = validateRunId(runId);
   const problems = [];
   let manifestFiles = [];
   try {
+    // Every manifest shape an execution entry writes under a run id: the grid
+    // launcher's, each ab-run shard's, and the paired entry's own.
     manifestFiles = fs.readdirSync(runsDir)
-      .filter((f) => f === 'grid-manifest.json' || f.startsWith('run-manifest.'))
+      .filter((f) => f === 'grid-manifest.json' || f === 'paired-manifest.json' || f.startsWith('run-manifest.'))
       .sort();
   } catch (err) {
     if (err && err.code === 'ENOENT') {
@@ -1727,7 +1753,7 @@ export function assertRunManifestIdentity(config, runId, { requireManifest = tru
   }
   if (manifestFiles.length === 0) {
     if (requireManifest) {
-      throw new Error(`run-manifest identity verification failed for ${JSON.stringify(runId)} — no run-manifest.*.json or grid-manifest.json exists under ${runsDir} `
+      throw new Error(`run-manifest identity verification failed for ${JSON.stringify(runId)} — no run-manifest.*.json, grid-manifest.json or paired-manifest.json exists under ${runsDir} `
         + '[nextAction: run the experiment through lab:run so a manifest pins its identity, or point --run-id at an existing run]');
     }
     return { ok: true, verified: [], problems: ['no manifests present (requireManifest=false)'] };
@@ -1826,11 +1852,116 @@ export function assertRunManifestIdentity(config, runId, { requireManifest = tru
     if (problems.length === 0) verified.push(label);
   }
   if (problems.length > 0) {
-    throw new Error(`run-manifest identity verification failed for ${JSON.stringify(runId)} (${problems.length} problem${problems.length === 1 ? '' : 's'}):\n`
+    const error = new Error(`run-manifest identity verification failed for ${JSON.stringify(runId)} (${problems.length} problem${problems.length === 1 ? '' : 's'}):\n`
       + problems.map((p) => `  - ${p}`).join('\n')
       + '\n[nextAction: point --run-id/--pa-run-id at a run produced by the SAME config (configSha256/dataset/arms must match), or re-run the experiment]');
+    error.problems = problems;
+    throw error;
   }
   return { ok: true, verified, problems: [] };
+}
+
+/**
+ * The run identity guard BOTH execution entries (ab-run, ab-dreamer-paired)
+ * call before they rewrite a manifest, touch a workspace or reuse a result:
+ * everything already persisted under `runId` must belong to the experiment
+ * identity this invocation runs under —
+ *   1. every run manifest of the run id binds to the CURRENT config (the same
+ *      assertRunManifestIdentity the read-only consumers use);
+ *   2. every unit record binds to `executionIdentity` through `digestOf(unit)`
+ *      (each entry's own unit digest over the shared identity block).
+ * A conflict is never overwritten: the refusal is appended to the run's
+ * incidents/ directory (all attempts stay reviewable) and the process exits 1.
+ * Returns normally only when nothing foreign was found.
+ */
+export function assertRunIdentity({ runId, recordsDir, executionIdentity, digestOf, entry }) {
+  const foreign = [];
+  for (const name of fs.readdirSync(recordsDir).filter((f) => f.endsWith('.json')).sort()) {
+    let record = null;
+    try { record = JSON.parse(fs.readFileSync(path.join(recordsDir, name), 'utf8')); } catch { /* unreadable: reported as having no identity binding */ }
+    const drift = record?.executionIdentity ? identityDrift(record.executionIdentity, executionIdentity) : [];
+    if (!record?.unit || record.unitDigest !== digestOf(record.unit)) {
+      foreign.push(`${name}${drift.length ? ` (changed: ${drift.join(', ')})` : ' (no identity binding)'}`);
+    }
+  }
+  try {
+    assertRunManifestIdentity(currentConfig(), runId, { requireManifest: false });
+  } catch (error) {
+    foreign.push(...(error?.problems ?? [String(error?.message ?? error).split('\n')[0]]));
+  }
+  if (foreign.length === 0) return { ok: true, foreign: [] };
+  const incidentsDir = path.join(path.dirname(recordsDir), 'incidents');
+  fs.mkdirSync(incidentsDir, { recursive: true });
+  fs.appendFileSync(path.join(incidentsDir, 'identity-mismatch.jsonl'), `${JSON.stringify({
+    at: new Date().toISOString(), entry, runId, errorCategory: 'RUN_IDENTITY_MISMATCH', foreign, executionIdentity,
+  })}\n`, 'utf8');
+  console.error(`RUN_IDENTITY_MISMATCH: ${foreign.length} persisted artifact(s) under run id ${JSON.stringify(runId)} were written by a different experiment identity — refusing to resume, reuse or overwrite them:\n  - ${foreign.join('\n  - ')}\n`
+    + '[nextAction: use a new --run-id for the changed registration / dataset (including the frozen arm-order seed) / arm build / request budget]');
+  process.exit(1);
+}
+
+// ---------------------------------------------------------------------------
+// Execution identity (CORE-10 §9.3) — ONE authority for both execution entries
+// ---------------------------------------------------------------------------
+
+/**
+ * The identity block every execution manifest carries. It is the field set
+ * assertRunManifestIdentity verifies one by one, and what the persisted unit
+ * records of BOTH execution entries (ab-run units, paired upstream/clone
+ * records) bind to: a run may be resumed, and its results reused, only under
+ * the experiment identity that produced it — registration, dataset, snapshot,
+ * arm builds and (through executionIdentity) the request budget.
+ */
+export function manifestIdentity() {
+  const cfg = currentConfig();
+  return {
+    experimentId: cfg.experimentId,
+    configSha256: cfg.verification.configSha256,
+    preregistrationStatus: cfg.verification.preregistrationStatus,
+    preregistrationSha256: cfg.verification.preregistrationSha256,
+    roles: { baseline: cfg.baselineArm, candidate: cfg.candidateArm },
+    arms: Object.fromEntries(configArms().map((armId) => [armId, {
+      head: gitHead(armWorktree(armId)),
+      expectedHead: cfg.arms[armId].expectedHead,
+      worktree: armWorktree(armId),
+    }])),
+    datasetFile: cfg.dataset.file,
+    datasetSha256: cfg.dataset.sha256,
+    snapshot: { dir: cfg.snapshot.dir, sha256: cfg.snapshot.sha256 },
+  };
+}
+
+/**
+ * manifestIdentity plus the request budget this invocation runs under. The
+ * ledger's creation time is part of it: a different ledger file, or a fresh
+ * ledger with the same cap, is a different budget and makes earlier records
+ * of the same run id foreign. `identity` is the already-computed
+ * manifestIdentity of this invocation (computed once per process).
+ *
+ * The result is deeply frozen: an execution identity that drifts during the
+ * invocation (run state written into a shared object) would make every unit
+ * digest after the first unusable on resume, so a write throws instead.
+ */
+export function executionIdentity(requestBudget = null, identity = manifestIdentity()) {
+  return deepFreeze({
+    ...identity,
+    budget: {
+      ledgerPath: requestBudget?.ledgerPath ?? null,
+      requestCap: requestBudget?.requestCap ?? null,
+      ledgerCreatedAt: requestBudget?.snapshot().createdAt ?? null,
+    },
+  });
+}
+
+/** The leaf fields on which two execution identities differ ([] when equal), e.g. `budget.ledgerPath`. */
+export function identityDrift(recorded, current, prefix = '') {
+  if (JSON.stringify(sortKeys(recorded ?? null)) === JSON.stringify(sortKeys(current ?? null))) return [];
+  if (recorded && current && typeof recorded === 'object' && typeof current === 'object'
+    && !Array.isArray(recorded) && !Array.isArray(current)) {
+    return [...new Set([...Object.keys(recorded), ...Object.keys(current)])]
+      .sort().flatMap((key) => identityDrift(recorded[key], current[key], `${prefix}${key}.`));
+  }
+  return [prefix.replace(/\.$/, '')];
 }
 
 // ---------------------------------------------------------------------------

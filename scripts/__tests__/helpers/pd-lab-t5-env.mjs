@@ -62,7 +62,7 @@ async function initArmWorktree(armDir, armName) {
  * Build the whole synthetic environment. Returns the paths the suite (or a
  * probe) needs plus a dispose() that removes BOTH temp roots (best effort).
  */
-export async function buildSmokeEnvironment({ repeatRunPicks = [] } = {}) {
+export async function buildSmokeEnvironment({ repeatRunPicks = [], untimedStateTable = false } = {}) {
   // realpath the tmpdir base: os.tmpdir() can carry an 8.3 short-name
   // component on Windows (C:\Users\ADMINI~1\...); the harness's containment
   // fence compares the realpath'd experiment root against the canonical
@@ -100,6 +100,15 @@ export async function buildSmokeEnvironment({ repeatRunPicks = [] } = {}) {
   const stateConn = new SqliteConnection(scratchWs);
   stateConn.getDb().close();
   fs.copyFileSync(path.join(scratchWs, '.pd', 'state.db'), path.join(snapDir, 'state.db'));
+  if (untimedStateTable) {
+    // A populated snapshot table that carries no time column at all (CORE-10
+    // T04 negative control): a sample cannot be placed in time against it.
+    const db = createRequire(import.meta.url)('better-sqlite3')(path.join(snapDir, 'state.db'));
+    try {
+      db.exec('CREATE TABLE t5_untimed_facts (id INTEGER PRIMARY KEY, note TEXT)');
+      db.prepare('INSERT INTO t5_untimed_facts (note) VALUES (?)').run('a fact with no time');
+    } finally { db.close(); }
+  }
 
   const trajectorySchema = await import(
     pathToFileURL(path.join(coreDistDir, 'runtime', 'trajectory-schema.js')).href,
@@ -109,9 +118,18 @@ export async function buildSmokeEnvironment({ repeatRunPicks = [] } = {}) {
   try {
     trajectorySchema.applyTrajectorySchemaBase(traj);
     trajectorySchema.convergeTrajectorySchemaVersion(traj);
-    const now = '2026-11-20T00:00:00.000Z';
-    traj.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?)').run('sess-smoke-0002', now, now);
-    traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-smoke-0002', 0, 'synthetic seed turn for the bound smoke sample', now);
+    // The bound sample's session lies BEFORE the samples' cutoff (2026-01-01):
+    // it is legitimately visible. A second session is dated AFTER the cutoff
+    // and carries the future sentinel — the time-point isolation (T04) must
+    // keep both the session and the text out of every materialized workspace.
+    const past = '2025-12-15T00:00:00.000Z';
+    const later = '2026-11-20T00:00:00.000Z';
+    const insSession = traj.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?)');
+    const insTurn = traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)');
+    insSession.run('sess-smoke-0002', past, past);
+    insTurn.run('sess-smoke-0002', 0, 'synthetic seed turn for the bound smoke sample', past);
+    insSession.run('sess-smoke-future', later, later);
+    insTurn.run('sess-smoke-future', 0, 'T17-FUTURE-CORRECTION synthetic future session (must stay invisible at the cutoff)', later);
   } finally {
     traj.close();
   }

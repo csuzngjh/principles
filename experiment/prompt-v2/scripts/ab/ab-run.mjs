@@ -37,8 +37,8 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   bootstrapConfigContext, currentConfig, configArms, armWorktree, runPd, loadDataset,
-  runDir, plannedArmOrder, materializeWorkspace, gitHead, childEnv, sha256, sha256File,
-  unitWorkspaceDir, preflightChecks, assertWorkspaceIsolation,
+  runDir, plannedArmOrder, materializeWorkspace, childEnv, sha256, sha256File,
+  unitWorkspaceDir, preflightChecks, assertWorkspaceIsolation, manifestIdentity, executionIdentity, assertRunIdentity,
 } from './ab-lib.mjs';
 import { createRequestBudget } from '../../../../scripts/dev/pd-lab/request-budget.mjs';
 
@@ -127,33 +127,30 @@ const requestBudget = budgetLedgerPath
 // Global sample index (CF-12): arm order must be a function of the sample's
 // position in the FULL dataset, never the shard-local list position.
 const globalIndexById = new Map(dataset.samples.map((s, i) => [s.experimentPainId, i]));
+const sampleById = new Map(dataset.samples.map((s) => [s.experimentPainId, s]));
 
 // Manifest FIRST (visibility), then workspaces (per-artifact atomic placement).
 const shardId = sha256((args.samples ?? ['ALL']).join(',') + '|' + args.shardId).slice(0, 8);
 const manifestPath = path.join(dir, `run-manifest.${shardId}.json`);
 const cfg = currentConfig();
+// The identity block comes from the one authority both execution entries
+// share (ab-lib manifestIdentity): it is what resume verifies and what every
+// unit record binds to.
+const identity = manifestIdentity();
+// `manifest.arms` accumulates run state (derived config digests per unit), so
+// it is a COPY of the identity's arm block — never the identity object itself.
 const manifest = {
   runId: args.runId,
   shard: args.samples ?? 'ALL',
   shardId: args.shardId,
   startedAt: new Date().toISOString(),
-  experimentId: cfg.experimentId,
-  configSha256: cfg.verification.configSha256,
-  preregistrationStatus: cfg.verification.preregistrationStatus,
-  preregistrationSha256: cfg.verification.preregistrationSha256,
-  roles: { baseline: cfg.baselineArm, candidate: cfg.candidateArm },
-  arms: Object.fromEntries(configuredArms.map((armId) => [
-    armId,
-    {
-      head: gitHead(armWorktree(armId)),
-      expectedHead: cfg.arms[armId].expectedHead,
-      worktree: armWorktree(armId),
-    },
-  ])),
-  datasetFile: cfg.dataset.file,
-  datasetSha256: cfg.dataset.sha256,
-  snapshot: { dir: cfg.snapshot.dir, sha256: cfg.snapshot.sha256 },
+  ...identity,
+  arms: structuredClone(identity.arms),
 };
+// CORE-10 §9.3: the experiment identity this invocation runs under
+// (registration, dataset, snapshot, arm builds, request budget). Every unit
+// record binds to it; a record written under another identity is foreign.
+const execIdentity = executionIdentity(requestBudget, identity);
 // PRI-1284 r2 (review): the effective budget belongs to the RUN, not to this
 // invocation. On resume, read the budget the first writer recorded: an
 // omitted flag adopts it (the grid launcher forwards nothing and the shard
@@ -192,22 +189,21 @@ const repsFor = (sid) => {
   const datasetReps = repeatPicks.includes(sid) ? [0, 1, 2] : [0];
   return args.reps === null ? datasetReps : datasetReps.filter((r) => r < args.reps);
 };
-const listUnits = () => samples.flatMap((sample) => repsFor(sample.experimentPainId).flatMap((rep) => arms.map((arm) => ({ sample, arm, rep }))));
 
-// CORE-10 review follow-up (PR #3129): a persisted record whose unit identity
-// is NOT the one this invocation computes (other config / dataset / arm head /
-// sample / rep / shard / workspace) is a FOREIGN record. An invocation that
+// CORE-10 §9.3 (T06): a persisted record that does not bind to THIS invocation's
+// execution identity (registration / dataset incl. the arm-order seed / arm
+// heads / request budget) is FOREIGN — whichever shard wrote it, since
+// ab-metrics aggregates every record under the run id. An invocation that
 // cannot finish under this run id must not spend budget or leave partial
 // state, so the whole invocation is refused BEFORE the manifest is rewritten,
-// a workspace is touched or a single CLI call is made. The per-unit check in
-// runSampleArm stays as the last line of defence.
-for (const { sample, arm, rep } of listUnits()) {
-  const unit = unitIdentity(sample, arm, rep);
-  if (unit.prior?.unitDigest && !unit.matches) {
-    console.error(`UNIT_IDENTITY_MISMATCH: ${path.basename(unit.repPath)} was written by a different execution unit (config/dataset/arm head/sample/rep/shard/workspace) — refusing to resume or overwrite it; use a new --run-id`);
-    process.exit(1);
-  }
-}
+// a workspace is touched or a single CLI call is made. The guard is the one
+// authority both execution entries share (ab-lib assertRunIdentity); the
+// per-unit check in runSampleArm stays as the last line of defence.
+const unitOf = (sample, arm, rep) => ({ runId: args.runId, arm, shardId: args.shardId, sampleId: sample.experimentPainId, rep });
+const unitDigestOf = (unit) => sha256(JSON.stringify([
+  unit, execIdentity, sampleById.get(unit.sampleId), manifest.arms[unit.arm]?.head, manifest.budget, arms,
+]));
+assertRunIdentity({ runId: args.runId, recordsDir, executionIdentity: execIdentity, digestOf: unitDigestOf, entry: 'ab-run' });
 
 manifest.updatedAt = new Date().toISOString();
 fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
@@ -336,7 +332,8 @@ async function validateStageArtifacts(arm, artifacts, taskId) {
 // session-binding failure is a sample failure, host by host_kind evidence.
 // ---------------------------------------------------------------------------
 
-import { projectedIngress, classifyTerminal, detectDeferOnly, verifyCandidateLinkage } from './ab-lib.mjs';
+import { projectedIngress, classifyTerminal, detectDeferOnly, verifyCandidateLinkage, eventSessionOf } from './ab-lib.mjs';
+import { verifyTimePointWorkspace, forbiddenTimePointTexts } from '../../../../scripts/dev/pd-lab/time-point-workspace.mjs';
 
 /**
  * The closed set of completed terminals resume may honor from a PERSISTED
@@ -354,19 +351,18 @@ const COMPLETED_TERMINAL_STATUSES = ['done', 'done-admission-refused', 'done-no-
  * neither be resumed as this unit's result nor be overwritten by it.
  */
 function unitIdentity(sample, arm, rep) {
-  const identity = {runId:args.runId, arm, shardId:args.shardId, sampleId:sample.experimentPainId, rep};
-  const ws = unitWorkspaceDir(identity);
-  const unitDigest = sha256(JSON.stringify([identity, cfg.verification.configSha256, cfg.dataset.sha256, sample,
-    manifest.arms[arm].head,manifest.budget,arms,budgetLedgerPath,requestBudget?.requestCap,requestBudget?.snapshot().createdAt]));
+  const unit = unitOf(sample, arm, rep);
+  const ws = unitWorkspaceDir(unit);
+  const unitDigest = unitDigestOf(unit);
   const repPath = recordPath(sample.experimentPainId, arm, rep);
   const prior = fs.existsSync(repPath) ? JSON.parse(fs.readFileSync(repPath, 'utf8')) : null;
   const matches = prior?.unitDigest === unitDigest && prior.workspaceName === path.basename(ws)
-    && prior.experimentPainId === identity.sampleId && prior.rep === rep && prior.arm === arm && prior.shardId === args.shardId;
-  return { identity, ws, unitDigest, repPath, prior, matches };
+    && prior.experimentPainId === unit.sampleId && prior.rep === rep && prior.arm === arm && prior.shardId === args.shardId;
+  return { unit, ws, unitDigest, repPath, prior, matches };
 }
 
 async function runSampleArm(sample, arm, rep) {
-  const { identity, ws, unitDigest, repPath, prior, matches } = unitIdentity(sample, arm, rep);
+  const { unit, ws, unitDigest, repPath, prior, matches } = unitIdentity(sample, arm, rep);
   if (prior?.unitDigest && !matches) throw new Error('UNIT_IDENTITY_MISMATCH: use a new run id');
   const taskProof = path.join(ws, 'unit-task.json');
   const resumedTaskId = matches && prior.newTaskId ? prior.newTaskId : null;
@@ -376,19 +372,9 @@ async function runSampleArm(sample, arm, rep) {
     const proof = JSON.parse(fs.readFileSync(taskProof, 'utf8'));
     if (proof.unitDigest !== unitDigest || proof.taskId !== resumedTaskId) throw new Error('UNIT_TASK_MISMATCH');
   }
-  const materialized = materializeWorkspace(arm, {workspaceDir:ws, force:!resumedTaskId});
-  manifest.arms[arm].derivedConfigSha256 ??= materialized.configSha256;
-  manifest.arms[arm].unitConfigs ??= {};
-  manifest.arms[arm].unitConfigs[path.basename(ws)] = materialized.configSha256;
-  if (matches && resumedTaskId && COMPLETED_TERMINAL_STATUSES.includes(prior.status) && prior.verification?.ok === true) return prior;
-  if (prior) {
-    const history = path.join(dir,'attempts');
-    fs.mkdirSync(history,{recursive:true});
-    fs.appendFileSync(path.join(history,path.basename(repPath)+'.jsonl'),JSON.stringify(prior)+'\n');
-  }
   const record = {
     experimentPainId: sample.experimentPainId, arm, armRole: arm === cfg.baselineArm ? 'baseline' : 'candidate', rep, shardId: args.shardId,
-    unitDigest, workspaceName:path.basename(ws), runId:args.runId,
+    unitDigest, unit, executionIdentity: execIdentity, workspaceName:path.basename(ws), runId:args.runId,
     armOrder:plannedArmOrder(dataset,sample,rep,args.runId,arms),
     originalPainId: sample.originalPainId,
     inputDigest: sample.inputDigest,
@@ -405,7 +391,48 @@ async function runSampleArm(sample, arm, rep) {
     fs.writeFileSync(repPath, JSON.stringify(record, null, 2) + '\n', 'utf8');
     return record;
   };
+  // A replaced record's PRIOR content is archived before any rewrite.
+  const archivePrior = () => {
+    if (!prior) return;
+    const history = path.join(dir,'attempts');
+    fs.mkdirSync(history,{recursive:true});
+    fs.appendFileSync(path.join(history,path.basename(repPath)+'.jsonl'),JSON.stringify(prior)+'\n');
+  };
   try {
+    // 0) Workspace. A time-point sample gets the per-event view visible at
+    // its cutoff (CORE-10 §4.3, T04), verified from the workspace's own read
+    // boundary BEFORE any CLI call. A sample that cannot be isolated is a
+    // terminal refusal: retrospective analysis only, never a prospective run.
+    const eventSession = eventSessionOf(sample);
+    let materialized;
+    try {
+      materialized = materializeWorkspace(arm, {workspaceDir:ws, force:!resumedTaskId, timePoint: sample.timePoint ?? null, eventSession});
+    } catch (err) {
+      if (err?.code !== 'TIME_POINT_ISOLATION_IMPOSSIBLE') throw err;
+      return fail('time_point_isolation_impossible', err.message,
+        {nextAction:'the sample cannot be placed at its time point — keep it to retrospective analysis, do not run it prospectively'});
+    }
+    manifest.arms[arm].derivedConfigSha256 ??= materialized.configSha256;
+    manifest.arms[arm].unitConfigs ??= {};
+    manifest.arms[arm].unitConfigs[path.basename(ws)] = materialized.configSha256;
+    if (sample.timePoint) {
+      const forbiddenTexts = forbiddenTimePointTexts(sample.timePoint);
+      const isolation = verifyTimePointWorkspace({
+        workspace: ws, cutoff: sample.timePoint.cutoff, forbiddenTexts, eventSession,
+        // A resumed workspace already holds the run's own rows, dated by the
+        // real clock: only the future-text scan applies to it.
+        phase: resumedTaskId ? 'after-run' : 'materialized',
+      });
+      record.workspaceIsolation = {cutoff: sample.timePoint.cutoff, forbiddenTexts: forbiddenTexts.length, ...isolation};
+      if (!isolation.ok) {
+        archivePrior();
+        return fail('time_point_isolation_violated',
+          'the workspace holds information from after the cutoff: ' + isolation.problems.slice(0, 5).join('; '),
+          {nextAction:'the unit saw or produced later information — exclude it from the prospective analysis and investigate the snapshot'});
+      }
+    }
+    if (matches && resumedTaskId && COMPLETED_TERMINAL_STATUSES.includes(prior.status) && prior.verification?.ok === true) return prior;
+    archivePrior();
     // 1) Ingress (resume reuses the ingressed task — never re-records the pain).
     let newTaskId = resumedTaskId;
     if (!newTaskId) {
@@ -771,6 +798,22 @@ async function runSampleArm(sample, arm, rep) {
     // contract — a budget-exhausted formation loop can never certify a
     // done-family terminal.
     verification.checks.formationComplete = formationComplete;
+    // T04 (CORE-10 §4.3): the isolation must also HOLD after the run. A unit
+    // that pulled later information into its workspace while executing cannot
+    // count as a prospective time-point result, whatever its chain terminal.
+    if (sample.timePoint) {
+      const after = verifyTimePointWorkspace({
+        workspace: ws, cutoff: sample.timePoint.cutoff,
+        forbiddenTexts: forbiddenTimePointTexts(sample.timePoint), eventSession, phase: 'after-run',
+      });
+      record.workspaceIsolationAfterRun = after;
+      verification.checks.timePointIsolationHeld = after.ok;
+      if (!after.ok) {
+        verification.errors = [...(verification.errors ?? []),
+          'time-point isolation violated after the run: ' + after.problems.slice(0, 5).join('; ')];
+      }
+    }
+    const isolationHeld = verification.checks.timePointIsolationHeld ?? true;
     const terminal = classifyTerminal({
       diagnoseOk: verification.checks.diagnoseOk,
       routerTaskSucceeded: verification.checks.routerTaskSucceeded,
@@ -782,14 +825,15 @@ async function runSampleArm(sample, arm, rep) {
       formationComplete,
     });
     verification.legitimateTerminal = terminal.legitimateTerminal;
-    verification.ok = terminal.ok;
+    verification.ok = terminal.ok && isolationHeld;
     record.verification = verification;
     record.artifactsSha256 = sha256(JSON.stringify({
       stageArtifacts: (record.artifacts.stageArtifacts ?? []).map((a) => a.artifact_id),
       candidates: (record.artifacts.candidates ?? []).map((c) => c.candidate_id),
       formationArtifacts: (record.artifacts.formationArtifacts ?? []).map((a) => a.artifact_id),
     }));
-    record.status = terminal.status;
+    record.status = isolationHeld ? terminal.status : 'failed';
+    if (!isolationHeld) record.errorCategory = 'time_point_isolation_violated';
     record.finishedAt = new Date().toISOString();
     fs.writeFileSync(repPath, JSON.stringify(record, null, 2) + '\n', 'utf8');
     return record;

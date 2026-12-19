@@ -169,3 +169,18 @@ export function verifiedTimePointInput({entries, cutoff, inputDigest}) {
   if (!content.length) throw new Error('EMPTY_LEGAL_VIEW');
   return {inputDigest, text:content.join('\n')};
 }
+
+/**
+ * The content of the entries that become visible only AFTER the cutoff — the
+ * texts an isolated workspace must never hold. Derived from the SAME
+ * projection that decides what the model sees, so "future" has one meaning.
+ * Verification use only: it is never an input path and must not be handed to
+ * a model-facing caller.
+ */
+export function futureEntryTexts({entries, cutoff}) {
+  const view = buildTimePointView(entries);
+  const excluded = new Set(projectAtTime(view,{cutoff}).excludedFuture.map((entry) => entry.id));
+  return view.entries
+    .filter((entry) => excluded.has(entry.id) && typeof entry.content === 'string' && entry.content.trim() !== '')
+    .map((entry) => entry.content);
+}

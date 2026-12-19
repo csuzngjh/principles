@@ -242,8 +242,8 @@ if (isEntry) {
   });
 }
 
-import { buildExposureReceipt, registryFingerprint, validateExposureReceipt } from './core10-display-exposure.mjs';
-import { verifiedTimePointInput } from './time-point-projection.mjs';
+import { buildExposureReceipt, registryFingerprint, validateExposureReceipt, verifyStageExposure } from './core10-display-exposure.mjs';
+import { verifiedTimePointInput, futureEntryTexts } from './time-point-projection.mjs';
 import { scoreDiscoveryY } from './core10-discovery-scoring.mjs';
 import { buildJudgePackage, swapJudgePackage, parseJudgeResponse, buildProtocolRecord,
   validateProtocolRecord, restoreDisplayVerdict } from './judge-protocol.mjs';
@@ -275,6 +275,60 @@ function syntheticSwap(text, id, card) {
   return records;
 }
 
+// What the model was shown and what each call consumed, verified against the
+// unit's PERSISTED lineage (PR #3129 second review, P1-03). A registry id
+// proves nothing — exposure is checked on the statement text the real
+// builders render, under the policy the arm build applied — and every
+// later-stage call must consume the previous stage's ACTUAL persisted output
+// (artifact id + content digest), so an unrelated input swapped into a
+// later-stage request is refused, not passed.
+function verifyStageRequests({requests, record, legalText, registry, registryHash, forbiddenTexts, unitId, receipts}) {
+  const stageArtifacts = record.artifacts?.stageArtifacts ?? [];
+  const formationArtifacts = record.artifacts?.formationArtifacts ?? [];
+  let armPolicy = null;
+  for (const [i,req] of requests.entries()) {
+    if (req.modelVersion !== 'synthetic-t5' || !req.input) throw new Error('EXPOSURE_MISMATCH');
+    // One unit runs under ONE arm build: every request carries the same applied policy.
+    if (armPolicy === null) armPolicy = req.displayPolicy;
+    if (!armPolicy || JSON.stringify(req.displayPolicy) !== JSON.stringify(armPolicy)) throw new Error('EXPOSURE_MISMATCH');
+    const exposure = verifyStageExposure({systemPrompt:req.systemPrompt,message:req.message,armPolicy,stage:req.stage,
+      registry,displayPolicy:req.displayPolicy,forbiddenTexts});
+    if (!exposure.ok || forbiddenTexts.some(text => JSON.stringify(req).includes(text))) throw new Error('EXPOSURE_MISMATCH');
+    const unbound = detail => { throw new Error(`STAGE_INPUT_UNBOUND: ${req.stage} request ${i} — ${detail}`); };
+    // The call's declared upstream must be the persisted artifact, by id AND content digest.
+    const consume = (artifactId, contentJson) => {
+      if (typeof artifactId !== 'string' || typeof contentJson !== 'string' || req.priorArtifactId !== artifactId
+          || req.priorSha256 !== sha256Hex(contentJson)) {
+        unbound(`declared upstream ${JSON.stringify(req.priorArtifactId)} is not this unit's persisted ${JSON.stringify(artifactId ?? null)}`);
+      }
+    };
+    if (req.stage === 'rootcause') {
+      if (req.input !== legalText || req.priorArtifactId !== null) unbound('the root-cause call did not consume the legal time-point input');
+    } else if (req.stage === 'distiller') {
+      if (req.input !== requests[0].input) unbound('the distiller call did not consume this unit\'s pain reason');
+      const rootCause = stageArtifacts.find(row => row.source_task_id === 'diag_rootcause-'+record.newTaskId);
+      consume(rootCause?.artifact_id, rootCause?.content_json);
+    } else if (req.stage === 'dreamer') {
+      const task = formationArtifacts.find(row => row.source_task_id === req.input && row.source_task_id.startsWith('dreamer-'));
+      if (!task) unbound('the dreamer call is not one of this unit\'s dreamer tasks');
+      const candidate = (record.artifacts?.candidates ?? []).find(c => task.source_task_id.includes(c.candidate_id));
+      if (!candidate) unbound('the dreamer task carries none of this unit\'s candidates');
+      const source = record.artifacts?.commitArtifact?.artifact_id === candidate.artifact_id ? record.artifacts.commitArtifact : null;
+      consume(candidate.artifact_id, source?.content_json);
+    } else {
+      const previousStage = req.stage === 'philosopher' ? 'dreamer' : 'philosopher';
+      const previous = formationArtifacts.filter(row => row.source_task_id.startsWith(previousStage+'-')).at(-1);
+      if (!previous || req.input !== previous.artifact_id) unbound(`the ${req.stage} call did not consume the previous formation stage's artifact`);
+      consume(previous.artifact_id, previous.content_json);
+    }
+    const receipt = buildExposureReceipt({unitId,stage:req.stage,attempt:requests.slice(0,i+1).filter(x => x.stage===req.stage).length,
+      modelVersion:req.modelVersion,armPolicy,registryHash,sourceClassification:'SYSTEM_PROVIDED',
+      visibleContent:{reference:unitId+'-req-'+i,sha256:'sha256:'+sha256Hex(JSON.stringify(req))}});
+    if (!validateExposureReceipt(receipt).ok) throw new Error('EXPOSURE_RECEIPT_INVALID');
+    receipts.push(receipt);
+  }
+}
+
 export function replaySyntheticTrace({samples, rows, registry, card}) {
   if (registry.length !== 10 || samples.length !== 2 || rows.length !== samples.length) throw new Error('T5_PLAN_MISMATCH');
   const registryHash = registryFingerprint(registry).value;
@@ -294,15 +348,14 @@ export function replaySyntheticTrace({samples, rows, registry, card}) {
     const complete = r.status === 'done' && r.verification?.ok === true;
     const expected = [...(prior ? ['rootcause'] : []),'rootcause',...(complete ? ['distiller','dreamer','philosopher','scribe'] : [])];
     if (JSON.stringify(expected) !== JSON.stringify(requests.map(x => x.stage))) throw new Error('MISSING_REQUEST');
-    for (const [i,req] of requests.entries()) {
-      if (req.modelVersion !== 'synthetic-t5' || !registry.every(row => req.system.includes(row.id))
-          || !req.input || JSON.stringify(req).includes('T17-FUTURE-CORRECTION')) throw new Error('EXPOSURE_MISMATCH');
-      const receipt = buildExposureReceipt({unitId,stage:req.stage,attempt:requests.slice(0,i+1).filter(x => x.stage===req.stage).length,
-        modelVersion:req.modelVersion,armPolicy:'A',registryHash,sourceClassification:'SYSTEM_PROVIDED',
-        visibleContent:{reference:unitId+'-req-'+i,sha256:'sha256:'+sha256Hex(JSON.stringify(req))}});
-      if (!validateExposureReceipt(receipt).ok) throw new Error('EXPOSURE_RECEIPT_INVALID');
-      receipts.push(receipt);
+    // The arm build's registry must be the frozen registry the study registered.
+    for (const req of requests) {
+      let applied;
+      try { applied = registryFingerprint(req.registry).value; } catch { applied = null; }
+      if (applied !== registryHash) throw new Error('EXPOSURE_MISMATCH');
     }
+    verifyStageRequests({requests, record:r, legalText:legal.text, registry, registryHash,
+      forbiddenTexts:futureEntryTexts(sample.timePoint), unitId, receipts});
     const stages = [];
     let candidate = 'UNKNOWN', reference = 'UNKNOWN';
     const preservation = text => /direct (?:check|observation)/i.test(text) ? 'PRESERVED' : 'LOST';
