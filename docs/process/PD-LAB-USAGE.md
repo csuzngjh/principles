@@ -89,7 +89,7 @@ D2–D6 的权威参数清单见 [`docs/plans/PD-LAB-V03-IMPLEMENTATION-HANDOFF.
 
 * 离线合成验证：仓库 fixtures、合成双臂工作区、`buildHealthyWorld` 正控、负控注入；
 * 只读探测与校验：`lab:probe`（准入探测）、`lab:judge-validate`（裁判协议记录包的结构/绑定/负控校验，不判定实验资格）、`lab:qualify`（T6 资格复算，三态结论见 §5.4）；
-* **`lab:probe` 的真实数据边界（重要澄清）**：`--snapshot` 是必填项且会被无条件以只读方式打开（`admission-probe.mjs` 对任何传入路径调用 `openTrajectoryReadonly`）；不带 `--d6-decision` 时 CLI **不会**阻止你传入真实快照——`NOT_RUN_WITHOUT_D6` 只是报告里 `realDataProbe` 的状态字段，不代表 CLI 强制 synthetic-only。因此：**无有效 D6 决策时，绝不能把真实快照路径传给 `lab:probe`**；只读访问不等于已授权的数据访问，合成 fixture 模式靠传入合成快照达成，而不是靠 CLI 拒绝真实路径。已知缺口：工具入口缺少针对快照真实性的 fail-closed D6 输入校验（follow-up：在 `admission-probe.mjs` 入口对无 D6 的真实快照输入直接拒绝）。
+* **`lab:probe` 的真实数据边界（2026-12-19 更新：入口 fail-closed 已落地）**：`--snapshot` 是必填项且以只读方式打开；自 #2831（`c748a695d`，Phase 1.5）起，`admission-probe.mjs` 入口对任何快照打开执行 fail-closed 校验——**每一次打开快照的运行都必须携带 `--d6-decision`（经核验的 D6 Owner 决策）或显式 `--fixture` 声明**，二者皆无时入口直接拒绝（`real_data_requires_d6_or_fixture_declaration`）；dataset 脱敏标记不再豁免。合成 fixture 模式靠传入合成快照 + `--fixture` 声明达成。`realDataProbe` 仍输出三态（`RAN_WITH_D6` / `RAN_WITH_D6_FIXTURE_EXERCISE`（fixture 即使绑了测试 D6 也不得冒充真数据）/ `NOT_RUN_WITHOUT_D6`）。只读访问不等于已授权的数据访问；**无有效 D6 决策时绝不能把真实快照路径传给 `lab:probe`**。（历史注：本节此前描述的"工具入口缺少 fail-closed D6 输入校验"缺口已在 Phase 1.5 修复，原文保留于 git 历史。）
 * `lab:qualify` 与 `lab:judge-validate` fail-closed：资格结论为 `BLOCKED`、校验失败退出非零。这属预期行为，不是故障；但只有 `lab:qualify` 的 `BLOCKED` 是资格结论，`lab:judge-validate` 与 `lab:probe` 的输出不是资格结论。
 
 ### 5.3 明确禁止

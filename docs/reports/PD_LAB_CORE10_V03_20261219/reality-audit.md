@@ -215,3 +215,28 @@
 2. WP3 的真实执行证明替换 requireOfflineTransport 的"名称即权限"弱点：新增 `executionProof`（config 级受控工件：D2 绑定+账本身份+端点白名单+窗口+撤回新鲜度），仅它可解锁非 fixture 传输。
 3. ab-eval/diversity-eval 在 CORE-10 数据集上 fail-closed 拒绝；正式裁判走 lab:calibrate（新建）+ judge-protocol + send-gate。
 4. preflight CORE-10 演练模式（无发送、计划解析、请求上界、授权缺口、零研究终态）。
+
+## F. 本批交付处置（每项审计发现 → 交付）
+
+| 审计发现 | 处置 | 证据 |
+|---|---|---|
+| 账本引擎在 scripts，child 无法共享（A.3-1/A.3-2） | 迁入 core（io-seam `pd-lab-request-budget`）+ attempt/role/settle/stop 扩展 | `packages/principles-core/src/runtime/request-budget.ts`；isolation/t6/paired 套件迁移后全绿 |
+| config.fetch 生产零接线 + L2/探针无钩子（A.1/A.2） | L2 `config.fetch` 穿透每 turn + L1 fallback；probe 增 fetch dep 管两段出站 | l2 测试线程断言；probe deps.fetch |
+| 出站完全绕过预算的路径（C.2/C.3 表） | ab-eval/diversity-eval CORE-10 fail-closed 拒绝（`CORE10_EVAL_FORBIDDEN`）；connection-probe 出站可注入 | 两 CLI 守卫 + 子进程测试 |
+| "名称即权限"的离线传输门弱点（D.3/E.1 遗留③） | `executionProof`（config 闭形字段）+ `verifyExecutionProof` 每次 spawn 重验窗/绑定/撤回 | pd-lab-core10-real-transport.test.mjs |
+| 活体校准执行器缺失（C.5 最大单点） | `lab:calibrate` 两模式执行器（子代理 C 交付） | 见子代理报告 |
+| table-policy/漏斗/计划槽缺失（C.3/C.4） | 三个新纯模块 + 测试（子代理 A/B 交付） | 见子代理报告 |
+| T15 无专属测试（C.7） | pd-lab-core10-t15-recompute 专项（子代理 C 交付） | 见子代理报告 |
+| frozen-index 合成域限制（C.4） | 真实域 REAL_PENDING_EVIDENCE 扩展（子代理 C 交付） | 见子代理报告 |
+| preflight 无 CORE-10 演练（D.3） | CORE-10 无发送演练四块（本批） | pd-lab-core10-real-transport.test.mjs 演练例 |
+| USAGE §5.2 漂移（E.2） | 已更新（D6 fail-closed 已落地事实） | docs/process/PD-LAB-USAGE.md |
+| v0.3 SPEC 未入库（E.2） | 已补入 docs/specs/ | docs/specs/SPEC-PD-LAB-CORE-10-v0.3.md |
+| child 内逐次预扣接线 | 账本/发送门/L2 线程已入 core；pd-cli resolver 接线为启动前最后一步（无 D2 无可验证真实 child 发送），NOT_RUN 待启动委派 | launch-runbook §3.4 |
+
+## G. 遗留未覆盖项（诚实边界）
+
+1. **真实数据路径全程 NOT_RUN**：D3/D6 零授权，probe/采集/table-policy 实测/漏斗实测零执行。
+2. **真实校准 NOT_RUN**：D2/D5 零授权；lab:calibrate 真实模式 BLOCKED 是合法输出。
+3. **pd-cli resolver 的 gate 注入接线**：无 D2 时无可验证的真实 child 发送路径；作为启动委派的一部分交付（runbook §3.4）。
+4. T03 短文本碰撞未消除（上轮限制延续，非本批范围扩大项）；B/C/D 真实链路驱动仍受 fixture 锁约束直至 approved-real。
+5. 四臂的臂构建（pinned display-policy 工作树实际创建）属启动期操作——本批交付其全部机制与校验，不预建真实臂（避免未授权的额外构建产物）。

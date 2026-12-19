@@ -596,9 +596,8 @@ export function reconcilePlanSlots({ plan, records }) {
       // (§9.1-03: separate "not started" from "blocked upstream").
       missing.push(identity);
     }
-    const blockedList = blockedBySlot.get(slot.slotId);
-    if (blockedList) {
-      for (const entry of blockedList.records) {
+    if (blocked) {
+      for (const entry of blocked.records) {
         upstreamBlocked.push({ ...identity, terminal: entry.terminal, ...(entry.receiptDigest ? { receiptDigest: entry.receiptDigest } : {}) });
       }
     }
