@@ -52,6 +52,7 @@ vi.mock('../../src/core/conversation-capture-auth.js', () => ({
 }));
 
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
+import { SystemLogger } from '../../src/core/system-logger.js';
 import { SignalCollectorHost, type SignalLlmClassifier } from '../../src/core/signal-collector-host.js';
 import { buildSharedSeedKeywordStore } from '@principles/host-runtime';
 
@@ -250,41 +251,47 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
   it('the three context sentences behave identically in both columns — under A they were already candidates, under B the judge decides them', async () => {
     for (const text of ['如果这是错的', '客户说这是错的', '我不是让你直接提交的']) {
       for (const verdict of ['none', 'correction'] as const) {
+        // The A column is asserted BEFORE the B column runs: a stray A-column
+        // Pain must not be cleared away by the B column's mockClear().
         const aJudge = scripted(verdict);
         const a = makeHost(FROZEN_A, aJudge.classifier);
         vi.mocked(emitPainDetectedEvent).mockClear();
         a.host.detectSync(text, 'sess-ab-ctx', 'user', { captureAuthorized: true, turnIndex: 1 });
         await settle();
+        expect(aJudge.calls, `${text}/${verdict}-A`).toEqual([text]);
+        expect(painCalls(), `${text}/${verdict}-A`).toBe(verdict === 'correction' ? 1 : 0);
         const bJudge = scripted(verdict);
         const b = makeHost(FROZEN_B, bJudge.classifier);
         vi.mocked(emitPainDetectedEvent).mockClear();
         b.host.detectSync(text, 'sess-ab-ctx', 'user', { captureAuthorized: true, turnIndex: 1 });
         await settle();
-        expect(aJudge.calls, `${text}/${verdict}`).toEqual([text]);
-        expect(bJudge.calls, `${text}/${verdict}`).toEqual([text]);
-        expect(painCalls(), `${text}/${verdict}`).toBe(verdict === 'correction' ? 1 : 0);
+        expect(bJudge.calls, `${text}/${verdict}-B`).toEqual([text]);
+        expect(painCalls(), `${text}/${verdict}-B`).toBe(verdict === 'correction' ? 1 : 0);
       }
     }
   });
 
   it('quote-only input stays a zero-hit discovery in both columns — format protection survives the switch', async () => {
     const text = '文档里写着“这是错的”';
+    // The A column is asserted BEFORE the B column runs (same mockClear rule
+    // as the context-sentence test above).
     const aJudge = scripted('none');
     const a = makeHost(FROZEN_A, aJudge.classifier);
     vi.mocked(emitPainDetectedEvent).mockClear();
     a.host.detectSync(text, 'sess-ab-quote', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
+    // Zero-hit discovery (quoted hit is not a candidate), one classification,
+    // no Pain, nothing queued — identical in both columns.
+    expect(aJudge.calls).toEqual([text]);
+    expect(painCalls()).toBe(0);
+    expect(a.enqueueSignalConfirmation).not.toHaveBeenCalled();
     const bJudge = scripted('none');
     const b = makeHost(FROZEN_B, bJudge.classifier);
     vi.mocked(emitPainDetectedEvent).mockClear();
     b.host.detectSync(text, 'sess-ab-quote', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
-    // Zero-hit discovery (quoted hit is not a candidate), one classification,
-    // no Pain, nothing queued — identical in both columns.
-    expect(aJudge.calls).toEqual([text]);
     expect(bJudge.calls).toEqual([text]);
     expect(painCalls()).toBe(0);
-    expect(a.enqueueSignalConfirmation).not.toHaveBeenCalled();
     expect(b.enqueueSignalConfirmation).not.toHaveBeenCalled();
   });
 
@@ -354,6 +361,11 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     await settle();
     expect(painCalls()).toBe(0);
     expect(bNoModel.enqueueSignalConfirmation).not.toHaveBeenCalled();
+    // The refusal must be VISIBLE, not silent: the host logs the drop reason.
+    const refusal = vi.mocked(SystemLogger.log).mock.calls.find(
+      (call) => call[1] === 'SIGNAL_CONFIRMATION_NOT_QUEUED' && call[2].includes('no_user_turn_rowid'),
+    );
+    expect(refusal).toBeDefined();
 
     // B column with a model: the realtime path still needs no row.
     const bJudge = scripted('correction');
@@ -425,6 +437,30 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     await settle();
     expect(painCalls()).toBe(0);
     expect(bNull.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+  });
+
+  it('legacy high-precision words under B: classifier failure and timeout persist for batch confirmation — never a Pain, never a negative verdict', async () => {
+    // After the pass-through is removed, a legacy high-precision word depends
+    // on the judge exactly like an ambiguous one; a failed/unusable verdict
+    // must persist, never emit a Pain and never count as a negative sample.
+    const term = '这是错的';
+    const bThrew = makeHost(FROZEN_B, (async (): Promise<LlmClassificationResult | null> => { throw new Error('scripted failure'); }));
+    vi.mocked(emitPainDetectedEvent).mockClear();
+    bThrew.host.detectSync(term, 'sess-ab-throw-high', 'user', { captureAuthorized: true, turnIndex: 1 });
+    await settle();
+    expect(painCalls()).toBe(0);
+    expect(bThrew.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(bThrew.enqueueSignalConfirmation).toHaveBeenCalledWith(expect.objectContaining({
+      terms: [term],
+      suggestedType: 'correction',
+    }));
+
+    const bNullHigh = makeHost(FROZEN_B, (async (): Promise<LlmClassificationResult | null> => null));
+    vi.mocked(emitPainDetectedEvent).mockClear();
+    bNullHigh.host.detectSync(term, 'sess-ab-null-high', 'user', { captureAuthorized: true, turnIndex: 1 });
+    await settle();
+    expect(painCalls()).toBe(0);
+    expect(bNullHigh.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
   });
 
   it('zero-hit discovery budget exhaustion goes to the durable queue identically in both columns', async () => {

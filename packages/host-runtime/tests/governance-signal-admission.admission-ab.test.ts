@@ -823,11 +823,16 @@ describe('2C · WorkBuddy live path: A and B terminate identically at the eviden
   });
 
   it('the explicit prefix stays reserved for the Owner intake in both columns', () => {
-    const result = admitTrustedWorkbuddyLiveCorrection({
-      workspaceDir: wbDirA,
-      rawEvent: nativeEvent('PD记录痛苦：这是错的', 'wb-2c-gen-explicit'),
-    });
-    if (result.ok) throw new Error('expected the explicit prefix to be refused');
-    expect(result.reason).toBe('explicit_owner_statement_reserved');
+    // Both workspaces: wbDirB carries the frozen lexicon file, so this also
+    // proves the prefix check runs BEFORE any lexicon load (the production
+    // order) and is column-independent.
+    for (const dir of [wbDirA, wbDirB]) {
+      const result = admitTrustedWorkbuddyLiveCorrection({
+        workspaceDir: dir,
+        rawEvent: nativeEvent('PD记录痛苦：这是错的', 'wb-2c-gen-explicit'),
+      });
+      if (result.ok) throw new Error('expected the explicit prefix to be refused');
+      expect(result.reason).toBe('explicit_owner_statement_reserved');
+    }
   });
 });
