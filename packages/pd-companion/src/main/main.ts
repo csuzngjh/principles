@@ -9,7 +9,7 @@
  * with the SYSTEM Node (better-sqlite3 ABI constraint) and supervises it.
  */
 
-import { createFeedbackDraftWindow } from './feedback-draft-window.js';
+import { createFeedbackDraftWindow, sendFeedbackPrivate } from './feedback-draft-window.js';
 import type { LocalDraftScopeReader } from '../lib/local-feedback-draft.js';
 import { app, BrowserWindow, Menu, Notification, Tray, nativeImage } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
@@ -570,12 +570,18 @@ function spawnCli(): void {
 }
 
 let feedbackScope: ReturnType<LocalDraftScopeReader> = null;
-const feedbackDraftWindow = createFeedbackDraftWindow(() => {
+const readFeedbackScope: LocalDraftScopeReader = () => {
   const current = supervisor.getState();
   const release = readActiveRecord();
   return current.kind === 'running' && current.mode === 'managed' && cliChild?.exitCode === null
     && release.ok && serverStartedRelease !== undefined && release.identity.releaseId === serverStartedRelease.releaseId
     && release.identity.generation === serverStartedRelease.generation ? feedbackScope : null;
+};
+const feedbackDraftWindow = createFeedbackDraftWindow(readFeedbackScope, (request) => {
+  const current = readFeedbackScope();
+  if (current === null || extDir === undefined) return Promise.resolve(null);
+  const entry = resolvePdCliEntry(extDir);
+  return entryFileVerdict(entry).ok ? sendFeedbackPrivate(entry, current.workspaceDir, request) : Promise.resolve(null);
 });
 
 function handleLaunchResult(parsed: ConsoleOpenResult): void {

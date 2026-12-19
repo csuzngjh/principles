@@ -97,6 +97,7 @@ vi.mock('../../src/core/workspace-context.js', () => {
       listAssistantTurns: mockListAssistantTurns,
       listUserTurnsForSession: mockListUserTurnsForSession,
       listToolCallsForSession: mockListToolCalls,
+      listRecentToolCallSummariesForSession: mockListToolCalls,
     },
     config: { get: vi.fn() },
     eventLog: {
@@ -599,6 +600,7 @@ describe('R3 correction anchoring — re-correction after an apology', () => {
         listAssistantTurns: mockListAssistantTurns,
         listUserTurnsForSession: mockListUserTurnsForSession,
         listToolCallsForSession: mockListToolCalls,
+        listRecentToolCallSummariesForSession: mockListToolCalls,
       },
       eventLog: {
         recordPainSignal: vi.fn(),

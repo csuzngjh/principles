@@ -97,10 +97,6 @@ export const ALLOWED_RUNTIME_WRITERS = [
     file: 'packages/install-layout/src/background-execution-transition.ts',
     reason: 'PRI-1282 (Service Host Phase 4, SPEC §8.4): mutates ONLY PD home state — <pdHome>/install.json plus its own <manifest>.cas.lock/ directory and temp files beside it (cross-process CAS critical section, atomic rename); the canonical runtime tree appears solely through read-only resolution of manifest paths. Layout ownership of <pdHome>/runtime stays with the installer.',
   },
-  {
-    file: 'packages/openclaw-plugin/src/openclaw-worker.ts',
-    reason: 'PRI-1282 (Service Host Phase 4): mutates ONLY workspace-owned state — the per-workspace .state/openclaw-worker-liveness.json (worker liveness evidence, codex-worker pattern, O_EXCL temp + rename) — and delegates declaration persistence to host-runtime saveHostToolDeclaration (already allowlisted authority). The canonical runtime tree appears solely in imports/comments naming @principles/host-runtime.',
-  },
 ];
 
 // All first-party production source forms, including Electron/.mts/.cts entry

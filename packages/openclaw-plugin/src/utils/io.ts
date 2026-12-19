@@ -2,6 +2,36 @@ import * as path from 'path';
 // Read-only OpenClaw satellites also use this module; keep the import on the leaf.
 export { atomicWriteFileSync } from '@principles/host-runtime/atomic-write-file';
 
+/**
+ * Canonical workspace Map key for in-process singleton registries and caches.
+ *
+ * Resolves relative paths, normalizes separators, strips non-root trailing
+ * separators (regex-free to stay linear and avoid ReDoS), and case-folds
+ * Windows paths so equivalent spellings of the same workspace never split
+ * singleton maps or leave leaked handles behind.
+ */
+export function normalizeWorkspaceKey(
+  workspaceDir: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (workspaceDir.trim().length === 0) return '';
+
+  const isWinPath = platform === 'win32' || /^[A-Za-z]:[\\/]/.test(workspaceDir) || workspaceDir.startsWith('\\\\');
+  const resolved = isWinPath
+    ? (platform === 'win32' ? path.win32.resolve(workspaceDir) : path.win32.normalize(workspaceDir))
+    : path.resolve(workspaceDir);
+
+  const minLen = isWinPath
+    ? (/^[A-Za-z]:[\\/]/.test(resolved) ? 3 : 1)
+    : 1;
+  let end = resolved.length;
+  while (end > minLen && (resolved[end - 1] === '/' || (isWinPath && resolved[end - 1] === '\\'))) {
+    end -= 1;
+  }
+  const canonical = end === resolved.length ? resolved : resolved.slice(0, end);
+  return isWinPath ? canonical.toLowerCase() : canonical;
+}
+
 export function normalizePath(filePath: string, projectDir: string): string {
   if (!filePath) return '';
 

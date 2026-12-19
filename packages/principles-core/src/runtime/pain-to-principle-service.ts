@@ -214,8 +214,8 @@ export class PainToPrincipleService {
     return prepareLocalCliPain(workspaceDir, reason, score);
   }
 
-  static isExpiredLocalCliPainKey(key: string): boolean {
-    return isExpiredLocalCliPainKey(key);
+  static isExpiredLocalCliPainKey(key: string, now?: number): boolean {
+    return isExpiredLocalCliPainKey(key, now);
   }
 
   static async acceptLocalCliPain(

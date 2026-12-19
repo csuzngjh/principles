@@ -28,8 +28,8 @@ describe('the Companion hides every child console window', () => {
     expect(scanned.findings.map((finding) => `${finding.file}:${finding.line} ${finding.fn} — ${finding.verdict}: ${finding.detail}`)).toEqual([]);
   });
 
-  it('the scan reached the Console launch in main.ts (the guard is not vacuous)', () => {
-    expect(scanned.files).toEqual(['main/main.ts']);
-    expect(scanned.callSites).toBe(1);
+  it('the scan reached both the Console launch and the fixed feedback command', () => {
+    expect([...scanned.files].sort()).toEqual(['main/feedback-draft-window.ts', 'main/main.ts']);
+    expect(scanned.callSites).toBe(2);
   });
 });

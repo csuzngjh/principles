@@ -1,8 +1,13 @@
  
+import * as path from 'path';
+import * as fs from 'fs';
+import { createHash } from 'node:crypto';
+import { atomicWriteFileSync, normalizeWorkspaceKey } from '../utils/io.js';
 import { SystemLogger } from './system-logger.js';
 import { TWO_HOURS_MS } from '../config/defaults/runtime.js';
 
 const DEFAULT_COGNITIVE_PARALYSIS_INPUT_THRESHOLD = 8000;
+const MAX_SESSIONS = 1000;
 
 export interface TokenUsage {
     input?: number;
@@ -42,6 +47,25 @@ export interface SessionState {
 
 const sessions = new Map<string, SessionState>();
 
+function buildSessionMapKey(sessionId: string, workspaceDir?: string): string {
+    const wsKey = workspaceDir && workspaceDir.trim().length > 0
+        ? normalizeWorkspaceKey(workspaceDir)
+        : '';
+    return `${wsKey}::${sessionId}`;
+}
+
+/** Directory for persisting session state */
+let persistDir: string | null = null;
+
+/** Debounce timers for persistence, one per session map key */
+const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function logSessionTrackerWarning(message: string, error?: unknown): void {
+    const detail = error instanceof Error ? error.message : error ? String(error) : '';
+    const suffix = detail ? `: ${detail}` : '';
+     
+    console.warn(`[PD:SessionTracker] ${message}${suffix}`);
+}
 function touchActivity(state: SessionState, kind: 'general' | 'control' = 'general'): void {
     const now = Date.now();
     state.lastActivityAt = now;
@@ -50,9 +74,153 @@ function touchActivity(state: SessionState, kind: 'general' | 'control' = 'gener
     }
 }
 
+/**
+ * Initialize persistence for session state.
+ * Call this once during plugin startup.
+ */
+export function initPersistence(stateDir: string): void {
+    persistDir = path.join(stateDir, 'sessions');
+    if (!fs.existsSync(persistDir)) {
+        fs.mkdirSync(persistDir, { recursive: true });
+    }
+    
+    // Load all existing sessions
+     
+     
+    loadAllSessions();
+}
+
+/**
+ * Get the file path for a session's persisted state.
+ */
+function getSessionPath(sessionId: string, workspaceDir?: string): string {
+    if (!persistDir) return '';
+    // Sanitize sessionId for filesystem
+    const safeId = sessionId.replace(/[/\\:]/g, '_');
+    if (workspaceDir && workspaceDir.trim().length > 0) {
+        const wsHash = createHash('sha256')
+            .update(normalizeWorkspaceKey(workspaceDir))
+            .digest('hex')
+            .slice(0, 12);
+        return path.join(persistDir, `${safeId}_${wsHash}.json`);
+    }
+    return path.join(persistDir, `${safeId}.json`);
+}
+
+/**
+ * Load all persisted sessions from disk.
+ */
+function loadAllSessions(): void {
+    if (!persistDir || !fs.existsSync(persistDir)) return;
+    
+    try {
+        const files = fs.readdirSync(persistDir).filter(f => f.endsWith('.json'));
+        const now = Date.now();
+        const twoHoursAgo = now - TWO_HOURS_MS;
+        
+        for (const file of files) {
+            try {
+                const content = fs.readFileSync(path.join(persistDir, file), 'utf-8');
+                const state = JSON.parse(content) as SessionState;
+                
+                // Skip abandoned sessions
+                if (state.lastActivityAt < twoHoursAgo) {
+                    continue;
+                }
+                
+                sessions.set(buildSessionMapKey(state.sessionId, state.workspaceDir), state);
+            } catch (error) {
+                logSessionTrackerWarning(`Failed to load session snapshot ${file}`, error);
+            }
+        }
+    } catch (err) {
+        logSessionTrackerWarning('Failed to load persisted sessions', err);
+    }
+}
+
+/**
+ * Persist a single session to disk.
+ */
+function persistSession(state: SessionState): void {
+    if (!persistDir) return;
+    
+    const sessionPath = getSessionPath(state.sessionId, state.workspaceDir);
+    if (!sessionPath) return;
+    
+    try {
+        atomicWriteFileSync(sessionPath, JSON.stringify(state, null, 2));
+    } catch (error) {
+        logSessionTrackerWarning(`Failed to persist session ${state.sessionId}`, error);
+    }
+}
+
+/**
+ * Schedule persistence with debounce.
+ */
+function schedulePersistence(state: SessionState): void {
+    const key = buildSessionMapKey(state.sessionId, state.workspaceDir);
+    const existing = persistTimers.get(key);
+    if (existing) {
+        clearTimeout(existing);
+    }
+    const timer = setTimeout(() => {
+        persistSession(state);
+        persistTimers.delete(key);
+    }, 1000);  // 1 second debounce
+    timer.unref(); // Don't keep process alive for persistence
+    persistTimers.set(key, timer);
+}
+
+/**
+ * Force persist all sessions immediately.
+ */
+export function flushAllSessions(): void {
+    for (const timer of persistTimers.values()) {
+        clearTimeout(timer);
+    }
+    persistTimers.clear();
+    for (const state of sessions.values()) {
+        persistSession(state);
+    }
+}
+
+ 
+ 
+function evictLeastRecentlyActiveSession(): boolean {
+    let oldestKey: string | undefined;
+    let oldestActivity = Number.POSITIVE_INFINITY;
+    for (const [key, entry] of sessions.entries()) {
+        if (entry.lastActivityAt < oldestActivity) {
+            oldestActivity = entry.lastActivityAt;
+            oldestKey = key;
+        }
+    }
+    // Fallback to first key if all entries have non-finite/NaN lastActivityAt
+    // so eviction always makes progress and can never spin infinitely.
+    if (oldestKey === undefined) {
+        oldestKey = sessions.keys().next().value;
+    }
+    if (oldestKey === undefined) {
+        return false;
+    }
+    const timer = persistTimers.get(oldestKey);
+    if (timer) {
+        clearTimeout(timer);
+        persistTimers.delete(oldestKey);
+    }
+    sessions.delete(oldestKey);
+    return true;
+}
 function getOrCreateSession(sessionId: string, workspaceDir?: string, sessionKey?: string, trigger?: string): SessionState {
-    let state = sessions.get(sessionId);
+    const mapKey = buildSessionMapKey(sessionId, workspaceDir);
+    let state = sessions.get(mapKey);
     if (!state) {
+        if (sessions.size >= MAX_SESSIONS) {
+            garbageCollectSessions();
+            while (sessions.size >= MAX_SESSIONS && evictLeastRecentlyActiveSession()) {
+                // Bounded eviction loop
+            }
+        }
         state = {
             sessionId,
             sessionKey,
@@ -69,7 +237,7 @@ function getOrCreateSession(sessionId: string, workspaceDir?: string, sessionKey
             injectedPrincipleIds: [],
             receiptAutoCorrects: 0,
         };
-        sessions.set(sessionId, state);
+        sessions.set(mapKey, state);
     }
     
     if (workspaceDir && !state.workspaceDir) {
@@ -133,8 +301,8 @@ export function trackSessionControlActivity(sessionId: string, workspaceDir?: st
 // consumer (RuleHostInput.session.recentThinking and rule-real-diagnosis-first
 // v1's regex-proxy fallback) was migrated to RuleContextV2 history evidence.
 
-export function trackBlock(sessionId: string): SessionState {
-    const state = getOrCreateSession(sessionId);
+export function trackBlock(sessionId: string, workspaceDir?: string): SessionState {
+    const state = getOrCreateSession(sessionId, workspaceDir);
     state.blockedAttempts += 1;
     touchActivity(state, 'control');
     return state;
@@ -183,8 +351,8 @@ export function trackReceiptAutoCorrect(sessionId: string | undefined, workspace
  * process, tracker restarted, or session expired). Receipt capture may only
  * treat verified membership as evidence — unknown must not imply empty.
  */
-export function getInjectedPrincipleIds(sessionId: string): readonly string[] | undefined {
-    const state = getSession(sessionId);
+export function getInjectedPrincipleIds(sessionId: string, workspaceDir?: string): readonly string[] | undefined {
+    const state = getSession(sessionId, workspaceDir);
     return state?.injectedPrincipleIds ? [...state.injectedPrincipleIds] : undefined;
 }
 
@@ -197,17 +365,79 @@ export function getInjectedPrincipleIds(sessionId: string): readonly string[] | 
  *   - [a, b]    → index-aligned with getInjectedPrincipleIds(sessionId).
  * A consumer must never treat "no pairing" as "some other activation".
  */
-export function getInjectedActivationIds(sessionId: string): readonly string[] | undefined {
-    const state = getSession(sessionId);
+export function getInjectedActivationIds(sessionId: string, workspaceDir?: string): readonly string[] | undefined {
+    const state = getSession(sessionId, workspaceDir);
     return state?.injectedActivationIds ? [...state.injectedActivationIds] : undefined;
 }
 
-export function getSession(sessionId: string): SessionState | undefined {
-    return sessions.get(sessionId);
+export function getSession(sessionId: string, workspaceDir?: string): SessionState | undefined {
+    if (workspaceDir && workspaceDir.trim().length > 0) {
+        const scoped = sessions.get(buildSessionMapKey(sessionId, workspaceDir));
+        if (scoped) return scoped;
+        // Unscoped sessions (workspaceDir === undefined) may be read by callers
+        // that pass workspaceDir, but a session owned by ANOTHER workspace is
+        // never returned.
+        return sessions.get(buildSessionMapKey(sessionId));
+    }
+
+    const unscoped = sessions.get(buildSessionMapKey(sessionId));
+    if (unscoped) return unscoped;
+
+    // When workspaceDir is omitted, return the session only if it is unambiguous
+    // across workspaces (fail closed if multiple workspaces share sessionId).
+    let match: SessionState | undefined;
+    for (const state of sessions.values()) {
+        if (state.sessionId === sessionId) {
+            if (match !== undefined) return undefined;
+            match = state;
+        }
+    }
+    return match;
 }
 
-export function clearSession(sessionId: string): void {
-    sessions.delete(sessionId);
+export function listSessions(workspaceDir?: string): SessionState[] {
+    const targetWsKey = workspaceDir && workspaceDir.trim().length > 0
+        ? normalizeWorkspaceKey(workspaceDir)
+        : undefined;
+    return [...sessions.values()]
+        .filter((state) => {
+            if (targetWsKey === undefined) return true;
+            if (!state.workspaceDir || state.workspaceDir.trim().length === 0) return false;
+            return normalizeWorkspaceKey(state.workspaceDir) === targetWsKey;
+        })
+        .map((state) => ({
+            ...state,
+            // PRI-899: the two paired arrays are cloned TOGETHER or not at all.
+            // Pairing is by index, so handing out a live alias of one while
+            // cloning the other lets a caller reorder the principle ids and
+            // silently point every activation at the wrong principle.
+            injectedPrincipleIds: state.injectedPrincipleIds ? [...state.injectedPrincipleIds] : undefined,
+            injectedActivationIds: state.injectedActivationIds ? [...state.injectedActivationIds] : undefined,
+        }));
+}
+
+export function clearSession(sessionId: string, workspaceDir?: string): void {
+    if (workspaceDir && workspaceDir.trim().length > 0) {
+        const key = buildSessionMapKey(sessionId, workspaceDir);
+        const timer = persistTimers.get(key);
+        if (timer) {
+            clearTimeout(timer);
+            persistTimers.delete(key);
+        }
+        sessions.delete(key);
+        return;
+    }
+
+    for (const [key, state] of sessions.entries()) {
+        if (state.sessionId === sessionId) {
+            const timer = persistTimers.get(key);
+            if (timer) {
+                clearTimeout(timer);
+                persistTimers.delete(key);
+            }
+            sessions.delete(key);
+        }
+    }
 }
 
 /**
@@ -228,9 +458,26 @@ export function seedSessionForTest(sessionId: string, workspaceDir?: string, las
 // Memory cleanup for abandoned sessions (older than 2 hours)
 export function garbageCollectSessions(): void {
     const twoHoursAgo = Date.now() - TWO_HOURS_MS;
-    for (const [id, state] of sessions.entries()) {
+    for (const [key, state] of sessions.entries()) {
         if (state.lastActivityAt < twoHoursAgo) {
-            sessions.delete(id);
+            const timer = persistTimers.get(key);
+            if (timer) {
+                clearTimeout(timer);
+                persistTimers.delete(key);
+            }
+            sessions.delete(key);
+            
+            // Also delete persisted file
+            if (persistDir) {
+                const sessionPath = getSessionPath(state.sessionId, state.workspaceDir);
+                if (sessionPath && fs.existsSync(sessionPath)) {
+                    try {
+                        fs.unlinkSync(sessionPath);
+                    } catch (error) {
+                        logSessionTrackerWarning(`Failed to delete session snapshot for ${state.sessionId}`, error);
+                    }
+                }
+            }
         }
     }
 }

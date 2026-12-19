@@ -182,12 +182,19 @@ export class PathResolver {
     private normalizePath(inputPath: string): string {
         const pathApi = getPathApi(inputPath);
         let normalized = pathApi === path ? path.resolve(inputPath) : pathApi.normalize(inputPath);
-        
+
+        const isWin = isWindowsPath(normalized) || process.platform === 'win32';
+        const minLen = isWin && /^[A-Za-z]:[\\/]/.test(normalized) ? 3 : 1;
+        while (normalized.length > minLen && (normalized.endsWith('/') || (isWin && normalized.endsWith('\\')))) {
+            normalized = normalized.slice(0, -1);
+        }
+
         if (this.normalizeWorkspace) {
             const problematicSuffixes = ['/memory', '/docs', '\\memory', '\\docs'];
-            
+            const comparable = isWin ? normalized.toLowerCase() : normalized;
+
             for (const suffix of problematicSuffixes) {
-                if (normalized.endsWith(suffix)) {
+                if (comparable.endsWith(suffix)) {
                     const parent = pathApi.dirname(normalized);
                     this.log('warn', `Detected subdirectory suffix '${suffix}' in path. Normalized to parent: ${parent}`);
                     normalized = parent;
@@ -195,7 +202,7 @@ export class PathResolver {
                 }
             }
         }
-        
+
         return normalized;
     }
 

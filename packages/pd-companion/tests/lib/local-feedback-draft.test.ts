@@ -120,4 +120,40 @@ describe('private Companion feedback draft, never a Pain submission', () => {
     expect(readdirSync(dir)).toEqual([]);
   });
 
+
+  it('keeps ad hoc saves separate and privately reopens the exact pending plan until recorded', () => {
+    const real = localFeedbackDraftStore(dir, scope('A'), cryptor);
+    const draft = real.saveExplicitText(comment, null);
+    if (draft.state !== 'draft_saved_not_recorded') throw new Error('expected draft');
+    expect(real.readInternal().submission).toBeUndefined();
+    const pending = real.stageSubmit(comment, draft.revision, 'opaque original PD operation');
+    if (pending.state !== 'unconfirmed') throw new Error('expected pending');
+    const reopened = localFeedbackDraftStore(dir, scope('A'), cryptor);
+    expect(reopened.read()).toEqual({state:'unconfirmed',text:comment,revision:pending.revision});
+    expect(reopened.readInternal().submission).toEqual({stage:'unconfirmed',plan:'opaque original PD operation'});
+    expect(reopened.saveExplicitText('new attempt',pending.revision)).toEqual({state:'draft_changed'});
+    expect(localFeedbackDraftStore(dir,scope('B'),cryptor).read()).toEqual({state:'empty'});
+    const recorded = reopened.markRecorded(comment,pending.revision);
+    if (recorded.state !== 'recorded') throw new Error('expected receipt');
+    expect(reopened.read()).toEqual(recorded);
+    expect(reopened.readInternal().submission).toEqual({stage:'recorded'});
+    expect(reopened.saveExplicitText(comment,recorded.revision)).toMatchObject({state:'draft_saved_not_recorded'});
+    expect(reopened.readInternal().submission).toBeUndefined();
+  });
+
+
+  it('archives a terminal unconfirmed original and starts a genuinely empty draft', () => {
+    const store = localFeedbackDraftStore(dir, scope('A'), cryptor);
+    const pending = store.stageSubmit(comment,null,'opaque original');
+    if (pending.state !== 'unconfirmed') throw new Error('expected pending');
+    const terminal = store.markTerminal(comment,pending.revision);
+    if (terminal.state !== 'terminal') throw new Error('expected terminal');
+    expect(store.saveExplicitText('replacement',terminal.revision)).toEqual({state:'draft_changed'});
+    expect(store.archiveTerminal(terminal.revision)).toEqual({state:'empty',previous:comment});
+    const reopened = localFeedbackDraftStore(dir,scope('A'),cryptor);
+    expect(reopened.read()).toEqual({state:'empty',previous:comment});
+    expect(reopened.readInternal().submission).toBeUndefined();
+    expect(localFeedbackDraftStore(dir,scope('B'),cryptor).read()).toEqual({state:'empty'});
+  });
+
 });

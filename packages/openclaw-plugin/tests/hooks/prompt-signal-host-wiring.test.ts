@@ -25,6 +25,7 @@ vi.mock('../../src/core/system-logger.js', () => ({
 
 import { getSignalCollectorHost, resetPromptStateForTest } from '../../src/hooks/prompt.js';
 import { getDefaultPdConfig } from '@principles/core/runtime';
+import { recordConversationIngestionConsent } from '@principles/host-runtime';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import {
   CorrectionCueLearner,
@@ -44,6 +45,8 @@ const noneVerdict = async () => ({
 
 let dirs: string[] = [];
 
+const AUTHORIZED_PLUGIN_ENTRY = { hooks: { allowConversationAccess: true } };
+
 function makeWorkspace(prefix: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   dirs.push(dir);
@@ -53,6 +56,14 @@ function makeWorkspace(prefix: string) {
   config.features = { ...config.features, automatic_pain_submission: { category: 'quiet', enabled: true } };
   fs.mkdirSync(path.join(dir, '.pd'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.pd', 'config.yaml'), JSON.stringify(config));
+  // Fail-closed conversation capture consent (W2-1 Bug 2): confirmPendingSignal
+  // requires live capture consent in addition to automatic_pain_submission.
+  recordConversationIngestionConsent(dir, 'openclaw', {
+    decision: 'granted',
+    decidedVia: 'owner_directive',
+    disclosureVersion: 'test-wiring',
+    evidenceRef: 'prompt-signal-host-wiring',
+  });
   const logger = makeLogger();
   const wctx = WorkspaceContext.fromHookContext({ workspaceDir: dir, logger });
   return { wctx, logger };
@@ -90,6 +101,7 @@ describe('P2-2: 真实 wiring — recorder 真的接到 learner', () => {
       {
         sessionId: 's1', userTurnRowid: 1, occurrenceId: 'occ-1',
         excerpt: '这次搞砸了', terms: ['搞砸了'], termsVerified: true,
+        pluginEntry: AUTHORIZED_PLUGIN_ENTRY,
       },
       correctionVerdict,
     );
@@ -110,6 +122,7 @@ describe('P2-2: 真实 wiring — recorder 真的接到 learner', () => {
       {
         sessionId: 's1', userTurnRowid: 2, occurrenceId: 'occ-2',
         excerpt: '今天有点风吹草动', terms: ['风吹草动'], termsVerified: true,
+        pluginEntry: AUTHORIZED_PLUGIN_ENTRY,
       },
       noneVerdict,
     );
@@ -131,6 +144,7 @@ describe('P2-2: 真实 wiring — recorder 真的接到 learner', () => {
       {
         sessionId: 's1', userTurnRowid: 3, occurrenceId: 'occ-3',
         excerpt: '又昙花一现了', terms: ['昙花一现'], termsVerified: true,
+        pluginEntry: AUTHORIZED_PLUGIN_ENTRY,
       },
       correctionVerdict,
     );
@@ -158,6 +172,7 @@ describe('P2-2: 真实 wiring — recorder 真的接到 learner', () => {
       {
         sessionId: 's1', userTurnRowid: 4, occurrenceId: 'occ-4',
         excerpt: '甲之词', terms: ['甲之词'], termsVerified: true,
+        pluginEntry: AUTHORIZED_PLUGIN_ENTRY,
       },
       correctionVerdict,
     );

@@ -23,7 +23,7 @@ import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // the only ordinary Runtime principle authority (main's resolution, kept).
 import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
 import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, loadFeatureFlagFromConfig, loadPdConfigForPlugin, resolveHostIntentLang } from '@principles/host-runtime';
-import { resolveCorrectionAnchor } from '../core/correction-anchor.js';
+import { hasBackReference, resolveCorrectionAnchor } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
 import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
 import { buildIntentFrictionBlock } from '@principles/core/runtime';
@@ -79,7 +79,11 @@ function resolveSessionCorrectionAnchor(input: {
 }): number | null {
   if (!input.messages.some((message) => hasMessageRole(message, 'assistant'))) return null;
   const turns = input.wctx.trajectory?.listAssistantTurns?.(input.sessionId) ?? [];
-  const toolCalls = input.wctx.trajectory?.listToolCallsForSession?.(input.sessionId) ?? [];
+  const correctionThrough = hasBackReference(input.userMessage)
+    ? turns.reduce<string | undefined>((latest, turn) =>
+      turn.createdAt && (latest === undefined || turn.createdAt > latest) ? turn.createdAt : latest, undefined)
+    : undefined;
+  const toolCalls = input.wctx.trajectory?.listRecentToolCallSummariesForSession?.(input.sessionId, undefined, correctionThrough) ?? [];
   // R3 attribution: never assume "most recent" is the turn the Owner is
   // objecting to; a re-correction after an apology must skip back.
   const anchor = resolveCorrectionAnchor(

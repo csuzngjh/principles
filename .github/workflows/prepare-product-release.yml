@@ -1,0 +1,114 @@
+name: Prepare Product Release
+
+# One-click product version bump + installer release stamp changeset + PR.
+# Never auto-merges: opens or updates `release/prepare-v<nextVersion>` for
+# Owner review and normal CI checks.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Product semver bump level'
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
+      summary:
+        description: 'Summary line for the generated installer changeset (when none is pending)'
+        required: false
+        type: string
+        default: 'Product release'
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-release:
+    name: Prepare product release PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Require main ref
+        run: test "${GITHUB_REF}" = "refs/heads/main" || { echo "::error::Prepare Product Release must run on refs/heads/main"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: '22.22.2'
+
+      - name: Check Version PR token
+        id: token-check
+        env:
+          PD_VERSION_PR_TOKEN: ${{ secrets.PD_VERSION_PR_TOKEN }}
+        run: |
+          if [ -z "$PD_VERSION_PR_TOKEN" ]; then
+            echo "armed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::PD_VERSION_PR_TOKEN is not configured — skipping release preparation PR creation. Setup: GitHub → Settings → Secrets and variables → Actions → New repository secret PD_VERSION_PR_TOKEN = a fine-grained PAT with contents:write + pull-requests:write."
+          else
+            echo "armed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Bump root version and ensure installer changeset
+        id: prepare
+        if: steps.token-check.outputs.armed == 'true'
+        env:
+          BUMP: ${{ inputs.bump || 'patch' }}
+          SUMMARY: ${{ inputs.summary || 'Product release' }}
+        run: |
+          set -euo pipefail
+          node scripts/release/prepare-product-release.mjs \
+            --bump "$BUMP" \
+            --summary "$SUMMARY" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Sync package-lock.json
+        if: steps.token-check.outputs.armed == 'true'
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
+      - name: Push branch and open or update PR (no auto-merge)
+        if: steps.token-check.outputs.armed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.PD_VERSION_PR_TOKEN }}
+          BRANCH: ${{ steps.prepare.outputs.branch_name }}
+          PREV_VERSION: ${{ steps.prepare.outputs.previous_version }}
+          NEXT_VERSION: ${{ steps.prepare.outputs.next_version }}
+          CREATED_CHANGESET: ${{ steps.prepare.outputs.created_changeset }}
+          CHANGESET_PATH: ${{ steps.prepare.outputs.changeset_path }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -b "$BRANCH"
+          git add package.json package-lock.json
+          if [ -n "$CHANGESET_PATH" ] && [ -f "$CHANGESET_PATH" ]; then
+            git add "$CHANGESET_PATH"
+          fi
+          git commit -m "chore(release): prepare v$NEXT_VERSION"
+
+          gh auth setup-git
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+
+          TITLE="chore(release): prepare v$NEXT_VERSION"
+          CHANGESET_LINE="Reused existing pending changeset for \`create-principles-disciple\`."
+          if [ "$CREATED_CHANGESET" = "true" ]; then
+            CHANGESET_LINE="Created \`$CHANGESET_PATH\`."
+          fi
+          BODY=$(printf "Prepares product release **v%s** (from \`%s\`).\n\n- Updated root \`package.json\` version to \`%s\`\n- Synced \`package-lock.json\`\n- %s\n\n> Auto-merge is intentionally disabled. Review and merge manually when ready.\n" "$NEXT_VERSION" "$PREV_VERSION" "$NEXT_VERSION" "$CHANGESET_LINE")
+
+          EXISTING_PR=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$TITLE" --body "$BODY"
+            echo "Updated existing PR #$EXISTING_PR for $BRANCH."
+          else
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
+            echo "Created new PR for $BRANCH."
+          fi

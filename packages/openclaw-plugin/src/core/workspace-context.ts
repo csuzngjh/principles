@@ -1,6 +1,7 @@
 import type { PD_FILES } from '@principles/core/runtime/storage-paths';
 import { resolvePdPath } from '@principles/core/runtime/storage-paths';
 import { PathResolver } from './path-resolver.js';
+import { normalizeWorkspaceKey } from '../utils/io.js';
 import { validateWorkspaceDir } from './workspace-dir-validation.js';
 import type { EventLog } from './event-log.js';
 import { EventLogService } from './event-log.js';
@@ -14,6 +15,14 @@ import {
     type LedgerPrinciple,
     type PrincipleValueMetrics,
 } from './principle-tree-ledger.js';
+import {
+    disposePrincipleApplicationLedger,
+    clearPrincipleApplicationLedgerCache,
+} from './principle-application-ledger.js';
+import {
+    disposePrincipleReceiptMetadata,
+    clearPrincipleReceiptMetadataCache,
+} from './principle-receipt-metadata.js';
 
 
 interface PrincipleTreeLedgerAccessor {
@@ -154,7 +163,8 @@ export class WorkspaceContext {
             );
         }
 
-        const existing = this.instances.get(workspaceDir);
+        const instanceKey = normalizeWorkspaceKey(workspaceDir);
+        const existing = this.instances.get(instanceKey);
         if (existing) return existing;
 
         // PRI-824: workspaceDir is the sole authority for workspace-bound state.
@@ -173,7 +183,7 @@ export class WorkspaceContext {
         }
 
         const instance = new WorkspaceContext(workspaceDir, stateDir);
-        this.instances.set(workspaceDir, instance);
+        this.instances.set(instanceKey, instance);
 
         log(`[PD:WorkspaceContext] Created new context for workspace: ${workspaceDir} (stateDir: ${stateDir})`);
 
@@ -238,12 +248,15 @@ export class WorkspaceContext {
      */
     static dispose(workspaceDir: string): void {
         const normalized = this.pathResolver.normalizeWorkspacePath(workspaceDir);
-        const instance = this.instances.get(normalized);
+        const instanceKey = normalizeWorkspaceKey(normalized);
+        const instance = this.instances.get(instanceKey);
         if (instance) {
             instance.invalidate();
-            this.instances.delete(normalized);
+            this.instances.delete(instanceKey);
         }
         TrajectoryRegistry.dispose(normalized);
+        disposePrincipleApplicationLedger(normalized);
+        disposePrincipleReceiptMetadata(normalized);
     }
 
     /**
@@ -255,5 +268,7 @@ export class WorkspaceContext {
         }
         this.instances.clear();
         TrajectoryRegistry.clear();
+        clearPrincipleApplicationLedgerCache();
+        clearPrincipleReceiptMetadataCache();
     }
 }

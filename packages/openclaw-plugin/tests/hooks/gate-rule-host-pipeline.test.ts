@@ -236,7 +236,7 @@ describe('Gate Rule Host Only Pipeline', () => {
         }),
       );
       // persistGateBlock: session tally + EventLog row with the SHARED source tag.
-      expect(sessionTracker.trackBlock).toHaveBeenCalledWith(sessionId);
+      expect(sessionTracker.trackBlock).toHaveBeenCalledWith(sessionId, '/mock/workspace');
       expect(mockEventLogInstance.recordGateBlock).toHaveBeenCalledWith(
         sessionId,
         expect.objectContaining({
