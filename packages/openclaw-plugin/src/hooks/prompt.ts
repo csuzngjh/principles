@@ -338,13 +338,14 @@ export function loadContextInjectionConfig(workspaceDir: string): ContextInjecti
  */
 const _roundPreparedEvents = new WeakSet<object>();
 /**
- * W2-2: native hook events where `prepareOpenClawPromptRound` actually invoked
- * `SignalCollectorHost.detectSync()` (which already runs anchor resolution and
- * persists the session via `recordUserTurn`). Kept separate from
- * `_roundPreparedEvents` because `_roundPreparedEvents` is also populated on
- * early returns (idempotent replay, empty message, non-interactive trigger,
- * unresolvable message, agent-to-agent) where `detectSync()` never ran and
- * `handleBeforePromptBuild` must still record the session.
+ * W2-2: native hook events where `prepareOpenClawPromptRound` invoked
+ * `SignalCollectorHost.detectSync()` and persisted a `user_turns` row
+ * (which already runs anchor resolution and upserts the session via
+ * `recordUserTurn`). Kept separate from `_roundPreparedEvents` because
+ * `_roundPreparedEvents` is also populated on early returns (idempotent
+ * replay, empty message, non-interactive trigger, unresolvable message,
+ * agent-to-agent) and failed `user_turns` writes where `handleBeforePromptBuild`
+ * must still record the session.
  */
 const _roundDetectSyncEvents = new WeakSet<object>();
 
@@ -457,10 +458,6 @@ export function prepareOpenClawPromptRound(
     logger?.warn?.(`[PD:Prompt] pre-selection user message resolution failed: ${String(error)} → legacy_fifo_prefix_v1`);
   }
   const isUserInteraction = isUserInteractionTrigger(trigger);
-  // Fix-A (P0 consent re-audit): resolve capture authorization ONCE per
-  // invocation; the signal collector persists body only when authorized,
-  // otherwise a fact-only round row.
-  const captureAuth = isConversationCaptureAuthorized(workspaceDir, ctx.api?.pluginEntry);
   _roundPreparedEvents.add(event);
 
   if (!messageResolvable) return undefined;
@@ -475,6 +472,10 @@ export function prepareOpenClawPromptRound(
     }
     return undefined;
   }
+  // Fix-A (P0 consent re-audit): resolve capture authorization ONCE per
+  // persisting invocation; the signal collector persists body only when
+  // authorized, otherwise a fact-only round row.
+  const captureAuth = isConversationCaptureAuthorized(workspaceDir, ctx.api?.pluginEntry);
   if (!runId) {
     logger?.warn?.(`[PD:Prompt] runId missing; signal collection cannot be deduplicated: sessionId=${sessionId.substring(0, 20)}`);
   }
@@ -501,11 +502,11 @@ export function prepareOpenClawPromptRound(
         ...(runId ? { idempotencyKey: `${sessionKey ?? sessionId}\u0000${runId}` } : {}),
       },
     );
-    _roundDetectSyncEvents.add(event);
     if (outcome?.status !== 'user_turn_persisted') {
       // The write did not land (threw / no rowid / stub returned nothing):
       // no new round exists to key on, and the run must NOT be claimed so a
-      // later retry can still collect.
+      // later retry can still collect. Do not add to _roundDetectSyncEvents so
+      // handleBeforePromptBuild still records the session.
       const reason = outcome?.status === 'user_turn_persist_failed'
         ? outcome.reason
         : `collector_status_${String(outcome?.status ?? 'missing')}`;
@@ -514,6 +515,7 @@ export function prepareOpenClawPromptRound(
       );
       return undefined;
     }
+    _roundDetectSyncEvents.add(event);
     captureOpenclawTargetTurnForRun({
       event,
       workspaceDir: wctx.workspaceDir,
@@ -606,7 +608,7 @@ export async function handleBeforePromptBuild(
       if (sessionId) {
         wctx.trajectory?.recordSession?.({ sessionId });
       }
-      if (sessionId && isUserInteraction) {
+      if (sessionId && isUserInteraction && !roundPrepared) {
         correctionReferencesAssistantTurnId = resolveSessionCorrectionAnchor({
           wctx,
           sessionId,

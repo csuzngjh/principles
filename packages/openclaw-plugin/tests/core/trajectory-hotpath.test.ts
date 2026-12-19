@@ -101,6 +101,33 @@ describe('W2-2 TrajectoryDatabase hot-path locking and schema convergence', () =
     expect(convergeSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('recordToolCall runs schema convergence inside the write lock on SQLite "no such column" errors as well', () => {
+    const dbPath = path.join(workspaceDir, '.state', 'trajectory.db');
+    const raw = new Database(dbPath);
+    try {
+      raw.exec(`
+        CREATE TRIGGER trg_w2_2_missing_col
+        AFTER INSERT ON tool_calls
+        BEGIN
+          SELECT NEW.nonexistent_col;
+        END;
+      `);
+    } finally {
+      raw.close();
+    }
+
+    expect(() =>
+      db.recordToolCall({
+        sessionId: 'sess-tc-no-such-col',
+        toolName: 'read',
+        outcome: 'success',
+      }),
+    ).toThrow(/no such column/i);
+
+    expect(withLockSpy).toHaveBeenCalledTimes(1);
+    expect(convergeSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('recordPainEvent acquires exactly 1 write lock and upserts the session (insert and canonical conflict update)', () => {
     const id1 = db.recordPainEvent({
       sessionId: 'sess-pain-1',

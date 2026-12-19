@@ -160,7 +160,10 @@ describe('W2-2 prompt hot-path deduplication', () => {
 
     expect(spyTrajectory.recordSession).toHaveBeenCalledTimes(1);
     expect(spyTrajectory.recordSession).toHaveBeenCalledWith({ sessionId: 'sess-w2-2' });
+    expect(spyTrajectory.listAssistantTurns).toHaveBeenCalledTimes(0);
+    expect(spyTrajectory.listToolCallsForSession).toHaveBeenCalledTimes(0);
     expect(spyTrajectory.recordUserTurn).not.toHaveBeenCalled();
+    expect(captureAuthSpy).toHaveBeenCalledTimes(0);
   });
 
   it('still records session on early-return prepared turns where detectSync never ran (non-interactive trigger)', async () => {
@@ -175,6 +178,7 @@ describe('W2-2 prompt hot-path deduplication', () => {
     expect(spyTrajectory.recordSession).toHaveBeenCalledTimes(1);
     expect(spyTrajectory.recordSession).toHaveBeenCalledWith({ sessionId: 'sess-w2-2' });
     expect(spyTrajectory.recordUserTurn).not.toHaveBeenCalled();
+    expect(captureAuthSpy).toHaveBeenCalledTimes(0);
   });
 
   it('still records session on early-return prepared turns where detectSync never ran (unresolvable message)', async () => {
@@ -191,9 +195,11 @@ describe('W2-2 prompt hot-path deduplication', () => {
 
     expect(spyTrajectory.recordSession).toHaveBeenCalledTimes(1);
     expect(spyTrajectory.recordSession).toHaveBeenCalledWith({ sessionId: 'sess-w2-2' });
+    expect(spyTrajectory.listAssistantTurns).toHaveBeenCalledTimes(0);
+    expect(spyTrajectory.listToolCallsForSession).toHaveBeenCalledTimes(0);
     expect(spyTrajectory.recordUserTurn).not.toHaveBeenCalled();
-    // Prepared event must still skip captureAuth & detectSync
-    expect(captureAuthSpy).toHaveBeenCalledTimes(1);
+    // Early-return prepared event must skip captureAuth completely
+    expect(captureAuthSpy).toHaveBeenCalledTimes(0);
   });
 
   it('still records session on early-return prepared turns where detectSync never ran (agent-to-agent)', async () => {
@@ -207,7 +213,10 @@ describe('W2-2 prompt hot-path deduplication', () => {
 
     expect(spyTrajectory.recordSession).toHaveBeenCalledTimes(1);
     expect(spyTrajectory.recordSession).toHaveBeenCalledWith({ sessionId: 'sess-w2-2' });
+    expect(spyTrajectory.listAssistantTurns).toHaveBeenCalledTimes(0);
+    expect(spyTrajectory.listToolCallsForSession).toHaveBeenCalledTimes(0);
     expect(spyTrajectory.recordUserTurn).not.toHaveBeenCalled();
+    expect(captureAuthSpy).toHaveBeenCalledTimes(0);
   });
 
   it('still runs recordSession, anchor resolution, captureAuth, and detectSync on unprepared direct dispatch', async () => {
@@ -242,6 +251,8 @@ describe('W2-2 prompt hot-path deduplication', () => {
     // Clear counts before replaying the same run with a fresh event object.
     spyTrajectory.recordSession.mockClear();
     spyTrajectory.recordUserTurn.mockClear();
+    spyTrajectory.listAssistantTurns.mockClear();
+    spyTrajectory.listToolCallsForSession.mockClear();
     captureAuthSpy.mockClear();
 
     const replayEvent = makeEvent();
@@ -252,7 +263,32 @@ describe('W2-2 prompt hot-path deduplication', () => {
     await handleBeforePromptBuild(replayEvent, ctx);
 
     expect(spyTrajectory.recordSession).toHaveBeenCalledTimes(1);
+    expect(spyTrajectory.listAssistantTurns).toHaveBeenCalledTimes(0);
+    expect(spyTrajectory.listToolCallsForSession).toHaveBeenCalledTimes(0);
     expect(spyTrajectory.recordUserTurn).not.toHaveBeenCalled();
     expect(captureAuthSpy).not.toHaveBeenCalled();
+  });
+
+  it('still records session and skips duplicate anchor/detectSync when detectSync returned user_turn_persist_failed', async () => {
+    const event = makeEvent();
+    const ctx = makeCtx(workspaceDir, { runId: 'run-persist-failed' });
+    spyTrajectory.recordUserTurn.mockReturnValueOnce(undefined);
+
+    expect(prepareOpenClawPromptRound(event, ctx)).toBeUndefined();
+    expect(spyTrajectory.recordUserTurn).toHaveBeenCalledTimes(1);
+    expect(spyTrajectory.listAssistantTurns).toHaveBeenCalledTimes(1);
+    expect(spyTrajectory.listToolCallsForSession).toHaveBeenCalledTimes(1);
+    expect(captureAuthSpy).toHaveBeenCalledTimes(1);
+
+    await handleBeforePromptBuild(event, ctx);
+
+    // No user_turns row persisted → session upsert must still run in handleBeforePromptBuild,
+    // while dead anchor resolution, captureAuth, and detectSync are skipped.
+    expect(spyTrajectory.recordSession).toHaveBeenCalledTimes(1);
+    expect(spyTrajectory.recordSession).toHaveBeenCalledWith({ sessionId: 'sess-w2-2' });
+    expect(spyTrajectory.listAssistantTurns).toHaveBeenCalledTimes(1);
+    expect(spyTrajectory.listToolCallsForSession).toHaveBeenCalledTimes(1);
+    expect(captureAuthSpy).toHaveBeenCalledTimes(1);
+    expect(spyTrajectory.recordUserTurn).toHaveBeenCalledTimes(1);
   });
 });

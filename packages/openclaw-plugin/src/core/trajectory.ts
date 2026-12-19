@@ -482,7 +482,7 @@ export class TrajectoryDatabase {
   recordToolCall(input: TrajectoryToolCallInput): number {
     const createdAt = input.createdAt ?? nowIso();
     const rowId = this.withWrite(() => {
-      this.upsertSessionUnlocked(input.sessionId, input.createdAt ?? createdAt);
+      this.upsertSessionUnlocked(input.sessionId, createdAt);
       const insertToolCall = () => this.db.transaction(() => {
         const result = this.db.prepare(`
           INSERT INTO tool_calls (
@@ -517,7 +517,7 @@ export class TrajectoryDatabase {
       try {
         return insertToolCall();
       } catch (err: unknown) {
-        if (err instanceof Error && /no column named|has no column named/i.test(err.message)) {
+        if (err instanceof Error && /no column named|no such column/i.test(err.message)) {
           // Schema convergence already ran on DB open; only re-run the
           // authoritative fail-closed check inside the write lock when a
           // missing-column error indicates post-open drift.
@@ -537,7 +537,7 @@ export class TrajectoryDatabase {
     const createdAt = input.createdAt ?? nowIso();
     let insertedId = -1;
     this.withWrite(() => {
-    this.upsertSessionUnlocked(input.sessionId, input.createdAt ?? createdAt);
+    this.upsertSessionUnlocked(input.sessionId, createdAt);
     this.db.transaction(() => {
     // Try INSERT; on UNIQUE constraint violation for canonical_pain_id, do UPDATE instead.
     // SQLite UPSERT (ON CONFLICT) does not support partial unique indexes, so we
