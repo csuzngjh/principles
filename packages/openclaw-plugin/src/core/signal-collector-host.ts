@@ -35,6 +35,7 @@ import {
   buildSharedSeedKeywordStore,
   createSignalClassifierForWorkspace,
   deriveProductionCorrectionPainIdentity,
+  type CueAttributedMatch,
 } from '@principles/host-runtime';
 import { createHash } from 'node:crypto';
 import { emitPainDetectedEvent } from '../hooks/pain.js';
@@ -207,6 +208,21 @@ export type SignalSyncOutcome =
   | { readonly status: 'user_turn_persisted'; readonly userTurnRowid: number }
   | { readonly status: 'user_turn_persist_failed'; readonly reason: string };
 
+/** One Stage-2 verdict together with the detection it belongs to (§6.1). */
+export interface CueVerdictDelivery {
+  readonly sessionId: string;
+  /** The persisted user_turns row of the original input; undefined = nothing to bind to. */
+  readonly userTurnRowid: number | undefined;
+  readonly occurrenceId: string;
+  readonly verdict: 'positive' | 'negative';
+  /** Detection facts of the correction target; null when the original attribution is unavailable. */
+  readonly detection: {
+    readonly storeRevision: number;
+    readonly recalled: boolean;
+    readonly attribution: readonly CueAttributedMatch[];
+  } | null;
+}
+
 export interface SignalCollectorHostOptions {
   keywordStore?: UnifiedKeywordStore;
   /**
@@ -226,6 +242,13 @@ export interface SignalCollectorHostOptions {
    */
   cueFeedbackRecorder?: (terms: readonly string[], wasCorrection: boolean) => void;
   /**
+   * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.2 / §4.1: the same Stage-2 verdict as ONE
+   * contribution bound to the original turn (shared write path, idempotent).
+   * Independent of the legacy per-term recorder above, which stays until the
+   * lexicon readers switch (phase 2C).
+   */
+  cueVerdictRecorder?: (delivery: CueVerdictDelivery) => void;
+  /**
    * B-class automatic Pain submission authorization probe (Pain Ingress SPEC
    * §9.6): consulted lazily ONLY when a signal is about to trigger an LLM
    * classification or an automatic submission — never on the plain-message
@@ -244,6 +267,7 @@ export class SignalCollectorHost {
   private readonly config: SignalCollectorConfig;
   private readonly llmClassifier: SignalLlmClassifier | null;
   private readonly cueFeedbackRecorder?: (terms: readonly string[], wasCorrection: boolean) => void;
+  private readonly cueVerdictRecorder?: (delivery: CueVerdictDelivery) => void;
   private readonly isAutoPainAuthorized: () => boolean;
 
   private readonly rateLimiter: SignalRateLimiter;
@@ -262,6 +286,7 @@ export class SignalCollectorHost {
     this.config = options.config ?? DEFAULT_SIGNAL_CONFIG;
     this.llmClassifier = options.llmClassifier ?? null;
     this.cueFeedbackRecorder = options.cueFeedbackRecorder;
+    this.cueVerdictRecorder = options.cueVerdictRecorder;
     this.isAutoPainAuthorized = options.isAutoPainAuthorized ?? (() => false);
     this.rateLimiter = new SignalRateLimiter({
       strongRateLimitPerHour: this.config.strongRateLimitPerHour,
@@ -658,7 +683,9 @@ export class SignalCollectorHost {
 
     // 3. 按 strength 分流
     const correctionTerms = pending.output.matchedTerms;
+    const cueDetection = this.detectionFactsOf(pending.output);
     if (confirmed.isSignal && confirmed.strength === 'STRONG') {
+      this.emitCueVerdict(pending, 'positive', cueDetection);
       // PRI-788 G3: LLM 确认是纠正 → 命中词记 TP（earned precision 证据）
       this.emitCueFeedback(correctionTerms, true);
       // PRI-788 G1: LLM 确认的纠正回写标志位。Stage1 写入时歧义候选置 0，若不
@@ -678,6 +705,7 @@ export class SignalCollectorHost {
       });
     } else {
       // LLM 判为普通消息 → 命中词记 FP
+      this.emitCueVerdict(pending, 'negative', cueDetection);
       this.emitCueFeedback(correctionTerms, false);
     }
   }
@@ -695,6 +723,29 @@ export class SignalCollectorHost {
       return { authorized: false, reason: `capture_not_authorized:${liveAuth.reason ?? 'unauthorized'}` };
     }
     return { authorized: true };
+  }
+
+  /** §3.1 facts of the correction target as this scan produced them; null when absent. */
+  private detectionFactsOf(output: SignalCollectorOutput): CueVerdictDelivery['detection'] {
+    const matches = output.candidates?.find((entry) => entry.targetId === 'correction')?.matches;
+    if (matches === undefined || output.storeRevision === undefined) return null;
+    return { storeRevision: output.storeRevision, recalled: matches.length > 0, attribution: matches };
+  }
+
+  /** Hand one verdict + its detection to the shared feedback path. Never routes anything. */
+  private emitCueVerdict(pending: PendingSignal, verdict: 'positive' | 'negative', detection: CueVerdictDelivery['detection']): void {
+    if (!this.cueVerdictRecorder) return;
+    try {
+      this.cueVerdictRecorder({
+        sessionId: pending.sessionId,
+        userTurnRowid: pending.userTurnRowid,
+        occurrenceId: pending.occurrenceId,
+        verdict,
+        detection,
+      });
+    } catch (e) {
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CUE_VERDICT_FAIL', String(e));
+    }
   }
 
   private emitCueFeedback(terms: readonly string[] | undefined, wasCorrection: boolean): void {
