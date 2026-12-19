@@ -96,6 +96,15 @@ interface ActiveCueRow {
   readonly cue_id: string;
 }
 
+/** A stored row is narrowed only after every decision-bearing field is validated (rc-1). */
+function isActiveCueRow(value: unknown): value is ActiveCueRow {
+  if (typeof value !== 'object' || value === null) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.id === 'number' && Number.isSafeInteger(row.id)
+    && typeof row.term === 'string' && row.term.length > 0
+    && typeof row.cue_id === 'string' && row.cue_id.length > 0;
+}
+
 /**
  * Assign the stable identities of the ACTIVE terms of one (domain, target).
  * Terms that already have an active instance keep their id; new terms get a
@@ -120,10 +129,16 @@ export function assignCueIdentities(input: {
   const nowIso = (input.now ?? new Date()).toISOString();
   try {
     return db.transaction((): AssignCueIdentitiesResult => {
-      const activeRows = db.prepare('SELECT id, term, cue_id FROM governance_cue_state WHERE domain = ? AND target_id = ? AND retired_at IS NULL')
-        .all(input.domain, input.targetId) as ActiveCueRow[];
+      const rawRows = db.prepare('SELECT id, term, cue_id FROM governance_cue_state WHERE domain = ? AND target_id = ? AND retired_at IS NULL')
+        .all(input.domain, input.targetId);
+      const activeRows = rawRows.filter(isActiveCueRow);
+      if (activeRows.length !== rawRows.length) {
+        throw new Error('cue_state_row_invalid');
+      }
       const activeByTerm = new Map<string, { id: number; cueId: string }>();
-      for (const row of activeRows) activeByTerm.set(row.term, { id: row.id, cueId: row.cue_id });
+      for (const row of activeRows) {
+        activeByTerm.set(row.term, { id: row.id, cueId: row.cue_id });
+      }
       const insert = db.prepare('INSERT INTO governance_cue_state (domain, target_id, term, cue_id, first_seen_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
       const retire = db.prepare('UPDATE governance_cue_state SET retired_at = ?, updated_at = ? WHERE id = ? AND retired_at IS NULL');
       const ids: Record<string, string> = {};

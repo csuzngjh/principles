@@ -5,15 +5,18 @@
  * A contribution is keyed by workspace (its trajectory.db) + domain + target +
  * the ORIGINAL detection identity. One observation contributes once per
  * target: a redelivery of the same verdict changes nothing, a corrected
- * verdict from the same source replaces the earlier one, and an unresolved
- * conflict between independent classifier verdicts excludes the sample with a
- * recorded reason (no arbitration service, no verdict ledger). An explicit,
- * relatable Owner semantic answer prevails over a classifier verdict.
+ * verdict from the same record replaces the earlier one, and a conflict is
+ * computed from the CURRENT verdicts of every independent classifier record
+ * (never from a stale flag). An explicit, relatable Owner semantic answer
+ * prevails over classifier verdicts. Revoking a record removes only that
+ * record's support; the contribution survives while another valid source
+ * remains.
  *
  * Per-cue statistics are DERIVED from the active contributions when they are
  * read. Nothing here mutates a keyword store, an admission decision or a Pain,
  * and a learning write can never block an Owner action: every failure is a
- * structured result, never a throw.
+ * structured result, never a throw. Every database row is validated before it
+ * is narrowed to a domain type (rc-1 / ERR-001 / ERR-005).
  *
  * What is stored: identifiers, verdicts, counts and offsets only — never the
  * original conversation text, model reasons, context copies or matched
@@ -86,18 +89,19 @@ export interface CueFeedbackStats {
    * those rows only count as exposure.
    */
   readonly cues: Readonly<Record<string, { readonly tp: number; readonly fp: number; readonly exposure: number }>>;
-  /** Bounded references of confirmed MISS contributions (evidence refs, newest first). */
+  /** Bounded references of the verdicts that support confirmed MISS contributions (newest first). */
   readonly missRefs: readonly string[];
 }
 
 export type ReadCueFeedbackStatsResult = { readonly ok: true; readonly stats: CueFeedbackStats } | CueDegradation;
 
-export type RemoveCueFeedbackResult = { readonly ok: true; readonly removed: number } | CueDegradation;
-
 const MAX_ATTRIBUTION_MATCHES = 32;
 const MAX_CUE_ID_LENGTH = 128;
 const MAX_IDENTITY_LENGTH = 512;
 const MAX_MISS_REFS = 50;
+const MAX_REVOCATION_SCAN_ROWS = 5000;
+
+const OUTCOMES: readonly CueFeedbackOutcome[] = ['tp', 'fp', 'miss', 'tn', 'unknown', 'excluded'];
 
 const FEEDBACK_CREATE_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS governance_cue_feedback (
@@ -113,7 +117,7 @@ const FEEDBACK_CREATE_STATEMENTS = [
     owner_evidence_ref TEXT,
     classifier_verdict TEXT,
     classifier_evidence_ref TEXT,
-    conflict_json TEXT,
+    classifier_sources_json TEXT NOT NULL DEFAULT '{}',
     outcome TEXT NOT NULL,
     exclusion_reason TEXT,
     created_at TEXT NOT NULL,
@@ -121,13 +125,15 @@ const FEEDBACK_CREATE_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_governance_cue_feedback_target
      ON governance_cue_feedback(domain, target_id, outcome)`,
-  `CREATE INDEX IF NOT EXISTS idx_governance_cue_feedback_evidence
-     ON governance_cue_feedback(classifier_evidence_ref, owner_evidence_ref)`,
+  `CREATE INDEX IF NOT EXISTS idx_governance_cue_feedback_host
+     ON governance_cue_feedback(host_kind)`,
 ];
 
 function ensureCueFeedbackSchema(db: Database.Database): void {
   db.transaction(() => {
     for (const statement of FEEDBACK_CREATE_STATEMENTS) db.exec(statement);
+    // Earlier revisions of this (unreleased) table had a conflict_json column;
+    // SQLite keeps unknown columns harmlessly, nothing reads it any more.
   })();
 }
 
@@ -159,37 +165,147 @@ function openFeedbackStore(workspaceDir: string, factory?: ObservationDatabaseFa
   }
 }
 
-function isValidVerdict(verdict: CueVerdict | null): verdict is 'positive' | 'negative' {
+function isValidVerdict(verdict: CueVerdict | null | undefined): verdict is 'positive' | 'negative' {
   return verdict === 'positive' || verdict === 'negative';
+}
+
+function isCueVerdict(value: unknown): value is CueVerdict {
+  return value === 'positive' || value === 'negative' || value === 'unknown';
+}
+
+function isCueFeedbackOutcome(value: unknown): value is CueFeedbackOutcome {
+  return typeof value === 'string' && OUTCOMES.includes(value as CueFeedbackOutcome);
 }
 
 function isBoundedIdentity(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= MAX_IDENTITY_LENGTH;
 }
 
+function nullableText(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/** A stored value is treated as a record only after this check (rc-1). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function contributionKey(domain: string, targetId: string, detectionKey: string | null): string {
   return JSON.stringify([domain, targetId, detectionKey]);
 }
 
-function validateDetectionFacts(detection: CueDetectionFacts): boolean {
-  if (!isBoundedIdentity(detection.detectionKey) || !isBoundedIdentity(detection.hostKind)) return false;
-  if (!Number.isSafeInteger(detection.storeRevision) || detection.storeRevision < 0) return false;
-  if (!Array.isArray(detection.attribution) || detection.recalled !== (detection.attribution.length > 0)) return false;
+/**
+ * A detection with more attributed hits than the store keeps is REFUSED with
+ * its own reason: silently keeping a prefix would hide the exposure of the
+ * later cues and make two different detections look identical.
+ */
+function detectionFactsProblem(detection: CueDetectionFacts): string | null {
+  if (!isBoundedIdentity(detection.detectionKey) || !isBoundedIdentity(detection.hostKind)) return 'cue_feedback_detection_facts_invalid';
+  if (!Number.isSafeInteger(detection.storeRevision) || detection.storeRevision < 0) return 'cue_feedback_detection_facts_invalid';
+  if (!Array.isArray(detection.attribution) || detection.recalled !== (detection.attribution.length > 0)) return 'cue_feedback_detection_facts_invalid';
+  if (detection.attribution.length > MAX_ATTRIBUTION_MATCHES) return 'cue_feedback_attribution_overflow';
   for (const match of detection.attribution) {
-    if (typeof match.cueId !== 'string' || match.cueId.length === 0 || match.cueId.length > MAX_CUE_ID_LENGTH) return false;
-    if (!Number.isSafeInteger(match.start) || !Number.isSafeInteger(match.end) || match.start < 0 || match.end <= match.start) return false;
+    if (typeof match.cueId !== 'string' || match.cueId.length === 0 || match.cueId.length > MAX_CUE_ID_LENGTH) return 'cue_feedback_detection_facts_invalid';
+    if (!Number.isSafeInteger(match.start) || !Number.isSafeInteger(match.end) || match.start < 0 || match.end <= match.start) return 'cue_feedback_detection_facts_invalid';
   }
-  return true;
+  return null;
 }
 
 /** What the store currently holds for one contribution, split by source class. */
 interface ContributionState {
   ownerVerdict: CueVerdict | null;
   ownerRef: string | null;
-  classifierVerdict: CueVerdict | null;
-  classifierRef: string | null;
-  /** Set when two independent classifier records disagreed; cleared only by removal. */
+  /** Current verdict of EVERY independent classifier record, keyed by evidence ref (insertion order kept). */
+  classifierSources: Readonly<Record<string, CueVerdict>>;
+}
+
+interface EffectiveClassifier {
+  verdict: 'positive' | 'negative' | null;
+  ref: string | null;
+  /** Refs of the disagreeing records when the current classifier verdicts conflict. */
   conflictRefs: readonly string[] | null;
+}
+
+/**
+ * Fold the current verdicts of all classifier records: they count only when
+ * they agree. Disagreement cannot be resolved here — the sample is excluded
+ * and the disagreeing refs are kept. A record that became `unknown` no longer
+ * supports anything and no longer conflicts.
+ */
+function effectiveClassifier(sources: Readonly<Record<string, CueVerdict>>): EffectiveClassifier {
+  const valid: { ref: string; verdict: 'positive' | 'negative' }[] = [];
+  for (const [ref, verdict] of Object.entries(sources)) {
+    if (isValidVerdict(verdict)) valid.push({ ref, verdict });
+  }
+  const [first] = valid;
+  if (first === undefined) return { verdict: null, ref: null, conflictRefs: null };
+  if (valid.every((entry) => entry.verdict === first.verdict)) {
+    const latest = valid[valid.length - 1];
+    return { verdict: first.verdict, ref: latest?.ref ?? first.ref, conflictRefs: null };
+  }
+  return { verdict: null, ref: null, conflictRefs: valid.map((entry) => entry.ref) };
+}
+
+interface FeedbackDelivery {
+  readonly source: { readonly kind: CueVerdictSourceKind; readonly evidenceRef: string };
+  readonly verdict: CueVerdict;
+}
+
+/**
+ * Fold one delivery into the stored state (§4.1). An `unknown` delivery from
+ * the Owner class never erases a valid Owner verdict. Every classifier record
+ * keeps its OWN current verdict, so a corrected record replaces its earlier
+ * one and conflicts are always recomputed from the current set.
+ */
+function applyDelivery(state: ContributionState, delivery: FeedbackDelivery): { state: ContributionState; changed: boolean } {
+  const { source, verdict } = delivery;
+  if (source.kind === 'owner_semantic') {
+    if (verdict === 'unknown' && isValidVerdict(state.ownerVerdict)) return { state, changed: false };
+    if (state.ownerVerdict === verdict && state.ownerRef === source.evidenceRef) return { state, changed: false };
+    return { state: { ...state, ownerVerdict: verdict, ownerRef: source.evidenceRef }, changed: true };
+  }
+  if (state.classifierSources[source.evidenceRef] === verdict) return { state, changed: false };
+  return { state: { ...state, classifierSources: { ...state.classifierSources, [source.evidenceRef]: verdict } }, changed: true };
+}
+
+/**
+ * §3.2 outcome table, with the evidence that supports it. Without the original
+ * detection record the sample is UNKNOWN: today's lexicon is never re-run over
+ * history to manufacture a MISS.
+ */
+function resolveOutcome(recalled: boolean | null, state: ContributionState): {
+  outcome: CueFeedbackOutcome;
+  reason: string | null;
+  supportingRef: string | null;
+  effective: EffectiveClassifier;
+} {
+  const effective = effectiveClassifier(state.classifierSources);
+  if (recalled === null) return { outcome: 'unknown', reason: 'no_original_detection', supportingRef: null, effective };
+  if (isValidVerdict(state.ownerVerdict)) {
+    return { outcome: recalled ? (state.ownerVerdict === 'positive' ? 'tp' : 'fp') : (state.ownerVerdict === 'positive' ? 'miss' : 'tn'), reason: null, supportingRef: state.ownerRef, effective };
+  }
+  if (effective.conflictRefs !== null) return { outcome: 'excluded', reason: 'conflicting_classifier_verdicts', supportingRef: null, effective };
+  if (effective.verdict === null) return { outcome: 'unknown', reason: 'no_valid_verdict', supportingRef: null, effective };
+  return {
+    outcome: recalled ? (effective.verdict === 'positive' ? 'tp' : 'fp') : (effective.verdict === 'positive' ? 'miss' : 'tn'),
+    reason: null,
+    supportingRef: effective.ref,
+    effective,
+  };
+}
+
+/** Validate a stored sources map: refs are identities and values are verdicts. */
+function parseClassifierSources(raw: unknown): Record<string, CueVerdict> | null {
+  if (typeof raw !== 'string') return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const sources: Record<string, CueVerdict> = {};
+  for (const [ref, verdict] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!isBoundedIdentity(ref) || !isCueVerdict(verdict)) return null;
+    sources[ref] = verdict;
+  }
+  return sources;
 }
 
 interface ContributionRow extends ContributionState {
@@ -202,98 +318,62 @@ interface ContributionRow extends ContributionState {
   exclusionReason: string | null;
 }
 
-interface FeedbackDelivery {
-  readonly source: { readonly kind: CueVerdictSourceKind; readonly evidenceRef: string };
-  readonly verdict: CueVerdict;
-}
-
 /**
- * Fold one delivery into the stored state (§4.1). An `unknown` delivery never
- * erases a valid verdict of the same class — a later failed attempt must not
- * turn an earlier valid verdict into "no verdict". Two classifier records that
- * disagree cannot be resolved here: the sample is excluded and both refs kept.
+ * Read one contribution, validating every stored field before it is narrowed
+ * (rc-1). A structurally invalid row yields `null`: the caller then reports a
+ * structured problem instead of acting on untrusted data.
  */
-function applyDelivery(state: ContributionState, delivery: FeedbackDelivery): { state: ContributionState; changed: boolean } {
-  const { source, verdict } = delivery;
-  if (source.kind === 'owner_semantic') {
-    if (verdict === 'unknown' && isValidVerdict(state.ownerVerdict)) return { state, changed: false };
-    if (state.ownerVerdict === verdict && state.ownerRef === source.evidenceRef) return { state, changed: false };
-    return { state: { ...state, ownerVerdict: verdict, ownerRef: source.evidenceRef }, changed: true };
-  }
-  if (verdict === 'unknown' && isValidVerdict(state.classifierVerdict)) return { state, changed: false };
-  if (state.classifierVerdict === verdict && state.classifierRef === source.evidenceRef) return { state, changed: false };
-  const disagrees = isValidVerdict(state.classifierVerdict) && isValidVerdict(verdict)
-    && state.classifierVerdict !== verdict && state.classifierRef !== source.evidenceRef;
-  return {
-    state: {
-      ...state,
-      classifierVerdict: verdict,
-      classifierRef: source.evidenceRef,
-      conflictRefs: disagrees ? [state.classifierRef as string, source.evidenceRef] : state.conflictRefs,
-    },
-    changed: true,
-  };
-}
-
-/**
- * §3.2 outcome table. Without the original detection record the sample is
- * UNKNOWN: today's lexicon is never re-run over history to manufacture a MISS.
- */
-function resolveOutcome(recalled: boolean | null, state: ContributionState): { outcome: CueFeedbackOutcome; reason: string | null } {
-  if (recalled === null) return { outcome: 'unknown', reason: 'no_original_detection' };
-  let verdict: 'positive' | 'negative' | null = null;
-  if (isValidVerdict(state.ownerVerdict)) {
-    verdict = state.ownerVerdict;
-  } else if (state.conflictRefs !== null) {
-    return { outcome: 'excluded', reason: 'conflicting_classifier_verdicts' };
-  } else if (isValidVerdict(state.classifierVerdict)) {
-    verdict = state.classifierVerdict;
-  }
-  if (verdict === null) return { outcome: 'unknown', reason: 'no_valid_verdict' };
-  if (recalled) return { outcome: verdict === 'positive' ? 'tp' : 'fp', reason: null };
-  return { outcome: verdict === 'positive' ? 'miss' : 'tn', reason: null };
-}
-
 function readContribution(db: Database.Database, key: string): ContributionRow | null {
-  const row = db.prepare('SELECT * FROM governance_cue_feedback WHERE contribution_key = ?').get(key) as Record<string, unknown> | undefined;
-  if (row === undefined) return null;
-  const text = (value: unknown): string | null => (typeof value === 'string' ? value : null);
-  const verdict = (value: unknown): CueVerdict | null =>
-    value === 'positive' || value === 'negative' || value === 'unknown' ? value : null;
-  let conflictRefs: readonly string[] | null = null;
-  const conflictRaw = row.conflict_json;
-  if (typeof conflictRaw === 'string') {
-    try {
-      const parsed: unknown = JSON.parse(conflictRaw);
-      conflictRefs = Array.isArray(parsed) ? parsed.filter((r): r is string => typeof r === 'string') : [];
-    } catch {
-      conflictRefs = [];
-    }
-  }
+  const raw: unknown = db.prepare('SELECT * FROM governance_cue_feedback WHERE contribution_key = ?').get(key);
+  if (!isRecord(raw)) return null;
+  const row = raw;
+  const { owner_verdict: ownerVerdictStored } = row;
+  const ownerVerdict = ownerVerdictStored === null || ownerVerdictStored === undefined ? null : ownerVerdictStored;
+  if (ownerVerdict !== null && !isCueVerdict(ownerVerdict)) return null;
+  const classifierSources = parseClassifierSources(row.classifier_sources_json);
+  if (classifierSources === null) return null;
+  if (!isCueFeedbackOutcome(row.outcome)) return null;
+  const { recalled: recalledRaw, store_revision: revisionRaw } = row;
+  const recalled = recalledRaw === null || recalledRaw === undefined ? null : recalledRaw;
+  if (recalled !== null && typeof recalled !== 'number') return null;
+  const storeRevision = revisionRaw === null || revisionRaw === undefined ? null : revisionRaw;
+  if (storeRevision !== null && typeof storeRevision !== 'number') return null;
+  if (typeof row.attribution_json !== 'string') return null;
   return {
-    ownerVerdict: verdict(row.owner_verdict),
-    ownerRef: text(row.owner_evidence_ref),
-    classifierVerdict: verdict(row.classifier_verdict),
-    classifierRef: text(row.classifier_evidence_ref),
-    conflictRefs,
-    detectionKey: text(row.detection_key),
-    hostKind: text(row.host_kind),
-    recalled: typeof row.recalled === 'number' ? row.recalled : null,
-    storeRevision: typeof row.store_revision === 'number' ? row.store_revision : null,
-    attributionJson: typeof row.attribution_json === 'string' ? row.attribution_json : '[]',
-    outcome: text(row.outcome) as CueFeedbackOutcome,
-    exclusionReason: text(row.exclusion_reason),
+    ownerVerdict,
+    ownerRef: nullableText(row.owner_evidence_ref),
+    classifierSources,
+    detectionKey: nullableText(row.detection_key),
+    hostKind: nullableText(row.host_kind),
+    recalled,
+    storeRevision,
+    attributionJson: row.attribution_json,
+    outcome: row.outcome,
+    exclusionReason: nullableText(row.exclusion_reason),
   };
 }
 
-function writeContribution(db: Database.Database, args: {
-  key: string; domain: string; targetId: string;
-  detectionKey: string | null; hostKind: string | null; recalled: number | null; storeRevision: number | null; attributionJson: string;
-  state: ContributionState; outcome: CueFeedbackOutcome; reason: string | null; nowIso: string; createdAt: string;
-}): void {
+interface WriteContributionArgs {
+  key: string;
+  domain: string;
+  targetId: string;
+  detectionKey: string | null;
+  hostKind: string | null;
+  recalled: number | null;
+  storeRevision: number | null;
+  attributionJson: string;
+  state: ContributionState;
+  outcome: CueFeedbackOutcome;
+  reason: string | null;
+  nowIso: string;
+  createdAt: string;
+}
+
+function writeContribution(db: Database.Database, args: WriteContributionArgs): void {
+  const effective = effectiveClassifier(args.state.classifierSources);
   db.prepare(`INSERT INTO governance_cue_feedback (
       contribution_key, domain, target_id, detection_key, host_kind, recalled, store_revision, attribution_json,
-      owner_verdict, owner_evidence_ref, classifier_verdict, classifier_evidence_ref, conflict_json,
+      owner_verdict, owner_evidence_ref, classifier_verdict, classifier_evidence_ref, classifier_sources_json,
       outcome, exclusion_reason, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(contribution_key) DO UPDATE SET
@@ -301,17 +381,29 @@ function writeContribution(db: Database.Database, args: {
       owner_evidence_ref = excluded.owner_evidence_ref,
       classifier_verdict = excluded.classifier_verdict,
       classifier_evidence_ref = excluded.classifier_evidence_ref,
-      conflict_json = excluded.conflict_json,
+      classifier_sources_json = excluded.classifier_sources_json,
       outcome = excluded.outcome,
       exclusion_reason = excluded.exclusion_reason,
       updated_at = excluded.updated_at`)
     .run(
       args.key, args.domain, args.targetId, args.detectionKey, args.hostKind, args.recalled, args.storeRevision, args.attributionJson,
-      args.state.ownerVerdict, args.state.ownerRef, args.state.classifierVerdict, args.state.classifierRef,
-      args.state.conflictRefs === null ? null : JSON.stringify(args.state.conflictRefs),
+      args.state.ownerVerdict, args.state.ownerRef, effective.verdict, effective.ref, JSON.stringify(args.state.classifierSources),
       args.outcome, args.reason, args.createdAt, args.nowIso,
     );
 }
+
+function writeResolved(db: Database.Database, args: { key: string; row: ContributionRow; state: ContributionState; nowIso: string }): CueFeedbackOutcome {
+  const { key, row, state, nowIso } = args;
+  const resolved = resolveOutcome(row.recalled === null ? null : row.recalled === 1, state);
+  writeContribution(db, {
+    key, domain: '', targetId: '',
+    detectionKey: row.detectionKey, hostKind: row.hostKind, recalled: row.recalled, storeRevision: row.storeRevision, attributionJson: row.attributionJson,
+    state, outcome: resolved.outcome, reason: resolved.reason, nowIso, createdAt: nowIso,
+  });
+  return resolved.outcome;
+}
+
+const EMPTY_STATE: ContributionState = { ownerVerdict: null, ownerRef: null, classifierSources: {} };
 
 /**
  * Record (or re-deliver) one verdict for one target of one detection.
@@ -336,46 +428,45 @@ export function recordCueFeedback(input: RecordCueFeedbackInput): RecordCueFeedb
     // written. The sample is unknown — never re-derived from today's lexicon.
     return { ok: true, changed: false, outcome: 'unknown', reason: 'no_original_detection' };
   }
-  if (!validateDetectionFacts(input.detection)) {
-    return { ok: false, reason: 'cue_feedback_detection_facts_invalid', nextAction: 'Provide the detection facts as recorded at detection time (recalled must agree with the attributed hits).' };
+  const problem = detectionFactsProblem(input.detection);
+  if (problem !== null) {
+    return { ok: false, reason: problem, nextAction: 'Provide the detection facts exactly as recorded at detection time (recalled must agree with the attributed hits; at most ' + String(MAX_ATTRIBUTION_MATCHES) + ' hits are kept).' };
   }
 
   const opened = openFeedbackStore(input.workspaceDir, input.databaseFactory);
   if (!opened.ok) return opened;
   const { db, close } = opened;
   const nowIso = (input.now ?? new Date()).toISOString();
-  const {detection} = input;
-  const attributionJson = JSON.stringify(detection.attribution.slice(0, MAX_ATTRIBUTION_MATCHES));
-  const key = contributionKey(input.domain, input.target.id, detection.detectionKey);
+  const facts = input.detection;
+  const attributionJson = JSON.stringify(facts.attribution);
+  const key = contributionKey(input.domain, input.target.id, facts.detectionKey);
   try {
     return db.transaction((): RecordCueFeedbackResult => {
       const existing = readContribution(db, key);
       if (existing !== null) {
         // Detection facts are immutable per detection key: a different recap of the
         // same detection is an identity problem, never something to merge silently.
-        const sameFacts = existing.detectionKey === detection.detectionKey
-          && existing.hostKind === detection.hostKind
-          && existing.recalled === (detection.recalled ? 1 : 0)
-          && existing.storeRevision === detection.storeRevision
+        const sameFacts = existing.detectionKey === facts.detectionKey
+          && existing.hostKind === facts.hostKind
+          && existing.recalled === (facts.recalled ? 1 : 0)
+          && existing.storeRevision === facts.storeRevision
           && existing.attributionJson === attributionJson;
         if (!sameFacts) {
           return { ok: false, reason: 'cue_feedback_detection_facts_mismatch', nextAction: 'The same detection key was delivered with different detection facts; inspect the producing host path. Nothing was written.' };
         }
       }
-      const before: ContributionState = existing === null
-        ? { ownerVerdict: null, ownerRef: null, classifierVerdict: null, classifierRef: null, conflictRefs: null }
-        : existing;
+      const before = existing === null ? EMPTY_STATE : existing;
       const applied = applyDelivery(before, { source: input.source, verdict: input.verdict });
-      const resolved = resolveOutcome(existing === null ? detection.recalled : existing.recalled === 1, applied.state);
-      if (applied.changed) {
+      const resolved = resolveOutcome(facts.recalled, applied.state);
+      if (applied.changed || existing === null) {
         writeContribution(db, {
           key,
           domain: input.domain,
           targetId: input.target.id,
-          detectionKey: detection.detectionKey,
-          hostKind: detection.hostKind,
-          recalled: detection.recalled ? 1 : 0,
-          storeRevision: detection.storeRevision,
+          detectionKey: facts.detectionKey,
+          hostKind: facts.hostKind,
+          recalled: facts.recalled ? 1 : 0,
+          storeRevision: facts.storeRevision,
           attributionJson,
           state: applied.state,
           outcome: resolved.outcome,
@@ -389,6 +480,78 @@ export function recordCueFeedback(input: RecordCueFeedbackInput): RecordCueFeedb
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
     return { ok: false, reason: `cue_feedback_store_unavailable:${detail}`, nextAction: 'retry later from the saved verdict; no partial contribution was written' };
+  } finally {
+    close();
+  }
+}
+
+type MutableCounts = { -readonly [K in keyof CueFeedbackStats['counts']]: CueFeedbackStats['counts'][K] };
+
+function emptyCounts(): MutableCounts {
+  return { tp: 0, fp: 0, miss: 0, tn: 0, unknown: 0, excluded: 0 };
+}
+
+/** Derived statistics for one target. A read model: never a write authority. */
+export function readCueFeedbackStats(input: {
+  readonly workspaceDir: string;
+  readonly domain: string;
+  readonly targetId: string;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}): ReadCueFeedbackStatsResult {
+  const opened = openFeedbackStore(input.workspaceDir, input.databaseFactory);
+  if (!opened.ok) return opened;
+  const { db, close } = opened;
+  try {
+    const counts = emptyCounts();
+    const cues: Record<string, { tp: number; fp: number; exposure: number }> = {};
+    const missRefs: string[] = [];
+    const rows = db.prepare('SELECT outcome, attribution_json, owner_evidence_ref, owner_verdict, classifier_evidence_ref, classifier_verdict FROM governance_cue_feedback WHERE domain = ? AND target_id = ? ORDER BY created_at DESC, contribution_key ASC')
+      .all(input.domain, input.targetId);
+    for (const raw of rows) {
+      if (!isRecord(raw)) continue;
+      const row = raw;
+      // Every stored field is validated before it decides anything (rc-1).
+      if (!isCueFeedbackOutcome(row.outcome)) continue;
+      const { outcome } = row;
+      if (Object.hasOwn(counts, outcome)) counts[outcome] += 1;
+      if (outcome === 'miss' && missRefs.length < MAX_MISS_REFS) {
+        // The reference must belong to the verdict that actually supports the MISS:
+        // the Owner answer when it is valid, otherwise the effective classifier record.
+        const supporting = isCueVerdict(row.owner_verdict) && row.owner_verdict !== 'unknown'
+          ? row.owner_evidence_ref
+          : row.classifier_evidence_ref;
+        if (typeof supporting === 'string' && supporting.length > 0) missRefs.push(supporting);
+      }
+      if (outcome !== 'tp' && outcome !== 'fp') continue;
+      let matches: unknown = [];
+      if (typeof row.attribution_json === 'string') {
+        try { matches = JSON.parse(row.attribution_json); } catch { matches = []; }
+      }
+      if (!Array.isArray(matches)) continue;
+      const cueIds: string[] = [];
+      for (const match of matches) {
+        const cueId = isRecord(match) ? match.cueId : undefined;
+        if (typeof cueId === 'string') cueIds.push(cueId);
+      }
+      if (matches.length === 1 && cueIds.length === 1) {
+        const cueId = cueIds[0] as string;
+        const slot = cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
+        slot[outcome] += 1;
+        slot.exposure += 1;
+        cues[cueId] = slot;
+        continue;
+      }
+      // Several attributed hits: a sentence-level verdict is no per-word evidence (§4.1).
+      for (const cueId of cueIds) {
+        const slot = cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
+        slot.exposure += 1;
+        cues[cueId] = slot;
+      }
+    }
+    return { ok: true, stats: { counts, cues, missRefs } };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
+    return { ok: false, reason: `cue_feedback_stats_unavailable:${detail}`, nextAction: 'inspect the selected PD trajectory database; learning must not proceed on unreadable feedback' };
   } finally {
     close();
   }
@@ -420,21 +583,7 @@ function applyVerdictOnConnection(db: Database.Database, input: VerdictApplicati
   const applied = applyDelivery(existing, { source: input.source, verdict: input.verdict });
   const resolved = resolveOutcome(existing.recalled === null ? null : existing.recalled === 1, applied.state);
   if (applied.changed) {
-    writeContribution(db, {
-      key,
-      domain: input.domain,
-      targetId: input.targetId,
-      detectionKey: existing.detectionKey,
-      hostKind: existing.hostKind,
-      recalled: existing.recalled,
-      storeRevision: existing.storeRevision,
-      attributionJson: existing.attributionJson,
-      state: applied.state,
-      outcome: resolved.outcome,
-      reason: resolved.reason,
-      nowIso: input.nowIso,
-      createdAt: input.nowIso,
-    });
+    writeResolved(db, { key, row: existing, state: applied.state, nowIso: input.nowIso });
   }
   return { ok: true, changed: applied.changed, outcome: resolved.outcome, reason: resolved.reason };
 }
@@ -493,9 +642,10 @@ export type ProjectSettledVerdictsResult = { readonly ok: true; readonly project
 
 /**
  * Crash recovery (§4.1): a verdict that became durable while its feedback
- * application did not happen is re-applied from the ORIGINAL record. A settled
- * marker (`admitted` from Stage 2 or `resolved_none`) that still has a recorded
- * detection without a valid verdict is completed here; replay changes nothing.
+ * application did not happen is re-applied from the ORIGINAL record. Covered
+ * records: a settled admission marker (`admitted` from Stage 2 or
+ * `resolved_none`) and a settled OpenClaw batch confirmation
+ * (`signal_confirmations` confirmed / rejected). Replay changes nothing.
  */
 export function projectSettledVerdictsToCueFeedback(input: {
   readonly workspaceDir: string;
@@ -511,22 +661,47 @@ export function projectSettledVerdictsToCueFeedback(input: {
   const limit = Math.max(1, Math.min(input.limit ?? 50, 500));
   const nowIso = (input.now ?? new Date()).toISOString();
   try {
-    const hasAdmissions = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'governance_signal_admissions'").get() !== undefined;
-    if (!hasAdmissions) return { ok: true, projected: 0 };
-    const rows = db.prepare(`SELECT f.detection_key AS detection_key, a.decision AS decision
-      FROM governance_cue_feedback f
-      JOIN governance_signal_admissions a ON a.logical_observation_key = f.detection_key
-      WHERE f.domain = ? AND f.target_id = ? AND f.outcome = 'unknown'
-        AND a.decision IN ('admitted', 'resolved_none')
-      ORDER BY a.updated_at ASC LIMIT ?`).all(input.domain, input.targetId, limit) as { detection_key: string; decision: string }[];
+    const hasTable = (name: string): boolean => db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+    const pending: { detectionKey: string; verdict: 'positive' | 'negative'; ref: string }[] = [];
+    if (hasTable('governance_signal_admissions')) {
+      const markers = db.prepare(`SELECT f.detection_key AS detection_key, a.decision AS decision
+        FROM governance_cue_feedback f
+        JOIN governance_signal_admissions a ON a.logical_observation_key = f.detection_key
+        WHERE f.domain = ? AND f.target_id = ? AND f.outcome = 'unknown'
+          AND a.decision IN ('admitted', 'resolved_none')
+        ORDER BY a.updated_at ASC LIMIT ?`).all(input.domain, input.targetId, limit);
+      for (const raw of markers) {
+        if (!isRecord(raw)) continue;
+        const row = raw;
+        if (!isBoundedIdentity(row.detection_key)) continue;
+        if (row.decision !== 'admitted' && row.decision !== 'resolved_none') continue;
+        pending.push({ detectionKey: row.detection_key, verdict: row.decision === 'admitted' ? 'positive' : 'negative', ref: 'stage2:' + row.detection_key });
+      }
+    }
+    if (hasTable('signal_confirmations')) {
+      const settled = db.prepare(`SELECT f.detection_key AS detection_key, c.status AS decision
+        FROM governance_cue_feedback f
+        JOIN signal_confirmations c
+          ON f.detection_key = 'openclaw|' || c.session_id || '|user_turn:' || c.user_turn_rowid
+        WHERE f.domain = ? AND f.target_id = ? AND f.outcome = 'unknown'
+          AND c.status IN ('confirmed', 'rejected')
+        ORDER BY c.resolved_at ASC LIMIT ?`).all(input.domain, input.targetId, limit);
+      for (const raw of settled) {
+        if (!isRecord(raw)) continue;
+        const row = raw;
+        if (!isBoundedIdentity(row.detection_key)) continue;
+        if (row.decision !== 'confirmed' && row.decision !== 'rejected') continue;
+        pending.push({ detectionKey: row.detection_key, verdict: row.decision === 'confirmed' ? 'positive' : 'negative', ref: 'openclaw-batch:' + row.detection_key });
+      }
+    }
     let projected = 0;
-    for (const row of rows) {
+    for (const item of pending) {
       const applied = db.transaction(() => applyVerdictOnConnection(db, {
         domain: input.domain,
         targetId: input.targetId,
-        detectionKey: row.detection_key,
-        source: { kind: 'classifier', evidenceRef: 'stage2:' + row.detection_key },
-        verdict: row.decision === 'admitted' ? 'positive' : 'negative',
+        detectionKey: item.detectionKey,
+        source: { kind: 'classifier', evidenceRef: item.ref },
+        verdict: item.verdict,
         nowIso,
       })).immediate();
       if (applied.ok && applied.changed) projected += 1;
@@ -540,75 +715,19 @@ export function projectSettledVerdictsToCueFeedback(input: {
   }
 }
 
-type MutableCounts = { -readonly [K in keyof CueFeedbackStats['counts']]: CueFeedbackStats['counts'][K] };
-
-function emptyCounts(): MutableCounts {
-  return { tp: 0, fp: 0, miss: 0, tn: 0, unknown: 0, excluded: 0 };
-}
-
-/** Derived statistics for one target. A read model: never a write authority. */
-export function readCueFeedbackStats(input: {
-  readonly workspaceDir: string;
-  readonly domain: string;
-  readonly targetId: string;
-  readonly databaseFactory?: ObservationDatabaseFactory;
-}): ReadCueFeedbackStatsResult {
-  const opened = openFeedbackStore(input.workspaceDir, input.databaseFactory);
-  if (!opened.ok) return opened;
-  const { db, close } = opened;
-  try {
-    const counts = emptyCounts();
-    const cues: Record<string, { tp: number; fp: number; exposure: number }> = {};
-    const missRefs: string[] = [];
-    const rows = db.prepare('SELECT outcome, attribution_json, classifier_evidence_ref, owner_evidence_ref FROM governance_cue_feedback WHERE domain = ? AND target_id = ? ORDER BY created_at DESC, contribution_key ASC')
-      .all(input.domain, input.targetId) as Record<string, unknown>[];
-    for (const row of rows) {
-      const outcome = row.outcome as CueFeedbackOutcome;
-      if (Object.hasOwn(counts, outcome)) counts[outcome] += 1;
-      if (outcome !== 'tp' && outcome !== 'fp') {
-        if (outcome === 'miss' && missRefs.length < MAX_MISS_REFS) {
-          const ref = typeof row.owner_evidence_ref === 'string' ? row.owner_evidence_ref : row.classifier_evidence_ref;
-          if (typeof ref === 'string') missRefs.push(ref);
-        }
-        continue;
-      }
-      let matches: unknown = [];
-      try { matches = JSON.parse(String(row.attribution_json)); } catch { matches = []; }
-      if (!Array.isArray(matches)) continue;
-      if (matches.length === 1) {
-        const {cueId} = (matches[0] as { cueId?: unknown });
-        if (typeof cueId !== 'string') continue;
-        const slot = cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
-        slot[outcome] += 1;
-        slot.exposure += 1;
-        cues[cueId] = slot;
-        continue;
-      }
-      // Several attributed hits: a sentence-level verdict is no per-word evidence (§4.1).
-      for (const match of matches) {
-        const {cueId} = (match as { cueId?: unknown });
-        if (typeof cueId !== 'string') continue;
-        const slot = cues[cueId] ?? { tp: 0, fp: 0, exposure: 0 };
-        slot.exposure += 1;
-        cues[cueId] = slot;
-      }
-    }
-    return { ok: true, stats: { counts, cues, missRefs } };
-  } catch (error) {
-    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
-    return { ok: false, reason: `cue_feedback_stats_unavailable:${detail}`, nextAction: 'inspect the selected PD trajectory database; learning must not proceed on unreadable feedback' };
-  } finally {
-    close();
-  }
-}
+type RemoveCueFeedbackResult = { readonly ok: true; readonly removed: number } | CueDegradation;
 
 /**
- * Remove the contributions a revoked / expired / corrected source supported
- * (§4.1, §5.3). Derived statistics change on the next read; nothing is cached.
+ * Remove the support a revoked / corrected / expired record gave (§4.1, §5.3).
+ * Only THAT record's verdict is withdrawn; a contribution keeps whatever other
+ * valid support remains (an Owner answer, another classifier record) and its
+ * outcome is recomputed. The whole contribution is deleted only when no valid
+ * support is left. Derived statistics change on the next read.
  */
 export function removeCueFeedbackByEvidence(input: {
   readonly workspaceDir: string;
   readonly evidenceRefs: readonly string[];
+  readonly now?: Date;
   readonly databaseFactory?: ObservationDatabaseFactory;
 }): RemoveCueFeedbackResult {
   const refs = [...new Set(input.evidenceRefs.filter(isBoundedIdentity))];
@@ -616,17 +735,64 @@ export function removeCueFeedbackByEvidence(input: {
   const opened = openFeedbackStore(input.workspaceDir, input.databaseFactory);
   if (!opened.ok) return opened;
   const { db, close } = opened;
+  const nowIso = (input.now ?? new Date()).toISOString();
   try {
-    const placeholders = refs.map(() => '?').join(', ');
-    const removed = db.transaction(() => {
-      const result = db.prepare(`DELETE FROM governance_cue_feedback
-        WHERE classifier_evidence_ref IN (${placeholders}) OR owner_evidence_ref IN (${placeholders})`).run(...refs, ...refs);
-      return Number(result.changes);
+    const removed = db.transaction((): number => {
+      const refSet = new Set(refs);
+      const rows = db.prepare('SELECT contribution_key FROM governance_cue_feedback ORDER BY created_at DESC LIMIT ?').all(MAX_REVOCATION_SCAN_ROWS);
+      let deleted = 0;
+      for (const raw of rows) {
+        const key = isRecord(raw) ? raw.contribution_key : undefined;
+        if (typeof key !== 'string') continue;
+        const row = readContribution(db, key);
+        if (row === null) continue;
+        const ownerHit = row.ownerRef !== null && refSet.has(row.ownerRef);
+        const classifierHits = Object.keys(row.classifierSources).filter((ref) => refSet.has(ref));
+        if (!ownerHit && classifierHits.length === 0) continue;
+        const remainingSources: Record<string, CueVerdict> = {};
+        for (const [ref, verdict] of Object.entries(row.classifierSources)) {
+          if (!refSet.has(ref)) remainingSources[ref] = verdict;
+        }
+        const state: ContributionState = ownerHit ? { ownerVerdict: null, ownerRef: null, classifierSources: remainingSources } : { ...row, classifierSources: remainingSources };
+        if (!isValidVerdict(state.ownerVerdict) && Object.keys(remainingSources).length === 0) {
+          if (db.prepare('DELETE FROM governance_cue_feedback WHERE contribution_key = ?').run(key).changes === 1) deleted += 1;
+          continue;
+        }
+        writeResolved(db, { key, row, state, nowIso });
+      }
+      return deleted;
     }).immediate();
     return { ok: true, removed };
   } catch (error) {
     const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
-    return { ok: false, reason: `cue_feedback_revocation_failed:${detail}`, nextAction: 'retry the revocation sweep; contributions of the revoked source must not feed learning meanwhile' };
+    return { ok: false, reason: `cue_feedback_revocation_failed:${detail}`, nextAction: 'retry the revocation; contributions of the revoked record must not feed learning meanwhile' };
+  } finally {
+    close();
+  }
+}
+
+/**
+ * Remove every contribution of the given hosts (used by the self-healing pass
+ * that follows a source revocation, so a detection-fact write that raced the
+ * sweep cannot outlive it by more than one cycle).
+ */
+export function removeCueFeedbackByHosts(input: {
+  readonly workspaceDir: string;
+  readonly hostKinds: readonly string[];
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}): RemoveCueFeedbackResult {
+  const hosts = [...new Set(input.hostKinds.filter(isBoundedIdentity))];
+  if (hosts.length === 0) return { ok: true, removed: 0 };
+  const opened = openFeedbackStore(input.workspaceDir, input.databaseFactory);
+  if (!opened.ok) return opened;
+  const { db, close } = opened;
+  try {
+    const placeholders = hosts.map(() => '?').join(', ');
+    const removed = db.transaction(() => Number(db.prepare(`DELETE FROM governance_cue_feedback WHERE host_kind IN (${placeholders})`).run(...hosts).changes)).immediate();
+    return { ok: true, removed };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
+    return { ok: false, reason: `cue_feedback_revocation_failed:${detail}`, nextAction: 'retry the revocation; contributions of revoked hosts must not feed learning meanwhile' };
   } finally {
     close();
   }

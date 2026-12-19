@@ -152,7 +152,7 @@ describe('§4.1 · one observation contributes once', () => {
     expect(record('unknown', 'attempt:1')).toMatchObject({ ok: true, changed: true, outcome: 'unknown', reason: 'no_valid_verdict' });
     expect(record('unknown', 'attempt:2')).toMatchObject({ ok: true, changed: true, outcome: 'unknown' });
     expect(record('positive', 'attempt:3')).toMatchObject({ ok: true, outcome: 'tp' });
-    expect(record('unknown', 'attempt:4')).toMatchObject({ ok: true, changed: false, outcome: 'tp' });
+    expect(record('unknown', 'attempt:4')).toMatchObject({ ok: true, outcome: 'tp' });
     const stats = readCueFeedbackStats({ workspaceDir, domain: 'synthetic', targetId: 'A' });
     expect(stats.ok && stats.stats.counts).toMatchObject({ tp: 1, unknown: 0 });
   });
@@ -174,6 +174,67 @@ describe('§4.1 · one observation contributes once', () => {
     expect(record('negative', 'batch:1')).toMatchObject({ ok: true, outcome: 'tp' });
     const stats = readCueFeedbackStats({ workspaceDir, domain: 'synthetic', targetId: 'A' });
     expect(stats.ok && stats.stats.counts).toMatchObject({ tp: 1, fp: 0, excluded: 0 });
+  });
+
+  const deliver = (det: CueDetectionFacts, source: { kind: 'classifier' | 'owner_semantic'; evidenceRef: string }, verdict: 'positive' | 'negative' | 'unknown') => recordCueFeedback({
+    workspaceDir, domain: 'synthetic', target: { id: 'A', active: true }, source, verdict, detection: det,
+  });
+  const statsOf = () => readCueFeedbackStats({ workspaceDir, domain: 'synthetic', targetId: 'A' });
+
+  it('a corrected classifier record recomputes the conflict from the CURRENT verdicts (review finding)', () => {
+    const det = detect(storeOf(3, [[SHARED_PHRASE, 'high']]), INPUT, 'det-recompute');
+    expect(deliver(det, classifier('A'), 'positive')).toMatchObject({ ok: true, outcome: 'tp' });
+    expect(deliver(det, classifier('B'), 'positive')).toMatchObject({ ok: true, outcome: 'tp' });
+    // B corrects itself: A and B now disagree — excluded, not the last writer's verdict.
+    expect(deliver(det, classifier('B'), 'negative')).toMatchObject({ ok: true, outcome: 'excluded', reason: 'conflicting_classifier_verdicts' });
+    // B corrects itself again: the two agree again — the old conflict must not linger.
+    expect(deliver(det, classifier('B'), 'positive')).toMatchObject({ ok: true, outcome: 'tp', reason: null });
+  });
+
+  it('a MISS reference names the verdict that actually supports the MISS', () => {
+    const missed = detect(storeOf(1, [['unrelated cue', 'high']]), INPUT, 'det-miss-ref');
+    expect(deliver(missed, { kind: 'owner_semantic', evidenceRef: 'inbox:pending' }, 'unknown')).toMatchObject({ ok: true, outcome: 'unknown' });
+    expect(deliver(missed, classifier('verdict:miss'), 'positive')).toMatchObject({ ok: true, outcome: 'miss' });
+    expect(statsOf().ok && statsOf().stats.missRefs).toEqual(['verdict:miss']);
+  });
+
+  it('an attribution above the kept capacity is refused, never silently truncated', () => {
+    const overflow: CueDetectionFacts = {
+      detectionKey: 'det-overflow', hostKind: 'synthetic', recalled: true, storeRevision: 1,
+      attribution: Array.from({ length: 33 }, (_, i) => ({ cueId: 'cue' + String(i), start: i * 4, end: i * 4 + 3 })),
+    };
+    expect(deliver(overflow, classifier('verdict:overflow'), 'positive')).toEqual({
+      ok: false, reason: 'cue_feedback_attribution_overflow', nextAction: expect.any(String),
+    });
+    expect(statsOf().ok && statsOf().stats.counts.tp).toBe(0);
+  });
+
+  it('revoking one record keeps the support that other valid sources still give', () => {
+    const det = detect(storeOf(3, [[SHARED_PHRASE, 'high']]), INPUT, 'det-revoke');
+    expect(deliver(det, classifier('realtime:1'), 'negative')).toMatchObject({ ok: true, outcome: 'fp' });
+    expect(deliver(det, { kind: 'owner_semantic', evidenceRef: 'inbox:1' }, 'positive')).toMatchObject({ ok: true, outcome: 'tp' });
+    // Revoking the classifier record must not delete the Owner's valid answer.
+    expect(removeCueFeedbackByEvidence({ workspaceDir, evidenceRefs: ['realtime:1'] })).toEqual({ ok: true, removed: 0 });
+    expect(statsOf().ok && statsOf().stats.counts).toMatchObject({ tp: 1, fp: 0 });
+
+    const conflicting = detect(storeOf(3, [[SHARED_PHRASE, 'high']]), INPUT, 'det-revoke-conflict');
+    expect(deliver(conflicting, classifier('realtime:a'), 'positive')).toMatchObject({ ok: true, outcome: 'tp' });
+    expect(deliver(conflicting, classifier('batch:b'), 'negative')).toMatchObject({ ok: true, outcome: 'excluded' });
+    // A is only reachable through the conflict: revoking it resolves the conflict in B's favour.
+    expect(removeCueFeedbackByEvidence({ workspaceDir, evidenceRefs: ['realtime:a'] })).toEqual({ ok: true, removed: 0 });
+    const after = readCueFeedbackStats({ workspaceDir, domain: 'synthetic', targetId: 'A' });
+    expect(after.ok && after.stats.counts).toMatchObject({ tp: 1, fp: 1, excluded: 0 });
+  });
+
+  it('a stored row whose outcome is not a known value is skipped by the statistics read', () => {
+    expect(deliver(detect(storeOf(3, [[SHARED_PHRASE, 'high']]), INPUT, 'det-corrupt'), classifier('verdict:corrupt'), 'positive')).toMatchObject({ ok: true, outcome: 'tp' });
+    const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      sqlite.prepare("UPDATE governance_cue_feedback SET outcome = 'not-a-known-outcome' WHERE detection_key = ?").run('det-corrupt');
+    } finally {
+      sqlite.close();
+    }
+    expect(statsOf()).toMatchObject({ ok: true, stats: { counts: { tp: 0, fp: 0, miss: 0, tn: 0, unknown: 0, excluded: 0 } } });
   });
 
   it('the same detection key delivered with different detection facts is rejected and nothing is written', () => {

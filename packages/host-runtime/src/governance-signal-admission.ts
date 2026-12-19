@@ -332,21 +332,23 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
     if (digest !== revisionDigest) {
       revisionDigest = digest;
       revision += 1;
-      // §5.2: identities are assigned once per effective-term-set change, so the
-      // steady-state sync path never touches the database. A failure degrades
-      // to the store-key identity and never blocks detection.
-      const assigned = assignCueIdentities({
-        workspaceDir: options.workspaceDir,
-        domain: CORRECTION_CUE_DOMAIN_ID,
-        targetId: CORRECTION_CUE_TARGET_ID,
-        terms: Object.keys(terms),
-      });
-      if (assigned.ok) {
-        cueIdentities = assigned.ids;
-      } else {
-        cueIdentities = null;
-        options.onDegradation?.('CUE_IDENTITY_UNAVAILABLE', assigned.reason);
-      }
+    }
+    // §5.2: identities are (re)assigned on every publish — i.e. on every reload
+    // of the lexicon file, never on the steady-state sync path. Re-assignment is
+    // idempotent, picks up an instance another process rebuilt meanwhile, and
+    // retries after a transient failure; storeRevision follows the digest only.
+    // A failure degrades to the store-key identity and never blocks detection.
+    const assigned = assignCueIdentities({
+      workspaceDir: options.workspaceDir,
+      domain: CORRECTION_CUE_DOMAIN_ID,
+      targetId: CORRECTION_CUE_TARGET_ID,
+      terms: Object.keys(terms),
+    });
+    if (assigned.ok) {
+      cueIdentities = assigned.ids;
+    } else {
+      cueIdentities = null;
+      options.onDegradation?.('CUE_IDENTITY_UNAVAILABLE', assigned.reason);
     }
     if (cueIdentities === null) return { ...store, version: revision };
     const identified: UnifiedKeywordStore['terms'] = {};
