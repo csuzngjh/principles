@@ -5,6 +5,10 @@ import type { OpenClawPluginApi } from '../openclaw-sdk.js';
 import { resolvePdHome } from '@principles/host-runtime';
 import type { PDErrorCategory } from '@principles/core';
 import { atomicWriteFileSync } from '../utils/io.js';
+import {
+    assertExperimentPathInsideRoot,
+    assertExperimentWorkspaceIsolation,
+} from './experiment-workspace-guard.js';
 
 /**
  * Thrown when a path key cannot be resolved.
@@ -18,10 +22,6 @@ export class PathResolutionError extends Error {
         this.name = 'PathResolutionError';
     }
 }
-import {
-    assertExperimentPathInsideRoot,
-    assertExperimentWorkspaceIsolation,
-} from './experiment-workspace-guard.js';
 
 export interface PathResolverOptions {
     workspaceDir?: string;
