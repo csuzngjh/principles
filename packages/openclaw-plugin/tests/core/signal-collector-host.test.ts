@@ -29,7 +29,7 @@ vi.mock('../../src/core/conversation-capture-auth.js', () => ({
     : { authorized: false, reason: 'consent:consent_missing' }),
 }));
 
-import { SignalCollectorHost, DEFAULT_SIGNAL_CONFIG, buildDefaultKeywordStore } from '../../src/core/signal-collector-host.js';
+import { SignalCollectorHost, DEFAULT_SIGNAL_CONFIG } from '../../src/core/signal-collector-host.js';
 import { readSignalHealth } from '../../src/core/signal-health.js';
 import { buildSharedSeedKeywordStore } from '@principles/host-runtime';
 import { safeRmDir } from '../test-utils.js';
@@ -1530,7 +1530,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = confirmedClassifier();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1546,7 +1546,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
   it('B · confirmed candidate becomes a user_correction Pain', async () => {
     setup();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6 },
       isAutoPainAuthorized: () => true,
       llmClassifier: confirmedClassifier(),
@@ -1565,7 +1565,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = confirmedClassifier();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6, discoveryRateLimitPerSessionPerHour: 2 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1589,7 +1589,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.9, reason: '普通讨论' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1606,7 +1606,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.9, reason: '普通讨论' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 20 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1632,7 +1632,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 1, reason: '普通' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6, discoveryRateLimitPerSessionPerHour: 1 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1655,7 +1655,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
   it('G · a retried identical message produces one Pain, not duplicates', async () => {
     setup();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier: confirmedClassifier(),
@@ -1669,21 +1669,20 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
   });
 });
 
-describe('buildDefaultKeywordStore shared store unification', () => {
+describe('buildSharedSeedKeywordStore integration', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('delegates to buildSharedSeedKeywordStore (identical terms and version, 44 unique seeds after the 2026-12-15 enrichment)', () => {
-    expect(buildDefaultKeywordStore()).toEqual(buildSharedSeedKeywordStore());
+  it('has 44 unique seeds after the 2026-12-15 enrichment', () => {
     // Change-detector count: 32 pre-incident seeds + 11 interrogative/
     // comprehension cues added for incident 2026-12-15. Update deliberately.
-    expect(Object.keys(buildDefaultKeywordStore().terms)).toHaveLength(44);
+    expect(Object.keys(buildSharedSeedKeywordStore().terms)).toHaveLength(44);
   });
 
   it('English seed term absent from the retired v1 store reaches Stage-2 as a candidate (no Pain without confirmation)', async () => {
     const wctx = makeMockWctx();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.9, reason: 'ordinary request' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: testConfig,
       llmClassifier,
     });
@@ -2134,5 +2133,96 @@ describe('Review r3: confirmPendingSignal verdict must not straddle the revocati
     } finally {
       safeRmDir(workspaceDir);
     }
+  });
+});
+
+describe('W2-2 SignalCollectorHost Stage-2 context skip', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    captureAuthState.authorized = true;
+  });
+
+  function makeContextSpyWctx() {
+    return {
+      workspaceDir: '/tmp/test-ws',
+      stateDir: '/tmp/test-ws/.state',
+      trajectory: {
+        recordUserTurn: vi.fn(() => 9),
+        enqueueSignalConfirmation: vi.fn(),
+        getAssistantTurnContext: vi.fn(() => ({
+          priorTurnCount: 1,
+          recentTurns: [{ id: 1, sanitizedText: 'prior reply' }],
+          anchorTurn: null,
+        })),
+      },
+    };
+  }
+
+  it('skips getAssistantTurnContext on keywordless turns when llmClassifier is null', async () => {
+    const wctx = makeContextSpyWctx();
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: null,
+    });
+
+    host.detectSync('请帮我查看一下当前的目录结构', 'sess-w2-2-kwless-null', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(0);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(0);
+  });
+
+  it('skips getAssistantTurnContext on keywordless turns when enableLlmStage is false', async () => {
+    const wctx = makeContextSpyWctx();
+    const classifier = vi.fn();
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: { ...testConfig, enableLlmStage: false },
+      llmClassifier: classifier,
+    });
+
+    host.detectSync('请帮我查看一下当前的目录结构', 'sess-w2-2-kwless-disabled', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(classifier).not.toHaveBeenCalled();
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(0);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(0);
+  });
+
+  it('still calls getAssistantTurnContext on ambiguous keyword hits when llmClassifier is null (queued for batch)', async () => {
+    const wctx = makeContextSpyWctx();
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: null,
+    });
+
+    host.detectSync('这里不对，再检查一下', 'sess-w2-2-ambig-null', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(1);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+  });
+
+  it('still calls getAssistantTurnContext on keywordless turns when llmClassifier is active', async () => {
+    const wctx = makeContextSpyWctx();
+    const classifier = vi.fn().mockResolvedValue({
+      is_feedback: false,
+      type: 'none',
+      confidence: 0.9,
+      reason: 'ordinary request',
+    });
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: classifier,
+    });
+
+    host.detectSync('请帮我查看一下当前的目录结构', 'sess-w2-2-kwless-llm', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(1);
+    expect(classifier).toHaveBeenCalledTimes(1);
   });
 });

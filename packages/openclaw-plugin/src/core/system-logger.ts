@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { resolvePdPath, PD_FILES } from './paths.js';
+import { resolvePdPath, PD_FILES } from '@principles/core/runtime/storage-paths';
 import { guardWorkspaceLeak } from '@principles/core/runtime';
 
 /**

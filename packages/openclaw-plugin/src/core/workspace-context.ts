@@ -1,6 +1,7 @@
-import type { PD_FILES } from './paths.js';
-import { resolvePdPath } from './paths.js';
-import { PathResolver } from './path-resolver.js';
+import type { PD_FILES } from '@principles/core/runtime/storage-paths';
+import { resolvePdPath } from '@principles/core/runtime/storage-paths';
+import { normalizeWorkspacePath, resolveFallbackWorkspaceDir } from '../utils/workspace-resolver.js';
+import { normalizeWorkspaceKey } from '../utils/io.js';
 import { validateWorkspaceDir } from './workspace-dir-validation.js';
 import type { EventLog } from './event-log.js';
 import { EventLogService } from './event-log.js';
@@ -14,6 +15,14 @@ import {
     type LedgerPrinciple,
     type PrincipleValueMetrics,
 } from './principle-tree-ledger.js';
+import {
+    disposePrincipleApplicationLedger,
+    clearPrincipleApplicationLedgerCache,
+} from './principle-application-ledger.js';
+import {
+    disposePrincipleReceiptMetadata,
+    clearPrincipleReceiptMetadataCache,
+} from './principle-receipt-metadata.js';
 
 
 interface PrincipleTreeLedgerAccessor {
@@ -60,7 +69,6 @@ function isSamePath(a: string, b: string): boolean {
  */
 export class WorkspaceContext {
     private static readonly instances = new Map<string, WorkspaceContext>();
-    private static readonly pathResolver = new PathResolver();
 
     public readonly workspaceDir: string;
     public readonly stateDir: string;
@@ -123,7 +131,7 @@ export class WorkspaceContext {
 
     /**
      * Creates or retrieves a WorkspaceContext instance from an OpenClaw hook context.
-     * Uses PathResolver to handle path normalization and fallback logic.
+     * Uses workspace-resolver to handle path normalization and fallback logic.
      * @throws Error if workspaceDir is missing and no fallback available.
      */
      
@@ -135,11 +143,11 @@ export class WorkspaceContext {
         let {workspaceDir} = ctx;
         
         if (!workspaceDir) {
-            logWarn('[PD:WorkspaceContext] workspaceDir not provided in context, using PathResolver fallback');
-            workspaceDir = this.pathResolver.getWorkspaceDir();
+            logWarn('[PD:WorkspaceContext] workspaceDir not provided in context, using workspace-resolver fallback');
+            workspaceDir = resolveFallbackWorkspaceDir();
             log(`[PD:WorkspaceContext] Resolved workspaceDir to: ${workspaceDir}`);
         } else {
-            const normalized = this.pathResolver.normalizeWorkspacePath(workspaceDir);
+            const normalized = normalizeWorkspacePath(workspaceDir);
             if (normalized !== workspaceDir) {
                 log(`[PD:WorkspaceContext] Normalized workspaceDir: ${workspaceDir} -> ${normalized}`);
                 workspaceDir = normalized;
@@ -154,7 +162,8 @@ export class WorkspaceContext {
             );
         }
 
-        const existing = this.instances.get(workspaceDir);
+        const instanceKey = normalizeWorkspaceKey(workspaceDir);
+        const existing = this.instances.get(instanceKey);
         if (existing) return existing;
 
         // PRI-824: workspaceDir is the sole authority for workspace-bound state.
@@ -173,7 +182,7 @@ export class WorkspaceContext {
         }
 
         const instance = new WorkspaceContext(workspaceDir, stateDir);
-        this.instances.set(workspaceDir, instance);
+        this.instances.set(instanceKey, instance);
 
         log(`[PD:WorkspaceContext] Created new context for workspace: ${workspaceDir} (stateDir: ${stateDir})`);
 
@@ -182,7 +191,7 @@ export class WorkspaceContext {
 
     /**
      * Creates a WorkspaceContext requiring explicit workspaceDir.
-     * For Runtime entrypoints where implicit PathResolver fallback is unacceptable.
+     * For Runtime entrypoints where implicit workspace-resolver fallback is unacceptable.
      * @throws Error if workspaceDir is not provided in the context.
      */
     static fromHookContextExplicit(ctx: { workspaceDir?: string; logger?: { error?: (...args: unknown[]) => void; warn?: (...args: unknown[]) => void; info?: (...args: unknown[]) => void } }): WorkspaceContext {
@@ -198,7 +207,7 @@ export class WorkspaceContext {
             logger?.error?.(`[PD:WorkspaceContext] ${error.message}`);
             throw new Error(`[PD:WorkspaceContext] ${error.reason}: ${error.message}`);
         }
-        const normalized = this.pathResolver.normalizeWorkspacePath(workspaceDir);
+        const normalized = normalizeWorkspacePath(workspaceDir);
         if (normalized !== workspaceDir) {
             logger?.info?.(`[PD:WorkspaceContext] Normalized workspaceDir before validation: ${workspaceDir} -> ${normalized}`);
             workspaceDir = normalized;
@@ -237,13 +246,16 @@ export class WorkspaceContext {
      * Removes a workspace from the cache.
      */
     static dispose(workspaceDir: string): void {
-        const normalized = this.pathResolver.normalizeWorkspacePath(workspaceDir);
-        const instance = this.instances.get(normalized);
+        const normalized = normalizeWorkspacePath(workspaceDir);
+        const instanceKey = normalizeWorkspaceKey(normalized);
+        const instance = this.instances.get(instanceKey);
         if (instance) {
             instance.invalidate();
-            this.instances.delete(normalized);
+            this.instances.delete(instanceKey);
         }
         TrajectoryRegistry.dispose(normalized);
+        disposePrincipleApplicationLedger(normalized);
+        disposePrincipleReceiptMetadata(normalized);
     }
 
     /**
@@ -255,5 +267,7 @@ export class WorkspaceContext {
         }
         this.instances.clear();
         TrajectoryRegistry.clear();
+        clearPrincipleApplicationLedgerCache();
+        clearPrincipleReceiptMetadataCache();
     }
 }

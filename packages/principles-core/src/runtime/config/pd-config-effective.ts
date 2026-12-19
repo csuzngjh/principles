@@ -239,6 +239,7 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
     ...(userConfig.trajectoryRetention ? { trajectoryRetention: userConfig.trajectoryRetention } : {}),
     ...(userConfig.profile ? { profile: userConfig.profile } : {}),
     ...(userConfig.contextInjection ? { contextInjection: userConfig.contextInjection } : {}),
+    ...(userConfig.idleAudit ? { idleAudit: userConfig.idleAudit } : {}),
   };
 
   return {

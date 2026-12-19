@@ -12,7 +12,8 @@
 import { chmodSync, closeSync, existsSync, lstatSync, openSync, realpathSync, renameSync, statSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { homedir } from 'os';
-import { withLock } from '../utils/file-lock.js';
+import { withLock } from '@principles/core/principle-tree-ledger';
+import { isRecord } from '../utils/io.js';
 import { resolveOpenClawConfigPath } from '@principles/install-layout';
 import { readOpenClawEffectiveConfig } from './openclaw-config-loader.js';
 
@@ -130,10 +131,6 @@ function getOpenClawConfigPath(): string | null {
   if (!resolved.ok) return null;
   if (resolvedPathEscapesExperimentRoot(resolved.path)) return null;
   return resolved.path;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function readConfig(configPath: string): Record<string, unknown> | null {

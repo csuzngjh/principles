@@ -32,13 +32,9 @@ vi.mock('@principles/core/runtime', async () => {
   };
 });
 
-vi.mock('../src/core/pd-config-loader.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   loadPdConfigForPlugin: vi.fn().mockReturnValue({ ok: true, effective: {}, source: 'defaults', warnings: [], errors: [] }),
-}));
-
-vi.mock('../src/core/intent-doc-reader-adapter.js', () => ({
-  createIntentDocReader: vi.fn().mockReturnValue({ readIntentDoc: vi.fn().mockReturnValue(null) }),
-  resolveIntentLang: vi.fn().mockReturnValue('en'),
 }));
 
 import { emitPainDetectedEvent } from '../src/hooks/pain.js';

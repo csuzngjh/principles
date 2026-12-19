@@ -8,48 +8,31 @@ import {
   getIntentFilename,
   parseIntentDocSections,
   validateIntentDocSections,
+  type IntentDocReadReason,
+  type IntentDocReadResult,
   type IntentDocReference,
   type IntentDocSections,
   type IntentDocWarning,
   type IntentLang,
 } from '@principles/core/runtime';
-import { createHostIntentDocReader, resetHostIntentDocCacheForTest } from '@principles/host-runtime';
-import { loadPdConfigForPlugin } from './pd-config-loader.js';
+import { createHostIntentDocReader, loadPdConfigForPlugin } from '@principles/host-runtime';
 
-export type SafeReadIntentDocReason =
-  | 'flag_disabled'
-  | 'not_found'
-  | 'oversized'
-  | 'read_error';
+export { resetHostIntentDocCacheForTest as resetIntentDocCacheForTest } from '@principles/host-runtime';
 
-export interface IntentDoc {
-  /** Raw INTENT.md content (unescaped — caller escapes for prompt injection). */
-  raw: string;
+export type SafeReadIntentDocReason = IntentDocReadReason;
+
+export interface IntentDoc extends IntentDocReference {
   /** Parsed sections from the raw content. */
   sections: IntentDocSections;
-  /** SHA-256 content hash for deduplication and audit. */
-  contentHash: string;
-  /** Absolute path to the INTENT.md file. */
-  path: string;
   /** ISO timestamp when the doc was read. */
   readAt: string;
   /** Validation warnings (missing/empty/too_vague sections). */
   warnings: IntentDocWarning[];
 }
 
-export interface SafeReadIntentDocResult {
-  /** True when the doc was successfully read and parsed. */
-  ok: boolean;
-  /** True when the INTENT.md file exists on disk. */
-  found: boolean;
-  /** True when the intent_engineering flag is enabled. */
-  flagEnabled: boolean;
+export interface SafeReadIntentDocResult extends Omit<IntentDocReadResult, 'doc'> {
   /** The parsed IntentDoc, present only when ok=true. */
   doc?: IntentDoc;
-  /** Structured reason for a degraded path (present when ok=false). */
-  reason?: SafeReadIntentDocReason;
-  /** Next action for the operator (present when ok=false). */
-  nextAction?: string;
   /** Validation warnings (always present, empty when no warnings). */
   warnings: IntentDocWarning[];
 }
@@ -57,10 +40,6 @@ export interface SafeReadIntentDocResult {
 // The projection lives only as long as the shared cached reference. Using a
 // WeakMap also keeps the parsed object and its read timestamp stable on hits.
 const parsedDocs = new WeakMap<IntentDocReference, IntentDoc>();
-
-export function resetIntentDocCacheForTest(workspaceDir?: string, lang?: IntentLang): void {
-  resetHostIntentDocCacheForTest(workspaceDir, lang);
-}
 
 export function safeReadIntentDoc(
   workspaceDir: string,

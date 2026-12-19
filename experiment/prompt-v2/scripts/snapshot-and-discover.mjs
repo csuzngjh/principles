@@ -130,8 +130,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
-const { resolveStateDbPath, resolveTrajectoryDbPath } = require('@principles/core/runtime/storage-paths');
-const { resolvePdPath } = require('../../../packages/openclaw-plugin/dist/core/paths.js');
+const { resolvePdPath, resolveStateDbPath, resolveTrajectoryDbPath } = require('@principles/core/runtime/storage-paths');
 
 const USAGE = [
   'usage: node snapshot-and-discover.mjs --source-workspace <dir> --out <dir>',

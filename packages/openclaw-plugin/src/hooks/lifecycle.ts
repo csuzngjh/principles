@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
 import { WorkspaceContext } from '../core/workspace-context.js';
-import { PD_DIRS } from '../core/paths.js';
+import { PD_DIRS } from '@principles/core/runtime/storage-paths';
 import { isConversationCaptureAuthorized } from '../core/conversation-capture-auth.js';
 import type { PluginHookBeforeResetEvent, PluginHookBeforeCompactionEvent, PluginHookAfterCompactionEvent, PluginHookAgentContext } from '../openclaw-sdk.js';
 

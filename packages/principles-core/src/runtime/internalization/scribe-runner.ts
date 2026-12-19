@@ -1,3 +1,4 @@
+import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
 /**
  * ScribeRunner — Third peer runner for the Internalization Engine (PRI-109).
  *
@@ -264,7 +265,7 @@ export const DEFAULT_SCRIBE_RUNNER_OPTIONS: Readonly<Omit<ResolvedScribeRunnerOp
   timeoutMs: 300_000,
   defaultMaxAttempts: 3,
   agentId: 'scribe',
-  coreGrounding: true,
+  coreGrounding: CORE_DISPLAY.late,
 } as const;
 
 export function resolveScribeRunnerOptions(options: ScribeRunnerOptions): ResolvedScribeRunnerOptions {

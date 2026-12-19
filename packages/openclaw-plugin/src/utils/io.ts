@@ -2,6 +2,11 @@ import * as path from 'path';
 // Read-only OpenClaw satellites also use this module; keep the import on the leaf.
 export { atomicWriteFileSync } from '@principles/host-runtime/atomic-write-file';
 
+/** Narrow an unknown value to a non-null, non-array object record. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /**
  * Canonical workspace Map key for in-process singleton registries and caches.
  *
@@ -14,19 +19,18 @@ export function normalizeWorkspaceKey(
   workspaceDir: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const trimmed = workspaceDir.trim();
-  if (trimmed.length === 0) return '';
+  if (workspaceDir.trim().length === 0) return '';
 
-  const isWinPath = platform === 'win32' || /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\');
+  const isWinPath = platform === 'win32' || /^[A-Za-z]:[\\/]/.test(workspaceDir) || workspaceDir.startsWith('\\\\');
   const resolved = isWinPath
-    ? (platform === 'win32' ? path.win32.resolve(trimmed) : path.win32.normalize(trimmed))
-    : path.resolve(trimmed);
+    ? (platform === 'win32' ? path.win32.resolve(workspaceDir) : path.win32.normalize(workspaceDir))
+    : path.resolve(workspaceDir);
 
   const minLen = isWinPath
     ? (/^[A-Za-z]:[\\/]/.test(resolved) ? 3 : 1)
     : 1;
   let end = resolved.length;
-  while (end > minLen && (resolved[end - 1] === '/' || resolved[end - 1] === '\\')) {
+  while (end > minLen && (resolved[end - 1] === '/' || (isWinPath && resolved[end - 1] === '\\'))) {
     end -= 1;
   }
   const canonical = end === resolved.length ? resolved : resolved.slice(0, end);

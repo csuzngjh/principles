@@ -4,12 +4,11 @@ import {
   initialRuleCodeSafetyCircuitState,
 } from '@principles/core/runtime';
 import type { RuleCodeSafetyCircuitState } from '@principles/core/runtime';
+import { isRecord } from '../utils/io.js';
 
 const states = new Map<string, RuleCodeSafetyCircuitState>();
 const approvedTools = new Map<string, Set<string> | null>();
 const PROTECTED_COMMAND = /\bpd\s+(?:status|activation\s+deactivate|activation\s+emergency-pause|review)\b/i;
-
-function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 
 export function observeRuleCodeSafety(input: { workspaceDir: string; activationId?: string; toolName: string; params: Record<string, unknown>; decision: string; matched: boolean; healthFailure?: 'load' | 'compatibility' | 'context' | 'invalid_result' | 'timeout' | 'exception'; logger?: { warn?: (message: string) => void } }): boolean {
   if (!input.activationId) return false;

@@ -25,7 +25,7 @@ import {
   assembleHistoryFromRows,
   buildProductionRuleContext,
 } from '../../src/core/rule-context-assembler.js';
-import type { RuleHostContextRow } from '../../src/core/trajectory-types.js';
+import type { RuleHostContextRow } from '@principles/core/trajectory-types';
 import { TrajectoryDatabase } from '../../src/core/trajectory.js';
 
 // ── helpers ────────────────────────────────────────────────────────────────

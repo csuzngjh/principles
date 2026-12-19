@@ -71,18 +71,18 @@ vi.mock('../../src/core/session-tracker.js', () => ({
   getGfiDecayElapsed: vi.fn().mockReturnValue(0),
 }));
 
-vi.mock('../../src/core/path-resolver.js', () => ({
-  PathResolver: { getExtensionRoot: vi.fn().mockReturnValue('/fake/extension') },
-}));
-
-vi.mock('../../src/core/correction-cue-learner.js', () => ({
-  CorrectionCueLearner: {
-    get: vi.fn().mockReturnValue({
-      recordTruePositive: vi.fn(),
-      flush: vi.fn(),
-    }),
-  },
-}));
+vi.mock('@principles/host-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@principles/host-runtime')>();
+  return {
+    ...actual,
+    CorrectionCueLearner: {
+      get: vi.fn().mockReturnValue({
+        recordTruePositive: vi.fn(),
+        flush: vi.fn(),
+      }),
+    },
+  };
+});
 
 
 vi.mock('../../src/hooks/pain.js', () => ({
@@ -92,12 +92,6 @@ vi.mock('../../src/hooks/pain.js', () => ({
 vi.mock('../../src/hooks/trigger-cooldown-tracker.js', () => ({
   isSharedCooldownActive: vi.fn().mockReturnValue(false),
   markSharedEpisodeAsDiagnosed: vi.fn(),
-}));
-
-vi.mock('../../src/hooks/raw-observation-adapter.js', () => ({
-  // Pain Phase 0: buildEmpathyObservation mock key removed with the retired
-  // builder (zero production callers).
-  resolveSourceKind: vi.fn().mockReturnValue('unknown'),
 }));
 
 vi.mock('../../src/hooks/triage-adapter.js', () => ({

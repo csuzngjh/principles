@@ -50,12 +50,6 @@ vi.mock('../../src/core/session-tracker.js', () => ({
   getGfiDecayElapsed: vi.fn().mockReturnValue(0),
 }));
 
-vi.mock('../../src/core/path-resolver.js', () => {
-  const MockPathResolver = vi.fn().mockImplementation(() => ({}));
-  MockPathResolver.getExtensionRoot = vi.fn().mockReturnValue('/fake/extension');
-  return { PathResolver: MockPathResolver, __esModule: true };
-});
-
 vi.mock('../../src/core/workspace-context.js', () => {
   const mockWctx = {
     workspaceDir: '/fake/workspace',
@@ -77,7 +71,8 @@ vi.mock('../../src/core/workspace-context.js', () => {
   };
 });
 
-vi.mock('../../src/core/correction-cue-learner.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   CorrectionCueLearner: {
     get: vi.fn().mockReturnValue({ recordTruePositive: vi.fn(), flush: vi.fn() }),
   },
@@ -176,10 +171,11 @@ describe('PR 2A retired static prompt injection anti-regression', () => {
     const workspaceDir = makeLegacyWorkspace();
     try {
       await installWorkspaceContextMock(workspaceDir);
-      const { handleBeforePromptBuild, resetPromptStateForTest, loadContextInjectionConfig } = await import('../../src/hooks/prompt.js');
+      const { handleBeforePromptBuild, resetPromptStateForTest } = await import('../../src/hooks/prompt.js');
+      const { loadPdConfigForPlugin } = await import('@principles/host-runtime');
       resetPromptStateForTest(workspaceDir);
 
-      expect(loadContextInjectionConfig(workspaceDir).thinkingOs).toBe(true);
+      expect(loadPdConfigForPlugin(workspaceDir).effective.resolvedContextInjection.thinkingOs).toBe(true);
       const { ctx, logger } = makeCtx(workspaceDir, trigger);
       const result = await handleBeforePromptBuild(makeEvent(trigger), ctx);
 

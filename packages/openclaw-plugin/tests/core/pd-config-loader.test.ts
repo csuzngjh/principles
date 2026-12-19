@@ -22,7 +22,7 @@ import {
   resolveObserverConfig,
   getPdConfigPath,
   type ObserverConfigResult,
-} from '../../src/core/pd-config-loader.js';
+} from '@principles/host-runtime';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 

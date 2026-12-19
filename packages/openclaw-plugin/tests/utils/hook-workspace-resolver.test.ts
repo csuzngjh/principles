@@ -4,14 +4,16 @@ import * as path from 'path';
 import * as fs from 'fs';
 
 import {
+  getExtensionRoot,
+  normalizeWorkspacePath,
   resolveCanonicalWorkspaceDir,
   resolveHookWorkspaceDir,
-  resolveToolHookWorkspaceDirSafe,
-  resolveCommandWorkspaceDir,
-  resolvePluginCommandWorkspaceDir,
   resolveWorkspaceDirForRuntime,
+  resolveWorkspaceDirFromApi,
+  setExtensionRoot,
   WorkspaceResolutionError,
 } from '../../src/utils/workspace-resolver.js';
+import type { OpenClawPluginApi } from '../../src/openclaw-sdk.js';
 import type { CanonicalWorkspaceResult, HookWorkspaceResolutionResult } from '../../src/utils/workspace-resolver.js';
 
 const homeDir = os.homedir();
@@ -264,268 +266,6 @@ describe('resolveHookWorkspaceDir — PD canonical primary', () => {
   });
 });
 
-describe('resolveToolHookWorkspaceDirSafe (backward compat)', () => {
-  const originalEnv = { ...process.env };
-  const logger = {
-    error: vi.fn(),
-    warn: vi.fn(),
-    info: vi.fn(),
-    debug: vi.fn(),
-  };
-
-  const api = {
-    runtime: {
-      agent: {
-        resolveAgentWorkspaceDir: vi.fn(),
-      },
-    },
-    config: {},
-    logger,
-  };
-
-  beforeEach(() => {
-    process.env = { ...originalEnv };
-    delete process.env.PD_WORKSPACE_DIR;
-    delete process.env.OPENCLAW_WORKSPACE;
-    vi.clearAllMocks();
-    ensureDir(validWorkspace);
-  });
-
-  afterEach(() => {
-    process.env = { ...originalEnv };
-  });
-
-  it('returns string when PD_WORKSPACE_DIR resolves', () => {
-    process.env.PD_WORKSPACE_DIR = validWorkspace;
-    const result = resolveToolHookWorkspaceDirSafe({}, api as any, 'test');
-    expect(result).toBe(path.resolve(validWorkspace));
-  });
-
-  it('logs consistency warning when PD canonical differs from context', () => {
-    const altWorkspace = path.join(os.tmpdir(), 'pd-test-workspace-alt-3');
-    ensureDir(altWorkspace);
-    process.env.PD_WORKSPACE_DIR = validWorkspace;
-    const result = resolveToolHookWorkspaceDirSafe(
-      { workspaceDir: altWorkspace },
-      api as any,
-      'test',
-    );
-    expect(result).toBe(path.resolve(validWorkspace));
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('differs from OpenClaw context'),
-    );
-  });
-
-  it('returns pd_default when only default fallback is available', () => {
-    // When no explicit PD source, no ctx.workspaceDir, and no API resolution,
-    // resolveToolHookWorkspaceDirSafe falls back to pd_default
-    api.runtime.agent.resolveAgentWorkspaceDir.mockReturnValue(homeDir);
-    const result = resolveToolHookWorkspaceDirSafe(
-      {},
-      api as any,
-      'test',
-    );
-    // pd_default (~/.openclaw/workspace) is used as last resort
-    expect(result).toBeDefined();
-    expect(result).toContain('.openclaw');
-  });
-
-  it('returns undefined and logs when all sources including pd_default fail', () => {
-    api.runtime.agent.resolveAgentWorkspaceDir.mockImplementation(() => {
-      throw new Error('no workspace');
-    });
-    const result = resolveToolHookWorkspaceDirSafe(
-      {},
-      api as any,
-      'test_hook',
-      { canonicalResolver: noCanonical, explicitPdResolver: noCanonical },
-    );
-    expect(result).toBeUndefined();
-    expect(logger.warn).toHaveBeenCalled();
-    const warnCalls = logger.warn.mock.calls.map((c: unknown[]) => String(c[0]));
-    const fullWarn = warnCalls.join('\n');
-    expect(fullWarn).toContain('Cannot resolve workspace directory');
-    expect(fullWarn).toContain('PD_WORKSPACE_DIR');
-    expect(fullWarn).toContain('principles-disciple.json');
-  });
-});
-
-describe('resolveCommandWorkspaceDir — Command Resolution', () => {
-  const originalEnv = { ...process.env };
-  const logger = {
-    error: vi.fn(),
-    warn: vi.fn(),
-    info: vi.fn(),
-    debug: vi.fn(),
-  };
-
-  const api = {
-    runtime: {
-      agent: {
-        resolveAgentWorkspaceDir: vi.fn(),
-      },
-    },
-    config: {},
-    logger,
-  };
-
-  // PRI-686: isolate from the host machine's real ~/.openclaw/principles-disciple.json
-  // (present on dev machines with a live PD install) so "no explicit sources"
-  // scenarios actually exercise the ctx/fallback chain.
-  const noExplicit = () => ({ explicitPdResolver: () => null });
-
-  beforeEach(() => {
-    process.env = { ...originalEnv };
-    delete process.env.PD_WORKSPACE_DIR;
-    delete process.env.OPENCLAW_WORKSPACE;
-    vi.clearAllMocks();
-    ensureDir(validWorkspace);
-  });
-
-  afterEach(() => {
-    process.env = { ...originalEnv };
-  });
-
-  it('returns ctx.workspaceDir when valid and no PD explicit source', () => {
-    const result = resolveCommandWorkspaceDir(api as any, { workspaceDir: validWorkspace }, noExplicit());
-    expect(result).toBe(validWorkspace);
-  });
-
-  it('throws when ctx.workspaceDir is home directory', () => {
-    expect(() => resolveCommandWorkspaceDir(api as any, { workspaceDir: homeDir }, noExplicit()))
-      .toThrow(/is invalid/);
-    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('is invalid'));
-  });
-
-  it('throws when ctx.workspaceDir is empty string', () => {
-    expect(() => resolveCommandWorkspaceDir(api as any, { workspaceDir: '' }, noExplicit()))
-      .toThrow(/Cannot resolve workspace directory/);
-  });
-
-  it('falls back to API resolution when ctx.workspaceDir is undefined', () => {
-    api.runtime.agent.resolveAgentWorkspaceDir.mockReturnValue(validWorkspace);
-    process.env.OPENCLAW_WORKSPACE = validWorkspace;
-    const result = resolveCommandWorkspaceDir(api as any, {}, noExplicit());
-    expect(result).toBe(path.resolve(validWorkspace));
-  });
-
-  it('falls back to PathResolver default when API throws', () => {
-    api.runtime.agent.resolveAgentWorkspaceDir.mockImplementation(() => {
-      throw new Error('API unavailable');
-    });
-    // PathResolver provides default ~/.openclaw/workspace fallback
-    const result = resolveCommandWorkspaceDir(api as any, {}, noExplicit());
-    expect(result).toBeDefined();
-    expect(result).toContain('.openclaw');
-  });
-
-  // ── PRI-686: PD explicit sources take priority over session context ──
-
-  it('returns PD explicit workspace over diverging ctx.workspaceDir and warns (env source)', () => {
-    process.env.PD_WORKSPACE_DIR = validWorkspace;
-    const agentSub = path.join(os.tmpdir(), 'pd-test-workspace-agent-sub');
-    ensureDir(agentSub);
-    const result = resolveCommandWorkspaceDir(api as any, { workspaceDir: agentSub });
-    expect(result).toBe(path.resolve(validWorkspace));
-    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('differs from OpenClaw context'));
-  });
-
-  it('does not warn when PD explicit workspace matches ctx.workspaceDir', () => {
-    process.env.PD_WORKSPACE_DIR = validWorkspace;
-    const result = resolveCommandWorkspaceDir(api as any, { workspaceDir: validWorkspace });
-    expect(result).toBe(path.resolve(validWorkspace));
-    expect(logger.warn).not.toHaveBeenCalled();
-  });
-
-  it('hooks and commands converge on the same PD canonical workspace (split regression)', () => {
-    // The live 2026-09-05 incident: hook side wrote root (PD canonical from
-    // principles-disciple.json), command side read <root>/main (ctx.workspaceDir).
-    // After PRI-686 both must resolve identically.
-    process.env.PD_WORKSPACE_DIR = validWorkspace;
-    const agentSub = path.join(validWorkspace, 'main');
-    ensureDir(agentSub);
-
-    const hookResult = resolveHookWorkspaceDir({ workspaceDir: agentSub }, api as any, 'test');
-    const cmdResult = resolveCommandWorkspaceDir(api as any, { workspaceDir: agentSub });
-
-    expect(hookResult.ok).toBe(true);
-    if (hookResult.ok) {
-      expect(path.resolve(hookResult.workspaceDir)).toBe(path.resolve(cmdResult));
-    }
-  });
-});
-
-describe('resolvePluginCommandWorkspaceDir — Plugin Command Resolution', () => {
-  // PRI-686: isolate from host machine's real PD canonical config (see above).
-  const noExplicit = () => ({ explicitPdResolver: () => null });
-  const warnLogger = { warn: vi.fn() };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    ensureDir(validWorkspace);
-  });
-
-  it('returns ctx.workspaceDir when valid and no PD explicit source', () => {
-    const ctx = { workspaceDir: validWorkspace, config: {} };
-    const result = resolvePluginCommandWorkspaceDir(ctx as any, 'test-source', undefined, noExplicit());
-    expect(result).toBe(validWorkspace);
-  });
-
-  it('throws when ctx.workspaceDir is home directory', () => {
-    const ctx = { workspaceDir: homeDir, config: {} };
-    expect(() => resolvePluginCommandWorkspaceDir(ctx as any, 'test-source', undefined, noExplicit()))
-      .toThrow(/is invalid/);
-  });
-
-  it('falls back to ctx.config.workspaceDir when ctx.workspaceDir is undefined', () => {
-    const ctx = { workspaceDir: undefined, config: { workspaceDir: validWorkspace } };
-    const result = resolvePluginCommandWorkspaceDir(ctx as any, 'test-source', undefined, noExplicit());
-    expect(result).toBe(validWorkspace);
-  });
-
-  it('throws when both ctx.workspaceDir and ctx.config.workspaceDir are invalid', () => {
-    const ctx = { workspaceDir: homeDir, config: { workspaceDir: homeDir } };
-    expect(() => resolvePluginCommandWorkspaceDir(ctx as any, 'test-source', undefined, noExplicit()))
-      .toThrow(/is invalid/);
-  });
-
-  it('throws critical error when no workspaceDir available', () => {
-    const ctx = { workspaceDir: undefined, config: {} };
-    expect(() => resolvePluginCommandWorkspaceDir(ctx as any, 'test-source', undefined, noExplicit()))
-      .toThrow(/CRITICAL: workspaceDir is not set/);
-  });
-
-  // ── PRI-686: PD explicit sources take priority over session context ──
-
-  it('returns PD explicit workspace over diverging ctx.workspaceDir and warns via logger', () => {
-    process.env.PD_WORKSPACE_DIR = validWorkspace;
-    const agentSub = path.join(os.tmpdir(), 'pd-test-workspace-agent-sub-2');
-    ensureDir(agentSub);
-    const ctx = { workspaceDir: agentSub, config: {} };
-    const result = resolvePluginCommandWorkspaceDir(ctx as any, 'pain', warnLogger);
-    expect(result).toBe(path.resolve(validWorkspace));
-    expect(warnLogger.warn).toHaveBeenCalledWith(expect.stringContaining('differs from OpenClaw context'));
-    delete process.env.PD_WORKSPACE_DIR;
-  });
-
-  // ── PRI-686 review R1: non-string config.workspaceDir must not crash the
-  // divergence comparison (rc-2 — untrusted dispatcher data treated as unknown)
-
-  it('ignores non-string config.workspaceDir during divergence comparison instead of throwing', () => {
-    process.env.PD_WORKSPACE_DIR = validWorkspace;
-    const agentSub = path.join(os.tmpdir(), 'pd-test-workspace-agent-sub-3');
-    ensureDir(agentSub);
-    // config.workspaceDir is truthy but not a string (e.g. dispatcher bug)
-    const ctx = { workspaceDir: agentSub, config: { workspaceDir: { nested: 'object' } } };
-    expect(() => resolvePluginCommandWorkspaceDir(ctx as any, 'pain', warnLogger)).not.toThrow();
-    const result = resolvePluginCommandWorkspaceDir(ctx as any, 'pain', warnLogger);
-    expect(result).toBe(path.resolve(validWorkspace));
-    // Divergence still detected via ctx.workspaceDir and warned
-    expect(warnLogger.warn).toHaveBeenCalledWith(expect.stringContaining('differs from OpenClaw context'));
-    delete process.env.PD_WORKSPACE_DIR;
-  });
-});
-
 describe('resolveWorkspaceDirForRuntime — Runtime V2 Resolution', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -594,5 +334,47 @@ describe('WorkspaceResolutionError — Error Structure', () => {
     expect(json.reason).toBe('test_reason');
     expect(json.message).toBe('Test message');
     expect(json.nextAction).toBe('Test next action');
+  });
+});
+
+describe('Consolidated workspace-resolver helpers (Batch 3 B2)', () => {
+  it('normalizeWorkspacePath normalizes POSIX/Windows paths and strips /memory and /docs suffixes', () => {
+    expect(normalizeWorkspacePath('/tmp/../tmp/workspace')).toBe('/tmp/workspace');
+    expect(normalizeWorkspacePath('/tmp/workspace/memory')).toBe('/tmp/workspace');
+    expect(normalizeWorkspacePath('/tmp/workspace/docs')).toBe('/tmp/workspace');
+    expect(normalizeWorkspacePath('C:\\Users\\demo\\workspace\\memory')).toBe('C:\\Users\\demo\\workspace');
+    expect(normalizeWorkspacePath('C:\\Users\\demo\\workspace\\docs')).toBe('C:\\Users\\demo\\workspace');
+  });
+
+  it('setExtensionRoot / getExtensionRoot normalizes valid paths and ignores empty/whitespace', () => {
+    setExtensionRoot('/tmp/ext/../ext-root');
+    expect(getExtensionRoot()).toBe('/tmp/ext-root');
+    setExtensionRoot('   ');
+    expect(getExtensionRoot()).toBe('/tmp/ext-root');
+    setExtensionRoot('');
+    expect(getExtensionRoot()).toBe('/tmp/ext-root');
+  });
+
+  it('resolveWorkspaceDirFromApi returns undefined when api is undefined', () => {
+    expect(resolveWorkspaceDirFromApi(undefined)).toBeUndefined();
+  });
+
+  it('resolveWorkspaceDirFromApi prioritizes official agent API, then config.workspaceDir, and handles missing api.runtime', () => {
+    const apiWithAgent = {
+      runtime: { agent: { resolveAgentWorkspaceDir: () => '/api/agent/ws' } },
+      config: { workspaceDir: '/api/cfg/ws' },
+    } as unknown as OpenClawPluginApi;
+    expect(resolveWorkspaceDirFromApi(apiWithAgent, 'main')).toBe('/api/agent/ws');
+
+    const apiWithConfigOnly = {
+      runtime: {},
+      config: { workspaceDir: '  /api/cfg/ws  ' },
+    } as unknown as OpenClawPluginApi;
+    expect(resolveWorkspaceDirFromApi(apiWithConfigOnly)).toBe('/api/cfg/ws');
+
+    const apiWithoutRuntime = {
+      config: { workspaceDir: '/api/cfg/no-runtime-ws' },
+    } as unknown as OpenClawPluginApi;
+    expect(resolveWorkspaceDirFromApi(apiWithoutRuntime)).toBe('/api/cfg/no-runtime-ws');
   });
 });

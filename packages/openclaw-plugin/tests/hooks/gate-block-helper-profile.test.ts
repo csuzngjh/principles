@@ -15,7 +15,8 @@ import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { EventLogService } from '../../src/core/event-log.js';
 import { clearSession } from '../../src/core/session-tracker.js';
 
-vi.mock('../../src/core/pd-config-loader.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   loadPdConfigForPlugin: vi.fn(() => ({ ok: true, source: 'mock', effective: {}, errors: [] })),
   loadFeatureFlagFromConfig: vi.fn(() => ({ enabled: false, source: 'test' })),
 }));

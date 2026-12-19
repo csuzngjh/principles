@@ -476,6 +476,20 @@ export interface AdaptiveActivationConfig {
   sendPrincipleContext?: boolean;
 }
 
+/**
+ * R5 Idle Turn Audit tuning (optional, host-runtime owned). All fields are
+ * optional; absent fields use host-runtime defaults. Range clamping lives in
+ * the host-runtime consumer so an out-of-range number degrades to the safe
+ * bounded value instead of invalidating the whole config file.
+ */
+export interface IdleAuditConfig {
+  dailyLimit?: number;
+  minTurns?: number;
+  idleThresholdMs?: number;
+  auditTimeoutMs?: number;
+  maxSessionsPerCycle?: number;
+}
+
 export interface PdConfig {
   version: PdConfigVersion;
   /** Workspace path configuration (optional). */
@@ -512,6 +526,8 @@ export interface PdConfig {
   profile?: Partial<ProfileConfig>;
   /** Context injection configuration — partial user input; defaults resolved in effective config. */
   contextInjection?: PartialContextInjectionConfig;
+  /** R5 Idle Turn Audit tuning — optional; absent fields use host-runtime defaults. */
+  idleAudit?: IdleAuditConfig;
 }
 
 // ── Validation Result ───────────────────────────────────────────────────────

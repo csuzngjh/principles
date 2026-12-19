@@ -45,7 +45,6 @@ import {
   _resetSignalClassifierWarnState,
 } from '../../src/core/signal-collector-host.js';
 import { handleSharedRuleHostResult } from '../../src/hooks/gate.js';
-import { PathResolutionError } from '../../src/core/path-resolver.js';
 import plugin from '../../src/index.js';
 import { normalizeWorkspaceKey } from '../../src/utils/io.js';
 
@@ -348,19 +347,6 @@ describe('W2-3 Property Tests — Windows Canonical Workspace Keys & Path Varian
         ),
         { numRuns: 20 },
       );
-    });
-  });
-
-  describe('Part A: inlined PathResolutionError contract', () => {
-    it('preserves name, message, code, category, and cause after removing src/config/errors.ts', () => {
-      const cause = new Error('root cause');
-      const err = new PathResolutionError('UNKNOWN_KEY', { cause });
-      expect(err).toBeInstanceOf(Error);
-      expect(err.name).toBe('PathResolutionError');
-      expect(err.message).toBe('[PD:Path] Unknown path key: UNKNOWN_KEY');
-      expect(err.code).toBe('PATH_RESOLUTION_ERROR');
-      expect(err.category).toBe('workspace_invalid');
-      expect(err.cause).toBe(cause);
     });
   });
 

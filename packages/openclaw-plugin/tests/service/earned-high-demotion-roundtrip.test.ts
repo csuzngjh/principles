@@ -34,7 +34,7 @@ import {
   CorrectionCueLearner,
   _resetCorrectionCueCache,
   _resetCorrectionCueLearnerInstance,
-} from '../../src/core/correction-cue-learner.js';
+} from '@principles/host-runtime';
 import { KeywordOptimizationService } from '@principles/host-runtime';
 import { openClawKeywordOptimizationPorts } from '../../src/service/keyword-optimization-service.js';
 import { createLiveSignalKeywordStore } from '../../src/core/signal-keyword-store.js';

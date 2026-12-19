@@ -4,9 +4,10 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { withLock } from '../utils/file-lock.js';
-import { atomicWriteFileSync } from '../utils/io.js';
-import { resolvePdPath } from './paths.js';
+import { withLock } from '@principles/core/principle-tree-ledger';
+import { atomicWriteFileSync, isRecord, normalizeWorkspaceKey } from '../utils/io.js';
+import { resolvePdPath } from '@principles/core/runtime/storage-paths';
+import { CORRECTION_WRITE_TOOL_NAMES, isCorrectionWriteTool } from './correction-anchor.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
@@ -27,7 +28,7 @@ import type {
   RuleHostContextRow,
   RuleHostContextResult,
   RuleHostEvidenceRow,
-} from './trajectory-types.js';
+} from '@principles/core/trajectory-types';
 
 export type {
   TrajectoryAssistantTurnInput,
@@ -46,7 +47,7 @@ export type {
   RuleHostContextRow,
   RuleHostContextResult,
   RuleHostEvidenceRow,
-} from './trajectory-types.js';
+} from '@principles/core/trajectory-types';
 
 /**
  * Trajectory database stores HISTORICAL and ANALYTICS data.
@@ -65,6 +66,15 @@ const DEFAULT_ORPHAN_BLOB_GRACE_DAYS = 7;
 /** SPEC-PD-TR-001 §5.1(b): orphan-blob pruning is throttled to once per 24 h. */
 const ORPHAN_BLOB_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const ORPHAN_BLOB_PRUNE_MARKER = 'trajectory-blob-prune.json';
+
+/**
+ * Shared eligibility predicate for Stage-2 observer/host reads & mutations on
+ * `signal_confirmations`. Rows routed to Pain Inbox (`inbox_*`) or already
+ * marked terminal (`source_revoked`, `acknowledged_observation`) must never be
+ * listed, counted, attempt-bumped, or overwritten by batch confirmation.
+ */
+const PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL =
+  "status = 'pending' AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))";
 
 /**
  * Process-wide: did THIS process ever externalize a turn body into a blob?
@@ -98,17 +108,8 @@ interface PainEventRow {
   created_at: unknown;
 }
 
-/**
- * Pure structural narrowing from `unknown` to `Record<string, unknown>` with
- * no `as` cast (ERR-001 / rc-2). The returned type allows indexed access in
- * subsequent code without further casts.
- */
-function isStringRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isPainEventRow(value: unknown): value is PainEventRow {
-  if (!isStringRecord(value)) return false;
+  if (!isRecord(value)) return false;
   if (typeof value.id !== 'number') return false;
   if (typeof value.session_id !== 'string') return false;
   // The remaining fields are accessed via String()/Number() which tolerate any
@@ -241,8 +242,34 @@ function parseRecentAssistantTurns(raw: unknown): readonly Stage2AssistantTurnSu
   }
 }
 
-/** signal_confirmations 行 → camelCase 投影（terms_json 校验为 unknown，rc-1/2）。 */
+const VALID_SIGNAL_CONFIRMATION_STATUSES = new Set<string>([
+  'pending',
+  'confirmed',
+  'rejected',
+  'abandoned',
+]);
+
+function isSignalConfirmationStatus(value: unknown): value is SignalConfirmationStatus {
+  return typeof value === 'string' && VALID_SIGNAL_CONFIRMATION_STATUSES.has(value);
+}
+
+/** signal_confirmations 行 → camelCase 投影（校验必填列与 terms_json 为 unknown，rc-1/2/3）。 */
 function rowToSignalConfirmation(row: Record<string, unknown>): SignalConfirmationRow {
+  if (
+    typeof row.id !== 'string'
+    || typeof row.session_id !== 'string'
+    || typeof row.user_turn_rowid !== 'number'
+    || !Number.isFinite(row.user_turn_rowid)
+    || typeof row.occurrence_id !== 'string'
+    || typeof row.excerpt !== 'string'
+    || typeof row.suggested_type !== 'string'
+    || !isSignalConfirmationStatus(row.status)
+    || typeof row.created_at !== 'string'
+    || (row.attempts !== null && row.attempts !== undefined && (typeof row.attempts !== 'number' || !Number.isFinite(row.attempts)))
+  ) {
+    throw new Error('Invalid signal_confirmations row shape: missing or malformed required column');
+  }
+  const status = row.status;
   let terms: string[] = [];
   let termsVerified = false;
   try {
@@ -270,17 +297,17 @@ function rowToSignalConfirmation(row: Record<string, unknown>): SignalConfirmati
     termsVerified = false;
   }
   return {
-    id: String(row.id),
-    sessionId: String(row.session_id),
-    userTurnRowid: Number(row.user_turn_rowid),
-    occurrenceId: String(row.occurrence_id),
-    excerpt: String(row.excerpt),
+    id: row.id,
+    sessionId: row.session_id,
+    userTurnRowid: row.user_turn_rowid,
+    occurrenceId: row.occurrence_id,
+    excerpt: row.excerpt,
     terms,
     termsVerified,
-    suggestedType: String(row.suggested_type),
-    status: String(row.status) as SignalConfirmationStatus,
-    attempts: Number(row.attempts ?? 0),
-    createdAt: String(row.created_at),
+    suggestedType: row.suggested_type,
+    status,
+    attempts: row.attempts === null || row.attempts === undefined ? 0 : Number(row.attempts),
+    createdAt: row.created_at,
     resolvedAt: row.resolved_at === null || row.resolved_at === undefined ? null : String(row.resolved_at),
     resolution: row.resolution === null || row.resolution === undefined ? null : String(row.resolution),
     // §6.3: legacy rows have NULL here. UNKNOWN stays null — coercing it to 0
@@ -379,10 +406,12 @@ export class TrajectoryDatabase {
   }
 
   recordAssistantTurn(input: TrajectoryAssistantTurnInput): number {
-    const rawStorage = this.storeRawText('assistant', input.rawText);
     const createdAt = input.createdAt ?? nowIso();
 
     return this.withWrite(() => {
+      // Publish blob and commit row under the same lock as pruneUnreferencedBlobs
+      // so a concurrent scan can never see a newly written blob as unreferenced.
+      const rawStorage = this.storeRawText('assistant', input.rawText);
       this.upsertSessionUnlocked(input.sessionId, input.createdAt ?? createdAt);
       return this.db.transaction(() => {
         const result = this.db.prepare(`
@@ -425,9 +454,11 @@ export class TrajectoryDatabase {
   }
 
   recordUserTurn(input: TrajectoryUserTurnInput): number {
-    const rawStorage = this.storeRawText('user', input.rawText);
     const createdAt = input.createdAt ?? nowIso();
     return this.withWrite(() => {
+      // Publish blob and commit row under the same lock as pruneUnreferencedBlobs
+      // so a concurrent scan can never see a newly written blob as unreferenced.
+      const rawStorage = this.storeRawText('user', input.rawText);
       this.upsertSessionUnlocked(input.sessionId, input.createdAt ?? createdAt);
       return this.db.transaction(() => {
         const result = this.db.prepare(`
@@ -480,45 +511,53 @@ export class TrajectoryDatabase {
   }
 
   recordToolCall(input: TrajectoryToolCallInput): number {
-    this.recordSession({ sessionId: input.sessionId, startedAt: input.createdAt });
     const createdAt = input.createdAt ?? nowIso();
-    // PD Phase 1.5: additive turn_id ensure — the plugin's own schema path
-    // (applyTrajectorySchema → applyTrajectorySchemaBase) adds the column,
-    // but a workspace opened by an older plugin build then written by this
-    // one must not fail on the new INSERT. Same guard the raw host-runtime
-    // open paths use.
-    this.ensureTurnIdColumn();
-    const rowId = this.withWrite(() => this.db.transaction(() => {
-      const result = this.db.prepare(`
-        INSERT INTO tool_calls (
-          session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message,
-          params_json, result_preview, created_at, turn_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        input.sessionId,
-        input.toolName,
-        input.outcome,
-        input.durationMs ?? null,
-        input.exitCode ?? null,
-        input.errorType ?? null,
-        input.errorMessage ?? null,
-        safeJson(input.paramsJson),
-        input.resultPreview ?? null,
-        createdAt,
-        input.turnId ?? null,
-      );
-      const insertedRowId = Number(result.lastInsertRowid);
-      if (this.forwardEvidenceAuthorized()) claimFirstWriterProvenance(this.db, {
-        hostKind: 'openclaw',
-        sessionId: input.sessionId,
-        writerKind: 'legacy_plugin_tool_call_writer',
-        evidenceTable: 'tool_calls',
-        evidenceRowid: insertedRowId,
-        sourceEventIdentity: { sessionId: input.sessionId, turnId: input.turnId ?? null, toolName: input.toolName },
-        writeTime: createdAt,
-      });
-      return insertedRowId;
-    })());
+    const rowId = this.withWrite(() => {
+      this.upsertSessionUnlocked(input.sessionId, createdAt);
+      const insertToolCall = () => this.db.transaction(() => {
+        const result = this.db.prepare(`
+          INSERT INTO tool_calls (
+            session_id, tool_name, outcome, duration_ms, exit_code, error_type, error_message,
+            params_json, result_preview, created_at, turn_id
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          input.sessionId,
+          input.toolName,
+          input.outcome,
+          input.durationMs ?? null,
+          input.exitCode ?? null,
+          input.errorType ?? null,
+          input.errorMessage ?? null,
+          safeJson(input.paramsJson),
+          input.resultPreview ?? null,
+          createdAt,
+          input.turnId ?? null,
+        );
+        const insertedRowId = Number(result.lastInsertRowid);
+        if (this.forwardEvidenceAuthorized()) claimFirstWriterProvenance(this.db, {
+          hostKind: 'openclaw',
+          sessionId: input.sessionId,
+          writerKind: 'legacy_plugin_tool_call_writer',
+          evidenceTable: 'tool_calls',
+          evidenceRowid: insertedRowId,
+          sourceEventIdentity: { sessionId: input.sessionId, turnId: input.turnId ?? null, toolName: input.toolName },
+          writeTime: createdAt,
+        });
+        return insertedRowId;
+      })();
+      try {
+        return insertToolCall();
+      } catch (err: unknown) {
+        if (err instanceof Error && /no column named|no such column/i.test(err.message)) {
+          // Schema convergence already ran on DB open; only re-run the
+          // authoritative fail-closed check inside the write lock when a
+          // missing-column error indicates post-open drift, then retry once.
+          convergeTrajectorySchemaVersion(this.db);
+          return insertToolCall();
+        }
+        throw err;
+      }
+    });
 
     if (input.outcome === 'success') {
       this.maybeCreateCorrectionSample(input.sessionId);
@@ -526,22 +565,11 @@ export class TrajectoryDatabase {
     return rowId;
   }
 
-  /**
-   * PD Phase 1.5: additive turn_id column guard for the plugin write path
-   * (legacy rows stay NULL; never backfilled).
-   */
-  private ensureTurnIdColumn(): void {
-    // PD Phase 1.5 (review round 2 — single migration authority): the local
-    // PRAGMA/ALTER copy was removed — the ensure lives with the DDL owner
-    // (@principles/core/runtime/trajectory-schema) and covers the turn_id
-    // column, its index, and the environment_snapshots table.
-    convergeTrajectorySchemaVersion(this.db);
-  }
-
   recordPainEvent(input: TrajectoryPainEventInput): number {
-    this.recordSession({ sessionId: input.sessionId, startedAt: input.createdAt });
+    const createdAt = input.createdAt ?? nowIso();
     let insertedId = -1;
     this.withWrite(() => {
+    this.upsertSessionUnlocked(input.sessionId, createdAt);
     this.db.transaction(() => {
     // Try INSERT; on UNIQUE constraint violation for canonical_pain_id, do UPDATE instead.
     // SQLite UPSERT (ON CONFLICT) does not support partial unique indexes, so we
@@ -561,7 +589,7 @@ export class TrajectoryDatabase {
         input.origin ?? null,
         input.confidence ?? null,
         input.text ?? null,
-        input.createdAt ?? nowIso(),
+        createdAt,
         input.canonicalPainId ?? null,
         input.runtimeTaskId ?? null,
         input.hostKind ?? null,
@@ -762,7 +790,7 @@ export class TrajectoryDatabase {
     const countRow: unknown = this.db.prepare(
       'SELECT COUNT(*) AS total FROM assistant_turns WHERE session_id = ?',
     ).get(sessionId);
-    const priorTurnCount = isStringRecord(countRow) && countRow.total != null
+    const priorTurnCount = isRecord(countRow) && countRow.total != null
       ? Number(countRow.total)
       : null;
     const rawRows: unknown = this.db.prepare(`
@@ -772,7 +800,7 @@ export class TrajectoryDatabase {
       ORDER BY id DESC
       LIMIT ?
     `).all(sessionId, limit);
-    const rows = Array.isArray(rawRows) ? rawRows.filter(isStringRecord) : [];
+    const rows = Array.isArray(rawRows) ? rawRows.filter(isRecord) : [];
     // Oldest → newest, preserving the ordering callers previously got from
     // `listAssistantTurns` (ASC).
     const recentTurns = rows
@@ -784,7 +812,7 @@ export class TrajectoryDatabase {
       const anchorRow: unknown = this.db.prepare(
         'SELECT id, sanitized_text FROM assistant_turns WHERE session_id = ? AND id = ?',
       ).get(sessionId, anchorId);
-      if (isStringRecord(anchorRow)) {
+      if (isRecord(anchorRow)) {
         anchorTurn = {
           id: Number(anchorRow.id),
           sanitizedText: String(anchorRow.sanitized_text ?? ''),
@@ -852,6 +880,57 @@ export class TrajectoryDatabase {
   }
 
   /**
+   * Lightweight bounded projection for hot-path consumers (e.g. correction-anchor
+   * resolution in before_prompt_build) that only need `{ toolName, createdAt }`.
+   * Avoids reading/parsing `params_json` and caps row scans with `LIMIT`.
+   */
+  listRecentToolCallSummariesForSession(
+    sessionId: string,
+    limit = 200,
+    correctionThrough?: string,
+  ): { toolName: string; createdAt: string }[] {
+    const boundedLimit = Number.isInteger(limit) && limit > 0 ? limit : 200;
+    const rows = this.db.prepare(`
+      SELECT tool_name, created_at, outcome
+      FROM (
+        SELECT id, tool_name, created_at, outcome
+        FROM tool_calls
+        WHERE session_id = ?
+        ORDER BY id DESC
+        LIMIT ?
+      )
+      ORDER BY id ASC
+    `).all(sessionId, boundedLimit) as Record<string, unknown>[];
+
+    const summaries = rows
+      .filter((row) => correctionThrough === undefined || row.outcome === 'success'
+        || !isCorrectionWriteTool(String(row.tool_name)))
+      .map((row) => ({
+        toolName: String(row.tool_name),
+        createdAt: String(row.created_at),
+      }));
+    if (correctionThrough === undefined) return summaries;
+
+    // Later read-only activity must not erase the last write a correction
+    // can refer to. Keep the bounded window plus at most one relevant row.
+    const anchor: unknown = this.db.prepare(
+      'SELECT tool_name, created_at FROM tool_calls WHERE session_id = ? AND created_at <= ?'
+      + ' AND outcome = ? AND lower(tool_name) IN (SELECT value FROM json_each(?))'
+      + ' ORDER BY created_at DESC, id DESC LIMIT 1',
+    ).get(sessionId, correctionThrough, 'success', JSON.stringify(CORRECTION_WRITE_TOOL_NAMES));
+    if (typeof anchor === 'object' && anchor !== null && !Array.isArray(anchor)
+      && Object.hasOwn(anchor, 'tool_name') && Object.hasOwn(anchor, 'created_at')) {
+      const toolName: unknown = Reflect.get(anchor, 'tool_name');
+      const createdAt: unknown = Reflect.get(anchor, 'created_at');
+      if (typeof toolName === 'string' && typeof createdAt === 'string'
+        && !summaries.some((entry) => entry.toolName === toolName && entry.createdAt === createdAt)) {
+        summaries.unshift({ toolName, createdAt });
+      }
+    }
+    return summaries;
+  }
+
+  /**
    * PRI-482 Phase 3: Query tool_calls for RuleContext v2 history assembly.
    *
    * Reads limit+1 rows (DESC by id) to compute truncated, then reverses to FIFO.
@@ -892,7 +971,7 @@ export class TrajectoryDatabase {
       WHERE id = ?
       LIMIT 1
     `).get(id);
-    if (!isStringRecord(row)) return null;
+    if (!isRecord(row)) return null;
     if (typeof row.id !== 'number' || typeof row.session_id !== 'string') return null;
     if (typeof row.tool_name !== 'string' || typeof row.outcome !== 'string' || typeof row.params_json !== 'string') return null;
     return {
@@ -947,7 +1026,7 @@ export class TrajectoryDatabase {
     if (!Array.isArray(nameRows)) throw new Error('session_write_query_invalid');
     const writeNames: string[] = [];
     for (const row of nameRows) {
-      if (!isStringRecord(row) || typeof row.tool_name !== 'string') throw new Error('session_write_tool_name_malformed');
+      if (!isRecord(row) || typeof row.tool_name !== 'string') throw new Error('session_write_tool_name_malformed');
       if (isWriteTool(row.tool_name)) writeNames.push(row.tool_name);
     }
     if (writeNames.length === 0) return [];
@@ -960,7 +1039,7 @@ export class TrajectoryDatabase {
     `).all(sessionId, beforeId, ...writeNames);
     if (!Array.isArray(rows)) throw new Error('session_write_query_invalid');
     return rows.map((row) => {
-      if (!isStringRecord(row)
+      if (!isRecord(row)
         || typeof row.id !== 'number'
         || typeof row.tool_name !== 'string'
         || typeof row.outcome !== 'string'
@@ -993,7 +1072,7 @@ export class TrajectoryDatabase {
     `).all(sessionId, beforeId, limit + 1);
     if (!Array.isArray(fetched)) throw new Error('session_activity_query_invalid');
     const rows = fetched.slice(0, limit).map((row: unknown) => {
-      if (!isStringRecord(row)
+      if (!isRecord(row)
         || typeof row.id !== 'number'
         || typeof row.tool_name !== 'string'
         || typeof row.outcome !== 'string'
@@ -1177,33 +1256,42 @@ export class TrajectoryDatabase {
 
   /** 按 attempts ASC, created_at ASC 取待 Stage-2 确认的 pending 队列（排除已分流至 Pain Inbox / source_revoked / acknowledged_observation 的行）。 */
   listPendingSignalConfirmations(limit: number): SignalConfirmationRow[] {
-    const rows = this.db.prepare(`
+    const rows: unknown[] = this.db.prepare(`
       SELECT * FROM signal_confirmations
-      WHERE status = 'pending'
-        AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))
+      WHERE ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
       ORDER BY attempts ASC, created_at ASC
       LIMIT ?
-    `).all(limit) as Record<string, unknown>[];
-    return rows.map(rowToSignalConfirmation);
+    `).all(limit);
+    return rows.map((row) => {
+      if (!isRecord(row)) {
+        throw new Error('Invalid signal_confirmations row shape: expected object');
+      }
+      return rowToSignalConfirmation(row);
+    });
   }
 
-  /** 确认失败一次：attempts++（仍 pending，可重试）。返回累加后的 attempts。 */
+  /** 确认失败一次：attempts++（仅对仍符合 pending 资格的行生效）。返回当前 attempts。 */
   bumpSignalConfirmationAttempt(id: string): number {
     this.withWrite(() => {
       this.db.prepare(`
         UPDATE signal_confirmations SET attempts = attempts + 1
-        WHERE id = ? AND status = 'pending'
+        WHERE id = ? AND ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
       `).run(id);
     });
-    const row = this.db.prepare(
+    const row: unknown = this.db.prepare(
       'SELECT attempts FROM signal_confirmations WHERE id = ?',
-    ).get(id) as { attempts: number } | undefined;
-    return row?.attempts ?? 0;
+    ).get(id);
+    if (row === undefined) return 0;
+    if (!isRecord(row) || typeof row.attempts !== 'number' || !Number.isFinite(row.attempts)) {
+      throw new Error(`Invalid signal_confirmations attempts row for id=${id}`);
+    }
+    return row.attempts;
   }
 
   /**
-   * 终态转移（confirmed/rejected/abandoned）。乐观锁守卫：仅当仍为 pending 时
-   * 生效（照 principle_candidates 模式）；返回是否实际转移。
+   * 终态转移（confirmed/rejected/abandoned）。乐观锁守卫：仅当仍符合 pending
+   * 资格时生效（排除 inbox_* / source_revoked / acknowledged_observation）；
+   * 返回是否实际转移。
    */
   markSignalConfirmationResult(
     id: string,
@@ -1214,7 +1302,7 @@ export class TrajectoryDatabase {
       this.db.prepare(`
         UPDATE signal_confirmations
         SET status = ?, resolved_at = ?, resolution = ?
-        WHERE id = ? AND status = 'pending'
+        WHERE id = ? AND ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
       `).run(status, nowIso(), resolution.slice(0, 500), id),
     );
     return Number(result.changes) > 0;
@@ -1222,11 +1310,13 @@ export class TrajectoryDatabase {
 
   /** 经济性：待 Stage-2 确认的 pending 总量（排除 Pain Inbox 候选与已撤回行）。 */
   countPendingSignalConfirmations(): number {
-    const row = this.db.prepare(`
+    const row: unknown = this.db.prepare(`
       SELECT COUNT(*) AS n FROM signal_confirmations
-      WHERE status = 'pending'
-        AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))
-    `).get() as { n: number };
+      WHERE ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
+    `).get();
+    if (!isRecord(row) || typeof row.n !== 'number' || !Number.isFinite(row.n)) {
+      throw new Error('Invalid signal_confirmations count row shape');
+    }
     return row.n;
   }
 
@@ -1283,7 +1373,7 @@ export class TrajectoryDatabase {
       const signal = this.db.prepare(`
         UPDATE signal_confirmations
         SET status = ?, resolved_at = ?, resolution = ?
-        WHERE id = ? AND status = 'pending'
+        WHERE id = ? AND ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
       `).run(input.status, nowIso(), input.resolution.slice(0, 500), input.id);
       const signalCommitted = Number(signal.changes) > 0;
       if (!signalCommitted) {
@@ -1486,7 +1576,7 @@ export class TrajectoryDatabase {
     try {
       const raw = fs.readFileSync(markerPath, 'utf8');
       const parsed: unknown = JSON.parse(raw);
-      if (isStringRecord(parsed) && Object.hasOwn(parsed, 'lastPruneAt')) {
+      if (isRecord(parsed) && Object.hasOwn(parsed, 'lastPruneAt')) {
         const value = parsed.lastPruneAt;
         if (typeof value === 'string') {
           const parsedMs = Date.parse(value);
@@ -1497,7 +1587,9 @@ export class TrajectoryDatabase {
       // Missing/corrupt marker: treat as "never pruned" (one extra sweep).
     }
     const now = Date.now();
-    if (lastPruneMs > 0 && now - lastPruneMs < ORPHAN_BLOB_PRUNE_INTERVAL_MS) return;
+    const elapsedMs = now - lastPruneMs;
+    // Negative elapsedMs indicates a wall-clock rollback; do not suppress pruning indefinitely.
+    if (lastPruneMs > 0 && elapsedMs >= 0 && elapsedMs < ORPHAN_BLOB_PRUNE_INTERVAL_MS) return;
     try {
       this.pruneUnreferencedBlobs();
       atomicWriteFileSync(markerPath, `${JSON.stringify({ lastPruneAt: new Date(now).toISOString() }, null, 2)}\n`);
@@ -1507,43 +1599,46 @@ export class TrajectoryDatabase {
   }
 
   private pruneUnreferencedBlobs(): { removedFiles: number; reclaimedBytes: number } {
-    if (!fs.existsSync(this.blobDir)) {
-      return { removedFiles: 0, reclaimedBytes: 0 };
-    }
-
-    const referenced = new Set<string>();
-    const rows = this.db.prepare(`
-      SELECT blob_ref FROM assistant_turns WHERE blob_ref IS NOT NULL
-      UNION
-      SELECT blob_ref FROM user_turns WHERE blob_ref IS NOT NULL
-    `).all() as { blob_ref?: string | null }[];
-    for (const row of rows) {
-      if (row.blob_ref) referenced.add(String(row.blob_ref));
-    }
-
-    const now = Date.now();
-    let removedFiles = 0;
-    let reclaimedBytes = 0;
-
-    for (const entry of fs.readdirSync(this.blobDir)) {
-      if (referenced.has(entry)) continue;
-      const fullPath = path.join(this.blobDir, entry);
-       
-       
-      let stat: fs.Stats;
-      try {
-        stat = fs.statSync(fullPath);
-      } catch {
-        continue;
+    return this.withWrite(() => {
+      if (!fs.existsSync(this.blobDir)) {
+        return { removedFiles: 0, reclaimedBytes: 0 };
       }
-      if (!stat.isFile()) continue;
-      if (this.orphanBlobGraceMs > 0 && now - stat.mtimeMs < this.orphanBlobGraceMs) continue;
-      reclaimedBytes += stat.size;
-      removedFiles += 1;
-      fs.rmSync(fullPath, { force: true });
-    }
 
-    return { removedFiles, reclaimedBytes };
+      const referenced = new Set<string>();
+      const rows = this.db.prepare(`
+        SELECT blob_ref FROM assistant_turns WHERE blob_ref IS NOT NULL
+        UNION
+        SELECT blob_ref FROM user_turns WHERE blob_ref IS NOT NULL
+      `).all() as { blob_ref?: string | null }[];
+      for (const row of rows) {
+        if (row.blob_ref) referenced.add(String(row.blob_ref));
+      }
+
+      const now = Date.now();
+      let removedFiles = 0;
+      let reclaimedBytes = 0;
+
+      for (const entry of fs.readdirSync(this.blobDir)) {
+        if (referenced.has(entry)) continue;
+        const fullPath = path.join(this.blobDir, entry);
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(fullPath);
+        } catch {
+          continue;
+        }
+        if (!stat.isFile()) continue;
+        const ageMs = now - stat.mtimeMs;
+        // Negative ageMs indicates a wall-clock rollback / future mtime; do not preserve orphans indefinitely.
+        // Holding withWrite guarantees recordUserTurn/recordAssistantTurn cannot publish an uncommitted blob mid-scan.
+        if (this.orphanBlobGraceMs > 0 && ageMs >= 0 && ageMs < this.orphanBlobGraceMs) continue;
+        reclaimedBytes += stat.size;
+        removedFiles += 1;
+        fs.rmSync(fullPath, { force: true });
+      }
+
+      return { removedFiles, reclaimedBytes };
+    });
   }
 
   private withWrite<T>(fn: () => T): T {
@@ -1556,19 +1651,20 @@ export class TrajectoryRegistry {
 
   static get(workspaceDir: string, opts: Omit<TrajectoryDatabaseOptions, 'workspaceDir'> = {}): TrajectoryDatabase {
     const normalized = path.resolve(workspaceDir);
-    const existing = this.instances.get(normalized);
+    const key = normalizeWorkspaceKey(normalized);
+    const existing = this.instances.get(key);
     if (existing) return existing;
     const created = new TrajectoryDatabase({ workspaceDir: normalized, ...opts });
-    this.instances.set(normalized, created);
+    this.instances.set(key, created);
     return created;
   }
 
   static dispose(workspaceDir: string): void {
-    const normalized = path.resolve(workspaceDir);
-    const instance = this.instances.get(normalized);
+    const key = normalizeWorkspaceKey(workspaceDir);
+    const instance = this.instances.get(key);
     if (instance) {
       instance.dispose();
-      this.instances.delete(normalized);
+      this.instances.delete(key);
     }
   }
 
@@ -1583,7 +1679,8 @@ export class TrajectoryRegistry {
   static use<T>(workspaceDir: string, fn: (_db: TrajectoryDatabase) => T, opts: Omit<TrajectoryDatabaseOptions, 'workspaceDir'> = {}): T {
    
     const normalized = path.resolve(workspaceDir);
-    const existing = this.instances.get(normalized);
+    const key = normalizeWorkspaceKey(normalized);
+    const existing = this.instances.get(key);
     if (existing) {
       return fn(existing);
     }
