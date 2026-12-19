@@ -276,4 +276,3 @@ describe('research send gate — authorization changes mid-run', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
-
