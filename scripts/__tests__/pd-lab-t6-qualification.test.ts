@@ -2310,7 +2310,8 @@ describe("source-group artifacts that cannot produce a false sample size (P1-2)"
 });
 
 it('CORE-10 T12 binds fresh D3/D4 evidence and spends only at a single-send boundary', async () => {
-  const {createRequestBudget,sendQualifiedRequest} = await import('../dev/pd-lab/request-budget.mjs');
+  const {createRequestBudget} = await import('@principles/core/runtime/request-budget');
+  const {sendQualifiedRequest} = await import('../dev/pd-lab/research-send-authorization.mjs');
   const {createHash} = await import('node:crypto');
   const input = grantedInput();
   const evidence = resolvedFor(input);

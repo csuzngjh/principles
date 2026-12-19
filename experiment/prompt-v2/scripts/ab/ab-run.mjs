@@ -41,7 +41,11 @@ import {
   unitWorkspaceDir, preflightChecks, assertWorkspaceIsolation, manifestIdentity, executionIdentity, assertRunIdentity,
   writeJsonFileSyncAtomic, readJsonFileRetrying,
 } from './ab-lib.mjs';
-import { createRequestBudget } from '../../../../scripts/dev/pd-lab/request-budget.mjs';
+// SPEC-PD-LAB-CORE-10 v0.3 §6.2: the canonical budget ledger engine lives in
+// core (same implementation the pd-cli child attaches to); the lab-side
+// send authorization (sendQualifiedRequest / sendCalibrationRequest) is in
+// scripts/dev/pd-lab/research-send-authorization.mjs.
+import { createRequestBudget } from '@principles/core/runtime/request-budget';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');

@@ -21,7 +21,7 @@ import {
 } from '../dev/pd-lab/time-point-projection.mjs';
 import {
   createRequestBudget,
-} from '../dev/pd-lab/request-budget.mjs';
+} from '@principles/core/runtime/request-budget';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const ENTRY_AB_RUN = path.join(REPO_ROOT, 'experiment/prompt-v2/scripts/ab/ab-run.mjs');
@@ -394,7 +394,7 @@ describe('CORE-10 T06 — request budget ledger', () => {
     const ledgerPath = path.join(fxDir(), 'race.json');
     const budget = createRequestBudget({ ledgerPath, requestCap: 1 });
     const barrier = new SharedArrayBuffer(4);
-    const moduleUrl = new URL('../dev/pd-lab/request-budget.mjs', import.meta.url).href;
+    const moduleUrl = new URL('../../packages/principles-core/dist/runtime/request-budget.js', import.meta.url).href;
     const results = await Promise.all(Array.from({length:4}, () => new Promise((resolve,reject) => {
       const worker = new Worker(`
         const {workerData: data, parentPort} = require('node:worker_threads');

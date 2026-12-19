@@ -395,6 +395,33 @@ export type { PiAiRuntimeAdapterConfig } from './adapter/pi-ai-runtime-adapter.j
 // (Learning Lab request ledger) can wrap it as PiAiRuntimeAdapterConfig.fetch
 // instead of bypassing the PRI-683 undici transport.
 export { getPiAiFetchForApi } from './adapter/pi-ai-http-transport.js';
+// SPEC-PD-LAB-CORE-10 v0.3 §6.2: research send gate — the last position that
+// can stop a send; injected as config.fetch so authorization and budget cover
+// every physical wire attempt. Constructed only by research callers.
+export {
+  createResearchSendGateFetch,
+  ResearchSendRefusal,
+  RESEARCH_SEND_GATE_VERSION,
+} from './adapter/research-send-gate.js';
+export type {
+  ResearchSendBinding,
+  ResearchSendGateBudget,
+  ResearchSendGateInput,
+  RevocationEntry,
+} from './adapter/research-send-gate.js';
+// SPEC-PD-LAB-CORE-10 v0.3 §6.2/§6.3: the canonical request-budget ledger
+// engine (moved from scripts/dev/pd-lab/request-budget.mjs so the pd-cli
+// child attaches to the same ledger semantics as the harness).
+export { createRequestBudget, REQUEST_BUDGET_VERSION, BUDGET_ROLES } from './request-budget.js';
+export type {
+  AttemptOutcomeStatus,
+  BudgetRole,
+  RequestBudgetClaim,
+  RequestBudgetClient,
+  RequestBudgetLedger,
+  RequestBudgetModelBinding,
+  RequestBudgetStep,
+} from './request-budget.js';
 // PRI-621 PR2 review: core capability wrapper so cross-package callers query
 // the pi-ai builtin catalog without declaring pi-ai themselves (EP-06).
 export { builtinPiAiProviderIds, isBuiltinPiAiProvider, getPromptModelCatalog } from './adapter/pi-ai-catalog.js';

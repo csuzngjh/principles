@@ -1,0 +1,42 @@
+id,package,scenario,layer,status,evidence,notes
+T01,v0.2 §10,120组反例混合与禁推荐,fixture regression,PENDING,
+T02,v0.2 §10,A/A换位与独立波动净值0,fixture regression,PENDING,
+T03,v0.2 §10,500字符共享前缀保真或拒绝,fixture regression,PENDING,v0.3要求本批所需边界证明
+T04,v0.2 §10,未来事实放置不合法输入,fixture regression,PENDING,v0.3要求本批所需边界证明
+T05,v0.2 §10,E/L四组合泄漏与合法保留,fixture regression,PENDING,v0.3要求本批所需边界证明
+T06,v0.2 §10,同shard换runId与恢复负控,fixture regression,PENDING,v0.3要求保留实际恢复与配对负控
+T07,v0.2 §10,Dreamer前缀两路伪配对拒绝,fixture regression,PENDING,v0.3要求保留实际恢复与配对负控
+T08,v0.2 §10,期待改写与拒学负控,fixture regression,PENDING,v0.3要求本批所需边界证明
+T09,v0.2 §10,多Pain同源与缺X处理,fixture regression,PENDING,
+T10,v0.2 §10,稳定结果与k(n,alpha*),fixture regression,PENDING,
+T11,v0.2 §10,裁判席位与校准绑定,fixture regression,PENDING,
+T12,v0.2 §10,授权不匹配零执行,fixture regression,PENDING,v0.3要求本批所需边界证明
+T13,v0.2 §10,无候选与门禁误漏报,offline regression,PENDING,v0.3要求R3/R4逻辑离线回归
+T14,v0.2 §10,N零伤上界数值门,offline regression,PENDING,v0.3要求R3/R4逻辑离线回归
+T15,v0.2 §10,算分复算一致与拒绝,offline regression,PENDING,v0.3要求R3/R4逻辑离线回归
+T16,v0.2 §10,派生N不冒充自然反例,offline regression,PENDING,v0.3要求R3/R4逻辑离线回归
+T17,v0.2 §10,合成全链冻结复算,fixture regression,PENDING,v0.3要求本批所需边界证明
+V01,WP0,构建漂移,offline,PENDING,
+V02,WP1,采集边界,offline,PENDING,
+V03,WP1,无时间子表,offline,PENDING,
+V04,WP1,改写和丢失,offline,PENDING,
+V05,WP1,实际读取面,offline,PENDING,
+V06,WP1,保真和分组,offline,PENDING,
+V07,WP2,四臂贯通,offline,PENDING,
+V08,WP2,泄漏与误删,offline,PENDING,
+V09,WP2,后段血缘,offline,PENDING,
+V10,WP2,固定前缀,offline,PENDING,
+V11,WP2,独立重复与顺序,offline,PENDING,
+V12,WP2,身份恢复,offline,PENDING,
+V13,WP3,调用覆盖,offline,PENDING,
+V14,WP3,硬上限,offline,PENDING,
+V15,WP3,崩溃窗口,offline,PENDING,
+V16,WP3,权限变化,offline,PENDING,
+V17,WP3,校准权限,offline,PENDING,
+V18,WP4,资格负控,offline,PENDING,
+V19,WP4,盲评校准,offline,PENDING,
+V20,WP4,全链拒绝,offline,PENDING,
+V21,WP4,冻结复算,offline,PENDING,
+V22,WP5,真实数据资格,real,PENDING,V22须真实证据——本批NOT_RUN待D3/D6
+V23,WP5,真实校准,real,PENDING,V23须真实证据——本批NOT_RUN待D2/D5
+V24,WP5,启动交接,offline+real,PENDING,离线部分本批完成；真实复核部分待授权
