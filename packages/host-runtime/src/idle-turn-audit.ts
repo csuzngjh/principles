@@ -60,9 +60,11 @@ function clampConfigNumber(args: {
   readonly fallback: number;
   readonly min: number;
   readonly max: number;
+  readonly integer?: boolean;
 }): number {
   if (typeof args.value !== 'number' || !Number.isFinite(args.value)) return args.fallback;
-  return Math.min(args.max, Math.max(args.min, args.value));
+  const value = args.integer === true ? Math.trunc(args.value) : args.value;
+  return Math.min(args.max, Math.max(args.min, value));
 }
 
 /**
@@ -92,12 +94,14 @@ export function resolveIdleAuditConfig(workspaceDir: string): ResolvedIdleAuditC
       fallback: DEFAULT_IDLE_AUDIT_DAILY_LIMIT,
       min: 1,
       max: 100,
+      integer: true,
     }),
     minTurns: clampConfigNumber({
       value: raw?.minTurns,
       fallback: DEFAULT_IDLE_AUDIT_MIN_TURNS,
       min: 1,
       max: 50,
+      integer: true,
     }),
     idleThresholdMs: clampConfigNumber({
       value: raw?.idleThresholdMs,
@@ -116,6 +120,7 @@ export function resolveIdleAuditConfig(workspaceDir: string): ResolvedIdleAuditC
       fallback: DEFAULT_IDLE_AUDIT_MAX_SESSIONS_PER_CYCLE,
       min: 1,
       max: 5,
+      integer: true,
     }),
   };
 }
@@ -1131,7 +1136,13 @@ export async function runIdleTurnAuditCycle(
       input.auditTimeoutMs !== undefined ? Math.max(100, input.auditTimeoutMs) : config.auditTimeoutMs,
     maxSessionsPerCycle:
       input.maxSessionsPerCycle !== undefined
-        ? Math.min(5, Math.max(1, input.maxSessionsPerCycle))
+        ? clampConfigNumber({
+            value: input.maxSessionsPerCycle,
+            fallback: config.maxSessionsPerCycle,
+            min: 1,
+            max: 5,
+            integer: true,
+          })
         : config.maxSessionsPerCycle,
   };
 
@@ -1164,15 +1175,21 @@ export async function runIdleTurnAuditCycle(
       now,
       excludeIdempotencyKeys,
     });
-    if (step.auditedSessions === 0) break;
+    const { skippedReason: stepSkippedReason, idempotencyKey: stepIdempotencyKey } = step;
+    if (step.auditedSessions === 0) {
+      totals.ok = totals.ok && step.ok;
+      if (!step.ok && stepSkippedReason !== undefined) {
+        skippedReason = stepSkippedReason;
+      }
+      break;
+    }
     totals.ok = totals.ok && step.ok;
     totals.auditedSessions += step.auditedSessions;
     totals.admittedInboxCandidates += step.admittedInboxCandidates;
     totals.inconclusiveCount += step.inconclusiveCount;
     totals.timedOutCount += step.timedOutCount;
     totals.budgetReserved = totals.budgetReserved || step.budgetReserved;
-    const { skippedReason: stepSkippedReason, idempotencyKey: stepIdempotencyKey } = step;
-    if (stepSkippedReason !== undefined && skippedReason === undefined) {
+    if (stepSkippedReason !== undefined && (!step.ok || skippedReason === undefined)) {
       skippedReason = stepSkippedReason;
     }
     if (stepIdempotencyKey !== undefined) {

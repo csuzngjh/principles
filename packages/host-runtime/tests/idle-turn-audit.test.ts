@@ -681,6 +681,18 @@ describe('R5 idle audit workspace config (idleAudit, safe clamp, explicit > conf
       auditTimeoutMs: 120_000,
       maxSessionsPerCycle: 1,
     });
+
+    // Count fields are integers; fractional config cannot silently round up a quota.
+    writeIdleAuditConfig(workspaceDir, {
+      dailyLimit: 2.9,
+      minTurns: 5.9,
+      maxSessionsPerCycle: 2.9,
+    });
+    expect(resolveIdleAuditConfig(workspaceDir)).toMatchObject({
+      dailyLimit: 2,
+      minTurns: 5,
+      maxSessionsPerCycle: 2,
+    });
   });
 
   it('honors explicit caller values over workspace config and config over defaults', async () => {
@@ -923,6 +935,34 @@ describe('R5 idle audit maxSessionsPerCycle > 1 (bounded drain + daily budget st
     } finally {
       db.close();
     }
+  });
+
+  it('reports failure when a later step cannot read the trajectory database', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'readfail-a', '2026-12-03T10:10:00.000Z');
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'readfail-b', '2026-12-03T10:09:00.000Z');
+    let factoryCalls = 0;
+    const result = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      maxSessionsPerCycle: 2,
+      auditor: async () => ({ detected: false as const }),
+      databaseFactory: (dbPath) => {
+        factoryCalls += 1;
+        // Step 1 uses read/reserve/outcome (#1-#3); step 2's read fails.
+        if (factoryCalls === 4) throw new Error('read failed');
+        return new Database(dbPath);
+      },
+    });
+    expect(factoryCalls).toBe(4);
+    expect(result).toMatchObject({
+      ok: false,
+      auditedSessions: 1,
+      budgetReserved: true,
+      skippedReason: 'trajectory_read_error',
+    });
   });
 
   it('continues auditing after one session auditor failure and aggregates counts', async () => {
