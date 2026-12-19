@@ -11,6 +11,7 @@ import {
   ensureGovernanceContinuation,
   ensureGovernanceDiagnosticianTask,
   evaluateCorrectionSignal,
+  SHARED_CORRECTION_RULE_VERSION,
   GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
   reconcileGovernanceContinuation,
   type GovernanceCorrectionCandidate,
@@ -630,14 +631,22 @@ describe('persisted STRONG rate-limit bucket (SPEC §12 / ADR-0020 §11.3)', () 
     expect(other.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
   });
 
-  it('a new rule version gets a fresh bucket', () => {
+  it('a new lexicon snapshot revision does NOT get a fresh bucket (SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.2)', () => {
+    // Intentional contract change (phase 2B): the bucket is keyed by the admission
+    // RULE version, which only the admission rules define. A store whose snapshot
+    // revision moved on keeps the same window. The earlier expectation of this
+    // test (a bumped store.version yields a fresh bucket) is retired by the SPEC.
     const storeV2 = buildSharedSeedKeywordStore();
     const storeV3 = { ...storeV2, version: 3 };
+    expect(evaluateCorrectionSignal({ workspaceDir, text: '不要自作主张,版本切换是错的', sessionId: 's1', detectedAt: NOW.toISOString(), store: storeV3 })).toMatchObject({
+      ruleVersion: SHARED_CORRECTION_RULE_VERSION,
+      storeRevision: 3,
+    });
     for (let i = 0; i < GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR; i += 1) {
       admitDirect([correction({ text: '不要自作主张,版本切换是错的', logicalObservationKey: `codex|rollout-1|turn-w${i}|user`, hostTurnId: `turn-w${i}` })], storeV2);
     }
     const result = admitDirect([correction({ text: '不要自作主张,版本切换是错的', logicalObservationKey: 'codex|rollout-1|turn-v9|user', hostTurnId: 'turn-v9' })], storeV3);
-    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'rate_limited' });
   });
 
   it('an expired window admits a new correction again', () => {

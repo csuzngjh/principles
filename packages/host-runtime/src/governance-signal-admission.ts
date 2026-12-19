@@ -33,7 +33,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 import {
   collectSync,
@@ -87,6 +87,15 @@ export const GOVERNANCE_STRONG_PAIN_SCORE = 70;
 const EXPLICIT_OWNER_STATEMENT_RULE_VERSION = 9001;
 export const GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR = 5;
 export const GOVERNANCE_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.2: the admission RULE version is defined by
+ * the admission rules and changes only when their semantics change. The STRONG
+ * rate-limit bucket is keyed by `root_session_id + rule_version`, so a growing
+ * lexicon snapshot revision must never be passed as the rule version. The
+ * initial split keeps the current value: existing limiter windows carry over.
+ */
+export const SHARED_CORRECTION_RULE_VERSION = 2;
 
 /** Sync-only detection config: ambiguous candidates are NOT signals here (§12). */
 const SYNC_DETECTION_CONFIG: SignalCollectorConfig = {
@@ -294,6 +303,22 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
   let cachedMtimeMs: number | null = null;
   let learnedCount = 0;
   let lastReloadedAt: string | null = null;
+  // §5.2 snapshot revision: published only when the EFFECTIVE term set changes
+  // (add / remove / retire / restore / precision). Monotonic per store instance;
+  // used for tracing and refresh only — never an admission or rate-limit key.
+  let revision = 0;
+  let revisionDigest: string | null = null;
+  const publish = (store: UnifiedKeywordStore): UnifiedKeywordStore => {
+    const { terms } = store;
+    const digest = createHash('sha256')
+      .update(Object.keys(terms).sort().map((term) => `${term}\u0000${String(terms[term]?.precision)}\n`).join(''), 'utf8')
+      .digest('hex');
+    if (digest !== revisionDigest) {
+      revisionDigest = digest;
+      revision += 1;
+    }
+    return { ...store, version: revision };
+  };
 
   const reload = (): void => {
     let raw: unknown;
@@ -301,7 +326,7 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
       raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
     } catch {
       options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `cannot read ${KEYWORD_STORE_FILE}; using seed-only store (first run before the optimizer writes is normal)`);
-      cached = buildSharedSeedKeywordStore();
+      cached = publish(buildSharedSeedKeywordStore());
       learnedCount = 0;
       lastReloadedAt = new Date().toISOString();
       return;
@@ -309,7 +334,7 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
     const projected = projectLearnedStore(raw);
     if (!projected) {
       options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `${KEYWORD_STORE_FILE} malformed (keywords[] missing/invalid); using seed-only store`);
-      cached = buildSharedSeedKeywordStore();
+      cached = publish(buildSharedSeedKeywordStore());
       learnedCount = 0;
       lastReloadedAt = new Date().toISOString();
       return;
@@ -318,7 +343,7 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
     for (const [term, entry] of Object.entries(projected.terms)) {
       store.terms[term] = entry;
     }
-    cached = store;
+    cached = publish(store);
     ({ learnedCount } = projected);
     lastReloadedAt = new Date().toISOString();
     options.logger?.debug?.(`[PD:Signal] keyword store reloaded: ${Object.keys(store.terms).length} terms (${learnedCount} learned)`);
@@ -352,7 +377,10 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
 
 export interface CorrectionDetectionResult {
   readonly output: SignalCollectorOutput;
+  /** Admission rule version (§5.2): the only version that keys the rate-limit bucket. */
   readonly ruleVersion: number;
+  /** Lexicon snapshot revision that produced the candidates (§5.2): trace and refresh only. */
+  readonly storeRevision: number;
 }
 
 /**
@@ -375,7 +403,7 @@ export function evaluateCorrectionSignal(input: {
     ...(input.onDegradation ? { onDegradation: input.onDegradation } : {}),
   }).resolve();
   const output = collectSync(input.text, input.sessionId, store, SYNC_DETECTION_CONFIG, input.detectedAt);
-  return { output, ruleVersion: store.version };
+  return { output, ruleVersion: SHARED_CORRECTION_RULE_VERSION, storeRevision: store.version };
 }
 
 // ─── Admission schema ───────────────────────────────────────────────────────
