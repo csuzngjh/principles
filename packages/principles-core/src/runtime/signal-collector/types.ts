@@ -55,6 +55,45 @@ export interface SignalEvidence {
   detectedAt: string;
 }
 
+// ── Adaptive cue engine · shared detect contract ──
+// SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.1. This is a semantic contract, not a new
+// SDK: every domain offers its valid targets to the SAME matcher. Positions are
+// JavaScript UTF-16 indices of the ORIGINAL input, so masking and normalization
+// must keep positions mappable.
+
+/** One cue instance offered by a domain target. */
+export interface CueTermInput {
+  /** Stable identity inside the target (§5.2: ordinary updates keep it, delete + re-add gets a new one). */
+  readonly cueId: string;
+  readonly term: string;
+  readonly precision: 'high' | 'ambiguous';
+}
+
+/** The valid targets of a domain at detection time. */
+export interface CueTargetInput {
+  readonly targetId: string;
+  readonly terms: readonly CueTermInput[];
+}
+
+/** One attributed valid hit of a cue in the original input. */
+export interface CueMatch {
+  readonly cueId: string;
+  /** Inclusive start, UTF-16 index in the original input. */
+  readonly start: number;
+  /** Exclusive end, UTF-16 index in the original input (`end > start`). */
+  readonly end: number;
+}
+
+/**
+ * At most one candidate per valid target. `matches` holds only the valid hits
+ * that survived overlap attribution; an empty list is NOT a semantic negative —
+ * it only says that no effective cue matched this input.
+ */
+export interface CueCandidate {
+  readonly targetId: string;
+  readonly matches: readonly CueMatch[];
+}
+
 export interface SignalCollectorOutput {
   isSignal: boolean;
   type: 'correction' | null;
@@ -65,9 +104,49 @@ export interface SignalCollectorOutput {
   needsLlmConfirmation: boolean;
   llmReason?: string;
   evidence: SignalEvidence;
+  /**
+   * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.1: the candidate attribution of the
+   * keyword scan that produced this output.
+   * - `undefined` — this output did not come from a keyword scan (LLM-mapped or hand-built);
+   * - one entry per valid target — `matches: []` means "evaluated, no effective cue matched",
+   *   never "not a correction".
+   */
+  readonly candidates?: readonly CueCandidate[];
+  /**
+   * Keyword-store snapshot revision that produced `candidates`. Trace and refresh
+   * only: it is NOT the admission rule version and must never key a rate limit (§5.2).
+   */
+  readonly storeRevision?: number;
 }
 
 // ── TypeBox Schema (用于校验, ERR-001 防御) ──
+
+function isValidCueCandidates(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  const seenTargets = new Set<string>();
+  for (const candidate of value) {
+    if (typeof candidate !== 'object' || candidate === null) return false;
+    const c = candidate as Record<string, unknown>;
+    if (typeof c.targetId !== 'string' || seenTargets.has(c.targetId)) return false;
+    seenTargets.add(c.targetId);
+    if (!Array.isArray(c.matches)) return false;
+    let previousStart = -1;
+    const seenCueIds = new Set<string>();
+    for (const match of c.matches) {
+      if (typeof match !== 'object' || match === null) return false;
+      const m = match as Record<string, unknown>;
+      // One contribution per cue inside a candidate (§3.1).
+      if (typeof m.cueId !== 'string' || seenCueIds.has(m.cueId)) return false;
+      seenCueIds.add(m.cueId);
+      if (typeof m.start !== 'number' || !Number.isSafeInteger(m.start) || m.start < 0) return false;
+      if (typeof m.end !== 'number' || !Number.isSafeInteger(m.end) || m.end <= m.start) return false;
+      // Matches are emitted ordered by start and never overlap.
+      if (m.start < previousStart) return false;
+      previousStart = m.end;
+    }
+  }
+  return true;
+}
 
 export const SignalCollectorOutputSchema = {
   validate(value: unknown): value is SignalCollectorOutput {
@@ -84,6 +163,10 @@ export const SignalCollectorOutputSchema = {
     if (typeof ev !== 'object' || ev === null) return false;
     const e = ev as Record<string, unknown>;
     if (typeof e.excerpt !== 'string' || typeof e.detectedAt !== 'string') return false;
+    // §3.1 detect fields are optional, but a present value must be well formed:
+    // a malformed candidate list would otherwise reach attribution consumers.
+    if (v.candidates !== undefined && !isValidCueCandidates(v.candidates)) return false;
+    if (v.storeRevision !== undefined && (typeof v.storeRevision !== 'number' || !Number.isFinite(v.storeRevision))) return false;
     return true;
   },
 };

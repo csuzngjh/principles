@@ -18,6 +18,10 @@ export function buildEvidence(text: string, detectedAt: string): SignalEvidence 
  *   由 plugin 层异步调 mapLlmResultToOutput 完成 Stage2。
  *
  * 注意:这个函数不调 LLM。LLM 在 plugin 层。
+ *
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.1（2A）:两个分支都带上同一次扫描的
+ * `candidates` 与 `storeRevision`。它们只是匹配结果,不改变下面的分流——
+ * 绑定到具体观测(detectionId)由宿主在保存观测后完成,这里不写任何东西。
  */
 // eslint-disable-next-line @typescript-eslint/max-params -- positional API for plugin-layer call sites (text, sessionId, store, config)
 export function collectSync(
@@ -41,6 +45,8 @@ export function collectSync(
       detectionSource: 'keyword',
       needsLlmConfirmation: false,
       evidence,
+      candidates: scan.candidates,
+      storeRevision: scan.storeRevision,
     };
   }
 
@@ -54,6 +60,8 @@ export function collectSync(
     detectionSource: 'none',
     needsLlmConfirmation: config.enableLlmStage,
     evidence,
+    candidates: scan.candidates,
+    storeRevision: scan.storeRevision,
   };
 }
 
