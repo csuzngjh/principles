@@ -109,7 +109,7 @@ export function resolveWorkspaceDirFromApi(
   if (!api) return undefined;
 
   // 1. Official API: api.runtime.agent.resolveAgentWorkspaceDir
-  const officialAgent = (api.runtime as { agent?: { resolveAgentWorkspaceDir?: (cfg: unknown, id: string) => string } }).agent;
+  const officialAgent = (api.runtime as { agent?: { resolveAgentWorkspaceDir?: (cfg: unknown, id: string) => string } } | undefined)?.agent;
   if (officialAgent?.resolveAgentWorkspaceDir) {
     try {
       return officialAgent.resolveAgentWorkspaceDir(api.config, agentId ?? 'main');

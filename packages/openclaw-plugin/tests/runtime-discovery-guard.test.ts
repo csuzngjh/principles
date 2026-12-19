@@ -50,6 +50,10 @@ describe('PRI-228: Runtime V2 discovery guard', () => {
         'resolveWorkspaceDirForRuntime must NOT call resolveWorkspaceDirFromApi (legacy fallback)',
       ).toBe(false);
       expect(
+        fnBody.includes('resolveFallbackWorkspaceDir'),
+        'resolveWorkspaceDirForRuntime must NOT call resolveFallbackWorkspaceDir (legacy fallback)',
+      ).toBe(false);
+      expect(
         fnBody.includes('PathResolver'),
         'resolveWorkspaceDirForRuntime must NOT reference PathResolver (legacy fallback)',
       ).toBe(false);

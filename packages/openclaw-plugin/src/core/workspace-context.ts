@@ -122,7 +122,7 @@ export class WorkspaceContext {
 
     /**
      * Creates or retrieves a WorkspaceContext instance from an OpenClaw hook context.
-     * Uses PathResolver to handle path normalization and fallback logic.
+     * Uses workspace-resolver to handle path normalization and fallback logic.
      * @throws Error if workspaceDir is missing and no fallback available.
      */
      
@@ -181,7 +181,7 @@ export class WorkspaceContext {
 
     /**
      * Creates a WorkspaceContext requiring explicit workspaceDir.
-     * For Runtime entrypoints where implicit PathResolver fallback is unacceptable.
+     * For Runtime entrypoints where implicit workspace-resolver fallback is unacceptable.
      * @throws Error if workspaceDir is not provided in the context.
      */
     static fromHookContextExplicit(ctx: { workspaceDir?: string; logger?: { error?: (...args: unknown[]) => void; warn?: (...args: unknown[]) => void; info?: (...args: unknown[]) => void } }): WorkspaceContext {

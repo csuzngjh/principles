@@ -623,7 +623,7 @@ describe('Consolidated workspace-resolver helpers (Batch 3 B2)', () => {
     expect(resolveWorkspaceDirFromApi(undefined)).toBeUndefined();
   });
 
-  it('resolveWorkspaceDirFromApi prioritizes official agent API, then config.workspaceDir, then fallback', () => {
+  it('resolveWorkspaceDirFromApi prioritizes official agent API, then config.workspaceDir, and handles missing api.runtime', () => {
     const apiWithAgent = {
       runtime: { agent: { resolveAgentWorkspaceDir: () => '/api/agent/ws' } },
       config: { workspaceDir: '/api/cfg/ws' },
@@ -635,5 +635,10 @@ describe('Consolidated workspace-resolver helpers (Batch 3 B2)', () => {
       config: { workspaceDir: '  /api/cfg/ws  ' },
     } as any;
     expect(resolveWorkspaceDirFromApi(apiWithConfigOnly)).toBe('/api/cfg/ws');
+
+    const apiWithoutRuntime = {
+      config: { workspaceDir: '/api/cfg/no-runtime-ws' },
+    } as any;
+    expect(resolveWorkspaceDirFromApi(apiWithoutRuntime)).toBe('/api/cfg/no-runtime-ws');
   });
 });
