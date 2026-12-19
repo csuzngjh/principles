@@ -73,6 +73,7 @@ import {
 } from './production-pain-evidence.js';
 import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { promoteGovernanceEvidence, ensureGovernanceSchema, type ObservationDatabaseFactory } from './governance-observation-store.js';
+import { assignCueIdentities } from './cue-state.js';
 import {
   applyCueVerdictToRecordedDetection,
   recordCueFeedback,
@@ -321,6 +322,8 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
   // used for tracing and refresh only — never an admission or rate-limit key.
   let revision = 0;
   let revisionDigest: string | null = null;
+  // §5.2 cue identities of the current effective term set (null = not assignable).
+  let cueIdentities: Readonly<Record<string, string>> | null = null;
   const publish = (store: UnifiedKeywordStore): UnifiedKeywordStore => {
     const { terms } = store;
     const digest = createHash('sha256')
@@ -329,8 +332,28 @@ export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOp
     if (digest !== revisionDigest) {
       revisionDigest = digest;
       revision += 1;
+      // §5.2: identities are assigned once per effective-term-set change, so the
+      // steady-state sync path never touches the database. A failure degrades
+      // to the store-key identity and never blocks detection.
+      const assigned = assignCueIdentities({
+        workspaceDir: options.workspaceDir,
+        domain: CORRECTION_CUE_DOMAIN_ID,
+        targetId: CORRECTION_CUE_TARGET_ID,
+        terms: Object.keys(terms),
+      });
+      if (assigned.ok) {
+        cueIdentities = assigned.ids;
+      } else {
+        cueIdentities = null;
+        options.onDegradation?.('CUE_IDENTITY_UNAVAILABLE', assigned.reason);
+      }
     }
-    return { ...store, version: revision };
+    if (cueIdentities === null) return { ...store, version: revision };
+    const identified: UnifiedKeywordStore['terms'] = {};
+    for (const [term, keyword] of Object.entries(terms)) {
+      identified[term] = { ...keyword, cueId: cueIdentities[term] ?? keyword.cueId };
+    }
+    return { ...store, terms: identified, version: revision };
   };
 
   const reload = (): void => {

@@ -249,6 +249,17 @@ export interface SignalCollectorHostOptions {
    */
   cueVerdictRecorder?: (delivery: CueVerdictDelivery) => void;
   /**
+   * A candidate queued for batch confirmation hands out the facts of its
+   * ORIGINAL scan, so the later batch verdict can be bound to them (the queue
+   * row itself carries no attribution).
+   */
+  cueDetectionRecorder?: (recorded: {
+    sessionId: string;
+    userTurnRowid: number;
+    occurrenceId: string;
+    detection: NonNullable<CueVerdictDelivery['detection']>;
+  }) => void;
+  /**
    * B-class automatic Pain submission authorization probe (Pain Ingress SPEC
    * §9.6): consulted lazily ONLY when a signal is about to trigger an LLM
    * classification or an automatic submission — never on the plain-message
@@ -268,6 +279,7 @@ export class SignalCollectorHost {
   private readonly llmClassifier: SignalLlmClassifier | null;
   private readonly cueFeedbackRecorder?: (terms: readonly string[], wasCorrection: boolean) => void;
   private readonly cueVerdictRecorder?: (delivery: CueVerdictDelivery) => void;
+  private readonly cueDetectionRecorder?: SignalCollectorHostOptions['cueDetectionRecorder'];
   private readonly isAutoPainAuthorized: () => boolean;
 
   private readonly rateLimiter: SignalRateLimiter;
@@ -287,6 +299,7 @@ export class SignalCollectorHost {
     this.llmClassifier = options.llmClassifier ?? null;
     this.cueFeedbackRecorder = options.cueFeedbackRecorder;
     this.cueVerdictRecorder = options.cueVerdictRecorder;
+    this.cueDetectionRecorder = options.cueDetectionRecorder;
     this.isAutoPainAuthorized = options.isAutoPainAuthorized ?? (() => false);
     this.rateLimiter = new SignalRateLimiter({
       strongRateLimitPerHour: this.config.strongRateLimitPerHour,
@@ -748,6 +761,19 @@ export class SignalCollectorHost {
     }
   }
 
+  /**
+   * Batch confirmation: the detection facts were recorded when the candidate
+   * was queued, so the verdict travels by its original identity only.
+   */
+  private emitQueuedCueVerdict(item: { sessionId: string; userTurnRowid: number; occurrenceId: string }, verdict: 'positive' | 'negative'): void {
+    if (!this.cueVerdictRecorder) return;
+    try {
+      this.cueVerdictRecorder({ sessionId: item.sessionId, userTurnRowid: item.userTurnRowid, occurrenceId: item.occurrenceId, verdict, detection: null });
+    } catch (e) {
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CUE_VERDICT_FAIL', String(e));
+    }
+  }
+
   private emitCueFeedback(terms: readonly string[] | undefined, wasCorrection: boolean): void {
     if (!terms || terms.length === 0 || !this.cueFeedbackRecorder) return;
     try {
@@ -844,6 +870,24 @@ export class SignalCollectorHost {
         contextVersion: 'stage2-snapshot-v1',
       });
       this.countStage2Queued();
+      // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1: the queue row carries no
+      // attribution, so the facts of the original scan are recorded now; the
+      // batch verdict is applied to that record later. Additive, never routes.
+      if (this.cueDetectionRecorder && pending.userTurnRowid !== undefined) {
+        const queuedDetection = this.detectionFactsOf(pending.output);
+        if (queuedDetection !== null) {
+          try {
+            this.cueDetectionRecorder({
+              sessionId: pending.sessionId,
+              userTurnRowid: pending.userTurnRowid,
+              occurrenceId: pending.occurrenceId,
+              detection: queuedDetection,
+            });
+          } catch (e) {
+            SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CUE_DETECTION_FAIL', String(e));
+          }
+        }
+      }
       SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_QUEUED',
         `${reason}; queued for batch confirmation (suggested=${suggestedType})`);
       return { queued: true, confirmationId };
@@ -1067,6 +1111,7 @@ export class SignalCollectorHost {
       // stores a 400-char excerpt. turnIndex comes from the numeric
       // occurrenceId; the full text comes from the user_turns row via rowid.
       // Both degrade gracefully: no row → the excerpt is the honest fallback.
+      this.emitQueuedCueVerdict(item, 'positive');
       const turnIndexFromOccurrence = /^\d+$/.test(item.occurrenceId) ? Number(item.occurrenceId) : undefined;
       let storedTurn: { turnIndex: number; text: string; referencesAssistantTurnId: number | null; occurredAt: string } | undefined;
       try {
@@ -1105,9 +1150,11 @@ export class SignalCollectorHost {
       // kept its stale FP count/weight forever (the row never re-enters the
       // queue). The commit FAILURE (lost-race) branch above stays
       // feedback-free: purged material must not feed keyword statistics.
+      this.emitQueuedCueVerdict(item, 'negative');
       this.emitCueFeedback(correctionTerms, false);
       return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none', terminalCommitted: true };
     }
+    this.emitQueuedCueVerdict(item, 'negative');
     this.emitCueFeedback(correctionTerms, false);
     return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none' };
   }

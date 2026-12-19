@@ -25,6 +25,7 @@ import {
   GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
   admitGovernanceSignals,
   admitTrustedWorkbuddyLiveCorrection,
+  createSharedCorrectionKeywordStore,
   claimPendingCorrectionCandidates,
   recordPendingCorrectionReview,
   settlePendingCorrection,
@@ -170,7 +171,10 @@ describe('2B · pending admission records detection facts; the Stage-2 verdict c
     expect(settled).toMatchObject({ ok: true, disposition: 'resolved_none', cueFeedback: { outcome: 'fp', reason: null } });
     const after = stats();
     expect(after.ok && after.stats.counts).toMatchObject({ tp: 0, fp: 1, unknown: 0 });
-    expect(after.ok && after.stats.cues['不对']).toEqual({ tp: 0, fp: 1, exposure: 1 });
+    // The cue is credited under its stable identity, not its store key.
+    const cueId = createSharedCorrectionKeywordStore({ workspaceDir }).resolve().terms['不对']?.cueId;
+    expect(cueId).toBeDefined();
+    expect(after.ok && after.stats.cues[cueId as string]).toEqual({ tp: 0, fp: 1, exposure: 1 });
 
     // Re-settling a terminal row is a no-op for admission AND for the feedback.
     expect(await settlePendingCorrection({ workspaceDir, logicalObservationKey: key, now: NOW })).toMatchObject({ ok: true, disposition: 'not_pending' });

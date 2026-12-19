@@ -174,9 +174,14 @@ describe('2A · native WorkBuddy gateway carries the candidate-bearing detection
     // Same store, same text: the pre-check and the shared entry attribute the same candidates.
     const text = '这是错的，wrong file';
     const detection = evaluateCorrectionSignal({ workspaceDir, text, sessionId: 'wb-2a', detectedAt: DETECTED_AT, store });
+    // Matches carry the stable cue identities of the workspace snapshot (§5.2),
+    // so they are read from the same store the detection used.
+    const zhId = store.terms['这是错的']?.cueId;
+    const enId = store.terms['wrong file']?.cueId;
+    expect(zhId?.startsWith('cue_') && enId?.startsWith('cue_')).toBe(true);
     expect(detection.output.candidates?.[0]?.matches).toEqual([
-      { cueId: '这是错的', start: 0, end: 4 },
-      { cueId: 'wrong file', start: 5, end: 15 },
+      { cueId: zhId, start: 0, end: 4 },
+      { cueId: enId, start: 5, end: 15 },
     ]);
     expect(assessWorkbuddyCorrectionCandidate(text, 'wb-2a', store)).toEqual({ kind: 'strong', reason: 'matched' });
 
