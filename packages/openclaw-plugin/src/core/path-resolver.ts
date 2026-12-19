@@ -4,7 +4,6 @@ import * as fs from 'fs';
 import type { OpenClawPluginApi } from '../openclaw-sdk.js';
 import { resolvePdHome } from '@principles/host-runtime';
 import { PathResolutionError } from '../config/index.js';
-import { atomicWriteFileSync } from '../utils/io.js';
 import {
     assertExperimentPathInsideRoot,
     assertExperimentWorkspaceIsolation,
@@ -31,45 +30,6 @@ function requirePdHomePaths() {
         );
     }
     return resolution;
-}
-
-export const PD_ENV_VARS = {
-    WORKSPACE_DIR: 'PD_WORKSPACE_DIR',
-    STATE_DIR: 'PD_STATE_DIR',
-    DEBUG: 'DEBUG',
-} as const;
-
-export const PD_ENV_DESCRIPTIONS: Record<keyof typeof PD_ENV_VARS, { desc: string; example: string }> = {
-    WORKSPACE_DIR: {
-        desc: 'Override the default workspace directory',
-        example: 'PD_WORKSPACE_DIR=/home/user/my-workspace',
-    },
-    STATE_DIR: {
-        desc: 'Override the default state directory (.state)',
-        example: 'PD_STATE_DIR=/home/user/my-workspace/.state',
-    },
-    DEBUG: {
-        desc: 'Enable debug logging for path resolution',
-        example: 'DEBUG=true',
-    },
-};
-
-export function printEnvVarHelp(): void {
-    console.log('\n📁 Principles Disciple - Environment Variables\n');
-    console.log('You can customize directory paths using environment variables:\n');
-    
-    for (const [key, varName] of Object.entries(PD_ENV_VARS)) {
-        const info = PD_ENV_DESCRIPTIONS[key as keyof typeof PD_ENV_VARS];
-        console.log(`  ${varName}`);
-        console.log(`    Description: ${info.desc}`);
-        console.log(`    Example: ${info.example}`);
-        console.log();
-    }
-    
-    console.log('💡 Tips:');
-    console.log('  - These can be set in your shell profile (~/.bashrc, ~/.zshrc)');
-    console.log('  - Or passed when starting OpenClaw gateway');
-    console.log('  - Example: PD_WORKSPACE_DIR=/custom/path openclaw-gateway start\n');
 }
 
 export interface PDConfig {
@@ -412,30 +372,6 @@ export class PathResolver {
 
         return resolver;
     }
-}
-
-export function createDefaultConfig(targetPath?: string): string {
-    const openclawHome = requirePdHomePaths().openclawHome;
-    const workspace = path.join(openclawHome, 'workspace');
-    const defaultConfig: PDConfig = {
-        workspace,
-        state: path.join(workspace, '.state'),
-        debug: false,
-    };
-
-    const target = targetPath || path.join(openclawHome, PD_CONFIG_FILE);
-    const dir = path.dirname(target);
-    
-    if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-    }
-    
-    atomicWriteFileSync(target, JSON.stringify(defaultConfig, null, 2));
-    
-    console.log(`✅ Created default config at: ${target}`);
-    console.log(`   You can edit this file to customize paths.`);
-
-    return target;
 }
 
 // ── OpenClaw API Workspace Resolution ────────────────────────────

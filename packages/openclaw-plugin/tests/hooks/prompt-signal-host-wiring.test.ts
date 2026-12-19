@@ -30,7 +30,7 @@ import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import {
   CorrectionCueLearner,
   _resetCorrectionCueLearnerInstance,
-} from '../../src/core/correction-cue-learner.js';
+} from '@principles/host-runtime';
 
 function makeLogger() {
   return { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };

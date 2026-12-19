@@ -8,18 +8,11 @@ import type {
   EventLogEntry,
   EventType,
   EventCategory,
-  DailyStats,
   ToolCallEventData,
   PainSignalEventData,
-  RulePromotionEventData,
   GovernanceActionEventData,
   HookExecutionEventData,
   GateBlockEventData,
-  GateBypassEventData,
-  DiagnosisTaskEventData,
-  HeartbeatDiagnosisEventData,
-  DiagnosticianReportEventData,
-  PrincipleCandidateEventData,
   RuleEnforcedEventData,
   RuleHostEvaluatedEventData,
   RuleHostBlockedEventData,
@@ -31,9 +24,7 @@ import type {
   RuleHostUnhealthyEventData,
   RuleHostSkippedEventData,
   TrajectoryObservabilityFailureEventData,
-} from '../types/event-types.js';
-import { createEmptyDailyStats } from '../types/event-types.js';
-import { atomicWriteFileSync } from '../utils/io.js';
+} from '@principles/core/runtime/types/event-types';
 import type { PluginLogger } from '../openclaw-sdk.js';
 import { redactTelemetryString } from '@principles/core/runtime/feedback/redact-sensitive';
 
@@ -41,10 +32,8 @@ const EVENT_LOG_RETENTION_DAYS = INTERVENTION_SHORT_SOURCE_RETENTION_DAYS;
 
 export class EventLog {
   private readonly logsDir: string;
-  private readonly statsFile: string;
   private readonly logger?: PluginLogger;
 
-  private readonly statsCache: Map<string, DailyStats> = new Map();
   private eventBuffer: EventLogEntry[] = [];
   private readonly maxBufferSize = 20;
   private readonly flushIntervalMs = 30000;
@@ -52,9 +41,6 @@ export class EventLog {
 
   private currentEventsFile: string | undefined;
   private currentDate: string | undefined;
-
-  // painScoreSums map removed (PRI-451 Wave 1.5): it only fed the dead
-  // stats.pain.avgScore counter, which is also removed.
 
   constructor(stateDir: string, logger?: PluginLogger) {
     // Guard against mock-leak state paths (e.g. '/fake/state') that pollute
@@ -65,10 +51,8 @@ export class EventLog {
       fs.mkdirSync(this.logsDir, { recursive: true });
     }
 
-    this.statsFile = path.join(this.logsDir, 'daily-stats.json');
     this.logger = logger;
 
-    this.loadStats();
     this.startFlushTimer();
   }
 
@@ -120,10 +104,6 @@ export class EventLog {
     this.record('pain_signal', 'detected', sessionId, data);
   }
 
-  recordRulePromotion(data: RulePromotionEventData): void {
-    this.record('rule_promotion', 'promoted', undefined, data);
-  }
-
   recordGovernanceAction(data: GovernanceActionEventData, opts?: { flushImmediately?: boolean }): void {
     this.record('governance_action', 'approved', undefined, data);
     if (opts?.flushImmediately) {
@@ -150,44 +130,6 @@ export class EventLog {
   
   recordGateBlock(sessionId: string | undefined, data: GateBlockEventData): void {
     this.record('gate_block', 'blocked', sessionId, data);
-  }
-
-  recordGateBypass(sessionId: string | undefined, data: GateBypassEventData): void {
-    this.record('gate_bypass', 'bypassed', sessionId, data);
-  }
-
-  // recordEvolutionTask / recordEvolutionTaskCompleted removed (PRI-770):
-  // the evolution worker queue they logged was retired in PRI-737 and these
-  // wrappers had zero production callers. The 'evolution_task' event type
-  // stays registered for historical JSONL files.
-
-  recordError(sessionId: string | undefined, message: string, context?: Record<string, unknown>): void {
-    this.record('error', 'failure', sessionId, { message, ...context });
-  }
-  
-  recordWarn(sessionId: string | undefined, message: string, context?: Record<string, unknown>): void {
-    this.record('warn', 'failure', sessionId, { message, ...context });
-  }
-
-  recordDiagnosisTask(data: DiagnosisTaskEventData): void {
-    this.record('diagnosis_task', 'written', undefined, data);
-  }
-
-  recordHeartbeatDiagnosis(data: HeartbeatDiagnosisEventData): void {
-    this.record('heartbeat_diagnosis', 'injected', undefined, data);
-  }
-
-  recordDiagnosticianReport(data: DiagnosticianReportEventData): void {
-    const categoryMap: Record<DiagnosticianReportEventData['category'], EventCategory> = {
-      success: 'completed',
-      missing_json: 'failure',
-      incomplete_fields: 'failure',
-    };
-    this.record('diagnostician_report', categoryMap[data.category], undefined, data);
-  }
-
-  recordPrincipleCandidate(data: PrincipleCandidateEventData): void {
-    this.record('principle_candidate', 'created', undefined, data);
   }
 
   recordRuleEnforced(data: RuleEnforcedEventData): void {
@@ -374,7 +316,6 @@ export class EventLog {
     };
     
     this.eventBuffer.push(entry);
-    this.updateStats(entry);
     
     if (this.eventBuffer.length >= this.maxBufferSize) {
       this.flushEvents();
@@ -385,95 +326,6 @@ export class EventLog {
     return date.toISOString().split('T')[0] ?? '';
   }
 
-  private loadStats(): void {
-    if (fs.existsSync(this.statsFile)) {
-      try {
-        const data = JSON.parse(fs.readFileSync(this.statsFile, 'utf-8'));
-        for (const date in data) {
-          this.statsCache.set(date, data[date]);
-        }
-      } catch (e) {
-        if (this.logger) this.logger.error(`[PD] Failed to load daily-stats.json: ${String(e)}`);
-      }
-    }
-  }
-
-  private updateStats(entry: EventLogEntry): void {
-    let stats = this.statsCache.get(entry.date);
-    if (!stats) {
-      stats = createEmptyDailyStats(entry.date);
-      this.statsCache.set(entry.date, stats);
-    }
-
-    if (entry.type === 'tool_call') {
-      stats.tools.total++;
-      if (entry.category === 'success') stats.tools.success++;
-      else stats.tools.failure++;
-    } else if (entry.type === 'hook_execution') {
-      const data = entry.data as unknown as HookExecutionEventData;
-      stats.hooks.total++;
-      if (entry.category === 'success') stats.hooks.success++;
-      else stats.hooks.failure++;
-
-      if (data.hook) {
-        if (!stats.hooks.byType[data.hook]) {
-          stats.hooks.byType[data.hook] = { total: 0, success: 0, failure: 0 };
-        }
-        const hookStats = stats.hooks.byType[data.hook];
-        if (hookStats) {
-          hookStats.total++;
-          if (entry.category === 'success') hookStats.success++;
-          else hookStats.failure++;
-        }
-      }
-    } else if (entry.type === 'rule_promotion') {
-      // stats.pain.candidatesPromoted removed (PRI-451 Wave 1.5): dead counter.
-      stats.evolution.rulesPromoted++;
-    } else if (entry.type === 'evolution_task') {
-      if (entry.category === 'completed') {
-        stats.evolution.tasksCompleted++;
-      } else if (entry.category === 'enqueued') {
-        stats.evolution.tasksEnqueued++;
-      }
-    }
-    else if (entry.type === 'diagnosis_task') {
-      stats.evolution.diagnosisTasksWritten++;
-    } else if (entry.type === 'heartbeat_diagnosis') {
-      stats.evolution.heartbeatsInjected++;
-    } else if (entry.type === 'diagnostician_report') {
-      const raw = entry.data as unknown as Record<string, unknown>;
-      if (Object.prototype.hasOwnProperty.call(raw, 'category')) {
-        const cat = raw['category'];
-        if (typeof cat === 'string' && (cat === 'success' || cat === 'missing_json' || cat === 'incomplete_fields')) {
-          stats.evolution.diagnosticianReportsWritten++;
-        }
-        if (typeof cat === 'string' && cat === 'missing_json') {
-          stats.evolution.reportsMissingJson++;
-        }
-        if (typeof cat === 'string' && cat === 'incomplete_fields') {
-          stats.evolution.reportsIncompleteFields++;
-        }
-      } else if (Object.prototype.hasOwnProperty.call(raw, 'success')) {
-        stats.evolution.diagnosticianReportsWritten++;
-      }
-    } else if (entry.type === 'principle_candidate') {
-      stats.evolution.principleCandidatesCreated++;
-    } else if (entry.type === 'rule_enforced') {
-      stats.evolution.rulesEnforced++;
-    }
-    else if (entry.type === 'rulehost_evaluated') {
-      stats.evolution.rulehostEvaluated++;
-    } else if (entry.type === 'rulehost_blocked') {
-      stats.evolution.rulehostBlocked++;
-    } else if (entry.type === 'rulehost_requireApproval') {
-      stats.evolution.rulehostRequireApproval++;
-    } else if (entry.type === 'rulehost_auto_correct_proposed') {
-      stats.evolution.rulehostAutoCorrectProposed++;
-    } else if (entry.type === 'rulehost_auto_correct_applied') {
-      stats.evolution.rulehostAutoCorrectApplied++;
-    }
-  }
-
   private startFlushTimer(): void {
     this.flushTimer = setInterval(() => this.flush(), this.flushIntervalMs);
     this.flushTimer.unref();
@@ -481,64 +333,10 @@ export class EventLog {
 
   flush(): void {
     this.flushEvents();
-    this.flushStats();
   }
 
   getBufferedEvents(): EventLogEntry[] {
     return this.eventBuffer.map((entry) => ({ ...entry, data: { ...entry.data } }));
-  }
-
-  private getEventDedupKey(entry: EventLogEntry): string {
-    const eventId = typeof (entry.data as { eventId?: unknown } | undefined)?.eventId === 'string'
-      ? String((entry.data as { eventId?: string }).eventId)
-      : null;
-    if (eventId) {
-      return `${entry.type}:${entry.sessionId ?? 'none'}:${eventId}`;
-    }
-
-    const data = entry.data ?? {};
-    return [
-      entry.ts ?? 'no-ts',
-      entry.type ?? 'no-type',
-      entry.category ?? 'no-category',
-      entry.sessionId ?? 'no-session',
-      typeof data.source === 'string' ? data.source : 'no-source',
-      typeof data.toolName === 'string' ? data.toolName : 'no-tool',
-      typeof data.reason === 'string' ? data.reason : 'no-reason',
-    ].join('::');
-  }
-
-  private readPersistedEvents(): EventLogEntry[] {
-    const eventsFile = this.ensureEventsFile();
-    if (!fs.existsSync(eventsFile)) return [];
-
-    try {
-      const content = fs.readFileSync(eventsFile, 'utf-8');
-      return content
-        .trim()
-        .split('\n')
-        .filter((line) => line.trim().length > 0)
-        .map((line) => {
-          try {
-            return JSON.parse(line) as EventLogEntry;
-          } catch (err) {
-            this.logger?.warn?.(`[PD] Corrupted event line skipped: ${String(err).slice(0, 100)}`);
-            return null;
-          }
-        })
-        .filter((entry): entry is EventLogEntry => entry !== null);
-    } catch (e) {
-      if (this.logger) this.logger.error(`[PD] Failed to read events file: ${String(e)}`);
-      return [];
-    }
-  }
-
-  private getMergedEvents(): EventLogEntry[] {
-    const merged = new Map<string, EventLogEntry>();
-    for (const entry of [...this.readPersistedEvents(), ...this.getBufferedEvents()]) {
-      merged.set(this.getEventDedupKey(entry), entry);
-    }
-    return [...merged.values()].sort((a, b) => a.ts.localeCompare(b.ts));
   }
 
   private flushEvents(): void {
@@ -552,42 +350,6 @@ export class EventLog {
     } catch (e) {
       if (this.logger) this.logger.error(`[PD] Failed to flush events: ${String(e)}`);
     }
-  }
-
-  private flushStats(): void {
-    if (this.statsCache.size === 0) return;
-    
-    const data: Record<string, DailyStats> = {};
-    this.statsCache.forEach((stats, date) => {
-      data[date] = stats;
-    });
-    
-    try {
-      atomicWriteFileSync(this.statsFile, JSON.stringify(data, null, 2));
-    } catch (e) {
-      if (this.logger) this.logger.error(`[PD] Failed to flush daily-stats.json: ${String(e)}`);
-    }
-  }
-
-  getDailyStats(date: string): DailyStats {
-    let stats = this.statsCache.get(date);
-    if (!stats) {
-      stats = createEmptyDailyStats(date);
-      this.statsCache.set(date, stats);
-    }
-    return stats;
-  }
-
-  findLatestPainSignal(sessionId: string | undefined): PainSignalEventData | null {
-    const allEvents = this.getMergedEvents();
-    for (let i = allEvents.length - 1; i >= 0; i--) {
-      const entry = allEvents[i];
-      if (!entry) continue;
-      if (entry.sessionId === sessionId && entry.type === "pain_signal") {
-        return entry.data as unknown as PainSignalEventData;
-      }
-    }
-    return null;
   }
 
   dispose(): void {

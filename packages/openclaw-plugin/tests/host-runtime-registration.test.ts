@@ -55,20 +55,17 @@ vi.mock('@principles/host-runtime', async (importOriginal) => {
     const runtime = actual.createProductionHostRuntime(options);
     return { ...runtime, dispatch: (event: HostEvent) => dispatch(event, runtime.dispatch) };
   });
-  return { ...actual, createProductionHostRuntime };
-});
-vi.mock('../src/hooks/prompt.js', () => ({ handleBeforePromptBuild, beginAdaptivePromptInvocation: vi.fn(() => 'test-shared-invocation') }));
-vi.mock('../src/hooks/gate.js', () => ({ handleSharedRuleHostResult }));
-vi.mock('../src/hooks/pain.js', () => ({ handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime }));
-vi.mock('../src/core/pd-config-loader.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/core/pd-config-loader.js')>();
   return {
     ...actual,
+    createProductionHostRuntime,
     loadFeatureFlagFromConfig: vi.fn((_workspaceDir: string, flagId: string) => ({
       enabled: flagId === 'abstraction_layer_v1' && sharedEnabled.value, source: 'user_config',
     })),
   };
 });
+vi.mock('../src/hooks/prompt.js', () => ({ handleBeforePromptBuild, beginAdaptivePromptInvocation: vi.fn(() => 'test-shared-invocation') }));
+vi.mock('../src/hooks/gate.js', () => ({ handleSharedRuleHostResult }));
+vi.mock('../src/hooks/pain.js', () => ({ handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime }));
 // workspace-guidance-migrator mock removed (PRI-776): the module was deleted.
 vi.mock('../src/core/init.js', () => ({ ensureWorkspaceTemplates: vi.fn() }));
 vi.mock('../src/core/system-logger.js', () => ({ SystemLogger: { log: vi.fn() } }));

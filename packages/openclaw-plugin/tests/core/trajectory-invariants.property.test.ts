@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { TrajectoryDatabase } from '../../src/core/trajectory.js';
-import { resolvePdPath } from '../../src/core/paths.js';
+import { resolvePdPath } from '@principles/core/runtime/storage-paths';
 
 const tempDirs: string[] = [];
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { resolvePdPath } from '../../src/core/paths.js';
+import { resolvePdPath } from '@principles/core/runtime/storage-paths';
 import { PathResolver } from '../../src/core/path-resolver.js';
 
 describe('Path Anchoring Integration', () => {

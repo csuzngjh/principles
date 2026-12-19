@@ -24,7 +24,6 @@ export interface SessionState {
     sessionKey?: string;   // Structured session key from OpenClaw (e.g., agent:main:cron:job-1:run:xxx)
     trigger?: string;      // Trigger source: "user" | "cron" | "heartbeat" | "memory" | "subagent"
     workspaceDir?: string;
-    toolReadsByFile: Record<string, number>;
     llmTurns: number;
     blockedAttempts: number;
     lastActivityAt: number;
@@ -67,7 +66,6 @@ function logSessionTrackerWarning(message: string, error?: unknown): void {
      
     console.warn(`[PD:SessionTracker] ${message}${suffix}`);
 }
-
 function touchActivity(state: SessionState, kind: 'general' | 'control' = 'general'): void {
     const now = Date.now();
     state.lastActivityAt = now;
@@ -213,7 +211,6 @@ function evictLeastRecentlyActiveSession(): boolean {
     sessions.delete(oldestKey);
     return true;
 }
-
 function getOrCreateSession(sessionId: string, workspaceDir?: string, sessionKey?: string, trigger?: string): SessionState {
     const mapKey = buildSessionMapKey(sessionId, workspaceDir);
     let state = sessions.get(mapKey);
@@ -229,7 +226,6 @@ function getOrCreateSession(sessionId: string, workspaceDir?: string, sessionKey
             sessionKey,
             trigger,
             workspaceDir,
-            toolReadsByFile: {},
             llmTurns: 0,
             blockedAttempts: 0,
             lastActivityAt: Date.now(),
@@ -257,16 +253,6 @@ function getOrCreateSession(sessionId: string, workspaceDir?: string, sessionKey
     return state;
 }
 
-export function trackToolRead(sessionId: string, filePath: string, workspaceDir?: string): SessionState {
-    const state = getOrCreateSession(sessionId, workspaceDir);
-    const normalizedPath = path.posix.normalize(filePath.replace(/\\/g, '/'));
-    state.toolReadsByFile[normalizedPath] = (state.toolReadsByFile[normalizedPath] || 0) + 1;
-    touchActivity(state);
-    return state;
-}
-
- 
-     
 export function trackLlmOutput(sessionId: string, usage: TokenUsage | undefined, workspaceDir?: string, sessionKey?: string, trigger?: string): SessionState {
     const state = getOrCreateSession(sessionId, workspaceDir, sessionKey, trigger);
     state.llmTurns += 1;
@@ -307,7 +293,6 @@ export function trackLlmOutput(sessionId: string, usage: TokenUsage | undefined,
 export function trackSessionControlActivity(sessionId: string, workspaceDir?: string): SessionState {
     const state = getOrCreateSession(sessionId, workspaceDir);
     touchActivity(state, 'control');
-    schedulePersistence(state);
     return state;
 }
 
@@ -315,14 +300,11 @@ export function trackSessionControlActivity(sessionId: string, workspaceDir?: st
 // hasRecentThinking / SessionState.lastThinkingTimestamp were removed. The only
 // consumer (RuleHostInput.session.recentThinking and rule-real-diagnosis-first
 // v1's regex-proxy fallback) was migrated to RuleContextV2 history evidence.
-// Old persisted session JSON files may still carry a lastThinkingTimestamp
-// field; the loader tolerates extra fields, so no destructive migration.
 
 export function trackBlock(sessionId: string, workspaceDir?: string): SessionState {
     const state = getOrCreateSession(sessionId, workspaceDir);
     state.blockedAttempts += 1;
     touchActivity(state, 'control');
-    schedulePersistence(state);
     return state;
 }
 
@@ -352,7 +334,6 @@ export function setInjectedPrincipleIds(
     state.injectedPrincipleIds = [...ids];
     state.injectedActivationIds = activationIds ? [...activationIds] : [];
     touchActivity(state, 'control');
-    schedulePersistence(state);
 }
 
 /** PRI-534: count one applied live auto-correction in this session. */
@@ -361,7 +342,6 @@ export function trackReceiptAutoCorrect(sessionId: string | undefined, workspace
     const state = getOrCreateSession(sessionId, workspaceDir);
     state.receiptAutoCorrects = (state.receiptAutoCorrects ?? 0) + 1;
     touchActivity(state, 'control');
-    schedulePersistence(state);
 }
 
 /**
@@ -427,7 +407,6 @@ export function listSessions(workspaceDir?: string): SessionState[] {
         })
         .map((state) => ({
             ...state,
-            toolReadsByFile: { ...state.toolReadsByFile },
             // PRI-899: the two paired arrays are cloned TOGETHER or not at all.
             // Pairing is by index, so handing out a live alias of one while
             // cloning the other lets a caller reorder the principle ids and
@@ -478,7 +457,7 @@ export function seedSessionForTest(sessionId: string, workspaceDir?: string, las
 
 // Memory cleanup for abandoned sessions (older than 2 hours)
 export function garbageCollectSessions(): void {
-    const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+    const twoHoursAgo = Date.now() - TWO_HOURS_MS;
     for (const [key, state] of sessions.entries()) {
         if (state.lastActivityAt < twoHoursAgo) {
             const timer = persistTimers.get(key);

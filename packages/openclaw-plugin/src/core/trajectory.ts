@@ -6,7 +6,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { withLock } from '../utils/file-lock.js';
 import { atomicWriteFileSync, normalizeWorkspaceKey } from '../utils/io.js';
-import { resolvePdPath } from './paths.js';
+import { resolvePdPath } from '@principles/core/runtime/storage-paths';
 import { CORRECTION_WRITE_TOOL_NAMES, isCorrectionWriteTool } from './correction-anchor.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
@@ -28,7 +28,7 @@ import type {
   RuleHostContextRow,
   RuleHostContextResult,
   RuleHostEvidenceRow,
-} from './trajectory-types.js';
+} from '@principles/core/trajectory-types';
 
 export type {
   TrajectoryAssistantTurnInput,
@@ -47,7 +47,7 @@ export type {
   RuleHostContextRow,
   RuleHostContextResult,
   RuleHostEvidenceRow,
-} from './trajectory-types.js';
+} from '@principles/core/trajectory-types';
 
 /**
  * Trajectory database stores HISTORICAL and ANALYTICS data.

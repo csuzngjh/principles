@@ -23,9 +23,7 @@ describe('PRI-212 plugin core anti-growth guard', () => {
 
   // Category 2: Pure domain logic with zero I/O imports — should migrate to @principles/core
   const ZERO_IMPORT_CANDIDATES = [
-    'trajectory-types.ts',
     'evolution-types.ts',
-    'correction-types.ts',
   ] as const;
 
   // Categories 3-5: Plugin I/O adapters, Do Not Move, I/O boundary
@@ -42,7 +40,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // production wiring; the shared gate in @principles/host-runtime is the
     // single decision kernel.
     'principle-training-state.ts',
-    'paths.ts',
     'workspace-dir-validation.ts',
     // P0-1 experiment isolation I/O boundary: resolves real paths (junctions,
     // symlinks, Windows case aliasing) to decide whether a workspace may be
@@ -60,7 +57,6 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // Artificer by reading pain lineage + trajectory from TrajectoryDatabase.
     // Pure logic (type + validator) lives in @principles/core.
     'behavior-example-pack-assembler.ts',
-    'correction-cue-learner.ts',
   // MVP core-loop closure (P0-B): live correction-cue store projection — reads
   // correction_keywords.json (I/O) and projects to core's UnifiedKeywordStore.
   'signal-keyword-store.ts',
@@ -78,14 +74,10 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // evolution worker retirement; trace-id util moved to src/utils/trace-id.ts).
     // runtime-prompt-activation-reader.ts removed: PRI-1137 made the shared
     // host-runtime candidate read the only production prompt authority.
-    'pd-config-loader.ts',
     'config-health.ts',  // PRI-346: conversation access check extracted to avoid circular imports
     // PRI-467: Plugin I/O boundary — reads .principles/INTENT.md with TTL+mtime
     // cache, delegates parsing/validation/hashing to @principles/core. Never throws.
     'intent-doc-reader.ts',
-    // PRI-468: Plugin adapter implementing core IntentDocReader port — pure type
-    // mapping from safeReadIntentDoc result to core IntentDocReadResult. No new I/O.
-    'intent-doc-reader-adapter.ts',
     // SPEC-PD-PIPELINE-SPINE-001 §4.2 point 3 (PRI-1292 Phase 2A): the ONE
     // plugin PainToPrincipleService factory shared by the pain hook and the
     // /pd pain command. Plugin I/O boundary — binds WorkspaceContext (the

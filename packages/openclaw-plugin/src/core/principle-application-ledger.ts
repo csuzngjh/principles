@@ -15,7 +15,7 @@
 import { SqliteConnection, RECEIPT_RETENTION_POLICY_DAYS, safeStringifyPreview } from '@principles/core/runtime';
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { loadFeatureFlagFromConfig } from './pd-config-loader.js';
+import { loadFeatureFlagFromConfig } from '@principles/host-runtime';
 import { getInjectedPrincipleIds, getInjectedActivationIds } from './session-tracker.js';
 import { recordSelfReportEvidence } from './intervention-evidence-recorder.js';
 import { normalizeWorkspaceKey } from '../utils/io.js';
@@ -125,25 +125,6 @@ export function alignActivationIds(
   return principles
     .filter(p => injectedIds.has(p.principleId))
     .map(p => p.activationId ?? '');
-}
-
-/**
- * Filter a candidate list down to the actually-injected subset, deduped by
- * principleId in first-occurrence order (PRI-537). Callers derive every
- * paired field (principleId/activationId/artifactId) from this single list,
- * so index alignment cannot drift between them. Supersedes per-field helpers
- * like alignActivationIds for new call sites.
- */
-export function alignInjectedPrinciples<T extends { principleId: string }>(
-  principles: ReadonlyArray<T>,
-  injectedIds: ReadonlySet<string>,
-): T[] {
-  const byId = new Map(
-    principles
-      .filter(p => injectedIds.has(p.principleId))
-      .map(p => [p.principleId, p] as const),
-  );
-  return [...byId.values()];
 }
 
 /**

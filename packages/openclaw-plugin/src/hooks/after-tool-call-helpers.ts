@@ -20,7 +20,7 @@ import { WorkspaceContext } from '../core/workspace-context.js';
 import { createTraceId } from '../utils/trace-id.js';
 import type { PluginHookAfterToolCallEvent } from '../openclaw-sdk.js';
 import { sanitizeToolParamsForEvidence } from './message-sanitize.js';
-import { buildToolFailureObservation } from './raw-observation-adapter.js';
+import { buildToolFailureObservation } from '@principles/core/runtime';
 import type { ToolCallOutcome, ToolCallObservation } from './after-tool-call-types.js';
 
 const RESULT_PREVIEW_MAX_LENGTH = 500;

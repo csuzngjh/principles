@@ -81,9 +81,9 @@
     "@principles/core": "^14.1.0",
     "@principles/host-runtime": "^6.3.0",
     "@principles/install-layout": "^0.12.2",
+    "@sinclair/typebox": "^0.34.52",
     "@types/better-sqlite3": "^9.6.0",
     "@types/js-yaml": "^4.0.9",
-    "@types/micromatch": "^4.0.10",
     "@types/node": "^26.6.6",
     "@types/ws": "^8.18.2",
     "@typescript-eslint/eslint-plugin": "^8.73.0",
@@ -92,6 +92,7 @@
     "esbuild": "^0.28.2",
     "eslint": "^10.15.0",
     "fast-check": "4.10.2",
+    "js-yaml": "^5.4.3",
     "jsdom": "^31.0.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
@@ -107,11 +108,7 @@
     }
   },
   "dependencies": {
-    "@sinclair/typebox": "^0.34.52",
     "better-sqlite3": "^13.0.3",
-    "commander": "^15.1.0",
-    "js-yaml": "^5.4.3",
-    "micromatch": "^4.0.8",
     "json5": "2.2.3"
   }
 }

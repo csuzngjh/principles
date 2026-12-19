@@ -9,8 +9,18 @@ import { fileURLToPath } from 'node:url';
 // suite's mock ctx.workspaceDir.
 import { isolatePdCanonicalConfig } from './utils/isolate-pd-canonical.js';
 isolatePdCanonicalConfig();
-import plugin from '../src/index';
-import { checkConversationAccessConfig } from '../src/index';
+import plugin, {
+  checkConversationAccessConfig as publicCheckConversationAccessConfig,
+  ensureConversationAccessInConfig,
+  getPluginEntry,
+  isExplicitConversationAccessOptOut,
+  isRecord,
+  loadFeatureFlagFromWorkspace,
+  PrincipleTreeLedgerAdapter,
+  shouldStartCorrectionObserver,
+} from '../src/index';
+import { OPENCLAW_WORKER_LIVENESS_FILE, readOpenClawWorkspaceOwnership } from '../src/openclaw-worker.js';
+import { checkConversationAccessConfig } from '../src/core/config-health.js';
 import type { PluginCommandDefinition, OpenClawPluginApi } from '../src/openclaw-sdk.js';
 
 function createMockApi(): { registeredCommands: PluginCommandDefinition[]; registeredEvents: string[]; api: OpenClawPluginApi } {
@@ -42,6 +52,16 @@ describe('OpenClaw Plugin Scaffolding', () => {
     expect(plugin).toBeDefined();
     expect(typeof plugin.register).toBe('function');
   });
+});
+
+it('keeps the previously published OpenClaw entrypoint names during cleanup', () => {
+  expect(publicCheckConversationAccessConfig).toBe(checkConversationAccessConfig);
+  for (const exported of [ensureConversationAccessInConfig, getPluginEntry, isExplicitConversationAccessOptOut,
+    isRecord, loadFeatureFlagFromWorkspace, PrincipleTreeLedgerAdapter, shouldStartCorrectionObserver,
+    readOpenClawWorkspaceOwnership]) {
+    expect(typeof exported).toBe('function');
+  }
+  expect(OPENCLAW_WORKER_LIVENESS_FILE).toBe('openclaw-worker-liveness.json');
 });
 
 describe('live OpenClaw registration after legacy retirement', () => {

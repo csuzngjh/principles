@@ -14,8 +14,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import type { RawObservation } from '../../src/hooks/raw-observation-types.js';
-import { resolveSourceKind } from '../../src/hooks/raw-observation-adapter.js';
+import { resolveSourceKind, type RawObservation } from '@principles/core/runtime';
 
 // ── Tool Failure: agent_on_owner_request ──────────────────────────────────
 

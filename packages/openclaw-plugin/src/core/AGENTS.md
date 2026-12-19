@@ -4,12 +4,12 @@ Use the [active PD architecture overview](../../../../docs/architecture/PD_ARCHI
 
 | Task | Current entry | Boundary |
 | --- | --- | --- |
-| Workspace facade and paths | `workspace-context.ts`, `paths.ts`, `path-resolver.ts` | Resolve and scope OpenClaw workspace state; do not hardcode paths. |
+| Workspace facade and paths | `workspace-context.ts`, `path-resolver.ts` (paths from `@principles/core/runtime/storage-paths`) | Resolve and scope OpenClaw workspace state; do not hardcode paths. |
 | Workspace setup and ledger | `init.ts`, `principle-tree-ledger.ts` | Seed through the canonical Core ledger; no second ledger writer. |
-| PD workspace configuration | `pd-config-loader.ts` | `.pd/config.yaml` is the only PD-owned workspace configuration. Tool observations use `profile:`; low-level trajectory and loop detection tuning uses runtime defaults. |
+| PD workspace configuration | `@principles/host-runtime` (`loadPdConfigForPlugin`, `loadFeatureFlagFromConfig`, `resolveObserverConfig`) | `.pd/config.yaml` is the only PD-owned workspace configuration. Tool observations use `profile:`; low-level trajectory and loop detection tuning uses runtime defaults. |
 | Pain and trajectory evidence | `pain-service.ts`, `../hooks/pain.ts`, `trajectory.ts` | Host facts and normal Pain ingress; keep the SQLite evidence and receipt paths intact. |
 | Workspace session and logs | `session-tracker.ts`, `event-log.ts` | Workspace-scoped session and evidence support. |
-| Correction keyword learning and health | `correction-cue-learner.ts`, `signal-health.ts` | Thin delegation to `@principles/host-runtime`; it owns the shared learner and health store. |
+| Correction keyword learning and health | `signal-health.ts` (`CorrectionCueLearner` from `@principles/host-runtime`) | Thin delegation to `@principles/host-runtime`; it owns the shared learner and health store. |
 | Keyword optimization and observer | `../service/keyword-optimization-service.ts`, `../service/correction-observer-service.ts` | Shared optimizer and single-cycle execution are in host-runtime. OpenClaw keeps its adapter, timer, epoch guards and confirmation consumer; the correction observer is not a general internalization scheduler. |
 
 Use existing workspace services and named write boundaries. Keep consent and the configured model prerequisites intact for automatic learning. Do not write `.state/` files directly from hooks.

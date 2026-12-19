@@ -34,6 +34,7 @@ vi.mock('@principles/host-runtime', () => ({
     return FAKE_DEPS;
   },
   isAutomaticPainSubmissionAuthorized: () => true,
+  loadPdConfigForPlugin: () => ({ ok: true, effective: { marker: 'plugin-effective' }, source: 'workspace', warnings: [], errors: [] }),
 }));
 vi.mock('@principles/core/runtime', () => ({
   PainToPrincipleService: function PainToPrincipleServiceMock(options: Record<string, unknown>) {
@@ -45,9 +46,6 @@ vi.mock('@principles/core/runtime', () => ({
 vi.mock('../../src/core/config-health.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   shouldBlockOpenClawConversationReads: mockShouldBlockOpenClawConversationReads,
-}));
-vi.mock('../../src/core/pd-config-loader.js', () => ({
-  loadPdConfigForPlugin: () => ({ ok: true, effective: { marker: 'plugin-effective' }, source: 'workspace', warnings: [], errors: [] }),
 }));
 
 import { createPluginPainToPrincipleService } from '../../src/core/pain-service.js';

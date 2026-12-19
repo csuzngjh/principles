@@ -43,7 +43,7 @@ import { createTraceId } from '../utils/trace-id.js';
 import { updateSignalHealth } from './signal-health.js';
 import type { PluginLogger } from '../openclaw-sdk.js';
 import type { WorkspaceContext } from './workspace-context.js';
-import type { TrajectoryUserTurnInput } from './trajectory-types.js';
+import type { TrajectoryUserTurnInput } from '@principles/core/trajectory-types';
 
 // ── 默认配置 / 内置 seed 词库 ─────────────────────────────────────────────────
 //

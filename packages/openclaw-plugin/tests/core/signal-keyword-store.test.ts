@@ -24,8 +24,11 @@ import {
   HIGH_PRECISION_LEARNED_WEIGHT,
 } from '../../src/core/signal-keyword-store.js';
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
-import { saveCorrectionKeywordStore, _resetCorrectionCueCache } from '../../src/core/correction-cue-learner.js';
-import { recordConversationIngestionConsent } from '@principles/host-runtime';
+import {
+  saveCorrectionKeywordStore,
+  _resetCorrectionCueCache,
+  recordConversationIngestionConsent,
+} from '@principles/host-runtime';
 import type { CorrectionKeywordStore } from '@principles/core/runtime';
 
 /**
