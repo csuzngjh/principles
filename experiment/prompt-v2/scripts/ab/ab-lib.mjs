@@ -2011,13 +2011,39 @@ export function assertRunIdentity({ runId, recordsDir, executionIdentity, digest
     }
   }
   if (manifestProblems) foreign.push(...manifestProblems);
-  for (const name of fs.readdirSync(recordsDir).filter((f) => f.endsWith('.json')).sort()) {
-    let record = null;
-    try { record = JSON.parse(fs.readFileSync(path.join(recordsDir, name), 'utf8')); } catch { /* unreadable: reported as having no identity binding */ }
-    const drift = record?.executionIdentity ? identityDrift(record.executionIdentity, executionIdentity) : [];
-    if (!record?.unit || record.unitDigest !== digestOf(record.unit)) {
-      foreign.push(`${name}${drift.length ? ` (changed: ${drift.join(', ')})` : ' (no identity binding)'}`);
+  // A sibling shard can be MID-WRITE on a unit record when this scan runs:
+  // the record file is written with one non-atomic writeFileSync, so a
+  // concurrent reader can observe it truncated (JSON.parse fails). That torn
+  // shape gets the same brief-retry treatment as a torn manifest — the grid
+  // contract says concurrent shards of one run must not refuse each other.
+  // A record that PARSES but lacks its binding is real drift and fails
+  // immediately; a tear that survives the retry window still fails closed.
+  const scanRecords = () => {
+    const problems = [];
+    let tornRead = false;
+    for (const name of fs.readdirSync(recordsDir).filter((f) => f.endsWith('.json')).sort()) {
+      let record = null;
+      try {
+        record = JSON.parse(fs.readFileSync(path.join(recordsDir, name), 'utf8'));
+      } catch {
+        problems.push(`${name} (unreadable — possibly torn by a concurrent sibling writer)`);
+        tornRead = true;
+        continue;
+      }
+      const drift = record?.executionIdentity ? identityDrift(record.executionIdentity, executionIdentity) : [];
+      if (!record?.unit || record.unitDigest !== digestOf(record.unit)) {
+        problems.push(`${name}${drift.length ? ` (changed: ${drift.join(', ')})` : ' (no identity binding)'}`);
+      }
     }
+    return { problems, tornRead };
+  };
+  {
+    let scan = scanRecords();
+    for (let attempt = 0; scan.tornRead && attempt < 11; attempt += 1) {
+      sleepSync(150);
+      scan = scanRecords();
+    }
+    foreign.push(...scan.problems);
   }
   if (foreign.length === 0) return { ok: true, foreign: [] };
   const incidentsDir = path.join(path.dirname(recordsDir), 'incidents');
