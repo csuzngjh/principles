@@ -79,6 +79,11 @@ on:
         description: 'Prior run ID whose full matrix validated the SAME cohort — programmatically verified before reuse; empty = run the full matrix.'
         required: false
         default: ''
+      skip_release_metadata:
+        description: 'Skip automatic release-metadata.yml dispatch after npm publish (e.g. during manual recovery).'
+        required: false
+        type: boolean
+        default: false
   schedule:
     # Daily 04:00 UTC = Beijing 12:00 — reconciliation window (PRI-986: the
     # weekly window left a Monday cohort unpublished until Friday).
@@ -589,3 +594,68 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           clawhub_token: ${{ secrets.CLAWHUB_TOKEN }}
           tools_dir: release-tools
+
+  dispatch-release-metadata:
+    name: Dispatch release metadata update (stable)
+    needs: [resolve-cohort, publish-full-product, codex-plugin-delivery-verify]
+    if: >-
+      !cancelled() &&
+      needs.resolve-cohort.outputs.has_cohort == 'true' &&
+      needs.publish-full-product.result == 'success' &&
+      needs.codex-plugin-delivery-verify.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          ref: ${{ needs.resolve-cohort.outputs.cohort_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          ref: ${{ inputs.tools_ref || github.sha }}
+          path: release-tools
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: '22.22.2'
+
+      - name: Fetch live gh-pages metadata state
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/prev-metadata"
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch origin gh-pages --depth=1
+            git archive refs/remotes/origin/gh-pages | tar -x -C "$RUNNER_TEMP/prev-metadata"
+          else
+            echo "No gh-pages branch found — auto-dispatch decision will skip cleanly."
+          fi
+
+      - name: Decide automatic release-metadata dispatch
+        id: decide
+        env:
+          SKIP_RELEASE_METADATA: ${{ github.event.inputs.skip_release_metadata || 'false' }}
+        run: |
+          set -euo pipefail
+          node release-tools/scripts/release/decide-auto-metadata-dispatch.mjs \
+            --cohort-package-json package.json \
+            --prev-metadata-dir "$RUNNER_TEMP/prev-metadata" \
+            --skip-release-metadata "$SKIP_RELEASE_METADATA" \
+            --github-output "$GITHUB_OUTPUT" \
+            --step-summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Dispatch release-metadata.yml (stable)
+        if: steps.decide.outputs.should_dispatch == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COHORT_SHA: ${{ needs.resolve-cohort.outputs.cohort_sha }}
+          FORWARD_FROM: ${{ steps.decide.outputs.forward_from }}
+        run: |
+          set -euo pipefail
+          gh workflow run release-metadata.yml --ref main -f channel=stable -f mode=publish -f product_version=auto -f cohort_sha="$COHORT_SHA" -f data_schema_forward_readable_from="$FORWARD_FROM"
