@@ -1,6 +1,6 @@
 {
   "name": "@principles/host-runtime",
-  "version": "6.3.0",
+  "version": "6.4.0",
   "pdCodexNativePainDeliveryAbi": "pd.codex-native-pain-delivery.v1",
   "description": "Shared host-neutral orchestration for Principles Disciple MVP-Core hook paths.",
   "type": "module",
@@ -68,7 +68,7 @@
     "lint": "eslint \"src/**/*.ts\""
   },
   "dependencies": {
-    "@principles/core": "^14.1.0",
+    "@principles/core": "^14.1.1",
     "@principles/install-layout": "^0.12.2",
     "acorn": "^8.16.0",
     "better-sqlite3": "^13.0.3",

@@ -1,5 +1,20 @@
 # @principles/host-runtime
 
+## 6.4.0
+
+### Minor Changes
+
+- 713147a: Extract shared worker liveness and lifecycle helpers (`worker-liveness`) into `@principles/host-runtime` and migrate `principles-disciple` (OpenClaw worker), `@principles/codex-adapter`, and `@principles/workbuddy-adapter` to reuse the single authoritative implementation (W2-5).
+
+### Patch Changes
+
+- 125cf4b: Make R5 idle turn audit tuning configurable through an optional workspace `idleAudit` config section (safe-clamped with historical default fallback and explicit caller precedence), reuse scored audit evidence and verification facts instead of re-reading `trajectory.db`, and support bounded multi-session drain per cycle via `maxSessionsPerCycle`.
+- Updated dependencies [125cf4b]
+- Updated dependencies [957b4e5]
+- Updated dependencies [ac04466]
+- Updated dependencies [e62275b]
+  - @principles/core@14.1.1
+
 ## 6.3.0
 
 ### Minor Changes

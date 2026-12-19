@@ -1,5 +1,26 @@
 # @principles/pd-cli
 
+## 5.0.7
+
+### Patch Changes
+
+- ac04466: Let PD Companion submit a locally confirmed feedback draft through the existing managed manual receipt path. Preserve the original operation after interruption, and keep clock rollback distinct from a genuinely expired report.
+- Updated dependencies [125cf4b]
+- Updated dependencies [0f32c4b]
+- Updated dependencies [b617e4e]
+- Updated dependencies [957b4e5]
+- Updated dependencies [7e429f5]
+- Updated dependencies [ea8814c]
+- Updated dependencies [363a0bf]
+- Updated dependencies [ac04466]
+- Updated dependencies [e62275b]
+- Updated dependencies [713147a]
+  - @principles/host-runtime@6.4.0
+  - @principles/core@14.1.1
+  - principles-disciple@8.2.1
+  - @principles/codex-adapter@0.17.13
+  - @principles/workbuddy-adapter@0.11.12
+
 ## 5.0.6
 
 ### Patch Changes

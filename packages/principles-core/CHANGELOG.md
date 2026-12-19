@@ -1,5 +1,17 @@
 # Changelog
 
+## 14.1.1
+
+### Patch Changes
+
+- 125cf4b: Make R5 idle turn audit tuning configurable through an optional workspace `idleAudit` config section (safe-clamped with historical default fallback and explicit caller precedence), reuse scored audit evidence and verification facts instead of re-reading `trajectory.db`, and support bounded multi-session drain per cycle via `maxSessionsPerCycle`.
+- 957b4e5: Consolidate OpenClaw plugin Phase 2 Batch 3 internals (B1–B3):
+  - B1: Migrate file locking (`config-health.ts`, `trajectory.ts`) to `@principles/core/principle-tree-ledger`'s `withLock` (`Atomics.wait` + PID-liveness-only eviction), remove duplicate `src/utils/file-lock.ts`, and mark `@principles/core` `"sideEffects": false` so satellite bundles (`rulehost-evidence.js`, `governance-audit.js`) tree-shake unused ledger exports instead of inflating.
+  - B2: Consolidate `src/core/path-resolver.ts` into `src/utils/workspace-resolver.ts` as the single authoritative workspace/path resolver and remove `src/core/path-resolver.ts`.
+  - B3: Streamline `src/core/intent-doc-reader.ts` by reusing shared types from `@principles/core/runtime` and directly re-exporting `resetHostIntentDocCacheForTest` as `resetIntentDocCacheForTest`.
+- ac04466: Let PD Companion submit a locally confirmed feedback draft through the existing managed manual receipt path. Preserve the original operation after interruption, and keep clock rollback distinct from a genuinely expired report.
+- e62275b: PD-Lab CORE-10 offline acceptance: diagnostician root-cause and distiller runners accept an optional coreGrounding resolution input (production default unchanged at true; the retired internalization_core_grounding flag is not revived) so the PD-Lab E/L display-policy experiments can prove A-vs-build consistency through the real runtime boundary. Study-side lab engines (endpoint-preregistered scoring, E/L exposure receipts, discovery/Q gates, paired Dreamer-checkpoint, chain preservation, frozen evidence index) are added under scripts/dev/pd-lab for the SPEC-PD-LAB-CORE-10 acceptance matrix; no runtime behavior change outside the optional input.
+
 ## 14.1.0
 
 ### Minor Changes

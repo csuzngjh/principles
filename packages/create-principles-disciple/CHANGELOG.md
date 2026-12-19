@@ -1,5 +1,20 @@
 # create-principles-disciple
 
+## 1.160.19
+
+### Patch Changes
+
+- 0f32c4b: Harden `@principles/openclaw-plugin` runtime invariants (Batch 1): canonicalize workspace singleton map keys and `PathResolver` suffix stripping across Windows path variants, close ledger/receipt SQLite connections in `WorkspaceContext.dispose()`, bound in-memory session and cooldown maps with clock-rollback resilience, enforce multi-workspace isolation across session/cooldown/retention-sweep state, and replace the unbounded `listToolCallsForSession` hot-path call in `before_prompt_build` with a bounded projection query.
+- b617e4e: Slim `packages/openclaw-plugin` (Batch 2 cleanup, A1–A7): remove unreachable dead files and pass-through re-export shims, strip dead `EventLog` stats/recording methods and dead `session-tracker` disk persistence, remove retired slash-command workspace resolvers and env-help helpers, narrow top-level public exports in `src/index.ts` and `src/openclaw-worker.ts`, and remove unused runtime npm dependencies (`commander`, `micromatch`; move test-only `@sinclair/typebox` and `js-yaml` to `devDependencies`). `create-principles-disciple` is included to keep the bundled plugin release cohort aligned.
+- 957b4e5: Consolidate OpenClaw plugin Phase 2 Batch 3 internals (B1–B3):
+  - B1: Migrate file locking (`config-health.ts`, `trajectory.ts`) to `@principles/core/principle-tree-ledger`'s `withLock` (`Atomics.wait` + PID-liveness-only eviction), remove duplicate `src/utils/file-lock.ts`, and mark `@principles/core` `"sideEffects": false` so satellite bundles (`rulehost-evidence.js`, `governance-audit.js`) tree-shake unused ledger exports instead of inflating.
+  - B2: Consolidate `src/core/path-resolver.ts` into `src/utils/workspace-resolver.ts` as the single authoritative workspace/path resolver and remove `src/core/path-resolver.ts`.
+  - B3: Streamline `src/core/intent-doc-reader.ts` by reusing shared types from `@principles/core/runtime` and directly re-exporting `resetHostIntentDocCacheForTest` as `resetIntentDocCacheForTest`.
+- 7e429f5: Preserve turn provenance on realtime Stage-2 STRONG routing, re-check live capture and auto-pain authorization after async LLM awaits (and fail closed on batch confirmation with host `pluginEntry` threaded from `CorrectionObserverService`), guard all `signal_confirmations` observer/host mutators against overwriting `inbox_*` or terminal rows with runtime row validation, and stop wall-clock rollbacks from suppressing orphan blob pruning.
+- ea8814c: Eliminate hot-path duplicate locking, duplicate prompt-hook work, and unnecessary synchronous Stage-2 context reads in `@principles/openclaw-plugin` (W2-2). Skip duplicate `recordSession`, `resolveSessionCorrectionAnchor`, `isConversationCaptureAuthorized`, and `resolveCurrentUserMessage` in `handleBeforePromptBuild` when `prepareOpenClawPromptRound` actually invoked `detectSync()`, while preserving session recording on early-return turns. Switch `TrajectoryDatabase.recordToolCall` and `recordPainEvent` to `upsertSessionUnlocked` inside a single `withWrite` lock and move schema convergence off the per-call hot path. Skip `buildStage2Context` synchronously when no LLM call will run and the candidate will not be queued for batch confirmation.
+- 363a0bf: Consolidate duplicate `isRecord*` guards into `src/utils/io.ts`, reuse `getOwnValue` in `src/index.ts`, deduplicate run tracking and zero-signal helpers in `signal-collector-host.ts`, switch `writeConsumedAdmission` to `atomicWriteFileSync`, and remove unused C5 re-exports (`loadFeatureFlagFromWorkspace`, `isRecord`, `PrincipleTreeLedgerAdapter`, `loadContextInjectionConfig`).
+- 713147a: Extract shared worker liveness and lifecycle helpers (`worker-liveness`) into `@principles/host-runtime` and migrate `principles-disciple` (OpenClaw worker), `@principles/codex-adapter`, and `@principles/workbuddy-adapter` to reuse the single authoritative implementation (W2-5).
+
 ## 1.160.18
 
 ### Patch Changes

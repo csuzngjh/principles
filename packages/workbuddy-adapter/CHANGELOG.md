@@ -1,5 +1,18 @@
 # @principles/workbuddy-adapter
 
+## 0.11.12
+
+### Patch Changes
+
+- 713147a: Extract shared worker liveness and lifecycle helpers (`worker-liveness`) into `@principles/host-runtime` and migrate `principles-disciple` (OpenClaw worker), `@principles/codex-adapter`, and `@principles/workbuddy-adapter` to reuse the single authoritative implementation (W2-5).
+- Updated dependencies [125cf4b]
+- Updated dependencies [957b4e5]
+- Updated dependencies [ac04466]
+- Updated dependencies [e62275b]
+- Updated dependencies [713147a]
+  - @principles/host-runtime@6.4.0
+  - @principles/core@14.1.1
+
 ## 0.11.11
 
 ### Patch Changes
