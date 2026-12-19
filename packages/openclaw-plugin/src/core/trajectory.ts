@@ -520,8 +520,9 @@ export class TrajectoryDatabase {
         if (err instanceof Error && /no column named|no such column/i.test(err.message)) {
           // Schema convergence already ran on DB open; only re-run the
           // authoritative fail-closed check inside the write lock when a
-          // missing-column error indicates post-open drift.
+          // missing-column error indicates post-open drift, then retry once.
           convergeTrajectorySchemaVersion(this.db);
+          return insertToolCall();
         }
         throw err;
       }

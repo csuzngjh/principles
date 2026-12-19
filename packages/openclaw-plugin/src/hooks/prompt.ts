@@ -657,6 +657,10 @@ export async function handleBeforePromptBuild(
   // (no message-scoped behavior) instead of failing the whole prompt build —
   // the shared selection already degraded to FIFO via the pre-selection phase.
   let currentUserMessage = '';
+  // Invariant: stays `false` when `detectSyncAlreadyRan` is true because
+  // `prepareOpenClawPromptRound` returns early on agent-to-agent traffic
+  // (never adding it to `_roundDetectSyncEvents`), and the branch below skips
+  // signal collection whenever `detectSyncAlreadyRan` is true.
   let isAgentToAgent = false;
   if (!detectSyncAlreadyRan) {
     try {
