@@ -92,9 +92,6 @@ vi.mock('../../src/core/session-tracker.js', () => ({
   decayGfi: vi.fn(),
   getGfiDecayElapsed: vi.fn().mockReturnValue(0),
 }));
-vi.mock('../../src/core/path-resolver.js', () => ({
-  PathResolver: { getExtensionRoot: vi.fn().mockReturnValue('/fake/extension') },
-}));
 vi.mock('@principles/host-runtime', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   CorrectionCueLearner: {

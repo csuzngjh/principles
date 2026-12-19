@@ -4,7 +4,7 @@ import Database from 'better-sqlite3';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { withLock } from '../utils/file-lock.js';
+import { withLock } from '@principles/core/principle-tree-ledger';
 import { atomicWriteFileSync, normalizeWorkspaceKey } from '../utils/io.js';
 import { resolvePdPath } from '@principles/core/runtime/storage-paths';
 import { CORRECTION_WRITE_TOOL_NAMES, isCorrectionWriteTool } from './correction-anchor.js';

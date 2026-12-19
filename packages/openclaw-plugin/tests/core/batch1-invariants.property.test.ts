@@ -6,7 +6,7 @@ import * as path from 'node:path';
 import { primeOpenclawTestDatabases } from '../test-utils.js';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';
 import { TrajectoryRegistry } from '../../src/core/trajectory.js';
-import { PathResolver } from '../../src/core/path-resolver.js';
+import { normalizeWorkspacePath } from '../../src/utils/workspace-resolver.js';
 import {
   recordPrincipleApplication,
   clearPrincipleApplicationLedgerCache,
@@ -136,8 +136,7 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
       );
     });
 
-    it('PathResolver strips /memory and /docs suffixes regardless of Windows case or trailing separators', () => {
-      const resolver = new PathResolver({ normalizeWorkspace: true });
+    it('normalizeWorkspacePath strips /memory and /docs suffixes regardless of Windows case or trailing separators', () => {
       const suffixArb = fc.constantFrom(
         'memory',
         'MEMORY',
@@ -158,7 +157,7 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
           (projectName, suffix, sep, trailing) => {
             const winRoot = `C:\\Work\\${projectName}`;
             const input = `${winRoot}${sep}${suffix}${trailing}`;
-            const normalized = resolver.normalizeWorkspacePath(input);
+            const normalized = normalizeWorkspacePath(input);
             expect(normalized.toLowerCase()).toBe(winRoot.toLowerCase());
           },
         ),
@@ -174,8 +173,7 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
     const spaced = plain + ' ';
     const backslash = plain + '\\';
     for (const dir of [plain, spaced, backslash]) fs.mkdirSync(dir);
-    const resolver = new PathResolver({ normalizeWorkspace: true });
-    expect(resolver.normalizeWorkspacePath(backslash)).toBe(backslash);
+    expect(normalizeWorkspacePath(backslash)).toBe(backslash);
     expect(new Set([plain, spaced, backslash].map((dir) => normalizeWorkspaceKey(dir))).size).toBe(3);
     expect(new Set([plain, spaced, backslash].map((dir) => TrajectoryRegistry.get(dir))).size).toBe(3);
   });

@@ -4,7 +4,7 @@ Use the [active PD architecture overview](../../../../docs/architecture/PD_ARCHI
 
 | Task | Current entry | Boundary |
 | --- | --- | --- |
-| Workspace facade and paths | `workspace-context.ts`, `path-resolver.ts` (paths from `@principles/core/runtime/storage-paths`) | Resolve and scope OpenClaw workspace state; do not hardcode paths. |
+| Workspace facade and paths | `workspace-context.ts`, `../utils/workspace-resolver.ts` (paths from `@principles/core/runtime/storage-paths`) | Resolve and scope OpenClaw workspace state; do not hardcode paths. |
 | Workspace setup and ledger | `init.ts`, `principle-tree-ledger.ts` | Seed through the canonical Core ledger; no second ledger writer. |
 | PD workspace configuration | `@principles/host-runtime` (`loadPdConfigForPlugin`, `loadFeatureFlagFromConfig`, `resolveObserverConfig`) | `.pd/config.yaml` is the only PD-owned workspace configuration. Tool observations use `profile:`; low-level trajectory and loop detection tuning uses runtime defaults. |
 | Pain and trajectory evidence | `pain-service.ts`, `../hooks/pain.ts`, `trajectory.ts` | Host facts and normal Pain ingress; keep the SQLite evidence and receipt paths intact. |

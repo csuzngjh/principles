@@ -17,7 +17,6 @@ describe('PRI-228: Runtime V2 discovery guard', () => {
   const guardedFiles = [
     { name: 'workspace-resolver.ts', path: path.join(PLUGIN_SRC, 'utils', 'workspace-resolver.ts') },
     { name: 'workspace-context.ts', path: path.join(PLUGIN_SRC, 'core', 'workspace-context.ts') },
-    { name: 'path-resolver.ts', path: path.join(PLUGIN_SRC, 'core', 'path-resolver.ts') },
   ];
 
   for (const file of guardedFiles) {
@@ -49,6 +48,10 @@ describe('PRI-228: Runtime V2 discovery guard', () => {
       expect(
         fnBody.includes('resolveWorkspaceDirFromApi'),
         'resolveWorkspaceDirForRuntime must NOT call resolveWorkspaceDirFromApi (legacy fallback)',
+      ).toBe(false);
+      expect(
+        fnBody.includes('resolveFallbackWorkspaceDir'),
+        'resolveWorkspaceDirForRuntime must NOT call resolveFallbackWorkspaceDir (legacy fallback)',
       ).toBe(false);
       expect(
         fnBody.includes('PathResolver'),
