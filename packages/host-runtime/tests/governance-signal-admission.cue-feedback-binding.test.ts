@@ -30,7 +30,8 @@ import {
   settlePendingCorrection,
   type GovernanceCorrectionCandidate,
 } from '../src/governance-signal-admission.js';
-import { projectSettledVerdictsToCueFeedback, readCueFeedbackStats } from '../src/cue-feedback.js';
+import { projectSettledVerdictsToCueFeedback, readCueFeedbackStats, recordCueFeedback } from '../src/cue-feedback.js';
+import { runSourceRevocationSweep } from '../src/source-revocation-sweep.js';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import { CODEX_INGESTION_DISCLOSURE_VERSION } from '../src/codex-disclosure.js';
 
@@ -211,6 +212,32 @@ describe('2B · pending admission records detection facts; the Stage-2 verdict c
     expect(projectSettledVerdictsToCueFeedback({ workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID, now: NOW })).toEqual({ ok: true, projected: 1 });
     expect(stats().ok && stats().stats.counts).toMatchObject({ fp: 1, unknown: 0 });
     expect(projectSettledVerdictsToCueFeedback({ workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, targetId: CORRECTION_CUE_TARGET_ID, now: NOW })).toEqual({ ok: true, projected: 0 });
+  });
+});
+
+describe('2B · revoking a source removes its learning references only', () => {
+  it('the sweep deletes the cue feedback of the revoked host and keeps the still-granted host\'s', async () => {
+    const facts = (detectionKey: string, hostKind: string) => ({
+      detectionKey, hostKind, recalled: true, storeRevision: 1, attribution: [{ cueId: '不对', start: 0, end: 2 }],
+    });
+    for (const [hostKind, key] of [['codex', 'codex-det'], ['openclaw', 'openclaw-det']] as const) {
+      expect(recordCueFeedback({
+        workspaceDir, domain: CORRECTION_CUE_DOMAIN_ID, target: { id: CORRECTION_CUE_TARGET_ID, active: true },
+        source: { kind: 'classifier', evidenceRef: hostKind + ':1' }, verdict: 'negative', detection: facts(key, hostKind), now: NOW,
+      })).toMatchObject({ ok: true, outcome: 'fp' });
+    }
+    // Codex was granted by the fixture; the Owner now revokes it.
+    const revoked = recordConversationIngestionConsent(workspaceDir, 'codex', {
+      decision: 'revoked', decidedVia: 'pd_codex_setup', decidedAt: NOW.toISOString(), disclosureVersion: CODEX_INGESTION_DISCLOSURE_VERSION,
+    });
+    if (!revoked.ok) throw new Error(revoked.reason);
+
+    const report = await runSourceRevocationSweep({ workspaceDir, apply: true, now: () => NOW });
+    if (!('hosts' in report)) throw new Error('sweep refused: ' + JSON.stringify(report).slice(0, 200));
+    const codex = report.hosts.find((host) => host.hostKind === 'codex');
+    expect(codex).toMatchObject({ swept: true, purged: { cueFeedbackRows: 1 }, failures: [] });
+    expect(withTrajectory((db) => db.prepare('SELECT detection_key FROM governance_cue_feedback ORDER BY detection_key').all()))
+      .toEqual([{ detection_key: 'openclaw-det' }]);
   });
 });
 
