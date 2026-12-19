@@ -131,10 +131,13 @@ function isValidCueCandidates(value: unknown): boolean {
     seenTargets.add(c.targetId);
     if (!Array.isArray(c.matches)) return false;
     let previousStart = -1;
+    const seenCueIds = new Set<string>();
     for (const match of c.matches) {
       if (typeof match !== 'object' || match === null) return false;
       const m = match as Record<string, unknown>;
-      if (typeof m.cueId !== 'string') return false;
+      // One contribution per cue inside a candidate (§3.1).
+      if (typeof m.cueId !== 'string' || seenCueIds.has(m.cueId)) return false;
+      seenCueIds.add(m.cueId);
       if (typeof m.start !== 'number' || !Number.isSafeInteger(m.start) || m.start < 0) return false;
       if (typeof m.end !== 'number' || !Number.isSafeInteger(m.end) || m.end <= m.start) return false;
       // Matches are emitted ordered by start and never overlap.

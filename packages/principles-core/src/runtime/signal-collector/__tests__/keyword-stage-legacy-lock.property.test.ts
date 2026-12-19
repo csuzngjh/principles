@@ -179,7 +179,7 @@ function legacyScanKeywords(text: string, store: UnifiedKeywordStore): LegacyRou
 // astral characters and the length-changing U+0130 occur densely.
 const TOKENS = [
   '这是错的', '不对', '不对劲', 'try again', 'again', 'please', 'wrong', 'wrong file',
-  '我说的是', '他说', '如果', '不是让你', '我', '“', '”', '`', '\u0130', '😀', 'Σ',
+  '我说的是', '他说', '如果', '不是让你', '我', '“', '”', '`', '\u0130', '😀', 'Σ', 'ΣΣ',
   ' ', '，', '。', '!', 'TRY', 'File',
 ] as const;
 
@@ -196,8 +196,14 @@ const storeArb = fc
     return { version, terms } satisfies UnifiedKeywordStore;
   }));
 
-function perCodePointLower(value: string): string {
-  return Array.from(value).map((codePoint) => codePoint.toLowerCase()).join('');
+/**
+ * Compare with the production semantics (whole-string lowercasing). The Greek
+ * final sigma is the one context-dependent lowercase mapping: `ΣΣ` becomes
+ * `σς` in the text but `σσ` when each `Σ` is lowercased on its own, so it is
+ * folded before comparing instead of lowercasing per code point.
+ */
+function foldFinalSigma(value: string): string {
+  return value.toLowerCase().replace(/\u03c2/g, '\u03c3');
 }
 
 function routingOf(result: ReturnType<typeof scanKeywords>): LegacyRouting {
@@ -266,13 +272,14 @@ describe('2A · §3.1 attribution invariants (property)', () => {
           expect(seenCues.has(m.cueId)).toBe(false);
           seenCues.add(m.cueId);
           previousEnd = m.end;
-          // The matched range of the ORIGINAL input lowercases to the cue.
-          const lowered = m.cueId.toLowerCase();
-          const slice = text.slice(m.start, m.end);
-          expect(perCodePointLower(slice).includes(lowered)).toBe(true);
+          // The matched range of the ORIGINAL input lowercases to the cue,
+          // compared with the production (whole-string) semantics.
+          const lowered = foldFinalSigma(m.cueId);
+          const slice = foldFinalSigma(text.slice(m.start, m.end));
+          expect(slice.includes(lowered)).toBe(true);
           if (text.trim().toLowerCase().length === text.trim().length) {
-            expect(slice.toLowerCase()).toBe(lowered);
-            expect(m.end - m.start).toBe(lowered.length);
+            expect(slice).toBe(lowered);
+            expect(m.end - m.start).toBe(m.cueId.toLowerCase().length);
           }
         }
         // A hit for the legacy routing is exactly "at least one valid hit attributed".

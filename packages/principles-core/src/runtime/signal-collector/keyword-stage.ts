@@ -143,6 +143,25 @@ function findOccurrences(haystack: string, needle: string): number[] {
   return positions;
 }
 
+/**
+ * Every occurrence start, including ones that start inside the previous
+ * occurrence. Used for candidate attribution only; the legacy routing keeps
+ * the non-overlapping set of findOccurrences so its P-1 classification cannot
+ * move.
+ */
+function findOverlappingOccurrences(haystack: string, needle: string): number[] {
+  const positions: number[] = [];
+  if (needle.length === 0) return positions;
+  let from = 0;
+  while (from <= haystack.length - needle.length) {
+    const index = haystack.indexOf(needle, from);
+    if (index < 0) break;
+    positions.push(index);
+    from = index + 1;
+  }
+  return positions;
+}
+
 type HighHitDisposition = 'strong' | 'downgraded' | 'quoted';
 
 function classifyHighOccurrence(
@@ -241,26 +260,35 @@ function scanCueTerms(input: NormalizedInput, cues: readonly CueTermInput[]): Cu
   for (const cue of cues) {
     const lowered = cue.term.toLowerCase();
     const matchLength = lowered.length;
-    const occurrences = findOccurrences(input.normalized, lowered);
+    // The legacy routing keeps the pre-2A occurrence set (non-overlapping
+    // stepping). The attribution enumerates self-overlapping occurrences as
+    // well, so a repetition hidden behind a longer phrase is still attributed
+    // (`xxababa` keeps `xxab` AND the later `aba`).
+    const legacyStarts = new Set(findOccurrences(input.normalized, lowered));
+    const candidateOccurrences = findOverlappingOccurrences(input.normalized, lowered);
     if (cue.precision === 'high') {
       let hasStrong = false;
       let hasDowngraded = false;
+      // One classification per position: the attribution set is a superset of
+      // the legacy set, so every position is classified once and the legacy
+      // flags read only the positions the legacy routing always considered.
+      // A quoted-only occurrence is not a valid hit for attribution either:
+      // masking keeps positions, it only withdraws the occurrence.
       const validStarts: number[] = [];
-      for (const index of occurrences) {
+      for (const index of candidateOccurrences) {
         const disposition = classifyHighOccurrence(input.normalized, lowered, {
           index,
           quotedRanges: input.quotedRanges,
         });
+        if (disposition !== 'quoted') validStarts.push(index);
+        if (!legacyStarts.has(index)) continue;
         if (disposition === 'strong') hasStrong = true;
         if (disposition === 'downgraded') hasDowngraded = true;
-        // A quoted-only occurrence is not a valid hit for attribution either:
-        // masking keeps positions, it only withdraws the occurrence.
-        if (disposition !== 'quoted') validStarts.push(index);
       }
       facts.push({ cueId: cue.cueId, term: cue.term, precision: 'high', hasStrong, hasDowngraded, validStarts, matchLength });
       continue;
     }
-    const validStarts = occurrences.filter(
+    const validStarts = candidateOccurrences.filter(
       (index) => !isInsideQuotes(index, index + matchLength, input.quotedRanges),
     );
     facts.push({ cueId: cue.cueId, term: cue.term, precision: 'ambiguous', hasStrong: false, hasDowngraded: false, validStarts, matchLength });
@@ -279,25 +307,32 @@ function attributeValidHits(
   facts: readonly CueScanFacts[],
   toSourceRange: NormalizedInput['toSourceRange'],
 ): CueMatch[] {
-  const hits: { cueId: string; start: number; end: number }[] = [];
+  const hits: { cueId: string; start: number; end: number; source: { start: number; end: number } }[] = [];
   for (const fact of facts) {
-    for (const start of fact.validStarts) hits.push({ cueId: fact.cueId, start, end: start + fact.matchLength });
+    for (const start of fact.validStarts) {
+      const end = start + fact.matchLength;
+      hits.push({ cueId: fact.cueId, start, end, source: toSourceRange(start, end) });
+    }
   }
   hits.sort((a, b) =>
     (b.end - b.start) - (a.end - a.start)
     || a.start - b.start
     || (a.cueId < b.cueId ? -1 : a.cueId > b.cueId ? 1 : 0));
-  const kept: { cueId: string; start: number; end: number }[] = [];
+  const kept: CueMatch[] = [];
   const usedCues = new Set<string>();
   for (const hit of hits) {
     if (usedCues.has(hit.cueId)) continue;
-    const overlaps = kept.some((k) => hit.start < k.end && k.start < hit.end);
+    // Overlap is decided in ORIGINAL-input coordinates: a case mapping that
+    // expands one code point (U+0130) can fold two distinct normalized ranges
+    // onto the same original range, and the output contract is non-overlap in
+    // the original input.
+    const overlaps = kept.some((k) => hit.source.start < k.end && k.start < hit.source.end);
     if (overlaps) continue;
-    kept.push(hit);
+    kept.push({ cueId: hit.cueId, ...hit.source });
     usedCues.add(hit.cueId);
   }
   kept.sort((a, b) => a.start - b.start);
-  return kept.map((hit) => ({ cueId: hit.cueId, ...toSourceRange(hit.start, hit.end) }));
+  return kept;
 }
 
 /**

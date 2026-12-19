@@ -162,6 +162,33 @@ describe('2A · one scan pass yields candidates AND the legacy output (collectSy
     expect(llmNone.storeRevision).toBeUndefined();
   });
 
+  it('review findings: self-overlapping repetitions, original-coordinate overlap, whole-string lowercasing', () => {
+    // A repetition hidden behind a longer phrase is still attributed on its own.
+    const overlap = makeStore(8, [['xxab', 'high'], ['aba', 'ambiguous']]);
+    const overlapping = detect('xxababa', overlap);
+    expect(overlapping.matchedTerms).toEqual(['xxab']);
+    expect(overlapping.candidates?.[0]?.matches).toEqual([match('xxab', 0, 4), match('aba', 4, 7)]);
+
+    // Overlap is decided in ORIGINAL coordinates: `i` and U+0307 both map onto `İ`.
+    const dotted = makeStore(9, [['i', 'ambiguous'], ['\u0307', 'ambiguous']]);
+    expect(detect('\u0130', dotted).candidates?.[0]?.matches).toEqual([match('i', 0, 1)]);
+    // …while two real source characters still yield two adjacent hits.
+    expect(detect('i\u0307', dotted).candidates?.[0]?.matches).toEqual([match('i', 0, 1), match('\u0307', 1, 2)]);
+
+    // Production lowercases the whole string: `ΣΣ` becomes `σς` (final sigma).
+    const sigma = makeStore(10, [['ΣΣ', 'high']]);
+    expect(detect('ΣΣ', sigma).candidates?.[0]?.matches).toEqual([match('ΣΣ', 0, 2)]);
+    expect(detect('ΣΣ', sigma).isSignal).toBe(true);
+  });
+
+  it('review finding: the output schema rejects a cue that appears twice inside one candidate', () => {
+    const base = { ...detect('again', nested), candidates: undefined, storeRevision: undefined };
+    expect(SignalCollectorOutputSchema.validate({
+      ...base,
+      candidates: [{ targetId: 'correction', matches: [match('a', 0, 3), match('a', 5, 8)] }],
+    })).toBe(false);
+  });
+
   it('every scan output passes the output schema, and malformed candidates are rejected', () => {
     const out = detect('please try again', nested);
     expect(SignalCollectorOutputSchema.validate(out)).toBe(true);
