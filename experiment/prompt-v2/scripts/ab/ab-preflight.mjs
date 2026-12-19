@@ -27,11 +27,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   bootstrapConfigContext, preflightChecks, currentConfig, configArms, armWorktree,
-  datasetFile, snapshotDir, sha256File, childEnv, gitHead,
+  datasetFile, snapshotDir, sha256File, childEnv, gitHead, verifyExecutionProof,
 } from './ab-lib.mjs';
 import { computePromptFingerprint } from '../dump-v2-prompts.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 const argv = process.argv.slice(2);
 const USAGE = 'usage: node ab-preflight.mjs --config <experiment-config.json>';
@@ -126,6 +129,131 @@ if (cfg.legacy?.batch === 'prompt-v2-round1') {
   }
 } else if (cfg.legacy && cfg.legacy.batch !== undefined) {
   add(`legacy:known-batch:${cfg.legacy.batch}`, false, { error: `batch ${JSON.stringify(cfg.legacy.batch)} has no prompt-v2-round1 checks — this preflight only carries the prompt-v2-round1 batch checks; dreamer-v21-round2 uses ab-preflight-v21.mjs` });
+}
+
+// ── CORE-10 NO-SEND REHEARSAL (SPEC-PD-LAB-CORE-10 v0.3 §8.1 layer 3). ────
+// For a CORE-10 study config this preflight becomes the launch-gate
+// rehearsal: it re-parses the frozen config, resolves the transport mode,
+// computes the plan and REQUEST UPPER BOUNDS, summarizes batch identity and
+// authorization gaps — and produces ZERO model requests, ZERO runId
+// allocations and ZERO research terminal states. Real batch readiness can
+// only be confirmed WITH the authorizations; the rehearsal states gaps
+// instead of guessing.
+if ((cfg.legacy === undefined || cfg.legacy === null) && (/core[-_]?10/i.test(cfg.experimentId) || (() => {
+  try { return JSON.parse(fs.readFileSync(datasetFile(), 'utf8'))?.core10 != null; } catch { return false; }
+})())) {
+  report.mode = 'no-send-rehearsal';
+  report.modelRequestsIssued = 0;
+  report.researchTerminalStates = 0;
+
+  // (1) transport mode — offline-fixture, approved-real, or blocked.
+  let transportMode = 'unknown';
+  let transportDetail = {};
+  try {
+    const dataset = JSON.parse(fs.readFileSync(datasetFile(), 'utf8'));
+    const projected = Array.isArray(dataset.samples) && dataset.samples.some(s => s && Object.hasOwn(s, 'timePoint'));
+    const fixture = ['pd-lab-t5-fixture-cli.mjs', 'pd-lab-core10-isolation-stub-cli.mjs'];
+    const fixturesDir = path.resolve(here, '../../../../scripts/__tests__/fixtures');
+    const isFixtureWorld = configArms().every((arm) => {
+      const entry = path.join(armWorktree(arm), 'packages/pd-cli/dist/index.js');
+      if (!fs.existsSync(entry)) return false;
+      const entrySha = sha256File(entry);
+      return fixture.some((f) => {
+        const fp = path.join(fixturesDir, f);
+        return fs.existsSync(fp) && sha256File(fp) === entrySha;
+      });
+    }) && cfg.modelEnv.every(n => ['PD_LAB_T5_MODEL_ENV_SENTINEL', 'PD_LAB_CORE10_ISO_KEY'].includes(n));
+    if (isFixtureWorld) {
+      transportMode = 'offline-fixture';
+    } else if (cfg.executionProof) {
+      try {
+        transportDetail.verified = verifyExecutionProof(cfg);
+        transportMode = 'approved-real';
+      } catch (error) {
+        transportMode = 'blocked';
+        transportDetail.error = String(error.message).slice(0, 300);
+      }
+    } else {
+      transportMode = 'blocked';
+      transportDetail.error = projected || dataset.core10
+        ? 'CORE10_TRANSPORT_UNVERIFIED: neither fixture-byte CLI nor config.executionProof — real research transport requires an approved D2-bound executionProof'
+        : 'dataset does not declare core10 and no sample is time-projected; transport gate not forced';
+    }
+  } catch (error) {
+    transportMode = 'blocked';
+    transportDetail.error = String(error.message).slice(0, 300);
+  }
+  add('core10:transport-mode', transportMode !== 'unknown', { mode: transportMode, ...transportDetail });
+
+  // (2) plan shape + request upper bounds from the frozen dataset facts.
+  {
+    let plan = null;
+    try {
+      const dataset = JSON.parse(fs.readFileSync(datasetFile(), 'utf8'));
+      const samples = dataset.samples ?? [];
+      const namedGroups = new Set(samples.map(s => s?.sourceGroupId).filter(Boolean));
+      const groupBasis = namedGroups.size > 0 ? 'sourceGroupId' : 'provisional-per-sample';
+      const groups = namedGroups.size > 0 ? namedGroups : new Set(samples.map(s => s?.experimentPainId).filter(Boolean));
+      const picks = Array.isArray(dataset.repeatRunPicks) ? dataset.repeatRunPicks : [];
+      const repsPerGroup = (dataset.core10?.repetitionsPerGroup ?? 3);
+      const fullRepsEvents = picks.length > 0 ? picks.length : (dataset.samples ?? []).length;
+      // v0.3 §5.2 plan slots (planned slots, NOT request counts): main
+      // prefixes 2gr, late branches 4gr, independent A/A prefixes 2gr, plus
+      // the calibration base of 96 judge calls (24 comparisons × 2 seats ×
+      // 2 orders) when D2 approves it.
+      const g = groups.size;
+      plan = {
+        sourceGroups: g,
+        sourceGroupBasis: groupBasis,
+        repetitionsPerGroup: repsPerGroup,
+        fullRepetitionEvents: fullRepsEvents,
+        note: 'slot formulas assume r full repetitions per group; partial picks reduce late/A-A counts proportionally (reconcile with core10-plan-slots)',
+        slots: { mainPrefixes: 2 * g * repsPerGroup, lateBranches: 4 * g * repsPerGroup, aaPrefixes: 2 * g * repsPerGroup },
+        calibrationBaseJudgeCalls: 96,
+      };
+      plan.worstCaseRequestsUpperBound =
+        plan.slots.mainPrefixes + plan.slots.lateBranches + plan.slots.aaPrefixes + plan.calibrationBaseJudgeCalls;
+    } catch (error) {
+      plan = { error: String(error.message).slice(0, 200) };
+    }
+    add('core10:plan-and-request-upper-bounds', plan !== null && !plan.error, plan);
+  }
+
+  // (3) batch identity summary — the digest set a second executor re-checks.
+  {
+    const identity = {
+      experimentId: cfg.experimentId,
+      configSha256: report.configSha256,
+      preregistrationSha256: report.preregistrationSha256,
+      datasetSha256: (() => { try { return cfg.dataset?.sha256 ?? null; } catch { return null; } })(),
+      arms: Object.fromEntries(Object.entries(cfg.arms ?? {}).map(([id, arm]) => [id, { expectedHead: arm.expectedHead, head: (() => { try { return gitHead(arm.worktree); } catch { return null; } })() }])),
+    };
+    add('core10:batch-identity-summary', true, identity);
+  }
+
+  // (4) authorization state + gaps (timepoint-3 gate §7.1).
+  {
+    const gaps = [];
+    const state = {
+      executionProof: cfg.executionProof ? 'declared' : 'absent',
+      transportMode,
+      budgetLedger: cfg.executionProof?.budget?.ledgerPath
+        ? (fs.existsSync(cfg.executionProof.budget.ledgerPath) ? 'present' : 'not-created-yet(legal-before-launch)')
+        : 'absent',
+      revocationRegistryEntries: (() => {
+        try {
+          const p = cfg.executionProof?.revocationRegistry ?? path.resolve(here, '../../../../scripts/dev/pd-lab/decision-revocations.json');
+          const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
+          return Array.isArray(doc.entries) ? doc.entries.length : 'unreadable';
+        } catch { return 'absent-or-unreadable'; }
+      })(),
+    };
+    if (transportMode !== 'approved-real') gaps.push('D2/D3/D4/D5/D6 authorizations and real transport proof');
+    if (state.budgetLedger === 'absent') gaps.push('budget ledger identity (executionProof.budget)');
+    gaps.push('qualification (lab:qualify EXPLORATORY_ONLY with exploratoryT6Allowed=true)');
+    gaps.push('Owner blind-review calibration (D5) and judge calibration execution (lab:calibrate real mode)');
+    add('core10:authorization-gaps', true, { state, gaps, note: 'gap list is expected pre-authorization; READY_TO_START requires every gap closed and G1-G7 green' });
+  }
 }
 
 report.ok = !report.failed;

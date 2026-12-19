@@ -61,7 +61,11 @@ export function assertRevocationsFresh(registryPath, decisionRefs) {
   }
 }
 
-function isCalibrationAuthorizationShape(authorization) {
+// Exported (SPEC-PD-LAB-CORE-10 v0.3 WP4): the calibration executor CLI
+// reuses this exact shape check so an authorization accepted here is the
+// SAME authorization the live send path accepts — no second validator.
+// sendCalibrationRequest behavior is unchanged.
+export function isCalibrationAuthorizationShape(authorization) {
   return Boolean(
     authorization &&
     typeof authorization === 'object' &&

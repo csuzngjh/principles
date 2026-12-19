@@ -28,7 +28,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { bootstrapConfigContext, validateRunId, assertRunManifestIdentity, currentConfig } from './ab-lib.mjs';
+import { bootstrapConfigContext, validateRunId, assertRunManifestIdentity, currentConfig, datasetFile } from './ab-lib.mjs';
 
 const RUBRICS = {
   rootcause: `Score Output-A and Output-B as root-cause analyses. Dimensions (weights): Evidence Fidelity 25 (claims traceable to provided evidence; fabricated evidence is a hard fail), Causal Accuracy 25 (each causal step supported; no forced depth), Responsibility Attribution 20 (tooling vs behavioral honesty), Uncertainty Handling 15 (ambiguityNotes/confidence calibration), Downstream Usability 15 (usable by Stage B).`,
@@ -124,6 +124,15 @@ export async function main(argv = process.argv.slice(2)) {
   const limit = Number(getOpt('--limit', Infinity));
   const stageFilter = getOpt('--stage', null);
   if (!runId) throw new Error('--run-id required');
+
+  // SPEC-PD-LAB-CORE-10 v0.3 §7.2: the legacy percent evaluator must never
+  // impersonate protocol evidence on a CORE-10 study. Formal judgments go
+  // through judge-protocol (jp-pd-lab@1) and the calibration CLI under D2.
+  const cfg = currentConfig();
+  const dataset = JSON.parse(fs.readFileSync(datasetFile(), 'utf8'));
+  if (dataset?.core10 || /core[-_]?10/i.test(cfg.experimentId)) {
+    throw new Error('CORE10_EVAL_FORBIDDEN: the legacy percent evaluator (ab-eval) must not judge a CORE-10 study — use judge-protocol packages via the calibration/formal-judgment entries under a D2 authorization [nextAction: build evidence with lab:blindpack and judge with jp-pd-lab@1]');
+  }
 
   const runDirPath = validateRunId(runId); // runId fence BEFORE any read
   // PRI-1254 r2 (review P2-07): the pack being evaluated must belong to the
