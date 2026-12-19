@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, macos-15]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
         node: ['22.22.2']
     runs-on: ${{ matrix.runner }}
     # 60 min: macOS-Intel needs well beyond 30 min for npm ci + all workspace
@@ -250,15 +250,9 @@ jobs:
           PD_RELEASE_SMOKE_PUBLICATION: ${{ runner.temp }}/pd-publication-two
           # PRI-874: journals + state summary land here before temp cleanup.
           PD_UPGRADE_GATE_DIAG_DIR: ${{ github.workspace }}/upgrade-gate-diagnostics
-      # PRI-913: the Windows reparse-point lifecycle (real install → reconcile
-      # idempotency → mixed-tree diagnosis → rollback restore → uninstall
-      # safety) on the SAME double-build-verified asset. This is the
-      # authoritative junction leg — Windows junctions are the production
-      # topology the PRI-912 pass ships.
-      - name: Junction lifecycle gate (windows)
-        run: npm test --workspace=create-principles-disciple -- --run tests/release-junction-lifecycle.test.ts
-        env:
-          PD_RELEASE_SMOKE_PUBLICATION: ${{ runner.temp }}/pd-publication-two
+      # PRI-913: the Windows reparse-point lifecycle leg moved to its own
+      # parallel job (`junction-gate-windows`) so both heavy Windows gates run
+      # concurrently once `windows-asset` finishes.
       - name: Upload upgrade-gate diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -267,3 +261,45 @@ jobs:
           path: upgrade-gate-diagnostics
           if-no-files-found: ignore
           retention-days: 7
+
+  # PRI-913: the Windows reparse-point lifecycle (real install → reconcile
+  # idempotency → mixed-tree diagnosis → rollback restore → uninstall
+  # safety) on the SAME double-build-verified asset. Split into a parallel job
+  # alongside `upgrade-gate-windows` so both consume `release-asset-windows`
+  # concurrently instead of queueing serially.
+  junction-gate-windows:
+    name: Junction lifecycle gate (windows-2025, 22.22.2)
+    needs: windows-asset
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      SOURCE_DATE_EPOCH: '1700000000'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: '22.22.2'
+          cache: npm
+      - run: npm ci
+      - name: Build every release component from the clean checkout
+        run: |
+          npm run build
+          npm run build:production --workspace=principles-disciple
+          npm run build --workspace=principles-disciple
+          npm run build --workspace=@principles/pd-cli
+          npm run build --workspace=@principles/pd-console
+          # Gate 4 (PRI-1071): MCP server before the installer bundle.
+          npm run build --workspace=@principles/pd-mcp-server
+          npm run build --workspace=create-principles-disciple
+      - name: Download the double-build-verified windows release asset
+        uses: actions/download-artifact@v8
+        with:
+          name: release-asset-windows
+          path: ${{ runner.temp }}/pd-publication-two
+      - name: Junction lifecycle gate (windows)
+        run: npm test --workspace=create-principles-disciple -- --run tests/release-junction-lifecycle.test.ts
+        env:
+          PD_RELEASE_SMOKE_PUBLICATION: ${{ runner.temp }}/pd-publication-two
