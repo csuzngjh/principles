@@ -174,11 +174,11 @@ function main() {
   // ═══════════════════════════════════════════════
   console.log('\n── 7. Path Resolver Fallback ──');
 
-  const pathResolverSource = join(__dirname, '..', 'src', 'core', 'path-resolver.ts');
-  if (existsSync(pathResolverSource)) {
-    const prContent = readFileSync(pathResolverSource, 'utf-8');
+  const workspaceResolverSource = join(__dirname, '..', 'src', 'utils', 'workspace-resolver.ts');
+  if (existsSync(workspaceResolverSource)) {
+    const wrContent = readFileSync(workspaceResolverSource, 'utf-8');
     // 7.1 resolveWorkspaceDirFromApi checks config.workspaceDir
-    assert(prContent.includes('config.workspaceDir') || prContent.includes('cfgWorkspaceDir'), 
+    assert(wrContent.includes('config.workspaceDir') || wrContent.includes('cfgWorkspaceDir'), 
            'resolveWorkspaceDirFromApi checks config.workspaceDir');
   }
 

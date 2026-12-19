@@ -33,7 +33,8 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // @principles/core/runtime adapter (PRI-459 consolidation completed).
     // Do Not Move
     'event-log.ts',
-    'path-resolver.ts',
+    // path-resolver.ts removed (Phase 2 Batch 3): consolidated into
+    // src/utils/workspace-resolver.ts as the single authoritative workspace resolver.
     'init.ts',
     'workspace-context.ts',
     // rule-host.ts removed (PRI-1208): the dead RuleHost path had no

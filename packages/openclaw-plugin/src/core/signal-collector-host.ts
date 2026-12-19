@@ -450,6 +450,13 @@ export class SignalCollectorHost {
       // 按小时配额放行实时分类。歧义命中是确认调用,不受限。
       // 分类器不可用时本来就不会发生 LLM 调用,不消耗配额(降级语义保持原样)。
       const willCallLlm = this.llmClassifier !== null && this.config.enableLlmStage;
+      const willQueueWithoutLlm = output.matchedPrecision === 'ambiguous' && output.matchedTerms.length > 0;
+      const stage2Context: Stage2ConversationContext = willCallLlm || willQueueWithoutLlm
+        ? this.buildStage2Context(
+            sessionId,
+            options?.referencesAssistantTurnId,
+          )
+        : { priorAssistantTurnCount: null, recentAssistantTurns: [], snapshotCapturedAt: new Date().toISOString() };
       const pending: PendingSignal = {
         output,
         sessionId,
@@ -463,10 +470,7 @@ export class SignalCollectorHost {
         // SPEC §6.3: capture the facts HERE — on the synchronous detect stack,
         // before the classifier await and before the assistant replies — and
         // build it exactly once for every downstream consumer.
-        stage2Context: this.buildStage2Context(
-          sessionId,
-          options?.referencesAssistantTurnId,
-        ),
+        stage2Context,
       };
       if (willCallLlm && output.matchedTerms.length === 0) {
         if (!this.rateLimiter.tryConsumeDiscoveryBudget(sessionId)) {

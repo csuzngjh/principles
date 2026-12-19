@@ -4,11 +4,16 @@ import * as path from 'path';
 import * as fs from 'fs';
 
 import {
+  getExtensionRoot,
+  normalizeWorkspacePath,
   resolveCanonicalWorkspaceDir,
   resolveHookWorkspaceDir,
   resolveWorkspaceDirForRuntime,
+  resolveWorkspaceDirFromApi,
+  setExtensionRoot,
   WorkspaceResolutionError,
 } from '../../src/utils/workspace-resolver.js';
+import type { OpenClawPluginApi } from '../../src/openclaw-sdk.js';
 import type { CanonicalWorkspaceResult, HookWorkspaceResolutionResult } from '../../src/utils/workspace-resolver.js';
 
 const homeDir = os.homedir();
@@ -329,5 +334,47 @@ describe('WorkspaceResolutionError — Error Structure', () => {
     expect(json.reason).toBe('test_reason');
     expect(json.message).toBe('Test message');
     expect(json.nextAction).toBe('Test next action');
+  });
+});
+
+describe('Consolidated workspace-resolver helpers (Batch 3 B2)', () => {
+  it('normalizeWorkspacePath normalizes POSIX/Windows paths and strips /memory and /docs suffixes', () => {
+    expect(normalizeWorkspacePath('/tmp/../tmp/workspace')).toBe('/tmp/workspace');
+    expect(normalizeWorkspacePath('/tmp/workspace/memory')).toBe('/tmp/workspace');
+    expect(normalizeWorkspacePath('/tmp/workspace/docs')).toBe('/tmp/workspace');
+    expect(normalizeWorkspacePath('C:\\Users\\demo\\workspace\\memory')).toBe('C:\\Users\\demo\\workspace');
+    expect(normalizeWorkspacePath('C:\\Users\\demo\\workspace\\docs')).toBe('C:\\Users\\demo\\workspace');
+  });
+
+  it('setExtensionRoot / getExtensionRoot normalizes valid paths and ignores empty/whitespace', () => {
+    setExtensionRoot('/tmp/ext/../ext-root');
+    expect(getExtensionRoot()).toBe('/tmp/ext-root');
+    setExtensionRoot('   ');
+    expect(getExtensionRoot()).toBe('/tmp/ext-root');
+    setExtensionRoot('');
+    expect(getExtensionRoot()).toBe('/tmp/ext-root');
+  });
+
+  it('resolveWorkspaceDirFromApi returns undefined when api is undefined', () => {
+    expect(resolveWorkspaceDirFromApi(undefined)).toBeUndefined();
+  });
+
+  it('resolveWorkspaceDirFromApi prioritizes official agent API, then config.workspaceDir, and handles missing api.runtime', () => {
+    const apiWithAgent = {
+      runtime: { agent: { resolveAgentWorkspaceDir: () => '/api/agent/ws' } },
+      config: { workspaceDir: '/api/cfg/ws' },
+    } as unknown as OpenClawPluginApi;
+    expect(resolveWorkspaceDirFromApi(apiWithAgent, 'main')).toBe('/api/agent/ws');
+
+    const apiWithConfigOnly = {
+      runtime: {},
+      config: { workspaceDir: '  /api/cfg/ws  ' },
+    } as unknown as OpenClawPluginApi;
+    expect(resolveWorkspaceDirFromApi(apiWithConfigOnly)).toBe('/api/cfg/ws');
+
+    const apiWithoutRuntime = {
+      config: { workspaceDir: '/api/cfg/no-runtime-ws' },
+    } as unknown as OpenClawPluginApi;
+    expect(resolveWorkspaceDirFromApi(apiWithoutRuntime)).toBe('/api/cfg/no-runtime-ws');
   });
 });
