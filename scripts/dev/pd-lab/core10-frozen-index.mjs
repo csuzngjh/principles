@@ -407,3 +407,144 @@ export function replaySyntheticTrace({samples, rows, registry, card}) {
   return {scope:'SYNTHETIC_ONLY', receipts, judgments, discoveries,
     ...recomputeConclusions({units,distinctions,pairs,alpha:0.05/7})};
 }
+
+// ---------------------------------------------------------------------------
+// Real evidence domain (SPEC-PD-LAB-CORE-10 v0.3 §3.2: different sample sizes
+// beyond two examples, real evidence in its OWN domain).
+//
+// The synthetic world above is RESTRICTED to the T5 sentinel plan: the fixed
+// 10-registry x 2-sample shape (T5_PLAN_MISMATCH), the modelVersion
+// 'synthetic-t5' request gate, keyword-scored preservation and the
+// 'SYNTHETIC_ONLY' scope. The real domain gets its OWN pair of functions —
+// the existing synthetic path above stays byte-identical (T17 regression
+// suite is the guard).
+//
+//   - buildRealEvidenceIndex: a frozen index of the SAME buildFrozenIndex
+//     structure (files + sha256 + optional row alpha + manifestDigest), but
+//     scoped 'REAL_PENDING_EVIDENCE' and bound to the REAL serving model
+//     version and the display-policy registry fingerprint. Synthetic
+//     sentinels are refused at build time.
+//   - verifyRealEvidenceIndex: integrity semantics identical to
+//     build/verify (verifyFrozenIndexIntegrity), with three hard real-domain
+//     refusals (REAL_DOMAIN_MISUSE): a synthetic-domain artifact or scope,
+//     the fixed two-sample synthetic trace replay carrier (trace.json — the
+//     input of replaySyntheticTrace with its syntheticSwap records and its
+//     keyword classifier), and any synthetic model binding. The real result
+//     recomputation NEVER runs replaySyntheticTrace/syntheticSwap/keyword
+//     scoring — its only recompute path is recomputeConclusions over the row
+//     files, for whatever n the real evidence carries. Until real evidence
+//     exists the verdict is NOT_RUN: { ok: true, status:
+//     'NOT_RUN_UNTIL_REAL_EVIDENCE' } — a pending real domain claims
+//     nothing.
+// ---------------------------------------------------------------------------
+
+export const REAL_EVIDENCE_SCOPE = 'REAL_PENDING_EVIDENCE';
+
+export function buildRealEvidenceIndex({ units, alpha, modelVersion, registryDigest, scopeRealLimitations }) {
+  if (!validAlpha(alpha)) {
+    throw new TypeError('buildRealEvidenceIndex: alpha must be a finite number in (0,1) — the real domain preregisters its row-test alpha, never defaults it');
+  }
+  if (typeof modelVersion !== 'string' || modelVersion.trim() === '' || /^synthetic/i.test(modelVersion)) {
+    throw new TypeError(`buildRealEvidenceIndex: modelVersion must bind the REAL serving model version (got ${JSON.stringify(modelVersion ?? null)})`);
+  }
+  if (typeof registryDigest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(registryDigest)) {
+    throw new TypeError('buildRealEvidenceIndex: registryDigest must match sha256:<64 lowercase hex> (the frozen display-policy registry fingerprint)');
+  }
+  const limitations = Array.isArray(scopeRealLimitations) ? scopeRealLimitations : [scopeRealLimitations];
+  if (limitations.length === 0 || limitations.some((l) => typeof l !== 'string' || l.trim() === '')) {
+    throw new TypeError('buildRealEvidenceIndex: scopeRealLimitations must be a non-empty string or a non-empty array of non-empty strings (the real scope discloses its limitations, never hides them)');
+  }
+  if (!Array.isArray(units)) {
+    throw new TypeError('buildRealEvidenceIndex: units must be an array of buildFrozenIndex entries ({ path, content })');
+  }
+  // buildFrozenIndex owns path safety, digesting, sorting and the manifest
+  // digest — the real domain reuses it wholesale (one integrity authority).
+  const index = buildFrozenIndex({ entries: units, alpha });
+  return {
+    ...index,
+    scope: REAL_EVIDENCE_SCOPE,
+    modelVersion,
+    registryDigest,
+    scopeRealLimitations: limitations.slice(),
+  };
+}
+
+export function verifyRealEvidenceIndex(index, evidenceDir) {
+  const misuse = (reason) => ({ ok: false, code: 'REAL_DOMAIN_MISUSE', reason });
+  if (!index || typeof index !== 'object' || Array.isArray(index)) {
+    return { ok: false, code: 'INDEX_INVALID', reason: 'verifyRealEvidenceIndex: index must be an object' };
+  }
+  if (index.scope === 'SYNTHETIC_ONLY') {
+    return misuse('a SYNTHETIC_ONLY artifact was handed to the real evidence verifier — the synthetic sentinel world never speaks for the real domain');
+  }
+  if (index.schema !== FROZEN_INDEX_SCHEMA) {
+    return { ok: false, code: 'INDEX_SCHEMA_UNRECOGNIZED', reason: `verifyRealEvidenceIndex: index schema must be ${FROZEN_INDEX_SCHEMA}` };
+  }
+  if (index.scope !== REAL_EVIDENCE_SCOPE) {
+    return misuse(`verifyRealEvidenceIndex requires a ${REAL_EVIDENCE_SCOPE}-scoped index — a domain-neutral frozen index must not be silently re-scoped as real`);
+  }
+  if (typeof index.modelVersion !== 'string' || index.modelVersion.trim() === '' || /^synthetic/i.test(index.modelVersion)) {
+    return misuse(`the index does not bind a REAL model version (modelVersion ${JSON.stringify(index.modelVersion ?? null)}) — a synthetic binding is a synthetic-domain carrier`);
+  }
+  if (index.syntheticSwap === true) {
+    return misuse('the index declares syntheticSwap — synthetic position-exchange records never enter the real domain');
+  }
+  // Listing the evidence tree is the only filesystem touch; every rule below
+  // is pure. A missing/unreadable directory carries no real evidence yet.
+  let present;
+  try {
+    present = walkEvidenceFiles(evidenceDir)
+      .filter((f) => f.path !== 'frozen-index.json' && f.path !== 'conclusions.json');
+  } catch {
+    return { ok: true, scope: REAL_EVIDENCE_SCOPE, status: 'NOT_RUN_UNTIL_REAL_EVIDENCE' };
+  }
+  // The fixed two-sample synthetic replay carrier (trace.json feeds
+  // replaySyntheticTrace: the hardcoded 10-registry x 2-sample plan, the
+  // syntheticSwap records and the keyword-scored preservation classifier).
+  // Its presence in a real evidence tree is misuse, never a recompute input.
+  if (present.some((f) => f.path === 'trace.json')) {
+    return misuse('evidence tree carries trace.json — the fixed two-sample synthetic trace replay (with its syntheticSwap records and keyword scoring) is refused in the real domain');
+  }
+  const hasRealEvidence = present.some((f) => ['units.jsonl', 'stages.jsonl', 'pairs.jsonl'].includes(f.path));
+  if (!hasRealEvidence) {
+    // Real result recomputation is NOT_RUN until the real evidence exists —
+    // the pending real domain claims nothing (no integrity verdict, no
+    // conclusions, no scores).
+    return { ok: true, scope: REAL_EVIDENCE_SCOPE, status: 'NOT_RUN_UNTIL_REAL_EVIDENCE' };
+  }
+  const integrity = verifyFrozenIndexIntegrity({
+    index,
+    presentFiles: present.map((f) => ({ path: f.path, sha256: sha256Hex(readFileSync(f.abs)) })),
+  });
+  if (!integrity.ok) {
+    return { ok: false, scope: REAL_EVIDENCE_SCOPE, status: 'REFUSED', code: 'INTEGRITY_FAILED', reason: 'the real evidence tree does not match the frozen index', integrity };
+  }
+  if (!validAlpha(index.alpha)) {
+    return { ok: false, scope: REAL_EVIDENCE_SCOPE, status: 'REFUSED', code: 'MISSING_FROZEN_ALPHA', reason: 'the frozen real index must carry the preregistered row-test alpha', integrity };
+  }
+  let recorded;
+  try {
+    recorded = JSON.parse(readFileSync(path.join(evidenceDir, 'conclusions.json'), 'utf8'));
+  } catch {
+    return { ok: false, scope: REAL_EVIDENCE_SCOPE, status: 'REFUSED', code: 'CONCLUSIONS_MISSING', reason: 'real evidence rows are present but conclusions.json is missing or unreadable', integrity };
+  }
+  // Real recomputation: row files -> recomputeConclusions, for whatever n the
+  // real evidence carries. NO synthetic replay, NO syntheticSwap, NO keyword
+  // scoring — this function never imports them.
+  const recomputed = recomputeConclusions({
+    units: readJsonl(path.join(evidenceDir, 'units.jsonl')),
+    distinctions: readJsonl(path.join(evidenceDir, 'stages.jsonl')),
+    pairs: readJsonl(path.join(evidenceDir, 'pairs.jsonl')),
+    alpha: index.alpha,
+  });
+  const conclusionsOk = isDeepStrictEqual(recorded, recomputed);
+  return {
+    ok: conclusionsOk,
+    scope: REAL_EVIDENCE_SCOPE,
+    status: conclusionsOk ? 'RECOMPUTED' : 'REFUSED',
+    code: conclusionsOk ? undefined : 'CONCLUSIONS_MISMATCH',
+    reason: conclusionsOk ? undefined : 'recorded conclusions do not match the recomputation from the frozen evidence rows',
+    integrity,
+    conclusions: { ok: conclusionsOk, recomputed },
+  };
+}
