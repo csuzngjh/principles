@@ -1,0 +1,1099 @@
+{
+  "engine": "pd-lab-core10-study-statistics.v1",
+  "seed": 20261218,
+  "simulationReplicates": 10000,
+  "alphaStar": 0.0071428571428571435,
+  "nGrid": [
+    10,
+    20,
+    30,
+    50,
+    80,
+    120,
+    150,
+    200,
+    300,
+    500
+  ],
+  "assumptionPolicy": "INDEPENDENT_SIDES_EXPLICIT_ASSUMPTION — every scenario below is a PLANNING ASSUMPTION, not a measurement; correlation is not modeled and any real-run analysis must re-derive from actual data",
+  "xBinomial": [
+    {
+      "name": "X: 75% definite-win",
+      "scenario": {
+        "definiteWinRate": 0.75
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0.056313514709472684,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.22515604766431377,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.5142899630836916,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.8369167285373973,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.9705042601142059,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.9983667823674235,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.9999227305393674,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.9999989211672662,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.999999999958336,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 1,
+          "method": "EXACT_BINOMIAL"
+        }
+      ]
+    },
+    {
+      "name": "X: 70% definite-win",
+      "scenario": {
+        "definiteWinRate": 0.7
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0.02824752489999998,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.10708680450373094,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.28137670818688076,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.5691784360934429,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.8046420697869088,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.9527443035853793,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.9908154600406063,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.9989915889936624,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.9999960019803472,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0.9999999999728962,
+          "method": "EXACT_BINOMIAL"
+        }
+      ]
+    },
+    {
+      "name": "X: 65% definite-win",
+      "scenario": {
+        "definiteWinRate": 0.65
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0.013462743344628913,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.04437560344645175,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.12376776862863324,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.28010442324001134,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.4580170178204998,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.6863798247332487,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.847740601894669,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.9391103112562582,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.9949558180838256,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0.9999801628786653,
+          "method": "EXACT_BINOMIAL"
+        }
+      ]
+    },
+    {
+      "name": "X: 60% definite-win",
+      "scenario": {
+        "definiteWinRate": 0.6
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0.0060466176,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.015961162790008268,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.04352411899655489,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.09550170735551822,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.15208853075519096,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.2583868824012342,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.4033693525518676,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.5306621576808481,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.7786309560700461,
+          "method": "EXACT_BINOMIAL"
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0.9619876364608629,
+          "method": "EXACT_BINOMIAL"
+        }
+      ]
+    }
+  ],
+  "yqPaired": [
+    {
+      "name": "Y/Q: candidate 35% / reference 15% / same 40% / unknown 10%",
+      "scenario": {
+        "pCandidateWin": 0.35,
+        "pReferenceWin": 0.15,
+        "pSame": 0.4,
+        "pUnknown": 0.1
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0.0003,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.0081,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.0084,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.0242,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.045,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.0832,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.1124,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.1737,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.3053,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0.5626,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        }
+      ]
+    },
+    {
+      "name": "Y/Q: candidate 30% / reference 20% / same 40% / unknown 10%",
+      "scenario": {
+        "pCandidateWin": 0.3,
+        "pReferenceWin": 0.2,
+        "pSame": 0.4,
+        "pUnknown": 0.1
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.0016,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.0008,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.0021,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0.0022,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0.002,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0.0022,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0.0024,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0.0029,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0.0034,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        }
+      ]
+    },
+    {
+      "name": "Y/Q: candidate 25% / reference 25% / same 40% / unknown 10% (null)",
+      "scenario": {
+        "pCandidateWin": 0.25,
+        "pReferenceWin": 0.25,
+        "pSame": 0.4,
+        "pUnknown": 0.1
+      },
+      "rows": [
+        {
+          "n": 10,
+          "threshold": 10,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 20,
+          "threshold": 17,
+          "power": 0.0002,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 30,
+          "threshold": 23,
+          "power": 0.0001,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 50,
+          "threshold": 35,
+          "power": 0.0001,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 80,
+          "threshold": 53,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 120,
+          "threshold": 76,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 150,
+          "threshold": 92,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 200,
+          "threshold": 120,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 300,
+          "threshold": 174,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        },
+        {
+          "n": 500,
+          "threshold": 281,
+          "power": 0,
+          "method": "SIMULATED_SEEDED",
+          "replicates": 10000,
+          "seed": 20261218
+        }
+      ]
+    }
+  ],
+  "joint": [
+    {
+      "algorithm": "joint-v1",
+      "scenario": {
+        "name": "conservative",
+        "win": 0.3,
+        "loss": 0.17,
+        "tie": 0.38,
+        "missing": 0.15,
+        "xWin": 0.61,
+        "xLoss": 0.25,
+        "dropout": 0.08,
+        "aaNoise": 0.05,
+        "harm": 0.003,
+        "retry": 0.2,
+        "cap": 15060
+      },
+      "rows": [
+        {
+          "n": 10,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 301.9939
+        },
+        {
+          "n": 20,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 603.9851
+        },
+        {
+          "n": 30,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 906.028
+        },
+        {
+          "n": 50,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 1509.9412
+        },
+        {
+          "n": 80,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 2415.9973
+        },
+        {
+          "n": 120,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3623.9867
+        },
+        {
+          "n": 150,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0.6362,
+          "budgetPass": 1,
+          "meanCalls": 4530.0475
+        },
+        {
+          "n": 200,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0.5444,
+          "budgetPass": 1,
+          "meanCalls": 6039.8847
+        },
+        {
+          "n": 300,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0.4113,
+          "budgetPass": 1,
+          "meanCalls": 9060.0647
+        },
+        {
+          "n": 500,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0.2231,
+          "budgetPass": 0,
+          "meanCalls": 15100.0387
+        }
+      ]
+    },
+    {
+      "algorithm": "joint-v1",
+      "scenario": {
+        "name": "central",
+        "win": 0.4,
+        "loss": 0.14,
+        "tie": 0.38,
+        "missing": 0.08,
+        "xWin": 0.7,
+        "xLoss": 0.2,
+        "dropout": 0.04,
+        "aaNoise": 0.03,
+        "harm": 0.001,
+        "retry": 0.12,
+        "cap": 15060
+      },
+      "rows": [
+        {
+          "n": 10,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 301.2004
+        },
+        {
+          "n": 20,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 602.3693
+        },
+        {
+          "n": 30,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 903.5956
+        },
+        {
+          "n": 50,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 1505.9591
+        },
+        {
+          "n": 80,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 2409.6527
+        },
+        {
+          "n": 120,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3614.341
+        },
+        {
+          "n": 150,
+          "forward": 0.0185,
+          "reverse": 0,
+          "guardPass": 0.8589,
+          "budgetPass": 1,
+          "meanCalls": 4518.0287
+        },
+        {
+          "n": 200,
+          "forward": 0.0366,
+          "reverse": 0,
+          "guardPass": 0.8158,
+          "budgetPass": 1,
+          "meanCalls": 6023.9283
+        },
+        {
+          "n": 300,
+          "forward": 0.0803,
+          "reverse": 0,
+          "guardPass": 0.7352,
+          "budgetPass": 1,
+          "meanCalls": 9036.0007
+        },
+        {
+          "n": 500,
+          "forward": 0.1013,
+          "reverse": 0,
+          "guardPass": 0.6092,
+          "budgetPass": 0.5319,
+          "meanCalls": 15060.0277
+        }
+      ]
+    },
+    {
+      "algorithm": "joint-v1",
+      "scenario": {
+        "name": "optimistic",
+        "win": 0.48,
+        "loss": 0.1,
+        "tie": 0.38,
+        "missing": 0.04,
+        "xWin": 0.78,
+        "xLoss": 0.14,
+        "dropout": 0.02,
+        "aaNoise": 0.01,
+        "harm": 0,
+        "retry": 0.05,
+        "cap": 15060
+      },
+      "rows": [
+        {
+          "n": 10,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 300.4956
+        },
+        {
+          "n": 20,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 600.9949
+        },
+        {
+          "n": 30,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 901.5148
+        },
+        {
+          "n": 50,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 1502.4834
+        },
+        {
+          "n": 80,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 2404.0231
+        },
+        {
+          "n": 120,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3605.9675
+        },
+        {
+          "n": 121,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3636.0326
+        },
+        {
+          "n": 122,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3666.1589
+        },
+        {
+          "n": 123,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3696.1397
+        },
+        {
+          "n": 124,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3726.224
+        },
+        {
+          "n": 125,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3756.2907
+        },
+        {
+          "n": 126,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3786.3646
+        },
+        {
+          "n": 127,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3816.3802
+        },
+        {
+          "n": 128,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3846.4591
+        },
+        {
+          "n": 129,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3876.436
+        },
+        {
+          "n": 130,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3906.5243
+        },
+        {
+          "n": 131,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3936.5523
+        },
+        {
+          "n": 132,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3966.6478
+        },
+        {
+          "n": 133,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 3996.6806
+        },
+        {
+          "n": 134,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4026.7013
+        },
+        {
+          "n": 135,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4056.7199
+        },
+        {
+          "n": 136,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4086.7945
+        },
+        {
+          "n": 137,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4116.8481
+        },
+        {
+          "n": 138,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4146.905
+        },
+        {
+          "n": 139,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4176.9768
+        },
+        {
+          "n": 140,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4206.9944
+        },
+        {
+          "n": 141,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4237.0395
+        },
+        {
+          "n": 142,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4267.0597
+        },
+        {
+          "n": 143,
+          "forward": 0,
+          "reverse": 0,
+          "guardPass": 0,
+          "budgetPass": 1,
+          "meanCalls": 4297.1447
+        },
+        {
+          "n": 144,
+          "forward": 0.9472,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4327.2427
+        },
+        {
+          "n": 145,
+          "forward": 0.9509,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4357.2283
+        },
+        {
+          "n": 146,
+          "forward": 0.9502,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4387.3105
+        },
+        {
+          "n": 147,
+          "forward": 0.9543,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4417.3458
+        },
+        {
+          "n": 148,
+          "forward": 0.9528,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4447.4466
+        },
+        {
+          "n": 149,
+          "forward": 0.9544,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4477.5243
+        },
+        {
+          "n": 150,
+          "forward": 0.9579,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 4507.5238
+        },
+        {
+          "n": 200,
+          "forward": 0.9945,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 6010.0101
+        },
+        {
+          "n": 300,
+          "forward": 1,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 9015.0332
+        },
+        {
+          "n": 500,
+          "forward": 1,
+          "reverse": 0,
+          "guardPass": 1,
+          "budgetPass": 1,
+          "meanCalls": 15024.9765
+        }
+      ]
+    }
+  ]
+}

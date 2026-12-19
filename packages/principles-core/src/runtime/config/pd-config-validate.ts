@@ -45,6 +45,7 @@ import {
   PROMPT_BUDGET_HOST_KINDS,
   type PromptBudgetConfig,
   type TrajectoryRetentionConfig,
+  type IdleAuditConfig,
   VALID_PI_AI_OUTPUT_PATH_STRATEGIES,
 } from './pd-config-types.js';
 import { MIN_PLAUSIBLE_CONTEXT_WINDOW_TOKENS, MAX_PLAUSIBLE_CONTEXT_WINDOW_TOKENS } from '../activation/prompt-budget-policy.js';
@@ -84,6 +85,15 @@ const TRAJECTORY_RETENTION_KEYS: ReadonlySet<string> = new Set([
  * (PRI-1182). Ghost configuration fails loud, like every other section.
  */
 const ADAPTIVE_ACTIVATION_KEYS: ReadonlySet<string> = new Set(['endpoint', 'model', 'apiKeyEnv', 'catalogProvider', 'provider', 'responseModels', 'replaceableActivationIds', 'timing', 'sendPrincipleContext']);
+
+/** R5 Idle Turn Audit optional tuning section — closed key set, numeric values only. */
+const IDLE_AUDIT_KEYS: ReadonlySet<string> = new Set([
+  'dailyLimit',
+  'minTurns',
+  'idleThresholdMs',
+  'auditTimeoutMs',
+  'maxSessionsPerCycle',
+]);
 
 /**
  * Closed-world key set for `runtimeProfiles.*` pi-ai profiles.
@@ -1303,6 +1313,35 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
     }
   }
 
+  // idleAudit (optional — R5 Idle Turn Audit tuning). Shape only: numeric
+  // fields are passed through and host-runtime clamps them to safe ranges.
+  const idleAuditRaw = readOwn(raw, 'idleAudit');
+  let idleAudit: IdleAuditConfig | undefined;
+  if (idleAuditRaw !== undefined) {
+    if (!isRecord(idleAuditRaw)) {
+      errors.push(err('idleAudit', `idleAudit must be an object, got ${safePreview(idleAuditRaw)}`, 'Set idleAudit to a mapping of numeric tuning fields, or remove it'));
+    } else {
+      for (const key of Object.keys(idleAuditRaw)) {
+        if (!IDLE_AUDIT_KEYS.has(key)) {
+          errors.push(err(`idleAudit.${key}`, `unknown key '${key}' in idleAudit`, `Remove '${key}'; only ${[...IDLE_AUDIT_KEYS].join(', ')} are supported`));
+        }
+      }
+      const values: IdleAuditConfig = {};
+      for (const field of IDLE_AUDIT_KEYS) {
+        const value = readOwn(idleAuditRaw, field);
+        if (value === undefined) continue;
+        if (!isNumber(value) || !Number.isFinite(value)) {
+          errors.push(err(`idleAudit.${field}`, `${field} must be a finite number, got ${safePreview(value)}`, `Set idleAudit.${field} to a number, or remove the key`));
+          continue;
+        }
+        (values as Record<string, number>)[field] = value;
+      }
+      if (errors.every((e) => !e.path.startsWith('idleAudit'))) {
+        idleAudit = values;
+      }
+    }
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors };
   }
@@ -1325,6 +1364,7 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
     ...(trajectoryRetention ? { trajectoryRetention } : {}),
     ...(profile ? { profile } : {}),
     ...(contextInjection ? { contextInjection } : {}),
+    ...(idleAudit ? { idleAudit } : {}),
   };
 
   return { ok: true, value: config, warnings };

@@ -4,10 +4,11 @@ import {
     resolveCorrectionObserver as resolveSharedCorrectionObserver,
     createConsentLedgerSourceMaterialAuthorization,
     runCorrectionObserverOptimizationCycle,
+    resolveObserverConfig,
 } from '@principles/host-runtime';
 import { openClawKeywordOptimizationPorts } from './keyword-optimization-service.js';
 import { SystemLogger } from '../core/system-logger.js';
-import { resolveObserverConfig } from '../core/pd-config-loader.js';
+import { getPluginEntry } from '../core/config-health.js';
 import { createSignalLlmClassifierFromConfig } from '../core/signal-collector-host.js';
 import { getSignalCollectorHost } from '../hooks/prompt.js';
 import { reportSignalHealthWriteError, updateSignalHealth } from '../core/signal-health.js';
@@ -69,6 +70,7 @@ export async function batchConfirmPendingSignals(
     wctx: WorkspaceContext,
     logger: PluginLogger,
     isStale?: () => boolean,
+    pluginEntry?: unknown,
 ): Promise<number> {
     const trajectory = wctx.trajectory;
     if (!trajectory?.listPendingSignalConfirmations) return 0;
@@ -134,10 +136,22 @@ export async function batchConfirmPendingSignals(
                             ? { referencedAssistantTurnId: item.referencesAssistantTurnId }
                             : {}),
                     },
+                    pluginEntry,
                 },
                 classifier,
             );
             if (result.disposition === 'failed') {
+                if (result.authDenied === true) {
+                    // Authorization denial / in-flight revocation must produce
+                    // zero DB writes: do not bump attempts or abandon pending
+                    // rows, and stop the batch cleanly (rc-9 observable).
+                    SystemLogger.log(
+                        wctx.workspaceDir,
+                        'SIGNAL_CONFIRMATION_BATCH_SKIPPED_UNAUTHORIZED',
+                        `${item.id}: ${result.detail}`,
+                    );
+                    break;
+                }
                 recordFailedAttempt(item.id, result.detail);
                 continue;
             }
@@ -187,11 +201,12 @@ export async function runCorrectionObserverCycle(
     wctx: WorkspaceContext,
     logger: PluginLogger,
     isStale?: () => boolean,
+    pluginEntry?: unknown,
 ): Promise<void> {
     try {
         // PRI-788 G2: 先批量确认持久化的待确认信号——独立于 observer 本身的
         // 解析结果（observer 未就绪时，信号补确认仍应进行）。
-        const confirmedCount = await batchConfirmPendingSignals(wctx, logger, isStale);
+        const confirmedCount = await batchConfirmPendingSignals(wctx, logger, isStale, pluginEntry);
         if (confirmedCount > 0) {
             logger?.info?.(`[PD:CorrectionObserver] batch-confirmed ${confirmedCount} pending signals`);
         }
@@ -272,13 +287,11 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
             workspaceDir,
             'correction_observer',
             'correctionObserver',
-            logger,
         );
         const consumerConfig = resolveObserverConfig(
             workspaceDir,
             'signal_collector',
             'signalCollector',
-            logger,
         );
         const confirmConsumerEnabled = consumerConfig.enabled;
 
@@ -310,6 +323,10 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
         const myEpoch = correctionObserverEpoch;
 
         const wctx = WorkspaceContext.fromHookContext({ workspaceDir, ...ctx.config });
+        const resolvePluginEntry = () =>
+            (ctx.api as { pluginEntry?: unknown } | undefined)?.pluginEntry
+            ?? getPluginEntry(ctx.api?.config, 'principles-disciple')
+            ?? getPluginEntry(ctx.config, 'principles-disciple');
         if (logger) logger.info(`[PD:CorrectionObserver] Starting with workspaceDir=${wctx.workspaceDir}, stateDir=${wctx.stateDir}`);
 
         const interval = CORRECTION_OBSERVER_INTERVAL_MS;
@@ -323,7 +340,7 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
             if (correctionObserverCycleRunning) return;
             correctionObserverCycleRunning = true;
             try {
-                await runCorrectionObserverCycle(wctx, logger, isStale);
+                await runCorrectionObserverCycle(wctx, logger, isStale, resolvePluginEntry());
             } finally {
                 correctionObserverCycleRunning = false;
             }

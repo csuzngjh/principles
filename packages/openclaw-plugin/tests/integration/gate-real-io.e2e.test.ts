@@ -18,7 +18,7 @@ import { TrajectoryDatabase } from '../../src/core/trajectory.js';
 import { EventLog } from '../../src/core/event-log.js';
 import * as yaml from 'js-yaml';
 import { getDefaultPdConfig } from '@principles/core/runtime';
-import { loadPdConfigForPlugin } from '../../src/core/pd-config-loader.js';
+import { loadPdConfigForPlugin } from '@principles/host-runtime';
 import { handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime } from '../../src/hooks/pain.js';
 import * as observations from '../../src/hooks/after-tool-call-helpers.js';
 import { WorkspaceContext } from '../../src/core/workspace-context.js';

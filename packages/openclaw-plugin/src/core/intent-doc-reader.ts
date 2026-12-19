@@ -15,8 +15,7 @@ import {
   type IntentDocWarning,
   type IntentLang,
 } from '@principles/core/runtime';
-import { createHostIntentDocReader } from '@principles/host-runtime';
-import { loadPdConfigForPlugin } from './pd-config-loader.js';
+import { createHostIntentDocReader, loadPdConfigForPlugin } from '@principles/host-runtime';
 
 export { resetHostIntentDocCacheForTest as resetIntentDocCacheForTest } from '@principles/host-runtime';
 

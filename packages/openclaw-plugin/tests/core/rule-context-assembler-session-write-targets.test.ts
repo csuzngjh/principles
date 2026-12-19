@@ -13,7 +13,7 @@ import Database from 'better-sqlite3';
 import { UNAVAILABLE_RULE_CONTEXT } from '@principles/core/runtime';
 import { validateRuleContextV2 } from '@principles/core/runtime/internalization/rule-context-v2';
 import { buildProductionRuleContext, type RuleContextDataSource } from '../../src/core/rule-context-assembler.js';
-import type { RuleHostContextRow } from '../../src/core/trajectory-types.js';
+import type { RuleHostContextRow } from '@principles/core/trajectory-types';
 import { TrajectoryDatabase } from '../../src/core/trajectory.js';
 import {
   CONSISTENCY_CURRENT_TARGET,

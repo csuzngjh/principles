@@ -23,7 +23,8 @@ Companion 是 UI / Control Plane 桌面壳，**不再承担任何后台任务执
 - tests/lib/ — 单测与 Service-Host-only 负向边界守卫；tests/bdd/ — Gherkin 场景步骤
 
 相关源码：
-- src/main/main.ts — Console 启动/监督/退出接线（唯一的子进程职责）
+- src/main/main.ts — Console 启动/监督/退出接线（唯一受监督的子进程）
+- src/main/feedback-draft-window.ts — 用户明确提交反馈时，用系统 Node 执行一次固定的本地反馈 CLI 请求（stdin/stdout，最多等待 10 秒；不持有 Worker、不会后台轮询或重启子进程）。
 - src/lib/supervisor.ts — Console 子进程监督
 - src/lib/release-watch.ts — Console 所在安装发布权威交接判定
 

@@ -24,11 +24,11 @@ import type { EvolutionLoopEvent } from '../core/evolution-types.js';
 import type { PluginHookAfterToolCallEvent, PluginHookToolContext, OpenClawPluginApi } from '../openclaw-sdk.js';
 import { resolveWorkspaceDirForRuntime } from '../utils/workspace-resolver.js';
 import { computeEffectivePdConfig, SqliteConnection, SqliteDeadLetterStore, type EffectivePdConfig, type PainDetectedData } from '@principles/core/runtime';
-import { loadPdConfigForPlugin } from '../core/pd-config-loader.js';
+import { loadPdConfigForPlugin } from '@principles/host-runtime';
 import { createPluginPainToPrincipleService } from '../core/pain-service.js';
 import { evaluateTriggerController } from '@principles/core/runtime';
 import { isSharedCooldownActive, markSharedEpisodeAsDiagnosed } from './trigger-cooldown-tracker.js';
-import { buildManualPainObservation, resolveSourceKind } from './raw-observation-adapter.js';
+import { buildManualPainObservation, resolveSourceKind } from '@principles/core/runtime';
 import { evaluateEvidenceTriage } from './triage-adapter.js';
 import type { ProductionPainEnrichment } from '@principles/host-runtime';
 import { isAutomaticPainSubmissionAuthorized } from '@principles/host-runtime';
@@ -429,7 +429,7 @@ function handleManualPain(
   const rawObs = buildManualPainObservation({ sessionId });
   const sourceKind = resolveSourceKind(rawObs); // → 'owner_reported'
   const triage = evaluateEvidenceTriage(sourceKind, 100); // → 'admit'
-  const cooldownActive = isSharedCooldownActive(sourceKind, sessionId, 'manual_pain');
+  const cooldownActive = isSharedCooldownActive(sourceKind, sessionId, 'manual_pain', workspaceDir);
   const triggerDecision = evaluateTriggerController({
     triageResult: triage,
     isOwnerManual: true,
@@ -454,7 +454,7 @@ function handleManualPain(
   }
 
   if (triggerDecision.shouldCreateDiagnosticTask) {
-    markSharedEpisodeAsDiagnosed(sourceKind, sessionId, 'manual_pain');
+    markSharedEpisodeAsDiagnosed(sourceKind, sessionId, 'manual_pain', workspaceDir);
     emitPainDetectedEvent(wctx, {
       ts: new Date().toISOString(),
       type: 'pain_detected',

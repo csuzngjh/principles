@@ -34,7 +34,7 @@ import {
   rememberAdaptiveConfigIdentity,
   type AdaptiveConfigIdentitySnapshot,
 } from '../core/adaptive-config-identity.js';
-import { loadFeatureFlagFromConfig, loadPdConfigForPlugin } from '../core/pd-config-loader.js';
+import { loadFeatureFlagFromConfig, loadPdConfigForPlugin } from '@principles/host-runtime';
 import { getOwnValue } from './prompt-helpers.js';
 import type { PromptHookApi } from './prompt-types.js';
 

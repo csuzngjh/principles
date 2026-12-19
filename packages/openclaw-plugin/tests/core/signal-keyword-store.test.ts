@@ -24,7 +24,11 @@ import {
   HIGH_PRECISION_LEARNED_WEIGHT,
 } from '../../src/core/signal-keyword-store.js';
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
-import { saveCorrectionKeywordStore, _resetCorrectionCueCache } from '../../src/core/correction-cue-learner.js';
+import {
+  saveCorrectionKeywordStore,
+  _resetCorrectionCueCache,
+  recordConversationIngestionConsent,
+} from '@principles/host-runtime';
 import type { CorrectionKeywordStore } from '@principles/core/runtime';
 
 /**
@@ -217,6 +221,12 @@ describe('Learn→Detect live refresh (无需重启)', () => {
       { term: '完全弄反了', weight: 0.85, source: 'llm', addedAt: new Date().toISOString() },
     ]));
     const wctx = makeMockWctx(stateDir);
+    recordConversationIngestionConsent(wctx.workspaceDir, 'openclaw', {
+      decision: 'granted',
+      decidedVia: 'owner_directive',
+      disclosureVersion: 'test-signal-kw',
+      evidenceRef: 'signal-keyword-store',
+    });
     const live = createLiveSignalKeywordStore(wctx as never);
     const classifier = async () => ({
       is_feedback: true, type: 'correction' as const, confidence: 0.92, reason: '明确纠正',
@@ -228,7 +238,10 @@ describe('Learn→Detect live refresh (无需重启)', () => {
       llmClassifier: classifier,
     });
 
-    host.detectSync('你完全弄反了,停下来', 'sess-j3b', 'user', { captureAuthorized: true });
+    host.detectSync('你完全弄反了,停下来', 'sess-j3b', 'user', {
+      captureAuthorized: true,
+      pluginEntry: { hooks: { allowConversationAccess: true } },
+    });
     await flushAsync();
 
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1); // LLM 确认后 STRONG

@@ -15,10 +15,10 @@
 import { SqliteConnection, RECEIPT_RETENTION_POLICY_DAYS, safeStringifyPreview } from '@principles/core/runtime';
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import * as nodePath from 'node:path';
-import { loadFeatureFlagFromConfig } from './pd-config-loader.js';
+import { loadFeatureFlagFromConfig } from '@principles/host-runtime';
 import { getInjectedPrincipleIds, getInjectedActivationIds } from './session-tracker.js';
 import { recordSelfReportEvidence } from './intervention-evidence-recorder.js';
+import { normalizeWorkspaceKey } from '../utils/io.js';
 
 export type PrincipleApplicationLevel = 'effect' | 'presence';
 export type PrincipleApplicationKind =
@@ -47,22 +47,28 @@ const RETENTION_DAYS = RECEIPT_RETENTION_POLICY_DAYS;
 const RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 const connections = new Map<string, SqliteConnection>();
-let lastRetentionSweepAt = 0;
+const lastRetentionSweepAtByWorkspace = new Map<string, number>();
 
 function getConnection(workspaceDir: string): SqliteConnection {
-  let conn = connections.get(workspaceDir);
+  const key = normalizeWorkspaceKey(workspaceDir);
+  let conn = connections.get(key);
   if (!conn) {
     // Write mode: initSchema self-installs the table on first open.
     conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: false });
-    connections.set(workspaceDir, conn);
+    connections.set(key, conn);
   }
   return conn;
 }
 
-function sweepRetention(db: Database.Database): void {
+function sweepRetention(workspaceDir: string, db: Database.Database): void {
+  const key = normalizeWorkspaceKey(workspaceDir);
   const now = Date.now();
-  if (now - lastRetentionSweepAt < RETENTION_SWEEP_INTERVAL_MS) return;
-  lastRetentionSweepAt = now;
+  const lastSweep = lastRetentionSweepAtByWorkspace.get(key);
+  if (lastSweep !== undefined) {
+    const elapsed = now - lastSweep;
+    if (elapsed >= 0 && elapsed < RETENTION_SWEEP_INTERVAL_MS) return;
+  }
+  lastRetentionSweepAtByWorkspace.set(key, now);
   const cutoff = new Date(now - RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
   try {
     db.prepare('DELETE FROM principle_applications WHERE created_at < ?').run(cutoff);
@@ -81,7 +87,7 @@ export function recordPrincipleApplication(
 ): boolean {
   try {
     const db = getConnection(workspaceDir).getDb();
-    sweepRetention(db);
+    sweepRetention(workspaceDir, db);
     db.prepare(`
       INSERT OR IGNORE INTO principle_applications
         (principle_id, activation_id, rule_id, channel, level, kind,
@@ -122,25 +128,6 @@ export function alignActivationIds(
 }
 
 /**
- * Filter a candidate list down to the actually-injected subset, deduped by
- * principleId in first-occurrence order (PRI-537). Callers derive every
- * paired field (principleId/activationId/artifactId) from this single list,
- * so index alignment cannot drift between them. Supersedes per-field helpers
- * like alignActivationIds for new call sites.
- */
-export function alignInjectedPrinciples<T extends { principleId: string }>(
-  principles: ReadonlyArray<T>,
-  injectedIds: ReadonlySet<string>,
-): T[] {
-  const byId = new Map(
-    principles
-      .filter(p => injectedIds.has(p.principleId))
-      .map(p => [p.principleId, p] as const),
-  );
-  return [...byId.values()];
-}
-
-/**
  * Presence rows for a prompt injection event — one per principle, deduped per
  * session×principle by the partial unique index (restarts included).
  * Returns the number of NEW rows written (0 when all were already present).
@@ -159,7 +146,7 @@ export function recordInjectionPresence(
     if (typeof principleId !== 'string' || principleId.length === 0) continue;
     try {
       const db = getConnection(workspaceDir).getDb();
-      sweepRetention(db);
+      sweepRetention(workspaceDir, db);
       const activationId = activationIds?.[i];
       const result = db.prepare(`
         INSERT OR IGNORE INTO principle_applications
@@ -202,17 +189,22 @@ const SELF_REPORT_MARKER = /📌\s*应用了你的原则「([^」]{1,200})」[�
  * module caches must be Map-keyed with path normalization, not single-valued
  * slots) — capture runs on every llm_output turn, avoid a disk read each time.
  */
+const SELF_REPORT_FLAG_TTL_MS = 60_000;
 const selfReportFlagCache = new Map<string, { expiresAt: number; enabled: boolean }>();
 
 function isSelfReportEnabled(workspaceDir: string, logger?: { warn?: (m: string) => void }): boolean {
   const now = Date.now();
-  const cacheKey = nodePath.resolve(workspaceDir);
+  const cacheKey = normalizeWorkspaceKey(workspaceDir);
   const cached = selfReportFlagCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
-    return cached.enabled;
+  if (cached) {
+    const remaining = cached.expiresAt - now;
+    // Clock-rollback resilient: if remaining > TTL, clock moved backward → recompute.
+    if (remaining > 0 && remaining <= SELF_REPORT_FLAG_TTL_MS) {
+      return cached.enabled;
+    }
   }
   const enabled = loadFeatureFlagFromConfig(workspaceDir, 'principle_receipt_self_report', logger).enabled;
-  selfReportFlagCache.set(cacheKey, { expiresAt: now + 60_000, enabled });
+  selfReportFlagCache.set(cacheKey, { expiresAt: now + SELF_REPORT_FLAG_TTL_MS, enabled });
   return enabled;
 }
 
@@ -235,7 +227,7 @@ export function recordSelfReportFromText(
   const matches = [...text.matchAll(SELF_REPORT_MARKER)];
   if (matches.length === 0) return 0;
 
-  const injectedIds = sessionId ? getInjectedPrincipleIds(sessionId) : undefined;
+  const injectedIds = sessionId ? getInjectedPrincipleIds(sessionId, workspaceDir) : undefined;
   if (!injectedIds) {
     logger?.warn?.(
       `[PD:ReceiptLedger] self_report capture skipped: no tracked injection set for session ${safeLogField(sessionId)} — marker not verifiable (PRI-755)`,
@@ -247,7 +239,7 @@ export function recordSelfReportFromText(
   // pairing array is index-aligned with `injectedIds` (same arrays the presence
   // writer consumed), so the reported principle resolves to its own activation.
   // Absence (undefined/[]) records the row unlinked — never a guess.
-  const injectedActivationIds = sessionId ? getInjectedActivationIds(sessionId) : undefined;
+  const injectedActivationIds = sessionId ? getInjectedActivationIds(sessionId, workspaceDir) : undefined;
 
   let written = 0;
   for (const match of matches) {
@@ -274,7 +266,7 @@ export function recordSelfReportFromText(
       : '';
     try {
       const db = getConnection(workspaceDir).getDb();
-      sweepRetention(db);
+      sweepRetention(workspaceDir, db);
       const result = db.prepare(`
         INSERT OR IGNORE INTO principle_applications
           (principle_id, activation_id, channel, level, kind, session_id, digest, created_at)
@@ -396,6 +388,22 @@ function safeLogField(value: string | undefined): string {
   return safeStringifyPreview(value ?? '(none)');
 }
 
+/** Dispose cached connection and per-workspace caches for one workspace. */
+export function disposePrincipleApplicationLedger(workspaceDir: string): void {
+  const key = normalizeWorkspaceKey(workspaceDir);
+  selfReportFlagCache.delete(key);
+  lastRetentionSweepAtByWorkspace.delete(key);
+  const conn = connections.get(key);
+  if (conn) {
+    try {
+      conn.close();
+    } catch {
+      // already closed — ignore
+    }
+    connections.delete(key);
+  }
+}
+
 /** Test hook: close cached connections and reset the retention sweep clock. */
 export function clearPrincipleApplicationLedgerCache(): void {
   selfReportFlagCache.clear();
@@ -407,5 +415,5 @@ export function clearPrincipleApplicationLedgerCache(): void {
     }
   }
   connections.clear();
-  lastRetentionSweepAt = 0;
+  lastRetentionSweepAtByWorkspace.clear();
 }

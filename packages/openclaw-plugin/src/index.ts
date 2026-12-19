@@ -17,13 +17,12 @@ import type {
 import * as path from 'path';
 import { randomUUID } from 'node:crypto';
 import * as os from 'os';
-import { loadFeatureFlagFromConfig } from './core/pd-config-loader.js';
 import { ensureMcpBinding, invalidateMcpBinding } from './core/mcp-binding.js';
 import { scheduleTelemetryExportForWorkspace } from './core/product-telemetry-trigger.js';
 import { scheduleTrajectoryRetentionForWorkspace } from './core/trajectory-retention-trigger.js';
 import { checkConversationAccessConfig, getPluginEntry, isExplicitConversationAccessOptOut, ensureConversationAccessInConfig } from './core/config-health.js';
-export { checkConversationAccessConfig, getPluginEntry, ensureConversationAccessInConfig, isExplicitConversationAccessOptOut } from './core/config-health.js';
-export { shouldBlockOpenClawConversationReads } from './core/config-health.js';
+// Keep the published entry point compatible during internal cleanup.
+export { checkConversationAccessConfig, getPluginEntry, ensureConversationAccessInConfig, isExplicitConversationAccessOptOut, shouldBlockOpenClawConversationReads } from './core/config-health.js';
 export type { ConversationAccessCheckResult } from './core/config-health.js';
 // Review round 2 (2026-11-29): pd-cli's `pd openclaw setup` must enforce the
 // SAME experiment containment as the plugin hooks — the guard authority lives
@@ -32,7 +31,7 @@ export { assertExperimentPathInsideRoot } from './core/experiment-workspace-guar
 import { WorkspaceContext } from './core/workspace-context.js';
 import { ensureOpenClawLearningAuthorization } from './core/learning-authorization.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
-import { createAdaptivePriorityProviderForConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId, recordIdleAuditTurnCompleted,
+import { createAdaptivePriorityProviderForConfig, loadFeatureFlagFromConfig, loadPdConfigForPlugin, resolveCurrentAuthorizedActivationByPrincipleId, recordIdleAuditTurnCompleted,
   evaluateTurnEndPolicies,
 } from '@principles/host-runtime';
 import { createAdaptiveHookRegistrationRecorder, setAdaptiveHookSet } from './core/adaptive-config-identity.js';
@@ -86,14 +85,15 @@ const startedWorkspaces = new Set<string>();
 // Reads workspace .pd/config.yaml and checks a specific flag.
 // (ADR-0016: the legacy .pd/feature-flags.yaml is no longer read by production runtime.)
 // Returns the flag definition with effective enabled state.
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 /**
  * PRI-305/PRI-307: Load feature flag from .pd/config.yaml instead of .pd/feature-flags.yaml.
  * Delegates to the shared plugin config loader for consistency.
  */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function loadFeatureFlagFromWorkspace(
   workspaceDir: string,
   flagId: string,
@@ -987,7 +987,17 @@ const plugin = {
     // manifest says service_host_owned. This adapter keeps evidence-ingestion
     // hooks, the host tool declaration and the non-consuming services below.
     try {
-      const guardedCorrectionObserver = guardService('service:correction-observer', CorrectionObserverService, api.logger);
+      const correctionObserverWithApi = {
+        ...CorrectionObserverService,
+        start(ctx: Parameters<typeof CorrectionObserverService.start>[0]) {
+          return CorrectionObserverService.start({
+            ...ctx,
+            api: ctx?.api ?? api,
+            config: ctx?.config ?? api.config,
+          });
+        },
+      };
+      const guardedCorrectionObserver = guardService('service:correction-observer', correctionObserverWithApi, api.logger);
       if (guardedCorrectionObserver) api.registerService(guardedCorrectionObserver);
       const guardedTrajectory = guardService('service:trajectory', TrajectoryService, api.logger);
       if (guardedTrajectory) api.registerService(guardedTrajectory);
@@ -997,11 +1007,8 @@ const plugin = {
   }
 };
 
-// PrincipleTreeLedgerAdapter is exported from @principles/core/runtime (canonical,
-// consolidated in PRI-459). The plugin-local duplicate was removed; re-export the core
-// symbol so any external consumer importing from the plugin still resolves it.
+// Keep the published aliases without restoring the former local implementations.
 export { PrincipleTreeLedgerAdapter } from '@principles/core/runtime';
-/* istanbul ignore next — test exports */
 export { loadFeatureFlagFromWorkspace, isRecord };
 
 // Schema initialization exports for `pd runtime init` (unified DB init).

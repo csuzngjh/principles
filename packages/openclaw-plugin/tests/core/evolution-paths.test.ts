@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PD_FILES, resolvePdPath } from '../../src/core/paths.js';
+import { PD_FILES, resolvePdPath } from '@principles/core/runtime/storage-paths';
 
 describe('evolution path keys', () => {
   it('defines evolution stream related paths in PD_FILES', () => {

@@ -15,7 +15,7 @@ if (!existsSync(packageJsonPath)) {
 }
 
 const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
-const dependencyNames = ['micromatch', '@sinclair/typebox', 'better-sqlite3'];
+const dependencyNames = ['better-sqlite3'];
 const DEPENDENCIES = dependencyNames.map((name) => {
   const version = packageJson.dependencies?.[name] || packageJson.devDependencies?.[name];
   if (!version) {

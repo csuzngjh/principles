@@ -86,6 +86,23 @@ export * from './trajectory-stall-detector.js';
 export * from './idle-turn-audit.js';
 export * from './idle-turn-auditor.js';
 export * from './host-liveness-contract.js';
+export {
+  WORKER_LIVENESS_STAGE_DEADLINE_MS,
+  createWorkerLogger,
+  directoryExists,
+  finalizeWorkerLiveness,
+  invocationIdLivenessPatch,
+  isPlainRecord,
+  readWorkerLiveness,
+  resolveWorkerCycleDriver,
+  writeWorkerLiveness,
+} from './worker-liveness.js';
+export type {
+  WorkerCycleDriver,
+  WorkerLivenessMode,
+  WorkerLivenessSettlement,
+  WorkerLivenessStage,
+} from './worker-liveness.js';
 // PRI-624 Slice C: shared internalization consumer execution (OpenClaw
 // auto-consumer + Service-Host-spawned workspace workers call the same cycle).
 export * from './internalization-consumer-governance.js';

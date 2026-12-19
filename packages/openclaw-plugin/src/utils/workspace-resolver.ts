@@ -16,7 +16,7 @@
  * RUNS, not which state tree owns governance.
  */
 
-import type { OpenClawPluginApi, PluginCommandContext } from '../openclaw-sdk.js';
+import type { OpenClawPluginApi } from '../openclaw-sdk.js';
 import { isDriveQualifiedWorkspacePath, validateWorkspaceDir, type WorkspaceResolutionContext } from '../core/workspace-dir-validation.js';
 import {
   assertExperimentWorkspaceIsolation,
@@ -64,9 +64,17 @@ export function getExtensionRoot(): string | null {
 export function normalizeWorkspacePath(inputPath: string): string {
   const pathApi = getPathApi(inputPath);
   let normalized = pathApi === path ? path.resolve(inputPath) : pathApi.normalize(inputPath);
+
+  const isWin = isWindowsPath(normalized) || process.platform === 'win32';
+  const minLen = isWin && /^[A-Za-z]:[\\/]/.test(normalized) ? 3 : 1;
+  while (normalized.length > minLen && (normalized.endsWith('/') || (isWin && normalized.endsWith('\\')))) {
+    normalized = normalized.slice(0, -1);
+  }
+
   const problematicSuffixes = ['/memory', '/docs', '\\memory', '\\docs'];
+  const comparable = isWin ? normalized.toLowerCase() : normalized;
   for (const suffix of problematicSuffixes) {
-    if (normalized.endsWith(suffix)) {
+    if (comparable.endsWith(suffix)) {
       normalized = pathApi.dirname(normalized);
       break;
     }
@@ -160,151 +168,6 @@ function requirePdHomePaths() {
     );
   }
   return resolution;
-}
-
-export interface CommandWorkspaceResolutionOptions {
-  /** Override PD explicit-source resolution — for tests isolating from host config. */
-  explicitPdResolver?: () => CanonicalWorkspaceResult | null;
-}
-
-export function resolveCommandWorkspaceDir(
-  api: OpenClawPluginApi,
-  ctx: { workspaceDir?: string },
-  options?: CommandWorkspaceResolutionOptions,
-): string {
-  requirePdHomePaths();
-  const resolved = resolveCommandWorkspaceDirFromSources(api, ctx, options);
-  assertExperimentWorkspaceIsolation(resolved, 'Command');
-  return resolved;
-}
-
-function resolveCommandWorkspaceDirFromSources(
-  api: OpenClawPluginApi,
-  ctx: { workspaceDir?: string },
-  options?: CommandWorkspaceResolutionOptions,
-): string {
-  // 1. PD explicit sources (owner-declared) take priority over session context
-  const injectedExplicit = options?.explicitPdResolver;
-  const declared = injectedExplicit ? null : resolveExplicitPdSourcesWithDiagnostics();
-  const explicit = injectedExplicit ? injectedExplicit() : declared?.resolved ?? null;
-  if (explicit) {
-    if (ctx.workspaceDir && path.resolve(ctx.workspaceDir) !== path.resolve(explicit.workspaceDir)) {
-      api.logger.warn(
-        `[PD:Command] PD explicit workspace (${explicit.source}: ${explicit.workspaceDir}) ` +
-        `differs from OpenClaw context (${ctx.workspaceDir}). Using PD explicit. ` +
-        `If this is wrong, update ~/.openclaw/principles-disciple.json or unset PD_WORKSPACE_DIR/OPENCLAW_WORKSPACE.`,
-      );
-    }
-    const rejectionWarning = describeRejectedCandidates(declared?.rejected ?? [], explicit.source);
-    if (rejectionWarning) {
-      api.logger.warn(`[PD:Command] ${rejectionWarning}`);
-    }
-    return explicit.workspaceDir;
-  }
-
-  // 2. Direct from command context (set by OpenClaw for current session)
-  if (ctx.workspaceDir) {
-    const issue = validateWorkspaceDir(ctx.workspaceDir);
-    if (!issue) {
-      const rejectionWarning = describeRejectedCandidates(declared?.rejected ?? [], 'openclaw_context');
-      if (rejectionWarning) {
-        api.logger.warn(`[PD:Command] ${rejectionWarning}`);
-      }
-      return ctx.workspaceDir;
-    }
-    // Validation failed — fail immediately, do not silently fall back
-    const errorMsg = `[PD:Command] ctx.workspaceDir="${ctx.workspaceDir}" is invalid: ${issue}`;
-    api.logger.error(errorMsg);
-    throw new Error(errorMsg);
-  }
-
-  // 3. Official OpenClaw API → env vars → config file
-  const resolved = resolveWorkspaceDirFromApi(api);
-  if (resolved) return resolved;
-
-  // CRITICAL FAILURE: Cannot determine workspace directory
-  const errorMsg = `[PD:Command] CRITICAL: Cannot resolve workspace directory. ` +
-    `ctx.workspaceDir="${ctx.workspaceDir ?? ''}" is invalid, and all fallbacks failed. ` +
-    `Commands will NOT execute to prevent data corruption.`;
-  api.logger.error(errorMsg);
-
-  throw new Error(errorMsg);
-}
-
-/**
- * Resolve workspace directory for plugin command execution.
- *
- * Chain (PRI-686, aligned with hook side PRI-259): PD explicit sources
- * (PD_WORKSPACE_DIR → OPENCLAW_WORKSPACE → principles-disciple.json) →
- * ctx.workspaceDir (canonical) → ctx.config.workspaceDir (dispatcher fallback)
- *
- * Same priority as resolveCommandWorkspaceDir — see its doc comment for the
- * workspace-split rationale. Divergence is logged, never silent (rc-9).
- *
- * CRITICAL: Throws if workspaceDir cannot be resolved. Commands must NEVER silently
- * fall back to process.cwd() as this masks configuration errors and can corrupt
- * the wrong workspace.
- *
- * @param ctx - Plugin command context (has workspaceDir + config properties)
- * @param source - Source label for error messages (e.g. 'pain', 'pd-status')
- * @param logger - Optional logger for divergence warnings (the plugin API logger)
- */
-export function resolvePluginCommandWorkspaceDir(
-  ctx: PluginCommandContext,
-  source: string,
-  logger?: { warn?: (msg: string) => void },
-  options?: CommandWorkspaceResolutionOptions,
-): string {
-  const resolved = resolvePluginCommandWorkspaceDirFromSources(ctx, source, logger, options);
-  assertExperimentWorkspaceIsolation(resolved, `Command:${source}`);
-  return resolved;
-}
-
-function resolvePluginCommandWorkspaceDirFromSources(
-  ctx: PluginCommandContext,
-  source: string,
-  logger?: { warn?: (msg: string) => void },
-  options?: CommandWorkspaceResolutionOptions,
-): string {
-  // 1. PD explicit sources (owner-declared) take priority over session context
-  const explicit = (options?.explicitPdResolver ?? resolveExplicitPdSources)();
-  if (explicit) {
-    // rc-2: config.workspaceDir is untrusted dispatcher data — only a real
-    // string participates in the divergence comparison; other types are
-    // treated as absent (they would previously crash path.resolve).
-    const configWorkspaceDir =
-      typeof ctx.config?.workspaceDir === 'string' ? ctx.config.workspaceDir : undefined;
-    const ctxWs = ctx.workspaceDir ?? configWorkspaceDir;
-    if (ctxWs && path.resolve(ctxWs) !== path.resolve(explicit.workspaceDir)) {
-      logger?.warn?.(
-        `[PD:Command:${source}] PD explicit workspace (${explicit.source}: ${explicit.workspaceDir}) ` +
-        `differs from OpenClaw context (${ctxWs}). Using PD explicit. ` +
-        `If this is wrong, update ~/.openclaw/principles-disciple.json or unset PD_WORKSPACE_DIR/OPENCLAW_WORKSPACE.`,
-      );
-    }
-    return explicit.workspaceDir;
-  }
-
-  // 2. Canonical workspaceDir field (set by OpenClaw command dispatcher)
-  if (ctx.workspaceDir) {
-    const issue = validateWorkspaceDir(ctx.workspaceDir);
-    if (!issue) return ctx.workspaceDir;
-    throw new Error(`[PD:Command:${source}] ctx.workspaceDir="${ctx.workspaceDir}" is invalid: ${issue}`);
-  }
-
-  // 2. Dispatcher may also put workspaceDir in config (legacy/alternative path)
-  const configWorkspaceDir = ctx.config?.workspaceDir as string | undefined;
-  if (configWorkspaceDir) {
-    const issue = validateWorkspaceDir(configWorkspaceDir);
-    if (!issue) return configWorkspaceDir;
-    throw new Error(`[PD:Command:${source}] ctx.config.workspaceDir="${configWorkspaceDir}" is invalid: ${issue}`);
-  }
-
-  // CRITICAL FAILURE: No workspace directory available
-  throw new Error(
-    `[PD:Command:${source}] CRITICAL: workspaceDir is not set in ctx.workspaceDir or ctx.config.workspaceDir. ` +
-    `Commands cannot execute without a valid workspace. Set OPENCLAW_WORKSPACE_DIR env var or ensure the workspace is properly initialized.`,
-  );
 }
 
 // ── PD Canonical Workspace Config Resolution (PRI-259) ──────────────────
@@ -474,10 +337,6 @@ export function resolveCanonicalWorkspaceDir(): CanonicalWorkspaceResult | null 
  */
 function resolveExplicitPdSourcesWithDiagnostics(): DeclaredWorkspaceResolution {
   return resolveDeclaredWorkspaceDir(declaredWorkspaceCandidates());
-}
-
-function resolveExplicitPdSources(): CanonicalWorkspaceResult | null {
-  return resolveExplicitPdSourcesWithDiagnostics().resolved;
 }
 
 /**
@@ -673,32 +532,6 @@ function resolveHookWorkspaceDirFromSources(
       `PD explicit config (PD_WORKSPACE_DIR, principles-disciple.json) ` +
       `and OpenClaw fallback (ctx.workspaceDir, api.resolveAgentWorkspaceDir, ~/.openclaw/workspace) all failed.`,
   };
-}
-
-/**
- * Resolve workspace directory for tool hook execution (safe version).
- * Returns undefined instead of throwing if resolution fails.
- *
- * PRI-259: Uses PD canonical config as primary source, OpenClaw as fallback.
- */
-export function resolveToolHookWorkspaceDirSafe(
-  ctx: WorkspaceResolutionContext,
-  api: OpenClawPluginApi,
-  source: string,
-  options?: HookWorkspaceResolutionOptions,
-): string | undefined {
-  const result = resolveHookWorkspaceDir(ctx, api, source, options);
-
-  if (!result.ok) {
-    api.logger.warn(result.message);
-    return undefined;
-  }
-
-  if (result.consistencyWarning) {
-    api.logger.warn(`[PD:${source}] ${result.consistencyWarning}`);
-  }
-
-  return result.workspaceDir;
 }
 
 export class WorkspaceResolutionError extends Error {

@@ -72,7 +72,8 @@ vi.mock('../../src/core/session-tracker.js', () => ({
   getGfiDecayElapsed: vi.fn().mockReturnValue(0),
 }));
 
-vi.mock('../../src/core/correction-cue-learner.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   CorrectionCueLearner: {
     get: vi.fn().mockReturnValue({
       recordTruePositive: vi.fn(),

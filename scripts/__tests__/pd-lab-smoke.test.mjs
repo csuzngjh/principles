@@ -73,6 +73,31 @@ import {
   buildSmokeEnvironment, sha256Buf,
 } from './helpers/pd-lab-t5-env.mjs';
 
+import { replaySyntheticTrace, runCli as frozenCli } from '../dev/pd-lab/core10-frozen-index.mjs';
+
+async function verifyTrace(rows, label) {
+  const { CORE_PRINCIPLES } = await import('../../packages/principles-core/dist/runtime/core-principles/core-principle-registry.js');
+  const {samples,card} = readJson(path.join(expRoot,'inputs','dataset.json'));
+  const trace = {samples,card,registry:CORE_PRINCIPLES,rows:rows.map(({record,prior}) => ({record,prior,
+    requests:fs.readFileSync(path.join(expRoot,'workspaces',record.workspaceName,'fixture-requests.jsonl'),'utf8')
+      .trim().split('\n').map(s => JSON.parse(s))}))};
+  const root = path.join(expRoot,'runs',RUN_ID,label);
+  fs.mkdirSync(root);
+  writeJson(path.join(root,'trace.json'),trace);
+  const cardResult = replaySyntheticTrace(trace);
+  writeJson(path.join(root,'conclusions.json'),cardResult);
+  const indexFile = path.join(root,'frozen-index.json');
+  expect(await frozenCli(['build','--evidence-dir',root],{write:s => fs.writeFileSync(indexFile,s)})).toBe(0);
+  const check = () => frozenCli(['verify','--evidence-dir',root,'--index',indexFile],{write:() => {}});
+  expect(await check()).toBe(0);
+  expect(fs.readFileSync(indexFile,'utf8')).not.toMatch(/smoke-s|T17-FUTURE|synthetic-t5/);
+  expect(cardResult.stopConclusion.outcome).toBe('INCONCLUSIVE');
+  const corrupted = structuredClone(trace);
+  corrupted.rows[0].requests[0].input += 'tampered';
+  expect(() => replaySyntheticTrace(corrupted)).toThrow('TRACE_BINDING');
+  return cardResult;
+}
+
 // Mirror of ab-run's resume set: 'done-no-candidate' is honored ONLY as a
 // persisted historical record — the classifier can no longer produce it.
 const COMPLETED_TERMINAL_STATUSES = ['done', 'done-admission-refused', 'done-no-candidate', 'done-deferred'];
@@ -258,7 +283,7 @@ function recordPath(sampleId, arm) {
 /** The state.db of the unit's per-shard arm workspace (record.shardId). */
 function workspaceStateDb(rec) {
   return new Database(
-    path.join(expRoot, 'workspaces', `${rec.arm}-s${rec.shardId}`, '.pd', 'state.db'),
+    path.join(expRoot, 'workspaces', rec.workspaceName, '.pd', 'state.db'),
     { readonly: true },
   );
 }
@@ -429,8 +454,9 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
     expect(s2Base.shardId).toBe('1');
     expect(s2Cand.shardId).toBe('1');
     for (const arm of [BASELINE_ARM, CANDIDATE_ARM]) {
-      expect(fs.existsSync(path.join(expRoot, 'workspaces', `${arm}-s0`, '.pd', 'state.db'))).toBe(true);
-      expect(fs.existsSync(path.join(expRoot, 'workspaces', `${arm}-s1`, '.pd', 'state.db'))).toBe(true);
+      const names = ['smoke-s1','smoke-s2'].map(sid => readJson(recordPath(sid,arm)).workspaceName);
+      expect(new Set(names).size).toBe(2);
+      for (const name of names) expect(fs.existsSync(path.join(expRoot,'workspaces',name,'.pd','state.db'))).toBe(true);
     }
 
     // §2.3 persisted-commit integrity (REAL-schema state.db, not fixture
@@ -530,7 +556,7 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
 
     // Data integrity: pain_events in the arm workspace carries the bound
     // attribution for s2 (score from painEvent.score, host by host_kind).
-    const trajDb = new Database(path.join(expRoot, 'workspaces', `${CANDIDATE_ARM}-s${s2Cand.shardId}`, '.state', 'trajectory.db'), { readonly: true });
+    const trajDb = new Database(path.join(expRoot, 'workspaces', s2Cand.workspaceName, '.state', 'trajectory.db'), { readonly: true });
     try {
       const row = trajDb.prepare('SELECT session_id, source, score, reason, host_kind FROM pain_events WHERE reason LIKE \'%smoke-s2%\'').get();
       expect(row.session_id).toBe('sess-smoke-0002');
@@ -540,7 +566,7 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
 
     // Attempt history after the injected failure: exactly ONE failed attempt
     // for the s2 candidate unit (no succeeded diagnose run yet).
-    const stateDb = new Database(path.join(expRoot, 'workspaces', `${CANDIDATE_ARM}-s${s2Cand.shardId}`, '.pd', 'state.db'), { readonly: true });
+    const stateDb = new Database(path.join(expRoot, 'workspaces', s2Cand.workspaceName, '.pd', 'state.db'), { readonly: true });
     try {
       const taskId = s2Cand.newTaskId;
       const runs = stateDb.prepare('SELECT execution_status, attempt_number FROM runs WHERE task_id = ? ORDER BY attempt_number').all(taskId);
@@ -548,7 +574,7 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
     } finally { stateDb.close(); }
   }, 600_000);
 
-  it('recovery: completed units are not re-executed; the failed unit resumes with attempt history retained', () => {
+  it('T17 recovery: completed units are not re-executed; the failed unit resumes with attempt history retained', async () => {
     const runDir = path.join(expRoot, 'runs', RUN_ID);
     const completedBefore = {
       'smoke-s1.base': fs.readFileSync(recordPath('smoke-s1', BASELINE_ARM)),
@@ -558,6 +584,10 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
     const logBefore = readFixtureLog();
     const priorFailed = readJson(recordPath('smoke-s2', CANDIDATE_ARM));
 
+    const first = {record:readJson(recordPath('smoke-s1',BASELINE_ARM))};
+    const beforeTrace = await verifyTrace([first,{record:priorFailed}],'before-retry');
+    expect(beforeTrace.discoveries).toEqual(['Y1','UNKNOWN']);
+    expect(beforeTrace.firstChangedPositions.u1).toBe('rootcause');
     fs.rmSync(path.join(expRoot, 'workspaces', 't5-fixture-control.json'));
     const res = expectOk(runEntry('experiment/prompt-v2/scripts/ab/ab-grid.mjs',
       ['--config', configPath, '--run-id', RUN_ID, '--parallel', '2']), 'lab:run (recovery)');
@@ -578,6 +608,9 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
     expect(resumed.verification.ok).toBe(true);
     expect(resumed.resumedFromTaskId).toBe(priorFailed.newTaskId);
     expect(resumed.newTaskId).toBe(priorFailed.newTaskId);
+    const afterTrace = await verifyTrace([first,{record:resumed,prior:priorFailed}],'after-retry');
+    expect(afterTrace.judgments).toHaveLength(4);
+    expect(afterTrace.receipts.some(r => r.attempt===2)).toBe(true);
 
     // Fixture call delta: exactly one diagnose re-attempt + the formation
     // loop's three run-once calls for the resumed unit — nothing else.
@@ -589,7 +622,7 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
 
     // Attempt history retained (HT-04): failed attempt 1 + succeeded
     // attempt 2 for the resumed task; tasks.attempt_count = 2.
-    const stateDb = new Database(path.join(expRoot, 'workspaces', `${CANDIDATE_ARM}-s${resumed.shardId}`, '.pd', 'state.db'), { readonly: true });
+    const stateDb = new Database(path.join(expRoot, 'workspaces', resumed.workspaceName, '.pd', 'state.db'), { readonly: true });
     try {
       const runs = stateDb.prepare('SELECT execution_status, attempt_number, error_category FROM runs WHERE task_id = ? ORDER BY attempt_number').all(resumed.newTaskId);
       expect(runs).toEqual([
@@ -918,12 +951,14 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
     const compatRunId = 'smoke-run-compat';
     const compatRecordsDir = path.join(expRoot, 'runs', compatRunId, 'records');
     fs.mkdirSync(compatRecordsDir, { recursive: true });
+    // A compatible terminal still needs a real, bound unit identity.
+    expectOk(runEntry('experiment/prompt-v2/scripts/ab/ab-run.mjs',
+      ['--config',configPath,'--run-id',compatRunId,'--shard-id','0','--samples','smoke-s1']), 'seed bound unit');
     const planted = {};
     for (const arm of [BASELINE_ARM, CANDIDATE_ARM]) {
       const file = path.join(compatRecordsDir, `smoke-s1.${arm}.json`);
       writeJson(file, {
-        experimentPainId: 'smoke-s1', arm, armRole: arm === BASELINE_ARM ? 'baseline' : 'candidate',
-        rep: 0, shardId: 'historical', newTaskId: `diagnosis_hist-${arm}`,
+        ...readJson(file),
         status: 'done-no-candidate',
         verification: { ok: true, legitimateTerminal: 'no-candidate', checks: {} },
         finishedAt: '2026-11-20T00:00:00.000Z',
@@ -1099,7 +1134,7 @@ describe('PD-Lab v0.3 T5 hermetic mechanical smoke (PRI-1256)', () => {
     const taskId = recFail.newTaskId;
     const routerTask = `diag_router-${taskId}`;
     const stageIds = [taskId, `diag_rootcause-${taskId}`, `diag_distiller-${taskId}`, routerTask];
-    const wsDb = path.join(expRoot, 'workspaces', `${BASELINE_ARM}-s${recFail.shardId}`, '.pd', 'state.db');
+    const wsDb = path.join(expRoot, 'workspaces', recFail.workspaceName, '.pd', 'state.db');
     {
       const db = new Database(wsDb, { readonly: true });
       try {

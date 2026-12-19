@@ -22,6 +22,7 @@ export type {
   UiConfig,
   WorkspaceConfig,
   WorkspaceEnvironment,
+  IdleAuditConfig,
   ReuseEvaluationConfig,
   PromptBudgetConfig,
   PromptBudgetHostKind,

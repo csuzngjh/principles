@@ -86,7 +86,8 @@ vi.mock('../../src/core/workspace-context.js', () => {
   };
 });
 
-vi.mock('../../src/core/correction-cue-learner.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   CorrectionCueLearner: {
     get: vi.fn().mockReturnValue({
       recordTruePositive: vi.fn(),
