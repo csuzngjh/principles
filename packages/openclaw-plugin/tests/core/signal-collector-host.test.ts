@@ -2136,3 +2136,94 @@ describe('Review r3: confirmPendingSignal verdict must not straddle the revocati
     }
   });
 });
+
+describe('W2-2 SignalCollectorHost Stage-2 context skip', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    captureAuthState.authorized = true;
+  });
+
+  function makeContextSpyWctx() {
+    return {
+      workspaceDir: '/tmp/test-ws',
+      stateDir: '/tmp/test-ws/.state',
+      trajectory: {
+        recordUserTurn: vi.fn(() => 9),
+        enqueueSignalConfirmation: vi.fn(),
+        getAssistantTurnContext: vi.fn(() => ({
+          priorTurnCount: 1,
+          recentTurns: [{ id: 1, sanitizedText: 'prior reply' }],
+          anchorTurn: null,
+        })),
+      },
+    };
+  }
+
+  it('skips getAssistantTurnContext on keywordless turns when llmClassifier is null', async () => {
+    const wctx = makeContextSpyWctx();
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: null,
+    });
+
+    host.detectSync('请帮我查看一下当前的目录结构', 'sess-w2-2-kwless-null', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(0);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(0);
+  });
+
+  it('skips getAssistantTurnContext on keywordless turns when enableLlmStage is false', async () => {
+    const wctx = makeContextSpyWctx();
+    const classifier = vi.fn();
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: { ...testConfig, enableLlmStage: false },
+      llmClassifier: classifier,
+    });
+
+    host.detectSync('请帮我查看一下当前的目录结构', 'sess-w2-2-kwless-disabled', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(classifier).not.toHaveBeenCalled();
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(0);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(0);
+  });
+
+  it('still calls getAssistantTurnContext on ambiguous keyword hits when llmClassifier is null (queued for batch)', async () => {
+    const wctx = makeContextSpyWctx();
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: null,
+    });
+
+    host.detectSync('这里不对，再检查一下', 'sess-w2-2-ambig-null', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(1);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+  });
+
+  it('still calls getAssistantTurnContext on keywordless turns when llmClassifier is active', async () => {
+    const wctx = makeContextSpyWctx();
+    const classifier = vi.fn().mockResolvedValue({
+      is_feedback: false,
+      type: 'none',
+      confidence: 0.9,
+      reason: 'ordinary request',
+    });
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: classifier,
+    });
+
+    host.detectSync('请帮我查看一下当前的目录结构', 'sess-w2-2-kwless-llm', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(1);
+    expect(classifier).toHaveBeenCalledTimes(1);
+  });
+});
