@@ -95,6 +95,36 @@ async function verifyTrace(rows, label) {
   const corrupted = structuredClone(trace);
   corrupted.rows[0].requests[0].input += 'tampered';
   expect(() => replaySyntheticTrace(corrupted)).toThrow('TRACE_BINDING');
+  // PR #3129 second review (P1-03), through the REAL ab-grid → ab-run trace:
+  // the replay refuses what the old id-only check accepted. Each corruption
+  // is applied to a copy of the real captured requests.
+  const {requests, record} = trace.rows[0];
+  const refuses = (mutate, code) => {
+    const copy = structuredClone(trace);
+    mutate(copy.rows[0].requests);
+    expect(() => replaySyntheticTrace(copy), code).toThrow(code);
+  };
+  const stageOf = (list, stage) => list.find((r) => r.stage === stage);
+  // ids-only: every statement removed, every id kept.
+  refuses((list) => {
+    const distiller = stageOf(list, 'distiller');
+    distiller.systemPrompt = distiller.systemPrompt.replace(/^(\s*T-\d{2}): .+$/gm, '$1');
+    distiller.system = [distiller.systemPrompt, distiller.message].join('\n');
+    expect(distiller.system).toMatch(/T-01/); // the pre-fix check (every id present) passes
+    expect(distiller.systemPrompt).not.toContain(requests.find((r) => r.stage === 'distiller').registry[0].statement);
+  }, 'EXPOSURE_MISMATCH');
+  // The arm build's registry is not the frozen registry.
+  refuses((list) => {
+    for (const r of list) r.registry = r.registry.map((row, i) => (i === 0 ? { ...row, statement: `${row.statement} (edited)` } : row));
+  }, 'EXPOSURE_MISMATCH');
+  // A later-stage call fed an unrelated input, or bound to another artifact.
+  refuses((list) => { stageOf(list, 'distiller').input = 'an unrelated sample: someone else reported a different pain'; }, 'STAGE_INPUT_UNBOUND');
+  refuses((list) => { stageOf(list, 'philosopher').priorArtifactId = `art-t5-dreamer-${record.newTaskId}-foreign`; }, 'STAGE_INPUT_UNBOUND');
+  refuses((list) => { stageOf(list, 'scribe').priorSha256 = 'f'.repeat(64); }, 'STAGE_INPUT_UNBOUND');
+  // The real trace binds every call to the previous stage's persisted output.
+  const persisted = (prefix) => record.artifacts.formationArtifacts.find((a) => a.source_task_id.startsWith(prefix)).artifact_id;
+  expect(stageOf(requests, 'philosopher').input).toBe(persisted('dreamer-'));
+  expect(stageOf(requests, 'scribe').input).toBe(persisted('philosopher-'));
   return cardResult;
 }
 

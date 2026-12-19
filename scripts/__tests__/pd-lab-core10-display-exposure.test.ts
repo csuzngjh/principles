@@ -19,10 +19,13 @@ import {
   registryFingerprint,
   stageDisplayDecision,
   validateExposureReceipt,
+  verifyStageExposure,
   ARM_DISPLAY_POLICIES,
 } from '../dev/pd-lab/core10-display-exposure.mjs';
 
 const REGISTRY_IDS = CORE_PRINCIPLES.map((p: { id: string }) => p.id);
+const STAGES = ['rootcause', 'distiller', 'dreamer', 'philosopher', 'scribe'] as const;
+type Stage = typeof STAGES[number];
 
 const MOCK_ROOT_CAUSE_OUTPUT = {
   valid: true,
@@ -36,11 +39,11 @@ const MOCK_ROOT_CAUSE_OUTPUT = {
   confidence: 0.8,
 };
 
-/** Render the stage prompt exactly the way the real runner would under the arm build. */
-function buildStagePrompt(stage: string, coreGrounding: boolean): string {
+/** The stage's system prompt and message exactly the way the real runner builds them under the arm build. */
+function buildStage(stage: Stage, options: Record<string, unknown>): { systemPrompt: string; message: string } {
   switch (stage) {
-    case 'rootcause': {
-      const { message, systemPrompt } = new RootCausePromptBuilder().buildPrompt({
+    case 'rootcause':
+      return new RootCausePromptBuilder(options as never).buildPrompt({
         contextId: 'ctx-t05',
         contextHash: 'hash-t05',
         taskId: 'task-t05',
@@ -48,34 +51,30 @@ function buildStagePrompt(stage: string, coreGrounding: boolean): string {
         sourceRefs: ['ref-1'],
         diagnosisTarget: { painId: 'pain-t05' },
         conversationWindow: [],
-      } as never, { coreGrounding });
-      return `${message}\n${systemPrompt ?? ''}`;
-    }
-    case 'distiller': {
-      const { message, systemPrompt } = new DistillerPromptBuilder().buildPrompt({
+      } as never, options as never);
+    case 'distiller':
+      return new DistillerPromptBuilder(options as never).buildPrompt({
         rootCauseArtifactId: 'artifact-t05',
         rootCauseOutput: MOCK_ROOT_CAUSE_OUTPUT,
-      } as never, { coreGrounding });
-      return `${message}\n${systemPrompt ?? ''}`;
-    }
-    case 'dreamer': {
-      const builder = new DreamerPromptBuilder({ coreGrounding });
-      const { message, systemPrompt } = builder.buildPrompt({
+      } as never, options as never);
+    case 'dreamer':
+      return new DreamerPromptBuilder(options as never).buildPrompt({
         contextId: 'ctx-t05', contextHash: 'hash-t05', taskId: 'task-t05', workspaceDir: 'D:/synthetic/ws',
         sourceRefs: ['ref-1'], diagnosisTarget: { painId: 'pain-t05' }, conversationWindow: [],
-      } as never);
-      return `${message}\n${systemPrompt ?? ''}`;
-    }
+      } as never, options as never);
     case 'philosopher':
-    case 'scribe': {
-      const Builder = stage === 'philosopher' ? PhilosopherPromptBuilder : ScribePromptBuilder;
-      const builder = new Builder({ coreGrounding });
-      const { message, systemPrompt } = builder.buildPrompt({} as never);
-      return `${message}\n${systemPrompt ?? ''}`;
-    }
+      return new PhilosopherPromptBuilder(options as never).buildPrompt({} as never, options as never);
+    case 'scribe':
+      return new ScribePromptBuilder(options as never).buildPrompt({} as never, options as never);
     default:
       throw new Error(`unknown stage ${stage}`);
   }
+}
+
+/** Render the stage prompt exactly the way the real runner would under the arm build. */
+function buildStagePrompt(stage: string, coreGrounding: boolean): string {
+  const { message, systemPrompt } = buildStage(stage as Stage, { coreGrounding });
+  return `${message}\n${systemPrompt ?? ''}`;
 }
 
 describe('CORE-10 T05 — four-arm E/L display policy maps onto the real builders', () => {
@@ -282,5 +281,91 @@ describe('CORE-10 T05 — valid evidence is not crowded out by the prompt block'
     expect(accounting.dropped.map((d: { partId: string }) => d.partId)).toContain('evidence-2');
     expect(accounting.removalReason.firstDroppedPartId).toBe(accounting.dropped[0].partId);
     expect(accounting.dropped.every((d: { reason: string }) => ['BUDGET_EXHAUSTED', 'PARTIALLY_DELIVERED_LOSSY'].includes(d.reason))).toBe(true);
+  });
+});
+
+// PR #3129 second review (P1-03): an id check (`includes('T-01')`) passes an
+// ids-only block with every statement removed. Exposure is verified on the
+// statement TEXT the real builders render, for all four E/L policies.
+describe('CORE-10 T05 — content-level exposure verified through the real builders', () => {
+  const registry = CORE_PRINCIPLES as never;
+  const verify = (stage: Stage, arm: keyof typeof ARM_DISPLAY_POLICIES, overrides: Record<string, unknown> = {}) => verifyStageExposure({
+    ...buildStage(stage, { coreGrounding: stageDisplayDecision(arm, stage).expectedCoreGrounding }),
+    armPolicy: ARM_DISPLAY_POLICIES[arm], stage, registry, displayPolicy: ARM_DISPLAY_POLICIES[arm], ...overrides,
+  });
+
+  it('every arm × stage request the REAL builder produces verifies, and shows exactly the registry under SHOW', () => {
+    for (const arm of ['A', 'B', 'C', 'D'] as const) {
+      for (const stage of STAGES) {
+        const result = verify(stage, arm);
+        expect(result.problems, `${arm}/${stage}`).toEqual([]);
+        expect(result.ok).toBe(true);
+        expect(result.decision?.display).toBe(stageDisplayDecision(arm, stage).display);
+        // SHOW renders EVERY statement (never ids alone); SUPPRESS renders none.
+        expect(result.shownIds, `${arm}/${stage}`).toEqual(result.decision?.display === 'SHOW' ? REGISTRY_IDS : []);
+      }
+    }
+  });
+
+  it('the zh-CN rendering of the registry verifies too (bilingual statements are both the principle text)', () => {
+    for (const stage of STAGES) {
+      const result = verifyStageExposure({
+        ...buildStage(stage, { coreGrounding: true, outputLanguage: 'zh-CN' }),
+        armPolicy: ARM_DISPLAY_POLICIES.A, stage, registry, displayPolicy: ARM_DISPLAY_POLICIES.A,
+      });
+      expect(result.problems, stage).toEqual([]);
+    }
+  });
+
+  it('NEGATIVE ids-only: statements removed, ids kept — the old id check passes, the content check refuses', () => {
+    const shown = buildStage('dreamer', { coreGrounding: true });
+    const idsOnly = shown.systemPrompt
+      .replace(/^(\s*T-\d{2}): .+$/gm, '$1')
+      .replace(/^The following core axioms[\s\S]*?validation failure\.$/m, '');
+    expect(idsOnly).toContain('T-01'); // the pre-fix check (`includes(row.id)`) passes
+    const result = verifyStageExposure({ ...shown, systemPrompt: idsOnly, armPolicy: 'A', stage: 'dreamer', registry, displayPolicy: ARM_DISPLAY_POLICIES.A });
+    expect(result.ok).toBe(false);
+    expect(result.problems).toEqual(REGISTRY_IDS.map((id) => `PRINCIPLE_TEXT_MISSING: ${id}`));
+    expect(result.shownIds).toEqual([]);
+  });
+
+  it('NEGATIVE one statement removed or reworded: exactly that principle is reported missing', () => {
+    const shown = buildStage('scribe', { coreGrounding: true });
+    const line = `${CORE_PRINCIPLES[6].id}: ${CORE_PRINCIPLES[6].statement}`;
+    expect(shown.systemPrompt).toContain(line);
+    const removed = verify('scribe', 'A', { systemPrompt: shown.systemPrompt.replace(line, `${CORE_PRINCIPLES[6].id}:`) });
+    expect(removed.problems).toEqual([`PRINCIPLE_TEXT_MISSING: ${CORE_PRINCIPLES[6].id}`]);
+    const reworded = verify('scribe', 'A', { systemPrompt: shown.systemPrompt.replace(line, `${CORE_PRINCIPLES[6].id}: ${CORE_PRINCIPLES[6].statement} (edited)`) });
+    expect(reworded.problems).toEqual([`PRINCIPLE_TEXT_MISSING: ${CORE_PRINCIPLES[6].id}`]);
+    // A registry line the frozen registry does not hold is named too.
+    const foreign = verify('scribe', 'A', { systemPrompt: `${shown.systemPrompt}\nT-99: A principle nobody registered.\n` });
+    expect(foreign.problems).toEqual(['UNREGISTERED_PRINCIPLE_LINE: T-99']);
+  });
+
+  it('NEGATIVE suppressed stage that leaks statement text (full or fragment) is refused; a short common phrase is not a leak', () => {
+    const suppressed = buildStage('philosopher', { coreGrounding: false });
+    const statement = CORE_PRINCIPLES[2].statement;
+    const leak = (fragment: string) => verify('philosopher', 'C', { systemPrompt: `${suppressed.systemPrompt}\n${fragment}\n` });
+    expect(leak(statement).problems).toEqual([`PRINCIPLE_TEXT_LEAKED: ${CORE_PRINCIPLES[2].id}`]);
+    expect(leak(statement.slice(20, 80)).problems).toEqual([`PRINCIPLE_TEXT_LEAKED: ${CORE_PRINCIPLES[2].id}`]);
+    expect(leak(statement.slice(0, 18)).problems).toEqual([]); // too short to identify a principle
+    // The message is the stage's raw material / upstream output: a quote there
+    // is not a system-side display and is never flagged.
+    expect(verify('philosopher', 'C', { message: `${suppressed.message}\n${statement}` }).problems).toEqual([]);
+  });
+
+  it('the request is attributable to an arm only through the policy its build applied', () => {
+    const unrecorded = verify('dreamer', 'A', { displayPolicy: null });
+    expect(unrecorded.problems).toEqual(['DISPLAY_POLICY_UNRECORDED']);
+    // Built under arm C (no grounding) but declared as arm A: content and
+    // declaration disagree — refused whichever side is wrong.
+    const suppressed = buildStage('dreamer', { coreGrounding: false });
+    const mismatch = verifyStageExposure({ ...suppressed, armPolicy: ARM_DISPLAY_POLICIES.A, stage: 'dreamer', registry, displayPolicy: ARM_DISPLAY_POLICIES.C });
+    expect(mismatch.problems).toEqual(expect.arrayContaining(['DISPLAY_POLICY_MISMATCH: the arm build applied {early:0,late:0} but the tested policy decides SHOW for dreamer']));
+    expect(mismatch.problems.filter((p: string) => p.startsWith('PRINCIPLE_TEXT_MISSING')).length).toBe(REGISTRY_IDS.length);
+    // A future time-point entry is forbidden in both channels.
+    const future = verify('distiller', 'A', { message: 'owner note mentioning T17-FUTURE-CORRECTION', forbiddenTexts: ['T17-FUTURE-CORRECTION'] });
+    expect(future.problems).toEqual(['FORBIDDEN_TEXT']);
+    expect(verify('distiller', 'A', { forbiddenTexts: ['T17-FUTURE-CORRECTION'] }).problems).toEqual([]);
   });
 });

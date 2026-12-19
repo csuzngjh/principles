@@ -22,6 +22,7 @@
  *                        under the legacy rules (NOT_APPLICABLE_LEGACY).
  */
 import { describe, expect, it, beforeAll, afterAll } from 'vitest';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -659,37 +660,49 @@ describe('P1-04 config forwarding — ab-grid passes the config FILE path; child
 // ---------------------------------------------------------------------------
 
 describe('P1-05 terminal recovery — the closed completed set resumes; failures re-execute', () => {
+  // A persisted record of THIS experiment. Since the CORE-10 second review an
+  // identity-less record is foreign — the ONE identity guard both execution
+  // entries share (ab-lib assertRunIdentity) refuses it — so the fixture is
+  // produced the honest way: the unit runs for real through the stub CLI, then
+  // only the fields under test are rewritten. The identity binding the real
+  // record carries stays intact.
+  const COMPLETED = ['done', 'done-admission-refused', 'done-no-candidate', 'done-deferred'];
   function plantRecord(runId, sid, arm, status, extra = {}) {
-    const recordsDir = path.join(experimentRoot, 'runs', runId, 'records');
-    fs.mkdirSync(recordsDir, { recursive: true });
-    const rec = {
-      experimentPainId: sid, arm, armRole: arm === 'wtbase' ? 'baseline' : 'candidate', rep: 0, shardId: '0',
+    const seeded = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', sid]);
+    expect(seeded.status, `the seed run for ${runId} must succeed (stderr=${seeded.stderr.slice(0, 300)})`).toBe(0);
+    const p = path.join(experimentRoot, 'runs', runId, 'records', `${sid}.${arm}.json`);
+    const rec = JSON.parse(fs.readFileSync(p, 'utf8'));
+    expect(rec.unitDigest, 'a real record carries its unit identity').toMatch(/^[0-9a-f]{64}$/);
+    Object.assign(rec, {
       status,
-      newTaskId: `diagnosis_planted_${sid}_${arm}`,
       verification: { ok: status === 'failed' ? false : true, checks: {}, errors: [] },
       plantedMarker: `${sid}.${arm}.${status}`,
-      ...extra,
-    };
-    const p = path.join(recordsDir, `${sid}.${arm}.json`);
+    }, extra);
+    // A unit that did not complete is planted as one that failed before any
+    // task existed: it re-executes from ingress.
+    if (!COMPLETED.includes(status)) rec.newTaskId = null;
     fs.writeFileSync(p, `${JSON.stringify(rec, null, 2)}\n`, 'utf8');
     return { path: p, sha: sha256File(p) };
   }
 
   // PRI-1256 r4-A3: the 'done-no-candidate' row below is a SYNTHETIC
-  // legacy-shaped compatibility fixture, not a real historical record —
-  // git history shows the status was introduced by this PR and the
-  // classifier no longer produces it. It exercises ONLY the resume path:
-  // a persisted record in the completed set must be honored without
-  // re-execution. New executions can never emit this status.
+  // legacy-shaped compat fixture, not a real historical record — git history
+  // shows the status was introduced by this PR and the classifier no longer
+  // produces it. It exercises ONLY the resume path: a persisted record in the
+  // completed set must be honored without re-execution. New executions can
+  // never emit this status.
+  // (Before PR #3129's second review these rows named sample ids that are not
+  // in the dataset, so no unit ever ran and the assertions held vacuously.)
   it.each([
-    ['done', 'R2D1'],
-    ['done-admission-refused', 'R2D2'],
-    ['done-no-candidate', 'R2D3'], // synthetic legacy-shaped compat fixture
-    ['done-deferred', 'R2D4'],
-  ])('%s + verification.ok=true resumes WITHOUT any CLI invocation (record untouched)', (status, sid) => {
-    const planted = plantRecord(`r2-resume-${sid}`, sid, 'wtbase', status);
+    ['done', 'r2d1'],
+    ['done-admission-refused', 'r2d2'],
+    ['done-no-candidate', 'r2d3'], // synthetic legacy-shaped compat fixture
+    ['done-deferred', 'r2d4'],
+  ])('%s + verification.ok=true resumes WITHOUT any CLI invocation (record untouched)', (status, tag) => {
+    const runId = `r2-resume-${tag}`;
+    const planted = plantRecord(runId, 'S01', 'wtbase', status);
     resetStubLog();
-    const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', `r2-resume-${sid}`, '--shard-id', '0', '--samples', sid]);
+    const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01']);
     expect(res.status, `resume run must succeed (stderr=${res.stderr.slice(0, 300)})`).toBe(0);
     expect(readStubLog(), `${status} record must resume without any child invocation`).toEqual([]);
     expect(sha256File(planted.path)).toBe(planted.sha); // record content unchanged
@@ -717,15 +730,10 @@ describe('P1-05 terminal recovery — the closed completed set resumes; failures
     expect(rec.status).toBe('ingress_input_not_faithful');
   });
   it('a done record with verification.ok=false is NOT resumed (re-executes)', () => {
-    const sid = 'S04';
-    const recordsDir = path.join(experimentRoot, 'runs', 'r2-okfalse', 'records');
-    fs.mkdirSync(recordsDir, { recursive: true });
-    fs.writeFileSync(path.join(recordsDir, `${sid}.wtbase.json`), `${JSON.stringify({
-      experimentPainId: sid, arm: 'wtbase', rep: 0, status: 'done', newTaskId: 'diagnosis_planted_r2f3',
-      verification: { ok: false, checks: {}, errors: ['stale'] },
-    }, null, 2)}\n`, 'utf8');
+    const runId = 'r2-okfalse';
+    plantRecord(runId, 'S04', 'wtbase', 'done', { verification: { ok: false, checks: {}, errors: ['stale'] }, newTaskId: null });
     resetStubLog();
-    const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', 'r2-okfalse', '--shard-id', '0', '--samples', sid]);
+    const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S04']);
     expect(res.status).toBe(0);
     expect(readStubLog().some((l) => l.cmd === 'pain record'), 'ok=false done must re-execute').toBe(true);
   });
@@ -735,7 +743,10 @@ describe('P1-05 terminal recovery — the closed completed set resumes; failures
   // refused outright — never resumed as if it were this unit's own result,
   // and never overwritten. Red on the reviewed entry (c7b3f5bea): any 'done'
   // record in the completed set resumed with exit 0, whatever its identity.
-  it('a done record carrying a FOREIGN unit identity is refused (UNIT_IDENTITY_MISMATCH) and stays byte-identical', () => {
+  // Since the second review the refusal comes from the ONE identity guard both
+  // execution entries share (ab-lib assertRunIdentity): a record that carries
+  // no identity binding at all is foreign too.
+  it('a done record carrying a FOREIGN unit identity is refused (RUN_IDENTITY_MISMATCH) and stays byte-identical', () => {
     const runId = 'r2-unit-foreign';
     const planted = plantRecord(runId, 'S01', 'wtbase', 'done', {
       unitDigest: 'f'.repeat(64), workspaceName: `wtbase-u${'e'.repeat(32)}`,
@@ -743,9 +754,39 @@ describe('P1-05 terminal recovery — the closed completed set resumes; failures
     resetStubLog();
     const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01']);
     expect(res.status).not.toBe(0);
-    expect(res.stderr).toContain('UNIT_IDENTITY_MISMATCH');
+    expect(res.stderr).toContain('RUN_IDENTITY_MISMATCH');
+    expect(res.stderr).toContain('S01.wtbase.json (no identity binding)');
     expect(readStubLog(), 'the identity refusal must precede every CLI invocation').toEqual([]);
     expect(sha256File(planted.path)).toBe(planted.sha);
+  });
+
+  // CORE-10 §9.3 (T06): the execution identity is CONSTANT across the units of
+  // one invocation. Red on the first second-review implementation: ab-run wrote
+  // its per-unit derived-config digests into the same object the identity was
+  // built from, so a run's second unit carried another identity than its first
+  // and the run could never be resumed (RUN_IDENTITY_MISMATCH on every record).
+  it('every record of a run carries the SAME execution identity — run state never leaks into it', () => {
+    const runId = 'r2-identity-constant';
+    const runDir = path.join(experimentRoot, 'runs', runId);
+    const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01,S04']);
+    expect(res.status, `stderr=${res.stderr.slice(0, 300)}`).toBe(0);
+    const records = fs.readdirSync(path.join(runDir, 'records')).filter((f) => f.endsWith('.json'))
+      .map((f) => JSON.parse(fs.readFileSync(path.join(runDir, 'records', f), 'utf8')));
+    expect(records.length).toBeGreaterThanOrEqual(3);
+    for (const rec of records) {
+      expect(rec.executionIdentity).toEqual(records[0].executionIdentity);
+      expect(JSON.stringify(rec.executionIdentity)).not.toMatch(/derivedConfigSha256|unitConfigs/);
+    }
+    // The manifest does carry that run state — beside the identity, not inside it.
+    const manifestFile = fs.readdirSync(runDir).find((f) => f.startsWith('run-manifest.'));
+    const manifest = JSON.parse(fs.readFileSync(path.join(runDir, manifestFile), 'utf8'));
+    expect(Object.values(manifest.arms).some((arm) => arm.derivedConfigSha256)).toBe(true);
+    expect(manifest.arms).not.toEqual(records[0].executionIdentity.arms);
+    // So the run resumes under its own identity with zero CLI calls.
+    resetStubLog();
+    const again = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01,S04']);
+    expect(again.status, `stderr=${again.stderr.slice(0, 300)}`).toBe(0);
+    expect(readStubLog()).toEqual([]);
   });
 
   // A re-executed record's PRIOR content is archived to attempts/ before the
@@ -762,6 +803,81 @@ describe('P1-05 terminal recovery — the closed completed set resumes; failures
     const archived = fs.readFileSync(archive, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     expect(archived.some((r) => r.plantedMarker === 'S01.wtbase.failed')).toBe(true);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Group 5B — the identity guard vs concurrent shards (T06). Grid shards of
+// one run start at the same moment: a shard's guard can read a sibling's
+// manifest while it is being (re)written. Manifests are now written ATOMICALLY
+// and an unreadable-only scan is retried briefly before it is believed. Red on
+// the first second-review implementation: the recovery invocation's shard
+// refused the whole run with RUN_IDENTITY_MISMATCH on "manifest unreadable".
+// ---------------------------------------------------------------------------
+describe('CORE-10 — the identity guard vs concurrent shards (torn manifest reads)', () => {
+  const spawnAsync = (script, args) => new Promise((resolve) => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const child = spawn(process.execPath, [script, ...args], { cwd: repoRoot });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+
+  const manifestOf = (runId) => {
+    const runDir = path.join(experimentRoot, 'runs', runId);
+    return path.join(runDir, fs.readdirSync(runDir).find((f) => f.startsWith('run-manifest.')));
+  };
+  // A REAL seed run: records and manifest carry the genuine identity binding.
+  const seedRun = (runId) => {
+    const seeded = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01']);
+    expect(seeded.status, `seed run must succeed (stderr=${seeded.stderr.slice(0, 300)})`).toBe(0);
+  };
+
+  it('a manifest read mid-write is retried and then believed — the run recovers, not refuses', async () => {
+    const runId = 'r2-torn-manifest-recovery';
+    seedRun(runId);
+    const manifestPath = manifestOf(runId);
+    const full = fs.readFileSync(manifestPath, 'utf8');
+    // Torn write: the file stays truncated until the child has certainly hit
+    // the guard, then the writer finishes (the retry window must absorb it).
+    fs.writeFileSync(manifestPath, full.slice(0, Math.floor(full.length / 2)), 'utf8');
+    resetStubLog();
+    const finishWriter = setTimeout(() => fs.writeFileSync(manifestPath, full, 'utf8'), 1800);
+    try {
+      const res = await spawnAsync(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01']);
+      expect(res.status, `stderr=${res.stderr.slice(0, 400)}`).toBe(0);
+      expect(res.stderr).not.toContain('RUN_IDENTITY_MISMATCH');
+      expect(readStubLog()).toEqual([]); // the completed record resumed, zero invocations
+    } finally {
+      clearTimeout(finishWriter);
+      fs.writeFileSync(manifestPath, full, 'utf8');
+    }
+  }, 60_000);
+
+  it('a manifest that STAYS unreadable is still refused after the retry window', () => {
+    const runId = 'r2-torn-manifest-refused';
+    seedRun(runId);
+    fs.writeFileSync(manifestOf(runId), '{"experimentId": ', 'utf8');
+    resetStubLog();
+    const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01']);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('RUN_IDENTITY_MISMATCH');
+    expect(res.stderr).toContain('manifest unreadable');
+    expect(readStubLog()).toEqual([]);
+  }, 60_000);
+
+  it('two shards of one run id start concurrently — neither refuses the other (3 rounds)', async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const runId = `r2-parallel-shards-${round}`;
+      const args = (sid, shard) => [ENTRY_AB_RUN, '--config', writeConfig(), '--run-id', runId, '--shard-id', shard, '--samples', sid];
+      const [a, b] = await Promise.all([spawnAsync(ENTRY_AB_RUN, args('S01', '0').slice(1)), spawnAsync(ENTRY_AB_RUN, args('S04', '1').slice(1))]);
+      expect(a.status, `shard0 stderr=${a.stderr.slice(0, 400)}`).toBe(0);
+      expect(b.status, `shard1 stderr=${b.stderr.slice(0, 400)}`).toBe(0);
+      expect(a.stderr + b.stderr).not.toContain('RUN_IDENTITY_MISMATCH');
+      expect(fs.existsSync(path.join(experimentRoot, 'runs', runId, 'incidents', 'identity-mismatch.jsonl'))).toBe(false);
+    }
+  }, 120_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -1036,6 +1152,9 @@ describe('PRI-1284 — budget flags forwarded + persisted through ab-grid (lab:r
     expect(repCalls().length).toBe(6);
   });
 
+  // Two sequential grid runs over real child processes: comfortably above
+  // 5s under load (observed 5.6–9s with CPU saturated by parallel vitest
+  // runs), so this carries an explicit timeout instead of the flaky default.
   it('resume with an OMITTED flag adopts the recorded budget — rep1/rep2 never scheduled', () => {
     const cfg = writeRepsDataset();
     resetStubLog();
@@ -1056,7 +1175,7 @@ describe('PRI-1284 — budget flags forwarded + persisted through ab-grid (lab:r
     expect(repCalls().length).toBe(0);
     const grid = JSON.parse(fs.readFileSync(path.join(experimentRoot, 'runs', 'r2-budget-adopt', 'grid-manifest.json'), 'utf8'));
     expect(grid.budget).toEqual({ reps: 1, formationDepth: null });
-  });
+  }, 30_000);
 
   it('resume with an explicitly DIFFERENT budget is REFUSED — no shard launched, no records touched', () => {
     const cfg = writeRepsDataset();

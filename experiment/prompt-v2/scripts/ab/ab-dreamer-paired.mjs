@@ -34,13 +34,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
-  bootstrapConfigContext, configArms, armRoles, armWorktree, baselineArmId, candidateArmId, datasetFile as datasetFileRef,
+  bootstrapConfigContext, configArms, armRoles, armWorktree, baselineArmId, candidateArmId,
   experimentRoot, runPd, loadDataset, runDir, plannedArmOrder,
-  materializeWorkspace, materializeWorkspaceFiles, gitHead, childEnv, sha256, sha256File, armWorkspaceDir, assertWorkspaceIsolation,
-  deriveExperimentConfig, projectedIngress, preflightChecks, validateRunId,
+  materializeWorkspace, materializeWorkspaceFiles, childEnv, sha256, sha256File, armWorkspaceDir, assertWorkspaceIsolation,
+  deriveExperimentConfig, projectedIngress, preflightChecks, eventSessionOf,
+  manifestIdentity, executionIdentity, assertRunIdentity, writeJsonFileSyncAtomic,
 } from './ab-lib.mjs';
 import { writeFileIfAbsent } from './atomic-file.mjs';
 import { createRequestBudget } from '../../../../scripts/dev/pd-lab/request-budget.mjs';
+import { verifyTimePointWorkspace, forbiddenTimePointTexts } from '../../../../scripts/dev/pd-lab/time-point-workspace.mjs';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
@@ -115,29 +117,39 @@ const dir = runDir(args.runId); // validateRunId + create (TECH §4.5)
 const recordsDir = path.join(dir, 'records');
 fs.mkdirSync(recordsDir, { recursive: true });
 
+// CORE-10 §9.3 (resume identity). The experiment identity this invocation runs
+// under comes from the one authority both execution entries share (ab-lib
+// executionIdentity), and every persisted record of this run id binds to it.
+// A record or manifest written under another registration, dataset, arm build
+// or budget is foreign: the WHOLE invocation is refused before the manifest
+// is rewritten, a workspace is touched or a single CLI call is made — an
+// earlier result can never be reused under a changed experiment.
+const identity = manifestIdentity();
+const execIdentity = executionIdentity(requestBudgetRef, identity);
+const unitDigestOf = (unit) => sha256(JSON.stringify([unit, execIdentity]));
+assertRunIdentity({ runId: args.runId, recordsDir, executionIdentity: execIdentity, digestOf: unitDigestOf, entry: 'ab-dreamer-paired' });
+const manifestPath = path.join(dir, 'paired-manifest.json');
+
 const armSchemas = {};
 for (const arm of args.arms) armSchemas[arm] = await loadArmSchemas(armWorktree(arm));
 
-const manifestPath = path.join(dir, 'paired-manifest.json');
+const roles = armRoles();
 const manifest = {
   runId: args.runId,
   experiment: 'PD-SPEC-001 round 2 — Experiment A (Dreamer standalone paired A/B)',
   startedAt: new Date().toISOString(),
-  roles: armRoles(),
+  ...identity,
+  arms: Object.fromEntries(Object.entries(identity.arms).map(([armId, info]) => [armId, { ...info, role: roles[armId] }])),
   // CORE-10 §5.3: the upstream checkpoint point ('diagnose' = frozen default;
   // 'dreamer' = the E prefix is sealed after Dreamer completes and before
   // Philosopher reads, then split into L=0/L=1 branches).
   upstreamCheckpoint: args.upstreamCheckpoint,
-  arms: Object.fromEntries(configArms().map((armId) => [
-    armId,
-    { role: armId === baselineArm ? 'baseline' : 'candidate', head: gitHead(armWorktree(armId)), worktree: armWorktree(armId) },
-  ])),
+  budget: { upstreamCheckpoint: args.upstreamCheckpoint, ...execIdentity.budget },
   pairing: 'upstream diagnosis runs ONCE per sample in the control arm dist; the post-diagnosis workspace is cloned per (sample, rep, arm) so predecessorOutput/contextRefs/candidate uuids are identical across arms',
-  datasetSha256: sha256File(datasetFileRef()),
-  upstream: {}, // sid -> { taskId, intakeSummary, predecessorArtifactsSha }
+  upstream: {}, // prefix key -> { taskId, status, intake, artifactsSha }
 };
 manifest.updatedAt = new Date().toISOString();
-fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+writeJsonFileSyncAtomic(manifestPath, manifest);
 
 // ---------------------------------------------------------------------------
 // workspace helpers
@@ -145,7 +157,6 @@ fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
 
 const upShard = (sid,rep) => 'up-' + sha256(JSON.stringify([args.runId,sid,rep])).slice(0,32);
 const cloneShard = (sid,rep,arm) => 'clone-' + sha256(JSON.stringify([args.runId,sid,rep,arm])).slice(0,32);
-const DB_FILES = ['state.db', 'state.db-wal', 'state.db-shm'];
 
 const prefixKey = (sid,rep) => rep === 0 ? sid : sid + '@repeat-' + rep;
 function prefixFolder(sid,rep) {
@@ -154,24 +165,93 @@ function prefixFolder(sid,rep) {
   return folder;
 }
 
+// --- Complete upstream seal (CORE-10 §5.3) ----------------------------------
+// Everything the arm runtime can read as upstream state is sealed: every
+// table of every database, memory, and any other file. Only harness
+// bookkeeping is exempt and nothing else is. A pair is valid only while the
+// sealed stage AND both clones hold exactly the sealed content, so two arms
+// that received different upstream information can never be accepted as a
+// strict pair.
+const HARNESS_FILES = new Set([
+  '.pd/config.yaml', // re-derived for each clone path
+  '.materialize-provenance.json', // harness file-identity bookkeeping
+  'unit-task.json',
+  'fixture-requests.jsonl', // the fixture CLI's own request log (synthetic world)
+]);
+const isHarnessFile = (rel) => HARNESS_FILES.has(rel) || rel.endsWith('.lock') || rel.endsWith('-shm');
+
+function listWorkspaceFiles(root) {
+  const out = [];
+  const walk = (dir, rel) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`;
+      if (entry.isSymbolicLink()) continue; // never follow a link out of the workspace
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), childRel);
+      else if (entry.isFile()) out.push(childRel);
+    }
+  };
+  walk(root, '');
+  return out.sort();
+}
+
+// Logical digest of every table in a SQLite file: identical content yields an
+// identical digest whatever the WAL/shm sidecar state. null when the file is
+// not a readable database (the caller then hashes its bytes).
+function logicalDatabaseDigest(file) {
+  let db;
+  try { db = new Database(file, { readonly: true, fileMustExist: true }); } catch { return null; }
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((t) => t.name);
+    const perTable = {};
+    for (const table of tables) {
+      const quoted = `"${table.replace(/"/g, '""')}"`;
+      let rows;
+      try { rows = db.prepare(`SELECT * FROM ${quoted} ORDER BY rowid`).all(); } catch { rows = db.prepare(`SELECT * FROM ${quoted}`).all(); } // WITHOUT ROWID
+      perTable[table] = sha256(JSON.stringify(rows, (_, value) => (typeof value === 'bigint' ? `${value}n` : value)));
+    }
+    return sha256(JSON.stringify(perTable));
+  } catch {
+    return null;
+  } finally {
+    try { db.close(); } catch { /* best effort */ }
+  }
+}
+
+/** Digest of exactly `paths` inside `folder`: databases logically, other files by bytes. */
+function contentDigest(folder, paths) {
+  const entries = {};
+  for (const rel of paths) {
+    const file = path.join(folder, rel);
+    if (!fs.existsSync(file)) { entries[rel] = 'MISSING'; continue; }
+    entries[rel] = rel.endsWith('.db') ? (logicalDatabaseDigest(file) ?? `bytes:${sha256File(file)}`) : `bytes:${sha256File(file)}`;
+  }
+  return { entries, digest: sha256(JSON.stringify(entries)) };
+}
+
+// What a clone binds to: the E-prefix rows (candidates, tasks, runs,
+// artifacts), the COMPLETE sealed upstream content, the seeded candidate set
+// and the unit — written once at seal time and recomputed at restore time.
+const cloneBindingDigest = (prefix, seededIds, sample, rep) => sha256(JSON.stringify([
+  prefix.pairingDigest, prefix.contentDigest, seededIds, sample, manifest.datasetSha256, args.runId, rep,
+]));
+
 function snapshotUpstream(sid,rep) {
   const src = armWorkspaceDir(baselineArm, upShard(sid,rep));
   const stage = prefixFolder(sid,rep);
   fs.mkdirSync(path.dirname(stage),{recursive:true});
   fs.mkdirSync(stage); // never replace a frozen or interrupted snapshot
-  fs.mkdirSync(path.join(stage, '.pd'), { recursive: true });
-  fs.mkdirSync(path.join(stage, '.state'), { recursive: true });
-  for (const f of DB_FILES) {
-    const p = path.join(src, '.pd', f);
-    if (fs.existsSync(p)) fs.copyFileSync(p, path.join(stage, '.pd', f));
+  const files = listWorkspaceFiles(src).filter((rel) => !isHarnessFile(rel));
+  for (const rel of files) {
+    const target = path.join(stage, rel);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(src, rel), target);
   }
-  for (const f of DB_FILES) {
-    const p = path.join(src, '.state', f);
-    if (fs.existsSync(p)) fs.copyFileSync(p, path.join(stage, '.state', f));
+  // Copy fidelity: the seal must equal the upstream workspace it seals.
+  const content = contentDigest(stage, files);
+  if (content.digest !== contentDigest(src, files).digest) {
+    throw new Error(`SEAL_COPY_MISMATCH: the sealed prefix does not equal the upstream workspace (${sid} rep ${rep}) [nextAction: seal again from a quiescent upstream]`);
   }
-  const memSrc = path.join(src, 'memory');
-  if (fs.existsSync(memSrc)) fs.cpSync(memSrc, path.join(stage, 'memory'), { recursive: true });
-  return inspectPrefix(stage);
+  return { ...inspectPrefix(stage), snapshot: { files, entries: content.entries, contentDigest: content.digest } };
 }
 
 function inspectPrefix(stage) {
@@ -202,29 +282,29 @@ function inspectPrefix(stage) {
   } finally { db.close(); }
 }
 
-function restoreClone(stage, arm, sid, rep) {
+function restoreClone(stage, snapshot, arm, sid, rep) {
   const ws = armWorkspaceDir(arm, cloneShard(sid, rep, arm));
   assertWorkspaceIsolation(ws, {phase:'paired:pre-reset'});
   if (fs.existsSync(ws)) throw new Error('PAIRED_WORKSPACE_OCCUPIED: preserve evidence and use a new run id');
-  fs.mkdirSync(path.join(ws, '.pd'), { recursive: true });
-  fs.mkdirSync(path.join(ws, '.state'), { recursive: true });
-  for (const f of DB_FILES) {
-    const p = path.join(stage, '.pd', f);
-    if (fs.existsSync(p)) fs.copyFileSync(p, path.join(ws, '.pd', f));
+  // Exactly the sealed content, nothing else.
+  for (const rel of snapshot.files) {
+    const target = path.join(ws, rel);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(stage, rel), target);
   }
-  for (const f of DB_FILES) {
-    const p = path.join(stage, '.state', f);
-    if (fs.existsSync(p)) fs.copyFileSync(p, path.join(ws, '.state', f));
-  }
-  const memSrc = path.join(stage, 'memory');
-  if (fs.existsSync(memSrc)) fs.cpSync(memSrc, path.join(ws, 'memory'), { recursive: true });
   // PRI-1254 r2 (review 0004): the clone must ALSO install the arm's declared
   // workspaceFiles — a clone that skips them silently drops the declared
   // intervention inputs (same digest/escape/symlink fences as materialize).
-  materializeWorkspaceFiles(arm, ws);
+  const installed = materializeWorkspaceFiles(arm, ws).map((f) => String(f.target).split(path.sep).join('/'));
+  // A declared intervention input may not overwrite a sealed upstream input:
+  // that would be a second, undeclared experiment variable in a strict pair.
+  const overlap = installed.filter((rel) => snapshot.files.includes(rel));
+  if (overlap.length > 0) {
+    throw new Error(`PAIRING_INPUT_OVERLAP: declared workspace file(s) replace sealed upstream input(s): ${overlap.join(', ')} [nextAction: move the intervention input to a path the upstream does not own]`);
+  }
   // Config MUST be re-derived for the new workspace path (workspace.default) —
-  // done by the caller via deriveConfigFor(ws) after restore.
-  return ws;
+  // done by the caller via deriveExperimentConfig(ws) after restore.
+  return { ws, harnessFiles: new Set([...HARNESS_FILES, ...installed]) };
 }
 
 // ---------------------------------------------------------------------------
@@ -242,21 +322,63 @@ function reapExpiredLeases(ws, taskId, nowIso) {
   } finally { db.close(); }
 }
 
+// An interrupted ('running') record is archived before it is rewritten, so the
+// earlier attempt stays reviewable — the same attempts/ discipline as ab-run.
+function archiveAttempt(recordPath, record) {
+  const history = path.join(dir,'attempts');
+  fs.mkdirSync(history,{recursive:true});
+  fs.appendFileSync(path.join(history,path.basename(recordPath)+'.jsonl'),JSON.stringify(record)+'\n');
+}
+
 async function runUpstream(sample,rep) {
   const sid = sample.experimentPainId;
+  const unit = {kind:'paired-upstream', runId:args.runId, sampleId:sid, rep, checkpoint:args.upstreamCheckpoint};
   const upPath = path.join(recordsDir, prefixKey(sid,rep)+'.upstream.json');
-  const prior = fs.existsSync(upPath) ? JSON.parse(fs.readFileSync(upPath,'utf8')) : null;
+  let prior = null;
+  if (fs.existsSync(upPath)) { try { prior = JSON.parse(fs.readFileSync(upPath,'utf8')); } catch { prior = null; } }
+  // The identity of every persisted record was verified invocation-wide, so a
+  // terminal record here belongs to THIS experiment and may be reused.
   if (prior && prior.status && prior.status !== 'running') return prior;
+  if (prior) archiveAttempt(upPath, prior);
+
+  const record = {
+    experimentPainId: sid, rep, status: 'running', steps: [], startedAt: new Date().toISOString(),
+    unit, unitDigest: unitDigestOf(unit), executionIdentity: execIdentity,
+  };
+  const save = () => fs.writeFileSync(upPath, JSON.stringify(record, null, 2) + '\n', 'utf8');
+  const stop = (category, reason, nextAction) => {
+    Object.assign(record, {status:'upstream-failed',errorCategory:category,error:reason,nextAction,finishedAt:new Date().toISOString()});
+    save();
+    return record;
+  };
 
   // Fresh upstream workspace per sample (fail on collision — shard isolation).
   // The upstream phase runs in the BASELINE arm's dist (roles from config).
   const ws = armWorkspaceDir(baselineArm, upShard(sid,rep));
   assertWorkspaceIsolation(ws, {phase:'paired:pre-reset'});
   if (fs.existsSync(ws)) throw new Error('PAIRED_WORKSPACE_OCCUPIED: preserve evidence and use a new run id');
-  materializeWorkspace(baselineArm, { shardId: upShard(sid,rep) });
-
-  const record = { experimentPainId: sid, rep, status: 'running', steps: [], startedAt: new Date().toISOString() };
-  const save = () => fs.writeFileSync(upPath, JSON.stringify(record, null, 2) + '\n', 'utf8');
+  // CORE-10 §4.3 (T04): a time-point sample gets the per-event view visible at
+  // its cutoff, verified from the workspace's own read boundary BEFORE any
+  // CLI call. A sample that cannot be isolated is refused: retrospective
+  // analysis only, never a prospective run.
+  const eventSession = eventSessionOf(sample);
+  try {
+    materializeWorkspace(baselineArm, { shardId: upShard(sid,rep), timePoint: sample.timePoint ?? null, eventSession });
+  } catch (err) {
+    if (err?.code !== 'TIME_POINT_ISOLATION_IMPOSSIBLE') throw err;
+    return stop('time_point_isolation_impossible', err.message,
+      'the sample cannot be placed at its time point — keep it to retrospective analysis, do not run it prospectively');
+  }
+  if (sample.timePoint) {
+    const forbiddenTexts = forbiddenTimePointTexts(sample.timePoint);
+    const isolation = verifyTimePointWorkspace({workspace: ws, cutoff: sample.timePoint.cutoff, forbiddenTexts, eventSession});
+    record.workspaceIsolation = {cutoff: sample.timePoint.cutoff, forbiddenTexts: forbiddenTexts.length, ...isolation};
+    if (!isolation.ok) {
+      return stop('time_point_isolation_violated',
+        'the upstream workspace holds information from after the cutoff: ' + isolation.problems.slice(0, 5).join('; '),
+        'the sample saw later information — exclude it from the prospective analysis and investigate the snapshot');
+    }
+  }
 
   // TECH §7 ingress contract (shared buildIngressArgs): score not confidence,
   // reason<=500 with truncation recorded, host by host_kind evidence, and a
@@ -264,11 +386,6 @@ async function runUpstream(sample,rep) {
   // re-record (input category must not change).
   const { argv: recArgs, evidence } = projectedIngress(sample);
   record.ingress = evidence;
-  function stop(category, reason) {
-    Object.assign(record, {status:'upstream-failed',errorCategory:category,error:reason,finishedAt:new Date().toISOString()});
-    save();
-    return record;
-  }
   if (evidence.faithfulness.tailNotRepresentable || evidence.faithfulness.unsupportedFields.length) {
     return stop('ingress_input_not_faithful','historical input cannot be represented');
   }
@@ -351,10 +468,28 @@ async function runUpstream(sample,rep) {
         return record;
       }
     }
+    // CORE-10 §4.3 (T04): the prefix that is about to be sealed must hold
+    // nothing from after the cutoff — verified on the upstream workspace
+    // itself, so a contaminated prefix can never become a pair's common input.
+    if (sample.timePoint) {
+      const isolation = verifyTimePointWorkspace({workspace: ws, cutoff: sample.timePoint.cutoff,
+        forbiddenTexts: forbiddenTimePointTexts(sample.timePoint), phase: 'after-run'});
+      record.workspaceIsolationAfterRun = isolation;
+      if (!isolation.ok) {
+        record.status = 'upstream-failed';
+        record.errorCategory = 'time_point_isolation_violated';
+        record.error = 'the upstream run pulled information from after the cutoff into the prefix: ' + isolation.problems.slice(0, 5).join('; ');
+        record.nextAction = 'the prefix is contaminated — exclude the sample from the prospective analysis and investigate the runtime';
+        record.finishedAt = new Date().toISOString();
+        save();
+        return record;
+      }
+    }
     const snap = snapshotUpstream(sid,rep);
     record.upstreamSnapshot = { stage: snap.stage, artifactsSha: snap.artifactsSha, artifactCount: snap.artifactCount };
+    record.snapshot = snap.snapshot; // every sealed upstream input and its digest
     record.dreamerSeededCandidateIds = dreamerSeededIds;
-    record.prefixDigest = sha256(JSON.stringify([snap.pairingDigest, dreamerSeededIds, sample, manifest.datasetSha256, args.runId, rep]));
+    record.prefixDigest = cloneBindingDigest({ pairingDigest: snap.pairingDigest, contentDigest: snap.snapshot.contentDigest }, dreamerSeededIds, sample, rep);
     if (args.upstreamCheckpoint === 'dreamer') {
       record.checkpoint = {
         stage: 'dreamer',
@@ -498,22 +633,25 @@ function validateFormationArtifacts(artifacts, schemasForArm) {
 
 async function runPairedArm(sample, rep, arm, upstream) {
   const sid = sample.experimentPainId;
+  const unit = {kind:'paired-clone', runId:args.runId, sampleId:sid, rep, arm, checkpoint:args.upstreamCheckpoint};
   const recPath = path.join(recordsDir, `${sid}.r${rep}.${arm}.json`);
-  const prior = fs.existsSync(recPath) ? JSON.parse(fs.readFileSync(recPath,'utf8')) : null;
+  let prior = null;
+  if (fs.existsSync(recPath)) { try { prior = JSON.parse(fs.readFileSync(recPath,'utf8')); } catch { prior = null; } }
   const stage = prefixFolder(sid,rep);
-  const refuse = () => {
+  const refuse = (reason, detail = []) => {
     const result = {experimentPainId:sid, arm, rep, status:'pairing-refused', errorCategory:'PAIRING_IDENTITY_MISMATCH',
-      nextAction:'use a new run id; never pair clones across upstream generations'};
+      reason, detail, nextAction:'use a new run id; never pair clones across upstream generations or modified upstream content'};
     const incidents = path.join(dir,'incidents');
     fs.mkdirSync(incidents,{recursive:true});
     fs.appendFileSync(path.join(incidents,path.basename(recPath)+'.jsonl'),JSON.stringify(result)+'\n');
     return result;
   };
-  const matchesPrefix = folder => {
+  // Row-level binding of the E prefix (candidates, tasks, runs, artifacts).
+  const rowsMatch = folder => {
     const now = inspectPrefix(folder);
     const ids = upstream.dreamerSeededCandidateIds;
     if (!Array.isArray(ids) || !ids.length || !ids.every(id => now.candidateIds.includes(id))) return false;
-    const binding = sha256(JSON.stringify([now.pairingDigest,ids,sample,manifest.datasetSha256,args.runId,rep]));
+    const binding = cloneBindingDigest({ pairingDigest: now.pairingDigest, contentDigest: upstream.snapshot?.contentDigest }, ids, sample, rep);
     return upstream.prefixDigest === binding && upstream.upstreamSnapshot?.stage === stage &&
       upstream.upstreamSnapshot.artifactsSha === now.artifactsSha &&
       (args.upstreamCheckpoint !== 'dreamer' || (upstream.checkpoint?.sealedBeforeLateStages === true &&
@@ -521,21 +659,49 @@ async function runPairedArm(sample, rep, arm, upstream) {
         upstream.checkpoint.dreamerArtifactsSha === now.dreamerArtifactsSha &&
         JSON.stringify(upstream.checkpoint.dreamerSealedCandidateIds) === JSON.stringify(ids)));
   };
-  if (upstream.rep !== rep || upstream.experimentPainId !== sid || !matchesPrefix(stage)) return refuse();
+  // Content-level binding of the COMPLETE seal: every sealed input must be
+  // present with identical content and — `exact` — nothing else may be in the
+  // folder apart from harness files and the arm's declared inputs. This is
+  // what refuses a memory file (or any other upstream input) added to the
+  // sealed prefix after one arm already ran.
+  const sealed = upstream.snapshot;
+  const contentMatches = (folder, { exact = false, allowedExtra = new Set() } = {}) => {
+    if (!Array.isArray(sealed?.files) || typeof sealed?.contentDigest !== 'string') return { ok: false, reason: 'NO_SEAL', detail: [] };
+    const now = contentDigest(folder, sealed.files);
+    if (now.digest !== sealed.contentDigest) {
+      const changed = sealed.files.filter((rel) => now.entries[rel] !== sealed.entries[rel]);
+      return { ok: false, reason: 'SEALED_CONTENT_CHANGED', detail: changed.slice(0, 8) };
+    }
+    if (exact) {
+      const extra = listWorkspaceFiles(folder).filter((rel) => !sealed.files.includes(rel) && !isHarnessFile(rel) && !allowedExtra.has(rel));
+      if (extra.length) return { ok: false, reason: 'UNSEALED_CONTENT_PRESENT', detail: extra.slice(0, 8) };
+    }
+    return { ok: true };
+  };
+  if (upstream.rep !== rep || upstream.experimentPainId !== sid || !rowsMatch(stage)) return refuse('PREFIX_ROWS_CHANGED');
+  // Verified at RESTORE time: the sealed stage itself must be untouched.
+  const stageSeal = contentMatches(stage, { exact: true });
+  if (!stageSeal.ok) return refuse(stageSeal.reason, stageSeal.detail);
   if (prior?.status === 'done' && prior.verification?.ok === true) {
     if (prior.prefixDigest !== upstream.prefixDigest || prior.upstreamArtifactsSha !== upstream.upstreamSnapshot.artifactsSha ||
         prior.arm !== arm || prior.rep !== rep || prior.experimentPainId !== sid ||
-        JSON.stringify(prior.upstreamCheckpoint) !== JSON.stringify(upstream.checkpoint)) return refuse();
+        JSON.stringify(prior.upstreamCheckpoint) !== JSON.stringify(upstream.checkpoint)) return refuse('CLONE_BINDING_CHANGED');
     return prior;
   }
-  const ws = restoreClone(stage, arm, sid, rep);
-  if (!matchesPrefix(ws)) return refuse();
+  if (prior) archiveAttempt(recPath, prior);
+  const { ws, harnessFiles } = restoreClone(stage, sealed, arm, sid, rep);
+  // Verified on the RESTORED CLONE before anything is derived on top of it. A
+  // refused clone is left in place: it is the evidence of what was restored.
+  const restored = contentMatches(ws, { exact: true, allowedExtra: harnessFiles });
+  if (!restored.ok) return refuse(restored.reason, restored.detail);
   fs.writeFileSync(path.join(ws, '.pd', 'config.yaml'), deriveExperimentConfig(ws, arm), 'utf8');
 
   const record = {
     prefixDigest: upstream.prefixDigest, armOrder:plannedArmOrder(dataset,sample,rep,args.runId,args.arms),
     experimentPainId: sid, rep, arm, upstreamTaskId: upstream.taskId,
+    unit, unitDigest: unitDigestOf(unit), executionIdentity: execIdentity,
     upstreamArtifactsSha: upstream.upstreamSnapshot.artifactsSha,
+    sealedContentDigest: sealed.contentDigest,
     ...(upstream.checkpoint ? { upstreamCheckpoint: upstream.checkpoint } : {}),
     workspace: path.relative(experimentRoot(), ws),
     steps: [], status: 'running', startedAt: new Date().toISOString(),
@@ -550,6 +716,16 @@ async function runPairedArm(sample, rep, arm, upstream) {
       return { liveInternalization: live, byKind };
     } finally { sdb.close(); }
   };
+
+  // Verified at EXECUTION time: nothing may change between the restore and
+  // the first late-stage call (the derived config is harness bookkeeping).
+  const beforeRun = contentMatches(ws, { exact: true, allowedExtra: harnessFiles });
+  if (!beforeRun.ok) {
+    Object.assign(record, {status:'pairing-refused', errorCategory:'PAIRING_IDENTITY_MISMATCH',
+      error:beforeRun.reason, detail:beforeRun.detail, finishedAt:new Date().toISOString()});
+    save();
+    return refuse(beforeRun.reason, beforeRun.detail);
+  }
 
   const loopLog = [];
   // CORE-10 §5.3 single-step boundary: with the dreamer checkpoint the clone
@@ -640,7 +816,20 @@ async function runPairedArm(sample, rep, arm, upstream) {
     candidates: (record.artifacts.candidates ?? []).map((c) => c.candidate_id),
     formationArtifacts: (record.artifacts.formationArtifacts ?? []).map((a) => a.artifact_id),
   }));
-  record.status = verification.ok ? 'done' : 'incomplete';
+  // CORE-10 §4.3 (T04): after the run, no future entry text may have appeared
+  // anywhere in the clone (the run's own rows are dated by the real clock, so
+  // only the text scan applies). A violation is a terminal failure.
+  if (sample.timePoint) {
+    const isolation = verifyTimePointWorkspace({workspace: ws, cutoff: sample.timePoint.cutoff,
+      forbiddenTexts: forbiddenTimePointTexts(sample.timePoint), phase: 'after-run'});
+    record.workspaceIsolation = isolation;
+    if (!isolation.ok) {
+      verification.errors.push(`time-point isolation violated after the run: ${isolation.problems.slice(0, 3).join('; ')}`);
+      verification.ok = false;
+      record.errorCategory = 'time_point_isolation_violated';
+    }
+  }
+  record.status = record.errorCategory === 'time_point_isolation_violated' ? 'failed' : verification.ok ? 'done' : 'incomplete';
   record.finishedAt = new Date().toISOString();
   save();
   return record;
@@ -664,9 +853,11 @@ const repsFor = (sid) => (repeatPicks.includes(sid) ? [0, 1, 2] : [0]);
     const sid = sample.experimentPainId;
     if (sample._stageAOnly) {
       const p = path.join(recordsDir, `${sid}.upstream.json`);
+      const unit = {kind:'paired-upstream', runId:args.runId, sampleId:sid, rep:0, checkpoint:args.upstreamCheckpoint, stageAOnly:true};
       writeFileIfAbsent(
         p,
-        JSON.stringify({ experimentPainId: sid, status: 'stage-a-only-no-dreamer-input', note: 'frozen dataset marks this sample Stage-A-only — no Dreamer upstream exists; not fabricated (SPEC §7.2)' }, null, 2) + '\n',
+        JSON.stringify({ experimentPainId: sid, status: 'stage-a-only-no-dreamer-input', note: 'frozen dataset marks this sample Stage-A-only — no Dreamer upstream exists; not fabricated (SPEC §7.2)',
+          unit, unitDigest: unitDigestOf(unit), executionIdentity: execIdentity }, null, 2) + '\n',
       );
       console.log(`[${sid}] stage-A-only → N/A`);
       continue;
@@ -675,7 +866,7 @@ const repsFor = (sid) => (repeatPicks.includes(sid) ? [0, 1, 2] : [0]);
       const upstream = await runUpstream(sample,rep);
       manifest.upstream[prefixKey(sid,rep)] = { taskId: upstream.taskId ?? null, status: upstream.status, intake: upstream.intake ?? null, artifactsSha: upstream.upstreamSnapshot?.artifactsSha ?? null };
       manifest.updatedAt = new Date().toISOString();
-      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      writeJsonFileSyncAtomic(manifestPath, manifest);
       console.log(`[${new Date().toISOString()}] ${sid} upstream: ${upstream.status}${upstream.intake ? ` (candidates=${upstream.intake.candidates}, dreamerSeeded=${upstream.intake.dreamerSeeded})` : ''}`);
       if (upstream.status !== 'admitted') continue;
 
@@ -689,6 +880,6 @@ const repsFor = (sid) => (repeatPicks.includes(sid) ? [0, 1, 2] : [0]);
     }
   }
   manifest.updatedAt = new Date().toISOString();
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  writeJsonFileSyncAtomic(manifestPath, manifest);
   console.log('paired run complete ->', dir);
 })();

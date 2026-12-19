@@ -37,7 +37,8 @@
  *     `<dirname(--workspace)>/t5-fixture-control.json`
  *     ({ failDiagnoseOnce, deferArms, refuseAdmissionArms, failCommitOnce,
  *     candidateAnomalyArms: [{marker, arm?, mode}], recommendationCountArms:
- *     [{marker, arm?, count}] }) so the suite can prove
+ *     [{marker, arm?, count}], leakFutureTextArms: [{marker, arm?, text}] }) so
+ *     the suite can prove
  *     refuse-before-side-effect, resume, atomic-commit rollback, the
  *     PRODUCIBLE legitimate-terminal set and candidate-completeness
  *     classification through the REAL orchestration.
@@ -48,6 +49,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createRequire } = require('node:module');
+const { createHash } = require('node:crypto');
 
 const argv = process.argv.slice(2);
 const wsIdx = argv.indexOf('--workspace');
@@ -88,6 +90,21 @@ function controlMatches(entries, marker, armHint) {
     ? e === marker
     : e && e.marker === marker && (e.arm === undefined || e.arm === armHint)));
 }
+
+// `leakFutureTextArms` [{marker, arm?, text}] (CORE-10 T04 after-run control):
+// a matching invocation writes `text` under the workspace's memory/ — a
+// runtime that pulled information from after the cutoff into the workspace.
+// The harness must classify the unit a terminal failure.
+function leakFutureText(control, marker, armHint) {
+  const entry = (Array.isArray(control.leakFutureTextArms) ? control.leakFutureTextArms : [])
+    .find((e) => e && typeof e === 'object' && (e.marker === undefined || e.marker === marker) && (e.arm === undefined || e.arm === armHint));
+  if (!entry) return;
+  fs.mkdirSync(path.join(ws, 'memory'), { recursive: true });
+  fs.writeFileSync(path.join(ws, 'memory', 'runtime-injected.md'), `${entry.text}\n`, 'utf8');
+}
+
+// The marker a formation task belongs to (the pain reason its chain started from).
+const markerOf = (state) => (String(state.reason ?? '').match(/smoke-s\d+/) || [path.basename(ws)])[0];
 
 const requireFromHere = createRequire(__filename);
 const Database = requireFromHere('better-sqlite3');
@@ -314,23 +331,39 @@ async function painRecord() {
 
 // T17 captures the exact synthetic request at the fixture boundary. No
 // provider is installed here. A T5 trace never attests a real model call.
-async function captureRequest(stage, input) {
+// Besides the prompts the REAL builders rendered, the record carries what an
+// exposure check needs to be about content rather than ids: the display
+// policy and registry version THIS arm build applied, and the persisted
+// upstream artifact the call consumed (id + content digest) so the replay can
+// bind every call to the previous stage's actual output.
+async function captureRequest(stage, input, prior = null) {
   const load = name => import(pathToFileURL(coreDist('runtime','core-principles',name+'.js')).href);
-  const {CORE_DISPLAY} = await load('core-display-policy');
+  const [{CORE_DISPLAY}, {CORE_PRINCIPLES}] = await Promise.all([load('core-display-policy'), load('core-principle-registry')]);
   const early = ['rootcause','distiller','dreamer'].includes(stage);
   const opts = {coreGrounding:early ? CORE_DISPLAY.early : CORE_DISPLAY.late};
   const folder = ['rootcause','distiller'].includes(stage) ? 'diagnostician' : 'internalization';
   const mod = await import(pathToFileURL(coreDist('runtime',folder,stage+'-prompt-builder.js')).href);
   const Builder = mod[({rootcause:'RootCause',distiller:'Distiller',dreamer:'Dreamer',philosopher:'Philosopher',scribe:'Scribe'})[stage]+'PromptBuilder'];
   const context = stage === 'distiller'
-    ? {rootCauseArtifactId:'t5-root',rootCauseOutput:rootCausePayload(input)}
+    ? {rootCauseArtifactId:prior.artifactId,rootCauseOutput:prior.content}
     : {contextId:'synthetic',contextHash:'t5',taskId:'test',workspaceDir:'synthetic',sourceRefs:[input],
       diagnosisTarget:{painId:'t5',reason:input},conversationWindow:[]};
   const {systemPrompt,message} = new Builder(opts).buildPrompt(context,opts);
   const system = [systemPrompt,message].join('\n');
   const file = path.join(ws,'fixture-requests.jsonl');
-  const request = {stage,system,input,modelVersion:'synthetic-t5'};
+  const request = {stage,system,input,modelVersion:'synthetic-t5',systemPrompt,message,
+    displayPolicy:{early:CORE_DISPLAY.early ? 1 : 0,late:CORE_DISPLAY.late ? 1 : 0},
+    registry:CORE_PRINCIPLES.map(({id,layer,name,nameZh,statement,statementZh}) => ({id,layer,name,nameZh,statement,statementZh})),
+    priorArtifactId:prior ? prior.artifactId : null,priorSha256:prior ? prior.sha256 : null};
   fs.appendFileSync(file,JSON.stringify(request)+'\n');
+}
+
+// A persisted upstream artifact as this call consumes it: id, content digest
+// and the parsed payload (the distiller's context is the real stored output).
+function persistedArtifact(db, artifactId) {
+  const row = db.prepare('SELECT artifact_id, content_json FROM pi_artifacts WHERE artifact_id = ?').get(artifactId);
+  if (!row) fail(`persisted artifact missing: ${artifactId}`, 2);
+  return {artifactId:row.artifact_id, sha256:createHash('sha256').update(row.content_json,'utf8').digest('hex'), content:JSON.parse(row.content_json)};
 }
 
 async function diagnoseRun() {
@@ -375,7 +408,6 @@ async function diagnoseRun() {
   // transaction boundary — it does not execute the production Stage C code;
   // `failCommitOnce` injects a one-shot fault INSIDE the unit (a test-only
   // control the real runner has no equivalent of).
-  await captureRequest('distiller',state.reason);
   const stageTaskIds = {
     rootcause: `diag_rootcause-${taskId}`,
     distiller: `diag_distiller-${taskId}`,
@@ -427,6 +459,9 @@ async function diagnoseRun() {
   const rootCauseRunId = stagePublish(stageTaskIds.rootcause, 'diag_rootcause',
     rootCausePayload(stageTaskIds.rootcause), [], 0);
   const rootCauseArtifactId = `pi-art-${stageTaskIds.rootcause}-${rootCauseRunId}`;
+  // The distiller call consumes the PERSISTED root-cause artifact: it is
+  // captured once that artifact exists and is bound to its id + digest.
+  await captureRequest('distiller',state.reason,persistedArtifact(db,rootCauseArtifactId));
   const distillerRunId = stagePublish(stageTaskIds.distiller, 'diag_distiller',
     distillerPayload(stageTaskIds.distiller, rootCauseArtifactId), [rootCauseArtifactId], 1);
   const distillerArtifactId = `pi-art-${stageTaskIds.distiller}-${distillerRunId}`;
@@ -673,6 +708,7 @@ async function diagnoseRun() {
       nextAction: `pd task show dreamer-t5-${cand.candidateId} | pd dreamer run --task-id dreamer-t5-${cand.candidateId}`,
     });
   }
+  leakFutureText(control, marker, armHint);
   conn.close();
   process.stdout.write(JSON.stringify({
     status: 'succeeded',
@@ -714,15 +750,30 @@ async function runOnce() {
   // Lineage (rc-6): the philosopher/scribe doc references the REAL artifact id
   // of the immediately preceding formation stage, mirroring production
   // runner behavior (sourceDreamerArtifactId / sourcePhilosopherArtifactId).
+  // The same artifact (id + content digest) is what the call's request
+  // record binds to; a dreamer call binds to the artifact its candidate was
+  // committed from.
+  const digestOf = (contentJson) => createHash('sha256').update(contentJson,'utf8').digest('hex');
   const priorStage = runner === 'philosopher' ? 'dreamer' : runner === 'scribe' ? 'philosopher' : null;
-  const priorArtifactId = priorStage === null
-    ? null
-    : (db.prepare(
-      `SELECT artifact_id FROM pi_artifacts WHERE source_task_id LIKE ? ORDER BY created_at DESC LIMIT 1`,
-    ).get(`${priorStage}-%`) ?? {}).artifact_id ?? `missing-${priorStage}-artifact`;
-  await captureRequest(runner,priorArtifactId ?? task.task_id);
+  let prior;
+  if (priorStage === null) {
+    const candidate = db.prepare('SELECT candidate_id, artifact_id FROM principle_candidates').all()
+      .find((row) => task.task_id.includes(row.candidate_id));
+    const source = candidate
+      ? db.prepare('SELECT artifact_id, content_json FROM artifacts WHERE artifact_id = ?').get(candidate.artifact_id)
+      : null;
+    prior = source ? {artifactId:source.artifact_id, sha256:digestOf(source.content_json)} : null;
+  } else {
+    const row = db.prepare(
+      `SELECT artifact_id, content_json FROM pi_artifacts WHERE source_task_id LIKE ? ORDER BY created_at DESC LIMIT 1`,
+    ).get(`${priorStage}-%`);
+    prior = row ? {artifactId:row.artifact_id, sha256:digestOf(row.content_json)} : null;
+  }
+  const priorArtifactId = priorStage === null ? null : (prior ? prior.artifactId : `missing-${priorStage}-artifact`);
+  await captureRequest(runner,priorArtifactId ?? task.task_id,prior);
   insertPiArtifact(db, `art-t5-${runner}-${task.task_id}`, task.task_id,
     formationContent(runner, task.task_id, priorArtifactId), [], 3);
+  leakFutureText(readControl(), markerOf(readState()), path.basename(ws).split('-')[0]);
   conn.close();
   process.stdout.write(JSON.stringify({ decision: 'leased', taskId: task.task_id }));
   process.exit(0);

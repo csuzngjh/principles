@@ -331,6 +331,124 @@ function maskSystemBlocks(text, sectionTitles) {
 }
 
 // ---------------------------------------------------------------------------
+// Stage exposure verification (§4.1/§4.2 — on the CONTENT the model saw)
+// ---------------------------------------------------------------------------
+
+// A registry id (`T-03`) proves nothing: static templates mention ids, and an
+// ids-only block passes any id check. Principle TEXT is the evidence. A
+// fragment shorter than this window is ordinary wording, not a statement.
+const LEAK_SHINGLE_CHARS = 48;
+const LEAK_SHINGLE_MIN_CHARS = 24;
+const LEAK_SHINGLE_STEP = 24;
+// `T-xx: <statement>` — the line shape the real builders render
+// (core-axiom-block.ts formatCorePrinciplesList).
+const PRINCIPLE_LINE = /^\s*(?:[-*]\s*)?(T-\d{2})\s*:\s/gm;
+
+const collapse = (text) => text.replace(/\s+/g, ' ').trim();
+
+/** Whitespace-collapsed fragments of a statement long enough to identify it. */
+function statementShingles(text) {
+  const clean = collapse(text);
+  if (clean.length < LEAK_SHINGLE_MIN_CHARS) return [];
+  if (clean.length <= LEAK_SHINGLE_CHARS) return [clean];
+  const out = [];
+  for (let i = 0; i + LEAK_SHINGLE_CHARS <= clean.length; i += LEAK_SHINGLE_STEP) out.push(clean.slice(i, i + LEAK_SHINGLE_CHARS));
+  return out;
+}
+
+/**
+ * Verify ONE stage request against a display policy, on the content the model
+ * could actually see in the SYSTEM prompt (never on registry ids alone):
+ *  - SHOW     — the axiom block is present and renders EVERY registry entry's
+ *               statement (`T-xx: <statement>`, zh or en), and no line
+ *               presents an id outside the registry;
+ *  - SUPPRESS — no registry statement text appears in the system prompt;
+ *  - both     — the policy the arm build applied (`displayPolicy`) must be on
+ *               record and must decide this stage the same way, and no
+ *               forbidden text (a future time-point entry) may appear in the
+ *               system prompt or the message.
+ * The message is not scanned for statements under SUPPRESS: it carries the
+ * stage's raw material and upstream output, which may legitimately quote.
+ *
+ * @param {object} input
+ * @param {string} input.systemPrompt
+ * @param {string} input.message
+ * @param {string|{early:number,late:number}} input.armPolicy - the policy under test
+ * @param {string} input.stage
+ * @param {Array<{id:string,statement:string,statementZh:string}>} input.registry
+ * @param {{early:number,late:number}|null} [input.displayPolicy] - what the arm build applied
+ * @param {string[]} [input.forbiddenTexts]
+ * @param {string[]} [input.sectionTitles]
+ * @returns {{ok:boolean, problems:string[], decision:object|null, shownIds:string[]}}
+ */
+export function verifyStageExposure({
+  systemPrompt, message, armPolicy, stage, registry, displayPolicy = null, forbiddenTexts = [],
+  sectionTitles = AXIOM_BLOCK_SECTION_TITLES,
+}) {
+  if (typeof systemPrompt !== 'string' || typeof message !== 'string') {
+    throw new TypeError('verifyStageExposure: systemPrompt and message must be strings');
+  }
+  if (!Array.isArray(registry) || registry.length === 0
+    || registry.some((row) => !row || typeof row.id !== 'string' || row.id === ''
+      || typeof row.statement !== 'string' || row.statement === '' || typeof row.statementZh !== 'string')) {
+    throw new TypeError('verifyStageExposure: registry must be non-empty rows of {id, statement, statementZh}');
+  }
+  if (!Array.isArray(forbiddenTexts) || forbiddenTexts.some((t) => typeof t !== 'string')) {
+    throw new TypeError('verifyStageExposure: forbiddenTexts must be an array of strings');
+  }
+  const problems = [];
+  let decision;
+  try {
+    decision = stageDisplayDecision(armPolicy, stage);
+  } catch (error) {
+    return { ok: false, problems: [`ARM_POLICY_INVALID: ${error.message}`], decision: null, shownIds: [] };
+  }
+  // The request is attributable to an arm only through the policy its build
+  // applied; unrecorded, a SUPPRESS request proves nothing (fail closed).
+  if (!displayPolicy || typeof displayPolicy !== 'object') {
+    problems.push('DISPLAY_POLICY_UNRECORDED');
+  } else {
+    try {
+      const applied = resolveArmDisplayPolicy(displayPolicy);
+      if (applied[decision.phase === 'E' ? 'early' : 'late'] !== (decision.display === 'SHOW' ? 1 : 0)) {
+        problems.push(`DISPLAY_POLICY_MISMATCH: the arm build applied {early:${applied.early},late:${applied.late}} but the tested policy decides ${decision.display} for ${stage}`);
+      }
+    } catch (error) {
+      problems.push(`DISPLAY_POLICY_INVALID: ${error.message}`);
+    }
+  }
+  const system = collapse(systemPrompt);
+  const everything = `${system}\n${collapse(message)}`;
+  // Each principle is rendered on a line of its own (`T-xx: <statement>`), so
+  // the WHOLE line must equal the registry text — a prefix inside a longer,
+  // edited line is not the registered statement.
+  const lines = systemPrompt.split('\n').map((line) => collapse(line.replace(/^\s*(?:[-*]\s*)/, '')));
+  const shownIds = [];
+  if (decision.display === 'SHOW') {
+    if (!sectionTitles.some((title) => systemPrompt.includes(title))) problems.push('AXIOM_SECTION_MISSING');
+    const known = new Set(registry.map((row) => row.id));
+    for (const row of registry) {
+      const rendered = [`${row.id}: ${row.statement}`, row.statementZh ? `${row.id}: ${row.statementZh}` : null]
+        .filter((line) => line !== null).map(collapse);
+      if (rendered.some((line) => lines.includes(line))) shownIds.push(row.id);
+      else problems.push(`PRINCIPLE_TEXT_MISSING: ${row.id}`);
+    }
+    for (const match of systemPrompt.matchAll(PRINCIPLE_LINE)) {
+      if (!known.has(match[1])) problems.push(`UNREGISTERED_PRINCIPLE_LINE: ${match[1]}`);
+    }
+  } else {
+    for (const row of registry) {
+      const shingles = [...statementShingles(row.statement), ...(row.statementZh ? statementShingles(row.statementZh) : [])];
+      if (shingles.some((window) => system.includes(window))) problems.push(`PRINCIPLE_TEXT_LEAKED: ${row.id}`);
+    }
+  }
+  for (const text of forbiddenTexts) {
+    if (text.trim() !== '' && everything.includes(collapse(text))) problems.push('FORBIDDEN_TEXT');
+  }
+  return { ok: problems.length === 0, problems: [...new Set(problems)], decision, shownIds };
+}
+
+// ---------------------------------------------------------------------------
 // Prompt budget accounting (§4.2 "预算截断和去除理由")
 // ---------------------------------------------------------------------------
 
