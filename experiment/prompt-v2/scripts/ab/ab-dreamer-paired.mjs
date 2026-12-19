@@ -38,7 +38,7 @@ import {
   experimentRoot, runPd, loadDataset, runDir, plannedArmOrder,
   materializeWorkspace, materializeWorkspaceFiles, childEnv, sha256, sha256File, armWorkspaceDir, assertWorkspaceIsolation,
   deriveExperimentConfig, projectedIngress, preflightChecks, eventSessionOf,
-  manifestIdentity, executionIdentity, assertRunIdentity,
+  manifestIdentity, executionIdentity, assertRunIdentity, writeJsonFileSyncAtomic,
 } from './ab-lib.mjs';
 import { writeFileIfAbsent } from './atomic-file.mjs';
 import { createRequestBudget } from '../../../../scripts/dev/pd-lab/request-budget.mjs';
@@ -149,7 +149,7 @@ const manifest = {
   upstream: {}, // prefix key -> { taskId, status, intake, artifactsSha }
 };
 manifest.updatedAt = new Date().toISOString();
-fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+writeJsonFileSyncAtomic(manifestPath, manifest);
 
 // ---------------------------------------------------------------------------
 // workspace helpers
@@ -866,7 +866,7 @@ const repsFor = (sid) => (repeatPicks.includes(sid) ? [0, 1, 2] : [0]);
       const upstream = await runUpstream(sample,rep);
       manifest.upstream[prefixKey(sid,rep)] = { taskId: upstream.taskId ?? null, status: upstream.status, intake: upstream.intake ?? null, artifactsSha: upstream.upstreamSnapshot?.artifactsSha ?? null };
       manifest.updatedAt = new Date().toISOString();
-      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      writeJsonFileSyncAtomic(manifestPath, manifest);
       console.log(`[${new Date().toISOString()}] ${sid} upstream: ${upstream.status}${upstream.intake ? ` (candidates=${upstream.intake.candidates}, dreamerSeeded=${upstream.intake.dreamerSeeded})` : ''}`);
       if (upstream.status !== 'admitted') continue;
 
@@ -880,6 +880,6 @@ const repsFor = (sid) => (repeatPicks.includes(sid) ? [0, 1, 2] : [0]);
     }
   }
   manifest.updatedAt = new Date().toISOString();
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  writeJsonFileSyncAtomic(manifestPath, manifest);
   console.log('paired run complete ->', dir);
 })();

@@ -1862,6 +1862,42 @@ export function assertRunManifestIdentity(config, runId, { requireManifest = tru
 }
 
 /**
+ * Write run-scoped JSON atomically (tmp file + same-volume rename). The run
+ * identity guard and every read-only consumer scan ALL manifests of a run id
+ * while sibling shards are still starting: a plain writeFileSync could hand
+ * them torn content, so a manifest must appear complete or not at all.
+ */
+export function writeJsonFileSyncAtomic(filePath, value) {
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+/** Block the thread for `ms` milliseconds (no timers — the guard runs synchronously). */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Read a run-scoped JSON file that a concurrent writer may be mid-way through
+ * (missing → null; torn content → retried briefly). A file that stays
+ * unreadable THROWS: callers decide fail-closed behavior — for manifests the
+ * adoption read catches and lets the run identity guard refuse with the
+ * structured RUN_IDENTITY_MISMATCH.
+ */
+export function readJsonFileRetrying(filePath) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      if (err instanceof SyntaxError && attempt < 11) { sleepSync(150); continue; }
+      throw err;
+    }
+  }
+}
+
+/**
  * The run identity guard BOTH execution entries (ab-run, ab-dreamer-paired)
  * call before they rewrite a manifest, touch a workspace or reuse a result:
  * everything already persisted under `runId` must belong to the experiment
@@ -1873,9 +1909,30 @@ export function assertRunManifestIdentity(config, runId, { requireManifest = tru
  * A conflict is never overwritten: the refusal is appended to the run's
  * incidents/ directory (all attempts stay reviewable) and the process exits 1.
  * Returns normally only when nothing foreign was found.
+ *
+ * Grid shards of one run start CONCURRENTLY, so a sibling's manifest can be
+ * missing or — with pre-atomic writers — torn when this guard reads it. A
+ * scan whose only problems are unreadable manifests is retried briefly before
+ * it is believed; a manifest that stays unreadable still fails closed, and
+ * ANY identity problem fails immediately without retries.
  */
 export function assertRunIdentity({ runId, recordsDir, executionIdentity, digestOf, entry }) {
   const foreign = [];
+  let manifestProblems = null;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    manifestProblems = null;
+    try {
+      assertRunManifestIdentity(currentConfig(), runId, { requireManifest: false });
+      break;
+    } catch (error) {
+      const problems = error?.problems ?? [String(error?.message ?? error).split('\n')[0]];
+      const tornRead = problems.length > 0 && problems.every((p) => p.includes('manifest unreadable'));
+      manifestProblems = problems;
+      if (!tornRead) break; // identity drift is never retried
+      if (attempt < 11) sleepSync(150);
+    }
+  }
+  if (manifestProblems) foreign.push(...manifestProblems);
   for (const name of fs.readdirSync(recordsDir).filter((f) => f.endsWith('.json')).sort()) {
     let record = null;
     try { record = JSON.parse(fs.readFileSync(path.join(recordsDir, name), 'utf8')); } catch { /* unreadable: reported as having no identity binding */ }
@@ -1883,11 +1940,6 @@ export function assertRunIdentity({ runId, recordsDir, executionIdentity, digest
     if (!record?.unit || record.unitDigest !== digestOf(record.unit)) {
       foreign.push(`${name}${drift.length ? ` (changed: ${drift.join(', ')})` : ' (no identity binding)'}`);
     }
-  }
-  try {
-    assertRunManifestIdentity(currentConfig(), runId, { requireManifest: false });
-  } catch (error) {
-    foreign.push(...(error?.problems ?? [String(error?.message ?? error).split('\n')[0]]));
   }
   if (foreign.length === 0) return { ok: true, foreign: [] };
   const incidentsDir = path.join(path.dirname(recordsDir), 'incidents');

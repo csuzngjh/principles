@@ -22,6 +22,7 @@
  *                        under the legacy rules (NOT_APPLICABLE_LEGACY).
  */
 import { describe, expect, it, beforeAll, afterAll } from 'vitest';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -802,6 +803,81 @@ describe('P1-05 terminal recovery — the closed completed set resumes; failures
     const archived = fs.readFileSync(archive, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
     expect(archived.some((r) => r.plantedMarker === 'S01.wtbase.failed')).toBe(true);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Group 5B — the identity guard vs concurrent shards (T06). Grid shards of
+// one run start at the same moment: a shard's guard can read a sibling's
+// manifest while it is being (re)written. Manifests are now written ATOMICALLY
+// and an unreadable-only scan is retried briefly before it is believed. Red on
+// the first second-review implementation: the recovery invocation's shard
+// refused the whole run with RUN_IDENTITY_MISMATCH on "manifest unreadable".
+// ---------------------------------------------------------------------------
+describe('CORE-10 — the identity guard vs concurrent shards (torn manifest reads)', () => {
+  const spawnAsync = (script, args) => new Promise((resolve) => {
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const child = spawn(process.execPath, [script, ...args], { cwd: repoRoot });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('close', (status) => resolve({ status, stdout, stderr }));
+  });
+
+  const manifestOf = (runId) => {
+    const runDir = path.join(experimentRoot, 'runs', runId);
+    return path.join(runDir, fs.readdirSync(runDir).find((f) => f.startsWith('run-manifest.')));
+  };
+  // A REAL seed run: records and manifest carry the genuine identity binding.
+  const seedRun = (runId) => {
+    const seeded = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01']);
+    expect(seeded.status, `seed run must succeed (stderr=${seeded.stderr.slice(0, 300)})`).toBe(0);
+  };
+
+  it('a manifest read mid-write is retried and then believed — the run recovers, not refuses', async () => {
+    const runId = 'r2-torn-manifest-recovery';
+    seedRun(runId);
+    const manifestPath = manifestOf(runId);
+    const full = fs.readFileSync(manifestPath, 'utf8');
+    // Torn write: the file stays truncated until the child has certainly hit
+    // the guard, then the writer finishes (the retry window must absorb it).
+    fs.writeFileSync(manifestPath, full.slice(0, Math.floor(full.length / 2)), 'utf8');
+    resetStubLog();
+    const finishWriter = setTimeout(() => fs.writeFileSync(manifestPath, full, 'utf8'), 1800);
+    try {
+      const res = await spawnAsync(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01']);
+      expect(res.status, `stderr=${res.stderr.slice(0, 400)}`).toBe(0);
+      expect(res.stderr).not.toContain('RUN_IDENTITY_MISMATCH');
+      expect(readStubLog()).toEqual([]); // the completed record resumed, zero invocations
+    } finally {
+      clearTimeout(finishWriter);
+      fs.writeFileSync(manifestPath, full, 'utf8');
+    }
+  }, 60_000);
+
+  it('a manifest that STAYS unreadable is still refused after the retry window', () => {
+    const runId = 'r2-torn-manifest-refused';
+    seedRun(runId);
+    fs.writeFileSync(manifestOf(runId), '{"experimentId": ', 'utf8');
+    resetStubLog();
+    const res = runRepoScript(ENTRY_AB_RUN, ['--config', writeConfig(), '--run-id', runId, '--shard-id', '0', '--samples', 'S01']);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('RUN_IDENTITY_MISMATCH');
+    expect(res.stderr).toContain('manifest unreadable');
+    expect(readStubLog()).toEqual([]);
+  }, 60_000);
+
+  it('two shards of one run id start concurrently — neither refuses the other (3 rounds)', async () => {
+    for (let round = 0; round < 3; round += 1) {
+      const runId = `r2-parallel-shards-${round}`;
+      const args = (sid, shard) => [ENTRY_AB_RUN, '--config', writeConfig(), '--run-id', runId, '--shard-id', shard, '--samples', sid];
+      const [a, b] = await Promise.all([spawnAsync(ENTRY_AB_RUN, args('S01', '0').slice(1)), spawnAsync(ENTRY_AB_RUN, args('S04', '1').slice(1))]);
+      expect(a.status, `shard0 stderr=${a.stderr.slice(0, 400)}`).toBe(0);
+      expect(b.status, `shard1 stderr=${b.stderr.slice(0, 400)}`).toBe(0);
+      expect(a.stderr + b.stderr).not.toContain('RUN_IDENTITY_MISMATCH');
+      expect(fs.existsSync(path.join(experimentRoot, 'runs', runId, 'incidents', 'identity-mismatch.jsonl'))).toBe(false);
+    }
+  }, 120_000);
 });
 
 // ---------------------------------------------------------------------------

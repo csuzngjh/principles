@@ -39,6 +39,7 @@ import {
   bootstrapConfigContext, currentConfig, configArms, armWorktree, runPd, loadDataset,
   runDir, plannedArmOrder, materializeWorkspace, childEnv, sha256, sha256File,
   unitWorkspaceDir, preflightChecks, assertWorkspaceIsolation, manifestIdentity, executionIdentity, assertRunIdentity,
+  writeJsonFileSyncAtomic, readJsonFileRetrying,
 } from './ab-lib.mjs';
 import { createRequestBudget } from '../../../../scripts/dev/pd-lab/request-budget.mjs';
 
@@ -158,15 +159,18 @@ const execIdentity = executionIdentity(requestBudget, identity);
 // BEFORE the manifest is rewritten or any workspace/record side effect —
 // ab-metrics aggregates every record under the run id, so a mixed budget
 // would silently corrupt the comparison.
-// (readFileSync directly — an existsSync check ahead of the read would be a
-// file-system race and would also break when the manifest appears between
-// the two calls; ENOENT simply means first write for this run id.)
-let priorBudget = null;
+// (readJsonFileRetrying, never existsSync-then-read: an existsSync check ahead
+// of the read would be a file-system race and would also break when the
+// manifest appears between the two calls; ENOENT simply means first write for
+// this run id. Torn content from a pre-atomic writer is retried briefly; a
+// manifest that STAYS unreadable is caught here and refused by the identity
+// guard below with the structured RUN_IDENTITY_MISMATCH — zero side effects
+// before it, no silent budget fallback.)
+let priorManifest = null;
 try {
-  priorBudget = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).budget ?? null;
-} catch (err) {
-  if (err && err.code !== 'ENOENT') throw err;
-}
+  priorManifest = readJsonFileRetrying(manifestPath);
+} catch { /* unreadable manifest: refused by the identity guard below */ }
+const priorBudget = priorManifest?.budget ?? null;
 if (priorBudget) {
   for (const key of ['reps', 'formationDepth']) {
     if (args[key] !== null && args[key] !== priorBudget[key]) {
@@ -206,7 +210,9 @@ const unitDigestOf = (unit) => sha256(JSON.stringify([
 assertRunIdentity({ runId: args.runId, recordsDir, executionIdentity: execIdentity, digestOf: unitDigestOf, entry: 'ab-run' });
 
 manifest.updatedAt = new Date().toISOString();
-fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+// Atomic (tmp + rename): sibling shards scan every manifest of the run id
+// while this shard is starting — they must never read torn content.
+writeJsonFileSyncAtomic(manifestPath, manifest);
 
 function recordPath(sampleId, arm, rep) {
   const suffix = rep > 0 ? `.rep${rep}` : '';
@@ -865,6 +871,6 @@ async function runSampleArm(sample, arm, rep) {
     }
   }
   manifest.updatedAt = new Date().toISOString();
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  writeJsonFileSyncAtomic(manifestPath, manifest);
   console.log('run complete ->', dir);
 })();
