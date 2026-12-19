@@ -156,6 +156,7 @@ async function transactionStatus(res: ServerResponse, transactionId: string): Pr
 
 async function recoveryStatus(res: ServerResponse): Promise<void> {
   const journal: JournalModule = await import('create-principles-disciple/update-console');
+  const seam: ProgressSeam = journal;
   const layout: LayoutModule = journal;
   const paths = layout.resolvePdHomePaths(getPdHome().pdHome);
   const entries = (() => {
@@ -171,12 +172,17 @@ async function recoveryStatus(res: ServerResponse): Promise<void> {
           }
         });
     } catch {
-      sendSuccess(res, { needsRecovery: false, unfinished: [], superseded: [], broken: [] });
+      sendSuccess(res, { needsRecovery: false, activeTransactions: [], unfinished: [], superseded: [], broken: [] });
       return null;
     }
   })();
   if (entries === null) return;
 
+  const activeTransactions: (JournalFact & {
+    readonly serverPid: number;
+    readonly handover: ReleaseHandoverOwner;
+    readonly progress: TransactionProgress;
+  })[] = [];
   const unfinished: JournalFact[] = [];
   const superseded: { transactionId: string; reason: string }[] = [];
   const broken: { transactionId: string; reason: string }[] = [];
@@ -241,14 +247,28 @@ async function recoveryStatus(res: ServerResponse): Promise<void> {
         superseded.push({ transactionId, reason: outcome.reason });
         continue;
       }
+      // A non-terminal transaction with a fresh progress sidecar is actively
+      // running right now, not a crashed recovery alarm. Surface it separately
+      // so the Console can reattach seamlessly across tab switches or reloads.
+      const progress = readProgressFact(seam, paths.transactionsDir, transactionId);
+      if (progress !== null) {
+        activeTransactions.push({
+          ...fact,
+          ...serverIdentity(),
+          progress,
+        });
+        continue;
+      }
       unfinished.push(fact);
     } catch (error) {
       broken.push({ transactionId, reason: errorMessage(error) });
     }
   }
+  activeTransactions.sort((a, b) => (b.lastAt ?? '').localeCompare(a.lastAt ?? ''));
   unfinished.sort((a, b) => (b.lastAt ?? '').localeCompare(a.lastAt ?? ''));
   sendSuccess(res, {
     needsRecovery: unfinished.length > 0 || broken.length > 0 || recoveryRequired.length > 0,
+    activeTransactions,
     unfinished,
     superseded,
     broken,
