@@ -240,6 +240,25 @@ describe('batchConfirmPendingSignals (PRI-788 G2)', () => {
     expect(trajectory.markSignalConfirmationResult).not.toHaveBeenCalled();
   });
 
+  it('W2-1 Bug 2: auth-denied confirmation does NOT bump attempts, abandon, or process remaining items', async () => {
+    mockConfirmPendingSignal.mockResolvedValue({
+      disposition: 'failed',
+      detail: 'capture_not_authorized:consent:consent_revoked',
+      authDenied: true,
+    });
+    const { wctx, trajectory } = makeWctx([
+      makePendingRow({ id: 'sq_auth_1', attempts: 4 }),
+      makePendingRow({ id: 'sq_auth_2', attempts: 0 }),
+    ]);
+
+    const resolved = await batchConfirmPendingSignals(wctx, console);
+
+    expect(resolved).toBe(0);
+    expect(mockConfirmPendingSignal).toHaveBeenCalledTimes(1);
+    expect(trajectory.bumpSignalConfirmationAttempt).not.toHaveBeenCalled();
+    expect(trajectory.markSignalConfirmationResult).not.toHaveBeenCalled();
+  });
+
   it('single item throwing does not abort the batch (rc-9, 其余条目继续)', async () => {
     mockConfirmPendingSignal
       .mockRejectedValueOnce(new Error('transient'))

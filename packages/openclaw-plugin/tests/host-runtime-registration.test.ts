@@ -311,4 +311,46 @@ describe('PRI-523 OpenClaw production registration uses shared host runtime', ()
       expect.stringContaining('kernel dispatch exploded (PRI-819)'),
     );
   });
+
+  it('W2-1: registered CorrectionObserverService receives api and api.config when started natively', async () => {
+    const { api } = createApi();
+    const { CorrectionObserverService } = await import('../src/service/correction-observer-service.js');
+    const startSpy = vi.mocked(CorrectionObserverService.start);
+    startSpy.mockClear();
+
+    plugin.register(api);
+
+    const registerServiceCalls = vi.mocked(api.registerService).mock.calls;
+    const registeredObserver = registerServiceCalls.find(
+      ([svc]) => svc && typeof svc.start === 'function' && svc.start !== startSpy,
+    )?.[0];
+    expect(registeredObserver).toBeDefined();
+
+    // Native start without ctx.api or ctx.config should inherit registered api/config.
+    await registeredObserver?.start?.({ workspaceDir: '/tmp/native-ws' });
+    expect(startSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceDir: '/tmp/native-ws',
+        api,
+        config: api.config,
+      }),
+    );
+
+    // Caller-supplied api/config must take precedence when present.
+    startSpy.mockClear();
+    const customApi = { ...api, id: 'custom-api' };
+    const customConfig = { plugins: { entries: {} } };
+    await registeredObserver?.start?.({
+      workspaceDir: '/tmp/native-ws-2',
+      api: customApi,
+      config: customConfig,
+    });
+    expect(startSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceDir: '/tmp/native-ws-2',
+        api: customApi,
+        config: customConfig,
+      }),
+    );
+  });
 });

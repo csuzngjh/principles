@@ -983,7 +983,17 @@ const plugin = {
     // manifest says service_host_owned. This adapter keeps evidence-ingestion
     // hooks, the host tool declaration and the non-consuming services below.
     try {
-      const guardedCorrectionObserver = guardService('service:correction-observer', CorrectionObserverService, api.logger);
+      const correctionObserverWithApi = {
+        ...CorrectionObserverService,
+        start(ctx: Parameters<typeof CorrectionObserverService.start>[0]) {
+          return CorrectionObserverService.start({
+            ...ctx,
+            api: ctx?.api ?? api,
+            config: ctx?.config ?? api.config,
+          });
+        },
+      };
+      const guardedCorrectionObserver = guardService('service:correction-observer', correctionObserverWithApi, api.logger);
       if (guardedCorrectionObserver) api.registerService(guardedCorrectionObserver);
       const guardedTrajectory = guardService('service:trajectory', TrajectoryService, api.logger);
       if (guardedTrajectory) api.registerService(guardedTrajectory);

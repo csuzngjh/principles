@@ -68,6 +68,15 @@ const ORPHAN_BLOB_PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const ORPHAN_BLOB_PRUNE_MARKER = 'trajectory-blob-prune.json';
 
 /**
+ * Shared eligibility predicate for Stage-2 observer/host reads & mutations on
+ * `signal_confirmations`. Rows routed to Pain Inbox (`inbox_*`) or already
+ * marked terminal (`source_revoked`, `acknowledged_observation`) must never be
+ * listed, counted, attempt-bumped, or overwritten by batch confirmation.
+ */
+const PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL =
+  "status = 'pending' AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))";
+
+/**
  * Process-wide: did THIS process ever externalize a turn body into a blob?
  *
  * Pruning is only meaningful after this process produced blob files, and the
@@ -242,8 +251,34 @@ function parseRecentAssistantTurns(raw: unknown): readonly Stage2AssistantTurnSu
   }
 }
 
-/** signal_confirmations 行 → camelCase 投影（terms_json 校验为 unknown，rc-1/2）。 */
+const VALID_SIGNAL_CONFIRMATION_STATUSES = new Set<string>([
+  'pending',
+  'confirmed',
+  'rejected',
+  'abandoned',
+]);
+
+function isSignalConfirmationStatus(value: unknown): value is SignalConfirmationStatus {
+  return typeof value === 'string' && VALID_SIGNAL_CONFIRMATION_STATUSES.has(value);
+}
+
+/** signal_confirmations 行 → camelCase 投影（校验必填列与 terms_json 为 unknown，rc-1/2/3）。 */
 function rowToSignalConfirmation(row: Record<string, unknown>): SignalConfirmationRow {
+  if (
+    typeof row.id !== 'string'
+    || typeof row.session_id !== 'string'
+    || typeof row.user_turn_rowid !== 'number'
+    || !Number.isFinite(row.user_turn_rowid)
+    || typeof row.occurrence_id !== 'string'
+    || typeof row.excerpt !== 'string'
+    || typeof row.suggested_type !== 'string'
+    || !isSignalConfirmationStatus(row.status)
+    || typeof row.created_at !== 'string'
+    || (row.attempts !== null && row.attempts !== undefined && (typeof row.attempts !== 'number' || !Number.isFinite(row.attempts)))
+  ) {
+    throw new Error('Invalid signal_confirmations row shape: missing or malformed required column');
+  }
+  const status = row.status;
   let terms: string[] = [];
   let termsVerified = false;
   try {
@@ -271,17 +306,17 @@ function rowToSignalConfirmation(row: Record<string, unknown>): SignalConfirmati
     termsVerified = false;
   }
   return {
-    id: String(row.id),
-    sessionId: String(row.session_id),
-    userTurnRowid: Number(row.user_turn_rowid),
-    occurrenceId: String(row.occurrence_id),
-    excerpt: String(row.excerpt),
+    id: row.id,
+    sessionId: row.session_id,
+    userTurnRowid: row.user_turn_rowid,
+    occurrenceId: row.occurrence_id,
+    excerpt: row.excerpt,
     terms,
     termsVerified,
-    suggestedType: String(row.suggested_type),
-    status: String(row.status) as SignalConfirmationStatus,
-    attempts: Number(row.attempts ?? 0),
-    createdAt: String(row.created_at),
+    suggestedType: row.suggested_type,
+    status,
+    attempts: row.attempts === null || row.attempts === undefined ? 0 : Number(row.attempts),
+    createdAt: row.created_at,
     resolvedAt: row.resolved_at === null || row.resolved_at === undefined ? null : String(row.resolved_at),
     resolution: row.resolution === null || row.resolution === undefined ? null : String(row.resolution),
     // §6.3: legacy rows have NULL here. UNKNOWN stays null — coercing it to 0
@@ -380,10 +415,12 @@ export class TrajectoryDatabase {
   }
 
   recordAssistantTurn(input: TrajectoryAssistantTurnInput): number {
-    const rawStorage = this.storeRawText('assistant', input.rawText);
     const createdAt = input.createdAt ?? nowIso();
 
     return this.withWrite(() => {
+      // Publish blob and commit row under the same lock as pruneUnreferencedBlobs
+      // so a concurrent scan can never see a newly written blob as unreferenced.
+      const rawStorage = this.storeRawText('assistant', input.rawText);
       this.upsertSessionUnlocked(input.sessionId, input.createdAt ?? createdAt);
       return this.db.transaction(() => {
         const result = this.db.prepare(`
@@ -426,9 +463,11 @@ export class TrajectoryDatabase {
   }
 
   recordUserTurn(input: TrajectoryUserTurnInput): number {
-    const rawStorage = this.storeRawText('user', input.rawText);
     const createdAt = input.createdAt ?? nowIso();
     return this.withWrite(() => {
+      // Publish blob and commit row under the same lock as pruneUnreferencedBlobs
+      // so a concurrent scan can never see a newly written blob as unreferenced.
+      const rawStorage = this.storeRawText('user', input.rawText);
       this.upsertSessionUnlocked(input.sessionId, input.createdAt ?? createdAt);
       return this.db.transaction(() => {
         const result = this.db.prepare(`
@@ -1229,33 +1268,42 @@ export class TrajectoryDatabase {
 
   /** 按 attempts ASC, created_at ASC 取待 Stage-2 确认的 pending 队列（排除已分流至 Pain Inbox / source_revoked / acknowledged_observation 的行）。 */
   listPendingSignalConfirmations(limit: number): SignalConfirmationRow[] {
-    const rows = this.db.prepare(`
+    const rows: unknown[] = this.db.prepare(`
       SELECT * FROM signal_confirmations
-      WHERE status = 'pending'
-        AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))
+      WHERE ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
       ORDER BY attempts ASC, created_at ASC
       LIMIT ?
-    `).all(limit) as Record<string, unknown>[];
-    return rows.map(rowToSignalConfirmation);
+    `).all(limit);
+    return rows.map((row) => {
+      if (!isStringRecord(row)) {
+        throw new Error('Invalid signal_confirmations row shape: expected object');
+      }
+      return rowToSignalConfirmation(row);
+    });
   }
 
-  /** 确认失败一次：attempts++（仍 pending，可重试）。返回累加后的 attempts。 */
+  /** 确认失败一次：attempts++（仅对仍符合 pending 资格的行生效）。返回当前 attempts。 */
   bumpSignalConfirmationAttempt(id: string): number {
     this.withWrite(() => {
       this.db.prepare(`
         UPDATE signal_confirmations SET attempts = attempts + 1
-        WHERE id = ? AND status = 'pending'
+        WHERE id = ? AND ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
       `).run(id);
     });
-    const row = this.db.prepare(
+    const row: unknown = this.db.prepare(
       'SELECT attempts FROM signal_confirmations WHERE id = ?',
-    ).get(id) as { attempts: number } | undefined;
-    return row?.attempts ?? 0;
+    ).get(id);
+    if (row === undefined) return 0;
+    if (!isStringRecord(row) || typeof row.attempts !== 'number' || !Number.isFinite(row.attempts)) {
+      throw new Error(`Invalid signal_confirmations attempts row for id=${id}`);
+    }
+    return row.attempts;
   }
 
   /**
-   * 终态转移（confirmed/rejected/abandoned）。乐观锁守卫：仅当仍为 pending 时
-   * 生效（照 principle_candidates 模式）；返回是否实际转移。
+   * 终态转移（confirmed/rejected/abandoned）。乐观锁守卫：仅当仍符合 pending
+   * 资格时生效（排除 inbox_* / source_revoked / acknowledged_observation）；
+   * 返回是否实际转移。
    */
   markSignalConfirmationResult(
     id: string,
@@ -1266,7 +1314,7 @@ export class TrajectoryDatabase {
       this.db.prepare(`
         UPDATE signal_confirmations
         SET status = ?, resolved_at = ?, resolution = ?
-        WHERE id = ? AND status = 'pending'
+        WHERE id = ? AND ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
       `).run(status, nowIso(), resolution.slice(0, 500), id),
     );
     return Number(result.changes) > 0;
@@ -1274,11 +1322,13 @@ export class TrajectoryDatabase {
 
   /** 经济性：待 Stage-2 确认的 pending 总量（排除 Pain Inbox 候选与已撤回行）。 */
   countPendingSignalConfirmations(): number {
-    const row = this.db.prepare(`
+    const row: unknown = this.db.prepare(`
       SELECT COUNT(*) AS n FROM signal_confirmations
-      WHERE status = 'pending'
-        AND (resolution IS NULL OR (resolution NOT LIKE 'inbox_%' AND resolution NOT IN ('source_revoked', 'acknowledged_observation')))
-    `).get() as { n: number };
+      WHERE ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
+    `).get();
+    if (!isStringRecord(row) || typeof row.n !== 'number' || !Number.isFinite(row.n)) {
+      throw new Error('Invalid signal_confirmations count row shape');
+    }
     return row.n;
   }
 
@@ -1335,7 +1385,7 @@ export class TrajectoryDatabase {
       const signal = this.db.prepare(`
         UPDATE signal_confirmations
         SET status = ?, resolved_at = ?, resolution = ?
-        WHERE id = ? AND status = 'pending'
+        WHERE id = ? AND ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
       `).run(input.status, nowIso(), input.resolution.slice(0, 500), input.id);
       const signalCommitted = Number(signal.changes) > 0;
       if (!signalCommitted) {
@@ -1549,7 +1599,9 @@ export class TrajectoryDatabase {
       // Missing/corrupt marker: treat as "never pruned" (one extra sweep).
     }
     const now = Date.now();
-    if (lastPruneMs > 0 && now - lastPruneMs < ORPHAN_BLOB_PRUNE_INTERVAL_MS) return;
+    const elapsedMs = now - lastPruneMs;
+    // Negative elapsedMs indicates a wall-clock rollback; do not suppress pruning indefinitely.
+    if (lastPruneMs > 0 && elapsedMs >= 0 && elapsedMs < ORPHAN_BLOB_PRUNE_INTERVAL_MS) return;
     try {
       this.pruneUnreferencedBlobs();
       atomicWriteFileSync(markerPath, `${JSON.stringify({ lastPruneAt: new Date(now).toISOString() }, null, 2)}\n`);
@@ -1559,43 +1611,46 @@ export class TrajectoryDatabase {
   }
 
   private pruneUnreferencedBlobs(): { removedFiles: number; reclaimedBytes: number } {
-    if (!fs.existsSync(this.blobDir)) {
-      return { removedFiles: 0, reclaimedBytes: 0 };
-    }
-
-    const referenced = new Set<string>();
-    const rows = this.db.prepare(`
-      SELECT blob_ref FROM assistant_turns WHERE blob_ref IS NOT NULL
-      UNION
-      SELECT blob_ref FROM user_turns WHERE blob_ref IS NOT NULL
-    `).all() as { blob_ref?: string | null }[];
-    for (const row of rows) {
-      if (row.blob_ref) referenced.add(String(row.blob_ref));
-    }
-
-    const now = Date.now();
-    let removedFiles = 0;
-    let reclaimedBytes = 0;
-
-    for (const entry of fs.readdirSync(this.blobDir)) {
-      if (referenced.has(entry)) continue;
-      const fullPath = path.join(this.blobDir, entry);
-       
-       
-      let stat: fs.Stats;
-      try {
-        stat = fs.statSync(fullPath);
-      } catch {
-        continue;
+    return this.withWrite(() => {
+      if (!fs.existsSync(this.blobDir)) {
+        return { removedFiles: 0, reclaimedBytes: 0 };
       }
-      if (!stat.isFile()) continue;
-      if (this.orphanBlobGraceMs > 0 && now - stat.mtimeMs < this.orphanBlobGraceMs) continue;
-      reclaimedBytes += stat.size;
-      removedFiles += 1;
-      fs.rmSync(fullPath, { force: true });
-    }
 
-    return { removedFiles, reclaimedBytes };
+      const referenced = new Set<string>();
+      const rows = this.db.prepare(`
+        SELECT blob_ref FROM assistant_turns WHERE blob_ref IS NOT NULL
+        UNION
+        SELECT blob_ref FROM user_turns WHERE blob_ref IS NOT NULL
+      `).all() as { blob_ref?: string | null }[];
+      for (const row of rows) {
+        if (row.blob_ref) referenced.add(String(row.blob_ref));
+      }
+
+      const now = Date.now();
+      let removedFiles = 0;
+      let reclaimedBytes = 0;
+
+      for (const entry of fs.readdirSync(this.blobDir)) {
+        if (referenced.has(entry)) continue;
+        const fullPath = path.join(this.blobDir, entry);
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(fullPath);
+        } catch {
+          continue;
+        }
+        if (!stat.isFile()) continue;
+        const ageMs = now - stat.mtimeMs;
+        // Negative ageMs indicates a wall-clock rollback / future mtime; do not preserve orphans indefinitely.
+        // Holding withWrite guarantees recordUserTurn/recordAssistantTurn cannot publish an uncommitted blob mid-scan.
+        if (this.orphanBlobGraceMs > 0 && ageMs >= 0 && ageMs < this.orphanBlobGraceMs) continue;
+        reclaimedBytes += stat.size;
+        removedFiles += 1;
+        fs.rmSync(fullPath, { force: true });
+      }
+
+      return { removedFiles, reclaimedBytes };
+    });
   }
 
   private withWrite<T>(fn: () => T): T {
