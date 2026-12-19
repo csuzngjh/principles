@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.160.21
+
+### Patch Changes
+
+- 30d3b18: Align installer package release with product version 2.14.1 so the published npm `gitHead` carries 2.14.1 and satisfies the PRI-1103 release-metadata check.
+
 ## 1.160.20
 
 ### Patch Changes
