@@ -61,7 +61,7 @@ import { createOpenClawHostRuntime } from './host-runtime/openclaw-host-runtime.
 import { readAdaptiveActivationConfig, isPrincipleIdentityMapping } from './hooks/adaptive-activation-config.js';
 import { rememberAdaptivePrincipleResolution } from './hooks/adaptive-principle-resolution.js';
 import { claimControlledAdmission, isControlledAdmissionConfigured } from './hooks/controlled-admission.js';
-import { resolveCurrentUserMessage } from './hooks/prompt-helpers.js';
+import { getOwnValue, resolveCurrentUserMessage } from './hooks/prompt-helpers.js';
 import { isUserInteractionTrigger } from './core/signal-collector-host.js';
 import { isMinimalTrigger } from '@principles/core/prompt-builder';
 
@@ -81,20 +81,7 @@ const startedWorkspaces = new Set<string>();
 // Re-exported from core/config-health.ts for backward compatibility.
 // Implementation moved to avoid circular imports with trajectory-collector.ts.
 
-// ── Feature Flag Loader (plugin I/O boundary) ─────────────────────────────
-// Reads workspace .pd/config.yaml and checks a specific flag.
-// (ADR-0016: the legacy .pd/feature-flags.yaml is no longer read by production runtime.)
-// Returns the flag definition with effective enabled state.
-
-/**
- * PRI-305/PRI-307: Load feature flag from .pd/config.yaml instead of .pd/feature-flags.yaml.
- * Delegates to the shared plugin config loader for consistency.
- */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function loadFeatureFlagFromWorkspace(
+export function loadFeatureFlagFromWorkspace(
   workspaceDir: string,
   flagId: string,
   logger?: { warn?: (msg: string) => void; info?: (msg: string) => void },
@@ -112,7 +99,7 @@ export function shouldStartCorrectionObserver(
   workspaceDir: string,
   logger: { info?: (msg: string) => void; warn?: (msg: string) => void },
 ): CorrectionObserverGateResult {
-  const flag = loadFeatureFlagFromWorkspace(workspaceDir, 'correction_observer', logger);
+  const flag = loadFeatureFlagFromConfig(workspaceDir, 'correction_observer', logger);
   if (flag.enabled) {
     return { shouldStart: true, flagSource: flag.source, disabledInfo: null };
   }
@@ -267,15 +254,11 @@ export async function resolveAdaptivePriorityForHook(
   if (!api) return undefined;
   const workspaceDir = context.workspaceDir;
   const sessionId = context.sessionId;
-  const ownValue = (value: unknown, key: string): unknown => {
-    if (!value || typeof value !== 'object') return undefined;
-    return Object.getOwnPropertyDescriptor(value, key)?.value;
-  };
-  const currentMessage = ownValue(event, 'currentUserMessage');
-  const currentMessageId = ownValue(event, 'currentUserMessageId');
-  const requestId = ownValue(event, 'requestId');
+  const currentMessage = getOwnValue(event, 'currentUserMessage');
+  const currentMessageId = getOwnValue(event, 'currentUserMessageId');
+  const requestId = getOwnValue(event, 'requestId');
   if (!workspaceDir || !sessionId?.trim() || !isUserInteractionTrigger(context.trigger) || isMinimalTrigger(context.trigger, sessionId)) return undefined;
-  const mapping = readAdaptiveActivationConfig(ownValue(api, 'pluginConfig'), workspaceDir, startedAt);
+  const mapping = readAdaptiveActivationConfig(getOwnValue(api, 'pluginConfig'), workspaceDir, startedAt);
   if (!mapping) return undefined;
 
   const hasNativeIdentity = (typeof currentMessageId === 'string' && currentMessageId.trim().length > 0)
@@ -1007,9 +990,9 @@ const plugin = {
   }
 };
 
-// Keep the published aliases without restoring the former local implementations.
+// Retain the published compatibility surface while sharing internal implementations.
 export { PrincipleTreeLedgerAdapter } from '@principles/core/runtime';
-export { loadFeatureFlagFromWorkspace, isRecord };
+export { isRecord } from './utils/io.js';
 
 // Schema initialization exports for `pd runtime init` (unified DB init).
 // These functions open the DB in write mode, apply the full schema, and close the DB.

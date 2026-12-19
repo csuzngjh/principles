@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto';
 import { loadFeatureFlagFromConfig } from '@principles/host-runtime';
 import { getInjectedPrincipleIds, getInjectedActivationIds } from './session-tracker.js';
 import { recordSelfReportEvidence } from './intervention-evidence-recorder.js';
-import { normalizeWorkspaceKey } from '../utils/io.js';
+import { isRecord, normalizeWorkspaceKey } from '../utils/io.js';
 
 export type PrincipleApplicationLevel = 'effect' | 'presence';
 export type PrincipleApplicationKind =
@@ -356,10 +356,6 @@ function getSelfReportMirrorState(
   } catch {
     return 'invalid';
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isSelfReportSourceRow(value: unknown): value is Record<string, unknown> & {

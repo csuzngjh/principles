@@ -55,7 +55,6 @@ import {
   directoryExists,
   finalizeWorkerLiveness,
   invocationIdLivenessPatch,
-  isPlainRecord,
   readWorkerLiveness,
   resolveWorkerCycleDriver,
   writeWorkerLiveness,
@@ -84,6 +83,7 @@ import { AGENT_TOOL_NAMES, HIGH_RISK_TOOL_NAMES, LOW_RISK_WRITE_TOOL_NAMES, READ
 import { OPENCLAW_TOOL_SEMANTICS, OPENCLAW_TOOL_SEMANTIC_MAPPINGS } from './constants/tool-semantics.js';
 import { SystemLogger } from './core/system-logger.js';
 import { readOpenclawTargetTurnEvidence } from './hooks/pain-receipt-fallback.js';
+import { isRecord } from './utils/io.js';
 
 // PRI-1278: the gateway-quiesce acknowledgment machinery
 // (pd.gateway-quiesce.v1 reader/writer) is deleted with the Gateway consumer
@@ -623,7 +623,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
           const task = await patrolHandle.stateManager.getTask(`diagnosis_${painId}`);
           if (task?.diagnosticJson) {
             const parsed: unknown = JSON.parse(task.diagnosticJson);
-            if (isPlainRecord(parsed) && typeof parsed.sessionIdHint === 'string' && parsed.sessionIdHint.length > 0) {
+            if (isRecord(parsed) && typeof parsed.sessionIdHint === 'string' && parsed.sessionIdHint.length > 0) {
               return parsed.sessionIdHint;
             }
           }
@@ -638,10 +638,10 @@ export async function runOpenClawWorkspaceWorkerCycle(
           let payload: Record<string, unknown> = {};
           try {
             const parsed: unknown = JSON.parse(task.diagnosticJson ?? '{}');
-            if (isPlainRecord(parsed)) payload = parsed;
+            if (isRecord(parsed)) payload = parsed;
           } catch { payload = {}; }
           payload.evidenceRecovery = {
-            ...(isPlainRecord(payload.evidenceRecovery) ? payload.evidenceRecovery : {}),
+            ...(isRecord(payload.evidenceRecovery) ? payload.evidenceRecovery : {}),
             unrecoverable: { reason, classifiedAt: new Date().toISOString() },
           };
           await patrolHandle.stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, task.diagnosticJson ?? null, {

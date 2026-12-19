@@ -25,6 +25,7 @@ import { recordGateEnforcementEvidence } from '../core/intervention-evidence-rec
 import { buildProductionRuleContext } from '../core/rule-context-assembler.js';
 import type { HostEventResult } from '@principles/core/host';
 import { observeRuleCodeSafety } from '../core/rulecode-safety-circuit.js';
+import { isRecord } from '../utils/io.js';
 
 // PRI-813: metadata.evaluations entries cross the HostEventResult contract as
 // unknown — validate each against the CANONICAL schema authority in core
@@ -81,10 +82,6 @@ interface CorrectionFacts {
   applicationMode: 'live' | 'shadow';
 }
 
-function isRecordLike(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function safeValidateCorrectionProposal(value: unknown): { valid: boolean; errors: string[] } {
   try {
     return validateCorrectionProposal(value);
@@ -102,7 +99,7 @@ function isValidCorrectionProposal(value: unknown): value is CorrectionProposal 
 }
 
 function readCorrectionFacts(proposal: unknown): CorrectionFacts {
-  const record = isRecordLike(proposal) ? proposal : {};
+  const record = isRecord(proposal) ? proposal : {};
   const correctedFields = Array.isArray(record['correctedFields']) ? record['correctedFields'] : [];
   const rawRuleId = record['ruleId'];
   const rawPrincipleId = record['principleId'];
@@ -111,7 +108,7 @@ function readCorrectionFacts(proposal: unknown): CorrectionFacts {
     ruleId: rawRuleId !== undefined && rawRuleId !== null ? String(rawRuleId) : 'unknown',
     principleId: rawPrincipleId !== undefined && rawPrincipleId !== null ? String(rawPrincipleId) : undefined,
     confidence: typeof rawConfidence === 'number' ? rawConfidence : 0,
-    correctedFieldNames: correctedFields.map((f) => isRecordLike(f) ? String(f['field']) : String(f)),
+    correctedFieldNames: correctedFields.map((f) => isRecord(f) ? String(f['field']) : String(f)),
     applicationMode: record['applicationMode'] === 'live' ? 'live' : 'shadow',
   };
 }
@@ -452,7 +449,7 @@ const recordedRuleHostFaultKeys = new Set<string>();
 const MAX_RECORDED_RULEHOST_FAULT_KEYS = 1000;
 
 function isRuleHostEvaluationFaultFact(value: unknown): value is RuleHostEvaluationFaultFact {
-  if (!isRecordLike(value)) return false;
+  if (!isRecord(value)) return false;
   const mode = value['mode'];
   return (value['kind'] === 'unhealthy' || value['kind'] === 'skipped')
     && typeof value['activationId'] === 'string' && value['activationId'].length > 0
