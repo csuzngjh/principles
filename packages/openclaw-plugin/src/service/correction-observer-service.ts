@@ -7,6 +7,7 @@ import {
 } from '@principles/host-runtime';
 import { openClawKeywordOptimizationPorts } from './keyword-optimization-service.js';
 import { SystemLogger } from '../core/system-logger.js';
+import { getPluginEntry } from '../core/config-health.js';
 import { resolveObserverConfig } from '../core/pd-config-loader.js';
 import { createSignalLlmClassifierFromConfig } from '../core/signal-collector-host.js';
 import { getSignalCollectorHost } from '../hooks/prompt.js';
@@ -69,6 +70,7 @@ export async function batchConfirmPendingSignals(
     wctx: WorkspaceContext,
     logger: PluginLogger,
     isStale?: () => boolean,
+    pluginEntry?: unknown,
 ): Promise<number> {
     const trajectory = wctx.trajectory;
     if (!trajectory?.listPendingSignalConfirmations) return 0;
@@ -134,6 +136,7 @@ export async function batchConfirmPendingSignals(
                             ? { referencedAssistantTurnId: item.referencesAssistantTurnId }
                             : {}),
                     },
+                    pluginEntry,
                 },
                 classifier,
             );
@@ -187,11 +190,12 @@ export async function runCorrectionObserverCycle(
     wctx: WorkspaceContext,
     logger: PluginLogger,
     isStale?: () => boolean,
+    pluginEntry?: unknown,
 ): Promise<void> {
     try {
         // PRI-788 G2: 先批量确认持久化的待确认信号——独立于 observer 本身的
         // 解析结果（observer 未就绪时，信号补确认仍应进行）。
-        const confirmedCount = await batchConfirmPendingSignals(wctx, logger, isStale);
+        const confirmedCount = await batchConfirmPendingSignals(wctx, logger, isStale, pluginEntry);
         if (confirmedCount > 0) {
             logger?.info?.(`[PD:CorrectionObserver] batch-confirmed ${confirmedCount} pending signals`);
         }
@@ -310,6 +314,8 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
         const myEpoch = correctionObserverEpoch;
 
         const wctx = WorkspaceContext.fromHookContext({ workspaceDir, ...ctx.config });
+        const pluginEntry = (ctx.api as { pluginEntry?: unknown } | undefined)?.pluginEntry
+            ?? getPluginEntry(ctx.api?.config ?? ctx.config, 'principles-disciple');
         if (logger) logger.info(`[PD:CorrectionObserver] Starting with workspaceDir=${wctx.workspaceDir}, stateDir=${wctx.stateDir}`);
 
         const interval = CORRECTION_OBSERVER_INTERVAL_MS;
@@ -323,7 +329,7 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
             if (correctionObserverCycleRunning) return;
             correctionObserverCycleRunning = true;
             try {
-                await runCorrectionObserverCycle(wctx, logger, isStale);
+                await runCorrectionObserverCycle(wctx, logger, isStale, pluginEntry);
             } finally {
                 correctionObserverCycleRunning = false;
             }

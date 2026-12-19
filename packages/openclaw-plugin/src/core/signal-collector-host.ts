@@ -573,12 +573,34 @@ export class SignalCollectorHost {
       try {
         llmResult = await this.llmClassifier(pending.text, stage2Context);
       } catch (e) {
+        const postAwaitAuth = this.checkLiveAuthorization(pending.pluginEntry);
+        if (!postAwaitAuth.authorized) {
+          SystemLogger.log(
+            this.wctx.workspaceDir,
+            'SIGNAL_CONFIRMATION_REVOKED_IN_FLIGHT',
+            `${pending.occurrenceId}: ${postAwaitAuth.reason} (classifier threw)`,
+          );
+          return;
+        }
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_LLM_PARSE_FAIL', `LLM classifier threw: ${String(e)}`);
         // PRI-788 G2: 异常不再静默丢候选——持久化待确认（通道恢复后批量确认）。
         // 无 verdict ⇒ 立即结束：绝不能落到下方"当 none 处理"分支，否则通道故障
         // 会被当成"LLM 判为普通消息"并 emitCueFeedback(false)，把通道故障记成
         // 关键词 FP、拉低权重并撤销 earned precision（CodeRabbit G3 review）。
         this.queueUnconfirmedForBatch(pending, 'llm_classifier_threw', { allowKeywordless: true });
+        return;
+      }
+      // Post-await live re-check (Bug 2): consent or automatic_pain_submission
+      // may have been revoked while the classifier call was in flight. Abort
+      // before any inbox mark, turn write-back, cue feedback, health write,
+      // batch enqueue, or pain emission.
+      const postAwaitAuth = this.checkLiveAuthorization(pending.pluginEntry);
+      if (!postAwaitAuth.authorized) {
+        SystemLogger.log(
+          this.wctx.workspaceDir,
+          'SIGNAL_CONFIRMATION_REVOKED_IN_FLIGHT',
+          `${pending.occurrenceId}: ${postAwaitAuth.reason}`,
+        );
         return;
       }
       const llmDetectedAt = new Date().toISOString();
@@ -649,7 +671,10 @@ export class SignalCollectorHost {
         s.stage2Confirmed += 1;
         s.lastStage2SuccessAt = new Date().toISOString();
       });
-      this.routeStrong(confirmed, pending.sessionId, pending.text, pending.occurrenceId);
+      this.routeStrong(confirmed, pending.sessionId, pending.text, pending.occurrenceId, {
+        turnIndex: pending.turnIndex,
+        referencesAssistantTurnId: pending.referencesAssistantTurnId ?? undefined,
+      });
     } else {
       // LLM 判为普通消息 → 命中词记 FP
       this.emitCueFeedback(correctionTerms, false);
@@ -660,6 +685,17 @@ export class SignalCollectorHost {
    * PRI-788 G3: 把 LLM 确认 verdict 转成关键词 TP/FP 反馈（earned precision 的
    * 证据源）。recorder 未注入或抛错均不阻塞路由（rc-9：抛错记结构化日志）。
    */
+  private checkLiveAuthorization(pluginEntry: unknown): { authorized: true } | { authorized: false; reason: string } {
+    if (!this.isAutoPainAuthorized()) {
+      return { authorized: false, reason: 'auto_pain_unauthorized' };
+    }
+    const liveAuth = isConversationCaptureAuthorized(this.wctx.workspaceDir, pluginEntry);
+    if (!liveAuth.authorized) {
+      return { authorized: false, reason: `capture_not_authorized:${liveAuth.reason ?? 'unauthorized'}` };
+    }
+    return { authorized: true };
+  }
+
   private emitCueFeedback(terms: readonly string[] | undefined, wasCorrection: boolean): void {
     if (!terms || terms.length === 0 || !this.cueFeedbackRecorder) return;
     try {
@@ -858,15 +894,21 @@ export class SignalCollectorHost {
        * confirmation must use this, never re-read the live session.
        */
       contextSnapshot?: Stage2ConversationContext;
+      /**
+       * Live host plugin entry (incl. hooks.allowConversationAccess) for the
+       * fail-closed capture authorization check (Bug 2). Absent = denied.
+       */
+      pluginEntry?: unknown;
     },
     classifier: SignalLlmClassifier,
   ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed' | 'inbox_candidate'; detail: string; terminalCommitted?: boolean }> {
-    // B-class authorization (SPEC §9.6): batch confirmation is the same
-    // automatic-submission path — no LLM call while unauthorized; the item
-    // stays pending (failed ⇒ retryable) so a later authorization can still
-    // confirm it.
-    if (!this.isAutoPainAuthorized()) {
-      return { disposition: 'failed', detail: 'auto_pain_unauthorized' };
+    // B-class authorization (SPEC §9.6) and live capture consent: batch
+    // confirmation is the same automatic-submission path — no LLM call while
+    // unauthorized; the item stays pending (failed ⇒ retryable) so a later
+    // authorization can still confirm it.
+    const preAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
+    if (!preAwaitAuth.authorized) {
+      return { disposition: 'failed', detail: preAwaitAuth.reason };
     }
     // AUDIT-P2-02: 批量确认的补跑同样是一次真实的 Stage2 分类调用（花钱），
     // 与 realtime 路径共用 stage2Invocations 计数。
@@ -879,6 +921,19 @@ export class SignalCollectorHost {
       llmResult = await classifier(item.excerpt, item.contextSnapshot);
     } catch (e) {
       return { disposition: 'failed', detail: `classifier threw: ${String(e)}` };
+    }
+    // Post-await live re-check (Bug 2): consent or automatic_pain_submission
+    // may have been revoked while the classifier call was in flight. Abort
+    // before mutating signal_confirmations, user_turns, cue feedback, health,
+    // or emitting pain.
+    const postAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
+    if (!postAwaitAuth.authorized) {
+      SystemLogger.log(
+        this.wctx.workspaceDir,
+        'SIGNAL_CONFIRMATION_REVOKED_IN_FLIGHT',
+        `${item.id ?? item.occurrenceId}: ${postAwaitAuth.reason}`,
+      );
+      return { disposition: 'failed', detail: postAwaitAuth.reason };
     }
     if (!llmResult) return { disposition: 'failed', detail: 'classifier unavailable' };
     // SPEC v0.3 §3.3 P-3：低置信度不是终态——failed 让调用方 attempts++，
