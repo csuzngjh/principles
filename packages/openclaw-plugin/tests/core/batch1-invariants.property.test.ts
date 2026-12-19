@@ -18,7 +18,7 @@ import {
 import { normalizeWorkspaceKey } from '../../src/utils/io.js';
 import { resolveCorrectionAnchor } from '../../src/core/correction-anchor.js';
 import {
-  trackToolRead,
+  trackSessionControlActivity,
   trackBlock,
   setInjectedPrincipleIds,
   getInjectedPrincipleIds,
@@ -233,7 +233,7 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
         for (let i = 0; i < totalToCreate; i++) {
           const sid = `prop-mem-sess-${i}`;
           createdIds.push(sid);
-          trackToolRead(sid, 'src/a.ts', `/ws-mem-${i % 3}`);
+          trackSessionControlActivity(sid, `/ws-mem-${i % 3}`);
         }
         // Must enforce a bounded cap (<= 1000) automatically
         expect(listSessions().length).toBeLessThanOrEqual(1000);
@@ -254,7 +254,7 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
         }
         const extraSid = 'prop-nan-sess-overflow';
         createdIds.push(extraSid);
-        trackToolRead(extraSid, 'src/b.ts', '/ws-nan-0');
+        trackSessionControlActivity(extraSid, '/ws-nan-0');
         expect(listSessions().length).toBeLessThanOrEqual(1000);
         expect(getSession(extraSid, '/ws-nan-0')).toBeDefined();
       } finally {
