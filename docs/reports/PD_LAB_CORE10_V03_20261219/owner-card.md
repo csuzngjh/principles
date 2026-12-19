@@ -45,7 +45,7 @@ PD-Lab 既有 Runner/Evaluator/Blindpack/Summary 链（`npm run lab:*`）；t6-q
 
 | 门 | 结论 | 证据 |
 |---|---|---|
-| G1 构建可复现 | PASS（离线） | 冻结基线 1c755bfb0 + 7 提交；`typecheck:pd-lab-tests` 绿；worktree L1–L3 READY；io-seam 守卫（architecture-regression）+ core 适配层 157/157 绿 |
+| G1 构建可复现 | PASS（离线） | 冻结基线 1c755bfb0 + 本分支全部提交；`typecheck:pd-lab-tests` 绿；worktree L1–L3 READY；io-seam 守卫（architecture-regression）+ core 适配层 157/157 绿；core export-surface 门 PASS（+4 已准入符号） |
 | G2 数据可得 | BLOCKED | 三路 READY=0；21 保守组不得预支；D3/D6 零授权；解除路径见 feasibility.md §4 |
 | G3 处理保真 | PASS（离线） | table-policy 17 例 + funnel 18 例（真实 schema 建库、V03/V04 全负例、CSV 往返、幂等重算）；plan-slots 28 例 |
 | G4 权限边界 | PASS（离线）+ NOT_RUN（真实） | send-gate 14 例 + V17 校准授权 9 例（绑定不匹配零执行）；真实发送 NOT_RUN |
@@ -63,7 +63,7 @@ PD-Lab 既有 Runner/Evaluator/Blindpack/Summary 链（`npm run lab:*`）；t6-q
 
 ## 9. 回滚/恢复
 
-纯增量 scripts/experiment 交付 + core 新导出：revert 本批 7 个提交即可整体移除，不影响既有 PD-Lab 合成链（T17 合成域回归仍绿为证）；core 新导出为 additive-only；账本文件是运行时产物非安装产物。
+纯增量 scripts/experiment 交付 + core 新导出（窄子路径，additive-only）：revert 本分支全部提交即可整体移除，不影响既有 PD-Lab 合成链（T17 合成域回归仍绿为证）；账本文件是运行时产物非安装产物。
 
 ## 10. 后续（本批未纳入）
 
