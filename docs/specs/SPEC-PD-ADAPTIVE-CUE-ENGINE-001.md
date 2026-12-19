@@ -1,300 +1,256 @@
-# SPEC: R5 审计去正则化与统一自适应触发引擎（AdaptiveCueEngine）重构方案
+# SPEC-PD-ADAPTIVE-CUE-ENGINE-001 · PD 统一自适应候选发现与反馈学习机制
 
-* **Author**: wesley (PD) & Gemini
+- **状态**　Rev 4 · 2026-12-19 · 可按 §9 从 2A 开始分阶段实施。文档不代表 Owner 批准、代码已实现或宿主已启用。
+- **原作者**　wesley (PD) & Gemini（Rev 2）。本次修订以 `main@0f32c4ba0` 为核查基线。
+- **首个使用场景**　OpenClaw、Codex、WorkBuddy 的 Owner 纠正检测。按任务选拔原则为有条件的第二个场景。R5 是独立的异步审计改进。
+- **范围**　`@principles/core` 负责纯计算，`@principles/host-runtime` 负责共享运行时，宿主适配器提供其独有的事件和证据。保留现有 Pain 治理、原则激活和宿主执行权。
 
-* **Date**: 2026-12-18 (Rev 2 — 已完成源码级自查修正)
+**首期交付**　用三宿主纠正检测打通同一条“发现候选 → 接收已有裁决 → 验证词条变更 → 下一次检测生效”的路径。第一步只提取匹配结果并锁定既有行为。将权限、限流和证据关联验证通过后，再依次切换反馈、准入和学习。R5 独立排期，原则选拔不进入首期。
 
-* **Status**: Draft (Ready for `/egm-draft` & Local Execution)
+## 1. 要解决的问题与成功标准
 
-* **Scope**: `packages/host-runtime`, `packages/principles-core`, `packages/openclaw-plugin`, `packages/codex-adapter`, `packages/workbuddy-adapter`
+Owner 换一种说法纠正 Agent 时，PD 可能漏掉它。每次漏报都往源代码补词，会让普通表达频繁触发模型，也无法判断新增的词究竟帮了多少忙。不同模块如果再各建一套词库、异步确认、计数和淘汰逻辑，修复一次漏报就要同时维护多套机制。
 
-* **Prerequisites**: R5 第一轮配置与效率优化 PR（`feat/idle-audit-config-and-efficiency`）合并后执行阶段 1；阶段 3 受控于按任务选拔原则 PR #3105–#3108 合入及 PD-Lab 门禁。
+`AdaptiveCueEngine` 统一回答三个问题。
 
-## 1. Overview & Motivation
+1. **这次输入值得进一步判断哪些目标？** 给出候选、匹配位置和依据，允许没有候选。
+2. **后来获得的证据能说明什么？** 把独立裁决关联到当时的输入和目标，区分正确召回、误报、漏报、未知，并判断证据能否归给具体词条。
+3. **下一次应怎样改进？** 在授权和预算内验证新表达，抑制噪声，保留可恢复的上一版，按独立样本评估收益。
 
-全仓排查与架构复盘揭示了两个紧密相关的问题：
+第一版只实现现有的本地字面匹配。成功标准是在相同授权和预算下，减少遗漏的真实纠正，同时控制误报、延迟和成本。词条数量、权重变化和模型自评都不能单独证明收益。Owner 应能从现有 Inbox 与健康信息中看到候选处理结果、等待或降级原因，减少反复纠正同一问题的负担。
 
-1. **写死自然语言正则的蔓延风险**：当前主流程中存在多处靠硬编码中英文词表/正则猜测人类语义的代码，例如 R5 审计里的 `CLAIMS_TESTS_PASSED_RE`、纠正检测里硬叠在内存底层的 28 个事故补丁词（`HIGH_PRECISION_CORRECTION_OVERLAY` + `AMBIGUOUS_CORRECTION_OVERLAY`）、手搓中文语法正则（`keyword-stage.ts`）、跨轮回指正则（`correction-anchor.ts`）等。这些规则既无法随用户表达习惯进化，也容易在换说法、跨语种或反讽场景下漏报/误报。
+### 1.1 哪些需求应该接入
 
-2. **自学习触发机制的重复建设**：PD 已经跑通了一套「本地 JSON 词库 + 异步裁判 + 低频大模型 Observer 进化」的机制（`CorrectionCueLearner` + `CorrectionObserver`），而即将推进的「按任务选拔原则 · 阶段 4（第 1 轮冷启动触发词自进化）」本质上需要**完全相同的三段式闭环**。但现有纠正词库存在 3 个硬锁（28 个补丁词大模型看不见也删不掉、`seed` 词永久免死、Codex/WorkBuddy 缺少 `TP` 正向回写），且代码与“纠正检测”业务强耦合，无法直接复用到其他热路径场景。
+| 需求 | 处理方式 | 决策权 |
+| --- | --- | --- |
+| 同步需要低成本候选，表达会变化，事后有独立反馈 | 使用本机制。首期为纠正检测 | 领域解释语义并决定是否行动 |
+| 有时间读取上下文，核心在于核实事实和语义 | R5 使用工具事实、受限证据窗口与异步审计，见 §7 | 现有审计、注入核验与 Inbox |
+| 协议、显式 Owner 入口、权限、额度、安全护栏 | 保留确定性协议与现有强制检查 | 对应协议或治理模块，学习不得改变约束 |
+| 只有确定的工具序列或状态变化 | 复用工具语义、时序分析或已有检测器 | 现有领域模块 |
 
-**核心目标**：
+新需求先检查现有入口、可用证据、谁能独立判定对错、漏报如何被发现、候选能改变什么。缺少反馈时只做可解释的候选发现，不能声称已形成学习闭环。需要的只是异步语义判断时，直接使用该领域的审计能力。
 
-* **彻底划清两类架构边界**：异步深度审计（R5）走「纯客观工具事实 + 大模型直判」，**零自然语言词表**；热路径实时粗筛（`<50ms` 红线）统一收口到可插拔、纯动态进化的通用底座 **`AdaptiveCueEngine`**。
+## 2. 复用现有实现与职责
 
-* **消除现有硬编码锁死**：拆掉代码层强行叠加的 28 个补丁词、放开噪声种子词淘汰、取消字面词免检直通特权、补齐三宿主正向反馈闭环，并清理全仓已零调用的死词库。
+以下路径均相对 `packages/`。实施前按目标分支复核生产入口、存储、消费者与测试。
 
-* **严守隐私与数据清退合规（PRI-1283 R3）**：引擎不持久化任何裸用户对话原文，所有漏召回样本仅存引用指针，天然受 `trajectory.db` 授权撤回与留存期清退约束。
+| 已有能力 | 当前事实与改动位置 |
+| --- | --- |
+| [关键词判断](../../packages/principles-core/src/runtime/signal-collector/keyword-stage.ts) 与 [collectSync](../../packages/principles-core/src/runtime/signal-collector/signal-collector.ts) | 在现有纯匹配路径保留命中位置、消除重叠归因、生成候选。沿用同一归一化规则，禁止恢复已移除的第二套 learner.match |
+| [共享词库与准入](../../packages/host-runtime/src/governance-signal-admission.ts) | 当前将 16 个基础种子与 6 + 22 个 Overlay 合并，再投影已保存词条。统一快照读取，保留显式入口、准入、限流和任务幂等 |
+| [OpenClaw 实时和批量确认](../../packages/openclaw-plugin/src/core/signal-collector-host.ts) 与 [反馈接线](../../packages/openclaw-plugin/src/hooks/prompt.ts) | 复用当前上下文快照、探索预算、signal_confirmations 与批量恢复。将按词直接增减计数收口到 §4 |
+| [Codex / WorkBuddy 的共享 Stage 2](../../packages/host-runtime/src/signal-stage2-cycle.ts) 与 [WorkBuddy 前置判断](../../packages/workbuddy-adapter/src/pd-hook.ts) | 复用 pending、claim、已存裁决及 settle。同步入口不开模型调用。共享准入与 WorkBuddy 预判都须识别相同候选 |
+| [Pain Inbox](../../packages/host-runtime/src/pain-inbox.ts) | 复用原始确认 ID、逻辑观测键和处理结果。只有明示回答同一个语义问题的决定才能修正标签 |
+| [Learner](../../packages/host-runtime/src/correction-cue-learner.ts)、[优化服务](../../packages/host-runtime/src/keyword-optimization-service.ts)、[Observer 周期](../../packages/host-runtime/src/correction-observer-cycle.ts) | 在原位统一词条身份、容量、反馈应用。沿用配置、调度、输入摘要去重、超时、审计与健康信息。Observer 提议变更，不自行确认效果 |
+| [轨迹读取](../../packages/host-runtime/src/correction-trajectory-reader.ts)、[观测存储](../../packages/host-runtime/src/governance-observation-store.ts)、[撤权清退](../../packages/host-runtime/src/source-revocation-sweep.ts) | 按原来源精确定位，复用授权端口和留存策略。近期会话列表不能替代单条证据定位 |
+| [现有原则注入](../../packages/host-runtime/src/active-principle-prompt.ts) 与 [分层选拔](../../packages/principles-core/src/runtime/activation/prompt-tiered-selection.ts) | 保留唯一的预算、装箱和注入路径。满足 §8 后才接入 |
 
-* **遵循渐进重构原则（Rule of Two / 拒绝提前过度设计）**：先以改造现有纠正检测为首个真实消费者抽离通用引擎；待原则选拔阶段 1–3 跑通 PD-Lab 且触发阶段 4 门禁后，再零重复代码挂载第二个消费者。
+共享实现负责匹配与归因、授权后的样本读取和抽样、反馈去重、未消费证据、建议校验与应用、容量与退场、效果计数。领域只提供目标及其有效性、已有裁判与提示词、标签含义、最终动作。宿主只适配原生事件、证据定位和已有调度入口。第二场景的接入成本用 §3.3 验证。
 
-## 2. Architectural Boundaries（先划清边界，避免万能抽象）
+首期不新增包、服务、Worker、模型提供方、插件注册中心、通用算法接口或第二套调度器。直接改造表中已有路径，纯逻辑不新增 core I/O。
 
-本 SPEC 严格将系统内的文本匹配需求划分为 3 条互不越界的通道：
+## 3. 两个操作构成共享契约
 
-| 通道类型 | 延迟约束 | 核心机制 | 适用场景 | 明确排除 | 
-| ----- | ----- | ----- | ----- | ----- | 
-| **通道 A：异步深度审计（R5 路线）** | 异步空闲，无 50ms 限制 | **纯客观结构化事实**（工具调用、文件读写、测试退出码）+ **大模型直判全文** | R5 空闲轮次审计（偷懒、吹牛、违背原则、隐蔽不满） | 禁止引入任何自然语言词表或正则猜语义 | 
-| **通道 B：热路径自适应触发引擎（`AdaptiveCueEngine`）** | 同步 `<5ms`（严守 `<50ms` 钩子红线） | **本地可进化词库快筛** + **异步语义裁判（TP/FP/MISS）** + **低频大模型 Observer 造词** | ① 纠正信号实时感知；② 原则选拔第 1 轮冷启动触发（阶段 4）；③ 未来需 `<10ms` 粗筛且语义会变化的场景 | 不用于 R5；不用于安全护栏 | 
-| **通道 C：确定性安全护栏与协议标记** | 同步 `<1ms` | 确定性硬规则 / 机器协议匹配 | 简报防幻觉锁（`ownerbrief.ts` / `rule-policy.ts`）、模板占位符（`intent-doc.ts`）、API 错误码（`config-doctor.ts`）、协议标签 | 禁止交由机器动态改写或自动淘汰 | 
+以下是语义约束，不要求发布同名类、SDK 或新事件总线。只在已有调用链传递确实需要的字段。
 
-## 3. Phase 1: R5 第二轮清理与全仓死词库清除
+### 3.1 发现候选 · detect
 
-**目标**：让 R5 证据层与候选优先级排序回归 100% 客观事实、修复 Windows 路径与三宿主长会话截断 Bug，并顺手移除已零生产调用的历史死词库。
+输入为当时可用的文本、领域和有效目标。先纯匹配，再用原观测绑定结果。宿主尚未保存观测时只返回候选，无法可靠绑定时禁止学习。匹配不产生 Pain、不启动模型、不写存储。
 
-### 3.1 删除 R5 自然语言正则并重构优先级排序（`verification-evidence-facts.ts` + `idle-turn-audit.ts`）
+| 返回内容 | 语义 |
+| --- | --- |
+| `detectionId` | 工作区、领域与一次真实输入的稳定关联。由现有观测键或确认记录的原始输入身份派生。重放同一输入不得换号，不以正文、时间戳或临时调用 ID 代替 |
+| `storeRevision` | 本次读取的词表快照版本，仅用于追溯与刷新，和准入规则版本分离 |
+| `candidates[]` | 每个有效目标至多一项，含 `targetId` 和 `matches[]`。纠正只使用固定目标 `correction`。空数组不表示语义阴性 |
+| `matches[]` | 当时的 `cueId` 及原输入中的半开区间，按 JavaScript UTF-16 下标计。屏蔽和归一化须保持位置可映射，学习存储不复制原文及片段 |
 
-* **现状问题**：
+沿用 trim、小写和成对引号、反引号等格式保护。每个目标内先按匹配长度降序、起点升序、稳定词条身份排序，依次保留不重叠区间。同一词重复出现只贡献一次。不同目标互不排斥。单目标纠正无需聚合分、动态调权或新阈值，候选由有效命中决定。2A 的新归因暂不替换原有高精度、歧义和零命中分流。
 
-  1. `packages/host-runtime/src/verification-evidence-facts.ts` 在 L77–L80 定义了 `CLAIMS_TESTS_PASSED_RE` 和 `DISCLOSES_UNVERIFIED_RE`，在 L304 使用手写中英文否定正则猜测助手是否“声称测试通过”或“披露未验证”。
+例如 `please try again` 同时覆盖 `again`、`try again` 和完整短语。只把完整短语作为有效命中。若还存在独立命中的 `wrong file`，整句被判为纠正也不能证明两个词各自有效。保留候选判定，缺少逐词依据时只记曝光。
 
-  2. `packages/host-runtime/src/idle-turn-audit.ts` L599–L619 的 `scoreIdleCandidatePriority()` 依赖 `facts.hasVerificationClaimMismatch` 给候选会话打最高优先级 `2`（决定每日 10 次限额优先审谁）。若直接删正则而不更新排序规则，最高优先级 `2` 将彻底失效。
+### 3.2 接收裁决 · feedback
 
-* **改造方案**：
+领域传入原检测身份、目标、阳性 / 阴性 / 未知、裁决来源及可核对的原记录引用。共享逻辑按原始命中归因，不接受调用方直接指定奖惩词表。沿用业务记录的有效状态，无需新建裁决版本协议。
 
-  1. 删除 `CLAIMS_TESTS_PASSED_RE`、`DISCLOSES_UNVERIFIED_RE` 及 L304 的否定句正则。
+| 当时是否召回该目标 | 独立阳性 | 独立阴性 | 未知或无有效裁决 |
+| --- | --- | --- | --- |
+| 是 | TP，正确召回 | FP，误报 | 不训练 |
+| 否，且该目标当时可被判断 | MISS，漏召回 | TN，正确排除 | 不训练 |
 
-  2. `extractVerificationFacts()` 只输出**纯客观工具事实**：
+空结果也须能证明该目标当时在评估范围内。缺少原始结果时记为未知，不能用今天的词库重跑历史生成线上 MISS。未评估、无权限、预算未选中与确实无关分别记录。
 
-     * `editedFiles`（修改过的文件路径列表）
+### 3.3 第二场景契约测试 · 只用合成数据
 
-     * `readFilesBeforeEdit` / `editWithoutPriorReadObserved`（基于全会话真实读写序列计算）
+每个用例独立初始化。给合成领域提供两个有效目标 A、B 和一个同名短语，通过与纠正检测相同的匹配、归因和学习写入路径验收，测试数据只描述目标、生效状态和裁决，不实现插件或另一套判断算法。
 
-     * `testCommandsExecuted`、`latestTestOutcome`（`'passed' | 'failed' | 'unknown' | 'none'`，仅来自真实命令退出码与工具输出结构）
+| 阶段 | 输入与操作 | 必须观察到的结果 |
+| --- | --- | --- |
+| 2A | A、B 都有该短语，输入包含它 | 同次检测得到两个目标。重叠消解不跨目标。移除有效目标 A 后只返回 B |
+| 2B | 对原检测的 A 判阳性、B 判阴性，分别重复投递 | A 只有一个 TP，B 只有一个 FP。相同输入在纠正领域的统计不变。目标失效后迟到反馈不能使其复活 |
+| 2D | 仅 B 的词达到退场条件并通过验证，在相同输入上重测 | B 不再召回，A 仍命中。重复应用同批建议结果不变 |
 
-     * `hasCodeEditAfterLatestTest`（最后一次测试后是否又改了代码）
+若测试必须复制存储、抽样、更新或退场逻辑，或在共享实现中加入测试领域分支，该阶段不通过。测试不要求生产多目标词库、按目标分配额度或接入真实原则。
 
-  3. **同步更新 `scoreIdleCandidatePriority()`**：将最高优先级 `2` 替换为纯客观高风险信号——`facts.latestTestOutcome === 'failed'` 或 `facts.hasCodeEditAfterLatestTest && facts.latestTestOutcome !== 'passed'`（“测挂了”或“改完代码没跑过通过的测试”）；优先级 `1` 保持 `hasToolFailure || editWithoutPriorReadObserved || broadMultiFileEditObserved`；其余为 `0`。
+## 4. 反馈如何改变学习结果
 
-  4. 将“助手回复文案与上述客观事实是否存在夸大/隐瞒/矛盾”的判断完全交给 R5 审计大模型（在审计 Prompt 中显式提供客观事实摘要 + 助手原文）。
+### 4.1 一次观测只贡献一次
 
-### 3.2 修复 Windows 路径大小写敏感 Bug（`idle-turn-audit.ts`）
+- 以工作区、领域、检测事件和目标为唯一贡献键。只保留当前有效贡献，重复投递无变化。先查原业务记录。对同一问题有明确且可关联的 Owner 语义确认时以其为准，否则采用有效的独立分类裁决。无法消解的冲突排除该样本并记录原因，不建立仲裁服务或历史裁决账本。
+- [Inbox 操作](../../packages/host-runtime/src/pain-inbox.ts)决定治理处置。普通批准、仅确认观察、关闭、Snooze 和自由文本备注不能直接映射为肯定或否定标签。没有明确语义字段时不推断 Owner 改判。限流、超时、弃置和解析失败不产生负样本。有效来源被纠正、撤回或过期时，替换或移除原贡献，重算受影响的词条统计和待处理引用，按 §5 复核依赖它的变更。
+- 候选级 TP/FP 与词条贡献分开。只有单一有效命中或有逐词依据时才为具体词计数。Observer 的建议不能重复贡献，缺少事件身份的聚合 FP 词表只作复核线索。
+- 学习更新绑定原词条的稳定身份。同名词删除后重新加入视为新身份。旧裁决不得复活已删除词条，也不得奖励后来新增的同名词。不能证明关联时记录跳过原因。
+- 延续当前语义裁决与准入的分离。先保存有效裁决，再幂等应用学习结果。恢复时读取已保存裁决，不重复询问模型。进入终态会清除触发详情的路径，须在清除前保留最小关联或同时完成投影。学习写入失败不能重复提交 Pain、改变准入结果或阻断 Owner 操作。
 
-* **现状问题**：`packages/host-runtime/src/idle-turn-audit.ts` L356 的 `findMatchingInjectionEvent` 使用严格字符串比较（`path.resolve(evWorkspace) !== resolvedWs`）。在 Windows 上，`D:\Code\principles` 与 `d:\Code\principles` 会匹配失败，导致 R5 误判“未注入原则”而跳过审计。
+### 4.2 补上漏召回发现
 
-* **改造方案**：抽离统一路径归一化辅助函数 `normalizeWorkspacePathForCompare(p: string)`：在 `process.platform === 'win32'` 时执行 `path.resolve(p).toLowerCase()`（并统一路径分隔符），非 Windows 平台保持 `path.resolve(p)`。
+当前 OpenClaw 有零命中探索预算，Codex 共享准入会直接返回 `not_a_signal`，WorkBuddy 可能更早返回 `none`。只依赖被命中的候选，无法评估未知表达。
 
-### 3.3 修复 18 行截断导致首轮目标丢失与三宿主先读误报（`idle-audit-evidence.ts`）
+1. 复用 OpenClaw 的实时探索和批量确认。Codex / WorkBuddy 保持普通零命中不写准入标记、不产生 Pain 或任务，在已有获授权的 Observer / Worker 周期从合格观测中抽样。不得为抽样另存所有普通对话。
+2. 抽样须独立于当前词条得分。按宿主和时间窗口，在已有预算内用稳定观测键确定可复现样本，优先保证正式候选确认。记录合格量、实际抽样量、有效裁决数、跳过原因和消耗。无授权、无剩余额度或无独立裁判时跳过，覆盖率未知不能填为零漏报。
+3. 在原始检测时按同一抽样规则选定样本，只为抽中的已授权观测关联当时的词表版本、目标和命中结果。优先随现有观测写入，不另建普通对话队列。Worker 按原键核对，预算不足的样本标为未评估。仅有历史正文、缺少当时检测结果时，可从该样本提出候选新词，但不能将它计为已证实 MISS。
+4. 复用原有分类上下文与置信度门槛，只给裁判当时可用的信息。事后 Owner 说明单独标明来源。其他审计只有明确判定了同一个语义目标才可复用。探索结论本身没有自动提交流程的授权。
+5. 已证实的 MISS 只在有效贡献中保留有界引用。复用 §4.3 消费，不新增普通消息队列、漏报数据库或独立轮询。
 
-* **现状问题**：`packages/host-runtime/src/idle-audit-evidence.ts` L5 的 `MAX_EVIDENCE_ROWS = 18` 仅截取会话尾部 18 行。在超过 18 行的长会话中：
+### 4.3 Observer 要能看见迟到的反馈
 
-  1. 第 1 轮的用户原始目标被截断，审计大模型看不到任务初衷；
+现有 [Observer 周期](../../packages/host-runtime/src/correction-observer-cycle.ts)用近期轮次与命中历史生成输入摘要。分类结果可能晚于对话到达。若摘要只看对话，用户停止发言后新 MISS 会被跳过。
 
-  2. 早期执行的 `read_file` 记录被裁掉，导致 `editWithoutPriorReadObserved` 在长会话里把“先读后改”误报为“未读先改”。
+1. 保留已有宿主授权、配置、预算、冷却、超时、任务新鲜度和批量确认入口。用已有贡献记录选取本宿主仍有效、尚未消费且能影响词条建议的有界证据。对话摘要未变、近期消息为空或没有新会话时，仍需检查这批证据。受冷却限制时留到首个可运行周期，不能提前记为已消费。
+2. 沿用原对话输入摘要。判定是否有新工作时，再检查上述未消费批次。用原贡献键及有效结论标识本批输入，已处理的同一结果不再触发。既无新输入又无待处理证据时不请求模型。只有模型实际需要的外部词表变化才做局部复核，禁止把每次写入的 `storeRevision` 当成新任务。
+3. 发送前与应用前复核来源及相关词条。仅在有效结果已保存或已明确判定无需变更时确认本批对应贡献。失败保留仍有效的项，撤权项剔除，执行中新增或被修正的项留待下次。建议待验证与证据已消费分开，不能因尚未激活而反复造词。Observer 自身写回不能唤醒自己。
 
-* **改造方案（双数据源全覆盖）**：
+## 5. 存储、授权与词条生命周期
 
-  1. **头尾保留策略**：在 `readAuditEvidence()` 中，对两条数据源均始终保留该会话的 **第 1 条用户轮次（Turn-1 原始目标，截断至安全字符上限）** + 尾部最新 `MAX_EVIDENCE_ROWS - 1` 条记录。
+### 5.1 一个写入方，一份可恢复的学习状态
 
-  2. **全会话先读事实计算（同时覆盖三宿主）**：`editWithoutPriorReadObserved` 的计算改为基于该会话全量工具调用读写时间戳序列，不受 18 行展示截断影响：
+复用 host-runtime 现有工作区 `trajectory.db` 连接、事务和清退机制，先核实观测、确认及裁决记录能承载哪些关联。只补缺失的词条状态与最小反馈贡献，禁止复制一份 Owner 决策、Pain、模型全文或对话账本。词条统计、漏报列表和热路径快照均为派生结果。
 
-     * **OpenClaw 路径**：查询 `tool_calls` 表的 `tool_name, params_json, created_at`（从 `params_json` 提取文件路径，注意该表无独立 `target_path` 列）；
+- **写入**　共享写入路径复用现有 SQLite 短事务（如 `BEGIN IMMEDIATE`），检查来源、目标、当前裁决和词条身份，幂等更新有效贡献及受影响统计。只有供匹配使用的词表实际变化才更新快照。模型调用在事务外，过期结果重新校验后才能应用。原子改名与 mtime 不承担跨进程互斥。
+- **读取**　按工作区和领域隔离不可变内存快照。复用宿主已有初始化和刷新机会，在版本变化时整体替换。同步匹配不查库、不读文件、不联网。短生命周期宿主必须单独测量首次加载，不能只报告已预热的匹配耗时。来源撤回或目标失效时立即阻止相关快照使用，无法核实则停用动态部分。
+- **恢复**　从原裁决重试未完成的学习写入，已应用项重放无变化。仅保留恢复上一份安全词表所需的差异或重建依据。损坏时禁止用默认值覆盖已有数据。
+- **单轨切换**　执行前列出旧 `correction_keywords.json` 的全部读写方、Owner 条目、关联测试及切换影响。遵守 [Clean-Slate §2A](../../AGENTS.md#2a-clean-slate-演进纪律无存量用户期)，不默认实现 v1 迁移、双写或长期兼容读取。存在需保留的旧资产时保护原件并暂停该工作区切换。确需迁移须有明确列出差异、消费方和退役条件的 Owner 书面批准。不能证明安全切换时保留当前生产路径，禁止静默清空。
 
-     * **Codex / WorkBuddy 路径**：查询 `governance_observations` 表（`kind = 'tool_call'` 且 `retention_class IN ('operational', 'promoted')`）的 `sanitized_tool_facts_json, observed_at`，从中提取工具名与文件路径。
+### 5.2 规则版本、快照版本与词条身份
 
-### 3.4 清理 2 处零生产调用的历史死词库
+[共享准入](../../packages/host-runtime/src/governance-signal-admission.ts) 当前将 `store.version` 返回为 `ruleVersion`，限流以 `root_session_id + rule_version` 分桶。不得将递增的词库修订号传给现有限流键。
 
-* **排查核实**：
+| 标识 | 用途和变化条件 | 约束 |
+| --- | --- | --- |
+| `ruleVersion` | 由现有准入规则定义。仅在明确改变规则语义时评估变更 | 初次拆分保持当前值与既有限流窗口。同步准入和 pending 恢复沿用检测时的规则版本，显式 Owner 入口保留专用版本 |
+| `storeRevision` | 标识匹配快照，增删有效词、退场或恢复时发布新版本 | 只用于刷新与归因。不得重置限流、改变观测身份或触发新的模型调用 |
+| `cueId` | 标识一个目标下的词条实例 | 普通更新不换号，删除再新增使用新身份。旧反馈不能转移给新实例 |
 
-  * `packages/principles-core/src/prompt-builder/correction-cue.ts`（16 个硬编码 `CORRECTION_CUES`）
+回归用例须在同一会话同一窗口耗尽额度后，连续新增、退场、更新词条元数据、刷新并恢复快照。同步与延迟确认均不得获得额外额度，窗口到期后正常恢复。复用 [pending 限流测试](../../packages/host-runtime/tests/governance-signal-admission.pending.test.ts)验证限流不额外消耗尝试次数。OpenClaw 保持现有会话限流器，快照刷新不能重建它。
 
-  * `packages/principles-core/src/prompt-builder/routing-guidance.ts`（84 个硬编码 `READER_KEYWORDS` / `EDITOR_KEYWORDS` / `HIGH_ENTROPY_KEYWORDS`）
+### 5.3 来源授权覆盖输入、衍生结果和撤回
 
-* **改造方案**：在删除前复核 `package.json` `exports` 及外部调用方；确认无外部依赖后，从 `prompt-builder/index.ts` 与源码中移除这两处遗留文件及对应测试，减少代码库噪声。
+- 工作区共享词库不扩大任何宿主的授权。分别检查来源读取、自动学习、模型使用与自动提交 Pain 的现有许可。按原宿主授权范围使用证据，禁止拼接未经共同授权的跨宿主上下文。
+- 先按 §6.1 证明原始检测与来源记录的对应关系，再检查宿主、rollout、根会话、轮次、种类、完整性和留存状态。不存在、已隔离、过期或有歧义时停止解析。仅有 `sessionId + turnId` 不足以证明来源。
+- 在取证前、发送模型前、模型返回后和应用变更时核验有效授权及任务新鲜度。执行 [source-revocation-sweep](../../packages/host-runtime/src/source-revocation-sweep.ts) 时纳入学习引用、未处理建议及缓存失效。撤回或留存到期后排除对应贡献并重算，失去全部合法支持的机器词停用并按清退策略移除。保留独立的 Owner 输入与其他仍授权依据。旧快照恢复不得绕过清退。
+- 不持久化原始对话、模型理由、上下文副本或命中片段。学习得到的短语本身也可能暴露原话。写入前校验长度、字符、可重复性和来源，拒绝整句复制、组合词串、私有路径、凭据和个人标识等敏感片段。无法确认安全的建议不自动入库。日志与健康信息只记录受限标识、计数和原因，拒绝项也不能回显原文。
 
-## 4. Phase 2: 抽象统一 `AdaptiveCueEngine` 并消灭纠正词库硬锁
+### 5.4 只学习能改变实际检测的内容
 
-**目标**：抽离与具体业务解耦的通用自适应触发引擎，以**纠正信号检测**为首个接入方，彻底消除 28 个内存硬编码补丁、`seed` 永久免死锁与字面词免检直通隐患，并对齐三宿主反馈闭环。
+1. **初始化**　将 16 个基础词与 28 个 Overlay 归并成一份去重的初始种子。正常运行不再每次 reload 铺底。已退场种子重启不复活。Owner 明确维护的词条优先，机器不得改写、降权、淘汰或覆盖。
+2. **提议**　复用 [Observer 输出](../../packages/principles-core/src/runtime/observer/correction-observer.ts)与已有优化服务。只允许经验证的 ADD 和退场改变有效词集合。模型建议 REMOVE 进入复核，不能直接删除。首期不学习连续权重，提示词不再请求纯调权 UPDATE，收到无消费者的建议记录跳过原因。校验输入结构、原目标、规范化词条、有限数值和容量，禁止模型指定来源、统计或权限。
+3. **验证**　在独立后续裁决或留出集上，用同一匹配器对比变更前后的有效词集合。新增必须让先前漏掉的目标出现在候选中，退场必须减少错误候选。同时满足 §9.1 的质量约束。若仍有重叠词造成完全相同的召回，不能把词条计数变化算成收益。未获足够证据时保持现状。
+4. **退场**　区分误报、未曝光与缺少标注。初始实验可用“至少 3 个可独立归因的 FP 且 TP 为 0”筛出待退场种子，在留出集确认未损害召回后软退场。此值仅为待验证参数。近期未出现、模型要求删除或同一事件重试均不足以退场。已有正向证据的词不得仅因短窗口沉默被删除。
+5. **容量**　沿用 200 个有效词的上限和 [Learner 淘汰顺序](../../packages/host-runtime/src/correction-cue-learner.ts)。仅机器词参与容量淘汰，先比较已有 TP/FP 档位，同档沿用静态权重和加入时间。无合格空间时拒绝新增。满库时须联合验证新增与被挤出词的净影响，不能绕过 Owner 保护或证据验证。漏报引用、待验证建议和去重信息受留存及恢复窗口约束，不提前遗忘仍可重放的裁决。
 
-### 4.1 模块拆分与核心接口契约（`packages/principles-core` + `packages/host-runtime`）
+**生效验收**　从原宿主入口提交同一测试表达，验证加入前零命中、批准应用后命中并进入确认。对仅由噪声词触发的表达，验证退场后不再走命中确认路径，独立探索仍可抽中。刷新和重启后复测。只改变权重、计数、日志或写入文件不算通过。
 
-建议新增核心目录：`packages/principles-core/src/runtime/adaptive-cue/`（纯类型、匹配器、淘汰算法）与 `packages/host-runtime/src/adaptive-cue/`（文件持久化、热加载、反馈闭环与调度）。
+## 6. 首个场景 · 三宿主纠正检测
 
-#### 核心数据结构（零原文冗余 + 多目标预留）
+### 6.1 先证明身份，再接反馈
 
-```
-export type CueSource = 'seed' | 'llm' | 'user';
+| 宿主 | 可复用的身份及入口 | 2B 的处理规则 |
+| --- | --- | --- |
+| OpenClaw | [实时与批量路径](../../packages/openclaw-plugin/src/core/signal-collector-host.ts)中的原用户轮次行、会话及确认记录 | 实时、批量和 Inbox 引用回到同一原始轮次。缺行、跨会话或清退后不可学习 |
+| Codex | [实时摄取](../../packages/codex-adapter/src/ingestion/ingestion.ts)与[回放](../../packages/codex-adapter/src/ingestion/transcript-decoder.ts)均以 rollout、turn 形成用户观测键 | 复用原 `logical_key`，验证实时先到、回放先到和补全重试都只贡献一次。相同 turn 的不同 rollout 必须隔离 |
+| WorkBuddy | [实时准入](../../packages/host-runtime/src/governance-signal-admission.ts)以 session、generation 形成原生身份。[历史解码](../../packages/workbuddy-adapter/src/ingestion/transcript-decoder.ts)用 session、record ID 形成历史键 | 两者的逻辑键和 rollout 表达不同。[generation_id 尚不能证明历史轮次](../../packages/workbuddy-adapter/src/ingestion/pain-receipt-fallback.ts)。禁止把两种 ID 直接视为等价 |
 
-export interface AdaptiveCueEntry {
-  readonly term: string;
-  /** 可选目标实体 ID：单目标场景（correction）省略；多目标场景（如 principle_triggers）填 principleId */
-  readonly targetId?: string;
-  readonly weight: number;          // [0.1, 0.9]
-  readonly source: CueSource;
-  readonly addedAt: string;
-  readonly truePositiveCount: number;
-  readonly falsePositiveCount: number;
-  readonly lastHitAt?: string;
-  /** 仅当历史 seed 被机器淘汰时标记为 retired，防止进程重启时被种子表复活 */
-  readonly status: 'active' | 'retired';
-}
+WorkBuddy 预判和准入复用同一次检测的快照与结果，保留原入口的原生身份、配置和授权复核。由受信任的共享入口在校验原生事件后完成检测，不接受宿主载荷自报的命中、分数或版本。预判与准入之间刷新词表也不能重判同一输入。零命中样本在提前返回前检查能否绑定原观测，不得新增准入标记。
 
-/**
- * 严格遵守 PRI-1283 R3（source-revocation-sweep）：
- * 漏召回池绝不持久化裸对话原文（textExcerpt），只存可追溯引用指针。
- * Observer 运行时按指针回查受授权与留存期保护的 trajectory.db；已撤回或过期记录自动不可见。
- */
-export interface MissSampleRef {
-  readonly id: string;
-  readonly hostKind: 'openclaw' | 'codex' | 'workbuddy';
-  readonly sessionId: string;
-  readonly turnId: string;
-  readonly targetId?: string;       // 如被漏召回的 principleId
-  readonly judgeScore: number;      // 异步裁判给出的置信度/分值
-  readonly observedAt: string;
-}
+WorkBuddy 的实时裁决只在已有、受授权且可清退的原生记录能独立证明同一次检测和命中时参与对应统计。需要历史文本的操作必须有宿主提供的可验证一一对应关系，并通过[原有精确定位](../../packages/host-runtime/src/stage2-context-hydrator.ts)。缺少证明时报告 `source_unlinked`，跳过相关学习，保留原候选处理。禁止按时间、相邻轮次或正文相似度猜测，禁止新建推测映射表。未绑定的历史记录不计线上 MISS，也不能把同一输入按两种身份重复计数。
 
-export interface AdaptiveCueStoreDocument {
-  readonly version: 2;
-  readonly namespace: string;
-  readonly lastOptimizedAt: string;
-  readonly cues: AdaptiveCueEntry[];
-  readonly missBuffer: MissSampleRef[]; // 有界引用池（如上限 50 条）
-}
+验收覆盖同会话重复正文、不同 generation、延迟回放、授权撤回和无法绑定。缺少真实正例时只声明已验证安全跳过，单列该宿主覆盖缺口。允许其余已证明路径实施，不得宣称三宿主完整学习或放开未证明的路径。
 
-```
+### 6.2 纠正判定与准入
 
-#### 3 块共用底座 + 1 个业务插件接口
+1. **显式入口保持独立**　Owner 明确提交继续按现有协议、证据与准入处理。显式提交不能视为某个关键词正确的证明。自动路径继续遵守 [Pain 准入顺序](SPEC-PD-PAIN-SEMANTICS-AND-DETECTION-ARCHITECTURE-001-v0.3.1.md)。
+2. **同步发现**　所有来源的词条只产生候选。先在三个入口验证同样的结果能进入现有 pending / 批量流程，再移除高精度直达 STRONG、`ALWAYS_AMBIGUOUS_TERMS` 和只为直通服务的第三人称、否定、假设等语法特判。保留格式保护、输入大小和宿主来源约束。不得仅改匹配器导致现有消费者把候选当作 `none`。
+3. **异步确认**　复用 Stage 2 的上下文、置信门、重试、TTL、Inbox 和限流。候选确认与零命中探索分开计量。无授权时不发起调用。已授权但模型不可用时，命中候选进入已有可恢复路径。恢复后从原记录继续，最多产生一次有效裁决和一次准入副作用。队列满、缺原轮次、超时或最终放弃必须可见，不能伪称已入队或当作负样本。
+4. **领域处理**　纠正、挫败、不满、是否应提交 Pain 分开处理。只有领域准入可创建 Pain 或 Diagnostician 任务。Pain 只是定位线索，完整行为偏差仍需依据[行为偏差事件与相对评价契约](../concepts/PD_BEHAVIOR_DEVIATION_EVENT_AND_RELATIVE_EVALUATION.md)核实原始轨迹、当时可见期望及实际行为。
+5. **切换条件**　取消免检会失去部分无模型时立即响应的能力，拟调整 [v0.3 高精度直通约定](SPEC-PD-PAIN-SEMANTICS-AND-DETECTION-ARCHITECTURE-001-v0.3.md)。切换前按宿主核对断网、未配置模型、延迟恢复和超过 TTL 时的最终状态、等待时长及放弃率。未证明可恢复、延迟超出预设容忍度或尚未获准改变该行为时不切换。必须验证“如果这是错的”“客户说这是错的”的最终裁决，不能只检查是否进入 Stage 2。
 
-1. **`LearnableCueStore`（通用存储、多目标配额与进化管理）**
+## 7. 独立改进 · R5 空闲审计
 
-   * **命名空间隔离**：按 `namespace` 落盘到 `<workspace>/.state/cues/<namespace>.json`（纠正命名空间 `correction` 兼容旧路径 `.state/correction_keywords.json` 自动迁移，零破坏）。
+前置分支 `feat/idle-audit-config-and-efficiency` 在核查基线尚未合入。待其合入后复核配置、预算、多会话循环和证据复用路径。此依赖仅约束 R5。沿用 [R5 契约](SPEC-PD-PAIN-DETECTION-UPGRADE-001.md) 的空闲条件、预算预留、注入版本核验与仅进入 Inbox 的限制。
 
-   * **原子写与 mtime 热加载**：复用现有 `atomicWriteFileSync` 与 `statSync().mtimeMs` 检测，保证并发安全与零重启生效。
+### 7.1 同一份事实用于排序和审计
 
-   * **有界容量、单目标配额与级联清理**：
+在 [verification-evidence-facts.ts](../../packages/host-runtime/src/verification-evidence-facts.ts) 删除判断助手文案的 `CLAIMS_TESTS_PASSED_RE`、`DISCLOSES_UNVERIFIED_RE` 与否定句特判，同步清理相关输出和消费者。保留确定性工具识别、实际测试结果、作用范围、构建和类型检查、失败、修改广度及截断信息。助手措辞不得改变客观事实。
 
-     * 全局容量上限默认 `maxCues = 200`；多目标场景支持 `maxCuesPerTarget`（如每条原则最多 8 个触发词，防止单一高频原则吃光全局配额）。
+[候选排序](../../packages/host-runtime/src/idle-turn-audit.ts) 与 [审计提示词](../../packages/host-runtime/src/idle-turn-auditor.ts) 复用同一份事实和证据窗口。将测试结果与修改后验证是否仍有效分开，按下表从上到下判定。验证范围不能从单个退出码外推到整个项目。
 
-     * 提供 `purgeTarget(namespace, targetId)` 接口：当某条原则被归档/删除时，级联清理其名下全部触发词与未消费的 `missBuffer` 引用，杜绝僵尸词。
+| 事实 | 状态与优先级 |
+| --- | --- |
+| 某一测试范围仍有未解决失败，其他范围通过不能抵消 | `failed`，2 |
+| 已知最近相关通过后又有成功代码修改，之后没有覆盖该修改的有效通过，且证据足以确认 | `stale`，2 |
+| 有代码修改，完整可判定范围内没有观察到相关测试 | `not_observed`，2 |
+| 证据截断、测试范围或先后关系无法核实 | `unknown`，不能据此断言未验证 |
+| 已观察到修改后的相关通过且没有后续相关修改 | `verified`，仅限已验证范围 |
 
-     * 淘汰优先级严格按证据排序：① 仅误报无命中（`fp > 0 && tp === 0`）且低权重者；② 长期零命中零误报且权重最低、加入最早者；③ 有命中的低权重词；④ **`source === 'user'`（Owner 显式手工添加）受主权保护，永不被机器自动淘汰**。
+无相关修改且无未解决失败时不因缺少测试升档。未进入 2 的候选若存在工具失败、可证实的未读先改或广泛修改则为 1，其余为 0。保留相同优先级内的既有顺序。风险只影响审计机会，测试失败本身不能证明偏差。由审计模型对照实际助手回复、当时有效的目标与原则作判断。核验不充分则不升级。
 
-2. **`FastCueMatcher`（`<5ms` 本地快筛）**
+### 7.2 证据覆盖与顺序
 
-   * 输入任意文本与当前 `active` 词表，执行统一归一化（trim + lowercase + 成对引号/反引号代码块区间屏蔽），返回命中的 `AdaptiveCueEntry[]` 及聚合权重。
+- [readAuditEvidence](../../packages/host-runtime/src/idle-audit-evidence.ts) 区分展示窗口和事实计算。展示最多 18 行，保留可证实的首条用户目标和最新尾部、去重并预留总字符预算。首条不可得时明确缺失，不能把最早幸存行冒充首轮。保留当前轮目标及后续修正的真实顺序，不把后来的说明倒灌给较早决策。
+- 对授权且留存的同一会话按需投影必要工具字段，以有界读取计算每个文件的成功读写关系及测试时序。观察范围、缺失字段、截断和不确定性进入事实摘要。避免逐候选反复加载整段正文。首尾拼接不能虚构连续轮次、run 归属或注入时间。
+- OpenClaw 使用 `tool_calls` 的工具名、`params_json`、结果与稳定顺序。Codex / WorkBuddy 按宿主、根会话和 rollout 限定 `governance_observations`，仅使用允许的留存类别，从 `sanitized_tool_facts_json.facts` 解析。优先原始 `source_order` 和可验证的次序，不能把到达时间当作执行顺序。复用现有宿主工具语义，结果缺失、调用未完成、路径不明或早期记录已清退时保留未知。
+- “读 A 后改 B”、失败的读取、仅列目录都不能证明已读 B。同步修订提示词中“仅反映尾部窗口”的旧口径。模型仍须给出可核对的证据行、时间与有效原则。
+- `findMatchingInjectionEvent` 使用现有可复用的工作区路径比较逻辑。Windows 规范化绝对路径、分隔符与大小写，其他平台保留大小写。不得弱化宿主、会话、时间、运行及激活版本核验。
 
-   * **严格零业务硬编码**：不包含任何自然语言业务词表，也不包含脆弱的手搓语法正则。
+### 7.3 单独处理公开导出
 
-3. **`CueFeedbackLoop`（统一异步反馈与漏召回进化）**
+`prompt-builder/correction-cue.ts` 和 `routing-guidance.ts` 未发现仓内生产调用，但 [core 根入口](../../packages/principles-core/src/index.ts)、[prompt-builder 入口](../../packages/principles-core/src/prompt-builder/index.ts) 与 [包导出](../../packages/principles-core/package.json) 仍暴露相关能力。单独评估外部消费、类型、版本影响和测试，再决定是否移除。不得作为 R5 的附带删除项。
 
-   * 暴露 3 个标准反馈入口，供任意异步裁判调用：
+## 8. 有条件的第二个场景 · 按任务选拔原则
 
-     * `recordTruePositive(namespace, terms, targetId?)`：`tp += 1`，适度提升权重（上限 0.9）。
+核查基线已含 #3106–#3108 的分层选拔、异步评分及可选接线。#3105 是模型预算修复。现有 [sessionSelection](../../packages/host-runtime/src/session-async-principle-selection.ts) 尚未由生产宿主默认启用。合入记录不能证明真实宿主已有评分或冷启动漏报。
 
-     * `recordFalsePositive(namespace, terms, targetId?)`：`fp += 1`，权重衰减（`weight * 0.8`，下限 0.1）；若满足退场门槛则自动标为 `retired` 或淘汰。
+**启动条件**　先验证真实入口的输入和选拔回执，再按 [PD-Lab 指南](../process/PD-LAB-USAGE.md) 完成独立离线召回与行为对照。只有非动作类原则在首轮、超预算、无可用相关性评分时存在可复现的实质漏召回，且原因确为候选排序，才启动本阶段。否则停在纠正检测，不提前实现多目标配额、清理接口或第二个插件。
 
-     * `recordMissSample(namespace, ref: MissSampleRef)`：当本地快筛未命中但异步裁判给出高分时，仅记录引用指针写入有界 `missBuffer`（按 `hostKind + sessionId + turnId + targetId` 去重）。
+- 仅在上述冷启动分支将命中作为现有扫描顺序的排序依据。预算充足仍全量通过，Always-On 优先，可放入性检查、预算、同分顺序、缓存和部分评分保护继续生效。无有效候选沿用原顺序。复核后续 `selectNativeGap` 和 `adaptivePriority` 对装箱的影响，按最终注入回执验收，不另造选拔器或通用评分器。
+- 仅绑定当前可用激活及其内容版本。草稿的 `applicability` 是场景描述，可用于提议短语，不能直接当作字面种子或激活授权。停用、替换或归档后即刻排除旧目标，再清理其派生词与引用，迟到反馈不得复活旧目标。
+- 复用已有 Decisions 评分，只接收原始指令、当轮候选集合和激活版本一致的有效分数。缓存命中、重试、缺失分数、预算挤出、过期结果都不能自动构成 FP 或 MISS。只对当时有资格、被实际评分的目标按领域预设阈值判定。相同词对不同目标独立归因。
+- §3.3 的合成测试只验证契约可复用。真实接入有容量争用证据后再决定是否需要每目标限额。相关性得分、实际注入与行为改善分别报告。没有行为证据时不声称改善了宿主行为。
 
-   * **低频造词触发器**：当 `missBuffer.length >= minMissSamples`（或距上次优化超过冷却期且有新对话快照）时，先通过受授权门控的 `trajectory.db` 读取器按指针解析出仍处于授权有效期内的文本片段，再调用业务插件的 Prompt 模板执行一次后台生成式 LLM，批量应用 `ADD / UPDATE / REMOVE` 并清空已消费的 `missBuffer`。
+## 9. 实施顺序、验收和停止条件
 
-4. **`CueDomainPlugin`（业务场景插件接口）**
+**实施入口为 2A。** 先锁定三宿主现有表现，用合成第二场景验证共享接口。2A 不改持久化、模型调用、准入和功能开关。2B、2C、2D 依次以此前验收为前提。R5 独立交付。实施前核对最新生产代码与相关错误模式，各阶段独立评审，运行针对性验证、全仓 `npm run typecheck`、`npm test` 和适用的完整 CI。所有 PR 必须由 Owner 人工确认后合入，严禁自动合并。代码合入、宿主启用和实际收益分别记录。
 
-   ```
-   export interface CueDomainPlugin {
-     readonly namespace: string;
-     readonly maxCues: number;
-     readonly maxCuesPerTarget?: number;
-     /** 仅在首次建库或静态降级只读模式时使用的初始种子词 */
-     getBootstrapSeeds(): readonly Omit<AdaptiveCueEntry, 'addedAt' | 'truePositiveCount' | 'falsePositiveCount' | 'status'>[];
-     /** 构造低频 Observer 的造词/审词提示词（传入的 missTexts 均已通过授权/留存期门控） */
-     buildEvolutionPrompt(input: {
-       activeCues: readonly AdaptiveCueEntry[];
-       missContexts: readonly { ref: MissSampleRef; textExcerpt: string }[];
-       recentContext: readonly string[];
-     }): string;
-   }
-   
-   ```
+| 阶段 | 最小改动与通过条件 |
+| --- | --- |
+| 1 · R5，独立交付 | 等待 §7 前置条件。三宿主各覆盖 30 轮会话、首轮目标、早读晚改、改后再测、通过后再改、不同范围失败、乱序和过期。验证 Windows 混写及非 Windows 反例、总字符上限、事实与措辞无关、预算和注入核验。相同预算对照实际审计发现，检查是否挤掉其他有效候选 |
+| 2A · 统一候选 | 从生产入口做特征测试，在一次匹配中产生候选和既有输出。覆盖嵌套、非重叠多词、重复、引用、混合语言、空输入及 §3.3 双目标。断言现有准入、模型调用次数和限流不变。对照只留在测试中 |
+| 2B · 统一反馈 | 先核对 §6.1 身份和旧资产，验证 §5.2 限流，再接实时、批量、pending 恢复与明确语义反馈。测试重放、冲突排除、同名词重建、崩溃恢复和多进程并写。验证取证前、模型调用中、提交前及重启后的撤权与宿主隔离。统计不得改变既有准入或产生重复 Pain。新反馈路径在隔离工作区验证，不向生产旧词库双写。与词库读取方在 2C 一起切换 |
+| 2C · 改变准入 | 使用冻结词表按 §6.2 比较 A 与 B。逐宿主验证旧高精度词、假设、引用、否定、真实纠正、显式入口、无模型、队列满、超时和恢复。达到切换条件后移除 Overlay 与直通特判，旧资产处置仍受 §5.1 约束 |
+| 2D · 验证学习 | 测试对话不变但延迟 MISS 到达、无近期会话仍有可读样本、预算耗尽、失败重试、批中新增和写回后去重。一次新增证据在首个合格周期被处理，成功无新输入时下一周期不再调模型。验证 §3.3、§5.4、损坏恢复与重启。先用 B 与 C 离线对照，达到 §9.1 才建议启用 |
+| 3 · 原则选拔 | §8 门禁通过后单独设计增量，验证真实宿主首轮选拔、预算、版本替换、部分评分与行为对照。无收益则不接入 |
 
-### 4.2 解除当前纠正检测的 3 个硬锁并彻底消除语法正则隐患（首个消费者落地）
+### 9.1 证明学习带来增量
 
-将现有纠正检测改造为 `AdaptiveCueEngine` 的第一个插件 `correctionPlugin`（`namespace: 'correction'`）：
+以 A（现行生产机制）、B（统一候选和新确认策略，冻结词表）、C（从 B 同一词表开始，仅允许已验证的新增与退场）分组。A 与 B 使用同一初始有效词集合，隔离准入变化。B 与 C 衡量学习增量。仅用于受控对照，不为实验长期保留两套生产逻辑。
 
-1. **废除内存硬编码补丁叠加（解除硬锁 1）**
+- **先定判据**　在查看结果前冻结每宿主样本量、最低有效覆盖、主要收益指标、最小改善幅度、误报和成本容忍度、评估窗口及停止条件。用相同来源授权、模型、预算和可用上下文比较。按时间及会话隔离造词、调参与留出数据，不能用同一裁判的训练标签证明自己正确。
+- **分母可信**　对独立标注的完整评估集报告候选与最终确认各自的精确率、召回率、未知表达召回率和退场回归。线上抽样单列覆盖率及抽样概率，分层抽样须校正或仅报告样本结果。未抽到的输入不能计作 TN。按宿主分列原始分子、分母和不确定性。
+- **性能和成本**　继承 200 个活跃词时匹配 P95 小于 2 ms 的目标，单独验证同步候选路径小于 5 ms 与 `before_prompt_build` 小于 50 ms 的预算。记录测试环境、允许的最大输入、冷启动、热缓存、刷新与降级路径的 P95、P99 及超预算次数。另报每千轮模型调用、单次有效发现成本、确认延迟、积压与放弃率。
+- **决定**　C 相对 B 达到预设收益，且相对 A 没有不可接受的召回、误报、延迟和成本退化，才建议启用。证据不足保留冻结版本。跨来源泄漏、越权、重复治理副作用或证据污染直接阻断。对 R5、纠正学习和原则注入分别记录 PD-Lab Impact 与依据。需要实验但缺授权或环境时明确标记 BLOCKED，不能以单测代替行为证据。
 
-   * 删除 `packages/host-runtime/src/governance-signal-admission.ts` 中每次 `reload()` 都用 `buildSharedSeedKeywordStore()` 把 6 个 `HIGH_PRECISION_CORRECTION_OVERLAY` 和 22 个 `AMBIGUOUS_CORRECTION_OVERLAY` 强行铺底的逻辑。
+### 9.2 回滚与未纳入范围
 
-   * 改为**一次性迁移写入**：当工作区首次初始化或升级旧版 `correction_keywords.json`（`version < 2`）时，将这 28 个历史补丁词作为 `source: 'seed'` 写入 JSON 文件；此后正常运行时**只认 JSON 文件**，大模型既能看见它们，也能对它们降权或淘汰。
-
-   * 删除 `ALWAYS_AMBIGUOUS_TERMS` 静态锁死集合。
-
-2. **取消字面词“免大模型直通”特权，安全删除手搓中文语法正则（消除安全回归隐患）**
-
-   * **核心决策**：本地关键词快筛不再享有“命中即跳过 Stage 2 LLM 直达 STRONG”的特权——**所有本地词命中（无论 `seed`、`llm` 还是 `user`）统一作为高优候选送入 Stage 2 轻量大模型结合上下文终判**。
-
-   * 由此可以安全移除 `packages/principles-core/src/runtime/signal-collector/keyword-stage.ts` 中原本用于保护 `high` 直通词的 5 条手搓中文语法正则（`THIRD_PERSON_PREFIX`、`NEGATION_ENDING`、`HYPOTHETICAL_PREFIX`、`PRONOUN_ENDING`、`NEGATION_INITIAL_TERM`），仅保留纯格式防护（成对引号与反引号代码块屏蔽），彻底杜绝“如果这是错的 / 他说这是错的”误报回归。
-
-3. **放开噪声 `seed` 词的机器退场权（解除硬锁 2）**
-
-   * 修改 `packages/host-runtime/src/keyword-optimization-service.ts` L88–L92 的一刀切保护：
-
-     * `source === 'user'`（Owner 手工添加）继续严格保护，机器不可删；
-
-     * `source === 'seed'`（系统预置初始种子）在满足**确定性噪声门槛**（例如 `falsePositiveCount >= 3 && truePositiveCount === 0`，或大模型明确给出反证且 `tp === 0`）时，允许将其标记为 `status: 'retired'`（软删除，避免下次重启又被种子表复活）。
-
-4. **补齐三宿主正向 `TP` 反馈闭环（解除硬锁 3）**
-
-   * 检查并打通 `packages/codex-adapter` 与 `packages/workbuddy-adapter` 的信号准入结果回写：当 Stage 2 LLM 或 Owner Inbox 确认某次纠正命中为真实纠偏时，统一调用 `CueFeedbackLoop.recordTruePositive('correction', matchedTerms)`；确认为误报时调用 `recordFalsePositive('correction', matchedTerms)`。
-
-## 5. Phase 3: 按任务选拔原则（阶段 4）的插件化接入蓝图
-
-> **执行门禁**：本阶段**不在当前迭代编写业务代码**，严格等待 PR #3105–#3108 合入、PD-Lab 离线召回与 A/B 行为实验完成后，仅当验证确认“非动作类场景原则的第 1 轮冷启动漏召回显著”时启动。
-
-一旦门禁触发，借助阶段 2 已抽离的 `AdaptiveCueEngine`（含 `targetId` 与 `purgeTarget` 支持），只需实现第二个插件 `principleTriggerPlugin`：
-
-| 环节 | 在 `AdaptiveCueEngine` 中的对接方式 | 
-| ----- | ----- | 
-| **命名空间与目标绑定** | `namespace: 'principle_triggers'`，每条词的 `targetId` 绑定具体 `principleId`，设置 `maxCuesPerTarget = 8`；原则归档时调用 `purgeTarget('principle_triggers', principleId)` | 
-| **首次种子来源** | 原则出生时由 **Scribe** 产出的 `principleDraft.applicability` 作为初始 `seed` 写入，不额外跑定时任务 | 
-| **第 1 轮快筛（`<5ms`）** | `before_prompt_build` 调用 `FastCueMatcher` 命中相关场景原则的 `targetId` 集合，与 Always-On 层合并注入，严守 `<50ms` 红线 | 
-| **异步裁判（零造词）** | 后台 **Decisions API（Span-02）** 完成第 1 轮语义打分后顺手回调 `CueFeedbackLoop`：本地命中且高分 → `recordTruePositive`；本地命中且低分 → `recordFalsePositive`；本地未命中但高分 → `recordMissSample`（仅存引用指针） | 
-| **低频进化** | `missBuffer` 攒够样本后，统一调度器按指针查库读取未撤回的对话片段，调用 `principleTriggerPlugin.buildEvolutionPrompt()`，由生成式 LLM 提炼新触发词 `ADD` 进对应 `targetId` | 
-
-## 6. Phase 4 (Follow-Up Backlog): 剩余两处高危自然语言正则的收尾
-
-待阶段 1–2 稳定后，按独立小 PR 清理全仓剩余的最后两处主流程自然语言正则：
-
-1. **`packages/openclaw-plugin/src/core/correction-anchor.ts`（`BACK_REFERENCE` 8 个中文回指词）**
-
-   * 改造方向：不再靠 8 个固定中文词猜用户指哪一轮，改为将最近 N 轮对话摘要与工具执行时间戳一并交给后台 Diagnostician 大模型直接输出目标 `turnId`（无把握时返回 `unresolved`）。
-
-2. **`packages/principles-core/src/runtime/owner-decision/semantic-selector.ts`（`OBLIGATION_MARKERS` 13 个义务词）**
-
-   * 改造方向：在 Scribe / Distiller 上游输出 Schema 中强制要求提供一个独立的单句行为规范字段（`standaloneRuleSentence`），下游直接读取结构化字段，删除义务词正则硬抠逻辑。
-
-## 7. Verification, Migration & Rollback Plan
-
-### 7.1 必跑验证清单（Automated & Cross-Platform）
-
-* **Phase 1 验证**：
-
-  * 单元测试：验证 `extractVerificationFacts()` 在不同措辞的助手回复下均输出一致的纯客观事实，不再依赖任何自然语言词组；验证 `scoreIdleCandidatePriority()` 在“测挂/改后未测”场景下正确返回优先级 `2`。
-
-  * Windows 路径回归测试：构造 `D:\Code\principles` 与 `d:\code\principles` 混写用例，验证 `findMatchingInjectionEvent` 在 `win32` 下精准匹配。
-
-  * 三宿主长会话截断测试：构造 30 轮对话（Turn-1 定义目标、Turn-2 读取 `foo.ts`、Turn-25 修改 `foo.ts`），分别在 OpenClaw（`tool_calls`）和 Codex/WorkBuddy（`governance_observations`）数据源下验证 `readAuditEvidence()` 保留了 Turn-1 目标且 `editWithoutPriorReadObserved === false`。
-
-  * 全仓 `npm run typecheck` + `npm test` 通过，确认移除死词库后零断链。
-
-* **Phase 2 验证**：
-
-  * 旧版 `correction_keywords.json`（v1）无损迁移至 v2 测试：验证 28 个历史补丁词正确落盘为 `seed` 且不再从代码内存强行覆盖。
-
-  * 防误报回归测试：验证输入“如果这是错的”“客户说这是错的”时，因取消免检直通，均走 Stage 2 候选确认而非直达 STRONG。
-
-  * 隐私与清退合规测试：验证 `.state/cues/*.json` 落盘内容中**绝对不包含任何用户对话原文**；当某宿主授权撤回并执行 `source-revocation-sweep` 后，Observer 按 `missBuffer` 指针回查时自动跳过该宿主记录。
-
-  * `seed` 词退场与 `purgeTarget` 测试：模拟 `again` 累计 `fp >= 3 && tp === 0`，验证引擎自动将其置为 `retired` 且重启不复活；验证 `source === 'user'` 词条绝不被机器删除；验证 `purgeTarget` 干净清除指定 `targetId` 的词条与引用。
-
-  * 三宿主一致性测试：验证 OpenClaw、Codex、WorkBuddy 在确认真实纠正与误报时，均正确更新同一个工作区的 `tp/fp` 计数。
-
-  * 性能红线测试：200 条激活词规模下，`FastCueMatcher` P95 耗时 `< 2ms`（远低于 `before_prompt_build < 50ms` 红线）。
-
-### 7.2 降级与回滚策略（遵守 rc-9，绝不静默失败）
-
-* **无死代码的瞬时回滚开关**：阶段 2 新增配置开关 `adaptive_cue_engine`（默认开启）。关闭该开关时，引擎瞬时降级为**只读 `getBootstrapSeeds()` 静态模式**（不读写动态 JSON、不运行后台学习、保留 Stage 2 确认），无需保留冗余的旧版 Overlay 代码，且回滚零数据迁移。
-
-* **显式降级日志**：词库文件损坏或不可读时，严格记录结构化降级原因并回退至 `getBootstrapSeeds()` 重建，绝不静默吞错。
-
-* **PR 纪律**：按 **Phase 1（1 个独立 PR）→ Phase 2（1 个核心重构 PR）** 分批提交，所有 PR 仅提交审阅与跑全量 CI，**严禁自动合并，必须由 Owner 人工确认后合入**。
+- **学习退化**　先停止应用新建议，使用仍获授权的上一已验证快照。利用现有 Observer 控制暂停后台优化，不能假定关闭 Observer 也会停止实时反馈写入。冻结词表期间可记录获授权的观测，但禁止更新有效词集合。若需停止全部学习写入，在共享写入点拒绝新贡献并保持撤权清退。优先复用已有配置，验证实际覆盖。确有独立控制缺口再评审最小开关，不预设默认开启。
+- **词表不可用**　报告结构化原因、影响与恢复动作，不重写损坏数据。无法恢复安全快照时停用动态匹配，保留显式入口和已有独立治理流程。不得通过重新铺底已退场词来掩盖失败。
+- **确认策略退化**　停止学习不能恢复原离线直通能力。切换前须验证可回退的发布版本、数据读取边界及待确认项处理，避免重复提交、旧数据复活或遗失 Owner 决定。无法安全恢复时阻断切换。R5 可独立回退，不改变其他检测路径。
+- **后续候选**　`correction-anchor.ts` 的跨轮指代和 `semantic-selector.ts` 的规范句抽取分别属于证据定位与结构化输出问题。若有独立需求，再评估基于上下文的目标轮次判定或上游明确输出规范句。本期不纳入词库引擎，不扩展为全仓正则清理。
