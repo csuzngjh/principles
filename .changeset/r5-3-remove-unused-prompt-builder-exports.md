@@ -1,0 +1,5 @@
+---
+"@principles/core": minor
+---
+
+SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §7.3 (R5-3, Owner pre-approved 2026-12-19): remove the unused public prompt-builder surface `correction-cue.ts` (`detectCorrectionCue`) and `routing-guidance.ts` (`RoutingInput`, `RoutingClassification`, `containsKeyword`, `computeCombinedText`, `classifyTaskKind`, `buildReason`, `buildBlockers`, `READER_KEYWORDS`, `EDITOR_KEYWORDS`, `HIGH_ENTROPY_KEYWORDS`) from the `@principles/core` root barrel and the `@principles/core/prompt-builder` entry, along with their obsolete unit tests. Repository-wide search found no production or in-repo package consumers; these modules were the legacy pre-AdaptiveCueEngine keyword/task-routing helpers and have no runtime call sites. This is a breaking removal for any external consumer that imported the named exports from the package entry points; the package version note is intentionally minor because `@principles/core` remains pre-1.0. The active shared correction cue path (`buildSharedSeedKeywordStore` / `collectSync`) is unchanged.

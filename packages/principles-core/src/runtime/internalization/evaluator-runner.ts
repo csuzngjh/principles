@@ -27,23 +27,27 @@
 import type { RunHandle } from '../runtime-protocol.js';
 import { RUNTIME_CONTRACT_SCHEMA_VERSION } from '../schema-version.js';
 import { selectTaskRevisionArtifact } from './peer-runner-contracts.js';
-import { verifyArtifactCandidateIdentity, type CandidateIdentityPort } from './candidate-identity.js';
-import type { CandidateIdentityReceipt } from '../types/rule-candidate-binding.js';
+import { verifyArtifactCandidateIdentity } from './candidate-identity.js';
+import { attributionFromLayer } from './failure-attribution.js';
 import type {
   EvaluatorOutputV1,
   EvaluatorOutputV2,
   EvaluatorValidator,
 } from './evaluator-output.js';
 import { isEvaluatorOutputV2 } from './evaluator-output.js';
-// PRI-911A: the identity shape gate is the SAME authority the activation
-// boundary uses (PR #1856) — never re-implement a UUID parser here.
-import { canonicalLedgerPrincipleId } from '../activation/low-risk-writers.js';
-// PRI-634 A2 (authority migration): gate necessity derives from the durable
-// Artificer artifact, not from optional LLM output shape.
 import type { TaskRecord } from '../task-status.js';
 import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
-import { hydratePITaskRecord, createPITaskDiagnosticJson, mergePITaskMetadata, artificerRepairTaskId, parseLastValidatorErrors, isFreshForNextAttempt, type RepairPayload, type PITaskMetadata, type RunnerDecision, type RunnerCompletionIntent, type HumanReviewContext, type LastValidatorErrors } from './pitask-metadata.js';
-import { resolveEvaluatorArtificerDependencyIdentity, verifyRepairTaskIdentity } from './repair-task-identity.js';
+import {
+  hydratePITaskRecord,
+  createPITaskDiagnosticJson,
+  mergePITaskMetadata,
+  type RepairPayload,
+  type PITaskMetadata,
+  type RunnerDecision,
+  type RunnerCompletionIntent,
+  type HumanReviewContext,
+} from './pitask-metadata.js';
+import { resolveEvaluatorArtificerDependencyIdentity } from './repair-task-identity.js';
 import {
   HUMAN_REVIEW_REASON,
   planOwnerVerdictOverrideResume,
@@ -52,376 +56,59 @@ import {
   type OwnerOverrideResumePlan,
 } from './owner-review.js';
 import { resolveEffectivePromptCap } from '../adapter/context-budget.js';
-import { EvaluatorPromptBuilder, deriveRequirementLedger, type PreviousEvaluationContext, type HostToolCatalogFacts } from './evaluator-prompt-builder.js';
-import { resolveFormationContext } from './formation-context.js';
-import type { FormationContext, FormationTaskView } from './formation-context.js';
-import type { OwnerEvidenceSelection } from './evidence-readiness.js';
+import type { HostToolCatalogFacts } from './evaluator-prompt-builder.js';
 import type { ArtificerHostSemanticContext } from './artificer-context.js';
-import { normalizePeerValidationResult, reconcileLineageEcho, type InternalizationChannel, type PipelineTopologyMode, type ArtifactRef, type PITaskRecord } from './peer-runner-contracts.js';
+import {
+  normalizePeerValidationResult,
+  reconcileLineageEcho,
+} from './peer-runner-contracts.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
 import type {
-  PeerRunnerOptions,
-  PeerRunnerDeps,
   PeerRunnerResult,
   PeerRunnerValidationResult,
 } from '../runner/peer-runner-types.js';
-import type { EffectivePdConfig } from '../config/pd-config-types.js';
 import { recoverSucceededPeerRunnerResult, type SucceededRunnerRecovery } from '../runner/succeeded-result-recovery.js';
 import type { OutputLanguage } from '../language-directive.js';
-import { extractIntentContract } from './intent-contract.js';
-// PRI-426: single-round adversarial sandbox replay in succeedTask.
-import { attributionFromLayer } from './failure-attribution.js';
-// PRI-485 Phase 6: auto-generate 5 v2 adversarial cases (unavailable/truncation/
-// alias/path/combination) to defend against false-positive blocks.
 import { validateRulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
+import {
+  withoutAdversarialResult,
+  hasPrinciplePainMismatchFinding,
+  parseArtificerArtifactRecord,
+  parseArtificerArtifact,
+  PROMPT_NEAR_LIMIT_RATIO,
+  type EvaluatorContext,
+  type RuleAssemblyInput,
+  type EvaluatorRunnerOptions,
+  type EvaluatorRunnerDeps,
+  type SeedArtificerRepairParams,
+} from './evaluator-runner-types.js';
+import {
+  assembleEvaluatorRuleArtifact,
+  resolvePrincipleBearerArtifact as resolvePrincipleBearerArtifactHelper,
+} from './evaluator-rule-artifact-assembly.js';
+import {
+  maybeSeedArtificerRepair as maybeSeedArtificerRepairHelper,
+} from './evaluator-repair-seeder.js';
+import {
+  buildEvaluatorContext,
+  buildEvaluatorPrompt as buildEvaluatorPromptHelper,
+  resolvePreviousEvaluation as resolvePreviousEvaluationHelper,
+} from './evaluator-context-builder.js';
 
-/** Drop any model-shaped replay claim when this run did not execute the gate. */
-function withoutAdversarialResult(output: EvaluatorOutputV1): EvaluatorOutputV1 {
-  if (!isEvaluatorOutputV2(output)) return output;
-  const { adversarialResult, ...sanitized } = output;
-  void adversarialResult;
-  return sanitized;
-}
-
-// ── Evaluator-specific context ────────────────────────────────────────────────
-
-/** Context built by EvaluatorRunner.buildContext() and consumed by invokeRuntime(). */
-interface EvaluatorContext {
-  readonly contextHash: string;
-  readonly artificerArtifact: string | null;
-  readonly sourceArtificerArtifactId: string | null;
-  /**
-   * Scribe principle artifact contentJson (RuleHost MVP Activation, PRD Decision 12).
-   * Loaded so the evaluator LLM can judge code intentConsistency/scopePrecision
-   * against the original principle text. Null when no scribe artifact is resolvable
-   * (scribeArtifactId missing/malformed or upstream artifact unavailable).
-   */
-  readonly scribeArtifact: string | null;
-  readonly sourceScribeArtifactId: string | null;
-  /**
-   * PRI-630 收敛契约: 依赖 artificer 的 repairPayload (第 2+ 轮存在)。
-   * 派生 previousEvaluation 注入 prompt — 上轮 decision/score/concerns/
-   * requiredChanges(稳定 id)/repairIteration。
-   */
-  readonly dependencyRepairPayload?: RepairPayload;
-  /** PRI-630: 由 dependencyRepairPayload 解析的上轮评估上下文 (首轮 undefined) */
-  readonly previousEvaluation?: PreviousEvaluationContext;
-  /**
-   * PRI-843 (DC-4a): bounded formation-evidence projection (dreamer proposals +
-   * source diagnosis + provenance) resolved from the scribe artifact's
-   * authoritative `sourceTrace.dreamerArtifactId`. Undefined when the lineage id
-   * is absent or the formation cannot be resolved — the prompt then keeps its
-   * pre-PRI-843 shape exactly (legacy / degraded compatibility).
-   */
-  readonly formationContext?: FormationContext;
-  /**
-   * PRI-644 (PRI-700 factor B wiring): verbatim validator rejection reasons
-   * from the immediately-preceding attempt, re-fed only when fresh
-   * (sourceAttemptCount === leased attempt - 1). Undefined on first attempt
-   * and when suppressed — the prompt then keeps its pre-PRI-644 shape exactly.
-   * Ephemeral prompt context: NEVER part of contextHash (same posture as the
-   * artificer — cache identity covers evidence, not feedback).
-   */
-  readonly priorValidatorErrors?: LastValidatorErrors;
-}
-
-function isRecordValue(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-/**
- * PRI-843: read the AUTHORITATIVE dreamer artifact id from the scribe principle
- * artifact's `sourceTrace.dreamerArtifactId`.
- *
- * The scribe runner injects that id from its own resolver-verified context
- * (scribe-runner lineage echo), so it is the only dreamer lineage this layer may
- * trust; the artificer's echo of the same field is model-authored and never
- * authoritative (SPEC "Lineage Source"). The scribe artifact here is untrusted
- * contentJson — guarded reads only, no `as` cast (rc-1 / rc-2 / rc-5). Returns
- * undefined when absent or malformed; the resolver then emits the observable
- * skip event (rc-9).
- */
-function readDreamerArtifactIdFromScribeArtifact(contentJson: string | null): string | undefined {
-  if (contentJson === null) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(contentJson);
-  } catch {
-    return undefined;
-  }
-  if (!isRecordValue(parsed) || !Object.hasOwn(parsed, 'sourceTrace')) return undefined;
-  const sourceTrace = Reflect.get(parsed, 'sourceTrace');
-  if (!isRecordValue(sourceTrace) || !Object.hasOwn(sourceTrace, 'dreamerArtifactId')) return undefined;
-  const value = Reflect.get(sourceTrace, 'dreamerArtifactId');
-  if (typeof value !== 'string' || value.trim() === '') return undefined;
-  return value;
-}
-
-/**
- * r6 review fix (P2-1, 2026-10-12): routing moved to the STRUCTURED
- * `evaluation.mismatchFindings` field. The old concerns-prefix scan produced a
- * live governance false positive: the judge wrote "[principle_pain_mismatch]
- * 无需触发——…" (a NEGATIVE sentence) and the startsWith() match routed the run
- * to human review. Free-text concerns are never a signal now; only entries in
- * the machine-consumed findings field route. Honoring is still gated on
- * formation context having actually been injected (see deriveGovernanceEffect):
- * without formation evidence a finding is hallucination, not signal.
- */
-function hasPrinciplePainMismatchFinding(output: EvaluatorOutputV1): boolean {
-  const findings = output.evaluation?.mismatchFindings;
-  return Array.isArray(findings) && findings.length > 0;
-}
-
-/**
- * PRI-634 PR-A (review P1 2026-09-02): the `__*__` namespace is RESERVED for
- * sandbox system sentinels (__compile__ / __return_shape__ / …). The
- * GoldenTrace schema only requires a non-empty string, so an
- * Artificer/LLM-supplied real case could legally collide with a sentinel and
- * be mis-partitioned as a system failure by every downstream reader. Real
- * cases must not enter the reserved namespace — enforced pre-sandbox.
- */
-/**
- * P0-B (verdict drift 完整性): rule assembly 的稳定输入。fresh 路径来自
- * buildContext 的内存结果;resume 路径从 durable lineage 重建 (store 按
- * output.sourceArtificerArtifactId 取 contentJson) — 瞬时内存 context 不得
- * 作为 recovery authority。
- */
-interface RuleAssemblyInput {
-  readonly artificerArtifact: string | null;
-  readonly sourceArtificerArtifactId: string | null;
-}
-
-/**
- * Extract scribeArtifactId from an artificer artifact's contentJson (PRD Decision 12).
- * The contentJson is untrusted — parsed defensively with type guards, never as-cast
- * (Runtime Contract Rule 1/2/5). Returns null when the field is absent or malformed;
- * callers treat null as "code review degraded (no principle text)".
- *
- * Looks in two locations:
- *   1. top-level sourceTrace.scribeArtifactId (ArtificerRuleOutput contract)
- *   2. top-level sourceScribeArtifactId (ArtificerRuleOutput contract)
- */
-function parseArtificerArtifactRecord(contentJson: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(contentJson);
-    return isRecordValue(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function extractScribeArtifactId(artificerContentJson: string): string | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(artificerContentJson);
-  } catch {
-    return null;
-  }
-  if (!isRecordValue(parsed)) return null;
-
-  // sourceTrace.scribeArtifactId
-  const trace = Object.hasOwn(parsed, 'sourceTrace') ? parsed.sourceTrace : undefined;
-  if (isRecordValue(trace)) {
-    const fromTrace = Object.hasOwn(trace, 'scribeArtifactId') ? trace.scribeArtifactId : undefined;
-    if (typeof fromTrace === 'string' && fromTrace.trim() !== '') return fromTrace;
-  }
-  // top-level sourceScribeArtifactId
-  const direct = Object.hasOwn(parsed, 'sourceScribeArtifactId') ? parsed.sourceScribeArtifactId : undefined;
-  if (typeof direct === 'string' && direct.trim() !== '') return direct;
-
-  return null;
-}
-
-// ── Result Types (backward-compatible exports) ────────────────────────────────
-
-export type EvaluatorRunnerResultStatus = 'succeeded' | 'failed' | 'retried';
-
-export interface EvaluatorRunnerResult {
-  readonly status: EvaluatorRunnerResultStatus;
-  readonly taskId: string;
-  readonly runId?: string;
-  readonly artifactId?: string;
-  readonly resultRef?: string;
-  readonly contextHash?: string;
-  readonly output?: EvaluatorOutputV1;
-  readonly errorCategory?: PDErrorCategory;
-  readonly failureReason?: string;
-  readonly attemptCount: number;
-}
-
-// ── Constructor Options (backward-compatible exports) ─────────────────────────
-
-/**
- * EvaluatorRunner options. Extends PeerRunnerOptions with an optional
- * RuleHost sandbox gate deps (PRI-426). When `gateDeps` is provided AND the
- * evaluator output is V2 (code-bearing), succeedTask runs a single-round
- * adversarial sandbox replay and populates `adversarialResult`.
- *
- * When `gateDeps` is absent, V2 outputs still validate but no replay runs —
- * this preserves backward compatibility for callers not yet wired to the
- * sandbox (e.g. V1-only test fixtures, pre-Phase-6 assembly).
- */
-export interface EvaluatorRunnerOptions extends PeerRunnerOptions {
-  /**
-   * PRI-630 工具目录权威: runtime-authoritative host tool facts (readOnly /
-   * write 工具名)。由宿主装配层注入;缺失时 prompt 声明 degraded 规则 —
-   * 工具名差异不得成为 hard blocker。
-   */
-  readonly hostToolCatalog?: HostToolCatalogFacts;
-  /**
-   * PRI-741: host semantic projection (real host tool names + kinds from the
-   * SAME registry provenance as gateDeps). Used ONLY to generate the
-   * host-name parity replay case — the prompt itself is unchanged. Undefined =
-   * no host-alias case is generated (observable skip event).
-   */
-  readonly hostSemanticContext?: ArtificerHostSemanticContext;
-  /**
-   * PR B (ADR-0019 pattern, mirrors ArtificerRunner): effective config for
-   * feature flag resolution (e.g. the repair-loop and degradation flags).
-   */
-  readonly effectiveConfig?: EffectivePdConfig;
-}
-
-export interface ResolvedEvaluatorRunnerOptions {
-  readonly pollIntervalMs: number;
-  readonly timeoutMs: number;
-  readonly defaultMaxAttempts: number;
-  readonly owner: string;
-  readonly runtimeKind: string;
-  readonly agentId: string;
-  /**
-   * Owner's preferred language for review fields (PRI-714). Forwarded to
-   * EvaluatorPromptBuilder so summary/concerns/requiredChanges/codeReview
-   * explanations follow the owner's language. Undefined = no directive
-   * (backward compatible).
-   */
-  readonly outputLanguage?: OutputLanguage;
-}
-
-/** Prompt_Size_Event `nearLimit` threshold: promptChars / effectiveCapChars at or above this (Requirement 5.2). */
-const PROMPT_NEAR_LIMIT_RATIO = 0.8;
-
-export const DEFAULT_EVALUATOR_RUNNER_OPTIONS: Readonly<Omit<ResolvedEvaluatorRunnerOptions, 'owner' | 'runtimeKind'>> = {
-  pollIntervalMs: 5_000,
-  timeoutMs: 300_000,
-  defaultMaxAttempts: 3,
-  agentId: 'evaluator',
-} as const;
-
-export function resolveEvaluatorRunnerOptions(options: EvaluatorRunnerOptions): ResolvedEvaluatorRunnerOptions {
-  return {
-    pollIntervalMs: options.pollIntervalMs ?? DEFAULT_EVALUATOR_RUNNER_OPTIONS.pollIntervalMs,
-    timeoutMs: options.timeoutMs ?? DEFAULT_EVALUATOR_RUNNER_OPTIONS.timeoutMs,
-    defaultMaxAttempts: options.defaultMaxAttempts ?? DEFAULT_EVALUATOR_RUNNER_OPTIONS.defaultMaxAttempts,
-    owner: options.owner,
-    runtimeKind: options.runtimeKind,
-    agentId: options.agentId ?? DEFAULT_EVALUATOR_RUNNER_OPTIONS.agentId,
-    outputLanguage: options.outputLanguage,
-  };
-}
-
-// ── Dependencies (backward-compatible; extends PeerRunnerDeps) ────────────────
-
-/**
- * PRI-509: Parameters for seeding an artificer repair task.
- *
- * The evaluator runner constructs the repairPayload (core logic — 6 fields
- * sourced from the current evaluator output) and resolves inherited lineage
- * from the dependency artificer task. The actual task record creation is
- * delegated to the plugin layer via `seedArtificerRepairTask` to preserve
- * the core/plugin boundary (core peer runners do NOT directly orchestrate
- * task creation — enforced by architecture-regression.test.ts).
- */
-export interface SeedArtificerRepairParams {
-  /** The repair payload (6 fields) constructed by the evaluator runner. */
-  readonly repairPayload: RepairPayload;
-  /** Scribe task IDs inherited from the original artificer task. */
-  readonly inheritedDependencyTaskIds: readonly string[];
-  /** Channel inherited from the original artificer task. */
-  readonly inheritedChannel: InternalizationChannel;
-  /** PRI-720: topology mode inherited from the original artificer task (full_chain override). */
-  readonly inheritedPipelineMode?: PipelineTopologyMode;
-  /** Timeout inherited from the original artificer task. */
-  readonly inheritedTimeoutMs: number;
-  /** Input artifact refs inherited from the original artificer task. */
-  readonly inheritedInputArtifactRefs: readonly ArtifactRef[];
-  /** Authorized Owner evidence selection inherited from the original Artificer task. */
-  readonly ownerEvidenceSelection?: OwnerEvidenceSelection;
-}
-
-export interface EvaluatorRunnerDeps extends PeerRunnerDeps {
-  readonly validator: EvaluatorValidator;
-  /**
-   * PRI-509: feature flag resolver for the evaluator→artificer repair loop.
-   * When omitted or returns false, evaluator needs_revision follows the
-   * legacy path (no repair task seeded). When returns true and the
-   * decision is needs_revision, the evaluator seeds an artificer repair
-   * task (up to 2 rounds) or marks the task needs_human_review on the
-   * 3rd round (fail loud, EP-03).
-   *
-   * Injected by the plugin layer (which reads EffectivePdConfig); core
-   * stays pure logic with no direct config coupling (D5).
-   */
-  readonly isRepairLoopEnabled?: () => boolean;
-  /**
-   * PRI-509: Seeder function for artificer repair tasks.
-   *
-   * The plugin layer implements this by serializing the repairPayload +
-   * inherited metadata into diagnosticJson and calling stateManager
-   * task-creation. Core peer runners must NOT call task-creation directly
-   * (architecture-regression.test.ts enforces this boundary).
-   *
-   * Returns the newly created repair task's ID.
-   */
-  readonly seedArtificerRepairTask?: (params: SeedArtificerRepairParams) => Promise<string>;
-  /**
-   * PRI-911A — WRITER IDENTITY BOUNDARY (I1+I3). The ledger membership check the
-   * rule-assembly stamp uses to verify a UUID it is about to carry forward
-   * (`PrincipleTreeLedgerAdapter.hasPrinciple`). Optional and inject-only, same
-   * shape as ScribeRunner's `ledgerIdentity` (PR #1856): core stays free of any
-   * ledger I/O (D5), and when absent the shape gate still holds — the check is
-   * what turns "UUID-shaped" into "UUID the ledger actually knows".
-   *
-   * PRI-915: `isAvailable` lets the stamp distinguish "a readable ledger does
-   * not know this id" (invalid_identity, drift) from "the ledger cannot be
-   * read right now" (identity_source_unavailable, transient).
-   */
-  readonly ledgerIdentity?: {
-    readonly isAvailable: () => boolean;
-    readonly hasPrinciple: (principleId: string) => boolean;
-    readonly resolveForCandidate?: CandidateIdentityPort['resolveForCandidate'];
-  };
-}
-
-/**
- * PRI-911A SPEC §6.4 — the identity writer's failure vocabulary. Every refusal
- * to carry a principle identity reports exactly one of these; there is no
- * "unknown" bucket, because an unclassified refusal is an unobservable one.
- *
- * - `missing_identity`       — the bearer artifact carries no identity at all
- *                              (its `source_principle_id` column is empty).
- * - `non_canonical_identity` — a value exists but it is content masquerading as
- *                              identity (philosopher title, `T-NN`, any text).
- * - `invalid_identity`       — UUID-shaped, but a READABLE ledger does not know
- *                              it (data drift; never upgraded to a guess).
- * - `identity_source_unavailable` — the ledger backing file exists but cannot
- *                              be read/parsed, so membership is not decidable
- *                              right now. Transient outage, NOT drift (PRI-915):
- *                              the id may be perfectly real; retry after the
- *                              ledger is repaired instead of treating it as
- *                              drift.
- * - `ambiguous_identity`     — more than one plausible identity (reported by
- *                              the bearer/lineage resolvers, which own that
- *                              comparison).
- */
-export type IdentityStampFailureReason =
-  | 'missing_identity'
-  | 'non_canonical_identity'
-  | 'invalid_identity'
-  | 'identity_source_unavailable'
-  | 'ambiguous_identity';
-
-// ── EvaluatorRunner ───────────────────────────────────────────────────────────
+// Verbatim re-exports preserve @principles/core public export surface (PRI-1359 P2-2).
+export type {
+  EvaluatorRunnerResultStatus,
+  EvaluatorRunnerResult,
+  EvaluatorRunnerOptions,
+  ResolvedEvaluatorRunnerOptions,
+  SeedArtificerRepairParams,
+  EvaluatorRunnerDeps,
+  IdentityStampFailureReason,
+} from './evaluator-runner-types.js';
+export {
+  DEFAULT_EVALUATOR_RUNNER_OPTIONS,
+  resolveEvaluatorRunnerOptions,
+} from './evaluator-runner-types.js';
 
 export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorOutputV1> {
   private readonly validator: EvaluatorValidator;
@@ -489,160 +176,16 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   }
 
   async buildContext(taskId: string): Promise<EvaluatorContext> {
-    const task = await this.stateManager.getTask(taskId);
-    if (!task) {
-      throw new PDRuntimeError('input_invalid', `Task ${taskId} not found`);
-    }
-
-    const piTask = hydratePITaskRecord(task);
-    const deps = piTask?.dependencyTaskIds ?? [];
-
-    // PRI-644 (PRI-700 factor B wiring, mirrors artificer-runner): the
-    // previous attempt's verbatim validator rejections are re-fed so attempt
-    // N+1 is not a zero-information retry of the same prompt (the repair-
-    // round requirementLedger death loop). Freshness comes from the
-    // persisted sourceAttemptCount, not runtime state — restart-safe, and
-    // suppression stays observable (rc-9).
-    const priorValidatorErrors = parseLastValidatorErrors(task.diagnosticJson);
-    const attemptIsFresh = priorValidatorErrors !== null
-      && isFreshForNextAttempt(priorValidatorErrors, this.currentLeasedAttempt);
-    if (priorValidatorErrors !== null && !attemptIsFresh) {
-      this.emitEvent('prior_validator_errors_suppressed', taskId, {
-        recordedAt: priorValidatorErrors.recordedAt,
-        errorCount: priorValidatorErrors.errors.length,
-        sourceAttemptCount: priorValidatorErrors.sourceAttemptCount,
-        currentAttempt: this.currentLeasedAttempt,
-        reason: this.currentLeasedAttempt === undefined
-          ? 'no_lease_context'
-          : 'stale_source_attempt',
-      });
-    }
-
-    if (deps.length === 0) {
-      this.emitEvent('no_dependencies', taskId, {});
-      throw new PDRuntimeError('input_invalid', 'Artificer dependency artifact ID not resolved');
-    }
-
-    const dependencyIdentity = await resolveEvaluatorArtificerDependencyIdentity({
-      evaluatorTask: task,
-      store: this.stateManager,
-    });
-    if (dependencyIdentity.kind === 'invalid') {
-      this.emitEvent('repair_dependency_identity_refused', taskId, {
-        reason: dependencyIdentity.reason,
-        detail: dependencyIdentity.detail,
-      });
-      throw new PDRuntimeError('input_invalid', `artificer dependency identity invalid: ${dependencyIdentity.reason}`);
-    }
-
-    for (const depId of deps) {
-      const depTask = await this.stateManager.getTask(depId);
-      if (!depTask) continue;
-      if (depTask.taskKind !== 'artificer') continue;
-      if (depTask.status !== 'succeeded') {
-        this.emitEvent('dependency_not_succeeded', taskId, {
-          depTaskId: depId,
-          depStatus: depTask.status,
-        });
-        continue;
-      }
-
-      const depPi = hydratePITaskRecord(depTask);
-      const dependencyRepairPayload = depPi?.repairPayload;
-      const artifacts = await this.artifactStore.listBySourceTaskId(depId);
-      if (artifacts.length > 0) {
-        const firstArtifact = selectTaskRevisionArtifact(depTask, artifacts, depPi?.revisionCount ?? 0);
-        if (!firstArtifact) continue;
-        const artifactRef = firstArtifact.artifactId;
-        this.emitEvent('artificer_dep_selected', taskId, {
-          depTaskId: depId,
-          artifactId: firstArtifact.artifactId,
-        });
-
-        // PRD Decision 12: resolve the scribe artifact so the evaluator LLM can
-        // judge code intentConsistency/scopePrecision against the principle text.
-        // Extract scribeArtifactId from the artificer's sourceTrace (untrusted
-        // contentJson — validated via type guards, never as-cast; Runtime Rule 1/2).
-        let scribeRef = extractScribeArtifactId(firstArtifact.contentJson);
-        if (scribeRef === null) {
-          const parsedArtificer = parseArtificerArtifactRecord(firstArtifact.contentJson);
-          if (parsedArtificer !== null && validateRulePolicyArtifactContent(parsedArtificer).ok) {
-            for (const lineageId of firstArtifact.lineageArtifactIds) {
-              const lineageArtifact = await this.artifactStore.getArtifactById(lineageId);
-              if (lineageArtifact?.artifactKind === 'principle') {
-                scribeRef = lineageId;
-                break;
-              }
-            }
-          }
-        }
-        let scribeContent: string | null = null;
-        if (scribeRef) {
-          const scribeArtifact = await this.artifactStore.getArtifactById(scribeRef);
-          if (scribeArtifact && scribeArtifact.artifactKind === 'principle') {
-            scribeContent = scribeArtifact.contentJson;
-          } else {
-            this.emitEvent('scribe_artifact_unresolvable', taskId, {
-              scribeArtifactId: scribeRef,
-              reason: scribeArtifact ? `wrong kind: ${scribeArtifact.artifactKind}` : 'not found',
-              nextAction: 'code_review_degraded_without_principle_text',
-            });
-          }
-        }
-
-        // PRI-843 (DC-4a): resolve the formation evidence the scribe artifact's
-        // authoritative dreamer lineage points at. Until now the evaluator held
-        // the Rule and the Principle but never the pain/diagnosis they came
-        // from — its verdict was structurally limited to "is the rule faithful
-        // to the principle text" and could not ask "is the principle faithful
-        // to the pain". Mirrors the scribe wiring (PRI-838): best-effort,
-        // never blocking, degradation observable via resolver events (rc-9).
-        const sourceDreamerArtifactId = readDreamerArtifactIdFromScribeArtifact(scribeContent);
-        const formationContext = await resolveFormationContext({
-          sourceDreamerArtifactId,
-          artifactStore: this.artifactStore,
-          lookupTask: (id) => this.lookupFormationTask(id),
-          emitEvent: (eventName, eventTaskId, payload) => this.emitEvent(eventName, eventTaskId, payload),
-          taskId,
-        });
-
-        // The context hash must cover the evidence the prompt actually carries
-        // (the scribe contextRefs rule): otherwise replay/cache could serve a
-        // prompt that predates the formation evidence.
-        const contextRefs: string[] = [
-          ...(scribeContent && scribeRef ? [artifactRef, scribeRef] : [artifactRef]),
-          ...(formationContext !== undefined
-            ? [
-                formationContext.provenance.sourceDreamerArtifactId,
-                ...(formationContext.provenance.sourceDiagnosisArtifactId !== null
-                  ? [formationContext.provenance.sourceDiagnosisArtifactId]
-                  : []),
-              ]
-            : []),
-        ];
-        // PRI-630: 修复轮 (repairPayload 存在) 时解析上轮评估上下文
-        let previousEvaluation: PreviousEvaluationContext | undefined;
-        if (dependencyRepairPayload) {
-          previousEvaluation = await this.resolvePreviousEvaluation(
-            taskId, dependencyRepairPayload, firstArtifact.contentJson,
-          );
-        }
-        return {
-          contextHash: BasePeerRunner.hashContextRefs(contextRefs),
-          artificerArtifact: firstArtifact.contentJson,
-          sourceArtificerArtifactId: firstArtifact.artifactId,
-          scribeArtifact: scribeContent,
-          sourceScribeArtifactId: scribeRef,
-          ...(dependencyRepairPayload !== undefined ? { dependencyRepairPayload } : {}),
-          ...(previousEvaluation !== undefined ? { previousEvaluation } : {}),
-          ...(formationContext !== undefined ? { formationContext } : {}),
-          ...(priorValidatorErrors !== null && attemptIsFresh ? { priorValidatorErrors } : {}),
-        };
-      }
-    }
-
-    this.emitEvent('no_artificer_artifact', taskId, {});
-    throw new PDRuntimeError('input_invalid', 'Artificer dependency artifact not found');
+    return buildEvaluatorContext(
+      {
+        stateManager: this.stateManager,
+        artifactStore: this.artifactStore,
+        currentLeasedAttempt: this.currentLeasedAttempt,
+        hashContextRefs: (refs) => EvaluatorRunner.hashContextRefs(refs),
+        emitEvent: (event, id, payload) => this.emitEvent(event, id, payload),
+      },
+      taskId,
+    );
   }
 
   async invokeRuntime(taskId: string, context: EvaluatorContext): Promise<RunHandle> {
@@ -723,181 +266,19 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
   }
 
   /**
-   * PRI-843: narrow task view for formation-context resolution (the scribe
-   * adapter, verbatim): phase identity lives on the task row, never on the
-   * artifact, so the diagnostic predecessor can only be found via task lookup.
-   */
-  private async lookupFormationTask(taskId: string): Promise<FormationTaskView | null> {
-    const task = await this.stateManager.getTask(taskId);
-    if (!task) return null;
-    return {
-      taskKind: task.taskKind,
-      status: task.status,
-      dependencyTaskIds: hydratePITaskRecord(task)?.dependencyTaskIds ?? [],
-    };
-  }
-
-  /**
-   * PRI-630 收敛契约 (SPEC §18.1): 解析上轮评估上下文 — 从 dependency
-   * artificer 的 repairPayload.sourceEvaluatorTaskId 找到上轮 evaluator,
-   * 读取其最近 principle artifact,按 rc-1/rc-2 守卫解析 evaluation 字段。
-   * requirements 用稳定 id (req-1..N, 上轮 requiredChanges 顺序)。
-   * 解析失败 → 结构化降级事件 + undefined (保持既有行为,可观测)。
-   */
-  private async resolvePreviousEvaluation(
-    taskId: string,
-    repairPayload: RepairPayload,
-    repairArtifactContentJson: string,
-  ): Promise<PreviousEvaluationContext | undefined> {
-    const priorTaskId = repairPayload.sourceEvaluatorTaskId;
-    const priorArtifactJson = await this.artifactStore
-      .listBySourceTaskId(priorTaskId)
-      .then((artifacts) => {
-        let latest = null as { updatedAt: string; contentJson: string } | null;
-        for (const a of artifacts) {
-          if (a.artifactKind !== 'principle') continue;
-          if (!latest || a.updatedAt > latest.updatedAt) latest = a;
-        }
-        return latest?.contentJson ?? null;
-      })
-      .catch(() => null);
-    if (priorArtifactJson === null) {
-      this.emitEvent('previous_evaluation_context_degraded', taskId, {
-        priorEvaluatorTaskId: priorTaskId,
-        reason: 'prior_evaluation_artifact_unavailable',
-        repairIteration: repairPayload.repairIteration,
-      });
-      return undefined;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(priorArtifactJson);
-    } catch {
-      this.emitEvent('previous_evaluation_context_degraded', taskId, {
-        priorEvaluatorTaskId: priorTaskId,
-        reason: 'prior_evaluation_artifact_unparseable',
-      });
-      return undefined;
-    }
-    if (typeof parsed !== 'object' || parsed === null) return undefined;
-    // runtime-contract-exempt: ERR-001 object-guarded unknown property extraction; typeof guard follows immediately
-    const {evaluation} = parsed as { evaluation?: unknown };
-    if (typeof evaluation !== 'object' || evaluation === null) {
-      this.emitEvent('previous_evaluation_context_degraded', taskId, {
-        priorEvaluatorTaskId: priorTaskId,
-        reason: 'prior_evaluation_shape_invalid',
-      });
-      return undefined;
-    }
-    const ev = evaluation as Record<string, unknown>;
-    const decision = typeof ev.decision === 'string' ? ev.decision : 'needs_revision';
-    const score = typeof ev.score === 'number' && Number.isFinite(ev.score) ? Math.min(1, Math.max(0, ev.score)) : 0;
-    const toStringArray = (v: unknown, cap: number): string[] => {
-      if (!Array.isArray(v)) return [];
-      const out: string[] = [];
-      for (const item of v.slice(0, cap)) {
-        if (typeof item === 'string' && item.trim() !== '') out.push(item.slice(0, 500));
-      }
-      return out;
-    };
-    const concerns = toStringArray(ev.concerns, 10);
-    const requiredChanges = toStringArray(ev.requiredChanges, 10);
-    // PRI-630 P1 评审修复: 需求身份跨轮稳定 — 上轮 echo 的 requirementLedger
-    // (若有) 中 still_open/regressed 条目保留原 id 与原 statement;本轮
-    // requiredChanges 的非重述项作为新需求从最大序号递增。无 ledger 时
-    // (首个修复轮) 退回顺序编号。
-    let prevLedger: { id: string; statement: string; status: string }[] | undefined;
-    if (Array.isArray(ev.requirementLedger)) {
-      prevLedger = [];
-      for (const entry of ev.requirementLedger) {
-        if (entry === null || typeof entry !== 'object') continue;
-        const rec = entry as { id?: unknown; statement?: unknown; status?: unknown };
-        if (typeof rec.id !== 'string' || typeof rec.statement !== 'string') continue;
-        if (rec.status !== 'resolved' && rec.status !== 'still_open' && rec.status !== 'regressed') continue;
-        prevLedger.push({ id: rec.id, statement: rec.statement, status: rec.status });
-      }
-    }
-    const requirements = deriveRequirementLedger(prevLedger, requiredChanges);
-    // 修复说明: 当前 (被修复) artificer artifact 的声明性摘要 — 有界提取
-    let repairSummary: string | undefined;
-    try {
-      const art = JSON.parse(repairArtifactContentJson) as unknown;
-      if (typeof art === 'object' && art !== null) {
-        // runtime-contract-exempt: ERR-001 object-guarded unknown property extraction; typeof guard follows immediately
-        const { implementationSummary } = art as { implementationSummary?: unknown };
-        if (typeof implementationSummary === 'string' && implementationSummary.trim() !== '') {
-          repairSummary = implementationSummary.slice(0, 800);
-        }
-      }
-    } catch {
-      repairSummary = undefined;
-    }
-    return {
-      decision,
-      score,
-      concerns,
-      requirements,
-      repairIteration: repairPayload.repairIteration,
-      ...(repairSummary !== undefined ? { repairSummary } : {}),
-    };
-  }
-
-  /**
    * Build the evaluator prompt from the full predecessor artifacts.
    */
   private async buildEvaluatorPrompt(
     taskId: string,
     context: EvaluatorContext,
   ): Promise<{ readonly message: string; readonly systemPrompt: string }> {
-    let parsedArtificerArtifact: unknown = null;
-    if (context.artificerArtifact) {
-      try { parsedArtificerArtifact = JSON.parse(context.artificerArtifact); } catch { parsedArtificerArtifact = context.artificerArtifact; }
-    }
-    let parsedScribeArtifact: unknown = undefined;
-    if (context.scribeArtifact) {
-      try { parsedScribeArtifact = JSON.parse(context.scribeArtifact); } catch { parsedScribeArtifact = context.scribeArtifact; }
-    }
-    const builder = new EvaluatorPromptBuilder();
-    const { message, systemPrompt } = builder.buildPrompt({
+    return buildEvaluatorPromptHelper({
       taskId,
-      contextHash: context.contextHash,
-      artificerArtifact: parsedArtificerArtifact,
-      scribeArtifact: parsedScribeArtifact,
-      sourceArtificerArtifactId: context.sourceArtificerArtifactId ?? '',
-      previousEvaluation: context.previousEvaluation,
-      hostToolCatalog: this.hostToolCatalog ?? undefined,
-      // Review round (2026-10-11): project the runner's existing host
-      // semantic context (the same registry provenance the alias generator
-      // uses) as the judge's kind authority. NOT derived from the catalog —
-      // the catalog's writeTools is a risk grouping that includes
-      // execute/agent-kind tools. Undefined when no host context → prompt
-      // input stays without the field (backward compatible).
-      hostToolKinds: this.hostSemanticContext && this.hostSemanticContext.tools.length > 0
-        ? this.hostSemanticContext.tools.map((tool) => ({ rawToolName: tool.rawToolName, canonicalKind: tool.canonicalKind }))
-        : undefined,
-      // PRI-714: language directive for review fields (undefined = none).
+      context,
+      hostToolCatalog: this.hostToolCatalog,
+      hostSemanticContext: this.hostSemanticContext,
       outputLanguage: this.outputLanguage,
-      // PRI-703 Phase 1: the scribe artifact's Owner-intent contract is the
-      // primary intentConsistency anchor. Extracted from the FULL parsed
-      // scribe artifact (before any manifest narrowing — the contract is
-      // injected as its own block). Absent on pre-contract artifacts →
-      // undefined → prompt unchanged (backward compatible).
-      //
-      // SPEC §20.5 (2026-11-15): the Evaluator reads IntentContract **V1** only.
-      // `extractIntentContract` ignores the V2 strategic fields by design — the
-      // strategic behaviour the Owner approved is already expressed in V1
-      // (`targetBehavior` / `forbiddenBehavior` / `validationExpectation`).
-      // Do NOT extend the Evaluator to consume V2: relevance and conflict
-      // legality are verified server-side by the approval gate.
-      intentContract: extractIntentContract(parsedScribeArtifact) ?? undefined,
-      // PRI-843: bounded formation evidence (undefined keeps the prompt payload
-      // byte-identical to its pre-PRI-843 shape).
-      formationContext: context.formationContext,
-      // PRI-644: fresh validator rejections from the previous attempt
-      // (undefined = first attempt / suppressed → prompt unchanged).
-      priorValidatorErrors: context.priorValidatorErrors,
     });
-    return { message, systemPrompt };
   }
 
   async validateOutput(output: unknown, taskId: string, context: EvaluatorContext): Promise<PeerRunnerValidationResult> {
@@ -1078,7 +459,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
     let convergence: Parameters<EvaluatorValidator['validate']>[3];
     if (currentInput.repairPayload) {
-      const previousEvaluation = await this.resolvePreviousEvaluation(task.taskId, currentInput.repairPayload, currentInput.contentJson);
+      const previousEvaluation = await resolvePreviousEvaluationHelper({ artifactStore: this.artifactStore, emitEvent: (event, id, payload) => this.emitEvent(event, id, payload) }, { taskId: task.taskId, repairPayload: currentInput.repairPayload, repairArtifactContentJson: currentInput.contentJson });
       if (!previousEvaluation) {
         return { outcome: 'invalid', reason: 'repair_convergence_context_unavailable' };
       }
@@ -1258,7 +639,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const diagnosticReplayEvidence: { ran: true; passed: boolean; failedCaseCount: number } | undefined = undefined;
     const ownerStampRecoveryRequired = false;
 
-    const artificerParsedForRetirement = context.artificerArtifact ? this.parseArtificerArtifact(context.artificerArtifact) : null;
+    const artificerParsedForRetirement = context.artificerArtifact ? parseArtificerArtifact(context.artificerArtifact) : null;
     const legacyCodeBearing = artificerParsedForRetirement !== null
       && typeof artificerParsedForRetirement.implementationCode === 'string'
       && artificerParsedForRetirement.implementationCode.trim().length > 0;
@@ -1546,9 +927,13 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
             errorMessage: lineageErr instanceof Error ? lineageErr.message : String(lineageErr),
           });
         }
-        const ruleArtifactId = await this.assembleRuleArtifact(
-          finalOutput, taskId, runId, args.ruleAssemblyInput, lineageIds,
-        );
+        const ruleArtifactId = await this.assembleRuleArtifact({
+          output: finalOutput,
+          taskId,
+          runId,
+          assemblyInput: args.ruleAssemblyInput,
+          lineageArtifactIds: lineageIds,
+        });
         return { kind: 'completed', ruleArtifactId };
       }
       return { kind: 'completed', ruleArtifactId: null };
@@ -1625,44 +1010,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
    * (probe is bounded: the budget gate stops at 2; the cap only guards against
    * pathological id growth).
    */
-  private async resolveEvaluatorArtificerDependency(taskId: string): Promise<
-    | { readonly kind: 'none' }
-    | { readonly kind: 'resolved'; readonly task: TaskRecord; readonly piTask: PITaskRecord }
-    | { readonly kind: 'invalid'; readonly reason: string }
-  > {
-    const task = await this.stateManager.getTask(taskId);
-    if (!task) return { kind: 'none' };
-    const resolution = await resolveEvaluatorArtificerDependencyIdentity({
-      evaluatorTask: task,
-      store: this.stateManager,
-    });
-    if (resolution.kind === 'invalid') {
-      return { kind: 'invalid', reason: resolution.reason };
-    }
-    if (resolution.kind === 'none') return { kind: 'none' };
-    return { kind: 'resolved', task: resolution.task, piTask: resolution.piTask };
-  }
-
-  private async resolvePriorRepairIteration(taskId: string, piArtificerTask?: PITaskRecord): Promise<
-    | { readonly kind: 'ok'; readonly iteration: number }
-    | { readonly kind: 'invalid'; readonly reason: string }
-  > {
-    const repairPayload = piArtificerTask?.repairPayload;
-    const depPrior = repairPayload && typeof repairPayload.repairIteration === 'number'
-      ? repairPayload.repairIteration
-      : 0;
-    let durableMax = 0;
-    for (let iteration = 1; iteration <= 5; iteration++) {
-      const existing = await this.stateManager.getTask(artificerRepairTaskId(taskId, iteration));
-      if (!existing) continue;
-      const identity = await verifyRepairTaskIdentity(existing, taskId, iteration, this.stateManager);
-      if (!identity.ok) {
-        return { kind: 'invalid', reason: identity.reason };
-      }
-      durableMax = iteration;
-    }
-    return { kind: 'ok', iteration: Math.max(depPrior, durableMax) };
-  }
 
   // ── P0 (verdict drift): completion intent — record / applied / resume ──
 
@@ -2265,223 +1612,29 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     return undefined;
   }
 
-  private async invokeRepairTaskSeeder(
-    evaluatorTaskId: string,
-    evaluatorRunId: string,
-    params: SeedArtificerRepairParams,
-  ): Promise<string | null> {
-    if (!this.repairTaskSeeder) {
-      // Seeder not injected despite flag enabled — configuration error.
-      // Surface via telemetry (rc-9: no silent fallback).
-      this.emitEvent('repair_loop_seeder_missing', evaluatorTaskId, {
-        runId: evaluatorRunId,
-        reason: 'seed_artificer_repair_task_not_injected',
-      });
-      return null;
-    }
-    try {
-      return await this.repairTaskSeeder(params);
-    } catch (seedErr) {
-      // Surface failure — do not silently swallow (rc-9).
-      this.emitEvent('repair_task_seed_failed', evaluatorTaskId, {
-        runId: evaluatorRunId,
-        errorMessage: seedErr instanceof Error ? seedErr.message : String(seedErr),
-      });
-      return null;
-    }
-  }
-
   private async maybeSeedArtificerRepair(
     evaluatorTaskId: string,
     ctx: {
       runId: string;
       output: EvaluatorOutputV1;
       sourceArtificerArtifactId: string | null;
-      /**
-       * PRI-634 R4 (P1 provenance): 本次 succeedTask 执行中由
-       * executeDeterministicReplay 真正产生的诊断重放 evidence。来自执行
-       * 控制流的权威事实,绝不从 LLM 可伪造的 output.adversarialResult 反推。
-       * 缺失 = 确定性重放未执行或未成功（skip/error/无 live 执行路径），
-       * repairPayload 不应包含 diagnosticReplay 字段（fail-closed）。
-       */
       diagnosticReplayEvidence?: { ran: true; passed: boolean; failedCaseCount: number } | undefined;
     },
-  ): Promise<{ kind: 'repair_seeded'; taskId: string } | { kind: 'max_iterations_reached'; detail: 'budget_exhausted' | 'seed_failed' | 'test_out_of_scope' }> {
-    const { runId: evaluatorRunId, output } = ctx;
-    const artificerDependency = await this.resolveEvaluatorArtificerDependency(evaluatorTaskId);
-    if (artificerDependency.kind === 'invalid') {
-      this.emitEvent('repair_loop_seeding_refused', evaluatorTaskId, {
-        runId: evaluatorRunId,
-        reason: artificerDependency.reason,
-        nextAction: 'inspect_evaluator_artificer_dependency_metadata',
-      });
-      return { kind: 'max_iterations_reached', detail: 'seed_failed' };
-    }
-    const inheritedArtificerPi = artificerDependency.kind === 'resolved' ? artificerDependency.piTask : undefined;
-    const priorRepairResolution = await this.resolvePriorRepairIteration(evaluatorTaskId, inheritedArtificerPi);
-    if (priorRepairResolution.kind === 'invalid') {
-      this.emitEvent('repair_loop_seeding_refused', evaluatorTaskId, {
-        runId: evaluatorRunId,
-        reason: priorRepairResolution.reason,
-        nextAction: 'inspect_deterministic_repair_task_identity',
-      });
-      return { kind: 'max_iterations_reached', detail: 'seed_failed' };
-    }
-    const priorRepairIteration = priorRepairResolution.iteration;
-    const inheritedDeps = inheritedArtificerPi ? [...inheritedArtificerPi.dependencyTaskIds] : [];
-    const inheritedChannel: InternalizationChannel = inheritedArtificerPi?.channel ?? 'prompt';
-    const inheritedPipelineMode = inheritedArtificerPi?.pipelineMode;
-    const inheritedTimeoutMs = inheritedArtificerPi?.timeoutMs ?? 300_000;
-    const inheritedInputArtifactRefs = inheritedArtificerPi ? [...inheritedArtificerPi.inputArtifactRefs] : [];
-    const ownerEvidenceSelection = inheritedArtificerPi?.ownerEvidenceSelection;
-
-    const completionIntent = await this.readPendingOrAppliedCompletionIntent(evaluatorTaskId);
-    {
-      const intent = completionIntent;
-      // Round-3: hydrate 将 selectedEffect 归一化为 effect —— 读侧必须两键
-      // 同读，否则 fresh 分支永不命中、静默回退瞬时 evidence (ERR-024 键不对称)。
-      if ((intent?.selectedEffect ?? intent?.effect) === 'needs_human_review'
-        && intent?.effectReasonCode === 'evaluator_test_out_of_scope') {
-        this.emitEvent('repair_loop_test_out_of_scope', evaluatorTaskId, {
-          runId: evaluatorRunId,
-          attribution: attributionFromLayer('test'),
-          source: 'persisted_completion_intent',
-          nextAction: 'owner_decision_required_channel_upgrade_or_principle_revision',
-        });
-        return { kind: 'max_iterations_reached', detail: 'test_out_of_scope' };
-      }
-    }
-
-    // ── PRI-758: crash-resume idempotency (rc-7) ──
-    // A resume of the SAME evaluator run (crash between repair creation and
-    // intent-applied) re-enters this seeder. If a repair task for this
-    // chain was already seeded FROM THIS evaluator runId, reuse it instead
-    // of incrementing the iteration (which would double-seed).
-    for (let iteration = 1; iteration <= priorRepairIteration; iteration++) {
-      const existing = await this.stateManager.getTask(artificerRepairTaskId(evaluatorTaskId, iteration));
-      if (!existing) continue;
-      const piExisting = hydratePITaskRecord(existing);
-      if (!piExisting) continue;
-      const existingPayload = piExisting.repairPayload;
-      if (existingPayload && existingPayload.sourceEvaluatorRunId === evaluatorRunId) {
-        const payloadIdentityMatches = existingPayload.sourceEvaluatorTaskId === evaluatorTaskId
-          && existingPayload.repairIteration === iteration
-          && artificerRepairTaskId(existingPayload.sourceEvaluatorTaskId, existingPayload.repairIteration) === existing.taskId;
-        if (!payloadIdentityMatches) {
-          this.emitEvent('repair_loop_seeding_refused', evaluatorTaskId, {
-            runId: evaluatorRunId,
-            reason: 'repair_payload_identity_mismatch',
-            nextAction: 'inspect_deterministic_repair_task_payload',
-          });
-          return { kind: 'max_iterations_reached', detail: 'seed_failed' };
-        }
-        // Same-run reuse is still an adoption decision: route it through the
-        // same injected Repair Creation Authority instead of trusting the row
-        // from runId alone. Terminal/malformed/channel-conflicting rows fail
-        // closed here exactly as a seeder replay would.
-        const repairTaskId = await this.invokeRepairTaskSeeder(evaluatorTaskId, evaluatorRunId, {
-          repairPayload: existingPayload,
-          inheritedDependencyTaskIds: inheritedDeps,
-          inheritedChannel,
-          inheritedPipelineMode,
-          inheritedTimeoutMs,
-          inheritedInputArtifactRefs,
-          ownerEvidenceSelection,
-        });
-        if (repairTaskId === null) {
-          return { kind: 'max_iterations_reached', detail: 'seed_failed' };
-        }
-        this.emitEvent('repair_loop_idempotent_reuse', evaluatorTaskId, {
-          runId: evaluatorRunId,
-          repairTaskId,
-          repairIteration: iteration,
-        });
-        return { kind: 'repair_seeded', taskId: repairTaskId };
-      }
-    }
-
-    // ── Slice 5: max iterations (2) reached → fail loud ──
-    if (priorRepairIteration >= 2) {
-      // Task state update (→ needs_human_review) is handled by the caller
-      // uniformly for all max_iterations_reached paths (rc-9: no silent
-      // fallback; task must not be left in 'leased' state).
-      this.emitEvent('repair_loop_max_iterations', evaluatorTaskId, {
-        reason: 'max_repair_iterations_exceeded',
-        nextAction: 'owner_manual_review_required',
-        priorRepairIteration,
-      });
-      return { kind: 'max_iterations_reached', detail: 'budget_exhausted' };
-    }
-
-    // ── Slice 4: seed artificer repair task ──
-    // sourceArtificerArtifactId 由 caller 解析 (fresh: context ?? output;
-    // resume: output — intent 落库前 output 已 durable)。
-    const sourceArtificerArtifactId = ctx.sourceArtificerArtifactId ?? output.sourceArtificerArtifactId;
-    if (!sourceArtificerArtifactId) {
-      // Lineage missing — cannot construct repairPayload. Fail loud (rc-3).
-      this.emitEvent('repair_loop_lineage_missing', evaluatorTaskId, {
-        runId: evaluatorRunId,
-        reason: 'source_artificer_artifact_id_unresolved',
-      });
-      return { kind: 'max_iterations_reached', detail: 'seed_failed' };
-    }
-
-    // Construct the new repairPayload (repairIteration = prior + 1).
-    // The 6 fields are sourced from the current evaluator output (rc-7:
-    // fresh per-round data, never cached from a prior evaluator run).
-    // PRI-634 R4 (P1 provenance): 使用执行时权威事实 diag-replay evidence
-    //（来自 succeedTask 的 executeDeterministicReplay 调用），绝不从 LLM
-    // 可伪造的 output.adversarialResult 反推。缺失 = 本次未执行确定性重放
-    //（skip/error/无 live 路径），repairPayload 不包含 diagnosticReplay。
-    //
-    // PRI-705 / PRI-703 Phase 2: 混合场景 (非纯 out-of-scope) 下,归因与
-    // out-of-scope case 清单随载荷流动 — 修复 LLM 明确知道哪些失败属于
-    // 通道设计限制(不得尝试满足),哪些是真实 Rule 缺陷(必须修复)。
-    const systemReplayChanges = ctx.diagnosticReplayEvidence?.passed === false
-      && output.evaluation.requiredChanges.length === 0 && isEvaluatorOutputV2(output)
-      ? [`[system deterministic replay] Repair the RuleCode against the executed failure evidence without inventing Owner facts: ${(output.adversarialResult?.failedCases ?? []).slice(0, 8).map((failure) =>
-        `${failure.caseId}: expected=${failure.expectedDecision}, actual=${failure.actualDecision ?? 'no decision'}, error=${failure.errorType ?? 'unknown'}; ${(failure.message ?? failure.rationale).slice(0, 160)}`).join(' | ') || 'deterministic replay failed; inspect the referenced evaluator artifact for the execution failure and restore the supported contract.'}`]
-      : [];
-    const repairPayload: RepairPayload = {
-      requiredChanges: completionIntent?.transitionOverrideReason === 'owner_golden_trace_provenance_missing'
-        ? [
-            ...output.evaluation.requiredChanges,
-            'Regenerate this RuleCode from the current validated Owner BehaviorExamplePack so the persisted artifact carries the system-owned ownerGoldenTraceCases; preserve the approved principle semantics.',
-          ]
-        : [...output.evaluation.requiredChanges, ...systemReplayChanges],
-      concerns: [...output.evaluation.concerns],
-      previousScore: output.evaluation.score,
-      repairIteration: priorRepairIteration + 1,
-      sourceArtificerArtifactId,
-      sourceEvaluatorTaskId: evaluatorTaskId,
-      sourceEvaluatorRunId: evaluatorRunId,
-      ...(ctx.diagnosticReplayEvidence ? { diagnosticReplay: ctx.diagnosticReplayEvidence } : {}),
-    };
-
-    // Delegate to the injected seeder — core peer runners do NOT call
-    // task-creation directly (architecture-regression.test.ts enforces
-    // this boundary; the plugin layer wires the actual store mutation).
-    const repairTaskId = await this.invokeRepairTaskSeeder(evaluatorTaskId, evaluatorRunId, {
-      repairPayload,
-      inheritedDependencyTaskIds: inheritedDeps,
-      inheritedChannel,
-      inheritedPipelineMode,
-      inheritedTimeoutMs,
-      inheritedInputArtifactRefs,
-      ownerEvidenceSelection,
-    });
-    if (repairTaskId === null) {
-      return { kind: 'max_iterations_reached', detail: 'seed_failed' };
-    }
-    this.emitEvent('repair_task_seeded', evaluatorTaskId, {
-      repairTaskId,
-      repairIteration: repairPayload.repairIteration,
-      sourceArtificerArtifactId,
-    });
-    return { kind: 'repair_seeded', taskId: repairTaskId };
+  ): Promise<
+    | { kind: 'repair_seeded'; taskId: string }
+    | { kind: 'max_iterations_reached'; detail: 'budget_exhausted' | 'seed_failed' | 'test_out_of_scope' }
+  > {
+    return maybeSeedArtificerRepairHelper(
+      {
+        stateManager: this.stateManager,
+        repairTaskSeeder: this.repairTaskSeeder,
+        readPendingOrAppliedCompletionIntent: async (id) => (await this.readPendingOrAppliedCompletionIntent(id)) ?? null,
+        emitEvent: (event, id, payload) => this.emitEvent(event, id, payload),
+      },
+      evaluatorTaskId,
+      ctx,
+    );
   }
-
-  // ── Optional hooks ──────────────────────────────────────────────────────────
 
   /**
    * Re-inject taskId if stripped by stripLineageFields (PRI-272 / ERR-008).
@@ -2535,457 +1688,37 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
   }
 
-  // ── PRI-426: adversarial sandbox replay ─────────────────────────────────────
-
-  /**
-   * Parse the Artificer artifact contentJson defensively (Runtime Contract
-   * Rule 1/2/5). Returns null on any structural issue — the caller degrades.
-   */
-  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
-  private parseArtificerArtifact(
-    contentJson: string,
-  ): {
-    readonly implementationCode: unknown;
-    readonly goldenTraceCases: unknown;
-    readonly ownerGoldenTraceCases: unknown;
-    readonly affectedTools: unknown;
-    readonly requiresContextVersion: unknown;
-    readonly evidenceRefs: unknown;
-  } | null {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(contentJson);
-    } catch {
-      return null;
-    }
-    if (!EvaluatorRunner.isRecord(parsed)) return null;
-    return {
-      implementationCode: parsed.implementationCode,
-      goldenTraceCases: parsed.goldenTraceCases,
-      ownerGoldenTraceCases: parsed.ownerGoldenTraceCases,
-      affectedTools: parsed.affectedTools,
-      requiresContextVersion: parsed.requiresContextVersion,
-      evidenceRefs: parsed.evidenceRefs,
-    };
+  private async assembleRuleArtifact(args: {
+    readonly output: EvaluatorOutputV2;
+    readonly taskId: string;
+    readonly runId: string;
+    readonly assemblyInput: RuleAssemblyInput;
+    readonly lineageArtifactIds: readonly string[];
+  }): Promise<string | null> {
+    return assembleEvaluatorRuleArtifact(
+      {
+        artifactStore: this.artifactStore,
+        stateManager: this.stateManager,
+        ledgerIdentity: this.ledgerIdentity,
+        resolveLineageArtifactIds: (id) => this.resolveLineageArtifactIds(id),
+        emitEvent: (event, id, payload) => this.emitEvent(event, id, payload),
+      },
+      args,
+    );
   }
 
-  /**
-   * PRI-911A — WRITER IDENTITY BOUNDARY (I1+I3): the principle id this runner
-   * may carry onto a rule artifact is the bearer artifact's
-   * `sourcePrincipleId` COLUMN, and only when it is a canonical ledger UUID
-   * (shape-gated by the single authority `canonicalLedgerPrincipleId`, plus a
-   * ledger membership check when the host injected one).
-   *
-   * The lenient chain this replaces (column → content.principleId →
-   * content.sourcePrincipleId → principleDraft.title) is exactly how the
-   * philosopher's natural-language title became a durable identity in
-   * `pi_artifacts.source_principle_id` (22 text-valued rows in the Phase 1
-   * audit). A title is display data: it still lives in contentJson, where the
-   * display surfaces' own lenient resolver reads it — dropping the fallback
-   * here removes a WRITE path, not a read capability.
-   *
-   * Never re-add a content fallback (SPEC §6.2; writer inventory and the
-   * before/after flow live in
-   * `docs/audit/identity-writer-hardening.md`).
-   */
-  private resolveRuleSourcePrincipleId(
-    record: { sourcePrincipleId?: string },
-  ): { readonly ok: true; readonly principleId: string }
-    | { readonly ok: false; readonly reason: IdentityStampFailureReason } {
-    const raw = record.sourcePrincipleId;
-    if (typeof raw !== 'string' || raw.trim() === '') {
-      return { ok: false, reason: 'missing_identity' };
-    }
-    const principleId = canonicalLedgerPrincipleId(raw);
-    if (principleId === null) {
-      return { ok: false, reason: 'non_canonical_identity' };
-    }
-    if (this.ledgerIdentity) {
-      // PRI-915: an unreadable ledger collapses hasPrinciple to `false`; that
-      // answer is "cannot read", not drift. Availability is decided FIRST so a
-      // transient outage surfaces as identity_source_unavailable.
-      if (!this.ledgerIdentity.isAvailable()) {
-        return { ok: false, reason: 'identity_source_unavailable' };
-      }
-      if (!this.ledgerIdentity.hasPrinciple(principleId)) {
-        return { ok: false, reason: 'invalid_identity' };
-      }
-    }
-    return { ok: true, principleId };
-  }
-
-  // ── RulePolicyV2 rule artifact assembly ─────────────────────────────────
-
-  /**
-   * Assemble and persist the declarative rule artifact. Executable RuleCode
-   * assembly is retired: only a valid RulePolicyV2 Artificer artifact may
-   * become a rule artifact.
-   */
-  // eslint-disable-next-line @typescript-eslint/max-params
-  private async assembleRuleArtifact(
-    output: EvaluatorOutputV2,
-    taskId: string,
-    runId: string,
-    assemblyInput: RuleAssemblyInput,
-    lineageArtifactIds: readonly string[],
-  ): Promise<string | null> {
-    if (!assemblyInput.artificerArtifact) {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: 'no_artificer_artifact_in_context',
-        nextAction: 'verify_buildContext_resolves_artificer_artifact',
-      });
-      return null;
-    }
-
-    const artificerRecord = parseArtificerArtifactRecord(assemblyInput.artificerArtifact);
-    const policyArtifactForAssembly = artificerRecord === null ? { ok: false as const, errors: ['artificer record unavailable'] } : validateRulePolicyArtifactContent(artificerRecord);
-    const writePolicyRuleArtifact = async (forwarded?: {
-      readonly identityReceipt?: CandidateIdentityReceipt;
-      readonly scribeArtifactId?: string;
-      readonly dreamerArtifactId?: string;
-      readonly sourcePrincipleId?: string;
-    }): Promise<string | null> => {
-      if (!policyArtifactForAssembly.ok) return null;
-      const ruleArtifactId = `pi-rule-${taskId}-${runId}`;
-      const nowIso = new Date().toISOString();
-      const flattenedLineage = new Set(lineageArtifactIds);
-      const pendingLineage = [...lineageArtifactIds];
-      for (let depth = 0; depth < 8 && pendingLineage.length > 0; depth += 1) {
-        const current = pendingLineage.splice(0, pendingLineage.length);
-        for (const artifactId of current) {
-          const lineageArtifact = await this.artifactStore.getArtifactById(artifactId);
-          for (const upstreamId of lineageArtifact?.lineageArtifactIds ?? []) {
-            if (!flattenedLineage.has(upstreamId)) {
-              flattenedLineage.add(upstreamId);
-              pendingLineage.push(upstreamId);
-            }
-          }
-        }
-      }
-      if (forwarded?.scribeArtifactId) flattenedLineage.add(forwarded.scribeArtifactId);
-      if (forwarded?.dreamerArtifactId) flattenedLineage.add(forwarded.dreamerArtifactId);
-      const assembledContent = {
-        ...policyArtifactForAssembly.content,
-        ...(forwarded?.identityReceipt ? { identityResolution: forwarded.identityReceipt } : {}),
-        ...(forwarded?.scribeArtifactId ? { sourceTrace: {
-          scribeArtifactId: forwarded.scribeArtifactId,
-          ...(forwarded.dreamerArtifactId ? { dreamerArtifactId: forwarded.dreamerArtifactId } : {}),
-        } } : {}),
-      };
-      const validatedAssembly = validateRulePolicyArtifactContent(assembledContent);
-      if (!validatedAssembly.ok) {
-        this.emitEvent('rule_assembly_failed', taskId, {
-          runId,
-          reason: `policy_rule_artifact_identity_envelope_invalid: ${validatedAssembly.errors.join('; ')}`,
-          nextAction: 'repair the policy artifact identity envelope before approval or activation',
-        });
-        return null;
-      }
-      try {
-        await this.artifactStore.upsertArtifact({
-          artifactId: ruleArtifactId,
-          artifactKind: 'rule',
-          sourceTaskId: taskId,
-          sourcePrincipleId: forwarded?.sourcePrincipleId ?? validatedAssembly.content.rulePolicy.principleId,
-          sourceRuleId: validatedAssembly.content.ruleId,
-          lineageArtifactIds: [...flattenedLineage],
-          validationStatus: 'validated',
-          contentJson: JSON.stringify(validatedAssembly.content),
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        });
-        return ruleArtifactId;
-      } catch (error: unknown) {
-        this.emitEvent('rule_assembly_failed', taskId, {
-          runId,
-          reason: `policy_rule_artifact_write_failed: ${error instanceof Error ? error.message : String(error)}`,
-          nextAction: 'verify the artifact store write path; the policy was revalidated before assembly',
-        });
-        return null;
-      }
-    };
-    if (policyArtifactForAssembly.ok && !this.ledgerIdentity?.resolveForCandidate) {
-      return writePolicyRuleArtifact();
-    }
-
-
-    // P1 #7 (cross-package acceptance test discovery): resolve the scribe
-    // principle artifact and carry forward its principle ID as
-    // sourcePrincipleId on the rule artifact. Without this,
-    // resolveActivationPrincipleId() in the activation boundary returns null for
-    // rule artifacts, causing activateArtifact() to fail with
-    // 'invalid_artifact'/'no_principle_id'. The rule artifact must carry lineage
-    // to the principle it enforces.
-    //
-    // PRI-911A (I1+I3 writer boundary): carrying it forward is now a STAMP with
-    // a verification obligation, not a text copy. An identity that cannot be
-    // canonicalized is written as NULL and reported through
-    // `identity_stamp_failed` (SPEC §6.4) — never guessed from display text.
-    //
-    // PRI-703 Phase 1: the same resolution deterministically forwards the
-    // principle's intent contract onto the rule artifact (single author of the
-    // rule's intent anchor = the scribe principle; the rule echoes it, it
-    // never re-derives it — no second source of truth). Resolved BEFORE the
-    // ruleContent build so the contract rides in the same contentJson write.
-    let resolvedSourcePrincipleId: string | undefined;
-    let identityStampReason: IdentityStampFailureReason | null = null;
-    let forwardedIdentityReceipt: CandidateIdentityReceipt | undefined;
-    let forwardedDreamerArtifactId: string | undefined;
-    let forwardedScribeArtifactId: string | undefined;
-    try {
-      const principleBearerId = await this.resolvePrincipleBearerArtifact(output, taskId);
-      if (principleBearerId) {
-        const principleArtifact = await this.artifactStore.getArtifactById(principleBearerId);
-        if (principleArtifact) {
-          forwardedDreamerArtifactId = readDreamerArtifactIdFromScribeArtifact(principleArtifact.contentJson) ?? undefined;
-          forwardedScribeArtifactId = principleArtifact.artifactId;
-          if (this.ledgerIdentity?.resolveForCandidate) {
-            const identity = await verifyArtifactCandidateIdentity(principleArtifact, {
-              ledger: { resolveForCandidate: this.ledgerIdentity.resolveForCandidate },
-              getArtifactById: id => this.artifactStore.getArtifactById(id),
-              getTaskDiagnosticJson: async id => (await this.stateManager.getTask(id))?.diagnosticJson ?? null,
-            });
-            forwardedIdentityReceipt = {
-              candidateId: identity.candidateId, basis: identity.basis, principleId: identity.principleId,
-              ...(identity.bindingRevision !== undefined ? { bindingRevision: identity.bindingRevision } : {}),
-              ...(identity.decisionId !== undefined ? { decisionId: identity.decisionId } : {}),
-            };
-          }
-          const stamp = this.resolveRuleSourcePrincipleId(principleArtifact);
-          if (stamp.ok) {
-            resolvedSourcePrincipleId = stamp.principleId;
-            this.emitEvent('identity_stamp_success', taskId, {
-              runId,
-              principleId: stamp.principleId,
-              bearerArtifactId: principleBearerId,
-            });
-          } else {
-            identityStampReason = stamp.reason;
-          }
-          let parsedPrincipleContent: unknown;
-          try {
-            parsedPrincipleContent = JSON.parse(principleArtifact.contentJson);
-          } catch {
-            parsedPrincipleContent = principleArtifact.contentJson;
-          }
-          const contract = extractIntentContract(parsedPrincipleContent);
-          if (contract === null) {
-            this.emitEvent('intent_contract_absent_on_principle', taskId, {
-              principleArtifactId: principleBearerId,
-              nextAction: 'pre_contract_scribe_artifact_backward_compatible',
-            });
-          }
-        }
-      }
-    } catch (resolveErr) {
-      // Fail this optional rule path explicitly below while preserving the
-      // already-written principle artifact and prompt-channel fallback.
-      this.emitEvent('rule_principle_id_resolve_failed', taskId, {
-        runId,
-        reason: resolveErr instanceof Error ? resolveErr.message : String(resolveErr),
-        nextAction: 'verify_scribe_artifact_lineage',
-      });
-    }
-
-    if (this.ledgerIdentity?.resolveForCandidate && !forwardedIdentityReceipt) {
-      this.emitEvent('rule_assembly_failed', taskId, { runId, reason: 'candidate_identity_unavailable', nextAction: 'review_current_binding_and_revise_scribe' });
-      return null;
-    }
-    if (identityStampReason !== null) {
-      // I3 (SPEC §6.4): the bearer is there, but the identity it carries is not
-      // a canonical ledger UUID. The writer refuses to GUESS — it writes the
-      // rule with `source_principle_id` left NULL (the same design-legal state
-      // as the 894 pre-existing NULL rows) and reports why.
-      //
-      // This deliberately does NOT abort rule assembly: PR #1856 established
-      // that identity gaps are enforced at the PUBLICATION boundary (rule
-      // preserved, no approval subject, no activation — see
-      // `identity_binding_unverified`). Silently converting a wrong identity
-      // into a lost candidate would widen this PR past the writer boundary.
-      this.emitEvent('identity_stamp_failed', taskId, {
-        runId,
-        reason: identityStampReason,
-        nextAction: 'verify_scribe_identity_stamp',
-      });
-    } else if (!resolvedSourcePrincipleId) {
-      this.emitEvent('rule_assembly_failed', taskId, {
-        runId,
-        reason: 'sourcePrincipleId_unresolved',
-        nextAction: 'verify_scribe_artifact_lineage_before_enqueuing_rule_approval',
-      });
-      return null;
-    }
-
-    if (policyArtifactForAssembly.ok) {
-      return writePolicyRuleArtifact({
-        ...(forwardedIdentityReceipt ? { identityReceipt: forwardedIdentityReceipt } : {}),
-        ...(forwardedScribeArtifactId ? { scribeArtifactId: forwardedScribeArtifactId } : {}),
-        ...(forwardedDreamerArtifactId ? { dreamerArtifactId: forwardedDreamerArtifactId } : {}),
-        ...(resolvedSourcePrincipleId ? { sourcePrincipleId: resolvedSourcePrincipleId } : {}),
-      });
-    }
-
-    this.emitEvent('rule_assembly_failed', taskId, {
-      runId,
-      reason: 'legacy_rulecode_not_executable',
-      nextAction: 'regenerate the rule as a RulePolicyV2 artifact; historical implementationCode is read-only',
-    });
-    return null;
-  }
-
-  /**
-   * Resolve the principle-bearing artifact that the evaluator should validate.
-   *
-   * Strategy 1: Use scribeArtifactId from sourceTrace (the Scribe artifact
-   * carries principleDraft).
-   * Strategy 2: Search lineage for principle-kind artifacts with principleDraft.
-   * Strategy 3: No principle-bearing artifact found → telemetry, return null.
-   *
-   * Ambiguous candidates (more than 1) → fail loud with telemetry, return null.
-   * Never silently pick the first candidate (ERR-018, ERR-019).
-   */
   private async resolvePrincipleBearerArtifact(
     output: EvaluatorOutputV1,
     taskId: string,
   ): Promise<string | null> {
-    // Strategy 1: Use scribeArtifactId from sourceTrace
-    const scribeArtifactId = output.sourceTrace?.scribeArtifactId;
-    if (typeof scribeArtifactId === 'string' && scribeArtifactId.trim() !== '') {
-      const scribeArtifact = await this.artifactStore.getArtifactById(scribeArtifactId);
-      if (scribeArtifact && scribeArtifact.artifactKind === 'principle') {
-        return scribeArtifactId;
-      }
-      // Scribe artifact not found or wrong kind — fall through to lineage search
-      this.emitEvent('scribe_artifact_not_principle', taskId, {
-        scribeArtifactId,
-        actualKind: scribeArtifact?.artifactKind ?? 'not_found',
-      });
-    }
-
-    // Strategy 2: Search lineage for all principle-kind artifacts with principleDraft content
-    const { ids: lineageArtifactIds } = await this.resolveLineageArtifactIds(taskId);
-    const candidates: string[] = [];
-    for (const lineageId of lineageArtifactIds) {
-      const artifact = await this.artifactStore.getArtifactById(lineageId);
-      if (!artifact) continue;
-      if (artifact.artifactKind !== 'principle') continue;
-      if (this.hasPrincipleDraftContent(artifact.contentJson)) {
-        candidates.push(lineageId);
-      }
-    }
-
-    // Strategy 2b: Transitive lineage search. The evaluator's direct dependency
-    // is the artificer task; the scribe task (which carries the principleDraft)
-    // is a transitive dependency (evaluator → artificer → scribe). When direct
-    // lineage has no principle-bearing artifact, traverse one level deeper by
-    // resolving each direct-lineage artifact's source task and searching ITS
-    // dependencies. This is bounded to depth 2 to prevent unbounded traversal.
-    if (candidates.length === 0 && lineageArtifactIds.length > 0) {
-      const transitiveCandidates = await this.resolveTransitivePrincipleCandidates(taskId, lineageArtifactIds);
-      candidates.push(...transitiveCandidates);
-    }
-
-    if (candidates.length === 1) {
-      const [only] = candidates;
-      return only ?? null;
-    }
-
-    if (candidates.length > 1) {
-      // Ambiguous — fail loud, do NOT silently pick first (ERR-018)
-      this.emitEvent('principle_bearer_ambiguous', taskId, {
-        candidateArtifactIds: candidates,
-        reason: 'multiple_principle_bearing_artifacts_in_lineage',
-        nextAction: 'disambiguate_principle_source_or_fix_lineage',
-      });
-      return null;
-    }
-
-    // Strategy 3: No principle-bearing artifact found
-    this.emitEvent('no_principle_bearer_found', taskId, {
-      runId: output.taskId,
-      scribeArtifactId: scribeArtifactId ?? 'not_provided',
-      lineageCount: lineageArtifactIds.length,
-      reason: 'no_principle_bearing_artifact_in_lineage',
-      nextAction: 'verify_scribe_artifact_exists_and_has_principle_draft',
-    });
-    return null;
-  }
-
-  /**
-   * Check if an artifact's contentJson contains principle-bearing content.
-   * Uses Object.hasOwn (ERR-013) and runtime type checks (ERR-001, ERR-005).
-   */
-  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
-  private hasPrincipleDraftContent(contentJson: string): boolean {
-    try {
-      const parsed: unknown = JSON.parse(contentJson);
-      if (!EvaluatorRunner.isRecord(parsed)) return false;
-      // Check for principleDraft.title + principleDraft.statement
-      if (Object.hasOwn(parsed, 'principleDraft')) {
-        const draft = parsed.principleDraft;
-        if (EvaluatorRunner.isRecord(draft)
-          && Object.hasOwn(draft, 'title') && typeof draft.title === 'string' && draft.title.trim() !== ''
-          && Object.hasOwn(draft, 'statement') && typeof draft.statement === 'string' && draft.statement.trim() !== '') {
-          return true;
-        }
-      }
-      // Check for principleId + text (alternative principle format)
-      if (Object.hasOwn(parsed, 'principleId') && typeof parsed.principleId === 'string' && parsed.principleId.trim() !== ''
-        && Object.hasOwn(parsed, 'text') && typeof parsed.text === 'string' && parsed.text.trim() !== '') {
-        return true;
-      }
-      return false;
-    } catch {
-      return false;
-    }
-  }
-
-  private static isRecord(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === 'object' && !Array.isArray(value);
-  }
-
-  /**
-   * Resolve principle-bearing artifacts from transitive lineage (depth 2).
-   *
-   * For each direct-lineage artifact, resolve its source task's dependencies
-   * and search those artifacts for principle-kind artifacts with principleDraft
-   * content. This handles the common case where the evaluator's direct
-   * dependency is the artificer, and the scribe (principle-bearer) is a
-   * transitive dependency (evaluator → artificer → scribe).
-   *
-   * Bounded to depth 2 to prevent unbounded traversal. Cycle-safe via the
-   * visited set.
-   */
-  private async resolveTransitivePrincipleCandidates(
-    evaluatorTaskId: string,
-    directLineageArtifactIds: string[],
-  ): Promise<string[]> {
-    const candidates: string[] = [];
-    const visited = new Set<string>([evaluatorTaskId]);
-
-    for (const artifactId of directLineageArtifactIds) {
-      if (visited.has(artifactId)) continue;
-      visited.add(artifactId);
-
-      const artifact = await this.artifactStore.getArtifactById(artifactId);
-      if (!artifact) continue;
-
-      // Resolve the source task's dependencies (one level deeper)
-      const { ids: deeperLineageIds } = await this.resolveLineageArtifactIds(artifact.sourceTaskId);
-      for (const deeperId of deeperLineageIds) {
-        if (visited.has(deeperId)) continue;
-        visited.add(deeperId);
-
-        const deeperArtifact = await this.artifactStore.getArtifactById(deeperId);
-        if (!deeperArtifact) continue;
-        if (deeperArtifact.artifactKind !== 'principle') continue;
-        if (this.hasPrincipleDraftContent(deeperArtifact.contentJson)) {
-          candidates.push(deeperId);
-        }
-      }
-    }
-
-    return candidates;
+    return resolvePrincipleBearerArtifactHelper(
+      {
+        artifactStore: this.artifactStore,
+        resolveLineageArtifactIds: (id) => this.resolveLineageArtifactIds(id),
+        emitEvent: (event, id, payload) => this.emitEvent(event, id, payload),
+      },
+      output,
+      taskId,
+    );
   }
 }

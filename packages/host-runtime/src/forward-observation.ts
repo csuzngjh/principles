@@ -10,7 +10,8 @@ import { join } from 'node:path';
  * warnings/metadata and never changes the production tool decision.
  */
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import {
   recordCoverageDiagnostic,
   recordObservationOpportunity,
@@ -120,8 +121,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
   let opportunityId: string | null = null;
   let captureGeneration: string | undefined;
   try {
-    db = new Database(dbPath);
-    db.pragma('busy_timeout = 100');
+    db = openSqliteDatabase(dbPath, { busyTimeoutMs: 100, wal: false });
     convergeTrajectorySchemaVersion(db);
     const revision = observeProjectRevision(resolveEvidenceProjectRoot(options.projectDir, event.context.workspaceDir), warnings);
     const capturedAt = new Date().toISOString();
@@ -241,8 +241,7 @@ export function recordForwardGateDecision(input: { event: HostEvent; result: Hos
   const dbPath = resolveTrajectoryDbPath(event.context.workspaceDir);
   let db: Database.Database | undefined;
   try {
-    db = new Database(dbPath);
-    db.pragma('busy_timeout = 100');
+    db = openSqliteDatabase(dbPath, { busyTimeoutMs: 100, wal: false });
     const evaluations = Array.isArray(result.metadata?.evaluations) ? result.metadata.evaluations as Record<string, unknown>[] : [];
     const liveEvaluation = evaluations.find((item) => item.activationMode === 'live');
     let authorizationAtWrite = false;
@@ -300,8 +299,7 @@ export function observeForwardTurnClose(args: {
   if (!fs.existsSync(dbPath)) return [];
   let db: Database.Database | undefined;
   try {
-    db = new Database(dbPath);
-    db.pragma('busy_timeout = 100');
+    db = openSqliteDatabase(dbPath, { busyTimeoutMs: 100, wal: false });
     const database = db;
     database.transaction(() => {
       // Close evidence is forward-only: validate inside the write-lock boundary.

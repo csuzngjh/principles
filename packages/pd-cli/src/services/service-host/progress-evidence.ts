@@ -25,7 +25,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 
 /** Bounded snapshot: the most recently updated tasks are the diff surface. */
 const SNAPSHOT_LIMIT = 500;
@@ -71,14 +72,19 @@ function isTaskRow(value: unknown): value is TaskRow {
 /** Open the existing store for reading without creating or logically writing it. */
 function openReadonly(dbPath: string, busyTimeoutMs: number): Database.Database {
   try {
-    return new Database(dbPath, { readonly: true, fileMustExist: true, timeout: busyTimeoutMs });
+    return openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs });
   } catch {
     // WAL corner states (checkpointed clean, no -shm) can defeat a pure
     // readonly open; a write-CAPABLE open performs the WAL/shm recovery with
     // `query_only` pinning the logical database against any write.
-    const db = new Database(dbPath, { fileMustExist: true, timeout: busyTimeoutMs });
-    db.pragma('query_only = ON');
-    return db;
+    return openSqliteDatabase(dbPath, {
+      fileMustExist: true,
+      busyTimeoutMs,
+      wal: false,
+      onOpen: (conn) => {
+        conn.pragma('query_only = ON');
+      },
+    });
   }
 }
 

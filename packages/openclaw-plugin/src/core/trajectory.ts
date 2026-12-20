@@ -1,6 +1,7 @@
  
  
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -174,12 +175,14 @@ export function initTrajectorySchema(workspaceDir: string): { tables: string[]; 
   fs.mkdirSync(exportDir, { recursive: true });
 
   assertExistingTrajectoryBaseline(dbPath);
-  const db = new Database(dbPath);
+  const db = openSqliteDatabase(dbPath, {
+    busyTimeoutMs: DEFAULT_BUSY_TIMEOUT_MS,
+    onOpen: (conn) => {
+      conn.pragma('foreign_keys = ON');
+      conn.pragma('synchronous = NORMAL');
+    },
+  });
   try {
-    db.pragma('journal_mode = WAL');
-    db.pragma('foreign_keys = ON');
-    db.pragma('synchronous = NORMAL');
-    db.pragma(`busy_timeout = ${DEFAULT_BUSY_TIMEOUT_MS}`);
     const result = applyTrajectorySchema(db);
     // PRI-1135: the version-row write has ONE owner. Both plugin entry points
     // delegate to the core convergence function instead of duplicating the
@@ -196,7 +199,7 @@ export function initTrajectorySchema(workspaceDir: string): { tables: string[]; 
 
 function assertExistingTrajectoryBaseline(dbPath: string): void {
   if (!fs.existsSync(dbPath)) return;
-  const probe = new Database(dbPath, { readonly: true, fileMustExist: true });
+  const probe = openSqliteDatabase(dbPath, { readonly: true });
   try {
     convergeTrajectorySchemaVersion(probe);
   } finally {
@@ -357,11 +360,13 @@ export class TrajectoryDatabase {
       throw new Error(`trajectory.db does not exist at ${this.dbPath}; this runtime entry point will not create it implicitly; nextAction=run pd runtime init --confirm --workspace <dir>`);
     }
     assertExistingTrajectoryBaseline(this.dbPath);
-    this.db = new Database(this.dbPath);
-    this.db.pragma('journal_mode = WAL');
-    this.db.pragma('foreign_keys = ON');
-    this.db.pragma('synchronous = NORMAL');
-    this.db.pragma(`busy_timeout = ${Math.max(0, opts.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS)}`);
+    this.db = openSqliteDatabase(this.dbPath, {
+      busyTimeoutMs: Math.max(0, opts.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS),
+      onOpen: (conn) => {
+        conn.pragma('foreign_keys = ON');
+        conn.pragma('synchronous = NORMAL');
+      },
+    });
     this.initSchema();
     this.maybePruneUnreferencedBlobs();
   }

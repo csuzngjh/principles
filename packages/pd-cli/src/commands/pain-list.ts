@@ -92,8 +92,8 @@ function toPainEntry(row: unknown): PainListEntry | null {
 }
 
 export async function listPains(dbPath: string, options: { limit?: number; host?: PainListHostFilter } = {}): Promise<PainListResult> {
-  const Database = (await import('better-sqlite3')).default;
-  const db = new Database(dbPath, { readonly: true });
+  const { openSqliteDatabase } = await import('@principles/host-runtime/workspace-database');
+  const db = openSqliteDatabase(dbPath, { readonly: true });
   try {
     const warnings: string[] = [];
     const columns: unknown[] = db.prepare('PRAGMA table_info(pain_events)').all();

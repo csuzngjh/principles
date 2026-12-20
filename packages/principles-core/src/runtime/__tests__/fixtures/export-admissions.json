@@ -3628,6 +3628,78 @@
       "symbol": "RejectionFeedbackAction",
       "removedIn": "PRI-1351",
       "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": ".",
+      "symbol": "detectCorrectionCue",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "RoutingInput",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "RoutingClassification",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "detectCorrectionCue",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "containsKeyword",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "computeCombinedText",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "classifyTaskKind",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "buildReason",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "buildBlockers",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "READER_KEYWORDS",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "EDITOR_KEYWORDS",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./prompt-builder",
+      "symbol": "HIGH_ENTROPY_KEYWORDS",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
     }
   ]
 }
