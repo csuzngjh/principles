@@ -1,5 +1,6 @@
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import type { HostLivenessContract } from '@principles/core/runtime';
 import { loadHostToolDeclarations } from './host-tool-declaration.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -163,9 +164,9 @@ export type PromotionHostLivenessResolution =
 function readWorkspaceHostProvenance(workspaceDir: string): { ok: true; kinds: readonly string[] } | { ok: false; nextAction: string } {
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   if (!fs.existsSync(dbPath)) return { ok: true, kinds: [] };
-  let db: InstanceType<typeof Database>;
+  let db: Database.Database;
   try {
-    db = new Database(dbPath, { readonly: true });
+    db = openSqliteDatabase(dbPath, { readonly: true });
   } catch (error: unknown) {
     return { ok: false, nextAction: `inspect the workspace trajectory database before promoting: ${error instanceof Error ? error.message : String(error)}` };
   }

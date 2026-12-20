@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
-import Database from 'better-sqlite3';
-import {resolveTrajectoryDbPath} from '@principles/core/runtime/storage-paths';
+import type Database from 'better-sqlite3';
+import { openWorkspaceTrajectoryDatabase } from './workspace-database.js';
 import {
   sourceRuleOwnerReview,sourceRuleWorkerRuntime,
   type GovernanceHostKind,type SqliteConnection,type ToolSemanticRegistry,
@@ -100,9 +100,8 @@ function readNativeActionIntervals(scope:{workspaceDir:string;host:GovernanceHos
   semantics:ToolSemanticRegistry;grant:CurrentForwardScope;frozenId?:number;trajectorySnapshot?:Database.Database;observedAt?:string}){
   const {workspaceDir,host,project,sessionId,semantics,grant,frozenId,trajectorySnapshot,observedAt}=scope;
   if(frozenId!==undefined&&(!trajectorySnapshot||observedAt===undefined))return null;
-  const db=trajectorySnapshot??new Database(resolveTrajectoryDbPath(workspaceDir),{readonly:true,fileMustExist:true});
+  const db=trajectorySnapshot??openWorkspaceTrajectoryDatabase(workspaceDir,{readonly:true,busyTimeoutMs:100});
   try{
-    if(!trajectorySnapshot)db.pragma('busy_timeout = 100');
     const read=()=>{
     const params={postKind:SOURCE_RULE_QUALITY_POST_CAPTURE_KIND,host,project,sessionId,
       generation:grant.generationDigest,limit:completeSessionRowLimit+1};
@@ -300,8 +299,7 @@ export function createWorkspaceSourceRuleEvidence(workspaceDir:string,connection
       let trajectorySnapshot:Database.Database|undefined;
       try{
         if(input.caseOccurrenceIds===undefined)return assemble();
-        trajectorySnapshot=new Database(resolveTrajectoryDbPath(workspaceDir),{readonly:true,fileMustExist:true});
-        trajectorySnapshot.pragma('busy_timeout = 100');
+        trajectorySnapshot=openWorkspaceTrajectoryDatabase(workspaceDir,{readonly:true,busyTimeoutMs:100});
         return trajectorySnapshot.transaction(assemble).deferred(trajectorySnapshot);
       }catch{return null;}
       finally{trajectorySnapshot?.close();}

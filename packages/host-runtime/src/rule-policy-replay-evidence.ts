@@ -8,7 +8,7 @@
  * `computeSessionWriteTargets`, `assembleFacts`, and the shared realpath target
  * canonicalizer). The pure replay engine in core consumes only the in-memory result.
  */
-import Database from 'better-sqlite3';
+import { openWorkspaceTrajectoryDatabase } from './workspace-database.js';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { buildRuleHostAction, isSensitiveSystemPath } from '@principles/core/runtime/internalization/rule-host-input-builder';
 import { assessRulePolicyProductionRoute } from './rule-policy-production-route.js';
@@ -20,7 +20,6 @@ import {
   type RulePolicyV2,
   type SessionTimeline,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
-import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { GovernanceHostKind, ToolSemanticRegistry } from '@principles/core/runtime';
 import type { FactId } from '@principles/core/runtime/internalization/rule-policy-facts';
 import type { ModeStateFact } from '@principles/core/runtime/internalization/rule-context-v2';
@@ -90,9 +89,8 @@ export function readPolicyReplayTrajectoryRows(
   if(options.maxRows!==undefined&&(!Number.isSafeInteger(options.maxRows)||options.maxRows<1||options.maxRows>10_000)){
     throw new Error('replay_max_rows_invalid');
   }
-  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true, busyTimeoutMs: 100 });
   try {
-    db.pragma('busy_timeout = 100');
     const where:string[]=[];
     const bindings:(string|number)[]=[];
     if(since!==undefined){where.push('created_at>=?');bindings.push(since);}

@@ -26,7 +26,8 @@
  */
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import { sanitizeString, sanitizeValue } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 
@@ -391,8 +392,7 @@ function openStore(workspaceDir: string, factory?: ObservationDatabaseFactory): 
   }
   const warnings: string[] = [];
   try {
-    const db = factory ? factory(dbPath) : new Database(dbPath);
-    db.pragma('busy_timeout = 5000');
+    const db = openSqliteDatabase(dbPath, { ...(factory ? { factory } : {}), wal: false });
     // Switching journal_mode takes an exclusive lock, and SQLITE_BUSY on this
     // pragma is NOT covered by busy_timeout. Two hooks that start at the same
     // moment can collide here; neither the mode nor the data is corrupted, and

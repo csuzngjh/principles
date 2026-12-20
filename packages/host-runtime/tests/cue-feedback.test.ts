@@ -329,7 +329,7 @@ describe('multi-process concurrent writes', () => {
     ].join('\n');
     const runs = ['w1', 'w2', 'w3', 'w4'].map((worker) => spawnSync(
       process.execPath,
-      ['--input-type=module', '-e', child, moduleUrl, workspaceDir, worker],
+      ['--import', 'tsx', '--input-type=module', '-e', child, moduleUrl, workspaceDir, worker],
       { cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8', timeout: 60_000 },
     ));
     for (const run of runs) {

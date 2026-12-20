@@ -26,8 +26,8 @@
  * can load it directly (Node type stripping) for cross-process tests.
  */
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
-import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase, safeCloseSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
 
@@ -148,18 +148,14 @@ function openFeedbackStore(workspaceDir: string, factory?: ObservationDatabaseFa
   if (!fs.existsSync(dbPath)) {
     return { ok: false, reason: 'trajectory_db_not_found', nextAction: 'initialize the selected PD workspace (pd runtime init) before recording cue feedback' };
   }
-  let db: Database.Database | undefined;
   try {
-    db = factory ? factory(dbPath) : new Database(dbPath);
-    // Same discipline as governance admission: prove the baseline before DDL can mutate the file.
-    convergeTrajectorySchemaVersion(db);
-    db.pragma('busy_timeout = 5000');
-    db.pragma('journal_mode = WAL');
-    ensureCueFeedbackSchema(db);
-    const opened = db;
-    return { ok: true, db: opened, close: () => { try { opened.close(); } catch { /* write result already determined */ } } };
+    const opened = openSqliteDatabase(dbPath, {
+      ...(factory ? { factory } : {}),
+      convergeTrajectorySchema: true,
+      onOpen: ensureCueFeedbackSchema,
+    });
+    return { ok: true, db: opened, close: () => safeCloseSqliteDatabase(opened) };
   } catch (error) {
-    try { db?.close(); } catch { /* best-effort cleanup of an unusable handle */ }
     const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
     return { ok: false, reason: `trajectory_database_unavailable:${detail}`, nextAction: 'inspect or repair the selected PD trajectory database; no feedback was recorded' };
   }
