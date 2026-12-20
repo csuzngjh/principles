@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.160.23
+
+### Patch Changes
+
+- 079b477: Product release
+
 ## 1.160.22
 
 ### Patch Changes
