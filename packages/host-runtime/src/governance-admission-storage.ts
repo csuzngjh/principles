@@ -6,8 +6,8 @@
  * with zero internal admission dependencies.
  */
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
-import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase, safeCloseSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { ensureGovernanceSchema, type ObservationDatabaseFactory } from './governance-observation-store.js';
 
@@ -113,24 +113,19 @@ export function openAdmissionStore(workspaceDir: string, factory?: ObservationDa
   if (!fs.existsSync(dbPath)) {
     return { ok: false, reason: 'trajectory_db_not_found', nextAction: 'initialize the selected PD workspace (pd runtime init) before enabling conversation ingestion' };
   }
-  let db: Database.Database | undefined;
   try {
-    db = factory ? factory(dbPath) : new Database(dbPath);
-    // Clean-Slate: prove the baseline before WAL/DDL can mutate the file.
-    convergeTrajectorySchemaVersion(db);
-    db.pragma('busy_timeout = 5000');
-    db.pragma('journal_mode = WAL');
-    ensureGovernanceAdmissionSchema(db);
-    // The reconciliation pass reads observation-owned tables (promotion
-    // tails): one open makes the whole governance schema ready.
-    ensureGovernanceSchema(db);
-    return { db, close: () => { try { db?.close(); } catch { /* write result already determined */ } } };
+    const db = openSqliteDatabase(dbPath, {
+      ...(factory ? { factory } : {}),
+      convergeTrajectorySchema: true,
+      onOpen: (conn) => {
+        ensureGovernanceAdmissionSchema(conn);
+        // The reconciliation pass reads observation-owned tables (promotion
+        // tails): one open makes the whole governance schema ready.
+        ensureGovernanceSchema(conn);
+      },
+    });
+    return { db, close: () => safeCloseSqliteDatabase(db) };
   } catch (error) {
-    // PRI-624 discipline: a half-opened handle (e.g. a corrupt/non-SQLite
-    // file that passes the lazy open but fails the first pragma) must be
-    // closed here — the worker retries every cycle, so a leaked handle would
-    // pin the workspace trajectory.db (and its temp dir) forever.
-    try { db?.close(); } catch { /* best-effort cleanup of an unusable handle */ }
     const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
     return { ok: false, reason: `trajectory_database_unavailable:${detail}`, nextAction: 'inspect or repair the selected PD trajectory database' };
   }

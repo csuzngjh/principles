@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -17,6 +18,19 @@ function makeTempDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-workspace-db-'));
   tempDirs.push(dir);
   return dir;
+}
+
+function collectTsFiles(dir: string): string[] {
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectTsFiles(fullPath));
+    } else if (entry.isFile() && entry.name.endsWith('.ts')) {
+      results.push(fullPath);
+    }
+  }
+  return results;
 }
 
 afterEach(() => {
@@ -109,5 +123,33 @@ describe('workspace-database unified SQLite factory (PRI-1360)', () => {
     } finally {
       safeCloseSqliteDatabase(db);
     }
+  });
+
+  it('architecture guard: enforces zero raw new Database() or runtime better-sqlite3 imports outside workspace-database.ts', () => {
+    const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+    const allowedBoundary = path.resolve(srcDir, 'workspace-database.ts');
+    const violations: string[] = [];
+
+    for (const filePath of collectTsFiles(srcDir)) {
+      if (path.resolve(filePath) === allowedBoundary) continue;
+      const rel = path.relative(srcDir, filePath).replace(/\\/g, '/');
+      const raw = fs.readFileSync(filePath, 'utf8');
+      // Strip block and line comments so JSDoc mentions never cause false positives.
+      const content = raw
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^\s*\/\/.*$/gm, '');
+
+      if (/\bnew\s+Database\s*\(/.test(content)) {
+        violations.push(`${rel}: raw \`new Database(...)\` instantiation`);
+      }
+      if (/^\s*import\s+(?!type\b)[^;\n]*from\s+['"]better-sqlite3['"]/m.test(content)) {
+        violations.push(`${rel}: runtime import of \`better-sqlite3\``);
+      }
+      if (/\b(?:require|import)\s*\(\s*['"]better-sqlite3['"]\s*\)/.test(content)) {
+        violations.push(`${rel}: dynamic runtime load of \`better-sqlite3\``);
+      }
+    }
+
+    expect(violations).toEqual([]);
   });
 });
