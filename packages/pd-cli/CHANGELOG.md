@@ -1,5 +1,41 @@
 # @principles/pd-cli
 
+## 5.0.8
+
+### Patch Changes
+
+- 7074ced: Guard PD-Lab generation requests at the CLI adapter boundary and refuse malformed revocation records.
+  
+  Bind authorized forward observations to clean Git revisions and native OpenClaw model evidence when available.
+  
+  Verify the Codex rollout version and expose a pre-gate observation boundary for authorized Lab snapshots.
+- 0a1bf5f: Complete monorepo-wide SQLite connection consolidation across `@principles/core`, `@principles/pd-cli`, `@principles/pd-console`, and `principles-disciple` (39 raw call sites consolidated to canonical factories + permanent monorepo zero-raw guard test, PRI-1360 P3-3).
+- b2b5fab: `pd runtime activation` rule-replacement handling no longer retires a newer shadow activation when an older, already-activated approval is retried; the superseded target must be an earlier revision of the approved artifact.
+- Updated dependencies [9412fcd]
+- Updated dependencies [51e91b7]
+- Updated dependencies [7074ced]
+- Updated dependencies [aa7621a]
+- Updated dependencies [42f11c4]
+- Updated dependencies [68e7b4e]
+- Updated dependencies [fe9261f]
+- Updated dependencies [b3f4580]
+- Updated dependencies [0a1bf5f]
+- Updated dependencies [8f29ca6]
+- Updated dependencies [0dcd56c]
+- Updated dependencies [acdf565]
+- Updated dependencies [acdf565]
+- Updated dependencies [b2b5fab]
+- Updated dependencies [b2b5fab]
+- Updated dependencies [698d15f]
+- Updated dependencies [8ab3080]
+- Updated dependencies [8ab3080]
+- Updated dependencies [8ab3080]
+  - @principles/core@14.2.0
+  - @principles/host-runtime@6.4.1
+  - principles-disciple@8.2.3
+  - @principles/codex-adapter@0.17.14
+  - @principles/workbuddy-adapter@0.11.13
+
 ## 5.0.7
 
 ### Patch Changes
