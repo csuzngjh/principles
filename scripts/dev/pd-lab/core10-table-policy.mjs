@@ -42,7 +42,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { birthColumn, modificationColumns, toEpochMs } from './time-point-workspace.mjs';
+import { birthColumn, modificationColumns, toEpochMs, verifyFrozenVersion } from './time-point-workspace.mjs';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
@@ -147,7 +147,7 @@ function sessionColumnFor(columns) {
 // Decision cascade (SPEC §4.2) — first matching rule wins; every rule names
 // its proof and its research-input impact.
 // ---------------------------------------------------------------------------
-function decideRow({ dbLabel, conn, table, columns, rowCount, birthValues, entry, cutoffMs }) {
+function decideRow({ dbLabel, conn, table, columns, rowCount, birthValues, entry, cutoffMs, frozen, versionDigest }) {
   const consumer = entry?.consumer ?? '';
   const birth = birthColumn(columns);
   const sessionKey = sessionColumnFor(columns);
@@ -210,6 +210,12 @@ function decideRow({ dbLabel, conn, table, columns, rowCount, birthValues, entry
     };
   }
   // 5. A populated non-meta table with no birth column cannot be placed in time.
+  if (birth === null && !entry.orderSensitive && frozen?.(table,createTableSql(conn,table))) {
+    return { ...base, decision:'REBUILD', sourceVersion: versionDigest,
+      proofRef: 'REBUILD_FROM ' + versionDigest + ': schema-bound full version at the exact monitored instant',
+      impact:'Session-filtered rows from the frozen version only. Verify visibility and order before use.',
+      reviewer:'pending-owner' };
+  }
   if (birth === null) {
     return {
       ...base,
@@ -311,7 +317,7 @@ function decideRow({ dbLabel, conn, table, columns, rowCount, birthValues, entry
  * @param {Array<{db: string, table: string}>} [params.requiredConsumerEntries] — the expected
  *        RulePolicy subtable names (explicitly listed, never prefix-matched)
  */
-export function buildTablePolicy({ databases, consumerMap, now, requiredConsumerEntries = [] }) {
+export function buildTablePolicy({ databases, consumerMap, now, frozenVersion, requiredConsumerEntries = [] }) {
   const cutoffMs = toEpochMs(now);
   if (cutoffMs === null) {
     throw new TypeError('buildTablePolicy: now must be a parseable instant (the study time point)');
@@ -365,6 +371,11 @@ export function buildTablePolicy({ databases, consumerMap, now, requiredConsumer
   for (const { label, path: dbPath } of databases) {
     const { db: conn, close } = openPrivateCopy(dbPath);
     try {
+      const frozen = verifyFrozenVersion({source:dbPath,copy:conn.name,cutoff:now,version:frozenVersion});
+      if (frozen) {
+        if (databases.length !== 2 || path.basename(dbPath) !== label+'.db' ||
+            databases.some(d=>path.dirname(d.path)!==path.dirname(dbPath))) throw new Error('FROZEN_DATABASE_PAIR_REQUIRED');
+      }
       const tables = tableNames(conn);
       databasesSummary.push({ label, path: dbPath, tables: tables.length });
       for (const table of tables) {
@@ -383,7 +394,7 @@ export function buildTablePolicy({ databases, consumerMap, now, requiredConsumer
           rowCount,
           birthValues,
           entry: consumers.get(`${label}\u0000${table}`),
-          cutoffMs,
+          cutoffMs, frozen, versionDigest: frozenVersion?.manifestSha256,
         });
         if (!TABLE_POLICY_DECISIONS.includes(row.decision)) {
           throw new TypeError(`buildTablePolicy: internal bug — decision ${row.decision} is outside the closed set`);
@@ -625,7 +636,7 @@ function readConsumerMapFile(file) {
   }
   if (Array.isArray(parsed)) return { consumerMap: parsed, requiredConsumerEntries: [] };
   if (isPlainObject(parsed) && Array.isArray(parsed.consumerMap)) {
-    return { consumerMap: parsed.consumerMap, requiredConsumerEntries: Array.isArray(parsed.requiredConsumerEntries) ? parsed.requiredConsumerEntries : [] };
+    return { frozenVersion: parsed.frozenVersion, cutoff: parsed.cutoff, consumerMap: parsed.consumerMap, requiredConsumerEntries: Array.isArray(parsed.requiredConsumerEntries) ? parsed.requiredConsumerEntries : [] };
   }
   structuralFailure('consumer_map_invalid', 'the consumer map file must be an array of entries or {consumerMap, requiredConsumerEntries}', { file });
 }
@@ -653,7 +664,7 @@ export function main(argv = process.argv.slice(2)) {
     if (eq <= 0) usageFailure(`each --databases entry must be label=<path>, got: ${part}`);
     return { label: part.slice(0, eq).trim(), path: part.slice(eq + 1).trim() };
   });
-  const { consumerMap, requiredConsumerEntries } = readConsumerMapFile(options['consumer-map']);
+  const { consumerMap, requiredConsumerEntries, cutoff, frozenVersion } = readConsumerMapFile(options['consumer-map']);
 
   // Write-once: the plain mkdir (no recursive) is the exclusive-create gate.
   try {
@@ -669,7 +680,7 @@ export function main(argv = process.argv.slice(2)) {
   try {
     // Clock use is CLI-only: the policy is judged at the instant it is run.
     // The pure module always takes `now` as an explicit argument.
-    policy = buildTablePolicy({ databases, consumerMap, now: new Date().toISOString(), requiredConsumerEntries });
+    policy = buildTablePolicy({ databases, consumerMap, frozenVersion, now: cutoff ?? new Date().toISOString(), requiredConsumerEntries });
   } catch (error) {
     structuralFailure(error?.code ?? 'table_policy_invalid', String(error?.message ?? error), { problems: error?.problems ?? null });
   }

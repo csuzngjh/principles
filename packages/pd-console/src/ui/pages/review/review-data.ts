@@ -20,8 +20,10 @@ export interface ReviewLoadResult {
   /** Reuse the queue snapshot for the visible Today item, without re-fetching it. */
   approvals?: ApprovalsGroupedData;
   workbenchOnly?: boolean;
-  /** Owner-facing reason a source could not be read (rc-9: never silent). */
+  /** Failed requests or responses that did not pass validation. */
   unavailable: string[];
+  /** Incomplete or non-actionable records reported inside a successful response. */
+  statusNotices: string[];
   /** Non-null when nothing at all could be read. */
   fatal: string | null;
   /** Non-null when decisions must stay disabled, with the reason to show. */
@@ -63,8 +65,15 @@ export async function loadReviewData(options: {
     unavailable.push(t('pages.today.sources.approvals', { reason: ownerMessage(approvalsResult.error) }));
   }
   const approvals = approvalsResult.success ? approvalsResult.data : undefined;
-  if (approvals?.note?.trim() || (decisionsResult.success && decisionsResult.data.readIssues.length > 0)) {
-    unavailable.push(t('pages.today.partial'));
+  const readIssues = decisionsResult.success ? decisionsResult.data.readIssues : [];
+  const statusNotices: string[] = [];
+  if (readIssues.some(issue => issue.reason === 'readiness_not_actionable')) {
+    // A grouped detail describes only one example. Do not infer the cause or
+    // claim that all omitted rules are waiting for the same thing.
+    statusNotices.push(t('pages.today.rulesNotReviewable'));
+  }
+  if (approvals?.note?.trim() || readIssues.some(issue => issue.reason !== 'readiness_not_actionable')) {
+    statusNotices.push(t('pages.today.partial'));
   }
   const items = buildReviewItems(decisions, approvals ?? null);
   const workbenchOnly = decisions.some(decision => decision.kind === 'rulecode_decision'
@@ -86,5 +95,5 @@ export async function loadReviewData(options: {
     }
   }
 
-  return { items, approvals, workbenchOnly, unavailable, fatal, lockedReason, generatedAt: new Date() };
+  return { items, approvals, workbenchOnly, unavailable, statusNotices, fatal, lockedReason, generatedAt: new Date() };
 }

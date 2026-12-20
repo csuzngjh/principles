@@ -58,7 +58,7 @@ import {
 import { normalizeWorkspaceKey } from './utils/io.js';
 import { validateWorkspaceDir } from './core/workspace-dir-validation.js';
 import { checkSurfaceGuard, guardHook, guardService, safeStringifyPreview } from '@principles/core/runtime';
-import { createOpenClawHostRuntime } from './host-runtime/openclaw-host-runtime.js';
+import { createOpenClawHostRuntime, toolModelEvidence } from './host-runtime/openclaw-host-runtime.js';
 import { readAdaptiveActivationConfig, isPrincipleIdentityMapping } from './hooks/adaptive-activation-config.js';
 import { rememberAdaptivePrincipleResolution } from './hooks/adaptive-principle-resolution.js';
 import { claimControlledAdmission, isControlledAdmissionConfigured } from './hooks/controlled-admission.js';
@@ -472,7 +472,10 @@ const plugin = {
     // ("zh") — an 'en' fallback silently served English templates/prompts to
     // every install that never set plugin config language (ERR-075 family).
     const language = (api.pluginConfig?.language as string) || 'zh';
+    const toolModels = toolModelEvidence();
     const sharedHostRuntime = createOpenClawHostRuntime({
+      hostVersion: api.runtime?.version,
+      toolModels,
       // The session's earlier tool calls feed the `session.*` facts; without a reader they are all unknown.
       rulePolicy: {
         createSessionActivityReader: (request) => createOpenClawPolicyActivityReader(
@@ -819,6 +822,11 @@ const plugin = {
           // PRI-755 (review fix): api.logger must be passed explicitly — the
           // receipt-capture skips/warns inside handleLlmOutput are the rc-9
           // observability surface and ctx may not carry a host logger.
+          try {
+            toolModels.observe(event, ctx, workspaceDir);
+          } catch {
+            api.logger.warn('[PD:llm_output] Model evidence unavailable. Check the native tool call and forward grant.');
+          }
           handleLlmOutput(event, { ...ctx, workspaceDir, logger: api.logger, pluginConfig: getPluginEntry(api.config, api.id) });
 
           WorkspaceContext.fromHookContext({ workspaceDir }).eventLog.recordHookExecution({

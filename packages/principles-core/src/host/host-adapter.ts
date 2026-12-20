@@ -102,6 +102,8 @@ export interface HostEventContext {
    * does not provide one. Lineage-consistent with `sessionId`/`turnId` (rc-6).
    */
   readonly toolCallId?: string;
+  /** Separate OpenClaw hook context, never derived from tool arguments. */
+  readonly openClawPre?: { sessionId: string; runId: string; toolCallId: string };
   /** Raw tool input for before_tool_call (untrusted — rc-1). */
   readonly toolInput?: unknown;
   /** Raw tool output for after_tool_call (untrusted — rc-1). */

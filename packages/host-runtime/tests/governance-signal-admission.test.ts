@@ -1,5 +1,5 @@
-import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { applyTrajectorySchemaBase, SqliteConnection, PainToPrincipleService } from '@principles/core/runtime';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -851,6 +851,61 @@ describe('diagnostician continuation (SPEC §13)', () => {
       state.close();
     }
     expect(count).toEqual({ n: 1 });
+  });
+
+  it('does not link a diagnostician task when recordPain returns skipped', async () => {
+    const logicalObservationKey = 'codex|rollout-1|turn-1|user';
+    const admitted = admit([correction()]);
+    expect(admitted.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const painId = readCanonicalPainId(logicalObservationKey);
+    // The settle already ensured the task; delete it and clear the marker link
+    // so the next call reaches the create path (where recordPain returns
+    // `skipped` when automatic-submission authorization was revoked).
+    const stateForDelete = new Database(path.join(workspaceDir, '.pd', 'state.db'));
+    try {
+      stateForDelete.prepare('DELETE FROM tasks WHERE task_id = ?').run(`diagnosis_${painId}`);
+    } finally {
+      stateForDelete.close();
+    }
+    const wdb = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      wdb.prepare('UPDATE governance_signal_admissions SET diagnostician_task_id = NULL').run();
+    } finally {
+      wdb.close();
+    }
+    const skipped = {
+      status: 'skipped' as const,
+      painId,
+      taskId: `diagnosis_${painId}`,
+      candidateIds: [],
+      ledgerEntryIds: [],
+      observabilityWarnings: [],
+      latencyMs: 0,
+      message: 'auto_pain_unauthorized',
+      nextAction: 'Enable automatic pain submission before retrying.',
+    };
+    const recordPainSpy = vi.spyOn(PainToPrincipleService.prototype, 'recordPain')
+      .mockResolvedValue(skipped as unknown as Awaited<ReturnType<PainToPrincipleService['recordPain']>>);
+    try {
+      const ensured = await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey, canonicalPainId: painId });
+      expect(ensured).toMatchObject({
+        ok: false,
+        reason: 'task_submit_skipped:auto_pain_unauthorized',
+        nextAction: 'Enable automatic pain submission before retrying.',
+      });
+      expect(withTrajectory((db) => db.prepare('SELECT diagnostician_task_id FROM governance_signal_admissions').get()))
+        .toEqual({ diagnostician_task_id: null });
+      const state = new Database(path.join(workspaceDir, '.pd', 'state.db'), { readonly: true });
+      try {
+        expect(state.prepare('SELECT COUNT(*) AS n FROM tasks WHERE task_kind = ?').get('diagnostician'))
+          .toEqual({ n: 0 });
+      } finally {
+        state.close();
+      }
+    } finally {
+      recordPainSpy.mockRestore();
+    }
   });
 
   it('the task payload never contains raw transcript or hidden context (privacy)', async () => {

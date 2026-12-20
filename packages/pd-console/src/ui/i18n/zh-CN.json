@@ -244,6 +244,8 @@
       "noSource": "暂时没找到能核对的原话。",
       "technicalSource": "这条记录包含代码或路径细节，请在完整工作台核对原文。",
       "partial": "有些记录暂时没读到。",
+      "rulesNotReviewable": "有些规则目前还不能审批。",
+      "requestFailed": "这次没能加载全部记录。",
       "elsewhere": "还有事项需要在工作台查看。",
       "earlier": "更早 {{count}} 条",
       "thought": "想一想",

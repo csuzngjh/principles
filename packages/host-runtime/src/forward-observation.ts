@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 /**
  * Pre-decision forward observation wrapper.
  *
@@ -19,9 +22,35 @@ import { forwardObservationScopeAuthorized as coreForwardObservationScopeAuthori
 import { convergeTrajectorySchemaVersion, recordEnvironmentSnapshot } from '@principles/core/runtime/trajectory-schema';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
-import type { AfterToolCallEnvironmentFacts } from './environment-facts.js';
+import { environmentFactDigestOrNull, type AfterToolCallEnvironmentFacts } from './environment-facts.js';
 import { resolveEvidenceProjectRoot } from './production-pain-evidence.js';
 import { currentSourceRuleForwardScope, sourceRuleForwardScopeForGrant } from './workspace-source-rule-forward-scope.js';
+
+// Sample before the SQLite write lock and only inside the forward grant.
+// HEAD alone cannot identify dirty bytes. Never upgrade a status listing
+// (or an inherited Git checkout) to proof of a reproducible worktree.
+function observeProjectRevision(project: string, warnings: string[]): AfterToolCallEnvironmentFacts {
+  if (!existsSync(join(project, '.git'))) return {};
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
+  const result = spawnSync('git', [
+    '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+    'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--ignore-submodules=none', '--untracked-files=normal', '-z',
+  ], { cwd: project, env, timeout: 350, maxBuffer: 65536, encoding: 'utf8', windowsHide: true });
+  if (result.status !== 0 || result.error || result.stderr || !result.stdout.endsWith('\0')) {
+    const errorCode = (result.error as { code?: string } | undefined)?.code;
+    if (errorCode === 'ENOBUFS' || errorCode === 'ETIMEDOUT') {
+      warnings.push(`forward_project_revision_degraded:git status ${errorCode === 'ENOBUFS' ? 'output exceeded 64KB' : 'timed out at 350ms'}; repo evidence omitted`);
+    }
+    return {};
+  }
+  const rows = result.stdout.split('\0').filter(Boolean);
+  const repoCommit = /^# branch\.oid ([\da-f]{40}(?:[\da-f]{24})?)$/.exec(rows[0] ?? '')?.[1];
+  if (!repoCommit) return {};
+  if (rows.some(row => !row.startsWith('# branch.'))) return { repoCommit };
+  return { repoCommit, workspaceStateDigest: environmentFactDigestOrNull({
+    scope: 'git-clean-v1', repoCommit, branch: rows.find(row => row.startsWith('# branch.head ')),
+  }) };
+}
 
 export interface ForwardObservationOptions {
   hostKind?: string;
@@ -77,9 +106,10 @@ function gateAction(result: HostEventResult, hostKind?: string): PdGateAction {
  * in one immediate transaction. Returns null when evidence is unavailable;
  * callers must continue the production gate regardless.
  */
-export function capturePreGateOpportunity(event: HostEvent, options: ForwardObservationOptions): { opportunityId: string | null; warnings: string[] } {
+export function capturePreGateOpportunity(event: HostEvent, options: ForwardObservationOptions): { opportunityId: string | null; warnings: string[]; captureGeneration?: string } {
   const warnings: string[] = [];
-  if (!forwardObservationScopeAuthorized(event.context.workspaceDir, options.hostKind)) {
+  const initialGrant = inspectForwardObservationAuthorization(event.context.workspaceDir, options.hostKind);
+  if (!initialGrant.ok) {
     return { opportunityId: null, warnings: [] };
   }
   const dbPath = resolveTrajectoryDbPath(event.context.workspaceDir);
@@ -88,10 +118,12 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
   }
   let db: Database.Database | undefined;
   let opportunityId: string | null = null;
+  let captureGeneration: string | undefined;
   try {
     db = new Database(dbPath);
     db.pragma('busy_timeout = 100');
     convergeTrajectorySchemaVersion(db);
+    const revision = observeProjectRevision(resolveEvidenceProjectRoot(options.projectDir, event.context.workspaceDir), warnings);
     const capturedAt = new Date().toISOString();
     const database = db;
     let authorizationAtWrite = false;
@@ -100,11 +132,12 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
       // hook-entry check. If it is revoked while another writer holds the DB,
       // this transaction observes the revocation before any forward row is written.
       const writeGrant = inspectForwardObservationAuthorization(event.context.workspaceDir, options.hostKind);
-      authorizationAtWrite = writeGrant.ok;
+      authorizationAtWrite = writeGrant.ok && writeGrant.generationDigest === initialGrant.generationDigest;
       if (!authorizationAtWrite) return;
       const opportunity = recordObservationOpportunity(database, {
         hostKind: options.hostKind ?? 'unknown',
         sessionId: event.context.sessionId,
+        openClawPre: event.context.openClawPre,
         turnId: event.context.turnId ?? null,
         toolCallId: event.context.toolCallId ?? null,
         toolName: event.context.toolName ?? 'unknown',
@@ -113,6 +146,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
         preReceivedAt: capturedAt,
       });
       ({ opportunityId } = opportunity);
+      if (opportunity.inserted && opportunity.identityStatus === 'complete') captureGeneration = writeGrant.generationDigest;
       // Environment evidence is scoped to the opportunity but must not
       // destroy the opportunity when an adapter supplies malformed facts.
       // Keep both writes inside the outer pre-gate transaction; a savepoint
@@ -136,8 +170,8 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
           runtimeVersion: facts.runtimeVersion === null || facts.runtimeVersion === undefined ? null : facts.runtimeVersion.startsWith('pd-hook-node:') ? facts.runtimeVersion : 'pd-hook-node:' + facts.runtimeVersion,
           agentConfigDigest: facts.agentConfigDigest ?? null,
           modelConfigDigest: facts.modelConfigDigest ?? null,
-          repoCommit: facts.repoCommit ?? null,
-          workspaceStateDigest: facts.workspaceStateDigest ?? null,
+          repoCommit: facts.repoCommit ?? revision.repoCommit ?? null,
+          workspaceStateDigest: facts.workspaceStateDigest ?? (facts.repoCommit == null ? revision.workspaceStateDigest : null) ?? null,
           featureFlagsDigest: facts.featureFlagsDigest ?? null,
           captureSchemaVersion: 'pd-environment-snapshot.v2',
           capturedAt,
@@ -195,7 +229,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
   } finally {
     try { db?.close(); } catch { /* cleanup never changes the hook result */ }
   }
-  return { opportunityId, warnings };
+  return { opportunityId, warnings, ...(opportunityId && !warnings.length && captureGeneration ? {captureGeneration} : {}) };
 }
 
 export function recordForwardGateDecision(input: { event: HostEvent; result: HostEventResult; opportunityId: string; hostKind?: string }): string[] {

@@ -50,11 +50,6 @@ export function TodayPage(_props: TodayPageProps) {
     try {
       // Navigation flags do not change the queue. Their late arrival must not restart this read.
       const loaded = await loadReviewData({ t });
-      if (loaded.fatal !== null) {
-        setErrorMessage(loaded.fatal);
-        setStatus('error');
-        return;
-      }
       setResult(loaded);
       setStatus('ready');
     } catch (error) {
@@ -67,7 +62,7 @@ export function TodayPage(_props: TodayPageProps) {
     void load();
   }, [load]);
 
-  if (status === 'loading') {
+  if (status === 'loading' && result === null) {
     return (
       <PageShell>
         <PageLoading cardCount={1} label={t('common.loading')} slowLabel={t('pages.today.loading')} />
@@ -90,10 +85,14 @@ export function TodayPage(_props: TodayPageProps) {
     );
   }
 
-  return <TodaySpread result={result} retry={load} />;
+  return <TodaySpread result={result} retry={load} retrying={status === 'loading'} />;
 }
 
-function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () => Promise<void> }) {
+function TodaySpread({ result, retry, retrying }: {
+  result: ReviewLoadResult;
+  retry: () => Promise<void>;
+  retrying: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
@@ -144,8 +143,25 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
   const opening = first ?? reopening;
   const source = useTodayOpening(opening, result.approvals);
   const readySource = source?.kind === 'ready' ? source : null;
-  const partial = result.unavailable.length > 0;
+  const readFailed = result.unavailable.length > 0;
+  const partial = readFailed || result.statusNotices.length > 0;
   const elsewhere = !first && result.workbenchOnly;
+  const statusTestId = result.fatal !== null ? 'today-error-state' : 'today-partial';
+  const readStatus = partial && (
+    <section data-testid={statusTestId} aria-busy={retrying || undefined}>
+      <div role="status">
+        {readFailed && (
+          <p className="today-headline">
+            {t(result.fatal !== null ? 'pages.today.error' : 'pages.today.requestFailed')}
+          </p>
+        )}
+        {result.statusNotices.map(notice => <p className="today-headline" key={notice}>{notice}</p>)}
+      </div>
+      {readFailed && <Button type="button" className="mt-4 min-h-11" disabled={retrying} onClick={() => { void retry(); }}>
+        {t('common.retry')}
+      </Button>}
+    </section>
+  );
   // Hand the same version to the existing decision reader. Without a
   // verified preview (including deferred items) read the exact approval
   // in the workbench instead of using an unversioned quick approval.
@@ -195,12 +211,10 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
         </header>
 
         {first && <TodayReading item={first} source={source} />}
-        {!first && (partial || elsewhere) && (
-          <section data-testid={partial ? 'today-partial' : 'today-workbench-only'}>
-            <p className="today-headline">{t(partial ? 'pages.today.partial' : 'pages.today.elsewhere')}</p>
-            {partial && <Button type="button" className="mt-4 min-h-11" onClick={() => { void retry(); }}>
-              {t('common.retry')}
-            </Button>}
+        {!first && readStatus}
+        {!first && elsewhere && !partial && (
+          <section data-testid="today-workbench-only">
+            <p className="today-headline">{t('pages.today.elsewhere')}</p>
           </section>
         )}
 
@@ -292,7 +306,8 @@ function TodaySpread({ result, retry }: { result: ReviewLoadResult; retry: () =>
           </div>
         )}
 
-        {result.unavailable.length > 0 && (
+        {first && readStatus}
+        {readFailed && (
           <details className="mt-6 text-caption text-ink-3" data-testid="today-unavailable-sources">
             <summary className="cursor-pointer">{t('pages.today.sources.missing')}</summary>
             <ul className="mt-2 space-y-1">

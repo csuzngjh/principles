@@ -20,46 +20,10 @@
 // approved model of its own authorization.
 
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { qualifyT6 } from './t6-qualification.mjs';
 
-const REVOCATION_SCHEMA = 'pd-lab-decision-revocations.v1';
-
-/**
- * Fresh-read the decision revocation registry and refuse when any referenced
- * decision id has been revoked. Mirrors the gate's reader semantics (same
- * schema closed set); every send re-reads the file — a cached "not revoked"
- * is never acceptable between issuance and send.
- */
-export function assertRevocationsFresh(registryPath, decisionRefs) {
-  let raw;
-  try {
-    raw = readFileSync(registryPath, 'utf8');
-  } catch (error) {
-    throw new Error(`research-send-authorization: revocation registry ${registryPath} is unreadable: ${error.message} [nextAction: stop — never send against an unverifiable revocation state]`);
-  }
-  let registry;
-  try {
-    registry = JSON.parse(raw);
-  } catch {
-    throw new Error(`research-send-authorization: revocation registry ${registryPath} is not valid JSON [nextAction: stop and quarantine]`);
-  }
-  if (registry.schemaVersion !== REVOCATION_SCHEMA || !Array.isArray(registry.entries)) {
-    throw new Error(`research-send-authorization: revocation registry ${registryPath} must be ${REVOCATION_SCHEMA} with an entries array [nextAction: stop]`);
-  }
-  const revoked = new Map();
-  for (const entry of registry.entries) {
-    if (entry && typeof entry.decisionId === 'string' && typeof entry.revokedAt === 'string' && !Number.isNaN(Date.parse(entry.revokedAt))) {
-      revoked.set(entry.decisionId, entry);
-    }
-  }
-  for (const ref of decisionRefs) {
-    const hit = revoked.get(ref);
-    if (hit) {
-      throw new Error(`research-send-authorization: decision ${ref} was revoked at ${hit.revokedAt}${hit.reason ? ` (${hit.reason})` : ''} — zero sends; isolate the batch and notify the Owner [nextAction: stop]`);
-    }
-  }
-}
+import { assertRevocationsFresh } from './decision-revocations.mjs';
+export { assertRevocationsFresh };
 
 // Exported (SPEC-PD-LAB-CORE-10 v0.3 WP4): the calibration executor CLI
 // reuses this exact shape check so an authorization accepted here is the

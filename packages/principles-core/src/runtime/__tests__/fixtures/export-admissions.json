@@ -35,10 +35,10 @@
       "addedIn": "PRI-1356",
       "expiresAt": "2027-06-30",
       "consumers": [
-        "experiment/prompt-v2/scripts/ab/ab-run.mjs",
-        "experiment/prompt-v2/scripts/ab/ab-dreamer-paired.mjs"
+        "experiment/prompt-v2/scripts/ab/ab-lib.mjs",
+        "packages/pd-cli/src/services/research-generation.ts"
       ],
-      "whyNotInternal": "The A/B experiment runner and the paired-dreamer driver create the attempt-level budget ledger outside the core package and pass it into the research child, so the harness-side pre-deduction and the in-child gate claims reconcile against one ledger file instead of two divergent engines.",
+      "whyNotInternal": "The shared A/B harness binds the ledger and the research-only CLI child charges each physical send against that same ledger.",
       "alternativeConsidered": "A scripts-layer ledger module (the v0.2 location) was rejected: the pd-cli child cannot attach to scripts-internal state, which is exactly the v0.3 §6.2-1 single-ledger requirement this move closes."
     },
     {
@@ -48,9 +48,10 @@
       "addedIn": "PRI-1356",
       "expiresAt": "2027-06-30",
       "consumers": [
-        "scripts/dev/pd-lab/core10-calibrate.mjs"
+        "scripts/dev/pd-lab/core10-calibrate.mjs",
+        "packages/pd-cli/src/services/research-generation.ts"
       ],
-      "whyNotInternal": "The live calibration executor wraps the model transport with the send gate so every judge send is covered by the authorization window, the attempt budget and the fresh revocation re-read; the gate must be constructed by the research caller, never by production runtime code.",
+      "whyNotInternal": "Live calibration and the research-only CLI child wrap the model transport with the send gate so every judge or generation send is covered by the authorization window, the attempt budget and the fresh revocation re-read; the gate must be constructed by the research caller, never by production runtime code.",
       "alternativeConsidered": "Re-implementing the refusal chain scripts-side was rejected as a second enforcement truth; exporting through the ./runtime barrel was rejected because the barrel surface would grow without a per-symbol live consumer."
     },
     {
@@ -517,7 +518,7 @@
       "kind": "value",
       "consumers": [
         "packages/host-runtime/src/source-revocation-sweep.ts",
-        "packages/host-runtime/src/governance-signal-admission.ts"
+        "packages/host-runtime/src/governance-continuation.ts"
       ],
       "whyNotInternal": "Owner manual-vs-agent-derived classification is ONE judgment shared by the revocation sweep, task-payload validation, console redaction and every read gate; duplicating it per package would fork the Owner's classification ruling.",
       "alternativeConsidered": "A narrow subpath export, rejected because the sibling classification helpers already live behind ./runtime and splitting one judgment across two entries invites drift.",

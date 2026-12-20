@@ -31,36 +31,22 @@
  * re-derives the identical id — never a second pain. Ordinary conversation and
  * non-signals write NOTHING here (SPEC §18 scenario 6).
  */
-import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
-import Database from 'better-sqlite3';
+import { randomUUID } from 'node:crypto';
+import type Database from 'better-sqlite3';
 import {
   collectSync,
   computeFeatureFlagsFromConfig,
-  CORRECTION_SEED_KEYWORDS,
-  PainToPrincipleService,
-  PrincipleTreeLedgerAdapter,
-  RuntimeStateManager,
-  createDiagnosticianTaskId,
   sanitizeString,
+  MAX_EVIDENCE_VALUE_CHARS,
   boundCorrectionEvidenceText,
   fingerprintStatement,
-  isOwnerManualCorrectionEvidence,
-  MAX_EVIDENCE_VALUE_CHARS,
   evaluateStage2ConfidenceGate,
   evaluatePainIngress,
-  parsePainIngressV1Payload,
-  deriveProvenanceFromIngressFacts,
   STAGE2_MAX_ATTEMPTS,
   PENDING_CANDIDATE_TTL_MS,
   type GovernanceHostKind,
-  type IngressEvidenceEntry,
-  type PainIngressReport,
-  type PainIngressV1Payload,
-  type PainProvenance,
   type LlmClassificationResult,
-  type SignalCollectorConfig,
   type SignalCollectorOutput,
   type Stage2GateVerdict,
   type UnifiedKeywordStore,
@@ -71,487 +57,108 @@ import {
   deriveProductionCorrectionPainIdentity,
   hasProductionPainSchema,
 } from './production-pain-evidence.js';
-import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
-import { promoteGovernanceEvidence, ensureGovernanceSchema, type ObservationDatabaseFactory } from './governance-observation-store.js';
-import { assignCueIdentities } from './cue-state.js';
+import type { ObservationDatabaseFactory } from './governance-observation-store.js';
 import {
   applyCueVerdictToRecordedDetection,
   recordCueFeedback,
   type CueDetectionFacts,
   type CueFeedbackOutcome,
 } from './cue-feedback.js';
-import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import { readConversationIngestionConsent } from './conversation-ingestion/consent.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
-import { isAutomaticPainSubmissionAuthorized } from './auto-pain-authorization.js';
-import { createHostIntentDocReader } from './intent-doc-reader.js';
-import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
+import {
+  EXPLICIT_OWNER_STATEMENT_RULE_VERSION,
+  MAX_REASON_BOUND,
+  isRecord,
+  own,
+  rowField,
+  openAdmissionStore,
+  readGovernanceAdmissionCounts,
+  type Degradation,
+  type GovernanceSignalKind,
+  type GovernanceAdmissionCounts,
+  type ReadGovernanceAdmissionCountsResult,
+} from './governance-admission-storage.js';
+import {
+  GOVERNANCE_STRONG_PAIN_SCORE,
+  GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
+  GOVERNANCE_RATE_LIMIT_WINDOW_MS,
+  SHARED_CORRECTION_RULE_VERSION,
+  CORRECTION_CUE_DOMAIN_ID,
+  CORRECTION_CUE_TARGET_ID,
+  SYNC_DETECTION_CONFIG,
+  HIGH_PRECISION_LEARNED_WEIGHT,
+  HIGH_PRECISION_CORRECTION_OVERLAY,
+  AMBIGUOUS_CORRECTION_OVERLAY,
+  buildSharedSeedKeywordStore,
+  createSharedCorrectionKeywordStore,
+  evaluateCorrectionSignal,
+  resolveSharedCorrectionKeywordStoreForDetection,
+  type SharedCorrectionKeywordStore,
+  type SharedKeywordStoreOptions,
+  type CorrectionDetectionResult,
+} from './shared-correction-keyword-store.js';
+import {
+  persistedBehaviorTraceEvidence,
+  buildCorrectionIngressReport,
+  buildOwnerCorrectionIngressReport,
+  buildAgentAssistedCorrectionIngressReport,
+  correctionIngressEvidence,
+  ingressTerminalReason,
+  type CorrectionIngressFacts,
+  type GovernanceTaskSubmissionPayload,
+} from './governance-ingress-facts.js';
+import {
+  isGovernanceTaskPayload,
+  ensureGovernanceDiagnosticianTask,
+  promoteAdmittedGovernanceEvidence,
+  ensureGovernanceContinuation,
+  reconcileGovernanceContinuation,
+  type EnsureGovernanceTaskInput,
+  type EnsureGovernanceTaskResult,
+  type PromoteAdmittedEvidenceResult,
+  type EnsureGovernanceContinuationInput,
+  type EnsureGovernanceContinuationResult,
+  type ReconcileGovernanceContinuationInput,
+  type ReconcileGovernanceContinuationResult,
+} from './governance-continuation.js';
 
-// ─── Shared detector constants (one truth for both hosts) ───────────────────
-export const GOVERNANCE_STRONG_PAIN_SCORE = 70;
-
-/** CR-07: rate-limit bucket key for explicit Owner statements (no keyword rule version). */
-const EXPLICIT_OWNER_STATEMENT_RULE_VERSION = 9001;
-export const GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR = 5;
-export const GOVERNANCE_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
-
-/**
- * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.2: the admission RULE version is defined by
- * the admission rules and changes only when their semantics change. The STRONG
- * rate-limit bucket is keyed by `root_session_id + rule_version`, so a growing
- * lexicon snapshot revision must never be passed as the rule version. The
- * initial split keeps the current value: existing limiter windows carry over.
- */
-export const SHARED_CORRECTION_RULE_VERSION = 2;
-
-/**
- * The first scenario of SPEC-PD-ADAPTIVE-CUE-ENGINE-001: Owner correction
- * detection is the domain, `correction` its single fixed target (§3.1).
- */
-export const CORRECTION_CUE_DOMAIN_ID = 'owner_correction';
-export const CORRECTION_CUE_TARGET_ID = 'correction';
-
-/** Sync-only detection config: ambiguous candidates are NOT signals here (§12). */
-const SYNC_DETECTION_CONFIG: SignalCollectorConfig = {
-  enableLlmStage: false,
-  llmTimeoutMs: 0,
-  promptTemplate: '',
-  strongPainScore: GOVERNANCE_STRONG_PAIN_SCORE,
-  strongRateLimitPerHour: GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
+// Verbatim public re-exports preserving the exact package export surface (PRI-1359).
+export {
+  GOVERNANCE_STRONG_PAIN_SCORE,
+  GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
+  GOVERNANCE_RATE_LIMIT_WINDOW_MS,
+  SHARED_CORRECTION_RULE_VERSION,
+  CORRECTION_CUE_DOMAIN_ID,
+  CORRECTION_CUE_TARGET_ID,
+  HIGH_PRECISION_LEARNED_WEIGHT,
+  HIGH_PRECISION_CORRECTION_OVERLAY,
+  AMBIGUOUS_CORRECTION_OVERLAY,
+  buildSharedSeedKeywordStore,
+  createSharedCorrectionKeywordStore,
+  evaluateCorrectionSignal,
+  resolveSharedCorrectionKeywordStoreForDetection,
+  ensureGovernanceDiagnosticianTask,
+  promoteAdmittedGovernanceEvidence,
+  ensureGovernanceContinuation,
+  reconcileGovernanceContinuation,
+  readGovernanceAdmissionCounts,
 };
-
-const MAX_REASON_BOUND = 300;
-
-// ─── Small shared guards ────────────────────────────────────────────────────
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function own(value: Record<string, unknown>, key: string): unknown {
-  return Object.hasOwn(value, key) ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined;
-}
-
-function rowField(row: unknown, key: string): unknown {
-  return isRecord(row) ? own(row, key) : undefined;
-}
-
-type Degradation = { ok: false; reason: string; nextAction: string };
-
-// ─── Shared correction keyword store (host-neutral extraction) ──────────────
-
-const KEYWORD_STORE_FILE = 'correction_keywords.json';
-
-/** seed/owner_promoted 词进入高精度 deterministic path 的权重阈值 */
-export const HIGH_PRECISION_LEARNED_WEIGHT = 0.7;
-
-/**
- * 已验证的 Owner 纠正短语（former 高精度 overlay）。
- * §6.2.2 切换：这些词不再是路由类别——与所有种子词一样，作为候选由
- * Stage 2 / 批量确认裁决。本清单保留为初始种子词集的一部分，以及
- * WorkBuddy P0 投影的词表。
- */
-export const HIGH_PRECISION_CORRECTION_OVERLAY: readonly (readonly [string, number])[] = [
-  ['这是错的', 0.9],
-  ['不要自作主张', 0.9],
-  ['不应该这么做', 0.9],
-  // PRI-788 G3(Owner 批准清单):中文高精度纠正句式
-  ['不是让你', 0.85],
-  ['谁让你', 0.85],
-  ['又搞错', 0.8],
-];
-
-/**
- * 口语纠正候选（former ambiguous overlay——含 2026-11-13 / 2026-12-15 事故词）。
- * §6.2.2 切换：所有种子词现在都是候选，由 Stage 2 / 批量确认裁决；本清单
- * 保留为初始种子词集的一部分。
- */
-export const AMBIGUOUS_CORRECTION_OVERLAY: readonly (readonly [string, number])[] = [
-  ['我说的是', 0.9],
-  ['都说了', 0.8],
-  // 2026-11-13 真实宿主回归（P1-1）：Owner「这种没有数据支撑的激进改动我不
-  // 接受。以后改配置参数前，先说明依据和影响，等我确认后再动手。」在零命中
-  // 预算下被漏检。以下只作候选（precision=ambiguous），必须经 Stage2 LLM 确认，
-  // 不得直达 STRONG；普通否定句仍可能被 LLM 判为 none。
-  ['不接受', 0.6],
-  ['我不同意', 0.6],
-  ['我没让你', 0.6],
-  ['没有让你', 0.6],
-  ['未经确认', 0.5],
-  ['先别执行', 0.6],
-  ['没有依据', 0.5],
-  ['这不是我要求的', 0.7],
-  // 2026-12-15 生产事故词库扩充：两条真实 Owner 纠正零命中漏检——
-  // 「为什么你没有使用项目要求的PR的模板，自己随意写了一套，你有去查看PR的模板
-  // 要求嘛」（疑问式质问）与「我没看懂」。疑问/反问句式是中文 Owner 纠正的
-  // 高频形态，但同样大量出现在普通提问中，因此全部只作 ambiguous 候选，
-  // 由 Stage2 LLM 结合会话上下文判定，绝不直达 STRONG。
-  ['为什么你', 0.5],
-  ['你怎么', 0.5],
-  ['看不懂', 0.5],
-  ['没看懂', 0.5],
-  ['我让你', 0.6],
-  ['你有没有', 0.4],
-  ['又忘', 0.6],
-  ['随意', 0.4],
-  ['i told you', 0.6],
-  ['why did you', 0.5],
-  ["you didn't", 0.5],
-  ['not what i asked', 0.7],
-];
-
-interface LearnedKeywordShape {
-  term: string;
-  weight: number;
-  source: string;
-  /** 确认/误报计数（correction-cue-learner 维护）——earned precision 的证据源 */
-  truePositiveCount?: number;
-  falsePositiveCount?: number;
-}
-
-function isValidLearnedKeyword(v: unknown): v is LearnedKeywordShape {
-  if (typeof v !== 'object' || v === null) return false;
-  const k = v as Record<string, unknown>;
-  if (typeof k.term !== 'string' || k.term.length === 0) return false;
-  if (typeof k.weight !== 'number' || !Number.isFinite(k.weight)) return false;
-  // earned precision 的计数是安全门（tp >= 3 才升 high），必须先约束数值形状：
-  // `correction_keywords.json` 里被篡改/损坏的 `truePositiveCount: 3.1` 若放行，
-  // 会让只有 3 条样本（甚至根本没有样本）的词项挤进 high 确定性路径。
-  // 缺失按可选字段语义放行，存在则必须是【非负安全整数】。
-  const isCount = (value: unknown): boolean =>
-    value === undefined ||
-    (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
-  if (!isCount(k.truePositiveCount) || !isCount(k.falsePositiveCount)) return false;
-  return k.source === 'seed' || k.source === 'llm' || k.source === 'user';
-}
-
-function mapLearnedSource(source: string): UnifiedKeywordStore['terms'][string]['source'] {
-  if (source === 'llm') return 'llm_learned';
-  if (source === 'user') return 'owner_promoted';
-  return 'seed';
-}
-
-/**
- * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换：词库 precision 现在只是元数据
- * ——分流不再按它分支（每个命中都是候选），ALWAYS_AMBIGUOUS_TERMS 降级集已移除。
- * llm→ambiguous 规则保留（SPEC v0.3 §3.2.3：机器学习词永不携带高精度元数据）；
- * 权重规则保留，因为 WorkBuddy P0 投影与快照摘要仍读该字段。Owner 维护的条目
- * （source 'user'）保留其权重派生元数据——切换移除的是它们的免检直通路由，
- * 不是元数据。
- */
-function precisionFor(source: string, term: string, weight: number): 'high' | 'ambiguous' {
-  void term; // 切换后 precision 不再依赖词条身份
-  if (source === 'llm') return 'ambiguous';
-  return weight >= HIGH_PRECISION_LEARNED_WEIGHT ? 'high' : 'ambiguous';
-}
-
-function projectLearnedStore(raw: unknown): { terms: UnifiedKeywordStore['terms']; learnedCount: number } | null {
-  if (typeof raw !== 'object' || raw === null) return null;
-  const keywords: unknown = (raw as Record<string, unknown>).keywords;
-  if (!Array.isArray(keywords)) return null;
-  const terms: UnifiedKeywordStore['terms'] = {};
-  let learnedCount = 0;
-  for (const kw of keywords) {
-    if (!isValidLearnedKeyword(kw)) continue;
-    const term = kw.term.trim().toLowerCase();
-    if (!term || Object.hasOwn(terms, term)) continue;
-    const weight = Math.max(0, Math.min(1, kw.weight));
-    terms[term] = {
-      term,
-      weight,
-      precision: precisionFor(kw.source, term, weight),
-      source: mapLearnedSource(kw.source),
-    };
-    if (kw.source === 'llm') learnedCount += 1;
-  }
-  return { terms, learnedCount };
-}
-
-export function buildSharedSeedKeywordStore(): UnifiedKeywordStore {
-  const terms: UnifiedKeywordStore['terms'] = {};
-  for (const [term, weight] of HIGH_PRECISION_CORRECTION_OVERLAY) {
-    terms[term] = { term, weight, precision: 'high', source: 'seed' };
-  }
-  for (const [term, weight] of AMBIGUOUS_CORRECTION_OVERLAY) {
-    if (Object.hasOwn(terms, term)) continue;
-    terms[term] = { term, weight, precision: 'ambiguous', source: 'seed' };
-  }
-  for (const kw of CORRECTION_SEED_KEYWORDS) {
-    if (Object.hasOwn(terms, kw.term)) continue;
-    terms[kw.term] = {
-      term: kw.term,
-      weight: kw.weight,
-      precision: kw.weight >= HIGH_PRECISION_LEARNED_WEIGHT ? 'high' : 'ambiguous',
-      source: 'seed',
-    };
-  }
-  return { version: 2, terms };
-}
-
-export interface SharedCorrectionKeywordStore {
-  resolve(): UnifiedKeywordStore;
-  stats(): { totalTerms: number; learnedTerms: number; lastReloadedAt: string | null };
-}
-
-export interface SharedKeywordStoreOptions {
-  readonly workspaceDir: string;
-  /** Bounded degradation sink (rc-9); defaults to silent-with-stats. */
-  readonly onDegradation?: (code: string, message: string) => void;
-  readonly logger?: { debug?: (msg: string) => void };
-}
-
-/**
- * Host-neutral live keyword store (extracted from the OpenClaw-only wrapper,
- * SPEC §12): reads the per-workspace `<workspace>/.state/correction_keywords.json`
- * learner projection with mtime-based refresh, falling back to the seed store.
- * OpenClaw and Codex resolve detection through this SAME store. The store file
- * must stay a direct child of the workspace state directory (boundary guard).
- */
-export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOptions): SharedCorrectionKeywordStore {
-  const stateDirResolved = path.resolve(options.workspaceDir, '.state');
-  const filePath = path.join(stateDirResolved, KEYWORD_STORE_FILE);
-  if (!filePath.startsWith(stateDirResolved + path.sep) || path.basename(filePath) !== KEYWORD_STORE_FILE) {
-    options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `resolved store path escapes the workspace state directory; refusing to load (path=${filePath.slice(0, 120)})`);
-    return {
-      resolve: () => buildSharedSeedKeywordStore(),
-      stats: () => ({ totalTerms: 0, learnedTerms: 0, lastReloadedAt: null }),
-    };
-  }
-
-  let cached: UnifiedKeywordStore | null = null;
-  let cachedMtimeMs: number | null = null;
-  let learnedCount = 0;
-  let lastReloadedAt: string | null = null;
-  // §5.2 snapshot revision: published only when the EFFECTIVE term set changes
-  // (add / remove / retire / restore / precision). Monotonic per store instance;
-  // used for tracing and refresh only — never an admission or rate-limit key.
-  let revision = 0;
-  let revisionDigest: string | null = null;
-  // §5.2 cue identities of the current effective term set (null = not assignable).
-  let cueIdentities: Readonly<Record<string, string>> | null = null;
-  const publish = (store: UnifiedKeywordStore): UnifiedKeywordStore => {
-    const { terms } = store;
-    const digest = createHash('sha256')
-      .update(Object.keys(terms).sort().map((term) => `${term}\u0000${String(terms[term]?.precision)}\n`).join(''), 'utf8')
-      .digest('hex');
-    if (digest !== revisionDigest) {
-      revisionDigest = digest;
-      revision += 1;
-    }
-    // §5.2: identities are (re)assigned on every publish — i.e. on every reload
-    // of the lexicon file, never on the steady-state sync path. Re-assignment is
-    // idempotent, picks up an instance another process rebuilt meanwhile, and
-    // retries after a transient failure; storeRevision follows the digest only.
-    // A failure degrades to the store-key identity and never blocks detection.
-    const assigned = assignCueIdentities({
-      workspaceDir: options.workspaceDir,
-      domain: CORRECTION_CUE_DOMAIN_ID,
-      targetId: CORRECTION_CUE_TARGET_ID,
-      terms: Object.keys(terms),
-    });
-    if (assigned.ok) {
-      cueIdentities = assigned.ids;
-    } else {
-      cueIdentities = null;
-      options.onDegradation?.('CUE_IDENTITY_UNAVAILABLE', assigned.reason);
-    }
-    if (cueIdentities === null) return { ...store, version: revision };
-    const identified: UnifiedKeywordStore['terms'] = {};
-    for (const [term, keyword] of Object.entries(terms)) {
-      identified[term] = { ...keyword, cueId: cueIdentities[term] ?? keyword.cueId };
-    }
-    return { ...store, terms: identified, version: revision };
-  };
-
-  const reload = (): void => {
-    let raw: unknown;
-    try {
-      raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
-    } catch {
-      options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `cannot read ${KEYWORD_STORE_FILE}; using seed-only store (first run before the optimizer writes is normal)`);
-      cached = publish(buildSharedSeedKeywordStore());
-      learnedCount = 0;
-      lastReloadedAt = new Date().toISOString();
-      return;
-    }
-    const projected = projectLearnedStore(raw);
-    if (!projected) {
-      options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `${KEYWORD_STORE_FILE} malformed (keywords[] missing/invalid); using seed-only store`);
-      cached = publish(buildSharedSeedKeywordStore());
-      learnedCount = 0;
-      lastReloadedAt = new Date().toISOString();
-      return;
-    }
-    const store = buildSharedSeedKeywordStore();
-    for (const [term, entry] of Object.entries(projected.terms)) {
-      store.terms[term] = entry;
-    }
-    cached = publish(store);
-    ({ learnedCount } = projected);
-    lastReloadedAt = new Date().toISOString();
-    options.logger?.debug?.(`[PD:Signal] keyword store reloaded: ${Object.keys(store.terms).length} terms (${learnedCount} learned)`);
-  };
-
-  return {
-    resolve(): UnifiedKeywordStore {
-      let mtimeMs: number | null = null;
-      try {
-        ({ mtimeMs } = fs.statSync(filePath));
-      } catch {
-        // missing file keeps mtimeMs null → seed-only reload path above
-      }
-      if (!cached || mtimeMs !== cachedMtimeMs) {
-        reload();
-        cachedMtimeMs = mtimeMs;
-      }
-      return cached ?? buildSharedSeedKeywordStore();
-    },
-    stats() {
-      return {
-        totalTerms: cached ? Object.keys(cached.terms).length : 0,
-        learnedTerms: learnedCount,
-        lastReloadedAt,
-      };
-    },
-  };
-}
-
-// ─── Synchronous detection (shared semantics) ───────────────────────────────
-
-export interface CorrectionDetectionResult {
-  readonly output: SignalCollectorOutput;
-  /** Admission rule version (§5.2): the only version that keys the rate-limit bucket. */
-  readonly ruleVersion: number;
-  /** Lexicon snapshot revision that produced the candidates (§5.2): trace and refresh only. */
-  readonly storeRevision: number;
-}
-
-/**
- * The shared synchronous high-precision correction detection (SPEC §12):
- * one keyword store, one rule version, one STRONG classification for both
- * hosts. Codex consumes only the deterministic high-precision path — ambiguous
- * candidates are not signals in a bounded hook (LLM confirmation belongs to
- * hosts that own an async stage).
- */
-export function evaluateCorrectionSignal(input: {
-  workspaceDir: string;
-  text: string;
-  sessionId: string;
-  detectedAt: string;
-  store?: UnifiedKeywordStore;
-  onDegradation?: (code: string, message: string) => void;
-}): CorrectionDetectionResult {
-  const store = input.store ?? createSharedCorrectionKeywordStore({
-    workspaceDir: input.workspaceDir,
-    ...(input.onDegradation ? { onDegradation: input.onDegradation } : {}),
-  }).resolve();
-  const output = collectSync(input.text, input.sessionId, store, SYNC_DETECTION_CONFIG, input.detectedAt);
-  return { output, ruleVersion: SHARED_CORRECTION_RULE_VERSION, storeRevision: store.version };
-}
-
-// ─── Admission schema ───────────────────────────────────────────────────────
-
-export type GovernanceSignalKind = 'user_correction' | 'tool_failure';
-
-const ADMISSION_CREATE_STATEMENTS = [
-  `CREATE TABLE IF NOT EXISTS governance_signal_admissions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    host_kind TEXT NOT NULL,
-    logical_observation_key TEXT NOT NULL,
-    rollout_identity TEXT NOT NULL,
-    root_session_id TEXT NOT NULL,
-    signal_kind TEXT NOT NULL,
-    decision TEXT NOT NULL,
-    canonical_pain_id TEXT,
-    diagnostician_task_id TEXT,
-    rule_version INTEGER,
-    reason TEXT,
-    task_payload_json TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE(logical_observation_key)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_governance_signal_admissions_missing_task
-     ON governance_signal_admissions(decision, diagnostician_task_id)`,
-  `CREATE TABLE IF NOT EXISTS governance_correction_rate_limits (
-    root_session_id TEXT NOT NULL,
-    rule_version INTEGER NOT NULL,
-    window_start TEXT NOT NULL,
-    count INTEGER NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (root_session_id, rule_version)
-  )`,
-];
-
-function ensureGovernanceAdmissionSchema(db: Database.Database): void {
-  db.transaction(() => {
-    for (const statement of ADMISSION_CREATE_STATEMENTS) db.exec(statement);
-    // SPEC-CODEX-PAIN-CLOSURE-001 CR-01: trajectory evidence writers persist
-    // tool_calls; make sure the host tool-use-id join column exists on
-    // workspaces whose base schema predates it (idempotent additive ALTER —
-    // only when the table itself exists: governance-only databases without a
-    // tool_calls table are a valid pre-existing state, not an error).
-    const hasToolCalls = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tool_calls'").get() !== undefined;
-    if (hasToolCalls) {
-      try {
-        db.exec('ALTER TABLE tool_calls ADD COLUMN tool_use_id TEXT');
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (!message.includes('duplicate column name')) throw err;
-      }
-      try {
-        // Additive project scope for live Codex admission rows. Existing rows
-        // deliberately remain NULL because their originating cwd is unknown.
-        db.exec('ALTER TABLE tool_calls ADD COLUMN project_dir TEXT');
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (!message.includes('duplicate column name')) throw err;
-      }
-      try {
-        // SPEC-RULECODE-HOST-PROMOTION-001 R2: additive producer host
-        // attribution; legacy rows stay NULL (unprovable, never backfilled).
-        db.exec('ALTER TABLE tool_calls ADD COLUMN host_kind TEXT');
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (!message.includes('duplicate column name')) throw err;
-      }
-      db.exec('CREATE INDEX IF NOT EXISTS idx_tool_calls_session_tool_use_id ON tool_calls(session_id, tool_use_id)');
-    }
-  })();
-}
-
-interface OpenAdmissionStoreResult {
-  db: Database.Database;
-  close(): void;
-}
-
-function openAdmissionStore(workspaceDir: string, factory?: ObservationDatabaseFactory): OpenAdmissionStoreResult | Degradation {
-  const dbPath = resolveTrajectoryDbPath(workspaceDir);
-  if (!fs.existsSync(dbPath)) {
-    return { ok: false, reason: 'trajectory_db_not_found', nextAction: 'initialize the selected PD workspace (pd runtime init) before enabling conversation ingestion' };
-  }
-  let db: Database.Database | undefined;
-  try {
-    db = factory ? factory(dbPath) : new Database(dbPath);
-    // Clean-Slate: prove the baseline before WAL/DDL can mutate the file.
-    convergeTrajectorySchemaVersion(db);
-    db.pragma('busy_timeout = 5000');
-    db.pragma('journal_mode = WAL');
-    ensureGovernanceAdmissionSchema(db);
-    // The reconciliation pass reads observation-owned tables (promotion
-    // tails): one open makes the whole governance schema ready.
-    ensureGovernanceSchema(db);
-    return { db, close: () => { try { db?.close(); } catch { /* write result already determined */ } } };
-  } catch (error) {
-    // PRI-624 discipline: a half-opened handle (e.g. a corrupt/non-SQLite
-    // file that passes the lazy open but fails the first pragma) must be
-    // closed here — the worker retries every cycle, so a leaked handle would
-    // pin the workspace trajectory.db (and its temp dir) forever.
-    try { db?.close(); } catch { /* best-effort cleanup of an unusable handle */ }
-    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
-    return { ok: false, reason: `trajectory_database_unavailable:${detail}`, nextAction: 'inspect or repair the selected PD trajectory database' };
-  }
-}
+export type {
+  SharedCorrectionKeywordStore,
+  SharedKeywordStoreOptions,
+  CorrectionDetectionResult,
+  GovernanceSignalKind,
+  EnsureGovernanceTaskInput,
+  EnsureGovernanceTaskResult,
+  PromoteAdmittedEvidenceResult,
+  EnsureGovernanceContinuationInput,
+  EnsureGovernanceContinuationResult,
+  ReconcileGovernanceContinuationInput,
+  ReconcileGovernanceContinuationResult,
+  GovernanceAdmissionCounts,
+  ReadGovernanceAdmissionCountsResult,
+};
 
 // ─── Candidates and outcomes ────────────────────────────────────────────────
 
@@ -718,66 +325,6 @@ function insertCorrectionPain({ db, candidate, workspaceDir, painId, reason, now
   return reason;
 }
 
-interface GovernanceTaskSubmissionPayload {
-  readonly painType: 'user_frustration' | 'tool_failure' | 'principle_deviation';
-  readonly source: string;
-  readonly reason: string;
-  readonly score: number;
-  readonly sessionId: string;
-  /** The admitting host — part of the payload so the Diagnostician sees the real origin. */
-  readonly hostKind: GovernanceHostKind;
-  readonly evidence: readonly { sourceRef: string; note: string }[];
-  /** Validated rev-2 ingress facts when admission came through evaluatePainIngress. */
-  readonly painIngress?: PainIngressV1Payload;
-  /**
-   * SPEC-CODEX-PAIN-CLOSURE-001 CR-02: the explicit Owner statement rides as
-   * correction evidence (verbatim, classified) — never inside evidence[]
-   * pseudo-trace entries and never summarized by an AI.
-   */
-  readonly correctionEvidence?: {
-    text: string;
-    /**
-     * Absent for Agent-derived submissions (PRI-1283 round 3): an
-     * unverified `codex_explicit_agent` statement keeps channel disclosure
-     * but must NOT carry the owner_statement classification.
-     */
-    classification?: 'owner_statement';
-    channel: 'codex_explicit_prefix' | 'codex_explicit_agent' | 'workbuddy_explicit_prefix';
-    /** Bound Owner confirmation — registration-written only, never payload-supplied. */
-    ownerConfirmation?: { kind: 'owner_verbatim_turn_match'; statementFingerprint: string };
-  };
-}
-
-/**
- * P1 (review round 3): a `behavior_trace` may only name a row that EXISTS in
- * trajectory.db with the SAME lineage tuple. WorkBuddy currently has no
- * observation writer, so an automatic WorkBuddy correction usually has no
- * persisted behavior evidence and evaluates to `observation_only`. Never
- * synthesize a trace from the Pain id, prompt text, session id, or logical key.
- */
-function persistedBehaviorTraceEvidence(args: {
-  db: Database.Database;
-  hostKind: GovernanceHostKind;
-  logicalObservationKey: string;
-  rolloutIdentity: string;
-  rootSessionId: string;
-  hostTurnId: string;
-  text: string;
-  workspaceDir: string;
-}): IngressEvidenceEntry[] {
-  const row = args.db.prepare(`SELECT visible_text FROM governance_observations
-    WHERE logical_key = ? AND host_kind = ? AND rollout_identity = ? AND root_session_id = ? AND host_turn_id = ?`)
-    .get(args.logicalObservationKey, args.hostKind, args.rolloutIdentity, args.rootSessionId, args.hostTurnId);
-  if (!isRecord(row)) return [];
-  // The durable observation is the authority for the note: it was sanitized at
-  // ingestion. Only when it carries no text do we sanitize the caller's copy.
-  const storedText = rowField(row, 'visible_text');
-  return [{
-    kind: 'behavior_trace',
-    sourceRef: `governance_observation:${args.logicalObservationKey}`,
-    note: typeof storedText === 'string' ? storedText : sanitizeString(args.text, args.workspaceDir),
-  }];
-}
 
 function buildTaskSubmissionPayload(candidate: GovernanceCorrectionCandidate, workspaceDir: string, details: { reason: string; db: Database.Database }): GovernanceTaskSubmissionPayload {
   const {reason,db} = details;
@@ -982,7 +529,6 @@ function parsePendingReviewPayload(raw: unknown): PendingReviewPayload | null {
   const taskPayload = own(raw, 'task_payload');
   // Declared later in this module (function declaration, hoisted); the shape
   // guard is the single validator shared with ensureGovernanceDiagnosticianTask.
-  // eslint-disable-next-line @typescript-eslint/no-use-before-define
   if (!isGovernanceTaskPayload(taskPayload)) return null;
   const review = parsePendingReviewMeta(own(raw, 'review'));
   if (review === null) return null;
@@ -1165,174 +711,12 @@ function pendingTerminalPayload(args: {
   });
 }
 
-// ─── PainIngress facts for automatic corrections (SPEC v0.3 §5) ─────────────
-
-interface CorrectionIngressFacts {
-  readonly hostKind: 'codex' | 'workbuddy';
-  readonly logicalObservationKey: string;
-  readonly rolloutIdentity: string;
-  readonly rootSessionId: string;
-  readonly hostTurnId: string;
-  readonly painId: string;
-  readonly reason: string;
-  readonly evidence: readonly IngressEvidenceEntry[];
-}
-
-/**
- * Build the ONE PainIngressReport for an automatic keyword/Stage-2 correction.
- * Evidence is always present (the trigger text), so a bound automatic signal
- * evaluates to `submit` — the mapping must never degrade it to
- * observation_only (SPEC §5 hard requirement).
- */
-function buildCorrectionIngressReport(facts: CorrectionIngressFacts): PainIngressReport {
-  const [first, ...rest] = facts.evidence;
-  const bundle: PainIngressReport['evidence'] = first === undefined
-    ? { status: 'unavailable', reason: 'evidence_invalid' }
-    : { status: 'available', entries: [first, ...rest] };
-  const correlation: PainIngressReport['correlation'] = facts.hostKind === 'codex'
-    ? {
-      status: 'bound',
-      hostKind: 'codex',
-      rootSessionId: facts.rootSessionId,
-      rolloutIdentity: facts.rolloutIdentity,
-      logicalObservationKey: facts.logicalObservationKey,
-      hostTurnId: facts.hostTurnId,
-    }
-    : {
-      status: 'bound',
-      hostKind: 'workbuddy',
-      sessionId: facts.rootSessionId,
-      logicalObservationKey: facts.logicalObservationKey,
-    };
-  return {
-    identity: { kind: 'host_observation', observationId: facts.painId },
-    painType: 'user_frustration',
-    source: 'user_correction',
-    reason: facts.reason,
-    score: GOVERNANCE_STRONG_PAIN_SCORE,
-    origin: {
-      kind: 'automatic_hook',
-      source: facts.hostKind === 'codex' ? 'codex:user_prompt' : 'workbuddy:user_prompt_submit',
-    },
-    correlation,
-    evidence: bundle,
-  };
-}
-
-interface OwnerCorrectionIngressFacts {
-  readonly hostKind: 'codex' | 'workbuddy';
-  readonly channel: 'codex_explicit_prefix' | 'codex_explicit_agent' | 'workbuddy_explicit_prefix';
-  readonly logicalObservationKey: string;
-  readonly rolloutIdentity: string;
-  readonly rootSessionId: string;
-  readonly hostTurnId: string;
-  readonly painId: string;
-  readonly reason: string;
-  readonly evidence: readonly IngressEvidenceEntry[];
-}
-
-/**
- * SPEC v0.3 §5: an explicit Owner statement is `owner_manual`, keeps its
- * correctionEvidence channel, and uses `manual_pain_id` identity — it must
- * never be rebuilt as an automatic hook. Bound owner reports with no transcript
- * evidence legitimately evaluate to `degrade`, never `observation_only`.
- */
-function buildOwnerCorrectionIngressReport(facts: OwnerCorrectionIngressFacts): PainIngressReport {
-  const [first, ...rest] = facts.evidence;
-  const bundle: PainIngressReport['evidence'] = first === undefined
-    ? { status: 'unavailable', reason: 'trajectory_unavailable' }
-    : { status: 'available', entries: [first, ...rest] };
-  const correlation: PainIngressReport['correlation'] = facts.hostKind === 'codex'
-    ? {
-      status: 'bound',
-      hostKind: 'codex',
-      rootSessionId: facts.rootSessionId,
-      rolloutIdentity: facts.rolloutIdentity,
-      logicalObservationKey: facts.logicalObservationKey,
-      hostTurnId: facts.hostTurnId,
-    }
-    : {
-      status: 'bound',
-      hostKind: 'workbuddy',
-      sessionId: facts.rootSessionId,
-      logicalObservationKey: facts.logicalObservationKey,
-    };
-  return {
-    identity: { kind: 'manual_pain_id', painId: facts.painId },
-    painType: 'user_frustration',
-    source: 'user_correction',
-    reason: facts.reason,
-    score: GOVERNANCE_STRONG_PAIN_SCORE,
-    origin: { kind: 'owner_manual', channel: facts.channel },
-    correlation,
-    evidence: bundle,
-  };
-}
-
-function buildAgentAssistedCorrectionIngressReport(facts: {
-  readonly logicalObservationKey: string;
-  readonly rolloutIdentity: string;
-  readonly rootSessionId: string;
-  readonly hostTurnId: string;
-  readonly painId: string;
-  readonly reason: string;
-  readonly evidence: readonly IngressEvidenceEntry[];
-}): PainIngressReport {
-  const [first, ...rest] = facts.evidence;
-  const bundle: PainIngressReport['evidence'] = first === undefined
-    ? { status: 'unavailable', reason: 'trajectory_unavailable' }
-    : { status: 'available', entries: [first, ...rest] };
-  return {
-    identity: { kind: 'manual_pain_id', painId: facts.painId },
-    painType: 'user_frustration',
-    source: 'user_correction',
-    reason: facts.reason,
-    score: GOVERNANCE_STRONG_PAIN_SCORE,
-    origin: { kind: 'agent_assisted', channel: 'codex_explicit_agent' },
-    correlation: {
-      status: 'bound',
-      hostKind: 'codex',
-      rootSessionId: facts.rootSessionId,
-      rolloutIdentity: facts.rolloutIdentity,
-      logicalObservationKey: facts.logicalObservationKey,
-      hostTurnId: facts.hostTurnId,
-    },
-    evidence: bundle,
-  };
-}
 
 function ownerExplicitChannel(candidate: GovernanceCorrectionCandidate): 'codex_explicit_prefix' | 'codex_explicit_agent' | 'workbuddy_explicit_prefix' {
   if (candidate.explicitChannel !== undefined) return candidate.explicitChannel;
   return candidate.hostKind === 'workbuddy' ? 'workbuddy_explicit_prefix' : 'codex_explicit_prefix';
 }
 
-function correctionIngressEvidence(args: {
-  db: Database.Database;
-  hostKind: 'codex' | 'workbuddy';
-  logicalObservationKey: string;
-  rolloutIdentity: string;
-  rootSessionId: string;
-  hostTurnId: string;
-  text: string;
-  workspaceDir: string;
-}): IngressEvidenceEntry[] {
-  // Real persisted behavior evidence only (P1 review round 3). No Pain-id /
-  // logical-key / session-id pseudo-traces — WorkBuddy yields no evidence here.
-  return persistedBehaviorTraceEvidence(args);
-}
-
-/**
- * Run the shared ingress semantics BEFORE any Pain/limit/marker side effect
- * (v0.3.1 §1.2). A refusal/observation-only signal becomes a terminal
- * `abandoned(reasonCode)` marker with zero Pain, zero quota.
- */
-function ingressTerminalReason(facts: CorrectionIngressFacts): string | null {
-  const decision = evaluatePainIngress(buildCorrectionIngressReport(facts));
-  if (decision.action === 'refuse' || decision.action === 'observation_only') {
-    return decision.reasonCode;
-  }
-  return null;
-}
 
 function insertTerminalCorrectionMarker(args: {
   db: Database.Database;
@@ -2429,7 +1813,6 @@ export async function settlePendingCorrection(input: SettlePendingReviewInput): 
     // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1: the verdict is durable — apply it to the
     // recorded detection before anything else can fail. Additive: never blocks admission.
     const cueFeedback = applyStage2Verdict({ workspaceDir, logicalObservationKey: input.logicalObservationKey, verdict: 'positive', nowIso });
-    // eslint-disable-next-line @typescript-eslint/no-use-before-define -- declared below; function declarations are hoisted
     const ensured = await ensureGovernanceDiagnosticianTask({
       workspaceDir,
       logicalObservationKey: input.logicalObservationKey,
@@ -2472,18 +1855,6 @@ function workbuddyP0KeywordStore(): UnifiedKeywordStore {
   return { version: seed.version, terms };
 }
 
-/**
- * AUDIT-P3-01 (2026-10-21): WorkBuddy live-keyword 检测接入共享 live 词库
- * （`<workspace>/.state/correction_keywords.json`，seed ∪ learned，mtime 刷新，
- * 文件缺失/损坏降级 seed-only）。返回的是完整共享 store——"只允许 high 精度
- * correction 词触发自动 Pain"由 assess 的 matched 判据（isSignal && STRONG &&
- * correction && matchedPrecision==='high'）与 admitOne 的 isStrongHighPrecision
- * 门共同强制，与 OpenClaw 检测共享同一套 precision 语义（earned-high 需
- * TP≥3 且零 FP；owner_promoted/seed 需权重≥0.7）。
- */
-export function resolveSharedCorrectionKeywordStoreForDetection(workspaceDir: string): UnifiedKeywordStore {
-  return createSharedCorrectionKeywordStore({ workspaceDir }).resolve();
-}
 
 /**
  * Pure check: no DB, no classifier, no historical transcript. The optional
@@ -2598,802 +1969,4 @@ export function admitTrustedWorkbuddyLiveCorrection(input: {
     ...(input.now ? { now: input.now } : {}),
     ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
   }, true, detection);
-}
-// ─── Diagnostician continuation (one pain → exactly one pending task) ───────
-
-function isGovernanceTaskPayload(value: unknown): value is GovernanceTaskSubmissionPayload {
-  if (!isRecord(value)) return false;
-  const painType = own(value, 'painType');
-  if (painType !== 'user_frustration' && painType !== 'tool_failure' && painType !== 'principle_deviation') return false;
-  for (const key of ['source', 'reason', 'sessionId'] as const) {
-    const candidate = own(value, key);
-    if (typeof candidate !== 'string' || candidate.length === 0) return false;
-  }
-  if (typeof own(value, 'score') !== 'number') return false;
-  // The admitting host is part of the frozen payload contract; the Diagnostician
-  // attribution must be one of the governed hosts (never free text).
-  const hostKind = own(value, 'hostKind');
-  if (hostKind !== 'openclaw' && hostKind !== 'codex' && hostKind !== 'workbuddy') return false;
-  // CR-02 (merged from main): a validated explicit Owner statement is a
-  // first-class input basis — the evidence array may legitimately be empty for
-  // such submissions (the statement itself satisfies the empty-input-evidence
-  // admission condition).
-  const correctionEvidence = own(value, 'correctionEvidence');
-  const correctionChannel = isRecord(correctionEvidence) ? own(correctionEvidence, 'channel') : undefined;
-  const correctionText = isRecord(correctionEvidence) ? own(correctionEvidence, 'text') : undefined;
-  const hasOwnerStatement = isRecord(correctionEvidence)
-    && own(correctionEvidence, 'classification') === 'owner_statement'
-    && typeof correctionText === 'string' && correctionText.length > 0
-    && (
-      // Direct Owner channels: the channel itself is the credible record.
-      (correctionChannel === 'codex_explicit_prefix' && hostKind === 'codex')
-      || (correctionChannel === 'workbuddy_explicit_prefix' && hostKind === 'workbuddy')
-      // Agent-assisted: owner_manual ONLY with a bound Owner confirmation
-      // record — kind + fingerprint re-verified against the persisted text
-      // (PRI-1283 round 3; a bare payload claim is never sufficient).
-      || (correctionChannel === 'codex_explicit_agent' && hostKind === 'codex'
-        && isOwnerManualCorrectionEvidence(correctionEvidence))
-    );
-  // Agent-derived covers BOTH the current shape (no classification) and the
-  // legacy pre-round-3 shape (`classification:'owner_statement'` written
-  // without a bound confirmation). Those rows are Agent-derived under the
-  // ruling — still valid payloads for task recovery — while a row that
-  // CARRIES an ownerConfirmation the shared judgment cannot verify is a
-  // forged-claim shape and stays rejected.
-  const isAgentDerivedStatement = isRecord(correctionEvidence)
-    && correctionChannel === 'codex_explicit_agent' && hostKind === 'codex'
-    && typeof correctionText === 'string' && correctionText.length > 0
-    && own(correctionEvidence, 'ownerConfirmation') === undefined
-    && !isOwnerManualCorrectionEvidence(correctionEvidence);
-  if (correctionEvidence !== undefined && !hasOwnerStatement && !isAgentDerivedStatement) return false;
-  const evidence = own(value, 'evidence');
-  // An explicit submission — owner-confirmed OR agent-derived (CR-02) — is a
-  // first-class input basis, so the evidence array may legitimately be empty
-  // (e.g. conversation-ingestion off → no persisted observation to bind).
-  if (!Array.isArray(evidence) || (evidence.length === 0 && !hasOwnerStatement && !isAgentDerivedStatement) || evidence.length > 8) return false;
-  for (const entry of evidence) {
-    if (!isRecord(entry)) return false;
-    const sourceRef = own(entry, 'sourceRef');
-    const note = own(entry, 'note');
-    if (typeof sourceRef !== 'string' || sourceRef.length === 0 || sourceRef.length > 300) return false;
-    // The note is produced by sanitizeString, whose own contract bounds the
-    // output to MAX_EVIDENCE_VALUE_CHARS plus the truncation marker — so the
-    // validator must accept that real output bound, not the pre-sanitizer
-    // input bound. (Review round 3 P1-1: sanitize FIRST, then let the
-    // sanitizer truncate; a stricter check here would reject valid payloads.)
-    const MAX_SANITIZED_NOTE_CHARS = MAX_EVIDENCE_VALUE_CHARS + '___TRUNCATED___'.length;
-    if (typeof note !== 'string' || note.length > MAX_SANITIZED_NOTE_CHARS) return false;
-  }
-  const painIngress = own(value, 'painIngress');
-  if (painIngress !== undefined && !parsePainIngressV1Payload(painIngress).ok) return false;
-  return true;
-}
-
-/**
- * PRI-1283 round 5 (review): the correction evidence a recovery re-persists
- * must carry the SAME classification judgment the validator applied — never
- * the marker's stale label. A legacy pre-round-3 agent-relayed row may still
- * claim `classification:'owner_statement'` without a bound confirmation; the
- * shared ruling treats it as Agent-derived, and the current writer shape
- * carries no classification for agent-derived text. Persisting the stale
- * claim would let Recall re-serve a false `owner_statement` classification.
- */
-function recoveryCorrectionEvidence(
-  persisted: NonNullable<GovernanceTaskSubmissionPayload['correctionEvidence']>,
-  sessionId: string,
-): NonNullable<GovernanceTaskSubmissionPayload['correctionEvidence']> {
-  const next = { ...persisted, sessionId };
-  if (!isOwnerManualCorrectionEvidence(next)) {
-    delete (next as { classification?: 'owner_statement' }).classification;
-  }
-  return next;
-}
-
-export interface EnsureGovernanceTaskInput {
-  readonly workspaceDir: string;
-  readonly logicalObservationKey: string;
-  readonly canonicalPainId: string;
-  readonly databaseFactory?: ObservationDatabaseFactory;
-}
-
-export type EnsureGovernanceTaskResult =
-  | {
-    ok: true;
-    taskId: string;
-    created: boolean;
-    duplicate: boolean;
-    linkRepaired: boolean;
-    /** Present when the Owner-manual ingress legitimately degraded (honest empty evidence). */
-    ingressWarning?: string;
-  }
-  | Degradation;
-
-/**
- * Ensure exactly one pending Diagnostician task exists for an admitted
- * canonical pain (SPEC §13). Idempotent across hook retries, reconciliation,
- * and crash restarts: deterministic task id + task-store PK + marker link.
- * Never awaits an LLM — PainToPrincipleService async mode only enqueues.
- *
- * `linkRepaired` is true ONLY when this call actually wrote the marker task
- * link because the task already existed (Case B recovery). A marker that
- * already carried the link reports linkRepaired=false — no fake repair.
- */
-export async function ensureGovernanceDiagnosticianTask(input: EnsureGovernanceTaskInput): Promise<EnsureGovernanceTaskResult> {
-  const workspaceDir = path.resolve(input.workspaceDir);
-  const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
-  if (!('db' in opened)) return opened;
-  const { db, close } = opened;
-
-  try {
-    const marker = db.prepare('SELECT * FROM governance_signal_admissions WHERE logical_observation_key = ? AND canonical_pain_id = ?').get(input.logicalObservationKey, input.canonicalPainId);
-    const existingTaskId = rowField(marker, 'diagnostician_task_id');
-    if (!isRecord(marker)) {
-      return { ok: false, reason: 'admission_marker_not_found', nextAction: 'admit the signal before ensuring its Diagnostician continuation' };
-    }
-    const payloadRaw = rowField(marker, 'task_payload_json');
-    // Legacy linked marker: an old admitted row may carry no payload at all.
-    // The task already exists, there is no ingress fact to rebuild, and
-    // demanding a payload here would starve reconciliation forever. A PRESENT
-    // but inconsistent payload still fails closed below.
-    if (typeof existingTaskId === 'string' && existingTaskId.length > 0
-      && (payloadRaw === null || payloadRaw === undefined)) {
-      return { ok: true, taskId: existingTaskId, created: false, duplicate: true, linkRepaired: false };
-    }
-    let payloadParsed: unknown;
-    try {
-      payloadParsed = typeof payloadRaw === 'string' ? JSON.parse(payloadRaw) : null;
-    } catch {
-      payloadParsed = null;
-    }
-    if (!isGovernanceTaskPayload(payloadParsed)) {
-      return { ok: false, reason: 'admission_task_payload_invalid', nextAction: 're-admit the signal or run reconciliation after repairing the workspace state' };
-    }
-
-    const hasExistingTaskLink = typeof existingTaskId === 'string' && existingTaskId.length > 0;
-    const markerHostKind = payloadParsed.hostKind;
-    const { correctionEvidence } = payloadParsed;
-    const ownerManual = isOwnerManualCorrectionEvidence(correctionEvidence);
-    const agentAssistedExplicit = isRecord(correctionEvidence)
-      && correctionEvidence.channel === 'codex_explicit_agent'
-      && !ownerManual;
-    const sourceAuthorization = markerHostKind === 'codex' || markerHostKind === 'workbuddy'
-      ? readSourceMaterialAuthorization({ workspaceDir, hostKind: markerHostKind })
-      : undefined;
-    // Every blocked authorization state (including a missing ledger) forbids
-    // historical observation reads. A missing ledger is not a revocation, so
-    // it is handled by the ingress evidence gate below rather than the sweep
-    // remediation branch.
-    const sourceMaterialReadable = sourceAuthorization === undefined
-      || sourceAuthorization.status !== 'blocked';
-
-    // A linked task remains idempotently reportable after revocation, but the
-    // marker must not trigger a historical observation read on that path.
-    if (hasExistingTaskLink && !sourceMaterialReadable) {
-      return { ok: true, taskId: existingTaskId, created: false, duplicate: true, linkRepaired: false };
-    }
-
-    // After revocation, repair a crash-after-create task link without reading
-    // the historical observation. An agent-assisted explicit statement is
-    // still Agent-derived: even a missing ledger cannot authorize re-persisting
-    // it into a NEW task. A direct Owner channel remains independently allowed.
-    if (!ownerManual && sourceAuthorization?.status === 'blocked'
-      && (sourceAuthorization.reason !== 'consent_missing' || agentAssistedExplicit)) {
-      const taskId = createDiagnosticianTaskId(input.canonicalPainId);
-      const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
-      try {
-        await stateManager.initialize();
-        const existing = await stateManager.getTask(taskId);
-        if (existing !== null) {
-          db.prepare('UPDATE governance_signal_admissions SET diagnostician_task_id = ?, updated_at = ? WHERE logical_observation_key = ?')
-            .run(taskId, new Date().toISOString(), input.logicalObservationKey);
-          return { ok: true, taskId, created: false, duplicate: true, linkRepaired: true };
-        }
-      } finally {
-        await stateManager.close().catch(() => undefined);
-      }
-      return {
-        ok: false,
-        reason: sourceAuthorization.reason === 'consent_missing'
-          ? 'pain_ingress_agent_assisted_consent_required'
-          : 'source_authorization_revoked',
-        nextAction: sourceAuthorization.reason === 'consent_missing'
-          ? 'The Codex agent-assisted wording is Agent-derived; record a Codex conversation-ingestion consent grant before creating a diagnostic task, or use the direct Owner explicit prefix for Owner-authored words.'
-          : sourceAuthorization.reason === 'consent_unreadable'
-            ? 'repair the consent ledger first (<workspace>/.state/conversation-ingestion-consent.json is unreadable); the sweep refuses to run until the authority is readable'
-            : sourceAuthorization.reason === 'consent_revoked'
-              ? `purge persisted copies first: pd consent sweep-revoked --workspace "${workspaceDir}" --apply (host: ${markerHostKind})`
-              : `resolve the pending or failed conversation-ingestion consent decision for ${markerHostKind} in "${workspaceDir}" before retrying; a revocation sweep is only appropriate after the ledger records a revocation`,
-      };
-    }
-
-    // SPEC v0.3.1 §1.2: provenance is DERIVED from the marker's ingress facts,
-    // never hardcoded. The marker is host-context-bound by construction, and
-    // its payload carries the evidence entries that make this a `submit`.
-    const rolloutIdentity = rowField(marker, 'rollout_identity');
-    const markerKey = input.logicalObservationKey;
-    const hostTurnId = payloadParsed.hostKind === 'codex'
-      ? (markerKey.split('|')[2] ?? markerKey)
-      : (markerKey.lastIndexOf('|') > 0 ? markerKey.slice(0, markerKey.lastIndexOf('|')) : markerKey);
-    // P1 review round 3: never trust the payload's evidence list — re-derive it
-    // from trajectory.db with the full lineage tuple. A marker that references a
-    // non-existent observation (or a WorkBuddy automatic correction) evaluates
-    // to observation_only and fails closed below.
-    // A tool_failure or principle_deviation pain carries its own validated
-    // ingress evidence; neither is a user-correction claim about behavior.
-    // Only user-frustration corrections are gated on re-derived observation
-    // evidence.
-    const isCorrectionPayload = payloadParsed.painType === 'user_frustration';
-    const ingressEvidence: IngressEvidenceEntry[] = isCorrectionPayload && (markerHostKind === 'codex' || markerHostKind === 'workbuddy')
-      ? (sourceMaterialReadable
-        ? correctionIngressEvidence({
-          db,
-          hostKind: markerHostKind,
-          logicalObservationKey: markerKey,
-          rolloutIdentity: typeof rolloutIdentity === 'string' ? rolloutIdentity : '',
-          rootSessionId: payloadParsed.sessionId,
-          hostTurnId,
-          text: payloadParsed.reason,
-          workspaceDir,
-        })
-        : [])
-      : payloadParsed.evidence.map((entry) => ({
-        kind: 'behavior_trace' as const,
-        sourceRef: entry.sourceRef,
-        note: entry.note,
-      }));
-    let provenance: PainProvenance;
-    let ingressWarning: string | undefined;
-    if (isCorrectionPayload && (markerHostKind === 'codex' || markerHostKind === 'workbuddy')) {
-      // SPEC v0.3 §5 / v0.3.1 §1.2: rebuild the report from the marker's REAL
-      // source. An explicit Owner statement is owner_manual (manual_pain_id,
-      // correctionEvidence channel); everything else is the automatic hook.
-      const ownerChannel = payloadParsed.correctionEvidence?.channel;
-      const ingressFacts: CorrectionIngressFacts = {
-        hostKind: markerHostKind,
-        logicalObservationKey: markerKey,
-        rolloutIdentity: typeof rolloutIdentity === 'string' ? rolloutIdentity : '',
-        rootSessionId: payloadParsed.sessionId,
-        hostTurnId,
-        painId: input.canonicalPainId,
-        reason: payloadParsed.reason,
-        evidence: ingressEvidence,
-      };
-      const ingressDecision = ownerManual && ownerChannel !== undefined
-        ? evaluatePainIngress(buildOwnerCorrectionIngressReport({
-          ...ingressFacts,
-          channel: ownerChannel,
-        }))
-        : agentAssistedExplicit && markerHostKind === 'codex'
-          ? evaluatePainIngress(buildAgentAssistedCorrectionIngressReport({
-            logicalObservationKey: ingressFacts.logicalObservationKey,
-            rolloutIdentity: ingressFacts.rolloutIdentity,
-            rootSessionId: ingressFacts.rootSessionId,
-            hostTurnId: ingressFacts.hostTurnId,
-            painId: ingressFacts.painId,
-            reason: ingressFacts.reason,
-            evidence: ingressFacts.evidence,
-          }))
-          : evaluatePainIngress(buildCorrectionIngressReport(ingressFacts));
-      if (ingressDecision.action === 'refuse' || ingressDecision.action === 'observation_only') {
-        // Fail closed: an inconsistent/evidence-less admitted marker must not
-        // silently become a task (and must never be relabelled automatic_hook).
-        return {
-          ok: false,
-          reason: `pain_ingress_${ingressDecision.reasonCode}`,
-          nextAction: ingressDecision.action === 'refuse' ? ingressDecision.nextAction : ingressDecision.note,
-        };
-      }
-      const { legacy: { provenance: decidedProvenance } } = ingressDecision;
-      provenance = decidedProvenance;
-      if (ingressDecision.action === 'degrade') ingressWarning = ingressDecision.warning;
-    } else if (payloadParsed.painIngress !== undefined) {
-      // The Inbox has already evaluated this non-correction (or OpenClaw)
-      // submission. Use the same validated facts that the worker checks on
-      // re-entry, rather than overwriting an automatic origin with a legacy
-      // host-bound default. The automatic submission gate below still runs.
-      const ingress = parsePainIngressV1Payload(payloadParsed.painIngress);
-      if (!ingress.ok) {
-        return { ok: false, reason: ingress.reasonCode, nextAction: 'Repair the persisted Pain ingress facts before retrying the diagnosis.' };
-      }
-      const { origin, correlation } = ingress.payload;
-      const resolved = deriveProvenanceFromIngressFacts(origin, correlation);
-      if (correlation.status !== 'bound' || correlation.hostKind !== markerHostKind
-        || (correlation.hostKind === 'codex' ? correlation.rootSessionId : correlation.sessionId) !== payloadParsed.sessionId
-        || (resolved !== 'automatic_hook' && resolved !== 'host_context_bound')) {
-        return {
-          ok: false,
-          reason: 'pain_ingress_marker_attribution_mismatch',
-          nextAction: 'Repair the persisted Pain marker so its validated host and source agree with the submission.',
-        };
-      }
-      provenance = resolved;
-    } else {
-      // An older marker has no canonical envelope. Preserve its historical
-      // provenance without manufacturing an origin or a new envelope.
-      provenance = 'host_context_bound';
-    }
-
-    // Preserve the existing fail-closed validation for linked tasks while
-    // consent is readable. The revoked path above returns without transcript
-    // access because the already-linked task is durable.
-    if (typeof existingTaskId === 'string' && existingTaskId.length > 0) {
-      return {
-        ok: true,
-        taskId: existingTaskId,
-        created: false,
-        duplicate: true,
-        linkRepaired: false,
-        ...(ingressWarning !== undefined ? { ingressWarning } : {}),
-      };
-    }
-
-    // B-class authorization (Pain Ingress SPEC §9.6): a governance marker
-    // whose ingress facts classify as automatic_hook still requires the
-    // Workspace's own automatic_pain_submission opt-in. An already-linked
-    // task is untouched (recovery branch above); a NEW diagnosis task is
-    // never created for an unauthorized automatic signal.
-    if (provenance === 'automatic_hook' && !isAutomaticPainSubmissionAuthorized(workspaceDir)) {
-      return {
-        ok: false,
-        reason: 'auto_pain_unauthorized',
-        nextAction: 'Enable features.automatic_pain_submission in this workspace .pd/config.yaml to admit automatic Pain submissions.',
-      };
-    }
-
-    const taskId = createDiagnosticianTaskId(input.canonicalPainId);
-
-    // Cross-store crash recovery (SPEC §13): a task may already exist from a
-    // crashed prior attempt (crash-after-create, before the link write).
-    // PRI-624: the state manager MUST be closed on every exit — the Slice C
-    // worker calls this seam every cycle, and a leaked handle would pin the
-    // workspace state.db for the life of the worker process.
-    const stateManager = new RuntimeStateManager({ bootstrapIfMissing: false, workspaceDir });
-    try {
-      await stateManager.initialize();
-      let existing = await stateManager.getTask(taskId);
-      if (existing === null) {
-        // PRI-1283 round 4 (SEC finding): after the host's ingestion consent
-        // left granted, recovering this marker must not re-persist governed
-        // conversation material into a NEW diagnostic task — the copy would
-        // outlive the pending sweep. An owner-manual statement is exempt (an
-        // explicit submission is not conversation ingestion). The check runs
-        // only on the create path: a task already persisted before the
-        // crash still gets its link repaired above/below.
-        if ((markerHostKind === 'codex' || markerHostKind === 'workbuddy')
-          && !ownerManual) {
-          // A MISSING ledger is not a revocation (the sweep treats it the
-          // same); refuse only on a recorded non-granted decision or an
-          // unreadable one.
-          const authz = readSourceMaterialAuthorization({ workspaceDir, hostKind: markerHostKind });
-          if (authz.status === 'blocked'
-            && authz.reason !== 'consent_missing') {
-            return {
-              ok: false,
-              reason: 'source_authorization_revoked',
-              // An unreadable ledger cannot be swept (the sweep refuses to
-              // purge against an unreadable authority) — point at the ledger
-              // repair FIRST instead of a command that cannot run.
-              nextAction: authz.reason === 'consent_unreadable'
-                ? `repair the consent ledger first (<workspace>/.state/conversation-ingestion-consent.json is unreadable); the sweep refuses to run until the authority is readable`
-                : authz.reason === 'consent_revoked'
-                  ? `purge persisted copies first: pd consent sweep-revoked --workspace "${workspaceDir}" --apply (host: ${markerHostKind})`
-                  : `resolve the pending or failed conversation-ingestion consent decision for ${markerHostKind} in "${workspaceDir}" before retrying; a revocation sweep is only appropriate after the ledger records a revocation`,
-            };
-          }
-        }
-        const stateDir = path.join(workspaceDir, '.state');
-        const config = loadPdConfigForPlugin(workspaceDir);
-        if (!config.ok) {
-          return { ok: false, reason: `pd_config_invalid:${config.errors[0]?.reason ?? 'unknown'}`, nextAction: config.errors[0]?.nextAction ?? 'Repair .pd/config.yaml and run reconciliation.' };
-        }
-        const service = new PainToPrincipleService({
-          workspaceDir,
-          stateDir,
-          ledgerAdapter: new PrincipleTreeLedgerAdapter({ stateDir }),
-          owner: 'codex-governance',
-          asyncMode: true,
-          effectiveConfig: config.effective,
-          getEnvVar: (name: string) => process.env[name],
-          // PRI-1233 / SPEC §9.2: governance-admitted pains capture the Stage A
-          // intent snapshot through the neutral host reader bound to the
-          // ADMITTED workspace and ITS freshly loaded effectiveConfig. The
-          // marker, canonical pain id, task id and idempotency semantics above
-          // are untouched; a reader failure degrades inside Stage A only.
-          intentDocReader: createHostIntentDocReader({ workspaceDir, effectiveConfig: config.effective }),
-          // SPEC §9.6: lazy probe — revocation between this admission check
-          // and the async persist still refuses the submission.
-          isAutoPainSubmissionAuthorized: () => isAutomaticPainSubmissionAuthorized(workspaceDir),
-        });
-        const result = await service.recordPain({
-          painId: input.canonicalPainId,
-          painType: payloadParsed.painType,
-          source: payloadParsed.source,
-          reason: payloadParsed.reason,
-          score: payloadParsed.score,
-          sessionId: payloadParsed.sessionId,
-          provenance,
-          // The admitting host comes from the marker's own payload — the ONE
-          // durable attribution fact (existing codex markers keep 'codex',
-          // workbuddy markers attribute 'workbuddy').
-          hostKind: payloadParsed.hostKind,
-          evidence: [...ingressEvidence],
-          ...(payloadParsed.painIngress !== undefined ? { painIngress: payloadParsed.painIngress } : {}),
-          // CR-02: replay the explicit Owner statement verbatim (classified,
-          // channel-disclosed) so re-created tasks keep the same input basis.
-          ...(payloadParsed.correctionEvidence !== undefined
-            ? {
-              correctionEvidence: recoveryCorrectionEvidence(
-                payloadParsed.correctionEvidence,
-                payloadParsed.sessionId,
-              ),
-            }
-            : {}),
-          recordObservability: true,
-        });
-        if (result.status === 'failed') {
-          // Concurrent-ensure race (hook redelivery × worker reconcile): both
-          // callers passed the getTask probe before either committed, and the
-          // DETERMINISTIC task id makes the loser's insert hit the store PK.
-          // The task existing now is the idempotency contract winning, not a
-          // failure — converge on it (Case-B repair semantics) instead of
-          // reporting a task_submit_failed that contradicts the durable state.
-          existing = await stateManager.getTask(taskId);
-          if (existing === null) {
-            return { ok: false, reason: `task_submit_failed:${(result.message ?? result.failureCategory ?? 'unknown').slice(0, 160)}`, nextAction: 'inspect the diagnostician runtime profile; reconciliation retries task creation without losing the admitted pain' };
-          }
-        }
-      }
-      db.prepare('UPDATE governance_signal_admissions SET diagnostician_task_id = ?, updated_at = ? WHERE logical_observation_key = ?')
-        .run(taskId, new Date().toISOString(), input.logicalObservationKey);
-      return {
-        ok: true,
-        taskId,
-        created: existing === null,
-        duplicate: existing !== null,
-        // The link was just written because the task already existed → a real
-        // Case B repair (not a no-op on an already-linked marker).
-        linkRepaired: existing !== null,
-        ...(ingressWarning !== undefined ? { ingressWarning } : {}),
-      };
-    } finally {
-      await stateManager.close().catch(() => undefined);
-    }
-  } catch (error) {
-    const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
-    return { ok: false, reason: `governance_task_ensure_failed:${detail}`, nextAction: 'inspect the workspace state database; reconciliation retries task creation' };
-  } finally {
-    close();
-  }
-}
-
-// ─── Evidence promotion for an admitted pain ────────────────────────────────
-
-export type PromoteAdmittedEvidenceResult =
-  | { ok: true; promoted: number; tailState: 'completed' | 'pending' }
-  | Degradation;
-
-/**
- * Promote the bounded evidence window (≤12 preceding turns + trigger + next
- * completed assistant turn) for an admitted pain, using Slice A's promotion
- * substrate with the canonical pain id as the caller-provided pain reference.
- */
-export function promoteAdmittedGovernanceEvidence(input: {
-  workspaceDir: string;
-  rolloutIdentity: string;
-  triggerLogicalKey: string;
-  canonicalPainId: string;
-  databaseFactory?: ObservationDatabaseFactory;
-}): PromoteAdmittedEvidenceResult {
-  const result = promoteGovernanceEvidence({
-    workspaceDir: input.workspaceDir,
-    hostKind: 'codex',
-    rolloutIdentity: input.rolloutIdentity,
-    triggerLogicalKey: input.triggerLogicalKey,
-    painRef: input.canonicalPainId,
-    ...(input.databaseFactory ? { databaseFactory: input.databaseFactory } : {}),
-  });
-  if (!result.ok) return { ok: false, reason: result.reason, nextAction: result.nextAction };
-  return { ok: true, promoted: result.promoted, tailState: result.tailState };
-}
-
-// ─── Single ensure path: task + evidence promotion ──────────────────────────
-
-export interface EnsureGovernanceContinuationInput {
-  readonly workspaceDir: string;
-  readonly logicalObservationKey: string;
-  readonly canonicalPainId: string;
-  /** Current Owner consent for Codex conversation evidence. Required to prevent reconciliation from promoting old observations after opt-out. */
-  readonly codexConversationIngestionEnabled: boolean;
-  /**
-   * Legacy alias from before the host-scoped rename. It means the SAME thing as
-   * the field above — Codex conversation-evidence consent only, never consent
-   * for WorkBuddy evidence. Kept so an older caller paired with this runtime
-   * still promotes, and callers pass both names so an older runtime still sees
-   * consent (P2 review). When the new field is present it wins: an explicit
-   * `false` must never be overridden by a stale `true` here.
-   */
-  readonly conversationIngestionEnabled?: boolean;
-  readonly databaseFactory?: ObservationDatabaseFactory;
-}
-
-export type EnsureGovernanceContinuationResult =
-  | { ok: true; taskId: string; taskCreated: boolean; linkRepaired: boolean; promoted: number; tailState: 'completed' | 'pending' | 'skipped' }
-  | { ok: false; reason: string; nextAction: string; taskId?: string; taskCreated?: boolean; linkRepaired?: boolean };
-
-/**
- * Given an admitted canonical pain (identified by its marker), ensure the
- * Diagnostician task and, only with current conversation-ingestion consent,
- * the evidence promotion exist idempotently.
- * Single ensure path for both fresh admits and crash recovery (already_admitted
- * redelivery). The marker row carries rollout_identity; callers must also
- * provide the current conversation-ingestion consent.
- */
-export async function ensureGovernanceContinuation(input: EnsureGovernanceContinuationInput): Promise<EnsureGovernanceContinuationResult> {
-  const workspaceDir = path.resolve(input.workspaceDir);
-  const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
-  if (!('db' in opened)) return opened;
-  const { db, close } = opened;
-  try {
-    const marker = db.prepare('SELECT * FROM governance_signal_admissions WHERE logical_observation_key = ? AND canonical_pain_id = ?').get(input.logicalObservationKey, input.canonicalPainId);
-    if (!isRecord(marker)) {
-      return { ok: false, reason: 'admission_marker_not_found', nextAction: 'admit the signal before ensuring its continuation' };
-    }
-    const rolloutIdentity = rowField(marker, 'rollout_identity');
-    if (typeof rolloutIdentity !== 'string' || rolloutIdentity.length === 0) {
-      return { ok: false, reason: 'marker_missing_rollout_identity', nextAction: 're-admit the signal' };
-    }
-    // Promote before making a runnable task visible, so a worker racing this
-    // continuation cannot begin diagnosis before the eligible evidence window
-    // has been promoted. A promotion failure is retained as a degradation,
-    // but never prevents the task from being durably ensured.
-    // PRI-1283 R2: the caller-supplied flag is necessary but NOT sufficient —
-    // the consent LEDGER is re-read here so a revocation recorded against a
-    // still-enabled flag cannot keep promoting old observations (the flag is
-    // runtime authority for ingestion; the ledger is the governance record).
-    const codexFlagConsent = typeof input.codexConversationIngestionEnabled === 'boolean'
-      ? input.codexConversationIngestionEnabled
-      : input.conversationIngestionEnabled === true;
-    const codexLedgerConsent = readSourceMaterialAuthorization({ workspaceDir, hostKind: 'codex' });
-    const codexConsent = codexFlagConsent && codexLedgerConsent.status === 'authorized';
-    const promoted = codexConsent
-      ? promoteAdmittedGovernanceEvidence({
-        workspaceDir,
-        rolloutIdentity,
-        triggerLogicalKey: input.logicalObservationKey,
-        canonicalPainId: input.canonicalPainId,
-      })
-      : undefined;
-    const ensured = await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: input.logicalObservationKey, canonicalPainId: input.canonicalPainId });
-    if (!ensured.ok) {
-      return { ok: false, reason: ensured.reason, nextAction: ensured.nextAction };
-    }
-    if (promoted !== undefined && !promoted.ok) {
-      return { ok: false, reason: promoted.reason, nextAction: promoted.nextAction, taskId: ensured.taskId, taskCreated: ensured.created, linkRepaired: ensured.linkRepaired };
-    }
-    return { ok: true, taskId: ensured.taskId, taskCreated: ensured.created, linkRepaired: ensured.linkRepaired, promoted: promoted?.promoted ?? 0, tailState: promoted?.tailState ?? 'skipped' };
-  } finally {
-    close();
-  }
-}
-
-// ─── Reconciliation (SPEC §13 crash-gap pass; Slice C worker calls this) ────
-
-export interface ReconcileGovernanceContinuationInput {
-  readonly workspaceDir: string;
-  /** Current Owner consent for CODEX conversation evidence; false means reconcile may ensure tasks/links but must not read or promote Codex session evidence. A WorkBuddy worker must pass false — its own flag is not consent for Codex evidence. */
-  readonly codexConversationIngestionEnabled: boolean;
-  /**
-   * Legacy alias (pre-rename) for the Codex-only consent above; never consent
-   * for WorkBuddy evidence. Kept for cross-version compatibility (P2 review);
-   * the new field wins when present, so an explicit `false` cannot be
-   * overridden by a stale `true`.
-   */
-  readonly conversationIngestionEnabled?: boolean;
-  /** Bounded work per pass (default 50 admitted pains). */
-  readonly limit?: number;
-  readonly databaseFactory?: ObservationDatabaseFactory;
-}
-
-export interface ReconcileGovernanceContinuationResult {
-  readonly ok: boolean;
-  readonly reason?: string;
-  readonly nextAction?: string;
-  readonly tasksEnsured: number;
-  readonly linksRepaired: number;
-  readonly pendingTails: number;
-  readonly completedTails: number;
-  readonly staleTails: number;
-  readonly degradations: readonly string[];
-}
-
-/**
- * Narrow idempotent reconciliation between the trajectory admission markers
- * and the Runtime task store (separate SQLite databases — no cross-store
- * transaction exists, SPEC §13). Current conversation-ingestion consent is
- * mandatory because it controls whether Codex observations may be read and
- * promoted; task/link recovery remains available when consent is off. Recovers:
- *  - Case A: pain admitted, crash before task creation → create the task now;
- *  - Case B: task exists, crash before the link write → repair the link;
- *  - Case C: pain+task, crash before promotion → promote evidence now only
- *    while conversation-ingestion consent is enabled;
- *  - Case D: promotion started → pending tail → retry completion once; stale
- *    tails are reported (never silently dropped).
- * Not a background worker — the Service-Host-spawned workspace workers and
- * the CLI call this.
- */
-export async function reconcileGovernanceContinuation(input: ReconcileGovernanceContinuationInput): Promise<ReconcileGovernanceContinuationResult> {
-  const workspaceDir = path.resolve(input.workspaceDir);
-  // Accept the pre-rename field too: an older caller paired with this runtime
-  // must not silently lose Codex evidence promotion (P2 review).
-  // PRI-1283 R2: the flag input is ANDed with a LIVE consent-ledger read —
-  // reconciliation must stop promoting observations the moment the ledger
-  // records a revocation, even if the runtime flag lags behind.
-  const codexFlagConsent = typeof input.codexConversationIngestionEnabled === 'boolean'
-    ? input.codexConversationIngestionEnabled
-    : input.conversationIngestionEnabled === true;
-  const codexLedgerConsent = readSourceMaterialAuthorization({ workspaceDir, hostKind: 'codex' });
-  const codexConsent = codexFlagConsent && codexLedgerConsent.status === 'authorized';
-  const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
-  if (!('db' in opened)) {
-    return { ok: false, reason: opened.reason, nextAction: opened.nextAction, tasksEnsured: 0, linksRepaired: 0, pendingTails: 0, completedTails: 0, staleTails: 0, degradations: [opened.reason] };
-  }
-  const { db, close } = opened;
-  const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
-  const degradations: string[] = [];
-  let tasksEnsured = 0;
-  let linksRepaired = 0;
-  let pendingTails = 0;
-  let completedTails = 0;
-
-  try {
-    // Scan ONLY admitted markers that need recovery (bounded). A healthy marker
-    // — task linked AND promotion started (observation promoted) — does NOT
-    // match this predicate, so it leaves the working set and the pass advances
-    // past it. Without this, LIMIT always starts at the oldest admitted marker
-    // and markers beyond the batch starve forever (review round 3 P1-2).
-    //
-    // Recovery needed:
-    //   Case A/B: task link missing (crash before task, or before the link write)
-    //   Case C:   promotion never started (no observation carries this painRef),
-    //             but only while current conversation-ingestion consent is on.
-    //
-    // Case C/D (promotion recovery) is scoped to the hosts whose evidence
-    // substrate it exists for: the promotion rows come from transcript
-    // ingestion (governance_rollouts/observations), which only Codex feeds.
-    // A WorkBuddy marker is COMPLETE with task+link — its hook is the only
-    // evidence producer and the MVP excludes transcript reads, so demanding a
-    // promotion row would degrade reconciliation with rollout_not_found
-    // forever (review R2/P1).
-    //
-    // A pending tail (promotion started, waiting for the next assistant turn)
-    // is NOT a recovery need — it's a forward-looking state resolved by future
-    // evidence. The live already_admitted redelivery path (ensureContinuation
-    // → promote) handles tail completion when new data arrives; reconcile does
-    // not retry pending tails, so pending-tail markers do not block later
-    // markers. Stale tails are NOT auto-recoverable (substrate refuses to
-    // re-arm them): they are counted separately below and reported.
-    const promotionRecoveryClause = codexConsent
-      ? `OR (a.host_kind = 'codex'
-              AND NOT EXISTS (SELECT 1 FROM governance_observations o
-                  WHERE o.promotion_ref = a.canonical_pain_id))`
-      : '';
-    const markers = db.prepare(`SELECT a.logical_observation_key, a.canonical_pain_id, a.host_kind
-      FROM governance_signal_admissions a
-      WHERE a.decision = 'admitted'
-        AND (
-          a.diagnostician_task_id IS NULL
-          ${promotionRecoveryClause}
-        )
-      ORDER BY a.id LIMIT ?`).all(limit);
-    for (const row of markers) {
-      const key = rowField(row, 'logical_observation_key');
-      const painId = rowField(row, 'canonical_pain_id');
-      if (typeof key !== 'string' || typeof painId !== 'string') continue;
-      // WorkBuddy (and any future no-transcript host) markers continue through
-      // the task-ensure seam ONLY: there is no promotion substrate to recover,
-      // and routing them through ensureGovernanceContinuation would report a
-      // permanent rollout_not_found degradation despite a healthy task link.
-      if (rowField(row, 'host_kind') !== 'codex') {
-        const ensured = await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: key, canonicalPainId: painId });
-        if (ensured.ok) {
-          if (ensured.created) tasksEnsured += 1;
-          if (ensured.linkRepaired) linksRepaired += 1;
-        } else {
-          degradations.push(`${key}:${ensured.reason}`);
-        }
-        continue;
-      }
-      const cont = await ensureGovernanceContinuation({ workspaceDir, logicalObservationKey: key, canonicalPainId: painId, codexConversationIngestionEnabled: codexConsent });
-      if (cont.ok) {
-        // Only count REAL actions: a task actually created, a link actually
-        // repaired (task existed but the marker link was missing). Healthy
-        // no-op markers are excluded by the predicate above, so a healthy
-        // pass reports 0/0 (review round 2 P2).
-        if (cont.taskCreated) tasksEnsured += 1;
-        if (cont.linkRepaired) linksRepaired += 1;
-        if (cont.tailState === 'pending') pendingTails += 1;
-        else if (cont.tailState === 'completed') completedTails += 1;
-      } else {
-        if (cont.taskCreated) tasksEnsured += 1;
-        if (cont.linkRepaired) linksRepaired += 1;
-        degradations.push(`${key}:${cont.reason}`);
-      }
-    }
-    // Also report stale tails scoped to governance admissions.
-    const stale = codexConsent
-      ? db.prepare(`SELECT COUNT(*) AS n FROM governance_pending_promotion_tails t
-          WHERE t.state = 'stale'
-            AND EXISTS (SELECT 1 FROM governance_signal_admissions a WHERE a.canonical_pain_id = t.pain_ref)`).get()
-      : { n: 0 };
-    const staleTails = typeof rowField(stale, 'n') === 'number' ? (rowField(stale, 'n') as number) : 0;
-    return {
-      ok: degradations.length === 0,
-      ...(degradations.length > 0 ? { reason: 'reconciliation_degradations', nextAction: 'inspect the per-item degradations; admitted pains and evidence remain durable' } : {}),
-      tasksEnsured, linksRepaired, pendingTails, completedTails, staleTails,
-      degradations: degradations.slice(0, 10),
-    };
-  } finally {
-    close();
-  }
-}
-
-// ─── Read-only admission counts (Slice D, SPEC rev 2 §15 health) ────────────
-
-export interface GovernanceAdmissionCounts {
-  readonly admitted: number;
-  /** Admitted pains with no Diagnostician task link — the §15 orphan count. */
-  readonly admittedWithoutTask: number;
-  readonly pendingTails: number;
-  readonly staleTails: number;
-  readonly completedTails: number;
-  readonly lastAdmissionAt: string | null;
-}
-
-export type ReadGovernanceAdmissionCountsResult =
-  | { ok: true; counts: GovernanceAdmissionCounts }
-  | { ok: false; reason: string; nextAction: string };
-
-/**
- * Bounded read-only counts for the §15 health surface: admitted-pain-without-
- * task count and promotion-tail states. Read-only — reconciliation itself
- * stays in `reconcileGovernanceContinuation`.
- */
-export function readGovernanceAdmissionCounts(args: { workspaceDir: string; databaseFactory?: ObservationDatabaseFactory }): ReadGovernanceAdmissionCountsResult {
-  const opened = openAdmissionStore(args.workspaceDir, args.databaseFactory);
-  if (!('db' in opened)) return opened;
-  const { db, close } = opened;
-  try {
-    const admissions = db.prepare(`SELECT
-        SUM(CASE WHEN decision = 'admitted' THEN 1 ELSE 0 END) AS admitted,
-        SUM(CASE WHEN decision = 'admitted' AND diagnostician_task_id IS NULL THEN 1 ELSE 0 END) AS admitted_without_task,
-        MAX(CASE WHEN decision = 'admitted' THEN created_at END) AS last_admission
-      FROM governance_signal_admissions`).get();
-    if (!isRecord(admissions)) {
-      return { ok: false, reason: 'governance_admission_counts_unavailable', nextAction: 'Inspect the governance_signal_admissions table in the workspace trajectory.db.' };
-    }
-    const numberOr = (value: unknown): number => (typeof value === 'number' ? value : 0);
-    const stringOr = (value: unknown): string | null => (typeof value === 'string' && value.length > 0 ? value : null);
-    const tails = db.prepare(`SELECT
-        SUM(CASE WHEN state = 'pending' THEN 1 ELSE 0 END) AS pending,
-        SUM(CASE WHEN state = 'stale' THEN 1 ELSE 0 END) AS stale,
-        SUM(CASE WHEN state = 'completed' THEN 1 ELSE 0 END) AS completed
-      FROM governance_pending_promotion_tails`).get();
-    const tailRow = isRecord(tails) ? tails : {};
-    return {
-      ok: true,
-      counts: {
-        admitted: numberOr(own(admissions, 'admitted')),
-        admittedWithoutTask: numberOr(own(admissions, 'admitted_without_task')),
-        pendingTails: numberOr(own(tailRow, 'pending')),
-        staleTails: numberOr(own(tailRow, 'stale')),
-        completedTails: numberOr(own(tailRow, 'completed')),
-        lastAdmissionAt: stringOr(own(admissions, 'last_admission')),
-      },
-    };
-  } catch (error) {
-    const detail = error instanceof Error ? error.message.slice(0, 160) : String(error);
-    return { ok: false, reason: `governance_admission_counts_failed:${detail}`, nextAction: 'Inspect the workspace trajectory.db; the health surface degraded without mutating anything.' };
-  } finally {
-    close();
-  }
 }
