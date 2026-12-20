@@ -35,7 +35,8 @@
  * never as complete (EP-03). Never throws: untrusted rows are validated
  * and counted, not fatal (rc-1).
  */
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '../workspace-database.js';
 import { SENTINEL_SESSION_IDS } from '@principles/core/runtime';
 import type { RecoveredTranscriptTurn } from './openclaw-transcript-reader.js';
 
@@ -66,7 +67,7 @@ export type PainSubmissionCorrelation =
 export function correlatePainSubmission(trajectoryDbPath: string, painId: string): PainSubmissionCorrelation {
   let db: Database.Database;
   try {
-    db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(trajectoryDbPath, { readonly: true });
   } catch {
     return { status: 'not_found' };
   }
@@ -115,7 +116,7 @@ export function matchExactUserTurnRow(
 ): ExactUserTurnRowMatch {
   let db: Database.Database;
   try {
-    db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(trajectoryDbPath, { readonly: true });
   } catch (err) {
     return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }
@@ -176,8 +177,7 @@ export function backfillSessionTurns(input: {
 }): BackfillResult {
   let db: Database.Database;
   try {
-    db = new Database(input.trajectoryDbPath);
-    db.pragma('journal_mode = WAL');
+    db = openSqliteDatabase(input.trajectoryDbPath);
   } catch (err) {
     return { status: 'db_unwritable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }
@@ -411,7 +411,7 @@ export type PainCaptureBinding =
 export function readPainCaptureBinding(trajectoryDbPath: string, painId: string): PainCaptureBinding {
   let db: Database.Database;
   try {
-    db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(trajectoryDbPath, { readonly: true });
   } catch (err) {
     return { status: 'unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }
@@ -443,7 +443,7 @@ export function classifyPainSessionAnchor(
 ): PainSessionAnchorDecision {
   let db: Database.Database;
   try {
-    db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(trajectoryDbPath, { readonly: true });
   } catch {
     return { status: 'pain_row_not_found' };
   }
@@ -487,8 +487,7 @@ export function applyPainSessionReanchor(
 ): PainSessionReanchorResult {
   let db: Database.Database;
   try {
-    db = new Database(trajectoryDbPath);
-    db.pragma('journal_mode = WAL');
+    db = openSqliteDatabase(trajectoryDbPath);
   } catch (err) {
     return { status: 'write_failed', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }

@@ -55,6 +55,10 @@
     "./source-material-authorization": {
       "types": "./dist/source-material-authorization.d.ts",
       "default": "./dist/source-material-authorization.js"
+    },
+    "./workspace-database": {
+      "types": "./dist/workspace-database.d.ts",
+      "default": "./dist/workspace-database.js"
     }
   },
   "files": [

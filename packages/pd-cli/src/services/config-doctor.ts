@@ -23,7 +23,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import type { Database as BetterSqliteDatabase } from 'better-sqlite3';
 import {
   loadPdConfig,
@@ -248,7 +248,7 @@ export async function inspectStateDbForProviderSignal(
 
   let db: BetterSqliteDatabase;
   try {
-    db = new Database(stateDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(stateDbPath, { readonly: true });
   } catch (err) {
     return {
       signal: null,
