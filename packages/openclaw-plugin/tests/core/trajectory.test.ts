@@ -119,6 +119,59 @@ describe('TrajectoryDatabase', () => {
     db.dispose();
   });
 
+  it('getAssistantTurnContextBeforeUserTurn reads only assistant turns before the original user turn', () => {
+    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
+    const db = new TrajectoryDatabase({ workspaceDir });
+    const priorId = db.recordAssistantTurn({
+      sessionId: 's-bound', runId: 'run-prior', provider: 'test', model: 'model',
+      rawText: 'prior action', sanitizedText: 'prior action', usageJson: {}, empathySignalJson: {},
+      createdAt: '2026-12-13T07:59:00Z',
+    });
+    const userRowid = db.recordUserTurn({
+      sessionId: 's-bound', turnIndex: 1, rawText: '这是错的', correctionDetected: true,
+      correctionCue: '这是错的', referencesAssistantTurnId: priorId, createdAt: '2026-12-13T08:00:00Z',
+    });
+    db.recordAssistantTurn({
+      sessionId: 's-bound', runId: 'run-future', provider: 'test', model: 'model',
+      rawText: 'future reply', sanitizedText: 'future reply', usageJson: {}, empathySignalJson: {},
+      createdAt: '2026-12-13T08:01:00Z',
+    });
+    const ctx = db.getAssistantTurnContextBeforeUserTurn('s-bound', userRowid, { recentLimit: 4 });
+    expect(ctx).toMatchObject({ priorTurnCount: 1 });
+    expect(ctx?.recentTurns.map((turn) => turn.sanitizedText)).toEqual(['prior action']);
+    expect(db.getAssistantTurnContextBeforeUserTurn('s-bound', 999_999, { recentLimit: 4 })).toBeNull();
+    db.dispose();
+  });
+
+  it('updateSignalConfirmationContext backfills only unknown snapshots and never overwrites a known one', () => {
+    workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
+    const db = new TrajectoryDatabase({ workspaceDir });
+    const userRowid = db.recordUserTurn({
+      sessionId: 's-q', turnIndex: 1, rawText: '这是错的', correctionDetected: true, correctionCue: '这是错的',
+      createdAt: '2026-12-13T08:00:00Z',
+    });
+    const id = db.enqueueSignalConfirmation({
+      sessionId: 's-q', userTurnRowid: userRowid, occurrenceId: 'occ-1', excerpt: '这是错的',
+      terms: ['这是错的'], suggestedType: 'correction', createdAt: '2026-12-13T08:00:01Z',
+    });
+    expect(db.updateSignalConfirmationContext(id, {
+      priorAssistantTurnCount: 0,
+      recentAssistantTurns: [],
+      snapshotCapturedAt: '2026-12-13T08:02:00Z',
+      referencesAssistantTurnId: null,
+    })).toBe(true);
+    const row = db.listPendingSignalConfirmations(10).find((entry) => entry.id === id);
+    expect(row).toMatchObject({
+      priorAssistantTurnCount: 0, assistantTurnCountKnown: true,
+      referencesAssistantTurnId: null, snapshotCapturedAt: '2026-12-13T08:02:00Z',
+    });
+    expect(db.updateSignalConfirmationContext(id, {
+      priorAssistantTurnCount: 3, recentAssistantTurns: [], snapshotCapturedAt: '2026-12-13T08:03:00Z',
+    })).toBe(false);
+    expect(db.listPendingSignalConfirmations(10).find((entry) => entry.id === id)?.priorAssistantTurnCount).toBe(0);
+    db.dispose();
+  });
+
   it('creates a pending correction sample after a user correction followed by successful recovery', () => {
     workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-trajectory-'));
     const db = new TrajectoryDatabase({ workspaceDir });

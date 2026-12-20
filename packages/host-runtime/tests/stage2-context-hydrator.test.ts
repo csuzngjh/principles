@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { ingestGovernanceObservations } from '../src/governance-observation-store.js';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
-import { hydrateStage2ContextForCandidate } from '../src/stage2-context-hydrator.js';
+import { hydrateStage2ContextForCandidate, hydrateStage2ContextWithStatus } from '../src/stage2-context-hydrator.js';
 
 const tempDirs: string[] = [];
 
@@ -193,5 +193,91 @@ describe('hydrateStage2ContextForCandidate (SPEC-PD-PAIN-DETECTION-UPGRADE-001 R
     });
     expect(ctx.priorAssistantTurnCount).toBeNull();
     expect(ctx.recentAssistantTurns).toEqual([]);
+  });
+
+  it('distinguishes retryable ordering waits from non-retryable missing/anonymous context', () => {
+    const ws = makeWorkspace();
+    const candidate = {
+      logicalObservationKey: 'wb|rollout-x|u2',
+      hostKind: 'workbuddy' as const,
+      rolloutIdentity: 'rollout-x',
+      rootSessionId: 'sess-x',
+      hostTurnId: 'turn-2',
+    };
+
+    // Missing consent is a terminal authorization refusal, never a retry wait.
+    expect(hydrateStage2ContextWithStatus({ workspaceDir: ws, candidate, now: FIXED_NOW }))
+      .toMatchObject({ status: 'unavailable', reason: 'consent_not_authorized', retryable: false });
+
+    const consent = recordConversationIngestionConsent(ws, 'workbuddy', {
+      decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'wb-v1-2026-12-02',
+    });
+    expect(consent.ok).toBe(true);
+    // Missing schema/table with no observations is not a transient ordering wait.
+    expect(hydrateStage2ContextWithStatus({ workspaceDir: ws, candidate, now: FIXED_NOW }))
+      .toMatchObject({ status: 'unavailable', reason: 'observations_table_missing', retryable: false });
+
+    // A real user_turn anchor whose source_order has not converged yet is retryable.
+    const ingested = ingestGovernanceObservations({
+      workspaceDir: ws,
+      now: FIXED_NOW,
+      hostKind: 'workbuddy',
+      rolloutIdentity: 'rollout-y',
+      rootSessionId: 'sess-y',
+      observations: [{
+        hostKind: 'workbuddy', rolloutIdentity: 'rollout-y', rootSessionId: 'sess-y',
+        hostTurnId: 'turn-2', kind: 'user_turn', logicalObservationKey: 'wb|rollout-y|u2',
+        visibleText: '这是错的', source: 'live_hook', completeness: 'complete',
+        observedAt: '2026-12-02T10:00:05.000Z',
+      }],
+    });
+    expect(ingested.ok).toBe(true);
+    expect(hydrateStage2ContextWithStatus({
+      workspaceDir: ws,
+      now: FIXED_NOW,
+      candidate: {
+        logicalObservationKey: 'wb|rollout-y|u2', hostKind: 'workbuddy',
+        rolloutIdentity: 'rollout-y', rootSessionId: 'sess-y', hostTurnId: 'turn-2',
+      },
+    })).toMatchObject({ status: 'unavailable', reason: 'source_order_unproven', retryable: true });
+  });
+
+  it('reports a mixed source_order rollout as a retryable unavailable context', () => {
+    const ws = makeWorkspace();
+    expect(recordConversationIngestionConsent(ws, 'workbuddy', {
+      decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'wb-v1-2026-12-02',
+    }).ok).toBe(true);
+    expect(ingestGovernanceObservations({
+      workspaceDir: ws,
+      now: FIXED_NOW,
+      hostKind: 'workbuddy',
+      rolloutIdentity: 'rollout-mixed-2',
+      rootSessionId: 'sess-m',
+      observations: [
+        {
+          hostKind: 'workbuddy', rolloutIdentity: 'rollout-mixed-2', rootSessionId: 'sess-m',
+          hostTurnId: 'turn-1', kind: 'assistant_turn', logicalObservationKey: 'wb|rollout-mixed-2|a1',
+          recordByteStart: 100, visibleText: 'assistant', source: 'transcript', completeness: 'complete',
+          observedAt: '2026-12-02T10:00:00.000Z',
+        },
+        {
+          hostKind: 'workbuddy', rolloutIdentity: 'rollout-mixed-2', rootSessionId: 'sess-m',
+          hostTurnId: 'turn-2', kind: 'user_turn', logicalObservationKey: 'wb|rollout-mixed-2|u2',
+          recordByteStart: 200, visibleText: '这是错的', source: 'transcript', completeness: 'complete',
+          observedAt: '2026-12-02T10:00:05.000Z',
+        },
+      ],
+    }).ok).toBe(true);
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    db.prepare("UPDATE governance_observations SET source_order = NULL WHERE logical_key = 'wb|rollout-mixed-2|a1'").run();
+    db.close();
+    expect(hydrateStage2ContextWithStatus({
+      workspaceDir: ws,
+      now: FIXED_NOW,
+      candidate: {
+        logicalObservationKey: 'wb|rollout-mixed-2|u2', hostKind: 'workbuddy',
+        rolloutIdentity: 'rollout-mixed-2', rootSessionId: 'sess-m', hostTurnId: 'turn-2',
+      },
+    })).toMatchObject({ status: 'unavailable', reason: 'source_order_mixed', retryable: true });
   });
 });

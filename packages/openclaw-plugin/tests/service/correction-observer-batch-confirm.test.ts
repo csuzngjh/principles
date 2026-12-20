@@ -104,6 +104,33 @@ describe('batchConfirmPendingSignals (PRI-788 G2)', () => {
     });
   });
 
+  it('backfills an unknown enqueue snapshot from bounded pre-turn rows before classifying', async () => {
+    const { wctx, trajectory } = makeWctx([makePendingRow()]);
+    const getBefore = vi.fn(() => ({
+      priorTurnCount: 1,
+      recentTurns: [{ id: 7, sanitizedText: 'agent edited files before correction' }],
+      anchorTurn: null,
+    }));
+    const updateContext = vi.fn(() => true);
+    Object.assign(trajectory, {
+      getAssistantTurnContextBeforeUserTurn: getBefore,
+      updateSignalConfirmationContext: updateContext,
+    });
+    mockConfirmPendingSignal.mockResolvedValue({ disposition: 'rejected', detail: 'none' });
+
+    await batchConfirmPendingSignals(wctx, console);
+
+    expect(getBefore).toHaveBeenCalledWith('s1', 42, { recentLimit: 4 });
+    expect(updateContext).toHaveBeenCalledWith('sq_abc123', expect.objectContaining({
+      priorAssistantTurnCount: 1,
+      recentAssistantTurns: [{ summary: 'agent edited files before correction', referenced: false }],
+    }));
+    expect(mockConfirmPendingSignal.mock.calls[0][0].contextSnapshot).toMatchObject({
+      priorAssistantTurnCount: 1,
+      recentAssistantTurns: [{ summary: 'agent edited files before correction', referenced: false }],
+    });
+  });
+
   it('legacy rows are passed as UNKNOWN, never as zero prior turns', async () => {
     const { wctx } = makeWctx([makePendingRow()]);
     mockConfirmPendingSignal.mockResolvedValue({ disposition: 'rejected', detail: 'none' });

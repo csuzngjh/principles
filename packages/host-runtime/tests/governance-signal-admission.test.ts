@@ -140,6 +140,9 @@ function seedCodexEvidence(candidate: GovernanceCorrectionCandidate): void {
       hostTurnId: candidate.hostTurnId,
       kind: 'user_turn',
       logicalObservationKey: candidate.logicalObservationKey,
+      // Transcript source order: the production Stage-2 context hydrator
+      // requires verifiable ordering instead of guessing from insertion ids.
+      recordByteStart: 10,
       visibleText: candidate.text,
       source: 'live_hook',
       completeness: 'complete',

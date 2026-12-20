@@ -641,6 +641,9 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     workspaceDir,
     classifier: stage2Classifier,
     classifierState: stage2ClassifierState,
+    // Wait for transient context ordering only when transcript catch-up can
+    // actually hydrate it; with ingestion off, source_order never arrives.
+    ...(flags.codex_conversation_ingestion?.enabled === true ? { contextDeferral: {} } : {}),
     ...(options.stage2AggregateBudgetMs !== undefined ? { aggregateBudgetMs: options.stage2AggregateBudgetMs } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     onEvent: emitEvent,

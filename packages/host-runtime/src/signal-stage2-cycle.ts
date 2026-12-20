@@ -14,10 +14,11 @@
  * durable review result are still settled without any LLM call.
  */
 import type { SignalLlmClassifier } from './signal-classifier.js';
-import { hydrateStage2ContextForCandidate } from './stage2-context-hydrator.js';
+import { hydrateStage2ContextWithStatus } from './stage2-context-hydrator.js';
 import { scanWorkspaceTrajectoryStalls } from './trajectory-stall-detector.js';
 import {
   claimPendingCorrectionCandidates,
+  deferPendingCorrectionForContext,
   recordPendingCorrectionReview,
   releasePendingCorrectionClaim,
   settlePendingCorrection,
@@ -33,6 +34,10 @@ import { readConversationIngestionConsent } from './conversation-ingestion/conse
 const DEFAULT_MAX_CANDIDATES = 2;
 const DEFAULT_AGGREGATE_BUDGET_MS = 60_000;
 const DEFAULT_CLASSIFICATION_TIMEOUT_MS = 60_000;
+/** Context backfill wait (SPEC §6.2.5 follow-up): bounded, no model attempt consumed. */
+const DEFAULT_CONTEXT_DEFER_MAX = 5;
+const DEFAULT_CONTEXT_DEFER_DEADLINE_MS = 10 * 60_000;
+const DEFAULT_CONTEXT_DEFER_BACKOFF_MS = [30_000, 120_000, 300_000] as const;
 
 export interface Stage2CorrectionCycleReport {
   readonly ok: boolean;
@@ -46,6 +51,7 @@ export interface Stage2CorrectionCycleReport {
   readonly stillPending: number;
   readonly skipped: number;
   readonly expired: number;
+  readonly contextDeferred?: number;
   readonly durationMs: number;
   readonly reason?: string;
   readonly nextAction?: string;
@@ -60,6 +66,18 @@ export interface Stage2CorrectionCycleInput {
   readonly aggregateBudgetMs?: number;
   readonly classificationTimeoutMs?: number;
   readonly now?: Date;
+  /**
+   * Opt-in waiting policy for transiently unavailable Stage-2 context.
+   * Omitting it classifies immediately with the unknown-context snapshot
+   * (pre-deferral behavior); production workers enable it only when
+   * transcript catch-up is enabled for that host, because only then can a
+   * later worker cycle hydrate the missing ordering metadata.
+   */
+  readonly contextDeferral?: {
+    readonly maxDeferrals?: number;
+    readonly deadlineMs?: number;
+    readonly backoffMs?: readonly number[];
+  };
   readonly onEvent?: (event: string, payloadJson: string) => void;
 }
 
@@ -126,6 +144,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
   let abandoned = 0;
   let stillPending = 0;
   let skipped = 0;
+  let contextDeferred = 0;
   const degradations: string[] = [];
 
   /**
@@ -210,11 +229,62 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
         // The remaining budget goes INTO the adapter request as well as the
         // outer race (v0.3.1 §2.2); an outer timeout does not cancel a
         // provider request that the adapter does not support cancelling.
-        const stage2Context = hydrateStage2ContextForCandidate({
+        const hydration = hydrateStage2ContextWithStatus({
           workspaceDir: input.workspaceDir,
           candidate,
           now,
         });
+        if (
+          input.contextDeferral !== undefined
+          && hydration.status === 'unavailable'
+          && hydration.retryable
+        ) {
+          const maxDeferrals = Math.min(100, Math.max(0, input.contextDeferral.maxDeferrals ?? DEFAULT_CONTEXT_DEFER_MAX));
+          const deadlineMs = Math.max(0, input.contextDeferral.deadlineMs ?? DEFAULT_CONTEXT_DEFER_DEADLINE_MS);
+          const backoff = input.contextDeferral.backoffMs ?? DEFAULT_CONTEXT_DEFER_BACKOFF_MS;
+          const deferral = candidate.contextDeferral;
+          const deferrals = deferral?.deferrals ?? 0;
+          const firstMs = deferral ? Date.parse(deferral.firstDeferredAt) : NaN;
+          const waitExpired = deferrals >= maxDeferrals
+            || (Number.isFinite(firstMs) && now.getTime() - firstMs >= deadlineMs);
+          if (!waitExpired && candidate.claimToken !== null) {
+            const delay = backoff[Math.min(deferrals, Math.max(0, backoff.length - 1))] ?? 30_000;
+            const nextRetryAt = new Date(now.getTime() + Math.max(0, delay)).toISOString();
+            const deferred = deferPendingCorrectionForContext({
+              workspaceDir: input.workspaceDir,
+              logicalObservationKey: candidate.logicalObservationKey,
+              claimToken: candidate.claimToken,
+              reason: hydration.reason,
+              nextRetryAt,
+              now,
+            });
+            if (deferred.ok && deferred.disposition === 'deferred') {
+              contextDeferred += 1;
+              input.onEvent?.('SIGNAL_STAGE2_CONTEXT_DEFERRED', JSON.stringify({
+                logicalObservationKey: candidate.logicalObservationKey,
+                reason: hydration.reason,
+                deferrals: deferred.deferrals,
+                nextRetryAt,
+              }));
+              continue;
+            }
+            if (!deferred.ok) {
+              releaseClaim(candidate);
+              degradations.push(`${candidate.logicalObservationKey}:context_defer_failed:${deferred.reason}`);
+            }
+            // Claim loss / already-persisted review: this worker must not call
+            // the model or overwrite another owner's state.
+            skipped += 1;
+            continue;
+          }
+          input.onEvent?.('SIGNAL_STAGE2_CONTEXT_FALLBACK', JSON.stringify({
+            logicalObservationKey: candidate.logicalObservationKey,
+            reason: hydration.reason,
+            deferrals,
+            waitExpired,
+          }));
+        }
+        const stage2Context = hydration.context;
         const llm = await withTimeout(
           input.classifier(candidate.text, { timeoutMs, context: stage2Context }),
           timeoutMs,
@@ -336,6 +406,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
     stillPending,
     skipped,
     expired: claimedResult.expired,
+    ...(contextDeferred > 0 ? { contextDeferred } : {}),
     durationMs: Math.round(performance.now() - startedAt),
     ...(degradations.length > 0
       ? { reason: 'stage2_correction_degradations', nextAction: 'Inspect the per-candidate degradations; pending candidates remain durable and retry next cycle.' }

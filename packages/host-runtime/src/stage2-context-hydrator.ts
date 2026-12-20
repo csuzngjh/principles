@@ -50,6 +50,25 @@ export interface HydrateStage2ContextInput {
   readonly databaseFactory?: ObservationDatabaseFactory;
 }
 
+export type Stage2ContextUnavailableReason =
+  | 'consent_not_authorized'
+  | 'trajectory_db_missing'
+  | 'observations_table_missing'
+  | 'anchor_missing'
+  | 'source_order_unproven'
+  | 'source_order_mixed'
+  | 'read_error';
+
+export type Stage2ContextHydration =
+  | { readonly status: 'hydrated'; readonly context: Stage2ConversationContext }
+  | {
+    readonly status: 'unavailable';
+    readonly reason: Stage2ContextUnavailableReason;
+    /** Only a transient/read-later reason may defer classification; consent denial never does. */
+    readonly retryable: boolean;
+    readonly context: Stage2ConversationContext;
+  };
+
 interface AnchorRow {
   readonly id: number;
   readonly rollout_row_id: number;
@@ -95,6 +114,21 @@ function unknownContext(snapshotCapturedAt: string): Stage2ConversationContext {
     priorAssistantTurnCount: null,
     recentAssistantTurns: [],
     snapshotCapturedAt,
+  };
+}
+
+function unavailable(
+  reason: Stage2ContextUnavailableReason,
+  snapshotCapturedAt: string,
+): Stage2ContextHydration {
+  return {
+    status: 'unavailable',
+    reason,
+    // Only ordering/read reasons can resolve on a later worker cycle after the
+    // existing transcript catch-up converges (SPEC §6.2.5 follow-up). A missing
+    // anchor/db/table or consent denial is not a transient context wait.
+    retryable: reason === 'source_order_unproven' || reason === 'source_order_mixed' || reason === 'read_error',
+    context: unknownContext(snapshotCapturedAt),
   };
 }
 
@@ -163,9 +197,9 @@ function summarizeObservationRow(row: PriorObservationRow, maxChars: number): St
  * when consent is missing/revoked, the trajectory DB or anchor row is absent,
  * or `source_order` is missing/mixed.
  */
-export function hydrateStage2ContextForCandidate(
+export function hydrateStage2ContextWithStatus(
   input: HydrateStage2ContextInput,
-): Stage2ConversationContext {
+): Stage2ContextHydration {
   const snapshotCapturedAt = (input.now ?? new Date()).toISOString();
   const maxRecent = Math.max(1, input.maxRecentAssistantTurns ?? DEFAULT_MAX_RECENT_ASSISTANT_TURNS);
   const maxChars = Math.max(32, input.maxSummaryChars ?? DEFAULT_MAX_SUMMARY_CHARS);
@@ -176,12 +210,12 @@ export function hydrateStage2ContextForCandidate(
     hostKind: input.candidate.hostKind,
   });
   if (authz.status !== 'authorized') {
-    return unknownContext(snapshotCapturedAt);
+    return unavailable('consent_not_authorized', snapshotCapturedAt);
   }
 
   const dbPath = resolveTrajectoryDbPath(input.workspaceDir);
   if (!input.databaseFactory && !fs.existsSync(dbPath)) {
-    return unknownContext(snapshotCapturedAt);
+    return unavailable('trajectory_db_missing', snapshotCapturedAt);
   }
 
   let db: Database.Database | null = null;
@@ -195,7 +229,7 @@ export function hydrateStage2ContextForCandidate(
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'governance_observations' LIMIT 1")
       .get();
     if (!tableExists) {
-      return unknownContext(snapshotCapturedAt);
+      return unavailable('observations_table_missing', snapshotCapturedAt);
     }
 
     const rawAnchor: unknown = db
@@ -203,6 +237,7 @@ export function hydrateStage2ContextForCandidate(
         `SELECT id, rollout_row_id, source_order, observed_at
          FROM governance_observations
          WHERE host_kind = ? AND rollout_identity = ? AND logical_key = ?
+           AND kind IN ('user_turn', 'assistant_turn', 'tool_call')
          LIMIT 1`,
       )
       .get(
@@ -212,14 +247,14 @@ export function hydrateStage2ContextForCandidate(
       );
 
     if (!isAnchorRow(rawAnchor)) {
-      return unknownContext(snapshotCapturedAt);
+      return unavailable('anchor_missing', snapshotCapturedAt);
     }
 
     // Ordering safety: if the anchor lacks `source_order` (e.g., live-hook row
     // before transcript convergence), we cannot prove whether earlier backfilled
     // rows preceded it without risking a fabricated 0. Degrade honestly to null.
     if (rawAnchor.source_order === null) {
-      return unknownContext(snapshotCapturedAt);
+      return unavailable('source_order_unproven', snapshotCapturedAt);
     }
 
     // Check for mixed ordering within the same rollout: if any active
@@ -238,7 +273,7 @@ export function hydrateStage2ContextForCandidate(
 
     const unorderedCount = isRecord(rawUnordered) && typeof rawUnordered.n === 'number' ? rawUnordered.n : 0;
     if (unorderedCount > 0) {
-      return unknownContext(snapshotCapturedAt);
+      return unavailable('source_order_mixed', snapshotCapturedAt);
     }
 
     const rawPriorRows: unknown = db
@@ -274,12 +309,15 @@ export function hydrateStage2ContextForCandidate(
       summaries.length > maxRecent ? summaries.slice(summaries.length - maxRecent) : summaries;
 
     return {
-      priorAssistantTurnCount,
-      recentAssistantTurns,
-      snapshotCapturedAt,
+      status: 'hydrated',
+      context: {
+        priorAssistantTurnCount,
+        recentAssistantTurns,
+        snapshotCapturedAt,
+      },
     };
   } catch {
-    return unknownContext(snapshotCapturedAt);
+    return unavailable('read_error', snapshotCapturedAt);
   } finally {
     if (db !== null) {
       try {
@@ -289,4 +327,14 @@ export function hydrateStage2ContextForCandidate(
       }
     }
   }
+}
+
+/**
+ * Backward-compatible call-site view: use `hydrateStage2ContextWithStatus` when
+ * the caller must distinguish a transient context wait from a usable snapshot.
+ */
+export function hydrateStage2ContextForCandidate(
+  input: HydrateStage2ContextInput,
+): Stage2ConversationContext {
+  return hydrateStage2ContextWithStatus(input).context;
 }
