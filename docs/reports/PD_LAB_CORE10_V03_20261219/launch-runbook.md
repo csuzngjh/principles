@@ -1,7 +1,7 @@
 # launch-runbook — SPEC-PD-LAB-CORE-10 v0.3 首批启动交接
 
 > 适用对象：获本批启动授权后的执行者。本文件只含已验证的命令形状与必须复核的事实；敏感值（API key、真实路径、真实样本内容）一律经批准的环境引用/受控根供给，**禁止写入本文件或任何仓库文件**。
-> 当前状态：OFFLINE_VERIFIED——所有命令在合成世界/禁网演练验证；真实部分 NOT_RUN（D2–D6 无授权记录）。
+> **BLOCKED**。本机限定调查已完成，当前合格组上限为 0。以下命令是条件模板，真实研究未运行，不可整段执行。D3/D6 调查权限不覆盖正式采集或生成。
 
 ## 0. 启动前必须成立的条件（缺一即 BLOCKED，不自动重签）
 
@@ -15,19 +15,23 @@
 
 ```powershell
 # Windows PowerShell，主检出只读；本批工作在任务 worktree
-cd D:\Code\_worktrees\principles\adhoc-20261219-core10v03-wp0-reality-audit
+Set-Location -LiteralPath $ApprovedWorktree
 git rev-parse HEAD                      # 必须等于冻结提交
 git status --short                      # 必须干净
 npm run dev:lease -- status             # 租约在位
 npm run dev:worktree:ready              # L1-L3 READY
 ```
 
-## 2. 已验证命令（离线验收层）
+## 2. 离线验证与受控输入检查
 
 ```powershell
 npm run typecheck:pd-lab-tests
-npm run test:scripts:lab                # 基线 2255 + 本批新增全绿
-npm run test:scripts:core               # core 门（含发送门/账本/线程新测试）
+npm run test:scripts:lab
+npm run test:scripts:core
+npm test -w @principles/pd-cli -- research-send.test.ts runtime-adapter-resolver.test.ts
+npm test -w @principles/core -- research-send-gate.test.ts
+
+# 以下涉及受控输入，仅在对应批准及摘要核验后单步执行。
 npm run lab:preflight -- --config "$Config"        # CORE-10 无发送演练（§8.1 层3）
 npm run lab:calibrate -- --mode synthetic --calibration-set "$CalSet" --out "$Out"   # 校准演练
 npm run lab:qualify -- --input "$QualificationInput" --out "$QualificationOut"       # 资格（只读）
@@ -51,22 +55,23 @@ npm run lab:calibrate -- --mode real --calibration-set "$CalSet" --authorization
 ### 3.2 数据支线（D3/D6 授权后）
 
 ```powershell
-node experiment/prompt-v2/scripts/snapshot-and-discover.mjs --source-workspace "$Src" --out "$SnapRoot/<日期>"   # 受控快照
-node scripts/dev/pd-lab/core10-table-policy.mjs --databases "state=<snap>/.pd/state.db,trajectory=<snap>/.state/trajectory.db" --consumer-map "$ConsumerMap" --out "$Out/table-policy"
-npm run lab:probe -- ...   #（§2 同款，真实快照 + 真实 D6）
-node scripts/dev/pd-lab/core10-funnel.mjs --admission-report ... --event-ledger "$EventLedger" --out "$Out/funnel"
+node experiment/prompt-v2/scripts/snapshot-and-discover.mjs --source-workspace "$Src" --out "$SnapRoot"   # 受控快照
+node scripts/dev/pd-lab/core10-table-policy.mjs --databases "state=$Snapshot/state.db,trajectory=$Snapshot/trajectory.db" --consumer-map "$ConsumerMap" --out "$Out/table-policy"
+# Snapshot 取上步输出的 snapshot 子目录。按 §2 执行带 D6 的 probe，逐例核对三路 READY。
+node scripts/dev/pd-lab/core10-funnel.mjs --admission-report "$AdmissionReport" --expectations "$Expectations" --authorizations "$Authorizations" --source-groups "$Groups" --table-policy "$Out/table-policy/table-policy.json" --event-ledger "$EventLedger" --out "$Out/funnel"
 node scripts/dev/pd-lab/core10-plan-slots.mjs --groups "$Groups" --repetitions 3 --picks "$Picks" --seed "$Seed" --comparison-id "$Cmp" --out "$Out/plan"
 ```
 
-### 3.3 正式计划与执行（资格 EXPLORATORY_ONLY 后）
+### 3.3 正式计划与执行（EXPLORATORY_ONLY 且 exploratoryT6Allowed=true、全部门通过并获本批启动指令后）
 
 ```powershell
 # 两个配对配置（同一冻结研究）：pair1=A/D、pair2=B/C（臂构建 pinned display policy）
 # 每组配对配置经 ab-dreamer-paired --upstream-checkpoint dreamer（§5.2）；A/A 用第三配置 A1/A2
-npm run lab:run -- --config "$ConfigPair1" --run-id "$RunIdPair1" --parallel 1 --reps 1 --formation-depth 1
-npm run lab:run -- --config "$ConfigPair2" --run-id "$RunIdPair2" --parallel 1 --reps 1 --formation-depth 1
-npm run lab:metrics -- --config "$ConfigPair1" --run-id "$RunIdPair1"
-npm run lab:blindpack -- --config "$ConfigPair1" --run-id "$RunIdPair1"
+# 计划中的全部三次重复事件必须在各自 repeatRunPicks 中。下列三行按冻结顺序调度，逐次复核退出码、终态与预算。
+node experiment/prompt-v2/scripts/ab/ab-dreamer-paired.mjs --config "$ConfigPair1" --run-id "$RunIdPair1" --upstream-checkpoint dreamer
+node experiment/prompt-v2/scripts/ab/ab-dreamer-paired.mjs --config "$ConfigPair2" --run-id "$RunIdPair2" --upstream-checkpoint dreamer
+npm run lab:run -- --config "$ConfigAA" --run-id "$RunIdAA" --parallel 1 --reps 3 --formation-depth 1
+# 三路产物独立核对后再汇集计划槽对应记录。标准 grid 报告不能替代 paired 的固定前缀证据。
 node scripts/dev/pd-lab/core10-plan-slots.mjs --reconcile --plan "$Plan" --records "$Records" --out "$Out/reconciliation"
 npm run lab:card -- --plan "$Plan" --judgments "$Judgments" --arbitrations "$Arbitrations" --blindmap "$Blindmap" --source-groups "$Groups" --out-dir "$CardOut"
 ```
@@ -78,7 +83,10 @@ npm run lab:card -- --plan "$Plan" --judgments "$Judgments" --arbitrations "$Arb
 ### 3.4 发送门接线（真实模式，child 内）
 
 - harness 侧已收口：executionProof + 每次 spawn 撤回重验。
-- **child 内逐次预扣**：账本引擎已入 core（`@principles/core/runtime/request-budget`）+ 发送门工厂（`createResearchSendGateFetch`）+ L2/探针 fetch 线程已穿透。剩余接线 = pd-cli `runtime-adapter-resolver.ts` 在检测到受控研究配置节时构造 gate 并注入 `config.fetch`——该接线是**启动前必须完成的最后一步**，当前 NOT_RUN（无 D2 时无真实 child 发送可验证），启动委派包含它。
+- ab-lib 从 executionProof.budget.ledgerPath 连接已存在的共享账本。若指定 PD_LAB_REQUEST_BUDGET_FILE 必须同路径。单次 spawn 调用 recordStep，父进程不按 CLI 次数预扣。PD_LAB_GENERATION 由父进程覆盖写入，包含 proof、workspace、stepId，不要手工设置。
+- pd-cli 的 runtime-adapter-resolver 在普通 pi-ai 和 L2 Dreamer 两路注入 createResearchSendGateFetch。批准生成范围必须使用明确 HTTPS baseUrl 的 OpenAI-compatible chat/completions 接口。其他协议不在本批验收范围。逐次检查决策字节、请求模型、撤回、时窗、端点、停止标记、预算和未决扣款。
+- 生成用 D2 绑定 kind=owner-decision、scope=d2、approved=true、withdrawn=false、role=generation、purpose、batchId、decisionId、decidedAt、expiresAt、endpoint、ledgerPath、ledgerCreatedAt、costCapMicros、maxRequestMicros、roleCaps.generation 及 parameters.model 和 parameters.callBudget。要求使用独立的生成批准，不能复用校准票。revocationRegistry 和 d2Ref.file 必须是受控绝对路径。账本代次、决策引用、实际模型和密钥环境名须与冻结配置一致。
+- 发送门只约束运输和计费。每个真实批次还必须独立复核 D3–D6、T6、权限来源、实际构建及撤回，并核验四臂固定构建和正式交接。不能把能启动子进程当作这些检查已通过。
 - 三环境分离：合成（fixture 字节锁）/ 禁网演练（真实构建+确定性 in-process 传输+外层禁网）/ 真实（gate+账本+撤回新鲜）。
 
 ## 4. 预算与停止

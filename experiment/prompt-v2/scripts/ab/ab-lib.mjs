@@ -1,3 +1,4 @@
+import { createRequestBudget } from '@principles/core/runtime/request-budget';
 /**
  * PD-SPEC-001 A/B harness — shared library (PD-Lab v0.3 T3b / PRI-1254).
  *
@@ -1191,6 +1192,15 @@ export function spawnPdChild({ arm = null, worktree, ws, args, timeoutMs = 45 * 
     verifyExecutionProof(cfg);
   }
   const env = childEnv({ PD_WORKSPACE_DIR: ws }, ws);
+  // Never inherit a different batch's authority. Only the verified parent
+  // constructs this context. Logical steps cost zero; fetch owns attempts.
+  delete env.PD_LAB_GENERATION;
+  if (realTransportConfigs.has(cfg)) {
+    const proof = cfg.executionProof;
+    const budget = attachRunBudget('spawn');
+    const { stepId } = budget.recordStep({purpose: 'pd-cli:' + (arm ?? 'paired')});
+    env.PD_LAB_GENERATION = JSON.stringify({proof, workspace: ws, stepId});
+  }
   if (env['PD_WORKSPACE_DIR'] !== ws) {
     throw new Error(`spawn env PD_WORKSPACE_DIR does not match the validated workspace `
       + `(phase=spawn:env-consistency): expected ${ws} [nextAction: this is a harness bug — `
@@ -1280,6 +1290,14 @@ export function verifyExecutionProof(config, { now = new Date() } = {}) {
     if (d2.parameters?.model?.[key] !== proof.model?.[key]) fail(`D2 model ${key} does not match the executionProof model binding`);
   }
   if (d2.parameters?.callBudget !== proof.budget?.requestCap) fail('D2 callBudget does not match the executionProof budget ledger cap');
+  if (d2.kind !== 'owner-decision' || d2.withdrawn !== false || d2.role !== 'generation' ||
+      d2.batchId !== proof.batchId || d2.endpoint !== proof.endpoint || d2.ledgerPath !== proof.budget.ledgerPath ||
+      !d2.ledgerCreatedAt || !Number.isSafeInteger(d2.roleCaps?.generation) || d2.roleCaps.generation < 1 ||
+      !Number.isSafeInteger(d2.maxRequestMicros) || d2.maxRequestMicros < 1 ||
+      !Number.isSafeInteger(d2.costCapMicros) || d2.costCapMicros < d2.maxRequestMicros ||
+      !(Date.parse(d2.decidedAt) <= effectiveAt && expiresAt <= Date.parse(d2.expiresAt))) {
+    fail('generation scope, time, endpoint or ledger mismatch');
+  }
   const registryPath = proof.revocationRegistry ?? DEFAULT_REVOCATION_REGISTRY;
   assertRevocationsFresh(registryPath, proof.decisionRefs);
   return Object.freeze({
@@ -1293,7 +1311,25 @@ export function verifyExecutionProof(config, { now = new Date() } = {}) {
   });
 }
 
-/** The transport mode a loaded config resolved to for CORE-10 forcing. */
+/** Bind run identity to the same ledger used by the CLI child. */
+export function attachRunBudget(owner) {
+  const cfg = currentConfig();
+  const configured = process.env.PD_LAB_REQUEST_BUDGET_FILE;
+  if (!realTransportConfigs.has(cfg)) {
+    return configured ? createRequestBudget({ledgerPath: configured, owner}) : null;
+  }
+  const {ledgerPath, requestCap} = cfg.executionProof.budget;
+  if (!path.isAbsolute(ledgerPath) || (configured !== undefined && configured !== ledgerPath)) {
+    throw new Error('CORE10_LEDGER_MISMATCH: use the approved absolute ledger path');
+  }
+  const ledger = createRequestBudget({ledgerPath,owner});
+  const snapshot = ledger.snapshot();
+  if (snapshot.requestCap !== requestCap || !snapshot.costCapMicros || !snapshot.roleCaps?.generation) {
+    throw new Error('CORE10_LEDGER_MISMATCH: verify shared cost and generation caps');
+  }
+  return ledger;
+}
+
 export function core10TransportMode(config) {
   if (offlineConfigs.has(config)) return 'offline-fixture';
   if (realTransportConfigs.has(config)) return 'approved-real';
@@ -1321,7 +1357,7 @@ export function loadDataset() {
   }
   const cfg = currentConfig();
   const projected = dataset.samples.some(s => s && Object.hasOwn(s,'timePoint'));
-  if (projected || dataset.core10 || /core[-_]?10/i.test(cfg.experimentId)) {
+  if (cfg.executionProof || projected || dataset.core10 || /core[-_]?10/i.test(cfg.experimentId)) {
     // v0.3 §6.2: fixture-byte offline lock first; the ONLY alternative is a
     // fresh-verified executionProof (approved-real transport). An experiment
     // name alone never authorizes a real provider.

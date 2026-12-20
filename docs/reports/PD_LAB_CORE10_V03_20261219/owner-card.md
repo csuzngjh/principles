@@ -1,70 +1,30 @@
-# owner-card — SPEC-PD-LAB-CORE-10 v0.3 实施交付（PRI-1356）
+# CORE-10 v0.3 · PRI-1356 后续验收
 
-> 日期：2026-12-19 · 基线 `1c755bfb01`（= origin/main，含 #3129/#3148）· 分支 `ai/adhoc-20261219-core10v03-wp0-reality-audit`
-> 状态：**OFFLINE_VERIFIED** —— 全部离线工程完成并验证；真实部分（V22/V23 及 V24 真实半）NOT_RUN，D2–D6 零授权记录。
-> **未启动正式研究实验；未修改生产核心原则；未合并未发布。**
+**BLOCKED。** 本机 D3/D6 调查已经完成，27 条 Pain 全都缺少合格环境证据。现行三路准入组数上限为 0。禁止真实校准、启动 R1/R2 或推导十条原则的作用。研究请求 0，真实模型费用 0。调查不授予持续采集或数据外发权限。
 
-## 1. 问题
+## 1. 当前基线与变化
 
-SPEC-PD-LAB-CORE-10 v0.3 要求在 v0.2 已交付工程（#3129 T01–T17 + #3148 P1 缺口修复）之上，补齐真实探索实验准入的七类工程缺口（WP0–WP5），并交齐 G1–G7 证据与启动交接材料；真实样本、真实模型费用、真实 INTENT、Owner 盲评按 SPEC 集中提交决策材料、等待授权。
+在 #3156 合并后的 7ff4b0174 上补齐 pd-cli 生成请求的传输控制。原先父进程只在启动时核验 executionProof，普通和 L2 适配器没有接入逐请求控制。现在两条分支都通过共享解析器注入发送门，按生成角色绑定 D2、地址、时间、撤回和账本。CLI 步骤只记关联，物理发送才预扣。普通无研究上下文的产品调用维持原有路径。未修改生产核心原则。
 
-## 2. Before
+[验收清单](acceptance.csv) 共 41 行，31 PASS、7 PASS_WITH_LIMITATIONS、2 BLOCKED、1 NOT_RUN。旧提交的 CSV 实际为 33/6/0/2。以下按证据层报告，离线条目不代表真实组可用。
 
-计划槽算术无单一权威（preflight 各处自算）；逐表五决策、九级漏斗、无发送演练、活体校准执行器、冻结索引真实域均不存在；请求预算"名下即权威"（scripts 层 name-is-authority），无 attempt 级预扣/role 子限额/settle 证据/紧急停，无逐次发送门；`ab-eval`/`ab-diversity-eval` 对 CORE-10 无守卫；D6 入口门已落（#2831）但校准-资格顺序（§6.1）无执行器；历史数据 21 保守组但三路 READY=0、D6-b 已过期、快照已删除。
-
-## 3. After
-
-- **WP1**：`core10-table-policy`（逐表五决策闭集 + schemaDigest + consumerMap 未登记 REJECT + 游标终局性 + 中立性验证）与 `core10-funnel`（九级漏斗 + 账目自洽 + 双向映射对账 + lane 计数 + 派生不入自然 n + 脱敏报告）。
-- **WP2**：`core10-plan-slots`（8 槽/单元：2gr/4gr/2gr + 冻结臂序 + 双向对账 CLI）；`ab-lib executionProof`（真实传输唯一替代路径，每次 spawn 重验窗口/环境名/D2 摘要/模型/预算/撤回）；`ab-eval`/`ab-diversity-eval` CORE-10 fail-closed 拒绝；`ab-preflight` CORE-10 无发送演练（模式/上界/身份/缺口四块，0 模型请求）。
-- **WP3**：请求预算账本引擎入 core（注册 seam `pd-lab-request-budget`：attempt 原子预扣 + role 子限额 + settle 一次性 + unknown 保留预留 + 紧急停标记文件）；`createResearchSendGateFetch`（每次发送前新鲜 stop/撤回复读、端点钉扎、redirect 拒绝）；L2 适配器/探针 fetch 线程穿透；`sendCalibrationRequest` 校准先行（资格前可发，无需 T6/D2-D6 输入）。
-- **WP4**：`lab:calibrate`（合成演练：双席+顺序反平衡+确定性失败注入+flip rate 确定态分母+precisionTargetMet 重算；真实模式：BLOCKED 是合法结论）；frozen-index 追加真实域（REAL_DOMAIN_MISUSE / NOT_RUN_UNTIL_REAL_EVIDENCE）；T15 专用回归 13 例。
-- **WP5**：五份 Owner 决策材料（owner-decisions/preregistration-template/budget-template/feasibility/launch-runbook）+ acceptance.csv 41 行全回填 + 本卡。
-
-## 4. 已复用的既有机制
-
-PD-Lab 既有 Runner/Evaluator/Blindpack/Summary 链（`npm run lab:*`）；t6-qualification 引擎与 `pd-lab-judge-calibration.v1` schema（本批为消费端）；time-point-workspace/projection（#3129）；judge-protocol jp-pd-lab@1；`assertRunIdentity` 五类漂移守卫；io-seam 注册表机制（PRI-462）；decision-revocations.json 撤回登记。
-
-## 5. Complexity Delta
-
-| 项 | 值 |
-|---|---|
-| 新持久真相 | YES ×2——core 请求预算账本（文件型，注册 io-seam）；各 CLI 写一次输出（write-once，exit 2 拒覆盖）。账本为 SPEC §8.3 唯一权威，无第二真相；preflight/eval 校准均改为消费同一 plan-slots 权威 |
-| 新持久 schema/state | YES——账本 JSON schema + `pd-lab-judge-calibration.v1`（复用既有契约的消费端）+ plan/funnel/table-policy 输出 schema |
-| 新子系统/后台进程 | NO（全部一次性 CLI，无常驻进程） |
-| 新公共抽象 | YES——`createRequestBudget`/`createResearchSendGateFetch`（core runtime 导出）+ 5 个 scripts 模块；每项均有当前真实消费者（V13–V17 测试 + CLI 冒烟） |
-| 新特性开关 | NO——模式由 config.executionProof 有无决定，无 flag |
-| 新跨包依赖 | YES——scripts/experiment 消费 `@principles/core/runtime/request-budget`（monorepo 内，changeset 已附） |
-| 新宿主特定行为 | NO |
-| 新外部/网络能力 | NO 生产默认——发送门仅在 executionProof 批准时激活；默认路径仍为 fixture 字节锁离线 |
-
-## 6. 设计理由（最小连贯解）
-
-真实传输授权走"证据对象"（executionProof）而非新 schema 维度：预算/撤回/端点/窗口四事实本就存在于 D2 决策文件，验证器只读它们并在每次 spawn 重验——不新增第二授权真相。四臂研究由两组双臂配对配置实现，臂由 pinned display-policy 构建区分，不扩 schema。校准执行器真实模式以发送门为唯一 claim 权威（一次物理 attempt = 一条 claim），避免对同一次发送双重计费。账本引擎入 core 因 pd-cli child 与 harness 必须共享同一账本文件与同一引擎语义（单真相，§4 P1）。
-
-## 7. 验证（G1–G7）
-
-| 门 | 结论 | 证据 |
+| 门 | 当前结论 | 依据与限制 |
 |---|---|---|
-| G1 构建可复现 | PASS（离线） | 冻结基线 1c755bfb0 + 本分支全部提交；`typecheck:pd-lab-tests` 绿；worktree L1–L3 READY；io-seam 守卫（architecture-regression）+ core 适配层 157/157 绿；core export-surface 门 PASS（+4 已准入符号） |
-| G2 数据可得 | BLOCKED | 三路 READY=0；21 保守组不得预支；D3/D6 零授权；解除路径见 feasibility.md §4 |
-| G3 处理保真 | PASS（离线） | table-policy 17 例 + funnel 18 例（真实 schema 建库、V03/V04 全负例、CSV 往返、幂等重算）；plan-slots 28 例 |
-| G4 权限边界 | PASS（离线）+ NOT_RUN（真实） | send-gate 14 例 + V17 校准授权 9 例（绑定不匹配零执行）；真实发送 NOT_RUN |
-| G5 请求成本 | PASS（离线） | attempt 预扣=物理发送、step 不计费、边界值驱动断言最终值（ERR-134 形状）、崩溃保留预留、预算模板硬约束表 |
-| G6 可恢复 | PASS（离线） | assertRunIdentity 五类漂移 + plan digest 复核 + settle 契约；真实恢复驱动启动期 NOT_RUN |
-| G7 交接 | PASS | launch-runbook.md（验证过的命令形状）+ owner-decisions.md（D2–D6 材料齐）+ preregistration-template.md（18 项冻结表）+ budget-template.md |
+| G1 构建 | 离线实测 | 当前 PR 的构建、CI 与本地检查记录。最终实验构建未冻结 |
+| G2 数据 | BLOCKED | [调查结果](feasibility.md)。当前环境证据与时点双重阻断 |
+| G3 处理 | 离线受限 | 四策略 × 五阶段使用真实 PromptBuilder、解析器、pi-ai SDK 和进程内确定性传输。未跑真实数据或四个固定发布构建 |
+| G4 权限 | BLOCKED | D3/D6 仅本次本机调查。无 D2、D4、D5 和正式批次研究资格 |
+| G5 成本 | 离线受限 | 最后一额争抢、逐次扣费、已创建适配器撤回、未知结算不重发。真实报价与余额未获批 |
+| G6 恢复 | 离线受限 | 既有身份、快照与配对回归，真实批次禁止发送预演未运行 |
+| G7 交接 | BLOCKED | [手册](launch-runbook.md) 为条件模板。无真实批次，不能签发可执行的正式运行清单 |
 
-门禁数字：`test:scripts:lab` 全量（终局数见 PR Task Risk Contract，基线 2255/0F）；`test:scripts:core` 绿；`error:context` diff 模式 8 HIGH + 5 MEDIUM 全部对账（见 PR Task Risk Contract）；`error:hotspots` 无强制裁决项；`check:error-handbook` OK（195 活跃模式）；`git diff origin/main...HEAD --check` 干净。
+## 2. 复验
 
-## 8. 风险
+- 使用仓库当前构建，先跑 lab 与 core 脚本全量门，再检查受影响包和实际入口。命令见手册 §2。按 PR 指向的提交检查 CI，不能把旧版总数作为本轮证明。
+- 新增拒绝测试在旧解析器上未抛出预期错误。当前 packages/pd-cli/tests/services/research-send.test.ts 用合成批准、测试密钥和进程内响应，断言实际 SDK 输入、每次预扣、父步骤、响应丢失、四路争用以及撤回后零新增发送。
+- scripts/__tests__/pd-lab-core10-real-transport.test.mjs 驱动真实 spawn 接口及测试子进程，验证外来账本拒绝、上下文与零费用步骤。与解析器测试分层取证，不将其合称为真实四臂历史回放。L2 完整多轮服务、固定构建、真实窗口和审批尚无现场证据。
+- 真实数据复核只输出脱敏汇总。不能用授予本次调查的聊天指令伪造 D2–D6 决定文件。未使用任何真实生成或裁判服务。
 
-1. **child 内逐次预扣接线未完成**（runbook §3.4）：pd-cli `runtime-adapter-resolver` 构造 gate 并注入 `config.fetch` 是启动前最后一步，无 D2 时无真实 child 发送可验证——已如实记录为 NOT_RUN 并写入启动委派。
-2. 多代理并发事件：本批执行期间两个子代理与主会话共享同一 worktree，中途提交曾扫入在途文件快照（内容与当时写入逐字节一致，最终版后续提交覆盖）；三个会话均未互相覆盖终稿，但 git-2 单写者纪律在"同一主会话派生的并行子代理"场景下的适用性值得 Owner 审视（子代理为只读+写新文件的受控协作，未触碰彼此文件）。
-3. 历史 21 组是名义数；实测 <6 组时走前向采集（§4.5），预算随之变化。
+## 3. 恢复位置
 
-## 9. 回滚/恢复
-
-纯增量 scripts/experiment 交付 + core 新导出（窄子路径，additive-only）：revert 本分支全部提交即可整体移除，不影响既有 PD-Lab 合成链（T17 合成域回归仍绿为证）；账本文件是运行时产物非安装产物。
-
-## 10. 后续（本批未纳入）
-
-pd-cli runtime-adapter-resolver gate 接线（启动委派第一步）；D2–D6 Owner 决策（材料已备）；真实快照采集后的 table-policy/funnel 实测；lab:forward-auth 前向采集（若实测 <6 组）；`verify:merge`/CI 为 Owner 合并门（本批未跑全量 verify:merge，按 §25 属 CI 职责）。
+先修复或证明合法的同期证据来源。补采前另定前向窗口与权限，满足逐例及独立组门槛后重新核查授权与硬上限。真实数据重新取得许可并形成合格批次前，不应购买模型调用或直接开始盲评。旧版并发工作树事件不在本次处理范围。本次单独工作树、单写者。回滚本次代码可 revert 对应提交，继续禁止真实研究，不得清空账本或重建已消费额度。
