@@ -54,6 +54,17 @@ npm run lab:calibrate -- --mode real --calibration-set "$CalSet" --authorization
 
 ### 3.2 数据支线（D3/D6 授权后）
 
+#### 按事件自动冻结（默认关闭）
+
+部署自身不会授权全库复制。限批准的独立 Lab 采集进程，在受控检出中构建 core、host-runtime、codex-adapter，核对运行宿主实际使用相同构建。不得改写已安装 runtime。先跑合成门 `npm run test:scripts:lab -- pd-lab-snapshot-hardening.test.ts`。真实启用前须核实外部审批原件、数据保留与销毁责任、磁盘配额和宿主钩子超时。该模式等待两库和 blob 备份完成，存在延迟，先验证最大库大小下能按时返回。
+
+1. 配置现有正式 forward 授权，purpose 为 core10-forward-freeze。只使用 inspectForwardObservationAuthorization 返回的 generationDigest。Codex 还要求会话导入开启、同意有效、当前 rollout 路径通过验证，首条完整 session_meta 在 128 KiB 内，且 id、文件名和会话一致。未验证版本不补值。
+2. 由 Owner 独立签发 D3 和 D6 采集决定。两份 JSON 均须含 kind=owner-decision、scope 分别为 d3/d6、不同 decisionId、approvalEvidence、approved=true、withdrawn=false、fullFidelity=true、effectiveAt、expiresAt、retainUntil，且不得出现 withdrawnAt 或 withdrawalRef。必须逐项绑定以下共同字段。禁止借用先前调查权限。采集决定不代替冻结数据集后的逐例用途决定。
+3. 受控计划 JSON 共同字段包括 workspace（源工作区原生规范绝对路径）、generation（上述代次摘要）、host、purpose、out（全新私有且位于工作区外的规范目录）、limit（正整数，按完整备份次数预算）、revocations（本检出 scripts/dev/pd-lab/decision-revocations.json 绝对路径）。计划另含 d3、d6 两个对象，各登记 file 绝对路径及原始字节 sha256 小写十六进制值。计划摘要由独立复核者冻结，不能从待执行文件临时自签。
+4. 仅在获批的钩子进程设置 PD_LAB_FREEZE_PLAN 为计划绝对路径、PD_LAB_FREEZE_SHA256 为已核摘要。在其 Node 启动参数中于原有钩子入口前添加 `--import <core10-forward-freeze.mjs 的绝对 file URL>`，保持原生 stdin 和宿主环境，不向全局 NODE_OPTIONS 写入。取消预加载或撤回授权即可停止。未加载时不复制。禁止无条件全局开启。
+5. 每个新建且身份完整的机会提交后、工具裁决前独占一个 capture-N。version/snapshot 保存两库与 blob，receipt.json 原子发布。没有回执的槽隔离并计额，禁止删槽再用。INCOMPLETE 按 missing 查缺，PENDING_REVIEW 仅进入复核。对照 opportunityId、cutoff、manifestSha256 和决定引用，按下一节构建 frozenVersion。每个时点独立物化，禁止共享后来的全局快照。按批准期限清理，撤回时立即停止使用。失败告警 forward_freeze_failed 不改变工具裁决。
+6. 后续 Pain、完成轨迹与 Owner 反馈作为单独结果证据关联，不回填进先前输入。仍需完整性、期望与来源组复核及实际三路准入。OpenClaw 的 pre 身份在当前核心契约中仍不完整，不参与自动冻结。
+
 #### 现场核查与同期版本
 
 1. 仅在另行授权的前向观察窗口内，用已安装并验证的宿主版本核查第一条事件。核对授权代次、原生会话、轮次、调用 ID、七个环境字段及其 payload 摘要。确认缺失率，再决定是否继续观察。未授权、Git 状态不完整、模型身份不明或同一工具调用无法唯一匹配时，不计为合格组。
@@ -62,7 +73,7 @@ npm run lab:calibrate -- --mode real --calibration-set "$CalSet" --authorization
 ```json
 {"cutoff":"<exact UTC ISO instant>","frozenVersion":{"manifestSha256":"<64 hex>","d3":"<D3Ref>","d6":"<D6Ref>","tables":[{"db":"state","table":"<reviewed table>","schemaDigest":"sha256:<64 hex>"}]}}
 ```
-4. 保留 consumerMap 与 requiredConsumerEntries。逐表报告中 REBUILD 须 Owner 核实，不得跳过排序或可见性证据。按独立来源组去重，少于 6 组则停在数据门。当前尚无自动按事件抓取双库快照的授权或部署。
+4. 保留 consumerMap 与 requiredConsumerEntries。逐表报告中 REBUILD 须 Owner 核实，不得跳过排序或可见性证据。按独立来源组去重，少于 6 组则停在数据门。自动冻结尚未获真实授权或部署。
 
 ```powershell
 node experiment/prompt-v2/scripts/snapshot-and-discover.mjs --source-workspace "$Src" --out "$SnapRoot" --d3-ref "$D3Ref" --d6-ref "$D6Ref"

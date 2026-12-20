@@ -100,7 +100,7 @@ function gateAction(result: HostEventResult, hostKind?: string): PdGateAction {
  * in one immediate transaction. Returns null when evidence is unavailable;
  * callers must continue the production gate regardless.
  */
-export function capturePreGateOpportunity(event: HostEvent, options: ForwardObservationOptions): { opportunityId: string | null; warnings: string[] } {
+export function capturePreGateOpportunity(event: HostEvent, options: ForwardObservationOptions): { opportunityId: string | null; warnings: string[]; captureGeneration?: string } {
   const warnings: string[] = [];
   const initialGrant = inspectForwardObservationAuthorization(event.context.workspaceDir, options.hostKind);
   if (!initialGrant.ok) {
@@ -112,6 +112,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
   }
   let db: Database.Database | undefined;
   let opportunityId: string | null = null;
+  let captureGeneration: string | undefined;
   try {
     db = new Database(dbPath);
     db.pragma('busy_timeout = 100');
@@ -138,6 +139,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
         preReceivedAt: capturedAt,
       });
       ({ opportunityId } = opportunity);
+      if (opportunity.inserted && opportunity.identityStatus === 'complete') captureGeneration = writeGrant.generationDigest;
       // Environment evidence is scoped to the opportunity but must not
       // destroy the opportunity when an adapter supplies malformed facts.
       // Keep both writes inside the outer pre-gate transaction; a savepoint
@@ -220,7 +222,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
   } finally {
     try { db?.close(); } catch { /* cleanup never changes the hook result */ }
   }
-  return { opportunityId, warnings };
+  return { opportunityId, warnings, ...(opportunityId && !warnings.length && captureGeneration ? {captureGeneration} : {}) };
 }
 
 export function recordForwardGateDecision(input: { event: HostEvent; result: HostEventResult; opportunityId: string; hostKind?: string }): string[] {

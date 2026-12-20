@@ -17,7 +17,7 @@ T15,v0.2 §10,算分复算一致与拒绝,offline regression,PASS,scripts/__test
 T16,v0.2 §10,派生N不冒充自然反例,offline regression,PASS,core10-funnel 派生 CHALLENGE 不入自然 n + discovery suite,本批补强账面级证明
 T17,v0.2 §10,合成全链冻结复算,fixture regression,PASS_WITH_LIMITATIONS,scripts/__tests__/pd-lab-core10-t17-frozen-index.test.ts（5例仍绿）+ frozen-index-real（12例）,本批所需边界=合成域不变+真实域 fail-closed——合成域回归仍绿；真实域 REAL_PENDING_EVIDENCE NOT_RUN
 V01,WP0,构建漂移,offline,PASS,reality-audit §A/§B + pd-lab-core10-real-transport.test.mjs,executionProof 每次 spawn 重验窗口/环境名/D2摘要/模型/预算/撤回
-V02,WP1,采集边界,offline,PASS,core10-table-policy consumerMap 未登记→REJECT + admission-probe 入口门,机制级 PASS；真实表裁决 NOT_RUN（待真实快照）
+V02,WP1,采集边界,offline,PASS,core10-table-policy consumerMap 未登记→REJECT + admission-probe 入口门,合成 Codex 原生钩子自动冻结及双库恢复已测。真实表裁决 NOT_RUN
 V03,WP1,无时间子表,offline,PASS,core10-table-policy 无出生列默认拒绝。同期冻结精确绑定且无排序要求的登记表才可待审 REBUILD,离线实证
 V04,WP1,改写和丢失,offline,PASS,core10-table-policy 截止后改写→REJECT；core10-funnel 账目自洽+双向映射对账,离线实证
 V05,WP1,实际读取面,offline,PASS,time-point-workspace 诱饵负控（#3129）+ table-policy 只读私有副本开库,离线实证

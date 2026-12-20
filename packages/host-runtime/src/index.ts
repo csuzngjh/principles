@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel';
 import {
   isHostEvent,
   isHostEventResult,
@@ -458,6 +459,20 @@ export function createProductionHostRuntime(
           ...(environmentProvider !== undefined ? { environmentProvider } : {}),
           ...(options.projectDir ? { projectDir: options.projectDir } : {}),
         });
+        // Only a scoped Lab preload subscribes. Freeze after the observation
+        // commits and before any gate result or tool effect can enter the DBs.
+        if (capture.captureGeneration) {
+          const boundary = channel('pd.forward.pre-gate.committed');
+          if (boundary.hasSubscribers) {
+            const pending: Promise<void>[] = [];
+            boundary.publish({workspace:event.context.workspaceDir,host:options.hostKind,
+              opportunityId:capture.opportunityId,generation:capture.captureGeneration,pending});
+            const outcomes = await Promise.allSettled(pending);
+            if (outcomes.some(o=>o.status === 'rejected')) {
+              capture.warnings.push('forward_freeze_failed: check Lab approvals, capture quota and snapshot consistency');
+            }
+          }
+        }
         const result = await gate(event);
         const decisionWarnings = capture.opportunityId === null
           ? []
