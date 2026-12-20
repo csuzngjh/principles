@@ -20,7 +20,7 @@ import {
   type RunnerResult,
   type DiagnosticianOutputV2,
 } from '@principles/core/runtime';
-import { BehaviorExamplePackAssembler, createConsentLedgerSourceMaterialAuthorization, ensureGovernanceSchema } from '@principles/host-runtime';
+import { BehaviorExamplePackAssembler, createConsentLedgerSourceMaterialAuthorization, ensureGovernanceSchema, runStage2CorrectionCycle } from '@principles/host-runtime';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 import { runCodexWorkspaceWorkerCycle } from '../../src/worker/workspace-worker.js';
 import { readCodexWorkerLiveness } from '../../src/worker/workspace-worker.js';
@@ -272,10 +272,27 @@ afterEach(async () => {
   }
 });
 
+/**
+ * §6.2.2 post-switch: the hook leaves a correction pending; the Stage-2 settle
+ * (scripted confirming judge — a stand-in, NOT real-model evidence) admits it,
+ * exactly as the worker cycle's governance step would.
+ */
+async function settlePendingCorrections(ws: WorkerWorkspace): Promise<void> {
+  for (let cycle = 0; cycle < 12; cycle += 1) {
+    const report = await runStage2CorrectionCycle({
+      workspaceDir: ws.root,
+      classifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.95, reason: 'seeded confirmation' }),
+    });
+    if (!report.ok) throw new Error(`stage-2 settle failed: ${report.reason ?? JSON.stringify(report)}`);
+    if (report.claimed === 0 || (report.admitted === 0 && report.stillPending > 0)) break;
+  }
+}
+
 /** Drive the real hook to admit ONE correction and leave a pending diagnostician task. */
 async function seedAdmittedPendingTask(ws: WorkerWorkspace): Promise<{ painId: string; taskId: string }> {
   const result = await runHook(ws, correctionPayload(ws));
   expect(result.status).toBe(0);
+  await settlePendingCorrections(ws);
   const db = trajectoryOf(ws.root);
   const pain = db.prepare('SELECT canonical_pain_id FROM pain_events').get() as { canonical_pain_id: string } | undefined;
   const marker = db.prepare('SELECT diagnostician_task_id FROM governance_signal_admissions').get() as { diagnostician_task_id: string } | undefined;
@@ -633,6 +650,8 @@ describe('worker cycle — SPEC §18 scenario 12: provider failure and recovery 
     await seedAdmittedPendingTask(ws); // task A — oldest
     const secondHook = await runHook(ws, correctionPayload(ws, `${TURN_1.slice(0, 8)}-hol-second`));
     expect(secondHook.status).toBe(0); // task B — newer
+    // §6.2.2: settle task B into a pending diagnostician task (A is older).
+    await settlePendingCorrections(ws);
     const db = stateDbOf(ws.root);
     const rows = db.prepare("SELECT task_id FROM tasks WHERE task_kind = 'diagnostician' AND status = 'pending' ORDER BY updated_at ASC").all() as Array<{ task_id: string }>;
     db.close();
@@ -688,6 +707,8 @@ describe('worker cycle — backlog bound (matrix E)', () => {
     const { taskId } = await seedAdmittedPendingTask(ws);
     const secondHook = await runHook(ws, correctionPayload(ws, `${TURN_1.slice(0, 8)}-second-turn`));
     expect(secondHook.status).toBe(0);
+    // §6.2.2: task B settles into a pending diagnostician task too.
+    await settlePendingCorrections(ws);
     const db = stateDbOf(ws.root);
     const count = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE task_kind = 'diagnostician' AND status = 'pending'").get() as { n: number };
     db.close();

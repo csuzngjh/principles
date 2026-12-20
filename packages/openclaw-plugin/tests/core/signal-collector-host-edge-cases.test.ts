@@ -25,6 +25,11 @@ vi.mock('../../src/core/system-logger.js', () => ({
 vi.mock('../../src/utils/trace-id.js', () => ({
   createTraceId: vi.fn(() => 'trace-mock'),
 }));
+// §6.2.2：确认路径在写入点重验捕获授权（F11）；本套件演练的是限流/边界行为本身，
+// 捕获授权默认 granted（拒绝行为在 signal-collector-host.test.ts 有自己的负向测试）。
+vi.mock('../../src/core/conversation-capture-auth.js', () => ({
+  isConversationCaptureAuthorized: vi.fn(() => ({ authorized: true })),
+}));
 
 import { SignalCollectorHost, isUserInteractionTrigger } from '../../src/core/signal-collector-host.js';
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
@@ -122,9 +127,11 @@ describe('SignalCollectorHost trigger gating', () => {
     const wctx = makeMockWctx();
     const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
     host.detectSync('这是错的', 'sess-undefined', undefined, { captureAuthorized: true });
-
+    // §6.2.2：Stage-1 记录命中词（correctionCue）；correctionDetected 标志只在
+    // Stage-2 确认回写后才置位（见 PRI-788 G1）。
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledWith(expect.objectContaining({
-      correctionDetected: true,
+      correctionCue: '这是错的',
+      correctionDetected: false,
     }));
   });
 });
@@ -142,7 +149,12 @@ describe('SignalCollectorHost rate limiting', () => {
       ...testConfig,
       strongRateLimitPerHour: 2,
     };
-    const host = makeHost(wctx, { keywordStore: testStore, config: configWithLowLimit });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: configWithLowLimit,
+      // §6.2.2：Stage-1 不再直达 STRONG——确认路径的裁决才消耗速率限制桶。
+      llmClassifier: vi.fn().mockResolvedValue({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
 
     // First STRONG signal - should emit
     host.detectSync('这是错的', 'sess-rate-limit', 'user', { captureAuthorized: true });
@@ -186,6 +198,8 @@ describe('SignalCollectorHost rate limiting', () => {
         keywordStore: testStore,
         config: { ...testConfig, strongRateLimitPerHour: 1 },
         isAutoPainAuthorized: () => true,
+        // §6.2.2：确认路径裁决才消耗桶。
+        llmClassifier: vi.fn().mockResolvedValue({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
       });
 
       // First STRONG signal consumes the only slot → emits.
@@ -339,7 +353,12 @@ describe('SignalCollectorHost concurrent signal detection', () => {
       ...testConfig,
       strongRateLimitPerHour: 1,
     };
-    const host = makeHost(wctx, { keywordStore: testStore, config: configWithLowLimit });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: configWithLowLimit,
+      // §6.2.2：确认路径裁决才消耗桶。
+      llmClassifier: vi.fn().mockResolvedValue({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
 
     // Session 1
     host.detectSync('这是错的', 'sess-separate-1', 'user', { captureAuthorized: true });

@@ -11,13 +11,12 @@ import {
 } from '../types.js';
 
 /**
- * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.1 / §3.3 (phase 2A).
- *
- * Characterization from the production entry (`collectSync`): one match pass
- * yields BOTH the legacy output and the candidate attribution. The explicit
- * cases below are the 2A acceptance list — nesting, non-overlapping multi-word,
- * repeats, quotes, mixed language, empty input — plus the synthetic second
- * scenario of §3.3 (two valid targets A / B on the same matching path).
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.1 / §3.3 (phase 2A)，§6.2.2 切换（phase 2C）后重新钉住：
+ * 同一次匹配同时产出路由结果与候选归因。路由现在是 candidate-only——每个有效
+ * 命中都是 ambiguous 确认候选；关键词路径不可能产生 STRONG（它只来自
+ * mapLlmResultToOutput）。下面的显式用例是 2A 验收清单——嵌套、非重叠多词、
+ * 重复、引号、混合语言、空输入——加上 §3.3 的合成第二场景（同一匹配路径上
+ * 的两个有效目标 A / B）。
  */
 
 const CONFIG: SignalCollectorConfig = {
@@ -63,22 +62,23 @@ describe('2A · one scan pass yields candidates AND the legacy output (collectSy
     ['wrong file', 'ambiguous'],
   ]);
 
-  it('nested: only the longest phrase covering the span is a valid hit', () => {
+  it('nested: only the longest phrase covering the span is attributed', () => {
     const out = detect('Please try again', nested);
-    // Legacy output: unchanged high-precision direct routing.
-    expect(out.isSignal).toBe(true);
-    expect(out.strength).toBe('STRONG');
-    expect(out.matchedPrecision).toBe('high');
-    expect(out.matchedTerms).toEqual(['please try again']);
-    expect(out.needsLlmConfirmation).toBe(false);
-    // New: one candidate for the fixed target, the full phrase only.
+    // §6.2.2 路由：每个有效命中都是候选——无直达 STRONG。逐词记录器看到
+    // 所有嵌套词；归因只保留最长覆盖短语。
+    expect(out.isSignal).toBe(false);
+    expect(out.matchedPrecision).toBe('ambiguous');
+    expect(out.needsLlmConfirmation).toBe(true);
+    expect(out.matchedTerms).toEqual(['again', 'try again', 'please try again']);
+    // One candidate for the fixed target, the full phrase only.
     expect(out.candidates).toEqual([{ targetId: 'correction', matches: [match('please try again', 0, 16)] }]);
     expect(out.storeRevision).toBe(7);
   });
 
   it('non-overlapping multi-word: independently matched cues are both attributed', () => {
     const out = detect('please try again, wrong file', nested);
-    expect(out.matchedTerms).toEqual(['please try again']);
+    // §6.2.2 路由列出每个有效命中词；归因保留两个非重叠短语。
+    expect(out.matchedTerms).toEqual(['again', 'try again', 'please try again', 'wrong file']);
     expect(out.candidates?.[0]?.matches).toEqual([
       match('please try again', 0, 16),
       match('wrong file', 18, 28),
@@ -110,15 +110,16 @@ describe('2A · one scan pass yields candidates AND the legacy output (collectSy
   it('mixed language: positions address the ORIGINAL input (leading whitespace and case kept)', () => {
     const mixed = makeStore(3, [['wrong file', 'ambiguous'], ['这是错的', 'high']]);
     const out = detect('  Wrong FILE，这是错的！', mixed);
-    // Legacy routing reports the high cue only; the candidate carries both.
-    expect(out.matchedTerms).toEqual(['这是错的']);
+    // §6.2.2 路由：两个词都是候选；位置仍指向原始输入（trim/大小写由归一化处理）。
+    expect(out.matchedTerms).toEqual(['wrong file', '这是错的']);
+    expect(out.isSignal).toBe(false);
     expect(out.candidates?.[0]?.matches).toEqual([
       match('wrong file', 2, 12),
       match('这是错的', 13, 17),
     ]);
   });
 
-  it('ambiguous and P-1-downgraded cues are valid hits too (legacy: Stage-2 candidates)', () => {
+  it('hypothetical-context and ambiguous cues are valid hits too (the judge decides context)', () => {
     const downgraded = makeStore(4, [['这是错的', 'high'], ['我说的是', 'ambiguous']]);
     const out = detect('如果这是错的，我说的是另一个文件', downgraded);
     expect(out.isSignal).toBe(false);
@@ -177,7 +178,8 @@ describe('2A · one scan pass yields candidates AND the legacy output (collectSy
     // A repetition hidden behind a longer phrase is still attributed on its own.
     const overlap = makeStore(8, [['xxab', 'high'], ['aba', 'ambiguous']]);
     const overlapping = detect('xxababa', overlap);
-    expect(overlapping.matchedTerms).toEqual(['xxab']);
+    // §6.2.2 路由列出两个词；归因保留自重叠对。
+    expect(overlapping.matchedTerms).toEqual(['xxab', 'aba']);
     expect(overlapping.candidates?.[0]?.matches).toEqual([match('xxab', 0, 4), match('aba', 4, 7)]);
 
     // Overlap is decided in ORIGINAL coordinates: `i` and U+0307 both map onto `İ`.
@@ -189,7 +191,8 @@ describe('2A · one scan pass yields candidates AND the legacy output (collectSy
     // Production lowercases the whole string: `ΣΣ` becomes `σς` (final sigma).
     const sigma = makeStore(10, [['ΣΣ', 'high']]);
     expect(detect('ΣΣ', sigma).candidates?.[0]?.matches).toEqual([match('ΣΣ', 0, 2)]);
-    expect(detect('ΣΣ', sigma).isSignal).toBe(true);
+    expect(detect('ΣΣ', sigma).isSignal).toBe(false);
+    expect(detect('ΣΣ', sigma).matchedPrecision).toBe('ambiguous');
   });
 
   it('review finding: the output schema rejects a cue that appears twice inside one candidate', () => {

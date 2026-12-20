@@ -1,11 +1,14 @@
 /**
- * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 phase 2A — production-entry characterization.
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 phase 2A — production-entry characterization,
+ * updated for the §6.2.2 switch (2C).
  *
  * The shared admission (`evaluateCorrectionSignal`, the entry behind Codex and
  * WorkBuddy admission) and the WorkBuddy pre-check must recognize the SAME
- * candidates, and 2A must not move admission, model calls or the rate limit.
- * These tests go through the production entries only; the comparison oracle
- * (the unchanged `collectSync` output) stays in the tests.
+ * candidates. 2A locked the matcher output; the 2C switch then moved the
+ * ROUTING to candidate-only (no direct STRONG), which these tests now encode:
+ * every hit routes 'ambiguous', attribution and cue identities are unchanged,
+ * and the WorkBuddy gateway still ends at the evidence gate. The comparison
+ * oracle (`collectSync` output) stays in the tests.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -58,9 +61,10 @@ const sharedStore = makeStore(2, [
   ['我说的是', 'ambiguous'],
 ]);
 
-const CASES: readonly { text: string; matches: unknown[]; routing: 'strong' | 'ambiguous' | 'none' }[] = [
-  { text: 'Please try again', matches: [{ cueId: 'please try again', start: 0, end: 16 }], routing: 'strong' },
-  { text: 'please try again, wrong file', matches: [{ cueId: 'please try again', start: 0, end: 16 }, { cueId: 'wrong file', start: 18, end: 28 }], routing: 'strong' },
+// §6.2.2：'strong' 分流类已消失——每个命中都路由为 'ambiguous'。
+const CASES: readonly { text: string; matches: unknown[]; routing: 'ambiguous' | 'none' }[] = [
+  { text: 'Please try again', matches: [{ cueId: 'please try again', start: 0, end: 16 }], routing: 'ambiguous' },
+  { text: 'please try again, wrong file', matches: [{ cueId: 'please try again', start: 0, end: 16 }, { cueId: 'wrong file', start: 18, end: 28 }], routing: 'ambiguous' },
   { text: 'try again. again', matches: [{ cueId: 'try again', start: 0, end: 9 }, { cueId: 'again', start: 11, end: 16 }], routing: 'ambiguous' },
   { text: '他说“这是错的”，我说的是另一个文件', matches: [{ cueId: '我说的是', start: 9, end: 13 }], routing: 'ambiguous' },
   { text: '请帮我修复 PR', matches: [], routing: 'none' },
@@ -73,8 +77,8 @@ function routingOf(output: SignalCollectorOutput): 'strong' | 'ambiguous' | 'non
   return 'none';
 }
 
-describe('2A · shared admission entry (evaluateCorrectionSignal) yields candidates beside the unchanged routing', () => {
-  it('the whole output is the unchanged collectSync output plus the attribution; ruleVersion is untouched', () => {
+describe('2A · shared admission entry (evaluateCorrectionSignal) yields candidates beside the §6.2.2 candidate-only routing', () => {
+  it('the whole output equals the collectSync output plus the attribution; every hit routes ambiguous; ruleVersion is untouched', () => {
     for (const testCase of CASES) {
       const detection = evaluateCorrectionSignal({
         workspaceDir: UNUSED_WORKSPACE,
@@ -122,8 +126,8 @@ describe('2A · WorkBuddy pre-check and shared admission recognize the same cand
       const attributed = (detection.output.candidates?.[0]?.matches.length ?? 0) > 0;
       const assessment = assessWorkbuddyCorrectionCandidate(testCase.text, 'sess-wb', sharedStore);
       expect(assessment.reason, testCase.text).toBe(attributed ? 'matched' : 'not_a_signal');
-      expect(assessment.kind !== 'none', testCase.text).toBe(attributed);
-      expect(assessment.kind === 'strong', testCase.text).toBe(testCase.routing === 'strong');
+      // §6.2.2：每个归因命中都是歧义候选——'strong' kind 已不存在。
+      expect(assessment.kind, testCase.text).toBe(attributed ? 'ambiguous' : 'none');
     }
   });
 
@@ -183,7 +187,8 @@ describe('2A · native WorkBuddy gateway carries the candidate-bearing detection
       { cueId: zhId, start: 0, end: 4 },
       { cueId: enId, start: 5, end: 15 },
     ]);
-    expect(assessWorkbuddyCorrectionCandidate(text, 'wb-2a', store)).toEqual({ kind: 'strong', reason: 'matched' });
+    // §6.2.2：命中是歧义候选（直达 strong 标签已消失）。
+    expect(assessWorkbuddyCorrectionCandidate(text, 'wb-2a', store)).toEqual({ kind: 'ambiguous', reason: 'matched' });
 
     // Production gateway: the candidate-bearing detection flows into admission; a WorkBuddy live
     // keyword hit still has no persisted behavior evidence, so nothing is admitted (unchanged).

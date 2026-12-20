@@ -1,28 +1,25 @@
 /**
- * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 phase 2C — OpenClaw host A/B comparison on a
- * frozen lexicon (§6.2, §9 phase 2C).
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 phase 2C — OpenClaw host verification on a
+ * frozen lexicon (§6.2.2, §9 phase 2C).
  *
- * These tests change NO production code. They drive the production host with
- * two projections of ONE frozen effective term set:
+ * Before the switch this suite compared the legacy admission (A) with the
+ * candidate-only strategy (B) on two projections of ONE frozen term set. The
+ * switch is now implemented (§6.2.2, Owner-approved 2026-12-19): Stage-1 no
+ * longer emits a direct STRONG, precision is metadata, and every hit flows
+ * into the EXISTING confirmation paths (realtime classifier or the durable
+ * batch-confirmation queue). The suite keeps the same two projections and
+ * asserts the SWITCH contract: the two projections produce IDENTICAL
+ * behaviour, the legacy high-precision words wait for the judge, quote
+ * protection survives, and the durable failure paths (no model, missing row,
+ * classifier failure/timeout, low confidence, discovery budget) stay visible
+ * and never claim a false "queued" or a negative verdict. The pre-switch
+ * comparison history lives in PR #3158.
  *
- *   A-store  = `buildSharedSeedKeywordStore()` — exactly what production builds
- *              when no learned lexicon file exists (6 + 22 overlay terms and the
- *              16 base seeds; 10 of them high-precision).
- *   B-store  = the same terms with every precision projected to `ambiguous`, so
- *              no hit can reach STRONG without a verdict and every hit flows
- *              into the EXISTING confirmation paths (realtime classifier or the
- *              durable batch-confirmation queue).
- *
- * The comparison records, per scenario, what each column does with the same
- * input: model calls, Pain emissions, queue rows, and the visible drop /
- * abandonment reasons. The documented deltas are exactly the two §6.2.5
- * consequences: (1) offline immediacy of the legacy high-precision words is
- * lost under B (they wait for the model or the durable queue); (2) the P-1
- * grammar downgrades become unnecessary because the judge sees every hit.
- *
- * What this file does NOT prove (must not be quoted as proof): the verdict of a
- * REAL model (the classifier here is a scripted stand-in), real end-to-end
- * latency, and live abandonment rates — those belong to the §9.1 comparison.
+ * What this file does NOT prove (must not be quoted as proof): the verdict of
+ * a REAL model (the classifier here is a scripted stand-in), real end-to-end
+ * latency, and live abandonment rates — those belong to the §6.2.5/§9.1
+ * comparison (tracked as BLOCKED in the PR while the local model endpoint is
+ * down).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
@@ -163,30 +160,32 @@ function lowConfidenceCorrection(): SignalLlmClassifier {
 }
 
 describe('2C · OpenClaw host on the frozen lexicon', () => {
-  it('legacy high-precision words: A routes STRONG with zero model calls; B spends exactly one confirmation call and admits only on a positive verdict', async () => {
+  it('legacy high-precision words: both projections are identical post-switch — one confirmation call, Pain only on a positive verdict', async () => {
+    // §6.2.2 切换（Owner 批准 2026-12-19）：Stage-1 不再直达 STRONG——精度只是
+    // 元数据。冻结词库的两个投影现在行为完全一致：命中即候选，裁判裁决。
+    // 切换前的 A/B 对照历史在 PR #3158。
     // Single-hit terms only: the strict per-word assertion below assumes the
     // bare term is its own only hit. Terms that textually contain other frozen
     // terms (e.g. '你理解错了' contains '错了' and '理解错了') are covered by
     // the dedicated superset observation below — note the canonical overlay
     // term is '这是错的' (ends with 的, U+7684), which does NOT contain '错了'.
     for (const term of ['这是错的', 'you are wrong']) {
-      // A column: direct STRONG — the offline immediacy §6.2.5 says is lost.
+      // Both projections: the hit is a candidate — one confirmation call, Pain
+      // only on a positive verdict; Stage-1 no longer claims a STRONG correction.
       const aJudge = scripted('correction');
       const feedbackA = vi.fn<CueFeedback>();
       const a = makeHost(FROZEN_A, aJudge.classifier, { feedback: feedbackA });
       vi.mocked(emitPainDetectedEvent).mockClear();
       a.host.detectSync(term, 'sess-ab-a', 'user', { captureAuthorized: true, turnIndex: 1 });
       await settle();
-      expect(aJudge.calls, term).toEqual([]);
+      expect(aJudge.calls, term).toEqual([term]);
       expect(painCalls(), term).toBe(1);
-      expect(feedbackA, term).not.toHaveBeenCalled();
+      expect(feedbackA, term).toHaveBeenCalledWith([term], true);
       expect(a.recordUserTurn, term).toHaveBeenLastCalledWith(expect.objectContaining({
-        correctionDetected: true,
+        correctionDetected: false,
         correctionCue: term,
       }));
 
-      // B column: the same hit is a candidate — one confirmation call, Pain only
-      // on a positive verdict.
       const bJudge = scripted('correction');
       const feedbackB = vi.fn<CueFeedback>();
       const b = makeHost(FROZEN_B, bJudge.classifier, { feedback: feedbackB });
@@ -195,12 +194,8 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
       await settle();
       expect(bJudge.calls, term).toEqual([term]);
       expect(painCalls(), term).toBe(1);
-      // The legacy per-word TP recording stays until 2C switches the lexicon
-      // readers (documented, not silently removed).
       expect(feedbackB, term).toHaveBeenCalledWith([term], true);
       expect(b.recordUserTurn, term).toHaveBeenLastCalledWith(expect.objectContaining({
-        // The synchronous Stage-1 write no longer claims a STRONG correction;
-        // the confirmed write-back updates the flag afterwards.
         correctionDetected: false,
         correctionCue: term,
       }));
@@ -223,20 +218,20 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     // covered by the host-runtime A/B suite, which asserts this exact fact.)
   });
 
-  it('legacy high-precision words with a negative verdict: A still emits Pain without a model; B emits nothing and records the legacy FP', async () => {
+  it('legacy high-precision words with a negative verdict: both projections emit nothing and record the legacy FP', async () => {
     const term = '这是错的';
-    // A column.
+    // §6.2.2: both projections depend on the judge — a negative verdict emits
+    // nothing in either, and the legacy per-word FP recording stays.
     const aJudge = scripted('none');
     const feedbackA = vi.fn<CueFeedback>();
     const a = makeHost(FROZEN_A, aJudge.classifier, { feedback: feedbackA });
     vi.mocked(emitPainDetectedEvent).mockClear();
     a.host.detectSync(term, 'sess-ab-a2', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
-    expect(aJudge.calls).toEqual([]);
-    expect(painCalls()).toBe(1);
-    expect(feedbackA).not.toHaveBeenCalled();
+    expect(aJudge.calls).toEqual([term]);
+    expect(painCalls()).toBe(0);
+    expect(feedbackA).toHaveBeenCalledWith([term], false);
 
-    // B column: the judge says none → no Pain; the legacy FP recording stays.
     const bJudge = scripted('none');
     const feedbackB = vi.fn<CueFeedback>();
     const b = makeHost(FROZEN_B, bJudge.classifier, { feedback: feedbackB });
@@ -295,18 +290,25 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     expect(b.enqueueSignalConfirmation).not.toHaveBeenCalled();
   });
 
-  it('without a model: A still routes legacy high-precision words immediately; B persists them into the durable batch-confirmation queue', async () => {
+  it('without a model: both projections persist the legacy high-precision word into the durable batch-confirmation queue', async () => {
     const term = '这是错的';
-    // A column: the direct path needs no model at all.
+    // §6.2.2: no direct path remains — without a model the candidate is persisted
+    // for the CorrectionObserver's batch confirmation (the same durable path the
+    // LLM-outage branches use). Identical in both projections.
     const a = makeHost(FROZEN_A, null);
     vi.mocked(emitPainDetectedEvent).mockClear();
     a.host.detectSync(term, 'sess-ab-nomodel-a', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
-    expect(painCalls()).toBe(1);
-    expect(a.enqueueSignalConfirmation).not.toHaveBeenCalled();
+    expect(painCalls()).toBe(0);
+    expect(a.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(a.enqueueSignalConfirmation).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess-ab-nomodel-a',
+      userTurnRowid: 101,
+      excerpt: term,
+      terms: [term],
+      suggestedType: 'correction',
+    }));
 
-    // B column: the candidate is persisted for the CorrectionObserver's batch
-    // confirmation — the same durable path the LLM-outage branches already use.
     const b = makeHost(FROZEN_B, null);
     vi.mocked(emitPainDetectedEvent).mockClear();
     b.host.detectSync(term, 'sess-ab-nomodel-b', 'user', { captureAuthorized: true, turnIndex: 1 });
@@ -321,17 +323,9 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
       suggestedType: 'correction',
     }));
 
-    // The SAME no-model behavior already existed for ambiguous words: compare
-    // B's queue row for the legacy-high word with A's queue row for an
-    // ambiguous overlay word — identical shape.
-    const aAmbiguous = makeHost(FROZEN_A, null);
-    aAmbiguous.host.detectSync('我说的是另一个文件', 'sess-ab-nomodel-c', 'user', { captureAuthorized: true, turnIndex: 1 });
-    await settle();
-    const bLegacyHigh = makeHost(FROZEN_B, null);
-    bLegacyHigh.host.detectSync('这是错的', 'sess-ab-nomodel-d', 'user', { captureAuthorized: true, turnIndex: 1 });
-    await settle();
-    const aRow = vi.mocked(aAmbiguous.enqueueSignalConfirmation).mock.calls[0]?.[0];
-    const bRow = vi.mocked(bLegacyHigh.enqueueSignalConfirmation).mock.calls[0]?.[0];
+    // The queue row shape is identical across projections (same durable contract).
+    const aRow = vi.mocked(a.enqueueSignalConfirmation).mock.calls[0]?.[0];
+    const bRow = vi.mocked(b.enqueueSignalConfirmation).mock.calls[0]?.[0];
     expect(aRow).toBeDefined();
     expect(bRow).toBeDefined();
     if (aRow === undefined || bRow === undefined) throw new Error('queue row missing');
@@ -343,18 +337,22 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     expect(bRow.contextVersion).toBe('stage2-snapshot-v1');
   });
 
-  it('missing user-turn row: A still routes the legacy high-precision word; B\'s durable queue refuses visibly and never claims "queued"', async () => {
+  it('missing user-turn row: the durable queue refuses visibly in both projections, and the realtime path still needs no row', async () => {
     const term = '这是错的';
-    // A column: routeStrong does not need the row.
-    const a = makeHost(FROZEN_A, null, { noUserTurnRow: true });
+    // §6.2.2: no direct path remains. Without a model the queue path refuses
+    // ('no_user_turn_rowid') — visible drop, no false "queued", no Pain — in
+    // BOTH projections.
+    const aNoModel = makeHost(FROZEN_A, null, { noUserTurnRow: true });
     vi.mocked(emitPainDetectedEvent).mockClear();
-    a.host.detectSync(term, 'sess-ab-norow-a', 'user', { captureAuthorized: true, turnIndex: 1 });
+    aNoModel.host.detectSync(term, 'sess-ab-norow-a', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
-    expect(painCalls()).toBe(1);
-    expect(a.enqueueSignalConfirmation).not.toHaveBeenCalled();
+    expect(painCalls()).toBe(0);
+    expect(aNoModel.enqueueSignalConfirmation).not.toHaveBeenCalled();
+    const refusalA = vi.mocked(SystemLogger.log).mock.calls.find(
+      (call) => call[1] === 'SIGNAL_CONFIRMATION_NOT_QUEUED' && call[2].includes('no_user_turn_rowid'),
+    );
+    expect(refusalA).toBeDefined();
 
-    // B column without a model: the queue path refuses ('no_user_turn_rowid') —
-    // visible drop, no false "queued", no Pain.
     const bNoModel = makeHost(FROZEN_B, null, { noUserTurnRow: true });
     vi.mocked(emitPainDetectedEvent).mockClear();
     bNoModel.host.detectSync(term, 'sess-ab-norow-b', 'user', { captureAuthorized: true, turnIndex: 1 });
@@ -367,11 +365,21 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     );
     expect(refusal).toBeDefined();
 
-    // B column with a model: the realtime path still needs no row.
+    // With a model: the realtime confirmation path still needs no row — identical
+    // in both projections.
+    const aJudge = scripted('correction');
+    const aModel = makeHost(FROZEN_A, aJudge.classifier, { noUserTurnRow: true });
+    vi.mocked(emitPainDetectedEvent).mockClear();
+    aModel.host.detectSync(term, 'sess-ab-norow-c', 'user', { captureAuthorized: true, turnIndex: 1 });
+    await settle();
+    expect(aJudge.calls).toEqual([term]);
+    expect(painCalls()).toBe(1);
+    expect(aModel.enqueueSignalConfirmation).not.toHaveBeenCalled();
+
     const bJudge = scripted('correction');
     const bModel = makeHost(FROZEN_B, bJudge.classifier, { noUserTurnRow: true });
     vi.mocked(emitPainDetectedEvent).mockClear();
-    bModel.host.detectSync(term, 'sess-ab-norow-c', 'user', { captureAuthorized: true, turnIndex: 1 });
+    bModel.host.detectSync(term, 'sess-ab-norow-d', 'user', { captureAuthorized: true, turnIndex: 1 });
     await settle();
     expect(bJudge.calls).toEqual([term]);
     expect(painCalls()).toBe(1);

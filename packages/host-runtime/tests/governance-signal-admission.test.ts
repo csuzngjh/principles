@@ -16,6 +16,7 @@ import {
   reconcileGovernanceContinuation,
   type GovernanceCorrectionCandidate,
 } from '../src/governance-signal-admission.js';
+import { runStage2CorrectionCycle } from '../src/signal-stage2-cycle.js';
 import { ingestGovernanceObservations } from '../src/governance-observation-store.js';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import { CODEX_INGESTION_DISCLOSURE_VERSION } from '../src/codex-disclosure.js';
@@ -168,6 +169,48 @@ function admitDirect(
   return admitGovernanceSignals({ workspaceDir, candidates, now, ...(keywordStore !== undefined ? { keywordStore } : {}) });
 }
 
+/**
+ * §6.2.2 post-switch helpers. Keyword corrections land as `pending_llm_review`
+ * candidates; the production Stage-2 confirmation path settles them into admitted
+ * pains. The scripted classifier below is a stand-in — NOT real-model evidence.
+ */
+
+/** Read the durable canonical pain id for one logical observation key. */
+function readCanonicalPainId(logicalObservationKey: string): string {
+  const row = withTrajectory((db) => db.prepare('SELECT canonical_pain_id FROM governance_signal_admissions WHERE logical_observation_key = ?').get(logicalObservationKey));
+  if (row === null || typeof row !== 'object' || Array.isArray(row)) throw new Error(`admission row missing for ${logicalObservationKey}`);
+  const value = (row as { canonical_pain_id?: unknown }).canonical_pain_id;
+  if (typeof value !== 'string' || value.length === 0) throw new Error(`admission produced no canonical pain id for ${logicalObservationKey}`);
+  return value;
+}
+
+/**
+ * Run one production Stage-2 cycle over the workspace's pending candidates
+ * (at most 2 rows per cycle) and return the report.
+ */
+function runOneStage2Cycle(now: Date = NOW) {
+  return runStage2CorrectionCycle({
+    workspaceDir,
+    classifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.95, reason: 'seeded confirmation' }),
+    now,
+  });
+}
+
+/**
+ * Settle every pending candidate through the production Stage-2 cycle
+ * (bounded: at most 2 rows per cycle) and return the total admitted count.
+ */
+async function settleAllPending(now: Date = NOW): Promise<number> {
+  let admitted = 0;
+  for (let cycle = 0; cycle < 25; cycle += 1) {
+    const report = await runOneStage2Cycle(now);
+    if (!report.ok) throw new Error(`stage-2 settle failed: ${report.reason ?? JSON.stringify(report)}`);
+    admitted += report.admitted;
+    if (report.claimed === 0) break; // nothing pending left
+  }
+  return admitted;
+}
+
 it('keeps tool-call project scope nullable when no host cwd fact exists', () => {
   const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
   db.prepare(`INSERT INTO tool_calls (session_id, tool_name, outcome, params_json, created_at)
@@ -232,7 +275,9 @@ function ingestRollout(turnId: string): void {
 }
 
 describe('shared correction detector (SPEC §12)', () => {
-  it('classifies a real owner correction as a high-precision STRONG signal', () => {
+  // §6.2.2 switch: Stage-1 detection no longer emits a direct STRONG — every valid
+  // hit is a confirmation candidate for the host's Stage-2 / batch-confirmation path.
+  it('classifies a real owner correction as a confirmation candidate (no direct STRONG)', () => {
     const detection = evaluateCorrectionSignal({
       workspaceDir,
       text: '不要自作主张,这是错的',
@@ -240,9 +285,11 @@ describe('shared correction detector (SPEC §12)', () => {
       detectedAt: NOW.toISOString(),
       store: buildSharedSeedKeywordStore(),
     });
-    expect(detection.output.isSignal).toBe(true);
-    expect(detection.output.strength).toBe('STRONG');
-    expect(detection.output.matchedPrecision).toBe('high');
+    expect(detection.output.isSignal).toBe(false);
+    expect(detection.output.strength).toBeNull();
+    expect(detection.output.matchedPrecision).toBe('ambiguous');
+    expect(detection.output.matchedTerms).toContain('不要自作主张');
+    expect(detection.output.matchedTerms).toContain('这是错的');
     expect(detection.ruleVersion).toBe(2);
   });
 
@@ -369,7 +416,7 @@ describe('learned keyword gate — PRI-788 G3 reversal (SPEC v0.3 §3.2.3)', () 
     expect(resolveTerm('字太大了')?.precision).toBe('ambiguous');
   });
 
-  it('new owner-approved seed phrases hit the deterministic STRONG path', () => {
+  it('new owner-approved seed phrases are confirmation candidates (precision is metadata post-switch)', () => {
     const detection = evaluateCorrectionSignal({
       workspaceDir,
       text: '我说的是先确认再改,谁让你直接动主分支的',
@@ -377,12 +424,15 @@ describe('learned keyword gate — PRI-788 G3 reversal (SPEC v0.3 §3.2.3)', () 
       detectedAt: NOW.toISOString(),
       store: buildSharedSeedKeywordStore(),
     });
-    expect(detection.output.matchedPrecision).toBe('high');
-    expect(detection.output.strength).toBe('STRONG');
+    // §6.2.2: precision no longer routes — both hits are candidates, uniformly ambiguous.
+    expect(detection.output.isSignal).toBe(false);
+    expect(detection.output.matchedPrecision).toBe('ambiguous');
+    expect(detection.output.matchedTerms).toContain('我说的是');
+    expect(detection.output.matchedTerms).toContain('谁让你');
+    // The store's precision metadata keeps its weight-based shape (metadata only).
     for (const seed of ['不是让你', '谁让你', '又搞错']) {
       expect(buildSharedSeedKeywordStore().terms[seed]?.precision).toBe('high');
     }
-    // SPEC v0.3 §3.2.1：口语高频/可嵌入引用的两个句式降级为候选，不再直通。
     for (const seed of ['我说的是', '都说了']) {
       expect(buildSharedSeedKeywordStore().terms[seed]?.precision).toBe('ambiguous');
     }
@@ -456,13 +506,14 @@ describe('P-1 semantic guards on the shared Codex/WorkBuddy detector (SPEC v0.3 
 });
 
 describe('correction admission → one canonical pain (SPEC §10/§12)', () => {
-  it('admits a real correction once with a deterministic content-derived id', () => {
+  it('admits a real correction once with a deterministic content-derived id', async () => {
+    // §6.2.2: the keyword correction lands as a pending candidate; the production
+    // Stage-2 confirmation settles it into the canonical pain.
     const first = admit([correction()]);
     expect(first.ok).toBe(true);
-    const outcome = first.outcomes?.[0];
-    expect(outcome).toMatchObject({ disposition: 'admitted', duplicate: false });
-    if (!outcome || !('canonicalPainId' in outcome)) throw new Error('expected admitted outcome');
-    const painId = outcome.canonicalPainId;
+    expect(first.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const painId = readCanonicalPainId('codex|rollout-1|turn-1|user');
     expect(painId).toMatch(/^pain_host_[0-9a-f]{64}$/);
     // Deterministic identity: same fields → same id, independent of the module call.
     // The canonical JSON carries `occurrenceId` (the host turn id, SPEC §10).
@@ -473,18 +524,34 @@ describe('correction admission → one canonical pain (SPEC §10/§12)', () => {
     expect(rows[0]).toMatchObject({ source: 'user_correction', score: 70, severity: 'severe', origin: 'system_infer', canonical_pain_id: painId });
   });
 
-  it('re-delivery of the same logical observation is an admission no-op (live + transcript, SPEC §10)', () => {
-    admit([correction()]);
+  it('re-delivery of the same logical observation is an admission no-op (live + transcript, SPEC §10)', async () => {
+    const first = admit([correction()]);
+    expect(first.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    // Pre-settle redelivery: the pending marker dedupes — no second row, no pain.
+    const preSettle = admit([correction()]);
+    expect(preSettle.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: true });
+    expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: 0 });
+    await settleAllPending();
+    // Post-settle redelivery: the admitted marker is a no-op carrying the pain id.
     const second = admit([correction()]);
     expect(second.outcomes?.[0]).toMatchObject({ disposition: 'already_admitted' });
     expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: 1 });
   });
 
-  it('the loser of a concurrent marker-INSERT race converges instead of contradicting the durable state', () => {
+  it('the loser of a concurrent marker-INSERT race converges instead of contradicting the durable state', async () => {
+    // §6.2.2: settle the winner through the production Stage-2 path first, so the
+    // race converges on a durable ADMITTED marker — the post-switch production shape.
     const first = admit([correction()]);
-    expect(first.outcomes?.[0]).toMatchObject({ disposition: 'admitted', duplicate: false });
-    const winner = first.outcomes?.[0];
-    if (!winner || !('canonicalPainId' in winner)) throw new Error('expected admitted outcome');
+    expect(first.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const winnerRow = withTrajectory((db) => db.prepare('SELECT canonical_pain_id, diagnostician_task_id FROM governance_signal_admissions WHERE logical_observation_key = ?').get('codex|rollout-1|turn-1|user'));
+    if (winnerRow === null || typeof winnerRow !== 'object' || Array.isArray(winnerRow)) throw new Error('winner admission row missing');
+    const winner = {
+      canonicalPainId: String((winnerRow as { canonical_pain_id?: unknown }).canonical_pain_id ?? ''),
+      diagnosticianTaskId: typeof (winnerRow as { diagnostician_task_id?: unknown }).diagnostician_task_id === 'string'
+        ? String((winnerRow as { diagnostician_task_id?: unknown }).diagnostician_task_id)
+        : null,
+    };
 
     // Two hook PROCESSES admitting the same delivery can both pass the
     // pre-transaction marker probe before either commits; better-sqlite3 is
@@ -524,7 +591,7 @@ describe('correction admission → one canonical pain (SPEC §10/§12)', () => {
         databaseFactory: () => loserDb,
       });
       expect(loser.ok).toBe(true);
-      expect(loser.outcomes?.[0]).toMatchObject({ disposition: 'already_admitted', canonicalPainId: winner.canonicalPainId, diagnosticianTaskId: null });
+      expect(loser.outcomes?.[0]).toMatchObject({ disposition: 'already_admitted', canonicalPainId: winner.canonicalPainId, diagnosticianTaskId: winner.diagnosticianTaskId });
       // The loser's rolled-back attempt left the durable state untouched.
       expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: 1 });
       expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM governance_signal_admissions').get())).toEqual({ n: 1 });
@@ -569,8 +636,11 @@ describe('correction admission → one canonical pain (SPEC §10/§12)', () => {
     }
   });
 
-  it('duplicate delivery after a lost marker still converges on the same pain (crash replay)', () => {
-    admit([correction()]);
+  it('duplicate delivery after a lost marker still converges on the same pain (crash replay)', async () => {
+    const first = admit([correction()]);
+    expect(first.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: 1 });
     // Simulate the crash window: the marker write was lost.
     const wdb = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     try {
@@ -578,8 +648,11 @@ describe('correction admission → one canonical pain (SPEC §10/§12)', () => {
     } finally {
       wdb.close();
     }
+    // Replay re-enters as a fresh candidate (no marker to dedupe on)…
     const replay = admit([correction()]);
-    expect(replay.outcomes?.[0]).toMatchObject({ disposition: 'admitted', duplicate: true });
+    expect(replay.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    // …and settling converges on the SAME pain (duplicate branch, no second row).
+    await settleAllPending();
     expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: 1 });
   });
 
@@ -605,13 +678,22 @@ describe('persisted STRONG rate-limit bucket (SPEC §12 / ADR-0020 §11.3)', () 
     });
   }
 
-  it('admits up to the hourly limit, then rate-limits; duplicates never consume quota', () => {
+  it('admits up to the hourly limit, then rate-limits; duplicates never consume quota', async () => {
+    // §6.2.2: the bucket is consumed by the Stage-2 settle of each admitted correction.
     for (let i = 1; i <= GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR; i += 1) {
       const result = admit([distinctCorrection(i)]);
-      expect(result.outcomes?.[0]).toMatchObject({ disposition: 'admitted', duplicate: false });
+      expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+      const settled = await runOneStage2Cycle();
+      expect(settled.ok).toBe(true);
+      expect(settled.admitted).toBe(1);
     }
     const sixth = admit([distinctCorrection(6)]);
-    expect(sixth.outcomes?.[0]).toMatchObject({ disposition: 'rate_limited' });
+    expect(sixth.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    const sixthSettle = await runOneStage2Cycle();
+    expect(sixthSettle.ok).toBe(true);
+    // The bucket is full: the row stays pending (rate_limited), no pain, no extra quota.
+    expect(sixthSettle.stillPending).toBe(1);
+    expect(sixthSettle.admitted).toBe(0);
     expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR });
     expect(withTrajectory((db) => db.prepare('SELECT count FROM governance_correction_rate_limits').get())).toEqual({ count: GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR });
     // Duplicate delivery of an already-admitted correction consumes nothing.
@@ -619,19 +701,35 @@ describe('persisted STRONG rate-limit bucket (SPEC §12 / ADR-0020 §11.3)', () 
     expect(withTrajectory((db) => db.prepare('SELECT count FROM governance_correction_rate_limits').get())).toEqual({ count: GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR });
   });
 
-  it('the bucket persists across fresh processes (each admit call opens a new connection)', () => {
-    for (let i = 1; i <= GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR; i += 1) admit([distinctCorrection(i)]);
+  it('the bucket persists across fresh processes (each admit call opens a new connection)', async () => {
+    for (let i = 1; i <= GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR; i += 1) {
+      admit([distinctCorrection(i)]);
+      const settled = await runOneStage2Cycle();
+      expect(settled.admitted).toBe(1);
+    }
     // A brand-new call is a brand-new process model: no memory, DB state only.
-    expect(admit([distinctCorrection(99)]).outcomes?.[0]).toMatchObject({ disposition: 'rate_limited' });
+    admit([distinctCorrection(99)]);
+    const settled = await runOneStage2Cycle();
+    // The DB bucket is full: the new candidate stays pending (rate_limited).
+    expect(settled.stillPending).toBe(1);
+    expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR });
   });
 
-  it('a distinct root session gets an isolated bucket', () => {
-    for (let i = 1; i <= GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR; i += 1) admit([distinctCorrection(i)]);
+  it('a distinct root session gets an isolated bucket', async () => {
+    for (let i = 1; i <= GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR; i += 1) {
+      admit([distinctCorrection(i)]);
+      const settled = await runOneStage2Cycle();
+      expect(settled.admitted).toBe(1);
+    }
     const other = admit([correction({ rootSessionId: 'root-session-2', text: '不要自作主张,另一个会话这是错的', logicalObservationKey: 'codex|rollout-2|turn-1|user', rolloutIdentity: 'rollout-2' })]);
-    expect(other.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
+    expect(other.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    const settled = await runOneStage2Cycle();
+    // session-2's bucket is empty: the settle admits without hitting session-1's cap.
+    expect(settled.admitted).toBe(1);
+    expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR + 1 });
   });
 
-  it('a new lexicon snapshot revision does NOT get a fresh bucket (SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.2)', () => {
+  it('a new lexicon snapshot revision does NOT get a fresh bucket (SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.2)', async () => {
     // Intentional contract change (phase 2B): the bucket is keyed by the admission
     // RULE version, which only the admission rules define. A store whose snapshot
     // revision moved on keeps the same window. The earlier expectation of this
@@ -644,18 +742,31 @@ describe('persisted STRONG rate-limit bucket (SPEC §12 / ADR-0020 §11.3)', () 
     });
     for (let i = 0; i < GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR; i += 1) {
       admitDirect([correction({ text: '不要自作主张,版本切换是错的', logicalObservationKey: `codex|rollout-1|turn-w${i}|user`, hostTurnId: `turn-w${i}` })], storeV2);
+      const settled = await runOneStage2Cycle();
+      expect(settled.admitted).toBe(1);
     }
-    const result = admitDirect([correction({ text: '不要自作主张,版本切换是错的', logicalObservationKey: 'codex|rollout-1|turn-v9|user', hostTurnId: 'turn-v9' })], storeV3);
-    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'rate_limited' });
+    admitDirect([correction({ text: '不要自作主张,版本切换是错的', logicalObservationKey: 'codex|rollout-1|turn-v9|user', hostTurnId: 'turn-v9' })], storeV3);
+    const settled = await runOneStage2Cycle();
+    // Same rule-version bucket: the storeV3 candidate is rate-limited and stays pending.
+    expect(settled.stillPending).toBe(1);
+    expect(settled.admitted).toBe(0);
   });
 
-  it('an expired window admits a new correction again', () => {
-    for (let i = 1; i <= GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR; i += 1) admit([distinctCorrection(i)]);
-    const later = admit([distinctCorrection(50)], new Date(NOW.getTime() + 61 * 60 * 1000));
-    expect(later.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
+  it('an expired window admits a new correction again', async () => {
+    for (let i = 1; i <= GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR; i += 1) {
+      admit([distinctCorrection(i)]);
+      const settled = await runOneStage2Cycle();
+      expect(settled.admitted).toBe(1);
+    }
+    const later = new Date(NOW.getTime() + 61 * 60 * 1000);
+    const pending = admit([distinctCorrection(50)], later);
+    expect(pending.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    const settled = await runOneStage2Cycle(later);
+    // The window expired: the bucket recovers and the settle admits.
+    expect(settled.admitted).toBe(1);
   });
 
-  it('a failed transaction consumes no quota (rollback includes the bucket)', () => {
+  it('a failed transaction consumes no quota (rollback includes the bucket)', async () => {
     // Warm up the governance schema with a no-write admission (ordinary text)
     // so the assertions below can read the tables regardless of lock outcome.
     admit([correction({ text: '普通预热', logicalObservationKey: 'codex|rollout-1|turn-warm|user', hostTurnId: 'turn-warm' })]);
@@ -668,6 +779,12 @@ describe('persisted STRONG rate-limit bucket (SPEC §12 / ADR-0020 §11.3)', () 
       blocker.exec('BEGIN EXCLUSIVE');
       const result = admit([correction()]);
       blocker.exec('COMMIT');
+      // §6.2.2: whatever committed is a pending candidate; settle it now that the
+      // lock is released, then assert the durable state. Note: the post-switch
+      // pending path writes cue feedback through a 5s-busy-timeout connection,
+      // so the artificial exclusive lock makes this test wait ~5s by design —
+      // hence the explicit timeout on the test itself.
+      await settleAllPending();
       if (!result.ok) {
         // The transaction failed → nothing committed: no pain, no quota.
         expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM governance_correction_rate_limits').get())).toEqual({ n: 0 });
@@ -680,16 +797,19 @@ describe('persisted STRONG rate-limit bucket (SPEC §12 / ADR-0020 §11.3)', () 
     } finally {
       try { blocker.close(); } catch { /* already closed path */ }
     }
-  });
+  }, 30_000);
 });
 
 describe('diagnostician continuation (SPEC §13)', () => {
   it('creates exactly one pending diagnostician task per admitted pain and is idempotent on retry', async () => {
     const result = admit([correction()]);
-    const painId = (result.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    // §6.2.2: the Stage-2 settle admits the pain AND ensures the continuation task.
+    await settleAllPending();
+    const painId = readCanonicalPainId('codex|rollout-1|turn-1|user');
+    // The settle already ensured the task; this retry must be a no-op.
     const first = await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: 'codex|rollout-1|turn-1|user', canonicalPainId: painId });
-    expect(first).toMatchObject({ ok: true, created: true });
-    expect(first.ok && first.taskId).toBe(`diagnosis_${painId}`);
+    expect(first).toMatchObject({ ok: true, created: false, duplicate: true });
     const second = await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: 'codex|rollout-1|turn-1|user', canonicalPainId: painId });
     expect(second).toMatchObject({ ok: true, created: false, duplicate: true });
     const state = new Database(path.join(workspaceDir, '.pd', 'state.db'), { readonly: true });
@@ -711,8 +831,10 @@ describe('diagnostician continuation (SPEC §13)', () => {
 
   it('recovers the task-before-link crash case (task exists, marker link lost)', async () => {
     const result = admit([correction()]);
-    const painId = (result.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
-    await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: 'codex|rollout-1|turn-1|user', canonicalPainId: painId });
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    // §6.2.2: the settle admits the pain, ensures the task, and links the marker.
+    await settleAllPending();
+    const painId = readCanonicalPainId('codex|rollout-1|turn-1|user');
     const wdb = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     try {
       wdb.prepare('UPDATE governance_signal_admissions SET diagnostician_task_id = NULL').run();
@@ -732,13 +854,14 @@ describe('diagnostician continuation (SPEC §13)', () => {
   });
 
   it('does not link a diagnostician task when recordPain returns skipped', async () => {
-    const admitted = admit([correction()]);
-    const painId = (admitted.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
     const logicalObservationKey = 'codex|rollout-1|turn-1|user';
-    // First ensure the task exists, then clear both stores so the next call
-    // reaches the create path (where recordPain returns `skipped` when the
-    // automatic-submission authorization is revoked between checks).
-    await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey, canonicalPainId: painId });
+    const admitted = admit([correction()]);
+    expect(admitted.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const painId = readCanonicalPainId(logicalObservationKey);
+    // The settle already ensured the task; delete it and clear the marker link
+    // so the next call reaches the create path (where recordPain returns
+    // `skipped` when automatic-submission authorization was revoked).
     const stateForDelete = new Database(path.join(workspaceDir, '.pd', 'state.db'));
     try {
       stateForDelete.prepare('DELETE FROM tasks WHERE task_id = ?').run(`diagnosis_${painId}`);
@@ -787,8 +910,10 @@ describe('diagnostician continuation (SPEC §13)', () => {
 
   it('the task payload never contains raw transcript or hidden context (privacy)', async () => {
     const result = admit([correction({ text: '不要自作主张,这是错的。'.padEnd(400, '长') })]);
-    const painId = (result.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
-    await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: 'codex|rollout-1|turn-1|user', canonicalPainId: painId });
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const painId = readCanonicalPainId('codex|rollout-1|turn-1|user');
+    // The settle ensured the task; its diagnostic_json is inspected below.
     const state = new Database(path.join(workspaceDir, '.pd', 'state.db'), { readonly: true });
     let diagnosticJson = '';
     try {
@@ -818,7 +943,23 @@ describe('reconciliation pass (SPEC §13 cross-store crash gaps)', () => {
     // This rollout was ingested while consent was on. Turning consent off
     // must stop reconciliation from promoting its old observations later.
     ingestRollout('turn-1');
-    admit([correction()]);
+    const result = admit([correction()]);
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    // Recreate the §13 crash gap: the marker says admitted, but the task is gone
+    // and the marker link is lost (the settle normally ensures both).
+    const gapTraj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      gapTraj.prepare('UPDATE governance_signal_admissions SET diagnostician_task_id = NULL').run();
+    } finally {
+      gapTraj.close();
+    }
+    const gapState = new Database(path.join(workspaceDir, '.pd', 'state.db'));
+    try {
+      gapState.prepare("DELETE FROM tasks WHERE task_kind = 'diagnostician'").run();
+    } finally {
+      gapState.close();
+    }
 
     const reconciled = await reconcileGovernanceContinuation({ workspaceDir, codexConversationIngestionEnabled: false });
     expect(reconciled.ok).toBe(true);
@@ -840,10 +981,25 @@ describe('reconciliation pass (SPEC §13 cross-store crash gaps)', () => {
   });
 
   it('Case A: pain admitted, crash before task → reconcile creates the missing task', async () => {
-    admit([correction()]);
+    const result = admit([correction()]);
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
     // Promotion substrate: ingest the rollout + triggering observation so the
     // reconcile pass can promote the admitted evidence (SPEC §13 Case A).
     ingestRollout('turn-1');
+    // Recreate the crash gap: pain+marker durable, task lost, link lost.
+    const gapTraj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      gapTraj.prepare('UPDATE governance_signal_admissions SET diagnostician_task_id = NULL').run();
+    } finally {
+      gapTraj.close();
+    }
+    const gapState = new Database(path.join(workspaceDir, '.pd', 'state.db'));
+    try {
+      gapState.prepare("DELETE FROM tasks WHERE task_kind = 'diagnostician'").run();
+    } finally {
+      gapState.close();
+    }
     const reconciled = await reconcileGovernanceContinuation({ workspaceDir, codexConversationIngestionEnabled: true });
     expect(reconciled.ok).toBe(true);
     expect(reconciled.tasksEnsured).toBe(1);
@@ -874,8 +1030,9 @@ describe('reconciliation pass (SPEC §13 cross-store crash gaps)', () => {
     // Promotion substrate first so the reconcile pass can promote the evidence.
     ingestRollout('turn-1');
     const result = admit([correction()]);
-    const painId = (result.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
-    await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: 'codex|rollout-1|turn-1|user', canonicalPainId: painId });
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    // §6.2.2: the settle admits the pain, ensures the task, and links the marker.
+    await settleAllPending();
     const wdb = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     try {
       wdb.prepare('UPDATE governance_signal_admissions SET diagnostician_task_id = NULL').run();
@@ -914,11 +1071,11 @@ describe('P1-1 privacy: raw correction secrets sanitized before persistence (SPE
   it('secrets in correction text are absent from pain_events, task payload, and diagnostics; correction still admitted', async () => {
     const secretText = '不要自作主张，我的 key 是 sk-test-not-a-real-key-123456，这是错的。';
     const result = admit([correction({ text: secretText, logicalObservationKey: 'codex|rollout-1|turn-priv-1|user', hostTurnId: 'turn-priv-1' })]);
-    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
-    const painId = (result.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
-    // Ensure the Diagnostician task so the task payload / diagnostic_json
-    // can be inspected for the raw secret (admission → ensure → task).
-    await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: 'codex|rollout-1|turn-priv-1|user', canonicalPainId: painId });
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const painId = readCanonicalPainId('codex|rollout-1|turn-priv-1|user');
+    // The settle ensured the Diagnostician task; its task payload / diagnostic_json
+    // are inspected for the raw secret below (admission → settle → task).
     // Assert the raw secret is NOT in pain_events.text
     const wdb = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
     const pain = wdb.prepare('SELECT text, reason FROM pain_events WHERE canonical_pain_id = ?').get(painId) as { text: string; reason: string } | undefined;
@@ -952,13 +1109,14 @@ describe('P1-1 privacy: raw correction secrets sanitized before persistence (SPE
     }
   });
 
-  it('absolute path in correction text is sanitized before persistence', () => {
+  it('absolute path in correction text is sanitized before persistence', async () => {
     // Outside-workspace absolute path → the sanitizer converges it to
     // `<path:file.ts>` (basename only), never the raw absolute path.
     const outsidePath = path.join(os.tmpdir(), 'pd-privacy-elsewhere', 'file.ts');
     const text = `不要自作主张，路径 ${outsidePath} 是错的`;
     const result = admit([correction({ text, logicalObservationKey: 'codex|rollout-1|turn-priv-2|user', hostTurnId: 'turn-priv-2' })]);
-    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
     const wdb = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
     const textCol = (wdb.prepare('SELECT text FROM pain_events ORDER BY id DESC').get() as { text: string }).text;
     wdb.close();
@@ -987,9 +1145,9 @@ describe('P1-1 privacy: raw correction secrets sanitized before persistence (SPE
     expect(text.slice(200)).toContain(secret.slice(200 - prefix.length));
 
     const result = admit([correction({ text, logicalObservationKey: 'codex|rollout-1|turn-priv-boundary|user', hostTurnId: 'turn-priv-boundary' })]);
-    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
-    const painId = (result.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
-    await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: 'codex|rollout-1|turn-priv-boundary|user', canonicalPainId: painId });
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const painId = readCanonicalPainId('codex|rollout-1|turn-priv-boundary|user');
 
     const wdb = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
     const pain = wdb.prepare('SELECT text FROM pain_events WHERE canonical_pain_id = ?').get(painId) as { text: string } | undefined;
@@ -1031,7 +1189,23 @@ describe('P1-1 privacy: raw correction secrets sanitized before persistence (SPE
 
 describe('P1-2 continuation crash recovery (SPEC §13)', () => {
   it('promotion failure remains visible but does not block task recovery', async () => {
-    admit([correction()]);
+    const result = admit([correction()]);
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    // Recreate the legacy gap: pain+marker durable, but the continuation task is
+    // gone and the marker link is lost.
+    const gapState = new Database(path.join(workspaceDir, '.pd', 'state.db'));
+    try {
+      gapState.prepare("DELETE FROM tasks WHERE task_kind = 'diagnostician'").run();
+    } finally {
+      gapState.close();
+    }
+    const gapTraj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      gapTraj.prepare('UPDATE governance_signal_admissions SET diagnostician_task_id = NULL').run();
+    } finally {
+      gapTraj.close();
+    }
     // Simulate a legacy marker admitted before the evidence-backed contract: the
     // durable observation is gone, so promotion has no rollout substrate. The
     // marker itself stays durable and the task must still be created.
@@ -1067,10 +1241,11 @@ describe('P1-2 continuation crash recovery (SPEC §13)', () => {
 
   it('Case C: pain+task admitted but promotion never started → reconcile heals', async () => {
     ingestRollout('turn-1');
-    // Admit and ensure task only (simulate crash before promotion)
+    // §6.2.2: the settle admits the pain and ensures the task; promotion is the
+    // reconcile pass's job (this simulates a crash before promotion).
     const result = admit([correction()]);
-    const painId = (result.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
-    await ensureGovernanceDiagnosticianTask({ workspaceDir, logicalObservationKey: 'codex|rollout-1|turn-1|user', canonicalPainId: painId });
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
     // Simulate: promotion never ran
     const reconciled = await reconcileGovernanceContinuation({ workspaceDir, codexConversationIngestionEnabled: true });
     expect(reconciled.ok).toBe(true);
@@ -1091,10 +1266,24 @@ describe('P1-2 continuation crash recovery (SPEC §13)', () => {
 
   it('already_admitted redelivery ensures promotion (self-heal, no Slice C wait)', async () => {
     ingestRollout('turn-selfheal-1');
-    // First delivery: admit then crash before continuation (no ensure, no promote).
+    // First delivery: §6.2.2 pending candidate, settled to admitted.
     const result = admit([correction({ logicalObservationKey: 'codex|rollout-1|turn-selfheal-1|user', hostTurnId: 'turn-selfheal-1' })]);
-    const painId = (result.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
-    void painId;
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const painId = readCanonicalPainId('codex|rollout-1|turn-selfheal-1|user');
+    // Recreate the crash gap: the continuation never ran (task gone, link lost).
+    const gapState = new Database(path.join(workspaceDir, '.pd', 'state.db'));
+    try {
+      gapState.prepare("DELETE FROM tasks WHERE task_kind = 'diagnostician'").run();
+    } finally {
+      gapState.close();
+    }
+    const gapTraj = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+    try {
+      gapTraj.prepare('UPDATE governance_signal_admissions SET diagnostician_task_id = NULL').run();
+    } finally {
+      gapTraj.close();
+    }
     // Second delivery: already_admitted. The orchestrator calls
     // ensureGovernanceContinuation (marker carries the rollout identity).
     const cont = await ensureGovernanceContinuation({
@@ -1119,7 +1308,8 @@ describe('P1-2 continuation crash recovery (SPEC §13)', () => {
   it('repeated reconciliation three times is idempotent', async () => {
     ingestRollout('turn-idem-1');
     const result = admit([correction({ logicalObservationKey: 'codex|rollout-1|turn-idem-1|user', hostTurnId: 'turn-idem-1' })]);
-    void result;
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
     for (let i = 0; i < 3; i += 1) {
       const reconciled = await reconcileGovernanceContinuation({ workspaceDir, codexConversationIngestionEnabled: true });
       expect(reconciled.ok).toBe(true);
@@ -1204,10 +1394,12 @@ describe('P1-2 continuation crash recovery (SPEC §13)', () => {
 });
 
 describe('P1-3 correction occurrence identity (SPEC §10)', () => {
-  it('same occurrence retry → same canonical pain; different turn same text → new pain', () => {
+  it('same occurrence retry → same canonical pain; different turn same text → new pain', async () => {
     // Same occurrence: retry of the same real event (same hostTurnId, same text)
     const first = admit([correction({ text: '不要自作主张,这是错的', logicalObservationKey: 'codex|rollout-1|turn-occ-1|user', hostTurnId: 'turn-occ-1' })]);
-    const firstPainId = (first.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
+    expect(first.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const firstPainId = readCanonicalPainId('codex|rollout-1|turn-occ-1|user');
     const second = admit([correction({ text: '不要自作主张,这是错的', logicalObservationKey: 'codex|rollout-1|turn-occ-1|user', hostTurnId: 'turn-occ-1' })]);
     expect(second.outcomes?.[0]).toMatchObject({ disposition: 'already_admitted' });
     expect((second.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId).toBe(firstPainId);
@@ -1215,39 +1407,45 @@ describe('P1-3 correction occurrence identity (SPEC §10)', () => {
 
     // Same text, different turn → new pain occurrence
     const sameTextNewTurn = admit([correction({ text: '不要自作主张,这是错的', logicalObservationKey: 'codex|rollout-1|turn-occ-2|user', hostTurnId: 'turn-occ-2' })]);
-    expect(sameTextNewTurn.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
-    const secondPainId = (sameTextNewTurn.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId;
+    expect(sameTextNewTurn.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const secondPainId = readCanonicalPainId('codex|rollout-1|turn-occ-2|user');
     expect(secondPainId).not.toBe(firstPainId);
     expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: 2 });
   });
 
-  it('different sessions produce separate correction pains', () => {
+  it('different sessions produce separate correction pains', async () => {
     const sessionA = admit([correction({ rootSessionId: 'session-a', text: '不要自作主张', logicalObservationKey: 'codex|rollout-1|turn-sess-1|user', hostTurnId: 'turn-sess-1' })]);
-    expect(sessionA.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
+    expect(sessionA.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
     const sessionB = admit([correction({ rootSessionId: 'session-b', text: '不要自作主张', logicalObservationKey: 'codex|rollout-1|turn-sess-2|user', hostTurnId: 'turn-sess-2' })]);
-    expect(sessionB.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
+    expect(sessionB.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
     expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n FROM pain_events').get())).toEqual({ n: 2 });
   });
 });
 
 describe('PRI-640 host attribution (codex pain_events.host_kind)', () => {
-  it('admitted correction pains carry host_kind=codex (SPEC §12)', () => {
+  it('admitted correction pains carry host_kind=codex (SPEC §12)', async () => {
     const corrected = admit([correction()]);
-    expect(corrected.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
-    const correctionPainId = (corrected.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId;
+    expect(corrected.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
+    const correctionPainId = readCanonicalPainId('codex|rollout-1|turn-1|user');
     expect(String(correctionPainId)).toMatch(/^pain_host_/);
     expect(withTrajectory((db) => db.prepare('SELECT host_kind FROM pain_events WHERE canonical_pain_id = ?').get(String(correctionPainId)))).toEqual({ host_kind: 'codex' });
   });
 
-  it('live + transcript replay stays ONE pain with host_kind=codex (SPEC §15)', () => {
-    admit([correction()]);
+  it('live + transcript replay stays ONE pain with host_kind=codex (SPEC §15)', async () => {
+    const first = admit([correction()]);
+    expect(first.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
     // Re-delivery hits the admission marker → already_admitted, no second row
     const replay = admit([correction()]);
     expect(replay.outcomes?.[0]).toMatchObject({ disposition: 'already_admitted' });
     expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n, host_kind FROM pain_events').get())).toEqual({ n: 1, host_kind: 'codex' });
   });
 
-  it('enriches a pre-existing unattributed pain row to codex without overwriting a durable attribution (SPEC §17)', () => {
+  it('enriches a pre-existing unattributed pain row to codex without overwriting a durable attribution (SPEC §17)', async () => {
     // Simulate the ordering where the shared production kernel wrote the row
     // first without attribution, and governance admission later proves codex.
     const derivation = deriveProductionCorrectionPainIdentity({
@@ -1266,7 +1464,10 @@ describe('PRI-640 host attribution (codex pain_events.host_kind)', () => {
     }
 
     const result = admit([correction({ logicalObservationKey: 'codex|rollout-1|turn-enrich|user', hostTurnId: 'turn-enrich' })]);
-    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'admitted', duplicate: true });
+    // §6.2.2: the candidate lands as pending; the settle converges on the seeded
+    // pain (duplicate branch) and attributes it without touching a durable value.
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    await settleAllPending();
     expect(withTrajectory((db) => db.prepare('SELECT COUNT(*) AS n, host_kind FROM pain_events WHERE canonical_pain_id = ?').get(derivation.painId)))
       .toEqual({ n: 1, host_kind: 'codex' });
 

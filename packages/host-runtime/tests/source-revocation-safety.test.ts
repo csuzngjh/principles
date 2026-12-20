@@ -168,7 +168,12 @@ function seedWorkbuddyObservation(): void {
   });
 }
 
-function seedAdmittedCodexPain(): { painId: string; evidenceSourceRef: string } {
+/**
+ * §6.2.2 切换：关键词纠正不再内联准入——它成为待确认候选，由既有 Stage-2
+ * 确认路径结算为已准入的 Pain。通过那条真实链路播种（准入 → 周期结算 +
+ * 阳性裁决），让撤权测试继续演练生产形状的 marker/pain 血统。
+ */
+async function seedAdmittedCodexPain(): Promise<{ painId: string; evidenceSourceRef: string }> {
   seedCodexObservation();
   const candidate: GovernanceCorrectionCandidate = {
     kind: 'user_correction',
@@ -183,10 +188,22 @@ function seedAdmittedCodexPain(): { painId: string; evidenceSourceRef: string } 
   const admitted = admitGovernanceSignals({ workspaceDir, candidates: [candidate], now: NOW, keywordStore: buildSharedSeedKeywordStore() });
   if (!('ok' in admitted) || !admitted.ok) throw new Error(`admission degraded: ${JSON.stringify(admitted)}`);
   const outcome = admitted.outcomes[0];
-  if (outcome === undefined || outcome.disposition !== 'admitted') {
-    throw new Error(`admission did not produce a pain: ${JSON.stringify(admitted.outcomes.map((o) => ({ disposition: o.disposition })))}`);
+  if (outcome === undefined || outcome.disposition !== 'pending_llm_review') {
+    throw new Error(`post-switch seeding expected the candidate path: ${JSON.stringify(admitted.outcomes.map((o) => ({ disposition: o.disposition })))}`);
   }
-  const painId = outcome.canonicalPainId;
+  const cycle = await runStage2CorrectionCycle({
+    workspaceDir,
+    classifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.95, reason: 'seeded confirmation' }),
+    now: NOW,
+  });
+  if (!cycle.ok || cycle.admitted !== 1) throw new Error(`seed settle failed: ${JSON.stringify(cycle)}`);
+  const painId = withTrajectory((db) => {
+    const row = db.prepare('SELECT canonical_pain_id FROM governance_signal_admissions WHERE logical_observation_key = ?').get(candidate.logicalObservationKey);
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) return null;
+    const value = (row as { canonical_pain_id?: unknown }).canonical_pain_id;
+    return typeof value === 'string' && value.length > 0 ? value : null;
+  });
+  if (painId === null) throw new Error('seeded admission produced no canonical pain id');
   return { painId, evidenceSourceRef: 'governance_observation:codex|rollout-1|turn-1|user' };
 }
 
@@ -404,7 +421,7 @@ describe('PRI-1283 T4 — revocation sweep purges persisted copies (raw DB readb
 
   beforeEach(async () => {
     writeConsent('codex', 'granted');
-    ({ painId, evidenceSourceRef } = seedAdmittedCodexPain());
+    ({ painId, evidenceSourceRef } = await seedAdmittedCodexPain());
     await seedDiagnosisTask({ painId, evidenceSourceRef });
     await seedDiagnosisAndArtifactRows({ painId, evidenceSourceRef });
     writeConsent('codex', 'revoked', new Date('2026-11-21T11:00:00.000Z').toISOString());
@@ -600,7 +617,7 @@ describe('PRI-1283 T4 — revocation sweep purges persisted copies (raw DB readb
 describe('PRI-1283 T5 — re-grant does NOT resurrect purged material', () => {
   it('old excerpts stay gone; only NEW material re-enters', async () => {
     writeConsent('codex', 'granted');
-    const { painId, evidenceSourceRef } = seedAdmittedCodexPain();
+    const { painId, evidenceSourceRef } = await seedAdmittedCodexPain();
     await seedDiagnosisTask({ painId, evidenceSourceRef });
     writeConsent('codex', 'revoked');
     await runSourceRevocationSweep({ workspaceDir, apply: true });
@@ -670,7 +687,7 @@ describe('PRI-1283 T6 — sweep edge behaviors', () => {
 
   it('a crash-torn admission marker payload is redacted wholesale, and task diagnostic_json cannot be torn (schema-guarded)', async () => {
     writeConsent('codex', 'granted');
-    seedAdmittedCodexPain();
+    await seedAdmittedCodexPain();
     writeConsent('codex', 'revoked');
     // Corrupt a marker payload directly (no JSON CHECK on this column).
     withTrajectory((db) => {
@@ -961,7 +978,7 @@ describe('PRI-1283 r2 B — Owner statement survives the sweep; automatic materi
   it('sweep preserves the explicit marker/pain while purging the automatic one; recall serves the Owner statement', async () => {
     writeConsent('codex', 'granted');
     // Automatic correction pain (seed) + an explicit Owner statement pain.
-    const { painId: autoPainId } = seedAdmittedCodexPain();
+    const { painId: autoPainId } = await seedAdmittedCodexPain();
     const explicitCandidate: GovernanceCorrectionCandidate = {
       kind: 'user_correction',
       hostKind: 'codex',
@@ -1037,7 +1054,7 @@ describe('PRI-1283 r2 B — Owner statement survives the sweep; automatic materi
 describe('PRI-1283 r2 C — full diagnosis pipeline cleanup (runs/pi_artifacts/admission.reason)', () => {
   it('the unique secret is absent from every persisted location after the sweep', async () => {
     writeConsent('codex', 'granted');
-    const { painId, evidenceSourceRef } = seedAdmittedCodexPain();
+    const { painId, evidenceSourceRef } = await seedAdmittedCodexPain();
     await seedDiagnosisTask({ painId, evidenceSourceRef });
     await seedDiagnosisAndArtifactRows({ painId, evidenceSourceRef });
 
@@ -1112,7 +1129,7 @@ function snapshotTree(dir: string): Map<string, string> {
 describe('PRI-1283 r2 E — dry run is truly read-only; per-table independence; counted writes', () => {
   it('dry run: state.db and trajectory.db byte-identical, schema unchanged, no WAL/SHM churn, no audit file', async () => {
     writeConsent('codex', 'granted');
-    const { painId, evidenceSourceRef } = seedAdmittedCodexPain();
+    const { painId, evidenceSourceRef } = await seedAdmittedCodexPain();
     await seedDiagnosisTask({ painId, evidenceSourceRef });
     await seedDiagnosisAndArtifactRows({ painId, evidenceSourceRef });
     writeConsent('codex', 'revoked');
@@ -1147,7 +1164,7 @@ describe('PRI-1283 r2 E — dry run is truly read-only; per-table independence; 
 
   it('a missing table is not_applicable for that table only — every other table still sweeps', async () => {
     writeConsent('codex', 'granted');
-    seedAdmittedCodexPain();
+    await seedAdmittedCodexPain();
     writeConsent('codex', 'revoked');
     // Drop governance_observations AFTER seeding: admissions + pain_events
     // must still sweep (directive E4 — no early exit).
@@ -1166,7 +1183,7 @@ describe('PRI-1283 r2 E — dry run is truly read-only; per-table independence; 
 
   it('a CAS loss is reported and never counted as purged (RAISE(IGNORE) injection)', async () => {
     writeConsent('codex', 'granted');
-    const { painId, evidenceSourceRef } = seedAdmittedCodexPain();
+    const { painId, evidenceSourceRef } = await seedAdmittedCodexPain();
     await seedDiagnosisTask({ painId, evidenceSourceRef });
     await seedDiagnosisAndArtifactRows({ painId, evidenceSourceRef });
     writeConsent('codex', 'revoked');
@@ -1197,7 +1214,7 @@ describe('PRI-1283 r2 E — dry run is truly read-only; per-table independence; 
 
   it('an audit write failure degrades the outcome to partial and is reported', async () => {
     writeConsent('codex', 'granted');
-    seedAdmittedCodexPain();
+    await seedAdmittedCodexPain();
     writeConsent('codex', 'revoked');
     // A DIRECTORY at the audit path makes appendFileSync fail.
     fs.mkdirSync(path.join(workspaceDir, '.state', SOURCE_REVOCATION_SWEEP_AUDIT_FILENAME), { recursive: true });
@@ -1217,7 +1234,7 @@ describe('PRI-1283 r2 E — dry run is truly read-only; per-table independence; 
 
   it('a failed PREVIEW names the same workspace and re-previews — never jumps to --apply', async () => {
     writeConsent('codex', 'granted');
-    const { painId, evidenceSourceRef } = seedAdmittedCodexPain();
+    const { painId, evidenceSourceRef } = await seedAdmittedCodexPain();
     await seedDiagnosisTask({ painId, evidenceSourceRef });
     await seedDiagnosisAndArtifactRows({ painId, evidenceSourceRef });
     writeConsent('codex', 'revoked');
@@ -1239,7 +1256,7 @@ describe('PRI-1283 r2 E — dry run is truly read-only; per-table independence; 
 
   it('re-grant after a completed sweep does not restore purged admission reasons', async () => {
     writeConsent('codex', 'granted');
-    seedAdmittedCodexPain();
+    await seedAdmittedCodexPain();
     writeConsent('codex', 'revoked');
     await runSourceRevocationSweep({ workspaceDir, apply: true });
     writeConsent('codex', 'granted');

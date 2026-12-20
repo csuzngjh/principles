@@ -27,6 +27,7 @@ import {
 } from '../src/governance-signal-admission.js';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import { CODEX_INGESTION_DISCLOSURE_VERSION } from '../src/codex-disclosure.js';
+import { runStage2CorrectionCycle } from '../src/signal-stage2-cycle.js';
 import { ingestGovernanceObservations } from '../src/governance-observation-store.js';
 import { runPendingDiagnosticianOnce } from '../src/diagnostician-auto-run.js';
 import { resetHostIntentDocCacheForTest } from '../src/intent-doc-reader.js';
@@ -272,6 +273,20 @@ afterEach(async () => {
   }
 });
 
+/** Read the durable canonical pain id for one logical observation key. */
+function readPainId(logicalObservationKey: string): string {
+  const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+  try {
+    const row = sqlite.prepare('SELECT canonical_pain_id FROM governance_signal_admissions WHERE logical_observation_key = ?').get(logicalObservationKey);
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) throw new Error(`admission row missing for ${logicalObservationKey}`);
+    const value = (row as { canonical_pain_id?: unknown }).canonical_pain_id;
+    if (typeof value !== 'string' || value.length === 0) throw new Error('admission produced no canonical pain id');
+    return value;
+  } finally {
+    sqlite.close();
+  }
+}
+
 describe('PRI-1233: governance admission → L3 execution captures the intent snapshot', () => {
   it('admitted pain (flag ON, authored INTENT) captures the snapshot through the real admission chain', async () => {
     writeConfig(true);
@@ -285,15 +300,22 @@ describe('PRI-1233: governance admission → L3 execution captures the intent sn
       now: NOW,
       keywordStore: buildSharedSeedKeywordStore(),
     });
-    expect(admitted.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
-    const painId = (admitted.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
+    expect(admitted.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    // §6.2.2: the production Stage-2 settle admits the pain and ensures the task.
+    const cycle = await runStage2CorrectionCycle({
+      workspaceDir,
+      classifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.95, reason: 'seeded confirmation' }),
+      now: NOW,
+    });
+    expect(cycle.admitted).toBe(1);
+    const painId = readPainId('codex|rollout-1|turn-1|user');
 
     const ensured = await ensureGovernanceDiagnosticianTask({
       workspaceDir,
       logicalObservationKey: 'codex|rollout-1|turn-1|user',
       canonicalPainId: painId,
     });
-    expect(ensured).toMatchObject({ ok: true, created: true });
+    expect(ensured).toMatchObject({ ok: true, duplicate: true }); // the settle already ensured it
     const taskId = ensured.ok ? ensured.taskId : '';
 
     // Idempotent: replay does not create a second task.
@@ -326,15 +348,22 @@ describe('PRI-1233: governance admission → L3 execution captures the intent sn
       now: NOW,
       keywordStore: buildSharedSeedKeywordStore(),
     });
-    expect(admitted.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
-    const painId = (admitted.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
+    expect(admitted.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    // §6.2.2: the production Stage-2 settle admits the pain and ensures the task.
+    const cycle = await runStage2CorrectionCycle({
+      workspaceDir,
+      classifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.95, reason: 'seeded confirmation' }),
+      now: NOW,
+    });
+    expect(cycle.admitted).toBe(1);
+    const painId = readPainId('codex|rollout-1|turn-1|user');
 
     const ensured = await ensureGovernanceDiagnosticianTask({
       workspaceDir,
       logicalObservationKey: 'codex|rollout-1|turn-1|user',
       canonicalPainId: painId,
     });
-    expect(ensured).toMatchObject({ ok: true, created: true });
+    expect(ensured).toMatchObject({ ok: true, duplicate: true }); // the settle already ensured it
 
     const run = await runPendingDiagnosticianOnce({ workspaceDir, serviceStarted: true, now: NOW.toISOString() });
     expect(run.served).toBe(true);
@@ -354,15 +383,22 @@ describe('PRI-1233: governance admission → L3 execution captures the intent sn
       now: NOW,
       keywordStore: buildSharedSeedKeywordStore(),
     });
-    expect(admitted.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
-    const painId = (admitted.outcomes?.[0] as { canonicalPainId?: string }).canonicalPainId ?? '';
+    expect(admitted.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    // §6.2.2: the production Stage-2 settle admits the pain and ensures the task.
+    const cycle = await runStage2CorrectionCycle({
+      workspaceDir,
+      classifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.95, reason: 'seeded confirmation' }),
+      now: NOW,
+    });
+    expect(cycle.admitted).toBe(1);
+    const painId = readPainId('codex|rollout-1|turn-1|user');
 
     const ensured = await ensureGovernanceDiagnosticianTask({
       workspaceDir,
       logicalObservationKey: 'codex|rollout-1|turn-1|user',
       canonicalPainId: painId,
     });
-    expect(ensured).toMatchObject({ ok: true, created: true });
+    expect(ensured).toMatchObject({ ok: true, duplicate: true }); // the settle already ensured it
 
     const run = await runPendingDiagnosticianOnce({ workspaceDir, serviceStarted: true, now: NOW.toISOString() });
     // The diagnosis itself still ran; only the intent anchoring degraded.

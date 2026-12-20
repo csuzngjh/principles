@@ -38,6 +38,7 @@ import {
   collectSync,
   computeFeatureFlagsFromConfig,
   sanitizeString,
+  MAX_EVIDENCE_VALUE_CHARS,
   boundCorrectionEvidenceText,
   fingerprintStatement,
   evaluateStage2ConfidenceGate,
@@ -551,6 +552,117 @@ function parsePendingReviewPayload(raw: unknown): PendingReviewPayload | null {
   };
 }
 
+const TRIGGER_QUOTE_PAIRS: readonly (readonly [string, string])[] = [
+  ['“', '”'],
+  ['「', '」'],
+  ['『', '』'],
+  ['`', '`'],
+  ['"', '"'],
+];
+
+interface TriggerQuotedRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+function findTriggerQuotedRanges(text: string): TriggerQuotedRange[] {
+  const ranges: TriggerQuotedRange[] = [];
+  for (const [open, close] of TRIGGER_QUOTE_PAIRS) {
+    let from = 0;
+    while (from < text.length) {
+      const openIndex = text.indexOf(open, from);
+      if (openIndex < 0) break;
+      const closeIndex = text.indexOf(close, openIndex + open.length);
+      if (closeIndex < 0) break;
+      ranges.push({ start: openIndex + open.length, end: closeIndex });
+      from = closeIndex + close.length;
+    }
+  }
+  return ranges;
+}
+
+function isInsideTriggerQuotes(start: number, end: number, ranges: readonly TriggerQuotedRange[]): boolean {
+  return ranges.some((range) => start >= range.start && end <= range.end);
+}
+
+interface TriggerHit {
+  readonly index: number;
+  readonly length: number;
+}
+
+function earliestTriggerHit(current: TriggerHit | null, hit: TriggerHit): TriggerHit {
+  return current === null || hit.index < current.index ? hit : current;
+}
+
+/**
+ * Locate matched-term occurrences by VALID position: a hit inside paired
+ * quotes is not the Owner speaking, so it never anchors the trigger window
+ * while an unquoted hit exists (a quoted mention in the head must not hide a
+ * real correction later in the message). Sanitization can remove a term
+ * (token/path redaction), so a quoted/any occurrence is only a last-resort
+ * fallback.
+ */
+function locatePendingTriggerHits(
+  sanitized: string,
+  matchedTerms: readonly string[],
+): { validInHead: TriggerHit | null; validOutsideHead: TriggerHit | null; fallback: TriggerHit | null } {
+  const lower = sanitized.toLowerCase();
+  const ranges = findTriggerQuotedRanges(sanitized);
+  let validInHead: TriggerHit | null = null;
+  let validOutsideHead: TriggerHit | null = null;
+  let fallback: TriggerHit | null = null;
+  for (const term of matchedTerms) {
+    if (!term) continue;
+    const needle = term.toLowerCase();
+    let from = 0;
+    while (needle.length > 0 && from <= lower.length - needle.length) {
+      const index = lower.indexOf(needle, from);
+      if (index < 0) break;
+      const hit: TriggerHit = { index, length: needle.length };
+      fallback = earliestTriggerHit(fallback, hit);
+      if (!isInsideTriggerQuotes(index, index + needle.length, ranges)) {
+        if (index + needle.length <= MAX_EVIDENCE_VALUE_CHARS) {
+          validInHead = earliestTriggerHit(validInHead, hit);
+        } else {
+          validOutsideHead = earliestTriggerHit(validOutsideHead, hit);
+        }
+        break; // earliest valid occurrence of this term
+      }
+      from = index + 1;
+    }
+  }
+  return { validInHead, validOutsideHead, fallback };
+}
+
+/**
+ * Sanitize trigger text for Stage-2 pending review while preserving the actual
+ * matched correction phrase when it occurs past the default 200-char prefix
+ * (PR #3165 review): the FULL text is sanitized first (no 4000-char cut before
+ * locating hits), short inputs keep exact head-only behavior, and tail hits
+ * keep a bounded window around the earliest VALID (unquoted) matched term.
+ */
+function sanitizePendingTriggerText(
+  text: string,
+  matchedTerms: readonly string[],
+  workspaceDir: string,
+): string {
+  const sanitized = sanitizeString(text, workspaceDir, Number.MAX_SAFE_INTEGER);
+  if (sanitized.length <= MAX_EVIDENCE_VALUE_CHARS) return sanitized;
+  const head = sanitized.slice(0, MAX_EVIDENCE_VALUE_CHARS);
+  const { validInHead, validOutsideHead, fallback } = locatePendingTriggerHits(sanitized, matchedTerms);
+  const anchor = validOutsideHead ?? fallback;
+  if (validOutsideHead === null
+    && (validInHead !== null || anchor === null || anchor.index + anchor.length <= MAX_EVIDENCE_VALUE_CHARS)) {
+    return (head + '___TRUNCATED___').trim();
+  }
+  if (anchor === null) return (head + '___TRUNCATED___').trim();
+  const windowStart = Math.max(0, Math.min(anchor.index - 40, sanitized.length - MAX_EVIDENCE_VALUE_CHARS));
+  const windowEnd = Math.min(sanitized.length, windowStart + MAX_EVIDENCE_VALUE_CHARS);
+  const prefix = windowStart > 0 ? '___TRUNCATED___' : '';
+  const suffix = windowEnd < sanitized.length ? '___TRUNCATED___' : '';
+  return `${prefix}${sanitized.slice(windowStart, windowEnd)}${suffix}`.trim();
+}
+
 function buildPendingReviewPayload(args: {
   candidate: GovernanceCorrectionCandidate;
   workspaceDir: string;
@@ -567,7 +679,7 @@ function buildPendingReviewPayload(args: {
     task_payload: buildTaskSubmissionPayload(candidate, workspaceDir, { reason, db }),
     review: { attempts: 0, ruleVersion, lastReason: 'ambiguous_candidate' },
     trigger: {
-      text: sanitizeString(candidate.text, workspaceDir),
+      text: sanitizePendingTriggerText(candidate.text, matchedTerms, workspaceDir),
       matchedTerms: [...matchedTerms],
       hostTurnId: candidate.hostTurnId,
     },
@@ -773,11 +885,11 @@ function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStor
       ...(keywordStore ? { store: keywordStore } : {}),
       ...(onDegradation ? { onDegradation } : {}),
     }));
-  const isStrongHighPrecision = isExplicit
-    || (detection !== undefined
-      && detection.output.isSignal
-      && detection.output.strength === 'STRONG'
-      && detection.output.matchedPrecision === 'high');
+  // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换：Stage-1 检测不再产生直达
+  // STRONG（每个命中都是候选），唯一保留的内联准入路径是显式 Owner 陈述
+  // （CR-07）。检测仍照常计算——其候选/matchedTerms 喂给 pending 路径与
+  // cue-feedback 绑定。
+  const isStrongHighPrecision = isExplicit;
 
   // Ordinary conversation / zero-hit discovery is decided BEFORE the ingress
   // gate: it has no Pain, no task, no quota, and no marker (SPEC §18 scenario
@@ -1749,22 +1861,20 @@ function workbuddyP0KeywordStore(): UnifiedKeywordStore {
  * store parameter is how the shared live vocabulary enters (AUDIT-P3-01);
  * omitted, the check keeps the P0 four-term projection (backward compatible).
  */
-export type WorkbuddyCorrectionCandidateKind = 'strong' | 'ambiguous' | 'none';
+export type WorkbuddyCorrectionCandidateKind = 'ambiguous' | 'none';
 
 /**
- * Shared WorkBuddy Stage-1 assessment. `strong` may admit inline (no LLM);
- * `ambiguous` persists a pending Stage-2 candidate (zero LLM in the hook);
- * `none` writes nothing. Detection delegates position safety to the shared
- * keyword-stage guards (quotes / third person / negation / conditional context).
+ * 共享 WorkBuddy Stage-1 评估。§6.2.2 切换：内联 `strong` 准入已消失——每个
+ * 命中都是 `ambiguous` 候选，交给 worker 的有界 Stage-2 步骤（hook 内零 LLM）；
+ * `none` 什么都不写。位置安全：引号保护仍在共享匹配器里；第三人称/否定/假设
+ * 语法特判已移除（这些语境现在由裁判、而非匹配器判定）。
  */
 /** The pre-check verdict derived from ONE detection output (shared with the trusted live entry). */
 function workbuddyCandidateKindOf(output: SignalCollectorOutput): {
   kind: WorkbuddyCorrectionCandidateKind;
   reason: 'matched' | 'not_a_signal' | 'prompt_too_large';
 } {
-  const strong = output.isSignal && output.strength === 'STRONG' &&
-    output.type === 'correction' && output.matchedPrecision === 'high';
-  if (strong) return { kind: 'strong', reason: 'matched' };
+  // §6.2.2 切换：Stage-1 不再产生直达 STRONG；每个命中都是歧义候选。
   if (output.matchedPrecision === 'ambiguous' && output.matchedTerms.length > 0) {
     return { kind: 'ambiguous', reason: 'matched' };
   }
@@ -1785,21 +1895,6 @@ export function assessWorkbuddyCorrectionCandidate(
   const resolved = store ?? workbuddyP0KeywordStore();
   const out = collectSync(text, sessionId, resolved, SYNC_DETECTION_CONFIG, new Date().toISOString());
   return workbuddyCandidateKindOf(out);
-}
-
-/** Backward-compatible boolean view: only `strong` counts as matched. */
-export function assessWorkbuddyLiveKeyword(
-  text: string,
-  sessionId: string,
-  store?: UnifiedKeywordStore,
-): {
-  matched: boolean; reason: 'matched' | 'not_a_signal' | 'prompt_too_large';
-} {
-  const assessment = assessWorkbuddyCorrectionCandidate(text, sessionId, store);
-  return {
-    matched: assessment.kind === 'strong',
-    reason: assessment.kind === 'strong' ? 'matched' : assessment.reason,
-  };
 }
 
 /**

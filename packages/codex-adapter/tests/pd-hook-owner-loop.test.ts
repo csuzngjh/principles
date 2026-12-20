@@ -14,6 +14,7 @@ import {
   promoteGovernanceEvidence,
   quarantineGovernanceObservation,
   reconcileGovernanceContinuation,
+  runStage2CorrectionCycle,
 } from '@principles/host-runtime';
 import { createStepRegistry, defineFeature } from '../../../tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from '../../../tests/bdd/support/repo-root.js';
@@ -108,6 +109,25 @@ function stateDbOf(root: string): Database.Database {
 
 async function invokeHook(ws: Workspace, payload: Record<string, unknown>): Promise<HookRunResult> {
   return runHookExecutable(ws.codexHome, JSON.stringify(payload));
+}
+
+/**
+ * §6.2.2 post-switch: the hook admits a correction as a pending candidate; the
+ * worker cycle's governance step settles it. Drives the Stage-2 cycle (scripted
+ * confirming judge: a stand-in, NOT real-model evidence) + the reconcile pass,
+ * so the scenario premises hold on the production chain.
+ */
+async function settlePendingCorrections(ws: Workspace): Promise<void> {
+  for (let cycle = 0; cycle < 12; cycle += 1) {
+    const report = await runStage2CorrectionCycle({
+      workspaceDir: ws.root,
+      classifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.95, reason: 'seeded confirmation' }),
+    });
+    if (!report.ok) throw new Error(`stage-2 settle failed: ${report.reason ?? JSON.stringify(report)}`);
+    if (report.claimed === 0 || (report.admitted === 0 && report.stillPending > 0)) break;
+  }
+  const reconcile = await reconcileGovernanceContinuation({ workspaceDir: ws.root, codexConversationIngestionEnabled: true });
+  if (!reconcile.ok) throw new Error(`reconcile failed: ${reconcile.reason ?? JSON.stringify(reconcile)}`);
 }
 
 afterEach(() => {
@@ -371,6 +391,9 @@ registry.then('the aged unpromoted rows are expired and the promoted evidence ro
 registry.when('recovery reconciliation runs twice over one admitted correction', async () => {
   const correction = await invokeHook(ws, promptPayload(ws, CORRECTION));
   expect(correction.status).toBe(0);
+  // §6.2.2: the hook leaves the correction pending; settle it (scripted judge)
+  // so the premise "one admitted correction" holds on the production chain.
+  await settlePendingCorrections(ws);
   for (let i = 0; i < 2; i += 1) {
     const pass = await reconcileGovernanceContinuation({ workspaceDir: ws.root, codexConversationIngestionEnabled: true });
     expect(pass.ok).toBe(true);
@@ -400,6 +423,9 @@ registry.when('an OpenClaw-origin pain and a Codex-origin correction coexist', a
   db.close();
   const correction = await invokeHook(ws, promptPayload(ws, CORRECTION));
   expect(correction.status).toBe(0);
+  // §6.2.2: settle the pending codex correction (scripted judge) so both
+  // origin records coexist as the scenario describes.
+  await settlePendingCorrections(ws);
 });
 registry.then('each record carries its own evidence host and neither rewrites the other', () => {
   const db = trajectoryOf(ws.root);

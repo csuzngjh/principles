@@ -53,7 +53,12 @@ const KEYWORD_STORE_FILE = 'correction_keywords.json';
 /** seed/owner_promoted 词进入高精度 deterministic path 的权重阈值 */
 export const HIGH_PRECISION_LEARNED_WEIGHT = 0.7;
 
-/** 高精度纠正短语 overlay(已验证的确定性 STRONG 路径,不属于 learner seed 集) */
+/**
+ * 已验证的 Owner 纠正短语（former 高精度 overlay）。
+ * §6.2.2 切换：这些词不再是路由类别——与所有种子词一样，作为候选由
+ * Stage 2 / 批量确认裁决。本清单保留为初始种子词集的一部分，以及
+ * WorkBuddy P0 投影的词表。
+ */
 export const HIGH_PRECISION_CORRECTION_OVERLAY: readonly (readonly [string, number])[] = [
   ['这是错的', 0.9],
   ['不要自作主张', 0.9],
@@ -65,8 +70,9 @@ export const HIGH_PRECISION_CORRECTION_OVERLAY: readonly (readonly [string, numb
 ];
 
 /**
- * SPEC v0.3 §3.2.1 降级词：口语高频、可被嵌入引用或否定句，不构成 high。
- * 它们仍是候选（进入 Stage 2），但永不直达 STRONG。
+ * 口语纠正候选（former ambiguous overlay——含 2026-11-13 / 2026-12-15 事故词）。
+ * §6.2.2 切换：所有种子词现在都是候选，由 Stage 2 / 批量确认裁决；本清单
+ * 保留为初始种子词集的一部分。
  */
 export const AMBIGUOUS_CORRECTION_OVERLAY: readonly (readonly [string, number])[] = [
   ['我说的是', 0.9],
@@ -134,16 +140,15 @@ function mapLearnedSource(source: string): UnifiedKeywordStore['terms'][string][
 }
 
 /**
- * SPEC v0.3 §3.2.3（D5）：llm 学习词永不自升 high。历史 TP/FP 计数可以保留为
- * 学习证据，但「TP≥3 且零 FP → 直通」的 PRI-788 G3 行为被显式逆转：学习词
- * 只能作为 Stage 2 优先候选，由 LLM 分类 + 统一准入判断。
- * owner_promoted（Owner 显式决策）一般按权重判定，但降级词例外。
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换：词库 precision 现在只是元数据
+ * ——分流不再按它分支（每个命中都是候选），ALWAYS_AMBIGUOUS_TERMS 降级集已移除。
+ * llm→ambiguous 规则保留（SPEC v0.3 §3.2.3：机器学习词永不携带高精度元数据）；
+ * 权重规则保留，因为 WorkBuddy P0 投影与快照摘要仍读该字段。Owner 维护的条目
+ * （source 'user'）保留其权重派生元数据——切换移除的是它们的免检直通路由，
+ * 不是元数据。
  */
-const ALWAYS_AMBIGUOUS_TERMS: ReadonlySet<string> = new Set(AMBIGUOUS_CORRECTION_OVERLAY.map(([term]) => term));
-
 function precisionFor(source: string, term: string, weight: number): 'high' | 'ambiguous' {
-  // SPEC v0.3 §3.2.1: 降级词无论来源（含 owner_promoted）都只能作候选。
-  if (ALWAYS_AMBIGUOUS_TERMS.has(term)) return 'ambiguous';
+  void term; // 切换后 precision 不再依赖词条身份
   if (source === 'llm') return 'ambiguous';
   return weight >= HIGH_PRECISION_LEARNED_WEIGHT ? 'high' : 'ambiguous';
 }
