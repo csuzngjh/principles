@@ -33,6 +33,8 @@ vi.mock('../../src/core/system-logger.js', () => ({
 }));
 
 import { batchConfirmPendingSignals } from '../../src/service/correction-observer-service.js';
+import { SystemLogger } from '../../src/core/system-logger.js';
+import { createSignalLlmClassifierFromConfig } from '../../src/core/signal-collector-host.js';
 
 beforeEach(() => {
   classifierSlot.instance = mockClassifier;
@@ -308,5 +310,55 @@ describe('batchConfirmPendingSignals (PRI-788 G2)', () => {
     expect(resolved).toBe(1);
     expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledTimes(1);
     expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledWith('sq_1', 'confirmed', 'ok');
+  });
+
+  it('TTL: 过期行在列出前终结并计入 resolved，不触达分类器与模型（列表已空）', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ttl-batch-empty-'));
+    const trajectory = {
+      expireStaleSignalConfirmations: vi.fn(() => 2),
+      listPendingSignalConfirmations: vi.fn(() => []),
+      bumpSignalConfirmationAttempt: vi.fn(() => 1),
+      markSignalConfirmationResult: vi.fn(() => true),
+    };
+    const wctx = { workspaceDir: tmp, stateDir: path.join(tmp, '.state'), trajectory } as unknown as WorkspaceContext;
+
+    try {
+      const resolved = await batchConfirmPendingSignals(wctx, console);
+      expect(resolved).toBe(2);
+      expect(trajectory.expireStaleSignalConfirmations).toHaveBeenCalledTimes(1);
+      expect(trajectory.listPendingSignalConfirmations).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(createSignalLlmClassifierFromConfig)).not.toHaveBeenCalled();
+      expect(mockConfirmPendingSignal).not.toHaveBeenCalled();
+      expect(SystemLogger.log).toHaveBeenCalledWith(
+        tmp,
+        'SIGNAL_CONFIRMATION_TTL_EXPIRED',
+        '2 pending confirmation(s) abandoned after TTL',
+      );
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('TTL: classifier 不可用时未过期候选仍 skipped，过期行照常放弃并计入 resolved', async () => {
+    classifierSlot.instance = null;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ttl-batch-skip-'));
+    const trajectory = {
+      expireStaleSignalConfirmations: vi.fn(() => 1),
+      listPendingSignalConfirmations: vi.fn(() => [makePendingRow({ id: 'sq_fresh' })]),
+      bumpSignalConfirmationAttempt: vi.fn(() => 1),
+      markSignalConfirmationResult: vi.fn(() => true),
+    };
+    const wctx = { workspaceDir: tmp, stateDir: path.join(tmp, '.state'), trajectory } as unknown as WorkspaceContext;
+
+    try {
+      const resolved = await batchConfirmPendingSignals(wctx, console);
+      expect(resolved).toBe(1);
+      expect(trajectory.bumpSignalConfirmationAttempt).not.toHaveBeenCalled();
+      expect(trajectory.markSignalConfirmationResult).not.toHaveBeenCalled();
+      expect(mockConfirmPendingSignal).not.toHaveBeenCalled();
+      expect(readSignalHealth(path.join(tmp, '.state'))?.stage2BatchSkipped).toBe(1);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

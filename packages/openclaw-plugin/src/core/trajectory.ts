@@ -8,6 +8,7 @@ import crypto from 'crypto';
 import { withLock } from '@principles/core/principle-tree-ledger';
 import { atomicWriteFileSync, isRecord, normalizeWorkspaceKey } from '../utils/io.js';
 import { resolvePdPath } from '@principles/core/runtime/storage-paths';
+import { PENDING_CANDIDATE_TTL_MS } from '@principles/core/runtime';
 import { CORRECTION_WRITE_TOOL_NAMES, isCorrectionWriteTool } from './correction-anchor.js';
 import { applyTrajectorySchemaBase, convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import { claimFirstWriterProvenance, invalidateSessionNoPainLabelsAfterPain } from '@principles/core/runtime/forward-evidence';
@@ -1272,6 +1273,52 @@ export class TrajectoryDatabase {
         throw new Error('Invalid signal_confirmations row shape: expected object');
       }
       return rowToSignalConfirmation(row);
+    });
+  }
+
+  /**
+   * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.5 — align the durable confirmation
+   * queue with the shared Stage-2 72h candidate TTL. A pending row older than
+   * the TTL is no longer trustworthy evidence (its conversation snapshot and
+   * attribution are stale), so it is terminated as `abandoned(ttl_expired)`
+   * before the next confirmation batch: no model call, no attempts consumed.
+   * Rows already routed to Pain Inbox / terminal are untouched (eligible-row
+   * predicate). A missing or unparseable `created_at` cannot prove the row is
+   * within TTL, so it expires too (fail-closed, matching the shared candidate
+   * TTL check).
+   *
+   * @returns How many rows were expired by this sweep.
+   */
+  expireStaleSignalConfirmations(
+    now: Date = new Date(),
+    ttlMs: number = PENDING_CANDIDATE_TTL_MS,
+  ): number {
+    const nowMs = now.getTime();
+    if (!Number.isFinite(nowMs) || !Number.isFinite(ttlMs) || ttlMs < 0) return 0;
+    const nowIso = now.toISOString();
+    return this.withWrite(() => {
+      const expireAll = this.db.transaction((): number => {
+        const rows: unknown = this.db.prepare(`
+          SELECT id, created_at FROM signal_confirmations
+          WHERE ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
+        `).all();
+        if (!Array.isArray(rows) || rows.length === 0) return 0;
+        const update = this.db.prepare(`
+          UPDATE signal_confirmations
+          SET status = 'abandoned', resolved_at = ?, resolution = ?
+          WHERE id = ? AND ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
+        `);
+        let expired = 0;
+        for (const row of rows) {
+          if (!isRecord(row) || typeof row.id !== 'string' || row.id.length === 0) continue;
+          const createdMs = typeof row.created_at === 'string' ? Date.parse(row.created_at) : NaN;
+          if (Number.isFinite(createdMs) && nowMs - createdMs < ttlMs) continue;
+          const result = update.run(nowIso, 'ttl_expired', row.id);
+          if (Number(result.changes) > 0) expired += 1;
+        }
+        return expired;
+      });
+      return expireAll();
     });
   }
 
