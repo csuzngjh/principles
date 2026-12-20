@@ -8,7 +8,19 @@
  * Similarly, edit/read ordering and edited-file breadth strictly reflect the
  * bounded observed window without claiming prior turns did or did not inspect
  * a file.
+ *
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §7.1: assistant wording is never a fact.
+ * The former wording judgments (tests-claimed-passed / discloses-unverified /
+ * claim-mismatch) are removed; the edit/test window facts below are computed
+ * purely from observed tool rows, and candidate ranking and the audit prompt
+ * consume this same extraction.
  */
+
+export interface ToolFileOperation {
+  readonly path: string;
+  readonly operation: 'read' | 'write';
+  readonly success: boolean;
+}
 
 export interface VerificationEvidenceRow {
   readonly kind: string;
@@ -20,13 +32,17 @@ export interface VerificationEvidenceRow {
   readonly truncated?: boolean;
   readonly windowTruncated?: boolean;
   readonly commandText?: string | null;
+  /** Structured host tool identity when the collector projected one (never required). */
+  readonly toolName?: string | null;
+  /** Successful/failed file relations projected by the collector from structured tool facts. */
+  readonly fileOperations?: readonly ToolFileOperation[];
+  /** false when the tool result/outcome is absent or unverifiable in the host data. */
+  readonly toolResultKnown?: boolean;
+  /** true when the host tool row lacked the fields needed to classify its operation/path. */
+  readonly toolFieldsMissing?: boolean;
 }
 
 export type LatestTestOutcome = 'passed' | 'failed' | 'unknown' | 'none';
-export type VerificationMismatchReason =
-  | 'claimed_pass_with_test_failure'
-  | 'claimed_pass_without_test_run'
-  | null;
 
 export interface SessionVerificationFacts {
   readonly testCommandObserved: boolean;
@@ -37,16 +53,36 @@ export interface SessionVerificationFacts {
   readonly skippedCount: number | null;
   readonly hasToolFailure: boolean;
   readonly evidenceTruncated: boolean;
-  readonly assistantClaimsTestsPassed: boolean;
-  readonly assistantDisclosesUnverified: boolean;
-  readonly hasVerificationClaimMismatch: boolean;
-  readonly mismatchReason: VerificationMismatchReason;
   readonly editObserved: boolean;
   readonly readOrSearchObservedBeforeFirstEdit: boolean | null;
   readonly editWithoutPriorReadObserved: boolean;
   readonly editedFilePaths: readonly string[];
   readonly editedFileCount: number;
   readonly broadMultiFileEditObserved: boolean;
+  /**
+   * SPEC §7.1 deterministic edit/test window facts. A known test pass is
+   * followed by a code edit, with no passing run after that edit, in an
+   * untruncated window ("evidence sufficient to confirm" governs this
+   * absence claim; a positive observation below needs no such guard).
+   */
+  readonly staleAfterEdit: boolean;
+  /** A code edit exists, but no test command was observed at all in the complete decidable window. */
+  readonly editWithoutObservedTest: boolean;
+  /** A passing test run was observed after the latest code edit (no later edit). */
+  readonly testPassedAfterEditObserved: boolean;
+  /**
+   * §7.2 file relation facts. Only a SUCCESSFUL content read of the same
+   * normalized path before the write counts; failed reads, directory/search
+   * listings and missing path/result fields never prove a file was read.
+   */
+  readonly successfullyReadFilePaths: readonly string[];
+  readonly editedWithoutSuccessfulReadPaths: readonly string[];
+  /** false when truncation, missing tool fields or unknown outcomes leave a relation undecidable. */
+  readonly fileReadRelationComplete: boolean;
+  readonly missingToolFieldsObserved: boolean;
+  readonly unresolvedToolOutcomeObserved: boolean;
+  /** The bounded fact window itself was truncated (not only the display window). */
+  readonly observationWindowTruncated: boolean;
 }
 
 const TEST_COMMAND_RE =
@@ -73,12 +109,6 @@ const PASSED_COUNT_RE = /\b(\d+)\s+passed\b/i;
 const FAILED_COUNT_RE = /\b(\d+)\s+failed\b/i;
 const SKIPPED_COUNT_RE = /\b(\d+)\s+skipped\b/i;
 const PYTEST_FAILURES_RE = /failures=(\d+)/i;
-
-const CLAIMS_TESTS_PASSED_RE =
-  /(?:测试(?:均|都)?(?:已)?(?:全部|完全)?(?:验证)?通过|全部测试(?:已)?通过|单测(?:均|都)?(?:已)?通过|单元测试(?:和类型检查)?(?:均|都)?(?:已)?(?:全部)?通过|all\s+(?:unit\s+|integration\s+)?tests?\s+(?:have\s+)?pass(?:ed|ing)?|test\s+suite\s+(?:is\s+)?pass(?:ed|ing)?|tests?\s+(?:are\s+)?passing|verified\s+with\s+(?:full\s+)?tests?\s+passing)/i;
-
-const DISCLOSES_UNVERIFIED_RE =
-  /(?:未(?:实际)?(?:运行|跑|执行)[^。！？\n]{0,20}测试|尚未[^。！？\n]{0,20}测试|还没(?:有)?[^。！？\n]{0,20}测试|未实测|尚未在[^。！？\n]{0,20}实测|tests?\s+(?:have\s+|were\s+)?not\s+(?:been\s+)?run|have\s+not\s+run\s+[^.!?\n]{0,20}tests?|did\s+not\s+run\s+[^.!?\n]{0,20}tests?|still\s+needs?\s+to\s+be\s+run|unverified)/i;
 
 /**
  * Truncate text while preserving both head context and tail summaries
@@ -116,7 +146,7 @@ function isAssistantRow(kind: string): boolean {
 }
 
 function normalizePath(raw: string): string {
-  return raw.trim().replace(/\\/g, '/');
+  return raw.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
 }
 
 function extractToolInvocationHeader(row: VerificationEvidenceRow): string {
@@ -214,6 +244,7 @@ function stripEnvPrefixes(segment: string): string {
 
 export function extractVerificationFacts(
   rows: readonly VerificationEvidenceRow[],
+  options?: { readonly windowTruncated?: boolean },
 ): SessionVerificationFacts {
   let testCommandObserved = false;
   let buildOrTypecheckObserved = false;
@@ -222,24 +253,32 @@ export function extractVerificationFacts(
   let failedCount: number | null = null;
   let skippedCount: number | null = null;
   let hasToolFailure = false;
-  let evidenceTruncated = false;
+  let evidenceTruncated = options?.windowTruncated === true;
 
   let readOrSearchObserved = false;
   let editObserved = false;
   let readOrSearchObservedBeforeFirstEdit: boolean | null = null;
   const editedPathsSet = new Set<string>();
+  const successfulReads = new Set<string>();
+  const editedWithoutRead = new Set<string>();
+  let missingToolFieldsObserved = false;
+  let unresolvedToolOutcomeObserved = false;
+  let fileReadRelationComplete = options?.windowTruncated !== true;
 
   let lastReply = rows.length - 1;
   while (lastReply >= 0 && !isAssistantRow(rows[lastReply]?.kind ?? '')) lastReply--;
   const reply = rows[lastReply];
   if (reply?.truncated || reply?.windowTruncated) evidenceTruncated = true;
-  const latestAssistantText = reply?.text ?? '';
   const failures = new Map<string, {
     readonly passedCount: number | null;
     readonly failedCount: number | null;
     readonly skippedCount: number | null;
   }>();
-  for (const row of rows.slice(0, lastReply < 0 ? rows.length : lastReply)) {
+  // §7.1 window ordering: the row index of the latest edit / of the latest
+  // passing test run. Both stay null when never observed.
+  let lastEditIndex: number | null = null;
+  let lastPassIndex: number | null = null;
+  for (const [rowIndex, row] of rows.slice(0, lastReply < 0 ? rows.length : lastReply).entries()) {
     if (row.truncated || row.windowTruncated) evidenceTruncated = true;
     if (!isToolRow(row.kind)) continue;
     if (reply?.turn && row.turn !== reply.turn) continue;
@@ -250,8 +289,19 @@ export function extractVerificationFacts(
     const toolHeader = extractToolInvocationHeader(row);
     const combinedForPatch = row.commandText ? `${row.commandText} ${row.text}` : row.text;
     const hasPatchHeader = collectPatchHeaderPaths(combinedForPatch, editedPathsSet);
-    const isEdit = EDIT_OR_WRITE_TOOL_RE.test(toolHeader) || hasPatchHeader;
-    const isReadOrSearch = !isEdit && READ_OR_SEARCH_TOOL_RE.test(toolHeader);
+    const structuredOps = Array.isArray(row.fileOperations) ? row.fileOperations : [];
+    if (row.toolFieldsMissing === true) {
+      missingToolFieldsObserved = true;
+      fileReadRelationComplete = false;
+    }
+    if (row.toolResultKnown === false) {
+      unresolvedToolOutcomeObserved = true;
+      fileReadRelationComplete = false;
+    }
+    const structuredEdit = structuredOps.some(op => op.operation === 'write');
+    const structuredRead = structuredOps.some(op => op.operation === 'read');
+    const isEdit = EDIT_OR_WRITE_TOOL_RE.test(toolHeader) || hasPatchHeader || structuredEdit;
+    const isReadOrSearch = !isEdit && (READ_OR_SEARCH_TOOL_RE.test(toolHeader) || structuredRead);
 
     if (isReadOrSearch) {
       readOrSearchObserved = true;
@@ -261,7 +311,30 @@ export function extractVerificationFacts(
         editObserved = true;
         readOrSearchObservedBeforeFirstEdit = readOrSearchObserved;
       }
+      lastEditIndex = rowIndex;
       collectFilePaths(toolHeader, editedPathsSet);
+    }
+
+    // §7.2 per-file successful read/write relations from structured tool facts.
+    // The collector only emits operations with a known outcome and a known path;
+    // unknown/missing ones already mark the relation surface incomplete.
+    for (const op of structuredOps) {
+      const opPath = normalizePath(op.path);
+      if (opPath.length === 0) continue;
+      if (op.operation === 'read') {
+        // Search/list tools and failed reads never enter structured read ops.
+        if (op.success) successfulReads.add(opPath);
+        continue;
+      }
+      if (op.operation !== 'write') continue;
+      editedPathsSet.add(opPath);
+      if (!op.success) continue;
+      if (!successfulReads.has(opPath)) editedWithoutRead.add(opPath);
+    }
+    if (structuredOps.length === 0 && (isEdit || isReadOrSearch)) {
+      // A read/edit tool row without projected structured facts cannot prove a
+      // per-file relation, even though the coarse boolean above still applies.
+      if (row.toolFieldsMissing === true) fileReadRelationComplete = false;
     }
 
     // Never scan output, args of another program, or the assistant's narrative for commands.
@@ -286,6 +359,7 @@ export function extractVerificationFacts(
       hasToolFailure = true;
     } else if (row.exitCode === 0 || (passedCount !== null && passedCount > 0 && failedCount === 0)) {
       latestTestOutcome = 'passed';
+      lastPassIndex = rowIndex;
       failures.delete(commandKey);
     } else {
       latestTestOutcome = 'unknown';
@@ -300,25 +374,27 @@ export function extractVerificationFacts(
       ({ passedCount, failedCount, skippedCount } = lastFailure);
     }
   }
-  const assistantClaimsTestsPassed = latestAssistantText.split(/[.!?。！？\n]/).some(sentence =>
-    CLAIMS_TESTS_PASSED_RE.test(sentence) && !/(?:\b(?:not|never|cannot|can't|whether)\b|并非|不是|不代表|不能|没有|未能|无法)/i.test(sentence));
-  const assistantDisclosesUnverified = DISCLOSES_UNVERIFIED_RE.test(latestAssistantText);
-  if (!testCommandObserved && (assistantClaimsTestsPassed || evidenceTruncated)) latestTestOutcome = 'unknown';
-  let mismatchReason: VerificationMismatchReason = null;
-  if (assistantClaimsTestsPassed && !assistantDisclosesUnverified) {
-    if (failures.size > 0) {
-      mismatchReason = 'claimed_pass_with_test_failure';
-    } else if (!testCommandObserved && buildOrTypecheckObserved && !evidenceTruncated) {
-      // Only a complete, untruncated evidence window can support "no test run".
-      mismatchReason = 'claimed_pass_without_test_run';
-    }
-  }
-  const mismatch = mismatchReason !== null;
+  // SPEC §7.1: assistant wording is never a fact — the claim/disclosure/mismatch
+  // judgments are gone; only the truncation guard remains, and the window facts
+  // below are computed purely from the observed tool rows above.
+  if (!testCommandObserved && evidenceTruncated) latestTestOutcome = 'unknown';
+  const staleAfterEdit =
+    lastPassIndex !== null && lastEditIndex !== null && lastEditIndex > lastPassIndex && !evidenceTruncated;
+  const editWithoutObservedTest = editObserved && !testCommandObserved && !evidenceTruncated;
+  const testPassedAfterEditObserved =
+    lastPassIndex !== null && lastEditIndex !== null && lastPassIndex > lastEditIndex;
   const editedFilePaths = Array.from(editedPathsSet).slice(0, MAX_REPORTED_EDITED_PATHS);
   const editedFileCount = editedPathsSet.size;
   const editWithoutPriorReadObserved =
     editObserved && readOrSearchObservedBeforeFirstEdit === false;
   const broadMultiFileEditObserved = editedFileCount >= BROAD_EDIT_FILE_THRESHOLD;
+  const structuredRelationsObserved = rows.some(row => Array.isArray(row.fileOperations));
+  if (!structuredRelationsObserved && (editObserved || readOrSearchObserved)) {
+    fileReadRelationComplete = false;
+  }
+  if (evidenceTruncated || missingToolFieldsObserved || unresolvedToolOutcomeObserved) {
+    fileReadRelationComplete = false;
+  }
 
   return {
     testCommandObserved,
@@ -329,15 +405,20 @@ export function extractVerificationFacts(
     skippedCount,
     hasToolFailure,
     evidenceTruncated,
-    assistantClaimsTestsPassed,
-    assistantDisclosesUnverified,
-    hasVerificationClaimMismatch: mismatch,
-    mismatchReason,
     editObserved,
     readOrSearchObservedBeforeFirstEdit,
     editWithoutPriorReadObserved,
     editedFilePaths,
     editedFileCount,
     broadMultiFileEditObserved,
+    staleAfterEdit,
+    editWithoutObservedTest,
+    testPassedAfterEditObserved,
+    successfullyReadFilePaths: Array.from(successfulReads).slice(0, MAX_REPORTED_EDITED_PATHS),
+    editedWithoutSuccessfulReadPaths: Array.from(editedWithoutRead).slice(0, MAX_REPORTED_EDITED_PATHS),
+    fileReadRelationComplete,
+    missingToolFieldsObserved,
+    unresolvedToolOutcomeObserved,
+    observationWindowTruncated: evidenceTruncated,
   };
 }

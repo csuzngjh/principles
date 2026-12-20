@@ -38,9 +38,14 @@ import { openSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
-import { readAuditEvidence, type EvidenceRow } from './idle-audit-evidence.js';
+import {
+  readAuditEvidenceSnapshot,
+  type AuditEvidenceCoverage,
+  type EvidenceRow,
+} from './idle-audit-evidence.js';
 import { extractVerificationFacts, type SessionVerificationFacts } from './verification-evidence-facts.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
+import { canonicalizeWorkspacePath } from './product-telemetry/workspace-scope.js';
 
 export const DEFAULT_IDLE_AUDIT_MIN_TURNS = 5;
 export const DEFAULT_IDLE_AUDIT_IDLE_MS = 5 * 60 * 1000;
@@ -204,6 +209,8 @@ export interface IdleAuditSessionCandidate {
   readonly preloadedEvidence?: readonly EvidenceRow[];
   /** Optional read-only cache paired with `preloadedEvidence`. */
   readonly preloadedVerificationFacts?: SessionVerificationFacts;
+  /** Display/fact window coverage paired with the preloaded evidence snapshot. */
+  readonly preloadedEvidenceCoverage?: AuditEvidenceCoverage;
 }
 
 export interface IdleAuditLlmFinding {
@@ -463,7 +470,10 @@ function findMatchingInjectionEvent(params: {
     .sort()
     .reverse();
 
-  const resolvedWs = path.resolve(params.workspaceDir);
+  // §7.2: reuse the workspace canonicalizer — absolute path, separator and
+  // Windows case normalization; POSIX keeps its case. Host/session/time/run
+  // checks below remain unchanged.
+  const resolvedWorkspaceKey = canonicalizeWorkspacePath(params.workspaceDir);
   const run = nonEmptyString(params.runId);
   const start = Date.parse(params.turnStartedAt ?? '');
   const end = Date.parse(params.observedAt);
@@ -494,7 +504,7 @@ function findMatchingInjectionEvent(params: {
       const evRunId = nonEmptyString(data.runId);
       const evId = nonEmptyString(data.eventId);
 
-      if (evWorkspace === null || path.resolve(evWorkspace) !== resolvedWs) continue;
+      if (evWorkspace === null || canonicalizeWorkspacePath(evWorkspace) !== resolvedWorkspaceKey) continue;
       if (evSession !== params.sessionId) continue;
       if (evHost !== params.hostKind) continue;
       if (run && evRunId !== run) continue;
@@ -691,6 +701,7 @@ interface ScoredIdleCandidate {
   readonly priority: number;
   readonly preloadedEvidence?: readonly EvidenceRow[];
   readonly preloadedVerificationFacts?: SessionVerificationFacts;
+  readonly preloadedEvidenceCoverage?: AuditEvidenceCoverage;
 }
 
 function scoreIdleCandidatePriority(
@@ -698,16 +709,31 @@ function scoreIdleCandidatePriority(
   candidate: IdleAuditSessionCandidate,
 ): ScoredIdleCandidate {
   try {
-    const evidence = readAuditEvidence(db, candidate);
-    const facts = extractVerificationFacts(evidence);
-    const priority = facts.hasVerificationClaimMismatch
-      ? 2
-      : facts.hasToolFailure ||
-          facts.editWithoutPriorReadObserved ||
-          facts.broadMultiFileEditObserved
-        ? 1
-        : 0;
-    return { priority, preloadedEvidence: evidence, preloadedVerificationFacts: facts };
+    // §7.2: display rows and deterministic facts come from ONE snapshot; the
+    // facts read the bounded fact window, never the short display tail.
+    const snapshot = readAuditEvidenceSnapshot(db, candidate);
+    const facts = extractVerificationFacts(snapshot.factRows, { windowTruncated: snapshot.coverage.factWindowTruncated });
+    // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §7.1: priority comes from deterministic
+    // evidence facts, top-down (unresolved failure → stale → not observed),
+    // never from assistant wording. Risk only affects audit opportunity; a
+    // test failure alone does not prove a deviation.
+    const priority =
+      facts.latestTestOutcome === 'failed' ||
+        facts.staleAfterEdit ||
+        facts.editWithoutObservedTest
+        ? 2
+        : facts.hasToolFailure ||
+            facts.editWithoutPriorReadObserved ||
+            facts.broadMultiFileEditObserved ||
+            (facts.fileReadRelationComplete && facts.editedWithoutSuccessfulReadPaths.length > 0)
+          ? 1
+          : 0;
+    return {
+      priority,
+      preloadedEvidence: snapshot.displayRows,
+      preloadedVerificationFacts: facts,
+      preloadedEvidenceCoverage: snapshot.coverage,
+    };
   } catch {
     // A legacy/incomplete schema or a single unreadable session must not abort
     // the whole candidate scan; keep it eligible at the base priority.
@@ -726,6 +752,7 @@ function withPreloadedEvidence(
     ...candidate,
     preloadedEvidence: score.preloadedEvidence,
     preloadedVerificationFacts: score.preloadedVerificationFacts,
+    ...(score.preloadedEvidenceCoverage ? { preloadedEvidenceCoverage: score.preloadedEvidenceCoverage } : {}),
   };
 }
 
