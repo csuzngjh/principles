@@ -166,6 +166,8 @@ interface PendingSignal {
    * re-check at the excerpt write point (see queueUnconfirmedForBatch).
    */
   pluginEntry?: unknown;
+  /** Same-run state for deferring batch enqueue / correction write-back until a retry persists userTurnRowid. */
+  runState?: ProcessedSignalRun;
 }
 
 /**
@@ -178,6 +180,16 @@ interface ProcessedSignalRun {
   occurrenceId: string;
   userTurnRowid?: number;
   pendingSignal?: PendingSignal;
+  /** Unqueued batch confirmation candidate waiting for a retry to persist userTurnRowid. */
+  deferredBatchQueue?: {
+    reason: string;
+    options?: { allowKeywordless?: boolean };
+  };
+  /** Positive LLM confirmation that finished before userTurnRowid was persisted on retry. */
+  deferredConfirmedWriteBack?: {
+    confirmed: SignalCollectorOutput;
+    correctionTerms: readonly string[];
+  };
 }
 
 const MAX_PROCESSED_SIGNAL_RUNS = 512;
@@ -450,7 +462,22 @@ export class SignalCollectorHost {
           // The first LLM attempt may still be awaiting its verdict. Updating
           // the shared pending object lets that verdict attach to the row
           // created by a successful retry instead of losing its write-back.
-          if (runState.pendingSignal) runState.pendingSignal.userTurnRowid = rowid;
+          if (runState.pendingSignal) {
+            runState.pendingSignal.userTurnRowid = rowid;
+            if (runState.deferredBatchQueue) {
+              const deferred = runState.deferredBatchQueue;
+              runState.deferredBatchQueue = undefined;
+              const queued = this.queueUnconfirmedForBatch(runState.pendingSignal, deferred.reason, deferred.options);
+              if (deferred.reason === 'inbox_candidate' && queued.confirmationId) {
+                this.wctx.trajectory?.markSignalConfirmationInboxCandidate?.(queued.confirmationId);
+              }
+            }
+            if (runState.deferredConfirmedWriteBack) {
+              const deferred = runState.deferredConfirmedWriteBack;
+              runState.deferredConfirmedWriteBack = undefined;
+              this.writeBackConfirmedCorrection(rowid, deferred.confirmed, deferred.correctionTerms);
+            }
+          }
         }
       } else {
         // No writer / no rowid is a persistence FAILURE, never a silent success.
@@ -501,6 +528,7 @@ export class SignalCollectorHost {
         // before the classifier await and before the assistant replies — and
         // build it exactly once for every downstream consumer.
         stage2Context,
+        ...(runState ? { runState } : {}),
       };
       if (willCallLlm && output.matchedTerms.length === 0) {
         if (!this.rateLimiter.tryConsumeDiscoveryBudget(sessionId)) {
@@ -697,6 +725,9 @@ export class SignalCollectorHost {
       // 陈述"这条消息是纠正"的事实，独立于 pain 事件的 rate limit，故先于
       // routeStrong 执行。correctionTerms 为空时 cue 落 llm: 判词——保留
       // "消息经 LLM 确认为纠正"的事实，但不伪造关键词。
+      if (pending.userTurnRowid === undefined && pending.runState) {
+        pending.runState.deferredConfirmedWriteBack = { confirmed, correctionTerms };
+      }
       this.writeBackConfirmedCorrection(pending.userTurnRowid, confirmed, correctionTerms);
       // PRI-788 G4: 健康度计数
       updateSignalHealth(this.wctx.stateDir, (s) => {
@@ -804,6 +835,9 @@ export class SignalCollectorHost {
       && !keywordCandidate
       && terms.length === 0;
     if (pending.userTurnRowid === undefined) { // 无行可回写，持久化无意义
+      if ((keywordCandidate || keywordlessDiscovery) && pending.runState) {
+        pending.runState.deferredBatchQueue = { reason, options };
+      }
       this.countStage2Dropped();
       this.logConfirmationNotQueued(reason, 'no_user_turn_rowid');
       return { queued: false };

@@ -1006,6 +1006,45 @@ function parsePendingReviewPayload(raw: unknown): PendingReviewPayload | null {
   };
 }
 
+/**
+ * Sanitize trigger text for Stage-2 pending review while preserving the actual
+ * matched correction phrase when it occurs past the default 200-char prefix
+ * (PR #3165 review): full text is sanitized first (tags/tokens/paths redacted),
+ * short inputs and prefix hits keep exact head-only behavior, and tail hits
+ * keep a bounded 200-char window around the earliest matched term.
+ */
+function sanitizePendingTriggerText(
+  text: string,
+  matchedTerms: readonly string[],
+  workspaceDir: string,
+): string {
+  const sanitized = sanitizeString(text, workspaceDir, 4000);
+  if (sanitized.length <= MAX_EVIDENCE_VALUE_CHARS) return sanitized;
+  const head = sanitized.slice(0, MAX_EVIDENCE_VALUE_CHARS);
+  const headLower = head.toLowerCase();
+  const sanitizedLower = sanitized.toLowerCase();
+  let earliestTailHit = -1;
+  for (const term of matchedTerms) {
+    if (!term) continue;
+    const termLower = term.toLowerCase();
+    if (headLower.includes(termLower)) {
+      return (head + '___TRUNCATED___').trim();
+    }
+    const idx = sanitizedLower.indexOf(termLower);
+    if (idx >= 0 && (earliestTailHit === -1 || idx < earliestTailHit)) {
+      earliestTailHit = idx;
+    }
+  }
+  if (earliestTailHit === -1) {
+    return (head + '___TRUNCATED___').trim();
+  }
+  const windowStart = Math.max(0, Math.min(earliestTailHit - 40, sanitized.length - MAX_EVIDENCE_VALUE_CHARS));
+  const windowEnd = Math.min(sanitized.length, windowStart + MAX_EVIDENCE_VALUE_CHARS);
+  const prefix = windowStart > 0 ? '___TRUNCATED___' : '';
+  const suffix = windowEnd < sanitized.length ? '___TRUNCATED___' : '';
+  return `${prefix}${sanitized.slice(windowStart, windowEnd)}${suffix}`.trim();
+}
+
 function buildPendingReviewPayload(args: {
   candidate: GovernanceCorrectionCandidate;
   workspaceDir: string;
@@ -1022,7 +1061,7 @@ function buildPendingReviewPayload(args: {
     task_payload: buildTaskSubmissionPayload(candidate, workspaceDir, { reason, db }),
     review: { attempts: 0, ruleVersion, lastReason: 'ambiguous_candidate' },
     trigger: {
-      text: sanitizeString(candidate.text, workspaceDir),
+      text: sanitizePendingTriggerText(candidate.text, matchedTerms, workspaceDir),
       matchedTerms: [...matchedTerms],
       hostTurnId: candidate.hostTurnId,
     },
