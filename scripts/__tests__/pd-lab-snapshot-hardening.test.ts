@@ -792,17 +792,22 @@ it('freezes a newly committed Codex opportunity once before the gate and stops o
     }
     const plan=path.join(out,'plan.json');
     fs.writeFileSync(plan,JSON.stringify({...base,d3:issue('d3'),d6:issue('d6')}));
-    stop=mod.subscribeForwardFreeze(plan,sha256File(plan));
+    stop=mod.subscribeForwardFreeze(plan,sha256File(plan),2000);
     const receipt=path.join(out,'capture-1','receipt.json');
     const seen:boolean[]=[];
     const digest='sha256:'+'a'.repeat(64);
     const runtime=createProductionHostRuntime({hostKind:'codex',
       afterToolCallEnvironment:{hostVersion:'0.150.1',runtimeVersion:process.version,repoCommit:'a'.repeat(40),
         agentConfigDigest:digest,featureFlagsDigest:digest,workspaceStateDigest:digest,modelConfigDigest:digest},
-      beforeToolCall:async()=>{seen.push(fs.existsSync(receipt));return {decision:'allow',source:'codex:pre_tool_use'};}});
+      beforeToolCall:async(event:{context:{toolCallId:string}})=>{
+        seen.push(fs.existsSync(receipt));
+        return event.context.toolCallId==='deadline' ? {decision:'deny',reason:'fixture',source:'codex:pre_tool_use'} : {decision:'allow',source:'codex:pre_tool_use'};
+      }});
     const dispatch=(id:string)=>runtime.dispatch({kind:'before_tool_call',source:'codex:pre_tool_use',rawPayload:{},
       context:{workspaceDir:fx.workspace,sessionId:SESSION_ID,turnId:'run-0001',toolCallId:id,toolName:'write_file',toolInput:{}}});
+    const started=performance.now();
     const first=await dispatch('first');
+    const firstMs=performance.now()-started;
     expect(seen,JSON.stringify(first.warnings)).toEqual([true]);
     expect(JSON.parse(fs.readFileSync(receipt,'utf8'))).toMatchObject({status:'PENDING_REVIEW',missing:[],d3:'d3',d6:'d6'});
     await dispatch('first');
@@ -816,7 +821,7 @@ it('freezes a newly committed Codex opportunity once before the gate and stops o
     config.features['host.codex'].enabled=true;
     fs.writeFileSync(path.join(fx.workspace,'.pd','config.yaml'),JSON.stringify(config));
     const env={...process.env,HOME:home,USERPROFILE:home,CODEX_HOME:path.dirname(sessions),
-      PD_LAB_FREEZE_PLAN:plan,PD_LAB_FREEZE_SHA256:sha256File(plan)};
+      PD_LAB_FREEZE_TIMEOUT_MS:"2000",PD_LAB_FREEZE_PLAN:plan,PD_LAB_FREEZE_SHA256:sha256File(plan)};
     Reflect.deleteProperty(env,'PD_EXPERIMENT_ROOT');
     const git=(...args:string[])=>{
       const result=spawnSync('git',args,{cwd:fx.workspace,encoding:'utf8'});
@@ -869,6 +874,47 @@ it('freezes a newly committed Codex opportunity once before the gate and stops o
     expect(refused.decision).toBe('allow');
     expect(refused.warnings).toContainEqual(expect.stringContaining('forward_freeze_failed'));
     expect(fs.existsSync(path.join(out,'capture-3'))).toBe(false);
+    stop();
+    const measure=async(id:string)=>{
+      const start=performance.now();
+      const result=await dispatch(id);
+      expect(result.decision).toBe(id==='deadline'?'deny':'allow');
+      return {ms:Math.round(performance.now()-start),warnings:result.warnings};
+    };
+    const baseline=await measure('baseline');
+    registry([]);
+    stop=mod.subscribeForwardFreeze(plan,sha256File(plan),1);
+    const [timeout,overlap]=await Promise.all([measure('deadline'),measure('overlap')]);
+    expect(overlap.warnings).toContainEqual(expect.stringContaining('forward_freeze_failed'));
+    expect(timeout.warnings).toContainEqual(expect.stringContaining('forward_freeze_failed'));
+    expect(timeout.ms).toBeLessThan(1000);
+    stop();
+    expect(fs.existsSync(path.join(out,'capture-3'))).toBe(false);
+    const larger=new Database(fx.stateDb);
+    larger.exec('CREATE TABLE pressure (bytes BLOB); INSERT INTO pressure VALUES(zeroblob(16777216))');
+    larger.close();
+    stop=mod.subscribeForwardFreeze(plan,sha256File(plan),2000);
+    const large=await measure('large');
+    expect(fs.existsSync(path.join(out,'capture-3','receipt.json'))).toBe(!large.warnings?.some((w:string)=>w.includes('forward_freeze_failed')));
+    expect(large.ms).toBeLessThan(3000);
+    stop();
+    expect(fs.existsSync(path.join(out,'capture-4'))).toBe(false);
+    const {createOpenClawHostRuntime}=await import(pathToFileURL(path.join(REPO_ROOT,
+      'packages/openclaw-plugin/dist/host-runtime/openclaw-host-runtime.js')).href);
+    const oc=createOpenClawHostRuntime({hostVersion:'2026.12.10',beforePromptBuild:async()=>undefined});
+    const dest=path.join(out,'oc');
+    fs.mkdirSync(dest);
+    base.host='openclaw';
+    base.out=dest;
+    fs.writeFileSync(plan,JSON.stringify({...base,d3:issue('d3'),d6:issue('d6')}));
+    stop=mod.subscribeForwardFreeze(plan,sha256File(plan),2000);
+    const ctx={sessionId:SESSION_ID,workspaceDir:fx.workspace,toolName:'write_file',runId:'r',toolCallId:'oc1',modelId:'fixture'};
+    await oc.dispatchBeforeToolCall({toolName:'write_file',runId:'conflict',toolCallId:'oc1',params:{}},ctx);
+    expect(fs.readdirSync(dest)).toEqual([]);
+    await oc.dispatchBeforeToolCall({toolName:'write_file',runId:'r',toolCallId:'oc1',params:{}},ctx);
+    const ocReceipt=JSON.parse(fs.readFileSync(path.join(dest,'capture-1','receipt.json'),'utf8'));
+    expect(ocReceipt).toMatchObject({status:'PENDING_REVIEW',missing:[]});
+    console.log('freeze-ms',JSON.stringify({baseline,firstMs:Math.round(firstMs),timeout,large}));
   } finally {
     stop?.();
     if(previous===undefined) delete process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE;

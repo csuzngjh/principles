@@ -131,6 +131,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
       const opportunity = recordObservationOpportunity(database, {
         hostKind: options.hostKind ?? 'unknown',
         sessionId: event.context.sessionId,
+        openClawPre: event.context.openClawPre,
         turnId: event.context.turnId ?? null,
         toolCallId: event.context.toolCallId ?? null,
         toolName: event.context.toolName ?? 'unknown',

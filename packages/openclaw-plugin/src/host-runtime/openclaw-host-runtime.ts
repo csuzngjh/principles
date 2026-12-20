@@ -336,10 +336,20 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
               : undefined
         ))
       : undefined;
+    // OpenClaw 2026.12.10 runBeforeToolCall supplies both from the native
+    // invocation. Neither a cached assistant turn nor params prove this pair.
+    const pre = payload.kind === 'before_tool_call' ? payload : undefined;
+    const openClawPre = pre && pre.context.toolName === pre.event.toolName &&
+      typeof pre.context.sessionId === 'string' && pre.context.sessionId.trim() &&
+      (!pre.event.sessionId || pre.event.sessionId === pre.context.sessionId) &&
+      typeof pre.context.runId === 'string' && pre.context.runId.trim() && pre.context.runId === pre.event.runId &&
+      typeof pre.context.toolCallId === 'string' && pre.context.toolCallId.trim() && pre.context.toolCallId === pre.event.toolCallId
+      ? {sessionId:pre.context.sessionId,runId:pre.context.runId,toolCallId:pre.context.toolCallId} : undefined;
     const event: HostEvent = {
       kind: payload.kind,
       context: {
         ...contextFor(workspaceDir, sessionId, payload.kind === 'before_prompt_build' ? undefined : payload.event.toolName),
+        ...(openClawPre ? {openClawPre,turnId:openClawPre.runId} : {}),
         ...(promptContent !== undefined ? { promptContent } : {}),
         ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
         ...(payload.kind === 'before_tool_call' ? {

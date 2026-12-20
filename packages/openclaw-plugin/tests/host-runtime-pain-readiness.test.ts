@@ -203,12 +203,13 @@ it('binds a native model tool call and clean repository to the authorized pre-ga
   git('add', '.gitignore');
   git('-c','user.email=fixture@example.invalid','-c','user.name=Fixture','-c','commit.gpgSign=false','commit','-qm','fixture');
   const toolModels = toolModelEvidence();
-  const runtime = createOpenClawHostRuntime({hostVersion:'2026.12.1', toolModels, beforePromptBuild: async () => undefined});
+  const runtime = createOpenClawHostRuntime({onAfterToolResult:()=>undefined,hostVersion:'2026.12.1', toolModels, beforePromptBuild: async () => undefined});
   const ctx = {workspaceDir, sessionId:'s1'};
   const output = { runId:'r1', model:'synthetic', provider:'fixture', lastAssistant:{
     content:[{type:'toolCall', id:'c1', name:'write_file'}]} };
   toolModels.observe(output, ctx, workspaceDir);
-  await runtime.dispatchBeforeToolCall({toolName:'write_file',toolCallId:'c1',params:{}}, ctx);
+  await runtime.dispatchBeforeToolCall({toolName:'write_file',toolCallId:'c1',runId:'r1',params:{}}, {...ctx,toolName:'write_file',toolCallId:'c1',runId:'r1'});
+  await runtime.dispatchAfterToolCall({toolName:'write_file',params:{},toolCallId:'c1',runId:'r1',result:'ok'},ctx);
   const evidenceKey = { ...ctx, toolName: 'write_file', toolCallId:'c1' };
   expect(toolModels.read({...evidenceKey, sessionId:'other'})).toBeUndefined();
   expect(toolModels.read({...evidenceKey, turnId:'other'})).toBeUndefined();
@@ -221,14 +222,14 @@ it('binds a native model tool call and clean repository to the authorized pre-ga
     formatForwardObservationAuthorizationFixture(workspaceDir,forwardFixtureNonce,'2098-01-01T00:00:00.000Z'));
   expect(replacement.read(evidenceKey)).toBeUndefined();
   fs.writeFileSync(path.join(workspaceDir,'untracked.txt'),'dirty');
-  await runtime.dispatchBeforeToolCall({toolName:'write_file',toolCallId:'c2',params:{}}, ctx);
+  await runtime.dispatchBeforeToolCall({toolName:'write_file',toolCallId:'c2',runId:'wrong',params:{}}, {...ctx,toolName:'write_file',toolCallId:'c2',runId:'r2'});
   const db = new Database(path.join(workspaceDir,'.state','trajectory.db'),{readonly:true});
   try {
-    const rows=db.prepare('SELECT e.*,o.turn_id FROM environment_snapshots e JOIN observation_opportunities o USING(opportunity_id) ORDER BY e.id').all();
-    expect(rows[0]).toMatchObject({host_version:'2026.12.1',repo_commit:git('rev-parse','HEAD'),turn_id:'r1',
+    const rows=db.prepare('SELECT e.*,o.turn_id,o.identity_status,o.correlation_status FROM environment_snapshots e JOIN observation_opportunities o USING(opportunity_id) ORDER BY e.id').all();
+    expect(rows[0]).toMatchObject({identity_status:'complete',correlation_status:'linked_exact',host_version:'2026.12.1',repo_commit:git('rev-parse','HEAD'),turn_id:'r1',
       model_config_digest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/), workspace_state_digest:expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
       runtime_version:expect.any(String),agent_config_digest:expect.any(String),feature_flags_digest:expect.any(String)});
-    expect(rows[1]).toMatchObject({workspace_state_digest:null,model_config_digest:null,turn_id:null});
+    expect(rows[1]).toMatchObject({identity_status:'incomplete',workspace_state_digest:null,model_config_digest:null,turn_id:null});
   } finally { db.close(); }
 });
 

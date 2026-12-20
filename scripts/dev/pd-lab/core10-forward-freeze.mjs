@@ -1,3 +1,4 @@
+import { fork } from 'node:child_process';
 // Opt-in Lab preload. Never imported by an installed product entry point.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
 import { runSnapshotPipeline } from '../../../experiment/prompt-v2/scripts/snapshot-and-discover.mjs';
-import { assertRevocationsFresh } from './research-send-authorization.mjs';
+import { assertRevocationsFresh } from './decision-revocations.mjs';
 
 const digest = b => createHash('sha256').update(b).digest('hex');
 function check(ok, reason) {
@@ -89,14 +90,71 @@ async function freeze(event,file,sha) {
     planSha256:sha,missing,status:missing.length?'INCOMPLETE':'PENDING_REVIEW'};
   permission(event,file,sha);
   fs.writeFileSync(path.join(dir,'receipt.tmp'),JSON.stringify(receipt),{flag:'wx',mode:0o600});
-  fs.renameSync(path.join(dir,'receipt.tmp'),path.join(dir,'receipt.json'));
+  return dir;
 }
-export function subscribeForwardFreeze(file,sha) {
+
+// Backup, hashing and SQLite never run on the hook event loop. Only the
+// waiting parent can publish. A late or orphaned child cannot release a sample.
+async function boundedFreeze(event,file,sha,limitMs) {
+  const started = performance.now();
+  const {workspace,host,opportunityId,generation} = event;
+  const env = {};
+  for (const key of ['PATH','Path','SystemRoot','TEMP','TMP','TMPDIR','PD_FORWARD_SYNTHETIC_FIXTURE_NONCE']) {
+    if (process.env[key]) env[key]=process.env[key];
+  }
+  const child = fork(fileURLToPath(import.meta.url),['--capture-child'],{
+    env,execArgv:[],stdio:['ignore','ignore','ignore','ipc'],windowsHide:true,
+  });
+  let timer;
+  try {
+    const dir = await new Promise((resolve,reject)=>{
+      timer=setTimeout(()=>reject(new Error('CORE10_FREEZE_TIMEOUT')),limitMs);
+      child.once('error',reject);
+      child.once('exit',()=>reject(new Error('CORE10_FREEZE_INCOMPLETE')));
+      child.once('message',resolve);
+      child.send({event:{workspace,host,opportunityId,generation},file,sha});
+    });
+    check(typeof dir==='string' && performance.now()-started < limitMs,'timeout');
+    const {plan}=permission(event,file,sha);
+    check(path.dirname(dir)===plan.out && /^capture-[1-9][0-9]*$/.test(path.basename(dir)) &&
+      fs.realpathSync.native(dir)===dir && performance.now()-started < limitMs,'publication');
+    fs.renameSync(path.join(dir,'receipt.tmp'),path.join(dir,'receipt.json'));
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode===null) child.kill('SIGKILL');
+    child.unref();
+  }
+}
+if (process.argv[2]==='--capture-child' && process.send && process.argv[1]===fileURLToPath(import.meta.url)) {
+  process.once('disconnect',()=>process.exit(1));
+  process.once('message',async ({event,file,sha})=>{
+    try { process.send(await freeze(event,file,sha)); }
+    catch { process.exitCode=1; process.disconnect(); }
+  });
+}
+
+export function subscribeForwardFreeze(file,sha,limitMs=500) {
+  check(Number.isInteger(limitMs) && limitMs>0 && limitMs<=2000,'deadline');
   const boundary = channel('pd.forward.pre-gate.committed');
+  let busy = false;
   const observe = event => {
-    if (Array.isArray(event?.pending)) event.pending.push(freeze(event,file,sha));
+    if (!Array.isArray(event?.pending)) return;
+    // Never queue a later snapshot for a missed decision point.
+    if (busy) {
+      event.pending.push(Promise.reject(new Error('CORE10_FREEZE_BUSY')));
+      return;
+    }
+    busy = true;
+    event.pending.push(boundedFreeze(event,file,sha,limitMs).finally(()=>{busy=false;}));
   };
   boundary.subscribe(observe);
   return () => boundary.unsubscribe(observe);
 }
-if (process.env.PD_LAB_FREEZE_PLAN) subscribeForwardFreeze(process.env.PD_LAB_FREEZE_PLAN,process.env.PD_LAB_FREEZE_SHA256);
+if (process.env.PD_LAB_FREEZE_PLAN) {
+  try {
+    subscribeForwardFreeze(process.env.PD_LAB_FREEZE_PLAN,process.env.PD_LAB_FREEZE_SHA256,
+      Number(process.env.PD_LAB_FREEZE_TIMEOUT_MS ?? 500));
+  } catch {
+    console.error('CORE10_FREEZE_DISABLED: invalid deadline, expected 1..2000 ms');
+  }
+}

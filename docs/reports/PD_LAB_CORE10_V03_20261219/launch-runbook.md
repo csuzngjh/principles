@@ -63,7 +63,8 @@ npm run lab:calibrate -- --mode real --calibration-set "$CalSet" --authorization
 3. 受控计划 JSON 共同字段包括 workspace（源工作区原生规范绝对路径）、generation（上述代次摘要）、host、purpose、out（全新私有且位于工作区外的规范目录）、limit（正整数，按完整备份次数预算）、revocations（本检出 scripts/dev/pd-lab/decision-revocations.json 绝对路径）。计划另含 d3、d6 两个对象，各登记 file 绝对路径及原始字节 sha256 小写十六进制值。计划摘要由独立复核者冻结，不能从待执行文件临时自签。
 4. 仅在获批的钩子进程设置 PD_LAB_FREEZE_PLAN 为计划绝对路径、PD_LAB_FREEZE_SHA256 为已核摘要。在其 Node 启动参数中于原有钩子入口前添加 `--import <core10-forward-freeze.mjs 的绝对 file URL>`，保持原生 stdin 和宿主环境，不向全局 NODE_OPTIONS 写入。取消预加载或撤回授权即可停止。未加载时不复制。禁止无条件全局开启。
 5. 每个新建且身份完整的机会提交后、工具裁决前独占一个 capture-N。version/snapshot 保存两库与 blob，receipt.json 原子发布。没有回执的槽隔离并计额，禁止删槽再用。INCOMPLETE 按 missing 查缺，PENDING_REVIEW 仅进入复核。对照 opportunityId、cutoff、manifestSha256 和决定引用，按下一节构建 frozenVersion。每个时点独立物化，禁止共享后来的全局快照。按批准期限清理，撤回时立即停止使用。失败告警 forward_freeze_failed 不改变工具裁决。
-6. 后续 Pain、完成轨迹与 Owner 反馈作为单独结果证据关联，不回填进先前输入。仍需完整性、期望与来源组复核及实际三路准入。OpenClaw 的 pre 身份在当前核心契约中仍不完整，不参与自动冻结。
+6. 后续 Pain、完成轨迹与 Owner 反馈作为单独结果证据关联，不回填进先前输入。仍需完整性、期望与来源组复核及实际三路准入。OpenClaw 仅接受原生事件与上下文的 runId、toolCallId、工具名一致且会话有效的调用。不可从参数或缓存补齐身份。
+7. 默认仅在显式加载时限时等待 500 ms。可给采集进程设置 PD_LAB_FREEZE_TIMEOUT_MS（1 至 2000 毫秒）。以宿主最短剩余时限扣除常规钩子耗时和安全余量后选值，余量不足则不要加载。每个订阅最多一个进行中的备份。超时、并发争用或不一致导致采集失败，不排队重试，保留原有工具裁决。已占用的未完成目录仍计额，按保留规则隔离清理。该时限不覆盖宿主启动、Git 观察和工具策略执行。对照未加载基线测量实际库规模下的延迟和漏采率，不能以扩大时限替代复核。
 
 #### 现场核查与同期版本
 
