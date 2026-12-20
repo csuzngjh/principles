@@ -1073,7 +1073,14 @@ export function materializeWorkspace(arm, { force = false, shardId = null, works
   // at its cutoff — its own conversation and nothing from later — never the
   // whole later capture. Every other sample keeps the byte-identical snapshot
   // copy (the Phase 1.5 contract below).
-  const view = { cutoff: timePoint?.cutoff, eventSession };
+  const view = { cutoff: timePoint?.cutoff, eventSession, frozenVersion: timePoint?.frozenVersion };
+  const viewPin = timePoint ? createHash('sha256').update(JSON.stringify(canonicalJson(view))).digest('hex') : null;
+  if (!force && fs.existsSync(path.join(ws,'.pd','state.db'))) {
+    const prior = provenance[path.join('.pd','state.db')];
+    if ((prior?.timePointPin ?? null) !== viewPin || (prior?.timePointCutoff && !prior?.timePointPin)) {
+      throw new Error('TIME_POINT_SEED_DRIFT: use a fresh workspace for a different cutoff, session or frozen version');
+    }
+  }
   const placeTrajectory = (t) => (timePoint
     ? buildTimePointDatabase({ source: path.join(snapshotDir(), 'trajectory.db'), target: t, ...view })
     : fs.copyFileSync(path.join(snapshotDir(), 'trajectory.db'), t));
@@ -1138,7 +1145,7 @@ export function materializeWorkspace(arm, { force = false, shardId = null, works
     fs.renameSync(tmp, stateDbTarget); // same-volume atomic placement, same discipline as placeAtomic
     provenance[stateDbRel] = {
       seeded: true, sha256: sha256File(stateDbTarget), snapshotStateSha256: snapshotStateSha,
-      ...(timePoint ? { timePointCutoff: timePoint.cutoff, eventSession } : {}),
+      ...(timePoint ? { timePointCutoff: timePoint.cutoff, eventSession, timePointPin: viewPin } : {}),
     };
     provenanceDirty = true;
     stateState = 'created';

@@ -1,9 +1,11 @@
+import { inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
 import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionRuleHostGateOptions, type ProductionPainEnrichment } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import type { HostEvent, HostEventContext, HostEventResult, HostModelContext } from '@principles/core/host';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
 import type {
   PluginHookAgentContext,
+  PluginHookLlmOutputEvent,
   PluginHookAfterToolCallEvent,
   PluginHookBeforePromptBuildEvent,
   PluginHookBeforePromptBuildResult,
@@ -23,6 +25,8 @@ type NativeResult =
   | { kind: 'after_tool_call'; value: void; hostResult?: AfterToolCallDispatch };
 
 export interface OpenClawHostRuntimeOptions {
+  hostVersion?: string;
+  toolModels?: ReturnType<typeof toolModelEvidence>;
   adaptiveGapProvider?(
     event: PluginHookBeforePromptBuildEvent,
     context: PluginHookAgentContext,
@@ -139,8 +143,51 @@ function environmentFactsFor(context: PluginHookAgentContext | PluginHookToolCon
   return {
     runtimeVersion: process.version,
     agentConfigDigest,
-    modelConfigDigest: environmentFactDigestOrNull(modelContext),
+    modelConfigDigest: modelContext?.modelId?.trim() ? environmentFactDigestOrNull(modelContext) : null,
     featureFlagsDigest,
+  };
+}
+
+
+// Only the exact assistant tool call can supply missing native model facts.
+// No prompts, arguments or result bodies are retained. A reused id is ambiguous.
+export function toolModelEvidence() {
+  const pending = new Map<string, { at: number; runId: string; digest: string | null }>();
+  const valid = (s: unknown): s is string => typeof s === 'string' && s.length <= 512 && s.trim().length > 0;
+  function prune() {
+    for (const [key, row] of pending) if (Date.now() - row.at > 120000) pending.delete(key);
+  }
+  return {
+    observe(event: PluginHookLlmOutputEvent, context: PluginHookAgentContext, workspace: string) {
+      prune();
+      const session = context.sessionId;
+      if (!valid(session) || (event.sessionId && event.sessionId !== session) ||
+          !valid(event.runId) || !valid(event.model) || !valid(event.provider)) return;
+      const assistant = event.lastAssistant;
+      if (!assistant || typeof assistant !== 'object') return;
+      const grant = inspectForwardObservationAuthorization(workspace, 'openclaw');
+      if (!grant.ok || !grant.generationDigest) return;
+      const content: unknown = Reflect.get(assistant, 'content');
+      if (!Array.isArray(content)) return;
+      for (const item of content) {
+        if (!item || typeof item !== 'object' || item.type !== 'toolCall' || !valid(item.id) || !valid(item.name)) continue;
+        const key = JSON.stringify([grant.generationDigest, workspace, session, item.name, item.id]);
+        const digest = environmentFactDigestOrNull({ modelProviderId: event.provider, modelId: event.model });
+        pending.set(key, { at: Date.now(), runId: event.runId, digest: pending.has(key) ? null : digest });
+        if (pending.size > 256) pending.delete(pending.keys().next().value ?? '');
+      }
+    },
+    read(context: HostEventContext) {
+      prune();
+      if (!valid(context.sessionId) || !valid(context.toolCallId)) return;
+      if (!pending.size) return;
+      const grant = inspectForwardObservationAuthorization(context.workspaceDir, 'openclaw');
+      if (!grant.ok || !grant.generationDigest) return;
+      const key = JSON.stringify([grant.generationDigest, context.workspaceDir, context.sessionId, context.toolName, context.toolCallId]);
+      const row = pending.get(key);
+      if (!row?.digest || (context.turnId && row.runId !== context.turnId)) return;
+      return row;
+    },
   };
 }
 
@@ -234,7 +281,13 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       const workspaceDir = typeof payload.context.workspaceDir === 'string' && payload.context.workspaceDir.length > 0
         ? payload.context.workspaceDir
         : event.context.workspaceDir;
-      return environmentFactsFor(payload.context, workspaceDir);
+      const facts = environmentFactsFor(payload.context, workspaceDir);
+      const version = options.hostVersion;
+      return {
+        ...facts,
+        hostVersion: typeof version === 'string' && /^[0-9][0-9A-Za-z.+_-]{0,79}$/.test(version) ? version : null,
+        modelConfigDigest: facts.modelConfigDigest ?? options.toolModels?.read(event.context)?.digest ?? null,
+      };
     },
   });
 
@@ -322,7 +375,8 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
         : { nativeToken: token },
       source: `openclaw:${payload.kind}`,
     };
-    const result = await runtime.dispatch(event);
+    const matched = payload.kind === 'before_tool_call' ? options.toolModels?.read(event.context) : undefined;
+    const result = await runtime.dispatch(matched ? { ...event, context: { ...event.context, turnId: matched.runId } } : event);
     const native = results.get(result);
     if (payload.kind === 'before_tool_call' && !native) {
       const enrichedValue = options.onBeforeToolResult?.(payload.event, payload.context, result);

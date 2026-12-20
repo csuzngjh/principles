@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // PD-Lab time-point workspace isolation (SPEC-PD-LAB-CORE-10 §4.3, T04).
 //
 // A time-point sample must run against a workspace that holds only what was
@@ -153,6 +154,55 @@ function tableNames(db) {
   return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((r) => r.name);
 }
 
+// An event may pin a contemporaneous, full-fidelity version. A later backup
+// cannot be relabelled as that version. The pin belongs in the frozen dataset,
+// never inferred from the manifest next to a mutable database.
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+export function verifyFrozenVersion({source, copy, cutoff, version}) {
+  if (version === undefined) return null;
+  const fail = () => { throw isolationRefusal(['FROZEN_VERSION_MISMATCH: capture, scope, cutoff or content drift']); };
+  if (!version || !/^[a-f0-9]{64}$/.test(version.manifestSha256) || !Array.isArray(version.tables)) fail();
+  const dir = path.dirname(source);
+  const bytes = fs.readFileSync(path.join(dir,'snapshot-manifest.json'));
+  if (hash(bytes) !== version.manifestSha256) fail();
+  const manifest = JSON.parse(bytes.toString('utf8'));
+  if (manifest.schema !== 'pd-lab-snapshot.v1' || manifest.fidelityMode !== 'FULL_FIDELITY' ||
+      manifest.consistencyStatus !== 'CONSISTENT_WITHIN_WINDOW' ||
+      typeof cutoff !== 'string' || cutoff !== manifest.capture?.consistentAt ||
+      !Number.isFinite(Date.parse(cutoff)) || new Date(cutoff).toISOString() !== cutoff ||
+      !(Date.parse(manifest.capturedAt) <= Date.parse(cutoff) && Date.parse(cutoff) <= Date.parse(manifest.capture.windowEnd))) fail();
+  for (const key of ['d3','d6']) {
+    if (typeof version[key] !== 'string' || !version[key].trim() || version[key] === 'NOT_PROVIDED' ||
+        version[key] !== manifest.capture.decisionRefs?.[key]) fail();
+  }
+  const db = path.basename(source,'.db');
+  if (path.basename(source) !== db+'.db' || !['state','trajectory'].includes(db) || manifest.components?.trajectoryDb?.wal !== 'ABSENT') fail();
+  for (const name of ['state','trajectory']) {
+    const part = manifest.components?.[name+'Db'];
+    const file = path.join(dir,name+'.db');
+    if (part?.status !== 'CAPTURED' || part.path !== name+'.db' ||
+        ['-wal','-journal'].some(s=>fs.existsSync(file+s)) ||
+        hash(fs.readFileSync(name === db ? copy : file)) !== part.sha256) fail();
+  }
+  if (fs.existsSync(copy+'-wal') || fs.existsSync(copy+'-journal')) fail();
+  const blob = manifest.components?.blobStore;
+  if (blob?.status !== 'CAPTURED' || blob.manifestPath !== 'blob-manifest.json' ||
+      blob.manifestSha256 !== hash(fs.readFileSync(path.join(dir,blob.manifestPath)))) fail();
+  const allowed = new Map();
+  for (const row of version.tables) {
+    if (!row || !['state','trajectory'].includes(row.db) || typeof row.table !== 'string' ||
+        !row.table.trim() || !/^sha256:[a-f0-9]{64}$/.test(row.schemaDigest)) fail();
+    if (row.db !== db) continue;
+    if (allowed.has(row.table)) fail();
+    allowed.set(row.table,row.schemaDigest);
+  }
+  return (table,sql) => {
+    if (!allowed.has(table)) return false;
+    if ('sha256:'+hash(sql) !== allowed.get(table)) fail();
+    return true;
+  };
+}
+
 /**
  * Rebuild `source` into `target` as the view ONE event can see at `cutoff`:
  *   - conversation-scoped rows (a session column) only of `eventSession`
@@ -163,7 +213,7 @@ function tableNames(db) {
  * (and leaves no target behind) when a populated table cannot be placed in
  * time.
  */
-export function buildTimePointDatabase({ source, target, cutoff, eventSession }) {
+export function buildTimePointDatabase({ source, target, cutoff, eventSession, frozenVersion }) {
   const cutoffMs = toEpochMs(cutoff);
   if (cutoffMs === null) throw new TypeError('buildTimePointDatabase: cutoff must be a parseable instant');
   if (eventSession !== null && (typeof eventSession !== 'string' || eventSession === '')) {
@@ -184,6 +234,7 @@ export function buildTimePointDatabase({ source, target, cutoff, eventSession })
   let dst = null;
   let completed = false;
   try {
+    const frozen = verifyFrozenVersion({source,copy:scratch,cutoff,version:frozenVersion});
     src = new Database(scratch);
     dst = new Database(target);
     const objects = schemaObjects(src);
@@ -212,7 +263,7 @@ export function buildTimePointDatabase({ source, target, cutoff, eventSession })
         }
       } else if (CHECKPOINT_TABLES.has(table.name)) {
         stats.dropped = rows.length;
-      } else if (birth === null) {
+      } else if (birth === null && !frozen?.(table.name,table.sql)) {
         stats.dropped = rows.length;
         if (rows.length > 0) report.tablesWithoutBirth.push(table.name);
       } else {
@@ -224,7 +275,7 @@ export function buildTimePointDatabase({ source, target, cutoff, eventSession })
             stats.dropped += 1;
             continue;
           }
-          const born = toEpochMs(row[birth]);
+          const born = birth === null ? cutoffMs : toEpochMs(row[birth]);
           if (born === null) stats.undatable += 1;
           if (born === null || born > cutoffMs) {
             stats.dropped += 1;

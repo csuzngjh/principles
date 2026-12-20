@@ -718,3 +718,47 @@ describe('A4: write-once publishing', () => {
     }
   });
 });
+
+it('restores only the schema-pinned version at the observed dual-database instant', {timeout:60000}, async () => {
+  const fx=buildFixture(tmpRoot(),'at-cut');
+  const load = (moduleName:string) => import(pathToFileURL(path.join(REPO_ROOT,'scripts/dev/pd-lab',moduleName)).href);
+  const {buildTimePointDatabase}=await load('time-point-workspace.mjs');
+  const {buildTablePolicy}=await load('core10-table-policy.mjs');
+  try {
+    const sql='CREATE TABLE fixed_rules (session_id TEXT, body TEXT)';
+    const live=new Database(fx.stateDb);
+    live.exec(sql);
+    live.prepare('INSERT INTO fixed_rules VALUES (?,?), (?,?)').run(SESSION_ID,'original','foreign','private');
+    live.close();
+    const result=runScript(['--source-workspace',fx.workspace,'--out',fx.outDir,'--d3-ref','fixture-d3','--d6-ref','fixture-d6']);
+    expect(result.status,result.stderr).toBe(0);
+    const snap=path.join(fx.outDir,'snapshot');
+    const manifest=path.join(snap,'snapshot-manifest.json');
+    const cutoff=JSON.parse(fs.readFileSync(manifest,'utf8')).capture.consistentAt;
+    expect(cutoff).toBeTruthy();
+    const frozenVersion={manifestSha256:sha256File(manifest),d3:'fixture-d3',d6:'fixture-d6',tables:[
+      {db:'state',table:'fixed_rules',schemaDigest:'sha256:'+createHash('sha256').update(sql).digest('hex')}]};
+    const changed=new Database(fx.stateDb);
+    changed.exec("UPDATE fixed_rules SET body='future'");
+    changed.close();
+    const databases=['state','trajectory'].map(label=>({label,path:path.join(snap,label+'.db')}));
+    const policy=buildTablePolicy({databases,now:cutoff,frozenVersion,consumerMap:[
+      {db:'state',table:'fixed_rules',consumer:'fixture'}]});
+    expect(policy.rows).toContainEqual(expect.objectContaining({table:'fixed_rules',decision:'REBUILD',reviewer:'pending-owner'}));
+    const target=path.join(fx.outParent,'view.db');
+    const input={source:path.join(snap,'state.db'),target,cutoff,eventSession:SESSION_ID};
+    expect(()=>buildTimePointDatabase(input)).toThrow(/fixed_rules/);
+    for (const patch of [{d6:'other'},{tables:[]},{manifestSha256:'0'.repeat(64)},
+      {tables:[{db:'state',table:'fixed_rules',schemaDigest:'sha256:'+'0'.repeat(64)}]}]) {
+      expect(()=>buildTimePointDatabase({...input,frozenVersion:{...frozenVersion,...patch}})).toThrow(/ISOLATION/);
+      expect(fs.existsSync(target)).toBe(false);
+    }
+    expect(()=>buildTimePointDatabase({...input,cutoff:PAST_ISO,frozenVersion})).toThrow(/FROZEN_VERSION/);
+    buildTimePointDatabase({...input,frozenVersion});
+    const view=new Database(target,{readonly:true});
+    try {expect(view.prepare('SELECT body FROM fixed_rules').all()).toEqual([{body:'original'}]);}
+    finally {view.close();}
+    fs.appendFileSync(path.join(snap,'trajectory.db'),'changed');
+    expect(()=>buildTimePointDatabase({...input,frozenVersion,target:target+'.other'})).toThrow(/FROZEN_VERSION/);
+  } finally {cleanupFixture(fx);}
+});

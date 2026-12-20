@@ -2,7 +2,7 @@ id,package,scenario,layer,status,evidence,notes
 T01,v0.2 §10,120组反例混合与禁推荐,fixture regression,PASS,scripts/__tests__/pd-lab-core10-endpoints.test.ts,本批零行为改动；终局全量 lab 套件复验
 T02,v0.2 §10,A/A换位与独立波动净值0,fixture regression,PASS,scripts/__tests__/pd-lab-core10-t02-aa-position.test.ts,同上
 T03,v0.2 §10,500字符共享前缀保真或拒绝,fixture regression,PASS_WITH_LIMITATIONS,scripts/__tests__/pd-lab-core10-isolation.test.ts,本批所需边界=同前缀输入必被保真区分或拒绝——隔离套件实证；遗留限制（短文本碰撞）与本批必要边界正交（launch-phase 数据面）
-T04,v0.2 §10,未来事实放置不合法输入,fixture regression,PASS_WITH_LIMITATIONS,scripts/__tests__/pd-lab-core10-time-point-workspace.test.ts,本批所需边界=未授权真实数据必拒——D6 无授权拒收已实证；真实快照实测 NOT_RUN（D3/D6 未授权）
+T04,v0.2 §10,未来事实放置不合法输入,fixture regression,PASS_WITH_LIMITATIONS,scripts/__tests__/pd-lab-core10-time-point-workspace.test.mjs + pd-lab-snapshot-hardening.test.ts,合成同期冻结和拒绝漂移已测。历史调查无合格组。正式快照未运行
 T05,v0.2 §10,E/L四组合泄漏与合法保留,fixture regression,PASS_WITH_LIMITATIONS,scripts/__tests__/pd-lab-core10-display-exposure.test.ts,本批所需边界=四策略内容级校验——真实 PromptBuilder 渲染行+注册表指纹实证；真实臂 pinned 构建驱动属启动期步骤 NOT_RUN
 T06,v0.2 §10,同shard换runId与恢复负控,fixture regression,PASS,ab-lib assertRunIdentity 五类漂移执行前拒绝（#3129）,离线恢复负控保留；真实恢复驱动=启动期 NOT_RUN
 T07,v0.2 §10,Dreamer前缀两路伪配对拒绝,fixture regression,PASS,ab-dreamer-paired sealDreamerPhase + clone runs philosopher/scribe only,离线实证
@@ -18,17 +18,17 @@ T16,v0.2 §10,派生N不冒充自然反例,offline regression,PASS,core10-funnel
 T17,v0.2 §10,合成全链冻结复算,fixture regression,PASS_WITH_LIMITATIONS,scripts/__tests__/pd-lab-core10-t17-frozen-index.test.ts（5例仍绿）+ frozen-index-real（12例）,本批所需边界=合成域不变+真实域 fail-closed——合成域回归仍绿；真实域 REAL_PENDING_EVIDENCE NOT_RUN
 V01,WP0,构建漂移,offline,PASS,reality-audit §A/§B + pd-lab-core10-real-transport.test.mjs,executionProof 每次 spawn 重验窗口/环境名/D2摘要/模型/预算/撤回
 V02,WP1,采集边界,offline,PASS,core10-table-policy consumerMap 未登记→REJECT + admission-probe 入口门,机制级 PASS；真实表裁决 NOT_RUN（待真实快照）
-V03,WP1,无时间子表,offline,PASS,core10-table-policy 无出生列→REJECT + META/零行表 KEEP+rowcount=0 证明,离线实证
+V03,WP1,无时间子表,offline,PASS,core10-table-policy 无出生列默认拒绝。同期冻结精确绑定且无排序要求的登记表才可待审 REBUILD,离线实证
 V04,WP1,改写和丢失,offline,PASS,core10-table-policy 截止后改写→REJECT；core10-funnel 账目自洽+双向映射对账,离线实证
 V05,WP1,实际读取面,offline,PASS,time-point-workspace 诱饵负控（#3129）+ table-policy 只读私有副本开库,离线实证
 V06,WP1,保真和分组,offline,PASS,funnel lane 计数 + 派生/合成 CHALLENGE 不入自然 n + CSV 单一格式权威,离线实证
-V07,WP2,四臂贯通,offline,PASS_WITH_LIMITATIONS,packages/pd-cli/tests/services/research-send.test.ts,四策略五阶段 builder 经解析器和 SDK 到内存传输。固定构建真实批次未跑
+V07,WP2,四臂贯通,offline,PASS_WITH_LIMITATIONS,packages/pd-cli/tests/services/research-send.test.ts,四策略五阶段 builder 经解析器和 SDK 到内存传输。四个隔离合成构建各9项通过。正式批次未跑
 V08,WP2,泄漏与误删,offline,PASS,isolation suite + table-policy REJECT 级联,离线实证
 V09,WP2,后段血缘,offline,PASS,sealDreamerPhase + clone runs philosopher/scribe only + plan-slots reconcile 孤儿回执,离线实证
 V10,WP2,固定前缀,offline,PASS,pairArmOrder digest (rank+rep)%2 冻结臂序,离线实证
 V11,WP2,独立重复与顺序,offline,PASS,scripts/__tests__/pd-lab-core10-plan-slots.test.mjs（28例/146断言）,2gr/4gr/2gr 槽位+repeatRunPicks 白名单语义
 V12,WP2,身份恢复,offline,PASS,verifyPlanDigest + assertRunIdentity + executionProof per-spawn,离线实证
-V13,WP3,调用覆盖,offline,PASS_WITH_LIMITATIONS,research-send.test.ts + pd-lab-core10-real-transport.test.mjs + research-send-gate.test.ts,父子步骤与 SDK 尝试分层实证。L2 注入已接入但未跑完整多轮链
+V13,WP3,调用覆盖,offline,PASS_WITH_LIMITATIONS,research-send.test.ts + pd-lab-core10-real-transport.test.mjs + research-send-gate.test.ts,父子步骤与 SDK 尝试分层实证。L2 工具两轮 SDK 已验证。完整历史批次未跑
 V14,WP3,硬上限,offline,PASS,research-send.test.ts + research-send-gate.test.ts,四适配器争最后一额仅一发及共享角色费用负例
 V15,WP3,崩溃窗口,offline,PASS,settle 一次性+unknown 保留预留+durable reservations 跨重启,离线实证
 V16,WP3,权限变化,offline,PASS,mid-run 撤回停下一次发送+registry 损坏拒+窗口过期拒,每次发送前新鲜复读实证

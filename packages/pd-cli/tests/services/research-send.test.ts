@@ -1,3 +1,5 @@
+import { CORE_DISPLAY } from '../../../principles-core/dist/runtime/core-principles/core-display-policy.js';
+import { CORE_PRINCIPLES } from '../../../principles-core/dist/runtime/core-principles/core-principle-registry.js';
 import { RootCausePromptBuilder } from '../../../principles-core/dist/runtime/diagnostician/rootcause-prompt-builder.js';
 import { DistillerPromptBuilder } from '../../../principles-core/dist/runtime/diagnostician/distiller-prompt-builder.js';
 import { DreamerPromptBuilder } from '../../../principles-core/dist/runtime/internalization/dreamer-prompt-builder.js';
@@ -5,7 +7,7 @@ import { PhilosopherPromptBuilder } from '../../../principles-core/dist/runtime/
 import { ScribePromptBuilder } from '../../../principles-core/dist/runtime/internalization/scribe-prompt-builder.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequestBudget } from '@principles/core/runtime/request-budget';
@@ -44,8 +46,18 @@ function world() {
   }
   bind();
   vi.stubEnv('PD_TEST_ONLY_KEY','synthetic');
-  const resolve = () => resolveRuntimeAdapterFromConfig({workspaceDir:workspace,runtimeKind:'pi-ai',configOptional:true,
+  const resolve = (l2=false) => {
+    if (l2) {
+      mkdirSync(join(workspace,'.pd'));
+      writeFileSync(join(workspace,'.pd','config.yaml'),JSON.stringify({version:1,
+        features:{l2_dreamer:{category:'quiet',enabled:true}},
+        runtimeProfiles:{fixture:{type:'pi-ai',provider:model.provider,model:model.modelId,apiKeyEnv:'PD_TEST_ONLY_KEY'}},
+        internalAgents:{defaultRuntime:'fixture',agents:{}}}));
+    }
+    return resolveRuntimeAdapterFromConfig({workspaceDir:workspace,
+    ...(l2 ? {runnerKind:'dreamer' as const,l2StateDir:workspace,l2ArtifactReader:{getArtifactById:async()=>null,listBySourceTaskId:async()=>[]}} : {}),runtimeKind:'pi-ai',configOptional:true,
     piAiOverrides:{provider:model.provider,model:model.modelId,apiKeyEnv:'PD_TEST_ONLY_KEY',baseUrl:'https://offline.invalid/v1',maxRetries:0}});
+  };
   return {budget,resolve,registry,file,decision,bind};
 }
 
@@ -179,4 +191,37 @@ it('admits exactly one final attempt under contention through the CLI adapter', 
   expect(outcomes.filter(x=>x.status==='fulfilled')).toHaveLength(1);
   expect(transport).toHaveBeenCalledTimes(1);
   expect(w.budget.snapshot()).toMatchObject({spent:40,reservedMicros:80});
+},20000);
+
+it('charges both L2 turns and binds read_principles results to the next SDK request', async () => {
+  const w = world();
+  const candidate = {valid:true,taskId:'task-dreamer-1',candidates:[{ candidateIndex:0, badDecision:'x',
+    betterDecision:'y', rationale:'r', confidence:0.5, riskLevel:'low', strategicPerspective:'s' }],
+    contextRefs:['ref-1'],generatedAt:'2026-06-16T00:00:00.000Z'};
+  function tool(name:string,args:unknown) {
+    const delta = {role:'assistant', tool_calls:[{index:0,id:'call_'+name,type:'function',
+      function:{name,arguments:JSON.stringify(args)}}]};
+    const frames = [{choices:[{index:0,delta,finish_reason:null}]},
+      {choices:[{index:0,delta:{},finish_reason:'tool_calls'}],usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}];
+    return new Response(frames.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n',
+      {status:200,headers:{'content-type':'text/event-stream'}});
+  }
+  transport.mockImplementationOnce(()=>tool('read_principles',{}))
+    .mockImplementationOnce(()=>tool('submit_output',candidate))
+    .mockImplementation(()=>{throw new Error('unexpected extra send')});
+  const adapter = w.resolve(true);
+  expect(adapter.constructor.name).toBe('L2AgentLoopAdapter');
+  const handle = await adapter.startRun({agentSpec:{agentId:'dreamer',schemaVersion:'v1'},taskRef:{taskId:candidate.taskId},
+    inputPayload:'fixture',contextItems:[],outputSchemaRef:'dreamer-output',timeoutMs:10000});
+  expect((await adapter.fetchOutput(handle.runId))?.payload).toEqual(candidate);
+  expect(transport).toHaveBeenCalledTimes(2);
+  const second=JSON.parse(transport.mock.calls[1][1].body);
+  expect(second.messages).toContainEqual(expect.objectContaining({role:'tool',tool_call_id:'call_read_principles'}));
+  const result = second.messages.find((m:{role:string}) => m.role === 'tool');
+  expect(result.content).toContain('No internalized active principles yet.');
+  for (const principle of CORE_PRINCIPLES) {
+    expect(result.content.includes(principle.id + ': ' + principle.statement)).toBe(CORE_DISPLAY.early);
+    if (!CORE_DISPLAY.early) expect(JSON.stringify(second)).not.toContain(principle.id);
+  }
+  expect(w.budget.spent()).toBe(2);
 },20000);

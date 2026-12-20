@@ -54,8 +54,20 @@ npm run lab:calibrate -- --mode real --calibration-set "$CalSet" --authorization
 
 ### 3.2 数据支线（D3/D6 授权后）
 
+#### 现场核查与同期版本
+
+1. 仅在另行授权的前向观察窗口内，用已安装并验证的宿主版本核查第一条事件。核对授权代次、原生会话、轮次、调用 ID、七个环境字段及其 payload 摘要。确认缺失率，再决定是否继续观察。未授权、Git 状态不完整、模型身份不明或同一工具调用无法唯一匹配时，不计为合格组。
+2. 快照必须取自已批准的源和全新受控目录。D3Ref 和 D6Ref 是有效决定的引用，命令行填写引用本身不构成授权。仅当双库监控窗口稳定、blob 完整且事件的独立截止时刻与 snapshot-manifest.json 内 capture.consistentAt 精确相等时，才可使用同期版本。严禁把事件截止时刻改为后来抓取的时间。没有同期版本时继续拒绝无法定时的表。
+3. 对每张无出生列但在截止时已有完整冻结版本的表，先核对用途、会话可见性和次序。将获准的表名与实际 CREATE TABLE SQL 的 UTF-8 摘要登记。consumer-map 顶层与样本 timePoint 使用相同的 cutoff 和 frozenVersion。下面仅示字段形状。manifestSha256 取完整清单原始字节的 64 位十六进制摘要，schemaDigest 带 sha256 前缀。冻结数据集和裁决文件均需进入既有复核与摘要链。不得以手填标签替代真实快照。
+```json
+{"cutoff":"<exact UTC ISO instant>","frozenVersion":{"manifestSha256":"<64 hex>","d3":"<D3Ref>","d6":"<D6Ref>","tables":[{"db":"state","table":"<reviewed table>","schemaDigest":"sha256:<64 hex>"}]}}
+```
+4. 保留 consumerMap 与 requiredConsumerEntries。逐表报告中 REBUILD 须 Owner 核实，不得跳过排序或可见性证据。按独立来源组去重，少于 6 组则停在数据门。当前尚无自动按事件抓取双库快照的授权或部署。
+
 ```powershell
-node experiment/prompt-v2/scripts/snapshot-and-discover.mjs --source-workspace "$Src" --out "$SnapRoot"   # 受控快照
+node experiment/prompt-v2/scripts/snapshot-and-discover.mjs --source-workspace "$Src" --out "$SnapRoot" --d3-ref "$D3Ref" --d6-ref "$D6Ref"
+if ($LASTEXITCODE) { throw "Snapshot refused" }
+$Snapshot = Join-Path $SnapRoot "snapshot"
 node scripts/dev/pd-lab/core10-table-policy.mjs --databases "state=$Snapshot/state.db,trajectory=$Snapshot/trajectory.db" --consumer-map "$ConsumerMap" --out "$Out/table-policy"
 # Snapshot 取上步输出的 snapshot 子目录。按 §2 执行带 D6 的 probe，逐例核对三路 READY。
 node scripts/dev/pd-lab/core10-funnel.mjs --admission-report "$AdmissionReport" --expectations "$Expectations" --authorizations "$Authorizations" --source-groups "$Groups" --table-policy "$Out/table-policy/table-policy.json" --event-ledger "$EventLedger" --out "$Out/funnel"
