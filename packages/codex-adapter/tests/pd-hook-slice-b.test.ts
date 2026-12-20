@@ -9,6 +9,7 @@ import { createStepRegistry, defineFeature } from '../../../tests/bdd/support/vi
 import { resolveFeaturePath } from '../../../tests/bdd/support/repo-root.js';
 import { runHookExecutable, type HookRunResult } from './helpers/pd-hook-runner.js';
 import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
+import { runStage2CorrectionCycle, reconcileGovernanceContinuation } from '@principles/host-runtime';
 
 /**
  * Slice B production-path tests (PRI-623): the BUILT pd-hook executable with
@@ -103,6 +104,28 @@ async function invokeHook(ws: SliceBWorkspace, payload: Record<string, unknown>)
   return runHookExecutable(ws.codexHome, JSON.stringify(payload));
 }
 
+/**
+ * §6.2.2 post-switch: the hook admits a correction as a pending candidate; the
+ * worker cycle's governance step settles it. This helper drives that step —
+ * the Stage-2 cycle (scripted confirming judge: a stand-in, NOT real-model
+ * evidence) + the reconcile pass (arms the evidence-promotion window) — so the
+ * production-path assertions below prove the END state of the real chain.
+ */
+async function settlePendingCorrections(ws: SliceBWorkspace): Promise<void> {
+  for (let cycle = 0; cycle < 12; cycle += 1) {
+    const report = await runStage2CorrectionCycle({
+      workspaceDir: ws.root,
+      classifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.95, reason: 'seeded confirmation' }),
+    });
+    if (!report.ok) throw new Error(`stage-2 settle failed: ${report.reason ?? JSON.stringify(report)}`);
+    // Stop when nothing was claimed, or when nothing progressed (a row stuck
+    // pending — e.g. rate-limited — must not be retried into abandonment).
+    if (report.claimed === 0 || (report.admitted === 0 && report.stillPending > 0)) break;
+  }
+  const reconcile = await reconcileGovernanceContinuation({ workspaceDir: ws.root, codexConversationIngestionEnabled: true });
+  if (!reconcile.ok) throw new Error(`reconcile failed: ${reconcile.reason ?? JSON.stringify(reconcile)}`);
+}
+
 afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -139,6 +162,9 @@ describe('pd-hook Slice B admission (production executable, ingestion flag on)',
     const ws = sliceBWorkspace();
     const result = await invokeHook(ws, userPromptPayload(ws, '不要自作主张,这是错的,我说过修改前先调查已有实现'));
     expect(result.status).toBe(0);
+    // §6.2.2: the hook lands the correction as a pending candidate; the worker
+    // cycle's governance step settles it into the canonical pain + task.
+    await settlePendingCorrections(ws);
 
     const db = trajectoryOf(ws.root);
     const pain = db.prepare('SELECT canonical_pain_id, runtime_task_id, source FROM pain_events').get() as { canonical_pain_id: string; runtime_task_id: string | null; source: string } | undefined;
@@ -166,6 +192,9 @@ describe('pd-hook Slice B admission (production executable, ingestion flag on)',
     await invokeHook(ws, payload);
     const second = await invokeHook(ws, payload);
     expect(second.status).toBe(0);
+    // §6.2.2: settle the pending candidate (the duplicate delivery dedupes on
+    // the pending marker — one row, one settle).
+    await settlePendingCorrections(ws);
 
     const db = trajectoryOf(ws.root);
     expect(db.prepare('SELECT COUNT(*) AS n FROM pain_events').get()).toEqual({ n: 1 });
@@ -219,11 +248,15 @@ describe('pd-hook Slice B admission (production executable, ingestion flag on)',
       const turnId = `${TURN_1.slice(0, 8)}-rate-${i}`;
       await invokeHook(ws, userPromptPayload(ws, `不要自作主张,第 ${i} 次这是错的`, turnId));
     }
+    // §6.2.2: the bucket is consumed by the Stage-2 settle, not by the hook.
+    await settlePendingCorrections(ws);
     const db = trajectoryOf(ws.root);
     expect(db.prepare('SELECT COUNT(*) AS n FROM pain_events').get()).toEqual({ n: 5 });
     db.close();
-    // 6th distinct correction in a fresh subprocess → persisted bucket blocks it.
+    // 6th distinct correction in a fresh subprocess → persisted bucket blocks it
+    // at settle time (the hook itself no longer produces a direct STRONG).
     await invokeHook(ws, userPromptPayload(ws, '不要自作主张,第六次这是错的', `${TURN_1.slice(0, 8)}-rate-6`));
+    await settlePendingCorrections(ws);
     const after = trajectoryOf(ws.root);
     expect(after.prepare('SELECT COUNT(*) AS n FROM pain_events').get()).toEqual({ n: 5 });
     expect(after.prepare('SELECT count FROM governance_correction_rate_limits').get()).toEqual({ count: 5 });
@@ -262,6 +295,9 @@ registry.when('Codex submits a high-precision owner correction through the produ
 registry.then('exactly one canonical pain with a deterministic id exists', async () => {
   const result = await invokeHook(bddWs, bddPayload);
   expect(result.status).toBe(0);
+  // §6.2.2: the pending candidate settles through the worker-cycle governance
+  // step (scripted judge — not real-model evidence) before the pain exists.
+  await settlePendingCorrections(bddWs);
   const db = trajectoryOf(bddWs.root);
   const pain = db.prepare('SELECT canonical_pain_id FROM pain_events').get() as { canonical_pain_id: string };
   db.close();
@@ -288,7 +324,10 @@ registry.when('Codex submits a high-precision owner correction through the produ
   await invokeHook(bddWs, bddPayload);
   await invokeHook(bddWs, bddPayload);
 });
-registry.then('still exactly one canonical pain and one pending Diagnostician task exist', () => {
+registry.then('still exactly one canonical pain and one pending Diagnostician task exist', async () => {
+  // §6.2.2: settle the pending candidate (the two deliveries dedupe on the
+  // pending marker — one row, one settle).
+  await settlePendingCorrections(bddWs);
   const db = trajectoryOf(bddWs.root);
   expect(db.prepare('SELECT COUNT(*) AS n FROM pain_events').get()).toEqual({ n: 1 });
   db.close();
