@@ -1,6 +1,7 @@
 # PD Architecture Slimdown & Consolidation Execution Plan
 
 - **Document ID**: `PLAN-PD-ARCH-SLIMDOWN-001`
+- **Linear Epic**: [PRI-1357](https://linear.app/principlesdisciple/issue/PRI-1357) (Sub-issues: PRI-1358 / PRI-1359 / PRI-1360 / PRI-1361)
 - **Created**: 2026-12-19
 - **Status**: Active (Approved by Owner for staged execution)
 - **Owner**: Product Owner (`csuzngjh`)
@@ -29,12 +30,12 @@ Measured directly from the repository before starting Phase 1:
 
 ## 3. Phased Execution Checklist
 
-### Phase 1 · External Noise & Dead-Asset Slimdown (Risk: Minimal · Est: 2–3 days)
+### Phase 1 (`PRI-1358`) · External Noise & Dead-Asset Slimdown (Risk: Minimal · Est: 2–3 days)
 
 - [ ] **P1-1 · Audit & prune `scripts/dev/`**
   - Verify exact `scripts/dev/` entries referenced by root `package.json` and `.github/workflows/`.
   - Tag current `main` (e.g., `archive/dev-labs-2026-12-19`) for full git history preservation.
-  - Remove concluded one-off lab directories (`scripts/dev/principle-learning-lab/` 820 files, `scripts/dev/pipeline-closure-lab/` 80 files, and any other unreferenced retired labs).
+  - **Audit finding (2026-12-19)**: `scripts/dev/principle-learning-lab/lib/` (57 files) is actively referenced by `packages/pd-console/src/server/routes/examiner.ts` and `bundle-plugin.mjs` — keep `lib/` untouched (and track decoupling it out of `scripts/dev/`). Target only unreferenced historical study outputs (`challenge-studies/` 540 files, `examiner-studies/` 95 files, `runs/` 52 files) after verifying zero test/script references.
   - **Acceptance**: Full CI green; `npm run verify:merge` green; `scripts/dev/` reduced by ≥ 70%.
 - [ ] **P1-2 · Archive closed `docs/process/error-management/` & classify `docs/specs/`**
   - Retain active Error Pattern index and active process rules.
@@ -42,7 +43,7 @@ Measured directly from the repository before starting Phase 1:
   - Separate `docs/specs/` (113 files) into clearly labeled active vs. archived specs (without breaking active cross-links in `AGENTS.md`).
   - **Acceptance**: Docs link check & CI green; active spec count clearly bounded.
 
-### Phase 2 · God-File Decomposition Behind Re-Export Facades (Risk: Very Low · Est: 1–2 weeks)
+### Phase 2 (`PRI-1359`) · God-File Decomposition Behind Re-Export Facades (Risk: Very Low · Est: 1–2 weeks)
 
 - [ ] **P2-1 · Split `packages/host-runtime/src/governance-signal-admission.ts` (3,300L → 6 cohesive modules)**
   - `shared-correction-keyword-store.ts` (~350L, original L90–446): shared seed/live keyword store, mtime cache, sync detection.
@@ -62,7 +63,7 @@ Measured directly from the repository before starting Phase 1:
   - Split CLI subcommands into per-subcommand handlers and Console API client into domain API slices.
   - **Acceptance**: `pd-cli` & `pd-console` typecheck, lint, and test suites green.
 
-### Phase 3 · Unified SQLite Connection & Schema Layer (Risk: Low · Est: 1–2 weeks)
+### Phase 3 (`PRI-1360`) · Unified SQLite Connection & Schema Layer (Risk: Low · Est: 1–2 weeks)
 
 - [ ] **P3-1 · Introduce unified workspace DB factory in `host-runtime`**
   - Single `openWorkspaceDatabase(workspaceDir, options)` utility enforcing path boundary guard, `WAL`, `busy_timeout = 5000`, `convergeTrajectorySchemaVersion`, and safe close/dispose.
@@ -77,7 +78,7 @@ Measured directly from the repository before starting Phase 1:
   - Add an automated lint / contract check blocking new raw `new Database(` calls outside the approved storage layer.
   - **Acceptance**: Full CI green; raw `new Database(` count outside storage layer = 0.
 
-### Phase 4 · True Clean-Slate Retirement & Dual-DB Consolidation (Risk: Medium · Est: 2–3 weeks)
+### Phase 4 (`PRI-1361`) · True Clean-Slate Retirement & Dual-DB Consolidation (Risk: Medium · Est: 2–3 weeks)
 
 - [ ] **P4-1 · Retire legacy `correction_keywords.json` dual track (gated on Owner approval of AdaptiveCueEngine 2C switch)**
   - Follow the verified §5.1 inventory from PR #3158: remove legacy `correction_keywords.json` readers/writers, legacy per-term `cueFeedbackRecorder`, `HIGH_PRECISION_CORRECTION_OVERLAY`, `ALWAYS_AMBIGUOUS_TERMS`, P-1 grammar pass-through guards, and obsolete legacy-only tests.
