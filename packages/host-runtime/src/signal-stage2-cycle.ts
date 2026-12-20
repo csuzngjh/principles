@@ -66,7 +66,13 @@ export interface Stage2CorrectionCycleInput {
   readonly aggregateBudgetMs?: number;
   readonly classificationTimeoutMs?: number;
   readonly now?: Date;
-  /** Optional test/ops bounds for waiting on transiently unavailable Stage-2 context. */
+  /**
+   * Opt-in waiting policy for transiently unavailable Stage-2 context.
+   * Omitting it classifies immediately with the unknown-context snapshot
+   * (pre-deferral behavior); production workers enable it only when
+   * transcript catch-up is enabled for that host, because only then can a
+   * later worker cycle hydrate the missing ordering metadata.
+   */
   readonly contextDeferral?: {
     readonly maxDeferrals?: number;
     readonly deadlineMs?: number;
@@ -228,10 +234,14 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
           candidate,
           now,
         });
-        if (hydration.status === 'unavailable' && hydration.retryable) {
-          const maxDeferrals = Math.max(0, input.contextDeferral?.maxDeferrals ?? DEFAULT_CONTEXT_DEFER_MAX);
-          const deadlineMs = Math.max(0, input.contextDeferral?.deadlineMs ?? DEFAULT_CONTEXT_DEFER_DEADLINE_MS);
-          const backoff = input.contextDeferral?.backoffMs ?? DEFAULT_CONTEXT_DEFER_BACKOFF_MS;
+        if (
+          input.contextDeferral !== undefined
+          && hydration.status === 'unavailable'
+          && hydration.retryable
+        ) {
+          const maxDeferrals = Math.max(0, input.contextDeferral.maxDeferrals ?? DEFAULT_CONTEXT_DEFER_MAX);
+          const deadlineMs = Math.max(0, input.contextDeferral.deadlineMs ?? DEFAULT_CONTEXT_DEFER_DEADLINE_MS);
+          const backoff = input.contextDeferral.backoffMs ?? DEFAULT_CONTEXT_DEFER_BACKOFF_MS;
           const deferral = candidate.contextDeferral;
           const deferrals = deferral?.deferrals ?? 0;
           const firstMs = deferral ? Date.parse(deferral.firstDeferredAt) : NaN;

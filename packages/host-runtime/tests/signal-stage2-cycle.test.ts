@@ -550,4 +550,38 @@ describe('runStage2CorrectionCycle (SPEC v0.3 §4.4.7 / v0.3.1 §2)', () => {
     expect(events.some(entry => entry.event === 'SIGNAL_STAGE2_CONTEXT_FALLBACK')).toBe(true);
     expect(second.admitted).toBe(1);
   });
+
+  it('keeps the accumulated context-deferral budget across later retry attempts', async () => {
+    admitWithUnprovenContext(3);
+    const calls: number[] = [];
+    const classifierFn = async () => {
+      calls.push(Date.now());
+      return classification({ is_feedback: false, type: 'none', confidence: 0.5 });
+    };
+    const bounds = { maxDeferrals: 1, deadlineMs: 10 * 60_000, backoffMs: [30_000] };
+
+    const first = await runStage2CorrectionCycle({
+      workspaceDir, classifier: classifierFn, now: NOW, contextDeferral: bounds,
+    });
+    expect(first.contextDeferred).toBe(1);
+    expect(calls).toHaveLength(0);
+
+    // Budget is exhausted: fallback classifies once, and the pending verdict
+    // must retain the deferral record instead of resetting the wait.
+    const second = await runStage2CorrectionCycle({
+      workspaceDir, classifier: classifierFn, now: new Date(NOW.getTime() + 31_000), contextDeferral: bounds,
+    });
+    expect(calls).toHaveLength(1);
+    expect(second.stillPending).toBe(1);
+    expect(pendingPayloadFor(3).review.attempts).toBe(1);
+    expect(pendingPayloadFor(3).review.contextDeferral).toMatchObject({ deferrals: 1 });
+
+    // Next retry must classify immediately; no second deferral window.
+    const third = await runStage2CorrectionCycle({
+      workspaceDir, classifier: classifierFn, now: new Date(NOW.getTime() + 32_000), contextDeferral: bounds,
+    });
+    expect(third.contextDeferred ?? 0).toBe(0);
+    expect(calls).toHaveLength(2);
+    expect(pendingPayloadFor(3).review.attempts).toBe(2);
+  });
 });

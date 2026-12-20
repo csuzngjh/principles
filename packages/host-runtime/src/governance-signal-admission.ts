@@ -1687,12 +1687,12 @@ export function recordPendingCorrectionReview(input: CompletePendingReviewInput)
     );
     const attempts = parsed.payload.review.attempts + 1;
     const reviewResult: Stage2ReviewRecord = { verdict: gate.verdict, confidence: gate.confidence, reason: gate.reason };
-    const { contextDeferral: _consumedContextDeferral, ...reviewWithoutDeferral } = parsed.payload.review;
-    void _consumedContextDeferral;
+    // Keep any accumulated context-deferral budget: retries must share ONE
+    // bounded wait per candidate (not restart 10 minutes after every attempt).
     const nextPayload: PendingReviewPayload = {
       ...parsed.payload,
       review: {
-        ...reviewWithoutDeferral,
+        ...parsed.payload.review,
         attempts,
         reviewResult,
         lastAttemptAt: nowIso,
