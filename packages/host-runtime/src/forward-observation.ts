@@ -29,14 +29,20 @@ import { currentSourceRuleForwardScope, sourceRuleForwardScopeForGrant } from '.
 // Sample before the SQLite write lock and only inside the forward grant.
 // HEAD alone cannot identify dirty bytes. Never upgrade a status listing
 // (or an inherited Git checkout) to proof of a reproducible worktree.
-function observeProjectRevision(project: string): AfterToolCallEnvironmentFacts {
+function observeProjectRevision(project: string, warnings: string[]): AfterToolCallEnvironmentFacts {
   if (!existsSync(join(project, '.git'))) return {};
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
   const result = spawnSync('git', [
     '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
     'status', '--porcelain=v2', '--branch', '--no-ahead-behind', '--ignore-submodules=none', '--untracked-files=normal', '-z',
   ], { cwd: project, env, timeout: 350, maxBuffer: 65536, encoding: 'utf8', windowsHide: true });
-  if (result.status !== 0 || result.error || result.stderr || !result.stdout.endsWith('\0')) return {};
+  if (result.status !== 0 || result.error || result.stderr || !result.stdout.endsWith('\0')) {
+    const errorCode = (result.error as { code?: string } | undefined)?.code;
+    if (errorCode === 'ENOBUFS' || errorCode === 'ETIMEDOUT') {
+      warnings.push(`forward_project_revision_degraded:git status ${errorCode === 'ENOBUFS' ? 'output exceeded 64KB' : 'timed out at 350ms'}; repo evidence omitted`);
+    }
+    return {};
+  }
   const rows = result.stdout.split('\0').filter(Boolean);
   const repoCommit = /^# branch\.oid ([\da-f]{40}(?:[\da-f]{24})?)$/.exec(rows[0] ?? '')?.[1];
   if (!repoCommit) return {};
@@ -117,7 +123,7 @@ export function capturePreGateOpportunity(event: HostEvent, options: ForwardObse
     db = new Database(dbPath);
     db.pragma('busy_timeout = 100');
     convergeTrajectorySchemaVersion(db);
-    const revision = observeProjectRevision(resolveEvidenceProjectRoot(options.projectDir, event.context.workspaceDir));
+    const revision = observeProjectRevision(resolveEvidenceProjectRoot(options.projectDir, event.context.workspaceDir), warnings);
     const capturedAt = new Date().toISOString();
     const database = db;
     let authorizationAtWrite = false;

@@ -47,7 +47,12 @@ export function researchGenerationFetch({workspace, provider, modelId, key, base
   const {file} = d2Ref;
   const digest = d2Ref.sha256;
   function decisionBytes() {
-    const bytes = readFileSync(file);
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(file);
+    } catch {
+      return refuse('decision file unreadable');
+    }
     if (createHash('sha256').update(bytes).digest('hex') !== digest) refuse('decision drift');
     return bytes;
   }

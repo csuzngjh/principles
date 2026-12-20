@@ -7,7 +7,7 @@ import { PhilosopherPromptBuilder } from '../../../principles-core/dist/runtime/
 import { ScribePromptBuilder } from '../../../principles-core/dist/runtime/internalization/scribe-prompt-builder.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequestBudget } from '@principles/core/runtime/request-budget';
@@ -67,6 +67,13 @@ it('rejects calibration authority and budget drift before resolving a generator'
   expect(w.resolve).toThrow(/RESEARCH/);
   w.decision.role='generation'; w.decision.ledgerCreatedAt='changed'; w.bind();
   expect(w.resolve).toThrow(/RESEARCH/);
+  expect(w.budget.spent()).toBe(0);
+});
+
+it('refuses an unreadable generation decision with a structured nextAction',()=>{
+  const w=world();
+  unlinkSync(w.file);
+  expect(() => w.resolve()).toThrow(/RESEARCH_GENERATION_REFUSED: decision file unreadable \[nextAction:/);
   expect(w.budget.spent()).toBe(0);
 });
 
