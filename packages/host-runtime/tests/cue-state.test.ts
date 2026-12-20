@@ -94,7 +94,7 @@ describe('cue identity (§5.2)', () => {
       'console.log(JSON.stringify(r.ids));',
     ].join('\n');
     const outputs = ['w1', 'w2', 'w3'].map((worker) => {
-      const run = spawnSync(process.execPath, ['--input-type=module', '-e', child, moduleUrl, workspaceDir, worker], { cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8', timeout: 60_000 });
+      const run = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', child, moduleUrl, workspaceDir, worker], { cwd: path.resolve(import.meta.dirname, '..'), encoding: 'utf8', timeout: 60_000 });
       expect(run.status, run.stderr || run.stdout).toBe(0);
       return JSON.parse(run.stdout) as Record<string, string>;
     });
