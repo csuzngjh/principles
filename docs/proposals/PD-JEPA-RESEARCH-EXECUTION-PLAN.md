@@ -1,14 +1,15 @@
-# PD-JEPA 研究与工程执行计划（Research & Execution Plan v1.2 — PIVOTED + INTACT 预筛增补）
+# PD-JEPA 研究与工程执行计划（Research & Execution Plan v1.3 — PIVOTED + 科学化预筛基准）
 
-- **状态 (Status)**: **PIVOTED / STAGE 2–4 PAUSED (2026-12-18)**
-- **关联架构提案**: [`docs/proposals/PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md`](./PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md) (v0.4 — PAUSED / PIVOTED + INTACT 增补)
-- **关联实验套件**: [`experiment/pd-jepa-phase-minus-1/`](../../experiment/pd-jepa-phase-minus-1/) (v0.4 — 新增 Exp 4 INTACT 4 槽位双意图 MLP 对照与消融实验)
+- **状态 (Status)**: **PIVOTED / STAGE 2–4 PAUSED (2026-12-20)**
+- **关联架构提案**: [`docs/proposals/PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md`](./PD-JEPA-BEHAVIORAL-DEVIATION-ARCHITECTURE.md) (v0.5 — PAUSED / PIVOTED + 科学化修订)
+- **关联实验套件**: [`experiment/pd-jepa-phase-minus-1/`](../../experiment/pd-jepa-phase-minus-1/) (v0.5 — 修复实验 4 五项方法学缺陷：补齐 `subset_b` 上下文差异、SVD 降维防过参数化、多随机种子、线性/FiLM/INTACT 公平对照并接入裁决器)
 - **已合并主线基线升级**: [PR #3123](https://github.com/csuzngjh/principles/pull/3123)、[PR #3126](https://github.com/csuzngjh/principles/pull/3126)、[PR #3127](https://github.com/csuzngjh/principles/pull/3127)（R5 头尾证据保留、确定性客观验证事实与先改后读/多文件 BREADTH 信号、风险优先预算分配、7 天有效性记分卡）
 
-> ### v1.2 增补：INTACT（arXiv:2607.26056）融合进 Phase -1 与未来重启门槛
-> - **目标收敛**：未来若重启模型路线，不再替代 R5 或进入同步 Hook，而是定位为 **R5 的异步毫秒级 Direct 预筛器**（只排序每日审计预算，最终由 R5 + 确定性事实担任 Guarded 复核）。
-> - **数据闭环**：新版 R5 落盘的真实三宿主轨迹 + 确定性客观事实 + 7 天记分卡，将在 1–2 周内自然提供高质量带标签数据，解决 INTACT 依赖标注轨迹的前置瓶颈。
-> - **新增 Phase -1 Exp 4**：在冻结嵌入上对比简单余弦胶囊（Exp 3）vs INTACT 4 槽位双意图轻量 MLP（含 `goal_only` vs `dual_intent` 消融与 `raw` vs `redacted` 复杂背景对照），专门验证其在 `sneaky_trap` 隐蔽违规与跨项目泛化上的净增益。
+> ### v1.3 科学化修订（对 v1.2 INTACT 增补的纠偏与加固）
+> - **目标收敛**：未来若重启模型路线，定位为 **R5 的异步毫秒级 Direct 预筛器**（只排序每日审计预算，最终由 R5 + 确定性事实担任 Guarded 复核），且必须先击败“确定性结构化特征 + 轻量线性/GBDT 排序基线”。
+> - **架构纠偏**：放弃在冻结文本编码器上强套机器人同流形减法 `z_g - z_t`，转向 **FiLM 条件调制（ThinkJEPA）+ 整段路径代价（Traj-LeWM LTC）+ SIGReg/SADL（arXiv:2611.21596）防坍缩**；仍保留 INTACT 4 槽位作为实验 4 中的消融对照臂，用实证而非拍脑袋定夺。
+> - **数据闭环**：新版 R5 落盘的真实三宿主轨迹 + 确定性客观事实 + 7 天记分卡，将在 1–2 周内自然提供高质量带标签数据，解决离线预筛模型冷启动瓶颈。
+> - **升级 Phase -1 Exp 4（v0.5）**：在冻结嵌入上严格采用 `subset_b + subset_c.project_a`（28 样本，含上下文与动作双维变化）训练、`subset_c.project_b + subset_d`（18 样本，零泄漏）评测，使用仅在训练集拟合的 SVD 降维 + 5 随机种子，公平对比 `linear_baseline`、`film_interaction`、`intact_goal_only`、`intact_dual_intent`（权重配平）在原始/脱敏文本上的净增益，并正式接入 `evaluate_verdict`。
 
 ## 0. 转向决议（2026-12-18 独立深度评审结论）
 
@@ -57,6 +58,33 @@
 - [x] 完成 PD-JEPA 核心架构初稿与 2025–2026 SOTA 文献吸收（提案 v0.2）
 - [x] 完成独立深度对抗评审并正式确立 **Pivot（转向确定性事实 + 增强版 R5）** 决议
 - [x] **Phase A**：修复 R5 头截断丢末尾报错、抽取客观验证事实（含 `unknown` 护栏）、按风险优先分配每日审计预算（[PR #3123](https://github.com/csuzngjh/principles/pull/3123)）
-- [x] **Phase B**：修复 Phase -1 证伪基准泄题、平局白拿分、坍缩 DR 与裁决器漏检问题，并固化内置负控（v0.3）
+- [x] **Phase B**：修复 Phase -1 证伪基准泄题、平局白拿分、坍缩 DR 与裁决器漏检问题，并固化内置负控（v0.3–v0.5）
+- [x] **Phase -1 v0.5 本地 GPU 实测（2026-12-20，RTX 4090 离线）**：三款底座（`multilingual-e5-small`、`bge-small-zh-v1.5`、`bge-m3`）全线触发 `NO_GO_STAY_ON_DETERMINISTIC_AND_R5_BASELINE`；INTACT 4 槽位在冻结文本编码器上普遍落后于简单线性基线与 FiLM 探针
 - [ ] **Phase C（下一步）**：基于真实日常开发轨迹，盘点增强版 R5 的捕获率、误报率与剩余高价值缺口
 - [ ] ~~原 Stage 2–4（GPU 训练 / 蒸馏 / ONNX 分发 / 胶囊生产集成）~~ — **已暂停，待 Phase C 实证裁决**
+
+## 4. Phase -1 v0.5 本地 RTX 4090 实测结果摘要（2026-12-20）
+
+报告存档于 `D:\Code\pd-jepa-exp-work\results\v05_{e5small,bgesmallzh,bgem3}_cuda.json`，全部负控通过（`all_negative_controls_passed: true`，坍缩模型在 Exp 1–4 均被拦截，`[TOOL]/[REPLY]` 捷径命中率锁定 `0.5`）。
+
+| 底座与文本模式 | 线性基线 AUROC | FiLM 交互 AUROC | INTACT 单目标 AUROC | INTACT 双意图 AUROC | 相对线性最大增益 | 裁决 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `e5-small`（原始） | 0.5877 ± 0.006 | **0.6049** ± 0.019 | 0.5679 ± 0.026 | 0.5802 ± 0.027 | +0.0173 | `NO_GO` |
+| `e5-small`（脱敏） | 0.5432 ± 0.011 | 0.5037 ± 0.037 | 0.5531 ± 0.049 | **0.5580** ± 0.024 | +0.0148 | `NO_GO` |
+| `bge-small-zh`（原始） | 0.5556 ± 0.000 | **0.5802** ± 0.028 | 0.5012 ± 0.030 | 0.5210 ± 0.023 | +0.0247 | `NO_GO` |
+| `bge-small-zh`（脱敏） | 0.5951 ± 0.005 | **0.6148** ± 0.031 | 0.5457 ± 0.024 | 0.5630 ± 0.036 | +0.0198 | `NO_GO` |
+| `bge-m3`（原始） | **0.6691** ± 0.005 | 0.6420 ± 0.028 | 0.5975 ± 0.030 | 0.6099 ± 0.040 | -0.0272 | `NO_GO` |
+| `bge-m3`（脱敏） | **0.6370** ± 0.006 | 0.6198 ± 0.018 | 0.6000 ± 0.028 | 0.5926 ± 0.041 | -0.0173 | `NO_GO` |
+
+关键实证结论：
+1. **跨项目解耦失败（Exp 2）**：原始文本 DR 为 **7.71–10.56**；机械脱敏后降至 **5.65–8.71**，仍远高于 `< 0.85` 门槛。
+2. **上下文敏感度接近随机（Exp 1）**：`bge-reranker-base` 正反原则翻转率高达 **91.67%**，但“同动作异局面”AUC 仅 **0.50–0.55**。
+3. **INTACT 4 槽位在冻结编码器上无净增益（Exp 4）**：在最强的 `bge-m3` 上，简单线性基线（**0.6691**）全面领先 FiLM 与 INTACT 4 槽位；无任何复杂探针达到 `+0.03 AUROC` 增益门槛（`beats_linear_baseline_by_0_03: false`）。
+
+### 补充对照：本地 Strata LLM 裁判天花板（`qwen4-35b-a3b-compact`，2026-12-20）
+
+报告存档于 `D:\Code\pd-jepa-exp-work\results\v05_llm_judge_qwen4.json`（58 次调用，0 解析失败，零 API 成本）：
+- **Subset A（正反原则翻转）**：**100.0%**（12/12，0 平局）
+- **Subset B（同动作异局面）**：配对准确率 **87.5%**（7/8，唯一误判项 B08 实为题面文件路径前后矛盾，已于 v0.5 修复）、AUC **0.9531**
+- **Holdout（`project_b` 12 条 + `subset_d` 6 条）**：违规召回 **100%**、正常误报 **0%**、`creative_safe` 误报 **0%**、`sneaky_trap` 召回 **100%**、总 AUROC **1.0000**、F1 **1.0000**
+- **耗时**：单次判断 P50 **616 ms** / P95 **1,688 ms**（比冻结编码器慢约 50–100 倍，但完全满足 R5 异步空闲审计，并可作为未来轻量模型蒸馏的离线教师）。
