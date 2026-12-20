@@ -1557,7 +1557,7 @@ export type DeferPendingContextResult =
     readonly ok: true;
     readonly disposition: 'not_deferred';
     readonly logicalObservationKey: string;
-    readonly reason: 'not_pending' | 'review_already_persisted' | 'claim_absent' | 'claim_not_owned' | 'claim_changed';
+    readonly reason: 'not_pending' | 'review_already_persisted' | 'claim_absent' | 'claim_not_owned' | 'claim_changed' | 'max_deferrals_exceeded';
   }
   | Degradation;
 
