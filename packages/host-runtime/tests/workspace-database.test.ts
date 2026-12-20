@@ -133,13 +133,20 @@ describe('workspace-database unified SQLite factory (PRI-1360)', () => {
     for (const filePath of collectTsFiles(srcDir)) {
       if (path.resolve(filePath) === allowedBoundary) continue;
       const rel = path.relative(srcDir, filePath).replace(/\\/g, '/');
-      const content = fs.readFileSync(filePath, 'utf8');
+      const raw = fs.readFileSync(filePath, 'utf8');
+      // Strip block and line comments so JSDoc mentions never cause false positives.
+      const content = raw
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^\s*\/\/.*$/gm, '');
 
       if (/\bnew\s+Database\s*\(/.test(content)) {
         violations.push(`${rel}: raw \`new Database(...)\` instantiation`);
       }
       if (/^\s*import\s+(?!type\b)[^;\n]*from\s+['"]better-sqlite3['"]/m.test(content)) {
         violations.push(`${rel}: runtime import of \`better-sqlite3\``);
+      }
+      if (/\b(?:require|import)\s*\(\s*['"]better-sqlite3['"]\s*\)/.test(content)) {
+        violations.push(`${rel}: dynamic runtime load of \`better-sqlite3\``);
       }
     }
 

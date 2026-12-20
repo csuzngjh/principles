@@ -460,8 +460,11 @@ function sweepTrajectoryDb(args: {
     // Directive E2: a dry run opens trajectory.db READ-ONLY (fileMustExist —
     // a sweep never creates a database) and pins query_only ON; no WAL/journal
     // pragma is touched, so the file bytes cannot change.
-    db = openSqliteDatabase(dbPath, { readonly: !apply, wal: false });
-    if (!apply) db.pragma('query_only = ON');
+    db = openSqliteDatabase(dbPath, {
+      readonly: !apply,
+      wal: false,
+      ...(!apply ? { onOpen: (conn) => { conn.pragma('query_only = ON'); } } : {}),
+    });
   } catch (error) {
     return { error: `trajectory_open_failed: ${error instanceof Error ? error.message : String(error)}` };
   }
@@ -859,8 +862,12 @@ async function sweepStateDb(args: {
       await stateManager.initialize();
       db = stateManager.connection.getDb();
     } else {
-      db = openSqliteDatabase(stateDbPath, { readonly: true });
-      db.pragma('query_only = ON');
+      db = openSqliteDatabase(stateDbPath, {
+        readonly: true,
+        onOpen: (conn) => {
+          conn.pragma('query_only = ON');
+        },
+      });
     }
   } catch (error) {
     if (stateManager !== null) {
