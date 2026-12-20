@@ -56,6 +56,7 @@ vi.mock('../../src/core/event-log.js', () => ({
 
 const mockRecordPrincipleApplication = vi.fn(() => true);
 const mockRecordGateEnforcementEvidence = vi.fn();
+const mockObserveRuleCodeSafety = vi.fn(() => false);
 
 vi.mock('../../src/core/principle-application-ledger.js', () => ({
   recordPrincipleApplication: (...args: unknown[]) => mockRecordPrincipleApplication(...args),
@@ -63,6 +64,10 @@ vi.mock('../../src/core/principle-application-ledger.js', () => ({
 
 vi.mock('../../src/core/intervention-evidence-recorder.js', () => ({
   recordGateEnforcementEvidence: (...args: unknown[]) => mockRecordGateEnforcementEvidence(...args),
+}));
+
+vi.mock('../../src/core/rulecode-safety-circuit.js', () => ({
+  observeRuleCodeSafety: (...args: unknown[]) => mockObserveRuleCodeSafety(...args),
 }));
 
 // The receipt-ledger flag is ON so the shared deny accounting's ledger write is
@@ -184,6 +189,7 @@ describe('Gate Rule Host Only Pipeline', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockRecordPrincipleApplication.mockReturnValue(true);
+    mockObserveRuleCodeSafety.mockReturnValue(false);
   });
 
   describe('Rule Host blocks', () => {
@@ -317,6 +323,44 @@ describe('Gate Rule Host Only Pipeline', () => {
         expect.stringContaining('rule_batch_failed'),
       );
     });
+  });
+
+  describe('Rule Host requireApproval', () => {
+    it('should not block when Rule Host returns requireApproval', () => {
+      const event = {
+        toolName: 'exec',
+        params: { command: 'rm -rf node_modules' },
+      };
+
+      const result = handleSharedRuleHostResult(
+        event as never,
+        makeCtx() as never,
+        makeAllowResult({
+          evaluatedLiveRules: 1,
+          ruleDecision: 'requireApproval',
+          matched: true,
+          ruleId: 'R_003',
+          ruleReason: 'High-risk operation needs approval',
+          evaluations: [
+            {
+              toolName: 'exec',
+              filePath: event.params.command,
+              matched: true,
+              decision: 'requireApproval',
+              ruleId: 'R_003',
+              activationMode: 'live',
+              hostKind: 'openclaw',
+            },
+          ],
+        }),
+      );
+
+      expect(result).toBeUndefined();
+      expect(mockEventLogInstance.recordRuleEnforced).toHaveBeenCalledWith(
+        expect.objectContaining({ enforcement: 'requireApproval' })
+      );
+    });
+
   });
 
   describe('Tool-specific entry filtering (canonicalKind gate contract)', () => {

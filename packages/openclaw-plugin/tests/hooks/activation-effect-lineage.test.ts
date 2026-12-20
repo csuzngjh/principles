@@ -45,12 +45,17 @@ import {
   clearSession,
   seedSessionForTest,
 } from '../../src/core/session-tracker.js';
+import { resetRuleCodeSafetyCircuitsForTests } from '../../src/core/rulecode-safety-circuit.js';
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
 
 const BLOCK_RULE_ID = 'rule-pri899-block';
 const BLOCK_ACTIVATION_ID = 'act_code_pri899_block';
 const BLOCK_PRINCIPLE_ID = 'principle-pri899-block';
+
+const AUTOCORRECT_RULE_ID = 'rule-pri899-autocorrect';
+const AUTOCORRECT_ACTIVATION_ID = 'act_code_pri899_autocorrect';
+const AUTOCORRECT_PRINCIPLE_ID = 'principle-pri899-autocorrect';
 
 // PRI-532 shape: the agent's self-report marker line, resolved to a directive id.
 const SELF_REPORT_PRINCIPLE_ID = 'principle-pri899-prompt';
@@ -134,7 +139,7 @@ let gateWarnings: string[] = [];
  * adapter that owns recording/application — the same seam production uses.
  */
 function sharedResultFromReport(
-  report: ReturnType<typeof blockReport>,
+  report: ReturnType<typeof blockReport> | ReturnType<typeof autoCorrectReport>,
 ): HostEventResult {
   const decision = report.liveDecision;
   const activationId = report.liveDecisionActivationId;
@@ -147,21 +152,37 @@ function sharedResultFromReport(
     ...(activationId !== undefined ? { activationId } : {}),
     activationMode: 'live' as const,
   };
+  if (decision.decision === 'block') {
+    return {
+      decision: 'deny',
+      source: 'openclaw:before_tool_call',
+      reason: decision.reason,
+      metadata: {
+        evaluatedLiveRules: 1,
+        ruleId: decision.ruleId,
+        principleId: decision.principleId,
+        evaluations: [evaluation],
+      },
+    };
+  }
   return {
-    decision: 'deny',
+    decision: 'allow',
     source: 'openclaw:before_tool_call',
-    reason: decision.reason,
     metadata: {
       evaluatedLiveRules: 1,
+      ruleDecision: decision.decision,
+      matched: decision.matched,
       ruleId: decision.ruleId,
       principleId: decision.principleId,
+      ruleReason: decision.reason,
+      correctionProposal: decision.correctionProposal,
       evaluations: [evaluation],
     },
   };
 }
 
 function runSharedGate(
-  report: ReturnType<typeof blockReport>,
+  report: ReturnType<typeof blockReport> | ReturnType<typeof autoCorrectReport>,
   params: Record<string, unknown>,
   sessionId: string,
 ): PluginHookBeforeToolCallResult | void {
@@ -219,8 +240,37 @@ function blockReport(activationId: string | undefined) {
   };
 }
 
+function autoCorrectReport(activationId: string | undefined) {
+  return {
+    liveDecision: {
+      decision: 'auto_correct' as const,
+      matched: true,
+      reason: 'PRI899_AUTOCORRECT',
+      ruleId: AUTOCORRECT_RULE_ID,
+      principleId: AUTOCORRECT_PRINCIPLE_ID,
+      correctionProposal: {
+        ruleId: AUTOCORRECT_RULE_ID,
+        principleId: AUTOCORRECT_PRINCIPLE_ID,
+        confidence: 0.9,
+        applicationMode: 'live' as const,
+        notifyAgent: false,
+        correctedFields: [{ field: 'content', reason: 'PRI899 correction' }],
+        proposedParams: { path: path.join(workspaceDir, 'src', 'target.ts'), content: 'corrected' },
+      },
+    },
+    ...(activationId !== undefined ? { liveDecisionActivationId: activationId } : {}),
+    shadowDecisions: [],
+    skippedActivations: [],
+    liveRulesLoaded: 1,
+    evaluationStatus: 'ok' as const,
+  };
+}
+
 beforeEach(() => {
   clearPrincipleApplicationLedgerCache();
+  // The safety circuit keeps module-level state per workspace×activation; the
+  // file's fixtures reuse activation ids across temp workspaces.
+  resetRuleCodeSafetyCircuitsForTests();
   vi.clearAllMocks();
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-pri899-lineage-'));
   conn = new SqliteConnection(workspaceDir);
@@ -259,6 +309,27 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
     expect(row?.activation_id).toBe(BLOCK_ACTIVATION_ID);
     expect(row?.rule_id).toBe(BLOCK_RULE_ID);
     // The point of the whole ticket: the JOIN is no longer empty.
+    expect(joinedActivationCount()).toBe(1);
+  });
+
+  it('auto_correct_applied receipt links to the activation that produced the correction', () => {
+    seedSession('sess-pri899-ac');
+    insertActivation(AUTOCORRECT_ACTIVATION_ID, AUTOCORRECT_PRINCIPLE_ID, 'code_tool_hook');
+
+    const handled = runSharedGate(
+      autoCorrectReport(AUTOCORRECT_ACTIVATION_ID),
+      { path: path.join(workspaceDir, 'src', 'target.ts'), content: 'original' },
+      'sess-pri899-ac',
+    );
+
+    // Same observable as the legacy return: the corrected params go back to
+    // the host.
+    expect(handled).toEqual({
+      params: { path: path.join(workspaceDir, 'src', 'target.ts'), content: 'corrected' },
+    });
+    const row = effectRow('auto_correct_applied');
+    expect(row, gateWarnings.join(' | ')).toBeDefined();
+    expect(row?.activation_id).toBe(AUTOCORRECT_ACTIVATION_ID);
     expect(joinedActivationCount()).toBe(1);
   });
 

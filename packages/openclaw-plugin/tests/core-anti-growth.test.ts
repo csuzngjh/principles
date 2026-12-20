@@ -86,9 +86,9 @@ describe('PRI-212 plugin core anti-growth guard', () => {
     // resolveWorkspacePipelineHostDeps assembly; no new I/O beyond those
     // bindings.
     'pain-service.ts',
-    // rulecode-safety-circuit.ts removed: replaced by the ONE shared
-    // RulePolicyV2 safety circuit in @principles/host-runtime
-    // (rule-policy-safety-circuit.ts).
+    // RuleCode safety containment I/O boundary — reads approved scope from
+    // state.db and persists circuit isolation through the core safety store.
+    'rulecode-safety-circuit.ts',
     // PRI-530: Principle receipt metadata reader — plugin I/O boundary
     // (readonly state.db joins resolving block copy attribution).
     'principle-receipt-metadata.ts',

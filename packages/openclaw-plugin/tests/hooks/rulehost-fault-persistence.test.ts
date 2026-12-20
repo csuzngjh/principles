@@ -243,7 +243,7 @@ describe('PRI-1208 stage 3 E2E: a real gate fault reaches EventLog', () => {
       ruleId: 'R_E2E_LEGACY',
       mode: 'live',
     });
-    expect(String((skipped[0]?.['data'] as Record<string, unknown>)['reason'])).toContain('activation_artifact_invalid');
+    expect(String((skipped[0]?.['data'] as Record<string, unknown>)['reason'])).toContain('legacy_rulecode_not_executable');
     expect(String((skipped[0]?.['data'] as Record<string, unknown>)['nextAction'])).toContain('RulePolicyV2');
 
     freshWorkspace();
