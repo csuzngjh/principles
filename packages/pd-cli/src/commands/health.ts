@@ -10,7 +10,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import type { Command } from 'commander';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { PruningReadModel, PainChainReadModel, auditCandidateLedgerConsistency } from '@principles/core/runtime';
@@ -628,7 +628,7 @@ export async function handleHealth(opts: HealthOptions = {}): Promise<void> {
 
   if (fs.existsSync(pdDbPath)) {
     pdDbExists = true;
-    const db = Database(pdDbPath, { readonly: true });
+    const db = openSqliteDatabase(pdDbPath, { readonly: true });
     try {
       const cRow = db.prepare('SELECT COUNT(*) as total, status FROM principle_candidates GROUP BY status').all() as { total: number; status: string }[];
       for (const r of cRow) {

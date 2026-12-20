@@ -13,7 +13,7 @@
  * the hook decision (block/allow/inject) is NEVER affected by ledger writes.
  */
 import { SqliteConnection, RECEIPT_RETENTION_POLICY_DAYS, safeStringifyPreview } from '@principles/core/runtime';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { loadFeatureFlagFromConfig } from '@principles/host-runtime';
 import { getInjectedPrincipleIds, getInjectedActivationIds } from './session-tracker.js';

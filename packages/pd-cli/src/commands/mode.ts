@@ -19,7 +19,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import type { Command } from 'commander';
 import {
   PDRuntimeError,
@@ -268,7 +269,7 @@ function lookupTrajectorySession(governanceWorkspace: string, sessionId: string)
   if (!fs.existsSync(dbPath)) return { found: false, detail: 'trajectory_db_missing' };
   let db: Database.Database;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(dbPath, { readonly: true });
   } catch (error) {
     return { found: false, detail: `trajectory_db_unreadable: ${errorMessage(error)}` };
   }
@@ -364,7 +365,7 @@ function computeCrossCheckFromTrajectory(input: {
   const dbPath = resolveTrajectoryDbPath(input.governanceWorkspace);
   let db: Database.Database;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(dbPath, { readonly: true });
   } catch (error) {
     return unavailable(`trajectory_db_unreadable: ${errorMessage(error)}`);
   }

@@ -23,7 +23,8 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import {
   HOST_TOOL_DECLARATION_VERSION,
   createWorkspaceBehaviorEvidencePort,
@@ -349,7 +350,7 @@ export async function computeOpenClawWorkerReadiness(workspaceDir: string, optio
     // verify the tables the evidence port actually queries.
     let db: InstanceType<typeof Database> | undefined;
     try {
-      db = new Database(trajectoryDb, { readonly: true, fileMustExist: true });
+      db = openSqliteDatabase(trajectoryDb, { readonly: true });
       const tables = db.prepare(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('tool_calls', 'pain_events')",
       ).all() as { name: string }[];

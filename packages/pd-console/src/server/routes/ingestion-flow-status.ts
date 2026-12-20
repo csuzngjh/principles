@@ -23,7 +23,8 @@
 import fs from 'node:fs';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { resolveTrajectoryDbPath, resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { listPainInboxItems, readPainSubmissionRefusals, readSignalHealth } from '@principles/host-runtime';
 import { buildPainPerceptionView, type PainPerceptionView } from './config.js';
@@ -153,7 +154,7 @@ function readStuckPains(workspaceDir: string, now: Date): StuckPainRead {
   if (!fs.existsSync(dbPath)) return { status: 'ok', items: [] };
   let db: Database.Database | null = null;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(dbPath, { readonly: true });
     if (!tableExists(db, 'tasks')) return { status: 'ok', items: [] };
     const cutoffIso = new Date(now.getTime() - STUCK_PAIN_THRESHOLD_MINUTES * 60 * 1000).toISOString();
     const rows: unknown = db.prepare(
@@ -239,7 +240,7 @@ export function computeIngestionFlowStatus(
   if (trajectoryDbPresent) {
     let db: Database.Database | null = null;
     try {
-      db = new Database(dbPath, { readonly: true, fileMustExist: true });
+      db = openSqliteDatabase(dbPath, { readonly: true });
       trajectoryDbReadable = true;
 
       // OpenClaw user turns: ONLY count `user_turns` (never `governance_observations`)

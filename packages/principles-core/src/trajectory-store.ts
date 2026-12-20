@@ -16,7 +16,8 @@
  * import { listCorrectionSamples, reviewCorrectionSample } from '@principles/core/trajectory-store';
  */
 
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openCoreSqliteDatabase } from './runtime/store/sqlite-open.js';
 import { existsSync } from 'fs';
 import { resolveTrajectoryDbPath } from './runtime/store/storage-paths.js';
 import { convergeTrajectorySchemaVersion } from './runtime/trajectory-schema.js';
@@ -137,7 +138,7 @@ export function openTrajectoryDbReadonly(workspaceDir: string): Database.Databas
 
   let db: Database.Database;
   try {
-    db = new Database(dbPath, { readonly: true });
+    db = openCoreSqliteDatabase(dbPath, { readonly: true });
   } catch (err: unknown) {
     throw classifyTrajectoryDbFailure(dbPath, err, 'open');
   }
@@ -288,7 +289,7 @@ export function reviewCorrectionSample(
 
   let db: Database.Database;
   try {
-    db = new Database(dbPath);
+    db = openCoreSqliteDatabase(dbPath, { wal: false });
   } catch (err: unknown) {
     throw classifyTrajectoryDbFailure(dbPath, err, 'open');
   }

@@ -9,7 +9,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { migrateTrajectorySchemaV3ToV4 } from '@principles/core/runtime/trajectory-schema';
 import { forwardObservationScopeAuthorized } from '@principles/core/runtime/forward-observation-scope';
 import {
@@ -280,7 +281,7 @@ export async function handleTrajectoryMigrateV4(opts: TrajectoryMigrateV4Options
     } finally {
       fs.closeSync(fd);
     }
-    backupDb = new Database(backupPath, { readonly: true, fileMustExist: true });
+    backupDb = openSqliteDatabase(backupPath, { readonly: true });
     const quickCheck = backupDb.prepare('PRAGMA quick_check').get() as { quick_check?: unknown } | undefined;
     if (quickCheck?.quick_check !== 'ok') {
       refuse('backup_not_verified', 'The backup SQLite image failed quick_check; do not use it as the migration backup.');
@@ -311,9 +312,8 @@ export async function handleTrajectoryMigrateV4(opts: TrajectoryMigrateV4Options
   let db: Database.Database | undefined;
   let migrationBackupDb: Database.Database | undefined;
   try {
-    db = new Database(dbPath);
-    db.pragma('busy_timeout = 5000');
-    migrationBackupDb = new Database(backupPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(dbPath, { wal: false });
+    migrationBackupDb = openSqliteDatabase(backupPath, { readonly: true });
     const result = migrateTrajectorySchemaV3ToV4(db, { backupDb: migrationBackupDb });
     emitMigrateV4({ ok: true, status: result.status, workspaceDir, dbPath, backupPath }, opts.json === true);
   } catch (error) {
