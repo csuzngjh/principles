@@ -5,37 +5,28 @@ import { collectSync } from '../signal-collector.js';
 import { SignalCollectorOutputSchema, type MatchedPrecision, type UnifiedKeywordStore } from '../types.js';
 
 /**
- * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 phase 2A — lock the existing behavior.
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换（phase 2C）——钉住路由。
  *
- * `legacy` below is the pre-2A `scanKeywords`, frozen verbatim. It is the
- * comparison oracle and lives ONLY in this test (SPEC §9: "对照只留在测试中").
- * The production function must keep returning exactly the legacy routing while
- * additionally producing the §3.1 candidate attribution.
+ * 2A 的锁定曾对照 pre-2A `scanKeywords`；Owner 批准的 §6.2.2 切换（2026-12-19）
+ * 有意废止高精度直达 STRONG 通道与语法降级，因此 oracle 重新钉到新契约，
+ * 且只存在于本测试中（SPEC §9：「对照只留在测试中」）。契约：任何在成对引号
+ * 之外有出现的词库词条都是确认候选——matchedTerms 按词库键序、精度一律
+ * 'ambiguous'、确认必需要；零有效命中保持零命中形状。词库 `precision` 不得
+ * 影响路由。引号对在下方独立复现，引号检测的漂移无法隐藏。
  */
-const legacy = {
-  QUOTE_PAIRS: [
-    ['“', '”'],
-    ['「', '」'],
-    ['『', '』'],
-    ['`', '`'],
-    ['"', '"'],
-  ] as const,
-  CLAUSE_BOUNDARIES: new Set([
-    '。', '！', '？', '；', '\n', '，', '、', '：', ':', ';', ',', '!', '?', '.',
-  ]),
-  SENTENCE_BOUNDARIES: new Set(['。', '！', '？', '\n']),
-  THIRD_PERSON_PREFIX: /(?:他|她|它|有人|别人|旁人|同事|朋友|领导|客户|网友|用户)(?:说|说过|称|提到|认为|表示)|(?:文档|注释|日志|报错|错误信息|README)(?:里|上面|中)?(?:说|写着|写道|提到)|(?:据说|听说)/u,
-  NEGATION_ENDING: /(?:并不是|不是|没有|没|别|不|非)$/u,
-  HYPOTHETICAL_PREFIX: /^(?:如果|假如|要是|假设|万一)/u,
-  PRONOUN_ENDING: /(?:我|你|他|她|我们|你们|他们|并|也|都|就|可|但|而|却|还|又)$/u,
-  NEGATION_INITIAL_TERM: /^(?:不是|没|没有|别让)/u,
-} as const;
+const QUOTE_PAIRS: readonly (readonly [string, string])[] = [
+  ['“', '”'],
+  ['「', '」'],
+  ['『', '』'],
+  ['`', '`'],
+  ['"', '"'],
+];
 
-interface LegacyQuotedRange { start: number; end: number }
+interface OracleQuotedRange { start: number; end: number }
 
-function legacyFindQuotedRanges(text: string): LegacyQuotedRange[] {
-  const ranges: LegacyQuotedRange[] = [];
-  for (const [open, close] of legacy.QUOTE_PAIRS) {
+function oracleFindQuotedRanges(text: string): OracleQuotedRange[] {
+  const ranges: OracleQuotedRange[] = [];
+  for (const [open, close] of QUOTE_PAIRS) {
     let from = 0;
     while (from < text.length) {
       const openIndex = text.indexOf(open, from);
@@ -49,61 +40,8 @@ function legacyFindQuotedRanges(text: string): LegacyQuotedRange[] {
   return ranges;
 }
 
-function legacyIsInsideQuotes(start: number, end: number, ranges: readonly LegacyQuotedRange[]): boolean {
+function oracleIsInsideQuotes(start: number, end: number, ranges: readonly OracleQuotedRange[]): boolean {
   return ranges.some((range) => start >= range.start && end <= range.end);
-}
-
-function legacyClausePrefix(text: string, index: number): string {
-  let start = index;
-  while (start > 0 && !legacy.CLAUSE_BOUNDARIES.has(text[start - 1] ?? '')) start -= 1;
-  return text.slice(start, index);
-}
-
-function legacySentenceStartIndex(text: string, index: number): number {
-  let start = index;
-  while (start > 0 && !legacy.SENTENCE_BOUNDARIES.has(text[start - 1] ?? '')) start -= 1;
-  return start;
-}
-
-function legacyHasHypotheticalClauseInSentence(text: string, index: number): boolean {
-  const sentenceStart = legacySentenceStartIndex(text, index);
-  let clauseStart = sentenceStart;
-  for (let i = sentenceStart; i < index; i += 1) {
-    if (!legacy.CLAUSE_BOUNDARIES.has(text[i] ?? '')) continue;
-    if (legacy.HYPOTHETICAL_PREFIX.test(text.slice(clauseStart, i))) return true;
-    clauseStart = i + 1;
-  }
-  return false;
-}
-
-function legacyFindOccurrences(haystack: string, needle: string): number[] {
-  const positions: number[] = [];
-  if (needle.length === 0) return positions;
-  let from = 0;
-  while (from <= haystack.length - needle.length) {
-    const index = haystack.indexOf(needle, from);
-    if (index < 0) break;
-    positions.push(index);
-    from = index + needle.length;
-  }
-  return positions;
-}
-
-function legacyClassifyHighOccurrence(
-  normalizedText: string,
-  term: string,
-  occurrence: { index: number; quotedRanges: readonly LegacyQuotedRange[] },
-): 'strong' | 'downgraded' | 'quoted' {
-  const { index, quotedRanges } = occurrence;
-  const end = index + term.length;
-  if (legacyIsInsideQuotes(index, end, quotedRanges)) return 'quoted';
-  const prefix = legacyClausePrefix(normalizedText, index);
-  if (legacy.THIRD_PERSON_PREFIX.test(prefix)) return 'downgraded';
-  if (legacy.NEGATION_ENDING.test(prefix)) return 'downgraded';
-  if (legacy.PRONOUN_ENDING.test(prefix) && legacy.NEGATION_INITIAL_TERM.test(term)) return 'downgraded';
-  if (legacy.HYPOTHETICAL_PREFIX.test(prefix)) return 'downgraded';
-  if (legacyHasHypotheticalClauseInSentence(normalizedText, index)) return 'downgraded';
-  return 'strong';
 }
 
 interface LegacyRouting {
@@ -114,57 +52,37 @@ interface LegacyRouting {
   suggestedType: 'correction' | null;
 }
 
-/** The pre-2A scanKeywords body, verbatim. */
-function legacyScanKeywords(text: string, store: UnifiedKeywordStore): LegacyRouting {
+/** The §6.2.2 contract, implemented independently of the production matcher. */
+function oracleScanKeywords(text: string, store: UnifiedKeywordStore): LegacyRouting {
   const normalized = text.trim().toLowerCase();
-  const quotedRanges = legacyFindQuotedRanges(normalized);
-
-  let highHit: { term: string } | null = null;
-  const ambiguousHits: { term: string }[] = [];
-
+  const quotedRanges = oracleFindQuotedRanges(normalized);
+  const matchedTerms: string[] = [];
   for (const term of Object.keys(store.terms)) {
     if (!Object.hasOwn(store.terms, term)) continue;  // rc-5
     const kw = store.terms[term];
     if (!kw) continue;
     const lowered = term.toLowerCase();
-    if (kw.precision === 'high') {
-      const dispositions = legacyFindOccurrences(normalized, lowered)
-        .map((index) => legacyClassifyHighOccurrence(normalized, lowered, { index, quotedRanges }));
-      const strong = dispositions.includes('strong');
-      if (strong) {
-        highHit = { term };
-      } else if (dispositions.includes('downgraded')) {
-        ambiguousHits.push({ term });
+    if (lowered.length === 0) continue; // 空词不匹配（与生产的空针守卫一致）
+    // §6.2.2：词条是候选当且仅当存在一次引号外的出现。
+    let hasValidHit = false;
+    for (let i = 0; i + lowered.length <= normalized.length; i += 1) {
+      if (!normalized.startsWith(lowered, i)) continue;
+      if (!oracleIsInsideQuotes(i, i + lowered.length, quotedRanges)) {
+        hasValidHit = true;
+        break;
       }
-      continue;
     }
-    const hasOutsideQuotes = legacyFindOccurrences(normalized, lowered)
-      .some((index) => !legacyIsInsideQuotes(index, index + lowered.length, quotedRanges));
-    if (hasOutsideQuotes) {
-      ambiguousHits.push({ term });
-    }
+    if (hasValidHit) matchedTerms.push(term);
   }
-
-  if (highHit) {
+  if (matchedTerms.length > 0) {
     return {
       matched: true,
-      matchedTerms: [highHit.term],
-      matchedPrecision: 'high',
-      needsLlmConfirmation: false,
-      suggestedType: 'correction',
-    };
-  }
-
-  if (ambiguousHits.length > 0) {
-    return {
-      matched: true,
-      matchedTerms: ambiguousHits.map((h) => h.term),
+      matchedTerms,
       matchedPrecision: 'ambiguous',
       needsLlmConfirmation: true,
       suggestedType: 'correction',
     };
   }
-
   return {
     matched: false,
     matchedTerms: [],
@@ -214,8 +132,8 @@ function routingOf(result: ReturnType<typeof scanKeywords>): LegacyRouting {
 const CONFIG = { enableLlmStage: true, llmTimeoutMs: 0, promptTemplate: '', strongPainScore: 70, strongRateLimitPerHour: 5 };
 const FIXED_TS = '2026-12-19T00:00:00.000Z';
 
-describe('2A · legacy routing is locked (oracle = pre-2A scanKeywords, test-only)', () => {
-  it('explicit matrix: every pre-2A routing outcome is reproduced', () => {
+describe('2C · §6.2.2 routing is locked (oracle = §6.2.2 contract, test-only)', () => {
+  it('explicit matrix: every §6.2.2 routing outcome is reproduced', () => {
     const store: UnifiedKeywordStore = {
       version: 1,
       terms: {
@@ -236,14 +154,14 @@ describe('2A · legacy routing is locked (oracle = pre-2A scanKeywords, test-onl
       'TRY AGAIN', 'Try again and try again', '  try again  ', '', '   \n\t  ',
     ];
     for (const text of texts) {
-      expect(routingOf(scanKeywords(text, store)), JSON.stringify(text)).toEqual(legacyScanKeywords(text, store));
+      expect(routingOf(scanKeywords(text, store)), JSON.stringify(text)).toEqual(oracleScanKeywords(text, store));
     }
   });
 
   it('property: arbitrary text × arbitrary store — routing identical to the oracle', () => {
     fc.assert(
       fc.property(textArb, storeArb, (text, store) => {
-        expect(routingOf(scanKeywords(text, store))).toEqual(legacyScanKeywords(text, store));
+        expect(routingOf(scanKeywords(text, store))).toEqual(oracleScanKeywords(text, store));
       }),
       { numRuns: 400 },
     );
@@ -282,7 +200,7 @@ describe('2A · §3.1 attribution invariants (property)', () => {
             expect(m.end - m.start).toBe(m.cueId.toLowerCase().length);
           }
         }
-        // A hit for the legacy routing is exactly "at least one valid hit attributed".
+        // A hit for the §6.2.2 routing is exactly "at least one valid hit attributed".
         expect(result.matched).toBe(matches.length > 0);
         expect(result.storeRevision).toBe(store.version);
         // The same facts flow through the production entry and pass the schema.

@@ -8,8 +8,9 @@
  * prompt hook 承担一次磁盘读改写。
  *
  * 修复契约（与 countStage1Strong 既有惯例一致）：
- *  - 所有可从同步路径到达的健康计数写入（stage1Strong/stage2Queued/
- *    stage2Dropped/stage2Invocations）推迟到微任务执行；
+ *  - 所有可从同步路径到达的健康计数写入（stage2Queued/stage2Dropped/
+ *    stage2Invocations；stage1Strong 随 §6.2.2 切换的直达路径一并退役——
+ *    字段保留在持久化形状里，恒 0）推迟到微任务执行；
  *  - `enqueueSignalConfirmation`（SQLite 持久化）保持同步——可靠性要求，
  *    整改明确禁止异步化队列记录；
  *  - 本文件用真实的 signal-health 模块 + 临时目录验证可观测的调用顺序：
@@ -121,7 +122,7 @@ describe('AUDIT-P2-01: 分类器不可用降级分支的健康写入离开同步
     expect(health?.stage2Invocations).toBe(0);
   });
 
-  it('高精度命中：detectSync() 返回时 stage1Strong 未写盘，微任务后计数正确（既有惯例不回退）', async () => {
+  it('高精度命中：§6.2.2 切换后与其他候选一样入批量队列；健康写入仍推迟到微任务（P2-01 惯例不回退），stage1Strong 退役（恒 0）', async () => {
     const stateDir = path.join(tmpRoot, 'state');
     const wctx = makeWctx(stateDir);
     const host = new SignalCollectorHost(wctx as never, {
@@ -133,9 +134,14 @@ describe('AUDIT-P2-01: 分类器不可用降级分支的健康写入离开同步
 
     host.detectSync('这是错的，重来', 'sess-high', 'user', { captureAuthorized: true, turnIndex: 2 });
 
+    // P2-01 核心：detectSync() 返回时，健康文件尚未写入。
     expect(fs.existsSync(path.join(stateDir, 'signal-health.json'))).toBe(false);
     await flushMicrotasks();
-    expect(readSignalHealth(stateDir)?.stage1Strong).toBe(1);
+    // §6.2.2：无直达路径——命中持久化等待批量确认（stage2Queued）；
+    // 已退役的 stage1Strong 计数保持 0（字段保留在持久化形状里）。
+    const health = readSignalHealth(stateDir);
+    expect(health?.stage2Queued).toBe(1);
+    expect(health?.stage1Strong).toBe(0);
   });
 
   it('分类器不可用且普通消息零命中：写盘推迟到微任务，不入队；计数为 stage2Dropped', async () => {

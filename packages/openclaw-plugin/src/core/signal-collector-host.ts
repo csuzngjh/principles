@@ -464,22 +464,13 @@ export class SignalCollectorHost {
       ? { status: 'user_turn_persisted', userTurnRowid }
       : { status: 'user_turn_persist_failed', reason: persistFailureReason ?? 'record_user_turn_returned_no_rowid' };
 
-    // 5. 高精度短语命中 (high, STRONG) → 直接走 STRONG 分流 (同步)
-    if (!cachedRun && output.isSignal && output.strength === 'STRONG' && output.matchedPrecision === 'high') {
-      // PRI-788 G4: 健康度计数（旁路，失败不阻塞）。
-      // updateSignalHealth 是同步文件 I/O（readFileSync + mkdirSync + 原子写），
-      // 不能留在 before_prompt_build 的同步检测路径上；交由 countStage1Strong
-      // 推迟到微任务队列执行（与 hooks/trajectory-collector.ts 同一惯例），
-      // routeStrong 与 hook 返回不再被磁盘延迟放大。
-      this.countStage1Strong();
-      this.routeStrong(output, sessionId, userMessage, occurrenceId, {
-        turnIndex: options?.turnIndex,
-        referencesAssistantTurnId: options?.referencesAssistantTurnId ?? undefined,
-      });
-      return persistence;
-    }
+    // 5. SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换：高精度直达 STRONG 分支
+    // 已移除——所有命中现在流入第 6 步确认路径（实时分类器，或持久批量
+    // 确认队列）。STRONG 结果只来自 LLM 确认的裁决（下方确认路径调用
+    // routeStrong）。stage1Strong 健康计数随直通路径一并退役（字段保留在
+    // 持久化形状里，恒为 0）。
 
-    // 6. 普通歧义词 / 未命中 → 入队异步 LLM 确认 (不阻塞 prompt hook)
+    // 6. 所有命中 / 未命中 → 入队异步 LLM 确认 (不阻塞 prompt hook)
     // B-class authorization (SPEC §9.6): the LLM classification call exists
     // ONLY to route automatic Pain submissions — unauthorized workspaces do
     // not spend it and do not persist pain-routing candidates. The
@@ -600,7 +591,7 @@ export class SignalCollectorHost {
       // AUDIT-P2-02: 实际发起的分类调用计数。注意：本分支位于 detectSync 的
       // 同步调用栈上（async 函数体在首个 await 前同步执行），计数写入必须推迟
       // 到微任务，否则会把健康文件读改写带回 before_prompt_build（AUDIT-P2-01
-      // 的同族问题，countStage1Strong 惯例）。
+      // 的同族问题）。
       this.countStage2Invocation();
       let llmResult = null;
       // Gate 3: snapshot the conversation facts BEFORE the await. This runs on
@@ -946,20 +937,6 @@ export class SignalCollectorHost {
     const stateDir = this.wctx.stateDir;
     queueMicrotask(() => {
       updateSignalHealth(stateDir, (s) => { s.stage2DiscoverySkipped += 1; });
-    });
-  }
-
-  /**
-   * PRI-788 G4: stage1Strong 计数（旁路观测），刻意离开同步检测路径。
-   *
-   * `updateSignalHealth` 是同步 read-modify-write，直接放在 `detectSync` 里会让
-   * `before_prompt_build` 承担磁盘延迟。这里只触发计数，实际写入推迟到微任务
-   * 队列执行（写入本身仍在一个 tick 内同步完成，不会与其它写入交错）。
-   */
-  private countStage1Strong(): void {
-    const stateDir = this.wctx.stateDir;
-    queueMicrotask(() => {
-      updateSignalHealth(stateDir, (s) => { s.stage1Strong += 1; });
     });
   }
 

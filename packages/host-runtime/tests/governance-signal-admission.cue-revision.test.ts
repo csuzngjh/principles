@@ -199,6 +199,21 @@ describe('§5.2 · the snapshot revision grows only when the effective term set 
   });
 });
 
+/** Settle one pending row through the production claim/record/settle path. */
+async function settleOne(key: string, now: Date = NOW) {
+  const claimed = claimPendingCorrectionCandidates({ workspaceDir, limit: 50, now });
+  if (!claimed.ok) throw new Error(claimed.reason);
+  const target = claimed.candidates.find((c) => c.logicalObservationKey === key);
+  if (!target || target.claimToken === null) throw new Error('pending candidate not claimed: ' + key);
+  const reviewed = recordPendingCorrectionReview({
+    workspaceDir, logicalObservationKey: key, claimToken: target.claimToken,
+    llmResult: { is_feedback: true, type: 'correction', confidence: 0.95, reason: 'stage2' } satisfies LlmClassificationResult,
+    now,
+  });
+  if (!reviewed.ok) throw new Error(reviewed.reason);
+  return settlePendingCorrection({ workspaceDir, logicalObservationKey: key, claimToken: target.claimToken, now });
+}
+
 describe('§5.2 · lexicon changes never re-key the STRONG rate limit', () => {
   it('after the window is exhausted, adding / retiring / updating / refreshing / restoring the snapshot grants no extra quota; the window recovers on expiry', async () => {
     const live = createSharedCorrectionKeywordStore({ workspaceDir });
@@ -208,7 +223,10 @@ describe('§5.2 · lexicon changes never re-key the STRONG rate limit', () => {
         logicalObservationKey: `codex|rollout-p1|turn-fill-${i}|user`,
         hostTurnId: `turn-fill-${i}`,
       }), NOW, seed);
-      expect(result.ok && result.outcomes[0]).toMatchObject({ disposition: 'admitted', ruleVersion: SHARED_CORRECTION_RULE_VERSION });
+      expect(result.ok && result.outcomes[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+      // §6.2.2: the Stage-2 settle consumes the rule-version bucket.
+      const settled = await settleOne(`codex|rollout-p1|turn-fill-${i}|user`);
+      expect(settled.ok && settled.disposition).toBe('admitted');
     }
 
     writeLearnedStore([{ term: '先调查再说', weight: 0.9, source: 'user' }]);
@@ -229,7 +247,10 @@ describe('§5.2 · lexicon changes never re-key the STRONG rate limit', () => {
         logicalObservationKey: `codex|rollout-p1|turn-late-${turn}|user`,
         hostTurnId: `turn-late-${turn}`,
       }), NOW, snapshot);
-      expect(result.ok && result.outcomes[0], label).toMatchObject({ disposition: 'rate_limited' });
+      // §6.2.2: the pending admission itself is never rate-limited; the settle is.
+      expect(result.ok && result.outcomes[0], label).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+      const settled = await settleOne(`codex|rollout-p1|turn-late-${turn}|user`);
+      expect(settled, label).toMatchObject({ ok: true, disposition: 'pending', reason: 'rate_limited' });
     }
     // One bucket, keyed by the constant rule version, still holding exactly the window's quota.
     expect(withTrajectory((db) => db.prepare('SELECT root_session_id, rule_version, count FROM governance_correction_rate_limits').all())).toEqual([
@@ -254,10 +275,12 @@ describe('§5.2 · lexicon changes never re-key the STRONG rate limit', () => {
 
     // The window expires: quota recovers normally on the same rule version.
     const later = new Date(NOW.getTime() + GOVERNANCE_RATE_LIMIT_WINDOW_MS + 60_000);
-    const afterWindow = admit(correction({
+    const afterWindowQueued = admit(correction({
       logicalObservationKey: 'codex|rollout-p1|turn-after-window|user',
       hostTurnId: 'turn-after-window',
     }), later, restored);
-    expect(afterWindow.ok && afterWindow.outcomes[0]).toMatchObject({ disposition: 'admitted', ruleVersion: SHARED_CORRECTION_RULE_VERSION });
+    expect(afterWindowQueued.ok && afterWindowQueued.outcomes[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+    const afterWindow = await settleOne('codex|rollout-p1|turn-after-window|user', later);
+    expect(afterWindow).toMatchObject({ ok: true, disposition: 'admitted' });
   });
 });

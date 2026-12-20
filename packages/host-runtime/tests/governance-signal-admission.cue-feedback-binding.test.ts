@@ -202,7 +202,11 @@ describe('2B · pending admission records detection facts; the Stage-2 verdict c
 
   it('a rate-limited settle keeps the contribution waiting; the bounded projection completes a crash gap once', async () => {
     for (let i = 0; i < GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR; i += 1) {
-      admit(correction({ text: '不要自作主张,这是错的', logicalObservationKey: `codex|rollout-p1|turn-fill-${i}|user`, hostTurnId: `turn-fill-${i}` }));
+      const queued = admit(correction({ text: '不要自作主张,这是错的', logicalObservationKey: `codex|rollout-p1|turn-fill-${i}|user`, hostTurnId: `turn-fill-${i}` }));
+      expect(queued.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+      // §6.2.2: the bucket is consumed by the Stage-2 settle of each correction.
+      const filled = await review(`codex|rollout-p1|turn-fill-${i}|user`, CORRECTION);
+      expect(filled).toMatchObject({ ok: true, disposition: 'admitted' });
     }
     const key = 'codex|rollout-p1|turn-rl|user';
     admit(correction({ logicalObservationKey: key, hostTurnId: 'turn-rl' }));

@@ -30,6 +30,7 @@ import { EARNED_PRECISION_MIN_TP } from '../src/index.js';
 import { getDefaultPdConfig, invalidatePainSignalBridge } from '@principles/core/runtime';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import { CODEX_INGESTION_DISCLOSURE_VERSION } from '../src/codex-disclosure.js';
+import { runStage2CorrectionCycle } from '../src/signal-stage2-cycle.js';
 import type { LlmClassificationResult } from '@principles/core/runtime';
 
 const BASELINE_DDL = [
@@ -389,15 +390,23 @@ describe('worker concurrency and crash recovery (SPEC v0.3 §4.4.4/§4.4.5)', ()
   });
 
   it('rate limiting leaves the row pending and does NOT consume another attempt', async () => {
-    // Fill the shared per-session bucket with 5 admitted high-precision signals.
+    // Fill the shared per-session bucket with 5 admitted signals. §6.2.2: the
+    // bucket is consumed by the Stage-2 settle of each correction, not by the
+    // pending admission itself.
     for (let i = 0; i < 5; i += 1) {
-      const admitted = admit(correction({
+      const queued = admit(correction({
         text: `不要自作主张,这是错的 (${i})`,
         logicalObservationKey: `codex|rollout-rl|turn-${i}|user`,
         rolloutIdentity: 'rollout-rl',
         hostTurnId: `turn-${i}`,
       }));
-      expect(admitted.outcomes?.[0]).toMatchObject({ disposition: 'admitted' });
+      expect(queued.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review', duplicate: false });
+      const settled = await runStage2CorrectionCycle({
+        workspaceDir,
+        classifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.95, reason: 'seeded confirmation' }),
+        now: NOW,
+      });
+      expect(settled.admitted).toBe(1);
     }
     const key = 'codex|rollout-rl|turn-rl|user';
     admit(correction({ text: '这个不对', logicalObservationKey: key, rolloutIdentity: 'rollout-rl', hostTurnId: 'turn-rl' }));

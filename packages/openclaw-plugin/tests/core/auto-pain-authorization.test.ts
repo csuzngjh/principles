@@ -27,6 +27,11 @@ vi.mock('../../src/core/system-logger.js', () => ({
 vi.mock('../../src/utils/trace-id.js', () => ({
   createTraceId: vi.fn(() => 'trace-mock'),
 }));
+// §6.2.2：确认路径在写入点重验捕获授权（F11）；本套件演练的是 pain 授权门本身，
+// 捕获授权默认 granted（拒绝行为在 signal-collector-host.test.ts 有自己的负向测试）。
+vi.mock('../../src/core/conversation-capture-auth.js', () => ({
+  isConversationCaptureAuthorized: vi.fn(() => ({ authorized: true })),
+}));
 
 import { SignalCollectorHost } from '../../src/core/signal-collector-host.js';
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
@@ -91,10 +96,13 @@ describe('B-class auto-pain authorization (SPEC §9.6)', () => {
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 
-  it('authorized: STRONG high-precision hit follows the SPEC submission path', async () => {
-    const { host } = makeHost(true);
+  it('authorized: high-precision hit follows the SPEC submission path (Stage-2 confirms → STRONG)', async () => {
+    // §6.2.2 切换：Stage-1 不再直达 STRONG——授权主机上的命中经 Stage-2 确认后才提交。
+    const classifier = vi.fn().mockResolvedValue({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' });
+    const { host } = makeHost(true, { llmClassifier: classifier });
     host.detectSync('这是错的', 'sess', 'user', { captureAuthorized: true });
     await flushAsync();
+    expect(classifier).toHaveBeenCalledTimes(1);
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
   });
 
@@ -135,11 +143,13 @@ describe('B-class auto-pain authorization (SPEC §9.6)', () => {
 
   it('revocation is live: toggling the probe mid-life blocks the next signal', async () => {
     let authorized = true;
+    const classifier = vi.fn().mockResolvedValue({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' });
     const wctx = makeWctx();
     const host = new SignalCollectorHost(wctx as never, {
       keywordStore: testStore,
       config: testConfig,
       isAutoPainAuthorized: () => authorized,
+      llmClassifier: classifier as never,
     });
     host.detectSync('这是错的', 'sess', 'user', { captureAuthorized: true });
     await flushAsync();
@@ -149,5 +159,7 @@ describe('B-class auto-pain authorization (SPEC §9.6)', () => {
     host.detectSync('这是错的', 'sess2', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
+    // 撤销在分类调用之前生效：模型调用也不应发生。
+    expect(classifier).not.toHaveBeenCalled();
   });
 });

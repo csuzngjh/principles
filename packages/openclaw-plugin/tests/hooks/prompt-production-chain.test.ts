@@ -331,7 +331,7 @@ describe('PRI-1137 P2: the real registration → shared-runtime prompt productio
     expect(result?.prependSystemContext).toContain(text);
   });
 
-  it('same-run retry after a user_turn write failure persists once and routes STRONG only once', async () => {
+  it('same-run retry after a user_turn write failure persists once (no double write, no double routing)', async () => {
     await seedOnePrinciple();
     const sessionId = 'prod-chain-session-signal-retry';
     trajectoryControl.mode = 'fail_write';
@@ -342,8 +342,10 @@ describe('PRI-1137 P2: the real registration → shared-runtime prompt productio
     expect(first?.prependSystemContext).toContain(TEST_PRINCIPLE_TEXT);
     expect(userTurnRows(sessionId).count).toBe(0);
 
-    // The same host run retries its failed durable write. Stage-1 classification
-    // and STRONG routing are reused; only user_turn persistence is retried.
+    // The same host run retries its failed durable write. The Stage-1 detection
+    // is reused; only user_turn persistence is retried. §6.2.2: with no judge
+    // configured the hit never becomes a direct STRONG — the retry must not
+    // double-persist and must not double-route.
     trajectoryControl.mode = 'real';
     const retryEvent = { ...makeEvent(sessionId, 'run-signal-retry'), prompt: '这是错的' };
     const retry = await hook?.(retryEvent, makeHookCtx(sessionId, 'run-signal-retry')) as
@@ -352,7 +354,7 @@ describe('PRI-1137 P2: the real registration → shared-runtime prompt productio
     expect(userTurnRows(sessionId).count).toBe(1);
 
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 
   it('missing sessionId: no round key is fabricated and nothing is written', async () => {

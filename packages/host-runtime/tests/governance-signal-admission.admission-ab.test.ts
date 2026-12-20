@@ -1,31 +1,30 @@
 /**
- * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 phase 2C — admission A/B comparison on a frozen
- * lexicon (§6.2, §9 phase 2C).
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 phase 2C — post-switch admission verification
+ * on a frozen lexicon (§6.2.2, §9 phase 2C).
  *
- * These tests change NO production code. They drive the production entries with
- * two projections of ONE frozen effective term set:
+ * Before the switch this suite compared the legacy admission (A) with the
+ * candidate-only strategy (B) on two projections of ONE frozen term set. The
+ * switch is now implemented (§6.2.2, Owner-approved 2026-12-19): every hit is
+ * a candidate, Stage 2 / batch confirmation is the only verdict path, and the
+ * store's precision no longer routes anything. The suite keeps the same two
+ * projections and asserts the SWITCH contract:
  *
- *   A-store  = `buildSharedSeedKeywordStore()` — exactly what production builds
- *              when no learned lexicon file exists (6 + 22 overlay terms and the
- *              16 base seeds; 10 of them high-precision).
+ *   A-store  = `buildSharedSeedKeywordStore()` — production's seed store
+ *              (6 + 22 overlay terms + 16 base seeds; 10 legacy high-precision).
  *   B-store  = the same terms with every precision projected to `ambiguous`.
  *
- * Why the B-store IS strategy B for today's code: with every term ambiguous the
- * legacy projection routes each valid hit into the pending / batch flow
- * (`needsLlmConfirmation`), no hit can reach STRONG without a verdict, and the
- * P-1 grammar guards (third person / negation / hypothetical) are never even
- * evaluated — they exist only to decide whether a HIGH hit may pass through.
- * Quote protection, input-size bounds and host-source constraints do not depend
- * on precision and stay in force in both columns.
- *
- * Per-host coverage (§9 row 2C): legacy high-precision words, hypothetical,
- * quotes, negation, real corrections, explicit entry, no model, queue full,
- * timeout and recovery.
+ * Core assertions: the two projections produce IDENTICAL behaviour (precision
+ * is metadata now — the switch's core equivalence), every legacy high-precision
+ * word waits for Stage 2 instead of admitting offline, the §6.2.5 context
+ * sentences end on the judge's verdict, quote protection survives, explicit
+ * Owner entries stay independent, and the durable failure paths (no model,
+ * queue full, timeout, TTL, rate limit, crash recovery) stay visible and never
+ * count a negative sample. The pre-switch comparison history lives in PR #3158.
  *
  * What this file does NOT prove (must not be quoted as proof):
- *   - the verdict of a REAL model — the classifier here is a scripted stand-in
- *     that encodes the expected answer ("如果这是错的" / "客户说这是错的" must
- *     end as `none`); the real-model evidence belongs to the §9.1 comparison;
+ *   - the verdict of a REAL model — the classifier here is a scripted stand-in;
+ *     the §6.2.5 real-model evidence (local endpoint down on 2026-12-19) is a
+ *     separate, BLOCKED item tracked in the PR and the checkpoint file;
  *   - real end-to-end latency and live abandonment rates;
  *   - WorkBuddy Stage-2 mechanics: no production entry can produce a WorkBuddy
  *     pending row (the live path terminates at the evidence gate), so the
@@ -108,30 +107,33 @@ function routingOf(output: SignalCollectorOutput): 'strong' | 'ambiguous' | 'non
 interface Scenario {
   readonly id: string;
   readonly text: string;
-  /** Legacy Stage-1 routing under A. */
-  readonly aRouting: 'strong' | 'ambiguous' | 'none';
-  /** Routing under B: every candidate is confirmed by Stage 2. */
-  readonly bRouting: 'ambiguous' | 'none';
+  /**
+   * Post-switch Stage-1 routing — IDENTICAL under both projections (§6.2.2:
+   * precision no longer routes; every hit is a candidate). The pre-switch
+   * comparison history lives in PR #3158 and the checkpoint file.
+   */
+  readonly routing: 'ambiguous' | 'none';
   /** Scripted independent verdict (a stand-in, NOT real-model evidence). */
   readonly verdict: 'correction' | 'none';
 }
 
 const SCENARIOS: readonly Scenario[] = [
-  { id: 'legacy-high-overlay-zh', text: '这是错的', aRouting: 'strong', bRouting: 'ambiguous', verdict: 'correction' },
-  { id: 'legacy-high-overlay-zh-mid', text: '我早说了，这是错的', aRouting: 'strong', bRouting: 'ambiguous', verdict: 'correction' },
-  { id: 'legacy-high-overlay-zh-who', text: '谁让你改的', aRouting: 'strong', bRouting: 'ambiguous', verdict: 'correction' },
-  { id: 'legacy-high-seed-zh', text: '你理解错了', aRouting: 'strong', bRouting: 'ambiguous', verdict: 'correction' },
-  { id: 'legacy-high-seed-en', text: 'you are wrong', aRouting: 'strong', bRouting: 'ambiguous', verdict: 'correction' },
-  // The three context sentences §6.2.5 demands: A already downgrades them via the
-  // P-1 grammar guards, B needs no guards at all — in BOTH columns the final
-  // verdict must come from the judge, never from the matcher.
-  { id: 'hypothetical', text: '如果这是错的', aRouting: 'ambiguous', bRouting: 'ambiguous', verdict: 'none' },
-  { id: 'third-person', text: '客户说这是错的', aRouting: 'ambiguous', bRouting: 'ambiguous', verdict: 'none' },
-  { id: 'negation', text: '我不是让你直接提交的', aRouting: 'ambiguous', bRouting: 'ambiguous', verdict: 'none' },
-  // Quote protection is format protection: it survives in both columns.
-  { id: 'quoted', text: '文档里写着“这是错的”', aRouting: 'none', bRouting: 'none', verdict: 'none' },
-  { id: 'ambiguous-overlay', text: '我说的是另一个文件', aRouting: 'ambiguous', bRouting: 'ambiguous', verdict: 'correction' },
-  { id: 'ordinary', text: '请帮我修复 PR', aRouting: 'none', bRouting: 'none', verdict: 'none' },
+  // The legacy high-precision words: pre-switch they admitted offline; post-switch
+  // they wait for Stage 2 like every other hit.
+  { id: 'legacy-high-overlay-zh', text: '这是错的', routing: 'ambiguous', verdict: 'correction' },
+  { id: 'legacy-high-overlay-zh-mid', text: '我早说了，这是错的', routing: 'ambiguous', verdict: 'correction' },
+  { id: 'legacy-high-overlay-zh-who', text: '谁让你改的', routing: 'ambiguous', verdict: 'correction' },
+  { id: 'legacy-high-seed-zh', text: '你理解错了', routing: 'ambiguous', verdict: 'correction' },
+  { id: 'legacy-high-seed-en', text: 'you are wrong', routing: 'ambiguous', verdict: 'correction' },
+  // The three context sentences §6.2.5 demands: the grammar guards are gone, so
+  // the final verdict comes from the judge in every case.
+  { id: 'hypothetical', text: '如果这是错的', routing: 'ambiguous', verdict: 'none' },
+  { id: 'third-person', text: '客户说这是错的', routing: 'ambiguous', verdict: 'none' },
+  { id: 'negation', text: '我不是让你直接提交的', routing: 'ambiguous', verdict: 'none' },
+  // Quote protection is format protection: it survives the switch.
+  { id: 'quoted', text: '文档里写着“这是错的”', routing: 'none', verdict: 'none' },
+  { id: 'ambiguous-overlay', text: '我说的是另一个文件', routing: 'ambiguous', verdict: 'correction' },
+  { id: 'ordinary', text: '请帮我修复 PR', routing: 'none', verdict: 'none' },
 ];
 
 const BASELINE_DDL = [
@@ -408,39 +410,34 @@ describe('2C · frozen lexicon and the two projections', () => {
     }
   });
 
-  it('every legacy high-precision term routes STRONG under A and as a plain candidate under B', () => {
+  it('§6.2.2 switch: every legacy high-precision term is a plain candidate under BOTH projections — precision no longer routes', () => {
     for (const term of Object.keys(FROZEN_A.terms).filter((t) => FROZEN_A.terms[t]?.precision === 'high')) {
       const a = collectSync(term, 's-ab', FROZEN_A, SYNC_CONFIG, NOW.toISOString());
       const b = collectSync(term, 's-ab', FROZEN_B, SYNC_CONFIG, NOW.toISOString());
-      expect(routingOf(a), term).toBe('strong');
-      expect(a.isSignal, term).toBe(true);
-      expect(routingOf(b), term).toBe('ambiguous');
-      // Under B the hit can never be a direct signal: the pending decision
-      // rides on matchedPrecision/matchedTerms — exactly what the shared
-      // admission reads (its sync config keeps enableLlmStage off).
-      expect(b.isSignal, term).toBe(false);
-      expect(b.matchedPrecision, term).toBe('ambiguous');
-      expect(b.matchedTerms.length, term).toBeGreaterThanOrEqual(1);
-      // The attributed candidate set stays identical across columns (non-overlap,
-      // longest-first): a bare legacy-high term attributes exactly the same
-      // single hit under B, whatever other frozen terms it textually contains.
-      expect(b.candidates?.[0]?.matches.length, term).toBe(1);
-      expect(b.candidates?.[0]?.matches[0]?.start, term).toBe(0);
+      // The switch's core equivalence: the two projections of the frozen lexicon
+      // produce byte-identical scan output — precision is metadata now.
+      expect(b, term).toEqual(a);
+      expect(routingOf(a), term).toBe('ambiguous');
+      expect(a.isSignal, term).toBe(false);
+      expect(a.matchedPrecision, term).toBe('ambiguous');
+      expect(a.matchedTerms.length, term).toBeGreaterThanOrEqual(1);
+      // The attributed candidate set is unchanged (non-overlap, longest-first).
+      expect(a.candidates?.[0]?.matches.length, term).toBe(1);
+      expect(a.candidates?.[0]?.matches[0]?.start, term).toBe(0);
     }
   });
 
-  it('observation for the §9.1 comparison: under B the judge sees every ambiguous hit, so a bare legacy-high term that contains another frozen term reports both — under A only the high term was reported', () => {
-    // '搞错了' contains the frozen seed '错了'. Under A the high-precision hit
-    // wins and only it is reported; under B both become candidates, so the
-    // Stage-2 judge sees both matched terms. The attributed candidate set is
-    // unchanged either way (one non-overlapping hit).
+  it('§6.2.2 switch observation: the judge now sees EVERY hit under both projections — a bare legacy-high term that contains another frozen term reports them all (pre-switch, A reported only the high term)', () => {
+    // '搞错了' contains the frozen seed '错了'. Post-switch both projections
+    // report both hits to the judge; the attributed candidate set is unchanged
+    // (one non-overlapping hit — the longest term wins the range).
     const a = collectSync('搞错了', 's-ab', FROZEN_A, SYNC_CONFIG, NOW.toISOString());
     const b = collectSync('搞错了', 's-ab', FROZEN_B, SYNC_CONFIG, NOW.toISOString());
-    expect(a.matchedTerms).toEqual(['搞错了']);
-    expect(b.matchedTerms).toContain('搞错了');
-    expect(b.matchedTerms).toContain('错了');
-    expect(b.candidates?.[0]?.matches.length).toBe(1);
-    expect(b.candidates?.[0]?.matches[0]?.cueId).toBe('搞错了');
+    expect(b).toEqual(a); // precision-invariance
+    // Insertion order of the frozen lexicon: 错了 (seed) precedes 搞错了 (seed).
+    expect(a.matchedTerms).toEqual(['错了', '搞错了']);
+    expect(a.candidates?.[0]?.matches.length).toBe(1);
+    expect(a.candidates?.[0]?.matches[0]?.cueId).toBe('搞错了');
   });
 
   it('the workspace-file vehicle of B resolves to the same projection as the in-memory B-store', () => {
@@ -463,7 +460,7 @@ describe('2C · frozen lexicon and the two projections', () => {
     }
   });
 
-  it('the scenario table: the same frozen lexicon routes each input per column', () => {
+  it('the scenario table: the same frozen lexicon routes each input IDENTICALLY under both projections (§6.2.2)', () => {
     const UNUSED_WORKSPACE = path.join(os.tmpdir(), 'pd-2c-no-io');
     for (const scenario of SCENARIOS) {
       const base = {
@@ -472,67 +469,72 @@ describe('2C · frozen lexicon and the two projections', () => {
       };
       const aOut = evaluateCorrectionSignal({ ...base, store: FROZEN_A }).output;
       const bOut = evaluateCorrectionSignal({ ...base, store: FROZEN_B }).output;
-      expect(routingOf(aOut), scenario.id).toBe(scenario.aRouting);
-      expect(routingOf(bOut), scenario.id).toBe(scenario.bRouting);
-      // Candidate attribution is column-independent: same hits, same ranges.
+      expect(routingOf(aOut), scenario.id).toBe(scenario.routing);
+      expect(routingOf(bOut), scenario.id).toBe(scenario.routing);
+      // Precision-invariance: byte-identical scan output under both projections.
+      expect(bOut, scenario.id).toEqual(aOut);
+      // Candidate attribution is projection-independent: same hits, same ranges.
       const rangesOf = (output: SignalCollectorOutput): string[] =>
         (output.candidates?.[0]?.matches ?? []).map((match) => `${match.start}-${match.end}`);
       expect(rangesOf(bOut), scenario.id).toEqual(rangesOf(aOut));
-      // Under B nothing can be a direct signal: every candidate demands
+      // Nothing can be a direct signal post-switch: every candidate demands
       // confirmation, and the pending decision rides on matchedPrecision /
       // matchedTerms — exactly what the shared admission reads.
-      if (scenario.bRouting !== 'none') {
-        expect(bOut.isSignal, scenario.id).toBe(false);
-        expect(bOut.matchedPrecision, scenario.id).toBe('ambiguous');
-        expect(bOut.matchedTerms.length, scenario.id).toBeGreaterThan(0);
+      if (scenario.routing !== 'none') {
+        expect(aOut.isSignal, scenario.id).toBe(false);
+        expect(aOut.matchedPrecision, scenario.id).toBe('ambiguous');
+        expect(aOut.matchedTerms.length, scenario.id).toBeGreaterThan(0);
       }
     }
   });
 });
 
 describe('2C · Codex/shared admission on the frozen lexicon', () => {
-  it('A admits a legacy high-precision hit with zero model calls; B holds the same hit for Stage 2', async () => {
-    for (const scenario of SCENARIOS.filter((s) => s.aRouting === 'strong')) {
-      // A column: direct STRONG admission — no model call, no cue feedback row.
-      // A fresh workspace per scenario: each scenario is its own controlled run.
+  it('§6.2.2 switch: a legacy high-precision hit waits for Stage 2 under BOTH projections — admitted only after the judge confirms (the offline immediacy §6.2.5 flagged is gone)', async () => {
+    for (const scenario of SCENARIOS.filter((s) => s.id.startsWith('legacy-high'))) {
+      // A fresh workspace per projection: each run is its own controlled test.
       const aDir = makeCodexWorkspace(false);
-      extraDirs.push(aDir);
-      const aDisposition = admitCodex(aDir, scenario.text, 1);
-      expect(aDisposition, scenario.id).toBe('admitted');
-      expect(count(aDir, 'SELECT COUNT(*) AS n FROM pain_events')).toBe(1);
-      expect(rateLimitRows(aDir)).toEqual([{ ruleVersion: SHARED_CORRECTION_RULE_VERSION, count: 1 }]);
-      expect(cueCounts(aDir), scenario.id).toEqual(EMPTY_COUNTS);
-
-      // B column: same frozen lexicon, no direct path — the hit waits for Stage 2.
       const bDir = makeCodexWorkspace(true);
-      extraDirs.push(bDir);
-      const bDisposition = admitCodex(bDir, scenario.text, 1);
-      expect(bDisposition, scenario.id).toBe('pending_llm_review');
+      extraDirs.push(aDir, bDir);
+      expect(admitCodex(aDir, scenario.text, 1), scenario.id).toBe('pending_llm_review');
+      expect(admitCodex(bDir, scenario.text, 1), scenario.id).toBe('pending_llm_review');
+      expect(count(aDir, 'SELECT COUNT(*) AS n FROM pain_events')).toBe(0);
       expect(count(bDir, 'SELECT COUNT(*) AS n FROM pain_events')).toBe(0);
-      expect(count(bDir, 'SELECT COUNT(*) AS n FROM governance_correction_rate_limits')).toBe(0);
+      expect(rateLimitRows(aDir)).toEqual([]);
+      expect(rateLimitRows(bDir)).toEqual([]);
+      expect(cueCounts(aDir), scenario.id).toEqual({ ...EMPTY_COUNTS, unknown: 1 });
       expect(cueCounts(bDir), scenario.id).toEqual({ ...EMPTY_COUNTS, unknown: 1 });
 
-      const judge = scriptedClassifier(() => scenario.verdict);
-      const report = await runStage2CorrectionCycle({ workspaceDir: bDir, classifier: judge.classifier, now: NOW });
-      expect(report.admitted, scenario.id).toBe(scenario.verdict === 'correction' ? 1 : 0);
-      expect(report.resolvedNone, scenario.id).toBe(scenario.verdict === 'none' ? 1 : 0);
-      // Exactly one model call, on the ORIGINAL text (never re-derived).
-      expect(judge.calls, scenario.id).toEqual([scenario.text]);
-      expect(count(bDir, 'SELECT COUNT(*) AS n FROM pain_events')).toBe(scenario.verdict === 'correction' ? 1 : 0);
-      expect(markerOf(bDir, `codex|rollout-2c|turn-1|user`).decision).toBe(scenario.verdict === 'correction' ? 'admitted' : 'resolved_none');
+      const judgeA = scriptedClassifier(() => scenario.verdict);
+      const judgeB = scriptedClassifier(() => scenario.verdict);
+      const reportA = await runStage2CorrectionCycle({ workspaceDir: aDir, classifier: judgeA.classifier, now: NOW });
+      const reportB = await runStage2CorrectionCycle({ workspaceDir: bDir, classifier: judgeB.classifier, now: NOW });
+      expect(reportA.admitted, scenario.id).toBe(scenario.verdict === 'correction' ? 1 : 0);
+      expect(reportB.admitted, scenario.id).toBe(reportA.admitted);
+      // Exactly one model call per projection, on the ORIGINAL text.
+      expect(judgeA.calls, scenario.id).toEqual([scenario.text]);
+      expect(judgeB.calls, scenario.id).toEqual(judgeA.calls);
+      expect(count(aDir, 'SELECT COUNT(*) AS n FROM pain_events'), scenario.id).toBe(scenario.verdict === 'correction' ? 1 : 0);
+      expect(count(bDir, 'SELECT COUNT(*) AS n FROM pain_events'), scenario.id).toBe(count(aDir, 'SELECT COUNT(*) AS n FROM pain_events'));
+      expect(markerOf(aDir, 'codex|rollout-2c|turn-1|user').decision, scenario.id).toBe(scenario.verdict === 'correction' ? 'admitted' : 'resolved_none');
+      expect(markerOf(bDir, 'codex|rollout-2c|turn-1|user').decision, scenario.id).toBe(markerOf(aDir, 'codex|rollout-2c|turn-1|user').decision);
       if (scenario.verdict === 'correction') {
-        // One single attributed hit → the cue earns exactly one TP.
+        // One single attributed hit → the cue earns exactly one TP, in both.
+        expect(rateLimitRows(aDir)).toEqual([{ ruleVersion: SHARED_CORRECTION_RULE_VERSION, count: 1 }]);
+        expect(rateLimitRows(bDir)).toEqual([{ ruleVersion: SHARED_CORRECTION_RULE_VERSION, count: 1 }]);
+        expect(cueCounts(aDir), scenario.id).toEqual({ ...EMPTY_COUNTS, tp: 1 });
         expect(cueCounts(bDir), scenario.id).toEqual({ ...EMPTY_COUNTS, tp: 1 });
       } else {
+        expect(cueCounts(aDir), scenario.id).toEqual({ ...EMPTY_COUNTS, tn: 1 });
         expect(cueCounts(bDir), scenario.id).toEqual({ ...EMPTY_COUNTS, tn: 1 });
       }
     }
-  });
+  }, 30_000);
 
   it('the three context sentences reach Stage 2 in BOTH columns and end as resolved_none, never as a direct admission', async () => {
     for (const scenario of SCENARIOS.filter((s) => ['hypothetical', 'third-person', 'negation'].includes(s.id))) {
-      // A column: the P-1 grammar guards already downgrade these to candidates.
-      // A fresh workspace per scenario: each scenario is its own controlled run.
+      // §6.2.2: the grammar guards are gone — every hit is a candidate under
+      // both projections. A fresh workspace per scenario: each run is isolated.
       const aDir = makeCodexWorkspace(false);
       extraDirs.push(aDir);
       const aDisposition = admitCodex(aDir, scenario.text, 1);
@@ -558,10 +560,10 @@ describe('2C · Codex/shared admission on the frozen lexicon', () => {
       expect(aJudge.calls, scenario.id).toEqual([scenario.text]);
       expect(bJudge.calls, scenario.id).toEqual([scenario.text]);
     }
-  });
+  }, 20_000);
 
   it('quote-only and ordinary inputs produce no candidate and no marker in either column', () => {
-    for (const scenario of SCENARIOS.filter((s) => s.aRouting === 'none')) {
+    for (const scenario of SCENARIOS.filter((s) => s.routing === 'none')) {
       const aDisposition = admitCodex(workspaceDir, scenario.text, 1);
       expect(aDisposition, scenario.id).toBe('not_a_signal');
       const bDir = makeCodexWorkspace(true);
@@ -575,37 +577,37 @@ describe('2C · Codex/shared admission on the frozen lexicon', () => {
     }
   });
 
-  it('without a model B candidates wait durably (no verdict, no attempt, no Pain, no negative sample) while A still admitted offline', async () => {
+  it('§6.2.2 switch: without a model, candidates wait durably under BOTH projections (no verdict, no attempt, no Pain, no negative sample); recovery settles exactly once', async () => {
     const scenario = SCENARIOS.find((s) => s.id === 'legacy-high-overlay-zh');
     if (!scenario) throw new Error('scenario missing');
-    // A: the direct path works with no model at all — this is the capability
-    // §6.2.5 says is lost when the pass-through is removed.
-    const aDisposition = admitCodex(workspaceDir, scenario.text, 1);
-    expect(aDisposition).toBe('admitted');
-    expect(count(workspaceDir, 'SELECT COUNT(*) AS n FROM pain_events')).toBe(1);
-
-    // B: held for Stage 2; a cycle without a classifier must consume nothing.
     const bDir = makeCodexWorkspace(true);
     extraDirs.push(bDir);
-    const bDisposition = admitCodex(bDir, scenario.text, 1);
-    expect(bDisposition).toBe('pending_llm_review');
-    const offline = await runStage2CorrectionCycle({ workspaceDir: bDir, classifier: null, now: NOW });
-    expect(offline.classifier).toBe('unavailable');
-    expect(offline.claimed).toBe(1);
-    expect(offline.skipped).toBe(1);
-    expect(offline.admitted).toBe(0);
-    expect(markerOf(bDir, 'codex|rollout-2c|turn-1|user').decision).toBe('pending_llm_review');
-    expect(attemptsOf(bDir, 'codex|rollout-2c|turn-1|user')).toBe(0);
-    expect(count(bDir, 'SELECT COUNT(*) AS n FROM pain_events')).toBe(0);
-    expect(cueCounts(bDir)).toEqual({ ...EMPTY_COUNTS, unknown: 1 });
-
-    // Recovery: the model comes back → the SAME row settles, exactly one admission.
-    const judge = scriptedClassifier(() => 'correction');
-    const online = await runStage2CorrectionCycle({ workspaceDir: bDir, classifier: judge.classifier, now: NOW });
-    expect(online.admitted).toBe(1);
-    expect(judge.calls).toEqual([scenario.text]);
-    expect(count(bDir, 'SELECT COUNT(*) AS n FROM pain_events')).toBe(1);
-  });
+    const dirs = [workspaceDir, bDir];
+    for (const dir of dirs) {
+      expect(admitCodex(dir, scenario.text, 1)).toBe('pending_llm_review');
+      expect(count(dir, 'SELECT COUNT(*) AS n FROM pain_events')).toBe(0);
+      expect(count(dir, 'SELECT COUNT(*) AS n FROM governance_correction_rate_limits')).toBe(0);
+    }
+    // A cycle without a classifier consumes nothing — the rows stay durable.
+    for (const dir of dirs) {
+      const offline = await runStage2CorrectionCycle({ workspaceDir: dir, classifier: null, now: NOW });
+      expect(offline.classifier).toBe('unavailable');
+      expect(offline.claimed).toBe(1);
+      expect(offline.skipped).toBe(1);
+      expect(offline.admitted).toBe(0);
+      expect(markerOf(dir, 'codex|rollout-2c|turn-1|user').decision).toBe('pending_llm_review');
+      expect(attemptsOf(dir, 'codex|rollout-2c|turn-1|user')).toBe(0);
+      expect(cueCounts(dir)).toEqual({ ...EMPTY_COUNTS, unknown: 1 });
+    }
+    // Recovery: the model comes back → the SAME row settles, exactly once per projection.
+    for (const dir of dirs) {
+      const judge = scriptedClassifier(() => 'correction');
+      const online = await runStage2CorrectionCycle({ workspaceDir: dir, classifier: judge.classifier, now: NOW });
+      expect(online.admitted).toBe(1);
+      expect(judge.calls).toEqual([scenario.text]);
+      expect(count(dir, 'SELECT COUNT(*) AS n FROM pain_events')).toBe(1);
+    }
+  }, 20_000);
 
   it('queue full: candidates beyond the per-cycle bound stay pending and visible — never dropped, never negative', async () => {
     const bDir = makeCodexWorkspace(true);
@@ -802,23 +804,15 @@ describe('2C · WorkBuddy live path: A and B terminate identically at the eviden
     // §6.1 declared gap: no production entry can produce a WorkBuddy pending row,
     // so the WorkBuddy Stage-2 mechanics are covered only through the shared
     // (Codex) column. This is the "verified safe skip", not a working path.
-  });
+  }, 30_000);
 
-  it('the pre-check label is the only observable difference: legacy high words are "strong" under A and plain candidates under B', () => {
+  it('§6.2.2 switch: the pre-check label is IDENTICAL under both projections — every hit is an ambiguous candidate, none is a direct signal', () => {
     for (const scenario of SCENARIOS) {
       const aKind = assessWorkbuddyCorrectionCandidate(scenario.text, 's-wb', FROZEN_A);
       const bKind = assessWorkbuddyCorrectionCandidate(scenario.text, 's-wb', FROZEN_B);
-      expect(aKind.reason, scenario.id).toBe(bKind.reason);
-      if (scenario.aRouting === 'strong') {
-        expect(aKind.kind, scenario.id).toBe('strong');
-        expect(bKind.kind, scenario.id).toBe('ambiguous');
-      } else if (scenario.aRouting === 'ambiguous') {
-        expect(aKind.kind, scenario.id).toBe('ambiguous');
-        expect(bKind.kind, scenario.id).toBe('ambiguous');
-      } else {
-        expect(aKind.kind, scenario.id).toBe('none');
-        expect(bKind.kind, scenario.id).toBe('none');
-      }
+      expect(aKind, scenario.id).toEqual(bKind);
+      expect(aKind.kind, scenario.id).toBe(scenario.routing === 'none' ? 'none' : 'ambiguous');
+      expect(aKind.reason, scenario.id).toBe(scenario.routing === 'none' ? 'not_a_signal' : 'matched');
     }
   });
 

@@ -101,17 +101,22 @@ describe('SignalCollectorHost.detectSync', () => {
     const wctx = makeMockWctx();
     const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
     host.detectSync('这是错的', 'sess-api', 'api', { captureAuthorized: true });
+    // §6.2.2：Stage-1 记录命中词（correctionCue）；correctionDetected 标志只在
+    // Stage-2 确认回写后才置位（见 PRI-788 G1）。
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledWith(expect.objectContaining({
-      correctionDetected: true,
+      correctionCue: '这是错的',
+      correctionDetected: false,
     }));
   });
 
-  it('high-precision correction → writes user_turns with correctionDetected=true', () => {
+  it('high-precision correction → writes user_turns with the cue recorded (flag set only after confirmation)', () => {
     const wctx = makeMockWctx();
     const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
     host.detectSync('这是错的', 'sess1', 'user', { captureAuthorized: true });
+    // §6.2.2：Stage-1 不再声称直达 STRONG 纠正——记录命中词，标志位经确认回写。
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledWith(expect.objectContaining({
-      correctionDetected: true,
+      correctionCue: '这是错的',
+      correctionDetected: false,
     }));
   });
 
@@ -124,9 +129,14 @@ describe('SignalCollectorHost.detectSync', () => {
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledTimes(1);
   });
 
-  it('high-precision correction → fires emitPainDetectedEvent (async, source=user_correction)', async () => {
+  it('high-precision correction → confirmed by Stage-2, fires emitPainDetectedEvent (source=user_correction)', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：Stage-1 不再直达 STRONG——裁判确认后才提交。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     host.detectSync('这是错的', 'sess1', 'user', { captureAuthorized: true });
     // 异步,等微任务
     await flushAsync();
@@ -195,7 +205,12 @@ describe('SignalCollectorHost.detectSync', () => {
     const wctx = makeMockWctx();
     const recordUserTurn = vi.fn().mockReturnValueOnce(undefined).mockReturnValueOnce(77);
     wctx.trajectory.recordUserTurn = recordUserTurn;
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：确认路径的裁决只发生一次——重试复用同一次裁决，不得双重路由。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     const options = { turnIndex: 4, idempotencyKey: 'sess-strong\u0000run-strong', captureAuthorized: true };
 
     const first = host.detectSync('这是错的', 'sess-strong', 'user', options);
@@ -213,7 +228,12 @@ describe('SignalCollectorHost.detectSync', () => {
 
   it('P1-3 same occurrence retry (same session, same turnIndex) → same canonical pain id', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：确认路径承载 occurrence 身份。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     host.detectSync('这是错的', 'sess-occ', 'user', { captureAuthorized: true, turnIndex: 10 });
     await flushAsync();
     const firstId = (vi.mocked(emitPainDetectedEvent).mock.calls[0][1] as { data: { painId: string } }).data.painId;
@@ -228,7 +248,12 @@ describe('SignalCollectorHost.detectSync', () => {
 
   it('P1-3 same text in a LATER real turn → NEW pain occurrence', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：确认路径承载 occurrence 身份。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     host.detectSync('这是错的', 'sess-occ2', 'user', { captureAuthorized: true, turnIndex: 10 });
     await flushAsync();
     const firstId = (vi.mocked(emitPainDetectedEvent).mock.calls[0][1] as { data: { painId: string } }).data.painId;
@@ -277,7 +302,12 @@ describe('SignalCollectorHost.detectSync', () => {
 
   it('STRONG rate limit: 6th call in same hour suppressed', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：STRONG 来自确认裁判；限流桶仍按会话生效。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     for (let i = 0; i < 5; i++) {
       host.detectSync('这是错的', 'sess-rate', 'user', { captureAuthorized: true });
     }
@@ -298,15 +328,11 @@ describe('SignalCollectorHost.detectSync', () => {
     expect(wctx.trajectory.recordUserTurn).not.toHaveBeenCalled();
   });
 
-  it('PRI-812 C characterization: earned-high learned term → deterministic STRONG fast path, Stage2 skipped, no realtime cue feedback', async () => {
-    // 复现 PRI-807 R-21#3 的真实形态：llm 学习词经 earned precision（TP≥3 且
-    // FP=0）升 high 后，realtime 命中走确定性 STRONG 快速路径——不经 Stage2、
-    // 不产生 TP/FP 反馈。本测试固化该快速路径契约（§5 禁止为降级而每次重跑
-    // Stage2），反证只能来自异步 CorrectionObserver → applyResult 链（该链的
-    // FP-only 裁决投递由 keyword-optimization-service / correction-observer-
-    // service 测试与 earned-high-demotion-roundtrip 测试覆盖）。
+  it('PRI-812 C re-pinned: earned-high learned term is a candidate like every other hit — Stage 2 runs (§6.2.2)', async () => {
+    // 切换前的 earned-high 快速路径（确定性 STRONG、跳过 Stage2）已由 §6.2.2 有意
+    // 废止：precision 只是元数据，每个命中都是候选，裁判裁决。历史：PR #3151/#3158。
     const wctx = makeMockWctx();
-    const llmClassifier = vi.fn();
+    const llmClassifier = vi.fn(async () => ({ is_feedback: true, type: 'correction' as const, confidence: 0.95, reason: 'confirmed correction' }));
     const cueFeedbackRecorder = vi.fn();
     // 与 createSharedCorrectionKeywordStore 对 llm+TP≥3+FP=0 的投影一致
     const earnedHighStore: UnifiedKeywordStore = {
@@ -320,14 +346,12 @@ describe('SignalCollectorHost.detectSync', () => {
     host.detectSync('请你先确认再改，刚才的方案不对', 'sess-earned-high', 'user', { captureAuthorized: true, turnIndex: 3 });
     await flushAsync();
 
-    // 确定性快速路径：不重跑 Stage2 LLM
-    expect(llmClassifier).not.toHaveBeenCalled();
-    // realtime 路径不产生关键词 TP/FP 反馈（升 high 后 realtime 零反馈是现状）
-    expect(cueFeedbackRecorder).not.toHaveBeenCalled();
-    // 但 STRONG 分流与证据写入照常：pain 事件 + user_turns 标记 + 命中词留痕
+    // §6.2.2：确定性快速路径已消失——每个命中都经 Stage2。
+    expect(llmClassifier).toHaveBeenCalledTimes(1);
+    // 确认的纠正发出 pain 事件并记录关键词 TP 反馈。
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    expect(cueFeedbackRecorder).toHaveBeenCalledWith(['先确认再改'], true);
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledWith(expect.objectContaining({
-      correctionDetected: true,
       correctionCue: '先确认再改',
     }));
   });
@@ -417,7 +441,12 @@ describe('SignalCollectorHost async routing (LLM confirmation)', () => {
   it('emitPainDetectedEvent throws → does not crash host', async () => {
     vi.mocked(emitPainDetectedEvent).mockRejectedValue(new Error('emit failed'));
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：确认路径的 emit 失败不得崩溃宿主。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     host.detectSync('这是错的', 'sess-emit-fail', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(emitPainDetectedEvent).toHaveBeenCalled();
@@ -463,30 +492,45 @@ describe('SignalCollectorHost edge cases and error handling', () => {
 
   it('different sessions have independent rate limits', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：确认路径的裁决才消耗桶；两个会话各自独立。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     for (let i = 0; i < 5; i++) {
-      host.detectSync('这是错的', 'sess-a', 'user', { captureAuthorized: true });
-      host.detectSync('这是错的', 'sess-b', 'user', { captureAuthorized: true });
+      host.detectSync('这是错的', 'sess-a', 'user', { captureAuthorized: true, turnIndex: i + 1 });
+      host.detectSync('这是错的', 'sess-b', 'user', { captureAuthorized: true, turnIndex: i + 1 });
     }
     await flushAsync();
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(10);
   });
 
   it('rate limit resets after one hour', async () => {
+    // §6.2.2：STRONG 来自确认裁判——流程是异步的，用 advanceTimersByTimeAsync
+    // 推进时钟并排空微任务。try/finally：断言失败绝不得把假定时器泄漏给后续
+    // 测试（否则后续每个 flushAsync/settle 都会挂到超时）。
     vi.useFakeTimers();
-    const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
-    for (let i = 0; i < 5; i++) {
-      host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true });
+    try {
+      const wctx = makeMockWctx();
+      const host = makeHost(wctx, {
+        keywordStore: testStore,
+        config: testConfig,
+        llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+      });
+      for (let i = 0; i < 5; i++) {
+        host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true, turnIndex: i + 1 });
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      expect(emitPainDetectedEvent).toHaveBeenCalledTimes(5);
+      vi.clearAllMocks();
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000 + 100);
+      host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true, turnIndex: 6 });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
     }
-    vi.advanceTimersByTime(100);
-    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(5);
-    vi.clearAllMocks();
-    vi.advanceTimersByTime(60 * 60 * 1000 + 100);
-    host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true });
-    vi.advanceTimersByTime(100);
-    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
   });
 
   it('LLM disabled in config → no async enqueue even for ambiguous terms', () => {
@@ -579,6 +623,8 @@ describe('SignalCollectorHost edge cases and error handling', () => {
       keywordStore: testStore,
       config: { ...testConfig, strongRateLimitPerHour: 0 },
       isAutoPainAuthorized: () => true,
+      // §6.2.2：确认裁判的裁决仍受 0 限额抑制——没有任何 STRONG 提交。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
     });
     host.detectSync('这是错的', 'sess-zero-rate', 'user', { captureAuthorized: true });
     await flushAsync();
@@ -591,9 +637,11 @@ describe('SignalCollectorHost edge cases and error handling', () => {
       keywordStore: testStore,
       config: { ...testConfig, strongRateLimitPerHour: 1000 },
       isAutoPainAuthorized: () => true,
+      // §6.2.2：确认路径的 10 次裁决都不受抑制（限额 1000）。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
     });
     for (let i = 0; i < 10; i++) {
-      host.detectSync('这是错的', 'sess-high-rate', 'user', { captureAuthorized: true });
+      host.detectSync('这是错的', 'sess-high-rate', 'user', { captureAuthorized: true, turnIndex: i + 1 });
     }
     await flushAsync();
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(10);
@@ -1348,7 +1396,10 @@ describe('SignalCollectorHost — correctionEvidence (PRI-844)', () => {
 
   it('STRONG correction → emits correctionEvidence with the FULL user message (>200 chars, no excerpt cap)', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx);
+    const host = makeHost(wctx, {
+      // §6.2.2：Stage-1 不再直达 STRONG——证据载荷由确认路径的提交携带。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     const longMessage = '这是错的，' + '部署脚本漏改了别只改眼前这一个文件'.repeat(15);
     host.detectSync(longMessage, 'sess-pri844', 'user', { captureAuthorized: true, turnIndex: 9, referencesAssistantTurnId: 8 });
     await flushAsync();
