@@ -1,6 +1,6 @@
 {
   "name": "@principles/pd-cli",
-  "version": "5.0.8",
+  "version": "5.0.9",
   "description": "PD CLI — Pain recording, sample management, and governance tasks for Principles Disciple",
   "type": "module",
   "bin": {
