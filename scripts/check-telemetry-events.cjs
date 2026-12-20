@@ -108,7 +108,18 @@ function runnerNamesForFile(rel, fileRunnerNames, allRunnerNames) {
   return fileRunnerNames.length > 0 ? fileRunnerNames : allRunnerNames;
 }
 
+function extractScopedHelperRunners(rel, src, knownRunnerSet) {
+  const scoped = [...new Set([...src.matchAll(/@runner-telemetry-scope\s+([a-z_]+)/g)].map((m) => m[1]))];
+  for (const name of scoped) {
+    if (!knownRunnerSet.has(name)) {
+      throw new Error(`[check:telemetry-events] ${rel}: unknown @runner-telemetry-scope '${name}'`);
+    }
+  }
+  return scoped;
+}
+
 function collectEmittedNames(sources, runnerNames) {
+  const knownRunnerSet = new Set(runnerNames);
   const emitted = new Map(); // name -> first site (rel:line)
   const note = (name, rel, line) => {
     if (!emitted.has(name)) emitted.set(name, `${rel}:${line}`);
@@ -116,7 +127,7 @@ function collectEmittedNames(sources, runnerNames) {
   for (const { rel, src } of sources) {
     const lines = src.split('\n');
     const declaredRunnerNames = [...src.matchAll(/runnerName:\s*'([a-z_]+)'/g)].map((m) => m[1]);
-    const scopedHelperRunners = [...src.matchAll(/@runner-telemetry-scope\s+([a-z_]+)/g)].map((m) => m[1]);
+    const scopedHelperRunners = extractScopedHelperRunners(rel, src, knownRunnerSet);
     const fileRunnerNames = declaredRunnerNames.length > 0 ? declaredRunnerNames : scopedHelperRunners;
     const composeWith = runnerNamesForFile(rel, fileRunnerNames, runnerNames);
     // Pattern A: this.emitEvent('<suffix>') — runtime-composed as
@@ -175,7 +186,7 @@ function collectEmittedNames(sources, runnerNames) {
   for (const { rel, src } of sources) {
     if (rel === FORMATION_CONTEXT_FILE) continue;
     if (!src.includes('resolveFormationContext(')) continue;
-    const scopedHelperRunners = [...src.matchAll(/@runner-telemetry-scope\s+([a-z_]+)/g)].map((m) => m[1]);
+    const scopedHelperRunners = extractScopedHelperRunners(rel, src, knownRunnerSet);
     const forwardsToRunnerEmit =
       src.includes('this.emitEvent(')
       || (scopedHelperRunners.length > 0 && src.includes('ports.emitEvent('));

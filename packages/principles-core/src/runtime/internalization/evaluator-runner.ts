@@ -61,7 +61,6 @@ import type { ArtificerHostSemanticContext } from './artificer-context.js';
 import {
   normalizePeerValidationResult,
   reconcileLineageEcho,
-  type PITaskRecord,
 } from './peer-runner-contracts.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
 import type {
@@ -88,8 +87,6 @@ import {
   resolvePrincipleBearerArtifact as resolvePrincipleBearerArtifactHelper,
 } from './evaluator-rule-artifact-assembly.js';
 import {
-  resolveEvaluatorArtificerDependency as resolveEvaluatorArtificerDependencyHelper,
-  resolvePriorRepairIteration as resolvePriorRepairIterationHelper,
   maybeSeedArtificerRepair as maybeSeedArtificerRepairHelper,
 } from './evaluator-repair-seeder.js';
 import {
@@ -1013,20 +1010,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
    * (probe is bounded: the budget gate stops at 2; the cap only guards against
    * pathological id growth).
    */
-  private async resolveEvaluatorArtificerDependency(taskId: string): Promise<
-    | { readonly kind: 'none' }
-    | { readonly kind: 'resolved'; readonly task: TaskRecord; readonly piTask: PITaskRecord }
-    | { readonly kind: 'invalid'; readonly reason: string }
-  > {
-    return resolveEvaluatorArtificerDependencyHelper(this.stateManager, taskId);
-  }
-
-  private async resolvePriorRepairIteration(taskId: string, piArtificerTask?: PITaskRecord): Promise<
-    | { readonly kind: 'ok'; readonly iteration: number }
-    | { readonly kind: 'invalid'; readonly reason: string }
-  > {
-    return resolvePriorRepairIterationHelper(this.stateManager, taskId, piArtificerTask);
-  }
 
   // ── P0 (verdict drift): completion intent — record / applied / resume ──
 
