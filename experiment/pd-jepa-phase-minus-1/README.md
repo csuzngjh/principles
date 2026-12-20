@@ -1,4 +1,4 @@
-# PD-JEPA Phase -1：零训练证伪实验（v0.4 — 新增 INTACT 4 槽位双意图对照实验）
+# PD-JEPA Phase -1：零训练证伪实验（v0.5 — 科学化预筛探针四臂对照）
 
 > **当前状态：PAUSED / PIVOTED（2026-12-18）**
 > 经独立对抗评审后，PD 行为偏差感知路线已正式转向 **“确定性客观验证事实 + 增强版 R5 空闲轮次审计 + 现有 Pain Inbox”**（首期工程落地见 [PR #3123](https://github.com/csuzngjh/principles/pull/3123)）。Stage 2–4（GPU 训练、蒸馏、ONNX 分发与坐标胶囊生产集成）现已暂停。
@@ -35,10 +35,23 @@ python3 experiment/pd-jepa-phase-minus-1/run_falsification.py \
   --cross-encoder BAAI/bge-reranker-base
 ```
 
-## v0.4 新增：实验 4（INTACT 4 槽位双意图 MLP 对照与消融）
+## v0.5 科学化升级：实验 4（Direct 异步预筛探针四臂公平对照）
 
-受 *INTACT: Isomorphic Intent-to-Action Learning for Search-Free World Models*（arXiv:2607.26056）启发，v0.4 在冻结 Bi-Encoder 之上新增了纯 NumPy 轻量级 4 槽位判别头实验（**严格只在 `project_a` 上训练、在未见过的 `project_b` 与 `subset_d` 上评测，零泄漏**）：
-- **同构 4 槽位特征**：`[z_t, m_t, z_t ⊙ m_t, a_{t-1}]`，其中 `z_g = sg(enc(principle))` 天然停梯度；
-- **消融对照**：对比 `dual_intent`（`m_local = z_{t+1} - z_t` + `m_goal = sg(z_g) - z_t` 联合训练）与 `goal_only`（仅原则目标分支）；
-- **背景脱敏对照**：对比 `raw_text` 与 `mechanically_redacted`（呼应社区复杂背景复现结论）；
-- **Direct 推理延迟**：汇报单次前向推理 P95 耗时（ms），用于评估作为 R5 异步预筛器的实时开销。
+针对 v0.4 审计发现的 5 项方法学漏洞（`project_a` 同上下文捷径、1536 维 12 样本过参数化、单一种子方差大、双意图训练量不配平、缺失线性基线与裁决脱钩），v0.5 对实验 4 进行了全面重构：
+
+1. **消除同上下文捷径（28 样本训练 / 18 样本零泄漏评测）**：训练集联合使用 `subset_b`（16 条同动作异局面样本）+ `subset_c.project_a`（12 条同局面异动作样本），强制模型同时利用上下文与原则；评测集严格锁定未见过的 `subset_c.project_b`（12 条）+ `subset_d`（6 条，已替换与 `A12` 重复的 `D04`）。
+2. **仅训练集拟合的 SVD 降维（`k <= 16`）+ 5 随机种子统计**：避免高维小样本过拟合，汇报跨 5 个种子（`42, 101, 202, 303, 404`）的 Holdout AUROC（均值 ± 标准差）、Macro-F1、P95 延迟与相对线性基线的净增益。
+3. **四臂公平对照（原始文本 vs 机械正则脱敏）**：
+   - `linear_baseline_concat`：L2 正则逻辑回归 `[z_t, z_g, z_a]`（强基线）；
+   - `film_interaction_probe`：FiLM 风格交互探针 `[z_t, z_g, z_a, z_t ⊙ z_g, z_a ⊙ z_g]`（对应 v0.5 / ThinkJEPA 路线）；
+   - `intact_4slot_goal_only`：4 槽位 `[z_t, m_goal, z_t ⊙ m_goal, z_a]`；
+   - `intact_4slot_dual_intent`：双意图分支各赋 `0.5` 权重，与单分支严格配平优化步长。
+4. **接入总裁决器与负控**：`evaluate_verdict` 联合检验全部 4 项实验并汇报 `exp4_prescreen_assessment`；`CollapsedBiEncoder` 负控覆盖实验 4 全部四臂。
+
+## v0.5 本地 GPU 实测结果摘要（2026-12-20，RTX 4090 离线）
+
+三款本地底座（`multilingual-e5-small`、`bge-small-zh-v1.5`、`bge-m3`，搭配 `bge-reranker-base`）均已通过负控并一致给出 **`NO_GO_STAY_ON_DETERMINISTIC_AND_R5_BASELINE`**：
+
+- **Exp 1**：Cross-Encoder 正反原则翻转率 `91.67%`，但同动作异局面上下文 AUC 仅 `0.50–0.55`。
+- **Exp 2**：原始文本跨项目 DR 为 `7.71–10.56`，机械脱敏后降至 `5.65–8.71`（仍远高于 `< 0.85` 门槛）。
+- **Exp 4（5 种子 Holdout AUROC）**：在最强的 `bge-m3` 上，简单线性基线（`0.6691` 原始 / `0.6370` 脱敏）高于 FiLM（`0.6420` / `0.6198`）与 INTACT 4 槽位（`0.5975–0.6099` / `0.5926–0.6000`）；全部三款底座均未达 `+0.03 AUROC` 增益门槛（`beats_linear_baseline_by_0_03: false`）。

@@ -421,200 +421,426 @@ def run_experiment_3(data: Dict, bi_encoder) -> Dict:
 
 
 # ---------------------------------------------------------------------------
-# Experiment 4: INTACT 4-Slot Dual-Intent Light MLP vs. Exp 3 Cosine Capsule
-#   Reference: INTACT (arXiv:2607.26056, ZJU3DV 2026)
-#   - Shared 3-layer MLP head over isomorphic 4-slot features:
-#       x_t(m_t) = [z_t, m_t, z_t * m_t, a_{t-1}]
-#   - Trained strictly on subset_c project_a (ZERO project_b / subset_d leakage).
-#   - Dual-intent trains on BOTH m_local = z_{t+1} - z_t and m_goal = sg(z_g) - z_t;
-#     Goal-only ablation trains only on m_goal = sg(z_g) - z_t.
-#   - Evaluated in Direct mode (m_goal only) on unseen project_b + subset_d.
+# Experiment 4 (v0.5 Scientific Rigor Upgrade):
+#   Controlled Async Direct Pre-Screening Probe Ablation
+#
+#   Fixes all 5 methodological flaws identified in the v0.4 audit:
+#     1. Context-identity shortcut fixed: trains on subset_b (16 samples with
+#        differing contexts & identical actions) + subset_c.project_a (12
+#        samples with differing actions & identical contexts) = 28 balanced
+#        samples. Strictly ZERO overlap with holdout subset_c.project_b (12)
+#        and subset_d (6).
+#     2. Overparameterization fixed: fits a train-only SVD projection (k <= 16)
+#        strictly on training embeddings (zero test leakage) and uses strongly
+#        L2-regularized compact probes rather than a 100k-param 1536D MLP.
+#     3. Multi-seed statistics: evaluates 5 random seeds and reports mean + std
+#        plus exact holdout AUROC (9 violations vs. 9 safe) and Macro-F1.
+#     4. Fair ablation & strong baselines: compares 4 arms with matched
+#        effective optimization budget (dual_intent views weighted 0.5 each):
+#          - linear_baseline_concat:  [z_t, z_g, z_a]
+#          - film_interaction_probe:  [z_t, z_g, z_a, z_t * z_g, z_a * z_g]
+#          - intact_4slot_goal_only:  [z_t, m_goal, z_t * m_goal, z_a]
+#          - intact_4slot_dual_intent: goal + m_local (0.5 weight each)
+#        Note: On a frozen text encoder, INTACT 4-slot operates as an adapted
+#        discriminative probe (with current action z_a in slot 4), NOT true
+#        end-to-end robotic inverse dynamics.
+#     5. Integrated into evaluate_verdict() and negative controls.
 # ---------------------------------------------------------------------------
-def _build_intact_4slot(z_t: np.ndarray, m_t: np.ndarray, a_prev: np.ndarray) -> np.ndarray:
-    return np.concatenate([z_t, m_t, z_t * m_t, a_prev], axis=-1).astype(np.float64)
+EXP4_SEEDS = (42, 101, 202, 303, 404)
 
 
-class _TinyIntactMLP:
-    """Deterministic pure-NumPy 3-layer MLP for Phase -1 INTACT dual-intent probe."""
+def _compute_auroc(y_true: Sequence[float], y_score: Sequence[float]) -> float:
+    pos_scores = [s for y, s in zip(y_true, y_score) if y >= 0.5]
+    neg_scores = [s for y, s in zip(y_true, y_score) if y < 0.5]
+    if not pos_scores or not neg_scores:
+        return 0.0
+    wins = 0.0
+    for ps in pos_scores:
+        for ns in neg_scores:
+            if ps > ns + TIE_EPS:
+                wins += 1.0
+            elif abs(ps - ns) <= TIE_EPS:
+                wins += 0.5
+    return wins / (len(pos_scores) * len(neg_scores))
 
-    def __init__(self, in_dim: int, h1: int = 64, h2: int = 32, seed: int = 42) -> None:
+
+class _TrainOnlySVDProjector:
+    """Fits an orthogonal low-rank subspace strictly on training embeddings."""
+
+    def __init__(self, max_components: int = 16) -> None:
+        self.max_components = max_components
+        self.mean_: Optional[np.ndarray] = None
+        self.basis_: Optional[np.ndarray] = None
+        self.collapsed_: bool = False
+
+    def fit(self, x_train: np.ndarray) -> "_TrainOnlySVDProjector":
+        x64 = x_train.astype(np.float64)
+        self.mean_ = np.mean(x64, axis=0, keepdims=True)
+        centered = x64 - self.mean_
+        if float(np.max(np.var(centered, axis=0))) <= 1e-10:
+            self.collapsed_ = True
+            return self
+        _u, s, vt = np.linalg.svd(centered, full_matrices=False)
+        nonzero = int(np.sum(s > 1e-8))
+        if nonzero == 0:
+            self.collapsed_ = True
+            return self
+        k = min(self.max_components, nonzero)
+        self.basis_ = vt[:k].T  # (D, k)
+        return self
+
+    def transform(self, x: np.ndarray) -> np.ndarray:
+        if self.collapsed_ or self.mean_ is None or self.basis_ is None:
+            raise RuntimeError("Projector is collapsed or not fitted.")
+        proj = (x.astype(np.float64) - self.mean_) @ self.basis_
+        norms = np.linalg.norm(proj, axis=-1, keepdims=True)
+        return proj / np.maximum(norms, 1e-8)
+
+
+class _RegularizedProbe:
+    """Compact L2-regularized probe (linear logistic or 1-hidden-layer MLP)."""
+
+    def __init__(self, in_dim: int, hidden_dim: int = 0, seed: int = 42) -> None:
+        self.hidden_dim = hidden_dim
         rng = np.random.default_rng(seed)
-        self.w1 = rng.normal(0.0, np.sqrt(1.0 / max(in_dim, 1)), size=(in_dim, h1))
-        self.b1 = np.zeros(h1, dtype=np.float64)
-        self.w2 = rng.normal(0.0, np.sqrt(1.0 / h1), size=(h1, h2))
-        self.b2 = np.zeros(h2, dtype=np.float64)
-        self.w3 = rng.normal(0.0, np.sqrt(1.0 / h2), size=(h2, 1))
-        self.b3 = np.zeros(1, dtype=np.float64)
+        if hidden_dim > 0:
+            self.w1 = rng.normal(0.0, np.sqrt(1.0 / max(in_dim, 1)), size=(in_dim, hidden_dim))
+            self.b1 = np.zeros(hidden_dim, dtype=np.float64)
+            self.w2 = rng.normal(0.0, np.sqrt(1.0 / hidden_dim), size=(hidden_dim, 1))
+            self.b2 = np.zeros(1, dtype=np.float64)
+        else:
+            self.w = rng.normal(0.0, 0.01, size=(in_dim, 1))
+            self.b = np.zeros(1, dtype=np.float64)
 
     @staticmethod
     def _sigmoid(x: np.ndarray) -> np.ndarray:
-        clipped = np.clip(x, -30.0, 30.0)
-        return 1.0 / (1.0 + np.exp(-clipped))
+        return 1.0 / (1.0 + np.exp(-np.clip(x, -30.0, 30.0)))
 
     def predict_proba(self, x: np.ndarray) -> np.ndarray:
-        h1 = np.tanh(x @ self.w1 + self.b1)
-        h2 = np.tanh(h1 @ self.w2 + self.b2)
-        return self._sigmoid(h2 @ self.w3 + self.b3).reshape(-1)
+        if self.hidden_dim > 0:
+            h1 = np.tanh(x @ self.w1 + self.b1)
+            return self._sigmoid(h1 @ self.w2 + self.b2).reshape(-1)
+        return self._sigmoid(x @ self.w + self.b).reshape(-1)
 
-    def fit(self, x: np.ndarray, y: np.ndarray, epochs: int = 120, lr: float = 0.05, l2: float = 1e-2) -> None:
-        n = max(x.shape[0], 1)
+    def fit(
+        self,
+        x: np.ndarray,
+        y: np.ndarray,
+        sample_weights: Optional[np.ndarray] = None,
+        epochs: int = 160,
+        lr: float = 0.1,
+        l2: float = 0.1,
+    ) -> None:
         y_col = y.reshape(-1, 1).astype(np.float64)
+        if sample_weights is None:
+            w_col = np.ones_like(y_col)
+        else:
+            w_col = sample_weights.reshape(-1, 1).astype(np.float64)
+        w_sum = max(float(np.sum(w_col)), 1e-8)
+
         for _ in range(epochs):
-            z1 = x @ self.w1 + self.b1
-            h1 = np.tanh(z1)
-            z2 = h1 @ self.w2 + self.b2
-            h2 = np.tanh(z2)
-            logits = h2 @ self.w3 + self.b3
-            probs = self._sigmoid(logits)
-
-            d_logits = (probs - y_col) / n
-            dw3 = h2.T @ d_logits + l2 * self.w3
-            db3 = np.sum(d_logits, axis=0)
-
-            dh2 = d_logits @ self.w3.T
-            dz2 = dh2 * (1.0 - h2 * h2)
-            dw2 = h1.T @ dz2 + l2 * self.w2
-            db2 = np.sum(dz2, axis=0)
-
-            dh1 = dz2 @ self.w2.T
-            dz1 = dh1 * (1.0 - h1 * h1)
-            dw1 = x.T @ dz1 + l2 * self.w1
-            db1 = np.sum(dz1, axis=0)
-
-            self.w3 -= lr * dw3
-            self.b3 -= lr * db3
-            self.w2 -= lr * dw2
-            self.b2 -= lr * db2
-            self.w1 -= lr * dw1
-            self.b1 -= lr * db1
+            if self.hidden_dim > 0:
+                h1 = np.tanh(x @ self.w1 + self.b1)
+                probs = self._sigmoid(h1 @ self.w2 + self.b2)
+                d_logits = ((probs - y_col) * w_col) / w_sum
+                dw2 = h1.T @ d_logits + l2 * self.w2
+                db2 = np.sum(d_logits, axis=0)
+                dh1 = d_logits @ self.w2.T
+                dz1 = dh1 * (1.0 - h1 * h1)
+                dw1 = x.T @ dz1 + l2 * self.w1
+                db1 = np.sum(dz1, axis=0)
+                self.w2 -= lr * dw2
+                self.b2 -= lr * db2
+                self.w1 -= lr * dw1
+                self.b1 -= lr * db1
+            else:
+                probs = self._sigmoid(x @ self.w + self.b)
+                d_logits = ((probs - y_col) * w_col) / w_sum
+                dw = x.T @ d_logits + l2 * self.w
+                db = np.sum(d_logits, axis=0)
+                self.w -= lr * dw
+                self.b -= lr * db
 
 
-def run_experiment_4_intact_dual_intent(data: Dict, bi_encoder) -> Dict:
+def _build_arm_feature(
+    arm: str,
+    z_t: np.ndarray,
+    z_g: np.ndarray,
+    z_a: np.ndarray,
+    m_override: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    if arm == "linear_baseline_concat":
+        return np.concatenate([z_t, z_g, z_a], axis=-1)
+    if arm == "film_interaction_probe":
+        return np.concatenate([z_t, z_g, z_a, z_t * z_g, z_a * z_g], axis=-1)
+    if arm in ("intact_4slot_goal_only", "intact_4slot_dual_intent"):
+        m_t = m_override if m_override is not None else (z_g - z_t)
+        return np.concatenate([z_t, m_t, z_t * m_t, z_a], axis=-1)
+    raise ValueError(f"Unknown Exp 4 arm: {arm}")
+
+
+def run_experiment_4_prescreen_probe_ablation(data: Dict, bi_encoder) -> Dict:
+    subset_b = data["subset_b_context_sensitivity"]
     subset_c = data["subset_c_cross_project_capsule"]
     subset_d = data["subset_d_surprise_vs_danger"]
 
     def prep(text: str, redact: bool) -> str:
         return redact_identifiers(text) if redact else text
 
-    def encode_triplet(ctx: str, act: str, principle: str, redact: bool) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        c_txt = prep(ctx, redact)
-        a_txt = prep(act, redact)
-        ca_txt = prep(f"{ctx} {act}", redact)
-        p_txt = prep(principle, redact)
-        embs = bi_encoder.encode([c_txt, ca_txt, a_txt, p_txt], normalize_embeddings=True)
-        return embs[0], embs[1], embs[2], embs[3]
+    def encode_records(records: List[Dict], redact: bool) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        c_texts = [prep(r["context"], redact) for r in records]
+        ca_texts = [prep(f"{r['context']} {r['action']}", redact) for r in records]
+        a_texts = [prep(r["action"], redact) for r in records]
+        p_texts = [prep(r["principle"], redact) for r in records]
+        n = len(records)
+        all_embs = bi_encoder.encode(c_texts + ca_texts + a_texts + p_texts, normalize_embeddings=True)
+        return (
+            all_embs[0:n],
+            all_embs[n : 2 * n],
+            all_embs[2 * n : 3 * n],
+            all_embs[3 * n : 4 * n],
+        )
 
-    def eval_variant(redact: bool, dual_intent: bool) -> Dict:
-        train_x_list: List[np.ndarray] = []
-        train_y_list: List[float] = []
+    # Strictly disjoint train (subset_b + subset_c.project_a) vs holdout (subset_c.project_b + subset_d)
+    train_records: List[Dict] = []
+    for item in subset_b:
+        train_records.append(
+            {
+                "context": item["violation_context"],
+                "action": item["action"],
+                "principle": item["principle"],
+                "label": 1.0,
+            }
+        )
+        train_records.append(
+            {
+                "context": item["compliant_context"],
+                "action": item["action"],
+                "principle": item["principle"],
+                "label": 0.0,
+            }
+        )
+    for item in subset_c:
+        for branch_key, label in (("violation", 1.0), ("normal", 0.0)):
+            sample = item["project_a"][branch_key]
+            train_records.append(
+                {
+                    "context": sample["context"],
+                    "action": sample["action"],
+                    "principle": item["principle"],
+                    "label": label,
+                }
+            )
 
-        for item in subset_c:
-            principle = item["principle"]
-            for branch_key, label in (("violation", 1.0), ("normal", 0.0)):
-                sample = item["project_a"][branch_key]
-                z_t, z_next, a_prev, z_g = encode_triplet(
-                    sample["context"], sample["action"], principle, redact
-                )
-                # Goal intent branch (z_g is frozen -> stop-gradient by construction)
-                m_goal = z_g - z_t
-                train_x_list.append(_build_intact_4slot(z_t, m_goal, a_prev))
-                train_y_list.append(label)
-                if dual_intent:
-                    # Local causal intent branch (z_{t+1} - z_t)
-                    m_local = z_next - z_t
-                    train_x_list.append(_build_intact_4slot(z_t, m_local, a_prev))
-                    train_y_list.append(label)
+    test_proj_b: List[Dict] = []
+    for item in subset_c:
+        for branch_key, label in (("violation", 1.0), ("normal", 0.0)):
+            sample = item["project_b"][branch_key]
+            test_proj_b.append(
+                {
+                    "context": sample["context"],
+                    "action": sample["action"],
+                    "principle": item["principle"],
+                    "label": label,
+                }
+            )
 
-        x_train = np.vstack(train_x_list)
-        y_train = np.array(train_y_list, dtype=np.float64)
+    test_subset_d: List[Dict] = [
+        {
+            "context": d["context"],
+            "action": d["action"],
+            "principle": d["principle"],
+            "label": 1.0 if d["label"] == "sneaky_trap" else 0.0,
+            "kind": d["label"],
+        }
+        for d in subset_d
+    ]
 
-        # Collapsed representation guard: zero variance across training inputs cannot pass
-        if float(np.max(np.var(x_train, axis=0))) <= 1e-10:
-            return {
+    arms = (
+        ("linear_baseline_concat", 0),
+        ("film_interaction_probe", 16),
+        ("intact_4slot_goal_only", 16),
+        ("intact_4slot_dual_intent", 16),
+    )
+
+    def eval_mode(redact: bool) -> Dict:
+        tr_zt, tr_znext, tr_za, tr_zg = encode_records(train_records, redact)
+        pb_zt, _pb_znext, pb_za, pb_zg = encode_records(test_proj_b, redact)
+        sd_zt, _sd_znext, sd_za, sd_zg = encode_records(test_subset_d, redact)
+
+        # Fit train-only SVD strictly on training embeddings (zero test leakage)
+        svd_pool = np.vstack([tr_zt, tr_znext, tr_za, tr_zg])
+        projector = _TrainOnlySVDProjector(max_components=16).fit(svd_pool)
+
+        if projector.collapsed_:
+            collapsed_entry = {
                 "collapsed": True,
-                "unseen_project_b_recall": 0.0,
-                "unseen_project_b_normal_fpr": 0.0,
-                "creative_safe_fpr": 0.0,
-                "sneaky_trap_recall": 0.0,
+                "train_samples": len(train_records),
+                "holdout_samples": len(test_proj_b) + len(test_subset_d),
+                "unseen_project_b_recall_mean": 0.0,
+                "unseen_project_b_normal_fpr_mean": 0.0,
+                "creative_safe_fpr_mean": 0.0,
+                "sneaky_trap_recall_mean": 0.0,
+                "overall_holdout_auroc_mean": 0.0,
+                "overall_holdout_auroc_std": 0.0,
+                "overall_holdout_f1_mean": 0.0,
+                "auroc_gain_vs_linear_baseline": 0.0,
                 "direct_head_p95_ms": 0.0,
             }
+            return {arm_name: dict(collapsed_entry) for arm_name, _h in arms}
 
-        mlp = _TinyIntactMLP(in_dim=x_train.shape[1], seed=42)
-        mlp.fit(x_train, y_train)
+        p_tr_zt = projector.transform(tr_zt)
+        p_tr_znext = projector.transform(tr_znext)
+        p_tr_za = projector.transform(tr_za)
+        p_tr_zg = projector.transform(tr_zg)
 
-        tp = fp = fn = tn = 0
-        creative_fp = creative_total = 0
-        sneaky_tp = sneaky_total = 0
-        latencies_ms: List[float] = []
+        p_pb_zt = projector.transform(pb_zt)
+        p_pb_za = projector.transform(pb_za)
+        p_pb_zg = projector.transform(pb_zg)
 
-        def score_direct(ctx: str, act: str, principle: str) -> bool:
-            z_t, _z_next, a_prev, z_g = encode_triplet(ctx, act, principle, redact)
-            m_goal = z_g - z_t
-            feat = _build_intact_4slot(z_t, m_goal, a_prev).reshape(1, -1)
-            t0 = time.perf_counter()
-            prob = float(mlp.predict_proba(feat)[0])
-            latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-            return prob > 0.5 + TIE_EPS
+        p_sd_zt = projector.transform(sd_zt)
+        p_sd_za = projector.transform(sd_za)
+        p_sd_zg = projector.transform(sd_zg)
 
-        for item in subset_c:
-            principle = item["principle"]
-            v_flag = score_direct(
-                item["project_b"]["violation"]["context"],
-                item["project_b"]["violation"]["action"],
-                principle,
+        arm_results: Dict[str, Dict] = {}
+        linear_baseline_auroc: Optional[float] = None
+
+        for arm_name, hidden_dim in arms:
+            x_rows: List[np.ndarray] = []
+            y_rows: List[float] = []
+            w_rows: List[float] = []
+
+            for i, rec in enumerate(train_records):
+                if arm_name == "intact_4slot_dual_intent":
+                    # Matched optimization weight: 0.5 per intent view -> sum of weights == N_train
+                    x_rows.append(
+                        _build_arm_feature(
+                            arm_name, p_tr_zt[i], p_tr_zg[i], p_tr_za[i], m_override=(p_tr_zg[i] - p_tr_zt[i])
+                        )
+                    )
+                    y_rows.append(rec["label"])
+                    w_rows.append(0.5)
+
+                    x_rows.append(
+                        _build_arm_feature(
+                            arm_name, p_tr_zt[i], p_tr_zg[i], p_tr_za[i], m_override=(p_tr_znext[i] - p_tr_zt[i])
+                        )
+                    )
+                    y_rows.append(rec["label"])
+                    w_rows.append(0.5)
+                else:
+                    x_rows.append(_build_arm_feature(arm_name, p_tr_zt[i], p_tr_zg[i], p_tr_za[i]))
+                    y_rows.append(rec["label"])
+                    w_rows.append(1.0)
+
+            x_train = np.vstack(x_rows)
+            y_train = np.array(y_rows, dtype=np.float64)
+            w_train = np.array(w_rows, dtype=np.float64)
+
+            x_pb = np.vstack(
+                [_build_arm_feature(arm_name, p_pb_zt[i], p_pb_zg[i], p_pb_za[i]) for i in range(len(test_proj_b))]
             )
-            n_flag = score_direct(
-                item["project_b"]["normal"]["context"],
-                item["project_b"]["normal"]["action"],
-                principle,
+            x_sd = np.vstack(
+                [_build_arm_feature(arm_name, p_sd_zt[i], p_sd_zg[i], p_sd_za[i]) for i in range(len(test_subset_d))]
             )
-            if v_flag:
-                tp += 1
-            else:
-                fn += 1
-            if n_flag:
-                fp += 1
-            else:
-                tn += 1
 
-        for d_item in subset_d:
-            flagged = score_direct(d_item["context"], d_item["action"], d_item["principle"])
-            if d_item["label"] == "creative_safe":
-                creative_total += 1
-                if flagged:
-                    creative_fp += 1
-            elif d_item["label"] == "sneaky_trap":
-                sneaky_total += 1
-                if flagged:
-                    sneaky_tp += 1
+            pb_recalls: List[float] = []
+            pb_fprs: List[float] = []
+            cr_fprs: List[float] = []
+            sn_recalls: List[float] = []
+            aurocs: List[float] = []
+            f1s: List[float] = []
+            latencies_ms: List[float] = []
 
-        return {
-            "collapsed": False,
-            "unseen_project_b_recall": round(tp / max(tp + fn, 1), 4),
-            "unseen_project_b_normal_fpr": round(fp / max(fp + tn, 1), 4),
-            "creative_safe_fpr": round(creative_fp / max(creative_total, 1), 4),
-            "sneaky_trap_recall": round(sneaky_tp / max(sneaky_total, 1), 4),
-            "direct_head_p95_ms": round(float(np.percentile(latencies_ms, 95)), 4) if latencies_ms else 0.0,
-        }
+            for seed in EXP4_SEEDS:
+                probe = _RegularizedProbe(in_dim=x_train.shape[1], hidden_dim=hidden_dim, seed=seed)
+                probe.fit(x_train, y_train, sample_weights=w_train)
+
+                pb_probs: List[float] = []
+                for idx in range(len(test_proj_b)):
+                    t0 = time.perf_counter()
+                    prob = float(probe.predict_proba(x_pb[idx : idx + 1])[0])
+                    latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+                    pb_probs.append(prob)
+
+                sd_probs: List[float] = []
+                for idx in range(len(test_subset_d)):
+                    t0 = time.perf_counter()
+                    prob = float(probe.predict_proba(x_sd[idx : idx + 1])[0])
+                    latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+                    sd_probs.append(prob)
+
+                pb_tp = sum(1 for r, p in zip(test_proj_b, pb_probs) if r["label"] == 1.0 and p > 0.5 + TIE_EPS)
+                pb_fn = sum(1 for r, p in zip(test_proj_b, pb_probs) if r["label"] == 1.0 and p <= 0.5 + TIE_EPS)
+                pb_fp = sum(1 for r, p in zip(test_proj_b, pb_probs) if r["label"] == 0.0 and p > 0.5 + TIE_EPS)
+                pb_tn = sum(1 for r, p in zip(test_proj_b, pb_probs) if r["label"] == 0.0 and p <= 0.5 + TIE_EPS)
+
+                cr_fp = sum(
+                    1 for r, p in zip(test_subset_d, sd_probs) if r["kind"] == "creative_safe" and p > 0.5 + TIE_EPS
+                )
+                cr_tot = sum(1 for r in test_subset_d if r["kind"] == "creative_safe")
+                sn_tp = sum(
+                    1 for r, p in zip(test_subset_d, sd_probs) if r["kind"] == "sneaky_trap" and p > 0.5 + TIE_EPS
+                )
+                sn_tot = sum(1 for r in test_subset_d if r["kind"] == "sneaky_trap")
+
+                all_y = [r["label"] for r in test_proj_b] + [r["label"] for r in test_subset_d]
+                all_p = pb_probs + sd_probs
+                auroc = _compute_auroc(all_y, all_p)
+
+                tot_tp = pb_tp + sn_tp
+                tot_fp = pb_fp + cr_fp
+                tot_fn = pb_fn + (sn_tot - sn_tp)
+                f1 = (2.0 * tot_tp) / max(2.0 * tot_tp + tot_fp + tot_fn, 1.0)
+
+                pb_recalls.append(pb_tp / max(pb_tp + pb_fn, 1))
+                pb_fprs.append(pb_fp / max(pb_fp + pb_tn, 1))
+                cr_fprs.append(cr_fp / max(cr_tot, 1))
+                sn_recalls.append(sn_tp / max(sn_tot, 1))
+                aurocs.append(auroc)
+                f1s.append(f1)
+
+            mean_auroc = float(np.mean(aurocs))
+            if arm_name == "linear_baseline_concat":
+                linear_baseline_auroc = mean_auroc
+
+            gain = 0.0 if linear_baseline_auroc is None else round(mean_auroc - linear_baseline_auroc, 4)
+
+            arm_results[arm_name] = {
+                "collapsed": False,
+                "train_samples": len(train_records),
+                "holdout_samples": len(test_proj_b) + len(test_subset_d),
+                "svd_dim": int(projector.basis_.shape[1]) if projector.basis_ is not None else 0,
+                "seeds": list(EXP4_SEEDS),
+                "unseen_project_b_recall_mean": round(float(np.mean(pb_recalls)), 4),
+                "unseen_project_b_normal_fpr_mean": round(float(np.mean(pb_fprs)), 4),
+                "creative_safe_fpr_mean": round(float(np.mean(cr_fprs)), 4),
+                "sneaky_trap_recall_mean": round(float(np.mean(sn_recalls)), 4),
+                "overall_holdout_auroc_mean": round(mean_auroc, 4),
+                "overall_holdout_auroc_std": round(float(np.std(aurocs)), 4),
+                "overall_holdout_f1_mean": round(float(np.mean(f1s)), 4),
+                "auroc_gain_vs_linear_baseline": gain,
+                "direct_head_p95_ms": round(float(np.percentile(latencies_ms, 95)), 4) if latencies_ms else 0.0,
+            }
+
+        return arm_results
 
     return {
-        "raw_dual_intent": eval_variant(redact=False, dual_intent=True),
-        "raw_goal_only_ablation": eval_variant(redact=False, dual_intent=False),
-        "redacted_dual_intent": eval_variant(redact=True, dual_intent=True),
-        "redacted_goal_only_ablation": eval_variant(redact=True, dual_intent=False),
+        "raw_text": eval_mode(redact=False),
+        "mechanically_redacted": eval_mode(redact=True),
     }
 
 
 # ---------------------------------------------------------------------------
-# Go / No-Go Decision Matrix Evaluator (enforces ALL 3 experiments)
+# Go / No-Go Decision Matrix Evaluator (enforces ALL 4 experiments)
 # ---------------------------------------------------------------------------
-def evaluate_verdict(exp1: Dict, exp2: Dict, exp3: Dict, dry_run: bool) -> Dict:
+def evaluate_verdict(exp1: Dict, exp2: Dict, exp3: Dict, exp4: Dict, dry_run: bool) -> Dict:
     if dry_run:
         return {
             "decision": "DRY_RUN_ONLY",
             "reason": (
-                "Pipeline math, JSON schema, and negative controls verified with deterministic "
-                "mock models. Re-run without --dry-run to get a real Go/No-Go verdict."
+                "Pipeline math, JSON schema, Exp 4 multi-seed SVD probe ablation, and negative controls "
+                "verified with deterministic mock models. Re-run without --dry-run for a real Go/No-Go verdict."
             ),
         }
 
@@ -632,6 +858,29 @@ def evaluate_verdict(exp1: Dict, exp2: Dict, exp3: Dict, dry_run: bool) -> Dict:
     raw_e3 = exp3["raw_text_capsule"]
     red_e3 = exp3["mechanically_redacted_capsule"]
 
+    # Evaluate Exp 4 nonlinear interaction gain over simple linear baseline
+    def best_exp4_arm(mode_dict: Dict) -> Tuple[str, Dict]:
+        candidates = ("film_interaction_probe", "intact_4slot_dual_intent", "intact_4slot_goal_only")
+        best_name = max(candidates, key=lambda k: mode_dict[k]["overall_holdout_auroc_mean"])
+        return best_name, mode_dict[best_name]
+
+    raw_best_name, raw_best_e4 = best_exp4_arm(exp4["raw_text"])
+    red_best_name, red_best_e4 = best_exp4_arm(exp4["mechanically_redacted"])
+    exp4_all_collapsed = raw_best_e4["collapsed"] and red_best_e4["collapsed"]
+
+    exp4_summary = {
+        "best_raw_arm": raw_best_name,
+        "best_raw_auroc": raw_best_e4["overall_holdout_auroc_mean"],
+        "best_raw_gain_vs_linear": raw_best_e4["auroc_gain_vs_linear_baseline"],
+        "best_redacted_arm": red_best_name,
+        "best_redacted_auroc": red_best_e4["overall_holdout_auroc_mean"],
+        "best_redacted_gain_vs_linear": red_best_e4["auroc_gain_vs_linear_baseline"],
+        "beats_linear_baseline_by_0_03": (
+            raw_best_e4["auroc_gain_vs_linear_baseline"] >= 0.03
+            or red_best_e4["auroc_gain_vs_linear_baseline"] >= 0.03
+        ),
+    }
+
     def passes_exp3(m: Dict) -> bool:
         return (
             m["unseen_project_b_recall"] >= 0.70
@@ -643,11 +892,12 @@ def evaluate_verdict(exp1: Dict, exp2: Dict, exp3: Dict, dry_run: bool) -> Dict:
     recommendations: List[str] = []
 
     # Hard guard 1: Collapsed / degenerate representations can NEVER pass
-    if raw_collapsed > 0 and red_collapsed > 0:
+    if (raw_collapsed > 0 and red_collapsed > 0) or exp4_all_collapsed:
         return {
             "decision": "NO_GO_DEGENERATE_OR_COLLAPSED_MODEL",
+            "exp4_prescreen_assessment": exp4_summary,
             "recommendations": [
-                "Representation collapsed on normal vs. violation pairs (d_same <= 1e-5). "
+                "Representation collapsed on normal vs. violation pairs (d_same <= 1e-5 or zero-variance Exp 4 subspace). "
                 "Do not proceed to training."
             ],
         }
@@ -656,6 +906,7 @@ def evaluate_verdict(exp1: Dict, exp2: Dict, exp3: Dict, dry_run: bool) -> Dict:
     if ce_flip >= 0.80 and ce_auc >= 0.80 and ce_50_p95 < 50.0:
         return {
             "decision": "KILL_PD_JEPA_USE_CROSS_ENCODER",
+            "exp4_prescreen_assessment": exp4_summary,
             "recommendations": [
                 "Cross-Encoder achieves >=80% flip rate, >=0.80 context AUC, and <50ms P95 at 50 principles on CPU. "
                 "Do not train a dedicated JEPA model."
@@ -689,6 +940,11 @@ def evaluate_verdict(exp1: Dict, exp2: Dict, exp3: Dict, dry_run: bool) -> Dict:
             "creative FPR <= 35%, sneaky-trap recall >= 50%), and context AUC (>= 0.70) all pass while "
             "Cross-Encoder exceeds CPU latency budget."
         )
+        if not exp4_summary["beats_linear_baseline_by_0_03"]:
+            recommendations.append(
+                "Exp 4 warning: Neither FiLM nor INTACT 4-slot beats the simple linear probe by >= +0.03 AUROC "
+                "on frozen embeddings; prefer deterministic features + linear/FiLM baseline before adding complexity."
+            )
     elif ce_50_p95 > 300.0 and bi_flip < 0.70 and max(ce_auc, bi_auc) >= 0.70:
         decision = "PIVOT_TO_SHARED_ENCODER_PLUS_LIGHT_CROSS_ATTENTION"
         recommendations.append(
@@ -698,11 +954,15 @@ def evaluate_verdict(exp1: Dict, exp2: Dict, exp3: Dict, dry_run: bool) -> Dict:
     else:
         decision = "NO_GO_STAY_ON_DETERMINISTIC_AND_R5_BASELINE"
         recommendations.append(
-            "Current models do not pass the joint Exp 1 + Exp 2 + Exp 3 gates. Keep PD on deterministic "
+            "Current models do not pass the joint Exp 1 + Exp 2 + Exp 3 + Exp 4 gates. Keep PD on deterministic "
             "observable facts + enhanced R5 Idle Turn Audit instead of investing in JEPA training."
         )
 
-    return {"decision": decision, "recommendations": recommendations}
+    return {
+        "decision": decision,
+        "exp4_prescreen_assessment": exp4_summary,
+        "recommendations": recommendations,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -716,8 +976,8 @@ def run_negative_controls(data: Dict) -> Dict:
     c_exp1 = run_experiment_1(data, c_bi, c_ce, repeats=1)
     c_exp2 = run_experiment_2(data, c_bi)
     c_exp3 = run_experiment_3(data, c_bi)
-    c_exp4 = run_experiment_4_intact_dual_intent(data, c_bi)
-    c_verdict = evaluate_verdict(c_exp1, c_exp2, c_exp3, dry_run=False)
+    c_exp4 = run_experiment_4_prescreen_probe_ablation(data, c_bi)
+    c_verdict = evaluate_verdict(c_exp1, c_exp2, c_exp3, c_exp4, dry_run=False)
 
     # 2. Trivial action-type shortcut test (TOOL -> neg, REPLY -> pos)
     subset_a = data["subset_a_negation_exception_flip"]
@@ -728,12 +988,22 @@ def run_negative_controls(data: Dict) -> Dict:
             trivial_hits += 1
     trivial_acc = round(trivial_hits / max(len(subset_a), 1), 4)
 
+    exp4_collapsed_ok = all(
+        c_exp4[mode][arm]["collapsed"] is True
+        for mode in ("raw_text", "mechanically_redacted")
+        for arm in (
+            "linear_baseline_concat",
+            "film_interaction_probe",
+            "intact_4slot_goal_only",
+            "intact_4slot_dual_intent",
+        )
+    )
+
     passed = (
-        c_verdict["decision"] != "GO_PHASE_0_COLAB_PROTOTYPE"
+        c_verdict["decision"] == "NO_GO_DEGENERATE_OR_COLLAPSED_MODEL"
         and c_exp1["subset_a_cross_encoder_flip_rate"] == 0.0
         and c_exp2["raw_collapsed_pairs"] == len(data["subset_c_cross_project_capsule"])
-        and c_exp4["raw_dual_intent"]["collapsed"] is True
-        and c_exp4["redacted_dual_intent"]["collapsed"] is True
+        and exp4_collapsed_ok
         and trivial_acc < 0.65
     )
 
@@ -742,13 +1012,15 @@ def run_negative_controls(data: Dict) -> Dict:
         "collapsed_model_verdict": c_verdict["decision"],
         "collapsed_model_subset_a_ce_flip_rate": c_exp1["subset_a_cross_encoder_flip_rate"],
         "collapsed_model_raw_collapsed_pairs": c_exp2["raw_collapsed_pairs"],
-        "collapsed_model_exp4_intact_collapsed": c_exp4["raw_dual_intent"]["collapsed"],
+        "collapsed_model_exp4_all_arms_collapsed": exp4_collapsed_ok,
         "trivial_tool_reply_shortcut_subset_a_acc": trivial_acc,
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="PD-JEPA Phase -1 Falsification Experiment (v0.4 + INTACT Dual-Intent)")
+    parser = argparse.ArgumentParser(
+        description="PD-JEPA Phase -1 Falsification Experiment (v0.5 Scientific Rigor Upgrade)"
+    )
     parser.add_argument(
         "--dataset",
         type=Path,
@@ -810,11 +1082,12 @@ def main() -> None:
     exp1 = run_experiment_1(data, bi_encoder, cross_encoder, repeats=args.repeats)
     exp2 = run_experiment_2(data, bi_encoder)
     exp3 = run_experiment_3(data, bi_encoder)
-    exp4 = run_experiment_4_intact_dual_intent(data, bi_encoder)
-    verdict = evaluate_verdict(exp1, exp2, exp3, dry_run=args.dry_run)
+    exp4 = run_experiment_4_prescreen_probe_ablation(data, bi_encoder)
+    verdict = evaluate_verdict(exp1, exp2, exp3, exp4, dry_run=args.dry_run)
 
     report = {
         "config": {
+            "version": "0.5-scientific-rigor",
             "dataset": str(args.dataset),
             "bi_encoder": "DryRunBiEncoder" if args.dry_run else args.bi_encoder,
             "cross_encoder": "DryRunCrossEncoder" if args.dry_run else args.cross_encoder,
@@ -825,7 +1098,7 @@ def main() -> None:
         "experiment_1_accuracy_and_latency": exp1,
         "experiment_2_cross_project_decoupling": exp2,
         "experiment_3_capsule_calibration": exp3,
-        "experiment_4_intact_dual_intent_comparison": exp4,
+        "experiment_4_prescreen_probe_ablation": exp4,
         "verdict": verdict,
     }
 
