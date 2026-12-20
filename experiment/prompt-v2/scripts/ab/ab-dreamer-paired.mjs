@@ -34,7 +34,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
-  bootstrapConfigContext, configArms, armRoles, armWorktree, baselineArmId, candidateArmId,
+  bootstrapConfigContext, currentConfig, configArms, armRoles, armWorktree, baselineArmId, candidateArmId,
   experimentRoot, runPd, loadDataset, runDir, plannedArmOrder,
   materializeWorkspace, materializeWorkspaceFiles, childEnv, sha256, sha256File, armWorkspaceDir, assertWorkspaceIsolation,
   deriveExperimentConfig, projectedIngress, preflightChecks, eventSessionOf,
@@ -43,18 +43,12 @@ import {
 import { writeFileIfAbsent } from './atomic-file.mjs';
 // v0.3 §6.2: canonical budget ledger engine lives in core (shared with the
 // pd-cli child); lab-side send authorization is research-send-authorization.mjs.
-import { createRequestBudget } from '@principles/core/runtime/request-budget';
+import { attachRunBudget, core10TransportMode } from './ab-lib.mjs';
 import { verifyTimePointWorkspace, forbiddenTimePointTexts } from '../../../../scripts/dev/pd-lab/time-point-workspace.mjs';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
 const { Value } = require('@sinclair/typebox/value');
-
-// CORE-10 §9.3: shared request-budget ledger (execution-side controlled via
-// PD_LAB_REQUEST_BUDGET_FILE); null when unset (enforcement off).
-const requestBudgetRef = process.env.PD_LAB_REQUEST_BUDGET_FILE
-  ? createRequestBudget({ ledgerPath: process.env.PD_LAB_REQUEST_BUDGET_FILE, owner: `ab-dreamer-paired:${process.pid}` })
-  : null;
 
 // Formation output schemas are validated from EACH ARM'S OWN dist — the arm
 // gates its own artifacts (same pattern as round-1 ab-run).
@@ -115,6 +109,8 @@ const candidateArm = candidateArmId();
   }
 }
 const dataset = loadDataset();
+const requestBudgetRef = attachRunBudget('ab-dreamer-paired:' + process.pid);
+const stepBudget = core10TransportMode(currentConfig()) === 'approved-real' ? null : requestBudgetRef;
 const dir = runDir(args.runId); // validateRunId + create (TECH §4.5)
 const recordsDir = path.join(dir, 'records');
 fs.mkdirSync(recordsDir, { recursive: true });
@@ -402,7 +398,7 @@ async function runUpstream(sample,rep) {
     save();
     return record;
   }
-  if (requestBudgetRef && !requestBudgetRef.claim({purpose:'paired-ingress:'+sid}).ok) return stop('budget_exhausted','REQUEST_BUDGET_EXHAUSTED');
+  if (stepBudget && !stepBudget.claim({purpose:'paired-ingress:'+sid}).ok) return stop('budget_exhausted','REQUEST_BUDGET_EXHAUSTED');
   let ingress = await runPd(baselineArm, recArgs, { shardId: upShard(sid,rep) });
   if (ingress.code !== 0 && /session_not_found|sentinel/i.test(ingress.stdout + ingress.stderr)) {
     record.ingress.bindingFailure = { reason: 'session_not_found|sentinel', stdoutTail: ingress.stdout.slice(-1500) };
@@ -433,7 +429,7 @@ async function runUpstream(sample,rep) {
   record.taskId = newTaskId;
 
   reapExpiredLeases(ws, newTaskId, new Date().toISOString());
-  if (requestBudgetRef && !requestBudgetRef.claim({purpose:'paired-diagnose:'+sid}).ok) return stop('budget_exhausted','REQUEST_BUDGET_EXHAUSTED');
+  if (stepBudget && !stepBudget.claim({purpose:'paired-diagnose:'+sid}).ok) return stop('budget_exhausted','REQUEST_BUDGET_EXHAUSTED');
   const diag = await runPd(baselineArm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, shardId: upShard(sid,rep) });
   record.steps.push({ step: 'diagnose-run', at: new Date().toISOString(), code: diag.code, stdoutTail: diag.stdout.slice(-4000) });
   save();
@@ -557,8 +553,8 @@ async function sealDreamerPhase(ws, dreamerSeededIds, record) {
     if (liveDreamer() === 0) break;
     // Budget hook (CORE-10 §9.3): dreamer calls in the upstream are
     // model-facing and charge the shared ledger when configured.
-    if (requestBudgetRef) {
-      const verdict = requestBudgetRef.claim({ purpose: `paired-upstream-dreamer:${record.experimentPainId}` });
+    if (stepBudget) {
+      const verdict = stepBudget.claim({ purpose: `paired-upstream-dreamer:${record.experimentPainId}` });
       if (!verdict.ok) {
         return { ok: false, reasonCode: 'budget_exhausted', error: verdict.reasonCode };
       }
@@ -741,8 +737,8 @@ async function runPairedArm(sample, rep, arm, upstream) {
     if (st.liveInternalization === 0) { loopLog.push({ i, note: 'terminal' }); break; }
     for (const runner of cloneRunners) {
       // Budget hook (CORE-10 §9.3): clone formation calls are model-facing.
-      if (requestBudgetRef) {
-        const verdict = requestBudgetRef.claim({ purpose: `paired-clone-${runner}:${sid}` });
+      if (stepBudget) {
+        const verdict = stepBudget.claim({ purpose: `paired-clone-${runner}:${sid}` });
         if (!verdict.ok) {
           record.status = 'budget-refused';
           record.errorCategory = 'budget_exhausted';

@@ -577,6 +577,9 @@ describe('T3b §5.8 — ingress contract builders (shared, unit layer)', () => {
 describe('T3b §5.3 — materializeWorkspace lands workspaceFiles with verified digests', () => {
   it('copies the declared file into the candidate arm workspace and nowhere else', () => {
     const cand = materializeWorkspace('wtcand', { shardId: 'mat1' });
+    expect(() => materializeWorkspace('wtcand', {
+      shardId:'mat1', timePoint:{cutoff:'2026-01-01T00:00:00.000Z'}, eventSession:'other'
+    })).toThrow(/TIME_POINT_SEED_DRIFT/);
     const target = path.join(cand.workspace, '.principles', 'INTENT.synth.md');
     expect(fs.existsSync(target)).toBe(true);
     expect(sha256File(target)).toBe(sha256File(sharedFx.wsSource));

@@ -45,7 +45,7 @@ import {
 // core (same implementation the pd-cli child attaches to); the lab-side
 // send authorization (sendQualifiedRequest / sendCalibrationRequest) is in
 // scripts/dev/pd-lab/research-send-authorization.mjs.
-import { createRequestBudget } from '@principles/core/runtime/request-budget';
+import { attachRunBudget, core10TransportMode } from './ab-lib.mjs';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
@@ -118,16 +118,8 @@ const dir = runDir(args.runId); // validates runId (pattern + strict under-runs 
 const recordsDir = path.join(dir, 'records');
 fs.mkdirSync(recordsDir, { recursive: true });
 
-// CORE-10 §9.3 (T06): shared request budget — every model-facing pd CLI call
-// atomically pre-deducts one request from the ledger BEFORE the child
-// process starts; an exhausted cap refuses with zero external sends. The
-// ledger path is execution-side controlled (PD_LAB_REQUEST_BUDGET_FILE);
-// without it enforcement is off and the authorized execution side is
-// expected to configure it for any D2-carrying run.
-const budgetLedgerPath = process.env.PD_LAB_REQUEST_BUDGET_FILE ?? null;
-const requestBudget = budgetLedgerPath
-  ? createRequestBudget({ ledgerPath: budgetLedgerPath, owner: `ab-run:${args.runId}:${args.shardId}` })
-  : null;
+// For approved generation, only the child transport charges attempts.
+const requestBudget = attachRunBudget('ab-run:' + args.runId + ':' + args.shardId);
 
 // Global sample index (CF-12): arm order must be a function of the sample's
 // position in the FULL dataset, never the shard-local list position.
@@ -489,7 +481,7 @@ async function runSampleArm(sample, arm, rep) {
       log('ingress', { mode: evidence.ingressMode, code: null, stdoutTail: null, stderrTail: null });
       // CORE-10 §9.3: the pain-record call may run the whole inline diagnosis
       // chain (diagnostician_async_cli) — it is model-facing and charges too.
-      if (requestBudget) {
+      if (requestBudget && core10TransportMode(cfg) !== 'approved-real') {
         const verdict = requestBudget.claim({ purpose: `ingress:${sample.experimentPainId}` });
         if (!verdict.ok) {
           return fail('budget_exhausted', verdict.reasonCode, { status: 'budget_refused', nextAction: verdict.nextAction });
@@ -571,7 +563,7 @@ async function runSampleArm(sample, arm, rep) {
       const reaped = reapNow();
       if (reaped > 0) log('lease-reap', { reaped });
       // CORE-10 §9.3: atomic pre-deduction BEFORE the model-facing call.
-      if (requestBudget) {
+      if (requestBudget && core10TransportMode(cfg) !== 'approved-real') {
         const verdict = requestBudget.claim({ purpose: `diagnose:${newTaskId}` });
         if (!verdict.ok) {
           return fail('budget_exhausted', verdict.reasonCode, { status: 'budget_refused', nextAction: verdict.nextAction });
@@ -599,7 +591,7 @@ async function runSampleArm(sample, arm, rep) {
           await new Promise((r2) => setTimeout(r2, 10 * 60_000));
           const reaped2 = reapNow();
           log('lease-reap-retry', { reaped: reaped2 });
-          if (requestBudget) {
+          if (requestBudget && core10TransportMode(cfg) !== 'approved-real') {
             const retry = requestBudget.claim({purpose:'diagnosis-retry:' + newTaskId});
             if (!retry.ok) return fail('budget_exhausted', retry.reasonCode, {status:'budget_refused',nextAction:retry.nextAction});
           }
@@ -721,7 +713,7 @@ async function runSampleArm(sample, arm, rep) {
         // in retry_wait backoff) while foreign tasks sit ahead — that is a
         // poll-again signal, never a foreign lease.
         // CORE-10 §9.3: atomic pre-deduction BEFORE the model-facing call.
-        if (requestBudget) {
+        if (requestBudget && core10TransportMode(cfg) !== 'approved-real') {
           const verdict = requestBudget.claim({ purpose: `run-once:${runner}` });
           if (!verdict.ok) {
             return fail('budget_exhausted', verdict.reasonCode, { status: 'budget_refused', nextAction: verdict.nextAction, formationOutcome: 'budget-exhausted' });

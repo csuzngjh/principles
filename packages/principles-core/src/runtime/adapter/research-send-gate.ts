@@ -72,6 +72,8 @@ function assertRevocationsFresh(registryPath: string, decisionRefs: string[]): v
   for (const entry of entries) {
     if (entry && typeof entry.decisionId === 'string' && typeof entry.revokedAt === 'string' && !Number.isNaN(Date.parse(entry.revokedAt))) {
       revoked.set(entry.decisionId, entry);
+    } else {
+      throw new ResearchSendRefusal('REVOCATION_REGISTRY_UNREADABLE', 'invalid revocation entry [nextAction: stop and verify the registry]');
     }
   }
   for (const ref of decisionRefs) {

@@ -13,7 +13,7 @@ import { CODEX_TOOL_SEMANTIC_MAPPINGS, CODEX_TOOL_SEMANTICS } from './tool-seman
 import { computeFeatureFlagsFromConfig, RuntimeStateManager } from '@principles/core/runtime';
 import { CodexHooksHostAdapter } from './host-adapter.js';
 import { CodexDecoderError, CodexEncoderError } from './codec/index.js';
-import { ingestCodexConversation } from './ingestion/ingestion.js';
+import { codexSessionVersion, ingestCodexConversation } from './ingestion/ingestion.js';
 import { runGovernanceAdmission } from './ingestion/admission.js';
 import { attemptPainReceiptFallback, painReceiptFallbackDiagnostic } from './ingestion/pain-receipt-fallback.js';
 import { isPainSubmitPostToolUseToolName } from './codec/input-decoder.js';
@@ -856,12 +856,13 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       projectDir: requestedCwd,
       hostKind: 'codex',
       toolSemantics,
-      afterToolCallEnvironment: {
+      afterToolCallEnvironment: () => ({
+        hostVersion: ingestionEnabled ? codexSessionVersion(parsed, resolution.workspaceDir, _env) : null,
         runtimeVersion: process.version,
         agentConfigDigest: environmentFactDigestOrNull(config.effective),
         modelConfigDigest: environmentFactDigestOrNull(event.context.modelContext),
         featureFlagsDigest: environmentFactDigestOrNull(flags),
-      },
+      }),
       ...(adaptivePriorityProvider ? {adaptiveGapProvider: adaptivePriorityProvider} : {}),
       ruleContextProvider: createCodexRuleContextProvider({
         workspaceDir: resolution.workspaceDir,

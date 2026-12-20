@@ -1056,6 +1056,8 @@ export async function runSnapshotPipeline(options, hooks = {}) {
     };
 
     const baseline = captureFacts('window-start');
+    // Both monitors are now live. Only a stable interval can attest this instant.
+    const consistentAt = new Date().toISOString();
 
     // ── Phase 1: backup-API copy of both DBs + copy integrity gates (A2) ──
     mkdirSync(snapBlobsDir, { recursive: true });
@@ -1452,6 +1454,7 @@ export async function runSnapshotPipeline(options, hooks = {}) {
         blobSelection: 'REQUIRED_LINKED_TURNS_ONLY',
       },
       capture: {
+        ...(ok ? {consistentAt, windowEnd: windowEndIso} : {}),
         executor: typeof options.executor === 'string' && options.executor.length > 0 ? options.executor : 'snapshot-and-discover.mjs',
         toolVersion: 'pd-lab-snapshot-capture/1.1 (Phase 1.5: + pd-lab-snapshot.v1 manifest)',
         decisionRefs: {

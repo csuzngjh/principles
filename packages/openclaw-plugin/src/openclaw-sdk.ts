@@ -89,6 +89,7 @@ export interface OpenClawPluginApi {
   logger: PluginLogger;
   config?: Record<string, unknown>;
   runtime?: {
+    version?: string;
     agent?: {
       run?: (opts: {
         sessionKey: string;

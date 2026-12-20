@@ -29,7 +29,7 @@ function sha256Text(text) {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-const JUDGE_MODEL = { provider: 'zai', modelId: 'glm-5.3', version: '2026-12-01' };
+const GENERATION_MODEL = { provider: 'zai', modelId: 'glm-5.3', version: '2026-12-01' };
 
 function writeD2Artifact(dir, overrides = {}) {
   const d2 = {
@@ -39,10 +39,12 @@ function writeD2Artifact(dir, overrides = {}) {
     decidedBy: 'owner',
     decidedAt: '2026-12-18T00:00:00Z',
     decisionId: 'D2-REAL-1',
-    purpose: 'judge-calibration-r1',
-    expiresAt: '2027-06-01T00:00:00Z',
+    purpose: 'core10-generation', role:'generation', withdrawn:false, batchId:'batch-core10-r1',
+    endpoint:'https://api.example.com/v1/chat', ledgerPath:path.join(dir,'budget-ledger.json'),
+    ledgerCreatedAt:'2026-12-18T00:00:00Z', maxRequestMicros:2, costCapMicros:288, roleCaps:{generation:144},
+    expiresAt: '2099-06-01T00:00:00Z',
     parameters: {
-      model: JUDGE_MODEL,
+      model: GENERATION_MODEL,
       alpha: '0.05',
       minimumIndependentSourceGroups: 6,
       callBudget: 144,
@@ -71,8 +73,8 @@ function executionProof(dir, overrides = {}) {
     d2Ref: { file: d2File, sha256: sha256File(d2File) },
     budget: { ledgerPath: path.join(dir, 'budget-ledger.json'), requestCap: 144 },
     endpoint: 'https://api.example.com/v1/chat',
-    model: JUDGE_MODEL,
-    window: { effectiveAt: '2026-12-18T00:00:00Z', expiresAt: '2027-01-31T00:00:00Z' },
+    model: GENERATION_MODEL,
+    window: { effectiveAt: '2026-12-18T00:00:00Z', expiresAt: '2098-01-31T00:00:00Z' },
     modelEnvNames: ['PD_LAB_REAL_MODEL_KEY'],
     revocationRegistry: registry,
     ...overrides,
@@ -141,6 +143,10 @@ describe('verifyExecutionProof — approved-real transport semantics', () => {
     expect(() => verifyExecutionProof(baseConfigLike(unbound))).toThrow(/not bound in executionProof.decisionRefs/);
     const wrongModel = executionProof(dir, { model: { provider: 'zai', modelId: 'other-model', version: '1' } });
     expect(() => verifyExecutionProof(baseConfigLike(wrongModel))).toThrow(/model provider does not match|does not match the executionProof model binding/);
+    for (const change of [{role:'calibration'}, {withdrawn:true}, {expiresAt:'2026-12-20T00:00:00Z'}, {endpoint:'https://other.invalid'}]) {
+      const other = executionProof(dir, {__d2File:writeD2Artifact(dir,change)});
+      expect(() => verifyExecutionProof(baseConfigLike(other))).toThrow(/generation scope/);
+    }
     const wrongBudget = executionProof(dir, { budget: { ledgerPath: path.join(dir, 'x.json'), requestCap: 7 } });
     expect(() => verifyExecutionProof(baseConfigLike(wrongBudget))).toThrow(/callBudget does not match/);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -288,3 +294,39 @@ describe('ab-preflight CORE-10 no-send rehearsal', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
+
+it('passes a verified batch and zero-cost step to the actual spawned child; rejects a different ledger',async()=>{
+  const dir=fxDir('spawn');
+  const {createRequestBudget}=await import('@principles/core/runtime/request-budget');
+  const layout=buildLayout(dir,{core10:true,experimentId:'core10-spawn'});
+  const proof=executionProof(dir);
+  const ledger=createRequestBudget({ledgerPath:proof.budget.ledgerPath,requestCap:144,costCapMicros:288,roleCaps:{generation:144}});
+  proof.d2Ref.file=writeD2Artifact(dir,{ledgerCreatedAt:ledger.snapshot().createdAt});
+  proof.d2Ref.sha256=sha256File(proof.d2Ref.file);
+  const file=layout.write({...layout.raw,executionProof:proof});
+  const ws=path.join(layout.raw.experimentRoot,'workspaces','a1');
+  fs.mkdirSync(ws,{recursive:true});
+  for(const {worktree} of Object.values(layout.raw.arms)){
+    const dist=path.join(worktree,'packages','pd-cli','dist');
+    fs.mkdirSync(dist,{recursive:true});
+    fs.writeFileSync(path.join(dist,'index.js'),"const {workspace,proof,stepId}=JSON.parse(process.env.PD_LAB_GENERATION);console.log(JSON.stringify([workspace===process.env.PD_WORKSPACE_DIR,proof.batchId,stepId]))");
+  }
+  const script=[
+    'import * as lab from '+JSON.stringify(AB_LIB_URL),
+    'import {loadExperimentConfig} from '+JSON.stringify(CONFIG_LOADER_URL),
+    'lab.useExperimentConfig(loadExperimentConfig('+JSON.stringify(file)+'))',
+    'lab.loadDataset()',
+    'const x=await lab.runPd("a1",["diagnose"],{workspaceDir:'+JSON.stringify(ws)+'})',
+    'if(x.code) throw Error(x.stderr)',
+    'console.log(x.stdout)',
+  ].join(';');
+  const run=ledgerPath=>execFileSync(process.execPath,['--input-type=module','-e',script],{
+    env:{...process.env,PD_LAB_REQUEST_BUDGET_FILE:ledgerPath,PD_LAB_GENERATION:'foreign'},encoding:'utf8',stdio:'pipe'});
+  try {
+    expect(()=>run(path.join(dir,'foreign.json'))).toThrow(/CORE10_LEDGER_MISMATCH/);
+    const receipt=JSON.parse(run(proof.budget.ledgerPath));
+    expect(receipt).toEqual([true,proof.batchId,ledger.snapshot().steps[0].stepId]);
+    expect(ledger.snapshot().steps).toHaveLength(1);
+    expect(ledger.spent()).toBe(0);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+},30000);
