@@ -28,6 +28,21 @@ describe('buildLlmPrompt', () => {
     expect(prompt).not.toContain('最近 assistant 回合');
   });
 
+  it('states the semantic and confidence calibration rules without test-fixture wording', () => {
+    const prompt = buildLlmPrompt('一条核对规则的示例消息', {
+      priorAssistantTurnCount: 1,
+      recentAssistantTurns: [{ summary: '助手修改了一个配置文件并运行了测试', referenced: true }],
+    });
+    expect(prompt).toContain('不要求写出文件名、行号或工具参数');
+    expect(prompt).toContain('假设或条件说法');
+    expect(prompt).toContain('单纯转述他人评价或第三方说法');
+    expect(prompt).toContain('置信度标尺');
+    expect(prompt).toContain('0.85–0.95');
+    expect(prompt).toContain('不得给出高置信度');
+    expect(prompt).not.toContain('客户说这是错的');
+    expect(prompt).not.toContain('如果这是错的');
+  });
+
   it('renders prior assistant turns and marks the anchored one', () => {
     const prompt = buildLlmPrompt('不对，你刚才没有实测依据。', {
       priorAssistantTurnCount: 2,
