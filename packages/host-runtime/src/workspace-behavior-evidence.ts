@@ -271,9 +271,8 @@ export function readWorkspaceRuleContextRowsBefore(
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('history_limit_invalid');
   if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
 
-  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true, busyTimeoutMs: 100 });
   try {
-    db.pragma('busy_timeout = 100');
     const attributionAware = input.hostKind !== undefined;
     // Select host_kind ONLY for attribution-aware reads on schemas that carry
     // the column. A plain read (or a legacy schema without the column) keeps
@@ -367,9 +366,8 @@ export function readWorkspaceSessionWriteRowsBefore(
   if (excludeToolUseId.trim().length === 0) throw new Error('history_tool_use_id_invalid');
   if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
 
-  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true, busyTimeoutMs: 100 });
   try {
-    db.pragma('busy_timeout = 100');
     return db.transaction(() => {
       const scope = `session_id = ? AND project_dir = ? AND host_kind = ? AND created_at < ?
         AND (tool_use_id IS NULL OR tool_use_id <> ?)`;
@@ -432,9 +430,8 @@ export function readWorkspaceSessionActivityRowsBefore(
   if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('history_limit_invalid');
 
-  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true, busyTimeoutMs: 100 });
   try {
-    db.pragma('busy_timeout = 100');
     const fetched: unknown = db.prepare(`
       SELECT id, tool_name, outcome, params_json, created_at FROM tool_calls
       WHERE session_id = ? AND project_dir = ? AND host_kind = ? AND created_at < ?

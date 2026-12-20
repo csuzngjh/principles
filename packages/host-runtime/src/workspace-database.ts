@@ -71,9 +71,14 @@ export function openSqliteDatabase(
 ): Database.Database {
   const readonly = options.readonly === true;
   const fileMustExist = options.fileMustExist ?? readonly;
-  const busyTimeoutMs = options.busyTimeoutMs === undefined
+  const rawTimeout = options.busyTimeoutMs === undefined
     ? DEFAULT_SQLITE_BUSY_TIMEOUT_MS
     : options.busyTimeoutMs;
+  const busyTimeoutMs = rawTimeout === null
+    ? null
+    : Number.isFinite(rawTimeout)
+      ? Math.max(0, Math.trunc(rawTimeout))
+      : DEFAULT_SQLITE_BUSY_TIMEOUT_MS;
   const enableWal = !readonly && (options.wal ?? true);
 
   let db: Database.Database | undefined;
@@ -99,8 +104,8 @@ export function openSqliteDatabase(
       convergeTrajectorySchemaVersion(db);
     }
 
-    if (!readonly && busyTimeoutMs !== null) {
-      db.pragma(`busy_timeout = ${String(Math.max(0, Math.trunc(busyTimeoutMs)))}`);
+    if (busyTimeoutMs !== null && (!readonly || options.factory !== undefined)) {
+      db.pragma(`busy_timeout = ${String(busyTimeoutMs)}`);
     }
     if (enableWal) {
       const currentMode = db.pragma('journal_mode', { simple: true });
