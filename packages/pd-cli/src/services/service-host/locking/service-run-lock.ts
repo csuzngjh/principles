@@ -87,7 +87,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 
 /**
  * A lock older than this is treated as a crashed holder. A legitimate
@@ -588,8 +589,10 @@ function withGateArbitration<T>(
 ): GateOutcome<T> {
   let db: InstanceType<typeof Database> | undefined;
   try {
-    db = new Database(serviceRunGatePath(lockPath));
-    db.pragma(`busy_timeout = ${opts.busyTimeoutMs}`);
+    db = openSqliteDatabase(serviceRunGatePath(lockPath), {
+      busyTimeoutMs: opts.busyTimeoutMs,
+      wal: false,
+    });
   } catch (error) {
     return { ok: false, kind: 'unwritable', detail: `arbitration gate unavailable: ${errorDetail(error)}` };
   }

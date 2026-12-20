@@ -17,7 +17,8 @@
  * `evolution_tasks` queue tables this file used to mirror were retired — the
  * evolution.jsonl stream and trajectory.db pain_events write remain.)
  */
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openCoreSqliteDatabase } from './store/sqlite-open.js';
 import * as fs from 'fs';
 import * as nodePath from 'path';
 import type { PainDetectedData } from './pain-signal-bridge.js';
@@ -175,7 +176,7 @@ function recordTrajectoryPainEvent(opts: TrajectoryRecordOptions): { id?: number
   if (!fs.existsSync(dbPath)) {
     throw new Error(`trajectory.db does not exist at ${dbPath}; nextAction=run pd runtime init --confirm --workspace <dir>`);
   }
-  const db = new Database(dbPath);
+  const db = openCoreSqliteDatabase(dbPath, { wal: false });
   try {
     ensureTrajectorySchema(db);
 
@@ -271,7 +272,7 @@ export function restoreOriginalMcpPainProjection(input: {
     const dbPath = nodePath.join(stateDir, 'trajectory.db');
     const dbStat = fs.lstatSync(dbPath);
     if (!fs.lstatSync(stateDir).isDirectory() || !dbStat.isFile() || dbStat.nlink !== 1) return 'deferred';
-    const db = new Database(dbPath, { fileMustExist: true, timeout: 250 });
+    const db = openCoreSqliteDatabase(dbPath, { fileMustExist: true, busyTimeoutMs: 250, wal: false });
     try {
       return db.transaction((): 'present' | 'restored' | 'conflict' | 'deferred' => {
         if (!input.isCurrent()) return 'deferred';

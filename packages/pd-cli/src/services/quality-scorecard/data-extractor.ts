@@ -25,8 +25,8 @@ export async function extractEpisodes(
   dbPath: string,
   options: { minScore?: number; limit?: number } = {}
 ): Promise<ExtractionResult> {
-  const Database = (await import('better-sqlite3')).default;
-  const db = new Database(dbPath, { readonly: true });
+  const { openSqliteDatabase } = await import('@principles/host-runtime/workspace-database');
+  const db = openSqliteDatabase(dbPath, { readonly: true });
 
   const minScore = options.minScore ?? 0;
   const limit = options.limit ?? 0;
