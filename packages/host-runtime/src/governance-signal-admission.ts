@@ -1600,7 +1600,11 @@ export function deferPendingCorrectionForContext(input: DeferPendingContextInput
       return { ok: true, disposition: 'not_deferred', logicalObservationKey: input.logicalObservationKey, reason: 'claim_not_owned' };
     }
     const previous = parsed.payload.review.contextDeferral;
-    const deferrals = (previous?.deferrals ?? 0) + 1;
+    const priorDeferrals = previous?.deferrals ?? 0;
+    if (priorDeferrals >= 100) {
+      return { ok: true, disposition: 'not_deferred', logicalObservationKey: input.logicalObservationKey, reason: 'max_deferrals_exceeded' };
+    }
+    const deferrals = priorDeferrals + 1;
     const contextDeferral: PendingContextDeferral = {
       deferrals,
       firstDeferredAt: previous?.firstDeferredAt ?? nowIso,

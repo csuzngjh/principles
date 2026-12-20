@@ -239,7 +239,7 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
           && hydration.status === 'unavailable'
           && hydration.retryable
         ) {
-          const maxDeferrals = Math.max(0, input.contextDeferral.maxDeferrals ?? DEFAULT_CONTEXT_DEFER_MAX);
+          const maxDeferrals = Math.min(100, Math.max(0, input.contextDeferral.maxDeferrals ?? DEFAULT_CONTEXT_DEFER_MAX));
           const deadlineMs = Math.max(0, input.contextDeferral.deadlineMs ?? DEFAULT_CONTEXT_DEFER_DEADLINE_MS);
           const backoff = input.contextDeferral.backoffMs ?? DEFAULT_CONTEXT_DEFER_BACKOFF_MS;
           const deferral = candidate.contextDeferral;

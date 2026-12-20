@@ -857,10 +857,10 @@ export class TrajectoryDatabase {
         : (typeof userRow.references_assistant_turn_id === 'number' ? userRow.references_assistant_turn_id : undefined);
       const limit = Math.max(1, Math.floor(options.recentLimit));
       const boundarySql = anchorId !== undefined
-        ? 'session_id = ? AND (created_at < ? OR id <= ?)'
+        ? 'session_id = ? AND (created_at < ? OR (created_at <= ? AND id <= ?))'
         : 'session_id = ? AND created_at < ?';
       const boundaryParams: (string | number)[] = anchorId !== undefined
-        ? [sessionId, userCreatedAt, anchorId]
+        ? [sessionId, userCreatedAt, userCreatedAt, anchorId]
         : [sessionId, userCreatedAt];
       const countRow: unknown = this.db.prepare(
         `SELECT COUNT(*) AS total FROM assistant_turns WHERE ${boundarySql}`,
