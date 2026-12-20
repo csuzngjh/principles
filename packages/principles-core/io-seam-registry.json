@@ -25,6 +25,7 @@
       "description": "Runtime V2 state.db connection factory and the RuntimeStateManager integration layer that wires all SQLite stores. Owns the DB lifecycle (open, pragma, close) for task/run/candidate/commit/artifact stores. PD v2 Phase 1: the intervention evidence ledger store joins this seam as a leaf store (all access through SqliteConnection; no direct fs/path).",
       "files": [
         "runtime/store/sqlite-connection.ts",
+        "runtime/store/sqlite-open.ts",
         "runtime/store/runtime-state-manager.ts",
         "runtime/store/sqlite-intervention-evidence-store.ts"
       ]

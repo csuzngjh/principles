@@ -74,8 +74,7 @@ const REQUIRED_SOURCE_FILES = [
   'internalization/rollout-reviewer-output.ts',
   'internalization/rollout-reviewer-runner.ts',
   'internalization/rollout-reviewer-prompt-builder.ts',
-  // PRI-74 (follow-up to PRI-75 Phase 3)
-  '../prompt-builder/routing-guidance.ts',
+  // PRI-74 routing-guidance.ts was removed in R5-3 (Owner-approved unused public surface).
   // PRI-81 Phase B
   '../prompt-builder/focus-compression.ts',
   // GFI kernel deleted in GFI-COMPLETE-REMOVAL-001 (PRI-76/78/82 guards retired).
@@ -212,8 +211,7 @@ const REQUIRED_TEST_FILES = [
   'evaluator-runner-vslice.test.ts',
   // PRI-RR
   'rollout-reviewer-runner-vslice.test.ts',
-  // PRI-74 (follow-up to PRI-75 Phase 3)
-  '../../prompt-builder/__tests__/routing-guidance.test.ts',
+  // PRI-74 routing-guidance.test.ts was removed with the unused module in R5-3.
   // PRI-81 Phase B
   '../../prompt-builder/__tests__/focus-compression.test.ts',
   // PRI-76 test file deleted in GFI-COMPLETE-REMOVAL-001.

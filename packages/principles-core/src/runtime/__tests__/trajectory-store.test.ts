@@ -19,6 +19,7 @@ vi.mock('better-sqlite3', () => {
       }
       this.prepare = mockPrepare;
       this.close = mockClose;
+      this.pragma = vi.fn();
       this.transaction = (fn: () => void) => fn;
     }),
   };

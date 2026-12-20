@@ -9,7 +9,8 @@
  * Uses better-sqlite3 (already a pd-cli dependency) and sanitizeString from core.
  */
 
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -283,7 +284,7 @@ export function acquireTrajectoryEvidenceFromDb(
 
   let db: Database.Database;
   try {
-    db = new Database(dbPath, { readonly: true });
+    db = openSqliteDatabase(dbPath, { readonly: true });
   } catch (err) {
     return {
       status: 'unavailable',
@@ -389,7 +390,7 @@ export function acquireCodexToolFailureEvidenceFromDb(
 
   let db: Database.Database;
   try {
-    db = new Database(dbPath, { readonly: true });
+    db = openSqliteDatabase(dbPath, { readonly: true });
   } catch (err) {
     return {
       status: 'unavailable',

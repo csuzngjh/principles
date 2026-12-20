@@ -140,16 +140,12 @@ vi.mock('../../src/commands/health-console.js', () => ({
   assessConsole: mockAssessConsole,
 }));
 
-vi.mock('better-sqlite3', () => {
-  return {
-    default: vi.fn().mockImplementation(() => {
-      return {
-        prepare: mockDbPrepare.mockReturnValue({ all: mockDbAll }),
-        close: mockDbClose,
-      };
-    }),
-  };
-});
+vi.mock('@principles/host-runtime/workspace-database', () => ({
+  openSqliteDatabase: vi.fn(() => ({
+    prepare: mockDbPrepare.mockReturnValue({ all: mockDbAll }),
+    close: mockDbClose,
+  })),
+}));
 
 import { handleHealth } from '../../src/commands/health.js';
 

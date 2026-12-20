@@ -32,7 +32,8 @@
  */
 
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
@@ -417,9 +418,10 @@ export function detectTrajectoryStallForSession(
 
   let db: Database.Database | null = null;
   try {
-    db = input.databaseFactory
-      ? input.databaseFactory(dbPath)
-      : new Database(dbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(dbPath, {
+      readonly: true,
+      ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
+    });
 
     if (!tableExists(db, 'tool_calls')) {
       return { status: 'no_stall', reason: 'tool_calls_table_absent' };
@@ -570,8 +572,10 @@ export function detectAndAdmitTrajectoryStall(
 
   let db: Database.Database | null = null;
   try {
-    db = input.databaseFactory ? input.databaseFactory(dbPath) : new Database(dbPath);
-    db.pragma('busy_timeout = 5000');
+    db = openSqliteDatabase(dbPath, {
+      wal: false,
+      ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
+    });
 
     if (!tableExists(db, 'governance_signal_admissions')) {
       return { ok: false, disposition: 'db_unavailable', reason: 'gsa_table_absent' };
@@ -694,9 +698,10 @@ export function scanWorkspaceTrajectoryStalls(
   let candidateSessions: { hostKind: StallHostKind; sessionId: string }[];
   let db: Database.Database | null = null;
   try {
-    db = input.databaseFactory
-      ? input.databaseFactory(dbPath)
-      : new Database(dbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(dbPath, {
+      readonly: true,
+      ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
+    });
 
     if (!tableExists(db, 'tool_calls')) {
       return {

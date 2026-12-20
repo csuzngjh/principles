@@ -22,7 +22,8 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import * as yaml from 'js-yaml';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import {
   SqliteConnection,
   SchemaConformanceReadModel,
@@ -252,7 +253,7 @@ function columnNames(db: Database.Database, table: string): string[] {
 
 function isSchema004StateDb(dbPath: string): boolean {
   if (!fs.existsSync(dbPath)) return false;
-  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+  const db = openSqliteDatabase(dbPath, { readonly: true });
   try {
     const versionRow: unknown = db.prepare("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").get();
     if (versionRow === null || typeof versionRow !== 'object') return false;
@@ -289,7 +290,7 @@ function archiveLegacyStateDb(workspaceDir: string, dbPath: string): { backupPat
   const dir = path.join(workspaceDir, '.pd', `runtime-init-rebuild-${stamp}`);
   fs.mkdirSync(dir, { recursive: true });
   const backupPath = path.join(dir, 'state.db.backup');
-  const source = new Database(dbPath, { readonly: true, fileMustExist: true });
+  const source = openSqliteDatabase(dbPath, { readonly: true });
   try {
     source.exec(`VACUUM INTO ${quoteSqlitePath(backupPath)}`);
   } finally {
@@ -316,8 +317,8 @@ function restoreArchivedStateDb(dbPath: string, archivedPath: string): void {
 }
 
 function importLegacyRows(backupPath: string, dbPath: string): { copiedTables: number; copiedRows: number; skippedTables: string[] } {
-  const target = new Database(dbPath);
-  const legacyMeta = new Database(backupPath, { readonly: true, fileMustExist: true });
+  const target = openSqliteDatabase(dbPath, { wal: false });
+  const legacyMeta = openSqliteDatabase(backupPath, { readonly: true });
   const skippedTables: string[] = [];
   let copiedTables = 0;
   let copiedRows = 0;

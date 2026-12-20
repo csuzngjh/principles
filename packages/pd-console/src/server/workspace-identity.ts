@@ -15,7 +15,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 
 export interface WorkspaceIdentity {
@@ -54,7 +55,7 @@ export function readWorkspaceIdentity(workspaceDir: string): WorkspaceIdentity {
 
   let db: Database.Database | null = null;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(dbPath, { readonly: true });
     let turns = 0;
     if (tableExists(db, 'user_turns')) {
       turns += readCount(db, 'SELECT COUNT(*) AS n FROM user_turns');
