@@ -530,6 +530,10 @@ export class SignalCollectorHost {
         stage2Context,
         ...(runState ? { runState } : {}),
       };
+      // Track the pending signal BEFORE any early return below: the budget-
+      // exhaustion branch defers its queue entry onto runState and returns, so
+      // a retry can only flush it when pendingSignal was recorded here.
+      if (runState) runState.pendingSignal = pending;
       if (willCallLlm && output.matchedTerms.length === 0) {
         if (!this.rateLimiter.tryConsumeDiscoveryBudget(sessionId)) {
           this.countStage2DiscoverySkipped();
@@ -547,7 +551,6 @@ export class SignalCollectorHost {
         }
       }
       // fire-and-forget,失败不影响用户消息处理 (spec §4.2)
-      if (runState) runState.pendingSignal = pending;
       void this.detectAsyncAndRoute(pending);
     }
     return persistence;
@@ -828,6 +831,16 @@ export class SignalCollectorHost {
     reason: string,
     options: { allowKeywordless?: boolean } = {},
   ): { queued: boolean; confirmationId?: string } {
+    // B-class authorization (SPEC §9.6): an unauthorized workspace never
+    // persists a Pain-routing candidate. Re-checked here because a deferred
+    // same-run enqueue executes on a later retry, after the original
+    // authorization snapshot (detection time / classifier return) may have
+    // been revoked while capture consent stays granted.
+    if (!this.isAutoPainAuthorized()) {
+      this.countStage2Dropped();
+      this.logConfirmationNotQueued(reason, 'auto_pain_unauthorized');
+      return { queued: false };
+    }
     const terms = pending.output.matchedTerms;
     const keywordCandidate = pending.output.matchedPrecision === 'ambiguous' && terms.length > 0;
     const keywordlessDiscovery = options.allowKeywordless === true

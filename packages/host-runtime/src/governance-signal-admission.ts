@@ -1006,39 +1006,111 @@ function parsePendingReviewPayload(raw: unknown): PendingReviewPayload | null {
   };
 }
 
+const TRIGGER_QUOTE_PAIRS: readonly (readonly [string, string])[] = [
+  ['“', '”'],
+  ['「', '」'],
+  ['『', '』'],
+  ['`', '`'],
+  ['"', '"'],
+];
+
+interface TriggerQuotedRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+function findTriggerQuotedRanges(text: string): TriggerQuotedRange[] {
+  const ranges: TriggerQuotedRange[] = [];
+  for (const [open, close] of TRIGGER_QUOTE_PAIRS) {
+    let from = 0;
+    while (from < text.length) {
+      const openIndex = text.indexOf(open, from);
+      if (openIndex < 0) break;
+      const closeIndex = text.indexOf(close, openIndex + open.length);
+      if (closeIndex < 0) break;
+      ranges.push({ start: openIndex + open.length, end: closeIndex });
+      from = closeIndex + close.length;
+    }
+  }
+  return ranges;
+}
+
+function isInsideTriggerQuotes(start: number, end: number, ranges: readonly TriggerQuotedRange[]): boolean {
+  return ranges.some((range) => start >= range.start && end <= range.end);
+}
+
+interface TriggerHit {
+  readonly index: number;
+  readonly length: number;
+}
+
+function earliestTriggerHit(current: TriggerHit | null, hit: TriggerHit): TriggerHit {
+  return current === null || hit.index < current.index ? hit : current;
+}
+
+/**
+ * Locate matched-term occurrences by VALID position: a hit inside paired
+ * quotes is not the Owner speaking, so it never anchors the trigger window
+ * while an unquoted hit exists (a quoted mention in the head must not hide a
+ * real correction later in the message). Sanitization can remove a term
+ * (token/path redaction), so a quoted/any occurrence is only a last-resort
+ * fallback.
+ */
+function locatePendingTriggerHits(
+  sanitized: string,
+  matchedTerms: readonly string[],
+): { validInHead: TriggerHit | null; validOutsideHead: TriggerHit | null; fallback: TriggerHit | null } {
+  const lower = sanitized.toLowerCase();
+  const ranges = findTriggerQuotedRanges(sanitized);
+  let validInHead: TriggerHit | null = null;
+  let validOutsideHead: TriggerHit | null = null;
+  let fallback: TriggerHit | null = null;
+  for (const term of matchedTerms) {
+    if (!term) continue;
+    const needle = term.toLowerCase();
+    let from = 0;
+    while (needle.length > 0 && from <= lower.length - needle.length) {
+      const index = lower.indexOf(needle, from);
+      if (index < 0) break;
+      const hit: TriggerHit = { index, length: needle.length };
+      fallback = earliestTriggerHit(fallback, hit);
+      if (!isInsideTriggerQuotes(index, index + needle.length, ranges)) {
+        if (index + needle.length <= MAX_EVIDENCE_VALUE_CHARS) {
+          validInHead = earliestTriggerHit(validInHead, hit);
+        } else {
+          validOutsideHead = earliestTriggerHit(validOutsideHead, hit);
+        }
+        break; // earliest valid occurrence of this term
+      }
+      from = index + 1;
+    }
+  }
+  return { validInHead, validOutsideHead, fallback };
+}
+
 /**
  * Sanitize trigger text for Stage-2 pending review while preserving the actual
  * matched correction phrase when it occurs past the default 200-char prefix
- * (PR #3165 review): full text is sanitized first (tags/tokens/paths redacted),
- * short inputs and prefix hits keep exact head-only behavior, and tail hits
- * keep a bounded 200-char window around the earliest matched term.
+ * (PR #3165 review): the FULL text is sanitized first (no 4000-char cut before
+ * locating hits), short inputs keep exact head-only behavior, and tail hits
+ * keep a bounded window around the earliest VALID (unquoted) matched term.
  */
 function sanitizePendingTriggerText(
   text: string,
   matchedTerms: readonly string[],
   workspaceDir: string,
 ): string {
-  const sanitized = sanitizeString(text, workspaceDir, 4000);
+  const sanitized = sanitizeString(text, workspaceDir, Number.MAX_SAFE_INTEGER);
   if (sanitized.length <= MAX_EVIDENCE_VALUE_CHARS) return sanitized;
   const head = sanitized.slice(0, MAX_EVIDENCE_VALUE_CHARS);
-  const headLower = head.toLowerCase();
-  const sanitizedLower = sanitized.toLowerCase();
-  let earliestTailHit = -1;
-  for (const term of matchedTerms) {
-    if (!term) continue;
-    const termLower = term.toLowerCase();
-    if (headLower.includes(termLower)) {
-      return (head + '___TRUNCATED___').trim();
-    }
-    const idx = sanitizedLower.indexOf(termLower);
-    if (idx >= 0 && (earliestTailHit === -1 || idx < earliestTailHit)) {
-      earliestTailHit = idx;
-    }
-  }
-  if (earliestTailHit === -1) {
+  const { validInHead, validOutsideHead, fallback } = locatePendingTriggerHits(sanitized, matchedTerms);
+  const anchor = validOutsideHead ?? fallback;
+  if (validOutsideHead === null
+    && (validInHead !== null || anchor === null || anchor.index + anchor.length <= MAX_EVIDENCE_VALUE_CHARS)) {
     return (head + '___TRUNCATED___').trim();
   }
-  const windowStart = Math.max(0, Math.min(earliestTailHit - 40, sanitized.length - MAX_EVIDENCE_VALUE_CHARS));
+  if (anchor === null) return (head + '___TRUNCATED___').trim();
+  const windowStart = Math.max(0, Math.min(anchor.index - 40, sanitized.length - MAX_EVIDENCE_VALUE_CHARS));
   const windowEnd = Math.min(sanitized.length, windowStart + MAX_EVIDENCE_VALUE_CHARS);
   const prefix = windowStart > 0 ? '___TRUNCATED___' : '';
   const suffix = windowEnd < sanitized.length ? '___TRUNCATED___' : '';

@@ -226,6 +226,131 @@ describe('SignalCollectorHost.detectSync', () => {
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
   });
 
+  it('same-run retry flushes a deferred keyword candidate into the batch confirmation queue once', async () => {
+    const wctx = makeMockWctx();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const recordUserTurn = vi.fn().mockReturnValueOnce(undefined).mockReturnValueOnce(64);
+    const enqueueSignalConfirmation = vi.fn().mockReturnValue('sq_deferred');
+    trajectory.recordUserTurn = recordUserTurn;
+    trajectory.enqueueSignalConfirmation = enqueueSignalConfirmation;
+    trajectory.markUserTurnCorrection = vi.fn().mockReturnValue(true);
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, llmClassifier: null });
+    const options = { turnIndex: 5, idempotencyKey: 'sess-deferred\u0000run-q', captureAuthorized: true };
+
+    const first = host.detectSync('这是错的', 'sess-deferred', 'user', options);
+    expect(first.status).toBe('user_turn_persist_failed');
+    await flushAsync();
+    expect(enqueueSignalConfirmation).not.toHaveBeenCalled();
+
+    const retry = host.detectSync('这是错的', 'sess-deferred', 'user', options);
+    expect(retry).toEqual({ status: 'user_turn_persisted', userTurnRowid: 64 });
+    await flushAsync();
+
+    expect(enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(enqueueSignalConfirmation).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess-deferred',
+      userTurnRowid: 64,
+      suggestedType: 'correction',
+    }));
+    expect(emitPainDetectedEvent).not.toHaveBeenCalled();
+  });
+
+  it('same-run retry flushes a deferred queue entry only while auto-pain submission stays authorized', async () => {
+    let authorized = true;
+    const wctx = makeMockWctx();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const recordUserTurn = vi.fn().mockReturnValueOnce(undefined).mockReturnValueOnce(65);
+    const enqueueSignalConfirmation = vi.fn().mockReturnValue('sq_deferred');
+    trajectory.recordUserTurn = recordUserTurn;
+    trajectory.enqueueSignalConfirmation = enqueueSignalConfirmation;
+    trajectory.markUserTurnCorrection = vi.fn().mockReturnValue(true);
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: null,
+      isAutoPainAuthorized: () => authorized,
+    });
+    const options = { turnIndex: 6, idempotencyKey: 'sess-deferred-revoked\u0000run-q', captureAuthorized: true };
+
+    expect(host.detectSync('这是错的', 'sess-deferred-revoked', 'user', options).status).toBe('user_turn_persist_failed');
+    await flushAsync();
+    authorized = false;
+    expect(host.detectSync('这是错的', 'sess-deferred-revoked', 'user', options)).toEqual({ status: 'user_turn_persisted', userTurnRowid: 65 });
+    await flushAsync();
+
+    expect(recordUserTurn).toHaveBeenCalledTimes(2);
+    expect(enqueueSignalConfirmation).not.toHaveBeenCalled();
+    expect(SystemLogger.log).toHaveBeenCalledWith(
+      '/tmp/test-ws',
+      'SIGNAL_CONFIRMATION_NOT_QUEUED',
+      expect.stringContaining('auto_pain_unauthorized'),
+    );
+  });
+
+  it('same-run retry writes back a positive Stage-2 verdict that completed before persistence', async () => {
+    const wctx = makeMockWctx();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const recordUserTurn = vi.fn().mockReturnValueOnce(undefined).mockReturnValueOnce(88);
+    const markUserTurnCorrection = vi.fn().mockReturnValue(true);
+    trajectory.recordUserTurn = recordUserTurn;
+    trajectory.markUserTurnCorrection = markUserTurnCorrection;
+    const llmClassifier = vi.fn().mockResolvedValue({
+      is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction',
+    });
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, llmClassifier });
+    const options = { turnIndex: 8, idempotencyKey: 'sess-preverdict\u0000run-v', captureAuthorized: true };
+
+    expect(host.detectSync('这个不对', 'sess-preverdict', 'user', options).status).toBe('user_turn_persist_failed');
+    await flushAsync();
+    expect(llmClassifier).toHaveBeenCalledTimes(1);
+    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    expect(markUserTurnCorrection).not.toHaveBeenCalled();
+
+    expect(host.detectSync('这个不对', 'sess-preverdict', 'user', options)).toEqual({ status: 'user_turn_persisted', userTurnRowid: 88 });
+    await flushAsync();
+    expect(markUserTurnCorrection).toHaveBeenCalledWith(88, '不对');
+    expect(llmClassifier).toHaveBeenCalledTimes(1);
+    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    expect(recordUserTurn).toHaveBeenCalledTimes(2);
+  });
+
+  it('same-run retry flushes a deferred keywordless discovery candidate after budget exhaustion', async () => {
+    const wctx = makeMockWctx();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const recordUserTurn = vi.fn()
+      .mockReturnValueOnce(1)
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(91);
+    const enqueueSignalConfirmation = vi.fn().mockReturnValue('sq_discovery');
+    trajectory.recordUserTurn = recordUserTurn;
+    trajectory.enqueueSignalConfirmation = enqueueSignalConfirmation;
+    trajectory.markUserTurnCorrection = vi.fn().mockReturnValue(true);
+    const budgetConfig = { ...testConfig, discoveryRateLimitPerHour: 1, discoveryRateLimitPerSessionPerHour: 1 };
+    const llmClassifier = vi.fn().mockResolvedValue(null);
+    const host = makeHost(wctx, { keywordStore: testStore, config: budgetConfig, llmClassifier });
+    const sessionId = 'sess-discovery';
+
+    // Exhaust the session's single discovery call with an earlier zero-hit turn.
+    host.detectSync('帮我看看这段命名的风格', sessionId, 'user', { captureAuthorized: true, turnIndex: 1 });
+    await flushAsync();
+    enqueueSignalConfirmation.mockClear();
+
+    const options = { turnIndex: 2, idempotencyKey: 'sess-discovery\u0000run-budget', captureAuthorized: true };
+    expect(host.detectSync('请帮我调整一下页面布局', sessionId, 'user', options).status).toBe('user_turn_persist_failed');
+    await flushAsync();
+    expect(enqueueSignalConfirmation).not.toHaveBeenCalled();
+
+    expect(host.detectSync('请帮我调整一下页面布局', sessionId, 'user', options)).toEqual({ status: 'user_turn_persisted', userTurnRowid: 91 });
+    await flushAsync();
+    expect(enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(enqueueSignalConfirmation.mock.calls[0]?.[0]).toMatchObject({
+      sessionId,
+      userTurnRowid: 91,
+      suggestedType: 'correction',
+    });
+    expect(llmClassifier).toHaveBeenCalledTimes(1);
+  });
+
   it('P1-3 same occurrence retry (same session, same turnIndex) → same canonical pain id', async () => {
     const wctx = makeMockWctx();
     const host = makeHost(wctx, {

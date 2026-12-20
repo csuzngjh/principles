@@ -234,6 +234,28 @@ describe('pending candidate persistence (SPEC v0.3 §4.4.3/§4.4.8)', () => {
     expect(markerCount()).toBe(0);
   });
 
+  it('pending trigger keeps a tail correction hit beyond the 200-char head and beyond 4000 chars', () => {
+    const text = '背景说明。'.repeat(1000) + '这是错的，请重做';
+    const result = admit(correction({ text }));
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review' });
+    const row = pendingRow('codex|rollout-p1|turn-1|user');
+    const payload = JSON.parse(String(row.task_payload_json)) as { trigger?: { text?: string } };
+    const triggerText = payload.trigger?.text ?? '';
+    expect(triggerText).toContain('这是错的，请重做');
+    expect(triggerText.length).toBeLessThan(250);
+  });
+
+  it('pending trigger prefers an unquoted tail hit over a quoted mention inside the head', () => {
+    const text = '“这是错的” ' + '背景。'.repeat(80) + '这是错的，请重做';
+    const result = admit(correction({ text }));
+    expect(result.outcomes?.[0]).toMatchObject({ disposition: 'pending_llm_review' });
+    const row = pendingRow('codex|rollout-p1|turn-1|user');
+    const payload = JSON.parse(String(row.task_payload_json)) as { trigger?: { text?: string } };
+    const triggerText = payload.trigger?.text ?? '';
+    expect(triggerText).toContain('这是错的，请重做');
+    expect(triggerText.startsWith('“这是错的”')).toBe(false);
+  });
+
   it('pending rows are invisible to reconcile and admission counts (historical consumers)', async () => {
     admit(correction());
     const reconcile = await reconcileGovernanceContinuation({ workspaceDir, codexConversationIngestionEnabled: false });
