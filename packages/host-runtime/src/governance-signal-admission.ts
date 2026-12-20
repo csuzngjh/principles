@@ -424,6 +424,15 @@ interface Stage2ReviewRecord {
   readonly reason: string;
 }
 
+interface PendingContextDeferral {
+  /** How many cycles this candidate was deferred WITHOUT calling the model. */
+  deferrals: number;
+  firstDeferredAt: string;
+  lastDeferredAt: string;
+  lastReason: string;
+  nextRetryAt: string;
+}
+
 interface PendingReviewMeta {
   attempts: number;
   ruleVersion: number | null;
@@ -438,6 +447,13 @@ interface PendingReviewMeta {
   lastAttemptAt?: string;
   lastReason?: string;
   reviewResult?: Stage2ReviewRecord;
+  /**
+   * Transient context-unavailable wait state (SPEC §6.2.5 follow-up). While a
+   * candidate is waiting for host context hydration/backfill the model is NOT
+   * called and `attempts` is NOT incremented; `attempts` counts model verdict
+   * attempts only.
+   */
+  contextDeferral?: PendingContextDeferral;
 }
 
 interface PendingReviewPayload {
@@ -477,6 +493,7 @@ export interface PendingCorrectionCandidate {
   readonly claimedAt: string | null;
   readonly claimToken: string | null;
   readonly reviewResult: Stage2ReviewRecord | null;
+  readonly contextDeferral?: PendingContextDeferral;
   readonly createdAt: string;
 }
 
@@ -510,6 +527,23 @@ function parsePendingReviewMeta(value: unknown): PendingReviewMeta | null {
     reviewResult = { verdict, confidence: normalizedConfidence, reason };
   }
 
+  const deferralRaw = own(value, 'contextDeferral');
+  let contextDeferral: PendingContextDeferral | undefined;
+  if (deferralRaw !== undefined) {
+    if (!isRecord(deferralRaw)) return null;
+    const deferrals = own(deferralRaw, 'deferrals');
+    const firstDeferredAt = own(deferralRaw, 'firstDeferredAt');
+    const lastDeferredAt = own(deferralRaw, 'lastDeferredAt');
+    const deferralReason = own(deferralRaw, 'lastReason');
+    const nextRetryAt = own(deferralRaw, 'nextRetryAt');
+    if (typeof deferrals !== 'number' || !Number.isSafeInteger(deferrals) || deferrals < 0 || deferrals > 100) return null;
+    if (typeof firstDeferredAt !== 'string' || !Number.isFinite(Date.parse(firstDeferredAt))) return null;
+    if (typeof lastDeferredAt !== 'string' || !Number.isFinite(Date.parse(lastDeferredAt))) return null;
+    if (typeof deferralReason !== 'string' || deferralReason.length === 0 || deferralReason.length > 64) return null;
+    if (typeof nextRetryAt !== 'string' || !Number.isFinite(Date.parse(nextRetryAt))) return null;
+    contextDeferral = { deferrals, firstDeferredAt, lastDeferredAt, lastReason: deferralReason, nextRetryAt };
+  }
+
   return {
     attempts,
     ruleVersion: typeof ruleVersion === 'number' ? ruleVersion : null,
@@ -518,6 +552,7 @@ function parsePendingReviewMeta(value: unknown): PendingReviewMeta | null {
     ...(typeof lastAttemptAt === 'string' ? { lastAttemptAt } : {}),
     ...(typeof lastReason === 'string' ? { lastReason } : {}),
     ...(reviewResult !== undefined ? { reviewResult } : {}),
+    ...(contextDeferral !== undefined ? { contextDeferral } : {}),
   };
 }
 
@@ -1285,8 +1320,11 @@ export function claimPendingCorrectionCandidates(input: ClaimPendingCandidatesIn
   let expired = 0;
   let revoked = 0;
   try {
+    // Scan beyond the bare claim limit so rows waiting out their context
+    // retry backoff (`nextRetryAt > now`) cannot starve the next eligible
+    // candidate; the scan stays bounded.
     const rows = db.prepare(`SELECT * FROM governance_signal_admissions
-      WHERE decision = 'pending_llm_review' ORDER BY id LIMIT ?`).all(limit * 3);
+      WHERE decision = 'pending_llm_review' ORDER BY id LIMIT ?`).all(Math.min(200, limit * 20));
     for (const row of rows) {
       if (candidates.length >= limit) break;
       if (!isRecord(row)) continue;
@@ -1336,8 +1374,12 @@ export function claimPendingCorrectionCandidates(input: ClaimPendingCandidatesIn
         expired += 1;
         continue;
       }
-      const {claimedAt} = parsed.payload.review;
+      const { claimedAt, contextDeferral } = parsed.payload.review;
       const hasReviewResult = parsed.payload.review.reviewResult !== undefined;
+      if (!hasReviewResult && contextDeferral !== undefined) {
+        const nextRetryMs = Date.parse(contextDeferral.nextRetryAt);
+        if (Number.isFinite(nextRetryMs) && nextRetryMs > now.getTime()) continue;
+      }
       if (!hasReviewResult && typeof claimedAt === 'string') {
         const claimedMs = Date.parse(claimedAt);
         if (Number.isFinite(claimedMs) && now.getTime() - claimedMs < PENDING_REVIEW_CLAIM_TTL_MS) continue;
@@ -1364,6 +1406,7 @@ export function claimPendingCorrectionCandidates(input: ClaimPendingCandidatesIn
         claimedAt: hasReviewResult ? null : nowIso,
         claimToken,
         reviewResult: parsed.payload.review.reviewResult ?? null,
+        ...(contextDeferral !== undefined ? { contextDeferral } : {}),
         createdAt: parsed.createdAt,
       });
     }
@@ -1490,6 +1533,107 @@ export function releasePendingCorrectionClaim(input: ReleasePendingClaimInput): 
   }
 }
 
+export interface DeferPendingContextInput {
+  readonly workspaceDir: string;
+  readonly logicalObservationKey: string;
+  /** Fencing token from `claimPendingCorrectionCandidates`; required. */
+  readonly claimToken: string;
+  readonly reason: string;
+  readonly nextRetryAt: string;
+  readonly now?: Date;
+  readonly databaseFactory?: ObservationDatabaseFactory;
+}
+
+export type DeferPendingContextResult =
+  | {
+    readonly ok: true;
+    readonly disposition: 'deferred';
+    readonly logicalObservationKey: string;
+    readonly deferrals: number;
+    readonly nextRetryAt: string;
+    readonly reason: string;
+  }
+  | {
+    readonly ok: true;
+    readonly disposition: 'not_deferred';
+    readonly logicalObservationKey: string;
+    readonly reason: 'not_pending' | 'review_already_persisted' | 'claim_absent' | 'claim_not_owned' | 'claim_changed';
+  }
+  | Degradation;
+
+/**
+ * Defer classification while host-owned conversation context is temporarily
+ * unavailable. This is NOT a model attempt: `attempts` stays unchanged and the
+ * claim is released so a later worker cycle can re-claim the row after
+ * `nextRetryAt`. The CAS/fencing rules mirror `releasePendingCorrectionClaim`.
+ */
+export function deferPendingCorrectionForContext(input: DeferPendingContextInput): DeferPendingContextResult {
+  const opened = openAdmissionStore(input.workspaceDir, input.databaseFactory);
+  if (!('db' in opened)) return opened;
+  const { db, close } = opened;
+  const now = input.now ?? new Date();
+  const nowIso = now.toISOString();
+  try {
+    if (!Number.isFinite(Date.parse(input.nextRetryAt))) {
+      return { ok: false, reason: 'context_deferral_invalid', nextAction: 'pass an ISO timestamp for nextRetryAt' };
+    }
+    const reason = input.reason.trim().slice(0, 64);
+    if (reason.length === 0) {
+      return { ok: false, reason: 'context_deferral_reason_missing', nextAction: 'pass a non-empty context-unavailable reason' };
+    }
+    const row = pendingReviewMarkerRow(db, input.logicalObservationKey);
+    if (row === null || rowField(row, 'decision') !== 'pending_llm_review') {
+      return { ok: true, disposition: 'not_deferred', logicalObservationKey: input.logicalObservationKey, reason: 'not_pending' };
+    }
+    const parsed = parsePendingRow(row);
+    if (parsed === null) {
+      return { ok: true, disposition: 'not_deferred', logicalObservationKey: input.logicalObservationKey, reason: 'claim_changed' };
+    }
+    if (parsed.payload.review.reviewResult !== undefined) {
+      return { ok: true, disposition: 'not_deferred', logicalObservationKey: input.logicalObservationKey, reason: 'review_already_persisted' };
+    }
+    const currentClaim = parsed.payload.review.claimToken;
+    if (currentClaim === undefined) {
+      return { ok: true, disposition: 'not_deferred', logicalObservationKey: input.logicalObservationKey, reason: 'claim_absent' };
+    }
+    if (currentClaim !== input.claimToken) {
+      return { ok: true, disposition: 'not_deferred', logicalObservationKey: input.logicalObservationKey, reason: 'claim_not_owned' };
+    }
+    const previous = parsed.payload.review.contextDeferral;
+    const deferrals = (previous?.deferrals ?? 0) + 1;
+    const contextDeferral: PendingContextDeferral = {
+      deferrals,
+      firstDeferredAt: previous?.firstDeferredAt ?? nowIso,
+      lastDeferredAt: nowIso,
+      lastReason: reason,
+      nextRetryAt: input.nextRetryAt,
+    };
+    const { claimedAt: _consumedClaim, claimToken: _consumedToken, ...reviewWithoutClaim } = parsed.payload.review;
+    void _consumedClaim;
+    void _consumedToken;
+    const nextPayload: PendingReviewPayload = {
+      ...parsed.payload,
+      review: { ...reviewWithoutClaim, contextDeferral },
+    };
+    const { changes } = db.prepare(`UPDATE governance_signal_admissions SET task_payload_json = ?, updated_at = ?
+      WHERE logical_observation_key = ? AND decision = 'pending_llm_review' AND task_payload_json = ?`)
+      .run(JSON.stringify(nextPayload), nowIso, input.logicalObservationKey, parsed.payloadText);
+    if (changes !== 1) {
+      return { ok: true, disposition: 'not_deferred', logicalObservationKey: input.logicalObservationKey, reason: 'claim_changed' };
+    }
+    return {
+      ok: true,
+      disposition: 'deferred',
+      logicalObservationKey: input.logicalObservationKey,
+      deferrals,
+      nextRetryAt: input.nextRetryAt,
+      reason,
+    };
+  } finally {
+    close();
+  }
+}
+
 export interface CompletePendingReviewInput {
   readonly workspaceDir: string;
   readonly logicalObservationKey: string;
@@ -1543,10 +1687,12 @@ export function recordPendingCorrectionReview(input: CompletePendingReviewInput)
     );
     const attempts = parsed.payload.review.attempts + 1;
     const reviewResult: Stage2ReviewRecord = { verdict: gate.verdict, confidence: gate.confidence, reason: gate.reason };
+    const { contextDeferral: _consumedContextDeferral, ...reviewWithoutDeferral } = parsed.payload.review;
+    void _consumedContextDeferral;
     const nextPayload: PendingReviewPayload = {
       ...parsed.payload,
       review: {
-        ...parsed.payload.review,
+        ...reviewWithoutDeferral,
         attempts,
         reviewResult,
         lastAttemptAt: nowIso,

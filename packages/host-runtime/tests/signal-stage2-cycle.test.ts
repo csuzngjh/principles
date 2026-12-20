@@ -132,6 +132,45 @@ function admit(index: number): void {
   if (!result.ok) throw new Error(result.reason);
 }
 
+function admitWithUnprovenContext(index: number): void {
+  const observation = correction(index);
+  const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  try {
+    sqlite.prepare(`INSERT OR IGNORE INTO governance_observations
+      (rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key, source_order, source, completeness, observed_at)
+      VALUES (1, ?, ?, ?, ?, 'user_turn', ?, NULL, 'live_hook', 'complete', ?)`)
+      .run(observation.hostKind, observation.rolloutIdentity, observation.rootSessionId, observation.hostTurnId, observation.logicalObservationKey, NOW.toISOString());
+  } finally {
+    sqlite.close();
+  }
+  const result = admitGovernanceSignals({ workspaceDir, candidates: [observation], now: NOW });
+  if (!result.ok) throw new Error(result.reason);
+}
+
+function pendingPayloadFor(index: number): {
+  review: { attempts: number; contextDeferral?: { deferrals: number; lastReason: string; nextRetryAt: string } };
+} {
+  const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+  try {
+    const row: unknown = db.prepare('SELECT task_payload_json FROM governance_signal_admissions WHERE logical_observation_key = ?')
+      .get(`codex|rollout-s2|turn-${index}|user`);
+    if (!isRecord(row) || typeof row.task_payload_json !== 'string') throw new Error('pending payload missing');
+    return JSON.parse(row.task_payload_json) as { review: { attempts: number } };
+  } finally {
+    db.close();
+  }
+}
+
+function fillObservationSourceOrder(index: number, sourceOrder: number): void {
+  const db = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
+  try {
+    db.prepare('UPDATE governance_observations SET source_order = ? WHERE logical_key = ?')
+      .run(sourceOrder, `codex|rollout-s2|turn-${index}|user`);
+  } finally {
+    db.close();
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -448,5 +487,67 @@ describe('runStage2CorrectionCycle (SPEC v0.3 §4.4.7 / v0.3.1 §2)', () => {
     expect(Number.isInteger(receivedTimeouts[0])).toBe(true);
     expect(report.admitted).toBe(1);
     expect(decisionOf(1)).toBe('admitted');
+  });
+
+  it('defers classification without consuming a model attempt while context ordering is unproven, then hydrates later', async () => {
+    admitWithUnprovenContext(1);
+    const calls: Array<{ text: string; context?: { priorAssistantTurnCount: number | null } }> = [];
+    const classifierFn = async (text: string, options?: { context?: { priorAssistantTurnCount: number | null } }) => {
+      calls.push({ text, ...(options?.context ? { context: options.context } : {}) });
+      return classification({ confidence: 0.95 });
+    };
+    const bounds = { maxDeferrals: 5, deadlineMs: 10 * 60_000, backoffMs: [60_000] };
+    const first = await runStage2CorrectionCycle({ workspaceDir, classifier: classifierFn, now: NOW, contextDeferral: bounds });
+    expect(first).toMatchObject({ claimed: 1, contextDeferred: 1, admitted: 0 });
+    expect(calls).toHaveLength(0);
+    expect(decisionOf(1)).toBe('pending_llm_review');
+    expect(pendingPayloadFor(1).review.attempts).toBe(0);
+    expect(pendingPayloadFor(1).review.contextDeferral).toMatchObject({
+      deferrals: 1, lastReason: 'source_order_unproven', nextRetryAt: new Date(NOW.getTime() + 60_000).toISOString(),
+    });
+
+    // Backoff still active: the row is not claimable yet and no model call happens.
+    const early = await runStage2CorrectionCycle({
+      workspaceDir, classifier: classifierFn, now: new Date(NOW.getTime() + 10_000), contextDeferral: bounds,
+    });
+    expect(early.claimed).toBe(0);
+    expect(calls).toHaveLength(0);
+
+    // Transcript catch-up converges source_order; the next due cycle hydrates
+    // real context and admits on the same confidence that previously starved.
+    fillObservationSourceOrder(1, 10);
+    const later = await runStage2CorrectionCycle({
+      workspaceDir, classifier: classifierFn, now: new Date(NOW.getTime() + 61_000), contextDeferral: bounds,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.context?.priorAssistantTurnCount).toBe(0);
+    expect(later.admitted).toBe(1);
+    expect(decisionOf(1)).toBe('admitted');
+  });
+
+  it('falls back to the normal no-context classification after the bounded wait is exhausted', async () => {
+    admitWithUnprovenContext(2);
+    const events: Array<{ event: string; payload: unknown }> = [];
+    const calls: Array<{ context?: { priorAssistantTurnCount: number | null } }> = [];
+    const classifierFn = async (_text: string, options?: { context?: { priorAssistantTurnCount: number | null } }) => {
+      calls.push({ ...(options?.context ? { context: options.context } : {}) });
+      return classification({ confidence: 0.95 });
+    };
+    const bounds = { maxDeferrals: 1, deadlineMs: 10 * 60_000, backoffMs: [30_000] };
+    const first = await runStage2CorrectionCycle({
+      workspaceDir, classifier: classifierFn, now: NOW, contextDeferral: bounds,
+      onEvent: (event, payloadJson) => events.push({ event, payload: JSON.parse(payloadJson) }),
+    });
+    expect(first.contextDeferred).toBe(1);
+    expect(calls).toHaveLength(0);
+
+    const second = await runStage2CorrectionCycle({
+      workspaceDir, classifier: classifierFn, now: new Date(NOW.getTime() + 31_000), contextDeferral: bounds,
+      onEvent: (event, payloadJson) => events.push({ event, payload: JSON.parse(payloadJson) }),
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.context?.priorAssistantTurnCount).toBeNull();
+    expect(events.some(entry => entry.event === 'SIGNAL_STAGE2_CONTEXT_FALLBACK')).toBe(true);
+    expect(second.admitted).toBe(1);
   });
 });

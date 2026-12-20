@@ -11,6 +11,7 @@ import { SystemLogger } from '../core/system-logger.js';
 import { getPluginEntry } from '../core/config-health.js';
 import { createSignalLlmClassifierFromConfig } from '../core/signal-collector-host.js';
 import { getSignalCollectorHost } from '../hooks/prompt.js';
+import type { Stage2ConversationContext } from '@principles/core/runtime';
 import { reportSignalHealthWriteError, updateSignalHealth } from '../core/signal-health.js';
 import { describeExperimentWorkspaceViolation } from '../core/experiment-workspace-guard.js';
 
@@ -53,6 +54,16 @@ const CORRECTION_OBSERVER_INITIAL_DELAY_MS = 10_000;
 const SIGNAL_CONFIRM_BATCH_LIMIT = 20;
 /** PRI-788 G2: 单条候选确认失败次数上限，超过转 abandoned（不再重试）。 */
 const SIGNAL_CONFIRM_MAX_ATTEMPTS = 5;
+/** Bounded context backfill at batch confirmation: only turns BEFORE the original user turn. */
+const CONTEXT_BACKFILL_RECENT_LIMIT = 4;
+const CONTEXT_BACKFILL_MAX_CHARS = 240;
+
+function boundedContextSummary(text: string): string {
+    const collapsed = text.replace(/\s+/g, ' ').trim();
+    return collapsed.length <= CONTEXT_BACKFILL_MAX_CHARS
+        ? collapsed
+        : `${collapsed.slice(0, CONTEXT_BACKFILL_MAX_CHARS - 1)}…`;
+}
 
 /**
  * PRI-788 G2: 批量确认 signal_confirmations 里的 pending 候选。
@@ -110,6 +121,79 @@ export async function batchConfirmPendingSignals(
         // 服务已 stop / 已重启 ⇒ 旧周期立即停手，不与新周期争同一批 pending。
         if (isStale?.()) break;
         try {
+            let contextSnapshot: Stage2ConversationContext = {
+                priorAssistantTurnCount: item.assistantTurnCountKnown
+                    ? item.priorAssistantTurnCount
+                    : null,
+                recentAssistantTurns: item.recentAssistantTurns,
+                ...(item.referencesAssistantTurnId !== null
+                    ? { referencedAssistantTurnId: item.referencesAssistantTurnId }
+                    : {}),
+            };
+            // Enqueue snapshot unknown (legacy row or transient read failure):
+            // backfill from durable rows bounded to the ORIGINAL user turn, so
+            // later assistant replies are never pulled into this decision.
+            if ((item.assistantTurnCountKnown !== true || item.priorAssistantTurnCount === null)
+                && typeof trajectory.getAssistantTurnContextBeforeUserTurn === 'function') {
+                try {
+                    const before = trajectory.getAssistantTurnContextBeforeUserTurn(
+                        item.sessionId,
+                        item.userTurnRowid,
+                        {
+                            recentLimit: CONTEXT_BACKFILL_RECENT_LIMIT,
+                            ...(item.referencesAssistantTurnId !== null
+                                ? { anchorTurnId: item.referencesAssistantTurnId }
+                                : {}),
+                        },
+                    );
+                    if (before !== null && before.priorTurnCount !== null) {
+                        const recent = before.recentTurns.map((turn) => ({
+                            summary: boundedContextSummary(turn.sanitizedText),
+                            referenced: item.referencesAssistantTurnId !== null && turn.id === item.referencesAssistantTurnId,
+                        }));
+                        if (before.anchorTurn !== null && !before.recentTurns.some((turn) => turn.id === before.anchorTurn?.id)) {
+                            recent.unshift({ summary: boundedContextSummary(before.anchorTurn.sanitizedText), referenced: true });
+                        }
+                        const snapshotCapturedAt = new Date().toISOString();
+                        contextSnapshot = {
+                            priorAssistantTurnCount: before.priorTurnCount,
+                            recentAssistantTurns: recent,
+                            snapshotCapturedAt,
+                            ...(item.referencesAssistantTurnId !== null
+                                ? { referencedAssistantTurnId: item.referencesAssistantTurnId }
+                                : {}),
+                        };
+                        let saved = false;
+                        if (typeof trajectory.updateSignalConfirmationContext === 'function') {
+                            saved = trajectory.updateSignalConfirmationContext(item.id, {
+                                priorAssistantTurnCount: before.priorTurnCount,
+                                recentAssistantTurns: recent,
+                                snapshotCapturedAt,
+                                ...(item.referencesAssistantTurnId !== null
+                                    ? { referencesAssistantTurnId: item.referencesAssistantTurnId }
+                                    : {}),
+                            });
+                        }
+                        SystemLogger.log(
+                            wctx.workspaceDir,
+                            'SIGNAL_CONFIRMATION_CONTEXT_BACKFILLED',
+                            `${item.id}: prior=${before.priorTurnCount} persisted=${saved}`,
+                        );
+                    } else {
+                        SystemLogger.log(
+                            wctx.workspaceDir,
+                            'SIGNAL_CONFIRMATION_CONTEXT_UNAVAILABLE',
+                            `${item.id}: no bounded pre-turn context`,
+                        );
+                    }
+                } catch (backfillError) {
+                    SystemLogger.log(
+                        wctx.workspaceDir,
+                        'SIGNAL_CONFIRMATION_CONTEXT_UNAVAILABLE',
+                        `${item.id}: backfill threw: ${String(backfillError)}`,
+                    );
+                }
+            }
             const result = await host.confirmPendingSignal(
                 {
                     // Review round 3: the queue-row id enables the transactional
@@ -126,16 +210,9 @@ export async function batchConfirmPendingSignals(
                     // SPEC-PD-PIPELINE-RELIABILITY-AND-EFFICIENCY-001 §6.3:
                     // decision context comes from the ENQUEUE snapshot, not from
                     // a session that has moved on. Legacy rows have no snapshot
-                    // and are passed through as UNKNOWN (count = null).
-                    contextSnapshot: {
-                        priorAssistantTurnCount: item.assistantTurnCountKnown
-                            ? item.priorAssistantTurnCount
-                            : null,
-                        recentAssistantTurns: item.recentAssistantTurns,
-                        ...(item.referencesAssistantTurnId !== null
-                            ? { referencedAssistantTurnId: item.referencesAssistantTurnId }
-                            : {}),
-                    },
+                    // and are passed through as UNKNOWN (count = null); when it
+                    // is unknown, the bounded pre-turn backfill above fills it.
+                    contextSnapshot,
                     pluginEntry,
                 },
                 classifier,

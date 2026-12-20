@@ -823,6 +823,70 @@ export class TrajectoryDatabase {
   }
 
   /**
+   * Reconstruct the Stage-2 conversation facts for one ORIGINAL user turn from
+   * durable rows, bounded to assistant turns that existed BEFORE that turn.
+   * Used when an enqueue-time snapshot was unknown (legacy row or transient
+   * read failure) so batch confirmation can backfill without reading later
+   * assistant replies into the decision context.
+   *
+   * Returns null when the user turn row is missing/malformed or the bounded
+   * read fails — never fabricates `priorTurnCount: 0`.
+   */
+  getAssistantTurnContextBeforeUserTurn(
+    sessionId: string,
+    userTurnRowid: number,
+    options: { recentLimit: number; anchorTurnId?: number },
+  ): {
+    priorTurnCount: number | null;
+    recentTurns: { id: number; sanitizedText: string }[];
+    anchorTurn: { id: number; sanitizedText: string } | null;
+  } | null {
+    try {
+      const userRow: unknown = this.db.prepare(
+        'SELECT id, session_id, created_at, references_assistant_turn_id FROM user_turns WHERE id = ? AND session_id = ?',
+      ).get(userTurnRowid, sessionId);
+      if (!isRecord(userRow) || typeof userRow.created_at !== 'string') return null;
+      const userCreatedAt = userRow.created_at;
+      const anchorId = options.anchorTurnId !== undefined
+        ? options.anchorTurnId
+        : (typeof userRow.references_assistant_turn_id === 'number' ? userRow.references_assistant_turn_id : undefined);
+      const limit = Math.max(1, Math.floor(options.recentLimit));
+      const boundarySql = anchorId !== undefined
+        ? 'session_id = ? AND (created_at < ? OR id <= ?)'
+        : 'session_id = ? AND created_at < ?';
+      const boundaryParams: (string | number)[] = anchorId !== undefined
+        ? [sessionId, userCreatedAt, anchorId]
+        : [sessionId, userCreatedAt];
+      const countRow: unknown = this.db.prepare(
+        `SELECT COUNT(*) AS total FROM assistant_turns WHERE ${boundarySql}`,
+      ).get(...boundaryParams);
+      const priorTurnCount = isRecord(countRow) && typeof countRow.total === 'number' && Number.isFinite(countRow.total)
+        ? countRow.total
+        : null;
+      if (priorTurnCount === null) return null;
+      const rawRows: unknown = this.db.prepare(
+        `SELECT id, sanitized_text FROM assistant_turns WHERE ${boundarySql} ORDER BY id DESC LIMIT ?`,
+      ).all(...boundaryParams, limit);
+      const rows = Array.isArray(rawRows) ? rawRows.filter(isRecord) : [];
+      const recentTurns = rows
+        .map((row) => ({ id: Number(row.id), sanitizedText: String(row.sanitized_text ?? '') }))
+        .reverse();
+      let anchorTurn: { id: number; sanitizedText: string } | null = null;
+      if (anchorId !== undefined && !recentTurns.some((turn) => turn.id === anchorId)) {
+        const anchorRow: unknown = this.db.prepare(
+          `SELECT id, sanitized_text FROM assistant_turns WHERE id = ? AND ${boundarySql}`,
+        ).get(anchorId, ...boundaryParams);
+        if (isRecord(anchorRow)) {
+          anchorTurn = { id: Number(anchorRow.id), sanitizedText: String(anchorRow.sanitized_text ?? '') };
+        }
+      }
+      return { priorTurnCount, recentTurns, anchorTurn };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * List tool calls for a session.
    *
    * Returns: Analytics data aggregated from trajectory database.
@@ -1252,6 +1316,45 @@ export class TrajectoryDatabase {
       );
     });
     return id;
+  }
+
+  /**
+   * Backfill an unknown Stage-2 context snapshot on a queue row. Only updates
+   * rows whose context is still UNKNOWN (known=0 or prior count NULL) and
+   * still pending; never overwrites a known snapshot. Bounded summaries only.
+   */
+  updateSignalConfirmationContext(
+    id: string,
+    input: {
+      priorAssistantTurnCount: number;
+      recentAssistantTurns: readonly { summary: string; referenced: boolean }[];
+      snapshotCapturedAt: string;
+      referencesAssistantTurnId?: number | null;
+    },
+  ): boolean {
+    if (!Number.isSafeInteger(input.priorAssistantTurnCount) || input.priorAssistantTurnCount < 0) return false;
+    const result = this.withWrite(() =>
+      this.db.prepare(`
+        UPDATE signal_confirmations
+        SET prior_assistant_turn_count = ?,
+            assistant_turn_count_known = 1,
+            recent_assistant_turns_json = ?,
+            snapshot_captured_at = ?,
+            references_assistant_turn_id = COALESCE(?, references_assistant_turn_id),
+            context_version = 'stage2-snapshot-v1'
+        WHERE id = ?
+          AND status = 'pending'
+          AND (resolution IS NULL OR resolution = '')
+          AND (assistant_turn_count_known IS NULL OR assistant_turn_count_known = 0 OR prior_assistant_turn_count IS NULL)
+      `).run(
+        input.priorAssistantTurnCount,
+        input.recentAssistantTurns.length > 0 ? JSON.stringify(input.recentAssistantTurns) : null,
+        input.snapshotCapturedAt,
+        input.referencesAssistantTurnId ?? null,
+        id,
+      ),
+    );
+    return Number(result.changes) > 0;
   }
 
   /** 按 attempts ASC, created_at ASC 取待 Stage-2 确认的 pending 队列（排除已分流至 Pain Inbox / source_revoked / acknowledged_observation 的行）。 */

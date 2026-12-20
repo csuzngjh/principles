@@ -215,6 +215,7 @@ function seedObservation(): void {
       hostTurnId: candidate.hostTurnId,
       kind: 'user_turn',
       logicalObservationKey: candidate.logicalObservationKey,
+      recordByteStart: 10,
       visibleText: candidate.text,
       source: 'live_hook',
       completeness: 'complete',

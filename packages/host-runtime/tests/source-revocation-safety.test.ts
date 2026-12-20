@@ -139,6 +139,9 @@ function seedCodexObservation(overrides: { logicalKey?: string; visibleText?: st
       hostTurnId: overrides.turnId ?? 'turn-1',
       kind: 'user_turn',
       logicalObservationKey: overrides.logicalKey ?? 'codex|rollout-1|turn-1|user',
+      // Production transcript rows carry the source byte order; without it the
+      // hydrator must (and does) treat the context as awaiting convergence.
+      recordByteStart: 10,
       visibleText: overrides.visibleText ?? 'SECREt-codex-turn-text-1',
       source: 'live_hook',
       completeness: 'complete',
