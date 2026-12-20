@@ -413,24 +413,29 @@ function collectGovernanceWindow(db: Database.Database, candidate: IdleAuditSess
   const sourceOrdinal = (row: Record<string, unknown>): number =>
     typeof row.source_ordinal === 'number' && Number.isFinite(row.source_ordinal) ? row.source_ordinal : Number.MAX_SAFE_INTEGER;
   const rowId = (row: Record<string, unknown>): number => typeof row.id === 'number' ? row.id : 0;
-  const ordered = rows
-    .filter((row): row is Record<string, unknown> => isRecord(row))
-    .sort((a, b) => {
-      const aOrder = sourceOrder(a);
-      const bOrder = sourceOrder(b);
-      if ((aOrder !== null) !== (bOrder !== null)) return aOrder !== null ? -1 : 1;
-      if (aOrder !== null && bOrder !== null) {
-        if (aOrder !== bOrder) return aOrder - bOrder;
-        const aOrd = sourceOrdinal(a);
-        const bOrd = sourceOrdinal(b);
-        if (aOrd !== bOrd) return aOrd - bOrd;
-      }
-      const aAt = typeof a.observed_at === 'string' ? Date.parse(a.observed_at) : NaN;
-      const bAt = typeof b.observed_at === 'string' ? Date.parse(b.observed_at) : NaN;
-      if (Number.isFinite(aAt) && Number.isFinite(bAt) && aAt !== bAt) return aAt - bAt;
-      if (Number.isFinite(aAt) !== Number.isFinite(bAt)) return Number.isFinite(aAt) ? -1 : 1;
-      return rowId(a) - rowId(b);
-    });
+  const validRows = rows.filter((row): row is Record<string, unknown> => isRecord(row));
+  const allCarrySourceOrder = validRows.every((row) => sourceOrder(row) !== null);
+  const ordered = validRows.sort((a, b) => {
+    if (allCarrySourceOrder) {
+      const aOrder = sourceOrder(a) ?? Number.MAX_SAFE_INTEGER;
+      const bOrder = sourceOrder(b) ?? Number.MAX_SAFE_INTEGER;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+      const aOrd = sourceOrdinal(a);
+      const bOrd = sourceOrdinal(b);
+      if (aOrd !== bOrd) return aOrd - bOrd;
+    }
+    const aAt = typeof a.observed_at === 'string' ? Date.parse(a.observed_at) : NaN;
+    const bAt = typeof b.observed_at === 'string' ? Date.parse(b.observed_at) : NaN;
+    if (Number.isFinite(aAt) && Number.isFinite(bAt) && aAt !== bAt) return aAt - bAt;
+    if (Number.isFinite(aAt) !== Number.isFinite(bAt)) return Number.isFinite(aAt) ? -1 : 1;
+    const aOrder = sourceOrder(a) ?? Number.MAX_SAFE_INTEGER;
+    const bOrder = sourceOrder(b) ?? Number.MAX_SAFE_INTEGER;
+    if (aOrder !== bOrder) return aOrder - bOrder;
+    const aOrd = sourceOrdinal(a);
+    const bOrd = sourceOrdinal(b);
+    if (aOrd !== bOrd) return aOrd - bOrd;
+    return rowId(a) - rowId(b);
+  });
   const factRows: EvidenceRow[] = [];
   for (const value of ordered) {
     if (!isRecord(value) || typeof value.kind !== 'string' || typeof value.observed_at !== 'string') continue;
