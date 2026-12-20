@@ -483,6 +483,13 @@ export async function ensureGovernanceDiagnosticianTask(input: EnsureGovernanceT
             return { ok: false, reason: `task_submit_failed:${(result.message ?? result.failureCategory ?? 'unknown').slice(0, 160)}`, nextAction: 'inspect the diagnostician runtime profile; reconciliation retries task creation without losing the admitted pain' };
           }
         }
+        if (result.status === 'skipped') {
+          return {
+            ok: false,
+            reason: `task_submit_skipped:${(result.message ?? 'unknown').slice(0, 160)}`,
+            nextAction: result.nextAction ?? 'Verify automatic Pain submission authorization and retry reconciliation.',
+          };
+        }
       }
       db.prepare('UPDATE governance_signal_admissions SET diagnostician_task_id = ?, updated_at = ? WHERE logical_observation_key = ?')
         .run(taskId, new Date().toISOString(), input.logicalObservationKey);
