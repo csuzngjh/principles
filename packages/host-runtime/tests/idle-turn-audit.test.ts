@@ -202,6 +202,36 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
     });
   });
 
+  it('matches the injection workspace with Windows path canonicalization (§7.2)', () => {
+    const { workspaceDir, stateDir, stateDbPath } = createWorkspace();
+    writeInjectionEvent({
+      workspaceDir, hostKind: 'codex', sessionId: 's-case', principleIds: ['P_001'],
+      activationIds: ['act-1'], artifactIds: ['art-1'], eventId: 'ev-case',
+    });
+    const logFile = path.join(workspaceDir, '.state', 'logs', 'events_2026-12-03.jsonl');
+    const raw = fs.readFileSync(logFile, 'utf8');
+    // Same path with different casing/separators; Windows filesystems are case-insensitive.
+    const variant = raw.replace(JSON.stringify(workspaceDir), JSON.stringify(workspaceDir.toUpperCase().replace(/\//g, '\\')));
+    fs.writeFileSync(logFile, variant, 'utf8');
+    const sdb = new Database(stateDbPath);
+    try {
+      sdb.prepare('INSERT INTO pi_artifacts (artifact_id, content_json) VALUES (?, ?)').run(
+        'art-1', JSON.stringify({ principleId: 'P_001', principleVersion: 'v3' }),
+      );
+      sdb.prepare('INSERT INTO activations (activation_id, artifact_id, activated_at, deactivated_at) VALUES (?, ?, ?, ?)').run(
+        'act-1', 'art-1', '2026-12-03T09:00:00.000Z', null,
+      );
+    } finally {
+      sdb.close();
+    }
+    const res = verifyPrincipleVisibilityForAudit({
+      workspaceDir, stateDir, hostKind: 'codex', sessionId: 's-case', principleId: 'P_001',
+      runId: 'run-1', observedAt: '2026-12-03T10:05:00.000Z',
+    });
+    // POSIX keeps case sensitivity: an uppercased path is a different workspace.
+    expect(res.verdict).toBe(process.platform === 'win32' ? 'PROVEN' : 'INCONCLUSIVE');
+  });
+
   it('does not use an injection event that occurred after the claimed deviation time', () => {
     const { workspaceDir, stateDir, stateDbPath } = createWorkspace();
     writeInjectionEvent({

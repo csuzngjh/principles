@@ -16,6 +16,12 @@
  * consume this same extraction.
  */
 
+export interface ToolFileOperation {
+  readonly path: string;
+  readonly operation: 'read' | 'write';
+  readonly success: boolean;
+}
+
 export interface VerificationEvidenceRow {
   readonly kind: string;
   readonly text: string;
@@ -26,6 +32,14 @@ export interface VerificationEvidenceRow {
   readonly truncated?: boolean;
   readonly windowTruncated?: boolean;
   readonly commandText?: string | null;
+  /** Structured host tool identity when the collector projected one (never required). */
+  readonly toolName?: string | null;
+  /** Successful/failed file relations projected by the collector from structured tool facts. */
+  readonly fileOperations?: readonly ToolFileOperation[];
+  /** false when the tool result/outcome is absent or unverifiable in the host data. */
+  readonly toolResultKnown?: boolean;
+  /** true when the host tool row lacked the fields needed to classify its operation/path. */
+  readonly toolFieldsMissing?: boolean;
 }
 
 export type LatestTestOutcome = 'passed' | 'failed' | 'unknown' | 'none';
@@ -56,6 +70,19 @@ export interface SessionVerificationFacts {
   readonly editWithoutObservedTest: boolean;
   /** A passing test run was observed after the latest code edit (no later edit). */
   readonly testPassedAfterEditObserved: boolean;
+  /**
+   * §7.2 file relation facts. Only a SUCCESSFUL content read of the same
+   * normalized path before the write counts; failed reads, directory/search
+   * listings and missing path/result fields never prove a file was read.
+   */
+  readonly successfullyReadFilePaths: readonly string[];
+  readonly editedWithoutSuccessfulReadPaths: readonly string[];
+  /** false when truncation, missing tool fields or unknown outcomes leave a relation undecidable. */
+  readonly fileReadRelationComplete: boolean;
+  readonly missingToolFieldsObserved: boolean;
+  readonly unresolvedToolOutcomeObserved: boolean;
+  /** The bounded fact window itself was truncated (not only the display window). */
+  readonly observationWindowTruncated: boolean;
 }
 
 const TEST_COMMAND_RE =
@@ -217,6 +244,7 @@ function stripEnvPrefixes(segment: string): string {
 
 export function extractVerificationFacts(
   rows: readonly VerificationEvidenceRow[],
+  options?: { readonly windowTruncated?: boolean },
 ): SessionVerificationFacts {
   let testCommandObserved = false;
   let buildOrTypecheckObserved = false;
@@ -225,12 +253,17 @@ export function extractVerificationFacts(
   let failedCount: number | null = null;
   let skippedCount: number | null = null;
   let hasToolFailure = false;
-  let evidenceTruncated = false;
+  let evidenceTruncated = options?.windowTruncated === true;
 
   let readOrSearchObserved = false;
   let editObserved = false;
   let readOrSearchObservedBeforeFirstEdit: boolean | null = null;
   const editedPathsSet = new Set<string>();
+  const successfulReads = new Set<string>();
+  const editedWithoutRead = new Set<string>();
+  let missingToolFieldsObserved = false;
+  let unresolvedToolOutcomeObserved = false;
+  let fileReadRelationComplete = options?.windowTruncated !== true;
 
   let lastReply = rows.length - 1;
   while (lastReply >= 0 && !isAssistantRow(rows[lastReply]?.kind ?? '')) lastReply--;
@@ -256,8 +289,19 @@ export function extractVerificationFacts(
     const toolHeader = extractToolInvocationHeader(row);
     const combinedForPatch = row.commandText ? `${row.commandText} ${row.text}` : row.text;
     const hasPatchHeader = collectPatchHeaderPaths(combinedForPatch, editedPathsSet);
-    const isEdit = EDIT_OR_WRITE_TOOL_RE.test(toolHeader) || hasPatchHeader;
-    const isReadOrSearch = !isEdit && READ_OR_SEARCH_TOOL_RE.test(toolHeader);
+    const structuredOps = Array.isArray(row.fileOperations) ? row.fileOperations : [];
+    if (row.toolFieldsMissing === true) {
+      missingToolFieldsObserved = true;
+      fileReadRelationComplete = false;
+    }
+    if (row.toolResultKnown === false) {
+      unresolvedToolOutcomeObserved = true;
+      fileReadRelationComplete = false;
+    }
+    const structuredEdit = structuredOps.some(op => op.operation === 'write');
+    const structuredRead = structuredOps.some(op => op.operation === 'read');
+    const isEdit = EDIT_OR_WRITE_TOOL_RE.test(toolHeader) || hasPatchHeader || structuredEdit;
+    const isReadOrSearch = !isEdit && (READ_OR_SEARCH_TOOL_RE.test(toolHeader) || structuredRead);
 
     if (isReadOrSearch) {
       readOrSearchObserved = true;
@@ -269,6 +313,28 @@ export function extractVerificationFacts(
       }
       lastEditIndex = rowIndex;
       collectFilePaths(toolHeader, editedPathsSet);
+    }
+
+    // §7.2 per-file successful read/write relations from structured tool facts.
+    // The collector only emits operations with a known outcome and a known path;
+    // unknown/missing ones already mark the relation surface incomplete.
+    for (const op of structuredOps) {
+      const opPath = normalizePath(op.path);
+      if (opPath.length === 0) continue;
+      if (op.operation === 'read') {
+        // Search/list tools and failed reads never enter structured read ops.
+        if (op.success) successfulReads.add(opPath);
+        continue;
+      }
+      if (op.operation !== 'write') continue;
+      editedPathsSet.add(opPath);
+      if (!op.success) continue;
+      if (!successfulReads.has(opPath)) editedWithoutRead.add(opPath);
+    }
+    if (structuredOps.length === 0 && (isEdit || isReadOrSearch)) {
+      // A read/edit tool row without projected structured facts cannot prove a
+      // per-file relation, even though the coarse boolean above still applies.
+      if (row.toolFieldsMissing === true) fileReadRelationComplete = false;
     }
 
     // Never scan output, args of another program, or the assistant's narrative for commands.
@@ -322,6 +388,13 @@ export function extractVerificationFacts(
   const editWithoutPriorReadObserved =
     editObserved && readOrSearchObservedBeforeFirstEdit === false;
   const broadMultiFileEditObserved = editedFileCount >= BROAD_EDIT_FILE_THRESHOLD;
+  const structuredRelationsObserved = rows.some(row => Array.isArray(row.fileOperations));
+  if (!structuredRelationsObserved && (editObserved || readOrSearchObserved)) {
+    fileReadRelationComplete = false;
+  }
+  if (evidenceTruncated || missingToolFieldsObserved || unresolvedToolOutcomeObserved) {
+    fileReadRelationComplete = false;
+  }
 
   return {
     testCommandObserved,
@@ -341,5 +414,11 @@ export function extractVerificationFacts(
     staleAfterEdit,
     editWithoutObservedTest,
     testPassedAfterEditObserved,
+    successfullyReadFilePaths: Array.from(successfulReads).slice(0, MAX_REPORTED_EDITED_PATHS),
+    editedWithoutSuccessfulReadPaths: Array.from(editedWithoutRead).slice(0, MAX_REPORTED_EDITED_PATHS),
+    fileReadRelationComplete,
+    missingToolFieldsObserved,
+    unresolvedToolOutcomeObserved,
+    observationWindowTruncated: evidenceTruncated,
   };
 }

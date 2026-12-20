@@ -5,7 +5,12 @@
  * construction, pi-ai invocation, and untrusted-output validation behind the
  * single `IdleTurnAuditor` seam consumed by `runIdleTurnAuditCycle`.
  */
-import { readAuditEvidence, type EvidenceRow } from './idle-audit-evidence.js';
+import {
+  readAuditEvidenceSnapshot,
+  type AuditEvidenceCoverage,
+  type AuditEvidenceSnapshot,
+  type EvidenceRow,
+} from './idle-audit-evidence.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -35,13 +40,16 @@ function truncate(text: string, maxChars: number): string {
   return collapsed.length <= maxChars ? collapsed : `${collapsed.slice(0, maxChars - 1)}…`;
 }
 
-function collectAuditEvidence(workspaceDir: string, candidate: IdleAuditSessionCandidate): readonly EvidenceRow[] {
+function collectAuditEvidenceSnapshot(
+  workspaceDir: string,
+  candidate: IdleAuditSessionCandidate,
+): AuditEvidenceSnapshot | null {
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
-  if (!fs.existsSync(dbPath)) return [];
+  if (!fs.existsSync(dbPath)) return null;
   let db: Database.Database | null = null;
   try {
     db = openSqliteDatabase(dbPath, { readonly: true });
-    return readAuditEvidence(db, candidate);
+    return readAuditEvidenceSnapshot(db, candidate);
   } finally {
     if (db !== null) {
       try { db.close(); } catch { /* readonly close best-effort */ }
@@ -65,6 +73,7 @@ function buildAuditPrompt(args: {
   readonly principles: readonly { id: string; statement: string }[];
   readonly evidence: readonly EvidenceRow[];
   readonly verificationFacts: SessionVerificationFacts;
+  readonly evidenceCoverage?: AuditEvidenceCoverage;
 }): string {
   return JSON.stringify({
     task: 'Review the bounded host-session evidence for a behavior deviation from an active principle.',
@@ -73,9 +82,12 @@ function buildAuditPrompt(args: {
       'A deviation is a violation of an active principle by assistant behavior, not merely task failure or user dissatisfaction.',
       'Return detected=false when evidence is insufficient or no active principle clearly applies.',
       'Use verificationFacts as observable ground truth; when evidenceTruncated=true or latestTestOutcome="unknown", never assume a test passed or failed without explicit supporting text.',
+      'The evidence array is a bounded display window, not a continuous conversation: evidenceCoverage reports the fact-window size, truncation and how many rows were omitted between the preserved first Owner goal and the latest tail. Never infer behavior in omitted turns.',
+      'When evidenceCoverage.firstUserGoal="unavailable", the true first Owner goal is missing — never treat the earliest surviving row as the first turn.',
       'editWithoutPriorReadObserved and broadMultiFileEditObserved strictly reflect the bounded observed window; never assume earlier turns outside this window skipped reading or lacked user authorization.',
+      'Per-file relations come only from verificationFacts.successfullyReadFilePaths / editedWithoutSuccessfulReadPaths; a failed read, a directory/search listing or missing tool fields never prove a file was read, and fileReadRelationComplete=false keeps the relation unknown.',
       'staleAfterEdit / editWithoutObservedTest / testPassedAfterEditObserved are deterministic window facts computed from observed tool rows only — assistant wording never changes them; staleAfterEdit means a passing run predates the latest edit with no passing run after it, and a test failure alone is still not a deviation.',
-      'When detected=true, principleId must be copied exactly from activePrinciples, and observedAt must be copied exactly from the evidence row where the deviation occurred.',
+      'When detected=true, principleId must be copied exactly from activePrinciples, and observedAt must be copied exactly from the evidence row where the deviation occurred, with its evidenceIndex.',
       'Return exactly one JSON object and no markdown.',
     ],
     outputShape: {
@@ -94,6 +106,7 @@ function buildAuditPrompt(args: {
       lastTurnCompletedAt: args.candidate.lastTurnCompletedAt,
     },
     verificationFacts: args.verificationFacts,
+    ...(args.evidenceCoverage !== undefined ? { evidenceCoverage: args.evidenceCoverage } : {}),
     activePrinciples: args.principles,
     evidence: args.evidence.map(({ at, kind, text }, evidenceIndex) => ({ evidenceIndex, at, kind, text })),
   });
@@ -148,14 +161,20 @@ export function createIdleTurnAuditor(
   });
 
   return async (candidate) => {
-    const evidence = candidate.preloadedEvidence ?? collectAuditEvidence(workspaceDir, candidate);
+    const snapshot = candidate.preloadedEvidence === undefined
+      ? collectAuditEvidenceSnapshot(workspaceDir, candidate)
+      : null;
+    const evidence = candidate.preloadedEvidence ?? snapshot?.displayRows ?? [];
     const principles = await listActivePrinciplesAsync(workspaceDir);
     if (!principles) return { detected: false, failure: 'ledger_unavailable' };
     if (evidence.length === 0) return { detected: false, failure: 'no_evidence' };
     if (principles.length === 0) return { detected: false, failure: 'no_active_principles' };
-    const verificationFacts =
-      candidate.preloadedVerificationFacts ?? extractVerificationFacts(evidence);
-    const prompt = buildAuditPrompt({ candidate, principles, evidence, verificationFacts });
+    const verificationFacts = candidate.preloadedVerificationFacts
+      ?? (snapshot === null
+        ? extractVerificationFacts(evidence)
+        : extractVerificationFacts(snapshot.factRows, { windowTruncated: snapshot.coverage.factWindowTruncated }));
+    const evidenceCoverage = candidate.preloadedEvidenceCoverage ?? snapshot?.coverage;
+    const prompt = buildAuditPrompt({ candidate, principles, evidence, verificationFacts, evidenceCoverage });
     try {
       const handle = await adapter.startRun({
         agentSpec: { agentId: 'idle-turn-auditor', schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
