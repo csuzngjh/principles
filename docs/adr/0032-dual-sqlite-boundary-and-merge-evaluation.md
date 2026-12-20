@@ -13,7 +13,7 @@
 
 ## 1. Context
 
-`PLAN-PD-ARCH-SLIMDOWN-001` Phase 3 (`PRI-1360`, completed across PRs #3166, #3167, and #3170) unified all SQLite connection creation across the monorepo behind `@principles/core` (`SqliteConnection` / `openSqliteDatabase`) and enforced a zero-raw `new Database(...)` CI guard.
+`PLAN-PD-ARCH-SLIMDOWN-001` Phase 3 (`PRI-1360`, completed across PRs #3166, #3167, and #3170) unified all SQLite connection creation across the monorepo behind `@principles/core` (`SqliteConnection` / `openCoreSqliteDatabase` in `sqlite-open.ts`) and `@principles/host-runtime` (`openSqliteDatabase` in `workspace-database.ts`) and enforced a zero-raw `new Database(...)` CI guard.
 
 Phase 4 (`PRI-1361` P4-2) asks a follow-on architectural question:
 
@@ -93,7 +93,7 @@ The original hypothesis—that merging both databases would remove crash-recover
    - `.pd/state.db` owns durable governance workflow state (`tasks`, `runs`, `principle_candidates`, `approvals`, `activations`, `policy_*`, `intent_*`).
    - `.state/trajectory.db` owns host observations, conversation turns, tool telemetry, pain events, cue feedback, and retention-managed diagnostics.
 2. **No new cross-DB write seams**: Any new workflow crossing from `trajectory.db` into `.pd/state.db` must reuse the existing idempotent outbox/reconciliation pattern (`governance_signal_admissions` → `reconcileGovernanceContinuation`) rather than introducing ad-hoc two-phase writes.
-3. **Unified connection discipline**: Both databases remain strictly governed by the Phase 3 zero-raw-SQLite guard (`scripts/check-no-raw-sqlite.mjs` / `@principles/core` connection wrappers).
+3. **Unified connection discipline**: Both databases remain strictly governed by the Phase 3 zero-raw-SQLite guards (`packages/principles-core/src/runtime/store/sqlite-open.test.ts` and `packages/host-runtime/tests/workspace-database.test.ts`).
 
 ---
 
