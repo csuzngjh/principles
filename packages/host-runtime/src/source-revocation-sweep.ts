@@ -89,7 +89,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import type { Database as DatabaseHandle } from 'better-sqlite3';
 import { readConversationIngestionConsent, withCurrentConversationRevocation } from './conversation-ingestion/consent.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
@@ -460,10 +460,7 @@ function sweepTrajectoryDb(args: {
     // Directive E2: a dry run opens trajectory.db READ-ONLY (fileMustExist —
     // a sweep never creates a database) and pins query_only ON; no WAL/journal
     // pragma is touched, so the file bytes cannot change.
-    db = apply
-      ? new Database(dbPath)
-      : new Database(dbPath, { readonly: true, fileMustExist: true });
-    db.pragma('busy_timeout = 5000');
+    db = openSqliteDatabase(dbPath, { readonly: !apply, wal: false });
     if (!apply) db.pragma('query_only = ON');
   } catch (error) {
     return { error: `trajectory_open_failed: ${error instanceof Error ? error.message : String(error)}` };
@@ -862,8 +859,7 @@ async function sweepStateDb(args: {
       await stateManager.initialize();
       db = stateManager.connection.getDb();
     } else {
-      db = new Database(stateDbPath, { readonly: true, fileMustExist: true });
-      db.pragma('busy_timeout = 5000');
+      db = openSqliteDatabase(stateDbPath, { readonly: true });
       db.pragma('query_only = ON');
     }
   } catch (error) {

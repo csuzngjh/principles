@@ -19,7 +19,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import type { Database as DatabaseHandle } from 'better-sqlite3';
 import {
   EMPTY_RETENTION_MARKER,
@@ -561,8 +561,7 @@ export function runTrajectoryRetention(
   const indexes: RetentionIndexReport | null = null;
   let indexesError: string | null = null;
   try {
-    db = new Database(paths.dbPath);
-    db.pragma(`busy_timeout = ${TRAJECTORY_RETENTION_WRITE_LOCK_WAIT_MS}`);
+    db = openSqliteDatabase(paths.dbPath, { busyTimeoutMs: TRAJECTORY_RETENTION_WRITE_LOCK_WAIT_MS, wal: false });
 
     const journalMode = readJournalMode(db);
     if (journalMode !== 'wal') {
@@ -930,7 +929,7 @@ export function readTrajectoryRetentionStatus(
   let indexesMissing: string[] = [];
   let dbError: string | null = null;
   try {
-    db = new Database(paths.dbPath, { readonly: true });
+    db = openSqliteDatabase(paths.dbPath, { readonly: true });
     indexesMissing = missingTrajectoryRetentionIndexes(db);
     const plan = prepareRetentionPlan({
       db,
@@ -1060,8 +1059,7 @@ export function vacuumTrajectoryDatabase(args: {
 
   let db: DatabaseHandle | undefined;
   try {
-    db = new Database(paths.dbPath);
-    db.pragma(`busy_timeout = ${TRAJECTORY_RETENTION_VACUUM_BUSY_TIMEOUT_MS}`);
+    db = openSqliteDatabase(paths.dbPath, { busyTimeoutMs: TRAJECTORY_RETENTION_VACUUM_BUSY_TIMEOUT_MS, wal: false });
     const freePages = db.pragma('freelist_count', { simple: true });
     report.freelistBefore = typeof freePages === 'number' ? freePages : null;
     const mode = readJournalMode(db);
