@@ -152,7 +152,7 @@ export class ApprovalCompletionService {
       existingActivation = null;
     }
 
-    if (existingActivation && input.supersedeActivationId === undefined && record.channel !== 'prompt') {
+    if (existingActivation && input.supersedeActivationId === undefined && record.channel !== 'prompt' && record.channel !== 'code_tool_hook') {
       return {
         ok: true,
         decision: {

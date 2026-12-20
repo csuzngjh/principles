@@ -47,13 +47,13 @@ describe('RuleHostWriter policy-only activation boundary', () => {
     expect(result).toMatchObject({ ok: false, reason: 'content_json_parse_failed' });
   });
 
-  it('rejects historical implementationCode as read-only and non-executable', async () => {
+  it('rejects non-RulePolicyV2 artifacts with artifact_not_rule_policy', async () => {
     const content = validPolicyContent();
     delete content.rulePolicy;
     content.implementationCode = 'function evaluate() { return { decision: "block", matched: true, reason: "legacy" }; }';
     const result = await (await writer()).canActivate(artifactWithContent(content));
     expect(result.ok).toBe(false);
-    expect(result.reason).toContain('legacy_rulecode_not_executable');
+    expect(result.reason).toBe('artifact_not_rule_policy');
   });
 
   it('rejects an artifact that is neither RulePolicy nor historical RuleCode', async () => {

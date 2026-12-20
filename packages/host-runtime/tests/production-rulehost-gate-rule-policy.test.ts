@@ -445,6 +445,31 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(byMode.get('rule-challenger')).toBe('challenger');
   });
 
+  it('skips an oversized shadow RulePolicyV2 without aborting live blocking enforcement', async () => {
+    const oversizedPadding = 'x'.repeat(520 * 1024);
+    await arm({
+      ruleId: 'rule-shadow-oversized',
+      action: SHADOW,
+      enforcement: BLOCK,
+      rewriteContent: (content) => ({ ...content, padding: oversizedPadding }),
+    });
+    await arm({ ruleId: 'rule-live-blocks', action: LIVE, enforcement: BLOCK });
+    const result = await run(makeGate());
+    expect(result.decision).toBe('deny');
+    expect(result.metadata?.policyEvaluated).toBe(true);
+    expect(result.metadata?.ruleId).toBe('rule-live-blocks');
+    expect(result.warnings?.join('\n')).toContain('artifact_content_budget_exceeded');
+    expect(result.warnings?.join('\n')).toContain('act-rule-shadow-oversized');
+    expect(result.metadata?.evaluationFaults).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: 'skipped',
+        activationId: 'act-rule-shadow-oversized',
+        mode: 'shadow',
+        reason: expect.stringContaining('artifact_content_budget_exceeded'),
+      }),
+    ]));
+  });
+
   it('collects advisory only from live policies, never from shadow policies or v1 code rules', async () => {
     await seedCodeRule(workspace.connection, 'code-rule');
     await arm({ ruleId: 'rule-live', action: LIVE, enforcement: REMIND, label: 'Live reminder label' });
@@ -455,7 +480,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(advisory).toContain('Live reminder label');
     expect(advisory).not.toContain('Shadow reminder label');
     expect(advisory).not.toContain('CODE ADVISORY');
-    expect(result.warnings?.join('\n')).toContain('legacy_rulecode_not_executable');
+    expect(result.warnings?.join('\n')).toContain('activation_artifact_invalid');
     expect(result.metadata?.evaluatedLiveRules).toBe(1);
   });
 
@@ -466,7 +491,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     });
     const result = await run(makeGate());
     expect(result.decision).toBe('allow');
-    expect(result.warnings?.join('\n')).toContain('legacy_rulecode_not_executable');
+    expect(result.warnings?.join('\n')).toContain('activation_artifact_invalid');
     expect(result.metadata?.policyEvaluated, 'self-reported diagnostics from dead code must never run').not.toBe(true);
   });
 

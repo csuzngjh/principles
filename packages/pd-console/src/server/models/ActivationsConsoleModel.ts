@@ -22,7 +22,7 @@ import {
   readPolicyShadowSummary,
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
-import { isRulePolicyArtifactContent } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { isRulePolicyArtifactContent, validatePolicyEnforcement, type PolicyEnforcement } from '@principles/core/runtime/internalization/rule-policy-gate';
 import type { ActivationStatusRecord, PIArtifactRecord, PIArtifactSnapshot, PromotionReadinessResult, PromotionEvidenceSnapshot, ActivationControlState, ActivationDecisionRecord, GlobalRuleCodePause, OwnerPromotionActor, OwnerPromotionResult } from '@principles/core/runtime';
 import type { RecoveryCapabilityEvidence, RecoveryReachabilityEvidence } from '@principles/core/runtime';
 import { createWorkspaceSourceRuleGovernance, resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
@@ -1004,10 +1004,25 @@ export class ActivationsConsoleModel {
 
   async recoverRuleCodeToShadow(activationId: string, expectedControlVersion: number, input: OwnerMutationInput): Promise<{ sourceActivationId: string; shadowActivationId: string; decisionId: string }> {
     this.requireOwnerDecisionFeature();
-    return this.withMutableRuleCode(activationId, async (store, activation, artifactDigest) => store.recoverToShadow({
-      ...makeActivationDecision({ activation, artifactDigest, decision: 'continue_observing', input }),
-      decision: 'recover_to_shadow',
-    }, { expectedControlVersion, newActivationId: `activation-recovery-${randomUUID()}`, idempotencyKey: input.idempotencyKey }));
+    return this.withMutableRuleCode(activationId, async (store, activation, artifactDigest) => {
+      // An Owner-selected enforcement must reach the recovery decision: the
+      // route already accepts it, and silently dropping it made the recovered
+      // shadow inherit a configuration the Owner did not choose (and left the
+      // audit row unable to show the choice). Invalid values are refused here
+      // rather than being written and failing later on read.
+      let enforcement: PolicyEnforcement | undefined;
+      if (input.enforcement !== undefined) {
+        const validation = validatePolicyEnforcement(input.enforcement);
+        if (!validation.ok) throw new Error('Recovery requires a valid policy enforcement');
+        const { enforcement: validated } = validation;
+        enforcement = validated;
+      }
+      return store.recoverToShadow({
+        ...makeActivationDecision({ activation, artifactDigest, decision: 'continue_observing', input }),
+        decision: 'recover_to_shadow',
+        ...(enforcement === undefined ? {} : { enforcement }),
+      }, { expectedControlVersion, newActivationId: `activation-recovery-${randomUUID()}`, idempotencyKey: input.idempotencyKey });
+    });
   }
 
   async pauseAllRuleCode(input: OwnerMutationInput): Promise<GlobalRuleCodePause> {

@@ -647,7 +647,7 @@ describe('handleRuntimeActivationList', () => {
       contentJson: JSON.stringify({
         requiresContextVersion: 2,
         evidenceRefs: ['ex-1', 'ex-2'],
-        implementationCode: 'return { decision: "allow" };',
+        ruleId: 'rule-v2-shadow',
       }),
     }));
     mockListCodeToolHookActivations.mockResolvedValue([
@@ -683,7 +683,7 @@ describe('handleRuntimeActivationList', () => {
   it('PRI-491: shadow v1 activation shows status=active and promote nextAction (JSON)', async () => {
     mockGetArtifactById.mockResolvedValue(makeArtifact({
       artifactId: 'art-v1-shadow',
-      contentJson: JSON.stringify({ implementationCode: 'return { decision: "allow" };' }),
+      contentJson: JSON.stringify({ ruleId: 'rule-fixture' }),
     }));
     mockListCodeToolHookActivations.mockResolvedValue([
       {
@@ -718,7 +718,7 @@ describe('handleRuntimeActivationList', () => {
   it('PRI-491: live v1 activation shows status=active and deactivate nextAction (JSON)', async () => {
     mockGetArtifactById.mockResolvedValue(makeArtifact({
       artifactId: 'art-v1-live',
-      contentJson: JSON.stringify({ implementationCode: 'return { decision: "allow" };' }),
+      contentJson: JSON.stringify({ ruleId: 'rule-fixture' }),
     }));
     mockListCodeToolHookActivations.mockResolvedValue([
       {
@@ -751,7 +751,7 @@ describe('handleRuntimeActivationList', () => {
   it('PRI-491: text output shows promotedAt timestamp when present', async () => {
     mockGetArtifactById.mockResolvedValue(makeArtifact({
       artifactId: 'art-v1-live',
-      contentJson: JSON.stringify({ implementationCode: 'return { decision: "allow" };' }),
+      contentJson: JSON.stringify({ ruleId: 'rule-fixture' }),
     }));
     mockListCodeToolHookActivations.mockResolvedValue([
       {
@@ -784,7 +784,7 @@ describe('handleRuntimeActivationList', () => {
       contentJson: JSON.stringify({
         requiresContextVersion: 2,
         evidenceRefs: ['ex-1'],
-        implementationCode: 'return { decision: "allow" };',
+        ruleId: 'rule-v2-fixture',
       }),
     }));
     mockListCodeToolHookActivations.mockResolvedValue([
@@ -817,7 +817,7 @@ describe('handleRuntimeActivationList', () => {
   it('PRI-491: unrecognized action yields undefined mode and undefined nextAction (no false label)', async () => {
     mockGetArtifactById.mockResolvedValue(makeArtifact({
       artifactId: 'art-unknown',
-      contentJson: JSON.stringify({ implementationCode: 'return { decision: "allow" };' }),
+      contentJson: JSON.stringify({ ruleId: 'rule-fixture' }),
     }));
     mockListCodeToolHookActivations.mockResolvedValue([
       {
@@ -853,7 +853,7 @@ describe('handleRuntimeActivationList', () => {
       contentJson: JSON.stringify({
         requiresContextVersion: 2,
         evidenceRefs: ['ex-1'],
-        implementationCode: 'return { decision: "allow" };',
+        ruleId: 'rule-v2-fixture',
       }),
     }));
     mockListCodeToolHookActivations.mockResolvedValue([
@@ -1020,7 +1020,7 @@ describe('handleRuntimeActivationPromote', () => {
       lineageArtifactIds: ['task-000'],
       contentJson: JSON.stringify({
         principleId: 'P_001',
-        implementationCode: 'function evaluate(input) { return { decision: "allow", matched: false, reason: "neutral" }; } var meta={name:"p03",version:"1",ruleId:"R_P03",coversCondition:"all"};',
+        ruleId: 'R_P03',
         affectedTools: ['Bash'],
         goldenTrace: {
           traceId: 'trace-1',

@@ -13,12 +13,14 @@ describe('RuleCode Owner Live Decision BDD production contract', () => {
     expect(scenarios.map(value => value.scenarioName)).toContain('Console and CLI share one promotion authority');
   });
 
-  it('binds the scenarios to production Console, service, and host containment paths', () => {
+  it('binds the scenarios to production Console, service, and shared host-runtime containment paths', () => {
     const route = readFileSync(resolveFeaturePath('packages/pd-console/src/server/routes/activations.ts'), 'utf8');
     const model = readFileSync(resolveFeaturePath('packages/pd-console/src/server/models/ActivationsConsoleModel.ts'), 'utf8');
-    const gate = readFileSync(resolveFeaturePath('packages/openclaw-plugin/src/hooks/gate.ts'), 'utf8');
+    const gate = readFileSync(resolveFeaturePath('packages/host-runtime/src/production-rulehost-gate.ts'), 'utf8');
+    const circuit = readFileSync(resolveFeaturePath('packages/host-runtime/src/rule-policy-safety-circuit.ts'), 'utf8');
     expect(route).toContain('owner-review'); expect(route).toContain('recover-to-shadow'); expect(route).toContain('emergency-pause');
     expect(model).toContain('RuleCodeOwnerDecisionService');
-    expect(gate).toContain('observeRuleCodeSafety'); expect(gate).toContain('allowing current host call');
+    expect(gate).toContain('observeRulePolicySafety'); expect(gate).toContain('activation_safety_circuit_tripped');
+    expect(circuit).toContain('SqliteActivationSafetyStore'); expect(circuit).toContain('safetyIsolate');
   });
 });

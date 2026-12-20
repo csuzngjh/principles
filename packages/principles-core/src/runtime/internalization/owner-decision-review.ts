@@ -202,12 +202,6 @@ function parseRecord(contentJson: string): Record<string, unknown> | null {
 }
 
 
-function hasHistoricalImplementationCode(contentJson: string): boolean {
-  const parsed = parseRecord(contentJson);
-  return parsed !== null && typeof parsed.implementationCode === 'string' && parsed.implementationCode.trim().length > 0;
-}
-
-
 function clamp(value: string): string {
   const trimmed = value.trim();
   return trimmed.length <= MAX_TEXT ? trimmed : `${trimmed.slice(0, MAX_TEXT - 1)}…`;
@@ -487,10 +481,6 @@ export async function buildOwnerDecisionReview(
     'scribe',
     declaredLineageId(artificerContent, 'sourceScribeArtifactId', 'scribeArtifactId'),
   );
-  const codeBearingArtificer = facts.task.taskKind === 'evaluator'
-    && artificer !== null
-    && hasHistoricalImplementationCode(artificer.contentJson);
-
   const policyChecks = policyArtifact?.ok === true ? policyDeterministicChecks(artificerContent) : null;
   const checkStatus = deterministicStatus(decisionContent);
   const deterministicChecks: readonly { check: string; status: DeterministicCheckStatus }[] = policyChecks ?? [{ check: 'adversarial_hard_gate', status: checkStatus }];
@@ -643,9 +633,6 @@ export async function buildOwnerDecisionReview(
   if (failedDeterministic !== undefined) {
     finalOfferedActions = finalOfferedActions.filter((action) => action !== 'accept_current');
     acceptRequirement = { kind: 'forbidden', reasonCode: `${failedDeterministic.check}_failed` };
-  } else if (codeBearingArtificer && checkStatus !== 'passed') {
-    finalOfferedActions = finalOfferedActions.filter((action) => action !== 'accept_current');
-    acceptRequirement = { kind: 'forbidden', reasonCode: 'adversarial_hard_gate_not_passed' };
   } else if (completeness === 'insufficient') {
     finalOfferedActions = finalOfferedActions.filter((action) => action !== 'accept_current');
     acceptRequirement = { kind: 'forbidden', reasonCode: 'review_evidence_insufficient' };

@@ -42,6 +42,7 @@ export * from './pd-config.js';
 // not need a second dependency or a private home-directory resolver.
 export { resolvePdHome } from '@principles/install-layout';
 export * from './production-rulehost-gate.js';
+export * from './rule-policy-safety-circuit.js';
 export * from './production-pain-evidence.js';
 export * from './environment-facts.js';
 export * from './forward-observation.js';

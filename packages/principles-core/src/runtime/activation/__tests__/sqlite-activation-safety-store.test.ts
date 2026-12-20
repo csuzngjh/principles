@@ -331,7 +331,127 @@ describe('SqliteActivationSafetyStore', () => {
     await expect(store.recoverToShadow(recovery, { expectedControlVersion: 2, newActivationId: 'activation-recovery-1', idempotencyKey: 'recover-key-1' })).resolves.toMatchObject({ sourceActivationId: 'activation-1', shadowActivationId: 'activation-recovery-1' });
     expect(connection.getDb().prepare("SELECT action FROM activations WHERE activation_id = 'activation-recovery-1'").get()).toEqual({ action: 'code_tool_hook_shadow_activate' });
     await expect(store.getControlState('activation-1')).resolves.toMatchObject({ enforcement: 'safety_isolated' });
-    await expect(store.getControlState('activation-recovery-1')).resolves.toMatchObject({ enforcement: 'eligible' }); connection.close();
+    await expect(store.getControlState('activation-recovery-1')).resolves.toMatchObject({ enforcement: 'eligible' });
+    // Regression: both the old isolated activation audit row and the new shadow
+    // activation's Owner digest-binding row with valid enforcement_json exist.
+    const sourceDecisions = await store.listDecisions('activation-1');
+    expect(sourceDecisions.some((d) => d.decision === 'recover_to_shadow' && d.decisionId === 'recover-1')).toBe(true);
+    const recoveredDecisions = await store.listDecisions('activation-recovery-1');
+    expect(recoveredDecisions).toHaveLength(1);
+    expect(recoveredDecisions[0]).toMatchObject({
+      decisionId: 'recover-1:shadow',
+      decision: 'continue_observing',
+      reasonCode: 'recovered_shadow_binding',
+      principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+      subject: { kind: 'activation', activationId: 'activation-recovery-1', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact' },
+      enforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 },
+    });
+    connection.close();
+  });
+
+  it('recoverToShadow inherits the source activation latest configured_owner enforcement_json', async () => {
+    const connection = new SqliteConnection(makeWorkspace());
+    seedArtifact(connection);
+    await new SqliteActivationStateStore(connection).recordActivation(liveActivation());
+    const store = new SqliteActivationSafetyStore(connection);
+    const db = connection.getDb();
+    const inheritedEnforcement = { start: 'remind' as const, escalateAfterReminders: 2, waiverQuota: 1 };
+    db.prepare(`
+      INSERT INTO activation_decisions
+        (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision,
+         principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at)
+      VALUES ('promote-src-1', 'promote-src-key-1', 'activation', 'activation-1', 'artifact-1', 'sha256:artifact', ?, 'promote_live',
+              'configured_owner', 'owner-1', 'console_token', 'console-1', 'owner_approved', null, null, '2026-08-21T00:02:00.000Z')
+    `).run(JSON.stringify(inheritedEnforcement));
+    await store.safetyIsolate(isolateDecision(), 1);
+
+    const recoveryInherit: ActivationDecisionRecord = {
+      decisionId: 'recover-inherit',
+      subject: { kind: 'activation', activationId: 'activation-1', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact' },
+      decision: 'recover_to_shadow',
+      principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+      authentication: { method: 'console_token', credentialId: 'console-1' },
+      reasonCode: 'owner_requests_revalidation',
+      note: 'Inherit prior enforcement.',
+      evidenceSnapshotId: null,
+      decidedAt: '2026-08-21T06:00:00.000Z',
+    };
+    await store.recoverToShadow(recoveryInherit, { expectedControlVersion: 2, newActivationId: 'activation-recovery-inherit', idempotencyKey: 'recover-inherit-key' });
+    expect(await store.listDecisions('activation-recovery-inherit')).toEqual([
+      expect.objectContaining({
+        decision: 'continue_observing',
+        reasonCode: 'recovered_shadow_binding',
+        subject: expect.objectContaining({ activationId: 'activation-recovery-inherit', artifactDigest: 'sha256:artifact' }),
+        enforcement: inheritedEnforcement,
+      }),
+    ]);
+    connection.close();
+  });
+
+  it('recoverToShadow binds a validated explicit enforcement over the inherited one', async () => {
+    const connection = new SqliteConnection(makeWorkspace());
+    seedArtifact(connection);
+    await new SqliteActivationStateStore(connection).recordActivation(liveActivation());
+    const store = new SqliteActivationSafetyStore(connection);
+    const db = connection.getDb();
+    db.prepare(`
+      INSERT INTO activation_decisions
+        (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision,
+         principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at)
+      VALUES ('promote-src-1', 'promote-src-key-1', 'activation', 'activation-1', 'artifact-1', 'sha256:artifact', ?, 'promote_live',
+              'configured_owner', 'owner-1', 'console_token', 'console-1', 'owner_approved', null, null, '2026-08-21T00:02:00.000Z')
+    `).run(JSON.stringify({ start: 'remind', escalateAfterReminders: 2, waiverQuota: 1 }));
+    await store.safetyIsolate(isolateDecision(), 1);
+
+    const explicitEnforcement = { start: 'block' as const, escalateAfterReminders: null, waiverQuota: 0 };
+    const recoveryExplicit: ActivationDecisionRecord = {
+      decisionId: 'recover-explicit',
+      subject: { kind: 'activation', activationId: 'activation-1', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact' },
+      decision: 'recover_to_shadow',
+      principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+      authentication: { method: 'console_token', credentialId: 'console-1' },
+      reasonCode: 'owner_requests_revalidation',
+      note: 'Explicit enforcement.',
+      evidenceSnapshotId: null,
+      enforcement: explicitEnforcement,
+      decidedAt: '2026-08-21T06:05:00.000Z',
+    };
+    await store.recoverToShadow(recoveryExplicit, { expectedControlVersion: 2, newActivationId: 'activation-recovery-explicit', idempotencyKey: 'recover-explicit-key' });
+    expect(await store.listDecisions('activation-recovery-explicit')).toEqual([
+      expect.objectContaining({
+        decision: 'continue_observing',
+        reasonCode: 'recovered_shadow_binding',
+        subject: expect.objectContaining({ activationId: 'activation-recovery-explicit', artifactDigest: 'sha256:artifact' }),
+        enforcement: explicitEnforcement,
+      }),
+    ]);
+    connection.close();
+  });
+
+  it('recoverToShadow refuses an explicit enforcement that violates the enforcement constraints', async () => {
+    const connection = new SqliteConnection(makeWorkspace());
+    seedArtifact(connection);
+    await new SqliteActivationStateStore(connection).recordActivation(liveActivation());
+    const store = new SqliteActivationSafetyStore(connection);
+    await store.safetyIsolate(isolateDecision(), 1);
+    const recovery: ActivationDecisionRecord = {
+      decisionId: 'recover-invalid',
+      subject: { kind: 'activation', activationId: 'activation-1', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact' },
+      decision: 'recover_to_shadow',
+      principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+      authentication: { method: 'console_token', credentialId: 'console-1' },
+      reasonCode: 'owner_requests_revalidation',
+      note: 'Invalid enforcement must never be written.',
+      evidenceSnapshotId: null,
+      enforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: -1 },
+      decidedAt: '2026-08-21T06:10:00.000Z',
+    };
+    await expect(store.recoverToShadow(recovery, { expectedControlVersion: 2, newActivationId: 'activation-recovery-invalid', idempotencyKey: 'recover-invalid-key' }))
+      .rejects.toThrow(/valid policy enforcement/i);
+    // No partial write: the source activation stays isolated and no shadow exists.
+    expect(connection.getDb().prepare("SELECT activation_id FROM activations WHERE activation_id = 'activation-recovery-invalid'").get()).toBeUndefined();
+    await expect(store.getControlState('activation-1')).resolves.toMatchObject({ enforcement: 'safety_isolated' });
+    connection.close();
   });
 
   it('keeps an isolated machine rule unchanged when only its durable review receipt identifies it', async () => {

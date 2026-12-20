@@ -31,9 +31,7 @@ import type { ModeStateFact } from '../internalization/rule-context-v2.js';
  */
 export interface RecoveryCompositionArtifact {
   artifactId: string;
-  /** Direct source when the caller already parsed the artifact content. */
-  implementationCode?: string;
-  /** Raw artifact content; parsed here when implementationCode is absent. */
+  /** Raw RulePolicyV2 artifact content JSON. */
   contentJson?: string;
 }
 
@@ -180,42 +178,39 @@ function withoutRecoveryMarker(probeInput: RuleHostInput): RuleHostInput {
  * combination that blocks an official recovery entry can never be promoted.
  */
 export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput): RecoveryCompositionResult {
-  const compiled: { artifactId: string; implId: string; policy: boolean; evaluate: (probeInput: RuleHostInput) => RuleHostResult }[] = [];
+  const compiled: { artifactId: string; implId: string; evaluate: (probeInput: RuleHostInput) => RuleHostResult }[] = [];
   for (const artifact of input.artifacts) {
     const policy = parsePolicyArtifact(artifact);
-    if (policy !== null) {
-      // Proof uses the strictest Owner tier. The selected enforcement lives in
-      // activation_decisions, not the artifact, so the artifact's suggestion
-      // would under-test a later block choice.
-      const worstCaseEnforcement = { start: 'block' as const, escalateAfterReminders: null, waiverQuota: 0 };
-      compiled.push({
-        artifactId: artifact.artifactId,
-        implId: artifact.artifactId,
-        policy: true,
-        evaluate: probeInput => {
-          const request = {
-            policy: policy.rulePolicy,
-            enforcement: worstCaseEnforcement,
-            input: probeInput,
-            facts: syntheticPolicyFacts(probeInput),
-            modeState: emptyModeState(),
-            env: { locale: 'en' as const, platform: process.platform, ruleId: policy.ruleId, effectiveExemptPrefixes: [] },
-          };
-          return toRuleHostResult(evaluatePolicy(request), request);
-        },
-      });
-      continue;
+    if (policy === null) {
+      return {
+        ok: false,
+        probeId: '__artifact_not_rule_policy__',
+        blockerArtifactId: artifact.artifactId,
+        reason: `artifact ${artifact.artifactId} is not a valid RulePolicyV2 artifact`,
+      };
     }
-    return {
-      ok: false,
-      probeId: '__legacy_rulecode__',
-      blockerArtifactId: artifact.artifactId,
-      reason: `artifact ${artifact.artifactId} is not a RulePolicyV2 artifact; historical implementationCode is read-only and cannot be executed`,
-    };
+    // Proof uses the strictest Owner tier. The selected enforcement lives in
+    // activation_decisions, not the artifact, so the artifact's suggestion
+    // would under-test a later block choice.
+    const worstCaseEnforcement = { start: 'block' as const, escalateAfterReminders: null, waiverQuota: 0 };
+    compiled.push({
+      artifactId: artifact.artifactId,
+      implId: artifact.artifactId,
+      evaluate: probeInput => {
+        const request = {
+          policy: policy.rulePolicy,
+          enforcement: worstCaseEnforcement,
+          input: probeInput,
+          facts: syntheticPolicyFacts(probeInput),
+          modeState: emptyModeState(),
+          env: { locale: 'en' as const, platform: process.platform, ruleId: policy.ruleId, effectiveExemptPrefixes: [] },
+        };
+        return toRuleHostResult(evaluatePolicy(request), request);
+      },
+    });
   }
   if (compiled.length === 0) return { ok: true };
-  const hasPolicyArtifact = input.artifacts.some(artifact => parsePolicyArtifact(artifact) !== null);
-  if (hasPolicyArtifact && input.toolSemantics === undefined) {
+  if (input.toolSemantics === undefined) {
     return { ok: false, probeId: '__policy_tool_semantics__', blockerArtifactId: input.artifacts[0]?.artifactId, reason: 'policy recovery composition requires the host tool semantic registry; without it canonical execute/write applicability cannot be proved' };
   }
 
@@ -271,14 +266,9 @@ export function verifyRecoveryProbeComposition(input: RecoveryCompositionInput):
       if (trustedFailure !== null) return trustedFailure;
       // The policy evaluator structurally exempts a host-recognized recovery
       // control. That depends on recognition, so composition also probes the
-      // same command with the marker removed — but only through policy
-      // evaluators. Legacy implementationCode rules must keep their historical
-      // input contract; stripping a field they never owned would create a new,
-      // stricter compatibility requirement for existing live rules.
-      if (hasPolicyArtifact) {
-        const degradedFailure = evaluateComposed(withoutRecoveryMarker(trustedInput), compiled.filter(entry => entry.policy));
-        if (degradedFailure !== null) return degradedFailure;
-      }
+      // same command with the marker removed.
+      const degradedFailure = evaluateComposed(withoutRecoveryMarker(trustedInput), compiled);
+      if (degradedFailure !== null) return degradedFailure;
     }
   }
   return { ok: true };

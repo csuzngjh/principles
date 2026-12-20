@@ -120,7 +120,6 @@ function ownerReviewDreamerRoot(): TaskRecord {
 
 function makeStore(options: {
   adversarialPassed?: boolean;
-  codeBearingArtificer?: boolean;
   includeScribe?: boolean;
   concern?: string;
   evaluatorExtra?: Record<string, unknown>;
@@ -158,29 +157,6 @@ function makeStore(options: {
       ...options.scribeExtra,
     }}),
     artifact({ artifactId: ARTIFICER_ARTIFACT_ID, sourceTaskId: ARTIFICER_TASK_ID, lineageArtifactIds: [SCRIBE_ARTIFACT_ID], content: {
-      ...(options.codeBearingArtificer
-        ? {
-            taskId: ARTIFICER_TASK_ID,
-            implementationCode: 'export function confirmTarget() { return true; }',
-            goldenTraceCases: [
-              {
-                caseId: 'allows-confirmed-target',
-                kind: 'positive',
-                toolName: 'write_file',
-                params: { confirmed: true },
-                expectedDecision: 'allow',
-              },
-              {
-                caseId: 'blocks-unconfirmed-target',
-                kind: 'negative',
-                toolName: 'write_file',
-                params: { confirmed: false },
-                expectedDecision: 'block',
-              },
-            ],
-            generatedAt: '2026-08-31T00:00:00.000Z',
-          }
-        : {}),
       sourceScribeArtifactId: SCRIBE_ARTIFACT_ID,
       sourceTrace: { scribeArtifactId: SCRIBE_ARTIFACT_ID },
       implementationSummary: 'Adds a confirmation gate before destructive writes.',
@@ -473,38 +449,7 @@ describe('Owner Decision Review Snapshot', () => {
     });
   });
 
-  it('forbids accept when a validated code-bearing Artificer output has not passed the hard gate', async () => {
-    const snapshot = await buildOwnerDecisionReview(
-      makeStore({ codeBearingArtificer: true }),
-      EVALUATOR_ID,
-    );
-
-    expect(snapshot?.evidence.deterministicChecks[0]?.status).toBe('not_run');
-    expect(snapshot?.capability.finalOfferedActions).not.toContain('accept_current');
-    expect(snapshot?.capability.acceptRequirement).toEqual({
-      kind: 'forbidden',
-      reasonCode: 'adversarial_hard_gate_not_passed',
-    });
-  });
-
-  it('uses the canonical code-bearing assessment when affectedTools is omitted', async () => {
-    const snapshot = await buildOwnerDecisionReview(
-      makeStore({
-        codeBearingArtificer: true,
-        artificerExtra: { affectedTools: undefined },
-      }),
-      EVALUATOR_ID,
-    );
-
-    expect(snapshot?.evidence.deterministicChecks[0]?.status).toBe('not_run');
-    expect(snapshot?.capability.finalOfferedActions).not.toContain('accept_current');
-    expect(snapshot?.capability.acceptRequirement).toEqual({
-      kind: 'forbidden',
-      reasonCode: 'adversarial_hard_gate_not_passed',
-    });
-  });
-
-  it('keeps legacy compatibility when the Artificer artifact is not a validated code-bearing output', async () => {
+  it('keeps standard review behavior without legacy code-bearing special-casing', async () => {
     const snapshot = await buildOwnerDecisionReview(makeStore(), EVALUATOR_ID);
     expect(snapshot?.capability.finalOfferedActions).toContain('accept_current');
   });

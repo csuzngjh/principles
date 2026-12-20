@@ -3,7 +3,7 @@ import { rulePolicyGenerationWarningsFromArtifact } from './rule-policy-generati
 export interface ApprovalReviewMaterial {
   availability: 'available' | 'missing' | 'unreadable'; artifactId: string;
   statement: string | null; rationale: string | null; scope: string[]; risks: string[] | null; targetBehavior: string | null;
-  exactBody: { kind: 'principle' | 'rule_code' | 'rule_policy'; text: string } | null;
+  exactBody: { kind: 'principle' | 'rule_policy'; text: string } | null;
 }
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function text(value: unknown): string | null { return typeof value === 'string' && value.trim() !== '' ? value : null; }
@@ -40,12 +40,11 @@ export function approvalReviewMaterial(input: { artifactId: string; channel: str
       const evidence = `测试证据: ${report.final.test.passed}/${report.final.test.total} 通过；固定矩阵失败 ${report.final.matrixFailures.length} 个；来源用例触发: ${report.final.replay.sourceCaseTriggered ? '是' : '否'}`;
       result.exactBody = { kind: 'rule_policy', text: [card.summary, ...card.details, evidence].join('\n') };
       result.availability = 'available';
-      return result;
     }
+    return result;
   }
-  const body = channel === 'code_tool_hook' ? text(parsed.implementationCode) : result.statement;
-  if (body !== null) {
-    result.exactBody = { kind: channel === 'code_tool_hook' ? 'rule_code' : 'principle', text: body };
+  if (result.statement !== null) {
+    result.exactBody = { kind: 'principle', text: result.statement };
     result.availability = 'available';
   }
   return result;

@@ -323,7 +323,7 @@ describe('ActivationsConsoleModel — governance action event coverage', () => {
     db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-promote', 'diagnosis', 'pending', ?, ?)").run(now, now);
     db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
       VALUES ('artifact-promote', 'rule', 'task-promote', 'rule-promote', '[]', 'validated', ?, ?, ?)`)
-      .run(JSON.stringify({ implementationCode: 'function evaluate(input) { if (input.action.targetEvidence !== "structured_path") { return { decision: "allow", matched: false, reason: "target attribution unproven" }; } const risky = input.action.toolName === "edit_file" && input.action.normalizedPath === "/etc/passwd"; return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }' }), now, now);
+      .run(JSON.stringify({ ruleId: 'rule-fixture' }), now, now);
     db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
       VALUES ('act-promote', 'idem-promote', 'artifact-promote', 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-promote', ?, NULL)`).run(now);
     db.prepare("INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-promote', 'eligible', 1, ?)").run(now);
@@ -367,7 +367,7 @@ describe('ActivationsConsoleModel — governance action event coverage', () => {
     db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-emergency', 'diagnosis', 'pending', ?, ?)").run(now, now);
     db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
       VALUES ('artifact-emergency', 'rule', 'task-emergency', 'rule-emergency', '[]', 'validated', ?, ?, ?)`)
-      .run(JSON.stringify({ implementationCode: 'function evaluate(input) { if (input.action.targetEvidence !== "structured_path") { return { decision: "allow", matched: false, reason: "target attribution unproven" }; } const risky = input.action.toolName === "edit_file" && input.action.normalizedPath === "/etc/passwd"; return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }' }), now, now);
+      .run(JSON.stringify({ ruleId: 'rule-fixture' }), now, now);
     db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
       VALUES ('act-emergency', 'idem-emergency', 'artifact-emergency', 'code_tool_hook', 'code_tool_hook_live_activate', 'impl://rule-emergency', ?, NULL)`).run(now);
     db.prepare("INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-emergency', 'eligible', 1, ?)").run(now);
@@ -424,7 +424,7 @@ describe('ActivationsConsoleModel — Owner review', () => {
     db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-review', 'diagnosis', 'pending', ?, ?)").run(now, now);
     db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
       VALUES ('artifact-review', 'rule', 'task-review', 'rule-review', '["parent-1"]', 'validated', ?, ?, ?)`)
-      .run(JSON.stringify({ implementationCode: 'function evaluate(input) { if (input.action.targetEvidence !== "structured_path") { return { decision: "allow", matched: false, reason: "target attribution unproven" }; } const risky = input.action.toolName === "edit_file" && input.action.normalizedPath === "/etc/passwd"; return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }' }), now, now);
+      .run(JSON.stringify({ ruleId: 'rule-fixture' }), now, now);
     db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
       VALUES ('act-review', 'idem-review', 'artifact-review', 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-review', ?, NULL)`).run(now);
     db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-review', 'eligible', 1, ?)`).run(now);
@@ -444,7 +444,7 @@ describe('ActivationsConsoleModel — Owner review', () => {
     const db = conn.getDb();
     const now = '2026-08-21T06:00:00.000Z';
     const legacyContent = JSON.stringify({
-      implementationCode: 'function evaluate() { return { decision: "block", matched: true, reason: "historical" }; }',
+      ruleId: 'rule-legacy-readonly',
       goldenTraceCases: [],
     });
     db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-legacy-readonly', 'diagnosis', 'pending', ?, ?)").run(now, now);
@@ -514,7 +514,7 @@ describe('ActivationsConsoleModel — Owner review', () => {
     db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-codex-813', 'diagnosis', 'pending', ?, ?)").run(now, now);
     db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
       VALUES ('artifact-codex-813', 'rule', 'task-codex-813', 'rule-codex-813', '["parent-1"]', 'validated', ?, ?, ?)`)
-      .run(JSON.stringify({ implementationCode: 'function evaluate(input) { if (input.action.targetEvidence !== "structured_path") { return { decision: "allow", matched: false, reason: "target attribution unproven" }; } const risky = input.action.toolName === "edit_file" && input.action.normalizedPath === "/etc/passwd"; return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }' }), now, now);
+      .run(JSON.stringify({ ruleId: 'rule-fixture' }), now, now);
     db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
       VALUES ('act-codex-813', 'idem-codex-813', 'artifact-codex-813', 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-codex-813', ?, NULL)`).run(now);
     db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-codex-813', 'eligible', 1, ?)`).run(now);
@@ -539,7 +539,7 @@ describe('ActivationsConsoleModel — Owner review', () => {
     // the OpenClaw legacy contract for this Codex workspace must fail
     // runtime_compatibility (wrong-host capability authority).
     const wrongHostChecks = await collectOpenClawPromotionChecks(
-      { artifactId: 'artifact-codex-813', artifactKind: 'rule', sourceTaskId: 'task-codex-813', sourcePrincipleId: null, sourceRuleId: 'rule-codex-813', lineageArtifactIds: ['parent-1'], validationStatus: 'validated', contentJson: JSON.stringify({ implementationCode: 'function evaluate(input) { if (input.action.targetEvidence !== "structured_path") { return { decision: "allow", matched: false, reason: "target attribution unproven" }; } const risky = input.action.toolName === "edit_file" && input.action.normalizedPath === "/etc/passwd"; return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }', affectedTools: ['write'] }), createdAt: now, updatedAt: now },
+      { artifactId: 'artifact-codex-813', artifactKind: 'rule', sourceTaskId: 'task-codex-813', sourcePrincipleId: null, sourceRuleId: 'rule-codex-813', lineageArtifactIds: ['parent-1'], validationStatus: 'validated', contentJson: JSON.stringify({ ruleId: 'rule-codex-813', rulePolicy: { version: 2, appliesTo: ['write'] } }), createdAt: now, updatedAt: now },
       {
         ownerIdentityConfigured: true,
         safetyControlsEnabled: true,
@@ -607,7 +607,8 @@ describe('ActivationsConsoleModel — Owner review', () => {
     db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
       VALUES ('artifact-noroute', 'rule', 'task-noroute', 'rule-noroute', '["parent-1"]', 'validated', ?, ?, ?)`)
       .run(JSON.stringify({
-        implementationCode: 'function evaluate(input) { const risky = input.action.toolName === "exec" && String(input.action.paramsSummary.command ?? "").includes("/etc/passwd"); return { decision: risky ? "block" : "allow", matched: risky, reason: risky ? "risk path" : "neutral" }; }',
+        ruleId: 'rule-noroute',
+        rulePolicy: { version: 2, appliesTo: ['execute'] },
         goldenTrace: {
           traceId: 'trace-noroute', sourcePainId: 'pain-noroute',
           cases: [
@@ -695,7 +696,7 @@ describe('ActivationsConsoleModel — PRI-491 owner observability', () => {
     const contentJson = JSON.stringify({
       requiresContextVersion: 2,
       evidenceRefs,
-      implementationCode: 'return { decision: "allow" };',
+      ruleId: 'rule-v2',
     });
     db.exec(`
       INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, content_json, created_at, updated_at)
@@ -705,7 +706,7 @@ describe('ActivationsConsoleModel — PRI-491 owner observability', () => {
 
   function seedV1Artifact(db: ReturnType<SqliteConnection['getDb']>, artifactId: string) {
     const now = new Date().toISOString();
-    const contentJson = JSON.stringify({ implementationCode: 'return { decision: "allow" };' });
+    const contentJson = JSON.stringify({ ruleId: 'rule-v1' });
     db.exec(`
       INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, content_json, created_at, updated_at)
       VALUES ('${artifactId}', 'rule', 'task-v1', 'principle-v1', '${contentJson}', '${now}', '${now}')

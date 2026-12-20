@@ -117,12 +117,34 @@ describe('approved shadow revision uses one immutable-artifact budget (real SQLi
   /** A second approved shadow activation whose rule contract alone is unreasonably large. */
   async function activateOversizedArtifact() {
     const manager = handle.stateManager;
+    const huge = approvedPolicyContent(candidateId);
+    const rulePolicy = huge.rulePolicy as { tests: Record<string, unknown>[] };
+    const report = (huge.generationReport as { final: { test: { total: number; passed: number; results: Record<string, unknown>[] } } }).final.test;
+    const bigHistory = Array.from({ length: 20 }, () => ({
+      kind: 'write',
+      tool: 'write_file',
+      outcome: 'success',
+      commandClasses: [],
+      targets: ['x'.repeat(400)],
+    }));
+    for (let i = 0; i < 10; i++) {
+      const id = `positive-huge-${i}`;
+      rulePolicy.tests.push({
+        id,
+        origin: 'positive',
+        description: id,
+        facts: { 'session.writeTargets': 3, history: bigHistory },
+        expect: 'trigger',
+      });
+      report.results.push({ id, origin: 'positive', expected: 'trigger', actual: 'true', pass: true, unknownFactIds: [] });
+    }
+    report.total = rulePolicy.tests.length;
+    report.passed = rulePolicy.tests.length;
     // The revision-wave artifact path, so the row lands at the evaluator's
     // current epoch instead of colliding with the original artifact.
     await manager.piArtifactStore.upsertArtifact({ artifactId: 'approved-huge', artifactKind: 'rule', sourceTaskId: ids.evaluator,
       sourcePrincipleId: PRINCIPLE, lineageArtifactIds: [], validationStatus: 'validated', createdAt: NOW, updatedAt: NOW,
-      contentJson: JSON.stringify({ identityResolution: { candidateId, principleId: PRINCIPLE, basis: 'owner_rule_binding', bindingRevision: 1,
-        decisionId: 'binding-decision' }, implementationCode: 'y'.repeat(60_000) }) });
+      contentJson: JSON.stringify(huge) });
     const approvals = new SqliteApprovalQueueStore(manager.connection);
     const queued = await approvals.enqueue({ artifactId: 'approved-huge', channel: 'code_tool_hook', riskLevel: 'high' }, NOW);
     expect((await approvals.approve(queued.approvalId, 'owner')).ok).toBe(true);

@@ -74,7 +74,6 @@ import {
   withoutAdversarialResult,
   hasPrinciplePainMismatchFinding,
   parseArtificerArtifactRecord,
-  parseArtificerArtifact,
   PROMPT_NEAR_LIMIT_RATIO,
   type EvaluatorContext,
   type RuleAssemblyInput,
@@ -639,28 +638,30 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const diagnosticReplayEvidence: { ran: true; passed: boolean; failedCaseCount: number } | undefined = undefined;
     const ownerStampRecoveryRequired = false;
 
-    const artificerParsedForRetirement = context.artificerArtifact ? parseArtificerArtifact(context.artificerArtifact) : null;
-    const legacyCodeBearing = artificerParsedForRetirement !== null
-      && typeof artificerParsedForRetirement.implementationCode === 'string'
-      && artificerParsedForRetirement.implementationCode.trim().length > 0;
-    const outputWantsLegacyGate = !policyArtifactOk && isEvaluatorOutputV2(output);
-    if (!policyArtifactOk && (legacyCodeBearing || outputWantsLegacyGate)) {
+    // The code_tool_hook channel requires a RulePolicyV2 artifact regardless of
+    // the Evaluator output version: a V1 `approved` verdict used to skip this
+    // guard entirely, so a legacy code-bearing Artificer artifact advanced the
+    // task to `succeeded` while rule assembly returned `ruleArtifactId: null` —
+    // a silent success that produced no rule.
+    if (!policyArtifactOk) {
       const taskChannel = hydratePITaskRecord(task)?.channel;
       if (taskChannel === 'prompt') {
-        finalOutput = withoutAdversarialResult(finalOutput);
-        await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
-        this.emitEvent('prompt_code_artifact_ignored', taskId, {
-          runId,
-          sourceArtificerArtifactId: context.sourceArtificerArtifactId,
-          reason: 'legacy_rulecode_not_executable',
-          nextAction: 'prompt channel output remains a prompt artifact; executable RuleCode is retired',
-        });
-      } else {
+        if (isEvaluatorOutputV2(output)) {
+          finalOutput = withoutAdversarialResult(finalOutput);
+          await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
+          this.emitEvent('prompt_code_artifact_ignored', taskId, {
+            runId,
+            sourceArtificerArtifactId: context.sourceArtificerArtifactId,
+            reason: 'artifact_not_rule_policy',
+            nextAction: 'prompt channel output remains a prompt artifact; RulePolicyV2 is required for rule evaluation',
+          });
+        }
+      } else if (taskChannel === 'code_tool_hook' || isEvaluatorOutputV2(output)) {
         return this.retryOrFail({
           taskId,
           task,
           errorCategory: 'input_invalid',
-          failureReason: `legacy_rulecode_not_executable: Artificer artifact ${context.sourceArtificerArtifactId ?? '(unknown)'} is code-bearing, but executable RuleCode generation and replay are retired. Regenerate the rule as a RulePolicyV2 artifact.`,
+          failureReason: `artifact_not_rule_policy: Artificer artifact ${context.sourceArtificerArtifactId ?? '(unknown)'} is not a valid RulePolicyV2 artifact. Regenerate the rule as a RulePolicyV2 artifact.`,
         });
       }
     }

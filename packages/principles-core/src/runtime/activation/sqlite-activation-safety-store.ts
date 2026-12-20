@@ -102,6 +102,14 @@ function countRows(value: unknown, message: string): number {
   return value.count;
 }
 
+/**
+ * Least-privilege enforcement used when a recovery finds no Owner-approved
+ * enforcement to inherit. A recovered activation is shadow-only, so observing
+ * never blocks a tool call; leaving the binding null instead would keep the new
+ * shadow permanently `policy_digest_unbound` and unevaluable.
+ */
+const DEFAULT_RECOVERY_ENFORCEMENT = { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 } as const;
+
 function parseStoredEnforcement(text: string) {
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new Error('Malformed activation decision row: enforcement_json'); }
@@ -412,6 +420,16 @@ export class SqliteActivationSafetyStore {
       (isRecord(row) && typeof row.content_json === 'string' && hasMachineSourceIdentityReceipt(row.content_json))
       || hasRecordedMachineSourceRuleReceipt(this.connection, subject.artifactId);
     const machine = isMachineSource(preview);
+    // An explicit Owner enforcement is validated BEFORE any write: a value that
+    // satisfies the TypeScript field types can still violate the enforcement
+    // constraints, and an unvalidated row makes every later listDecisions read
+    // throw while the recovered shadow stays unevaluable.
+    let explicitEnforcementJson: string | null = null;
+    if (decision.enforcement !== undefined) {
+      const validatedEnforcement = validatePolicyEnforcement(decision.enforcement);
+      if (!validatedEnforcement.ok) throw new Error('recoverToShadow requires a valid policy enforcement');
+      explicitEnforcementJson = JSON.stringify(validatedEnforcement.enforcement);
+    }
     const commit = db.transaction(() => {
       const current: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(subject.artifactId);
       // SPEC-003 recovery creates a usable new shadow. Treat that write like
@@ -437,18 +455,39 @@ export class SqliteActivationSafetyStore {
           AND enforcement_json IS NOT NULL
         ORDER BY decided_at DESC, rowid DESC LIMIT 1
       `).get(subject.activationId);
-      const inheritedEnforcementJson = decision.enforcement !== undefined
-        ? JSON.stringify(decision.enforcement)
-        : (isRecord(priorOwnerDecision) ? optionalString(priorOwnerDecision, 'enforcement_json') : null);
-      db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, 'recover_to_shadow', 'configured_owner', ?, ?, ?, ?, ?, ?, ?)`)
-        .run(decision.decisionId, input.idempotencyKey, subject.activationId, subject.artifactId, subject.artifactDigest, principal.ownerId, authentication.method, authentication.credentialId, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
+      const inheritedEnforcementJson = explicitEnforcementJson
+        ?? (isRecord(priorOwnerDecision) ? optionalString(priorOwnerDecision, 'enforcement_json') : null);
+      // A recovery must always yield an evaluable shadow. Without an Owner row
+      // carrying valid enforcement the new activation stays policy_digest_unbound
+      // forever, so fall back to the least-privilege observe configuration
+      // instead of writing a null binding.
+      const boundEnforcementJson = inheritedEnforcementJson === null
+        ? JSON.stringify(DEFAULT_RECOVERY_ENFORCEMENT)
+        : JSON.stringify(parseStoredEnforcement(inheritedEnforcementJson));
+      db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision, principal_kind, owner_id, authentication_method, credential_id, operator_kind, operator_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, ?, 'recover_to_shadow', 'configured_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(decision.decisionId, input.idempotencyKey, subject.activationId, subject.artifactId, subject.artifactDigest, explicitEnforcementJson, principal.ownerId, authentication.method, authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
       db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`)
         .run(decision.decidedAt, subject.activationId);
       db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at) VALUES (?, ?, ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', ?, ?, NULL, NULL)`)
         .run(input.newActivationId, `recovery:${subject.activationId}:${input.idempotencyKey}`, subject.artifactId, requiredString(source, 'target_ref'), decision.decidedAt);
       db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, isolation_decision_id, version, updated_at) VALUES (?, 'eligible', NULL, 1, ?)`).run(input.newActivationId, decision.decidedAt);
-      db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, ?, 'continue_observing', 'configured_owner', ?, ?, ?, 'recovered_shadow_binding', ?, ?, ?)`)
-        .run(`${decision.decisionId}:shadow`, `${input.idempotencyKey}:shadow`, input.newActivationId, subject.artifactId, subject.artifactDigest, inheritedEnforcementJson, principal.ownerId, authentication.method, authentication.credentialId, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
+      insertOwnerActivationDecisionRow(db, {
+        decisionId: `${decision.decisionId}:shadow`,
+        idempotencyKey: `${input.idempotencyKey}:shadow`,
+        activationId: input.newActivationId,
+        artifactId: subject.artifactId,
+        artifactDigest: subject.artifactDigest,
+        enforcementJson: boundEnforcementJson,
+        ownerId: principal.ownerId,
+        authenticationMethod: authentication.method,
+        credentialId: authentication.credentialId,
+        operatorKind: decision.operator?.kind ?? null,
+        operatorId: decision.operator?.operatorId ?? null,
+        reasonCode: 'recovered_shadow_binding',
+        note: decision.note,
+        evidenceSnapshotId: decision.evidenceSnapshotId,
+        decidedAt: decision.decidedAt,
+      });
       return { sourceActivationId: subject.activationId, shadowActivationId: input.newActivationId, decisionId: decision.decisionId };
     });
     if (machine) {

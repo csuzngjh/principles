@@ -299,7 +299,6 @@ insertPiArtifact.run(
   JSON.stringify([BAD_TRACE_DREAMER_ARTIFACT_ID]), 'validated',
   JSON.stringify({
     sourceTrace: { dreamerArtifactId: BAD_TRACE_DREAMER_ARTIFACT_ID },
-    implementationCode: 'function evaluate(input, helpers) { return { decision: "requireApproval", matched: true, reason: "test" }; }',
     goldenTrace: {
       traceId: 'gt-bad-trace-1',
       sourcePainId: 'pain-e2e-1',
@@ -605,11 +604,18 @@ function seedIntentConflictFixtures(): void {
   const strategicContract = (assessment: Record<string, unknown>) => JSON.stringify({
     title: '意图冲突审批测试材料',
     text: '先对齐意图再改变治理行为：冲突未解决前不得批准。',
-    // code_tool_hook cards read their body from implementationCode, and the
-    // readable-subject gate needs a statement — without both the card would be
+    // The readable-subject gate needs a statement — without it the card would be
     // refused for a different reason and mask the strategic fence under test.
+    //
+    // A code_tool_hook card additionally wants a RulePolicyV2 body, but that is
+    // NOT combinable with this fixture: `validateRulePolicyArtifactContent`
+    // rejects unknown fields, so an artifact that carries `intentContract` can
+    // never validate as a RulePolicyV2 envelope. A rule artifact is therefore
+    // either strategically fenced or body-readable, never both. Merging the
+    // envelope here only produced an artifact that failed validation for
+    // `unknown fields` while pretending to be a readable rule. See the
+    // follow-up recorded on the PR.
     principleDraft: { statement: '先对齐意图再改变治理行为。', rationale: '冲突必须对应明确的意图字段。' },
-    implementationCode: 'function evaluate(input, helpers) { return { decision: "requireApproval", matched: true, reason: "intent-conflict" }; }',
     intentContract: {
       ownerIntent: '不要在未核对意图的情况下改变治理行为。',
       targetBehavior: '决定前先确认冲突对应的意图字段。',

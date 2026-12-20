@@ -25,6 +25,7 @@ import {
   readPolicyShadowSummary,
   buildPromotionEvidenceSnapshot,
   detectPromptReplacementTarget,
+  detectRuleReplacementTarget,
   resolveLedgerActivationId,
   sourceRuleOwnerReview,
 } from '@principles/core/runtime';
@@ -1671,6 +1672,46 @@ export async function handleActivationApprove(
         else console.error(`Error: ${result.reason}; nextAction=${result.nextAction}`);
         process.exitCode = 1;
         return;
+      }
+    }
+
+    // SPEC-RULECODE-APPROVED-REVISION-001 §B: approving a revised RulePolicy
+    // artifact replaces its superseded shadow in the SAME transaction as the
+    // new activation (mirroring ApprovalsConsoleModel). Detection fails closed
+    // on ambiguity and refuses to silently downgrade a live rule.
+    if (pendingApproval !== null && approvalChannel === 'code_tool_hook' && (pendingApproval.status === 'pending' || (pendingApproval.status === 'approved' && opts.retryActivation === true))) {
+      const detection = await detectRuleReplacementTarget({
+        approvalArtifactId: pendingApproval.artifactId,
+        getArtifactById: async (artifactId) => {
+          const rec = await new SqlitePIArtifactStore(sqliteConn).getArtifactById(artifactId);
+          return rec ? toSnapshot(rec) : null;
+        },
+        listRuleActivations: async () => new SqliteActivationStateStore(sqliteConn).listCodeToolHookActivations(),
+      });
+      if (!detection.ok) {
+        // An unreadable NEW artifact is not a replacement decision: the
+        // activation path already reports it with a precise reason. Only
+        // replacement-specific refusals stop here.
+        if (!detection.error.startsWith('rule_replacement_artifact_unreadable')) {
+          const result: ApproveResult = {
+            ok: false,
+            approvalId: opts.approvalId,
+            reason: `rule_replacement_refused: ${detection.error}`,
+            nextAction: detection.nextAction,
+          };
+          if (opts.json) {
+            console.log(JSON.stringify(result, null, 2));
+          } else {
+            console.log(`approvalId: ${result.approvalId}`);
+            console.log(`  reason:    ${result.reason}`);
+            console.log(`  nextAction: ${result.nextAction}`);
+          }
+          process.exitCode = 1;
+          return;
+        }
+      } else {
+        supersedeActivationId = detection.target?.supersededActivationId;
+        supersedeArtifactId = detection.target?.supersededArtifactId;
       }
     }
 

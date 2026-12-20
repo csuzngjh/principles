@@ -163,8 +163,9 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     ? view.incidentSummary.value.map(line => line.text).join(' ').trim() : '';
   const summary = readableText(incident);
   const exact = review?.material.exactBody;
-  const plainProposal = exact?.kind !== 'rule_code' ? readableText(exact?.text) : readableText(review?.material.targetBehavior);
-  const fullNeeded = focused && Boolean(reader.data?.gate === 'read_full' || revisionReview || exact?.kind === 'rule_policy' || exact?.kind === 'rule_code'
+  // `rule_code` bodies are retired: every readable exact body is prose now.
+  const plainProposal = readableText(exact?.text);
+  const fullNeeded = focused && Boolean(reader.data?.gate === 'read_full' || revisionReview || exact?.kind === 'rule_policy'
     || (reader.data?.origin !== 'generated' && (Array.from(plainProposal).length > 190 || review?.material.risks?.some(value => !readableText(value) || Array.from(readableText(value)).length > 125) || (review?.material.risks?.length ?? 0) > 2)));
   const exactBinding = review?.expectedReview.approvalId === approvalId
     && review?.expectedReview.artifactId === artifactId && review?.expectedReview.channel === channel;
@@ -375,9 +376,9 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
           <dl className="space-y-2 text-body leading-relaxed text-ink-2">{Object.entries(comparison.intentFields).map(([key, value]) =>
             <div key={key}><dt className="font-medium">{t(`pages.focus.intentField.${key}`, { defaultValue: key })}</dt><dd className="whitespace-pre-wrap">{value}</dd></div>)}</dl>
         </section> : bodyText ? <>
-          <p className="mb-2 text-[12px] text-ink-4">{t(body?.kind === 'rule_code' ? 'pages.focus.workbench.codePreview' : 'pages.focus.workbench.textPreview')}</p>
+          <p className="mb-2 text-[12px] text-ink-4">{t('pages.focus.workbench.textPreview')}</p>
           <p className="whitespace-pre-wrap break-words text-reading leading-[1.85] text-ink">{truncateByCodePoints(bodyText, 240)}</p>
-          <details className="mt-4 rounded-[4px] border border-line px-4 py-3 text-body"><summary className="cursor-pointer text-gov">{t(body?.kind === 'rule_code' ? 'pages.focus.workbench.fullCode' : 'pages.focus.workbench.fullText')}</summary>
+          <details className="mt-4 rounded-[4px] border border-line px-4 py-3 text-body"><summary className="cursor-pointer text-gov">{t('pages.focus.workbench.fullText')}</summary>
             <div className="mt-4 whitespace-pre-wrap break-words text-reading leading-[1.85] text-ink-2">{bodyText}</div>
           </details>
         </> : <p className="text-sm text-amber">{t('pages.focus.workbench.exactMaterialMissing')}</p>}

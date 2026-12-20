@@ -321,8 +321,8 @@ export async function assembleEvaluatorRuleArtifact(
 
   ports.emitEvent('rule_assembly_failed', taskId, {
     runId,
-    reason: 'legacy_rulecode_not_executable',
-    nextAction: 'regenerate the rule as a RulePolicyV2 artifact; historical implementationCode is read-only',
+    reason: 'artifact_not_rule_policy',
+    nextAction: 'regenerate the rule as a valid RulePolicyV2 artifact',
   });
   return null;
 }

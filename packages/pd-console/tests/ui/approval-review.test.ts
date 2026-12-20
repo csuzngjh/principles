@@ -22,11 +22,11 @@ describe('one response binds readable material to the submitted approval snapsho
   });
   it('rejects an exact body whose kind contradicts the approval channel', () => {
     const value = fixture();
-    expect(validateApprovalReview({ ...value, review: { ...value.review, material: { ...value.review.material, exactBody: { kind: 'rule_code', text: 'x' } } } })).toBeNull();
+    expect(validateApprovalReview({ ...value, review: { ...value.review, material: { ...value.review.material, exactBody: { kind: 'rule_policy', text: 'x' } } } })).toBeNull();
     const hook = fixture();
     hook.channel = 'code_tool_hook';
     hook.review.expectedReview.channel = 'code_tool_hook';
-    expect(validateApprovalReview({ ...hook, review: { ...hook.review, material: { ...hook.review.material, exactBody: { kind: 'rule_code', text: 'x' } } } })).not.toBeNull();
+    expect(validateApprovalReview({ ...hook, review: { ...hook.review, material: { ...hook.review.material, exactBody: { kind: 'rule_policy', text: 'x' } } } })).not.toBeNull();
   });
   it.each(['approvalId', 'artifactId', 'channel'])('rejects mismatched guard %s', key => {
     const value = fixture();

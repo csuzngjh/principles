@@ -272,3 +272,66 @@ describe('rule replacement commits the NEW shadow\'s digest-binding Owner decisi
     } finally { connection.close(); }
   });
 });
+
+describe('rule replacement direction: a later revision is never superseded', () => {
+  const snapshot = (artifactId: string, createdAt: string, lineageArtifactIds: string[]): PIArtifactSnapshot => ({
+    artifactId,
+    artifactKind: 'rule',
+    sourceTaskId: 'evaluator-task-1',
+    sourceRuleId: RULE_ID,
+    lineageArtifactIds,
+    validationStatus: 'validated',
+    contentJson: '{}',
+    createdAt,
+    updatedAt: createdAt,
+  });
+
+  const activation = (activationId: string, artifactId: string): ActivationStatusRecord => ({
+    activationId,
+    idempotencyKey: `${artifactId}::code_tool_hook`,
+    artifactId,
+    channel: 'code_tool_hook',
+    action: 'code_tool_hook_shadow_activate',
+    targetRef: `impl://${RULE_ID}`,
+    activatedAt: '2026-11-01T00:00:00.000Z',
+    deactivatedAt: null,
+  });
+
+  const v1 = snapshot('art-v1', '2026-11-01T00:00:00.000Z', []);
+  const v2 = snapshot('art-v2', '2026-11-02T00:00:00.000Z', ['art-v1']);
+  const byId = new Map<string, PIArtifactSnapshot>([[v1.artifactId, v1], [v2.artifactId, v2]]);
+  const listRuleActivations = async (): Promise<ActivationStatusRecord[]> => [
+    activation('act-v1', 'art-v1'),
+    activation('act-v2', 'art-v2'),
+  ];
+
+  it('retiring nothing when an already-activated OLD approval is retried', async () => {
+    const detection = await detectRuleReplacementTarget({
+      approvalArtifactId: 'art-v1',
+      getArtifactById: async (id) => byId.get(id) ?? null,
+      listRuleActivations,
+    });
+    expect(detection).toEqual({ ok: true, target: null });
+  });
+
+  it('still retires the earlier revision when the NEW artifact is approved', async () => {
+    const detection = await detectRuleReplacementTarget({
+      approvalArtifactId: 'art-v2',
+      getArtifactById: async (id) => byId.get(id) ?? null,
+      listRuleActivations,
+    });
+    expect(detection).toEqual({ ok: true, target: { supersededActivationId: 'act-v1', supersededArtifactId: 'art-v1' } });
+  });
+
+  it('refuses nothing when both revisions carry the same timestamp and no lineage', async () => {
+    const a = snapshot('art-a', '2026-11-01T00:00:00.000Z', []);
+    const b = snapshot('art-b', '2026-11-01T00:00:00.000Z', []);
+    const lookup = new Map<string, PIArtifactSnapshot>([[a.artifactId, a], [b.artifactId, b]]);
+    const detection = await detectRuleReplacementTarget({
+      approvalArtifactId: 'art-b',
+      getArtifactById: async (id) => lookup.get(id) ?? null,
+      listRuleActivations: async () => [activation('act-a', 'art-a')],
+    });
+    expect(detection).toEqual({ ok: true, target: { supersededActivationId: 'act-a', supersededArtifactId: 'art-a' } });
+  });
+});

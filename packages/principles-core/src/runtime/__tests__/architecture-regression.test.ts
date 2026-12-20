@@ -587,7 +587,8 @@ describe('PRI-146: RuleHostWriter shadow activation boundary', () => {
     expect(src).toContain('validateRulePolicyArtifactContent');
     expect(src).not.toContain('evaluateRefinerRuleHostGate');
     expect(src).not.toContain('refiner-rulehost-gate');
-    expect(src).toContain('legacy_rulecode_not_executable');
+    expect(src).not.toContain('legacy_rulecode_not_executable');
+    expect(src).toContain('artifact_not_rule_policy');
     expect(src).not.toContain('evaluateInSandbox');
     expect(src).not.toContain('gateDeps');
   });
@@ -1232,7 +1233,8 @@ describe('SEC-BASE-2: executable RuleCode retirement guards', () => {
     expect(gate).not.toContain('evaluateBatch(');
     expect(gate).not.toContain('createNodeRuleImplementationRuntime');
     expect(gate).not.toContain('implementationRuntime');
-    expect(gate).toContain('legacy_rulecode_not_executable');
+    expect(gate).not.toContain('legacy_rulecode_not_executable');
+    expect(gate).toContain('activation_artifact_invalid');
   });
 
   it('production sources have zero references to retired executable RuleCode modules', () => {
@@ -1504,28 +1506,24 @@ describe('SEC-BASE-5: network & config isolation guards', () => {
     expect(violations, `pd-console should not default to 0.0.0.0 (NET-5):\n${violations.join('\n')}`).toEqual([]);
   });
 
-  it('code_tool_hook config defaults to require_approval', () => {
-    // rc-9-no-silent-fallback: this was previously `expect(true).toBe(true)`
-    // (a tautology that always passed, giving false confidence). Now it fails
-    // loud if the require_approval decision is removed from the codebase.
-    // The `requireApproval` decision is enforced in gate.ts and is the
-    // MVP-Core safety boundary for code_tool_hook.
-    const pluginDir = pathSync.join(REPO_ROOT, 'packages', 'openclaw-plugin', 'src');
-    const files = fsSync.readdirSync(pluginDir, { recursive: true, encoding: 'utf8' })
-      .filter((f): f is string => typeof f === 'string' && f.endsWith('.ts') && !f.includes('__tests__'));
-    let foundRequireApproval = false;
-    for (const f of files) {
-      const content = fsSync.readFileSync(pathSync.join(pluginDir, f), 'utf8');
-      if (/code[_-]?tool[_-]?hook/i.test(content) && /require[_-]?approval/i.test(content)) {
-        foundRequireApproval = true;
-        break;
-      }
-    }
-    expect(
-      foundRequireApproval,
-      'code_tool_hook should reference require_approval decision in openclaw-plugin src ' +
-      '(expected in hooks/gate.ts). If removed, the code_tool_hook safety boundary is broken.',
-    ).toBe(true);
+  it('code_tool_hook safety boundary enforces Owner approval and shared host-runtime circuit breaker', () => {
+    // rc-9-no-silent-fallback: RulePolicyV2 only emits allow/deny at runtime;
+    // the dead openclaw-plugin requireApproval branch was deleted. The real
+    // safety boundary is (1) Owner approval before code_tool_hook activation
+    // in core ActivationDispatcher, and (2) the shared observeRulePolicySafety
+    // circuit breaker in host-runtime's production-rulehost-gate.ts.
+    const activationTypesSrc = fsSync.readFileSync(
+      pathSync.join(REPO_ROOT, 'packages', 'principles-core', 'src', 'runtime', 'activation', 'activation-types.ts'),
+      'utf8',
+    );
+    expect(activationTypesSrc).toMatch(/code_tool_hook:\s*'high'/);
+
+    const gateSrc = fsSync.readFileSync(
+      pathSync.join(REPO_ROOT, 'packages', 'host-runtime', 'src', 'production-rulehost-gate.ts'),
+      'utf8',
+    );
+    expect(gateSrc).toContain('observeRulePolicySafety');
+    expect(gateSrc).toContain('./rule-policy-safety-circuit.js');
   });
 });
 

@@ -79,13 +79,9 @@ function parseContentJson(contentJson: string): Record<string, unknown> | null {
   }
 }
 
-function hasImplementationCode(parsed: Record<string, unknown>): boolean {
-  return typeof parsed.implementationCode === 'string' && parsed.implementationCode.trim().length > 0;
-}
-
 function assessRiskLevel(parsed: Record<string, unknown>): ActivationRiskLevel {
   const policyRecord = isRulePolicyArtifactContent(parsed) && objectRecord(parsed.rulePolicy) ? parsed.rulePolicy : null;
-  const policy = policyRecord !== null ? policyRecord.appliesTo : parsed.affectedTools;
+  const policy = policyRecord !== null ? policyRecord.appliesTo : undefined;
   if (!Array.isArray(policy)) {
     return 'high';
   }
@@ -140,14 +136,6 @@ export class RuleHostWriter implements ChannelWriter {
       return policyAdmission.ok
         ? { ok: true, riskLevel: assessRiskLevel(parsed) }
         : { ok: false, reason: policyAdmission.reason ?? 'policy_artifact_invalid', riskLevel: 'high' };
-    }
-
-    if (hasImplementationCode(parsed)) {
-      return {
-        ok: false,
-        reason: 'legacy_rulecode_not_executable:historical code-bearing artifact is read-only and cannot be activated',
-        riskLevel: 'high',
-      };
     }
 
     return { ok: false, reason: 'artifact_not_rule_policy', riskLevel: 'high' };
