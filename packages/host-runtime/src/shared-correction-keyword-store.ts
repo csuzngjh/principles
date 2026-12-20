@@ -1,0 +1,366 @@
+/**
+ * Shared Correction Keyword Store — host-neutral synchronous correction
+ * detector constants, seed/overlay/learned lexicon resolution, and signal
+ * evaluation shared by OpenClaw, Codex, and WorkBuddy.
+ *
+ * Extracted from governance-signal-admission.ts (PRI-1359).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import {
+  collectSync,
+  CORRECTION_SEED_KEYWORDS,
+  type SignalCollectorConfig,
+  type SignalCollectorOutput,
+  type UnifiedKeywordStore,
+} from '@principles/core/runtime';
+import { assignCueIdentities } from './cue-state.js';
+
+// ─── Shared detector constants (one truth for both hosts) ───────────────────
+export const GOVERNANCE_STRONG_PAIN_SCORE = 70;
+export const GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR = 5;
+export const GOVERNANCE_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+/**
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §5.2: the admission RULE version is defined by
+ * the admission rules and changes only when their semantics change. The STRONG
+ * rate-limit bucket is keyed by `root_session_id + rule_version`, so a growing
+ * lexicon snapshot revision must never be passed as the rule version. The
+ * initial split keeps the current value: existing limiter windows carry over.
+ */
+export const SHARED_CORRECTION_RULE_VERSION = 2;
+
+/**
+ * The first scenario of SPEC-PD-ADAPTIVE-CUE-ENGINE-001: Owner correction
+ * detection is the domain, `correction` its single fixed target (§3.1).
+ */
+export const CORRECTION_CUE_DOMAIN_ID = 'owner_correction';
+export const CORRECTION_CUE_TARGET_ID = 'correction';
+
+/** Sync-only detection config: ambiguous candidates are NOT signals here (§12). */
+export const SYNC_DETECTION_CONFIG: SignalCollectorConfig = {
+  enableLlmStage: false,
+  llmTimeoutMs: 0,
+  promptTemplate: '',
+  strongPainScore: GOVERNANCE_STRONG_PAIN_SCORE,
+  strongRateLimitPerHour: GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
+};
+
+// ─── Shared correction keyword store (host-neutral extraction) ──────────────
+
+const KEYWORD_STORE_FILE = 'correction_keywords.json';
+
+/** seed/owner_promoted 词进入高精度 deterministic path 的权重阈值 */
+export const HIGH_PRECISION_LEARNED_WEIGHT = 0.7;
+
+/** 高精度纠正短语 overlay(已验证的确定性 STRONG 路径,不属于 learner seed 集) */
+export const HIGH_PRECISION_CORRECTION_OVERLAY: readonly (readonly [string, number])[] = [
+  ['这是错的', 0.9],
+  ['不要自作主张', 0.9],
+  ['不应该这么做', 0.9],
+  // PRI-788 G3(Owner 批准清单):中文高精度纠正句式
+  ['不是让你', 0.85],
+  ['谁让你', 0.85],
+  ['又搞错', 0.8],
+];
+
+/**
+ * SPEC v0.3 §3.2.1 降级词：口语高频、可被嵌入引用或否定句，不构成 high。
+ * 它们仍是候选（进入 Stage 2），但永不直达 STRONG。
+ */
+export const AMBIGUOUS_CORRECTION_OVERLAY: readonly (readonly [string, number])[] = [
+  ['我说的是', 0.9],
+  ['都说了', 0.8],
+  // 2026-11-13 真实宿主回归（P1-1）：Owner「这种没有数据支撑的激进改动我不
+  // 接受。以后改配置参数前，先说明依据和影响，等我确认后再动手。」在零命中
+  // 预算下被漏检。以下只作候选（precision=ambiguous），必须经 Stage2 LLM 确认，
+  // 不得直达 STRONG；普通否定句仍可能被 LLM 判为 none。
+  ['不接受', 0.6],
+  ['我不同意', 0.6],
+  ['我没让你', 0.6],
+  ['没有让你', 0.6],
+  ['未经确认', 0.5],
+  ['先别执行', 0.6],
+  ['没有依据', 0.5],
+  ['这不是我要求的', 0.7],
+  // 2026-12-15 生产事故词库扩充：两条真实 Owner 纠正零命中漏检——
+  // 「为什么你没有使用项目要求的PR的模板，自己随意写了一套，你有去查看PR的模板
+  // 要求嘛」（疑问式质问）与「我没看懂」。疑问/反问句式是中文 Owner 纠正的
+  // 高频形态，但同样大量出现在普通提问中，因此全部只作 ambiguous 候选，
+  // 由 Stage2 LLM 结合会话上下文判定，绝不直达 STRONG。
+  ['为什么你', 0.5],
+  ['你怎么', 0.5],
+  ['看不懂', 0.5],
+  ['没看懂', 0.5],
+  ['我让你', 0.6],
+  ['你有没有', 0.4],
+  ['又忘', 0.6],
+  ['随意', 0.4],
+  ['i told you', 0.6],
+  ['why did you', 0.5],
+  ["you didn't", 0.5],
+  ['not what i asked', 0.7],
+];
+
+interface LearnedKeywordShape {
+  term: string;
+  weight: number;
+  source: string;
+  /** 确认/误报计数（correction-cue-learner 维护）——earned precision 的证据源 */
+  truePositiveCount?: number;
+  falsePositiveCount?: number;
+}
+
+function isValidLearnedKeyword(v: unknown): v is LearnedKeywordShape {
+  if (typeof v !== 'object' || v === null) return false;
+  const k = v as Record<string, unknown>;
+  if (typeof k.term !== 'string' || k.term.length === 0) return false;
+  if (typeof k.weight !== 'number' || !Number.isFinite(k.weight)) return false;
+  // earned precision 的计数是安全门（tp >= 3 才升 high），必须先约束数值形状：
+  // `correction_keywords.json` 里被篡改/损坏的 `truePositiveCount: 3.1` 若放行，
+  // 会让只有 3 条样本（甚至根本没有样本）的词项挤进 high 确定性路径。
+  // 缺失按可选字段语义放行，存在则必须是【非负安全整数】。
+  const isCount = (value: unknown): boolean =>
+    value === undefined ||
+    (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
+  if (!isCount(k.truePositiveCount) || !isCount(k.falsePositiveCount)) return false;
+  return k.source === 'seed' || k.source === 'llm' || k.source === 'user';
+}
+
+function mapLearnedSource(source: string): UnifiedKeywordStore['terms'][string]['source'] {
+  if (source === 'llm') return 'llm_learned';
+  if (source === 'user') return 'owner_promoted';
+  return 'seed';
+}
+
+/**
+ * SPEC v0.3 §3.2.3（D5）：llm 学习词永不自升 high。历史 TP/FP 计数可以保留为
+ * 学习证据，但「TP≥3 且零 FP → 直通」的 PRI-788 G3 行为被显式逆转：学习词
+ * 只能作为 Stage 2 优先候选，由 LLM 分类 + 统一准入判断。
+ * owner_promoted（Owner 显式决策）一般按权重判定，但降级词例外。
+ */
+const ALWAYS_AMBIGUOUS_TERMS: ReadonlySet<string> = new Set(AMBIGUOUS_CORRECTION_OVERLAY.map(([term]) => term));
+
+function precisionFor(source: string, term: string, weight: number): 'high' | 'ambiguous' {
+  // SPEC v0.3 §3.2.1: 降级词无论来源（含 owner_promoted）都只能作候选。
+  if (ALWAYS_AMBIGUOUS_TERMS.has(term)) return 'ambiguous';
+  if (source === 'llm') return 'ambiguous';
+  return weight >= HIGH_PRECISION_LEARNED_WEIGHT ? 'high' : 'ambiguous';
+}
+
+function projectLearnedStore(raw: unknown): { terms: UnifiedKeywordStore['terms']; learnedCount: number } | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const keywords: unknown = (raw as Record<string, unknown>).keywords;
+  if (!Array.isArray(keywords)) return null;
+  const terms: UnifiedKeywordStore['terms'] = {};
+  let learnedCount = 0;
+  for (const kw of keywords) {
+    if (!isValidLearnedKeyword(kw)) continue;
+    const term = kw.term.trim().toLowerCase();
+    if (!term || Object.hasOwn(terms, term)) continue;
+    const weight = Math.max(0, Math.min(1, kw.weight));
+    terms[term] = {
+      term,
+      weight,
+      precision: precisionFor(kw.source, term, weight),
+      source: mapLearnedSource(kw.source),
+    };
+    if (kw.source === 'llm') learnedCount += 1;
+  }
+  return { terms, learnedCount };
+}
+
+export function buildSharedSeedKeywordStore(): UnifiedKeywordStore {
+  const terms: UnifiedKeywordStore['terms'] = {};
+  for (const [term, weight] of HIGH_PRECISION_CORRECTION_OVERLAY) {
+    terms[term] = { term, weight, precision: 'high', source: 'seed' };
+  }
+  for (const [term, weight] of AMBIGUOUS_CORRECTION_OVERLAY) {
+    if (Object.hasOwn(terms, term)) continue;
+    terms[term] = { term, weight, precision: 'ambiguous', source: 'seed' };
+  }
+  for (const kw of CORRECTION_SEED_KEYWORDS) {
+    if (Object.hasOwn(terms, kw.term)) continue;
+    terms[kw.term] = {
+      term: kw.term,
+      weight: kw.weight,
+      precision: kw.weight >= HIGH_PRECISION_LEARNED_WEIGHT ? 'high' : 'ambiguous',
+      source: 'seed',
+    };
+  }
+  return { version: 2, terms };
+}
+
+export interface SharedCorrectionKeywordStore {
+  resolve(): UnifiedKeywordStore;
+  stats(): { totalTerms: number; learnedTerms: number; lastReloadedAt: string | null };
+}
+
+export interface SharedKeywordStoreOptions {
+  readonly workspaceDir: string;
+  /** Bounded degradation sink (rc-9); defaults to silent-with-stats. */
+  readonly onDegradation?: (code: string, message: string) => void;
+  readonly logger?: { debug?: (msg: string) => void };
+}
+
+/**
+ * Host-neutral live keyword store (extracted from the OpenClaw-only wrapper,
+ * SPEC §12): reads the per-workspace `<workspace>/.state/correction_keywords.json`
+ * learner projection with mtime-based refresh, falling back to the seed store.
+ * OpenClaw and Codex resolve detection through this SAME store. The store file
+ * must stay a direct child of the workspace state directory (boundary guard).
+ */
+export function createSharedCorrectionKeywordStore(options: SharedKeywordStoreOptions): SharedCorrectionKeywordStore {
+  const stateDirResolved = path.resolve(options.workspaceDir, '.state');
+  const filePath = path.join(stateDirResolved, KEYWORD_STORE_FILE);
+  if (!filePath.startsWith(stateDirResolved + path.sep) || path.basename(filePath) !== KEYWORD_STORE_FILE) {
+    options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `resolved store path escapes the workspace state directory; refusing to load (path=${filePath.slice(0, 120)})`);
+    return {
+      resolve: () => buildSharedSeedKeywordStore(),
+      stats: () => ({ totalTerms: 0, learnedTerms: 0, lastReloadedAt: null }),
+    };
+  }
+
+  let cached: UnifiedKeywordStore | null = null;
+  let cachedMtimeMs: number | null = null;
+  let learnedCount = 0;
+  let lastReloadedAt: string | null = null;
+  // §5.2 snapshot revision: published only when the EFFECTIVE term set changes
+  // (add / remove / retire / restore / precision). Monotonic per store instance;
+  // used for tracing and refresh only — never an admission or rate-limit key.
+  let revision = 0;
+  let revisionDigest: string | null = null;
+  // §5.2 cue identities of the current effective term set (null = not assignable).
+  let cueIdentities: Readonly<Record<string, string>> | null = null;
+  const publish = (store: UnifiedKeywordStore): UnifiedKeywordStore => {
+    const { terms } = store;
+    const digest = createHash('sha256')
+      .update(Object.keys(terms).sort().map((term) => `${term}\u0000${String(terms[term]?.precision)}\n`).join(''), 'utf8')
+      .digest('hex');
+    if (digest !== revisionDigest) {
+      revisionDigest = digest;
+      revision += 1;
+    }
+    // §5.2: identities are (re)assigned on every publish — i.e. on every reload
+    // of the lexicon file, never on the steady-state sync path. Re-assignment is
+    // idempotent, picks up an instance another process rebuilt meanwhile, and
+    // retries after a transient failure; storeRevision follows the digest only.
+    // A failure degrades to the store-key identity and never blocks detection.
+    const assigned = assignCueIdentities({
+      workspaceDir: options.workspaceDir,
+      domain: CORRECTION_CUE_DOMAIN_ID,
+      targetId: CORRECTION_CUE_TARGET_ID,
+      terms: Object.keys(terms),
+    });
+    if (assigned.ok) {
+      cueIdentities = assigned.ids;
+    } else {
+      cueIdentities = null;
+      options.onDegradation?.('CUE_IDENTITY_UNAVAILABLE', assigned.reason);
+    }
+    if (cueIdentities === null) return { ...store, version: revision };
+    const identified: UnifiedKeywordStore['terms'] = {};
+    for (const [term, keyword] of Object.entries(terms)) {
+      identified[term] = { ...keyword, cueId: cueIdentities[term] ?? keyword.cueId };
+    }
+    return { ...store, terms: identified, version: revision };
+  };
+
+  const reload = (): void => {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as unknown;
+    } catch {
+      options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `cannot read ${KEYWORD_STORE_FILE}; using seed-only store (first run before the optimizer writes is normal)`);
+      cached = publish(buildSharedSeedKeywordStore());
+      learnedCount = 0;
+      lastReloadedAt = new Date().toISOString();
+      return;
+    }
+    const projected = projectLearnedStore(raw);
+    if (!projected) {
+      options.onDegradation?.('SIGNAL_KEYWORD_STORE_INVALID', `${KEYWORD_STORE_FILE} malformed (keywords[] missing/invalid); using seed-only store`);
+      cached = publish(buildSharedSeedKeywordStore());
+      learnedCount = 0;
+      lastReloadedAt = new Date().toISOString();
+      return;
+    }
+    const store = buildSharedSeedKeywordStore();
+    for (const [term, entry] of Object.entries(projected.terms)) {
+      store.terms[term] = entry;
+    }
+    cached = publish(store);
+    ({ learnedCount } = projected);
+    lastReloadedAt = new Date().toISOString();
+    options.logger?.debug?.(`[PD:Signal] keyword store reloaded: ${Object.keys(store.terms).length} terms (${learnedCount} learned)`);
+  };
+
+  return {
+    resolve(): UnifiedKeywordStore {
+      let mtimeMs: number | null = null;
+      try {
+        ({ mtimeMs } = fs.statSync(filePath));
+      } catch {
+        // missing file keeps mtimeMs null → seed-only reload path above
+      }
+      if (!cached || mtimeMs !== cachedMtimeMs) {
+        reload();
+        cachedMtimeMs = mtimeMs;
+      }
+      return cached ?? buildSharedSeedKeywordStore();
+    },
+    stats() {
+      return {
+        totalTerms: cached ? Object.keys(cached.terms).length : 0,
+        learnedTerms: learnedCount,
+        lastReloadedAt,
+      };
+    },
+  };
+}
+
+// ─── Synchronous detection (shared semantics) ───────────────────────────────
+
+export interface CorrectionDetectionResult {
+  readonly output: SignalCollectorOutput;
+  /** Admission rule version (§5.2): the only version that keys the rate-limit bucket. */
+  readonly ruleVersion: number;
+  /** Lexicon snapshot revision that produced the candidates (§5.2): trace and refresh only. */
+  readonly storeRevision: number;
+}
+
+/**
+ * The shared synchronous high-precision correction detection (SPEC §12):
+ * one keyword store, one rule version, one STRONG classification for both
+ * hosts. Codex consumes only the deterministic high-precision path — ambiguous
+ * candidates are not signals in a bounded hook (LLM confirmation belongs to
+ * hosts that own an async stage).
+ */
+export function evaluateCorrectionSignal(input: {
+  workspaceDir: string;
+  text: string;
+  sessionId: string;
+  detectedAt: string;
+  store?: UnifiedKeywordStore;
+  onDegradation?: (code: string, message: string) => void;
+}): CorrectionDetectionResult {
+  const store = input.store ?? createSharedCorrectionKeywordStore({
+    workspaceDir: input.workspaceDir,
+    ...(input.onDegradation ? { onDegradation: input.onDegradation } : {}),
+  }).resolve();
+  const output = collectSync(input.text, input.sessionId, store, SYNC_DETECTION_CONFIG, input.detectedAt);
+  return { output, ruleVersion: SHARED_CORRECTION_RULE_VERSION, storeRevision: store.version };
+}
+
+/**
+ * AUDIT-P3-01 (2026-10-21): WorkBuddy live-keyword 检测接入共享 live 词库
+ * （`<workspace>/.state/correction_keywords.json`，seed ∪ learned，mtime 刷新，
+ * 文件缺失/损坏降级 seed-only）。返回的是完整共享 store——"只允许 high 精度
+ * correction 词触发自动 Pain"由 assess 的 matched 判据（isSignal && STRONG &&
+ * correction && matchedPrecision==='high'）与 admitOne 的 isStrongHighPrecision
+ * 门共同强制，与 OpenClaw 检测共享同一套 precision 语义（earned-high 需
+ * TP≥3 且零 FP；owner_promoted/seed 需权重≥0.7）。
+ */
+export function resolveSharedCorrectionKeywordStoreForDetection(workspaceDir: string): UnifiedKeywordStore {
+  return createSharedCorrectionKeywordStore({ workspaceDir }).resolve();
+}
