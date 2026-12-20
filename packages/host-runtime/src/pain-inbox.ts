@@ -33,7 +33,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
 import {
@@ -442,10 +443,11 @@ function openTrajectoryDb(
 ): { db: Database.Database; close: () => void } | null {
   const dbPath = resolveTrajectoryDbPath(workspaceDir);
   if (!factory && !fs.existsSync(dbPath)) return null;
-  const db = factory
-    ? factory(dbPath)
-    : new Database(dbPath, readonly ? { readonly: true, fileMustExist: true } : undefined);
-  db.pragma('busy_timeout = 5000');
+  const db = openSqliteDatabase(dbPath, {
+    readonly,
+    wal: false,
+    ...(factory ? { factory } : {}),
+  });
   return {
     db,
     close: () => {

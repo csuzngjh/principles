@@ -1,5 +1,6 @@
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   createConsentLedgerSourceMaterialAuthorization,
@@ -94,7 +95,7 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
     if (!fs.existsSync(dbPath)) return [];
     let db: Database.Database | undefined;
     try {
-      db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: READER_BUSY_TIMEOUT_MS });
+      db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: READER_BUSY_TIMEOUT_MS });
       // A separate process could have withdrawn consent during open/lock wait.
       return isSourceAuthorized() ? query(db) : [];
     } catch (error) {

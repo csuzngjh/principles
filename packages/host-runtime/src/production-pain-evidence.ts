@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import {
   applyTrajectorySchemaBase,
   sanitizeToolParams,
@@ -328,8 +329,7 @@ export function recordVerifiedToolOutcomes(args: {
   }
   let db: Database.Database | undefined;
   try {
-    db = args.painDatabaseFactory ? args.painDatabaseFactory(dbPath) : new Database(dbPath);
-    db.pragma('busy_timeout = 5000');
+    db = openSqliteDatabase(dbPath, { wal: false, ...(args.painDatabaseFactory ? { factory: args.painDatabaseFactory } : {}) });
     // Workspaces whose trajectory.db only ever carried the governance tables
     // (no live PostToolUse writer ran yet) lack tool_calls: apply the one
     // canonical base schema before upgrading (idempotent, DDL authority stays
@@ -563,8 +563,7 @@ export function createProductionPainEvidenceHandler(options: { painEnrichmentPro
 
     let db: Database.Database | undefined;
     try {
-      db = options.painDatabaseFactory ? options.painDatabaseFactory(dbPath) : new Database(dbPath);
-      db.pragma('busy_timeout = 5000');
+      db = openSqliteDatabase(dbPath, { wal: false, ...(options.painDatabaseFactory ? { factory: options.painDatabaseFactory } : {}) });
       // Clean-Slate: pre-baseline databases fail closed before any write.
       // Corruption remains a database-availability failure rather than a
       // schema-version refusal.

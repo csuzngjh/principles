@@ -8,7 +8,8 @@
 import { readAuditEvidence, type EvidenceRow } from './idle-audit-evidence.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import {
   PiAiRuntimeAdapter,
   RUNTIME_CONTRACT_SCHEMA_VERSION,
@@ -39,7 +40,7 @@ function collectAuditEvidence(workspaceDir: string, candidate: IdleAuditSessionC
   if (!fs.existsSync(dbPath)) return [];
   let db: Database.Database | null = null;
   try {
-    db = new Database(dbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(dbPath, { readonly: true });
     return readAuditEvidence(db, candidate);
   } finally {
     if (db !== null) {

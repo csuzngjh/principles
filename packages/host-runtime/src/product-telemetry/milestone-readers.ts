@@ -48,7 +48,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '../workspace-database.js';
 import { loadLedger } from '@principles/core/principle-tree-ledger';
 import type { ProductTelemetryMilestoneInput, TelemetryFact } from '@principles/core/runtime';
 import { resolveStateDbPath, resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
@@ -112,7 +113,7 @@ function existsQueries(
   }
   let db: Database.Database;
   try {
-    db = new Database(dbPath, { readonly: true });
+    db = openSqliteDatabase(dbPath, { readonly: true });
   } catch (error) {
     const message = error instanceof Error ? error.message.split('\n')[0] : String(error);
     for (const key of Object.keys(queries)) results[key] = null;

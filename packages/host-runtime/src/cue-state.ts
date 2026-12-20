@@ -17,8 +17,8 @@
  */
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import Database from 'better-sqlite3';
-import { convergeTrajectorySchemaVersion } from '@principles/core/runtime/trajectory-schema';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase, safeCloseSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
 
@@ -73,18 +73,14 @@ function openCueStateStore(workspaceDir: string, factory?: ObservationDatabaseFa
   if (!fs.existsSync(dbPath)) {
     return { ok: false, reason: 'trajectory_db_not_found', nextAction: 'initialize the selected PD workspace (pd runtime init) before assigning cue identities' };
   }
-  let db: Database.Database | undefined;
   try {
-    db = factory ? factory(dbPath) : new Database(dbPath);
-    // Prove the baseline before DDL can mutate the file (same discipline as admission).
-    convergeTrajectorySchemaVersion(db);
-    db.pragma('busy_timeout = 5000');
-    db.pragma('journal_mode = WAL');
-    ensureCueStateSchema(db);
-    const opened = db;
-    return { ok: true, db: opened, close: () => { try { opened.close(); } catch { /* result already determined */ } } };
+    const opened = openSqliteDatabase(dbPath, {
+      ...(factory ? { factory } : {}),
+      convergeTrajectorySchema: true,
+      onOpen: ensureCueStateSchema,
+    });
+    return { ok: true, db: opened, close: () => safeCloseSqliteDatabase(opened) };
   } catch (error) {
-    try { db?.close(); } catch { /* best-effort cleanup of an unusable handle */ }
     const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
     return { ok: false, reason: `trajectory_database_unavailable:${detail}`, nextAction: 'inspect or repair the selected PD trajectory database; no identity was assigned' };
   }

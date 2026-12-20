@@ -3,7 +3,8 @@ import { readSourceMaterialAuthorization } from './source-material-authorization
 import { classifiedCommandHints } from './fact-assembler.js';
 import path from 'node:path';
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase, openWorkspaceTrajectoryDatabase } from './workspace-database.js';
 import { SqliteConnection, sanitizeToolParams } from '@principles/core/runtime';
 import { createOwnerEvidenceScopeError } from '@principles/core/runtime/internalization/evidence-readiness';
 import type { BehaviorEvidencePort, ToolSemanticRegistry } from '@principles/core/runtime';
@@ -72,7 +73,7 @@ function commandHints(paramsJson: unknown) {
 }
 
 export function listWorkspaceBehaviorExamples(workspaceDir: string, painId: string) {
-  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
   try {
     return db.transaction(() => {
       const scope = evidenceScope(db, workspaceDir, painId);
@@ -149,7 +150,7 @@ export function readWorkspaceBehaviorExampleDetail(
   if (!Number.isSafeInteger(toolCallId) || toolCallId <= 0) {
     throw createOwnerEvidenceScopeError('session_mismatch', 'tool_scope_or_cutoff_mismatch');
   }
-  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
   try {
     return db.transaction(() => {
       const scope = evidenceScope(db, workspaceDir, painId);
@@ -211,7 +212,7 @@ export function createWorkspaceBehaviorEvidencePort(workspaceDir: string, toolSe
       if (semantics === undefined) throw createOwnerEvidenceScopeError('evidence_source_error', 'Host tool semantics unavailable');
       let db: Database.Database;
       try {
-        db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+        db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
       } catch (error) {
         throw createOwnerEvidenceScopeError('evidence_source_error', `Trajectory evidence unavailable: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -270,7 +271,7 @@ export function readWorkspaceRuleContextRowsBefore(
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('history_limit_invalid');
   if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
 
-  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
   try {
     db.pragma('busy_timeout = 100');
     const attributionAware = input.hostKind !== undefined;
@@ -366,7 +367,7 @@ export function readWorkspaceSessionWriteRowsBefore(
   if (excludeToolUseId.trim().length === 0) throw new Error('history_tool_use_id_invalid');
   if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
 
-  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
   try {
     db.pragma('busy_timeout = 100');
     return db.transaction(() => {
@@ -431,7 +432,7 @@ export function readWorkspaceSessionActivityRowsBefore(
   if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('history_limit_invalid');
 
-  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
   try {
     db.pragma('busy_timeout = 100');
     const fetched: unknown = db.prepare(`
@@ -490,7 +491,7 @@ export function listObservedDesignGateSessions(
   }
 
   const trajectoryPath = resolveTrajectoryDbPath(workspaceDir);
-  const trajectory = new Database(trajectoryPath, { readonly: true, fileMustExist: true });
+  const trajectory = openSqliteDatabase(trajectoryPath, { readonly: true });
   try {
     const selectProject = trajectory.prepare(`
       SELECT project_dir, MAX(created_at) AS last_seen
