@@ -115,13 +115,22 @@ function collectEmittedNames(sources, runnerNames) {
   };
   for (const { rel, src } of sources) {
     const lines = src.split('\n');
-    const fileRunnerNames = [...src.matchAll(/runnerName:\s*'([a-z_]+)'/g)].map((m) => m[1]);
+    const declaredRunnerNames = [...src.matchAll(/runnerName:\s*'([a-z_]+)'/g)].map((m) => m[1]);
+    const scopedHelperRunners = [...src.matchAll(/@runner-telemetry-scope\s+([a-z_]+)/g)].map((m) => m[1]);
+    const fileRunnerNames = declaredRunnerNames.length > 0 ? declaredRunnerNames : scopedHelperRunners;
     const composeWith = runnerNamesForFile(rel, fileRunnerNames, runnerNames);
     // Pattern A: this.emitEvent('<suffix>') — runtime-composed as
     // `${runnerName}_${suffix}` (base-peer-runner.ts:447-457).
+    // Runner-scoped helper modules extracted from a runner (PRI-1359) declare
+    // `@runner-telemetry-scope <runnerName>` and forward through `ports.emitEvent`.
     for (let i = 0; i < lines.length; i++) {
       for (const m of lines[i].matchAll(/this\.emitEvent\('([a-z0-9_]+)'/g)) {
         for (const runner of composeWith) note(`${runner}_${m[1]}`, rel, i + 1);
+      }
+      if (scopedHelperRunners.length > 0) {
+        for (const m of lines[i].matchAll(/ports\.emitEvent\('([a-z0-9_]+)'/g)) {
+          for (const runner of scopedHelperRunners) note(`${runner}_${m[1]}`, rel, i + 1);
+        }
       }
       // Pattern B: full-name typed wrapper (rollout reviewer).
       for (const m of lines[i].matchAll(/emitRolloutReviewerEvent\('([a-z0-9_]+)'/g)) {
@@ -166,8 +175,13 @@ function collectEmittedNames(sources, runnerNames) {
   for (const { rel, src } of sources) {
     if (rel === FORMATION_CONTEXT_FILE) continue;
     if (!src.includes('resolveFormationContext(')) continue;
-    if (!src.includes('this.emitEvent(')) continue;
-    const fileRunnerNames = [...src.matchAll(/runnerName:\s*'([a-z_]+)'/g)].map((m) => m[1]);
+    const scopedHelperRunners = [...src.matchAll(/@runner-telemetry-scope\s+([a-z_]+)/g)].map((m) => m[1]);
+    const forwardsToRunnerEmit =
+      src.includes('this.emitEvent(')
+      || (scopedHelperRunners.length > 0 && src.includes('ports.emitEvent('));
+    if (!forwardsToRunnerEmit) continue;
+    const declaredRunnerNames = [...src.matchAll(/runnerName:\s*'([a-z_]+)'/g)].map((m) => m[1]);
+    const fileRunnerNames = declaredRunnerNames.length > 0 ? declaredRunnerNames : scopedHelperRunners;
     for (const runner of (fileRunnerNames.length > 0 ? fileRunnerNames : runnerNames)) {
       for (const suffix of formationSuffixes) note(`${runner}_${suffix}`, FORMATION_CONTEXT_FILE, 0);
     }

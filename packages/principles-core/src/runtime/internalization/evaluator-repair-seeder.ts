@@ -2,6 +2,7 @@
  * Artificer repair loop seeding & prior-iteration resolution extracted from
  * EvaluatorRunner (PRI-1359 P2-2).
  *
+ * @runner-telemetry-scope evaluator
  * Strictly acyclic: depends only on evaluator-runner-types.ts and narrow store
  * / seeder / telemetry callbacks — never on EvaluatorRunner.
  */

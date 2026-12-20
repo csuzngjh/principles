@@ -2,6 +2,7 @@
  * RulePolicyV2 rule artifact assembly & principle-bearer resolution extracted
  * from EvaluatorRunner (PRI-1359 P2-2).
  *
+ * @runner-telemetry-scope evaluator
  * Strictly acyclic: depends only on evaluator-runner-types.ts and narrow store
  * / telemetry callbacks — never on EvaluatorRunner.
  */
