@@ -345,7 +345,7 @@ function collectOpenClawWindow(db: Database.Database, sessionId: string): Collec
     const rows = Array.isArray(raw) ? raw : [];
     if (rows.length >= limit) truncated = true;
     for (const value of rows) {
-      if (!isRecord(value) || typeof value.created_at !== 'string' || typeof value.tool_name !== 'string' || typeof value.outcome !== 'string') continue;
+      if (!isRecord(value) || typeof value.created_at !== 'string') continue;
       const id = typeof value.id === 'number' ? value.id : 0;
       timed.push({
         row: toolRow({
@@ -364,7 +364,13 @@ function collectOpenClawWindow(db: Database.Database, sessionId: string): Collec
   }
   // Verifiable per-table order is the autoincrement id; timestamps only
   // interleave tables and never reorder rows inside one table.
-  timed.sort((a, b) => a.order - b.order || a.table - b.table || a.id - b.id);
+  timed.sort((a, b) => {
+    const aFinite = Number.isFinite(a.order);
+    const bFinite = Number.isFinite(b.order);
+    if (aFinite && bFinite && a.order !== b.order) return a.order - b.order;
+    if (aFinite !== bFinite) return aFinite ? -1 : 1;
+    return a.table - b.table || a.id - b.id;
+  });
   const all = timed.map(entry => entry.row);
   const factRows = all.length > MAX_FACT_ROWS ? all.slice(-MAX_FACT_ROWS) : all;
   if (all.length > MAX_FACT_ROWS) truncated = true;
@@ -412,11 +418,17 @@ function collectGovernanceWindow(db: Database.Database, candidate: IdleAuditSess
     .sort((a, b) => {
       const aOrder = sourceOrder(a);
       const bOrder = sourceOrder(b);
-      if (aOrder !== null && bOrder !== null && aOrder !== bOrder) return aOrder - bOrder;
-      if (aOrder !== null && bOrder !== null && sourceOrdinal(a) !== sourceOrdinal(b)) return sourceOrdinal(a) - sourceOrdinal(b);
+      if ((aOrder !== null) !== (bOrder !== null)) return aOrder !== null ? -1 : 1;
+      if (aOrder !== null && bOrder !== null) {
+        if (aOrder !== bOrder) return aOrder - bOrder;
+        const aOrd = sourceOrdinal(a);
+        const bOrd = sourceOrdinal(b);
+        if (aOrd !== bOrd) return aOrd - bOrd;
+      }
       const aAt = typeof a.observed_at === 'string' ? Date.parse(a.observed_at) : NaN;
       const bAt = typeof b.observed_at === 'string' ? Date.parse(b.observed_at) : NaN;
       if (Number.isFinite(aAt) && Number.isFinite(bAt) && aAt !== bAt) return aAt - bAt;
+      if (Number.isFinite(aAt) !== Number.isFinite(bAt)) return Number.isFinite(aAt) ? -1 : 1;
       return rowId(a) - rowId(b);
     });
   const factRows: EvidenceRow[] = [];
@@ -509,13 +521,12 @@ function buildDisplayRows(input: {
 
   // Total char budget keeps the preserved first goal and the newest rows,
   // never silently truncating individual rows into a different observation.
-  let remaining = MAX_TOTAL_EVIDENCE_CHARS;
+  const totalChars = combined.reduce((sum, row) => sum + row.text.length, 0);
   let dropped = false;
-  for (const row of combined) remaining -= row.text.length;
-  if (remaining < 0) {
+  if (totalChars > MAX_TOTAL_EVIDENCE_CHARS) {
     const kept: EvidenceRow[] = [];
     const first = combined.find(row => row.isFirstUserGoal === true);
-    if (first !== undefined) remaining += first.text.length;
+    let remaining = Math.max(0, MAX_TOTAL_EVIDENCE_CHARS - (first?.text.length ?? 0));
     for (let i = combined.length - 1; i >= 0; i--) {
       const row = combined[i];
       if (row === undefined || row.isFirstUserGoal === true) continue;

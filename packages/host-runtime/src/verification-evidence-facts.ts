@@ -146,7 +146,7 @@ function isAssistantRow(kind: string): boolean {
 }
 
 function normalizePath(raw: string): string {
-  return raw.trim().replace(/\\/g, '/');
+  return raw.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
 }
 
 function extractToolInvocationHeader(row: VerificationEvidenceRow): string {
