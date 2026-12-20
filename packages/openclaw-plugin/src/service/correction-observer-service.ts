@@ -62,7 +62,7 @@ const SIGNAL_CONFIRM_MAX_ATTEMPTS = 5;
  * STRONG 分流（同一限流桶/pain 身份派生）；none → rejected；连续失败达上限
  * → abandoned。classifier 本身不可用（通道仍死）时整批跳过、不计失败次数。
  *
- * @returns 本轮 resolved（confirmed/rejected/abandoned）条数。
+ * @returns 本轮 resolved（confirmed/rejected/abandoned，含 TTL 过期放弃）条数。
  * @param isStale 可选：返回 true 时停止继续处理（服务已 stop / 已重启），
  *   用于让旧周期在 stop→start 之后不再写状态（单消费者边界的第二道闸）。
  */
@@ -74,22 +74,36 @@ export async function batchConfirmPendingSignals(
 ): Promise<number> {
     const trajectory = wctx.trajectory;
     if (!trajectory?.listPendingSignalConfirmations) return 0;
+    // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.5: align the durable confirmation
+    // queue with the shared Stage-2 72h candidate TTL. Stale rows are closed
+    // BEFORE listing, so they never consume batch slots and cannot stay
+    // pending forever while no model is configured. No model call, no attempts.
+    const expired = typeof trajectory.expireStaleSignalConfirmations === 'function'
+        ? trajectory.expireStaleSignalConfirmations()
+        : 0;
+    if (expired > 0) {
+        SystemLogger.log(
+            wctx.workspaceDir,
+            'SIGNAL_CONFIRMATION_TTL_EXPIRED',
+            `${expired} pending confirmation(s) abandoned after TTL`,
+        );
+    }
     const pending = trajectory.listPendingSignalConfirmations(SIGNAL_CONFIRM_BATCH_LIMIT);
-    if (pending.length === 0) return 0;
+    if (pending.length === 0) return expired;
 
     const classifier = createSignalLlmClassifierFromConfig(wctx, logger);
     if (!classifier) {
         // AUDIT-P2-02: 有积压但 classifier 不可用 → 可见跳过计数（doctor 呈现
         // degraded：队列站桩 + 分类器配置失效）。不 bump attempts——通道死≠候选
-        // 失败，记录原样保留等待通道恢复。
+        // 失败，记录原样保留等待通道恢复。TTL 过期行不依赖模型，已在上方终结。
         updateSignalHealth(wctx.stateDir, (s) => { s.stage2BatchSkipped += 1; });
         logger?.debug?.('[PD:CorrectionObserver] batch confirm skipped: signal classifier unavailable');
-        return 0;
+        return expired;
     }
     // 共享 realtime host：确认补发 pain 走同一限流桶与身份派生（ADR-0020 §11.4）。
     const host = getSignalCollectorHost(wctx, logger);
 
-    let resolved = 0;
+    let resolved = expired;
 
     /**
      * 单条候选确认失败一次：attempts++，达上限转 abandoned。
