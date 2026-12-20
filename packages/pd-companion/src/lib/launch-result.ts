@@ -18,6 +18,7 @@ export interface ConsoleOpenResult {
   reused: boolean;
   browserOpened: boolean;
   serverPid?: number;
+  companionDraftStateDbPath?: string;
   reason?: string;
   nextAction?: string;
 }
@@ -56,6 +57,9 @@ function validateConsoleOpenResult(record: Record<string, unknown>): ConsoleOpen
     reused: record.reused === true,
     browserOpened: record.browserOpened === true,
   };
+  if (status === 'started' && record.reused === false && typeof record.companionDraftStateDbPath === 'string') {
+    result.companionDraftStateDbPath = record.companionDraftStateDbPath;
+  }
   const {serverPid} = record;
   if (serverPid !== undefined) {
     if (typeof serverPid !== 'number' || !Number.isInteger(serverPid) || serverPid <= 0) {

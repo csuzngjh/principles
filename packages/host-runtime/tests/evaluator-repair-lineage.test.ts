@@ -230,7 +230,9 @@ describe('createEvaluatorRepairDeps.seedArtificerRepairTask — PRI-1293 Phase 3
     const seeder = createEvaluatorRepairDeps(workspaceDir, stateManager, logger);
     const repairTaskId = await seeder.seedArtificerRepairTask(repairParams(sourceEvaluator));
     // repair 成功完成 (真实 store 翻转)。
-    await stateManager.updateTask(repairTaskId, { status: 'succeeded', attemptCount: 1 });
+    // SPEC-002: completion only happens from a lease in production — the end
+    // state is explicit fixture SQL, not a laundered impossible edge.
+    stateManager.connection.getDb().prepare("UPDATE tasks SET status = 'succeeded', attempt_count = 1 WHERE task_id = ?").run(repairTaskId);
     // evaluator 带 needs_revision verdict → commit 走 REOPEN_SOURCE_EVALUATOR。
     const evalRaw = await stateManager.getTask(sourceEvaluator);
     const evalPi = hydratePITaskRecord(evalRaw!);

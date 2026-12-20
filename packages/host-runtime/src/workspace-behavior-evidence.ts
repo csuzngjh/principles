@@ -1,8 +1,11 @@
 /** Read-only adapter over the canonical trajectory store; never creates/migrates it. */
+import { readSourceMaterialAuthorization } from './source-material-authorization.js';
+import { classifiedCommandHints } from './fact-assembler.js';
 import path from 'node:path';
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
-import { SqliteConnection } from '@principles/core/runtime';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase, openWorkspaceTrajectoryDatabase } from './workspace-database.js';
+import { SqliteConnection, sanitizeToolParams } from '@principles/core/runtime';
 import { createOwnerEvidenceScopeError } from '@principles/core/runtime/internalization/evidence-readiness';
 import type { BehaviorEvidencePort, ToolSemanticRegistry } from '@principles/core/runtime';
 import type { RuleHostEvidenceRow, RuleHostContextRow } from '@principles/core/trajectory-types';
@@ -34,7 +37,147 @@ function contextRow(value: unknown): RuleHostContextRow {
   };
 }
 
-function source(db: Database.Database): BehaviorExampleDataSource {
+function evidenceScope(db: Database.Database, workspaceDir: string, painId: string) {
+  const rows: unknown[] = db.prepare('SELECT session_id, host_kind, created_at FROM pain_events WHERE canonical_pain_id = ? LIMIT 2').all(painId);
+  const [pain] = rows;
+  if (!pain) throw createOwnerEvidenceScopeError('pain_not_found', 'pain_not_found');
+  if (rows.length !== 1 || !record(pain) || typeof pain.session_id !== 'string' || !pain.session_id.trim()
+    || typeof pain.created_at !== 'string' || !Number.isFinite(Date.parse(pain.created_at))
+    || (pain.host_kind !== 'openclaw' && pain.host_kind !== 'codex' && pain.host_kind !== 'workbuddy')) {
+    throw createOwnerEvidenceScopeError('evidence_source_error', 'pain_scope_unproven');
+  }
+  const authorization = readSourceMaterialAuthorization({ workspaceDir, hostKind: pain.host_kind });
+  if (authorization.status !== 'authorized') throw createOwnerEvidenceScopeError('evidence_source_error', authorization.reason);
+  // User-level PD stores receive many projects. Resolve only from the Pain's
+  // own pre-cutoff host/session, never from the governance workspace path.
+  // Ignore unscoped NULL-project backfill rows (e.g. verified outcome ingestion)
+  // so they do not poison a session with a single proven project_dir; selected
+  // rows and context queries still enforce project_dir = scope.project.
+  const projects: unknown[] = db.prepare(`
+    SELECT DISTINCT project_dir FROM tool_calls WHERE host_kind = ? AND session_id = ?
+    AND project_dir IS NOT NULL AND julianday(created_at) <= julianday(?) LIMIT 2
+  `).all(pain.host_kind, pain.session_id, pain.created_at);
+  const [project] = projects;
+  if (projects.length !== 1 || !record(project) || typeof project.project_dir !== 'string' || !path.isAbsolute(project.project_dir)) {
+    throw createOwnerEvidenceScopeError('session_mismatch', 'tool_scope_or_cutoff_mismatch');
+  }
+  return { host: pain.host_kind, session: pain.session_id, cutoff: pain.created_at, project: project.project_dir };
+}
+
+/** Bounded unlabelled suggestions. No raw parameters, tool output or inferred Owner judgments. */
+function commandHints(paramsJson: unknown) {
+  if (typeof paramsJson !== 'string' || paramsJson.length > 16384) return [];
+  const params: unknown = JSON.parse(paramsJson);
+  if (!record(params)) return [];
+  return classifiedCommandHints(params);
+}
+
+export function listWorkspaceBehaviorExamples(workspaceDir: string, painId: string) {
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
+  try {
+    return db.transaction(() => {
+      const scope = evidenceScope(db, workspaceDir, painId);
+      const rows: unknown[] = db.prepare(`
+        SELECT id, tool_name, created_at, outcome, params_json FROM tool_calls
+        WHERE session_id = ? AND host_kind = ? AND project_dir = ?
+          AND julianday(created_at) <= julianday(?) ORDER BY julianday(created_at) DESC, id DESC LIMIT 12
+      `).all(scope.session, scope.host, scope.project, scope.cutoff);
+      return rows.map(row => {
+        if (!record(row) || typeof row.id !== 'number' || !Number.isSafeInteger(row.id)
+          || typeof row.tool_name !== 'string' || !/^[a-zA-Z0-9_.:-]{1,100}$/.test(row.tool_name)
+          || typeof row.created_at !== 'string' || !Number.isFinite(Date.parse(row.created_at))) throw new Error('invalid_evidence_row');
+        return { id: row.id, classes: commandHints(row.params_json), tool: row.tool_name, at: row.created_at, result: row.outcome === 'success' ? 'success' : 'other' };
+      });
+    })();
+  } finally { db.close(); }
+}
+
+const MAX_DETAIL_PREVIEW_CHARS = 512;
+
+export interface WorkspaceBehaviorExampleDetailItem {
+  readonly id: number;
+  readonly tool: string;
+  readonly at: string;
+  readonly result: 'success' | 'other';
+  readonly classes: readonly string[];
+  readonly paramsPreview: string;
+}
+
+export interface WorkspaceBehaviorExampleDetail extends WorkspaceBehaviorExampleDetailItem {
+  readonly priorContext: readonly WorkspaceBehaviorExampleDetailItem[];
+}
+
+function redactedParamsPreview(paramsJson: unknown, projectDir: string): string {
+  if (typeof paramsJson !== 'string' || paramsJson.length === 0) return '{}';
+  if (paramsJson.length > 65536) return '[truncated]';
+  const parsed: unknown = JSON.parse(paramsJson);
+  if (!record(parsed)) throw new Error('invalid_evidence_row');
+  if (Object.keys(parsed).some((key) => key === '__proto__' || key === 'constructor' || key === 'prototype')) {
+    throw new Error('invalid_evidence_row');
+  }
+  const sanitized = sanitizeToolParams(parsed, projectDir);
+  const serialized = JSON.stringify(sanitized);
+  return serialized.length > MAX_DETAIL_PREVIEW_CHARS
+    ? `${serialized.slice(0, MAX_DETAIL_PREVIEW_CHARS - 1)}…`
+    : serialized;
+}
+
+function formatDetailItem(row: unknown, projectDir: string): WorkspaceBehaviorExampleDetailItem {
+  if (!record(row) || typeof row.id !== 'number' || !Number.isSafeInteger(row.id)
+    || typeof row.tool_name !== 'string' || !/^[a-zA-Z0-9_.:-]{1,100}$/.test(row.tool_name)
+    || typeof row.created_at !== 'string' || !Number.isFinite(Date.parse(row.created_at))) {
+    throw new Error('invalid_evidence_row');
+  }
+  return {
+    id: row.id,
+    tool: row.tool_name,
+    at: row.created_at,
+    result: row.outcome === 'success' ? 'success' : 'other',
+    classes: commandHints(row.params_json),
+    paramsPreview: redactedParamsPreview(row.params_json, projectDir),
+  };
+}
+
+/**
+ * Authorized, redacted on-demand detail for a single candidate tool call and its
+ * immediate preceding context in the Pain's proven host/project/session scope.
+ */
+export function readWorkspaceBehaviorExampleDetail(
+  workspaceDir: string,
+  painId: string,
+  toolCallId: number,
+): WorkspaceBehaviorExampleDetail {
+  if (!Number.isSafeInteger(toolCallId) || toolCallId <= 0) {
+    throw createOwnerEvidenceScopeError('session_mismatch', 'tool_scope_or_cutoff_mismatch');
+  }
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
+  try {
+    return db.transaction(() => {
+      const scope = evidenceScope(db, workspaceDir, painId);
+      const row: unknown = db.prepare(`
+        SELECT id, session_id, host_kind, project_dir, tool_name, created_at, outcome, params_json
+        FROM tool_calls WHERE id = ? LIMIT 1
+      `).get(toolCallId);
+      if (!record(row) || row.session_id !== scope.session || row.host_kind !== scope.host
+        || row.project_dir !== scope.project || typeof row.created_at !== 'string'
+        || !Number.isFinite(Date.parse(row.created_at)) || Date.parse(row.created_at) > Date.parse(scope.cutoff)) {
+        throw createOwnerEvidenceScopeError('session_mismatch', 'tool_scope_or_cutoff_mismatch');
+      }
+      const priorRows: unknown[] = db.prepare(`
+        SELECT id, tool_name, created_at, outcome, params_json FROM tool_calls
+        WHERE session_id = ? AND host_kind = ? AND project_dir = ? AND id < ?
+          AND julianday(created_at) <= julianday(?)
+        ORDER BY julianday(created_at) DESC, id DESC LIMIT 5
+      `).all(scope.session, scope.host, scope.project, toolCallId, row.created_at);
+      return {
+        ...formatDetailItem(row, scope.project),
+        priorContext: priorRows.reverse().map((item) => formatDetailItem(item, scope.project)),
+      };
+    })();
+  } finally { db.close(); }
+}
+
+function source(db: Database.Database, scope: ReturnType<typeof evidenceScope>): BehaviorExampleDataSource {
   return {
     getPainEventByCanonicalId(id) {
       const row: unknown = db.prepare('SELECT id, session_id FROM pain_events WHERE canonical_pain_id = ? LIMIT 1').get(id);
@@ -43,13 +186,17 @@ function source(db: Database.Database): BehaviorExampleDataSource {
       return { id: row.id, sessionId: row.session_id };
     },
     getRuleHostEvidenceRow(id): RuleHostEvidenceRow | null {
-      const row: unknown = db.prepare('SELECT id, session_id, tool_name, outcome, params_json FROM tool_calls WHERE id = ? LIMIT 1').get(id);
+      const row: unknown = db.prepare('SELECT id, session_id, tool_name, outcome, params_json, host_kind, project_dir, created_at FROM tool_calls WHERE id = ? LIMIT 1').get(id);
       if (row === undefined) return null;
       if (!record(row) || typeof row.session_id !== 'string') throw new Error('Malformed trajectory evidence row');
+      if (row.host_kind !== scope.host || row.project_dir !== scope.project || typeof row.created_at !== 'string'
+        || !Number.isFinite(Date.parse(row.created_at)) || Date.parse(row.created_at) > Date.parse(scope.cutoff)) {
+        throw createOwnerEvidenceScopeError('session_mismatch', 'tool_scope_or_cutoff_mismatch');
+      }
       return { ...contextRow(row), sessionId: row.session_id };
     },
     getRuleHostContextRowsBefore(sessionId, beforeId, limit) {
-      const rows: unknown[] = db.prepare('SELECT id, tool_name, outcome, params_json FROM tool_calls WHERE session_id = ? AND id < ? ORDER BY id DESC LIMIT ?').all(sessionId, beforeId, limit + 1);
+      const rows: unknown[] = db.prepare('SELECT id, tool_name, outcome, params_json FROM tool_calls WHERE session_id = ? AND host_kind = ? AND project_dir = ? AND id < ? AND julianday(created_at) <= (SELECT julianday(created_at) FROM tool_calls WHERE id = ?) ORDER BY id DESC LIMIT ?').all(sessionId, scope.host, scope.project, beforeId, beforeId, limit + 1);
       return { rows: rows.slice(0, limit).reverse().map(contextRow), truncated: rows.length > limit };
     },
   };
@@ -65,14 +212,20 @@ export function createWorkspaceBehaviorEvidencePort(workspaceDir: string, toolSe
       if (semantics === undefined) throw createOwnerEvidenceScopeError('evidence_source_error', 'Host tool semantics unavailable');
       let db: Database.Database;
       try {
-        db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+        db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true });
       } catch (error) {
         throw createOwnerEvidenceScopeError('evidence_source_error', `Trajectory evidence unavailable: ${error instanceof Error ? error.message : String(error)}`);
       }
       try {
         // One read snapshot prevents a pack combining different trajectory revisions.
-        return db.transaction(() => new BehaviorExamplePackAssembler({ source: source(db), toolSemantics: semantics })
-          .assemble({ ...selection, projectDir: workspaceDir }))();
+        return db.transaction(() => {
+          const scope = evidenceScope(db, workspaceDir, selection.sourcePainId);
+          return new BehaviorExamplePackAssembler({ source: source(db, scope), toolSemantics: semantics })
+            .assemble({ ...selection, projectDir: scope.project });
+        })();
+      } catch (error) {
+        if (record(error) && typeof error.ownerEvidenceScopeKind === 'string') throw error;
+        throw createOwnerEvidenceScopeError('evidence_source_error', 'Trajectory evidence read failed');
       } finally {
         db.close();
       }
@@ -118,9 +271,8 @@ export function readWorkspaceRuleContextRowsBefore(
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('history_limit_invalid');
   if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
 
-  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true, busyTimeoutMs: 100 });
   try {
-    db.pragma('busy_timeout = 100');
     const attributionAware = input.hostKind !== undefined;
     // Select host_kind ONLY for attribution-aware reads on schemas that carry
     // the column. A plain read (or a legacy schema without the column) keeps
@@ -214,9 +366,8 @@ export function readWorkspaceSessionWriteRowsBefore(
   if (excludeToolUseId.trim().length === 0) throw new Error('history_tool_use_id_invalid');
   if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
 
-  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true, busyTimeoutMs: 100 });
   try {
-    db.pragma('busy_timeout = 100');
     return db.transaction(() => {
       const scope = `session_id = ? AND project_dir = ? AND host_kind = ? AND created_at < ?
         AND (tool_use_id IS NULL OR tool_use_id <> ?)`;
@@ -279,9 +430,8 @@ export function readWorkspaceSessionActivityRowsBefore(
   if (!Number.isFinite(Date.parse(beforeCreatedAt))) throw new Error('history_cutoff_invalid');
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('history_limit_invalid');
 
-  const db = new Database(resolveTrajectoryDbPath(workspaceDir), { readonly: true, fileMustExist: true });
+  const db = openWorkspaceTrajectoryDatabase(workspaceDir, { readonly: true, busyTimeoutMs: 100 });
   try {
-    db.pragma('busy_timeout = 100');
     const fetched: unknown = db.prepare(`
       SELECT id, tool_name, outcome, params_json, created_at FROM tool_calls
       WHERE session_id = ? AND project_dir = ? AND host_kind = ? AND created_at < ?
@@ -338,7 +488,7 @@ export function listObservedDesignGateSessions(
   }
 
   const trajectoryPath = resolveTrajectoryDbPath(workspaceDir);
-  const trajectory = new Database(trajectoryPath, { readonly: true, fileMustExist: true });
+  const trajectory = openSqliteDatabase(trajectoryPath, { readonly: true });
   try {
     const selectProject = trajectory.prepare(`
       SELECT project_dir, MAX(created_at) AS last_seen

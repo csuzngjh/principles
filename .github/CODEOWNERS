@@ -1,6 +1,7 @@
 # Engineering constitution — changes require Owner review.
-# Keep this list minimal: only the constitution itself is protected.
+# Keep this list minimal: the root and its binding sections share the same owner.
 /AGENTS.md @csuzngjh
+/docs/agent-guidance/ @csuzngjh
 
 # CI definition — a PR must not be able to change how its own checks run
 # (inject env into the core job, drop a step, or rename the gate).

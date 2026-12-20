@@ -17,8 +17,14 @@
  * await mgr.close();
  * ```
  */
+import type { LateReceiptWriteDecision, LateReceiptWriteResult } from './sqlite-late-pain-receipt-store.js';
+import {
+  nativePainMetadataOwnerDigest, readNativePainMetadataAuthority, recordNativePainMetadataAuthority,
+  type NativePainMetadataAuthority, type NativePainMetadataOwner,
+} from './native-pain-metadata-authority.js';
 import type { SqliteConnection } from './sqlite-connection.js';
 import type { TaskStore, TaskStoreFilter, TaskStoreUpdatePatch } from './task/task-store.js';
+import type { TaskTransitionAuthority, TransitionWriteOptions } from './task/task-status-transitions.js';
 import type { RunStore, RunRecord, TolerantRunListResult } from './run/run-store.js';
 import type { LeaseManager, AcquireLeaseOptions, LeaseAcquisition } from './lifecycle/lease-manager.js';
 import type { LeaseFence } from './lifecycle/lease-fence.js';
@@ -243,9 +249,31 @@ export class RuntimeStateManager {
     return this._taskStore.withWriteTransaction(fn);
   }
 
-  async updateTask(taskId: string, patch: TaskStoreUpdatePatch): Promise<TaskRecord> {
+  readNativePainMetadataAuthority(): NativePainMetadataAuthority | null {
     this.assertInitialized();
-    return this._taskStore.updateTask(taskId, patch);
+    return readNativePainMetadataAuthority(this._connection);
+  }
+
+  activeNativePainMetadataEpoch(owner: NativePainMetadataOwner): string | null {
+    const grant = this.readNativePainMetadataAuthority();
+    return grant?.enabled === true && grant.ownerDigest === nativePainMetadataOwnerDigest(owner) ? grant.epoch : null;
+  }
+
+  recordNativePainMetadataAuthority(owner: NativePainMetadataOwner, enabled: boolean): NativePainMetadataAuthority {
+    this.assertInitialized();
+    return recordNativePainMetadataAuthority(this._connection, owner, enabled);
+  }
+
+  async recordLatePainReceipt(
+    taskId: string, decide: (snapshot: TaskRecord | null) => LateReceiptWriteDecision,
+  ): Promise<LateReceiptWriteResult> {
+    this.assertInitialized();
+    return this._taskStore.recordLatePainReceipt(taskId, decide);
+  }
+
+  async updateTask(taskId: string, patch: TaskStoreUpdatePatch, options?: TransitionWriteOptions): Promise<TaskRecord> {
+    this.assertInitialized();
+    return this._taskStore.updateTask(taskId, patch, options);
   }
 
   async deleteTask(taskId: string): Promise<boolean> {
@@ -711,6 +739,8 @@ export class RuntimeStateManager {
       readonly expectedLeaseExpiresAt?: string | null;
       /** PRI-1274 review round 2 (directive G1): lease generation fencing. */
       readonly expectedLeaseGeneration?: number;
+      /** SPEC-002 §4.3: exceptional-edge authority — see task-status-transitions.ts. */
+      readonly transitionAuthority?: TaskTransitionAuthority;
     },
   ): Promise<TaskRecord | null> {
     this.assertInitialized();

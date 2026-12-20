@@ -55,8 +55,8 @@ docs/research/examiner-productization-20261029/** -text
 *.webp filter=lfs diff=lfs merge=lfs -text
 # Small runtime assets required by Console builds, including non-LFS checkouts
 # (pd-console-e2e.yml does not run `lfs: true`, and an installer-shipped console
-# must never render a pointer file as an image). These 12 files are stored as
-# real blobs (~219 KB total); keep this list in sync when adding console art.
+# must never render a pointer file as an image). These 13 files are stored as
+# real blobs (~294 KB total); keep this list in sync when adding console art.
 packages/pd-console/src/ui/assets/today-art-1.webp -filter -diff -merge -text
 packages/pd-console/src/ui/assets/today-art-2.webp -filter -diff -merge -text
 packages/pd-console/src/ui/assets/today-art-3.webp -filter -diff -merge -text
@@ -65,6 +65,7 @@ packages/pd-console/src/ui/assets/evidence-art-1.webp -filter -diff -merge -text
 packages/pd-console/src/ui/assets/evidence-art-2.webp -filter -diff -merge -text
 packages/pd-console/src/ui/assets/evidence-art-3.webp -filter -diff -merge -text
 packages/pd-console/src/ui/assets/evidence-art-4.webp -filter -diff -merge -text
+packages/pd-console/src/ui/assets/judgment-margin-art.webp -filter -diff -merge -text
 packages/pd-console/src/ui/assets/principles-art-1.webp -filter -diff -merge -text
 packages/pd-console/src/ui/assets/principles-art-2.webp -filter -diff -merge -text
 packages/pd-console/src/ui/assets/principles-art-3.webp -filter -diff -merge -text

@@ -35,7 +35,7 @@ vi.mock('fs', async (importOriginal) => {
     mkdtempSync: fsMocks.mkdtempSync,
   };
 });
-import { normalizePath, normalizeRiskPath, isRisky, parseKvLines, serializeKvLines, atomicWriteFileSync, normalizeCommandArgs } from '../../src/utils/io.js';
+import { isRecord, normalizePath, normalizeRiskPath, isRisky, parseKvLines, serializeKvLines, atomicWriteFileSync, normalizeCommandArgs } from '../../src/utils/io.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -457,5 +457,21 @@ describe('atomicWriteFileSync temp-file safety (P2-3)', () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('isRecord', () => {
+  it('returns false for null, undefined, primitives, functions, and arrays', () => {
+    for (const value of [null, undefined, '', 'str', 0, 42, true, false, Symbol('s'), () => ({}), [], [1, 2]]) {
+      expect(isRecord(value)).toBe(false);
+    }
+  });
+
+  it('returns true for plain objects, null-prototype objects, and Error instances', () => {
+    expect(isRecord({})).toBe(true);
+    expect(isRecord({ a: 1 })).toBe(true);
+    expect(isRecord(Object.create(null))).toBe(true);
+    // adaptive-config-identity.ts relies on isRecord(error) to read error['code'].
+    expect(isRecord(new Error('boom'))).toBe(true);
   });
 });

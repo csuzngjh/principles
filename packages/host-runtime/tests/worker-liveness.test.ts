@@ -1,0 +1,219 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  WORKER_LIVENESS_STAGE_DEADLINE_MS,
+  createWorkerLogger,
+  directoryExists,
+  finalizeWorkerLiveness,
+  invocationIdLivenessPatch,
+  isPlainRecord,
+  readWorkerLiveness,
+  resolveWorkerCycleDriver,
+  writeWorkerLiveness,
+} from '../src/worker-liveness.js';
+
+const LIVENESS_FILE = 'test-worker-liveness.json';
+
+let workspaceDir: string;
+let prevSource: string | undefined;
+let prevInvocationId: string | undefined;
+
+beforeEach(() => {
+  workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-worker-liveness-'));
+  prevSource = process.env.PD_INVOCATION_SOURCE;
+  prevInvocationId = process.env.PD_INVOCATION_ID;
+  delete process.env.PD_INVOCATION_SOURCE;
+  delete process.env.PD_INVOCATION_ID;
+});
+
+afterEach(() => {
+  if (prevSource === undefined) delete process.env.PD_INVOCATION_SOURCE;
+  else process.env.PD_INVOCATION_SOURCE = prevSource;
+  if (prevInvocationId === undefined) delete process.env.PD_INVOCATION_ID;
+  else process.env.PD_INVOCATION_ID = prevInvocationId;
+  fs.rmSync(workspaceDir, { recursive: true, force: true });
+});
+
+describe('worker-liveness helpers', () => {
+  it('exposes expected stage deadlines for all three host workers', () => {
+    expect(WORKER_LIVENESS_STAGE_DEADLINE_MS).toEqual({
+      ownership_check: 60_000,
+      declaration: 60_000,
+      catch_up: 5 * 60_000,
+      reconcile: 5 * 60_000,
+      post_processing: 5 * 60_000,
+      pain_evidence_recovery: 5 * 60_000,
+      downstream_cycle: 10 * 60_000,
+      diagnosis_execution: 15 * 60_000,
+    });
+  });
+
+  it('isPlainRecord accepts only non-null non-array objects', () => {
+    expect(isPlainRecord({})).toBe(true);
+    expect(isPlainRecord({ a: 1 })).toBe(true);
+    expect(isPlainRecord(null)).toBe(false);
+    expect(isPlainRecord(undefined)).toBe(false);
+    expect(isPlainRecord([])).toBe(false);
+    expect(isPlainRecord('str')).toBe(false);
+    expect(isPlainRecord(42)).toBe(false);
+  });
+
+  it('directoryExists distinguishes directories, files, and missing paths', () => {
+    const filePath = path.join(workspaceDir, 'file.txt');
+    fs.writeFileSync(filePath, 'hello', 'utf8');
+    expect(directoryExists(workspaceDir)).toBe(true);
+    expect(directoryExists(filePath)).toBe(false);
+    expect(directoryExists(path.join(workspaceDir, 'missing'))).toBe(false);
+  });
+
+  it('createWorkerLogger returns the provided logger or a safe no-op logger', () => {
+    const custom = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    expect(createWorkerLogger(custom)).toBe(custom);
+    const noop = createWorkerLogger();
+    expect(() => {
+      noop.info('i');
+      noop.warn('w');
+      noop.error('e');
+    }).not.toThrow();
+  });
+
+  it('resolveWorkerCycleDriver attributes only service_host and collapses legacy/unknown to manual', () => {
+    expect(resolveWorkerCycleDriver()).toBe('manual');
+    process.env.PD_INVOCATION_SOURCE = 'companion';
+    expect(resolveWorkerCycleDriver()).toBe('manual');
+    process.env.PD_INVOCATION_SOURCE = 'manual';
+    expect(resolveWorkerCycleDriver()).toBe('manual');
+    process.env.PD_INVOCATION_SOURCE = 'service_host';
+    expect(resolveWorkerCycleDriver()).toBe('service_host');
+  });
+
+  it('invocationIdLivenessPatch records non-empty ids and clears empty/absent ids', () => {
+    expect(invocationIdLivenessPatch()).toEqual({ lastInvocationId: null });
+    process.env.PD_INVOCATION_ID = '';
+    expect(invocationIdLivenessPatch()).toEqual({ lastInvocationId: null });
+    process.env.PD_INVOCATION_ID = 'inv-123';
+    expect(invocationIdLivenessPatch()).toEqual({ lastInvocationId: 'inv-123' });
+  });
+
+  it('writeWorkerLiveness creates .state, merges patches, adds updatedAt, and leaves no staging residue', () => {
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'catch_up', keepMe: true });
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'downstream_cycle' });
+
+    const record = readWorkerLiveness(workspaceDir, LIVENESS_FILE);
+    expect(record).toMatchObject({
+      runningStage: 'downstream_cycle',
+      keepMe: true,
+    });
+    expect(typeof record?.updatedAt).toBe('string');
+    expect(fs.readdirSync(path.join(workspaceDir, '.state'))).toEqual([LIVENESS_FILE]);
+    if (process.platform !== 'win32') {
+      const mode = fs.statSync(path.join(workspaceDir, '.state', LIVENESS_FILE)).mode & 0o777;
+      expect(mode).toBe(0o600);
+    }
+  });
+
+  it('readWorkerLiveness returns null for missing, corrupt, non-record JSON and preserves historical records verbatim', () => {
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toBeNull();
+
+    const stateDir = path.join(workspaceDir, '.state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    const file = path.join(stateDir, LIVENESS_FILE);
+
+    fs.writeFileSync(file, '{not-json', 'utf8');
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toBeNull();
+
+    fs.writeFileSync(file, JSON.stringify(['array']), 'utf8');
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toBeNull();
+
+    fs.writeFileSync(file, JSON.stringify({ lastCycleDriver: 'companion', lastCycleMode: 'ready' }), 'utf8');
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toEqual({
+      lastCycleDriver: 'companion',
+      lastCycleMode: 'ready',
+    });
+  });
+
+  it('writeWorkerLiveness recovers cleanly when existing liveness file is malformed JSON', () => {
+    const stateDir = path.join(workspaceDir, '.state');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, LIVENESS_FILE), '{corrupt', 'utf8');
+
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'declaration' });
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toMatchObject({ runningStage: 'declaration' });
+  });
+
+  it('rejects path-traversal and non-basename liveness file names on both read and write', () => {
+    const outsidePath = path.join(workspaceDir, 'escaped.json');
+    for (const badName of ['', '.', '..', '../escaped.json', 'sub/file.json', 'sub\\file.json', path.join(workspaceDir, 'abs.json')]) {
+      writeWorkerLiveness(workspaceDir, badName, { runningStage: 'catch_up' });
+      expect(readWorkerLiveness(workspaceDir, badName)).toBeNull();
+    }
+    expect(fs.existsSync(outsidePath)).toBe(false);
+    expect(fs.existsSync(path.join(workspaceDir, '.state'))).toBe(false);
+  });
+
+  it('writeWorkerLiveness swallows write failures so bookkeeping cannot break a worker cycle', () => {
+    // Place a regular file at `.state` so mkdirSync/atomic write fails deterministically.
+    fs.writeFileSync(path.join(workspaceDir, '.state'), 'not-a-directory', 'utf8');
+    expect(() => writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'catch_up' })).not.toThrow();
+    expect(readWorkerLiveness(workspaceDir, LIVENESS_FILE)).toBeNull();
+  });
+
+  it('finalizeWorkerLiveness clears running stage/deadline, records duration/mode/driver/reason, and clears stale invocation id', () => {
+    const startedAt = new Date(Date.now() - 250);
+    process.env.PD_INVOCATION_SOURCE = 'service_host';
+    process.env.PD_INVOCATION_ID = 'inv-abc';
+
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, {
+      runningStage: 'downstream_cycle',
+      stageDeadline: new Date(Date.now() + 60_000).toISOString(),
+    });
+    finalizeWorkerLiveness(workspaceDir, LIVENESS_FILE, {
+      cycleStartedAt: startedAt,
+      mode: 'degraded',
+      reason: 'downstream:cycle_error',
+    });
+
+    const first = readWorkerLiveness(workspaceDir, LIVENESS_FILE);
+    expect(first).toMatchObject({
+      runningStage: null,
+      stageDeadline: null,
+      lastCycleMode: 'degraded',
+      lastCycleDriver: 'service_host',
+      lastDegradedReason: 'downstream:cycle_error',
+      lastInvocationId: 'inv-abc',
+    });
+    expect(typeof first?.lastCycleCompletedAt).toBe('string');
+    expect(typeof first?.lastCycleDurationMs).toBe('number');
+    expect((first?.lastCycleDurationMs as number)).toBeGreaterThanOrEqual(200);
+
+    // Manual cycle clears stale lastInvocationId and omits lastDegradedReason patch when reason is undefined.
+    delete process.env.PD_INVOCATION_SOURCE;
+    delete process.env.PD_INVOCATION_ID;
+    finalizeWorkerLiveness(workspaceDir, LIVENESS_FILE, { cycleStartedAt: startedAt, mode: 'ready' });
+    const second = readWorkerLiveness(workspaceDir, LIVENESS_FILE);
+    expect(second).toMatchObject({
+      runningStage: null,
+      stageDeadline: null,
+      lastCycleMode: 'ready',
+      lastCycleDriver: 'manual',
+      lastInvocationId: null,
+      lastDegradedReason: 'downstream:cycle_error',
+    });
+  });
+
+  it('finalizeWorkerLiveness omits lastDegradedReason on a fresh ready cycle', () => {
+    const startedAt = new Date();
+    finalizeWorkerLiveness(workspaceDir, LIVENESS_FILE, { cycleStartedAt: startedAt, mode: 'ready' });
+    const record = readWorkerLiveness(workspaceDir, LIVENESS_FILE);
+    expect(record).toMatchObject({
+      runningStage: null,
+      stageDeadline: null,
+      lastCycleMode: 'ready',
+      lastCycleDriver: 'manual',
+      lastInvocationId: null,
+    });
+    expect(Object.hasOwn(record ?? {}, 'lastDegradedReason')).toBe(false);
+  });
+});

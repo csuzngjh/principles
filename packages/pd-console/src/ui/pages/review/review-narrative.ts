@@ -43,6 +43,8 @@ export interface ReviewNarrative {
   evidenceInsufficient: boolean;
   /** No readable principle sentence — the heading falls back and says so. */
   textMissing: boolean;
+  /** The incident overview is empty: there is genuinely no source to read (D-03). */
+  incidentMissing: boolean;
   /** The approval's lineage resolved to no principle name (PRI-940/941). */
   sourceUnlinked: boolean;
 }
@@ -57,6 +59,54 @@ export function looksTechnical(text: string): boolean {
   return UUID.test(text) || PATH_LIKE.test(text) || RAW_JSON.test(text) || RAW_ENUM.test(text);
 }
 
+const UUID_WHOLE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PATH_WHOLE = /^(?:[A-Za-z]:\\|\/|~\/)\S+$/;
+const TRAILING_PUNCTUATION = /[\s。.!?！？;；,，]+$/;
+
+/**
+ * True only when the WHOLE text is a machine value (a bare UUID, a bare path,
+ * or a bare JSON document) and carries no human sentence. A sentence that merely
+ * mentions an identifier is still readable: identifiers only change how it is
+ * displayed (see `splitTechnicalSegments`), never whether it is shown (D-01).
+ */
+export function isPurelyTechnical(text: string): boolean {
+  const trimmed = text.trim().replace(TRAILING_PUNCTUATION, '');
+  if (trimmed === '') return false;
+  if (UUID_WHOLE.test(trimmed)) return true;
+  if (PATH_WHOLE.test(trimmed) && !/[，。；！？]/u.test(trimmed)) return true;
+  if (!RAW_JSON.test(trimmed)) return false;
+  try { JSON.parse(trimmed); return true; } catch { return false; }
+}
+
+const TECHNICAL_TOKEN = new RegExp(
+  [
+    UUID.source.replaceAll('a-f', 'a-fA-F'),
+    String.raw`(?<![^\s（(])(?:[A-Za-z]:\\|\/|~\/)[^\s，。；、)）]+`,
+    RAW_ENUM.source,
+  ].join('|'),
+  'g',
+);
+
+/**
+ * Splits text into plain and technical runs so the UI can render identifiers
+ * in monospace without dropping any text. Joining every `text` reproduces the
+ * input exactly.
+ */
+export function splitTechnicalSegments(text: string): { text: string; tech: boolean }[] {
+  if (text === '') return [];
+  if (isPurelyTechnical(text)) return [{ text, tech: true }];
+  const segments: { text: string; tech: boolean }[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(TECHNICAL_TOKEN)) {
+    const start = match.index ?? 0;
+    if (start > cursor) segments.push({ text: text.slice(cursor, start), tech: false });
+    segments.push({ text: match[0], tech: true });
+    cursor = start + match[0].length;
+  }
+  if (cursor < text.length) segments.push({ text: text.slice(cursor), tech: false });
+  return segments;
+}
+
 function firstSentence(text: string | null | undefined): string {
   if (typeof text !== 'string') return '';
   const trimmed = text.trim();
@@ -66,9 +116,10 @@ function firstSentence(text: string | null | undefined): string {
   return sentence;
 }
 
-function readable(text: string | null | undefined): string {
+export function readable(text: string | null | undefined): string {
+  if (typeof text === 'string' && isPurelyTechnical(text)) return '';
   const sentence = firstSentence(text);
-  if (sentence === '' || looksTechnical(sentence)) return '';
+  if (sentence === '' || isPurelyTechnical(sentence)) return '';
   return sentence;
 }
 
@@ -76,7 +127,7 @@ function readable(text: string | null | undefined): string {
 function fullText(text: string | null | undefined, fallback: string): string {
   if (typeof text !== 'string') return fallback;
   const normalized = text.replace(/\s+/g, ' ').trim();
-  if (normalized === '' || looksTechnical(normalized)) return fallback;
+  if (normalized === '' || isPurelyTechnical(normalized)) return fallback;
   return normalized;
 }
 
@@ -128,7 +179,7 @@ function humanTime(iso: string, language?: string): string {
 /** A machine grouping key is never a title (PRI-940). */
 function decisionHeading(title: string, t: Translate): string {
   const trimmed = title.trim();
-  if (trimmed.startsWith('unlinked:') || looksTechnical(trimmed)) return t('pages.review.fallback.heading');
+  if (trimmed.startsWith('unlinked:') || isPurelyTechnical(trimmed)) return t('pages.review.fallback.heading');
   return clip(trimmed, 18) || t('pages.review.fallback.heading');
 }
 
@@ -161,6 +212,7 @@ function emptyNarrative(item: ReviewItem, t: Translate): ReviewNarrative {
     technical: [],
     evidenceInsufficient: true,
     textMissing: true,
+    incidentMissing: true,
     sourceUnlinked: false,
   };
 }
@@ -197,7 +249,7 @@ function decisionNarrative(item: ReviewItem, t: Translate, language?: string): R
     if (row.note.trim() !== '') evidenceRows.push(row.note);
   }
   for (const row of decision.review?.evidence.items ?? []) {
-    const value = looksTechnical(row.value) || row.value.trim() === '' ? '' : row.value;
+    const value = isPurelyTechnical(row.value) || row.value.trim() === '' ? '' : row.value;
     evidenceRows.push(value === '' ? row.label : `${row.label}：${value}`);
   }
   for (const concern of brief?.concerns ?? []) evidenceRows.push(concern);
@@ -245,6 +297,7 @@ function decisionNarrative(item: ReviewItem, t: Translate, language?: string): R
     technical,
     evidenceInsufficient: evidence.length === 0 || decision.review?.evidence.completeness === 'insufficient',
     textMissing: readable(brief?.principle?.statement) === '' && readable(item.title) === '',
+    incidentMissing: happenedRaw.trim() === '',
     sourceUnlinked: false,
   };
 }
@@ -312,6 +365,8 @@ function approvalNarrative(item: ReviewItem, t: Translate, language?: string): R
     technical,
     evidenceInsufficient: group.artifactUnavailable === true || evidence.length === 0,
     textMissing: candidate === '',
+    // The approval's incident arrives asynchronously; the page decides.
+    incidentMissing: false,
     sourceUnlinked: showsUnlinkedCandidateNote(group),
   };
 }
@@ -342,6 +397,8 @@ export function reviewActionAvailability(input: {
    * can still close the record without deleting its history.
    */
   approveBlocked?: boolean;
+  /** No incident overview exists (D-03/D-04): approving would accept an unsourced proposal. */
+  incidentMissing?: boolean;
 }): { approveDisabled: boolean; rejectDisabled: boolean } {
   const { narrative, lockedReason } = input;
   return {
@@ -349,10 +406,26 @@ export function reviewActionAvailability(input: {
       || input.acceptForbidden === true
       || narrative.evidenceInsufficient
       || narrative.textMissing
+      || input.incidentMissing === true
       || input.approveBlocked === true
       || (input.requiresAcknowledgement === true && input.acknowledged !== true),
     rejectDisabled: lockedReason !== null,
   };
+}
+
+/**
+ * Why approve is unavailable for content reasons, so the card can offer the
+ * right exit. `no_source`: there is no incident overview at all. `needs_check`:
+ * a source exists but the material must be checked first. `null`: content is
+ * not what blocks the Owner.
+ */
+export function reviewBlockKind(input: {
+  narrative: Pick<ReviewNarrative, 'textMissing' | 'evidenceInsufficient'>;
+  incidentMissing?: boolean;
+}): 'no_source' | 'needs_check' | null {
+  if (input.incidentMissing === true) return 'no_source';
+  if (input.narrative.textMissing || input.narrative.evidenceInsufficient) return 'needs_check';
+  return null;
 }
 
 /**

@@ -22,6 +22,7 @@
  */
 import * as fs from 'node:fs';
 import path from 'node:path';
+import { printWorkerContractError } from './worker-contract-error.js';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { resolvePdHome } from '@principles/install-layout';
 import { acquireWorkspaceServiceRunLock, releaseServiceRunLock } from '../services/service-host/locking/service-run-lock.js';
@@ -84,53 +85,20 @@ export async function handleOpenClawWorker(options: OpenClawWorkerOptions): Prom
   // cli-1: exactly one JSON document; the two single-output forms are --once
   // and --readiness, and they are mutually exclusive.
   if (options.json === true && options.once !== true && options.readiness !== true) {
-    const error = {
-      generatedAt: new Date().toISOString(),
-      host: 'openclaw',
-      error: 'cli_contract',
-      reason: 'json_without_once_or_readiness',
-      nextAction: 'Use --json with --once (one bounded cycle) or --readiness (no-consume self-check).',
-    };
-    console.log(JSON.stringify(error));
-    process.exitCode = 1;
-    return;
+    return printWorkerContractError({ host: 'openclaw', json: true }, 'json_without_once_or_readiness',
+      'Use --json with --once (one bounded cycle) or --readiness (no-consume self-check).');
   }
   if (options.once === true && options.readiness === true) {
-    const error = {
-      generatedAt: new Date().toISOString(),
-      host: 'openclaw',
-      error: 'cli_contract',
-      reason: 'once_and_readiness_mutually_exclusive',
-      nextAction: 'Choose --once (bounded consuming cycle) or --readiness (no-consume self-check), not both.',
-    };
-    console.log(JSON.stringify(error));
-    process.exitCode = 1;
-    return;
+    return printWorkerContractError({ host: 'openclaw', json: true }, 'once_and_readiness_mutually_exclusive',
+      'Choose --once (bounded consuming cycle) or --readiness (no-consume self-check), not both.');
   }
   if (options.once !== true && options.readiness !== true) {
-    const error = {
-      generatedAt: new Date().toISOString(),
-      host: 'openclaw',
-      error: 'cli_contract',
-      reason: 'mode_required',
-      nextAction: 'The OpenClaw worker is bounded by design: pass --once for one cycle or --readiness for the no-consume self-check. There is no continuous mode — the PD Service Host owns triggering.',
-    };
-    console.log(JSON.stringify(error));
-    process.exitCode = 1;
-    return;
+    return printWorkerContractError({ host: 'openclaw', json: true }, 'mode_required',
+      'The OpenClaw worker is bounded by design: pass --once for one cycle or --readiness for the no-consume self-check. There is no continuous mode — the PD Service Host owns triggering.');
   }
   if (options.workspace === undefined || options.workspace.trim().length === 0) {
-    const error = {
-      generatedAt: new Date().toISOString(),
-      host: 'openclaw',
-      error: 'cli_contract',
-      reason: 'workspace_required',
-      nextAction: 'Pass --workspace <canonical-workspace-dir>; the OpenClaw worker never infers a workspace from the working directory.',
-    };
-    if (options.json === true) console.log(JSON.stringify(error));
-    else console.error(`[PD:OpenClawWorker] --workspace is required: ${error.nextAction}`);
-    process.exitCode = 1;
-    return;
+    return printWorkerContractError({ host: 'openclaw', json: options.json === true }, 'workspace_required',
+      'Pass --workspace <canonical-workspace-dir>; the OpenClaw worker never infers a workspace from the working directory.');
   }
 
   const workspace = resolveWorkspaceDir(options.workspace);

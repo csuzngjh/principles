@@ -21,7 +21,8 @@
  */
 
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import type { Stage2ConversationContext } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
@@ -185,9 +186,10 @@ export function hydrateStage2ContextForCandidate(
 
   let db: Database.Database | null = null;
   try {
-    db = input.databaseFactory
-      ? input.databaseFactory(dbPath)
-      : new Database(dbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(dbPath, {
+      readonly: true,
+      ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
+    });
 
     const tableExists = db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'governance_observations' LIMIT 1")

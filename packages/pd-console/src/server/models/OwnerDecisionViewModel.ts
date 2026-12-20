@@ -529,6 +529,9 @@ export class OwnerDecisionViewModel {
         // revisions.
         scribeMaterials.push(material);
         if (scribe === null || material.updatedAt >= scribe.updatedAt) scribe = material;
+      } else if (taskKind === undefined) {
+        const revision = pendingRevisionMaterial(row, boundRows, snapshot);
+        if (revision) scribeMaterials.push(revision);
       }
     }
     if (!compact) {
@@ -626,7 +629,7 @@ export class OwnerDecisionViewModel {
       // Targeted content read for the semantic axes (scribe/philosopher text):
       // the shared governance SELECT omits content_json by design.
       const piArtifactContentRows = db.prepare(
-        'SELECT artifact_id, source_task_id, source_principle_id, lineage_artifact_ids, content_json, updated_at FROM pi_artifacts ORDER BY artifact_id ASC',
+        'SELECT artifact_id, artifact_kind, validation_status, source_task_id, source_principle_id, lineage_artifact_ids, content_json, updated_at FROM pi_artifacts ORDER BY artifact_id ASC',
       ).all();
       for (const row of db.prepare('SELECT candidate_id, status, recommendation_kind, description, abstracted_principle, trigger_pattern, action, title, confidence, artifact_id FROM principle_candidates').all()) {
         if (!isRecord(row)) continue;
@@ -722,6 +725,44 @@ export class OwnerDecisionViewModel {
 }
 
 // ── PI artifact content parsers (rc-1/rc-2: untrusted JSON, validated) ─────
+
+/**
+ * An owner can revise an active prompt without a new generation task.
+ * Accept only the revision's OWN validated statement, never text from
+ * its parent or a sibling. This supplies pending decision material only;
+ * it cannot replace the current Library summary, or grant permission.
+ */
+function pendingRevisionMaterial(
+  row: Record<string, unknown>, boundRows: unknown[], snapshot: BatchSnapshot,
+): ScribeMaterial | null {
+  if (row.artifact_kind !== 'principle' || row.validation_status !== 'validated') return null;
+  const id = readOwnString(row, 'artifact_id');
+  const task = readOwnString(row, 'source_task_id');
+  const body = readOwnString(row, 'content_json');
+  if (!id || !task || !body) return null;
+  const approvals = snapshot.approvalRows.filter(a => isRecord(a) && a.artifact_id === id
+    && a.status === 'pending' && a.channel === 'prompt');
+  if (approvals.length !== 1) return null;
+
+  let parent: string;
+  try {
+    const parents: unknown = JSON.parse(readOwnString(row, 'lineage_artifact_ids') ?? 'null');
+    const content: unknown = JSON.parse(body);
+    // buildOwnerRevisionArtifact appends the current artifact to lineage;
+    // a shared principle, task name or similar wording is not a join.
+    if (!Array.isArray(parents) || !parents.length || !parents.every(p => typeof p === 'string' && p.trim())
+      || parents.includes(id) || !isRecord(content) || content.taskId !== task || Object.hasOwn(content, 'text')) return null;
+    parent = parents[parents.length - 1];
+  } catch { return null; }
+  const samePrinciple = new Set(boundRows.filter(isRecord).map(r => r.artifact_id));
+  const active = snapshot.activationRows.filter(isRecord).filter(a => samePrinciple.has(a.artifact_id)
+    && a.channel === 'prompt' && a.deactivated_at === null);
+  if (active.length !== 1 || active[0]?.artifact_id !== parent || active[0].action !== 'prompt_activate') return null;
+  if (!boundRows.some(p => isRecord(p) && p.artifact_id === parent
+    && p.artifact_kind === 'principle' && p.validation_status === 'validated')) return null;
+  const material = parseScribeContent(id, body, readOwnString(row, 'updated_at') ?? '');
+  return material?.statement?.trim() ? material : null;
+}
 
 function parseScribeContent(artifactId: string, contentJson: string, updatedAt: string): ScribeMaterial | null {
   let parsed: unknown;

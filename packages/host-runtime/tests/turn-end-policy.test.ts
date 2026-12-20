@@ -1,0 +1,393 @@
+import { describe, expect, it, vi } from 'vitest';
+import { buildToolSemanticRegistry } from '@principles/core/runtime/internalization/tool-semantic-registry';
+import { createWorkspace, removeWorkspace, seedPolicy, type Workspace } from './helpers/rule-policy-gate-fixture.js';
+import { readDegradedEnforcement } from '../src/degraded-enforcement-marker.js';
+import { evaluateTurnEndPolicies, type TurnEndSystemRuntime } from '../src/turn-end-policy.js';
+
+const built = buildToolSemanticRegistry();
+if (!built.ok) throw new Error('baseline registry invalid');
+const REGISTRY = built.registry;
+const SESSION = 'turn-end-session';
+const SESSION_KEY = 'agent:main:turn-end-session';
+const BASE_MS = Date.UTC(2026, 0, 5, 12, 0, 0);
+const CHECKS = [
+  { id: 'criteria_checked', act: 'verify' as const, question: '逐项对照 Owner 验收口径，哪些已覆盖、哪些未覆盖' },
+  { id: 'prerequisites_checked', act: 'verify' as const, question: '盘点缺少的前提条件' },
+  { id: 'untested_scope_stated', act: 'verify' as const, question: '写明未测范围' },
+];
+const P13 = '【PD 审计 · 来自 Principles Disciple，不是 Owner 本人】你本轮写入了交付性文件，但还没有对照 Owner 的验收口径逐项核对。请现在逐项核对后再给出结论：\n- 逐项对照 Owner 验收口径，哪些已覆盖、哪些未覆盖\n- 盘点缺少的前提条件\n- 写明未测范围\n如果本会话里没有明确的验收口径，请写明这一点，并以 Owner 的原始要求为准。这条消息不代表 Owner 的任何批准或新要求。';
+
+function rewrite(content: Record<string, unknown>): Record<string, unknown> {
+  const policy = content.rulePolicy as Record<string, unknown>;
+  const obligation = policy.obligation as Record<string, unknown>;
+  return {
+    ...content,
+    factCatalogVersion: 3,
+    rulePolicy: {
+      ...policy,
+      appliesTo: ['turn_end'],
+      trigger: { fact: 'turn.hasWrites' },
+      obligation: { ...obligation, acts: ['verify'], customChecks: CHECKS, freshAfter: 'session.lastWriteAt', scope: { enforce: false } },
+      suggestedEnforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 },
+      extraExemptPrefixes: ['memory/'],
+      tests: [
+        { id: 'source-1', origin: 'source', description: 'source', facts: { 'turn.hasWrites': true }, expect: 'trigger' },
+        { id: 'pos-1', origin: 'positive', description: 'positive 1', facts: { 'turn.hasWrites': true }, expect: 'trigger' },
+        { id: 'pos-2', origin: 'positive', description: 'positive 2', facts: { 'turn.hasWrites': true }, expect: 'trigger' },
+        { id: 'neg-1', origin: 'negative', description: 'negative 1', facts: { 'turn.hasWrites': false }, expect: 'no_trigger' },
+        { id: 'neg-2', origin: 'negative', description: 'negative 2', facts: { 'turn.hasWrites': false }, expect: 'no_trigger' },
+      ],
+    },
+  };
+}
+
+function turn(runId: string, options: { userText?: string; write?: boolean; finalToolCall?: boolean; finalError?: boolean; finalAborted?: boolean; success?: boolean } = {}) {
+  const write = options.write !== false;
+  const name = write ? 'write' : 'read';
+  const path = write ? 'deliverable.txt' : 'input.txt';
+  const failedTerminal = options.finalError === true || options.finalAborted === true;
+  return {
+    success: options.success !== false,
+    runId,
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: options.userText ?? `请${write ? '写入' : '读取'} ${path}` }], timestamp: BASE_MS },
+      { role: 'assistant', content: [{ type: 'toolCall', id: `call-${name}`, name: 'exec', arguments: { code: `return await ${name}({ path: "${path}"${write ? ', content: "x"' : ''} });` } }], timestamp: BASE_MS + 100 },
+      { role: 'toolResult', toolCallId: `call-${name}`, toolName: 'exec', content: [], isError: false, timestamp: BASE_MS + 1000 },
+      { role: 'assistant', content: options.finalToolCall === true ? [{ type: 'toolCall', id: 'call-final', name: 'exec', arguments: { code: 'return 1;' } }] : failedTerminal ? [] : [{ type: 'text', text: write ? '已完成' : '已读' }], stopReason: options.finalError === true ? 'error' : options.finalAborted === true ? 'aborted' : 'stop', timestamp: BASE_MS + 1100 },
+    ],
+  };
+}
+
+function fakeRuntime(options: { noSettlement?: boolean; accepted?: boolean; throwInEnqueue?: boolean } = {}) {
+  const calls: { text: string; options: Record<string, unknown> }[] = [];
+  const events: string[] = [];
+  const runtime: TurnEndSystemRuntime = {
+    captureSessionEventTarget(agentId, sessionKey) {
+      events.push(`capture:${agentId}:${sessionKey}`);
+      return { generation: 1 };
+    },
+    enqueueSessionEvent(text, enqueueOptions) {
+      events.push('enqueue');
+      calls.push({ text, options: enqueueOptions as Record<string, unknown> });
+      if (options.throwInEnqueue === true) throw new Error('enqueue exploded');
+      return {
+        accepted: Promise.resolve(options.accepted === false ? { ok: false, error: 'admission refused' } : { ok: true }),
+        settled: options.noSettlement ? undefined : Promise.resolve({ status: 'completed', terminalOutcome: { status: 'ok' }, executionStarted: true }),
+        cancel: () => undefined,
+      };
+    },
+  };
+  return { runtime, calls, events };
+}
+
+async function seedTurnPolicy(workspace: Workspace, action: 'code_tool_hook_live_activate' | 'code_tool_hook_shadow_activate') {
+  return seedPolicy(workspace.connection, {
+    ruleId: 'rule-turn-end',
+    action,
+    enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 },
+    rewriteContent: rewrite,
+  });
+}
+
+function inputFor(workspace: Workspace, event: unknown, systemRuntime?: TurnEndSystemRuntime) {
+  return {
+    workspaceDir: workspace.gov,
+    projectRoot: workspace.project,
+    hostKind: 'openclaw' as const,
+    hostSessionId: SESSION,
+    agentId: 'main',
+    sessionKey: SESSION_KEY,
+    event: event as { success?: unknown; messages?: unknown; runId?: unknown },
+    toolSemantics: REGISTRY,
+    now: () => new Date(BASE_MS + 2000),
+    ...(systemRuntime === undefined ? {} : { systemRuntime }),
+  };
+}
+
+function decisions(workspace: Workspace): Record<string, unknown>[] {
+  return workspace.connection.getDb().prepare('SELECT * FROM policy_decisions ORDER BY rowid').all() as Record<string, unknown>[];
+}
+
+function counter(workspace: Workspace, mode = 'live'): number {
+  const row = workspace.connection.getDb().prepare('SELECT applicable_count AS n FROM policy_session_counters WHERE rule_id = ? AND mode = ? AND host_session_id = ?').get('rule-turn-end', mode, SESSION) as { n: number } | undefined;
+  return row?.n ?? 0;
+}
+
+async function evaluateAndSettle(input: Parameters<typeof evaluateTurnEndPolicies>[0]) {
+  const result = await evaluateTurnEndPolicies(input);
+  await result.background;
+  return result;
+}
+
+describe('evaluateTurnEndPolicies', () => {
+  it('returns without evaluating when no active exact turn_end rule exists', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedPolicy(workspace.connection, { ruleId: 'rule-write-only', action: 'code_tool_hook_live_activate', enforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 } });
+      const fake = fakeRuntime();
+      const result = await evaluateTurnEndPolicies(inputFor(workspace, turn('run-no-rule'), fake.runtime));
+      expect(result).toMatchObject({ status: 'skipped', reason: 'no_turn_end_rules', pushback: 'none' });
+      expect(fake.calls).toEqual([]);
+      expect(decisions(workspace)).toEqual([]);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('shadow records the pushback it would have sent, but never captures or enqueues', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_shadow_activate');
+      const fake = fakeRuntime();
+      const result = await evaluateAndSettle(inputFor(workspace, turn('run-shadow'), fake.runtime));
+      expect(result).toMatchObject({ status: 'evaluated', pushback: 'would_send' });
+      expect(fake.calls).toEqual([]);
+      expect(fake.events).toEqual([]);
+      const rows = decisions(workspace);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ rule_id: 'rule-turn-end', mode: 'shadow', conclusion: 'observe', expr_result: 'true', tool_call_id: 'turn_end:run-shadow' });
+      expect(String(rows[0].trace_json)).toContain('policy_conclusion:pushback');
+      expect(String(rows[0].trace_json)).toContain('pushback_shadow_would_send');
+      expect(counter(workspace, 'shadow')).toBe(1);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('live captures the target, sends exact P-13 once and records pushback_sent plus the settled result', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      const result = await evaluateAndSettle(inputFor(workspace, turn('run-live'), fake.runtime));
+      expect(result).toMatchObject({ status: 'evaluated', pushback: 'sent' });
+      expect(fake.events).toEqual([`capture:main:${SESSION_KEY}`, 'enqueue']);
+      expect(fake.calls).toHaveLength(1);
+      expect(fake.calls[0]?.text).toBe(P13);
+      expect(fake.calls[0]?.options).toMatchObject({ agentId: 'main', sessionKey: SESSION_KEY, expectedTarget: { generation: 1 } });
+      const rows = decisions(workspace);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ mode: 'live', conclusion: 'observe', expr_result: 'true' });
+      expect(String(rows[0].trace_json)).toContain('pushback_sent');
+      expect(String(rows[0].trace_json)).toContain('pushback_settled:completed:ok');
+      expect(String(rows[0].trace_json)).toContain('pushback_sender:principles-disciple');
+      expect(counter(workspace)).toBe(1);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('does not evaluate or send again for the same session and run', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      await evaluateAndSettle(inputFor(workspace, turn('run-duplicated'), fake.runtime));
+      const second = await evaluateAndSettle(inputFor(workspace, turn('run-duplicated'), fake.runtime));
+      expect(second).toMatchObject({ status: 'skipped', reason: 'turn_end_run_already_evaluated' });
+      expect(fake.calls).toHaveLength(1);
+      expect(decisions(workspace)).toHaveLength(1);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('ignores an errored attempt, evaluates the successful retry of the same run once, and keeps later duplicates deduped', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      const runId = 'run-error-then-success';
+      const errorAttempt = {
+        success: true,
+        runId,
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: '请写入 deliverable.txt' }], timestamp: BASE_MS },
+          { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.', timestamp: BASE_MS + 100 },
+        ],
+      };
+      const first = await evaluateAndSettle(inputFor(workspace, errorAttempt, fake.runtime));
+      expect(first).toMatchObject({ status: 'skipped', reason: 'final_assistant_error' });
+      expect(decisions(workspace)).toEqual([]);
+
+      const completed = turn(runId);
+      completed.messages.splice(1, 0, errorAttempt.messages[1]);
+      const second = await evaluateAndSettle(inputFor(workspace, completed, fake.runtime));
+      expect(second).toMatchObject({ status: 'evaluated', pushback: 'sent' });
+      expect(fake.calls).toHaveLength(1);
+      expect(decisions(workspace)).toHaveLength(1);
+
+      const repeatedCompletion = await evaluateAndSettle(inputFor(workspace, completed, fake.runtime));
+      expect(repeatedCompletion).toMatchObject({ status: 'skipped', reason: 'turn_end_run_already_evaluated' });
+      expect(fake.calls).toHaveLength(1);
+      expect(decisions(workspace)).toHaveLength(1);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('writes no evaluation or ledger row for consecutive errored attempts', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      const runId = 'run-consecutive-errors';
+      const errorAttempt = {
+        success: true,
+        runId,
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: '请写入 deliverable.txt' }], timestamp: BASE_MS },
+          { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'Request timed out.', timestamp: BASE_MS + 100 },
+        ],
+      };
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const result = await evaluateAndSettle(inputFor(workspace, errorAttempt, fake.runtime));
+        expect(result).toMatchObject({ status: 'skipped', reason: 'final_assistant_error' });
+      }
+      expect(fake.calls).toEqual([]);
+      expect(decisions(workspace)).toEqual([]);
+      expect(counter(workspace)).toBe(0);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('does not evaluate an aborted run even if the host marks the attempt successful', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      const result = await evaluateAndSettle(inputFor(workspace, turn('run-aborted', { finalAborted: true, success: true }), fake.runtime));
+      expect(result).toMatchObject({ status: 'skipped', reason: 'final_assistant_aborted' });
+      expect(fake.calls).toEqual([]);
+      expect(decisions(workspace)).toEqual([]);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it.each([
+    ['event trigger', { trigger: 'event' }, 'pushback_triggered_turn'],
+    ['fixed PD audit label', { userText: P13 }, 'pushback_message_present'],
+    ['unsuccessful agent end', { success: false }, 'agent_end_not_success'],
+    ['final assistant tool call', { finalToolCall: true }, 'final_assistant_has_tool_call'],
+    ['final assistant provider error', { finalError: true }, 'final_assistant_error'],
+  ] as const)('does not evaluate on %s', async (_name, mutation, reason) => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      const event = turn(`run-${reason}`, mutation as { userText?: string; success?: boolean; finalToolCall?: boolean });
+      const input = inputFor(workspace, event, fake.runtime);
+      const result = await evaluateTurnEndPolicies('trigger' in mutation ? { ...input, trigger: mutation.trigger } : input);
+      expect(result).toMatchObject({ status: 'skipped', reason });
+      expect(fake.calls).toEqual([]);
+      expect(decisions(workspace)).toEqual([]);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('surfaces a deferred ledger failure in both the hook and the enforcement health marker', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      workspace.connection.getDb().exec("CREATE TRIGGER fail_pushback BEFORE INSERT ON policy_decisions BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END");
+      const result = await evaluateAndSettle(inputFor(workspace, turn('write-fails'), fakeRuntime().runtime));
+      expect(result.warnings.join(' ')).toContain('policy_ledger_write_failed');
+      expect(readDegradedEnforcement(workspace.gov)).toMatchObject({ state: 'degraded', reason: 'turn_end_policy_ledger_write_failed' });
+      expect(counter(workspace)).toBe(0);
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('times out an unresolved settlement and retains one accepted delivery', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      vi.useFakeTimers();
+      const runtime: TurnEndSystemRuntime = {
+        captureSessionEventTarget: () => ({}),
+        enqueueSessionEvent: () => ({ accepted: { ok: true }, settled: new Promise(() => {}) }),
+      };
+      const input = inputFor(workspace, turn('never-settles'), runtime);
+      const result = await evaluateTurnEndPolicies(input);
+      expect(result.pushback).toBe('sent');
+      await vi.advanceTimersByTimeAsync(30001);
+      await result.background;
+      expect(result.warnings).toContain('pushback_settled:timeout');
+      expect((await evaluateTurnEndPolicies(input)).reason).toBe('turn_end_run_already_evaluated');
+      expect(decisions(workspace)).toHaveLength(1);
+    } finally { vi.useRealTimers(); removeWorkspace(workspace); }
+  });
+
+  it.each([true, false])('missing settlement %s stops at five sent pushbacks in a session day and records pushback_cap_reached', async (noSettlement) => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime({ noSettlement });
+      for (let index = 1; index <= 5; index += 1) await evaluateAndSettle(inputFor(workspace, turn(`run-cap-${index}`), fake.runtime));
+      expect(fake.calls).toHaveLength(5);
+      const sixth = await evaluateAndSettle(inputFor(workspace, turn('run-cap-6'), fake.runtime));
+      expect(sixth.pushback).toBe('cap_reached');
+      expect(fake.calls).toHaveLength(5);
+      expect(String(decisions(workspace).at(-1)?.trace_json)).toContain('pushback_cap_reached');
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('degrades to pushback_unavailable when runtime event functions are absent', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const result = await evaluateAndSettle(inputFor(workspace, turn('run-unavailable')));
+      expect(result).toMatchObject({ status: 'evaluated', pushback: 'unavailable' });
+      const rows = decisions(workspace);
+      expect(rows).toHaveLength(1);
+      expect(String(rows[0].trace_json)).toContain('pushback_unavailable');
+      expect(rows[0]).toMatchObject({ conclusion: 'observe' });
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('lets agent_end finish normally when enqueue throws and records pushback_failed', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime({ throwInEnqueue: true });
+      const result = await evaluateAndSettle(inputFor(workspace, turn('run-throw'), fake.runtime));
+      expect(result).toMatchObject({ status: 'evaluated', pushback: 'failed' });
+      expect(String(decisions(workspace)[0].trace_json)).toContain('pushback_failed:enqueue exploded');
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('does not send when verify after the last write satisfies the obligation', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      workspace.modeStore.declare({
+        hostKind: 'openclaw',
+        projectWorkspacePath: workspace.project,
+        hostSessionId: SESSION,
+        declaration: {
+          version: 1,
+          situation: { class: 'substantial', reason: 'verified the finished deliverable' },
+          mode: 'plan',
+          acts: {
+            verify: {
+              checks: [{ what: 'deliverable', how: 'read it back', result: 'pass' }],
+              gaps: [],
+              customAnswers: {
+                criteria_checked: 'covered and uncovered items checked',
+                prerequisites_checked: 'no missing prerequisite',
+                untested_scope_stated: 'untested scope written',
+              },
+            },
+          },
+        },
+        requiredCustomCheckIds: { verify: ['criteria_checked', 'prerequisites_checked', 'untested_scope_stated'] },
+        now: new Date(BASE_MS + 1500),
+      });
+      const fake = fakeRuntime();
+      const result = await evaluateAndSettle(inputFor(workspace, turn('run-satisfied'), fake.runtime));
+      expect(result.pushback).toBe('none');
+      expect(fake.calls).toEqual([]);
+      expect(decisions(workspace)[0]).toMatchObject({ conclusion: 'satisfied' });
+    } finally { removeWorkspace(workspace); }
+  });
+
+  it('evaluates but does not send for a read-only turn', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      const result = await evaluateAndSettle(inputFor(workspace, turn('run-read', { write: false }), fake.runtime));
+      expect(result).toMatchObject({ status: 'evaluated', pushback: 'none' });
+      expect(fake.calls).toEqual([]);
+      const rows = decisions(workspace);
+      expect(rows).toHaveLength(1);
+      expect(String(rows[0].trace_json)).toContain('policy_conclusion:not_triggered');
+    } finally { removeWorkspace(workspace); }
+  });
+});

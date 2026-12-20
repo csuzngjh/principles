@@ -1,6 +1,7 @@
 {
   "name": "@principles/host-runtime",
-  "version": "6.1.3",
+  "version": "6.4.0",
+  "pdCodexNativePainDeliveryAbi": "pd.codex-native-pain-delivery.v1",
   "description": "Shared host-neutral orchestration for Principles Disciple MVP-Core hook paths.",
   "type": "module",
   "main": "./dist/index.js",
@@ -43,6 +44,10 @@
       "types": "./dist/session-write-targets.d.ts",
       "default": "./dist/session-write-targets.js"
     },
+    "./turn-end-code-mode-write-recognizer": {
+      "types": "./dist/turn-end-code-mode-write-recognizer.d.ts",
+      "default": "./dist/turn-end-code-mode-write-recognizer.js"
+    },
     "./pd-config": {
       "types": "./dist/pd-config.d.ts",
       "default": "./dist/pd-config.js"
@@ -63,8 +68,8 @@
     "lint": "eslint \"src/**/*.ts\""
   },
   "dependencies": {
-    "@principles/core": "^13.1.2",
-    "@principles/install-layout": "^0.12.1",
+    "@principles/core": "^14.1.1",
+    "@principles/install-layout": "^0.12.2",
     "acorn": "^8.16.0",
     "better-sqlite3": "^13.0.3",
     "js-yaml": "^5.4.3"

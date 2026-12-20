@@ -8,6 +8,7 @@ import { SqliteActivationStateStore } from '../sqlite-activation-state-store.js'
 import type { ActivationDecisionRecord } from '../activation-control-types.js';
 import type { PromotionCommitInput } from '../rulecode-owner-decision-service.js';
 import type { ActivationStatusRecord } from '../activation-types.js';
+import { ensureSourceRulePrivateDraftSchema } from '../../store/candidate/sqlite-source-rule-private-draft.js';
 
 const tempDirs: string[] = [];
 
@@ -339,7 +340,8 @@ describe('SqliteActivationSafetyStore', () => {
     expect(recoveredDecisions).toHaveLength(1);
     expect(recoveredDecisions[0]).toMatchObject({
       decisionId: 'recover-1:shadow',
-      decision: 'recover_to_shadow',
+      decision: 'continue_observing',
+      reasonCode: 'recovered_shadow_binding',
       principal: { kind: 'configured_owner', ownerId: 'owner-1' },
       subject: { kind: 'activation', activationId: 'activation-recovery-1', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact' },
       enforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 },
@@ -347,7 +349,7 @@ describe('SqliteActivationSafetyStore', () => {
     connection.close();
   });
 
-  it('recoverToShadow binds explicit enforcement or inherits the source activation latest configured_owner enforcement_json', async () => {
+  it('recoverToShadow inherits the source activation latest configured_owner enforcement_json', async () => {
     const connection = new SqliteConnection(makeWorkspace());
     seedArtifact(connection);
     await new SqliteActivationStateStore(connection).recordActivation(liveActivation());
@@ -377,28 +379,116 @@ describe('SqliteActivationSafetyStore', () => {
     await store.recoverToShadow(recoveryInherit, { expectedControlVersion: 2, newActivationId: 'activation-recovery-inherit', idempotencyKey: 'recover-inherit-key' });
     expect(await store.listDecisions('activation-recovery-inherit')).toEqual([
       expect.objectContaining({
-        decision: 'recover_to_shadow',
+        decision: 'continue_observing',
+        reasonCode: 'recovered_shadow_binding',
         subject: expect.objectContaining({ activationId: 'activation-recovery-inherit', artifactDigest: 'sha256:artifact' }),
         enforcement: inheritedEnforcement,
       }),
     ]);
+    connection.close();
+  });
+
+  it('recoverToShadow binds a validated explicit enforcement over the inherited one', async () => {
+    const connection = new SqliteConnection(makeWorkspace());
+    seedArtifact(connection);
+    await new SqliteActivationStateStore(connection).recordActivation(liveActivation());
+    const store = new SqliteActivationSafetyStore(connection);
+    const db = connection.getDb();
+    db.prepare(`
+      INSERT INTO activation_decisions
+        (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision,
+         principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at)
+      VALUES ('promote-src-1', 'promote-src-key-1', 'activation', 'activation-1', 'artifact-1', 'sha256:artifact', ?, 'promote_live',
+              'configured_owner', 'owner-1', 'console_token', 'console-1', 'owner_approved', null, null, '2026-08-21T00:02:00.000Z')
+    `).run(JSON.stringify({ start: 'remind', escalateAfterReminders: 2, waiverQuota: 1 }));
+    await store.safetyIsolate(isolateDecision(), 1);
 
     const explicitEnforcement = { start: 'block' as const, escalateAfterReminders: null, waiverQuota: 0 };
     const recoveryExplicit: ActivationDecisionRecord = {
-      ...recoveryInherit,
       decisionId: 'recover-explicit',
+      subject: { kind: 'activation', activationId: 'activation-1', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact' },
+      decision: 'recover_to_shadow',
+      principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+      authentication: { method: 'console_token', credentialId: 'console-1' },
+      reasonCode: 'owner_requests_revalidation',
+      note: 'Explicit enforcement.',
+      evidenceSnapshotId: null,
       enforcement: explicitEnforcement,
       decidedAt: '2026-08-21T06:05:00.000Z',
     };
     await store.recoverToShadow(recoveryExplicit, { expectedControlVersion: 2, newActivationId: 'activation-recovery-explicit', idempotencyKey: 'recover-explicit-key' });
     expect(await store.listDecisions('activation-recovery-explicit')).toEqual([
       expect.objectContaining({
-        decision: 'recover_to_shadow',
+        decision: 'continue_observing',
+        reasonCode: 'recovered_shadow_binding',
         subject: expect.objectContaining({ activationId: 'activation-recovery-explicit', artifactDigest: 'sha256:artifact' }),
         enforcement: explicitEnforcement,
       }),
     ]);
     connection.close();
+  });
+
+  it('recoverToShadow refuses an explicit enforcement that violates the enforcement constraints', async () => {
+    const connection = new SqliteConnection(makeWorkspace());
+    seedArtifact(connection);
+    await new SqliteActivationStateStore(connection).recordActivation(liveActivation());
+    const store = new SqliteActivationSafetyStore(connection);
+    await store.safetyIsolate(isolateDecision(), 1);
+    const recovery: ActivationDecisionRecord = {
+      decisionId: 'recover-invalid',
+      subject: { kind: 'activation', activationId: 'activation-1', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact' },
+      decision: 'recover_to_shadow',
+      principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+      authentication: { method: 'console_token', credentialId: 'console-1' },
+      reasonCode: 'owner_requests_revalidation',
+      note: 'Invalid enforcement must never be written.',
+      evidenceSnapshotId: null,
+      enforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: -1 },
+      decidedAt: '2026-08-21T06:10:00.000Z',
+    };
+    await expect(store.recoverToShadow(recovery, { expectedControlVersion: 2, newActivationId: 'activation-recovery-invalid', idempotencyKey: 'recover-invalid-key' }))
+      .rejects.toThrow(/valid policy enforcement/i);
+    // No partial write: the source activation stays isolated and no shadow exists.
+    expect(connection.getDb().prepare("SELECT activation_id FROM activations WHERE activation_id = 'activation-recovery-invalid'").get()).toBeUndefined();
+    await expect(store.getControlState('activation-1')).resolves.toMatchObject({ enforcement: 'safety_isolated' });
+    connection.close();
+  });
+
+  it('keeps an isolated machine rule unchanged when only its durable review receipt identifies it', async () => {
+    const connection = new SqliteConnection(makeWorkspace());
+    try {
+      seedArtifact(connection);
+      await new SqliteActivationStateStore(connection).recordActivation(liveActivation());
+      ensureSourceRulePrivateDraftSchema(connection);
+      const db = connection.getDb();
+      db.prepare(`
+        INSERT INTO source_rule_review_receipts (
+          artifact_id, scribe_task_id, candidate_id, source_fact_digest, formal_artifact_digest,
+          private_artifact_digest, independent_evidence_digest, consent_epoch, source_hosts_json,
+          case_refs_json, generation_sessions_json
+        ) VALUES ('artifact-1','task-1','fixture-candidate','fact','digest','private','quality','old-epoch','[]','[]','[]')
+      `).run();
+      const store = new SqliteActivationSafetyStore(connection);
+      await store.safetyIsolate(isolateDecision(), 1);
+      const before = await store.listDecisions('activation-1');
+      const recovery: ActivationDecisionRecord = {
+        ...isolateDecision(),
+        decisionId: 'fixture-owner-recovery',
+        decision: 'recover_to_shadow',
+        principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+        authentication: { method: 'local_owner_session', credentialId: 'fixture-owner' },
+      };
+      await expect(store.recoverToShadow(recovery, {
+        expectedControlVersion: 2, newActivationId: 'refused-shadow', idempotencyKey: 'fixture-recovery-key',
+      })).rejects.toThrow('machine_source_rule_evidence_not_current');
+      expect(db.prepare('SELECT activation_id, deactivated_at FROM activations').all())
+        .toEqual([{ activation_id: 'activation-1', deactivated_at: null }]);
+      expect(await store.listDecisions('activation-1')).toEqual(before);
+      expect(await store.listDecisions('refused-shadow')).toEqual([]);
+      expect(await store.getControlState('activation-1')).toMatchObject({ enforcement: 'safety_isolated', version: 2 });
+    } finally {
+      connection.close();
+    }
   });
 
   it('commitPromotion rolls back all changes when the activation_decisions INSERT fails (P0-3 rollback)', async () => {

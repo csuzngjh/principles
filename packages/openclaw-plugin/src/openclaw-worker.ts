@@ -50,6 +50,14 @@ import {
   discoverOpenclawAgentDbs,
   countOpenclawTranscriptUserTurns,
   readSourceMaterialAuthorization,
+  WORKER_LIVENESS_STAGE_DEADLINE_MS,
+  createWorkerLogger,
+  directoryExists,
+  finalizeWorkerLiveness,
+  invocationIdLivenessPatch,
+  readWorkerLiveness,
+  resolveWorkerCycleDriver,
+  writeWorkerLiveness,
 } from '@principles/host-runtime';
 import {
   getInstallLayoutPathsFromPdHome,
@@ -67,6 +75,7 @@ import {
   resolveAgentRuntimeBinding,
   resolveRuntimeConfigForAgent,
   reconcileWaitingTargetEvidenceTasks,
+  usesExactPainEvidenceRecovery,
   type InternalAgentName,
   type TargetEvidenceReconcileReport,
 } from '@principles/core/runtime';
@@ -74,6 +83,7 @@ import { AGENT_TOOL_NAMES, HIGH_RISK_TOOL_NAMES, LOW_RISK_WRITE_TOOL_NAMES, READ
 import { OPENCLAW_TOOL_SEMANTICS, OPENCLAW_TOOL_SEMANTIC_MAPPINGS } from './constants/tool-semantics.js';
 import { SystemLogger } from './core/system-logger.js';
 import { readOpenclawTargetTurnEvidence } from './hooks/pain-receipt-fallback.js';
+import { isRecord } from './utils/io.js';
 
 // PRI-1278: the gateway-quiesce acknowledgment machinery
 // (pd.gateway-quiesce.v1 reader/writer) is deleted with the Gateway consumer
@@ -112,24 +122,87 @@ export interface OpenClawWorkerCycleOptions {
   readonly ownership?: () => WorkspaceBackgroundOwnership;
   /** Test seam: undefined = production auditor resolution; null = unavailable. */
   readonly idleTurnAuditor?: IdleTurnAuditor | null;
+  /** Test seam: transcript-store discovery for the evidence-recovery patrol
+   *  (production uses discoverOpenclawAgentDbs). Same real variation axis as
+   *  the recovery runner's seam: the store locations are machine-local state
+   *  no test may depend on — or write to. */
+  readonly openclawAgentDbs?: readonly string[];
 }
 
 // ─── Liveness (worker-owned runtime state, CR-08 §9.3 pattern) ──────────────
 
 export const OPENCLAW_WORKER_LIVENESS_FILE = 'openclaw-worker-liveness.json';
 
-const LIVENESS_STAGE_DEADLINE_MS = {
-  ownership_check: 60_000,
-  declaration: 60_000,
-  downstream_cycle: 10 * 60_000,
-  pain_evidence_recovery: 5 * 60_000,
-  diagnosis_execution: 15 * 60_000,
-} as const;
+export type OpenClawWorkerStage =
+  | 'ownership_check'
+  | 'declaration'
+  | 'downstream_cycle'
+  | 'pain_evidence_recovery'
+  | 'diagnosis_execution';
 
-export type OpenClawWorkerStage = keyof typeof LIVENESS_STAGE_DEADLINE_MS;
+/** Public legacy completeness predicate. Core's exact-evidence ownership
+ * is checked separately before the patrol calls this predicate. */
+export function painNeedsRecoveryAttempt(
+  classificationStatus: string,
+  waitingForReceipt: boolean,
+): boolean {
+  return classificationStatus !== 'complete' || waitingForReceipt;
+}
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+/**
+ * Retry scheduling for the evidence-recovery patrol (PRI-1347 review item).
+ *
+ * Before this contract the patrol spent its whole budget in minutes: one
+ * attempt per cycle back-to-back, 3 strikes inside ~4 minutes, then a
+ * terminal verdict that was never revisited — a TRANSIENT gap (transcript
+ * not yet flushed, a locked store) was convicted as permanent death. Two
+ * bounds replace that:
+ *  - attempts are spaced (transient gaps need time to close; the common
+ *    first-attempt success path is unaffected);
+ *  - a `recovery_budget_exhausted` terminal verdict is re-examined once per
+ *    cooldown — budget exhaustion means "we never found out", not "it can
+ *    never be fixed". Genuinely permanent verdicts (no correlation anchor,
+ *    binding conflict, session absent from the host transcript) are never
+ *    retried: no new evidence can change them.
+ * Every decision is derivable from the persisted record; scheduling waits
+ * are routine, not verdicts, and the record's own timestamps are the truth.
+ */
+export const RECOVERY_ATTEMPT_MIN_INTERVAL_MS = 15 * 60 * 1000;
+export const RECOVERY_TERMINAL_RETRY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+export interface PatrolRecoveryPrior {
+  readonly attempts?: number;
+  readonly lastAttemptAt?: string;
+  readonly terminalReason?: string | null;
+}
+
+export type PatrolRecoveryEligibility =
+  | { readonly eligible: true; readonly cooldownRetry: boolean }
+  | { readonly eligible: false; readonly reason: 'terminal_permanent' | 'terminal_cooldown_wait' | 'attempt_spacing_wait' };
+
+export function patrolRecoveryEligibility(
+  prior: PatrolRecoveryPrior | undefined,
+  nowMs: number,
+): PatrolRecoveryEligibility {
+  if (prior === undefined) return { eligible: true, cooldownRetry: false };
+  const lastMs = typeof prior.lastAttemptAt === 'string' ? Date.parse(prior.lastAttemptAt) : Number.NaN;
+  const rawDelta = Number.isFinite(lastMs) ? nowMs - lastMs : Number.POSITIVE_INFINITY;
+  // Clock-rollback resilience: if system clock moves behind lastAttemptAt,
+  // treat the wait window as elapsed so recovery is never deadlocked.
+  const sinceLast = rawDelta < 0 ? Number.POSITIVE_INFINITY : rawDelta;
+  if (prior.terminalReason != null) {
+    if (prior.terminalReason !== 'recovery_budget_exhausted') {
+      return { eligible: false, reason: 'terminal_permanent' };
+    }
+    if (sinceLast < RECOVERY_TERMINAL_RETRY_COOLDOWN_MS) {
+      return { eligible: false, reason: 'terminal_cooldown_wait' };
+    }
+    return { eligible: true, cooldownRetry: true };
+  }
+  if ((prior.attempts ?? 0) > 0 && sinceLast < RECOVERY_ATTEMPT_MIN_INTERVAL_MS) {
+    return { eligible: false, reason: 'attempt_spacing_wait' };
+  }
+  return { eligible: true, cooldownRetry: false };
 }
 
 /**
@@ -145,68 +218,18 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * those records keep parsing; readers must treat unknown/legacy driver
  * strings as historical fact, never as a reason to resurrect a runtime.
  */
-export function openclawWorkerCycleDriver(): 'service_host' | 'manual' {
-  return process.env.PD_INVOCATION_SOURCE === 'service_host' ? 'service_host' : 'manual';
-}
-
-function invocationIdLivenessPatch(): Record<string, unknown> {
-  const invocationId = process.env.PD_INVOCATION_ID;
-  return typeof invocationId === 'string' && invocationId.length > 0
-    ? { lastInvocationId: invocationId }
-    : { lastInvocationId: null };
-}
+export { resolveWorkerCycleDriver as openclawWorkerCycleDriver };
 
 export function readOpenClawWorkerLiveness(workspaceDir: string): Record<string, unknown> | null {
-  try {
-    const parsed: unknown = JSON.parse(
-      fs.readFileSync(path.join(path.resolve(workspaceDir), '.state', OPENCLAW_WORKER_LIVENESS_FILE), 'utf8'),
-    );
-    return isPlainRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeLiveness(workspaceDir: string, patch: Record<string, unknown>): void {
-  try {
-    const root = path.resolve(workspaceDir);
-    const stateDir = path.join(root, '.state');
-    const file = path.join(stateDir, OPENCLAW_WORKER_LIVENESS_FILE);
-    if (!file.startsWith(root + path.sep)) return;
-    if (!directoryExists(stateDir)) fs.mkdirSync(stateDir, { recursive: true });
-    let current: Record<string, unknown> = {};
-    try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (isPlainRecord(parsed)) current = parsed;
-    } catch {
-      current = {};
-    }
-    const merged = { ...current, ...patch, updatedAt: new Date().toISOString() };
-    // O_EXCL random temp + rename (CodeQL insecure-temp-file posture, same as
-    // the Codex worker's liveness writer).
-    const tmp = path.join(
-      stateDir,
-      `${OPENCLAW_WORKER_LIVENESS_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 10)}.tmp`,
-    );
-    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
-    try {
-      fs.writeFileSync(fd, JSON.stringify(merged));
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, file);
-  } catch {
-    // Liveness bookkeeping must never break the cycle (rc-9: the cycle report
-    // remains the observable degradation channel).
-  }
+  return readWorkerLiveness(workspaceDir, OPENCLAW_WORKER_LIVENESS_FILE);
 }
 
 function beginStage(workspaceDir: string, stage: OpenClawWorkerStage): void {
-  writeLiveness(workspaceDir, {
+  writeWorkerLiveness(workspaceDir, OPENCLAW_WORKER_LIVENESS_FILE, {
     runningStage: stage,
-    stageDeadline: new Date(Date.now() + LIVENESS_STAGE_DEADLINE_MS[stage]).toISOString(),
+    stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS[stage]).toISOString(),
     lastCycleStartedAt: new Date().toISOString(),
-    lastCycleDriver: openclawWorkerCycleDriver(),
+    lastCycleDriver: resolveWorkerCycleDriver(),
     ...invocationIdLivenessPatch(),
   });
 }
@@ -216,32 +239,10 @@ function finalizeLiveness(
   cycleStartedAt: Date,
   settlement: { mode: OpenClawWorkerMode; reason?: string },
 ): void {
-  writeLiveness(workspaceDir, {
-    runningStage: null,
-    stageDeadline: null,
-    lastCycleCompletedAt: new Date().toISOString(),
-    lastCycleDurationMs: Date.now() - cycleStartedAt.getTime(),
-    lastCycleMode: settlement.mode,
-    lastCycleDriver: openclawWorkerCycleDriver(),
-    ...(settlement.reason !== undefined ? { lastDegradedReason: settlement.reason } : {}),
-    ...invocationIdLivenessPatch(),
+  finalizeWorkerLiveness(workspaceDir, OPENCLAW_WORKER_LIVENESS_FILE, {
+    cycleStartedAt,
+    ...settlement,
   });
-}
-
-function directoryExists(dir: string): boolean {
-  try {
-    return fs.statSync(dir).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function workerLogger(logger?: ConsumerCycleLogger): ConsumerCycleLogger {
-  return logger ?? {
-    info: () => undefined,
-    warn: () => undefined,
-    error: () => undefined,
-  };
 }
 
 // ─── Ownership gate ──────────────────────────────────────────────────────────
@@ -458,7 +459,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
   options: OpenClawWorkerCycleOptions,
 ): Promise<OpenClawWorkerCycleResult> {
   const workspaceDir = path.resolve(options.workspaceDir);
-  const logger = workerLogger(options.logger);
+  const logger = createWorkerLogger(options.logger);
   const emitEvent = options.emitEvent ?? ((event: string, payloadJson: string) => SystemLogger.log(workspaceDir, event, payloadJson));
   const cycleStartedAt = options.now ?? new Date();
 
@@ -575,7 +576,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
   } catch (error) {
     cycleError = error instanceof Error ? error : new Error(String(error));
     logger.error(`[PD:OpenClawWorker] Internalization consumer cycle failed: ${cycleError.message}`);
-    emitEvent('INTERNALIZATION_CONSUMER_CYCLE_FAILED', JSON.stringify({ message: cycleError.message.slice(0, 200), driver: openclawWorkerCycleDriver() }));
+    emitEvent('INTERNALIZATION_CONSUMER_CYCLE_FAILED', JSON.stringify({ message: cycleError.message.slice(0, 200), driver: resolveWorkerCycleDriver() }));
   }
 
   // ── SPEC-PD-PAIN-EVIDENCE-AUTORECOVERY-001 — automatic pain evidence
@@ -593,6 +594,22 @@ export async function runOpenClawWorkspaceWorkerCycle(
     if (fs.existsSync(trajectoryDbPath)) {
       const attempts = readRecoveryAttempts(workspaceDir);
       const pains = scanRecentPipelinePains(trajectoryDbPath, 30);
+      // A durable reopen request outlives the scan window. It is written when
+      // a diagnosis wins the race for a family AFTER recovered evidence landed,
+      // and `pd pain recover-evidence --confirm` can produce that for a pain
+      // older than the window or beyond its row limit. Every pending request is
+      // enumerated here, whatever the scan returned — and served FIRST: one
+      // recovery runs per cycle, so a request queued behind the scanned pains
+      // could wait behind each of them every cycle.
+      const isRequested = (painId: string): boolean => attempts[painId]?.reopenPending === true;
+      const requested: typeof pains = pains.filter((pain) => isRequested(pain.painId));
+      for (const [painId, record] of Object.entries(attempts)) {
+        if (record.reopenPending === true && !pains.some((pain) => pain.painId === painId)) {
+          requested.push({ painId, sessionId: null, createdAt: '' });
+        }
+      }
+      pains.splice(0, pains.length, ...requested, ...pains.filter((pain) => !isRequested(pain.painId)));
+      const agentDbs = options.openclawAgentDbs ?? discoverOpenclawAgentDbs();
       patrolReport.scanned = pains.length;
       let executedThisCycle = false;
       // Review P1/P2 (PR #2968): the patrol consults and writes AUTHORITATIVE
@@ -606,7 +623,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
           const task = await patrolHandle.stateManager.getTask(`diagnosis_${painId}`);
           if (task?.diagnosticJson) {
             const parsed: unknown = JSON.parse(task.diagnosticJson);
-            if (isPlainRecord(parsed) && typeof parsed.sessionIdHint === 'string' && parsed.sessionIdHint.length > 0) {
+            if (isRecord(parsed) && typeof parsed.sessionIdHint === 'string' && parsed.sessionIdHint.length > 0) {
               return parsed.sessionIdHint;
             }
           }
@@ -617,32 +634,137 @@ export async function runOpenClawWorkspaceWorkerCycle(
         try {
           const taskId = `diagnosis_${painId}`;
           const task = await patrolHandle.stateManager.getTask(taskId);
-          if (!task) return;
+          if (!task || usesExactPainEvidenceRecovery(task, workspaceDir)) return;
           let payload: Record<string, unknown> = {};
           try {
             const parsed: unknown = JSON.parse(task.diagnosticJson ?? '{}');
-            if (isPlainRecord(parsed)) payload = parsed;
+            if (isRecord(parsed)) payload = parsed;
           } catch { payload = {}; }
           payload.evidenceRecovery = {
-            ...(isPlainRecord(payload.evidenceRecovery) ? payload.evidenceRecovery : {}),
+            ...(isRecord(payload.evidenceRecovery) ? payload.evidenceRecovery : {}),
             unrecoverable: { reason, classifiedAt: new Date().toISOString() },
           };
-          await patrolHandle.stateManager.updateTaskDiagnosticJson(taskId, JSON.stringify(payload));
+          await patrolHandle.stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, task.diagnosticJson ?? null, {
+            diagnosticJson: JSON.stringify(payload),
+          });
         } catch { /* terminal marking is best-effort; the sidecar record remains authoritative for patrol skipping */ }
+      };
+      // One recovery run and its bookkeeping. A pain reaches the runner two
+      // ways — through the classification below, or through a pending reopen
+      // request — and both settle the outcome the same way.
+      const runAndSettle = async (painId: string): Promise<void> => {
+        const prior = attempts[painId];
+        const outcome = await runPainEvidenceRecovery({
+          workspaceDir, painId, mode: 'execute',
+          ...(options.openclawAgentDbs !== undefined ? { openclawAgentDbs: options.openclawAgentDbs } : {}),
+        });
+        // One recovery runs per cycle. A deferral ran nothing (the family is
+        // in flight) and must not use up that execution: a diagnosis that stays
+        // leased over several cycles would otherwise take the slot every time
+        // and starve every pain behind it — a pending reopen request included.
+        const delegated = outcome.status === 'refused' && outcome.reason === 'exact_target_recovery_only';
+        if (outcome.status !== 'deferred' && !delegated) executedThisCycle = true;
+        if (outcome.status === 'recovered') {
+          writeRecoveryAttempt(workspaceDir, painId, {
+            attempts: (prior?.attempts ?? 0) + 1,
+            lastAttemptAt: new Date().toISOString(),
+            terminalReason: null,
+          });
+          patrolReport.recovered = (patrolReport.recovered as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', JSON.stringify({
+            painId,
+            sessionId: outcome.sessionId,
+            userTurnsFilled: outcome.userTurnsFilled,
+            userTurnsInserted: outcome.userTurnsInserted,
+            assistantTurnsInserted: outcome.assistantTurnsInserted,
+            reopened: outcome.reopened,
+            alreadyRecovered: outcome.alreadyRecovered,
+          }));
+        } else if (outcome.status === 'refused') {
+          // Consent-class refusals are the Owner's explicit choice — never
+          // burn retry budget on them. Permanent evidence-loss refusals go
+          // terminal immediately; transient ones consume budget.
+          if (outcome.reason === 'consent_not_granted' || delegated) {
+            patrolReport.skipped = (patrolReport.skipped as number) + 1;
+            emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId, reason: outcome.reason }));
+          } else {
+            const permanent = outcome.reason === 'binding_anchor_not_found'
+              || outcome.reason === 'binding_conflict'
+              || outcome.reason === 'session_not_in_host_transcript';
+            const attemptsNow = (prior?.attempts ?? 0) + 1;
+            writeRecoveryAttempt(workspaceDir, painId, {
+              attempts: attemptsNow,
+              lastAttemptAt: new Date().toISOString(),
+              terminalReason: permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS ? outcome.reason : null,
+            });
+            if (permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS) {
+              await writeTerminalToTask(painId, outcome.reason);
+              patrolReport.terminal = (patrolReport.terminal as number) + 1;
+              emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', JSON.stringify({ painId, reason: outcome.reason }));
+            } else {
+              (patrolReport.errors as string[]).push(`recovery_refused:${painId}:${outcome.reason}`);
+            }
+          }
+        } else if (outcome.status === 'deferred') {
+          // The diagnosis of this pain is running right now; recovery wrote
+          // nothing and waits for it — evidence landing behind a running
+          // diagnosis would never be re-opened. Retry next cycle without
+          // burning budget; the skip is reported, not silent (rc-9).
+          patrolReport.skipped = (patrolReport.skipped as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId, reason: outcome.reason, leased: outcome.leased }));
+        } else if (outcome.status === 'partial_lease_conflict') {
+          // A diagnosis leased the family between the runner's in-flight check
+          // and its handoff. Recovered evidence keeps a durable reopen request
+          // that the runner fulfills next cycle once nothing is in flight —
+          // until then the family is progressing on its own and no budget is
+          // burnt. Reported, not silent (rc-9).
+          patrolReport.skipped = (patrolReport.skipped as number) + 1;
+          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({
+            painId, reason: outcome.status, leased: outcome.leased, reopenPending: outcome.reopenPending,
+          }));
+        }
       };
       try {
       for (const pain of pains) {
+        const task = await patrolHandle.stateManager.getTask(`diagnosis_${pain.painId}`);
+        // Before reopening, probing transcript, or spending/classifying any
+        // retry, leave exact receipt/target tasks to the canonical worker.
+        if (task && usesExactPainEvidenceRecovery(task, workspaceDir)) continue;
         const prior = attempts[pain.painId];
-        if (prior?.terminalReason) continue;
+        // A durable reopen request means recovered evidence sits in the store
+        // with no diagnosis owning it. The runner fulfills it before anything
+        // is classified: the counts say "complete" (the evidence landed), the
+        // budget may be spent, a terminal verdict may have been recorded since
+        // — and a verdict written now would END the request before the re-open
+        // was handed off. Only the runner answers the request: fulfilled, or
+        // refused for good.
+        if (prior?.reopenPending === true) {
+          patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
+          if (executedThisCycle) continue;
+          await runAndSettle(pain.painId);
+          continue;
+        }
+        // Retry scheduling (PRI-1347): permanent verdicts never retry,
+        // budget-exhaustion re-examines once per cooldown, attempts are spaced
+        // so a transient gap has time to close instead of convicting the pain
+        // inside minutes. Scheduling waits count as deferred, not skipped.
+        const eligibility = patrolRecoveryEligibility(prior, Date.now());
+        if (!eligibility.eligible) {
+          if (eligibility.reason !== 'terminal_permanent') {
+            patrolReport.deferredRetry = ((patrolReport.deferredRetry as number | undefined) ?? 0) + 1;
+          }
+          continue;
+        }
         // Authoritative binding first; the capture-time event row is only a
         // fallback hint for never-recovered pains.
         const binding = (await authoritativeBinding(pain.painId)) ?? pain.sessionId;
-        // D1(b) count-only probe: consent-gated, no content extraction. Probe
-        // failure degrades to null = "unknown", never zero.
+        // D1(b) count-only probe: consent-gated, no content extraction. A store
+        // that cannot answer — unreadable, or it holds no row of the session —
+        // yields null and the probe asks the next store; null never reads as zero.
         let transcriptUserTurnCount: number | null = null;
         if (binding !== null && binding !== 'cli'
           && readSourceMaterialAuthorization({ workspaceDir, hostKind: 'openclaw' }).status === 'authorized') {
-          for (const dbPath of discoverOpenclawAgentDbs()) {
+          for (const dbPath of agentDbs) {
             const count = countOpenclawTranscriptUserTurns(dbPath, binding);
             if (count !== null) {
               transcriptUserTurnCount = count;
@@ -656,7 +778,14 @@ export async function runOpenClawWorkspaceWorkerCycle(
           boundSessionId: binding,
           transcriptUserTurnCount,
         });
-        if (classification.status === 'complete') continue;
+        if (classification.status === 'unclassified') {
+          // Could not read the store is neither "complete" nor "unrecoverable":
+          // skip this cycle with a structured reason — no terminal verdict, no
+          // budget (rc-9). The next cycle reads again.
+          (patrolReport.errors as string[]).push(`evidence_classification_failed:${pain.painId}:${classification.reason}`);
+          continue;
+        }
+        if (!painNeedsRecoveryAttempt(classification.status, false)) continue;
         patrolReport.incomplete = (patrolReport.incomplete as number) + 1;
 
         if (classification.status === 'unrecoverable_no_correlation') {
@@ -673,7 +802,10 @@ export async function runOpenClawWorkspaceWorkerCycle(
           continue;
         }
         if (executedThisCycle) continue;
-        if ((prior?.attempts ?? 0) >= RECOVERY_MAX_ATTEMPTS) {
+        // A cooldown re-examination is exactly the decision to spend one more
+        // attempt — the spent budget must not pre-empt it (the verdict is
+        // rewritten from the fresh outcome, never carried silently).
+        if (!eligibility.cooldownRetry && (prior?.attempts ?? 0) >= RECOVERY_MAX_ATTEMPTS) {
           writeRecoveryAttempt(workspaceDir, pain.painId, {
             attempts: prior?.attempts ?? 0,
             lastAttemptAt: prior?.lastAttemptAt ?? new Date().toISOString(),
@@ -685,52 +817,7 @@ export async function runOpenClawWorkspaceWorkerCycle(
           continue;
         }
 
-        executedThisCycle = true;
-        const outcome = await runPainEvidenceRecovery({ workspaceDir, painId: pain.painId, mode: 'execute' });
-        if (outcome.status === 'recovered') {
-          writeRecoveryAttempt(workspaceDir, pain.painId, {
-            attempts: (prior?.attempts ?? 0) + 1,
-            lastAttemptAt: new Date().toISOString(),
-            terminalReason: null,
-          });
-          patrolReport.recovered = (patrolReport.recovered as number) + 1;
-          emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_EXECUTED', JSON.stringify({
-            painId: pain.painId,
-            sessionId: outcome.sessionId,
-            userTurnsFilled: outcome.userTurnsFilled,
-            assistantTurnsInserted: outcome.assistantTurnsInserted,
-            reopened: outcome.reopened,
-            alreadyRecovered: outcome.alreadyRecovered,
-          }));
-        } else if (outcome.status === 'refused') {
-          // Consent-class refusals are the Owner's explicit choice — never
-          // burn retry budget on them. Permanent evidence-loss refusals go
-          // terminal immediately; transient ones consume budget.
-          if (outcome.reason === 'consent_not_granted') {
-            patrolReport.skipped = (patrolReport.skipped as number) + 1;
-            emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_SKIPPED', JSON.stringify({ painId: pain.painId, reason: outcome.reason }));
-          } else {
-            const permanent = outcome.reason === 'submission_row_not_found' || outcome.reason === 'session_not_in_host_transcript';
-            const attemptsNow = (prior?.attempts ?? 0) + 1;
-            writeRecoveryAttempt(workspaceDir, pain.painId, {
-              attempts: attemptsNow,
-              lastAttemptAt: new Date().toISOString(),
-              terminalReason: permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS ? outcome.reason : null,
-            });
-            if (permanent || attemptsNow >= RECOVERY_MAX_ATTEMPTS) {
-              await writeTerminalToTask(pain.painId, outcome.reason);
-              patrolReport.terminal = (patrolReport.terminal as number) + 1;
-              emitEvent('OPENCLAW_WORKER_PAIN_RECOVERY_TERMINAL', JSON.stringify({ painId: pain.painId, reason: outcome.reason }));
-            } else {
-              (patrolReport.errors as string[]).push(`recovery_refused:${pain.painId}:${outcome.reason}`);
-            }
-          }
-        } else if (outcome.status === 'partial_lease_conflict') {
-          // A live lease means the pain is actively progressing — the
-          // never-suspended invariant is already satisfied; retry next cycle
-          // without burning budget.
-          patrolReport.skipped = (patrolReport.skipped as number) + 1;
-        }
+        await runAndSettle(pain.painId);
       }
       } finally {
         await patrolHandle.close().catch(() => undefined);

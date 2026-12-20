@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
-import { ingestCodexConversation, setCodexTranscriptPortForTest } from '../../src/ingestion/ingestion.js';
+import { codexSessionVersion, ingestCodexConversation, setCodexTranscriptPortForTest } from '../../src/ingestion/ingestion.js';
 import {
   CODEX_INGESTION_DISCLOSURE_VERSION,
   listGovernanceObservations,
@@ -146,6 +146,10 @@ describe('Stop ingestion through the production orchestrator', () => {
     for (const row of listed.observations) {
       expect(row.visibleText ?? '').not.toContain('host-injected');
     }
+    const version = (changes: Record<string,string>) => codexSessionVersion(stopPayload(changes),workspaceDir,{CODEX_HOME:codexHome});
+    expect(version({})).toBe('0.150.1');
+    expect(version({session_id:'foreign'})).toBeNull();
+    expect(version({transcript_path:'relative'})).toBeNull();
     const checkpoint = readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: ROLLOUT_UUID });
     expect(checkpoint && 'byteOffset' in checkpoint ? checkpoint : null).toMatchObject({
       byteOffset: fs.statSync(transcriptPath).size,

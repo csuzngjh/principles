@@ -79,6 +79,10 @@ process.on('exit', (code: number) => {
   }
 });
 
-if (!handleVersionFlag(argv)) {
+if (argv.length === 1 && argv[0] === '--companion-local-feedback-stdio') {
+  // The fixed mode selects a private transport, never a stronger actor.
+  const { runCompanionFeedbackWire } = await import('./services/companion-feedback-stdio.js');
+  process.stdout.write(JSON.stringify(await runCompanionFeedbackWire(process.stdin)) + '\n');
+} else if (!handleVersionFlag(argv)) {
   program.parse();
 }

@@ -16,12 +16,14 @@ const store: UnifiedKeywordStore = {
 };
 
 describe('scanKeywords', () => {
-  it('high-precision correction term → direct STRONG, no LLM needed', () => {
+  // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换（Owner 批准 2026-12-19）：
+  // 词库 precision 不再分流；每个有效命中都是确认候选。
+  it('high-precision correction term → confirmation candidate, not a direct STRONG', () => {
     const result = scanKeywords('你又自作主张了，这是错的！', store);
     expect(result.matched).toBe(true);
     expect(result.matchedTerms).toContain('这是错的');
-    expect(result.matchedPrecision).toBe('high');
-    expect(result.needsLlmConfirmation).toBe(false);
+    expect(result.matchedPrecision).toBe('ambiguous');
+    expect(result.needsLlmConfirmation).toBe(true);
     expect(result.suggestedType).toBe('correction');
   });
 
@@ -39,24 +41,27 @@ describe('scanKeywords', () => {
     expect(result.needsLlmConfirmation).toBe(true);
   });
 
-  it('high precision takes priority over ambiguous when both match', () => {
-    // 一条消息同时含 high 和 ambiguous 词 → high 优先
+  it('precision no longer prioritizes: both matched terms surface as candidates', () => {
+    // §6.2.2：词库 precision 不再分流——两个词都是确认候选，路由一律 ambiguous。
     const result = scanKeywords('不对，这是错的', store);
-    expect(result.matchedPrecision).toBe('high');
-    expect(result.needsLlmConfirmation).toBe(false);
+    expect(result.matchedPrecision).toBe('ambiguous');
+    expect(result.needsLlmConfirmation).toBe(true);
+    expect(result.matchedTerms).toContain('这是错的');
+    expect(result.matchedTerms).toContain('不对');
   });
 });
 
 /**
- * SPEC v0.3 §3.2.2 P-1 七类输入负向矩阵。这里的每一条都是语义契约，
- * 不是实现细节：命中位置/人称/否定决定候选能否直达 STRONG。
+ * SPEC v0.3 §3.2.2 P-1 负向矩阵——引号保护在 §6.2.2 切换后保留；
+ * 第三人称/否定/假设语法特判已退役（它们只为把 HIGH 命中从直达通道降级而存在；
+ * 直达通道消失后，语境由确认路径裁决，而非匹配器）。命中一律是确认候选。
  */
-describe('P-1 semantic guards (SPEC v0.3 §3.2.2)', () => {
-  it('ordinary explicit correction outside quotes still hits high', () => {
+describe('P-1 semantic guards (quote protection survives the §6.2.2 switch)', () => {
+  it('ordinary explicit correction outside quotes is a valid hit', () => {
     const result = scanKeywords('这是错的，请按我说的改', store);
     expect(result.matched).toBe(true);
-    expect(result.matchedPrecision).toBe('high');
-    expect(result.needsLlmConfirmation).toBe(false);
+    expect(result.matchedPrecision).toBe('ambiguous');
+    expect(result.needsLlmConfirmation).toBe(true);
   });
 
   it('pure third-party quotation alone does not hit (inside paired quotes)', () => {
@@ -68,8 +73,10 @@ describe('P-1 semantic guards (SPEC v0.3 §3.2.2)', () => {
   it('quoted agent words + explicit correction outside quotes still hits the outside cue', () => {
     const result = scanKeywords('你写的“这是错的”，不要自作主张', store);
     expect(result.matched).toBe(true);
-    expect(result.matchedPrecision).toBe('high');
-    expect(result.matchedTerms).toContain('不要自作主张');
+    // 引号内命中被掩码；只有引号外的词成为候选。
+    expect(result.matchedTerms).toEqual(['不要自作主张']);
+    expect(result.matchedPrecision).toBe('ambiguous');
+    expect(result.needsLlmConfirmation).toBe(true);
   });
 
   it('quoted agent words + correction outside without a cue stay non-STRONG (discovery path)', () => {
@@ -79,15 +86,16 @@ describe('P-1 semantic guards (SPEC v0.3 §3.2.2)', () => {
     expect(result.matchedTerms).toEqual([]);
   });
 
-  it('third-person reported correction is downgraded to ambiguous', () => {
-    // SPEC 新增验收：Codex 子串路径不得把 `他说这是错的` 直接判为 STRONG。
+  it('third-person reported correction hits as a confirmation candidate (never STRONG)', () => {
+    // §6.2.2：匹配器不再特判第三人称；命中即候选，语境由确认路径裁决。
+    // 关键词路径不可能产生 STRONG。
     const result = scanKeywords('他说这是错的', store);
     expect(result.matched).toBe(true);
     expect(result.matchedPrecision).toBe('ambiguous');
     expect(result.needsLlmConfirmation).toBe(true);
   });
 
-  it('ordinary colloquial downgraded terms never hit high', () => {
+  it('ordinary colloquial terms hit as candidates (never STRONG)', () => {
     for (const text of ['我说的是这个文件', '都说了别改这个']) {
       const result = scanKeywords(text, store);
       expect(result.matched).toBe(true);
@@ -96,7 +104,7 @@ describe('P-1 semantic guards (SPEC v0.3 §3.2.2)', () => {
     }
   });
 
-  it('negated context is downgraded to ambiguous', () => {
+  it('negated context hits as a candidate (context judged downstream)', () => {
     const result = scanKeywords('我不是让你改这里', store);
     expect(result.matched).toBe(true);
     expect(result.matchedPrecision).toBe('ambiguous');
@@ -134,10 +142,12 @@ describe('P-1 semantic guards (SPEC v0.3 §3.2.2)', () => {
 });
 
 /**
- * SPEC P-5 的假阴性缺口：句首预过滤退役后，假设/条件语境也进入了高精度路径。
- * 「如果这是错的」是假设，不是 Owner 的事实断言 → 不得直达 STRONG。
+ * §6.2.2 切换：假设/条件语境不再改变匹配器路由。原 P-1b 降级只为把假设句
+ * 挡在直达 STRONG 通道之外；通道消失后，「如果这是错的」与真实纠正产生
+ * 相同的匹配器输出——都是确认候选，由确认路径（Stage 2 裁判）裁决事实与假设。
+ * 以下测试锁定这种语境无关性。
  */
-describe('conditional / hypothetical context is downgraded (P-1b)', () => {
+describe('conditional / hypothetical context is matcher-invariant (§6.2.2)', () => {
   const directionalStore: UnifiedKeywordStore = {
     version: 1,
     terms: {
@@ -162,17 +172,24 @@ describe('conditional / hypothetical context is downgraded (P-1b)', () => {
     expect(directional.needsLlmConfirmation).toBe(true);
   });
 
-  it('positive control: a real correction without a hypothetical marker still hits STRONG', () => {
-    for (const text of ['这是错的，重新做', '这是错的，请按我说的改']) {
-      const result = scanKeywords(text, store);
-      expect(result.matched).toBe(true);
-      expect(result.matchedPrecision).toBe('high');
-      expect(result.needsLlmConfirmation).toBe(false);
-    }
+  it('a real correction and a hypothetical sentence route identically (the judge decides)', () => {
+    const hypothetical = scanKeywords('如果这是错的，请告诉我', store);
+    const factual = scanKeywords('这是错的，重新做', store);
+    const routingOf = (r: ReturnType<typeof scanKeywords>) => ({
+      matched: r.matched,
+      matchedPrecision: r.matchedPrecision,
+      needsLlmConfirmation: r.needsLlmConfirmation,
+      suggestedType: r.suggestedType,
+    });
+    expect(routingOf(factual)).toEqual(routingOf(hypothetical));
+    expect(factual.matched).toBe(true);
+    expect(factual.matchedTerms).toContain('这是错的');
+    expect(factual.matchedPrecision).toBe('ambiguous');
+    expect(factual.needsLlmConfirmation).toBe(true);
   });
 
-  it('防回退的条件复句：条件约束整句，后置小句的高精度纠正词降级为 ambiguous', () => {
-    // 中文条件复句里条件约束前后两个小句：前半句是假设，后半句就不是事实断言。
+  it('condition-before-sentence: the correction term is still a candidate (no matcher downgrade)', () => {
+    // 原 P-1b 的跨小句回溯已退役：匹配器不再推理子句结构，命中一律是候选。
     for (const text of ['如果方向反了，这是错的', '假如方案有问题，这是错的', '万一不行，这是错的']) {
       const result = scanKeywords(text, directionalStore);
       expect(result.matched).toBe(true);
@@ -182,20 +199,24 @@ describe('conditional / hypothetical context is downgraded (P-1b)', () => {
     }
   });
 
-  it('条件语境只回溯到本句：句末标点之后仍判 STRONG', () => {
+  it('sentence boundaries are irrelevant to the matcher: post-。 text routes the same', () => {
     const crossSentence = scanKeywords('如果方向反了。这是错的', directionalStore);
-    expect(crossSentence.matchedPrecision).toBe('high');
-    expect(crossSentence.needsLlmConfirmation).toBe(false);
+    expect(crossSentence.matched).toBe(true);
+    expect(crossSentence.matchedTerms).toContain('这是错的');
+    expect(crossSentence.matchedPrecision).toBe('ambiguous');
+    expect(crossSentence.needsLlmConfirmation).toBe(true);
   });
 
-  it('语义边界：条件在后、或者高精度词本身在条件小句内，都不会被误判为 STRONG', () => {
-    // 纠正在前、条件在后：不是条件语境，保持 STRONG（未做特殊处理，作为边界记录）。
+  it('condition position is irrelevant to the matcher (condition after / term inside condition)', () => {
+    // 纠正在前、条件在后：
     for (const text of ['这是错的，如果要改就改', '这是错的，如果是那样的话']) {
       const result = scanKeywords(text, store);
-      expect(result.matchedPrecision).toBe('high');
-      expect(result.needsLlmConfirmation).toBe(false);
+      expect(result.matched).toBe(true);
+      expect(result.matchedTerms).toContain('这是错的');
+      expect(result.matchedPrecision).toBe('ambiguous');
+      expect(result.needsLlmConfirmation).toBe(true);
     }
-    // 高精度词本身位于条件小句内：只能降级，不可能是 STRONG。
+    // 词本身位于条件小句内：同样只是候选。
     const insideCondition = scanKeywords('如果方向反了，请重做', directionalStore);
     expect(insideCondition.matchedTerms).toContain('方向反了');
     expect(insideCondition.matchedPrecision).toBe('ambiguous');

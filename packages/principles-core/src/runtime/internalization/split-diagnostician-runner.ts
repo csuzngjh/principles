@@ -26,6 +26,7 @@
  * @see ERR-067
  */
 
+import { missingBehaviorProof } from '../behavior-target-provenance.js';
 import type { DiagRootCauseRunner } from './diag-rootcause-runner.js';
 import type { DiagDistillerRunner } from './diag-distiller-runner.js';
 import type { DiagRouterRunner } from './diag-router-runner.js';
@@ -290,7 +291,8 @@ export class SplitDiagnosticianRunner {
       // authoritative not-found path).
       const admissionBlockReason = task === null || task === undefined
         ? null
-        : diagnosisAdmissionBlockReason(task.diagnosticJson);
+        : diagnosisAdmissionBlockReason(task.diagnosticJson)
+          ?? (missingBehaviorProof(task, this.stateManager.workspaceDir) ? 'target_identity_unverified' : null);
       if (admissionBlockReason !== null) {
         return {
           status: 'failed',
@@ -330,7 +332,8 @@ export class SplitDiagnosticianRunner {
         durationMs: this.executionTiming.leaseTtlMs,
         // Directive H2: the FINAL admission judgment, atomically inside the
         // lease acquisition transaction (before the lease/generation/run).
-        refuseIf: (row) => diagnosisAdmissionBlockReason(row.diagnosticJson),
+        refuseIf: (row) => diagnosisAdmissionBlockReason(row.diagnosticJson)
+          ?? (missingBehaviorProof({ taskId: parentTaskId, inputRef: row.inputRef, diagnosticJson: row.diagnosticJson ?? undefined }, this.stateManager.workspaceDir) ? 'target_identity_unverified' : null),
       });
       this.parentRunId = acquisition.runId;
       this.parentFence = leaseFenceOf(acquisition.task);
@@ -560,7 +563,7 @@ export class SplitDiagnosticianRunner {
         // canTransitionTo guard does not model cache invalidation, and the
         // recovery sweep uses the same bypass). attemptCount is deliberately
         // preserved — the rerun consumes no fresh retry budget.
-        await this.stateManager.updateTask(stageCTaskId, { status: 'pending', lastError: null, resultRef: null });
+        await this.stateManager.updateTask(stageCTaskId, { status: 'pending', lastError: null, resultRef: null }, { transitionAuthority: 'diagnostician_pipeline' });
         resultC = await this.runStageWithRetry({
           taskId: stageCTaskId,
           runFn: (id, dl) => this.routerRunner.runWithDeadline(id, dl),
@@ -660,7 +663,7 @@ export class SplitDiagnosticianRunner {
   private async budgetExhaustedBeforeLeaseFailure(parentTaskId: string): Promise<RunnerResult> {
     const failureReason = `Parent execution budget (${this.executionTiming.parentBudgetMs}ms) exhausted before lease acquisition`;
     try {
-      await this.stateManager.updateTask(parentTaskId, { status: 'failed', lastError: 'timeout' });
+      await this.stateManager.updateTask(parentTaskId, { status: 'failed', lastError: 'timeout' }, { transitionAuthority: 'diagnostician_pipeline' });
     } catch (error) {
       const persistErrorMessage = error instanceof Error ? error.message : String(error);
       return {
@@ -738,7 +741,7 @@ export class SplitDiagnosticianRunner {
       await this.stateManager.updateTask(taskId, {
         status: 'pending',
         lastError: null,
-      });
+      }, { transitionAuthority: 'diagnostician_pipeline' });
     } else if (existing.status === 'failed') {
       if (!this.retryPolicy.shouldRetry(existing)) {
         // Task has exhausted its retry budget — do not re-pend
@@ -747,7 +750,7 @@ export class SplitDiagnosticianRunner {
       await this.stateManager.updateTask(taskId, {
         status: 'pending',
         lastError: null,
-      });
+      }, { transitionAuthority: 'diagnostician_pipeline' });
     }
   }
 

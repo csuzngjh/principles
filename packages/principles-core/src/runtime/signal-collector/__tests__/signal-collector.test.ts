@@ -21,13 +21,17 @@ const config: SignalCollectorConfig = {
 const FIXED_TS = '2026-06-30T00:00:00.000Z';
 
 describe('collectSync', () => {
-  it('high-precision hit → STRONG correction, no LLM', () => {
+  // §6.2.2 切换：Stage 1 不再产生任何信号——每个命中都是宿主确认路径
+  // （Stage 2）的候选。STRONG 现在只来自 mapLlmResultToOutput（见下）。
+  it('high-precision hit → Stage-1 candidate, no direct STRONG', () => {
     const out = collectSync('这是错的', 'sess1', store, config, FIXED_TS);
-    expect(out.isSignal).toBe(true);
-    expect(out.strength).toBe('STRONG');
-    expect(out.type).toBe('correction');
-    expect(out.detectionSource).toBe('keyword');
-    expect(out.needsLlmConfirmation).toBe(false);
+    expect(out.isSignal).toBe(false);
+    expect(out.strength).toBeNull();
+    expect(out.type).toBeNull();
+    expect(out.detectionSource).toBe('none');
+    expect(out.matchedTerms).toEqual(['这是错的']);
+    expect(out.matchedPrecision).toBe('ambiguous');
+    expect(out.needsLlmConfirmation).toBe(true);
   });
 
   it('ambiguous hit → pending, needs LLM, strength null', () => {
@@ -65,7 +69,7 @@ describe('collectSync', () => {
     expect(out.needsLlmConfirmation).toBe(true);
   });
 
-  it('high-precision mutually-exclusive terms stay STRONG (single category)', () => {
+  it('a single high term yields one candidate category and no Stage-1 signal', () => {
     const localStore: UnifiedKeywordStore = {
       version: 1,
       terms: {
@@ -73,14 +77,14 @@ describe('collectSync', () => {
       },
     };
     const out = collectSync('这是错的', 'sess1', localStore, config, FIXED_TS);
-    expect(out.isSignal).toBe(true);
-    expect(out.strength).toBe('STRONG');
-    expect(out.type).toBe('correction');
-    expect(out.detectionSource).toBe('keyword');
-    expect(out.needsLlmConfirmation).toBe(false);
+    expect(out.isSignal).toBe(false);
+    expect(out.strength).toBeNull();
+    expect(out.matchedTerms).toEqual(['这是错的']);
+    expect(out.matchedPrecision).toBe('ambiguous');
+    expect(out.needsLlmConfirmation).toBe(true);
   });
 
-  it('multiple high-precision terms resolve deterministically to correction', () => {
+  it('multiple high terms all surface as candidates, deterministically', () => {
     const mixedStore: UnifiedKeywordStore = {
       version: 1,
       terms: {
@@ -89,11 +93,11 @@ describe('collectSync', () => {
       },
     };
     const out = collectSync('这是错的，我很生气', 'sess1', mixedStore, config, FIXED_TS);
-    expect(out.isSignal).toBe(true);
-    expect(out.strength).toBe('STRONG');
-    expect(out.type).toBe('correction');
-    expect(out.matchedTerms).toHaveLength(1);
-    // Deterministic: repeated evaluation returns the same term for the same store.
+    // §6.2.2：precision 不再折叠词条——两个词都是候选。
+    expect(out.isSignal).toBe(false);
+    expect(out.matchedTerms).toEqual(['这是错的', '我很生气']);
+    expect(out.matchedPrecision).toBe('ambiguous');
+    // Deterministic: repeated evaluation returns the same terms for the same store.
     const again = collectSync('这是错的，我很生气', 'sess1', mixedStore, config, FIXED_TS);
     expect(again.matchedTerms).toEqual(out.matchedTerms);
   });
@@ -106,14 +110,14 @@ describe('collectSync', () => {
       },
     };
     const outLower = collectSync('this is wrong', 'sess1', caseStore, config, FIXED_TS);
-    expect(outLower.isSignal).toBe(true);
     expect(outLower.matchedTerms).toContain('Wrong');
     const outUpper = collectSync('THIS IS WRONG', 'sess1', caseStore, config, FIXED_TS);
-    expect(outUpper.isSignal).toBe(true);
     expect(outUpper.matchedTerms).toContain('Wrong');
     const outMixed = collectSync('ThIs Is WrOnG', 'sess1', caseStore, config, FIXED_TS);
-    expect(outMixed.isSignal).toBe(true);
     expect(outMixed.matchedTerms).toContain('Wrong');
+    // §6.2.2：无论大小写，命中都是候选——Stage 1 不再产生信号。
+    expect(outLower.isSignal).toBe(false);
+    expect(outLower.matchedPrecision).toBe('ambiguous');
   });
 
   it('partial keyword match does NOT trigger high-precision hit', () => {
@@ -123,8 +127,9 @@ describe('collectSync', () => {
 
   it('special characters and emojis handled gracefully', () => {
     const out = collectSync('这是错的! 🤔', 'sess1', store, config, FIXED_TS);
-    expect(out.isSignal).toBe(true);
     expect(out.matchedTerms).toContain('这是错的');
+    expect(out.isSignal).toBe(false);
+    expect(out.needsLlmConfirmation).toBe(true);
   });
 
   it('high-precision hit returns matchedTerms array', () => {

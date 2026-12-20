@@ -20,9 +20,20 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { bootstrapConfigContext, experimentRoot, validateRunId, assertRunManifestIdentity, currentConfig } from './ab-lib.mjs';
+import { bootstrapConfigContext, experimentRoot, validateRunId, assertRunManifestIdentity, currentConfig, datasetFile } from './ab-lib.mjs';
 
 bootstrapConfigContext(process.argv.slice(2), 'usage: node ab-diversity-eval.mjs --config <experiment-config.json> --run-id <id> [--limit N] [--suffix <tag>]');
+
+// SPEC-PD-LAB-CORE-10 v0.3 §7.2: same prohibition as ab-eval — the direct
+// percent evaluator never judges a CORE-10 study outside the jp-pd-lab@1
+// protocol under a D2 authorization.
+{
+  const cfg = currentConfig();
+  const dataset = JSON.parse(fs.readFileSync(datasetFile(), 'utf8'));
+  if (dataset?.core10 || /core[-_]?10/i.test(cfg.experimentId)) {
+    throw new Error('CORE10_EVAL_FORBIDDEN: ab-diversity-eval must not judge a CORE-10 study — diversity assessment outside the frozen protocol is development material at most [nextAction: use judge-protocol packages under D2]');
+  }
+}
 
 const DIVERSITY_PROMPT = `You are assessing ONE candidate set produced by a "Dreamer" agent in a principle-internalization pipeline. Assess the set ALONE (there is no comparison output). Judge each metric from 0 (worst) to 100 (best).
 

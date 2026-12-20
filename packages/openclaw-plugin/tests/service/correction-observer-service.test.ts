@@ -36,8 +36,10 @@ afterEach(() => vi.restoreAllMocks());
 
 // PRI-307: Mock the pd-config-loader instead of @principles/core/runtime
 // The service now reads .pd/config.yaml via resolveObserverConfig
-vi.mock('../../src/core/pd-config-loader.js', () => {
+vi.mock('@principles/host-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@principles/host-runtime')>();
   return {
+    ...actual,
     loadPdConfigForPlugin: vi.fn(() => ({
       ok: true,
       effective: {
@@ -652,7 +654,7 @@ describe('resolveCorrectionObserver — Configuration Resolution (PRI-307)', () 
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 
     // Override the mock to return disabled
-    const { resolveObserverConfig } = await import('../../src/core/pd-config-loader.js');
+    const { resolveObserverConfig } = await import('@principles/host-runtime');
     vi.mocked(resolveObserverConfig).mockReturnValueOnce({
       enabled: false,
       readiness: 'disabled',
@@ -688,7 +690,7 @@ describe('resolveCorrectionObserver — Configuration Resolution (PRI-307)', () 
 
     // Defends the service-level guard even if the loader ever reports a retired
     // profile as ready/not_ready instead of needs_setup.
-    const { resolveObserverConfig } = await import('../../src/core/pd-config-loader.js');
+    const { resolveObserverConfig } = await import('@principles/host-runtime');
     vi.mocked(resolveObserverConfig).mockReturnValueOnce({
       enabled: true,
       readiness: 'not_ready',
@@ -724,7 +726,7 @@ describe('resolveCorrectionObserver — Configuration Resolution (PRI-307)', () 
     const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 
     // Override the mock to return needs_setup
-    const { resolveObserverConfig } = await import('../../src/core/pd-config-loader.js');
+    const { resolveObserverConfig } = await import('@principles/host-runtime');
     vi.mocked(resolveObserverConfig).mockReturnValueOnce({
       enabled: true,
       readiness: 'needs_setup',
@@ -794,7 +796,7 @@ describe('AUDIT-P2-04: 启动门解耦 — correction_observer 关闭时消费�
   });
 
   function overrideGates(corrObserver: ReturnType<typeof configResult>, signalCollector: ReturnType<typeof configResult>) {
-    return import('../../src/core/pd-config-loader.js').then(({ resolveObserverConfig }) => {
+    return import('@principles/host-runtime').then(({ resolveObserverConfig }) => {
       vi.mocked(resolveObserverConfig).mockImplementation(
         (_dir: string, flagId: string) => (flagId === 'correction_observer' ? corrObserver : signalCollector) as never,
       );

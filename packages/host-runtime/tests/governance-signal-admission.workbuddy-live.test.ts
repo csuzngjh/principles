@@ -6,9 +6,9 @@
  * `observation_only`：不产生 Pain、不建 Task、不消耗额度，也不再用
  * `pain_event:<canonicalPainId>` 伪造 behavior_trace。
  *
- * 本文件仍覆盖词表契约（D5 学习词不直通、共享位置守卫（引号 / 第三人称 /
- * 否定 / 条件语境）、原生事件门、双 flag、幂等）——只是准入结果从
- * admitted/pending 变为 abandoned。
+ * 本文件仍覆盖词表契约（原生事件门、双 flag、幂等、学习词不产生 Pain）——
+ * §6.2.2 切换后所有命中都是候选（直达 strong 路径与语法特判已移除；引号
+ * 保护保留），准入结果仍为 abandoned（证据门）。
  */
 import { applyTrajectorySchemaBase } from '@principles/core/runtime';
 import { beforeEach, afterEach, describe, expect, it } from 'vitest';
@@ -20,7 +20,6 @@ import { getDefaultPdConfig } from '@principles/core/runtime';
 import {
   admitTrustedWorkbuddyLiveCorrection,
   assessWorkbuddyCorrectionCandidate,
-  assessWorkbuddyLiveKeyword,
   resolveSharedCorrectionKeywordStoreForDetection,
 } from '../src/governance-signal-admission.js';
 
@@ -96,23 +95,25 @@ function markerRows(): Array<{ decision: string; reason: string | null }> {
   }
 }
 
-describe('assessWorkbuddyLiveKeyword — 共享词库参数（AUDIT-P3-01）', () => {
-  it('缺省 store 保持 P0 四词行为（向后兼容）', () => {
-    // P0 词命中。
-    expect(assessWorkbuddyLiveKeyword('这是错的，重来', 's').matched).toBe(true);
-    expect(assessWorkbuddyLiveKeyword('不要自作主张', 's').matched).toBe(true);
-    // seed overlay 的其他 high 词不在 P0 四词内 → 缺省不触发。
-    expect(assessWorkbuddyLiveKeyword('我说的是另一个文件', 's').matched).toBe(false);
-    // 引用/转述：词不在句首 → 不触发。
-    expect(assessWorkbuddyLiveKeyword('你刚才说"这是错的"？其实不是', 's').matched).toBe(false);
-    // 超长：prompt_too_large。
-    expect(assessWorkbuddyLiveKeyword('这是错的' + 'x'.repeat(17 * 1024), 's')).toMatchObject({
-      matched: false,
+describe('assessWorkbuddyCorrectionCandidate — 共享词库参数（AUDIT-P3-01，§6.2.2 切换后）', () => {
+  // §6.2.2 切换：布尔“matched”视图（assessWorkbuddyLiveKeyword）已移除——
+  // 不再有命中能直达信号；契约基于 kind。
+  it('缺省 store（P0 投影）：命中是候选，引用内与非 P0 词为 none', () => {
+    // P0 词命中 → 歧义候选（ formerly: direct "matched"）。
+    expect(assessWorkbuddyCorrectionCandidate('这是错的，重来', 's').kind).toBe('ambiguous');
+    expect(assessWorkbuddyCorrectionCandidate('不要自作主张', 's').kind).toBe('ambiguous');
+    // seed overlay 的其他词不在 P0 投影内 → 缺省 store 不命中。
+    expect(assessWorkbuddyCorrectionCandidate('我说的是另一个文件', 's').kind).toBe('none');
+    // 只在引号内的命中：引号保护在切换后保留 → 不成为候选。
+    expect(assessWorkbuddyCorrectionCandidate('你刚才说"这是错的"？其实不是', 's').kind).toBe('none');
+    // 超长：prompt_too_large（输入大小约束未触及）。
+    expect(assessWorkbuddyCorrectionCandidate('这是错的' + 'x'.repeat(17 * 1024), 's')).toMatchObject({
+      kind: 'none',
       reason: 'prompt_too_large',
     });
   });
 
-  it('传入共享 store：学习词永不直通；降级词即使 owner_promoted 也只作候选', () => {
+  it('§6.2.2：共享 store 下所有命中都是候选——precision 只是元数据', () => {
     writeLearnedStore([
       { term: '方向完全反了', weight: 0.9, source: 'llm', truePositiveCount: 3, falsePositiveCount: 0 },
       { term: '可能不太对', weight: 0.9, source: 'llm', truePositiveCount: 1, falsePositiveCount: 0 },
@@ -121,28 +122,30 @@ describe('assessWorkbuddyLiveKeyword — 共享词库参数（AUDIT-P3-01）', (
     // store 解析走生产路径（含 mtime 缓存与降级），与 pd-hook 使用同一入口。
     const store = resolveSharedCorrectionKeywordStoreForDetection(workspaceDir);
 
-    // SPEC v0.3 §3.2.3：历史 TP≥3 的学习词不再获得 STRONG 直通。
-    expect(assessWorkbuddyLiveKeyword('方向完全反了，停下', 's', store).matched).toBe(false);
+    // 元数据规则保留：llm 学习词永不携带 high（§3.2.3）；Owner 条目保留其
+    // 权重派生元数据（0.75 ≥ 0.7 → high）——但切换移除了它的 ROUTING 角色，
+    // 不再有命中直达准入。
     expect(store.terms['方向完全反了']?.precision).toBe('ambiguous');
-    expect(assessWorkbuddyLiveKeyword('可能不太对', 's', store).matched).toBe(false);
-    // 降级词无论来源都只能作候选（§3.2.1）。
-    expect(assessWorkbuddyLiveKeyword('我说的是另一个文件', 's', store).matched).toBe(false);
-    expect(store.terms['我说的是']?.precision).toBe('ambiguous');
-    // 学习词同样受共享第三人称守卫约束：转述句降级 ambiguous，不直通。
-    expect(assessWorkbuddyLiveKeyword('他说方向完全反了', 's', store).matched).toBe(false);
-    // 真实 seed high 词仍走确定性路径（现有能力不回退）。
-    expect(assessWorkbuddyLiveKeyword('这是错的', 's', store).matched).toBe(true);
+    expect(store.terms['我说的是']?.precision).toBe('high');
+    // 所有命中——学习词、Owner 词、转述句、seed 词——都是候选。
+    expect(assessWorkbuddyCorrectionCandidate('方向完全反了，停下', 's', store).kind).toBe('ambiguous');
+    expect(assessWorkbuddyCorrectionCandidate('可能不太对', 's', store).kind).toBe('ambiguous');
+    expect(assessWorkbuddyCorrectionCandidate('我说的是另一个文件', 's', store).kind).toBe('ambiguous');
+    // 语法特判已移除：转述句命中也是候选——这些语境现在由裁判（而非
+    // 匹配器）判定。
+    expect(assessWorkbuddyCorrectionCandidate('他说方向完全反了', 's', store).kind).toBe('ambiguous');
+    expect(assessWorkbuddyCorrectionCandidate('这是错的', 's', store).kind).toBe('ambiguous');
   });
 });
 
 describe('admitTrustedWorkbuddyLiveCorrection — 共享词库准入契约（AUDIT-P3-01/P3-04）', () => {
-  it('P-5 退役后的正向控制：句中的 high 精度纠正词仍是 strong 候选', () => {
+  it('§6.2.2：句中纠正词是歧义候选（直达 strong 标签已消失）', () => {
     // 句首预过滤退役前，该句被 startsWith 静默丢弃。
+    // 切换后：命中与其他词一样是候选——由裁判判定。
     expect(assessWorkbuddyCorrectionCandidate('我早说了，这是错的', 's')).toMatchObject({
-      kind: 'strong',
+      kind: 'ambiguous',
       reason: 'matched',
     });
-    expect(assessWorkbuddyLiveKeyword('我早说了，这是错的', 's').matched).toBe(true);
   });
 
   it('学习词与 seed high 词都不再产生 Pain：无持久化行为证据 → observation_only', () => {

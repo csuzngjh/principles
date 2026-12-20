@@ -1,5 +1,56 @@
 # @principles/workbuddy-adapter
 
+## 0.11.12
+
+### Patch Changes
+
+- 713147a: Extract shared worker liveness and lifecycle helpers (`worker-liveness`) into `@principles/host-runtime` and migrate `principles-disciple` (OpenClaw worker), `@principles/codex-adapter`, and `@principles/workbuddy-adapter` to reuse the single authoritative implementation (W2-5).
+- Updated dependencies [125cf4b]
+- Updated dependencies [957b4e5]
+- Updated dependencies [ac04466]
+- Updated dependencies [e62275b]
+- Updated dependencies [713147a]
+  - @principles/host-runtime@6.4.0
+  - @principles/core@14.1.1
+
+## 0.11.11
+
+### Patch Changes
+
+- 67bdbed: Keep the reported behavior separate from the submission receipt across hosts. Preserve confirmed late receipt observations without reopening completed reports or using unverified evidence.
+- 689ef88: Allow compatible registered Codex installations to resume an interrupted Pain submission using its original receipt, without recording it twice or reusing a revoked authorization. Leave unregistered installations on their existing delivery path.
+- 15a23db: Preserve the startup error message when the MCP launcher refuses an invalid experiment workspace. Access and launch rules are unchanged.
+- Updated dependencies [11f122a]
+- Updated dependencies [67bdbed]
+- Updated dependencies [689ef88]
+- Updated dependencies [f12e3ef]
+- Updated dependencies [4d14cd3]
+- Updated dependencies [6274301]
+- Updated dependencies [aeb1ed8]
+- Updated dependencies [70c0940]
+- Updated dependencies [8d48082]
+- Updated dependencies [95c7ebf]
+- Updated dependencies [c625e7e]
+- Updated dependencies [de3674f]
+- Updated dependencies [ec12857]
+- Updated dependencies [047b2ff]
+- Updated dependencies [7cc0754]
+- Updated dependencies [e69de05]
+  - @principles/core@14.1.0
+  - @principles/host-runtime@6.3.0
+  - @principles/install-layout@0.12.2
+
+## 0.11.10
+
+### Patch Changes
+
+- Updated dependencies [13502e0]
+- Updated dependencies [209f40e]
+- Updated dependencies [5914421]
+- Updated dependencies [7fa9b0e]
+  - @principles/core@14.0.0
+  - @principles/host-runtime@6.2.1
+
 ## 0.11.9
 
 ### Patch Changes

@@ -22,7 +22,7 @@ vi.mock('../../src/hooks/pain.js', () => ({
 
 import { extractPainFromSessionFile } from '../../src/hooks/lifecycle.js';
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
-import { PD_DIRS } from '../../src/core/paths.js';
+import { PD_DIRS } from '@principles/core/runtime/storage-paths';
 
 // Fix-A/F7 (P0 consent re-audit): extractPainFromSessionFile reads the HOST
 // TRANSCRIPT through the unified fail-closed authority (host flag AND ledger).

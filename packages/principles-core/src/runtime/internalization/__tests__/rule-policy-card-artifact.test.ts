@@ -85,6 +85,25 @@ describe('RulePolicy artifact envelope and P-8 card', () => {
     expect(en.details.join('\n')).toContain('no known host limitations');
   });
 
+  it('renders pushback as pushback and states a missing turn-end capability only for turn_end cards', () => {
+    const validated = validateRulePolicyArtifactContent(validPolicyArtifact());
+    expect(validated.ok).toBe(true);
+    if (!validated.ok) return;
+    const policy = {
+      ...validated.content.rulePolicy,
+      appliesTo: ['turn_end' as const],
+      trigger: { fact: 'turn.hasWrites' as const },
+      suggestedEnforcement: { start: 'pushback' as const, escalateAfterReminders: null, waiverQuota: 0 },
+    };
+    const withoutCapability = renderRulePolicyCard(policy, policy.suggestedEnforcement, { exemptPrefixes: [], hasDesignGate: true, hasAdvisoryChannel: true, hasTurnEndPushback: false }, 'zh-CN');
+    const text = withoutCapability.details.join('\n');
+    expect(text).toContain('推回核对');
+    expect(text).not.toContain('拦截');
+    expect(text).toContain('没有本轮结束推回能力');
+    const unrelated = renderRulePolicyCard(validated.content.rulePolicy, null, { exemptPrefixes: [], hasDesignGate: true, hasAdvisoryChannel: true, hasTurnEndPushback: false }, 'zh-CN');
+    expect(unrelated.details.join('\n')).not.toContain('没有本轮结束推回能力');
+  });
+
   it('lists host limitations automatically instead of hiding them', () => {
     const validated = validateRulePolicyArtifactContent(validPolicyArtifact());
     expect(validated.ok).toBe(true);
@@ -115,5 +134,79 @@ describe('Evaluator P-6 policy prompt projection', () => {
     expect(input.policyReview?.ruleCard).toMatchObject({ title: 'investigate broad writes' });
     expect(input.policyReview?.testReport).toMatchObject({ total: 5, passed: 5, failed: 0 });
     expect(input.policyReview?.replayReport).toMatchObject({ sourceCaseTriggered: true });
+  });
+
+  it('keeps a production-sized RulePolicy artifact inside the evaluator prompt budget without duplicating the policy payload', () => {
+    const artifact = validPolicyArtifact();
+    const policy = artifact.rulePolicy as Record<string, unknown>;
+    const tests = policy.tests as Record<string, unknown>[];
+    const history = Array.from({ length: 100 }, (_, index) => ({
+      kind: index % 3 === 0 ? 'other' : 'execute',
+      tool: index % 3 === 0 ? 'browser' : 'exec',
+      outcome: index % 4 === 0 ? 'failure' : 'success',
+      commandClasses: [],
+      targets: [],
+    }));
+    tests[0] = {
+      ...tests[0],
+      facts: {
+        'action.kind': 'write',
+        'action.tool': 'write',
+        'action.targets': ['memory/2026-12-13.md'],
+        'session.writeTargets': 3,
+        'session.hasWrites': true,
+        history,
+      },
+    };
+    const generationReport = artifact.generationReport as Record<string, unknown>;
+    const validationDetails = Array.from({ length: 25 }, (_, index) => ([
+      { path: `tests[1].facts.history[${index}].commandClasses`, message: 'is required' },
+      { path: `tests[1].facts.history[${index}].targets`, message: 'is required' },
+      { path: `tests[1].facts.history[${index}].commandClasses`, message: 'must be an array' },
+      { path: `tests[1].facts.history[${index}].targets`, message: 'must be an array' },
+    ])).flat();
+    generationReport.rounds = 3;
+    generationReport.attempts = [
+      {
+        round: 1,
+        failures: [{
+          kind: 'validation',
+          summary: validationDetails.map((detail) => `${detail.path}: ${detail.message}`).join('; '),
+          details: validationDetails,
+        }],
+      },
+      { round: 2, failures: [{ kind: 'test', summary: '1 test case(s) failed', details: [{ id: 'source_case', expected: 'trigger', actual: 'false', pass: false }] }] },
+    ];
+    const before = JSON.stringify(artifact);
+
+    const result = new EvaluatorPromptBuilder().buildPrompt({
+      taskId: 'eval-policy-prompt-large',
+      contextHash: 'hash-policy-prompt-large',
+      sourceArtificerArtifactId: 'pi-art-policy-prompt-large',
+      artificerArtifact: artifact,
+      scribeArtifact: { principleDraft: { statement: 'Verify externally before writing final conclusions.' } },
+    });
+
+    expect(result.message.length).toBeLessThan(50_000);
+    expect(result.systemPrompt).toContain('PAYLOAD PROJECTION');
+    expect(JSON.stringify(artifact)).toBe(before);
+    const input = result.promptInput as unknown as {
+      artificerArtifact?: Record<string, unknown>;
+      policyReview?: { rulePolicy?: Record<string, unknown>; generationReport?: Record<string, unknown> };
+    };
+    expect(input.policyReview?.rulePolicy).toEqual(artifact.rulePolicy);
+    const { attempts: projectedAttempts, evaluatorAttemptsNote, ...projectedRest } = input.policyReview?.generationReport ?? {};
+    const { attempts: originalAttempts, ...originalRest } = artifact.generationReport as Record<string, unknown>;
+    expect(projectedRest).toEqual(originalRest);
+    expect(evaluatorAttemptsNote).toEqual(expect.stringContaining('stored artifact'));
+    expect(projectedAttempts).toEqual([
+      { round: 1, failures: [{ kind: 'validation', summary: expect.any(String), detailCount: 100 }] },
+      { round: 2, failures: [{ kind: 'test', summary: '1 test case(s) failed', detailCount: 1 }] },
+    ]);
+    expect(originalAttempts).toHaveLength(2);
+    expect(input.artificerArtifact?.rulePolicy).toBeUndefined();
+    expect(input.artificerArtifact?.generationReport).toBeUndefined();
+    expect(input.artificerArtifact?.inputContract).toBeDefined();
+    expect(input.artificerArtifact?.evaluatorPolicyPayloadNote).toEqual(expect.stringContaining('policyReview'));
   });
 });

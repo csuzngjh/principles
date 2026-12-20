@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { EventLogService, EventLog } from '../../src/core/event-log.js';
-import type { DailyStats, DiagnosticianReportEventData } from '../../src/types/event-types.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -50,78 +49,11 @@ describe('EventLog', () => {
     const records = fs.readFileSync(eventsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(records).toHaveLength(2);
     expect(records[1]).toMatchObject({ category: 'written', data: { hookInvocationId: 'hook-aa', receiptState: 'closed', execution: 'degraded' } });
-    const stats = eventLog.getDailyStats(new Date().toISOString().slice(0, 10));
-    expect(stats.hooks.total).toBe(0);
   });
 
   it('rejects journal upgrades that lack independent evidence', () => {
     expect(() => eventLog.recordAdaptiveDelivery('session-aa', { hookInvocationId: 'hook-aa', receiptState: 'reconciled', execution: 'completed', payload: 'confirmed', selection: 'selected', submission: 'unknown' })).toThrow('independentlyVerified');
     expect(eventLog.getBufferedEvents()).toHaveLength(0);
-  });
-
-  describe('DailyStats', () => {
-    it('should aggregate tool call statistics correctly', () => {
-      // Record multiple tool calls
-      eventLog.recordToolCall('s1', { toolName: 'write', error: undefined });
-      eventLog.recordToolCall('s1', { toolName: 'read', error: undefined });
-      eventLog.recordToolCall('s1', { toolName: 'write', error: 'EACCES' });
-
-      const today = new Date().toISOString().slice(0, 10);
-      const stats = eventLog.getDailyStats(today);
-
-      // This is the critical assertion - ensures DailyStats.tools field exists
-      expect(stats.tools).toBeDefined();
-      expect(stats.tools.total).toBe(3);
-      expect(stats.tools.success).toBe(2);
-      expect(stats.tools.failure).toBe(1);
-    });
-
-    it('should have correct DailyStats structure', () => {
-      const today = new Date().toISOString().slice(0, 10);
-      const stats = eventLog.getDailyStats(today);
-
-      // Verify all required fields exist
-      expect(stats.date).toBe(today);
-      expect(stats.createdAt).toBeDefined();
-      expect(stats.updatedAt).toBeDefined();
-      
-      // Tools field (the one that was missing)
-      expect(stats.tools).toEqual({
-        total: 0,
-        success: 0,
-        failure: 0
-      });
-      
-      // ToolCalls field
-      expect(stats.toolCalls).toBeDefined();
-      expect(stats.toolCalls.total).toBe(0);
-      
-      // Errors field
-      expect(stats.errors).toBeDefined();
-
-      // pain field removed (PRI-451 Wave 1.5): no live reader.
-
-      // gfi field removed (GFI-COMPLETE-REMOVAL-001, SPEC §4.1): the
-      // DailyStats.gfi aggregate had no live reader (verified: commands/pain.ts
-      // reads only tools/hooks/evolution; pd-console has no gfi usage).
-      
-      // Evolution field
-      expect(stats.evolution).toBeDefined();
-      
-      // Hooks field
-      expect(stats.hooks).toBeDefined();
-      
-    });
-
-    it('should increment tools.failure on error', () => {
-      eventLog.recordToolCall('s1', { toolName: 'bash', error: 'ENOENT' });
-
-      const today = new Date().toISOString().slice(0, 10);
-      const stats = eventLog.getDailyStats(today);
-
-      expect(stats.tools.failure).toBe(1);
-      expect(stats.tools.success).toBe(0);
-    });
   });
 
   describe('EventLogService', () => {
@@ -155,117 +87,6 @@ describe('EventLog', () => {
         fs.rmSync(dirA, { recursive: true, force: true });
         fs.rmSync(dirB, { recursive: true, force: true });
       }
-    });
-  });
-
-  describe('Evolution and rule stats', () => {
-    // evolution_task enqueue/complete stats tests removed (PRI-770):
-    // recordEvolutionTask / recordEvolutionTaskCompleted wrappers deleted with
-    // the retired evolution worker queue.
-
-    // rule_match stats test removed (PRI-451 Wave 1): recordRuleMatch is dead
-    // code, deleted alongside this test. rulesMatched counter goes in Wave 1.5.
-
-    it('should track rule_promotion events', () => {
-      eventLog.recordRulePromotion({ fingerprint: 'fp1', ruleId: 'r1', phrase: 'test', sampleCount: 5, avgSimilarity: 0.9 });
-      eventLog.recordRulePromotion({ fingerprint: 'fp2', ruleId: 'r2', phrase: 'test2', sampleCount: 3, avgSimilarity: 0.8 });
-
-      const today = new Date().toISOString().slice(0, 10);
-      const stats = eventLog.getDailyStats(today);
-
-      // stats.pain.candidatesPromoted assertion removed (PRI-451 Wave 1.5): dead counter.
-      expect(stats.evolution.rulesPromoted).toBe(2);
-    });
-
-    // pain signals by source + avgScore tests removed (PRI-451 Wave 1.5): they
-    // asserted stats.pain.* counters, which are dead (no live reader) and removed.
-
-    // PD-FUNNEL-1.2: Legacy backward compat — old events with { success: boolean } shape
-    // Stats are loaded from daily-stats.json (not re-read from JSONL), so we
-    // populate the stats cache directly by writing to daily-stats.json and
-    // creating a new EventLog instance that loads it via loadStats().
-    it('should count legacy success:true events in diagnosticianReportsWritten', () => {
-      const today = new Date().toISOString().slice(0, 10);
-      // Build a legacy daily-stats.json entry: old format had no category on
-      // diagnostician_report, and success:true meant it counted as written.
-      // statsFile lives at {tempDir}/logs/daily-stats.json (see EventLog constructor).
-      const statsFile = path.join(tempDir, 'logs', 'daily-stats.json');
-      fs.mkdirSync(path.dirname(statsFile), { recursive: true });
-      const legacyDailyStats = JSON.stringify({
-        [today]: {
-          date: today,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          tools: { total: 0, success: 0, failure: 0 },
-          pain: { signalsDetected: 0, avgScore: 0, maxScore: 0, signalsBySource: {} },
-          hooks: { total: 0, success: 0, failure: 0, byType: {} },
-          evolution: {
-            diagnosisTasksWritten: 0, heartbeatsInjected: 0,
-            diagnosticianReportsWritten: 1,  // legacy success:true counted here
-            reportsMissingJson: 0, reportsIncompleteFields: 0,
-            principleCandidatesCreated: 0, rulesEnforced: 0,
-            rulehostEvaluated: 0,
-            rulehostBlocked: 0, rulehostRequireApproval: 0,
-          },
-        },
-      }, null, 2);
-      fs.writeFileSync(statsFile, legacyDailyStats, 'utf8');
-
-      // Create new EventLog instance so it loads the legacy stats via loadStats()
-      const reloaded = new EventLog(tempDir);
-      const stats = reloaded.getDailyStats(today);
-      expect(stats.evolution.diagnosticianReportsWritten).toBe(1);
-    });
-
-    it('should count incomplete_fields in both diagnosticianReportsWritten and reportsIncompleteFields', () => {
-      const today = new Date().toISOString().slice(0, 10);
-      eventLog.recordDiagnosticianReport({
-        taskId: 'task-incomplete',
-        reportPath: '/test/incomplete.json',
-        category: 'incomplete_fields',
-      });
-      eventLog.flush();
-
-      const stats = eventLog.getDailyStats(today);
-      expect(stats.evolution.diagnosticianReportsWritten).toBe(1);
-      expect(stats.evolution.reportsIncompleteFields).toBe(1);
-      // Other sub-counters should not be set
-      expect(stats.evolution.reportsMissingJson).toBe(0);
-    });
-
-    it('should count rulehost_auto_correct_applied events', () => {
-      const today = new Date().toISOString().slice(0, 10);
-
-      eventLog.recordRuleHostAutoCorrectProposed({
-        toolName: 'write',
-        filePath: '/test/file.ts',
-        ruleId: 'r1',
-        confidence: 0.9,
-        reason: 'fix typo',
-        applicationMode: 'live',
-        correctedFields: ['content'],
-        validationValid: true,
-      });
-      eventLog.recordRuleHostAutoCorrectApplied({
-        toolName: 'write',
-        filePath: '/test/file.ts',
-        ruleId: 'r1',
-        confidence: 0.9,
-        reason: 'fix typo',
-        correctedFields: [{ field: 'content', original: 'broken', applied: 'fixed' }],
-      });
-
-      const stats = eventLog.getDailyStats(today);
-      expect(stats.evolution.rulehostAutoCorrectProposed).toBe(1);
-      expect(stats.evolution.rulehostAutoCorrectApplied).toBe(1);
-    });
-
-    it('should have rulehostAutoCorrectApplied field in evolution stats', () => {
-      const today = new Date().toISOString().slice(0, 10);
-      const stats = eventLog.getDailyStats(today);
-
-      expect(stats.evolution).toBeDefined();
-      expect(stats.evolution.rulehostAutoCorrectApplied).toBe(0);
     });
   });
 

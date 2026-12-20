@@ -89,11 +89,14 @@ export function readReviewSession(): ReviewSession | null {
   }
 }
 
-export function writeReviewSession(session: ReviewSession): void {
+export function writeReviewSession(session: ReviewSession): boolean {
   try {
-    storage()?.setItem(REVIEW_SESSION_KEY, JSON.stringify(session));
+    const target = storage();
+    if (!target) return false;
+    target.setItem(REVIEW_SESSION_KEY, JSON.stringify(session));
+    return true;
   } catch {
-    // Storage full or disabled: the session is a convenience, not a fact.
+    return false; // Storage full or disabled: the session is not a governance fact.
   }
 }
 
@@ -134,4 +137,36 @@ export function countDecisions(session: ReviewSession): { approved: number; reje
     else rejected += 1;
   }
   return { approved, rejected, deferred: session.skippedIds.length };
+}
+
+export function newSession(queueIds: readonly string[]): ReviewSession {
+  const now = new Date();
+  return {
+    date: localDateKey(now),
+    queueIds: [...queueIds],
+    currentIndex: 0,
+    skippedIds: [],
+    decisions: [],
+    lastSeenAt: now.toISOString(),
+  };
+}
+
+export function rememberReviewAction(action: ReviewDecisionRecord['action'] | 'defer', targetId: string, queueIds: readonly string[]) {
+  const stored = readReviewSession();
+  const base = isSessionForToday(stored) ? stored : newSession(queueIds);
+  const now = new Date().toISOString();
+  const decisions = action === 'defer'
+    ? base.decisions.filter((entry) => entry.id !== targetId)
+    : [...base.decisions.filter((entry) => entry.id !== targetId), { id: targetId, action: action === 'approve' ? 'approve' as const : 'reject' as const, at: now }];
+  const skippedIds = base.skippedIds.filter((entry) => entry !== targetId);
+  const wasDeferred = skippedIds.length !== base.skippedIds.length;
+  if (action === 'defer') skippedIds.push(targetId);
+  const next: ReviewSession = {
+    ...base,
+    queueIds: base.queueIds.includes(targetId) ? base.queueIds : [...base.queueIds, targetId],
+    skippedIds,
+    decisions,
+    lastSeenAt: now,
+  };
+  return { session: next, saved: writeReviewSession(next), wasDeferred };
 }

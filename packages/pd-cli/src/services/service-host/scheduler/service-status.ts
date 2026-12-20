@@ -117,6 +117,7 @@ export interface ServiceHostStatusDocument {
     readonly managed?: {
       readonly progressCarryVerdict: 'ok' | 'missing' | 'corrupt' | 'unreadable' | 'not_evaluated';
       readonly emptyReason?: 'no_service_host_owned_workspaces';
+      readonly agedLocalReportNeedsReview?: true;
       readonly executions: readonly ServiceHostStatusManagedExecution[];
     };
   } | null;
@@ -238,6 +239,7 @@ export async function composeServiceHostStatus(options: ServiceHostStatusOptions
               managed: {
                 progressCarryVerdict: lastRunRead.status.managed.progressCarryVerdict,
                 ...(lastRunRead.status.managed.emptyReason !== undefined ? { emptyReason: lastRunRead.status.managed.emptyReason } : {}),
+                ...(lastRunRead.status.managed.agedLocalReportNeedsReview === true ? { agedLocalReportNeedsReview: true as const } : {}),
                 executions: lastRunRead.status.managed.executions.map((execution) => ({
                   canonicalDir: execution.canonicalDir,
                   hostKind: execution.hostKind,

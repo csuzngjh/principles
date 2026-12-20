@@ -1,5 +1,114 @@
 # Changelog
 
+## 14.1.2
+
+### Patch Changes
+
+- f8e6181: Add the SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.1 candidate attribution to the synchronous keyword scan (`collectSync` / `scanKeywords`): one scan pass now returns, beside the unchanged high / ambiguous / zero-hit routing, the valid hits of the fixed `correction` target as non-overlapping half-open UTF-16 ranges of the original input, plus the keyword-store snapshot revision that produced them. No admission, model-call, rate-limit or persistence behavior changes (phase 2A only).
+
+## 14.1.1
+
+### Patch Changes
+
+- 125cf4b: Make R5 idle turn audit tuning configurable through an optional workspace `idleAudit` config section (safe-clamped with historical default fallback and explicit caller precedence), reuse scored audit evidence and verification facts instead of re-reading `trajectory.db`, and support bounded multi-session drain per cycle via `maxSessionsPerCycle`.
+- 957b4e5: Consolidate OpenClaw plugin Phase 2 Batch 3 internals (B1–B3):
+  - B1: Migrate file locking (`config-health.ts`, `trajectory.ts`) to `@principles/core/principle-tree-ledger`'s `withLock` (`Atomics.wait` + PID-liveness-only eviction), remove duplicate `src/utils/file-lock.ts`, and mark `@principles/core` `"sideEffects": false` so satellite bundles (`rulehost-evidence.js`, `governance-audit.js`) tree-shake unused ledger exports instead of inflating.
+  - B2: Consolidate `src/core/path-resolver.ts` into `src/utils/workspace-resolver.ts` as the single authoritative workspace/path resolver and remove `src/core/path-resolver.ts`.
+  - B3: Streamline `src/core/intent-doc-reader.ts` by reusing shared types from `@principles/core/runtime` and directly re-exporting `resetHostIntentDocCacheForTest` as `resetIntentDocCacheForTest`.
+- ac04466: Let PD Companion submit a locally confirmed feedback draft through the existing managed manual receipt path. Preserve the original operation after interruption, and keep clock rollback distinct from a genuinely expired report.
+- e62275b: PD-Lab CORE-10 offline acceptance: diagnostician root-cause and distiller runners accept an optional coreGrounding resolution input (production default unchanged at true; the retired internalization_core_grounding flag is not revived) so the PD-Lab E/L display-policy experiments can prove A-vs-build consistency through the real runtime boundary. Study-side lab engines (endpoint-preregistered scoring, E/L exposure receipts, discovery/Q gates, paired Dreamer-checkpoint, chain preservation, frozen evidence index) are added under scripts/dev/pd-lab for the SPEC-PD-LAB-CORE-10 acceptance matrix; no runtime behavior change outside the optional input.
+
+## 14.1.0
+
+### Minor Changes
+
+- de3674f: Phase 1 foundation for task-relevant prompt selection: batch SQLite artifact and approval-authority reads (eliminating N+1 queries), surface `principleDraft.applicability` and `title` metadata onto `ActivatedPrinciple`, and add pure two-tier selector `selectPromptDirectivesByTier`.
+- ec12857: Wire opt-in session-level async Decisions principle selection into `buildActivePrinciplePromptContext` / `createProductionHostRuntime` with `tieredSelection` receipts, export `selectPromptDirectivesByTier` from `@principles/core/runtime`, and add OpenClaw `before_prompt_build` `promptContent`/`turnId` forwarding parity.
+- 047b2ff: Add Phase 1+2 foundations for session-level asynchronous task-relevant principle selection: batched SQLite activation/authority reads, `principleDraft.applicability`/`title` metadata surfacing, pure two-tier selector `selectPromptDirectivesByTier`, and bounded `SessionPrincipleSelectionCoordinator` + parallel Decisions batch scorer `scoreCandidatesInBatches`.
+
+### Patch Changes
+
+- 11f122a: Fix the Console approval reading entries (Today, the compact reader, the full workbench): a sentence that merely mentions a technical identifier is no longer hidden, the original text is always expandable, and an approval that cannot be adopted says why and where to go next.
+  
+  Add the Owner approval brief behind the `owner_brief_generation` flag (default off, Console settings switch): each pending approval can show a plain-language brief of what happened, what the assistant will do, what adoption means and the risks, with every line resting on the original sentence it cites. The brief is bound to the exact approval revision, is revalidated against current material on every read, is replaced by excerpts when generation fails or the material changes, and is withdrawn when its source is revoked. Adopting or declining records which brief version was shown; a failure to record that is reported, never silent.
+- 67bdbed: Keep the reported behavior separate from the submission receipt across hosts. Preserve confirmed late receipt observations without reopening completed reports or using unverified evidence.
+- 689ef88: Allow compatible registered Codex installations to resume an interrupted Pain submission using its original receipt, without recording it twice or reusing a revoked authorization. Leave unregistered installations on their existing delivery path.
+- 4d14cd3: Resume an interrupted explicitly submitted asynchronous local Pain report only under its original managed workspace ownership. Preserve previous reports and leave unproved pending operations untouched.
+- 6274301: Close the R5 idle-audit evidence gaps across Codex, WorkBuddy and OpenClaw: preserve head and tail tool-output evidence at the source, read structured host failure facts, share one evidence snapshot between priority triage and audit, bind principle visibility to the exact turn and immutable artifact version on every Scribe path, and persist explicit audit failure outcomes instead of no-finding.
+- 8d48082: Recover a rule's verified source principle when its diagnosis was saved before the principle became available, including after a restart. If no exact relationship is supported, PD does not guess or ask the user to link it by hand. Preserve saved human decisions and the existing distinct approvals for observing and enabling a rule.
+- 95c7ebf: Keep verified same-source rule relationships out of the routine manual-link queue. Allow the explicitly reviewed, recorded-write investigation contract to reach the existing Owner review flow only when independently supported by currently authorized, exactly matched observations. Preserve normal Owner approval and the separate activation decision. Unverified previously linked or unsupported rules do not receive automatic authority.
+- c625e7e: Corroborate omitted-source host `contextTokenBudget` with unanimous `modelId` catalog window when an exact `providerId/modelId` lookup misses, preventing unnecessary `legacy_fallback` (4000 chars) on hosts like OpenClaw while preserving SPEC §2.2 shrunk-proxy protection.
+- 7cc0754: Enforce declarative activation transition guards and atomic write-boundary checks across SQLite and Memory stores and the OpenClaw safety circuit (SPEC-PD-FORMAL-VERIFICATION-003 PR B).
+- e69de05: Remove the unused, unguarded `SqliteActivationStateStore.promoteActivation` legacy method so all RuleCode promotions go through the audited `SqliteActivationSafetyStore.commitPromotion` boundary (SPEC-PD-FORMAL-VERIFICATION-003 PR D / OD-4).
+
+## 14.0.0
+
+### Major Changes
+
+- 5914421: SPEC-PD-FORMAL-VERIFICATION-002 PR D (OD-2-A, PRI-1351): remove six internalization guard functions from the `@principles/core` public runtime surface that the M0 census proved have zero production callers, plus three orphan types consumed only by them. Removed from `./runtime`: `validateTaskTransition`, `decideArtifactRejectionFeedback`, `areDependenciesMet`, `isResultRefImmutable`, `canUpdateLastError`, `recordRejection`, and the types `TransitionValidation`, `RejectionFeedbackResult`, `RejectionFeedbackAction`. These guards were declared-but-never-invoked copies of logic the live write path either inlines with richer semantics (dependency gating inside `validateInternalizationTaskReady`) or no longer needs after the SQLite write-boundary enforcement landed in PR B. No runtime behavior changes: the deleted symbols had no callers by construction, verified by full-tree grep across all packages and by typecheck. `canTransitionTo` is retained as the normal-edge predicate delegating to the census-verified edge table (OD-3).
+
+### Minor Changes
+
+- 209f40e: SPEC-PD-FORMAL-VERIFICATION-002 PR B: the internalization task status machine is now enforced at the SQLite write boundary. Every task status UPDATE carries an atomic transition-legality predicate inside the same UPDATE statement (no read-then-write window — Companion and CLI are separate processes). Normal forward edges from the census-verified table need no authority; exceptional edges (failed → pending recovery, needs_human_review → pending owner retry, revision reopens, diagnostician pipeline cache invalidation, owner-attention parking, pain re-trigger) may only be performed through their named sanctioned entry points, which declare a transition authority at the write call. Illegal transitions throw input_invalid instead of silently writing. The legacy canTransitionTo table — which diverged from reality — now delegates to the same census-verified edge table, so documentation and enforcement share one source (OD-3). Raw-SQL writers were audited and hardened: diagnostician family reopen and approved-rule revision reopen assert their edges inside their immediate transactions, and lease force-expire paths now refuse to move non-leased rows. MemoryTaskStore has parity enforcement. The operator integrity-repair requeue (`pd runtime internalization-integrity-repair`) now routes through a new integrity_remediation authority and targets pending instead of retry_wait: the repair opens a fresh attempt epoch (zero budget consumed, no transient failure), and retry_wait asserts a backoff that never happened — no spec, doc, or CLI contract promised the old target. Test blast radius was repaired by fidelity class: production-path writes declare their real authority, fixture-only impossible-state arrangements use explicit SQL marked as fixture setup, and runner harnesses now model the lease flip that production performs.
+
+### Patch Changes
+
+- 13502e0: Fix RulePolicy evaluator prompt construction for production-sized generated policies. Valid RulePolicy artifact envelopes no longer duplicate their complete `rulePolicy` and `generationReport` payloads inside the evaluator prompt when the same authoritative evidence is already carried by the `policyReview` projection. The compaction is prompt-only and lossless-reconstructible: stored artifacts, deterministic replay, evaluator output shape, and Owner approval semantics are unchanged. This prevents otherwise valid generated rules from exhausting every evaluator attempt with `prompt input exceeds 50000 characters` solely because a real source-case history and bounded generation evidence were carried twice.
+- 7fa9b0e: Replace the unfounded fixed 50,000-character evaluator prompt cap with a capacity derived from the model window. The prompt serializer keeps only a 200,000-character runaway guard (`PROMPT_RUNAWAY_CEILING_CHARS`); exceeding it now throws a permanent `input_invalid` `PDRuntimeError` with `finalFailureReason: 'prompt_too_large'`, `actualChars`, `limitChars`, `capSource` and a `nextAction`, so the evaluator task ends after one attempt with zero model calls instead of a plain `RangeError` retried as `execution_failed`. `resolveEffectivePromptCap` derives the effective cap from `getModelInfo()` through the existing `resolveContextBudget` and the pi-ai token estimator; with an unknown window it falls back to the ceiling and says so (`capSource: 'runaway_ceiling'`). The evaluator prompt carries a compact attempts digest instead of the discarded drafts' failure details (prompt contract v15; stored artifacts are unchanged). The Artificer revision loop rejects drafts whose `rulePolicy` exceeds a budget derived from the same cap (`rule_policy_too_large`), so a rule that passes generation fits an evaluator prompt sized by the Artificer's own adapter model window. The size gate derives its budget from that window only; an Evaluator bound to a smaller, separately configured window is outside this guarantee. The evaluator emits an `evaluator_prompt_size` event (persisted to `critical-events.jsonl` by the host-runtime allowlist), and the Console failed-tasks page shows prompt-size and model-capacity failures with their sizes. No schema, persisted artifact shape or feature flag changes.
+
+## 13.2.0
+
+### Minor Changes
+
+- a2a6992: Adaptive Activation「方案 A+」：借力 pi-ai 分类器目录（catalogProvider 投影模式）
+  
+  - @principles/core：新增分类器目录投影（listClassifierModels / findClassifierModel / classifierDefaultApiKeyEnv，经 pdProviderCatalog 门面暴露）；AdaptiveActivationConfig 新增 catalogProvider 字段与双模式校验（catalog 命中派生端点、endpoint 冲突硬报错、未命中硬报错、默认凭据 env 回退、present-but-invalid apiKeyEnv 硬报错）。
+  - @principles/host-runtime：resolveAdaptiveSelectionModel 接入目录解析；发包与仲裁护栏零改动（单次 POST、0 重试、2s 超时、64KB 封顶、redirect:error、provider 锁定、model 身份校验、本地阈值仲裁）。
+  - create-principles-disciple：installer payload 内的 pd-console 兼容改（catalog 感知配置态判定与投影显示、服务预设写入剔除 catalogProvider，形状稳定、无新 UI 字段）；决策端点常量随本 payload 切换为 /api/v1/systemone（wire 兼容性由 PD 协议模块实弹探针验证，见 docs/implementation-reports/adaptive-activation-systemone-endpoint/PROBE_EVIDENCE.md）。老配置 100% 向后兼容。
+
+### Patch Changes
+
+- 4449096: Harden recovery and RulePolicy evaluation semantics verified by the formal-verification stateful/model suites. RulePolicy time facts now require epoch milliseconds or ISO datetimes with an explicit timezone, reject impossible calendar dates and values outside the representable Date range, and keep that behavior independent of the host timezone. Registered win32 scope prefixes use the same lower-case policy keys as write targets, `countHistory` step accounting matches the per-node budget, and pathlist facts are capped at fact coercion (`targets_limit_exceeded`) so `anyUnder`/`allUnder` scans are bounded without penalizing legitimate large writes. The stateful recovery suite now also pins single ownership of expired leases: the recovery sweep reclaims them with retry accounting intact, and zero-change evidence recovery never reopens a family.
+- 587179a: Add SPEC-PD-FORMAL-VERIFICATION-002 PR A verification infrastructure for the internalization task state machine — no production behavior change. An independent reference oracle now cross-checks the readiness gate and transition-arbitration decisions over exhaustive matrix and fast-check property space; topology and successor-identity invariants are pinned with property tests; and a trigger-based SQLite census dynamically verifies that production write paths only produce documented status-transition edges. The census compiles the first evidence-backed transition table (normal vs exceptional edges with named entry points), documenting where the nominal `canTransitionTo` table diverges from reality (missing `retry_wait → leased` direct re-lease; sanctioned `failed → pending` recovery; unfenced writer findings) as input to Owner decisions before any enforcement work.
+- bb30d01: chore(deps): bump @earendil-works/pi-agent-core and @earendil-works/pi-ai to 1.10.0 across principles-core, create-principles-disciple (installer manifest + vendored core payload), and all release-locks.
+  
+  Supersedes closed PR #3058 (pi-agent-core 1.6.0 -> 1.9.1): that branch failed Export Surface Gate / packaged install smoke / quick-check because release-locks and the installer nested lock were not re-resolved. This change re-resolves all 10 release-locks via scripts/generate-release-locks.mjs, regenerates the installer nested lock via isolated `npm install --package-lock-only` (per check-installer-lock-specs nextAction), and aligns the vendored core payload deps (pi-agent-core 1.2.0 -> 1.10.0, pi-ai 1.2.0 -> 1.10.0) with the workspace core (pi-agent-core 1.2.0 -> 1.10.0, pi-ai 1.8.0 -> 1.10.0).
+- 9f1f7d6: Isolate live policy evaluation from oversized and excess shadow rules. Record applicable decisions and counters atomically, deduplicate delivery retries and use explicit neutral observations for first promotion. Challenger trials retain their own time and judgment limits.
+  
+  Let Owners review authorized behavior examples and resume a blocked task in Console. Surface evidence gaps, reminder settlements and disputed comparisons, and avoid rescheduling the same failed refinement solely because the day changed. Existing Owner approvals and promotion thresholds remain in force.
+
+## 13.1.6
+
+### Patch Changes
+
+- c4c22a5: `pd activation approve` now upgrades the ledger principle behind the approved artifact to `active`, the same post-activation step the Console approve entry performs. Before, a CLI approval left `principle_training_state.json` at `candidate` while `activations` said live; a retry on an already-approved activation repairs such a ledger. A retry only repairs a ledger still waiting for that activation: if the Owner archived or deprecated the principle since, that later decision is kept and reported as a `ledgerWarning` instead of being silently overwritten. The ledger's `updatePrinciple` gained an optional `onlyFromStatus` precondition that is evaluated inside the single-writer lock, and the ledger adapter exposes it as `completeActivation`.
+- 86fcc90: chore(deps): sync typebox to 1.4.9 across release-locks
+  
+  Dependabot bumped typebox to ^1.4.9 in create-principles-disciple and
+  principles-core, but the pre-generated component release locks still
+  pinned typebox@1.4.8, which broke `npm ci` in the packaged-install
+  smoke test. This regenerates the pinned typebox entries (version,
+  resolved URL, integrity) in all eight release-locks so they satisfy
+  the ^1.4.9 range declared by both packages.
+
+## 13.1.5
+
+### Patch Changes
+
+- 913094e: Wire OpenClaw turn_end policy evaluation and pushback delivery, including structured Code Mode write recognition, activation admission for turn-end-capable host contracts, ledgered shadow/live outcomes, dedupe and daily caps.
+
+## 13.1.4
+
+### Patch Changes
+
+- 638a1cb: Add core support for the OpenClaw turn_end policy evaluation point, conservative turn.hasWrites fact analysis, pushback enforcement semantics, matrix/replay support, and the P-13 pushback renderer. No live delivery path is wired in this change.
+
+## 13.1.3
+
+### Patch Changes
+
+- 4542202: Recognize positively identifiable git commit and push invocations in Windows/PowerShell command text that the POSIX structural parser reports as unparsed, while preserving unknown rather than empty classification when no positive proof exists.
+
 ## 13.1.2
 
 ### Patch Changes

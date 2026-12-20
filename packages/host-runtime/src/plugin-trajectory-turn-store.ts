@@ -30,7 +30,8 @@
  *     served as a successful empty result (SPEC AC-05).
  */
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 
 /** Bound on turns per list call — the assembler bounds the window again. */
@@ -71,8 +72,7 @@ function openReadonly(
     };
   }
   try {
-    const db = (factory ? factory(dbPath) : new Database(dbPath, { readonly: true })) as Database.Database;
-    db.pragma('busy_timeout = 5000');
+    const db = openSqliteDatabase(dbPath, { readonly: true, ...(factory ? { factory: factory as (p: string) => Database.Database } : {}) });
     return { ok: true, db };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);

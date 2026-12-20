@@ -201,6 +201,31 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('policy_refiner_no_change'),
   Type.Literal('policy_refiner_candidate_written'),
   Type.Literal('policy_refiner_completed'),
+  // Owner-brief module phase 1: owner_brief runner events (BasePeerRunner family, runnerName + underscore + suffix).
+  Type.Literal('owner_brief_task_leased'),
+  Type.Literal('owner_brief_context_built'),
+  Type.Literal('owner_brief_run_started'),
+  Type.Literal('owner_brief_run_failed'),
+  Type.Literal('owner_brief_output_invalid'),
+  Type.Literal('owner_brief_output_validated'),
+  Type.Literal('owner_brief_task_failed'),
+  Type.Literal('owner_brief_task_retried'),
+  Type.Literal('owner_brief_cancel_run_failed'),
+  Type.Literal('owner_brief_raw_output_snapshot_failed'),
+  Type.Literal('owner_brief_wrong_task_kind'),
+  Type.Literal('owner_brief_output_extraction_failed'),
+  Type.Literal('owner_brief_mark_failed_error'),
+  Type.Literal('owner_brief_mark_retry_error'),
+  Type.Literal('owner_brief_input_payload_persist_failed'),
+  Type.Literal('owner_brief_agent_draft_insert_failed'),
+  Type.Literal('owner_brief_agent_draft_inserted'),
+  Type.Literal('owner_brief_diag_llm_rate_limit_degraded'),
+  Type.Literal('owner_brief_task_succeeded'),
+  Type.Literal('owner_brief_update_output_failed'),
+  Type.Literal('owner_brief_artifact_write_failed'),
+  Type.Literal('owner_brief_templated_fallback'),
+  Type.Literal('owner_brief_rewrite_requested'),
+  Type.Literal('owner_brief_retry_requested'),
   // PRI-982 (SPEC-PD-IAER-001 FR-02/FR-08): consumer-side evidence preflight.
   // readiness_checked records every gate verdict (payload carries the stable
   // FR-04 reasonCode / evidenceHash); blocked_on_owner_evidence carries the
@@ -448,6 +473,9 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('evaluator_no_dependencies'),
   Type.Literal('evaluator_no_principle_bearer_found'),
   Type.Literal('evaluator_owner_resolution_applying'),
+  // pipeline-prompt-capacity (Requirement 5): evaluator prompt size vs the
+  // Effective_Cap, one event per assembled prompt (or per over-ceiling failure).
+  Type.Literal('evaluator_prompt_size'),
   Type.Literal('evaluator_owner_resolution_rejected_by_policy'),
   Type.Literal('evaluator_owner_resolution_stale_input'),
   // PRI-861: the painReasonSummary echo degrades observably at rule assembly

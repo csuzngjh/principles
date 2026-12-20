@@ -70,6 +70,10 @@ export const ALLOWED_RUNTIME_WRITERS = [
     reason: 'Dev e2e journey driver: all writes land in an mkdtemp sandbox under the system temp dir.',
   },
   {
+    file: 'packages/pd-cli/src/services/local-pain-journal.ts',
+    reason: 'Local pain receipts write only local-pain-journal-v2 beside the real workspace state.db; dbScope requires that database inside the real workspace and outside the installer runtime. The canonical install manifest is read-only here; the existing ownership CAS lock is delegated to @principles/install-layout.',
+  },
+  {
     file: 'packages/pd-cli/src/services/service-host/status/service-run-status.ts',
     reason: 'PRI-1279 (Service Host Phase 1): writes ONLY the PD-owned run metadata <pdHome>/service/run-once-status.json (SPEC-PD-SERVICE-HOST-001 §9: 小型版本化 operational status 文件); the canonical runtime tree appears solely in a comment naming the caller-provided active-release record path, which this module only reads; layout ownership stays with @principles/install-layout.',
   },
@@ -92,10 +96,6 @@ export const ALLOWED_RUNTIME_WRITERS = [
   {
     file: 'packages/install-layout/src/background-execution-transition.ts',
     reason: 'PRI-1282 (Service Host Phase 4, SPEC §8.4): mutates ONLY PD home state — <pdHome>/install.json plus its own <manifest>.cas.lock/ directory and temp files beside it (cross-process CAS critical section, atomic rename); the canonical runtime tree appears solely through read-only resolution of manifest paths. Layout ownership of <pdHome>/runtime stays with the installer.',
-  },
-  {
-    file: 'packages/openclaw-plugin/src/openclaw-worker.ts',
-    reason: 'PRI-1282 (Service Host Phase 4): mutates ONLY workspace-owned state — the per-workspace .state/openclaw-worker-liveness.json (worker liveness evidence, codex-worker pattern, O_EXCL temp + rename) — and delegates declaration persistence to host-runtime saveHostToolDeclaration (already allowlisted authority). The canonical runtime tree appears solely in imports/comments naming @principles/host-runtime.',
   },
 ];
 

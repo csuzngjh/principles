@@ -1,3 +1,4 @@
+import { createRequestBudget } from '@principles/core/runtime/request-budget';
 /**
  * PD-SPEC-001 A/B harness — shared library (PD-Lab v0.3 T3b / PRI-1254).
  *
@@ -36,6 +37,8 @@ import { fileURLToPath } from 'node:url';
 import { load as yamlLoad, dump as yamlDump } from 'js-yaml';
 import { DEFAULT_FEATURE_FLAGS } from '@principles/core/runtime';
 import { loadExperimentConfig } from '../../../../scripts/dev/pd-lab/experiment-config.mjs';
+import { buildTimePointDatabase } from '../../../../scripts/dev/pd-lab/time-point-workspace.mjs';
+import { assertRevocationsFresh } from '../../../../scripts/dev/pd-lab/research-send-authorization.mjs';
 
 export { loadExperimentConfig };
 
@@ -748,6 +751,42 @@ export function armWorkspaceDir(arm, shardId = null) {
     : path.join(experimentRoot(), 'workspaces', arm);
 }
 
+/**
+ * CORE-10 §4.3.3 (T06): per-UNIT isolated arm workspace.
+ * `<experimentRoot>/workspaces/<runId>/<arm>-s<shardId>-u<sampleId>[-r<rep>]`.
+ *
+ * The shard-scoped layout above is shared across samples AND across runIds —
+ * two runs with the same arm+shard resolve onto one mutable database, sample
+ * order leaks into later samples, and reverse-order replays differ. Unit
+ * scoping closes all three: independent runs cannot inherit each other's
+ * mutable DBs, every sample/rep starts from its own materialized snapshot,
+ * and only the SAME unit's interrupted recovery may reuse its (validated)
+ * state.
+ *
+ * The shard-scoped path stays available for the harness's own non-sample
+ * flows (e.g. ab-dreamer-paired's upstream/clone shards already encode the
+ * unit in their shard id) and for legacy read paths.
+ */
+export function unitWorkspaceDir({ runId, arm, shardId, sampleId, rep = 0 }) {
+  currentConfig(); // fail loud when no config is installed
+  if (typeof runId !== 'string' || !/^[A-Za-z0-9._-]+$/.test(runId) || runId === '.' || runId === '..') {
+    throw new Error(`unitWorkspaceDir: rejected unsafe runId ${JSON.stringify(runId)} [nextAction: pass the run's validated run id]`);
+  }
+  if (typeof arm !== 'string' || !PATH_COMPONENT_RE.test(arm) || !Object.hasOwn(currentConfig().arms, arm)) {
+    throw new Error(`unitWorkspaceDir: rejected unsafe or unknown arm ${JSON.stringify(arm)}`);
+  }
+  for (const [name, value] of [['shardId', shardId], ['sampleId', sampleId]]) {
+    if (typeof value !== 'string' || !PATH_COMPONENT_RE.test(value)) {
+      throw new Error(`unitWorkspaceDir: rejected unsafe ${name} ${JSON.stringify(value)} — must match ${PATH_COMPONENT_RE}`);
+    }
+  }
+  if (!Number.isInteger(rep) || rep < 0 || rep > 999) {
+    throw new Error(`unitWorkspaceDir: rejected unsafe rep ${JSON.stringify(rep)}`);
+  }
+  const identity = sha256(JSON.stringify([runId, arm, shardId, sampleId, rep]));
+  return path.join(experimentRoot(), 'workspaces', arm + '-u' + identity.slice(0, 32));
+}
+
 // ---------------------------------------------------------------------------
 // File identity / provenance (PRI-1252 r4 — unchanged mechanics)
 // ---------------------------------------------------------------------------
@@ -981,10 +1020,10 @@ export function materializeWorkspaceFiles(armId, ws, { force = false } = {}) {
  * atomic-placement path. Reuse additionally requires provenance-backed
  * file identity (PRI-1252 r4).
  */
-export function materializeWorkspace(arm, { force = false, shardId = null } = {}) {
+export function materializeWorkspace(arm, { force = false, shardId = null, workspaceDir = null, timePoint = null, eventSession = null } = {}) {
   const worktree = armWorktree(arm);
   if (!fs.existsSync(worktree)) throw new Error(`arm worktree missing: ${worktree}`);
-  const ws = armWorkspaceDir(arm, shardId); // structural fence: safe path components
+  const ws = workspaceDir ?? armWorkspaceDir(arm, shardId); // structural fence: safe path components
   assertWorkspaceIsolation(ws, { phase: 'materialize:pre-create' });
   fs.mkdirSync(path.join(ws, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(ws, '.state'), { recursive: true });
@@ -1030,7 +1069,22 @@ export function materializeWorkspace(arm, { force = false, shardId = null } = {}
     provenanceDirty = true;
     return 'created';
   };
-  const trajState = placeAtomic(path.join('.state', 'trajectory.db'), (t) => fs.copyFileSync(path.join(snapshotDir(), 'trajectory.db'), t));
+  // CORE-10 §4.3 (T04): a time-point sample gets the per-event view visible
+  // at its cutoff — its own conversation and nothing from later — never the
+  // whole later capture. Every other sample keeps the byte-identical snapshot
+  // copy (the Phase 1.5 contract below).
+  const view = { cutoff: timePoint?.cutoff, eventSession, frozenVersion: timePoint?.frozenVersion };
+  const viewPin = timePoint ? createHash('sha256').update(JSON.stringify(canonicalJson(view))).digest('hex') : null;
+  if (!force && fs.existsSync(path.join(ws,'.pd','state.db'))) {
+    const prior = provenance[path.join('.pd','state.db')];
+    if ((prior?.timePointPin ?? null) !== viewPin || (prior?.timePointCutoff && !prior?.timePointPin)) {
+      throw new Error('TIME_POINT_SEED_DRIFT: use a fresh workspace for a different cutoff, session or frozen version');
+    }
+  }
+  const placeTrajectory = (t) => (timePoint
+    ? buildTimePointDatabase({ source: path.join(snapshotDir(), 'trajectory.db'), target: t, ...view })
+    : fs.copyFileSync(path.join(snapshotDir(), 'trajectory.db'), t));
+  const trajState = placeAtomic(path.join('.state', 'trajectory.db'), placeTrajectory);
   // PD Phase 1.5 (SPEC R8 — arm state consistency): each arm STARTS from the
   // SAME controlled snapshot for BOTH databases. The old behavior left
   // .pd/state.db to be created empty by the runtime on first use, so the arm
@@ -1086,9 +1140,13 @@ export function materializeWorkspace(arm, { force = false, shardId = null } = {}
     stateState = 'reused';
   } else {
     const tmp = `${stateDbTarget}.${process.pid}.tmp`;
-    fs.copyFileSync(snapshotStateDb, tmp);
+    if (timePoint) buildTimePointDatabase({ source: snapshotStateDb, target: tmp, ...view });
+    else fs.copyFileSync(snapshotStateDb, tmp);
     fs.renameSync(tmp, stateDbTarget); // same-volume atomic placement, same discipline as placeAtomic
-    provenance[stateDbRel] = { seeded: true, sha256: sha256File(stateDbTarget), snapshotStateSha256: snapshotStateSha };
+    provenance[stateDbRel] = {
+      seeded: true, sha256: sha256File(stateDbTarget), snapshotStateSha256: snapshotStateSha,
+      ...(timePoint ? { timePointCutoff: timePoint.cutoff, eventSession, timePointPin: viewPin } : {}),
+    };
     provenanceDirty = true;
     stateState = 'created';
   }
@@ -1132,7 +1190,24 @@ export function spawnPdChild({ arm = null, worktree, ws, args, timeoutMs = 45 * 
   assertWorkspaceFileIdentity(ws, 'spawn:pre-spawn');
   const cli = path.join(worktree, 'packages/pd-cli/dist/index.js');
   if (!fs.existsSync(cli)) throw new Error(`pd-cli dist missing in ${arm ?? 'unknown'} arm: ${cli}`);
+  const cfg = currentConfig();
+  if (offlineConfigs.has(cfg)) {
+    requireOfflineTransport(cfg, arm);
+  } else if (realTransportConfigs.has(cfg)) {
+    // Fresh window + revocation verification at EVERY spawn — a withdrawal
+    // between units stops the next child, not just the next attempt.
+    verifyExecutionProof(cfg);
+  }
   const env = childEnv({ PD_WORKSPACE_DIR: ws }, ws);
+  // Never inherit a different batch's authority. Only the verified parent
+  // constructs this context. Logical steps cost zero; fetch owns attempts.
+  delete env.PD_LAB_GENERATION;
+  if (realTransportConfigs.has(cfg)) {
+    const proof = cfg.executionProof;
+    const budget = attachRunBudget('spawn');
+    const { stepId } = budget.recordStep({purpose: 'pd-cli:' + (arm ?? 'paired')});
+    env.PD_LAB_GENERATION = JSON.stringify({proof, workspace: ws, stepId});
+  }
   if (env['PD_WORKSPACE_DIR'] !== ws) {
     throw new Error(`spawn env PD_WORKSPACE_DIR does not match the validated workspace `
       + `(phase=spawn:env-consistency): expected ${ws} [nextAction: this is a harness bug — `
@@ -1155,15 +1230,118 @@ export function spawnPdChild({ arm = null, worktree, ws, args, timeoutMs = 45 * 
 }
 
 /** Run a pd-cli command from an arm's configured worktree against its experiment workspace. */
-export function runPd(arm, args, { timeoutMs = 45 * 60_000, shardId = null } = {}) {
+export function runPd(arm, args, { timeoutMs = 45 * 60_000, shardId = null, workspaceDir } = {}) {
   const worktree = armWorktree(arm);
-  const ws = armWorkspaceDir(arm, shardId);
+  const ws = workspaceDir ?? armWorkspaceDir(arm, shardId);
   return spawnPdChild({ arm, worktree, ws, args, timeoutMs });
 }
 
 // ---------------------------------------------------------------------------
 // Dataset (full fidelity, every sample probed — TECH §7 / T3b §5.11)
 // ---------------------------------------------------------------------------
+
+// CLI invocation counts cannot certify provider attempts (SDK retries,
+// repairs and tool turns). A CORE-10 CLI replay is offline-only until a
+// provider can attest the single-send boundary. Check the actual executable,
+// not a label in the dataset. Applies equally to grid, direct and paired.
+function requireOfflineTransport(config, arm) {
+  const entry = path.join(armWorktree(arm),'packages','pd-cli','dist','index.js');
+  const fixtures = path.resolve(here,'../../../../scripts/__tests__/fixtures');
+  const fixture = ['pd-lab-t5-fixture-cli.mjs','pd-lab-core10-isolation-stub-cli.mjs']
+    .some(file => sha256File(path.join(fixtures,file)) === sha256File(entry));
+  if (!fixture || config.modelEnv.some(name => !['PD_LAB_T5_MODEL_ENV_SENTINEL','PD_LAB_CORE10_ISO_KEY'].includes(name))) {
+    throw new Error('CORE10_TRANSPORT_UNVERIFIED: no unmetered CLI, verify authorization at each single-send boundary');
+  }
+}
+
+const offlineConfigs = new WeakSet();
+const realTransportConfigs = new WeakSet();
+
+const DEFAULT_REVOCATION_REGISTRY = path.resolve(here, '../../../../scripts/dev/pd-lab/decision-revocations.json');
+
+/**
+ * SPEC-PD-LAB-CORE-10 v0.3 §6.2: the ONLY alternative to the fixture-byte
+ * offline lock. An approved-real transport requires a config `executionProof`
+ * whose facts are re-verified FRESH at every use — never trusted from the
+ * config bytes alone: the authorization window must cover now, the bound D2
+ * decision artifact must exist at its recorded digest and carry the bound
+ * model/budget, and the revocation registry must show no bound decision
+ * revoked. This proves the HARNESS layer; the in-child per-attempt gate is
+ * the research send gate injected at the adapter boundary (still requiring a
+ * D2-carrying launch).
+ */
+export function verifyExecutionProof(config, { now = new Date() } = {}) {
+  const proof = config?.executionProof;
+  const fail = reason => { throw new Error(`CORE10_REAL_TRANSPORT_UNAUTHORIZED: ${reason} [nextAction: an approved D2 decision artifact and a fresh revocation registry are required — an experiment name, env boolean or fixture marker is not a permission]`); };
+  if (!proof || typeof proof !== 'object') fail('config.executionProof is absent');
+  if (proof.version !== 'pd-lab-core10-execution-proof.v1') fail(`executionProof.version must be pd-lab-core10-execution-proof.v1`);
+  const instant = now.getTime();
+  const effectiveAt = Date.parse(proof.window?.effectiveAt);
+  const expiresAt = Date.parse(proof.window?.expiresAt);
+  if (Number.isNaN(effectiveAt) || Number.isNaN(expiresAt) || !(effectiveAt <= instant && instant < expiresAt)) {
+    fail(`execution window ${proof.window?.effectiveAt}..${proof.window?.expiresAt} does not cover ${now.toISOString()}`);
+  }
+  const declaredEnv = Array.isArray(proof.modelEnvNames) ? [...proof.modelEnvNames].sort() : [];
+  const configuredEnv = [...(config.modelEnv ?? [])].sort();
+  if (JSON.stringify(declaredEnv) !== JSON.stringify(configuredEnv)) {
+    fail(`executionProof.modelEnvNames ${JSON.stringify(declaredEnv)} does not match config.modelEnv ${JSON.stringify(configuredEnv)}`);
+  }
+  const d2File = proof.d2Ref?.file;
+  if (typeof d2File !== 'string' || !fs.existsSync(d2File)) fail(`D2 decision artifact missing at ${d2File}`);
+  if (sha256File(d2File) !== proof.d2Ref.sha256) fail(`D2 decision artifact digest drift at ${d2File}`);
+  let d2;
+  try { d2 = JSON.parse(fs.readFileSync(d2File, 'utf8')); } catch (error) { fail(`D2 decision artifact unreadable: ${error.message}`); }
+  if (d2?.scope !== 'd2' || d2?.approved !== true) fail('D2 decision artifact is not an approved d2-scope owner decision');
+  if (!Array.isArray(proof.decisionRefs) || !proof.decisionRefs.includes(d2.decisionId)) fail(`D2 decisionId ${d2?.decisionId} is not bound in executionProof.decisionRefs`);
+  for (const key of ['provider', 'modelId', 'version']) {
+    if (d2.parameters?.model?.[key] !== proof.model?.[key]) fail(`D2 model ${key} does not match the executionProof model binding`);
+  }
+  if (d2.parameters?.callBudget !== proof.budget?.requestCap) fail('D2 callBudget does not match the executionProof budget ledger cap');
+  if (d2.kind !== 'owner-decision' || d2.withdrawn !== false || d2.role !== 'generation' ||
+      d2.batchId !== proof.batchId || d2.endpoint !== proof.endpoint || d2.ledgerPath !== proof.budget.ledgerPath ||
+      !d2.ledgerCreatedAt || !Number.isSafeInteger(d2.roleCaps?.generation) || d2.roleCaps.generation < 1 ||
+      !Number.isSafeInteger(d2.maxRequestMicros) || d2.maxRequestMicros < 1 ||
+      !Number.isSafeInteger(d2.costCapMicros) || d2.costCapMicros < d2.maxRequestMicros ||
+      !(Date.parse(d2.decidedAt) <= effectiveAt && expiresAt <= Date.parse(d2.expiresAt))) {
+    fail('generation scope, time, endpoint or ledger mismatch');
+  }
+  const registryPath = proof.revocationRegistry ?? DEFAULT_REVOCATION_REGISTRY;
+  assertRevocationsFresh(registryPath, proof.decisionRefs);
+  return Object.freeze({
+    batchId: proof.batchId,
+    endpoint: proof.endpoint,
+    model: { ...proof.model },
+    window: { ...proof.window },
+    decisionRefs: Object.freeze([...proof.decisionRefs]),
+    registryPath,
+    verifiedAt: now.toISOString(),
+  });
+}
+
+/** Bind run identity to the same ledger used by the CLI child. */
+export function attachRunBudget(owner) {
+  const cfg = currentConfig();
+  const configured = process.env.PD_LAB_REQUEST_BUDGET_FILE;
+  if (!realTransportConfigs.has(cfg)) {
+    return configured ? createRequestBudget({ledgerPath: configured, owner}) : null;
+  }
+  const {ledgerPath, requestCap} = cfg.executionProof.budget;
+  if (!path.isAbsolute(ledgerPath) || (configured !== undefined && configured !== ledgerPath)) {
+    throw new Error('CORE10_LEDGER_MISMATCH: use the approved absolute ledger path');
+  }
+  const ledger = createRequestBudget({ledgerPath,owner});
+  const snapshot = ledger.snapshot();
+  if (snapshot.requestCap !== requestCap || !snapshot.costCapMicros || !snapshot.roleCaps?.generation) {
+    throw new Error('CORE10_LEDGER_MISMATCH: verify shared cost and generation caps');
+  }
+  return ledger;
+}
+
+export function core10TransportMode(config) {
+  if (offlineConfigs.has(config)) return 'offline-fixture';
+  if (realTransportConfigs.has(config)) return 'approved-real';
+  return null;
+}
 
 /**
  * Load the FULL-fidelity dataset from the configured path — fail-closed:
@@ -1184,7 +1362,30 @@ export function loadDataset() {
   if (!Array.isArray(dataset.samples) || dataset.samples.length === 0) {
     throw new Error(`Dataset at ${file} has no samples.`);
   }
+  const cfg = currentConfig();
+  const projected = dataset.samples.some(s => s && Object.hasOwn(s,'timePoint'));
+  if (cfg.executionProof || projected || dataset.core10 || /core[-_]?10/i.test(cfg.experimentId)) {
+    // v0.3 §6.2: fixture-byte offline lock first; the ONLY alternative is a
+    // fresh-verified executionProof (approved-real transport). An experiment
+    // name alone never authorizes a real provider.
+    try {
+      for (const arm of configArms()) requireOfflineTransport(cfg,arm);
+      offlineConfigs.add(cfg);
+    } catch (offlineError) {
+      if (!cfg.executionProof) throw offlineError;
+      verifyExecutionProof(cfg);
+      realTransportConfigs.add(cfg);
+    }
+    if (projected && !dataset.samples.every(s => s?.timePoint)) throw new Error('TIME_POINT_MISSING');
+  }
+  const seenIds = new Set();
   for (let i = 0; i < dataset.samples.length; i++) {
+    const sid = dataset.samples[i]?.experimentPainId;
+    if (typeof sid !== 'string' || !PATH_COMPONENT_RE.test(sid) || sid.endsWith('.') ||
+        /^(?:CON|PRN|AUX|NUL|COM\d|LPT\d)(?:\.|$)/i.test(sid) || seenIds.has(sid.toLowerCase())) {
+      throw new Error('INVALID_SAMPLE_ID: expected unique safe experimentPainId at index ' + i);
+    }
+    seenIds.add(sid.toLowerCase());
     const probe = JSON.stringify(dataset.samples[i]?.painEvent ?? {}).slice(0, 2000);
     if (probe.includes('«redacted') || probe.includes('anon-')) {
       throw new Error(`Dataset at ${file} carries redaction markers in sample[${i}] (painEvent ${JSON.stringify(dataset.samples[i]?.experimentPainId ?? i)}) — refusing to run an experiment on redacted data (remediation §6.1; every sample is probed since T3b).`);
@@ -1274,6 +1475,21 @@ export function runDir(runId) {
  * dataset (not the shard-local list position) — that is what makes the
  * order invariant under different shard layouts (CF-12).
  */
+import { pairArmOrder } from '../../../../scripts/dev/pd-lab/study-statistics.mjs';
+
+// Freeze the whole source list before sharding. Rank, not digest parity,
+// determines which arm goes first. Duplicate events never add another rank.
+export function plannedArmOrder(dataset, sample, rep, runId, arms) {
+  if (!dataset.core10) return armOrderFor(runId,dataset.samples.findIndex(s=>s.experimentPainId===sample.experimentPainId),arms);
+  const {seed,comparisonId} = dataset.core10;
+  const ids = [...new Set(dataset.samples.map(s=>s.sourceGroupId))];
+  const sorted = ids.map(groupId => ({groupId, ...pairArmOrder({seed,comparisonId,groupId,candidateArm:arms[1],referenceArm:arms[0]})}))
+    .sort((a,b) => a.digestHex.localeCompare(b.digestHex));
+  const rank = sorted.findIndex(row=>row.groupId===sample.sourceGroupId);
+  if (rank < 0) throw new Error('GROUP_NOT_REGISTERED');
+  return (rank+rep)%2 ? [...arms].reverse() : [...arms];
+}
+
 export function armOrderFor(runId, globalSampleIndex, arms = ['v1', 'v2']) {
   const h = parseInt(sha256(runId).slice(0, 8), 16);
   const flip = (h + globalSampleIndex) % 2;
@@ -1331,6 +1547,27 @@ export function decideHostArg(painEvent) {
  * truncation recorded; the input digest covers the parameterized CLI input
  * (byte-stable, credential-free).
  */
+import { verifiedTimePointInput } from '../../../../scripts/dev/pd-lab/time-point-projection.mjs';
+
+export function projectedIngress(sample) {
+  if (!Object.hasOwn(sample,'timePoint')) return buildIngressArgs(sample.painEvent);
+  const legal = verifiedTimePointInput(sample.timePoint);
+  const result = buildIngressArgs({...sample.painEvent,reason:legal.text});
+  if (result.evidence.inputDigest !== sample.inputDigest) throw new Error('PROJECTED_INGRESS_MISMATCH');
+  result.evidence.projectionDigest = legal.inputDigest;
+  return result;
+}
+
+/**
+ * The event's own host session — the only conversation a time-point view may
+ * show it (null for an unbound Owner report, which owns no conversation).
+ * The same rule buildIngressArgs uses to call a sample session-bound.
+ */
+export function eventSessionOf(sample) {
+  const id = sample?.painEvent?.session_id;
+  return typeof id === 'string' && id !== '' ? id : null;
+}
+
 export function buildIngressArgs(painEvent) {
   const rawReason = String(painEvent.reason ?? painEvent.text ?? '');
   const truncated = rawReason.length > REASON_CLI_MAX;
@@ -1356,6 +1593,27 @@ export function buildIngressArgs(painEvent) {
     reasonOriginalLength: rawReason.length,
     reasonSentLength: reason.length,
     inputDigest,
+    // CORE-10 §4.3.1 (T03): a reason the CLI limit truncates is NOT a
+    // faithful parameterized input — the dropped tail may carry the key
+    // requirements/IDs/times/anchors, and two same-prefix samples collapse
+    // onto one inputDigest (proven pre-fix in the CORE-10 red record).
+    // Callers running formal studies must refuse such samples BEFORE any
+    // CLI invocation (legacy batch replays keep the historical
+    // truncate-with-facts behavior).
+    faithfulness: {
+      reasonTruncated: truncated,
+      tailNotRepresentable: truncated,
+      // The pain CLI has no switches for historical identity, time or
+      // structured anchors. Never imply they reached the agent.
+      unsupportedFields: ['canonical_pain_id','created_at','anchor','pain_id','eventId','occurredAt','anchors']
+        .filter(key => painEvent[key] != null),
+      sourceDigest: sha256(JSON.stringify(painEvent)),
+      originalSha256: sha256(rawReason),
+      sentSha256: sha256(reason),
+      note: truncated
+        ? 'the reason tail beyond the CLI limit is dropped — same-prefix samples share this inputDigest'
+        : null,
+    },
     inputArgsSummary: {
       source: String(painEvent.source ?? 'manual'),
       score: typeof painEvent.score === 'number' ? painEvent.score : null,
@@ -1594,15 +1852,18 @@ export function classifyTerminal({
  * required for legacy manifests; preregistrationSha256 must be null when
  * present; VERIFIED is never fabricated.
  *
- * Fail-closed: every mismatch is collected and thrown at once.
+ * Fail-closed: every mismatch is collected and thrown at once (also exposed
+ * as `error.problems` for the run identity guard).
  */
 export function assertRunManifestIdentity(config, runId, { requireManifest = true } = {}) {
   const runsDir = validateRunId(runId);
   const problems = [];
   let manifestFiles = [];
   try {
+    // Every manifest shape an execution entry writes under a run id: the grid
+    // launcher's, each ab-run shard's, and the paired entry's own.
     manifestFiles = fs.readdirSync(runsDir)
-      .filter((f) => f === 'grid-manifest.json' || f.startsWith('run-manifest.'))
+      .filter((f) => f === 'grid-manifest.json' || f === 'paired-manifest.json' || f.startsWith('run-manifest.'))
       .sort();
   } catch (err) {
     if (err && err.code === 'ENOENT') {
@@ -1613,7 +1874,7 @@ export function assertRunManifestIdentity(config, runId, { requireManifest = tru
   }
   if (manifestFiles.length === 0) {
     if (requireManifest) {
-      throw new Error(`run-manifest identity verification failed for ${JSON.stringify(runId)} — no run-manifest.*.json or grid-manifest.json exists under ${runsDir} `
+      throw new Error(`run-manifest identity verification failed for ${JSON.stringify(runId)} — no run-manifest.*.json, grid-manifest.json or paired-manifest.json exists under ${runsDir} `
         + '[nextAction: run the experiment through lab:run so a manifest pins its identity, or point --run-id at an existing run]');
     }
     return { ok: true, verified: [], problems: ['no manifests present (requireManifest=false)'] };
@@ -1712,11 +1973,194 @@ export function assertRunManifestIdentity(config, runId, { requireManifest = tru
     if (problems.length === 0) verified.push(label);
   }
   if (problems.length > 0) {
-    throw new Error(`run-manifest identity verification failed for ${JSON.stringify(runId)} (${problems.length} problem${problems.length === 1 ? '' : 's'}):\n`
+    const error = new Error(`run-manifest identity verification failed for ${JSON.stringify(runId)} (${problems.length} problem${problems.length === 1 ? '' : 's'}):\n`
       + problems.map((p) => `  - ${p}`).join('\n')
       + '\n[nextAction: point --run-id/--pa-run-id at a run produced by the SAME config (configSha256/dataset/arms must match), or re-run the experiment]');
+    error.problems = problems;
+    throw error;
   }
   return { ok: true, verified, problems: [] };
+}
+
+/**
+ * Write run-scoped JSON atomically (tmp file + same-volume rename). The run
+ * identity guard and every read-only consumer scan ALL manifests of a run id
+ * while sibling shards are still starting: a plain writeFileSync could hand
+ * them torn content, so a manifest must appear complete or not at all.
+ */
+export function writeJsonFileSyncAtomic(filePath, value) {
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+/** Block the thread for `ms` milliseconds (no timers — the guard runs synchronously). */
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Read a run-scoped JSON file that a concurrent writer may be mid-way through
+ * (missing → null; torn content → retried briefly). A file that stays
+ * unreadable THROWS: callers decide fail-closed behavior — for manifests the
+ * adoption read catches and lets the run identity guard refuse with the
+ * structured RUN_IDENTITY_MISMATCH.
+ */
+export function readJsonFileRetrying(filePath) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } catch (err) {
+      if (err?.code === 'ENOENT') return null;
+      if (err instanceof SyntaxError && attempt < 11) { sleepSync(150); continue; }
+      throw err;
+    }
+  }
+}
+
+/**
+ * The run identity guard BOTH execution entries (ab-run, ab-dreamer-paired)
+ * call before they rewrite a manifest, touch a workspace or reuse a result:
+ * everything already persisted under `runId` must belong to the experiment
+ * identity this invocation runs under —
+ *   1. every run manifest of the run id binds to the CURRENT config (the same
+ *      assertRunManifestIdentity the read-only consumers use);
+ *   2. every unit record binds to `executionIdentity` through `digestOf(unit)`
+ *      (each entry's own unit digest over the shared identity block).
+ * A conflict is never overwritten: the refusal is appended to the run's
+ * incidents/ directory (all attempts stay reviewable) and the process exits 1.
+ * Returns normally only when nothing foreign was found.
+ *
+ * Grid shards of one run start CONCURRENTLY, so a sibling's manifest can be
+ * missing or — with pre-atomic writers — torn when this guard reads it. A
+ * scan whose only problems are unreadable manifests is retried briefly before
+ * it is believed; a manifest that stays unreadable still fails closed, and
+ * ANY identity problem fails immediately without retries.
+ */
+export function assertRunIdentity({ runId, recordsDir, executionIdentity, digestOf, entry }) {
+  const foreign = [];
+  let manifestProblems = null;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    manifestProblems = null;
+    try {
+      assertRunManifestIdentity(currentConfig(), runId, { requireManifest: false });
+      break;
+    } catch (error) {
+      const problems = error?.problems ?? [String(error?.message ?? error).split('\n')[0]];
+      const tornRead = problems.length > 0 && problems.every((p) => p.includes('manifest unreadable'));
+      manifestProblems = problems;
+      if (!tornRead) break; // identity drift is never retried
+      if (attempt < 11) sleepSync(150);
+    }
+  }
+  if (manifestProblems) foreign.push(...manifestProblems);
+  // A sibling shard can be MID-WRITE on a unit record when this scan runs:
+  // the record file is written with one non-atomic writeFileSync, so a
+  // concurrent reader can observe it truncated (JSON.parse fails). That torn
+  // shape gets the same brief-retry treatment as a torn manifest — the grid
+  // contract says concurrent shards of one run must not refuse each other.
+  // A record that PARSES but lacks its binding is real drift and fails
+  // immediately; a tear that survives the retry window still fails closed.
+  const scanRecords = () => {
+    const problems = [];
+    let tornRead = false;
+    for (const name of fs.readdirSync(recordsDir).filter((f) => f.endsWith('.json')).sort()) {
+      let record = null;
+      try {
+        record = JSON.parse(fs.readFileSync(path.join(recordsDir, name), 'utf8'));
+      } catch {
+        problems.push(`${name} (unreadable — possibly torn by a concurrent sibling writer)`);
+        tornRead = true;
+        continue;
+      }
+      const drift = record?.executionIdentity ? identityDrift(record.executionIdentity, executionIdentity) : [];
+      if (!record?.unit || record.unitDigest !== digestOf(record.unit)) {
+        problems.push(`${name}${drift.length ? ` (changed: ${drift.join(', ')})` : ' (no identity binding)'}`);
+      }
+    }
+    return { problems, tornRead };
+  };
+  {
+    let scan = scanRecords();
+    for (let attempt = 0; scan.tornRead && attempt < 11; attempt += 1) {
+      sleepSync(150);
+      scan = scanRecords();
+    }
+    foreign.push(...scan.problems);
+  }
+  if (foreign.length === 0) return { ok: true, foreign: [] };
+  const incidentsDir = path.join(path.dirname(recordsDir), 'incidents');
+  fs.mkdirSync(incidentsDir, { recursive: true });
+  fs.appendFileSync(path.join(incidentsDir, 'identity-mismatch.jsonl'), `${JSON.stringify({
+    at: new Date().toISOString(), entry, runId, errorCategory: 'RUN_IDENTITY_MISMATCH', foreign, executionIdentity,
+  })}\n`, 'utf8');
+  console.error(`RUN_IDENTITY_MISMATCH: ${foreign.length} persisted artifact(s) under run id ${JSON.stringify(runId)} were written by a different experiment identity — refusing to resume, reuse or overwrite them:\n  - ${foreign.join('\n  - ')}\n`
+    + '[nextAction: use a new --run-id for the changed registration / dataset (including the frozen arm-order seed) / arm build / request budget]');
+  process.exit(1);
+}
+
+// ---------------------------------------------------------------------------
+// Execution identity (CORE-10 §9.3) — ONE authority for both execution entries
+// ---------------------------------------------------------------------------
+
+/**
+ * The identity block every execution manifest carries. It is the field set
+ * assertRunManifestIdentity verifies one by one, and what the persisted unit
+ * records of BOTH execution entries (ab-run units, paired upstream/clone
+ * records) bind to: a run may be resumed, and its results reused, only under
+ * the experiment identity that produced it — registration, dataset, snapshot,
+ * arm builds and (through executionIdentity) the request budget.
+ */
+export function manifestIdentity() {
+  const cfg = currentConfig();
+  return {
+    experimentId: cfg.experimentId,
+    configSha256: cfg.verification.configSha256,
+    preregistrationStatus: cfg.verification.preregistrationStatus,
+    preregistrationSha256: cfg.verification.preregistrationSha256,
+    roles: { baseline: cfg.baselineArm, candidate: cfg.candidateArm },
+    arms: Object.fromEntries(configArms().map((armId) => [armId, {
+      head: gitHead(armWorktree(armId)),
+      expectedHead: cfg.arms[armId].expectedHead,
+      worktree: armWorktree(armId),
+    }])),
+    datasetFile: cfg.dataset.file,
+    datasetSha256: cfg.dataset.sha256,
+    snapshot: { dir: cfg.snapshot.dir, sha256: cfg.snapshot.sha256 },
+  };
+}
+
+/**
+ * manifestIdentity plus the request budget this invocation runs under. The
+ * ledger's creation time is part of it: a different ledger file, or a fresh
+ * ledger with the same cap, is a different budget and makes earlier records
+ * of the same run id foreign. `identity` is the already-computed
+ * manifestIdentity of this invocation (computed once per process).
+ *
+ * The result is deeply frozen: an execution identity that drifts during the
+ * invocation (run state written into a shared object) would make every unit
+ * digest after the first unusable on resume, so a write throws instead.
+ */
+export function executionIdentity(requestBudget = null, identity = manifestIdentity()) {
+  return deepFreeze({
+    ...identity,
+    budget: {
+      ledgerPath: requestBudget?.ledgerPath ?? null,
+      requestCap: requestBudget?.requestCap ?? null,
+      ledgerCreatedAt: requestBudget?.snapshot().createdAt ?? null,
+    },
+  });
+}
+
+/** The leaf fields on which two execution identities differ ([] when equal), e.g. `budget.ledgerPath`. */
+export function identityDrift(recorded, current, prefix = '') {
+  if (JSON.stringify(sortKeys(recorded ?? null)) === JSON.stringify(sortKeys(current ?? null))) return [];
+  if (recorded && current && typeof recorded === 'object' && typeof current === 'object'
+    && !Array.isArray(recorded) && !Array.isArray(current)) {
+    return [...new Set([...Object.keys(recorded), ...Object.keys(current)])]
+      .sort().flatMap((key) => identityDrift(recorded[key], current[key], `${prefix}${key}.`));
+  }
+  return [prefix.replace(/\.$/, '')];
 }
 
 // ---------------------------------------------------------------------------

@@ -51,6 +51,7 @@ import {
   computeArtifactContentHash,
   type OwnerOverrideResumePlan,
 } from './owner-review.js';
+import { resolveEffectivePromptCap } from '../adapter/context-budget.js';
 import { EvaluatorPromptBuilder, deriveRequirementLedger, type PreviousEvaluationContext, type HostToolCatalogFacts } from './evaluator-prompt-builder.js';
 import { resolveFormationContext } from './formation-context.js';
 import type { FormationContext, FormationTaskView } from './formation-context.js';
@@ -296,6 +297,9 @@ export interface ResolvedEvaluatorRunnerOptions {
    */
   readonly outputLanguage?: OutputLanguage;
 }
+
+/** Prompt_Size_Event `nearLimit` threshold: promptChars / effectiveCapChars at or above this (Requirement 5.2). */
+const PROMPT_NEAR_LIMIT_RATIO = 0.8;
 
 export const DEFAULT_EVALUATOR_RUNNER_OPTIONS: Readonly<Omit<ResolvedEvaluatorRunnerOptions, 'owner' | 'runtimeKind'>> = {
   pollIntervalMs: 5_000,
@@ -653,7 +657,17 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
     // Single-stage evaluation is the only path — the two-stage
     // progressive_evaluator branch was retired with PRI-819 R-06.
-    const { message, systemPrompt } = await this.buildEvaluatorPrompt(taskId, context);
+    let built: { readonly message: string; readonly systemPrompt: string };
+    try {
+      built = await this.buildEvaluatorPrompt(taskId, context);
+    } catch (error) {
+      this.emitPromptTooLargeEvent(taskId, error);
+      // Same error object: base-peer-runner keeps classifying it (input_invalid,
+      // permanent, one attempt, output_failure_details).
+      throw error;
+    }
+    const { message, systemPrompt } = built;
+    this.emitPromptSizeEvent(taskId, message, systemPrompt);
     return this.runtimeAdapter.startRun({
       agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
       taskRef: { taskId },
@@ -662,6 +676,49 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       outputSchemaRef: 'evaluator-output',
       timeoutMs: this.resolvedOptions.timeoutMs,
       systemPrompt,
+    });
+  }
+
+  /**
+   * Requirement 5.1/5.2/5.4: report how close the assembled prompt is to the
+   * Effective_Cap BEFORE the adapter call. The adapter's Capacity_Preflight
+   * stays the model-capacity authority; this only observes.
+   *
+   * `getModelInfo` is optional and swallows its own resolution errors (it never
+   * throws), so an unknown window arrives as "no window" and is recorded as
+   * `capSource: 'runaway_ceiling'` (rc-9: the fallback is visible in the event).
+   *
+   * `ratio` is `promptChars / effectiveCapChars`; it is `null` when the cap is 0
+   * (exhausted budget) because the quotient is undefined and `Infinity` is not
+   * JSON-serializable. A zero cap always reports `nearLimit: true`.
+   */
+  private emitPromptSizeEvent(taskId: string, message: string, systemPrompt: string): void {
+    const cap = resolveEffectivePromptCap(this.runtimeAdapter.getModelInfo?.() ?? null, systemPrompt);
+    const promptChars = message.length;
+    const ratio = cap.capChars > 0 ? promptChars / cap.capChars : null;
+    this.emitEvent('prompt_size', taskId, {
+      promptChars,
+      effectiveCapChars: cap.capChars,
+      capSource: cap.capSource,
+      contextWindowTokens: cap.contextWindowTokens,
+      ratio,
+      nearLimit: ratio === null || ratio >= PROMPT_NEAR_LIMIT_RATIO,
+    });
+  }
+
+  /**
+   * Requirement 5.3: a prompt above the runaway ceiling never reaches
+   * `message`; the serializer's structured error carries the sizes. Emits the
+   * event for that error only; any other error is left to the caller untouched.
+   */
+  private emitPromptTooLargeEvent(taskId: string, error: unknown): void {
+    if (!(error instanceof PDRuntimeError) || error.details?.finalFailureReason !== 'prompt_too_large') return;
+    const { actualChars, limitChars, capSource } = error.details;
+    this.emitEvent('prompt_size', taskId, {
+      actualChars: typeof actualChars === 'number' ? actualChars : null,
+      limitChars: typeof limitChars === 'number' ? limitChars : null,
+      capSource: capSource === 'runaway_ceiling' || capSource === 'model_window' ? capSource : null,
+      nearLimit: true,
     });
   }
 
@@ -1201,18 +1258,25 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const diagnosticReplayEvidence: { ran: true; passed: boolean; failedCaseCount: number } | undefined = undefined;
     const ownerStampRecoveryRequired = false;
 
-    if (!policyArtifactOk && isEvaluatorOutputV2(output)) {
+    // The code_tool_hook channel requires a RulePolicyV2 artifact regardless of
+    // the Evaluator output version: a V1 `approved` verdict used to skip this
+    // guard entirely, so a legacy code-bearing Artificer artifact advanced the
+    // task to `succeeded` while rule assembly returned `ruleArtifactId: null` —
+    // a silent success that produced no rule.
+    if (!policyArtifactOk) {
       const taskChannel = hydratePITaskRecord(task)?.channel;
       if (taskChannel === 'prompt') {
-        finalOutput = withoutAdversarialResult(finalOutput);
-        await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
-        this.emitEvent('prompt_code_artifact_ignored', taskId, {
-          runId,
-          sourceArtificerArtifactId: context.sourceArtificerArtifactId,
-          reason: 'artifact_not_rule_policy',
-          nextAction: 'prompt channel output remains a prompt artifact; RulePolicyV2 is required for rule evaluation',
-        });
-      } else {
+        if (isEvaluatorOutputV2(output)) {
+          finalOutput = withoutAdversarialResult(finalOutput);
+          await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
+          this.emitEvent('prompt_code_artifact_ignored', taskId, {
+            runId,
+            sourceArtificerArtifactId: context.sourceArtificerArtifactId,
+            reason: 'artifact_not_rule_policy',
+            nextAction: 'prompt channel output remains a prompt artifact; RulePolicyV2 is required for rule evaluation',
+          });
+        }
+      } else if (taskChannel === 'code_tool_hook' || isEvaluatorOutputV2(output)) {
         return this.retryOrFail({
           taskId,
           task,

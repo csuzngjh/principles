@@ -42,7 +42,6 @@ import {
   setInjectedPrincipleIds,
   getInjectedPrincipleIds,
   getInjectedActivationIds,
-  listSessions,
   clearSession,
   seedSessionForTest,
 } from '../../src/core/session-tracker.js';
@@ -340,23 +339,8 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
 
     // Callers get copies: mutating what they were handed must not corrupt the
     // session's recorded pairing.
+    (ids as string[]).reverse();
     (pairing as string[]).push('act-injected-by-caller');
-    expect(getInjectedActivationIds(sessionId)).toEqual([SELF_REPORT_ACTIVATION_ID, '']);
-    const listed = listSessions(workspaceDir).find((s) => s.sessionId === sessionId);
-    (listed?.injectedActivationIds as string[] | undefined)?.push('act-injected-by-listener');
-    expect(getInjectedActivationIds(sessionId)).toEqual([SELF_REPORT_ACTIVATION_ID, '']);
-
-    // PRI-899 review fix: the TWO paired arrays must be handed out on the SAME
-    // terms. If listSessions() aliased the principle ids while cloning the
-    // activations, a consumer that reordered what it received would make the
-    // next self-report resolve principle-b's index against an activation array
-    // that was never reordered — i.e. it would write the row against the WRONG
-    // activation. Observing it at the DB row is the point: index pairing is
-    // load-bearing for PRI-899, not incidental.
-    const listedAgain = listSessions(workspaceDir).find((s) => s.sessionId === sessionId);
-    expect(listedAgain?.injectedPrincipleIds).toEqual([pairedPrincipleId, 'principle-b']);
-    (listedAgain?.injectedPrincipleIds as string[]).reverse();
-    (listedAgain?.injectedActivationIds as string[]).reverse();
     expect(getInjectedPrincipleIds(sessionId)).toEqual([pairedPrincipleId, 'principle-b']);
     expect(getInjectedActivationIds(sessionId)).toEqual([SELF_REPORT_ACTIVATION_ID, '']);
 

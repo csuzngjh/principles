@@ -8,7 +8,7 @@ import {
   TestDoubleRuntimeAdapter,
   piTaskBelongsToCandidates,
 } from '@principles/core/runtime';
-import type { WakeOnceResult, DreamerRunnerResult, PhilosopherRunnerResult, ScribeRunnerResult, ArtificerRunnerResult, EvaluatorRunnerResult, RolloutReviewerRunnerResult, PolicyRefinerRunnerResult, PDRuntimeAdapter, PeerRunnerKind, OutputLanguage, ArtificerHostSemanticContext, PITaskRecord } from '@principles/core/runtime';
+import type { WakeOnceResult, PDRuntimeAdapter, PeerRunnerKind, OutputLanguage, ArtificerHostSemanticContext, PITaskRecord } from '@principles/core/runtime';
 import { resolveRuntimeConfigForAgent, AGENT_NAME_FOR_TASK_KIND, isRuntimeConfigError, buildArtificerHostSemanticContext } from '@principles/core/runtime';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { readOutputLanguageFromWorkspace } from '../config-reader.js';
@@ -71,7 +71,7 @@ interface RunOnceOutput {
   runId?: string;
   artifactId?: string;
   resultRef?: string;
-  runnerResult?: DreamerRunnerResult | PhilosopherRunnerResult | ScribeRunnerResult | ArtificerRunnerResult | EvaluatorRunnerResult | RolloutReviewerRunnerResult | PolicyRefinerRunnerResult;
+  runnerResult?: Awaited<ReturnType<typeof executeSelectedInternalizationTask>>;
   skipReason?: string;
   conflictReason?: string;
   reason?: string;
@@ -87,7 +87,7 @@ interface RunOnceOutput {
   timeoutSource?: string;
 }
 
-function buildOutput(wakeResult: WakeOnceResult, runnerResult?: DreamerRunnerResult | PhilosopherRunnerResult | ScribeRunnerResult | ArtificerRunnerResult | EvaluatorRunnerResult | RolloutReviewerRunnerResult | PolicyRefinerRunnerResult, skipReason?: string): RunOnceOutput {
+function buildOutput(wakeResult: WakeOnceResult, runnerResult?: Awaited<ReturnType<typeof executeSelectedInternalizationTask>>, skipReason?: string): RunOnceOutput {
   const base: RunOnceOutput = { decision: wakeResult.decision };
 
   switch (wakeResult.decision) {
@@ -689,7 +689,7 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
       return;
     }
 
-    let runnerResult: DreamerRunnerResult | PhilosopherRunnerResult | ScribeRunnerResult | ArtificerRunnerResult | EvaluatorRunnerResult | RolloutReviewerRunnerResult | PolicyRefinerRunnerResult | undefined = undefined;
+    let runnerResult: Awaited<ReturnType<typeof executeSelectedInternalizationTask>> | undefined = undefined;
 
     if (wakeResult.decision === 'would_lease') {
       if (wakeResult.taskKind !== runnerKind) {
@@ -874,6 +874,9 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
     }
 
     const output = buildOutput(wakeResult, runnerResult);
+    if (runnerResult?.status === 'waiting') {
+      output.nextAction = 'PD is waiting for the rule checks. No manual principle link is needed.';
+    }
     // PRI-1221 (cli-6/rc-9): an EXPLICIT --runner can filter out candidates of
     // other kinds. Surface that as a next action instead of a bare
     // no_ready_tasks that reads as "the whole chain is idle". Only fires when

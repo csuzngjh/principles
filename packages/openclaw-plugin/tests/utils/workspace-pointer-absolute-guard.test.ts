@@ -23,7 +23,7 @@ vi.mock('os', async (importOriginal) => {
   };
 });
 
-const { resolveCanonicalWorkspaceDir, resolveCommandWorkspaceDir, resolveHookWorkspaceDir } = await import(
+const { resolveCanonicalWorkspaceDir, resolveHookWorkspaceDir } = await import(
   '../../src/utils/workspace-resolver.js'
 );
 
@@ -175,18 +175,5 @@ describe('non-absolute workspace pointers are rejected, not resolved', () => {
     if (result.ok) {
       expect(result.consistencyWarning).toBeUndefined();
     }
-  });
-
-  it('logs the refused pointer on the command path too', () => {
-    writePdConfig('D:.openclawworkspace');
-    const api = hostApi();
-
-    const resolved = resolveCommandWorkspaceDir(api as never, { workspaceDir: sessionWorkspace });
-
-    expect(resolved).toBe(sessionWorkspace);
-    const warned = api.logger.warn.mock.calls.map((call) => String(call[0])).join('\n');
-    expect(warned).toContain('Workspace pointer rejected');
-    expect(warned).toContain('reason=not_absolute');
-    expect(warned).toContain('falling back to openclaw_context');
   });
 });

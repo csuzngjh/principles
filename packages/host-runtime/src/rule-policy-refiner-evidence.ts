@@ -47,7 +47,7 @@ function readJsonArtifact(connection: SqliteConnection, artifactId: string | nul
   try { return JSON.parse(row.content_json); } catch { return null; }
 }
 
-function readHostCapabilities(contract: unknown): { readonly exemptPrefixes: readonly string[]; readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean } {
+function readHostCapabilities(contract: unknown): { readonly exemptPrefixes: readonly string[]; readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean; readonly hasTurnEndPushback?: boolean } {
   if (!isRecord(contract) || !isRecord(contract.hostCapabilities)) {
     throw new Error('policy_refiner_host_capabilities_missing');
   }
@@ -56,11 +56,11 @@ function readHostCapabilities(contract: unknown): { readonly exemptPrefixes: rea
   if (exempt === null || typeof caps.hasDesignGate !== 'boolean' || typeof caps.hasAdvisoryChannel !== 'boolean') {
     throw new Error('policy_refiner_host_capabilities_invalid');
   }
-  return { exemptPrefixes: exempt, hasDesignGate: caps.hasDesignGate, hasAdvisoryChannel: caps.hasAdvisoryChannel };
+  return { exemptPrefixes: exempt, hasDesignGate: caps.hasDesignGate, hasAdvisoryChannel: caps.hasAdvisoryChannel, hasTurnEndPushback: caps.hasTurnEndPushback === true };
 }
 
 
-function readOwnerRejectionReasons(connection: SqliteConnection, ruleLineageId: string): readonly string[] {
+export function readOwnerRejectionReasons(connection: SqliteConnection, ruleLineageId: string): readonly string[] {
   const rows: unknown = connection.getDb().prepare(`
     SELECT d.reason_code, d.note, d.decided_at
     FROM activation_decisions d
@@ -169,7 +169,7 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         const appeals = readPolicyAppealsInWindow(connection, active.ruleId, since);
         const metrics: PolicyMetrics = computePolicyMetrics({
           decisions,
-          applicableCount: ledger.countApplicableJudgements(active.ruleId, active.mode, since),
+          applicableCount: ledger.countApplicableJudgements(active.ruleId, active.mode, { since, until: now }),
           labels: metricLabels,
           appeals,
           now,
@@ -201,7 +201,7 @@ export function createPolicyRefinerEvidenceProvider(workspaceDir: string): Polic
         };
       } finally { connection.close(); }
     },
-    async prepare({ policy, host, sourceEvidenceRefs }: { readonly policy: RulePolicyV2; readonly ruleLineageId: string; readonly host?: { readonly exemptPrefixes: readonly string[]; readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean }; readonly sourceEvidenceRefs?: readonly string[] }) {
+    async prepare({ policy, host, sourceEvidenceRefs }: { readonly policy: RulePolicyV2; readonly ruleLineageId: string; readonly host?: { readonly exemptPrefixes: readonly string[]; readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean; readonly hasTurnEndPushback?: boolean }; readonly sourceEvidenceRefs?: readonly string[] }) {
       // The matrix must run in the same host-capability context as the artifact being refined.
       // The runner passes the artifact-carried capabilities; guessing a host here would make a
       // multi-host matrix silently wrong, so a missing context is a programming error.

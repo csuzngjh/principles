@@ -19,6 +19,7 @@ import {
 import { fingerprintStatement, getDefaultPdConfig, invalidatePainSignalBridge, isOwnerManualCorrectionEvidence } from '@principles/core/runtime';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
 import { CODEX_INGESTION_DISCLOSURE_VERSION } from '../src/codex-disclosure.js';
+import { runStage2CorrectionCycle } from '../src/signal-stage2-cycle.js';
 
 const BASELINE_DDL = [
   'CREATE TABLE sessions (session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, updated_at TEXT NOT NULL)',
@@ -181,17 +182,48 @@ function seedObservation(candidate: GovernanceCorrectionCandidate): void {
   }
 }
 
-function admit(candidate: GovernanceCorrectionCandidate, options: { withObservation?: boolean } = {}): string {
+/** Read the durable canonical pain id for one logical observation key. */
+function readPainId(logicalObservationKey: string): string {
+  const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'), { readonly: true });
+  try {
+    const row = sqlite.prepare('SELECT canonical_pain_id FROM governance_signal_admissions WHERE logical_observation_key = ?').get(logicalObservationKey);
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) throw new Error(`admission row missing for ${logicalObservationKey}`);
+    const value = (row as { canonical_pain_id?: unknown }).canonical_pain_id;
+    if (typeof value !== 'string' || value.length === 0) throw new Error('admission produced no canonical pain id');
+    return value;
+  } finally {
+    sqlite.close();
+  }
+}
+
+/**
+ * §6.2.2: explicit Owner statements admit inline (CR-07); keyword corrections
+ * land as pending candidates and settle through the production Stage-2 path
+ * (the scripted classifier is a stand-in — not real-model evidence).
+ */
+async function admit(candidate: GovernanceCorrectionCandidate, options: { withObservation?: boolean } = {}): Promise<string> {
   // Codex production lineage: ingestion persisted the observation before
   // admission. Tests that exercise ingestion OFF pass withObservation:false.
   if (options.withObservation !== false) seedObservation(candidate);
   const result = admitGovernanceSignals({ workspaceDir, candidates: [candidate], now: NOW });
   if (!result.ok) throw new Error(`${result.reason} / ${result.nextAction}`);
   const outcome = result.outcomes?.[0];
-  if (outcome === undefined || outcome.disposition !== 'admitted') {
-    throw new Error(`unexpected outcome: ${outcome?.disposition ?? 'missing'}`);
+  if (outcome === undefined) throw new Error('missing admission outcome');
+  if (outcome.disposition === 'admitted') {
+    const painId = (outcome as { canonicalPainId?: string }).canonicalPainId;
+    if (typeof painId !== 'string' || painId.length === 0) throw new Error('admitted outcome missing pain id');
+    return painId;
   }
-  return outcome.canonicalPainId;
+  if (outcome.disposition === 'pending_llm_review') {
+    const cycle = await runStage2CorrectionCycle({
+      workspaceDir,
+      classifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.95, reason: 'seeded confirmation' }),
+      now: NOW,
+    });
+    if (!cycle.ok || cycle.admitted !== 1) throw new Error(`settle failed: ${JSON.stringify(cycle)}`);
+    return readPainId(candidate.logicalObservationKey);
+  }
+  throw new Error(`unexpected outcome: ${outcome.disposition}`);
 }
 
 function agentAssistedCorrection(turnId: string, confirmed: boolean, text: string): GovernanceCorrectionCandidate {
@@ -237,7 +269,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
   it('Codex explicit Owner statement WITHOUT a persisted observation degrades honestly (no fabricated trace)', async () => {
     // Ingestion OFF: the Owner statement still produces a Pain + task, but there
     // is no observation row to cite. The fix must NOT synthesize one.
-    const painId = admit(codexExplicit(), { withObservation: false });
+    const painId = await admit(codexExplicit(), { withObservation: false });
     const ensured = await ensureGovernanceDiagnosticianTask({
       workspaceDir,
       logicalObservationKey: 'codex|rollout-ex|turn-ex|user',
@@ -260,7 +292,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
   });
 
   it('Codex explicit Owner statement WITH a real observation cites the real identifier', async () => {
-    const painId = admit(codexExplicit());
+    const painId = await admit(codexExplicit());
     const ensured = await ensureGovernanceDiagnosticianTask({
       workspaceDir,
       logicalObservationKey: 'codex|rollout-ex|turn-ex|user',
@@ -280,7 +312,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
     const candidate = workbuddyExplicit();
     // Production WorkBuddy has no governance_observations writer, so there is
     // no persisted trace to cite — the explicit statement degrades honestly.
-    const painId = admit(candidate, { withObservation: false });
+    const painId = await admit(candidate, { withObservation: false });
     const ensured = await ensureGovernanceDiagnosticianTask({
       workspaceDir,
       logicalObservationKey: candidate.logicalObservationKey,
@@ -300,7 +332,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
   });
 
   it('automatic correction remains automatic_hook', async () => {
-    const painId = admit(automaticCorrection());
+    const painId = await admit(automaticCorrection());
     const ensured = await ensureGovernanceDiagnosticianTask({
       workspaceDir,
       logicalObservationKey: 'codex|rollout-auto|turn-auto|user',
@@ -315,7 +347,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
 
   it('confirmed codex_explicit_agent is Owner Manual only with the registration-bound fingerprint', async () => {
     const candidate = agentAssistedCorrection('turn-agent-confirmed', true, 'Owner words transcribed verbatim');
-    const painId = admit(candidate);
+    const painId = await admit(candidate);
     const payload = readAdmissionPayload(candidate.logicalObservationKey);
     expect(isOwnerManualCorrectionEvidence(payload.correctionEvidence)).toBe(true);
 
@@ -331,7 +363,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
     ['Agent summary', 'turn-agent-summary'],
   ])('%s on codex_explicit_agent remains Agent-derived', async (label, turnId) => {
     const candidate = agentAssistedCorrection(turnId, false, `${label}: Owner wanted a different result`);
-    const painId = admit(candidate);
+    const painId = await admit(candidate);
     const payload = readAdmissionPayload(candidate.logicalObservationKey);
     expect(isOwnerManualCorrectionEvidence(payload.correctionEvidence)).toBe(false);
 
@@ -346,7 +378,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
 
   it('a self-declared confirmation with a mismatched fingerprint stays Agent-derived', async () => {
     const candidate = agentAssistedCorrection('turn-agent-forged', false, 'Agent supplied a confirmation claim');
-    const painId = admit(candidate);
+    const painId = await admit(candidate);
     const payload = readAdmissionPayload(candidate.logicalObservationKey);
     const correction = payload.correctionEvidence as Record<string, unknown>;
     correction.classification = 'owner_statement';
@@ -366,7 +398,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
 
   it('a confirmation fingerprint for different final text stays Agent-derived', async () => {
     const candidate = agentAssistedCorrection('turn-agent-fingerprint-mismatch', true, 'Owner words before final edit');
-    const painId = admit(candidate);
+    const painId = await admit(candidate);
     const payload = readAdmissionPayload(candidate.logicalObservationKey);
     const correction = payload.correctionEvidence as Record<string, unknown>;
     correction.text = 'Owner words after an unconfirmed edit';
@@ -381,7 +413,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
   });
 
   it('an inconsistent admitted marker fails closed during recovery (no silent automatic_hook fallback)', async () => {
-    const painId = admit(automaticCorrection());
+    const painId = await admit(automaticCorrection());
     const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     try {
       // Corrupt the admitted payload so it is no longer a valid task payload
@@ -404,7 +436,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
   });
 
   it('a lineage-inconsistent admitted marker is refused during recovery (no task)', async () => {
-    const painId = admit(automaticCorrection());
+    const painId = await admit(automaticCorrection());
     const sqlite = new Database(path.join(workspaceDir, '.state', 'trajectory.db'));
     try {
       // Tamper only the lineage: the logical key no longer embeds this rollout.
@@ -427,7 +459,7 @@ describe('Owner Manual vs Automatic Hook ingress (P1-2)', () => {
 
   it('Owner correctionEvidence survives a task recreation (Case B recovery)', async () => {
     const candidate = codexExplicit();
-    const painId = admit(candidate);
+    const painId = await admit(candidate);
     const ensured = await ensureGovernanceDiagnosticianTask({
       workspaceDir,
       logicalObservationKey: candidate.logicalObservationKey,

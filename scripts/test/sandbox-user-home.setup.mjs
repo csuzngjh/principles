@@ -16,21 +16,29 @@
  * which temp-lifecycle.mjs redirects through TMPDIR/TEMP/TMP and reclaims
  * after the run. Children spawned by tests inherit the pinned variables.
  *
- * Do NOT add this file to a suite whose own sentinel must observe the real
- * home (create-principles-disciple/tests/helpers/home-write-sentinel.setup.ts).
- * check-vitest-home-isolation.cjs names every package that is exempt and why.
+ * A suite may also register a real-home sentinel as a detection layer. In that
+ * case the sentinel must run BEFORE this file so it snapshots the real profile;
+ * this file is the prevention layer that keeps later test code away from it.
+ * check-vitest-home-isolation.cjs enforces the pairing and ordering.
  *
  * Usage (package vitest config, after production-pd-home.setup.mjs):
  *   setupFiles: ['../../scripts/test/production-pd-home.setup.mjs',
+ *                '../../scripts/test/sandbox-user-home.setup.mjs'],
+ * With a sentinel:
+ *   setupFiles: ['../../scripts/test/production-pd-home.setup.mjs',
+ *                'tests/helpers/home-write-sentinel.setup.ts',
  *                '../../scripts/test/sandbox-user-home.setup.mjs'],
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { SANDBOX_HOST_ENV_OVERRIDE_KEYS, sandboxPinnedEnvValues } from './host-env-overrides.mjs';
 
 if (process.env.VITEST) {
   const sandboxHome = path.join(os.tmpdir(), 'pd-sandbox-user-home');
+  const sandboxCacheHome = path.join(sandboxHome, '.cache');
   fs.mkdirSync(sandboxHome, { recursive: true });
+  fs.mkdirSync(sandboxCacheHome, { recursive: true });
   // Windows resolves the shell known folders (LocalApplicationData, ...) from
   // USERPROFILE; when the profile lacks them, a spawned powershell.exe gets an
   // empty path and writes its module cache (Microsoft\Windows\PowerShell)
@@ -41,11 +49,16 @@ if (process.env.VITEST) {
   }
   process.env.HOME = sandboxHome;
   process.env.USERPROFILE = sandboxHome;
-  // Host config-root overrides outrank the home in production-mode resolution
-  // (resolvePdHome honors them), so an ambient value from the developer's shell
-  // would still point a test at the real host config. Suites that need one set it
-  // themselves per test.
-  for (const name of ['OPENCLAW_STATE_DIR', 'OPENCLAW_HOME', 'CODEX_HOME', 'WORKBUDDY_CONFIG_DIR']) {
+  // OpenClaw consults XDG_CACHE_HOME before falling back to the platform cache
+  // root. Pin it explicitly; deleting it on Windows would fall through to the
+  // real LOCALAPPDATA tree rather than the sandbox home.
+  for (const [name, value] of Object.entries(sandboxPinnedEnvValues(sandboxHome))) {
+    process.env[name] = value;
+  }
+  // Host config-root/workspace overrides outrank the home in production-mode
+  // resolution, so an ambient value from the developer's shell would still point
+  // a test at real host state. Suites that need one set it themselves per test.
+  for (const name of SANDBOX_HOST_ENV_OVERRIDE_KEYS) {
     delete process.env[name];
   }
 }

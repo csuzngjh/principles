@@ -250,7 +250,7 @@ it('an idle audit reaches the same Inbox only with persisted activation and inje
     const completedAt = new Date('2026-12-04T10:10:00.000Z');
     expect(recordIdleAuditTurnCompleted({ workspaceDir, hostKind, sessionId, turnEndSource: 'agent_end', completedAt, hasActiveRun: false }).ok).toBe(true);
     const auditor = vi.fn(async () => ({
-      detected: true as const, principleId: 'P_GOLDEN_IDLE', observedAt: observed, confidence: 0.72, excerpt: 'Verification omitted',
+      detected: true as const, runId: 'golden-run', principleId: 'P_GOLDEN_IDLE', observedAt: observed, confidence: 0.72, excerpt: 'Verification omitted',
     }));
     const stateDir = path.join(workspaceDir, '.state');
     expect(await runIdleTurnAuditCycle({ workspaceDir, now: completedAt, auditor })).toMatchObject({ skippedReason: 'no_eligible_idle_session' });
@@ -272,7 +272,7 @@ it('an idle audit reaches the same Inbox only with persisted activation and inje
     fs.mkdirSync(path.join(stateDir, 'logs'), { recursive: true });
     fs.writeFileSync(path.join(stateDir, 'logs', 'events_2026-12-04.jsonl'), JSON.stringify({
       type: 'runtime_v2_prompt_activations_injected', ts: '2026-12-04T10:00:00.000Z', sessionId,
-      data: { workspaceDir, sessionId, hostKind, principleIds: ['P_GOLDEN_IDLE'], activationIds: ['gold-idle-act'], artifactIds: ['gold-idle-art'], eventId: 'gold-idle-injected' },
+      data: { workspaceDir, sessionId, hostKind, runId: 'golden-run', principleIds: ['P_GOLDEN_IDLE'], activationIds: ['gold-idle-act'], artifactIds: ['gold-idle-art'], eventId: 'gold-idle-injected' },
     }) + '\n');
     const idle = await runIdleTurnAuditCycle({ workspaceDir, now, auditor });
     expect(idle, JSON.stringify(idle)).toMatchObject({ ok: true, admittedInboxCandidates: 1 });
@@ -369,7 +369,9 @@ it.each(['openclaw', 'native-openclaw', 'codex', 'workbuddy'] as const)('recover
     // The following gate scenarios exercise one task through several states;
     // simulate the external repair + requeue cycle that the terminal state
     // exists to enable (the recovery authority reopens repaired tasks).
-    await sm.updateTask(taskId, { diagnosticJson: foreign, status: 'pending', lastError: null });
+    // SPEC-002: the simulated external repair + requeue IS the owner_retry
+    // edge (needs_human_review → pending) — declare it as the production path would.
+    await sm.updateTask(taskId, { diagnosticJson: foreign, status: 'pending', lastError: null }, { transitionAuthority: 'owner_retry' });
 
     // Exact legacy payload with opt-in removed: no mutation or model call.
     const legacyJson = JSON.stringify(legacy);

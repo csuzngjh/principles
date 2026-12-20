@@ -1059,6 +1059,9 @@ describe('SplitDiagnosticianRunner Stage C corrupt outputPayload', () => {
       expect(stateManager.updateTask).toHaveBeenCalledWith(
         STAGE_C_TASK_ID,
         expect.objectContaining({ status: 'pending' }),
+        // SPEC-002 §4.3: the cache-invalidation re-run is the pipeline's own
+        // exceptional edge — the assertion pins the authority routing.
+        { transitionAuthority: 'diagnostician_pipeline' },
       );
       expect(routerRunner.run).toHaveBeenCalledWith(STAGE_C_TASK_ID);
       if (result.status === 'succeeded') {
@@ -1132,6 +1135,9 @@ describe('SplitDiagnosticianRunner Stage C corrupt outputPayload', () => {
       expect(stateManager.updateTask).toHaveBeenCalledWith(
         STAGE_C_TASK_ID,
         expect.objectContaining({ status: 'pending' }),
+        // SPEC-002 §4.3: the cache-invalidation re-run is the pipeline's own
+        // exceptional edge — the assertion pins the authority routing.
+        { transitionAuthority: 'diagnostician_pipeline' },
       );
       expect(routerRunner.run).toHaveBeenCalledWith(STAGE_C_TASK_ID);
     });

@@ -95,12 +95,59 @@ describe('vitest home isolation gate', () => {
     expect(runGate(root).code).toBe(0);
   });
 
-  it('exempts the installer package only while its real-home sentinel is registered', () => {
-    const withSentinel = `export default { test: { globalSetup: ['../../scripts/test/temp-lifecycle.mjs'], setupFiles: ['../../scripts/test/production-pd-home.setup.mjs', 'tests/helpers/home-write-sentinel.setup.ts'] } };\n`;
-    expect(runGate(makeFixture({ 'create-principles-disciple': { config: withSentinel, script: 'vitest run' } })).code).toBe(0);
-    const withoutSentinel = withSentinel.replace(", 'tests/helpers/home-write-sentinel.setup.ts'", '');
-    const result = runGate(makeFixture({ 'create-principles-disciple': { config: withoutSentinel, script: 'vitest run' } }));
+  it('does not exempt the installer package from the sandboxed user home', () => {
+    const sentinelOnly = `export default { test: { globalSetup: ['../../scripts/test/temp-lifecycle.mjs'], setupFiles: ['../../scripts/test/production-pd-home.setup.mjs', 'tests/helpers/home-write-sentinel.setup.ts'] } };\n`;
+    const result = runGate(makeFixture({ 'create-principles-disciple': { config: sentinelOnly, script: 'vitest run' } }));
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('[create-principles-disciple]');
+    expect(result.stderr).toContain('sandbox-user-home.setup.mjs');
+
+    const sandboxed = sentinelOnly.replace(
+      "'tests/helpers/home-write-sentinel.setup.ts'",
+      "'tests/helpers/home-write-sentinel.setup.ts', '../../scripts/test/sandbox-user-home.setup.mjs'",
+    );
+    expect(runGate(makeFixture({ 'create-principles-disciple': { config: sandboxed, script: 'vitest run' } })).code).toBe(0);
+  });
+
+  it('requires the real-home sentinel to snapshot before the sandboxed user home is installed', () => {
+    const sandboxBeforeSentinel = `export default { test: { globalSetup: ['../../scripts/test/temp-lifecycle.mjs'], setupFiles: ['../../scripts/test/production-pd-home.setup.mjs', '../../scripts/test/sandbox-user-home.setup.mjs', 'tests/helpers/home-write-sentinel.setup.ts'] } };\n`;
+    const result = runGate(makeFixture({ 'create-principles-disciple': { config: sandboxBeforeSentinel, script: 'vitest run' } }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('[create-principles-disciple]');
+    expect(result.stderr).toContain('before the sandboxed user home');
+  });
+
+  it('requires the installer package to keep the real-home sentinel as a detection layer', () => {
+    const noSentinel = `export default { test: { globalSetup: ['../../scripts/test/temp-lifecycle.mjs'], setupFiles: ['../../scripts/test/production-pd-home.setup.mjs', '../../scripts/test/sandbox-user-home.setup.mjs'] } };\n`;
+    const result = runGate(makeFixture({ 'create-principles-disciple': { config: noSentinel, script: 'vitest run' } }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('[create-principles-disciple]');
+    expect(result.stderr).toContain('home-write-sentinel.setup.ts');
+  });
+
+  it('rejects parallel setup files when sentinel ordering matters', () => {
+    const parallel = `export default { test: { sequence: { setupFiles: 'parallel' }, globalSetup: ['../../scripts/test/temp-lifecycle.mjs'], setupFiles: ['../../scripts/test/production-pd-home.setup.mjs', 'tests/helpers/home-write-sentinel.setup.ts', '../../scripts/test/sandbox-user-home.setup.mjs'] } };\n`;
+    const result = runGate(makeFixture({ 'create-principles-disciple': { config: parallel, script: 'vitest run' } }));
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('[create-principles-disciple]');
+    expect(result.stderr).toContain('parallel');
+  });
+
+  it('requires the repository root config to pin the sandboxed user home for documented root-level invocation', () => {
+    const root = makeFixture({ good: { config: ISOLATED_CONFIG, script: 'vitest run' } });
+    fs.writeFileSync(
+      path.join(root, 'vitest.config.mjs'),
+      `export default { test: { globalSetup: ['scripts/test/temp-lifecycle.mjs'] } };\n`,
+    );
+    const result = runGate(root);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('[(repository root)]');
+    expect(result.stderr).toContain('root-level vitest invocation');
+
+    fs.writeFileSync(
+      path.join(root, 'vitest.config.mjs'),
+      `export default { test: { globalSetup: ['scripts/test/temp-lifecycle.mjs'], setupFiles: ['scripts/test/sandbox-user-home.setup.mjs'] } };\n`,
+    );
+    expect(runGate(root).code).toBe(0);
   });
 });

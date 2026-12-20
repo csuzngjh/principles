@@ -320,13 +320,17 @@ function shareLogFileWithServer() {
 }
 
 function fail(reason, nextAction) {
-  writeLogEvent('error', 'startup_failure', {
-    stage: 'launcher',
-    reason: String(reason).replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 120),
-    bindingPathExists: logState.bindingPathExists,
-    workspaceResolution: logState.workspaceResolution,
-    envPresence: INITIAL_ENV_PRESENCE,
-  });
+  // An invalid experiment root cannot provide a safe log destination.
+  // Logging this refusal would validate the same root and call fail again.
+  if (reason !== 'experiment_root_not_absolute' && reason !== 'experiment_root_missing') {
+    writeLogEvent('error', 'startup_failure', {
+      stage: 'launcher',
+      reason: String(reason).replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 120),
+      bindingPathExists: logState.bindingPathExists,
+      workspaceResolution: logState.workspaceResolution,
+      envPresence: INITIAL_ENV_PRESENCE,
+    });
+  }
   process.stderr.write(JSON.stringify({ launcher: 'pd-mcp', status: 'failed', reason, nextAction }) + '\n');
   process.exit(1);
 }
@@ -702,13 +706,18 @@ const bindingCandidates = host === 'codex'
   : [legacyBindingPath];
 let bindingPath = null;
 for (const candidate of bindingCandidates) {
+  const persistentCodex = host === 'codex' && candidate !== legacyBindingPath;
   try {
-    if (fs.statSync(candidate).isFile()) {
+    const stat = persistentCodex ? fs.lstatSync(candidate) : fs.statSync(candidate);
+    if (stat.isFile()) {
       bindingPath = candidate;
       break;
     }
-  } catch {
-    // Absent candidate — try the next location.
+    if (persistentCodex) fail('binding_unreadable', 'The persistent Codex binding is not a regular file.');
+  } catch (error) {
+    if (persistentCodex && error?.code !== 'ENOENT') {
+      fail('binding_unreadable', 'The persistent Codex binding could not be verified.');
+    }
   }
 }
 logState.bindingPathExists = bindingPath !== null;
@@ -813,6 +822,9 @@ if (typeof packageManifest.version !== 'string' || !SEMVER.test(packageManifest.
 if (binding.versions.mcpServer !== packageManifest.version) {
   fail(`binding_version_mismatch:${binding.versions.mcpServer}!=${packageManifest.version}`, 'The binding and the installed MCP server disagree. Re-run the PD host setup so both match the runtime pin.');
 }
+let nativePainDelivery = 'legacy';
+delete process.env.PD_CODEX_NATIVE_PAIN_DELIVERY_ABI;
+delete process.env.PD_CODEX_NATIVE_PAIN_DELIVERY_WORKSPACE;
 if (host === 'codex') {
   const pin = readJson(path.join(pluginRoot, 'runtime-version.json'));
   if (pin === undefined || typeof pin.mcpServer !== 'string' || !SEMVER.test(pin.mcpServer) || typeof pin.core !== 'string') {
@@ -823,6 +835,36 @@ if (host === 'codex') {
   }
   if (typeof binding.versions.core === 'string' && binding.versions.core !== pin.core) {
     fail(`runtime_pin_mismatch:core:${binding.versions.core}!=${pin.core}`, 'The binding core version no longer matches the plugin runtime pin. Re-run $pd-control setup to realign the runtime.');
+  }
+  const declaredManaged = Object.hasOwn(binding, 'nativePainDelivery');
+  // Old complete payloads may have no history at all. An observed enrollment
+  // registry (including an unreadable one) must not permit a legacy fallback.
+  const historyRoots = bindingCandidates.filter(candidate => candidate !== legacyBindingPath).map(path.dirname);
+  const rootsToCheck = bindingPath === legacyBindingPath ? historyRoots : [path.dirname(bindingPath)];
+  const hasHistory = rootsToCheck.some(root => {
+    try { fs.lstatSync(path.join(root, 'codex-native-pain-enrollment')); return true; }
+    catch (error) { return error?.code !== 'ENOENT'; }
+  });
+  let verified = !declaredManaged && !hasHistory;
+  if (!verified) {
+    try {
+      const { availableNativePainDelivery, registrationStatus, readExistingNativePainBinding, readNativePainEnrollment } =
+        require('../scripts/native-pain-delivery-registration.cjs');
+      const relevantHistory = rootsToCheck.map(root => readNativePainEnrollment(root, binding.workspaceDir));
+      if (!relevantHistory.includes('unreadable')) {
+        if (declaredManaged && bindingPath !== legacyBindingPath && relevantHistory.includes('present')) {
+          const registered = readExistingNativePainBinding(bindingPath);
+          if (registered.status === 'present' && JSON.stringify(registered.data) === JSON.stringify(binding)) {
+            nativePainDelivery = registrationStatus(binding.nativePainDelivery, availableNativePainDelivery(binding.runtimeDir, pin));
+            verified = nativePainDelivery === 'managed';
+          }
+        } else if (!declaredManaged && !relevantHistory.includes('present')) verified = true;
+      }
+    } catch { /* An observed history or declaration still needs the shipped ABI helper. */ }
+  }
+  if (!verified) {
+    fail('native_pain_delivery_registration_unverified',
+      'The registered Codex sender and MCP runtime could not be verified together. Re-run the supported PD setup; do not resubmit a pending report.');
   }
 }
 
@@ -900,6 +942,10 @@ if (host === 'openclaw') {
 // it overrides any inherited value and the server validates it fail-closed.
 process.env.PD_MCP_WORKSPACE_DIR = binding.workspaceDir;
 process.env.PD_MCP_HOST = host;
+if (nativePainDelivery === 'managed') {
+  process.env.PD_CODEX_NATIVE_PAIN_DELIVERY_ABI = binding.nativePainDelivery.abi;
+  process.env.PD_CODEX_NATIVE_PAIN_DELIVERY_WORKSPACE = binding.workspaceDir;
+}
 
 // Validation is complete: record the launch attempt (version, binding
 // presence, workspace resolution and env PRESENCE — never values) and then

@@ -3,6 +3,183 @@
   "_comment": "Export admissions for packages/principles-core. Schema and rules: scripts/check-core-export-surface.mjs. Every record needs expiresAt; consumers are parsed and must import AND use the symbol.",
   "admissions": [
     {
+      "entry": "./runtime/request-budget",
+      "symbol": "./runtime/request-budget",
+      "kind": "subpath",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-30",
+      "consumers": [
+        "experiment/prompt-v2/scripts/ab/ab-run.mjs",
+        "experiment/prompt-v2/scripts/ab/ab-dreamer-paired.mjs",
+        "scripts/dev/pd-lab/core10-calibrate.mjs"
+      ],
+      "whyNotInternal": "The PD-Lab A/B harness and the calibration CLI run outside the core package and must attach to the SAME ledger engine semantics as the pd-cli research child — one shared budget truth (SPEC-PD-LAB-CORE-10 v0.3 §6.2-1) that a core-internal import cannot cross.",
+      "alternativeConsidered": "Re-exporting the ledger through the wide ./runtime barrel was rejected: every barrel symbol needs its own live consumer and the budget types have none. A second scripts-layer ledger implementation was rejected as a forbidden second source of truth."
+    },
+    {
+      "entry": "./runtime/research-send-gate",
+      "symbol": "./runtime/research-send-gate",
+      "kind": "subpath",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-30",
+      "consumers": [
+        "scripts/dev/pd-lab/core10-calibrate.mjs"
+      ],
+      "whyNotInternal": "The live calibration executor (and, at launch, the pd-cli research child) must construct the send gate as the injected fetch so Owner authorization and the attempt budget cover every physical wire attempt; the gate is a research-only decorator that no production runtime path may construct for itself.",
+      "alternativeConsidered": "Widening the ./runtime barrel with the gate factory was rejected by the same consumer rule; keeping the gate scripts-side was rejected because the pd-cli child must share the identical refusal semantics (one physical send = one claim)."
+    },
+    {
+      "entry": "./runtime/request-budget",
+      "symbol": "createRequestBudget",
+      "kind": "value",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-30",
+      "consumers": [
+        "experiment/prompt-v2/scripts/ab/ab-lib.mjs",
+        "packages/pd-cli/src/services/research-generation.ts"
+      ],
+      "whyNotInternal": "The shared A/B harness binds the ledger and the research-only CLI child charges each physical send against that same ledger.",
+      "alternativeConsidered": "A scripts-layer ledger module (the v0.2 location) was rejected: the pd-cli child cannot attach to scripts-internal state, which is exactly the v0.3 §6.2-1 single-ledger requirement this move closes."
+    },
+    {
+      "entry": "./runtime/research-send-gate",
+      "symbol": "createResearchSendGateFetch",
+      "kind": "value",
+      "addedIn": "PRI-1356",
+      "expiresAt": "2027-06-30",
+      "consumers": [
+        "scripts/dev/pd-lab/core10-calibrate.mjs",
+        "packages/pd-cli/src/services/research-generation.ts"
+      ],
+      "whyNotInternal": "Live calibration and the research-only CLI child wrap the model transport with the send gate so every judge or generation send is covered by the authorization window, the attempt budget and the fresh revocation re-read; the gate must be constructed by the research caller, never by production runtime code.",
+      "alternativeConsidered": "Re-implementing the refusal chain scripts-side was rejected as a second enforcement truth; exporting through the ./runtime barrel was rejected because the barrel surface would grow without a per-symbol live consumer."
+    },
+    {
+      "entry": "./runtime/pain-submit-capability",
+      "symbol": "readActiveNativePainMetadataEpoch",
+      "kind": "value",
+      "addedIn": "PRI-1272",
+      "expiresAt": "2027-06-15",
+      "consumers": [
+        "packages/pd-mcp-server/src/submit-assembly.ts"
+      ],
+      "whyNotInternal": "The real MCP submit adapter rechecks the original Core-owned Owner grant epoch synchronously at receipt admission and recovery. Reading through this existing write-capability subpath keeps authorization and persisted state interpretation in Core.",
+      "alternativeConsidered": "A broad runtime root export unnecessarily exposes an internal receipt-specific grant read. Duplicating the SQLite lookup in the transport would make revocation behavior drift."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "sourceRuleWorkerRuntime",
+      "kind": "value",
+      "addedIn": "PRI-1352",
+      "expiresAt": "2027-06-18",
+      "consumers": [
+        "packages/host-runtime/src/internalization-consumer-cycle.ts",
+        "packages/host-runtime/src/workspace-source-rule-evidence.ts",
+        "packages/host-runtime/src/source-revocation-sweep.ts"
+      ],
+      "whyNotInternal": "Host Runtime owns the scheduled cycles, native observation and cleanup entry points. The facade applies the same Core rule identity, accounting, settlement and privacy contracts rather than asking its callers to perform separate database mutations.",
+      "alternativeConsidered": "Publishing individual readers, cursor and draft mutation functions was rejected: state transitions and the durable source proof belong behind a coordinated worker service. A new package subpath was rejected as a broader compatibility promise."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "sourceRuleOwnerReview",
+      "kind": "value",
+      "addedIn": "PRI-1352",
+      "expiresAt": "2027-06-18",
+      "consumers": [
+        "packages/pd-console/src/server/models/ApprovalsConsoleModel.ts",
+        "packages/pd-cli/src/commands/runtime-activation.ts",
+        "packages/host-runtime/src/internalization-consumer-governance.ts",
+        "packages/host-runtime/src/workspace-source-rule-evidence.ts"
+      ],
+      "whyNotInternal": "The existing authenticated Console and CLI review flows, alongside Host Runtime settlement, need one workspace-scoped verifier and the same distinction between a recorded Owner decision and an automatic relation; the facade keeps the evidence and decision persistence details private.",
+      "alternativeConsidered": "Keeping eligibility and machine-source receipt checks separately in the Console, CLI and Host Runtime would permit them to drift. Separate persistence and predicate exports were rejected in favor of this grouped review boundary."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "selectPromptDirectivesByTier",
+      "kind": "value",
+      "addedIn": "PRI-1353",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/active-principle-prompt.ts"
+      ],
+      "whyNotInternal": "The phase-3 production wiring (buildActivePrinciplePromptContext) is the first real consumer: it feeds cached Decisions relevance scores into the pure two-tier selector on the prompt-assembly hot path. Keeping the selector core-internal would force host-runtime to either duplicate the selection contract (threshold filtering, Always-On protection, budget-ceiling semantics) or deep-import core activation internals, both of which drift from the core tests that pin the four invariants.",
+      "alternativeConsidered": "Duplicating the tier logic inside host-runtime was rejected as a second source of truth that could silently diverge from the core-verified invariants; deep-importing the activation module was rejected because it bypasses the package export contract the gate exists to freeze."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "TieredSelectionMode",
+      "kind": "type",
+      "addedIn": "PRI-1353",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/active-principle-prompt.ts"
+      ],
+      "whyNotInternal": "The Owner-facing TieredSelectionReceipt (mode: 'under_budget_passthrough' | 'scored_tiered' | 'fallback_scan') is built in host-runtime and must name the exact mode union core produces; an untyped or duplicated union would let the receipt drift from what the selector actually returns (rc-9: the mode is the explicit-degradation signal).",
+      "alternativeConsidered": "Declaring a local copy of the mode union in host-runtime was rejected because two independent unions can drift silently; widening the receipt to string was rejected because it loses the compile-time coupling the gate's consumer-usage rule is designed to protect."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "TieredWithheldEntry",
+      "kind": "type",
+      "addedIn": "PRI-1353",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/active-principle-prompt.ts"
+      ],
+      "whyNotInternal": "The receipt's withheld list (reason codes: oversized / cost_unavailable / below_relevance_threshold / unscored_while_scored_active / budget_exhausted) is surfaced to the Owner verbatim from the selector result; host-runtime must type against the core-declared entry shape so the bounded diagnostic ids and reason codes cannot drift from the selector contract.",
+      "alternativeConsidered": "Typing the withheld list as an ad-hoc local interface was rejected because the reason-code union is owned by core and a local copy would silently drift; omitting the type (any) was rejected as it defeats the observability contract entirely."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "OwnerBriefRunner",
+      "kind": "value",
+      "addedIn": "PRI-1355",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/internalization-task-executor.ts"
+      ],
+      "whyNotInternal": "The Owner approval brief is executed by the host-runtime internalization task executor through the same internalization task queue and the same BasePeerRunner family as every other stage; keeping the runner core-internal would force host-runtime to re-implement the briefer/reviewer pipeline, its call budget and its validated fallback outside the package that owns the internalization runners.",
+      "alternativeConsidered": "A narrow core subpath export was rejected because it needs separate Owner approval and splits the runner family across two import surfaces; duplicating the pipeline in host-runtime was rejected as a second implementation of the validation and fallback rules."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ownerBrief",
+      "kind": "value",
+      "addedIn": "PRI-1355",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/owner-brief.ts"
+      ],
+      "whyNotInternal": "The brief projection (revision digest, revalidation of a stored brief against current material and the deterministic excerpt fallback) must be computed identically by the stage that writes a brief and by the host-runtime approval reader that serves it; keeping it core-internal would leave host-runtime without the one function that keeps both sides on the same fingerprint and the same validator.",
+      "alternativeConsidered": "Recomputing the digest in host-runtime was rejected because two fingerprints would let a stale brief read as current; a new subpath export was rejected because it needs separate Owner approval for one symbol."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "ownerBriefAdapterConfig",
+      "kind": "value",
+      "addedIn": "PRI-1355",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/internalization-consumer-cycle.ts"
+      ],
+      "whyNotInternal": "host-runtime assembles the runtime adapter per stage in the consumer cycle; the brief stage must not inherit the profile system prompt, repair retries or output-path switching that the shared adapter applies by default, because those make uncounted model calls outside the stage's call budget.",
+      "alternativeConsidered": "Passing the same overrides inline in host-runtime was rejected because the constraints belong to the stage contract and would drift from the runner tests; a subpath export was rejected as needing separate Owner approval."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "BriefSubjectRows",
+      "kind": "type",
+      "addedIn": "PRI-1355",
+      "expiresAt": "2027-12-18",
+      "consumers": [
+        "packages/host-runtime/src/owner-brief.ts"
+      ],
+      "whyNotInternal": "host-runtime's approval reader builds the exact row shape the core projection and runner consume (approval identity, artifact content, lineage evidence refs and the context of other principles); without the public type the producer and the consumer would agree only by structural accident.",
+      "alternativeConsidered": "A host-runtime-local duplicate of the row shape was rejected as a second source of truth; a subpath export was rejected as needing separate Owner approval."
+    },
+    {
       "entry": "./runtime",
       "symbol": "VALID_PI_AI_OUTPUT_PATH_STRATEGIES",
       "kind": "value",
@@ -341,7 +518,7 @@
       "kind": "value",
       "consumers": [
         "packages/host-runtime/src/source-revocation-sweep.ts",
-        "packages/host-runtime/src/governance-signal-admission.ts"
+        "packages/host-runtime/src/governance-continuation.ts"
       ],
       "whyNotInternal": "Owner manual-vs-agent-derived classification is ONE judgment shared by the revocation sweep, task-payload validation, console redaction and every read gate; duplicating it per package would fork the Owner's classification ruling.",
       "alternativeConsidered": "A narrow subpath export, rejected because the sibling classification helpers already live behind ./runtime and splitting one judgment across two entries invites drift.",
@@ -417,6 +594,19 @@
       ],
       "whyNotInternal": "The console renders the approval card in a separate package and must read the SAME server verdict the approval write path enforces; re-deriving the gate in the console would create a second authority that can promise an approval the server refuses.",
       "alternativeConsidered": "Re-deriving the conflict verdict in the console model from the artifact JSON was rejected: it duplicates the resolution-binding rules and would drift from the write path that actually blocks the approval."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "usesExactPainEvidenceRecovery",
+      "kind": "value",
+      "addedIn": "PRI-1274",
+      "expiresAt": "2027-05-22",
+      "consumers": [
+        "packages/host-runtime/src/conversation-ingestion/pain-evidence-recovery-runner.ts",
+        "packages/openclaw-plugin/src/openclaw-worker.ts"
+      ],
+      "whyNotInternal": "Both ordinary recovery entry points must defer to the same exact evidence authority before changing its tasks.",
+      "alternativeConsidered": "Duplicating Core's scope and historical markers in host code would cause proof handling to drift."
     },
     {
       "entry": "./runtime",
@@ -582,7 +772,7 @@
       "expiresAt": "2027-11-30",
       "consumers": [
         "packages/pd-cli/src/services/pd-config-loader.ts",
-        "packages/openclaw-plugin/src/core/paths.ts"
+        "packages/openclaw-plugin/src/core/init.ts"
       ],
       "whyNotInternal": "pd-cli workspace discovery and the OpenClaw plugin's compatibility path layer need the canonical workspace-relative directory names in a separate package; without them each consumer re-derives '.pd'/'.state'/'memory' literals, which is the drift this convergence removes (PRI-1270).",
       "alternativeConsidered": "Keeping only the two db-path resolvers public was rejected: pd-config-loader builds the config path from PD_DIRS/PD_FILES and would have to hardcode the '.pd' directory literal again."
@@ -595,7 +785,7 @@
       "expiresAt": "2027-11-30",
       "consumers": [
         "packages/pd-cli/src/services/pd-config-loader.ts",
-        "packages/openclaw-plugin/src/core/paths.ts"
+        "packages/openclaw-plugin/src/core/system-logger.ts"
       ],
       "whyNotInternal": "pd-cli config discovery and the OpenClaw plugin compatibility layer need the canonical workspace file map (config.yaml/state.db/trajectory.db) in a separate package; duplicating the map is exactly the second-path-authority this batch eliminates.",
       "alternativeConsidered": "Exposing only resolvePdPath without the map was rejected: the plugin compatibility layer re-exports the map for its own modules and the CLI needs the raw names for legacy-file detection."
@@ -608,7 +798,7 @@
       "expiresAt": "2027-11-30",
       "consumers": [
         "packages/pd-cli/src/services/pd-config-loader.ts",
-        "packages/openclaw-plugin/src/core/paths.ts"
+        "packages/openclaw-plugin/src/core/system-logger.ts"
       ],
       "whyNotInternal": "pd-cli resolves the workspace config path through the same Windows/POSIX join rules as the hosts; resolving it per-consumer with local path.join re-created platform-divergent path authorities.",
       "alternativeConsidered": "Using resolveStateDbPath for config.yaml too was rejected: it hardcodes the state.db filename and cannot express the workspace-relative file map."
@@ -1847,10 +2037,9 @@
       "addedIn": "PRI-1338",
       "expiresAt": "2027-12-08",
       "consumers": [
-        "packages/host-runtime/src/internalization-task-executor.ts",
-        "packages/pd-cli/src/commands/runtime-internalization-run-once.ts"
+        "packages/host-runtime/src/internalization-task-executor.ts"
       ],
-      "whyNotInternal": "The shared executor and the run-once CLI must type their policy_refiner branch against the runner's real result union; structural local copies would drift from the core runner contract.",
+      "whyNotInternal": "The shared executor must type its policy_refiner branch against the runner's real result union; structural local copies would drift from the core runner contract. The run-once CLI stopped being a direct consumer in PRI-1355: it now derives the runner result from the executor's return type instead of restating the union.",
       "alternativeConsidered": "Using a generic PeerRunnerResult or redeclaring the union locally was rejected because both hide the revision/no_change distinction at the production dispatch boundary."
     },
     {
@@ -2165,6 +2354,54 @@
       ],
       "whyNotInternal": "host-runtime assembles behavior evidence in a separate package and must type the exact case shape accepted by the core pack validator; a local copy would allow the evidence boundary to drift.",
       "alternativeConsidered": "Depending on the wide runtime barrel for one type was rejected because this satellite path must stay dependency-leaf pure; the existing behavior-example-pack subpath is the narrow owning contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "analyzeTurnEndMessages",
+      "kind": "value",
+      "addedIn": "PRI-2576",
+      "expiresAt": "2027-12-13",
+      "consumers": [
+        "packages/host-runtime/src/turn-end-policy.ts"
+      ],
+      "whyNotInternal": "OpenClaw turn-end evaluation lives in host-runtime because it owns agent_end I/O, ledger connections and enqueueSessionEvent delivery, but the pure policy judgment and fixed P-13 rendering must remain the same core authority used by validation, replay and tests.",
+      "alternativeConsidered": "Duplicating the evaluator or renderer in host-runtime was rejected as a second source of truth; a separate narrow subpath was rejected because these symbols are parts of the existing rule-policy gate contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "evaluateTurnEndPolicy",
+      "kind": "value",
+      "addedIn": "PRI-2576",
+      "expiresAt": "2027-12-13",
+      "consumers": [
+        "packages/host-runtime/src/turn-end-policy.ts"
+      ],
+      "whyNotInternal": "OpenClaw turn-end evaluation lives in host-runtime because it owns agent_end I/O, ledger connections and enqueueSessionEvent delivery, but the pure policy judgment and fixed P-13 rendering must remain the same core authority used by validation, replay and tests.",
+      "alternativeConsidered": "Duplicating the evaluator or renderer in host-runtime was rejected as a second source of truth; a separate narrow subpath was rejected because these symbols are parts of the existing rule-policy gate contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "renderTurnEndPushbackMessage",
+      "kind": "value",
+      "addedIn": "PRI-2576",
+      "expiresAt": "2027-12-13",
+      "consumers": [
+        "packages/host-runtime/src/turn-end-policy.ts"
+      ],
+      "whyNotInternal": "OpenClaw turn-end evaluation lives in host-runtime because it owns agent_end I/O, ledger connections and enqueueSessionEvent delivery, but the pure policy judgment and fixed P-13 rendering must remain the same core authority used by validation, replay and tests.",
+      "alternativeConsidered": "Duplicating the evaluator or renderer in host-runtime was rejected as a second source of truth; a separate narrow subpath was rejected because these symbols are parts of the existing rule-policy gate contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "turnHasWritesFactValue",
+      "kind": "value",
+      "addedIn": "PRI-2576",
+      "expiresAt": "2027-12-13",
+      "consumers": [
+        "packages/host-runtime/src/turn-end-policy.ts"
+      ],
+      "whyNotInternal": "OpenClaw turn-end evaluation lives in host-runtime because it owns agent_end I/O, ledger connections and enqueueSessionEvent delivery, but the pure policy judgment and fixed P-13 rendering must remain the same core authority used by validation, replay and tests.",
+      "alternativeConsidered": "Duplicating the evaluator or renderer in host-runtime was rejected as a second source of truth; a separate narrow subpath was rejected because these symbols are parts of the existing rule-policy gate contract."
     }
   ],
   "removals": [
@@ -3337,6 +3574,60 @@
       "symbol": "validateRuleReliability",
       "removedIn": "PRI-1338",
       "changeset": ".changeset/retire-rulecode-chain.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "validateTaskTransition",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "decideArtifactRejectionFeedback",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "areDependenciesMet",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "isResultRefImmutable",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "canUpdateLastError",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "recordRejection",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "TransitionValidation",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RejectionFeedbackResult",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "RejectionFeedbackAction",
+      "removedIn": "PRI-1351",
+      "changeset": ".changeset/internalization-fv-guard-cleanup.md"
     }
   ]
 }

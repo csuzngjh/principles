@@ -1,16 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
+import { describe, it, expect, beforeEach } from 'vitest';
 // 31a60e1e5 retired the friction state (trackFriction / resetFriction /
 // currentGfi / gfiBySource / per-source slice rollback) — SPEC §3.2. The
-// session tracker now only tracks reads, LLM turns, blocks and injected ids.
+// session tracker now only tracks LLM turns, blocks and injected ids in memory.
 import {
-    trackToolRead,
     trackLlmOutput,
     getSession,
     clearSession,
-    initPersistence,
     trackBlock,
     setInjectedPrincipleIds,
     getInjectedPrincipleIds,
@@ -18,31 +13,9 @@ import {
 
 describe('Session Tracker', () => {
     const sessionId = 'test-session-1';
-    let tempDir: string | null = null;
 
     beforeEach(() => {
         clearSession(sessionId);
-    });
-
-    afterEach(() => {
-        if (tempDir) {
-            fs.rmSync(tempDir, { recursive: true, force: true });
-            tempDir = null;
-        }
-        vi.useRealTimers();
-        clearSession('session-a');
-        clearSession('session-b');
-    });
-
-    it('should track tool reads per file', () => {
-        trackToolRead(sessionId, 'src/main.ts');
-        trackToolRead(sessionId, 'src/main.ts');
-        trackToolRead(sessionId, 'docs/README.md');
-
-        const state = getSession(sessionId);
-        expect(state).toBeDefined();
-        expect(state?.toolReadsByFile['src/main.ts']).toBe(2);
-        expect(state?.toolReadsByFile['docs/README.md']).toBe(1);
     });
 
     it('should detect stuck loops (paralysis) on high input / tiny output', () => {
@@ -83,23 +56,6 @@ describe('Session Tracker', () => {
         expect(trackLlmOutput(sessionId, { input: 8000, output: 10 }).stuckLoops).toBe(0);
         expect(trackLlmOutput(sessionId, { input: 8001, output: 10 }).stuckLoops).toBe(1);
         expect(trackLlmOutput(sessionId, { input: 8001, output: 30 }).stuckLoops).toBe(0);
-    });
-
-    it('should persist multiple sessions independently instead of overwriting the previous debounce timer', () => {
-        vi.useFakeTimers();
-        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-session-persist-'));
-        initPersistence(tempDir);
-
-        // (c) 类：per-session debounce 不被覆盖这一不变量仍然有效，驱动点从
-        // 已删除的 trackFriction 迁到仍在生产的 trackBlock
-        // (src/core/session-tracker.ts:272-277，内部调用 schedulePersistence)。
-        trackBlock('session-a');
-        trackBlock('session-b');
-
-        vi.advanceTimersByTime(1000);
-
-        expect(fs.existsSync(path.join(tempDir, 'sessions', 'session-a.json'))).toBe(true);
-        expect(fs.existsSync(path.join(tempDir, 'sessions', 'session-b.json'))).toBe(true);
     });
 
     it('should refresh control activity timestamps for block updates', () => {

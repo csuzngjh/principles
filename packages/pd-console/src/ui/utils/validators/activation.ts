@@ -6,6 +6,7 @@
  * importing from `../validators.js`.
  */
 
+import type { GlobalPauseControl } from '../../../shared/global-pause-contract.js';
 import type {
   PromptActivationInjectionStatusWire,
   PromptInjectionRouteSummaryWire,
@@ -27,6 +28,7 @@ import {
 } from './prompt-injection.js';
 
 export interface ActivationRecordData {
+  reviewedPromptPreview?: string;
   activationId: string;
   artifactId: string;
   principleId: string;
@@ -97,6 +99,11 @@ function validateActivationRecord(v: unknown): ActivationRecordData | null {
     activationId: v.activationId, artifactId: v.artifactId, principleId: v.principleId,
     channel: v.channel, action: v.action, targetRef: v.targetRef,
     activatedAt: activatedAt.value,
+    ...(v.channel === 'prompt' && v.action === 'prompt_activate' && activatedAt.value
+      && Object.hasOwn(v, 'reviewedPromptPreview') && isString(v.reviewedPromptPreview)
+      && v.reviewedPromptPreview.trim() && v.reviewedPromptPreview.length <= 240
+      && Array.from(v.reviewedPromptPreview).length <= 120
+        ? { reviewedPromptPreview: v.reviewedPromptPreview.trim() } : {}),
     status: v.status,
     ...(enforcement ? { enforcement } : {}),
     ...(Object.hasOwn(v, 'legacyDecisionUnknown') && v.legacyDecisionUnknown === true ? { legacyDecisionUnknown: true } : {}),
@@ -152,6 +159,23 @@ export interface ActivationsData {
   nextAction?: string;
   promptInjectionRoute?: PromptInjectionRouteSummaryWire;
   enforcement?: EnforcementStatusData;
+  globalPause?: GlobalPauseControl;
+}
+
+function validateGlobalPause(raw: unknown): GlobalPauseControl {
+  const unknown: GlobalPauseControl = { status: 'unknown', canPause: false };
+  if (!isObject(raw) || !Object.hasOwn(raw, 'status')) return unknown;
+  if (raw.status === 'clear' || raw.status === 'unknown') {
+    if (!Object.hasOwn(raw, 'canPause') || !isBoolean(raw.canPause)) return unknown;
+    return { status: raw.status, canPause: raw.canPause };
+  }
+  if (raw.status !== 'paused' || !Object.hasOwn(raw, 'release')) return unknown;
+  const { release: binding } = raw;
+  if (binding === null) return { status: 'paused', release: null };
+  if (!isObject(binding) || !Object.hasOwn(binding, 'pauseId') || !Object.hasOwn(binding, 'version')
+    || !isString(binding.pauseId) || !binding.pauseId.trim() || !isNumber(binding.version)
+    || !Number.isSafeInteger(binding.version) || binding.version < 1) return unknown;
+  return { status: 'paused', release: { pauseId: binding.pauseId, version: binding.version } };
 }
 
 export function validateActivations(v: unknown): ActivationsData | null {
@@ -161,6 +185,7 @@ export function validateActivations(v: unknown): ActivationsData | null {
   const activations = validateArray(v.activations, validateActivationRecord);
   if (activations === null) return null;
   const result: ActivationsData = { activations, status: v.status };
+  if (Object.hasOwn(v, 'globalPause')) result.globalPause = validateGlobalPause(v.globalPause);
   if (Object.hasOwn(v, 'reason') && isString(v.reason)) result.reason = v.reason;
   if (Object.hasOwn(v, 'nextAction') && isString(v.nextAction)) result.nextAction = v.nextAction;
   // PRI-1210: drop-on-invalid like the other optional facts. A missing field

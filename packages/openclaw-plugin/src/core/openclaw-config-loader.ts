@@ -8,6 +8,7 @@ import JSON5 from 'json5';
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
 import os from 'os';
 import path from 'path';
+import { isRecord } from '../utils/io.js';
 
 const INCLUDE_KEY = '$include';
 const MAX_INCLUDE_DEPTH = 10;
@@ -26,10 +27,6 @@ interface IncludeContext {
 interface IncludeBoundaryRoot {
   readonly rootDir: string;
   readonly rootRealDir: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function stripBom(text: string): string {

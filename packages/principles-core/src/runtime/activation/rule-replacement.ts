@@ -29,6 +29,25 @@ export type RuleReplacementDetection =
   | { ok: true; target: RuleReplacementTarget | null }
   | { ok: false; error: string; nextAction: string };
 
+/**
+ * Direction guard: a replacement may only retire an EARLIER revision.
+ *
+ * `isArtifactRevisionOf` is symmetric (same `sourceTaskId` alone is enough), so
+ * an already-activated approval being retried could select a LATER revision as
+ * its superseded target and silently deactivate the newer shadow. Two facts
+ * settle the direction: a candidate that lists the approved artifact in its own
+ * lineage is a descendant, and a candidate created strictly after the approved
+ * artifact is newer. Equal timestamps and a missing lineage link keep the
+ * historical behavior, because legacy artifacts carry neither.
+ */
+function isLaterRevision(candidate: PIArtifactSnapshot, approved: PIArtifactSnapshot): boolean {
+  if (candidate.lineageArtifactIds.includes(approved.artifactId)) return true;
+  const candidateCreatedAt = Date.parse(candidate.createdAt);
+  const approvedCreatedAt = Date.parse(approved.createdAt);
+  if (Number.isNaN(candidateCreatedAt) || Number.isNaN(approvedCreatedAt)) return false;
+  return candidateCreatedAt > approvedCreatedAt;
+}
+
 export async function detectRuleReplacementTarget(input: {
   approvalArtifactId: string;
   getArtifactById: (artifactId: string) => Promise<PIArtifactSnapshot | null>;
@@ -50,6 +69,7 @@ export async function detectRuleReplacementTarget(input: {
     if (previous === null) continue;
     if (previous.sourceTaskId !== approvalArtifact.sourceTaskId) continue;
     if (!isArtifactRevisionOf(approvalArtifact, previous)) continue;
+    if (isLaterRevision(previous, approvalArtifact)) continue;
     if (activation.action === 'code_tool_hook_live_activate') {
       return {
         ok: false,

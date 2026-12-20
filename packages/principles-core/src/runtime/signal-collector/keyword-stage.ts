@@ -1,4 +1,6 @@
-import type { UnifiedKeywordStore, MatchedPrecision } from './types.js';
+import type {
+  UnifiedKeywordStore, MatchedPrecision, CueCandidate, CueMatch, CueTargetInput, CueTermInput,
+} from './types.js';
 
 export interface KeywordScanResult {
   matched: boolean;
@@ -6,22 +8,28 @@ export interface KeywordScanResult {
   matchedPrecision: MatchedPrecision;
   needsLlmConfirmation: boolean;
   suggestedType: 'correction' | null;
+  /**
+   * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.1: candidate attribution of THIS scan —
+   * one entry per valid target, each holding the non-overlapping valid hits
+   * with half-open UTF-16 ranges in the original input. §6.2.2：分流与归因来自
+   * 同一次扫描（每个有效命中都是确认候选）。
+   */
+  readonly candidates: readonly CueCandidate[];
+  /**
+   * Keyword-store snapshot revision that produced `candidates`. Trace and
+   * refresh only; it is not the admission rule version (§5.2).
+   */
+  readonly storeRevision: number;
 }
 
 /**
- * SPEC v0.3 §3.2.2 P-1 位置/引用防护。
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换：每个词库命中现在都是候选，
+ * 由宿主既有的确认路径（Stage 2 / 批量确认）裁决——不再有高精度直达 STRONG。
  *
- * 关键词匹配仍是「裸子串」语义（不引入 NLP 框架），但命中能否直达 STRONG
- * 由四个确定性条件共同决定：
- * - 引号内：不单独构成 STRONG，也不作为候选上报（零命中 discovery 保留）；
- * - 第三人称转述前缀（他说 / 据说 / 文档写着…）：降级 ambiguous；
- * - 否定前置（并不是 / 没让你 / 我不是让你…）：降级 ambiguous；
- * - 假设/条件前置（如果 / 假如 / 要是 / 假设 / 万一…）：降级 ambiguous——
- *   「如果这是错的」陈述的是假设，不是 Owner 的事实断言。条件复句中条件约束
- *   整句，所以同句内（句末标点前）后置小句里的事实断言同样降级。
- *
- * 降级词表（我说的是 / 都说了）由词库 precision 负责（单一真理源），这里
- * 不重复判断。
+ * 保留自 former P-1 防护：引号保护（只在成对引号内出现的命中不是 Owner 在说话；
+ * 既不成为候选也不消耗发现路径）。移除：第三人称/否定/假设语法特判——它们只为
+ * 把 HIGH 命中从直达通道降级而存在；直达通道消失后，这些语境由裁判（而非匹配器）
+ * 判定。输入大小与宿主来源约束在宿主层，未触及。
  */
 interface QuotedRange {
   start: number;
@@ -36,21 +44,6 @@ const QUOTE_PAIRS: readonly (readonly [string, string])[] = [
   ['`', '`'],
   ['"', '"'],
 ];
-
-const CLAUSE_BOUNDARIES = new Set([
-  '。', '！', '？', '；', '\n', '，', '、', '：', ':', ';', ',', '!', '?', '.',
-]);
-
-/** 句末边界：条件语境的跨小句回溯只在本句内，不跨句。 */
-const SENTENCE_BOUNDARIES = new Set(['。', '！', '？', '\n']);
-
-const THIRD_PERSON_PREFIX = /(?:他|她|它|有人|别人|旁人|同事|朋友|领导|客户|网友|用户)(?:说|说过|称|提到|认为|表示)|(?:文档|注释|日志|报错|错误信息|README)(?:里|上面|中)?(?:说|写着|写道|提到)|(?:据说|听说)/u;
-
-const NEGATION_ENDING = /(?:并不是|不是|没有|没|别|不|非)$/u;
-/** 假设/条件标记必须位于当前小句句首：`要不是这是错的` 不构成假设语境。 */
-const HYPOTHETICAL_PREFIX = /^(?:如果|假如|要是|假设|万一)/u;
-const PRONOUN_ENDING = /(?:我|你|他|她|我们|你们|他们|并|也|都|就|可|但|而|却|还|又)$/u;
-const NEGATION_INITIAL_TERM = /^(?:不是|没|没有|别让)/u;
 
 function findQuotedRanges(text: string): QuotedRange[] {
   const ranges: QuotedRange[] = [];
@@ -72,51 +65,12 @@ function isInsideQuotes(start: number, end: number, ranges: readonly QuotedRange
   return ranges.some((range) => start >= range.start && end <= range.end);
 }
 
-/** 命中词所在的当前小句前缀（回溯到最近的标点/换行）。 */
-function clausePrefix(text: string, index: number): string {
-  let start = index;
-  while (start > 0 && !CLAUSE_BOUNDARIES.has(text[start - 1] ?? '')) start -= 1;
-  return text.slice(start, index);
-}
-
-function sentenceStartIndex(text: string, index: number): number {
-  let start = index;
-  while (start > 0 && !SENTENCE_BOUNDARIES.has(text[start - 1] ?? '')) start -= 1;
-  return start;
-}
-
-function hasThirdPersonPrefix(prefix: string): boolean {
-  return THIRD_PERSON_PREFIX.test(prefix);
-}
-
-function hasNegationPrefix(prefix: string, term: string): boolean {
-  if (NEGATION_ENDING.test(prefix)) return true;
-  // 「我不是让你」「我没让你」：否定词是命中词自身的一部分，前置人称/副词才构成否定语境。
-  return PRONOUN_ENDING.test(prefix) && NEGATION_INITIAL_TERM.test(term);
-}
-
-function hasHypotheticalPrefix(prefix: string): boolean {
-  return HYPOTHETICAL_PREFIX.test(prefix);
-}
-
 /**
- * 中文条件复句里，条件约束整句：同一句内、命中词之前只要有一个小句以假设/条件
- * 标记开头，命中词就处在条件语境中。只在本句内回溯（句末标点切断），所以
- * `如果方向反了。这是错的` 不受影响；`这是错的，如果要改就改`（纠正在前、
- * 条件在后）也不受影响。
+ * Every occurrence start, including ones that start inside the previous
+ * occurrence. §6.2.2：这是现在唯一的存在集——候选分流与归因读同一组位置，
+ * 两者不可能描述不同的匹配。
  */
-function hasHypotheticalClauseInSentence(text: string, index: number): boolean {
-  const sentenceStart = sentenceStartIndex(text, index);
-  let clauseStart = sentenceStart;
-  for (let i = sentenceStart; i < index; i += 1) {
-    if (!CLAUSE_BOUNDARIES.has(text[i] ?? '')) continue;
-    if (hasHypotheticalPrefix(text.slice(clauseStart, i))) return true;
-    clauseStart = i + 1;
-  }
-  return false;
-}
-
-function findOccurrences(haystack: string, needle: string): number[] {
+function findOverlappingOccurrences(haystack: string, needle: string): number[] {
   const positions: number[] = [];
   if (needle.length === 0) return positions;
   let from = 0;
@@ -124,87 +78,187 @@ function findOccurrences(haystack: string, needle: string): number[] {
     const index = haystack.indexOf(needle, from);
     if (index < 0) break;
     positions.push(index);
-    from = index + needle.length;
+    from = index + 1;
   }
   return positions;
 }
 
-type HighHitDisposition = 'strong' | 'downgraded' | 'quoted';
+// ── SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.1 · shared candidate detection ───────
+//
+// ONE scan pass produces the per-cue facts below. Two projections read them:
+// the §6.2.2 candidate-only routing (every valid hit is a confirmation
+// candidate) and the candidate attribution. Neither projection re-scans the
+// text, so a candidate and the routing can never describe different matches.
 
-function classifyHighOccurrence(
-  normalizedText: string,
-  term: string,
-  occurrence: { index: number; quotedRanges: readonly QuotedRange[] },
-): HighHitDisposition {
-  const { index, quotedRanges } = occurrence;
-  const end = index + term.length;
-  if (isInsideQuotes(index, end, quotedRanges)) return 'quoted';
-  const prefix = clausePrefix(normalizedText, index);
-  if (hasThirdPersonPrefix(prefix)) return 'downgraded';
-  if (hasNegationPrefix(prefix, term)) return 'downgraded';
-  if (hasHypotheticalPrefix(prefix)) return 'downgraded';
-  if (hasHypotheticalClauseInSentence(normalizedText, index)) return 'downgraded';
-  return 'strong';
+/** The only target of the first scenario: Owner correction detection. */
+export const CORRECTION_CUE_TARGET_ID = 'correction';
+
+interface CueScanFacts {
+  readonly cueId: string;
+  /** Store key, verbatim — the legacy `matchedTerms` echo it. */
+  readonly term: string;
+  /** Start indices (normalized space) of the valid hits, ascending. */
+  readonly validStarts: readonly number[];
+  /** UTF-16 length of the lowercased needle, i.e. of every match. */
+  readonly matchLength: number;
+}
+
+interface NormalizedInput {
+  readonly normalized: string;
+  readonly quotedRanges: readonly QuotedRange[];
+  /** Maps a half-open normalized range to the same range in the ORIGINAL input. */
+  readonly toSourceRange: (start: number, end: number) => { start: number; end: number };
 }
 
 /**
- * Stage 1: 同步关键词快扫。零成本,纯函数。
- *
- * 精度分级：
- * - 命中 high 精度词且通过 P-1 防护 → 直接判定,不走 LLM
- * - 命中 ambiguous 词 / 被 P-1 降级的 high 命中 → 仅作候选,强制过 LLM
- * - 引号内 high 命中 → 不产生候选（保留零命中 discovery 路径）
+ * The pre-2A normalization (`trim().toLowerCase()`) is kept verbatim so the
+ * legacy routing cannot move. What is new is the position mapping: `trim` only
+ * shifts the origin, and `toLowerCase` is index-preserving except for the rare
+ * code points whose lowercase form has another UTF-16 length (U+0130 `İ` →
+ * `i̇`). Equal lengths take the allocation-free identity path; otherwise every
+ * normalized index is mapped back to the code point that produced it. Default
+ * case conversion applies every mapping per code point, so the map always has
+ * exactly `normalized.length` entries — there is deliberately NO fallback here:
+ * a silent identity mapping would hand back wrong positions instead of a
+ * candidate a consumer can see is malformed.
  */
-export function scanKeywords(text: string, store: UnifiedKeywordStore): KeywordScanResult {
-  const normalized = text.trim().toLowerCase();
+function normalizeInput(text: string): NormalizedInput {
+  const trimmed = text.trim();
+  const normalized = trimmed.toLowerCase();
   const quotedRanges = findQuotedRanges(normalized);
+  const leading = text.length - text.trimStart().length;
+  if (normalized.length === trimmed.length) {
+    return {
+      normalized,
+      quotedRanges,
+      toSourceRange: (start, end) => ({ start: leading + start, end: leading + end }),
+    };
+  }
+  const sourceStart: number[] = [];
+  const sourceEnd: number[] = [];
+  let source = leading;
+  for (const codePoint of trimmed) {
+    const lowerLength = codePoint.toLowerCase().length;
+    const codePointEnd = source + codePoint.length;
+    for (let i = 0; i < lowerLength; i += 1) {
+      sourceStart.push(source);
+      sourceEnd.push(codePointEnd);
+    }
+    source = codePointEnd;
+  }
+  return {
+    normalized,
+    quotedRanges,
+    toSourceRange: (start, end) => ({ start: sourceStart[start] as number, end: sourceEnd[end - 1] as number }),
+  };
+}
 
-  let highHit: { term: string } | null = null;
-  const ambiguousHits: { term: string }[] = [];
+function scanCueTerms(input: NormalizedInput, cues: readonly CueTermInput[]): CueScanFacts[] {
+  const facts: CueScanFacts[] = [];
+  for (const cue of cues) {
+    const lowered = cue.term.toLowerCase();
+    const matchLength = lowered.length;
+    // §6.2.2：所有词同样扫描——词库 precision 不再分流任何东西。存在集枚举
+    // 自重叠出现（被长语遮挡的重复仍被归因：`xxababa` 保留 `xxab` 与后面的
+    // `aba`）；只在引号内出现的命中不是有效命中（掩码保留位置、只撤回该次
+    // 出现），引号保护对每个词一致。
+    const candidateOccurrences = findOverlappingOccurrences(input.normalized, lowered);
+    const validStarts = candidateOccurrences.filter(
+      (index) => !isInsideQuotes(index, index + matchLength, input.quotedRanges),
+    );
+    facts.push({ cueId: cue.cueId, term: cue.term, validStarts, matchLength });
+  }
+  return facts;
+}
 
+/**
+ * §3.1 attribution, per target: order the valid hits by match length (desc),
+ * start (asc), then stable cue identity, and keep each non-overlapping range in
+ * turn. The same cue contributes once however often it repeats; a repetition
+ * whose first occurrence lost to a longer phrase may still be kept on its own.
+ * Attribution never crosses targets.
+ */
+function attributeValidHits(
+  facts: readonly CueScanFacts[],
+  toSourceRange: NormalizedInput['toSourceRange'],
+): CueMatch[] {
+  const hits: { cueId: string; start: number; end: number; source: { start: number; end: number } }[] = [];
+  for (const fact of facts) {
+    for (const start of fact.validStarts) {
+      const end = start + fact.matchLength;
+      hits.push({ cueId: fact.cueId, start, end, source: toSourceRange(start, end) });
+    }
+  }
+  hits.sort((a, b) =>
+    (b.end - b.start) - (a.end - a.start)
+    || a.start - b.start
+    || (a.cueId < b.cueId ? -1 : a.cueId > b.cueId ? 1 : 0));
+  const kept: CueMatch[] = [];
+  const usedCues = new Set<string>();
+  for (const hit of hits) {
+    if (usedCues.has(hit.cueId)) continue;
+    // Overlap is decided in ORIGINAL-input coordinates: a case mapping that
+    // expands one code point (U+0130) can fold two distinct normalized ranges
+    // onto the same original range, and the output contract is non-overlap in
+    // the original input.
+    const overlaps = kept.some((k) => hit.source.start < k.end && k.start < hit.source.end);
+    if (overlaps) continue;
+    kept.push({ cueId: hit.cueId, ...hit.source });
+    usedCues.add(hit.cueId);
+  }
+  kept.sort((a, b) => a.start - b.start);
+  return kept;
+}
+
+/**
+ * §3.1 detect — pure and domain-neutral. The production correction target and
+ * any later target offer their valid cues to this one function; it is the only
+ * matching/attribution path, so a second domain needs no second matcher.
+ * Matching starts no model, writes nothing and creates no Pain.
+ */
+export function detectCueCandidates(text: string, targets: readonly CueTargetInput[]): readonly CueCandidate[] {
+  const input = normalizeInput(text);
+  const factsByTarget = new Map<string, readonly CueScanFacts[]>();
+  for (const target of targets) {
+    factsByTarget.set(target.targetId, scanCueTerms(input, target.terms));
+  }
+  const candidates: CueCandidate[] = [];
+  for (const [targetId, facts] of factsByTarget) {
+    candidates.push({ targetId, matches: attributeValidHits(facts, input.toSourceRange) });
+  }
+  return candidates;
+}
+
+/** The production target: every entry of the shared store, keyed by its store key. */
+function correctionTarget(store: UnifiedKeywordStore): CueTargetInput {
+  const terms: CueTermInput[] = [];
   for (const term of Object.keys(store.terms)) {
     if (!Object.hasOwn(store.terms, term)) continue;  // rc-5
     const kw = store.terms[term];
     if (!kw) continue;
-    const lowered = term.toLowerCase();
-    if (kw.precision === 'high') {
-      const dispositions = findOccurrences(normalized, lowered)
-        .map((index) => classifyHighOccurrence(normalized, lowered, { index, quotedRanges }));
-      const strong = dispositions.includes('strong');
-      if (strong) {
-        // 不 break，遍历所有 high 命中。
-        highHit = { term };
-      } else if (dispositions.includes('downgraded')) {
-        // 第三人称/否定语境命中仍是候选，但必须经 Stage 2 确认。
-        ambiguousHits.push({ term });
-      }
-      // quoted-only: 不进入任何结果（引号内不单独构成信号，也不消耗候选）。
-      continue;
-    }
-    // P2-1: quote protection applies to EVERY precision, not just high. A
-    // phrase that only appears inside a quotation is not the Owner speaking;
-    // at least one occurrence must be outside the paired quotes.
-    const hasOutsideQuotes = findOccurrences(normalized, lowered)
-      .some((index) => !isInsideQuotes(index, index + lowered.length, quotedRanges));
-    if (hasOutsideQuotes) {
-      ambiguousHits.push({ term });
-    }
+    terms.push({ cueId: kw.cueId ?? term, term, precision: kw.precision === 'high' ? 'high' : 'ambiguous' });
+  }
+  return { targetId: CORRECTION_CUE_TARGET_ID, terms };
+}
+
+/**
+ * The legacy routing, derived from the same scan facts. Kept apart from the
+ * attribution on purpose: 2A does not let the new attribution replace the
+ * high-precision, ambiguous or zero-hit split (SPEC §9, phase 2A).
+ */
+function projectLegacyRouting(facts: readonly CueScanFacts[]): Omit<KeywordScanResult, 'candidates' | 'storeRevision'> {
+  // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2：每个有效命中都是宿主确认路径的
+  // 候选——不再有高精度直达 STRONG，也不再有语法降级。引号保护已在
+  // scanCueTerms 完成（只在引号内的命中到不了这里）。
+  const matchedTerms: string[] = [];
+  for (const fact of facts) {
+    if (fact.validStarts.length > 0) matchedTerms.push(fact.term);
   }
 
-  if (highHit) {
+  if (matchedTerms.length > 0) {
     return {
       matched: true,
-      matchedTerms: [highHit.term],
-      matchedPrecision: 'high',
-      needsLlmConfirmation: false,
-      suggestedType: 'correction',
-    };
-  }
-
-  if (ambiguousHits.length > 0) {
-    return {
-      matched: true,
-      matchedTerms: ambiguousHits.map((h) => h.term),
+      matchedTerms,
       matchedPrecision: 'ambiguous',
       needsLlmConfirmation: true,
       suggestedType: 'correction',
@@ -217,5 +271,25 @@ export function scanKeywords(text: string, store: UnifiedKeywordStore): KeywordS
     matchedPrecision: null,
     needsLlmConfirmation: true,
     suggestedType: null,
+  };
+}
+
+/**
+ * Stage 1: 同步关键词快扫。零成本,纯函数。
+ *
+ * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换：每个命中都是候选——不再有
+ * 高精度直达；分流结果 `matchedPrecision` 为 'ambiguous'（或 null），确认由
+ * 宿主配置决定。只在引号内出现的命中仍不产生候选（零命中 discovery 保留）。
+ *
+ * 同一次匹配同时给出分流与 §3.1 `candidates`——固定目标 `correction` 的有效
+ * 命中与原输入区间。
+ */
+export function scanKeywords(text: string, store: UnifiedKeywordStore): KeywordScanResult {
+  const input = normalizeInput(text);
+  const facts = scanCueTerms(input, correctionTarget(store).terms);
+  return {
+    ...projectLegacyRouting(facts),
+    candidates: [{ targetId: CORRECTION_CUE_TARGET_ID, matches: attributeValidHits(facts, input.toSourceRange) }],
+    storeRevision: store.version,
   };
 }

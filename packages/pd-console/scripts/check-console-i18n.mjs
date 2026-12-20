@@ -116,23 +116,72 @@ function hasKey(localeIndex, namespaces, key) {
 
 const reported = new Set();
 
-// Static single/double-quoted `t('...')` call sites only. Template literals are
-// resolved at runtime and are covered by the enum/resolver tests instead.
-const T_CALL = /\bt\(\s*(['"])([^'"]+)\1/g;
+/**
+ * Reads the FIRST argument of every `t(...)` call and returns the literal keys
+ * found in it. This covers plain `t('a.b')` and keys chosen by a ternary
+ * (`t(cond ? 'a.b' : 'a.c', opts)`). Arguments built at runtime (template
+ * strings with `${}` or `+` concatenation) are returned as `dynamic` and are
+ * skipped, never reported as errors. Comments inside the argument are ignored.
+ */
+function scanTCalls(source) {
+  const keys = [];
+  const dynamic = [];
+  for (const call of source.matchAll(/(?<![\w$])t\(/g)) {
+    let i = (call.index ?? 0) + call[0].length;
+    let depth = 0;
+    let isDynamic = false;
+    const literals = [];
+    const argStart = i;
+    scan: for (; i < source.length; i += 1) {
+      const ch = source[i];
+      if (ch === '/' && source[i + 1] === '/') {
+        while (i < source.length && source[i] !== '\n') i += 1;
+      } else if (ch === '/' && source[i + 1] === '*') {
+        const close = source.indexOf('*/', i + 2);
+        i = close === -1 ? source.length : close + 1;
+      } else if (ch === "'" || ch === '"' || ch === '`') {
+        let value = '';
+        for (i += 1; i < source.length && source[i] !== ch; i += 1) {
+          if (source[i] === '\\') i += 1;
+          else value += source[i];
+          if (ch === '`' && source[i] === '$' && source[i + 1] === '{') isDynamic = true;
+        }
+        literals.push(value);
+      } else if (ch === '(' || ch === '[' || ch === '{') {
+        depth += 1;
+      } else if (ch === ')' || ch === ']' || ch === '}') {
+        if (depth === 0) break scan;
+        depth -= 1;
+      } else if (ch === ',' && depth === 0) {
+        break scan;
+      } else if (ch === '+' && depth === 0) {
+        isDynamic = true;
+      }
+    }
+    const expression = source.slice(argStart, i).replace(/\s+/g, ' ').trim();
+    if (isDynamic) {
+      if (literals.length > 0) dynamic.push({ expression, index: call.index ?? 0 });
+      continue;
+    }
+    for (const key of literals) {
+      // Skip things that are clearly not keys (spaces usually mean a sentence).
+      if (key.length === 0 || key.includes(' ') || !key.includes('.')) continue;
+      if (key.endsWith('.') || key.startsWith('.')) continue;
+      keys.push(key);
+    }
+  }
+  return { keys, dynamic };
+}
+
+const dynamicKeys = [];
 
 for (const file of walk(UI_DIR)) {
   const source = readFileSync(file, 'utf8');
   const rel = relative(ROOT, file).replace(/\\/g, '/');
   const namespaces = namespacesFor(source);
-  for (const match of source.matchAll(T_CALL)) {
-    const key = match[2];
-    // Skip things that are clearly not keys (spaces usually mean a sentence).
-    if (key.includes(' ') || key.length === 0) continue;
-    if (!key.includes('.')) continue;
-    // Dynamic prefix built by concatenation: `t("a.b." + x)` or `t("a.b" + x)`.
-    const rest = source.slice((match.index ?? 0) + match[0].length);
-    if (/^\s*\+/.test(rest)) continue;
-    if (key.endsWith('.') || key.startsWith('.')) continue;
+  const scanned = scanTCalls(source);
+  for (const entry of scanned.dynamic) dynamicKeys.push({ file: rel, expression: entry.expression });
+  for (const key of scanned.keys) {
     if (ALLOWED_MISSING.has(key)) continue;
     if (!hasKey(zhNs, namespaces, key)) {
       const id = `zh-CN|${key}`;
@@ -150,11 +199,10 @@ for (const file of walk(UI_DIR)) {
     }
   }
 }
-
 if (process.argv.includes('--json')) {
-  console.log(JSON.stringify({ ok: errors.length === 0, errors }, null, 2));
+  console.log(JSON.stringify({ ok: errors.length === 0, errors, dynamicKeys }, null, 2));
 } else if (errors.length === 0) {
-  console.log(`[console-i18n] OK — ${zhCommon.size} keys in parity, all static t() keys resolve.`);
+  console.log(`[console-i18n] OK — ${zhCommon.size} keys in parity, all static t() keys resolve (${dynamicKeys.length} dynamic key expressions skipped).`);
 } else {
   console.error(`[console-i18n] ${errors.length} problem(s):`);
   for (const error of errors) {

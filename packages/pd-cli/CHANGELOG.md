@@ -1,5 +1,113 @@
 # @principles/pd-cli
 
+## 5.0.7
+
+### Patch Changes
+
+- ac04466: Let PD Companion submit a locally confirmed feedback draft through the existing managed manual receipt path. Preserve the original operation after interruption, and keep clock rollback distinct from a genuinely expired report.
+- Updated dependencies [125cf4b]
+- Updated dependencies [0f32c4b]
+- Updated dependencies [b617e4e]
+- Updated dependencies [957b4e5]
+- Updated dependencies [7e429f5]
+- Updated dependencies [ea8814c]
+- Updated dependencies [363a0bf]
+- Updated dependencies [ac04466]
+- Updated dependencies [e62275b]
+- Updated dependencies [713147a]
+  - @principles/host-runtime@6.4.0
+  - @principles/core@14.1.1
+  - principles-disciple@8.2.1
+  - @principles/codex-adapter@0.17.13
+  - @principles/workbuddy-adapter@0.11.12
+
+## 5.0.6
+
+### Patch Changes
+
+- 11f122a: Fix the Console approval reading entries (Today, the compact reader, the full workbench): a sentence that merely mentions a technical identifier is no longer hidden, the original text is always expandable, and an approval that cannot be adopted says why and where to go next.
+  
+  Add the Owner approval brief behind the `owner_brief_generation` flag (default off, Console settings switch): each pending approval can show a plain-language brief of what happened, what the assistant will do, what adoption means and the risks, with every line resting on the original sentence it cites. The brief is bound to the exact approval revision, is revalidated against current material on every read, is replaced by excerpts when generation fails or the material changes, and is withdrawn when its source is revoked. Adopting or declining records which brief version was shown; a failure to record that is reported, never silent.
+- 899d4b8: Provide the canonical workspace database path to a newly started Companion-managed console so its local feedback draft can stay scoped to the right workspace. This does not submit feedback or change launch output for ordinary clients.
+- 4d14cd3: Resume an interrupted explicitly submitted asynchronous local Pain report only under its original managed workspace ownership. Preserve previous reports and leave unproved pending operations untouched.
+- 6274301: Close the R5 idle-audit evidence gaps across Codex, WorkBuddy and OpenClaw: preserve head and tail tool-output evidence at the source, read structured host failure facts, share one evidence snapshot between priority triage and audit, bind principle visibility to the exact turn and immutable artifact version on every Scribe path, and persist explicit audit failure outcomes instead of no-finding.
+- 8d48082: Recover a rule's verified source principle when its diagnosis was saved before the principle became available, including after a restart. If no exact relationship is supported, PD does not guess or ask the user to link it by hand. Preserve saved human decisions and the existing distinct approvals for observing and enabling a rule.
+- 95c7ebf: Keep verified same-source rule relationships out of the routine manual-link queue. Allow the explicitly reviewed, recorded-write investigation contract to reach the existing Owner review flow only when independently supported by currently authorized, exactly matched observations. Preserve normal Owner approval and the separate activation decision. Unverified previously linked or unsupported rules do not receive automatic authority.
+- 8cd189d: Consolidate argument error handling for Codex, WorkBuddy and OpenClaw workers while preserving their existing messages, output channels and exit codes.
+- Updated dependencies [11f122a]
+- Updated dependencies [67bdbed]
+- Updated dependencies [689ef88]
+- Updated dependencies [f12e3ef]
+- Updated dependencies [4d14cd3]
+- Updated dependencies [6274301]
+- Updated dependencies [aeb1ed8]
+- Updated dependencies [70c0940]
+- Updated dependencies [8d48082]
+- Updated dependencies [c267115]
+- Updated dependencies [95c7ebf]
+- Updated dependencies [c625e7e]
+- Updated dependencies [de3674f]
+- Updated dependencies [15a23db]
+- Updated dependencies [ec12857]
+- Updated dependencies [047b2ff]
+- Updated dependencies [7cc0754]
+- Updated dependencies [8c1c6f8]
+- Updated dependencies [e69de05]
+  - @principles/core@14.1.0
+  - @principles/host-runtime@6.3.0
+  - @principles/codex-adapter@0.17.12
+  - @principles/workbuddy-adapter@0.11.11
+  - principles-disciple@8.2.0
+  - @principles/install-layout@0.12.2
+
+## 5.0.5
+
+### Patch Changes
+
+- Updated dependencies [13502e0]
+- Updated dependencies [209f40e]
+- Updated dependencies [5914421]
+- Updated dependencies [7fa9b0e]
+  - @principles/core@14.0.0
+  - principles-disciple@8.1.6
+  - @principles/host-runtime@6.2.1
+  - @principles/codex-adapter@0.17.11
+  - @principles/workbuddy-adapter@0.11.10
+
+## 5.0.4
+
+### Patch Changes
+
+- 3331edd: Console workspace identity (incident 2026-12-15): `/api/health` instance now reports the bound workspaceDir; `pd console open` never silently reuses a console bound to a different workspace or one that cannot prove its workspace — it binds a correct console on a fallback port instead; the console sidebar always shows which workspace it is bound to, with a plain-language hint when that workspace provably holds no conversation activity.
+- 4449096: Harden recovery and RulePolicy evaluation semantics verified by the formal-verification stateful/model suites. RulePolicy time facts now require epoch milliseconds or ISO datetimes with an explicit timezone, reject impossible calendar dates and values outside the representable Date range, and keep that behavior independent of the host timezone. Registered win32 scope prefixes use the same lower-case policy keys as write targets, `countHistory` step accounting matches the per-node budget, and pathlist facts are capped at fact coercion (`targets_limit_exceeded`) so `anyUnder`/`allUnder` scans are bounded without penalizing legitimate large writes. The stateful recovery suite now also pins single ownership of expired leases: the recovery sweep reclaims them with retry accounting intact, and zero-change evidence recovery never reopens a family.
+- 9f1f7d6: Isolate live policy evaluation from oversized and excess shadow rules. Record applicable decisions and counters atomically, deduplicate delivery retries and use explicit neutral observations for first promotion. Challenger trials retain their own time and judgment limits.
+  
+  Let Owners review authorized behavior examples and resume a blocked task in Console. Surface evidence gaps, reminder settlements and disputed comparisons, and avoid rescheduling the same failed refinement solely because the day changed. Existing Owner approvals and promotion thresholds remain in force.
+- Updated dependencies [a2a6992]
+- Updated dependencies [4449096]
+- Updated dependencies [587179a]
+- Updated dependencies [a24e401]
+- Updated dependencies [bb30d01]
+- Updated dependencies [9f1f7d6]
+  - @principles/core@13.2.0
+  - @principles/host-runtime@6.2.0
+  - principles-disciple@8.1.5
+
+## 5.0.3
+
+### Patch Changes
+
+- c4c22a5: `pd activation approve` now upgrades the ledger principle behind the approved artifact to `active`, the same post-activation step the Console approve entry performs. Before, a CLI approval left `principle_training_state.json` at `candidate` while `activations` said live; a retry on an already-approved activation repairs such a ledger. A retry only repairs a ledger still waiting for that activation: if the Owner archived or deprecated the principle since, that later decision is kept and reported as a `ledgerWarning` instead of being silently overwritten. The ledger's `updatePrinciple` gained an optional `onlyFromStatus` precondition that is evaluated inside the single-writer lock, and the ledger adapter exposes it as `completeActivation`.
+- c4c22a5: Pain evidence recovery: pains detected by the host hook or approved from the Pain Inbox (no `submit_pain` tool row) were refused on their first patrol attempt and parked unrecoverable. They now recover through the session PD's own capture bound them to; transcript reading admits every Owner turn of a long session; backfill recovers an Owner turn missed in the middle of a session and a message the host recorded twice; assistant chunks already contained in a captured reply are no longer re-inserted as new evidence (which re-opened completed diagnosis families). `pd pain recover-evidence` and the worker event report the recovered Owner turns.
+  
+  Review hardening of the same paths: a long captured message is matched by its full text (the reader returns every message live capture could have inlined uncut) and is no longer re-inserted as a copy; an assistant chunk counts as present only inside the reply of its own host run, so an independent reply — a later one, or one that merely repeats earlier text — keeps its own row and point in time; session turn lists present a recovered mid-session turn in event order; an unreadable store is retried on the next patrol cycle instead of being parked as a permanent verdict; and recovery no longer writes evidence behind a running diagnosis — it is deferred to the next cycle, and when a diagnosis wins the race for the family after evidence landed, a durable reopen request makes the next patrol cycle re-open the family over the recovered evidence. The patrol serves pending requests before every other pain, and recovery honors such a request before it resolves the session binding — a binding that has become unreadable on a later cycle no longer ends the request unfulfilled, and a request whose family is still in flight waits instead of being refused. The recovery ledger itself is written under the same cross-process lock the Principle Ledger uses, so a patrol bookkeeping write can no longer lose a reopen request the CLI just wrote. A message event without a timestamp of its own takes its time from the row (epoch milliseconds), so a recovered mid-session turn keeps its place in the evidence timeline; and with several agent stores the completeness probe asks every store for the session instead of taking the first store's zero for an answer.
+- Updated dependencies [c4c22a5]
+- Updated dependencies [c4c22a5]
+- Updated dependencies [86fcc90]
+  - @principles/core@13.1.6
+  - @principles/host-runtime@6.1.6
+  - principles-disciple@8.1.4
+
 ## 5.0.2
 
 ### Patch Changes

@@ -55,20 +55,17 @@ vi.mock('@principles/host-runtime', async (importOriginal) => {
     const runtime = actual.createProductionHostRuntime(options);
     return { ...runtime, dispatch: (event: HostEvent) => dispatch(event, runtime.dispatch) };
   });
-  return { ...actual, createProductionHostRuntime };
-});
-vi.mock('../src/hooks/prompt.js', () => ({ handleBeforePromptBuild, beginAdaptivePromptInvocation: vi.fn(() => 'test-shared-invocation') }));
-vi.mock('../src/hooks/gate.js', () => ({ handleSharedRuleHostResult }));
-vi.mock('../src/hooks/pain.js', () => ({ handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime }));
-vi.mock('../src/core/pd-config-loader.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/core/pd-config-loader.js')>();
   return {
     ...actual,
+    createProductionHostRuntime,
     loadFeatureFlagFromConfig: vi.fn((_workspaceDir: string, flagId: string) => ({
       enabled: flagId === 'abstraction_layer_v1' && sharedEnabled.value, source: 'user_config',
     })),
   };
 });
+vi.mock('../src/hooks/prompt.js', () => ({ handleBeforePromptBuild, beginAdaptivePromptInvocation: vi.fn(() => 'test-shared-invocation') }));
+vi.mock('../src/hooks/gate.js', () => ({ handleSharedRuleHostResult }));
+vi.mock('../src/hooks/pain.js', () => ({ handleAfterToolCall, prepareOrdinaryAfterToolCallForSharedRuntime }));
 // workspace-guidance-migrator mock removed (PRI-776): the module was deleted.
 vi.mock('../src/core/init.js', () => ({ ensureWorkspaceTemplates: vi.fn() }));
 vi.mock('../src/core/system-logger.js', () => ({ SystemLogger: { log: vi.fn() } }));
@@ -309,6 +306,48 @@ describe('PRI-523 OpenClaw production registration uses shared host runtime', ()
     );
     expect(api.logger.error).toHaveBeenCalledWith(
       expect.stringContaining('kernel dispatch exploded (PRI-819)'),
+    );
+  });
+
+  it('W2-1: registered CorrectionObserverService receives api and api.config when started natively', async () => {
+    const { api } = createApi();
+    const { CorrectionObserverService } = await import('../src/service/correction-observer-service.js');
+    const startSpy = vi.mocked(CorrectionObserverService.start);
+    startSpy.mockClear();
+
+    plugin.register(api);
+
+    const registerServiceCalls = vi.mocked(api.registerService).mock.calls;
+    const registeredObserver = registerServiceCalls.find(
+      ([svc]) => svc && typeof svc.start === 'function' && svc.start !== startSpy,
+    )?.[0];
+    expect(registeredObserver).toBeDefined();
+
+    // Native start without ctx.api or ctx.config should inherit registered api/config.
+    await registeredObserver?.start?.({ workspaceDir: '/tmp/native-ws' });
+    expect(startSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceDir: '/tmp/native-ws',
+        api,
+        config: api.config,
+      }),
+    );
+
+    // Caller-supplied api/config must take precedence when present.
+    startSpy.mockClear();
+    const customApi = { ...api, id: 'custom-api' };
+    const customConfig = { plugins: { entries: {} } };
+    await registeredObserver?.start?.({
+      workspaceDir: '/tmp/native-ws-2',
+      api: customApi,
+      config: customConfig,
+    });
+    expect(startSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceDir: '/tmp/native-ws-2',
+        api: customApi,
+        config: customConfig,
+      }),
     );
   });
 });

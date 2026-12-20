@@ -131,7 +131,7 @@ describe('createPolicyRefinerEvidenceProvider', () => {
     expect(input.versionSequence).toBe(2);
     expect(input.metrics.falsePositiveCount).toBe(1);
     expect(input.metrics.triggeredCount).toBe(1);
-    expect(input.host).toEqual({ exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true });
+    expect(input.host).toEqual({ exemptPrefixes: ['.principles/modes/'], hasDesignGate: true, hasAdvisoryChannel: true, hasTurnEndPushback: false });
     expect(input.currentInputContract).toMatchObject({ sourceScribeArtifactId: 'scribe-artifact-evidence' });
     expect(input.ruleCard).not.toBeNull();
     expect(input.principle).toMatchObject({ principleDraft: { statement: 'Verify writes before editing.' } });

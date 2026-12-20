@@ -25,6 +25,19 @@ function approvedPolicyContent(candidateId: string): Record<string, unknown> {
   return content;
 }
 
+/**
+ * SPEC-002: completion only ever happens from a lease in production — a direct
+ * pending → succeeded write is an impossible edge. These fixtures arrange the
+ * end state of a re-run wave ('the runner leased and completed it') without
+ * exercising the lease machinery under test elsewhere, so the arrangement is
+ * an explicit SQL fixture write, not a laundered store transition.
+ */
+function forceCompletionForFixture(manager: { connection: { getDb(): { prepare(sql: string): { run(...args: unknown[]): unknown } } } }, taskId: string, resultRef: string): void {
+  manager.connection.getDb()
+    .prepare("UPDATE tasks SET status = 'succeeded', result_ref = ? WHERE task_id = ?")
+    .run(resultRef, taskId);
+}
+
 describe('approved shadow revision uses one immutable-artifact budget (real SQLite)', () => {
   let handle: RuntimeStateHandle;
   let workspaceDir: string;
@@ -264,7 +277,7 @@ describe('approved shadow revision uses one immutable-artifact budget (real SQLi
 
   it('existing revision wave resumes the same Evaluator only after the new Artificer succeeds', async () => {
     await reviseApprovedRuleOnce(await request());
-    await handle.stateManager.updateTask(ids.artificer, { status: 'succeeded', resultRef: 'artificer://new-run' });
+    forceCompletionForFixture(handle.stateManager, ids.artificer, 'artificer://new-run');
     const orchestrator = new InternalizationOrchestrator({ stateManager: handle.stateManager }, { owner: 'test', runtimeKind: 'test-double' });
     expect(await orchestrator.commitNextTaskProposal(ids.artificer)).toMatchObject({ decision: 'successor_reopened', reopenedTaskId: ids.evaluator });
     expect((await handle.stateManager.getTask(ids.evaluator))?.status).toBe('pending');
@@ -274,8 +287,10 @@ describe('approved shadow revision uses one immutable-artifact budget (real SQLi
     const evaluator = await handle.stateManager.getTask(ids.evaluator);
     const evaluatorPi = evaluator && hydratePITaskRecord(evaluator);
     if (!evaluatorPi) throw new Error('fixture evaluator missing');
-    await handle.stateManager.updateTask(ids.evaluator, { status: 'succeeded', resultRef: 'evaluator://new-evaluation',
+    // SPEC-002: metadata write is guard-neutral; the completion status is fixture SQL.
+    await handle.stateManager.updateTask(ids.evaluator, {
       diagnosticJson: createPITaskDiagnosticJson(mergePITaskMetadata(evaluatorPi, { runnerDecision: 'approved' })) });
+    forceCompletionForFixture(handle.stateManager, ids.evaluator, 'evaluator://new-evaluation');
     expect(await orchestrator.commitNextTaskProposal(ids.evaluator)).toMatchObject({ decision: 'successor_reopened', reopenedTaskId: ids.rollout_reviewer });
     expect((await handle.stateManager.getTask(ids.rollout_reviewer))?.status).toBe('pending');
     const approvals = await new SqliteApprovalQueueStore(handle.stateManager.connection).listAll();

@@ -26,7 +26,8 @@
  */
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import { sanitizeString, sanitizeValue } from '@principles/core/runtime';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 
@@ -391,8 +392,7 @@ function openStore(workspaceDir: string, factory?: ObservationDatabaseFactory): 
   }
   const warnings: string[] = [];
   try {
-    const db = factory ? factory(dbPath) : new Database(dbPath);
-    db.pragma('busy_timeout = 5000');
+    const db = openSqliteDatabase(dbPath, { ...(factory ? { factory } : {}), wal: false });
     // Switching journal_mode takes an exclusive lock, and SQLITE_BUSY on this
     // pragma is NOT covered by busy_timeout. Two hooks that start at the same
     // moment can collide here; neither the mode nor the data is corrupted, and
@@ -497,7 +497,7 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
       if (isRecord(physical)) return { disposition: 'duplicate' };
     }
     const sanitizedText = input.visibleText !== undefined ? boundVisibleText(input.visibleText) : null;
-    const facts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, workspaceDir) }) : null;
+    const facts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, { workspaceDir, preview: 'toolFacts' }) }) : null;
     db.prepare(`INSERT INTO governance_observations
       (rollout_row_id, host_kind, rollout_identity, root_session_id, host_turn_id, kind, logical_key, transcript_record_key, source_order, source_ordinal, assistant_item_id, phase, tool_use_id, transcript_tool_call_id, visible_text, sanitized_tool_facts_json, source, completeness, retention_class, observed_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'operational', ?)`)
@@ -574,14 +574,23 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
   if (replayRowActive) {
     fill('visible_text', input.visibleText !== undefined ? boundVisibleText(input.visibleText) : null);
   }
-  const incomingFacts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, workspaceDir) }) : null;
+  const incomingFacts = input.toolFacts !== undefined ? safeJson({ facts: sanitizeValue(input.toolFacts, 0, { workspaceDir, preview: 'toolFacts' }) }) : null;
   // Cross-window tool completion (P1): the call row is partial and the result
   // arrives under the same logical key from a later decode window. Merge the
   // result facts instead of dropping them through `fill`'s null-only rule.
   const crossWindowToolCompletion = input.kind === 'tool_call'
     && input.completeness === 'complete'
     && rowField(existing, 'completeness') === 'partial';
-  if (crossWindowToolCompletion) {
+  // A live Codex hook can deliver only text. Its matching transcript
+  // CommandExecution carries the authoritative exit code. Never join on
+  // session or command alone, or resurrect revoked observations.
+  const codexCompletion = input.hostKind === 'codex' && input.kind === 'tool_call'
+    && input.source === 'transcript' && input.completeness === 'complete'
+    && rowField(existing, 'source') === 'live_hook'
+    && rowField(existing, 'host_turn_id') === input.hostTurnId
+    && rowField(existing, 'rollout_row_id') === rolloutRowId
+    && input.toolUseId !== undefined && rowField(existing, 'tool_use_id') === input.toolUseId;
+  if (replayRowActive && (crossWindowToolCompletion || codexCompletion)) {
     const existingFactsJson = rowField(existing, 'sanitized_tool_facts_json');
     const mergedFacts = mergeToolFactsJson(existingFactsJson, incomingFacts);
     // Fall back to the incoming facts ONLY when the row has none AND is still
@@ -597,7 +606,7 @@ function applyObservation({ db, rolloutRowId, input, workspaceDir, maxVisibleTex
       updates.push('sanitized_tool_facts_json = ?');
       values.push(nextFacts);
     }
-  } else {
+  } else if (replayRowActive) {
     fill('sanitized_tool_facts_json', incomingFacts);
   }
   const existingCompleteness = rowField(existing, 'completeness');

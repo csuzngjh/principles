@@ -22,6 +22,7 @@ export type OpportunityCloseState = 'OPEN' | 'CLOSED' | 'NOT_CLOSABLE' | 'INDETE
 export type OpportunityBehaviorState = 'UNEVALUATED' | 'PAIN_CANDIDATE' | 'NO_PAIN_SIGNAL' | 'NON_PAIN_CONFIRMED' | 'INVALIDATED';
 
 export interface NativeToolIdentity {
+  openClawPre?: { sessionId: string; runId: string; toolCallId: string };
   hostKind: ForwardHostKind;
   sessionId?: string | null;
   turnId?: string | null;
@@ -70,14 +71,14 @@ export function forwardDigest(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value), 'utf8').digest('hex');
 }
 
-/**
- * Host-verified identity only. Codex/WorkBuddy require session+turn+tool id.
- * OpenClaw PreToolUse identity is not proven by the current SDK contract in
- * E0, so it remains incomplete even if similarly named fields are present.
- */
-export function deriveOpportunityIdentity(identity: NativeToolIdentity): DerivedOpportunityIdentity {
+// Post, Pain and close can only look up a previously proven Pre. They never mint one.
+function opportunityTuple(identity: NativeToolIdentity, lookup: boolean): DerivedOpportunityIdentity {
   const completeTuple = nonEmptyNativeSessionId(identity.sessionId) && nonEmpty(identity.turnId) && nonEmpty(identity.toolCallId);
-  const hostSupportsPreIdentity = identity.hostKind === 'codex' || identity.hostKind === 'workbuddy';
+  const native = identity.openClawPre;
+  const hostSupportsPreIdentity = identity.hostKind === 'codex' || identity.hostKind === 'workbuddy'
+    || (identity.hostKind === 'openclaw' && lookup)
+    || (identity.hostKind === 'openclaw' && native != null && native.sessionId === identity.sessionId
+      && native.runId === identity.turnId && native.toolCallId === identity.toolCallId);
   if (completeTuple && hostSupportsPreIdentity) {
     const tuple = {
       hostKind: identity.hostKind,
@@ -108,6 +109,14 @@ export function deriveOpportunityIdentity(identity: NativeToolIdentity): Derived
     reason,
     completeness: 'incomplete',
   };
+}
+
+/**
+ * Host-verified identity only. Codex/WorkBuddy require session+turn+tool id.
+ * OpenClaw requires matching event and context identifiers.
+ */
+export function deriveOpportunityIdentity(identity: NativeToolIdentity): DerivedOpportunityIdentity {
+  return opportunityTuple(identity, false);
 }
 
 export interface CoverageDiagnosticInput {
@@ -383,7 +392,7 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
   paramsJson?: string;
   evidenceAt?: string;
 }): { status: 'linked' | 'orphan' | 'incomplete' | 'conflict'; opportunityId?: string } {
-  const identity = deriveOpportunityIdentity(input);
+  const identity = opportunityTuple(input, true);
   if (identity.identityKey === null) {
     recordCoverageDiagnostic(db, {
       hostKind: input.hostKind,
@@ -481,6 +490,12 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
       return rejectConflict('conflicting_same_key_post', 'multiple tool_calls rows occupy the same exact native key; the affected opportunity is quarantined rather than exact-linked');
     }
   }
+  // An exact re-delivery is evidence of the same completed call, not a
+  // second chronology. Only reach this no-op after checking raw and sibling
+  // evidence above; contradictions still quarantine the exact link.
+  if(row.correlation_status==='linked_exact'&&row.tool_call_rowid===input.toolCallRowid){
+    return {status:'linked',opportunityId:row.opportunity_id};
+  }
   const result = db.prepare(`UPDATE observation_opportunities SET
     execution_state = 'executed', execution_result = ?, tool_call_rowid = ?, execution_evidence_at = ?,
     correlation_status = 'linked_exact', updated_at = ?
@@ -507,7 +522,7 @@ export function linkToolCallToOpportunity(db: Database, input: NativeToolIdentit
 }
 
 export function linkPainToOpportunity(db: Database, input: NativeToolIdentity & { painReference: string; linkedAt?: string }): { status: 'linked' | 'not_linkable' } {
-  const identity = deriveOpportunityIdentity(input);
+  const identity = opportunityTuple(input, true);
   if (identity.identityKey === null) return { status: 'not_linkable' };
   const row = db.prepare('SELECT opportunity_id, behavior_classification FROM observation_opportunities WHERE identity_key = ?').get(identity.identityKey) as { opportunity_id: string; behavior_classification: string } | undefined;
   if (row === undefined) return { status: 'not_linkable' };
@@ -538,7 +553,7 @@ export function closeObservationOpportunity(db: Database, input: NativeToolIdent
   /** Rule id inside that authorization; never a caller-supplied approval boolean. */
   closeRuleId?: string;
 }): { status: 'closed' | 'indeterminate' | 'not_closable' | 'not_found' } {
-  const identity = deriveOpportunityIdentity(input);
+  const identity = opportunityTuple(input, true);
   if (identity.identityKey === null) return { status: 'not_closable' };
   const row = db.prepare('SELECT opportunity_id, pain_state, close_state FROM observation_opportunities WHERE identity_key = ?').get(identity.identityKey) as { opportunity_id: string; pain_state: string; close_state: string } | undefined;
   if (row === undefined) return { status: 'not_found' };

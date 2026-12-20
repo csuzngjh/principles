@@ -225,6 +225,8 @@ export interface PiAiRuntimeAdapterConfig {
   outputPathStrategy?: OutputPathStrategy;
   /** Maximum repair attempts for structured output repair loop (PRI-271 A1). Default: 3. */
   maxRepairAttempts?: number;
+  /** For pipelines that manage their own retries, cap the adapter at a single wire request. */
+  singleRequest?: boolean;
   /**
    * Explicit profile-level completion budget override (PRI-621).
    * When unset, the budget is delegated to pi-ai's native defaulting
@@ -637,7 +639,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
   };
 
   constructor(config: PiAiRuntimeAdapterConfig) {
-    this.config = config;
+    this.config = config.singleRequest ? { ...config, maxRetries: 0, maxRepairAttempts: 0, outputPathStrategy:'free_form_only' } : config;
     this.eventEmitter = config.eventEmitter ?? storeEmitter;
   }
 
@@ -862,7 +864,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
     this.runs.set(runId, runState);
 
     // S6: every provider request this run sends draws from one local budget.
-    const requestBudget: RunRequestBudget = { requestsLeft: RUN_REQUEST_BUDGET };
+    const requestBudget: RunRequestBudget = { requestsLeft: this.config.singleRequest ? 1 : RUN_REQUEST_BUDGET };
     // D-01: a repair request that the three output paths cannot consume. It is
     // used only after the shared output budget is empty, so the output-path
     // ladder (and the PRI-1011 downshift) keeps its S6 ceiling unchanged.
@@ -1977,13 +1979,14 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
         // bounds the PRI-1011 downshift ladder, which is the only reason this
         // loop can iterate after S2 moved transport retries into pi-ai.
         if (!consumeRunRequest(requestBudget)) {
-          const requestsSent = RUN_REQUEST_BUDGET - requestBudget.requestsLeft;
+          const limit = this.config.singleRequest ? 1 : RUN_REQUEST_BUDGET;
+          const requestsSent = limit - requestBudget.requestsLeft;
           throw new PDRuntimeError(
             'execution_failed',
-            `LLM request budget exhausted after ${requestsSent}/${RUN_REQUEST_BUDGET} requests for this run`,
+            `LLM request budget exhausted after ${requestsSent}/${limit} requests for this run`,
             {
               finalFailureReason: 'request_budget_exhausted',
-              requestBudget: RUN_REQUEST_BUDGET,
+              requestBudget: limit,
               requestsSent,
               retryAttempt: attempt,
               transportMaxRetries,

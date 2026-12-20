@@ -177,20 +177,35 @@ describe('Property 19: command classification', () => {
     );
   });
 
-  it('(f) a chain containing an unparseable fragment is unparsed', () => {
-    const badArb = fc.tuple(fc.constantFrom(...UNPARSED_FRAGMENTS), wordArb).map(([make, w]) => ({
+  it('(f) an unparseable structural fragment does not erase positive proof outside it', () => {
+    // These fragments make the POSIX structural parser fail, but they do not make the
+    // remaining command text ambiguous in the way an unterminated quote, bare `&`, or
+    // command wrapper does. The fallback may report only the independently generated
+    // positive fragments; when there is no such positive proof it must remain unparsed.
+    const structuralBadArb = fc.tuple(
+      fc.constantFrom(
+        (w: string) => `echo $(git status ${w}`,
+        () => '(git status)',
+        () => 'diff <(ls) b',
+        () => 'tee >(cat)',
+      ),
+      wordArb,
+    ).map(([make, w]) => ({
       text: make(w),
       expected: [] as readonly CommandClass[],
     }));
     fc.assert(
       fc.property(
-        chainArb(anyFragmentArb),
-        badArb,
+        chainArb(fragmentArb(COMMIT)),
+        structuralBadArb,
         fc.nat(4),
         ({ fragments, seps, prefix }, bad, at) => {
           const idx = at % fragments.length;
           const replaced = fragments.map((f, i) => (i === idx ? bad : f));
-          expect(classifyCommand(join(replaced, seps, prefix))).toEqual({ unparsed: true });
+          const expected = expectedUnion(fragments.filter((_, i) => i !== idx));
+          const result = classifyCommand(join(replaced, seps, prefix));
+          if (expected.length === 0) expect(result).toEqual({ unparsed: true });
+          else expect(result).toEqual({ classes: expected });
         },
       ),
       { numRuns: NUM_RUNS },

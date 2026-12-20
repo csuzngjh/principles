@@ -56,11 +56,14 @@ describe('MemoryActivationStateStore', () => {
       expect(result?.activatedAt).toBe(record.activatedAt);
     });
 
-    it('overwrites existing record for same idempotency key', async () => {
+    it('refuses overwriting an active record for same idempotency key, but allows re-activation after deactivation', async () => {
       const record1 = makeActivationRecord({ activationId: 'act-001' });
       const record2 = makeActivationRecord({ activationId: 'act-002' });
 
       await store.recordActivation(record1);
+      await expect(store.recordActivation(record2)).rejects.toThrow(/refused overwrite of active activation/i);
+
+      await store.deactivateActivation('act-001', '2026-05-18T00:00:00.000Z');
       await store.recordActivation(record2);
 
       const result = await store.getActivationStatus(record1.idempotencyKey);
@@ -87,7 +90,7 @@ describe('MemoryActivationStateStore', () => {
   describe('idempotency semantics', () => {
     it('multiple records with different channels are independent', async () => {
       const record1 = makeActivationRecord({ idempotencyKey: 'art-001::prompt', channel: 'prompt' });
-      const record2 = makeActivationRecord({ idempotencyKey: 'art-001::defer_archive', channel: 'defer_archive' });
+      const record2 = makeActivationRecord({ idempotencyKey: 'art-001::defer_archive', channel: 'defer_archive', action: 'defer_archive' });
 
       await store.recordActivation(record1);
       await store.recordActivation(record2);
@@ -99,7 +102,7 @@ describe('MemoryActivationStateStore', () => {
       expect(result2?.channel).toBe('defer_archive');
     });
 
-    it('multiple records with same idempotency key: last write wins', async () => {
+    it('multiple records with same idempotency key: last write wins across deactivated revisions', async () => {
       const records = Array.from({ length: 5 }, (_, i) =>
         makeActivationRecord({
           idempotencyKey: 'art-001::prompt',
@@ -107,8 +110,11 @@ describe('MemoryActivationStateStore', () => {
         }),
       );
 
-      for (const record of records) {
+      for (const [i, record] of records.entries()) {
         await store.recordActivation(record);
+        if (i < records.length - 1) {
+          await store.deactivateActivation(record.activationId, `2026-05-18T00:0${i}:00.000Z`);
+        }
       }
 
       const result = await store.getActivationStatus('art-001::prompt');
@@ -123,7 +129,7 @@ describe('MemoryActivationStateStore', () => {
         idempotencyKey: 'art-min::prompt',
         artifactId: 'art-min',
         channel: 'prompt',
-        action: 'test',
+        action: 'prompt_activate',
         targetRef: 'ledger://MIN',
         activatedAt: '2026-05-17T00:00:00.000Z',
         deactivatedAt: null,

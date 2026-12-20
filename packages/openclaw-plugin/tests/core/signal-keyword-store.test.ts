@@ -24,7 +24,11 @@ import {
   HIGH_PRECISION_LEARNED_WEIGHT,
 } from '../../src/core/signal-keyword-store.js';
 import { emitPainDetectedEvent } from '../../src/hooks/pain.js';
-import { saveCorrectionKeywordStore, _resetCorrectionCueCache } from '../../src/core/correction-cue-learner.js';
+import {
+  saveCorrectionKeywordStore,
+  _resetCorrectionCueCache,
+  recordConversationIngestionConsent,
+} from '@principles/host-runtime';
 import type { CorrectionKeywordStore } from '@principles/core/runtime';
 
 /**
@@ -217,6 +221,12 @@ describe('Learn→Detect live refresh (无需重启)', () => {
       { term: '完全弄反了', weight: 0.85, source: 'llm', addedAt: new Date().toISOString() },
     ]));
     const wctx = makeMockWctx(stateDir);
+    recordConversationIngestionConsent(wctx.workspaceDir, 'openclaw', {
+      decision: 'granted',
+      decidedVia: 'owner_directive',
+      disclosureVersion: 'test-signal-kw',
+      evidenceRef: 'signal-keyword-store',
+    });
     const live = createLiveSignalKeywordStore(wctx as never);
     const classifier = async () => ({
       is_feedback: true, type: 'correction' as const, confidence: 0.92, reason: '明确纠正',
@@ -228,13 +238,16 @@ describe('Learn→Detect live refresh (无需重启)', () => {
       llmClassifier: classifier,
     });
 
-    host.detectSync('你完全弄反了,停下来', 'sess-j3b', 'user', { captureAuthorized: true });
+    host.detectSync('你完全弄反了,停下来', 'sess-j3b', 'user', {
+      captureAuthorized: true,
+      pluginEntry: { hooks: { allowConversationAccess: true } },
+    });
     await flushAsync();
 
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1); // LLM 确认后 STRONG
   });
 
-  it('P1-2 对照: owner_promoted 高权重词 LLM 关闭时仍确定性 STRONG', async () => {
+  it('P1-2 对照: owner_promoted 高权重词 LLM 关闭时只记 cue、不触发直达 STRONG（§6.2.2）', async () => {
     saveCorrectionKeywordStore(stateDir, makeStore([
       { term: '完全弄反了', weight: 0.85, source: 'user', addedAt: new Date().toISOString() },
     ]));
@@ -250,10 +263,12 @@ describe('Learn→Detect live refresh (无需重启)', () => {
     host.detectSync('你完全弄反了,停下来', 'sess-j3c', 'user', { captureAuthorized: true });
     await flushAsync();
 
+    // §6.2.2：precision 只是元数据——无裁判可用时命中只被记录为 cue 候选，
+    // 不再成为直达 STRONG（与下方低权重词对照同一契约）。
     expect(wctx.trajectory.recordUserTurn).toHaveBeenLastCalledWith(
-      expect.objectContaining({ correctionDetected: true, correctionCue: '完全弄反了' }),
+      expect.objectContaining({ correctionDetected: false, correctionCue: '完全弄反了' }),
     );
-    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 
   it('LLM 关闭: 低权重 learned 词只记 cue 不触发 STRONG(防 FP 泛滥)', async () => {

@@ -417,12 +417,33 @@ export type PartialContextInjectionConfig = {
  * `features['host.codex.adaptive_activation']` flag.
  */
 export interface AdaptiveActivationConfig {
-  /** Exact Decisions endpoint; must be an https URL. */
-  endpoint: string;
-  /** Decision model id, for example respan/span-01-lite:free. */
+  /**
+   * Exact Decisions endpoint; must be an https URL. Required in LEGACY mode
+   * (no `catalogProvider`). In catalog mode it must be ABSENT — the endpoint
+   * is derived from the pi-ai classifier catalog (`${baseUrl}/systemone`);
+   * supplying both is a validation-time conflict, never a silent override.
+   */
+  endpoint?: string;
+  /** Decision model id, for example respan/span-01-lite:free. Required in both modes. */
   model: string;
-  /** Environment variable holding the endpoint API key (never the value). */
-  apiKeyEnv: string;
+  /**
+   * Environment variable holding the endpoint API key (never the value).
+   * Required in legacy mode; optional in catalog mode, where an omitted value
+   * falls back to the pi-ai catalog's default credential variable for
+   * `catalogProvider` (resolved at validation time). It is still a hard
+   * config error when the catalog declares no default for that provider.
+   */
+  apiKeyEnv?: string;
+  /**
+   * Catalog-mode provider selector: a pi-ai builtin provider id whose
+   * classifier catalog ships this decision model. ORTHOGONAL to `provider`
+   * (the OpenRouter upstream-routing lock label — never derived from, never
+   * replaced by, this field). When set, endpoint + credential-env resolution
+   * comes from the pi-ai catalog bridge (`pdProviderCatalog` in
+   * `@principles/core/runtime`), and `model` must exist in that catalog —
+   * a miss fails validation loud, never silently.
+   */
+  catalogProvider?: string;
   /** Optional provider allowlist label; when set, fallbacks are forbidden. */
   provider?: string;
   /**
@@ -453,6 +474,20 @@ export interface AdaptiveActivationConfig {
    * keeps running without context.
    */
   sendPrincipleContext?: boolean;
+}
+
+/**
+ * R5 Idle Turn Audit tuning (optional, host-runtime owned). All fields are
+ * optional; absent fields use host-runtime defaults. Range clamping lives in
+ * the host-runtime consumer so an out-of-range number degrades to the safe
+ * bounded value instead of invalidating the whole config file.
+ */
+export interface IdleAuditConfig {
+  dailyLimit?: number;
+  minTurns?: number;
+  idleThresholdMs?: number;
+  auditTimeoutMs?: number;
+  maxSessionsPerCycle?: number;
 }
 
 export interface PdConfig {
@@ -491,6 +526,8 @@ export interface PdConfig {
   profile?: Partial<ProfileConfig>;
   /** Context injection configuration — partial user input; defaults resolved in effective config. */
   contextInjection?: PartialContextInjectionConfig;
+  /** R5 Idle Turn Audit tuning — optional; absent fields use host-runtime defaults. */
+  idleAudit?: IdleAuditConfig;
 }
 
 // ── Validation Result ───────────────────────────────────────────────────────

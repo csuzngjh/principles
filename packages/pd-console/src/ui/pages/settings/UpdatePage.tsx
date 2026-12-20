@@ -7,7 +7,7 @@
  *
  * Privacy boundary: version strings and timestamps only — no session/path data.
  */
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { PageShell } from "../../components/layout/page-shell.js";
@@ -19,7 +19,6 @@ import {
   pruneUpdateHistory,
   applyFullUpdate,
   fetchUpdateRecovery,
-  fetchUpdateTransaction,
 } from "../../api.js";
 import type {
   UpdateStatusData,
@@ -27,9 +26,8 @@ import type {
   UpdateHistoryEntry,
   ApplyUpdateResultData,
   UpdateRecoveryData,
-  UpdateTransactionProgress,
 } from "../../api.js";
-import { validateUpdateStatus, validateUpdateHistory, validateUpdateHistoryPruneResult, validateUpdateRecovery, validateUpdateTransaction, isProcessId, type UpdateHandoverOwner } from "../../utils/validators.js";
+import { validateUpdateStatus, validateUpdateHistory, validateUpdateHistoryPruneResult, validateUpdateRecovery, type UpdateHandoverOwner } from "../../utils/validators.js";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -43,52 +41,19 @@ import {
 import { TechnicalDetails, TechnicalRow } from "../../components/ui/technical-details.js";
 import { Loader2, CheckCircle2, XCircle, ArrowRight, AlertTriangle, Check } from "lucide-react";
 import { formatDate } from "../../utils/format-date.js";
-import { reloadPage } from "../../utils/page-reload.js";
 import {
   UPDATE_STAGES,
   describeUpdateProgress,
   formatBytes,
   formatElapsed,
-  type TransferSample,
+  stageOfState,
   type UpdateStage,
 } from "./update-progress.js";
+import { useUpdateTracker } from "../../contexts/UpdateContext.js";
 
 // ── Main page component ──────────────────────────────────────────────────────
 
 type LoadingState = "loading" | "loaded";
-
-// PRI-853: how often the page asks for the detached update's transaction, and
-// how long one such poll may wait for an answer before it is abandoned (the
-// next tick simply asks again).
-const TRANSACTION_POLL_INTERVAL_MS = 3_000;
-const TRANSACTION_POLL_TIMEOUT_MS = 15_000;
-
-// Consecutive polls that could not read the transaction before the page stops
-// asking on its own. Ten minutes without one answer means the console is gone
-// or the record was never written — it says nothing about how long a healthy
-// update may take, which is why this counts failures and not elapsed time.
-const TRANSACTION_UNREADABLE_POLL_CEILING = 200;
-
-// After a confirmed update the console process has to become the new release
-// before this page can show it. Who does that is the server's `handover`:
-// the console itself (it starts a successor and exits), the Companion (it
-// relaunches the console it owns), or nobody (a restart by hand). The page
-// looks for the process that replaces the one it started on and reloads into
-// it; if none comes within the owner's budget, the console still runs the
-// previous release and the Owner is told to restart it.
-const HANDOVER_POLL_INTERVAL_MS = 1_000;
-const HANDOVER_POLL_TIMEOUT_MS = 8_000;
-/** The console's own handover takes seconds; its wait for a successor that never answers is bounded well inside this. */
-const HANDOVER_POLL_LIMIT = 30;
-/** The Companion notices an update on its own 30-second beat, then relaunches the console. */
-const COMPANION_HANDOVER_POLL_LIMIT = 90;
-/** Nobody switches on their own: only a restart by hand can change the process, so look rarely, and not forever. */
-const MANUAL_HANDOVER_POLL_INTERVAL_MS = 3_000;
-const MANUAL_HANDOVER_POLL_LIMIT = 100;
-
-// The elapsed clock ticks locally — the transaction itself is asked for at
-// its own, slower cadence.
-const ELAPSED_TICK_MS = 1_000;
 
 const STAGE_LABEL_KEYS: Readonly<Record<UpdateStage, string>> = {
   download: "pages.update.stage.download",
@@ -116,38 +81,6 @@ const HANDOVER_HINT_KEYS: Readonly<Record<Exclude<UpdateHandoverOwner, "manual">
   console: "pages.update.switchingHint",
   companion: "pages.update.switchingCompanionHint",
 };
-
-/** A running update as the page last read it. */
-interface InProgressUpdate {
-  readonly transactionId: string;
-  readonly lastState: string | null;
-  readonly startedAt: string | null;
-  readonly lastAt: string | null;
-  readonly progress: UpdateTransactionProgress | null;
-  /** The console process answering; undefined until a poll reports one. */
-  readonly serverPid: number | undefined;
-  /** Who will switch that process to the new release; undefined until a poll says. */
-  readonly handover: UpdateHandoverOwner | undefined;
-  /** Consecutive polls that could not read the transaction. */
-  readonly unreadablePolls: number;
-  /** The previous download sample; a transfer rate is measured from it. */
-  readonly transferFrom: TransferSample | null;
-}
-
-/**
- * A confirmed update, waiting for the console process to become the new
- * release. `owner` is `'manual'` when nobody will do it: the page has already
- * asked for a restart and only keeps looking, so a tab follows the Owner's
- * restart instead of staying on the old version.
- */
-interface HandoverWait {
-  readonly transactionId: string;
-  readonly version: string;
-  readonly predecessorPid: number | undefined;
-  readonly owner: UpdateHandoverOwner;
-  readonly pollMs: number;
-  readonly limit: number;
-}
 
 // SPEC-PD-UIUX-002 §7: a wait that outlives a few seconds without explanation
 // reads as "broken". The first-paint skeleton says so through PageLoading; the
@@ -197,17 +130,20 @@ export function UpdatePage() {
   const [statusLoadError, setStatusLoadError] = useState<string | null>(null);
   const checkSlow = useLastedLongerThan(checking, CHECK_SLOW_AFTER_MS);
   const [historyErrorReason, setHistoryErrorReason] = useState<string | null>(null);
-  const [updateResult, setUpdateResult] = useState<{
-    success: boolean;
-    refusal?: boolean;
-    message: string;
-    newVersion?: string;
-    fromVersion?: string;
-    requiresRestart?: boolean;
-    reason?: string;
-    nextAction?: string;
-    gatewayNotice?: string;
-  } | null>(null);
+  const {
+    inProgress,
+    polling,
+    handoverWait,
+    nowMs,
+    updateResult,
+    recentlyUpdatedVersion,
+    setUpdateResult,
+    startTracking,
+    attachFromRecovery,
+    resumePolling,
+    dismissRecentlyUpdated,
+    registerReloadAfterUpdate,
+  } = useUpdateTracker();
   const [showFullUpdateDialog, setShowFullUpdateDialog] = useState(false);
   const [fullUpdating, setFullUpdating] = useState(false);
   // Owner history cleanup: dialog + in-flight flag + expanded-list state
@@ -216,23 +152,6 @@ export function UpdatePage() {
   const [cleaningUp, setCleaningUp] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [recoveryData, setRecoveryData] = useState<UpdateRecoveryData | null>(null);
-  // PRI-853 (SPEC §12.1): a running detached update — the page tracks its
-  // transaction instead of treating the accepted request as "success".
-  const [inProgress, setInProgress] = useState<InProgressUpdate | null>(null);
-  /** False once polling gave up on its own (nothing readable for too long); the Owner restarts it by hand. */
-  const [polling, setPolling] = useState(false);
-  /** A confirmed update, waiting for the console process to become the new release (see HandoverWait). */
-  const [handoverWait, setHandoverWait] = useState<HandoverWait | null>(null);
-  /** The page's clock while an update runs; the elapsed time must move even between polls. */
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  /** The previous download sample: a rate needs two points in time. */
-  const previousTransfer = useRef<TransferSample | null>(null);
-  /**
-   * The console process that accepted the update — the baseline the release
-   * handover is measured from. It comes from the acceptance, not from the first
-   * readable poll: by then the successor may already be the one answering.
-   */
-  const acceptedServerPid = useRef<number | undefined>(undefined);
 
   // History and recovery are read from local files. They gate only the first
   // paint of the page.
@@ -256,13 +175,19 @@ export function UpdatePage() {
     }
 
     // PRI-848 (SPEC §12.1): recovery surface — surface an unfinished update
-    // transaction instead of letting the Owner start a duplicate update.
+    // transaction instead of letting the Owner start a duplicate update, and
+    // seamlessly reattach to any actively running update transaction.
     if (recoveryResult.success) {
-      setRecoveryData(validateUpdateRecovery(recoveryResult.data));
+      const validatedRecovery = validateUpdateRecovery(recoveryResult.data);
+      setRecoveryData(validatedRecovery);
+      const active = validatedRecovery?.activeTransactions?.[0];
+      if (active !== undefined && !active.terminal) {
+        attachFromRecovery(active);
+      }
     } else {
       setRecoveryData(null);
     }
-  }, []);
+  }, [attachFromRecovery]);
 
   // The version check refreshes signed release metadata over the network and
   // can spend the server's whole request budget. It never gates the page:
@@ -310,6 +235,11 @@ export function UpdatePage() {
     return loadData();
   }, [loadData]);
 
+  useEffect(() => {
+    registerReloadAfterUpdate(reloadAfterUpdate);
+    return () => registerReloadAfterUpdate(null);
+  }, [registerReloadAfterUpdate, reloadAfterUpdate]);
+
   const handleApplyFullUpdate = useCallback(async () => {
     setShowFullUpdateDialog(false);
     setFullUpdating(true);
@@ -324,17 +254,8 @@ export function UpdatePage() {
     const data = result.data as ApplyUpdateResultData;
     if (data.state === 'update_in_progress' && data.transactionId) {
       // PRI-853 (SPEC §12.1): an ACCEPTED request is not a completed update.
-      // Track the detached transaction; only its terminal phase ends this flow.
-      setHandoverWait(null);
-      previousTransfer.current = null;
-      // A server that does not name itself leaves the baseline unknown.
-      acceptedServerPid.current = isProcessId(data.serverPid) ? data.serverPid : undefined;
-      setInProgress({
-        transactionId: data.transactionId,
-        lastState: null, startedAt: null, lastAt: null, progress: null,
-        serverPid: undefined, handover: undefined, unreadablePolls: 0, transferFrom: null,
-      });
-      setPolling(true);
+      // Track the detached transaction globally so switching tabs never loses progress.
+      startTracking(data.transactionId, data.serverPid);
       toast.info(t('pages.update.inProgressToast'));
       return;
     }
@@ -360,19 +281,7 @@ export function UpdatePage() {
       });
       toast.error(t('pages.update.updateFailed', { message: data.message }));
     }
-  }, [t, reloadAfterUpdate, statusData?.currentVersion]);
-
-  // The update is on disk, but the console answering this page is still the
-  // release it started as. Say so — and drop the status on screen, which
-  // described that older installation.
-  const showRestartRequired = useCallback(async (version: string): Promise<void> => {
-    setUpdateResult({
-      success: true,
-      message: t('pages.update.inProgressConfirmed', { version }),
-      requiresRestart: true,
-    });
-    if (!(await reloadAfterUpdate())) toast.error(t("pages.update.checkFailed"));
-  }, [t, reloadAfterUpdate]);
+  }, [t, reloadAfterUpdate, statusData?.currentVersion, setUpdateResult, startTracking]);
 
   // Owner history cleanup: keep the newest COLLAPSED_HISTORY_LIMIT entries,
   // delete the rest. The server reports the row accounting; the toast surfaces
@@ -395,154 +304,6 @@ export function UpdatePage() {
     setShowAllHistory(false);
     if (!(await loadData())) toast.error(t("pages.update.checkFailed"));
   }, [t, loadData]);
-
-  // The page's clock: while an update runs the elapsed time moves every
-  // second, which is what tells the Owner a quiet stage is still alive.
-  const updateRunning = inProgress !== null;
-  useEffect(() => {
-    if (!updateRunning) return;
-    const timer = setInterval(() => setNowMs(Date.now()), ELAPSED_TICK_MS);
-    return () => clearInterval(timer);
-  }, [updateRunning]);
-
-  // PRI-853: poll the detached update's transaction until a terminal phase.
-  // The loop is keyed to the transaction id alone: every poll replaces the
-  // `inProgress` object, and restarting on each of those would reset its
-  // bookkeeping — and poll again the instant an answer arrived.
-  const trackedTransactionId = inProgress?.transactionId ?? null;
-  useEffect(() => {
-    if (trackedTransactionId === null || !polling) return;
-    const transactionId = trackedTransactionId;
-    let cancelled = false;
-    let inFlight = false;
-    let unreadablePolls = 0;
-    /** The console process this update was accepted by — the one a handover replaces. */
-    let predecessorPid: number | undefined = acceptedServerPid.current;
-    const tick = async () => {
-      // One poll at a time. A tick that finds its predecessor still waiting is
-      // skipped, so a slow or stalled server can never stack requests behind
-      // each other and starve everything else the page asks for.
-      if (cancelled || inFlight) return;
-      inFlight = true;
-      try {
-        const result = await fetchUpdateTransaction(transactionId, TRANSACTION_POLL_TIMEOUT_MS);
-        if (cancelled) return;
-        const tx = result.success ? validateUpdateTransaction(result.data) : null;
-        if (tx === null || !tx.exists) {
-          // Unreadable. The usual cause is the console restarting (connection
-          // refused for a moment); a long run of these is a console that is
-          // gone. Neither is a verdict on the update, so the page keeps what
-          // it last knew and only says that it lost contact.
-          unreadablePolls += 1;
-          if (unreadablePolls >= TRANSACTION_UNREADABLE_POLL_CEILING) {
-            setPolling(false);
-            return;
-          }
-          const lostContactPolls = unreadablePolls;
-          setInProgress((current) => (current === null || current.transactionId !== transactionId
-            ? current
-            : { ...current, unreadablePolls: lostContactPolls }));
-          return;
-        }
-        unreadablePolls = 0;
-        predecessorPid ??= tx.serverPid;
-        // A rate needs two samples in time: this poll against the previous one.
-        const received = tx.progress?.bytesReceived;
-        const previousSample = previousTransfer.current;
-        const transferFrom = received !== undefined && previousSample !== null && previousSample.bytes !== received
-          ? previousSample
-          : null;
-        previousTransfer.current = received === undefined ? null : { atMs: Date.now(), bytes: received };
-        setInProgress({
-          transactionId,
-          lastState: tx.lastState,
-          startedAt: tx.startedAt ?? null,
-          lastAt: tx.lastAt ?? null,
-          progress: tx.progress ?? null,
-          serverPid: tx.serverPid,
-          handover: tx.handover,
-          unreadablePolls: 0,
-          transferFrom,
-        });
-        if (!tx.terminal) return;
-        setPolling(false);
-        setInProgress(null);
-        if (tx.lastState === 'confirmed') {
-          toast.success(t('pages.update.fullUpdateSuccess'));
-          const version = tx.productVersion ?? '';
-          // A server that does not say (`handover` absent) is not waited for.
-          const owner = tx.handover ?? 'manual';
-          // The answering process is not the one that accepted: the handover
-          // already happened while this page could not read the transaction.
-          // This page is still the old version's — go to the new one now.
-          if (owner !== 'manual' && tx.serverPid !== undefined && tx.serverPid !== predecessorPid) {
-            reloadPage();
-            return;
-          }
-          setHandoverWait(owner === 'manual'
-            ? { transactionId, version, predecessorPid, owner, pollMs: MANUAL_HANDOVER_POLL_INTERVAL_MS, limit: MANUAL_HANDOVER_POLL_LIMIT }
-            : {
-                transactionId, version, predecessorPid, owner,
-                pollMs: HANDOVER_POLL_INTERVAL_MS,
-                limit: owner === 'companion' ? COMPANION_HANDOVER_POLL_LIMIT : HANDOVER_POLL_LIMIT,
-              });
-          if (owner === 'manual') await showRestartRequired(version);
-          return;
-        }
-        setUpdateResult({ success: false, message: t('pages.update.inProgressEnded', { state: tx.lastState ?? '' }) });
-        if (!(await reloadAfterUpdate())) toast.error(t("pages.update.checkFailed"));
-      } finally {
-        inFlight = false;
-      }
-    };
-    const timer = setInterval(() => void tick(), TRANSACTION_POLL_INTERVAL_MS);
-    void tick();
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [trackedTransactionId, polling, t, reloadAfterUpdate, showRestartRequired]);
-
-  // Release handover: the confirmed update replaces the console process under
-  // this page with one on the new release. Reload the moment a different
-  // process answers for the same transaction — that is the new version, on
-  // the same URL. If none comes within the owner's budget (see HandoverWait),
-  // the console still runs the previous version and restarting it is the
-  // Owner's to do; the page says so instead of waiting forever.
-  const handoverTarget = handoverWait;
-  useEffect(() => {
-    if (!handoverTarget) return;
-    const { transactionId, version, predecessorPid, owner, pollMs, limit } = handoverTarget;
-    let cancelled = false;
-    let inFlight = false;
-    let polls = 0;
-    const tick = async () => {
-      if (cancelled || inFlight) return;
-      inFlight = true;
-      try {
-        polls += 1;
-        if (polls > limit) {
-          cancelled = true;
-          clearInterval(timer);
-          setHandoverWait(null);
-          // When nobody was going to switch, the restart was asked for up front — nothing new to say.
-          if (owner !== 'manual') await showRestartRequired(version);
-          return;
-        }
-        // A failed request is expected here: the predecessor has stopped
-        // accepting and the successor is still booting. Just look again.
-        const result = await fetchUpdateTransaction(transactionId, HANDOVER_POLL_TIMEOUT_MS);
-        if (cancelled) return;
-        const tx = result.success ? validateUpdateTransaction(result.data) : null;
-        if (tx !== null && tx.exists && tx.serverPid !== undefined && tx.serverPid !== predecessorPid) {
-          cancelled = true;
-          reloadPage();
-        }
-      } finally {
-        inFlight = false;
-      }
-    };
-    const timer = setInterval(() => void tick(), pollMs);
-    void tick();
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [handoverTarget, showRestartRequired]);
 
   // ── Loading state ────────────────────────────────────────────────────────
   // First paint only: history and recovery are local reads. The version check
@@ -625,22 +386,54 @@ export function UpdatePage() {
       {/* PRI-848 (SPEC §12.1): recovery banner — an unfinished update
           transaction is shown with its phase and next step; the Owner attaches
           to it instead of silently starting a duplicate update. */}
-      {recoveryData?.needsRecovery && recoveryData.unfinished.length > 0 && (
-        <div className="mb-6 p-4 bg-amber/5 border border-amber/35 rounded-[6px] text-body leading-relaxed text-ink-2" role="alert">
-          <p className="font-medium text-amber">{t("pages.update.recoveryBanner")}</p>
-          {recoveryData.unfinished.slice(0, 3).map((item) => (
-            <p key={item.transactionId} className="mt-1 font-mono text-[12px] text-ink-3">
-              {t("pages.update.recoveryItem", {
-                id: item.transactionId,
-                phase: item.lastState ?? "—",
-              })}
-            </p>
-          ))}
-          {recoveryData.nextAction && (
-            <p className="mt-2 text-[12px] text-ink-3">{recoveryData.nextAction}</p>
-          )}
+      {recentlyUpdatedVersion !== null && inProgress === null && handoverPanel === null && (
+        <div
+          className="mb-6 p-4 bg-green/5 border border-green/30 rounded-[6px] text-body leading-relaxed flex items-center justify-between gap-3"
+          role="status"
+          data-testid="update-completed-banner"
+        >
+          <div className="flex items-center gap-2.5 text-green">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span className="font-medium">
+              {t("pages.update.updatedBanner", { version: recentlyUpdatedVersion })}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={dismissRecentlyUpdated}
+            className="shrink-0 text-[12px] text-ink-3 hover:text-ink underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
+          >
+            {t("pages.update.dismiss")}
+          </button>
         </div>
       )}
+
+      {(() => {
+        const visibleUnfinished = (recoveryData?.unfinished ?? []).filter(
+          (item) => item.transactionId !== inProgress?.transactionId,
+        );
+        if (!recoveryData?.needsRecovery || visibleUnfinished.length === 0) return null;
+        return (
+          <div className="mb-6 p-4 bg-amber/5 border border-amber/35 rounded-[6px] text-body leading-relaxed text-ink-2" role="alert">
+            <p className="font-medium text-amber">{t("pages.update.recoveryBanner")}</p>
+            {visibleUnfinished.slice(0, 3).map((item) => {
+              const phaseStage = stageOfState(item.lastState);
+              const phaseLabel = phaseStage !== null ? t(STAGE_LABEL_KEYS[phaseStage]) : (item.lastState ?? "—");
+              return (
+                <p key={item.transactionId} className="mt-1 font-mono text-[12px] text-ink-3">
+                  {t("pages.update.recoveryItem", {
+                    id: item.transactionId,
+                    phase: phaseLabel,
+                  })}
+                </p>
+              );
+            })}
+            {recoveryData.nextAction && (
+              <p className="mt-2 text-[12px] text-ink-3">{recoveryData.nextAction}</p>
+            )}
+          </div>
+        );
+      })()}
 
       {/* PRI-1069/1070 (G1 P0-4): terminal-failed transactions that left the
           physical install inconsistent must be just as visible as unfinished
@@ -793,7 +586,7 @@ export function UpdatePage() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setPolling(true)}
+                    onClick={resumePolling}
                     className="shrink-0 text-[12px] text-gov underline hover:text-gov/80 focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
                   >
                     {t("pages.update.retryProgress")}

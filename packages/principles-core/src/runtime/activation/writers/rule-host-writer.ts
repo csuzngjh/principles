@@ -7,6 +7,10 @@ import { isRuleHostEvaluableKind } from '../../internalization/rule-host-input-b
 
 const DESTRUCTIVE_TOOL_PREFIXES: readonly string[] = ['edit', 'write', 'delete', 'bash', 'exec', 'remove'];
 
+function objectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /**
  * Validate a declarative RulePolicyV2 artifact for activation. The policy's
  * durable artifact is data: there is no executable implementation and no
@@ -20,7 +24,19 @@ function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): {
     return { policy: true, ok: false, reason: `policy_missing:${envelope.errors.slice(0, 3).join('; ')}` };
   }
   const { content } = envelope;
-  const notEvaluableKinds = content.rulePolicy.appliesTo.filter((kind) => !isRuleHostEvaluableKind(kind));
+  const contractCapabilities = objectRecord(content.inputContract) && objectRecord(content.inputContract.hostCapabilities)
+    ? content.inputContract.hostCapabilities
+    : {};
+  const hasTurnEndPushback = contractCapabilities.hasTurnEndPushback === true;
+  const usesTurnEnd = content.rulePolicy.appliesTo.includes('turn_end');
+  if (usesTurnEnd && !hasTurnEndPushback) {
+    return {
+      policy: true,
+      ok: false,
+      reason: 'host_capability_unavailable:hasTurnEndPushback — turn_end activation requires a host with turn-end pushback delivery (currently OpenClaw)',
+    };
+  }
+  const notEvaluableKinds = content.rulePolicy.appliesTo.filter((kind) => kind !== 'turn_end' && (kind === 'communicate' || !isRuleHostEvaluableKind(kind)));
   if (notEvaluableKinds.length > 0) {
     return {
       policy: true,
@@ -39,7 +55,7 @@ function validatePolicyArtifactForActivation(parsed: Record<string, unknown>): {
   if (failedTest !== undefined) {
     return { policy: true, ok: false, reason: `policy_tests_failed:${failedTest.id}` };
   }
-  const matrixBuild = buildPolicyCaseMatrix(content.rulePolicy, content.rulePolicy.suggestedEnforcement, { exemptPrefixes: env.effectiveExemptPrefixes });
+  const matrixBuild = buildPolicyCaseMatrix(content.rulePolicy, content.rulePolicy.suggestedEnforcement, { exemptPrefixes: env.effectiveExemptPrefixes, hasTurnEndPushback });
   if (!matrixBuild.evaluable) {
     return { policy: true, ok: false, reason: matrixBuild.reason };
   }
@@ -61,10 +77,6 @@ function parseContentJson(contentJson: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-}
-
-function objectRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function assessRiskLevel(parsed: Record<string, unknown>): ActivationRiskLevel {
@@ -111,6 +123,9 @@ export class RuleHostWriter implements ChannelWriter {
       return { ok: false, reason: `artifact_validation_status_${artifact.validationStatus}`, riskLevel: 'high' };
     }
 
+    if (Buffer.byteLength(artifact.contentJson, 'utf8') > 512 * 1024) {
+      return { ok: false, reason: 'artifact_content_budget_exceeded', riskLevel: 'high' };
+    }
     const parsed = parseContentJson(artifact.contentJson);
     if (!parsed) {
       return { ok: false, reason: 'content_json_parse_failed', riskLevel: 'high' };

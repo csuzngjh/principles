@@ -294,8 +294,33 @@ async function main() {
   }
 
   // The exact stdin bytes are forwarded (PRI-1053: no re-serialization).
+  const env = { ...process.env };
+  delete env.PD_CODEX_NATIVE_PAIN_DELIVERY_ABI;
+  delete env.PD_CODEX_NATIVE_PAIN_DELIVERY_WORKSPACE;
+  if (resolved.runtimeDir) {
+    try {
+      const { readJson, availableNativePainDelivery, registrationStatus, applyNativePainHandoff, matchesWorkspace, readNativePainEnrollment } =
+        require('../scripts/native-pain-delivery-registration.cjs');
+      const binding = readJson(path.join(path.dirname(resolved.runtimeDir), 'mcp-binding.json'));
+      if (binding && Object.hasOwn(binding, 'nativePainDelivery')) {
+        const pluginRoot = path.dirname(__dirname);
+        const pin = readJson(path.join(pluginRoot, 'runtime-version.json'));
+        const mode = registrationStatus(binding.nativePainDelivery, availableNativePainDelivery(resolved.runtimeDir, pin));
+        if (binding.schemaVersion === 'pd.mcp-binding.v1' && binding.host === 'codex'
+          && readNativePainEnrollment(path.dirname(resolved.runtimeDir), binding.workspaceDir) === 'present'
+          && matchesWorkspace(resolved.runtimeDir, binding.runtimeDir)
+          && typeof binding.workspaceDir === 'string' && path.isAbsolute(binding.workspaceDir) && mode === 'managed') {
+          applyNativePainHandoff(env, binding.workspaceDir, mode);
+        }
+      }
+    } catch {
+      // Legacy minimal packages and managed mismatches never change native
+      // permission. A managed receiver will require the real reservation.
+    }
+  }
   const spawnOptions = {
     input: rawStdin,
+    env,
     // Only SessionStart captures stdout — every other event keeps the original
     // streaming passthrough so hook latency and ordering do not change.
     stdio: ['pipe', sessionStart ? 'pipe' : 'inherit', 'inherit'],

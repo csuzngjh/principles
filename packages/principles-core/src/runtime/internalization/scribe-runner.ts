@@ -1,3 +1,4 @@
+import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
 /**
  * ScribeRunner — Third peer runner for the Internalization Engine (PRI-109).
  *
@@ -68,11 +69,24 @@ import {
   collectArtifactEvidenceSourceRefs,
 } from './source-authorization-boundary.js';
 
+import { recordSourceRuleAssociationFact, type SourceRuleAssociationFact } from '../store/candidate/sqlite-source-rule-association.js';
+import { finishSourceRulePrivateDraft, sourceRulePrivateDraftAlreadyDispatched, startSourceRulePrivateDraft } from '../store/candidate/sqlite-source-rule-private-draft.js';
+
+class SourceRuleDraftDeferred extends Error {}
+
+/** No human binding requested; this is not an approval or successful stage. */
+function privateDraftWait(task: TaskRecord): PeerRunnerResult<ScribeOutputV1, 'waiting'> {
+  return { status: 'waiting', taskId: task.taskId, attemptCount: task.attemptCount };
+}
+
 // ── Scribe-specific context ──────────────────────────────────────────────────
 
 /** Context built by ScribeRunner.buildContext() and consumed by invokeRuntime(). */
 interface ScribeContext {
   readonly identityAtStart?: CandidatePrincipleIdentityResolution;
+  readonly sourceRuleDraftFact?: SourceRuleAssociationFact;
+  readonly sourceRuleWait?: boolean;
+
   readonly contextHash: string;
   readonly philosopherArtifact: string;
   readonly sourcePhilosopherArtifactId: string;
@@ -207,7 +221,7 @@ function extractSourceDreamerArtifactId(philosopherContentJson: string): string 
 
 // ── Result Types (backward-compatible exports) ───────────────────────────────
 
-export type ScribeRunnerResultStatus = 'succeeded' | 'failed' | 'retried';
+export type ScribeRunnerResultStatus = 'succeeded' | 'failed' | 'retried' | 'waiting';
 
 export interface ScribeRunnerResult {
   readonly status: ScribeRunnerResultStatus;
@@ -251,7 +265,7 @@ export const DEFAULT_SCRIBE_RUNNER_OPTIONS: Readonly<Omit<ResolvedScribeRunnerOp
   timeoutMs: 300_000,
   defaultMaxAttempts: 3,
   agentId: 'scribe',
-  coreGrounding: true,
+  coreGrounding: CORE_DISPLAY.late,
 } as const;
 
 export function resolveScribeRunnerOptions(options: ScribeRunnerOptions): ResolvedScribeRunnerOptions {
@@ -289,6 +303,7 @@ export interface ScribeRunnerDeps extends PeerRunnerDeps {
    */
   readonly ledgerIdentity?: Partial<CandidateIdentityPort> & {
     readonly isAvailable: () => boolean;
+    readonly readPrincipleVersion?: (principleId: string) => number | undefined;
     readonly listForCandidate: (candidateId: string) => readonly { readonly id: string }[];
   };
   /**
@@ -297,14 +312,22 @@ export interface ScribeRunnerDeps extends PeerRunnerDeps {
    * for consent-governed sourceRefs.
    */
   readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
+  /** Internal workspace composition checks the existing Code Rule capability. */
+  readonly isSourceRuleDraftCapabilityEnabled?: () => boolean;
+  readonly qualifiesSourceRuleDraft?: (fact:SourceRuleAssociationFact)=>boolean;
+
 }
 
 // ── ScribeRunner ─────────────────────────────────────────────────────────────
 
-export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> {
+export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 'waiting'> {
   private readonly validator: ScribeValidator;
   private readonly ledgerIdentity?: ScribeRunnerDeps['ledgerIdentity'];
   private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
+  private readonly isSourceRuleDraftCapabilityEnabled?: () => boolean;
+  private readonly qualifiesSourceRuleDraft?: (fact:SourceRuleAssociationFact)=>boolean;
+  private selectedSourceRuleDraft: SourceRuleAssociationFact | undefined;
+
 
   constructor(deps: ScribeRunnerDeps, options: ScribeRunnerOptions) {
     super(deps, options, {
@@ -319,28 +342,46 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     this.validator = deps.validator;
     this.ledgerIdentity = deps.ledgerIdentity;
     this.sourceMaterialAuthorization = deps.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
+    this.isSourceRuleDraftCapabilityEnabled = deps.isSourceRuleDraftCapabilityEnabled;
+    this.qualifiesSourceRuleDraft = deps.qualifiesSourceRuleDraft;
   }
 
   /** Identity absence awaits Owner action and consumes no model attempt. */
-  override async run(taskId: string): Promise<PeerRunnerResult<ScribeOutputV1>> {
+  override async run(taskId: string): Promise<PeerRunnerResult<ScribeOutputV1, 'waiting'>> {
+    this.selectedSourceRuleDraft = undefined;
     if (this.ledgerIdentity?.resolveForCandidate) {
       const task = await this.stateManager.getTask(taskId);
       if (task && (task.status === 'pending' || task.status === 'retry_wait') && hydratePITaskRecord(task)?.channel === 'code_tool_hook') {
         let identity: CandidatePrincipleIdentityResolution | undefined;
+        let context: ScribeContext;
         try {
           // buildContext already resolves identityAtStart for this port;
           // reusing it avoids a second artifact/task/ledger resolution pass.
-          identity = (await this.buildContext(taskId)).identityAtStart;
+          context = await this.buildContext(taskId);
+          identity = context.identityAtStart;
         } catch {
           // Context problems belong to the base runner's state machine, which
           // owns lease acquisition and failure/retry transitions.
           return super.run(taskId);
         }
+        if (context.sourceRuleWait || context.sourceRuleDraftFact !== undefined) {
+          const dispatched = sourceRulePrivateDraftAlreadyDispatched(this.stateManager.connection, task.taskId);
+          if (context.sourceRuleDraftFact === undefined || !this.isSourceRuleDraftCapabilityEnabled?.()
+            || context.evidenceAuthorizationUnverifiable !== undefined || dispatched) {
+            const diagnostic = ScribeRunner.privateDraftDiagnostic(task, dispatched
+              ? 'source_rule_dispatch_unconfirmed' : 'source_rule_waiting_for_evidence', dispatched ? 1 : 0);
+            await this.stateManager.updateTaskIfDiagnosticJsonUnchanged(taskId, task.diagnosticJson ?? null, {
+              status: 'needs_human_review', diagnosticJson: diagnostic,
+            }, { expectedStatus: task.status, expectedLeaseOwner: null, expectedLeaseExpiresAt: null, transitionAuthority: 'owner_attention_park' });
+            return privateDraftWait(task);
+          }
+          this.selectedSourceRuleDraft = context.sourceRuleDraftFact;
+          return super.run(taskId);
+        }
         if (identity && identity.status !== 'resolved') {
-          // P1-3: `awaiting_owner_binding` must mean "the Owner has to bind an
-          // identity", not "something broke". Chain/data defects keep their own
-          // code, and the record states that NOTHING was generated yet — this
-          // preflight runs before any model request.
+          // Keep the historical machine-readable park code for recovery.
+          // It never instructs the Owner to link a principle. Chain/data
+          // failures retain their own code and no model has been used.
           const ownerBindable = identity.reason === 'missing'
             || identity.reason === 'ambiguous'
             || identity.reason === 'conflicting_authorities'
@@ -362,16 +403,46 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
                 stage: 'preflight_before_generation',
                 generated: false,
                 modelRequests: 0,
-                nextAction: identity.nextAction,
+                nextAction: ownerBindable
+                  ? 'No draft is ready for approval. PD requires verifiable source evidence; no manual linkage is needed.'
+                  : identity.nextAction,
               },
             }),
-          }, { expectedStatus: task.status, expectedLeaseOwner: null, expectedLeaseExpiresAt: null });
+          }, { expectedStatus: task.status, expectedLeaseOwner: null, expectedLeaseExpiresAt: null, transitionAuthority: 'owner_attention_park' });
           this.emitEvent('identity_preflight_blocked', taskId, { reason, detail: identity.reason, stage: 'preflight_before_generation', modelRequests: 0 });
           return { status: 'failed', taskId, errorCategory: 'input_invalid', failureReason: `${reason}:${identity.reason}`, attemptCount: task.attemptCount };
         }
       }
     }
     return super.run(taskId);
+  }
+
+  private static privateDraftDiagnostic(task: TaskRecord, reason: string, modelRequests: number): string {
+    const metadata: unknown = JSON.parse(task.diagnosticJson ?? '{}');
+    const past = metadata !== null && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+    return JSON.stringify({ ...past, identityPreflight: {
+      reason, detail: reason, stage: 'preflight_before_generation', generated: false, modelRequests,
+    } });
+  }
+
+  protected override async deferInvocation(input: { taskId: string; task: TaskRecord; error: unknown }): Promise<PeerRunnerResult<ScribeOutputV1, 'waiting'> | null> {
+    if (!(input.error instanceof SourceRuleDraftDeferred) && this.selectedSourceRuleDraft === undefined) return null;
+    const dispatched = sourceRulePrivateDraftAlreadyDispatched(this.stateManager.connection, input.taskId);
+    if (!dispatched && !(input.error instanceof SourceRuleDraftDeferred)) return null;
+    const loadedTask = await this.stateManager.getTask(input.taskId);
+    // An interrupted task in a new lease is never closed by the earlier worker.
+    if (!loadedTask || loadedTask.status !== 'leased' || loadedTask.leaseGeneration !== this.requireLeaseFence().leaseGeneration) return null;
+    const current = loadedTask;
+    const reason = dispatched ? 'source_rule_dispatch_unconfirmed' : 'source_rule_waiting_for_evidence';
+    await this.stateManager.markTaskNeedsHumanReview({
+      taskId: input.taskId, fence: this.requireLeaseFence(), runId: this.requireExecutionRunId(), failureReason: reason,
+      diagnosticJson: ScribeRunner.privateDraftDiagnostic(current, reason, dispatched ? 1 : 0),
+    });
+    return privateDraftWait(current);
+  }
+
+  protected override retainRejectedOutput(): boolean {
+    return this.selectedSourceRuleDraft === undefined;
   }
 
   /** Stamp/bind only from the persisted Dreamer seed, not from its ID spelling. */
@@ -498,8 +569,30 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
             : {}),
           ...(priorValidatorErrors !== undefined ? { priorValidatorErrors } : {}),
         };
-        return this.ledgerIdentity?.resolveForCandidate
-          ? { ...context, identityAtStart: await this.resolveCurrentIdentity(context) } : context;
+        if (!this.ledgerIdentity?.resolveForCandidate) return context;
+        const identityAtStart = await this.resolveCurrentIdentity(context);
+        if (context.channel !== 'code_tool_hook' || !this.isSourceRuleDraftCapabilityEnabled || identityAtStart.status === 'resolved') {
+          return { ...context, identityAtStart };
+        }
+        const candidateId = await this.resolveSeedCandidateId(context);
+        if (!candidateId) return { ...context, identityAtStart };
+        if (sourceRulePrivateDraftAlreadyDispatched(this.stateManager.connection, taskId)) {
+          return { ...context, identityAtStart, sourceRuleWait: true };
+        }
+        if (identityAtStart.reason !== 'missing') return { ...context, identityAtStart };
+        const persisted = recordSourceRuleAssociationFact({
+          connection: this.stateManager.connection, candidateId, sourceMaterialAuthorization: this.sourceMaterialAuthorization,
+        });
+        if (persisted.status !== 'waiting') {
+          return (this.qualifiesSourceRuleDraft?.(persisted.fact)??true)
+            ? { ...context, identityAtStart, sourceRuleDraftFact:persisted.fact }
+            : { ...context, identityAtStart, sourceRuleWait: true };
+        }
+        // No faithful v2 receipt means this is not a new machine-source candidate.
+        // An incomplete or ambiguous modern source waits without assigning IDs to the Owner.
+        const sourceRuleWait = !['source_rule_missing', 'source_round_missing', 'source_router_receipt_unavailable',
+          'existing_owner_binding_history'].includes(persisted.reason);
+        return { ...context, identityAtStart, ...(sourceRuleWait ? { sourceRuleWait: true } : {}) };
       }
     }
 
@@ -906,12 +999,27 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     // Step 3 (Exp-2): run the authorization re-verification AFTER the last
     // await (resolveRevisionFeedback) and immediately before startRun so no
     // revocation landing during feedback lookup can slip into the LLM request.
-    assertArtifactEvidenceAuthorized({
-      stage: 'scribe',
-      taskId,
-      evidenceSourceRefs: context.evidenceSourceRefs,
-      port: this.sourceMaterialAuthorization,
-    });
+    try {
+      assertArtifactEvidenceAuthorized({
+        stage: 'scribe', taskId, evidenceSourceRefs: context.evidenceSourceRefs, port: this.sourceMaterialAuthorization,
+      });
+    } catch (error) {
+      if (this.selectedSourceRuleDraft !== undefined) throw new SourceRuleDraftDeferred();
+      throw error;
+    }
+
+    if (this.selectedSourceRuleDraft !== undefined || context.sourceRuleDraftFact !== undefined || context.sourceRuleWait) {
+      const fact = context.sourceRuleDraftFact;
+      if (fact === undefined || this.selectedSourceRuleDraft?.sourceDigest !== fact.sourceDigest || !this.isSourceRuleDraftCapabilityEnabled?.()
+        || !(this.qualifiesSourceRuleDraft?.(fact)??true)) {
+        throw new SourceRuleDraftDeferred();
+      }
+      const dispatched = startSourceRulePrivateDraft({
+        connection: this.stateManager.connection, sourceMaterialAuthorization: this.sourceMaterialAuthorization,
+        fact, evidenceSourceRefs: context.evidenceSourceRefs, fence: this.requireLeaseFence(), runId: this.requireExecutionRunId(),
+      });
+      if (dispatched !== 'started') throw new SourceRuleDraftDeferred();
+    }
 
     return this.runtimeAdapter.startRun({
       agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
@@ -999,13 +1107,29 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     task: TaskRecord,
     contextHash: string,
     context: ScribeContext,
-  ): Promise<PeerRunnerResult<ScribeOutputV1>> {
+  ): Promise<PeerRunnerResult<ScribeOutputV1, 'waiting'>> {
     // Lineage consistency: sourcePhilosopherArtifactId must match buildContext result (ERR-004).
     if (output.sourcePhilosopherArtifactId !== context.sourcePhilosopherArtifactId) {
       throw new PDRuntimeError(
         'output_invalid',
         `sourcePhilosopherArtifactId mismatch: expected ${context.sourcePhilosopherArtifactId}, got ${output.sourcePhilosopherArtifactId}`,
       );
+    }
+
+    if (this.selectedSourceRuleDraft !== undefined) {
+      const draft = context.strategicAnchoring ? this.assembleStrategicContract(taskId, output, context) : output;
+      const final = context.sourceRuleDraftFact === undefined || !this.isSourceRuleDraftCapabilityEnabled?.() ? 'not_started' : finishSourceRulePrivateDraft({
+        connection: this.stateManager.connection, sourceMaterialAuthorization: this.sourceMaterialAuthorization,
+        fact: context.sourceRuleDraftFact, evidenceSourceRefs: context.evidenceSourceRefs, fence: this.requireLeaseFence(), runId,
+      }, JSON.stringify(draft));
+      if (final !== 'awaiting_quality') {
+        const current = await this.stateManager.getTask(taskId) ?? task;
+        const reason = 'source_rule_dispatch_unconfirmed';
+        await this.stateManager.markTaskNeedsHumanReview({
+          taskId, fence: this.requireLeaseFence(), runId, failureReason: reason, diagnosticJson: ScribeRunner.privateDraftDiagnostic(current, reason, 1),
+        });
+      }
+      return privateDraftWait(task);
     }
 
     // PRI-1047 修复 A: 成功后清理上一轮 validator 拒绝记录。
@@ -1062,7 +1186,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
     // path, so the attempt lease must be released here: a lingering lease
     // would keep the Owner's bounded binding revision (reviseRuleBindingOnce)
     // refused with task_lease_present forever.
-    const parkForOwnerIdentityAction = async (reason: string, nextAction: string): Promise<PeerRunnerResult<ScribeOutputV1>> => {
+    const parkForOwnerIdentityAction = async (reason: string, nextAction: string): Promise<PeerRunnerResult<ScribeOutputV1, 'waiting'>> => {
       await this.stateManager.updateTask(taskId, { status: 'needs_human_review', leaseOwner: null, leaseExpiresAt: null });
       this.emitEvent('identity_preflight_blocked', taskId, { reason, nextAction });
       return { status: 'failed', taskId, errorCategory: 'input_invalid', failureReason: reason, attemptCount: task.attemptCount };
@@ -1102,6 +1226,12 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
       }
     }
 
+    // Freeze the ledger version with the artifact. Model output has no version authority.
+    const version = stampedPrincipleId === null ? undefined
+      : this.ledgerIdentity?.readPrincipleVersion?.(stampedPrincipleId);
+    const principleVersion = version !== undefined && Number.isSafeInteger(version) && version >= 0
+      ? version : undefined;
+
     // Write PIArtifact via artifactStore (idempotent upsert)
     const artifactId = `pi-art-${taskId}-${runId}`;
     const now = new Date().toISOString();
@@ -1113,7 +1243,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1> 
         lineageArtifactIds,
         validationStatus: 'pending',
         ...(stampedPrincipleId !== null ? { sourcePrincipleId: stampedPrincipleId } : {}),
-        contentJson: JSON.stringify({ ...finalOutput, ...(receipt ? { identityResolution: receipt } : {}) }),
+        contentJson: JSON.stringify({ ...finalOutput, principleVersion, ...(receipt ? { identityResolution: receipt } : {}) }),
         createdAt: now,
         updatedAt: now,
       });

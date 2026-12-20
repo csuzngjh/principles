@@ -453,6 +453,11 @@ const KNOWN_TOP_LEVEL_FIELDS = [
   'modelEnv',
   '_note',
   'legacy',
+  // SPEC-PD-LAB-CORE-10 v0.3 §6.2: optional approved-real-transport proof —
+  // the ONLY way a CORE-10/projected dataset may run on a non-fixture CLI.
+  // Shape-validated below; verified against fresh revocation state at every
+  // use (never trusted from the config bytes alone).
+  'executionProof',
 ];
 
 const KNOWN_ARM_FIELDS = ['worktree', 'expectedHead', 'featureOverrides', 'workspaceFiles'];
@@ -652,6 +657,59 @@ function validateStructure(raw, problems, out) {
       }
     });
     if (!ok) delete out.modelEnv;
+  }
+
+  // executionProof — OPTIONAL (v0.3 §6.2). Structural shape only: the
+  // semantic verification (window, revocations, D2 artifact binding) runs
+  // fresh at every use in ab-lib (never from config bytes alone).
+  if (hasOwn(raw, 'executionProof')) {
+    const proof = raw.executionProof;
+    const PROOF_FIELDS = ['version', 'batchId', 'decisionRefs', 'd2Ref', 'budget', 'endpoint', 'model', 'window', 'modelEnvNames', 'revocationRegistry'];
+    if (!isPlainObject(proof)) {
+      problems.push({ field: 'executionProof', code: 'invalid_type', message: `executionProof must be an object, got ${preview(proof)}` });
+    } else {
+      const unknown = Object.keys(proof).filter(k => !PROOF_FIELDS.includes(k));
+      if (unknown.length > 0) {
+        problems.push({ field: 'executionProof', code: 'unknown_field', message: `executionProof unknown fields: ${preview(unknown.join(','))}` });
+      }
+      const required = PROOF_FIELDS.filter(f => f !== 'modelEnvNames');
+      const missing = required.filter(f => !hasOwn(proof, f));
+      if (missing.length > 0) {
+        problems.push({ field: 'executionProof', code: 'missing_required_field', message: `executionProof missing fields: ${missing.join(',')}` });
+      }
+      if (proof.version !== undefined && proof.version !== 'pd-lab-core10-execution-proof.v1') {
+        problems.push({ field: 'executionProof.version', code: 'invalid_value', message: `executionProof.version must be pd-lab-core10-execution-proof.v1, got ${preview(proof.version)}` });
+      }
+      for (const [field, value] of [['batchId', proof.batchId], ['endpoint', proof.endpoint]]) {
+        if (value !== undefined && (typeof value !== 'string' || value.trim() === '')) {
+          problems.push({ field: `executionProof.${field}`, code: 'invalid_value', message: `executionProof.${field} must be a non-empty string` });
+        }
+      }
+      if (proof.endpoint !== undefined && (typeof proof.endpoint !== 'string' || !proof.endpoint.startsWith('https://'))) {
+        problems.push({ field: 'executionProof.endpoint', code: 'invalid_value', message: 'executionProof.endpoint must be an https URL' });
+      }
+      if (proof.decisionRefs !== undefined && (!Array.isArray(proof.decisionRefs) || proof.decisionRefs.some(d => typeof d !== 'string' || d.trim() === ''))) {
+        problems.push({ field: 'executionProof.decisionRefs', code: 'invalid_value', message: 'executionProof.decisionRefs must be an array of non-empty decision ids' });
+      }
+      if (proof.d2Ref !== undefined && (!isPlainObject(proof.d2Ref) || typeof proof.d2Ref.file !== 'string' || !/^[a-f0-9]{64}$/.test(String(proof.d2Ref.sha256)))) {
+        problems.push({ field: 'executionProof.d2Ref', code: 'invalid_value', message: 'executionProof.d2Ref must be {file, sha256} of the approved D2 decision artifact' });
+      }
+      if (proof.budget !== undefined && (!isPlainObject(proof.budget) || typeof proof.budget.ledgerPath !== 'string' || !Number.isInteger(proof.budget.requestCap) || proof.budget.requestCap < 1)) {
+        problems.push({ field: 'executionProof.budget', code: 'invalid_value', message: 'executionProof.budget must be {ledgerPath, requestCap}' });
+      }
+      if (proof.model !== undefined && (!isPlainObject(proof.model) || ['provider', 'modelId', 'version'].some(k => typeof proof.model?.[k] !== 'string'))) {
+        problems.push({ field: 'executionProof.model', code: 'invalid_value', message: 'executionProof.model must carry provider/modelId/version' });
+      }
+      if (proof.window !== undefined && (!isPlainObject(proof.window) || Number.isNaN(Date.parse(String(proof.window.effectiveAt))) || Number.isNaN(Date.parse(String(proof.window.expiresAt))))) {
+        problems.push({ field: 'executionProof.window', code: 'invalid_value', message: 'executionProof.window must be {effectiveAt, expiresAt} ISO times' });
+      }
+      if (proof.modelEnvNames !== undefined && (!Array.isArray(proof.modelEnvNames) || proof.modelEnvNames.some(n => typeof n !== 'string'))) {
+        problems.push({ field: 'executionProof.modelEnvNames', code: 'invalid_value', message: 'executionProof.modelEnvNames must be an array of env var names' });
+      }
+      if (!problems.some(p => p.field.startsWith('executionProof'))) {
+        out.executionProof = proof;
+      }
+    }
   }
 
   // arms — exactly two, plus per-arm shape

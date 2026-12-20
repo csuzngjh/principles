@@ -1,5 +1,6 @@
 import type { SqliteConnection } from '../sqlite-connection.js';
-import type { TaskRecord } from '../../task-status.js';
+import { assertStatusTransitionLegal } from './task-status-transitions.js';
+import type { PDTaskStatus, TaskRecord } from '../../task-status.js';
 import type { ActivationStatusRecord, PIArtifactSnapshot } from '../../activation/activation-types.js';
 
 /** The family CAS reuses task metadata/epochs; no second revision ledger. */
@@ -39,6 +40,14 @@ export function reopenApprovedRuleInConnection(connection: SqliteConnection, inp
         AND lease_owner IS ? AND lease_expires_at IS ? AND result_ref IS ?`)
         .get(task.taskId, task.taskKind, task.status, task.diagnosticJson ?? null, task.attemptCount,
           task.maxAttempts, task.leaseOwner ?? null, task.leaseExpiresAt ?? null, task.resultRef ?? null)) return false;
+    }
+    // SPEC-002 §4.3 (I1): the snapshot preconditions above pin the task rows
+    // exactly, and this read rides the same immediate transaction — no
+    // interleaving writer exists. `revision_reopen` is baked in: this method
+    // IS the sanctioned entry point. A violation throws → rollback.
+    const currentRow = db.prepare('SELECT status FROM tasks WHERE task_id = ?').get(input.artificerTaskId) as { status: PDTaskStatus } | undefined;
+    if (currentRow !== undefined) {
+      assertStatusTransitionLegal(currentRow.status, 'pending', { authority: 'revision_reopen', context: `reopenApprovedRuleInConnection(${input.artificerTaskId})` });
     }
     // Only the entry stage is runnable. Existing revision-wave continuation
     // reopens Evaluator and Rollout after their new dependencies succeed.

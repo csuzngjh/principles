@@ -1,4 +1,5 @@
 import type { ActivationStateReadModel, ActivationStatusRecord, PIArtifactSnapshot, ActivationArtifactReadModel } from './activation-types.js';
+import { assertChannelActionLegal } from './activation-transitions.js';
 
 export class MemoryActivationStateStore implements ActivationStateReadModel {
   private readonly activations = new Map<string, ActivationStatusRecord>();
@@ -12,6 +13,13 @@ export class MemoryActivationStateStore implements ActivationStateReadModel {
   }
 
   async recordActivation(record: ActivationStatusRecord): Promise<void> {
+    assertChannelActionLegal(record.channel, record.action);
+    const existing = this.activations.get(record.idempotencyKey);
+    if (existing && existing.deactivatedAt === null) {
+      throw new Error(
+        `Activation transition guard refused overwrite of active activation '${existing.activationId}' under idempotency_key '${record.idempotencyKey}'`,
+      );
+    }
     this.activations.set(record.idempotencyKey, record);
   }
 

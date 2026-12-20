@@ -747,7 +747,8 @@ describe('IAER authority regression', () => {
     const outcome = await fixture.withHandle(async (sm) => {
       const original = sm.updateTaskIfDiagnosticJsonUnchanged.bind(sm);
       vi.spyOn(sm, 'updateTaskIfDiagnosticJsonUnchanged').mockImplementation(async (...args) => {
-        await sm.updateTask(TASK_ID, { status: 'pending' });
+        // SPEC-002: the racing writer is an owner-retry-shaped requeue — declare it.
+        await sm.updateTask(TASK_ID, { status: 'pending' }, { transitionAuthority: 'owner_retry' });
         return original(...args);
       });
       return attachOwnerEvidence(sm, {

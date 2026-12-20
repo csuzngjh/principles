@@ -71,18 +71,18 @@ vi.mock('../../src/core/session-tracker.js', () => ({
   getGfiDecayElapsed: vi.fn().mockReturnValue(0),
 }));
 
-vi.mock('../../src/core/path-resolver.js', () => ({
-  PathResolver: { getExtensionRoot: vi.fn().mockReturnValue('/fake/extension') },
-}));
-
-vi.mock('../../src/core/correction-cue-learner.js', () => ({
-  CorrectionCueLearner: {
-    get: vi.fn().mockReturnValue({
-      recordTruePositive: vi.fn(),
-      flush: vi.fn(),
-    }),
-  },
-}));
+vi.mock('@principles/host-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@principles/host-runtime')>();
+  return {
+    ...actual,
+    CorrectionCueLearner: {
+      get: vi.fn().mockReturnValue({
+        recordTruePositive: vi.fn(),
+        flush: vi.fn(),
+      }),
+    },
+  };
+});
 
 
 vi.mock('../../src/hooks/pain.js', () => ({
@@ -92,12 +92,6 @@ vi.mock('../../src/hooks/pain.js', () => ({
 vi.mock('../../src/hooks/trigger-cooldown-tracker.js', () => ({
   isSharedCooldownActive: vi.fn().mockReturnValue(false),
   markSharedEpisodeAsDiagnosed: vi.fn(),
-}));
-
-vi.mock('../../src/hooks/raw-observation-adapter.js', () => ({
-  // Pain Phase 0: buildEmpathyObservation mock key removed with the retired
-  // builder (zero production callers).
-  resolveSourceKind: vi.fn().mockReturnValue('unknown'),
 }));
 
 vi.mock('../../src/hooks/triage-adapter.js', () => ({
@@ -285,6 +279,33 @@ describe('PRI-467: INTENT.md prompt injection production path', () => {
     expect(append).toContain('why: <one sentence>');
     // Actual INTENT content must appear (escaped, but plain text passes through)
     expect(append).toContain('behavior internalization system');
+  });
+
+  it('uses the replacement intent on the next turn, but never injects cached text when disabled', async () => {
+    writeConfig(workspaceDir, true);
+    writeIntentMd(workspaceDir, VALID_INTENT);
+    const file = path.join(workspaceDir, '.principles', 'INTENT.zh-CN.md');
+    const stamp = 1_700_000_000;
+    fs.utimesSync(file, stamp, stamp);
+    const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
+    const first = await handleBeforePromptBuild(makeEvent() as never, makeCtx(workspaceDir) as never);
+    expect(first?.appendSystemContext).toContain('behavior internalization system');
+
+    const replacement = file + '.new';
+    const updatedIntent = VALID_INTENT.replace('behavior internalization system', 'decision internalization system');
+    fs.writeFileSync(replacement, updatedIntent, 'utf8');
+    fs.utimesSync(replacement, stamp, stamp);
+    expect(fs.statSync(replacement)).toMatchObject({ size: fs.statSync(file).size, mtimeMs: fs.statSync(file).mtimeMs });
+    fs.renameSync(replacement, file);
+
+    const second = await handleBeforePromptBuild(makeEvent() as never, makeCtx(workspaceDir) as never);
+    expect(second?.appendSystemContext).toContain('decision internalization system');
+    expect(second?.appendSystemContext).not.toContain('behavior internalization system');
+
+    writeConfig(workspaceDir, false);
+    const disabled = await handleBeforePromptBuild(makeEvent() as never, makeCtx(workspaceDir) as never);
+    expect(disabled?.appendSystemContext ?? '').not.toContain('<intent_anchor>');
+    expect(disabled?.appendSystemContext ?? '').not.toContain('decision internalization system');
   });
 
   // SPEC §23.11 case 4: flag on + oversized INTENT.md → no injection, debug reason logged

@@ -148,7 +148,8 @@ describe("Approval integration", () => {
 
   it("PrincipleDetailPage calls rejectApproval", () => {
     expect(principleDetailSrc).toContain("<ApprovalSubjectReading");
-    expect(approvalReaderSrc).toContain("rejectApproval(approvalId, reason.trim(), snapshot.expectedReview)");
+    // The reviewed version is still the third argument; an optional brief receipt follows it.
+    expect(approvalReaderSrc).toContain("rejectApproval(approvalId, reason.trim(), snapshot.expectedReview");
   });
 
   it("approval status includes pending/approved/rejected", () => {

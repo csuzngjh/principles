@@ -48,7 +48,7 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
       status: 'pending',
       attemptCount: 0,
       diagnosticJson: '{"pi_metadata":{"v":2}}',
-    });
+    }, { transitionAuthority: 'owner_retry' });
     expect(updated?.status).toBe('pending');
     expect(updated?.attemptCount).toBe(0);
     expect((await store.getTask(taskId))?.diagnosticJson).toBe('{"pi_metadata":{"v":2}}');
@@ -61,7 +61,7 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
     const result = await store.updateTaskIfDiagnosticJsonUnchanged(taskId, '{"pi_metadata":{"v":1}}', {
       status: 'pending',
       diagnosticJson: '{"pi_metadata":{"v":2}}',
-    });
+    }, { transitionAuthority: 'owner_retry' });
     expect(result).toBeNull();
     // 行保持并发写者的内容 — 无 partial write
     const row = await store.getTask(taskId);
@@ -71,15 +71,15 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
 
   it('matches expected=null against a NULL column and rejects string-expected on NULL', async () => {
     const taskId = await createTask(undefined);
-    const ok = await store.updateTaskIfDiagnosticJsonUnchanged(taskId, null, { status: 'pending' });
+    const ok = await store.updateTaskIfDiagnosticJsonUnchanged(taskId, null, { status: 'pending' }, { transitionAuthority: 'owner_retry' });
     expect(ok?.status).toBe('pending');
     const taskId2 = await createTask(undefined);
-    const mismatch = await store.updateTaskIfDiagnosticJsonUnchanged(taskId2, 'not-null', { status: 'pending' });
+    const mismatch = await store.updateTaskIfDiagnosticJsonUnchanged(taskId2, 'not-null', { status: 'pending' }, { transitionAuthority: 'owner_retry' });
     expect(mismatch).toBeNull();
   });
 
   it('returns null for a missing task (no throw, no partial state)', async () => {
-    const result = await store.updateTaskIfDiagnosticJsonUnchanged('task-does-not-exist', null, { status: 'pending' });
+    const result = await store.updateTaskIfDiagnosticJsonUnchanged('task-does-not-exist', null, { status: 'pending' }, { transitionAuthority: 'owner_retry' });
     expect(result).toBeNull();
   });
 
@@ -110,6 +110,7 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
       expectedDiagnosticJson: '{"pi_metadata":{"v":1}}',
       artifacts: expectedEvidence,
       patch: { status: 'pending' },
+      transitionAuthority: 'owner_retry',
     });
     expect(contentRace).toBeNull();
     expect((await store.getTask(taskId))?.status).toBe('needs_human_review');
@@ -121,6 +122,7 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
       expectedDiagnosticJson: '{"pi_metadata":{"v":1}}',
       artifacts: expectedEvidence,
       patch: { status: 'pending' },
+      transitionAuthority: 'owner_retry',
     });
     expect(lineageRace).toBeNull();
     expect((await store.getTask(taskId))?.status).toBe('needs_human_review');
@@ -134,7 +136,7 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
     await store.updateTask(taskId, { attemptCount: 9 });
     const result = await store.updateTaskIfDiagnosticJsonUnchanged(
       taskId, '{"pi_metadata":{"v":1}}', { status: 'pending' },
-      { expectedStatus: 'needs_human_review', expectedAttemptCount: 2 },
+      { expectedStatus: 'needs_human_review', expectedAttemptCount: 2, transitionAuthority: 'owner_retry' },
     );
     expect(result).toBeNull();
     expect((await store.getTask(taskId))?.attemptCount).toBe(9);
@@ -145,7 +147,7 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
     await store.updateTask(taskId, { maxAttempts: 10 });
     const result = await store.updateTaskIfDiagnosticJsonUnchanged(
       taskId, '{"pi_metadata":{"v":1}}', { status: 'pending' },
-      { expectedMaxAttempts: 3 },
+      { expectedMaxAttempts: 3, transitionAuthority: 'owner_retry' },
     );
     expect(result).toBeNull();
   });
@@ -156,7 +158,7 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
     await store.updateTask(taskId, { leaseOwner: 'runner-1', leaseExpiresAt: '2027-01-01T00:00:00.000Z' });
     const noLeaseLost = await store.updateTaskIfDiagnosticJsonUnchanged(
       taskId, '{"pi_metadata":{"v":1}}', { status: 'pending' },
-      { expectedLeaseOwner: null, expectedLeaseExpiresAt: null },
+      { expectedLeaseOwner: null, expectedLeaseExpiresAt: null, transitionAuthority: 'owner_retry' },
     );
     expect(noLeaseLost).toBeNull();
 
@@ -167,7 +169,7 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
     await store.updateTask(taskId2, { leaseExpiresAt: '2027-01-01T00:00:00.000Z' });
     const expiryRace = await store.updateTaskIfDiagnosticJsonUnchanged(
       taskId2, '{"pi_metadata":{"v":1}}', { status: 'pending' },
-      { expectedLeaseOwner: 'runner-1', expectedLeaseExpiresAt: '2026-01-01T00:00:00.000Z' },
+      { expectedLeaseOwner: 'runner-1', expectedLeaseExpiresAt: '2026-01-01T00:00:00.000Z', transitionAuthority: 'owner_retry' },
     );
     expect(expiryRace).toBeNull();
     expect((await store.getTask(taskId2))?.leaseExpiresAt).toBe('2027-01-01T00:00:00.000Z');
@@ -177,7 +179,7 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
     await store.updateTask(taskId3, { leaseOwner: 'runner-1', leaseExpiresAt: '2026-01-01T00:00:00.000Z' });
     const leaseMatch = await store.updateTaskIfDiagnosticJsonUnchanged(
       taskId3, '{"pi_metadata":{"v":1}}', { status: 'pending' },
-      { expectedLeaseOwner: 'runner-1', expectedLeaseExpiresAt: '2026-01-01T00:00:00.000Z' },
+      { expectedLeaseOwner: 'runner-1', expectedLeaseExpiresAt: '2026-01-01T00:00:00.000Z', transitionAuthority: 'owner_retry' },
     );
     expect(leaseMatch?.status).toBe('pending');
   });
@@ -186,7 +188,7 @@ describe('SqliteTaskStore.updateTaskIfDiagnosticJsonUnchanged (PRI-629 CAS)', ()
     const taskId = await createTask('{"pi_metadata":{"v":1}}');
     const ok = await store.updateTaskIfDiagnosticJsonUnchanged(
       taskId, '{"pi_metadata":{"v":1}}', { status: 'pending' },
-      { expectedStatus: 'needs_human_review', expectedAttemptCount: 2, expectedMaxAttempts: 3, expectedLeaseOwner: null, expectedLeaseExpiresAt: null },
+      { expectedStatus: 'needs_human_review', expectedAttemptCount: 2, expectedMaxAttempts: 3, expectedLeaseOwner: null, expectedLeaseExpiresAt: null, transitionAuthority: 'owner_retry' },
     );
     expect(ok?.status).toBe('pending');
   });

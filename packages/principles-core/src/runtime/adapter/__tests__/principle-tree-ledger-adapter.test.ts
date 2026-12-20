@@ -24,7 +24,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { PrincipleTreeLedgerAdapter } from '../principle-tree-ledger-adapter.js';
-import { loadLedger } from '../../../principle-tree-ledger.js';
+import { loadLedger, updatePrinciple } from '../../../principle-tree-ledger.js';
 import type { LedgerPrincipleEntry } from '../../candidate-intake.js';
 
 // ── Test Setup ─────────────────────────────────────────────────────────────
@@ -264,5 +264,61 @@ describe('PrincipleTreeLedgerAdapter.isAvailable (PRI-915)', () => {
     // Documented collapse (PRI-915): membership answers are meaningless while
     // unavailable — callers MUST consult isAvailable first.
     expect(adapter.hasPrinciple('P_test_001')).toBe(false);
+  });
+});
+
+// Review finding (PR #3065): `--retry-activation` re-runs the ledger upgrade
+// for an activation that was committed EARLIER. It may repair a ledger still
+// waiting for that activation; it must never overwrite a lifecycle decision
+// the Owner made since.
+describe('PrincipleTreeLedgerAdapter — completeActivation', () => {
+  const ledgerFile = (): string => path.join(stateDir, 'principle_training_state.json');
+
+  it('repairs a ledger a committed activation left at candidate or probation', () => {
+    const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
+    adapter.writeProbationEntry(makeProbationEntry({ id: 'P_complete_candidate' }));
+    adapter.writeProbationEntry(makeProbationEntry({ id: 'P_complete_probation' }));
+    updatePrinciple(stateDir, 'P_complete_probation', { status: 'probation' });
+
+    expect(adapter.completeActivation('P_complete_candidate')).toEqual({ ok: true, outcome: 'activated' });
+    expect(adapter.completeActivation('P_complete_probation')).toEqual({ ok: true, outcome: 'activated' });
+    expect(loadLedger(stateDir).tree.principles.P_complete_candidate?.status).toBe('active');
+    expect(loadLedger(stateDir).tree.principles.P_complete_probation?.status).toBe('active');
+  });
+
+  it('is an idempotent no-op for a principle that is already active — the file is not even rewritten', () => {
+    const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
+    adapter.writeProbationEntry(makeProbationEntry({ id: 'P_complete_active' }));
+    adapter.activatePrinciple('P_complete_active');
+    const before = fs.readFileSync(ledgerFile(), 'utf-8');
+
+    expect(adapter.completeActivation('P_complete_active')).toEqual({ ok: true, outcome: 'already_active' });
+    expect(fs.readFileSync(ledgerFile(), 'utf-8')).toBe(before);
+  });
+
+  it('keeps a later Owner decision — archived and deprecated stay as they are and are reported', () => {
+    const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
+    for (const status of ['archived', 'deprecated'] as const) {
+      const id = `P_complete_${status}`;
+      adapter.writeProbationEntry(makeProbationEntry({ id }));
+      updatePrinciple(stateDir, id, { status });
+
+      expect(adapter.completeActivation(id)).toEqual({
+        ok: false,
+        reason: expect.stringContaining(`ledger_activate_skipped: principle ${id} is ${status}`),
+      });
+      expect(loadLedger(stateDir).tree.principles[id]?.status).toBe(status);
+    }
+  });
+
+  it('reports a missing principle and a corrupt ledger as failures instead of throwing', () => {
+    const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
+    const missing = adapter.completeActivation('P_does_not_exist');
+    expect(missing).toEqual({ ok: false, reason: expect.stringContaining('Cannot update missing principle') });
+
+    adapter.writeProbationEntry(makeProbationEntry({ id: 'P_complete_corrupt' }));
+    fs.writeFileSync(ledgerFile(), '{ truncated', 'utf-8');
+    const corrupt = adapter.completeActivation('P_complete_corrupt');
+    expect(corrupt).toEqual({ ok: false, reason: expect.stringContaining('ledger_activate_failed: ledger_') });
   });
 });

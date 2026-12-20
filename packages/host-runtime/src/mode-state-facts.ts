@@ -52,6 +52,14 @@ export interface ModeStateQuery {
   pdBin: string | null;
   /** Rules relevant to this session; reminders are grouped for these only. */
   ruleIds: readonly string[];
+  beforeToolCallId?: string;
+  /**
+   * For an independently scoped historical native action, only observations
+   * strictly before this canonical occurrence time may be replayed.
+   * The caller must attest the action identity/scope and current consent;
+   * this projection supplies factual mode state, never an Owner label.
+   */
+  beforeNativeOccurrenceAt?: string;
   /** Obligation label used to name the suggested declaration file. */
   labelHint?: string;
   /** Path key platform; defaults to `process.platform`. */
@@ -208,8 +216,25 @@ export function loadModeStateFact(q: ModeStateQuery): ModeStateFact {
   try {
     if (q.hostKind === undefined) return unavailable('host_kind_unavailable: the gate did not identify the host, so mode state cannot be attributed');
     const platform = q.platform ?? process.platform;
-    const records = new SqliteModeDeclarationStore(q.governanceDb, { platform }).listForSession(q.hostKind, q.projectRoot, session.sessionId);
-    const allReminders = new SqliteDecisionLedgerStore(q.governanceDb).listRemindersForSession(q.hostKind, q.projectRoot, session.sessionId);
+    const storedRecords = new SqliteModeDeclarationStore(q.governanceDb, { platform }).listForSession(q.hostKind, q.projectRoot, session.sessionId);
+    const allReminders = new SqliteDecisionLedgerStore(q.governanceDb).listRemindersForSession({ hostKind: q.hostKind, projectWorkspacePath: q.projectRoot, hostSessionId: session.sessionId, beforeToolCallId: q.beforeToolCallId });
+    const cutoff = q.beforeNativeOccurrenceAt;
+    if (cutoff !== undefined) {
+      const instant = Date.parse(cutoff);
+      if (!Number.isFinite(instant) || new Date(instant).toISOString() !== cutoff) {
+        return unavailable('native_occurrence_boundary_unverified');
+      }
+      // Separate host/SQLite writers do not establish a total order for
+      // equal timestamps. A backwards clock likewise cannot prove which
+      // declaration was in force for this physical action.
+      if (storedRecords.some((record, index) => {
+        const previous=storedRecords[index-1];
+        return record.recordedAt===cutoff||(previous!==undefined&&previous.recordedAt>record.recordedAt);
+      })) {
+        return unavailable('native_occurrence_order_unverified');
+      }
+    }
+    const records = cutoff === undefined ? storedRecords : storedRecords.filter((record) => record.recordedAt < cutoff);
 
     const acts: ModeStateFact['acts'] = {};
     let latestSituationClass: ModeStateFact['latestSituationClass'] = null;
@@ -236,7 +261,8 @@ export function loadModeStateFact(q: ModeStateQuery): ModeStateFact {
     const scopePaths = scopeSource === null ? null : toScopeKeys(scopeSource.inScope, q.projectRoot, platform);
     const wanted = new Set(q.ruleIds);
     const remindersByRule = groupAscending(
-      Object.entries(allReminders).filter(([ruleId]) => wanted.has(ruleId)).flatMap(([ruleId, times]) => times.map((at): readonly [string, string] => [ruleId, at])),
+      Object.entries(allReminders).filter(([ruleId]) => wanted.has(ruleId)).flatMap(([ruleId, times]) =>
+        times.filter((at) => cutoff === undefined || at < cutoff).map((at): readonly [string, string] => [ruleId, at])),
     );
     const declared = latestSituationClass !== null;
     return {

@@ -18,6 +18,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import {
+  RuntimeStateManager,
   validatePdConfig,
   computeEffectivePdConfig,
   computeFeatureFlagsFromConfig,
@@ -27,6 +28,7 @@ import {
   INTERNAL_AGENT_NAMES,
   VALID_PROFILE_TYPES,
   VALID_PI_AI_OUTPUT_PATH_STRATEGIES,
+  pdProviderCatalog,
 } from '@principles/core/runtime';
 import type {
   EffectivePdConfig,
@@ -39,6 +41,7 @@ import type {
   FeatureFlagsResult,
   PiAiOutputPathStrategy,
 } from '@principles/core/runtime';
+import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { errorMessage } from '../utils/response.js';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -1136,7 +1139,7 @@ export function isAdaptiveActivationHost(value: unknown): value is AdaptiveActiv
 export const ADAPTIVE_ACTIVATION_SERVICE_PRESET = {
   id: 'decisions-openrouter-respan',
   label: 'Decisions (OpenRouter / Respan)',
-  endpoint: 'https://openrouter.ai/api/alpha/decisions',
+  endpoint: 'https://openrouter.ai/api/v1/systemone',
   model: 'respan/span-01-lite:free',
   provider: 'Respan',
   apiKeyEnv: 'OPENROUTER_API_KEY',
@@ -1164,10 +1167,29 @@ export type AdaptiveActivationUpdateResult =
   | AdaptiveActivationUpdateResultOk
   | AdaptiveActivationUpdateResultErr;
 
-function isConfiguredSection(section: { endpoint?: string; model?: string; apiKeyEnv?: string } | undefined): boolean {
-  return section !== undefined
-    && typeof section.endpoint === 'string' && section.endpoint.length > 0
-    && typeof section.model === 'string' && section.model.length > 0
+function isConfiguredSection(
+  section:
+    | { endpoint?: string; model?: string; apiKeyEnv?: string; catalogProvider?: string }
+    | undefined,
+): boolean {
+  if (section === undefined) return false;
+  if (typeof section.model !== 'string' || section.model.length === 0) return false;
+  // Catalog mode: catalogProvider + model must hit the pi-ai classifier catalog
+  // (matching AdaptiveActivationConsoleModel's serviceConfigured bar) and resolve
+  // a credential env either explicitly or via the catalog default.
+  if (typeof section.catalogProvider === 'string' && section.catalogProvider.trim() !== '') {
+    const catalogProvider = section.catalogProvider.trim();
+    if (pdProviderCatalog.findClassifier(catalogProvider, section.model) === undefined) {
+      return false;
+    }
+    const apiKeyEnv =
+      typeof section.apiKeyEnv === 'string' && section.apiKeyEnv.trim() !== ''
+        ? section.apiKeyEnv
+        : pdProviderCatalog.classifierDefaultApiKeyEnv(catalogProvider);
+    return typeof apiKeyEnv === 'string' && apiKeyEnv.length > 0;
+  }
+  // Legacy mode: the historical endpoint/model/apiKeyEnv triple.
+  return typeof section.endpoint === 'string' && section.endpoint.length > 0
     && typeof section.apiKeyEnv === 'string' && section.apiKeyEnv.length > 0;
 }
 
@@ -1369,8 +1391,8 @@ export function updateAdaptiveActivationSettings(
       ok: false,
       statusCode: 400,
       error: 'adaptive_activation_not_configured',
-      message: 'Cannot enable Adaptive Activation: no complete adaptiveActivation section (endpoint, model, apiKeyEnv) is configured in this workspace.',
-      nextAction: `Save the '${ADAPTIVE_ACTIVATION_SERVICE_PRESET.id}' service preset first, or add adaptiveActivation: {endpoint, model, apiKeyEnv} to .pd/config.yaml.`,
+      message: 'Cannot enable Adaptive Activation: no complete adaptiveActivation section (endpoint, model, apiKeyEnv — or catalogProvider, model) is configured in this workspace.',
+      nextAction: `Save the '${ADAPTIVE_ACTIVATION_SERVICE_PRESET.id}' service preset first, or add adaptiveActivation: {endpoint, model, apiKeyEnv} (or {catalogProvider, model}) to .pd/config.yaml.`,
     };
   }
   // PRI-1196: selection timing belongs to the SAME section as the service.
@@ -1382,7 +1404,7 @@ export function updateAdaptiveActivationSettings(
       ok: false,
       statusCode: 400,
       error: 'adaptive_activation_not_configured',
-      message: 'Cannot save the selection timing: no complete adaptiveActivation section (endpoint, model, apiKeyEnv) is configured in this workspace.',
+      message: 'Cannot save the selection timing: no complete adaptiveActivation section (endpoint, model, apiKeyEnv — or catalogProvider, model) is configured in this workspace.',
       nextAction: `Save the '${ADAPTIVE_ACTIVATION_SERVICE_PRESET.id}' service preset first, then choose the timing.`,
     };
   }
@@ -1412,8 +1434,15 @@ export function updateAdaptiveActivationSettings(
     const existingSectionRaw = Object.hasOwn(rawConfig, 'adaptiveActivation') && isRecord(rawConfig.adaptiveActivation)
       ? rawConfig.adaptiveActivation
       : {};
+    // The service preset writes the LEGACY triplet (endpoint + model +
+    // apiKeyEnv). `catalogProvider` must not survive this write: endpoint +
+    // catalogProvider is a hard validation conflict, which would strand
+    // catalog-mode workspaces with a permanent 400 from the Console.
+    const legacyBase = Object.fromEntries(
+      Object.entries(existingSectionRaw).filter(([key]) => key !== 'catalogProvider'),
+    );
     rawConfig.adaptiveActivation = {
-      ...existingSectionRaw,
+      ...legacyBase,
       endpoint: ADAPTIVE_ACTIVATION_SERVICE_PRESET.endpoint,
       model: ADAPTIVE_ACTIVATION_SERVICE_PRESET.model,
       apiKeyEnv: ADAPTIVE_ACTIVATION_SERVICE_PRESET.apiKeyEnv,
@@ -1584,9 +1613,9 @@ export function updateFeatureFlag(
   const category = (isRecord(existingEntry) && Object.hasOwn(existingEntry, 'category') && typeof existingEntry.category === 'string')
     ? existingEntry.category
     : (DEFAULT_FLAG_CATEGORY.get(featureName) ?? 'quiet');
-  // PRI-637: the Console toggle is the canonical Owner action — an authenticated
-  // server writes this override under an explicit owner intent, so it records
-  // `source: 'owner'` (OWNER_PIN). This also upgrades a previously source-less
+  // PRI-637: the Console toggle is a local settings action, so the existing
+  // override records `source: 'owner'` (OWNER_PIN). That label is not a
+  // durable managed-delivery authorization. This also upgrades a source-less
   // LEGACY_UNKNOWN or system override: an explicit Owner action converts it to
   // OWNER_PIN, which graduation must forever respect.
   existingFeatures[featureName] = { category, enabled, source: 'owner' };
@@ -1633,6 +1662,55 @@ export function updateFeatureFlag(
     feature: featureName,
     enabled: confirmedEnabled,
   };
+}
+
+/**
+ * Only the configured local Owner's normal setting can advance the native
+ * metadata epoch. The generic/raw flag continues to control legacy behavior.
+ * An on mirror is published before its grant; an off grant commits before its
+ * mirror. This biases every partial write towards withholding managed work.
+ */
+export async function updateManagedNativePainMetadataSetting(
+  workspaceDir: string,
+  enabled: boolean,
+  owner: { readonly ownerId: string; readonly credentialId: string },
+): Promise<FeatureFlagUpdateResult> {
+  const feature = 'host_identity_minimal_metadata';
+  if (!fs.existsSync(resolveStateDbPath(workspaceDir))) return updateFeatureFlag(workspaceDir, feature, enabled);
+  const state = new RuntimeStateManager({ workspaceDir, bootstrapIfMissing: false });
+  try {
+    await state.initialize();
+    if (!enabled) {
+      const revoked = await state.withWriteTransaction(async () => state.recordNativePainMetadataAuthority(owner, false));
+      return await state.withWriteTransaction(async () => {
+        // A later real Owner decision must not be overwritten by this mirror.
+        if (state.readNativePainMetadataAuthority()?.epoch !== revoked.epoch) {
+          return {
+            ok: false, statusCode: 409, error: 'native_pain_metadata_setting_changed',
+            message: 'The setting changed again. Refresh before retrying.',
+          };
+        }
+        return updateFeatureFlag(workspaceDir, feature, false);
+      });
+    }
+    return await state.withWriteTransaction(async () => {
+      const saved = updateFeatureFlag(workspaceDir, feature, true);
+      if (!saved.ok) return saved;
+      if (!saved.enabled) {
+        return { ok: false, statusCode: 409, error: 'native_pain_metadata_setting_changed', message: 'The setting changed before it could be confirmed.' };
+      }
+      state.recordNativePainMetadataAuthority(owner, true);
+      return saved;
+    });
+  } catch {
+    return {
+      ok: false, statusCode: 503, error: 'native_pain_metadata_authority_unavailable',
+      message: 'The authorization change could not be confirmed.',
+      nextAction: 'Refresh this workspace setting before retrying.',
+    };
+  } finally {
+    await state.close().catch(() => undefined);
+  }
 }
 
 // ── Runtime Profile CRUD ─────────────────────────────────────────────────────

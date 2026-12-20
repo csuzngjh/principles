@@ -326,6 +326,8 @@ function asyncHandler(fn: AsyncRouteHandler, timeoutMs: number = REQUEST_TIMEOUT
 // ── Application services ─────────────────────────────────────────────────
 
 interface AppServices {
+  /** Optional isolated reader for a bounded, local preview. Decisions always use the workspace store. */
+  readBrief?: Parameters<typeof handleApprovalsRoute>[5];
   workspaceDir: string;
   configStore: WorkspaceConfigStore;
   workspaceService: WorkspaceService;
@@ -524,7 +526,7 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
         const approvalsIdentity = resolveOwnerIdentity(process.env, defaultOwnerIdentityHomeDir());
         const approvalsOwner = approvalsIdentity.ownerId !== null && approvalsIdentity.credentialId !== null
           ? { ownerId: approvalsIdentity.ownerId, credentialId: approvalsIdentity.credentialId } : null;
-        asyncHandler(() => handleApprovalsRoute(req, res, services.workspaceDir, subPath, approvalsOwner))(req, res);
+        asyncHandler(() => handleApprovalsRoute(req, res, services.workspaceDir, subPath, approvalsOwner, services.readBrief))(req, res);
         return;
       }
 

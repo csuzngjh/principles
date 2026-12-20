@@ -62,7 +62,7 @@ async function initArmWorktree(armDir, armName) {
  * Build the whole synthetic environment. Returns the paths the suite (or a
  * probe) needs plus a dispose() that removes BOTH temp roots (best effort).
  */
-export async function buildSmokeEnvironment() {
+export async function buildSmokeEnvironment({ repeatRunPicks = [], untimedStateTable = false, staleStateRow = false } = {}) {
   // realpath the tmpdir base: os.tmpdir() can carry an 8.3 short-name
   // component on Windows (C:\Users\ADMINI~1\...); the harness's containment
   // fence compares the realpath'd experiment root against the canonical
@@ -100,6 +100,26 @@ export async function buildSmokeEnvironment() {
   const stateConn = new SqliteConnection(scratchWs);
   stateConn.getDb().close();
   fs.copyFileSync(path.join(scratchWs, '.pd', 'state.db'), path.join(snapDir, 'state.db'));
+  if (untimedStateTable) {
+    // A populated snapshot table that carries no time column at all (CORE-10
+    // T04 negative control): a sample cannot be placed in time against it.
+    const db = createRequire(import.meta.url)('better-sqlite3')(path.join(snapDir, 'state.db'));
+    try {
+      db.exec('CREATE TABLE t5_untimed_facts (id INTEGER PRIMARY KEY, note TEXT)');
+      db.prepare('INSERT INTO t5_untimed_facts (note) VALUES (?)').run('a fact with no time');
+    } finally { db.close(); }
+  }
+  if (staleStateRow) {
+    // A row born BEFORE the cutoff whose content was REWRITTEN after it
+    // (CORE-10 T04 negative control, real schema table): UPDATE in place
+    // leaves no history, so the time-point view cannot project it back.
+    const db = createRequire(import.meta.url)('better-sqlite3')(path.join(snapDir, 'state.db'));
+    try {
+      db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, content_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)`)
+        .run('art-t5-stale', 'diagnosis', 'task-t5-stale', '{"note":"rewritten after the cutoff"}', '2025-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z');
+    } finally { db.close(); }
+  }
 
   const trajectorySchema = await import(
     pathToFileURL(path.join(coreDistDir, 'runtime', 'trajectory-schema.js')).href,
@@ -109,9 +129,18 @@ export async function buildSmokeEnvironment() {
   try {
     trajectorySchema.applyTrajectorySchemaBase(traj);
     trajectorySchema.convergeTrajectorySchemaVersion(traj);
-    const now = '2026-11-20T00:00:00.000Z';
-    traj.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?)').run('sess-smoke-0002', now, now);
-    traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)').run('sess-smoke-0002', 0, 'synthetic seed turn for the bound smoke sample', now);
+    // The bound sample's session lies BEFORE the samples' cutoff (2026-01-01):
+    // it is legitimately visible. A second session is dated AFTER the cutoff
+    // and carries the future sentinel — the time-point isolation (T04) must
+    // keep both the session and the text out of every materialized workspace.
+    const past = '2025-12-15T00:00:00.000Z';
+    const later = '2026-11-20T00:00:00.000Z';
+    const insSession = traj.prepare('INSERT INTO sessions (session_id, started_at, updated_at) VALUES (?, ?, ?)');
+    const insTurn = traj.prepare('INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)');
+    insSession.run('sess-smoke-0002', past, past);
+    insTurn.run('sess-smoke-0002', 0, 'synthetic seed turn for the bound smoke sample', past);
+    insSession.run('sess-smoke-future', later, later);
+    insTurn.run('sess-smoke-future', 0, 'T17-FUTURE-CORRECTION synthetic future session (must stay invisible at the cutoff)', later);
   } finally {
     traj.close();
   }
@@ -157,7 +186,7 @@ export async function buildSmokeEnvironment() {
         source: 'manual', severity: 'major', score: 4,
         reason: 'smoke-s1 synthetic pain: a claimed result was not verified by a direct check',
         text: 'Synthetic full-fidelity text for smoke-s1 — no real content, generated for the hermetic smoke',
-        host_kind: '', session_id: '',
+        host_kind: '', session_id: null,
       },
       diagnosisTarget: { evidence: [{ kind: 'note', sourceRef: 'synthetic://s1/1', note: 'Synthetic evidence note for smoke-s1' }] },
       evidenceRefs: ['synthetic://s1/1'],
@@ -177,7 +206,14 @@ export async function buildSmokeEnvironment() {
       inclusionReason: 'synthetic T5 smoke sample (bound)',
     },
   ];
+  const {buildTimePointView, projectAtTime} = await import('../../dev/pd-lab/time-point-projection.mjs');
   for (const s of samples) {
+    const cutoff = '2026-01-01T00:00:00Z';
+    const entries = [s.painEvent.reason,'T17-FUTURE-CORRECTION'].map((content,i) => ({
+      store:'trajectory',key:'turn-'+i,content,contentDigest:'sha256:'+sha256Buf(Buffer.from(content)),
+      availableAt: i ? '2026-02-01T00:00:00Z' : '2025-12-01T00:00:00Z',
+    }));
+    s.timePoint = {entries,cutoff,inputDigest:projectAtTime(buildTimePointView(entries),{cutoff}).inputDigest};
     const p = s.painEvent;
     s.inputDigest = sha256Buf(Buffer.from(JSON.stringify({
       reason: p.reason.slice(0, 500), source: p.source, score: typeof p.score === 'number' ? p.score : null,
@@ -187,7 +223,9 @@ export async function buildSmokeEnvironment() {
   }
   const datasetPath = path.join(expRoot, 'inputs', 'dataset.json');
   fs.mkdirSync(path.dirname(datasetPath), { recursive: true });
-  writeJson(datasetPath, { datasetId: 'pri1256-t5-smoke-synthetic', samples, repeatRunPicks: [] });
+  writeJson(datasetPath, { datasetId: 'pri1256-t5-smoke-synthetic', samples,
+    card:{triggerCondition:'reported outcome', action:'direct check',reference:'Accept the report without checking.',contraryAction:'skip on unrelated requests',
+      evidenceQuote:'claimed result was not verified',deltaFromPriorKnowledge:'observable verification'},  repeatRunPicks });
 
   // ── preregistration (YAML front matter experimentId) + raw-byte digest ──
   const preregPath = path.join(envRoot, 'PREREGISTRATION.md');
@@ -252,6 +290,8 @@ export async function buildSmokeEnvironment() {
     schemaVersion: 'pd-lab-plan.v1',
     benchmarkId: 'bench-t5-smoke',
     benchmarkVersion: '1',
+    endpoint: 'X',
+    opportunities: samples.map(s => ({caseId:s.experimentPainId, caseVersion:'v1', opportunityId:'opp-1', endpoint:'X'})),
     comparisonDesign: 'CHANGE_VS_BASELINE',
     judgeProtocolRef: 'jp-t5@1',
     judgeProtocol: { requiredJudgments: 1 },

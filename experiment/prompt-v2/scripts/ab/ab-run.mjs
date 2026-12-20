@@ -37,9 +37,15 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import {
   bootstrapConfigContext, currentConfig, configArms, armWorktree, runPd, loadDataset,
-  runDir, armOrderFor, materializeWorkspace, gitHead, childEnv, sha256, sha256File,
-  armWorkspaceDir, preflightChecks,
+  runDir, plannedArmOrder, materializeWorkspace, childEnv, sha256, sha256File,
+  unitWorkspaceDir, preflightChecks, assertWorkspaceIsolation, manifestIdentity, executionIdentity, assertRunIdentity,
+  writeJsonFileSyncAtomic, readJsonFileRetrying,
 } from './ab-lib.mjs';
+// SPEC-PD-LAB-CORE-10 v0.3 §6.2: the canonical budget ledger engine lives in
+// core (same implementation the pd-cli child attaches to); the lab-side
+// send authorization (sendQualifiedRequest / sendCalibrationRequest) is in
+// scripts/dev/pd-lab/research-send-authorization.mjs.
+import { attachRunBudget, core10TransportMode } from './ab-lib.mjs';
 
 const require = createRequire(import.meta.url);
 const Database = require('better-sqlite3');
@@ -112,36 +118,36 @@ const dir = runDir(args.runId); // validates runId (pattern + strict under-runs 
 const recordsDir = path.join(dir, 'records');
 fs.mkdirSync(recordsDir, { recursive: true });
 
+// For approved generation, only the child transport charges attempts.
+const requestBudget = attachRunBudget('ab-run:' + args.runId + ':' + args.shardId);
+
 // Global sample index (CF-12): arm order must be a function of the sample's
 // position in the FULL dataset, never the shard-local list position.
 const globalIndexById = new Map(dataset.samples.map((s, i) => [s.experimentPainId, i]));
+const sampleById = new Map(dataset.samples.map((s) => [s.experimentPainId, s]));
 
 // Manifest FIRST (visibility), then workspaces (per-artifact atomic placement).
 const shardId = sha256((args.samples ?? ['ALL']).join(',') + '|' + args.shardId).slice(0, 8);
 const manifestPath = path.join(dir, `run-manifest.${shardId}.json`);
 const cfg = currentConfig();
+// The identity block comes from the one authority both execution entries
+// share (ab-lib manifestIdentity): it is what resume verifies and what every
+// unit record binds to.
+const identity = manifestIdentity();
+// `manifest.arms` accumulates run state (derived config digests per unit), so
+// it is a COPY of the identity's arm block — never the identity object itself.
 const manifest = {
   runId: args.runId,
   shard: args.samples ?? 'ALL',
   shardId: args.shardId,
   startedAt: new Date().toISOString(),
-  experimentId: cfg.experimentId,
-  configSha256: cfg.verification.configSha256,
-  preregistrationStatus: cfg.verification.preregistrationStatus,
-  preregistrationSha256: cfg.verification.preregistrationSha256,
-  roles: { baseline: cfg.baselineArm, candidate: cfg.candidateArm },
-  arms: Object.fromEntries(configuredArms.map((armId) => [
-    armId,
-    {
-      head: gitHead(armWorktree(armId)),
-      expectedHead: cfg.arms[armId].expectedHead,
-      worktree: armWorktree(armId),
-    },
-  ])),
-  datasetFile: cfg.dataset.file,
-  datasetSha256: cfg.dataset.sha256,
-  snapshot: { dir: cfg.snapshot.dir, sha256: cfg.snapshot.sha256 },
+  ...identity,
+  arms: structuredClone(identity.arms),
 };
+// CORE-10 §9.3: the experiment identity this invocation runs under
+// (registration, dataset, snapshot, arm builds, request budget). Every unit
+// record binds to it; a record written under another identity is foreign.
+const execIdentity = executionIdentity(requestBudget, identity);
 // PRI-1284 r2 (review): the effective budget belongs to the RUN, not to this
 // invocation. On resume, read the budget the first writer recorded: an
 // omitted flag adopts it (the grid launcher forwards nothing and the shard
@@ -149,15 +155,18 @@ const manifest = {
 // BEFORE the manifest is rewritten or any workspace/record side effect —
 // ab-metrics aggregates every record under the run id, so a mixed budget
 // would silently corrupt the comparison.
-// (readFileSync directly — an existsSync check ahead of the read would be a
-// file-system race and would also break when the manifest appears between
-// the two calls; ENOENT simply means first write for this run id.)
-let priorBudget = null;
+// (readJsonFileRetrying, never existsSync-then-read: an existsSync check ahead
+// of the read would be a file-system race and would also break when the
+// manifest appears between the two calls; ENOENT simply means first write for
+// this run id. Torn content from a pre-atomic writer is retried briefly; a
+// manifest that STAYS unreadable is caught here and refused by the identity
+// guard below with the structured RUN_IDENTITY_MISMATCH — zero side effects
+// before it, no silent budget fallback.)
+let priorManifest = null;
 try {
-  priorBudget = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).budget ?? null;
-} catch (err) {
-  if (err && err.code !== 'ENOENT') throw err;
-}
+  priorManifest = readJsonFileRetrying(manifestPath);
+} catch { /* unreadable manifest: refused by the identity guard below */ }
+const priorBudget = priorManifest?.budget ?? null;
 if (priorBudget) {
   for (const key of ['reps', 'formationDepth']) {
     if (args[key] !== null && args[key] !== priorBudget[key]) {
@@ -168,28 +177,64 @@ if (priorBudget) {
   }
 }
 manifest.budget = { reps: args.reps, formationDepth: args.formationDepth };
-manifest.updatedAt = new Date().toISOString();
-fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-
-// Materialize this shard's OWN arm workspaces (never shared across shards);
-// the derived-config digest per arm is recorded after materialization.
-for (const arm of arms) {
-  const m = materializeWorkspace(arm, { shardId: args.shardId });
-  manifest.arms[arm].derivedConfigSha256 = m.configSha256;
-}
-manifest.updatedAt = new Date().toISOString();
-fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
 const samples = dataset.samples.filter((s) => (args.samples ? args.samples.includes(s.experimentPainId) : true));
+const repeatPicks = dataset.repeatRunPicks ?? [];
+// Recovery fix 2026-11-22: the frozen dataset carries repeatRunPicks
+// (S07/S10/S12/S02/S14 -> 3 reps per arm), but this experiment's frozen
+// design is ONE run per sample per arm (8 chains, requestCap 64). --reps N
+// caps the rep set explicitly instead of silently burning the quota on
+// surplus reps.
+const repsFor = (sid) => {
+  const datasetReps = repeatPicks.includes(sid) ? [0, 1, 2] : [0];
+  return args.reps === null ? datasetReps : datasetReps.filter((r) => r < args.reps);
+};
+
+// CORE-10 §9.3 (T06): a persisted record that does not bind to THIS invocation's
+// execution identity (registration / dataset incl. the arm-order seed / arm
+// heads / request budget) is FOREIGN — whichever shard wrote it, since
+// ab-metrics aggregates every record under the run id. An invocation that
+// cannot finish under this run id must not spend budget or leave partial
+// state, so the whole invocation is refused BEFORE the manifest is rewritten,
+// a workspace is touched or a single CLI call is made. The guard is the one
+// authority both execution entries share (ab-lib assertRunIdentity); the
+// per-unit check in runSampleArm stays as the last line of defence.
+const unitOf = (sample, arm, rep) => ({ runId: args.runId, arm, shardId: args.shardId, sampleId: sample.experimentPainId, rep });
+const unitDigestOf = (unit) => sha256(JSON.stringify([
+  unit, execIdentity, sampleById.get(unit.sampleId), manifest.arms[unit.arm]?.head, manifest.budget, arms,
+]));
+assertRunIdentity({ runId: args.runId, recordsDir, executionIdentity: execIdentity, digestOf: unitDigestOf, entry: 'ab-run' });
+
+manifest.updatedAt = new Date().toISOString();
+// Atomic (tmp + rename): sibling shards scan every manifest of the run id
+// while this shard is starting — they must never read torn content.
+writeJsonFileSyncAtomic(manifestPath, manifest);
 
 function recordPath(sampleId, arm, rep) {
   const suffix = rep > 0 ? `.rep${rep}` : '';
   return path.join(recordsDir, `${sampleId}.${arm}${suffix}.json`);
 }
 
+/**
+ * CORE-10 §4.3.3: freeze one unit's state.db (plus WAL sidecars) into
+ * `<runDir>/units/` so the next unit's workspace wipe cannot destroy this
+ * unit's evidence. Returns the run-relative path recorded on the unit record.
+ */
+function archiveUnitDb(ws, arm, sampleId, rep) {
+  const suffix = rep > 0 ? `.rep${rep}` : '';
+  const unitsDir = path.join(runDir(args.runId), 'units');
+  fs.mkdirSync(unitsDir, { recursive: true });
+  const base = `${sampleId}.${arm}${suffix}.state.db`;
+  for (const ext of ['', '-wal', '-shm']) {
+    const src = `${ws}/.pd/state.db${ext}`;
+    if (fs.existsSync(src)) fs.copyFileSync(src, path.join(unitsDir, `${base}${ext}`));
+  }
+  return path.join('units', base);
+}
+
 /** Single conditional UPDATE (CAS) — only EXPIRED leases of THIS chain's tasks. */
-function reapExpiredLeases(arm, shardId, taskId, nowIso) {
-  const db = new Database(armWorkspaceDir(arm, shardId) + '/.pd/state.db');
+function reapExpiredLeases(ws, taskId, nowIso) {
+  const db = new Database(ws + '/.pd/state.db');
   try {
     const info = db.prepare(
       `UPDATE tasks SET status = 'retry_wait', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?
@@ -199,8 +244,7 @@ function reapExpiredLeases(arm, shardId, taskId, nowIso) {
   } finally { db.close(); }
 }
 
-function collectArtifacts(arm, shardId, taskId) {
-  const ws = armWorkspaceDir(arm, shardId);
+function collectArtifacts(ws, taskId) {
   const state = new Database(path.join(ws, '.pd', 'state.db'), { readonly: true, fileMustExist: true });
   try {
     const stageIds = [taskId, `diag_rootcause-${taskId}`, `diag_distiller-${taskId}`, `diag_router-${taskId}`];
@@ -290,7 +334,8 @@ async function validateStageArtifacts(arm, artifacts, taskId) {
 // session-binding failure is a sample failure, host by host_kind evidence.
 // ---------------------------------------------------------------------------
 
-import { buildIngressArgs, classifyTerminal, detectDeferOnly, verifyCandidateLinkage } from './ab-lib.mjs';
+import { projectedIngress, classifyTerminal, detectDeferOnly, verifyCandidateLinkage, eventSessionOf } from './ab-lib.mjs';
+import { verifyTimePointWorkspace, forbiddenTimePointTexts } from '../../../../scripts/dev/pd-lab/time-point-workspace.mjs';
 
 /**
  * The closed set of completed terminals resume may honor from a PERSISTED
@@ -300,21 +345,39 @@ import { buildIngressArgs, classifyTerminal, detectDeferOnly, verifyCandidateLin
  */
 const COMPLETED_TERMINAL_STATUSES = ['done', 'done-admission-refused', 'done-no-candidate', 'done-deferred'];
 
-async function runSampleArm(sample, arm, rep) {
+/**
+ * CORE-10 unit identity: one execution unit = (run, arm, shard, sample, rep)
+ * bound to the exact inputs that produce it (config digest, dataset digest,
+ * sample, arm head, budget, request cap + ledger generation). A persisted
+ * record that carries a DIFFERENT digest is foreign to this unit — it can
+ * neither be resumed as this unit's result nor be overwritten by it.
+ */
+function unitIdentity(sample, arm, rep) {
+  const unit = unitOf(sample, arm, rep);
+  const ws = unitWorkspaceDir(unit);
+  const unitDigest = unitDigestOf(unit);
   const repPath = recordPath(sample.experimentPainId, arm, rep);
-  let resumedTaskId = null;
-  const priorExists = (() => { try { fs.statSync(repPath); return true; } catch { return false; } })();
-  if (priorExists) {
-    const prior = JSON.parse(fs.readFileSync(repPath, 'utf8'));
-    // PRI-1254 r2 (review 0007 / P1-05): resume ONLY the closed set of
-    // legitimate completed terminals with verified ok — no prefix matching,
-    // no implied extension. failed / incomplete / ok=false records follow
-    // the original re-execution logic.
-    if (COMPLETED_TERMINAL_STATUSES.includes(prior.status) && prior.verification?.ok === true) return prior;
-    if (prior.newTaskId) resumedTaskId = prior.newTaskId;
+  const prior = fs.existsSync(repPath) ? JSON.parse(fs.readFileSync(repPath, 'utf8')) : null;
+  const matches = prior?.unitDigest === unitDigest && prior.workspaceName === path.basename(ws)
+    && prior.experimentPainId === unit.sampleId && prior.rep === rep && prior.arm === arm && prior.shardId === args.shardId;
+  return { unit, ws, unitDigest, repPath, prior, matches };
+}
+
+async function runSampleArm(sample, arm, rep) {
+  const { unit, ws, unitDigest, repPath, prior, matches } = unitIdentity(sample, arm, rep);
+  if (prior?.unitDigest && !matches) throw new Error('UNIT_IDENTITY_MISMATCH: use a new run id');
+  const taskProof = path.join(ws, 'unit-task.json');
+  const resumedTaskId = matches && prior.newTaskId ? prior.newTaskId : null;
+  assertWorkspaceIsolation(ws, {phase:'unit:pre-resume'});
+  if (resumedTaskId) {
+    if (!fs.existsSync(path.join(ws,'.pd','state.db'))) throw new Error('UNIT_STATE_MISSING');
+    const proof = JSON.parse(fs.readFileSync(taskProof, 'utf8'));
+    if (proof.unitDigest !== unitDigest || proof.taskId !== resumedTaskId) throw new Error('UNIT_TASK_MISMATCH');
   }
   const record = {
     experimentPainId: sample.experimentPainId, arm, armRole: arm === cfg.baselineArm ? 'baseline' : 'candidate', rep, shardId: args.shardId,
+    unitDigest, unit, executionIdentity: execIdentity, workspaceName:path.basename(ws), runId:args.runId,
+    armOrder:plannedArmOrder(dataset,sample,rep,args.runId,arms),
     originalPainId: sample.originalPainId,
     inputDigest: sample.inputDigest,
     steps: [], status: 'running', startedAt: new Date().toISOString(),
@@ -330,13 +393,79 @@ async function runSampleArm(sample, arm, rep) {
     fs.writeFileSync(repPath, JSON.stringify(record, null, 2) + '\n', 'utf8');
     return record;
   };
+  // A replaced record's PRIOR content is archived before any rewrite.
+  const archivePrior = () => {
+    if (!prior) return;
+    const history = path.join(dir,'attempts');
+    fs.mkdirSync(history,{recursive:true});
+    fs.appendFileSync(path.join(history,path.basename(repPath)+'.jsonl'),JSON.stringify(prior)+'\n');
+  };
   try {
+    // 0) Workspace. A time-point sample gets the per-event view visible at
+    // its cutoff (CORE-10 §4.3, T04), verified from the workspace's own read
+    // boundary BEFORE any CLI call. A sample that cannot be isolated is a
+    // terminal refusal: retrospective analysis only, never a prospective run.
+    const eventSession = eventSessionOf(sample);
+    let materialized;
+    try {
+      materialized = materializeWorkspace(arm, {workspaceDir:ws, force:!resumedTaskId, timePoint: sample.timePoint ?? null, eventSession});
+    } catch (err) {
+      if (err?.code !== 'TIME_POINT_ISOLATION_IMPOSSIBLE') throw err;
+      return fail('time_point_isolation_impossible', err.message,
+        {nextAction:'the sample cannot be placed at its time point — keep it to retrospective analysis, do not run it prospectively'});
+    }
+    manifest.arms[arm].derivedConfigSha256 ??= materialized.configSha256;
+    manifest.arms[arm].unitConfigs ??= {};
+    manifest.arms[arm].unitConfigs[path.basename(ws)] = materialized.configSha256;
+    if (sample.timePoint) {
+      const forbiddenTexts = forbiddenTimePointTexts(sample.timePoint);
+      const isolation = verifyTimePointWorkspace({
+        workspace: ws, cutoff: sample.timePoint.cutoff, forbiddenTexts, eventSession,
+        // A resumed workspace already holds the run's own rows, dated by the
+        // real clock: only the future-text scan applies to it.
+        phase: resumedTaskId ? 'after-run' : 'materialized',
+      });
+      record.workspaceIsolation = {cutoff: sample.timePoint.cutoff, forbiddenTexts: forbiddenTexts.length, ...isolation};
+      if (!isolation.ok) {
+        archivePrior();
+        return fail('time_point_isolation_violated',
+          'the workspace holds information from after the cutoff: ' + isolation.problems.slice(0, 5).join('; '),
+          {nextAction:'the unit saw or produced later information — exclude it from the prospective analysis and investigate the snapshot'});
+      }
+    }
+    if (matches && resumedTaskId && COMPLETED_TERMINAL_STATUSES.includes(prior.status) && prior.verification?.ok === true) return prior;
+    archivePrior();
     // 1) Ingress (resume reuses the ingressed task — never re-records the pain).
     let newTaskId = resumedTaskId;
     if (!newTaskId) {
-      const painEvent = sample.painEvent;
-      const { argv: recArgs, evidence } = buildIngressArgs(painEvent);
+      const { argv: recArgs, evidence } = projectedIngress(sample);
       record.ingress = evidence; // evidence FIRST: even a failed ingress keeps its facts
+      // CORE-10 §4.3.1 (T03): a reason the CLI limit truncates is not a
+      // faithful parameterized input — the dropped tail may carry key
+      // requirements/IDs/times/anchors and same-prefix samples collapse onto
+      // one inputDigest (red-proven). Preregistration-bound runs refuse such
+      // samples BEFORE any CLI invocation; legacy batch replays keep the
+      // historical truncate-with-facts behavior (the loader normalizes
+      // `legacy` to a {batch} object or null — truthiness of the object is
+      // the exemption).
+      const isLegacyBatch = Boolean(cfg.legacy && cfg.legacy.batch);
+      if (evidence.faithfulness.unsupportedFields.length && !isLegacyBatch) {
+        return fail('ingress_input_not_faithful', 'Unsupported event fields: ' + evidence.faithfulness.unsupportedFields.join(','),
+          {status:'ingress_input_not_faithful', nextAction:'bind verified historical evidence before replay'});
+      }
+      if (evidence.faithfulness?.tailNotRepresentable === true && !isLegacyBatch) {
+        record.ingressMode = 'ingress_input_not_faithful';
+        log('ingress-input-not-faithful', {
+          basis: 'reason exceeds the CLI limit; the dropped tail is not representable in the parameterized input',
+          originalSha256: evidence.faithfulness.originalSha256,
+          sentSha256: evidence.faithfulness.sentSha256,
+          originalLength: evidence.reasonOriginalLength,
+          sentLength: evidence.reasonSentLength,
+        });
+        return fail('ingress_input_not_faithful',
+          `reason of ${evidence.reasonOriginalLength} chars exceeds the CLI limit of ${evidence.reasonSentLength} — the dropped tail may carry key requirements/IDs/times/anchors; sample refused before any write`,
+          { status: 'ingress_input_not_faithful', nextAction: 'shorten the dataset reason to <=500 chars at preparation time, or run with a legacy batch config for historical replay' });
+      }
       // PRI-1254 r2 (review P1-02): a session-bound sample whose host cannot
       // be SAFELY expressed on the real CLI (unknown/codex-without-lineage —
       // omitting --host would hard-default the CLI to openclaw) fails closed
@@ -350,7 +479,16 @@ async function runSampleArm(sample, arm, rep) {
           { status: 'failed' });
       }
       log('ingress', { mode: evidence.ingressMode, code: null, stdoutTail: null, stderrTail: null });
-      const ingress = await runPd(arm, recArgs, { shardId: args.shardId });
+      // CORE-10 §9.3: the pain-record call may run the whole inline diagnosis
+      // chain (diagnostician_async_cli) — it is model-facing and charges too.
+      if (requestBudget && core10TransportMode(cfg) !== 'approved-real') {
+        const verdict = requestBudget.claim({ purpose: `ingress:${sample.experimentPainId}` });
+        if (!verdict.ok) {
+          return fail('budget_exhausted', verdict.reasonCode, { status: 'budget_refused', nextAction: verdict.nextAction });
+        }
+        log('budget-claim', { purpose: `ingress:${sample.experimentPainId}`, spent: verdict.spent, requestCap: verdict.requestCap });
+      }
+      const ingress = await runPd(arm, recArgs, { workspaceDir: ws });
       // Full-trajectory contract: a binding failure is a SAMPLE failure —
       // never auto-re-record without the session (that changes the input
       // category of the research subject; TECH §7 / T3b §5.8C).
@@ -391,6 +529,8 @@ async function runSampleArm(sample, arm, rep) {
       log('ingress', { mode: 'resumed', reusedTaskId: newTaskId });
     }
     record.newTaskId = newTaskId;
+    if (!resumedTaskId) fs.writeFileSync(taskProof, JSON.stringify({unitDigest,taskId:newTaskId}));
+    else record.ingress = prior.ingress;
 
     // 2) Diagnosis chain with lease-reaper CAS + one lease_conflict retry.
     // Recovery fix 2026-11-22 (intent ON/OFF pilot): `pain record` runs the
@@ -401,7 +541,7 @@ async function runSampleArm(sample, arm, rep) {
     // expected pending/retry_wait"). Skip it and synthesize the diag evidence
     // from the ingress JSON instead of waiting 10 minutes for a doomed retry.
     const chainAlreadyDiagnosed = (() => {
-      const wsDbPre = new Database(path.join(armWorkspaceDir(arm, args.shardId), '.pd', 'state.db'), { readonly: true });
+      const wsDbPre = new Database(path.join(ws, '.pd', 'state.db'), { readonly: true });
       try {
         const parent = wsDbPre.prepare('SELECT status FROM tasks WHERE task_id = ?').get(newTaskId)?.status;
         const router = wsDbPre.prepare('SELECT status FROM tasks WHERE task_id = ?').get(`diag_router-${newTaskId}`)?.status;
@@ -419,16 +559,24 @@ async function runSampleArm(sample, arm, rep) {
       });
       diag = { code: 0, stdout: JSON.stringify(record.ingressJson ?? { status: 'succeeded', taskId: newTaskId }), stderr: '' };
     } else {
-      const reapNow = () => reapExpiredLeases(arm, args.shardId, newTaskId, new Date().toISOString());
+      const reapNow = () => reapExpiredLeases(ws, newTaskId, new Date().toISOString());
       const reaped = reapNow();
       if (reaped > 0) log('lease-reap', { reaped });
-      diag = await runPd(arm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, shardId: args.shardId });
+      // CORE-10 §9.3: atomic pre-deduction BEFORE the model-facing call.
+      if (requestBudget && core10TransportMode(cfg) !== 'approved-real') {
+        const verdict = requestBudget.claim({ purpose: `diagnose:${newTaskId}` });
+        if (!verdict.ok) {
+          return fail('budget_exhausted', verdict.reasonCode, { status: 'budget_refused', nextAction: verdict.nextAction });
+        }
+        log('budget-claim', { purpose: `diagnose:${newTaskId}`, spent: verdict.spent, requestCap: verdict.requestCap });
+      }
+      diag = await runPd(arm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, workspaceDir: ws });
       // A lease_conflict against an ALREADY-succeeded task is the spurious
       // inline-consumer condition — verify from the DB BEFORE burning the
       // 10-minute retry sleep; only a genuinely held lease waits and retries.
       if (diag.code !== 0 && /lease_conflict/i.test(diag.stdout + diag.stderr)) {
         const recheck = (() => {
-          const wsDbRe = new Database(path.join(armWorkspaceDir(arm, args.shardId), '.pd', 'state.db'), { readonly: true });
+          const wsDbRe = new Database(path.join(ws, '.pd', 'state.db'), { readonly: true });
           try {
             return {
               parent: wsDbRe.prepare('SELECT status FROM tasks WHERE task_id = ?').get(newTaskId)?.status,
@@ -443,10 +591,14 @@ async function runSampleArm(sample, arm, rep) {
           await new Promise((r2) => setTimeout(r2, 10 * 60_000));
           const reaped2 = reapNow();
           log('lease-reap-retry', { reaped: reaped2 });
-          diag = await runPd(arm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, shardId: args.shardId });
+          if (requestBudget && core10TransportMode(cfg) !== 'approved-real') {
+            const retry = requestBudget.claim({purpose:'diagnosis-retry:' + newTaskId});
+            if (!retry.ok) return fail('budget_exhausted', retry.reasonCode, {status:'budget_refused',nextAction:retry.nextAction});
+          }
+          diag = await runPd(arm, ['diagnose', 'run', '--task-id', newTaskId], { timeoutMs: 3 * 60 * 60_000, workspaceDir: ws });
           if (diag.code !== 0 && /lease_conflict/i.test(diag.stdout + diag.stderr)) {
             const recheck2 = (() => {
-              const wsDbRe2 = new Database(path.join(armWorkspaceDir(arm, args.shardId), '.pd', 'state.db'), { readonly: true });
+              const wsDbRe2 = new Database(path.join(ws, '.pd', 'state.db'), { readonly: true });
               try {
                 return {
                   parent: wsDbRe2.prepare('SELECT status FROM tasks WHERE task_id = ?').get(newTaskId)?.status,
@@ -493,7 +645,7 @@ async function runSampleArm(sample, arm, rep) {
     // The optional --formation-depth N stops after N complete candidate
     // chains (dreamer->philosopher->scribe) for upstream request-budget
     // control.
-    const wsDb = path.join(armWorkspaceDir(arm, args.shardId), '.pd', 'state.db');
+    const wsDb = path.join(ws, '.pd', 'state.db');
     const chainFormationSnapshot = () => {
       const sdb = new Database(wsDb, { readonly: true });
       try {
@@ -560,7 +712,15 @@ async function runSampleArm(sample, arm, rep) {
         // legitimately return no_ready_tasks (e.g. our chain's tasks are all
         // in retry_wait backoff) while foreign tasks sit ahead — that is a
         // poll-again signal, never a foreign lease.
-        const once = await runPd(arm, ['runtime', 'internalization', 'run-once', '--runner', runner, '--only-candidates', snap.cands.join(',')], { timeoutMs: 30 * 60_000, shardId: args.shardId });
+        // CORE-10 §9.3: atomic pre-deduction BEFORE the model-facing call.
+        if (requestBudget && core10TransportMode(cfg) !== 'approved-real') {
+          const verdict = requestBudget.claim({ purpose: `run-once:${runner}` });
+          if (!verdict.ok) {
+            return fail('budget_exhausted', verdict.reasonCode, { status: 'budget_refused', nextAction: verdict.nextAction, formationOutcome: 'budget-exhausted' });
+          }
+          log('budget-claim', { purpose: `run-once:${runner}`, spent: verdict.spent, requestCap: verdict.requestCap });
+        }
+        const once = await runPd(arm, ['runtime', 'internalization', 'run-once', '--runner', runner, '--only-candidates', snap.cands.join(',')], { timeoutMs: 30 * 60_000, workspaceDir: ws });
         let j = null;
         try { j = JSON.parse(once.stdout.slice(once.stdout.indexOf('{'))); } catch { /* raw */ }
         const decision = j?.decision ?? 'unknown';
@@ -586,7 +746,11 @@ async function runSampleArm(sample, arm, rep) {
     log('internalization-loop', { rounds: loopLog.length, formationDepth: args.formationDepth, formationOutcome, formationComplete, chainTasks: [...finalSnap.byTaskId.values()].map((t) => ({ kind: t.task_kind, status: t.status })), tail: loopLog.slice(-10) });
 
     // 4) Collect + STRICT terminal verification.
-    record.artifacts = collectArtifacts(arm, args.shardId, newTaskId);
+    record.artifacts = collectArtifacts(ws, newTaskId);
+    // CORE-10 §4.3.3 (T06): archive THIS unit's database into the run dir
+    // before the next unit wipes the shared shard workspace — metrics and
+    // audits must read the unit's own frozen state, never the last writer's.
+    record.unitDbRel = archiveUnitDb(ws, arm, sample.experimentPainId, rep);
     const chainDb = new Database(wsDb, { readonly: true });
     const finalRouter = chainDb.prepare('SELECT status FROM tasks WHERE task_id = ?').get(`diag_router-${newTaskId}`)?.status;
     const routerRun = record.artifacts.routerRun;
@@ -636,6 +800,22 @@ async function runSampleArm(sample, arm, rep) {
     // contract — a budget-exhausted formation loop can never certify a
     // done-family terminal.
     verification.checks.formationComplete = formationComplete;
+    // T04 (CORE-10 §4.3): the isolation must also HOLD after the run. A unit
+    // that pulled later information into its workspace while executing cannot
+    // count as a prospective time-point result, whatever its chain terminal.
+    if (sample.timePoint) {
+      const after = verifyTimePointWorkspace({
+        workspace: ws, cutoff: sample.timePoint.cutoff,
+        forbiddenTexts: forbiddenTimePointTexts(sample.timePoint), eventSession, phase: 'after-run',
+      });
+      record.workspaceIsolationAfterRun = after;
+      verification.checks.timePointIsolationHeld = after.ok;
+      if (!after.ok) {
+        verification.errors = [...(verification.errors ?? []),
+          'time-point isolation violated after the run: ' + after.problems.slice(0, 5).join('; ')];
+      }
+    }
+    const isolationHeld = verification.checks.timePointIsolationHeld ?? true;
     const terminal = classifyTerminal({
       diagnoseOk: verification.checks.diagnoseOk,
       routerTaskSucceeded: verification.checks.routerTaskSucceeded,
@@ -647,14 +827,15 @@ async function runSampleArm(sample, arm, rep) {
       formationComplete,
     });
     verification.legitimateTerminal = terminal.legitimateTerminal;
-    verification.ok = terminal.ok;
+    verification.ok = terminal.ok && isolationHeld;
     record.verification = verification;
     record.artifactsSha256 = sha256(JSON.stringify({
       stageArtifacts: (record.artifacts.stageArtifacts ?? []).map((a) => a.artifact_id),
       candidates: (record.artifacts.candidates ?? []).map((c) => c.candidate_id),
       formationArtifacts: (record.artifacts.formationArtifacts ?? []).map((a) => a.artifact_id),
     }));
-    record.status = terminal.status;
+    record.status = isolationHeld ? terminal.status : 'failed';
+    if (!isolationHeld) record.errorCategory = 'time_point_isolation_violated';
     record.finishedAt = new Date().toISOString();
     fs.writeFileSync(repPath, JSON.stringify(record, null, 2) + '\n', 'utf8');
     return record;
@@ -668,17 +849,6 @@ async function runSampleArm(sample, arm, rep) {
   }
 }
 
-const repeatPicks = dataset.repeatRunPicks ?? [];
-// Recovery fix 2026-11-22: the frozen dataset carries repeatRunPicks
-// (S07/S10/S12/S02/S14 -> 3 reps per arm), but this experiment's frozen
-// design is ONE run per sample per arm (8 chains, requestCap 64). --reps N
-// caps the rep set explicitly instead of silently burning the quota on
-// surplus reps.
-const repsFor = (sid) => {
-  const datasetReps = repeatPicks.includes(sid) ? [0, 1, 2] : [0];
-  return args.reps === null ? datasetReps : datasetReps.filter((r) => r < args.reps);
-};
-
 (async () => {
   for (let si = 0; si < samples.length; si++) {
     const sample = samples[si];
@@ -686,8 +856,8 @@ const repsFor = (sid) => {
     // invariant under any shard split.
     const globalIndex = globalIndexById.get(sample.experimentPainId);
     if (globalIndex === undefined) throw new Error(`sample ${sample.experimentPainId} not present in the full dataset samples list`);
-    const order = armOrderFor(args.runId, globalIndex, arms);
     for (const rep of repsFor(sample.experimentPainId)) {
+      const order = plannedArmOrder(dataset,sample,rep,args.runId,arms);
       for (const arm of order) {
         if (!arms.includes(arm)) continue;
         console.log(`[${new Date().toISOString()}] ${sample.experimentPainId} rep${rep} ${arm} (shard ${args.shardId}) …`);
@@ -697,6 +867,6 @@ const repsFor = (sid) => {
     }
   }
   manifest.updatedAt = new Date().toISOString();
-  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  writeJsonFileSyncAtomic(manifestPath, manifest);
   console.log('run complete ->', dir);
 })();

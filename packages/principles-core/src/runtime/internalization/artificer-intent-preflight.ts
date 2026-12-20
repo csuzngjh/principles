@@ -231,7 +231,7 @@ async function transitionToNeedsHumanReview(
       taskId,
       expectedDiagnosticJson,
       patch,
-      { expectedStatus },
+      { expectedStatus, transitionAuthority: 'owner_attention_park' },
     );
     if (updated !== null) break;
   }

@@ -4,6 +4,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { TaskRecord } from '../../task-status.js';
 import type { TaskStore, TaskStoreFilter, TaskStoreUpdatePatch } from './task-store.js';
+import { assertStatusTransitionLegal, type TaskTransitionAuthority, type TransitionWriteOptions } from './task-status-transitions.js';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -94,9 +95,15 @@ export class MemoryTaskStore implements TaskStore {
     return this.tasks.get(taskId) ?? null;
   }
 
-  async updateTask(taskId: string, patch: TaskStoreUpdatePatch): Promise<TaskRecord> {
+  async updateTask(taskId: string, patch: TaskStoreUpdatePatch, options?: TransitionWriteOptions): Promise<TaskRecord> {
     const existing = this.tasks.get(taskId);
     if (!existing) throw new Error(`Task not found: ${taskId}`);
+    // SPEC-002 §4.3: parity with SqliteTaskStore — the in-memory store
+    // enforces the same transition legality so tests never pass against a
+    // store weaker than production.
+    if (patch.status !== undefined) {
+      assertStatusTransitionLegal(existing.status, patch.status, { authority: options?.transitionAuthority, context: `memory updateTask(${taskId})` });
+    }
     const updated: TaskRecord = {
       ...existing,
       ...patch,
@@ -118,6 +125,7 @@ export class MemoryTaskStore implements TaskStore {
       readonly expectedLeaseOwner?: string | null;
       readonly expectedLeaseExpiresAt?: string | null;
       readonly expectedLeaseGeneration?: number;
+      readonly transitionAuthority?: TaskTransitionAuthority;
     },
   ): Promise<TaskRecord | null> {
     const existing = this.tasks.get(taskId);
@@ -135,7 +143,7 @@ export class MemoryTaskStore implements TaskStore {
     // PRI-1274 review round 2 (directive G1): generation fencing parity —
     // legacy rows without a generation read as 0 through TaskRecord.
     if (options?.expectedLeaseGeneration !== undefined && (existing.leaseGeneration ?? 0) !== options.expectedLeaseGeneration) return null;
-    return this.updateTask(taskId, patch);
+    return this.updateTask(taskId, patch, { transitionAuthority: options?.transitionAuthority });
   }
 
   async listTasks(filter?: TaskStoreFilter): Promise<TaskRecord[]> {

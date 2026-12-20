@@ -24,7 +24,11 @@ import {
   verifyPendingClaimForClassification,
   type PendingCorrectionCandidate,
   type PendingReviewResult,
+  CORRECTION_CUE_DOMAIN_ID,
+  CORRECTION_CUE_TARGET_ID,
 } from './governance-signal-admission.js';
+import { projectSettledVerdictsToCueFeedback, removeCueFeedbackByHosts } from './cue-feedback.js';
+import { readConversationIngestionConsent } from './conversation-ingestion/consent.js';
 
 const DEFAULT_MAX_CANDIDATES = 2;
 const DEFAULT_AGGREGATE_BUDGET_MS = 60_000;
@@ -272,6 +276,36 @@ export async function runStage2CorrectionCycle(input: Stage2CorrectionCycleInput
       degradations.push(`${candidate.logicalObservationKey}:stage2_failed:${detail}`);
       skipped += 1;
     }
+  }
+
+  // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1: complete cue-feedback applications a
+  // crash left behind (bounded and idempotent; the verdicts are already durable).
+  try {
+    // §5.3 self-healing: a detection-fact write that raced a revocation sweep
+    // must not outlive it by more than one cycle. Only an explicitly revoked
+    // host is purged here (the sweep owns the full revocation).
+    const revokedHosts: string[] = [];
+    for (const hostKind of ['codex', 'workbuddy', 'openclaw'] as const) {
+      const read = readConversationIngestionConsent(input.workspaceDir, hostKind);
+      if (read.ok && read.record !== null && read.record.decision === 'revoked') revokedHosts.push(hostKind);
+    }
+    if (revokedHosts.length > 0) {
+      const purged = removeCueFeedbackByHosts({ workspaceDir: input.workspaceDir, hostKinds: revokedHosts });
+      if (!purged.ok) degradations.push('cue_feedback_revoked_host_purge:' + purged.reason);
+    }
+  } catch (error) {
+    degradations.push('cue_feedback_revoked_host_purge:' + (error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)));
+  }
+  try {
+    const projected = projectSettledVerdictsToCueFeedback({
+      workspaceDir: input.workspaceDir,
+      domain: CORRECTION_CUE_DOMAIN_ID,
+      targetId: CORRECTION_CUE_TARGET_ID,
+      now,
+    });
+    if (!projected.ok) degradations.push('cue_feedback_projection:' + projected.reason);
+  } catch (error) {
+    degradations.push('cue_feedback_projection:' + (error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)));
   }
 
   // SPEC-PD-PAIN-DETECTION-UPGRADE-001 R4 (W5): bounded trajectory stall scan

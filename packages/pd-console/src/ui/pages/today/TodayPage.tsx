@@ -3,15 +3,17 @@
  *
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { fullMaterialsPath } from '../reflection/JudgmentSheet.js';
+import { TodayReading, useTodayOpening } from './TodayReading.js';
 import { DailyThoughtCard } from '../../components/focus/daily-thought-card.js';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { PageLoading } from '../../components/layout/page-loading.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
 import { Button } from '../../components/ui/button.js';
 import { loadReviewData, type ReviewLoadResult } from '../review/review-data.js';
-import { splitReviewQueue, type ReviewItem } from '../review/review-items.js';
+import { reviewItemPath, splitReviewQueue, type ReviewItem } from '../review/review-items.js';
 import {
   countDecisions,
   isSessionForToday,
@@ -37,9 +39,8 @@ function openSession(ordered: readonly ReviewItem[]): ReviewSession {
   };
 }
 
-export function TodayPage({ featureFlags }: TodayPageProps) {
+export function TodayPage(_props: TodayPageProps) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [result, setResult] = useState<ReviewLoadResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -47,25 +48,21 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
   const load = useCallback(async () => {
     setStatus('loading');
     try {
-      const loaded = await loadReviewData({ featureFlags, t });
-      if (loaded.fatal !== null) {
-        setErrorMessage(loaded.fatal);
-        setStatus('error');
-        return;
-      }
+      // Navigation flags do not change the queue. Their late arrival must not restart this read.
+      const loaded = await loadReviewData({ t });
       setResult(loaded);
       setStatus('ready');
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : t('pages.today.error'));
       setStatus('error');
     }
-  }, [featureFlags, t]);
+  }, [t]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  if (status === 'loading') {
+  if (status === 'loading' && result === null) {
     return (
       <PageShell>
         <PageLoading cardCount={1} label={t('common.loading')} slowLabel={t('pages.today.loading')} />
@@ -88,6 +85,17 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
     );
   }
 
+  return <TodaySpread result={result} retry={load} retrying={status === 'loading'} />;
+}
+
+function TodaySpread({ result, retry, retrying }: {
+  result: ReviewLoadResult;
+  retry: () => Promise<void>;
+  retrying: boolean;
+}) {
+  const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
+  const location = useLocation();
   const queue = splitReviewQueue(result.items);
   const storedSession = readReviewSession();
   const session = isSessionForToday(storedSession) ? storedSession : null;
@@ -120,39 +128,110 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
   const todayRemaining = queue.today.filter((item) => unhandledIds.has(item.id));
   const leftoverRemaining = queue.leftover.filter((item) => unhandledIds.has(item.id));
   const orderedRemaining = [...todayRemaining, ...leftoverRemaining];
-  const deferredItems = session === null
-    ? []
-    : queue.ordered.filter((item) => session.skippedIds.includes(item.id));
+  // A re-parked prompt returns here instead of auto-advancing. Put it
+  // behind the other parked cards, but only offer items still on the server.
+  const parkedOrder = new Map(session?.skippedIds.map((id, index) => [id, index]));
+  const deferredItems = queue.ordered.filter(item => parkedOrder.has(item.id))
+    .sort((a, b) => parkedOrder.get(a.id)! - parkedOrder.get(b.id)!);
+  const first = session === null
+    ? orderedRemaining[0]
+    : unhandledItems.find(item => item.id === resumableIdList[0]);
+  // Read only after the Owner asks to reopen. Stay with the exact parked
+  // record, even if a different item is now first in the evidence chain.
+  const [requested, setRequested] = useState<ReviewItem>();
+  const reopening = finishedToday && requested === deferredItems[0] ? requested : undefined;
+  const opening = first ?? reopening;
+  const source = useTodayOpening(opening, result.approvals);
+  const readySource = source?.kind === 'ready' ? source : null;
+  const readFailed = result.unavailable.length > 0;
+  const partial = readFailed || result.statusNotices.length > 0;
+  const elsewhere = !first && result.workbenchOnly;
+  const statusTestId = result.fatal !== null ? 'today-error-state' : 'today-partial';
+  const readStatus = partial && (
+    <section data-testid={statusTestId} aria-busy={retrying || undefined}>
+      <div role="status">
+        {readFailed && (
+          <p className="today-headline">
+            {t(result.fatal !== null ? 'pages.today.error' : 'pages.today.requestFailed')}
+          </p>
+        )}
+        {result.statusNotices.map(notice => <p className="today-headline" key={notice}>{notice}</p>)}
+      </div>
+      {readFailed && <Button type="button" className="mt-4 min-h-11" disabled={retrying} onClick={() => { void retry(); }}>
+        {t('common.retry')}
+      </Button>}
+    </section>
+  );
+  // Hand the same version to the existing decision reader. Without a
+  // verified preview (including deferred items) read the exact approval
+  // in the workbench instead of using an unversioned quick approval.
+  const openItem = useCallback((item: ReviewItem, replace = false) => {
+    if (item === opening && readySource) {
+      navigate(readySource.target.to, { state: readySource.target.state, replace });
+    } else {
+      navigate(reviewItemPath(item), { state: { todayReviewId: item.id }, replace });
+    }
+  }, [navigate, opening, readySource]);
+
+  // Reopening does not start a session, clear the recap or make a decision.
+  useEffect(() => {
+    if (reopening && source !== undefined) openItem(reopening);
+  }, [reopening, source, openItem]);
+
+  // “Next” is an explicit request; resolve it from the same still-pending queue,
+  // never from a stale link or from a second independently ordered list.
+  useEffect(() => {
+    if (location.state?.nextJudgment !== true) return;
+    if (first && source === undefined) return;
+    if (first) openItem(first, true);
+    else navigate('/focus', { replace: true });
+  }, [first, location.state, navigate, openItem, source]);
+
   function writeAndGo(ordered: readonly ReviewItem[]): void {
-    if (ordered.length === 0) return;
-    const next = openSession(ordered);
-    writeReviewSession(next);
-    navigate(`/review/${encodeURIComponent(next.queueIds[0]!)}`);
+    const [item] = ordered;
+    if (!item || source === undefined) return;
+    writeReviewSession(openSession(ordered));
+    openItem(item);
   }
 
   function resume(): void {
-    if (session === null || resumableIdList.length === 0) return;
+    if (session === null || !first || source === undefined) return;
     writeReviewSession({ ...session, lastSeenAt: new Date().toISOString() });
-    navigate(`/review/${encodeURIComponent(resumableIdList[0]!)}`);
-  }
-
-  function reviewDeferred(): void {
-    if (session === null || counts === null) return;
-    writeAndGo(deferredItems);
+    openItem(first);
   }
 
   return (
     <PageShell width="wide" className="today-spread">
-      <div className="min-w-0 [overflow-wrap:anywhere]">
-        <header className="mb-4 flex flex-wrap items-baseline gap-x-4 gap-y-2 lg:mb-6">
-          <h1 className="text-subtitle font-semibold text-ink">{t('pages.today.heading')}</h1>
+      <div className="today-page">
+        <header className="today-masthead">
+          <h1>{t('pages.today.heading')}</h1>
+          <time dateTime={localDateKey(result.generatedAt)}>{result.generatedAt.toLocaleDateString(i18n.language, {
+            month: 'long', day: 'numeric', weekday: 'long',
+          })}</time>
         </header>
 
+        {first && <TodayReading item={first} source={source} />}
+        {!first && readStatus}
+        {!first && elsewhere && !partial && (
+          <section data-testid="today-workbench-only">
+            <p className="today-headline">{t('pages.today.elsewhere')}</p>
+          </section>
+        )}
+
+        {counts && !finishedToday && handledCount > 0 && (
+          <p className="mt-4 text-caption text-ink-3" data-testid="today-progress">
+            {[
+              counts.approved > 0 && t('pages.today.finished.approved', { count: counts.approved }),
+              counts.rejected > 0 && t('pages.today.finished.rejected', { count: counts.rejected }),
+              counts.deferred > 0 && t('pages.today.finished.deferred', { count: counts.deferred }),
+            ].filter(Boolean).join(t('pages.today.finished.separator'))}
+          </p>
+        )}
         {finishedToday && counts !== null ? (
-          <div data-testid="today-finished">
-            <p className="today-headline">
+          <div data-testid={partial || elsewhere ? 'today-session-recap' : 'today-finished'}>
+            {!partial && !elsewhere && <p className="today-headline">
               {t('pages.today.finished.title', { count: counts.approved + counts.rejected + counts.deferred })}
-            </p>
+            </p>}
             <p className="mt-2 text-body leading-relaxed text-ink-2">
               {[
                 counts.approved > 0 && t('pages.today.finished.approved', { count: counts.approved }),
@@ -161,13 +240,15 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
               ].filter(Boolean).join(t('pages.today.finished.separator'))}
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-5">
-              {counts.deferred > 0 && (
+              {deferredItems.length > 0 && (
                 <Button
                   type="button"
-                  onClick={reviewDeferred}
+                  onClick={() => setRequested(deferredItems[0])}
+                  disabled={!!reopening}
+                  aria-busy={!!reopening}
                   className="min-h-11"
                 >
-                  {t('pages.today.finished.reviewDeferred', { count: counts.deferred })}
+                  {reopening ? t('pages.today.reading') : t('pages.today.finished.reviewDeferred', { count: deferredItems.length })}
                 </Button>
               )}
               <Link to="/activation" className="text-body text-gov underline underline-offset-4">
@@ -182,52 +263,51 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
           // `resume()` returned early on `session === null` — a button that could
           // be clicked and did nothing. A fresh day falls through to the start
           // entry below, which writes the session before navigating.
-          <div data-testid="today-resume">
-            <p className="today-headline">
-              {t('pages.today.remaining', { count: resumableIdList.length })}
-            </p>
+          <div className="today-actions" data-testid="today-resume">
+            <p className="today-count">{t('pages.today.remaining', { count: resumableIdList.length })}</p>
             <Button
               type="button"
               size="lg"
               data-testid="today-continue"
+              disabled={source === undefined}
               onClick={resume}
-              className="mt-6 min-h-11"
+              className="today-begin min-h-11"
             >
-              {t('pages.today.continue')}
+              {t('pages.judgment.continue')}
             </Button>
           </div>
-        ) : queue.ordered.length === 0 ? (
+        ) : queue.ordered.length === 0 ? (partial || elsewhere ? null : (
           <div data-testid="today-empty">
             <p className="today-headline">{t('pages.today.empty')}</p>
             <Link to="/activation" className="mt-6 inline-block text-body text-gov underline underline-offset-4">
               {t('pages.today.activePrinciples')}
             </Link>
           </div>
-        ) : (
-          <div data-testid="today-entry">
-            <p className="today-headline">
+        )) : (
+          <div className="today-actions" data-testid="today-entry">
+            <p className="today-count">
               {todayRemaining.length > 0
                 ? t('pages.today.count', { count: todayRemaining.length })
                 : t('pages.today.leftoverOnly', { count: leftoverRemaining.length })}
             </p>
             {todayRemaining.length > 0 && leftoverRemaining.length > 0 && (
-              <p className="mt-1 text-body text-ink-3">
-                {t('pages.today.leftover', { count: leftoverRemaining.length })}
-              </p>
+              <span className="today-leftover">{t('pages.today.earlier', { count: leftoverRemaining.length })}</span>
             )}
             <Button
               type="button"
               size="lg"
               data-testid="today-start"
+              disabled={source === undefined}
               onClick={() => writeAndGo(orderedRemaining)}
-              className="mt-6 min-h-11"
+              className="today-begin min-h-11"
             >
-              {todayRemaining.length > 0 ? t('pages.today.start') : t('pages.today.resume')}
+              {t('pages.judgment.open')}
             </Button>
           </div>
         )}
 
-        {result.unavailable.length > 0 && (
+        {first && readStatus}
+        {readFailed && (
           <details className="mt-6 text-caption text-ink-3" data-testid="today-unavailable-sources">
             <summary className="cursor-pointer">{t('pages.today.sources.missing')}</summary>
             <ul className="mt-2 space-y-1">
@@ -236,8 +316,8 @@ export function TodayPage({ featureFlags }: TodayPageProps) {
           </details>
         )}
 
-        <footer className="mt-8 border-t border-line pt-4">
-          <Link to="/workbench" className="text-body text-ink-3 underline underline-offset-4 hover:text-ink">
+        <footer className="today-links">
+          <Link to={fullMaterialsPath()}>
             {t('pages.today.workbench')}
           </Link>
         </footer>

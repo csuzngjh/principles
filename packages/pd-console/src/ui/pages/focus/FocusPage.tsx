@@ -1,5 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { Link, Navigate, useLocation } from "react-router-dom";
+import { ReflectionPage, isReflectionPath } from "../reflection/ReflectionPage.js";
+import { fullMaterialsPath, isJudgmentPath, JudgmentContinuation, JudgmentSheet } from '../reflection/JudgmentSheet.js';
+import { ownerIdentityLockReasonKey, ownerReady } from '../reflection/reflection-source.js';
+import { useTodayOpening } from '../today/TodayReading.js';
+import { approvalRouteId, isTodayReview, type ReviewItem } from '../review/review-items.js';
+import { isSessionForToday, readReviewSession } from '../review/review-session.js';
 import { useTranslation } from "react-i18next";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
@@ -363,9 +369,52 @@ export interface FocusPageProps {
 }
 
 export function FocusPage(_props: FocusPageProps) {
+  const location = useLocation();
+  return isReflectionPath(location) ? <ReflectionPage key={location.key} /> : <FullWorkbench />;
+}
+
+function WorkbenchJudgment({ item, approval, grouped, selected, ready, completed, next, error }: {
+  item?: OwnerWorkItem; approval?: ReviewItem; grouped?: ApprovalsGroupedData; selected: string; ready: boolean;
+  completed?: string; next?: string; error?: boolean;
+}) {
   const { t } = useTranslation();
+  const location = useLocation();
+  // An exact-item bookmark or an in-session advance gets the same canonical
+  // evidence checks as Today's preview. A previously pinned version enters
+  // ReflectionPage directly and never silently upgrades to a newer version.
+  const source = useTodayOpening(approval, grouped);
+  if (ready && !completed && item && source?.kind === 'ready') {
+    return <Navigate replace to={source.target.to} state={source.target.state} />;
+  }
+  const actionableApproval = item?.key.startsWith('approval:') && approval !== undefined;
+  return <JudgmentSheet label={t(completed ? 'pages.judgment.receiptTitle' : 'pages.judgment.title')}
+    footer={completed ? <JudgmentContinuation next={next} />
+      : !actionableApproval
+        ? <Link className="reflection-link" to={fullMaterialsPath(selected)} state={location.state}>{t('pages.judgment.materials')}</Link>
+        : undefined}>
+    {completed ? <section className="judgment-panel"><h2>{t('pages.judgment.receipt')}</h2>
+      <p className="mt-3 text-reading text-gov" role="status" data-testid="reflection-receipt">{completed}</p>
+    </section>
+      : error ? <p role="alert">{t('pages.judgment.unavailable')}</p>
+      : !ready || source === undefined ? <p role="status">{t('pages.focus.workbench.loading')}</p>
+      : !item ? <p role="status">{t('pages.focus.workbench.notCurrentBody')}</p>
+      : actionableApproval ? item.content
+      : <section className="judgment-panel" data-testid="judgment-specialized">
+        <h2>{t('pages.judgment.specialized.' + item.kind, { defaultValue: t('pages.judgment.specialized.other') })}</h2>
+        <p className="mt-3">{t('pages.judgment.specialized.detail')}</p>
+      </section>}
+  </JudgmentSheet>;
+}
+
+function FullWorkbench() {
+  const { t } = useTranslation();
+  const location = useLocation();
+  const quiet = isJudgmentPath(location);
+  const params = new URLSearchParams(location.search);
+  const selectedKey = params.getAll('review').length === 1 ? params.get('review') ?? '' : '';
   const [bindingQueue, setBindingQueue] = useState<RuleBindingQueueView | null>(null);
   const [bindingError, setBindingError] = useState<string | null>(null);
+  const [parked, setParked] = useState<string>();
   const [completedMessage, setCompletedMessage] = useState<{ key: string; message: string } | null>(null);
   const requestEpoch = useRef(0);
   const [pendingSources, setPendingSources] = useState<FocusSource[]>(FOCUS_SOURCES);
@@ -500,6 +549,7 @@ export function FocusPage(_props: FocusPageProps) {
 
   // ── Loading state ────────────────────────────────────────────────────────
   if (loadingState === "loading") {
+    if (quiet) return <WorkbenchJudgment selected={selectedKey} ready={false} />;
     return (
       <PageShell>
         <PageLoading
@@ -513,6 +563,7 @@ export function FocusPage(_props: FocusPageProps) {
 
   // ── Error state (ERR-002: degradation with reason) ───────────────────────
   if (loadingState === "error") {
+    if (quiet) return <WorkbenchJudgment selected={selectedKey} ready={false} error />;
     return (
       <PageShell>
         <div className="font-mono text-eyebrow uppercase tracking-[0.1em] text-ink-3 mb-2">
@@ -544,11 +595,9 @@ export function FocusPage(_props: FocusPageProps) {
 
   // PRI-787: 决策动作被治理就绪门锁定时，必须在卡片上给出可见原因（rc-9 —
   // 未知就绪状态或新宿主的材料仍在读取时，允许阅读，不放行动作。
-  const ownerActionsLockedReason = pendingSources.includes('summary') || experienceData === null
-    ? t("pages.focus.workbench.permissionsUnknown")
-    : experienceData.readiness.ownerIdentityConfiguration === "configured"
-    ? null
-    : t("pages.focus.ownerDecision.actionsLockedIdentity");
+  const ownerLockKey = ownerIdentityLockReasonKey(pendingSources.includes('summary')
+    ? undefined : experienceData?.readiness.ownerIdentityConfiguration);
+  const ownerActionsLockedReason = ownerLockKey === null ? null : t(ownerLockKey);
 
   // ── SPEC-PD-UIUX-001 R2: one primary action surface per decision object ──
   // Matching uses the verified principleId association field (never titles).
@@ -601,7 +650,8 @@ export function FocusPage(_props: FocusPageProps) {
       key: `approval:${record.id}`, title: new Set(group.records.map(entry => entry.artifactId)).size > 1 ? t('pages.focus.workbench.versionNeedsReview', { index: index + 1 }) : splitReadingTitleBody(selectApprovalGroupDisplayTitle(group) ?? t('pages.focus.untitledCandidate')).title,
       kind: approvalWorkKind(record.channel),
       summary: t('pages.focus.workbench.approvalSummary'),
-      content: <ApprovalSubjectReading key={`${record.id}:${promptTargetHost ?? 'default'}`} principleId={group.principleId} approvalId={record.id} artifactId={record.artifactId} channel={record.channel} lockedReason={ownerActionsLockedReason ?? undefined}
+      content: <ApprovalSubjectReading key={`${record.id}:${promptTargetHost ?? 'default'}`} principleId={group.principleId} approvalId={record.id} artifactId={record.artifactId} channel={record.channel} lockedReason={ownerActionsLockedReason ?? (quiet && !ownerReady(experienceData) ? t('pages.reflection.readOnly') : undefined)}
+        quiet={quiet} reflectionBlock={quiet ? record.approveBlock : undefined} onDeferred={() => setParked('approval:' + record.id)}
         targetHost={promptTargetHost ?? undefined} revisionReview={new Set(group.records.filter(entry => entry.status === 'pending').map(entry => entry.artifactId)).size === 1 ? group.revisionReview : undefined}
         revisionReviewUnavailable={record.revisionReviewUnavailable ?? (group.records.some(entry => entry.status === 'pending' && entry.revisionReviewUnavailable === true) ? false : group.revisionReviewUnavailable)}
         sourceUnlinked={showsUnlinkedCandidateNote(group)}
@@ -621,6 +671,35 @@ export function FocusPage(_props: FocusPageProps) {
       content: <RuleCandidateBindingPanel key={item.candidateId} candidateId={item.candidateId} onChanged={() => { void loadData(); }} /> })),
   ];
 
+  if (quiet) {
+    const chosen = workItems.find(item => item.key === selectedKey);
+    const source = selectedKey.startsWith('activation:') ? 'activations'
+      : selectedKey.startsWith('binding:') ? 'bindings' : selectedKey.startsWith('decision:') ? 'decisions' : 'approvals';
+    const sourceError = source === 'activations' ? ruleCodeErrorReason : source === 'bindings' ? bindingError
+      : source === 'decisions' ? ownerDecisionError : groupedErrorReason;
+    const matched = pendingGroups.flatMap(group => group.records
+      .filter(record => record.status === 'pending' && `approval:${record.id}` === selectedKey)
+      .map(record => ({ group, record })));
+    const [approval] = matched;
+    const id = approvalRouteId(approval?.record.id ?? selectedKey.slice('approval:'.length));
+    const daily = selectedKey.startsWith('approval:') && isTodayReview(location.state, id);
+    const session = readReviewSession();
+    const anotherInDay = isSessionForToday(session) && session.queueIds.some(key => key !== id
+      && !session.skippedIds.includes(key) && !session.decisions.some(entry => entry.id === key));
+    const nextItem = workItems[workItems.findIndex(item => item.key === selectedKey) + 1];
+    const next = daily ? (anotherInDay ? '/focus' : undefined)
+      : nextItem ? '/workbench?review=' + encodeURIComponent(nextItem.key) : undefined;
+    // Ambiguous approval keys stay inert, even if the advanced list displayed
+    // one of them. Authority still lives in the existing review/submit action.
+    const item = selectedKey.startsWith('approval:') && matched.length !== 1 ? undefined : chosen;
+    return <WorkbenchJudgment key={location.key} item={item} approval={approval && matched.length === 1 ? {
+      id, kind: 'approval', title: approval.group.principleTitle, createdAt: approval.record.createdAt, approval,
+    } : undefined}
+      grouped={groupedData ?? undefined} selected={selectedKey} ready={!pendingSources.includes(source)} error={sourceError !== null}
+      completed={completedMessage?.key === selectedKey ? completedMessage.message
+        : parked === selectedKey ? t('pages.focus.workbench.reflectionDeferred') : undefined}
+      next={next} />;
+  }
   return (
     <PageShell className="max-w-[1120px] owner-workbench-container py-6">
       <div>

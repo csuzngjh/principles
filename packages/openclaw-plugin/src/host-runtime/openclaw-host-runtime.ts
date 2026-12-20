@@ -1,9 +1,11 @@
+import { inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
 import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionRuleHostGateOptions, type ProductionPainEnrichment } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import type { HostEvent, HostEventContext, HostEventResult, HostModelContext } from '@principles/core/host';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
 import type {
   PluginHookAgentContext,
+  PluginHookLlmOutputEvent,
   PluginHookAfterToolCallEvent,
   PluginHookBeforePromptBuildEvent,
   PluginHookBeforePromptBuildResult,
@@ -23,6 +25,8 @@ type NativeResult =
   | { kind: 'after_tool_call'; value: void; hostResult?: AfterToolCallDispatch };
 
 export interface OpenClawHostRuntimeOptions {
+  hostVersion?: string;
+  toolModels?: ReturnType<typeof toolModelEvidence>;
   adaptiveGapProvider?(
     event: PluginHookBeforePromptBuildEvent,
     context: PluginHookAgentContext,
@@ -60,6 +64,8 @@ export interface OpenClawHostRuntimeOptions {
   rulePolicy?: ProductionRuleHostGateOptions['rulePolicy'];
   onBeforeToolResult?(event: PluginHookBeforeToolCallEvent, context: PluginHookToolContext, result: HostEventResult): PluginHookBeforeToolCallResult | void;
   painEnrichmentProvider?(event: PluginHookAfterToolCallEvent, context: PluginHookToolContext): ProductionPainEnrichment | Promise<ProductionPainEnrichment>;
+  /** Phase 3: optional opt-in session-level async Decisions tiered selection. */
+  sessionSelection?: NonNullable<Parameters<typeof createProductionHostRuntime>[0]>['sessionSelection'];
 }
 
 export interface OpenClawHostRuntime {
@@ -86,6 +92,18 @@ export interface AfterToolCallDispatch {
 
 function contextFor(workspaceDir: string, sessionId: string | undefined, toolName?: string): HostEventContext {
   return { workspaceDir, sessionId: sessionId ?? 'openclaw:session-unavailable', toolName };
+}
+
+/**
+ * Read one fact of the host payload fail-open: a throwing accessor (malformed
+ * event) yields "absent" instead of rejecting the dispatch (PRI-1137 P1-3).
+ */
+function failOpenHostFact<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -125,8 +143,51 @@ function environmentFactsFor(context: PluginHookAgentContext | PluginHookToolCon
   return {
     runtimeVersion: process.version,
     agentConfigDigest,
-    modelConfigDigest: environmentFactDigestOrNull(modelContext),
+    modelConfigDigest: modelContext?.modelId?.trim() ? environmentFactDigestOrNull(modelContext) : null,
     featureFlagsDigest,
+  };
+}
+
+
+// Only the exact assistant tool call can supply missing native model facts.
+// No prompts, arguments or result bodies are retained. A reused id is ambiguous.
+export function toolModelEvidence() {
+  const pending = new Map<string, { at: number; runId: string; digest: string | null }>();
+  const valid = (s: unknown): s is string => typeof s === 'string' && s.length <= 512 && s.trim().length > 0;
+  function prune() {
+    for (const [key, row] of pending) if (Date.now() - row.at > 120000) pending.delete(key);
+  }
+  return {
+    observe(event: PluginHookLlmOutputEvent, context: PluginHookAgentContext, workspace: string) {
+      prune();
+      const session = context.sessionId;
+      if (!valid(session) || (event.sessionId && event.sessionId !== session) ||
+          !valid(event.runId) || !valid(event.model) || !valid(event.provider)) return;
+      const assistant = event.lastAssistant;
+      if (!assistant || typeof assistant !== 'object') return;
+      const grant = inspectForwardObservationAuthorization(workspace, 'openclaw');
+      if (!grant.ok || !grant.generationDigest) return;
+      const content: unknown = Reflect.get(assistant, 'content');
+      if (!Array.isArray(content)) return;
+      for (const item of content) {
+        if (!item || typeof item !== 'object' || item.type !== 'toolCall' || !valid(item.id) || !valid(item.name)) continue;
+        const key = JSON.stringify([grant.generationDigest, workspace, session, item.name, item.id]);
+        const digest = environmentFactDigestOrNull({ modelProviderId: event.provider, modelId: event.model });
+        pending.set(key, { at: Date.now(), runId: event.runId, digest: pending.has(key) ? null : digest });
+        if (pending.size > 256) pending.delete(pending.keys().next().value ?? '');
+      }
+    },
+    read(context: HostEventContext) {
+      prune();
+      if (!valid(context.sessionId) || !valid(context.toolCallId)) return;
+      if (!pending.size) return;
+      const grant = inspectForwardObservationAuthorization(context.workspaceDir, 'openclaw');
+      if (!grant.ok || !grant.generationDigest) return;
+      const key = JSON.stringify([grant.generationDigest, context.workspaceDir, context.sessionId, context.toolName, context.toolCallId]);
+      const row = pending.get(key);
+      if (!row?.digest || (context.turnId && row.runId !== context.turnId)) return;
+      return row;
+    },
   };
 }
 
@@ -166,6 +227,7 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
     // action.canonicalKind then agree with the plugin hook path and replay.
     toolSemantics: OPENCLAW_TOOL_SEMANTICS,
     ...(options.rulePolicy ? { rulePolicy: options.rulePolicy } : {}),
+    ...(options.sessionSelection ? { sessionSelection: options.sessionSelection } : {}),
     ...(options.roundKeyProvider ? {
       roundKeyProvider(event: HostEvent) {
         const payload = payloadFor(event);
@@ -219,7 +281,13 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       const workspaceDir = typeof payload.context.workspaceDir === 'string' && payload.context.workspaceDir.length > 0
         ? payload.context.workspaceDir
         : event.context.workspaceDir;
-      return environmentFactsFor(payload.context, workspaceDir);
+      const facts = environmentFactsFor(payload.context, workspaceDir);
+      const version = options.hostVersion;
+      return {
+        ...facts,
+        hostVersion: typeof version === 'string' && /^[0-9][0-9A-Za-z.+_-]{0,79}$/.test(version) ? version : null,
+        modelConfigDigest: facts.modelConfigDigest ?? options.toolModels?.read(event.context)?.digest ?? null,
+      };
     },
   });
 
@@ -244,10 +312,46 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
       : typeof afterEvent?.toolUseId === 'string' && afterEvent.toolUseId.trim().length > 0
         ? afterEvent.toolUseId
         : undefined;
+    const promptEvent = payload.kind === 'before_prompt_build' ? payload.event : undefined;
+    // PRI-1137 P1-3 (fail-open): the hook's own user-message resolution degrades a
+    // malformed payload to "no message-scoped behavior". This forwarding sits on the
+    // same payload and must degrade the same way — to "absent" — instead of failing
+    // the whole prompt build and losing the shared injection for the turn. The
+    // degradation stays observable: FIFO selection, `refreshReason: instruction_absent`.
+    const promptContent = promptEvent !== undefined
+      ? failOpenHostFact(() => (
+          typeof promptEvent.currentUserMessage === 'string' && promptEvent.currentUserMessage.trim().length > 0
+            ? promptEvent.currentUserMessage
+            : typeof promptEvent.prompt === 'string' && promptEvent.prompt.trim().length > 0
+              ? promptEvent.prompt
+              : undefined
+        ))
+      : undefined;
+    const promptTurnId = promptEvent !== undefined
+      ? failOpenHostFact(() => (
+          typeof promptEvent.currentUserMessageId === 'string' && promptEvent.currentUserMessageId.trim().length > 0
+            ? promptEvent.currentUserMessageId
+            : typeof payload.context.runId === 'string' && payload.context.runId.trim().length > 0
+              ? payload.context.runId
+              : undefined
+        ))
+      : undefined;
+    // OpenClaw 2026.12.10 runBeforeToolCall supplies both from the native
+    // invocation. Neither a cached assistant turn nor params prove this pair.
+    const pre = payload.kind === 'before_tool_call' ? payload : undefined;
+    const openClawPre = pre && pre.context.toolName === pre.event.toolName &&
+      typeof pre.context.sessionId === 'string' && pre.context.sessionId.trim() &&
+      (!pre.event.sessionId || pre.event.sessionId === pre.context.sessionId) &&
+      typeof pre.context.runId === 'string' && pre.context.runId.trim() && pre.context.runId === pre.event.runId &&
+      typeof pre.context.toolCallId === 'string' && pre.context.toolCallId.trim() && pre.context.toolCallId === pre.event.toolCallId
+      ? {sessionId:pre.context.sessionId,runId:pre.context.runId,toolCallId:pre.context.toolCallId} : undefined;
     const event: HostEvent = {
       kind: payload.kind,
       context: {
         ...contextFor(workspaceDir, sessionId, payload.kind === 'before_prompt_build' ? undefined : payload.event.toolName),
+        ...(openClawPre ? {openClawPre,turnId:openClawPre.runId} : {}),
+        ...(promptContent !== undefined ? { promptContent } : {}),
+        ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
         ...(payload.kind === 'before_tool_call' ? {
           ...(typeof payload.event.toolCallId === 'string' && payload.event.toolCallId.trim().length > 0
             ? { toolCallId: payload.event.toolCallId }
@@ -281,7 +385,8 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
         : { nativeToken: token },
       source: `openclaw:${payload.kind}`,
     };
-    const result = await runtime.dispatch(event);
+    const matched = payload.kind === 'before_tool_call' ? options.toolModels?.read(event.context) : undefined;
+    const result = await runtime.dispatch(matched ? { ...event, context: { ...event.context, turnId: matched.runId } } : event);
     const native = results.get(result);
     if (payload.kind === 'before_tool_call' && !native) {
       const enrichedValue = options.onBeforeToolResult?.(payload.event, payload.context, result);

@@ -395,6 +395,12 @@ export type { PiAiRuntimeAdapterConfig } from './adapter/pi-ai-runtime-adapter.j
 // (Learning Lab request ledger) can wrap it as PiAiRuntimeAdapterConfig.fetch
 // instead of bypassing the PRI-683 undici transport.
 export { getPiAiFetchForApi } from './adapter/pi-ai-http-transport.js';
+// SPEC-PD-LAB-CORE-10 v0.3 §6.2/§6.3: the research send gate and the
+// request-budget ledger engine are NOT re-exported here. They ship through
+// their narrow subpaths only (`./runtime/request-budget`,
+// `./runtime/research-send-gate` — core export-surface gate: every admitted
+// public symbol needs a live external consumer, and these have exactly the
+// research callers listed in export-admissions.json).
 // PRI-621 PR2 review: core capability wrapper so cross-package callers query
 // the pi-ai builtin catalog without declaring pi-ai themselves (EP-06).
 export { builtinPiAiProviderIds, isBuiltinPiAiProvider, getPromptModelCatalog } from './adapter/pi-ai-catalog.js';
@@ -521,6 +527,7 @@ export type { PainReceiptRecoveryOutcome } from './pain-receipt-recovery.js';
 // PRI-1273 (A2): the flip also backfills the target-turn evidence + its
 // evidenceClass in the SAME CAS; TargetTurnEvidenceRead is the shared read
 // vocabulary (the pd-mcp-server submit path imports it for its enrichment).
+export { usesExactPainEvidenceRecovery } from './behavior-target-provenance.js';
 export { reconcileWaitingTargetEvidenceTasks } from './pain-target-evidence-reconcile.js';
 export type { TargetEvidenceReconcileReport, TargetTurnEvidenceRead } from './pain-target-evidence-reconcile.js';
 // PRI-642 SPEC §8: THE shared ingress semantic evaluator — one authority
@@ -1033,13 +1040,9 @@ export {
 export {
   canAcquireLease,
   canRetryNow,
-  areDependenciesMet,
   canTransitionTo,
-  isResultRefImmutable,
-  canUpdateLastError,
   isArtifactRejected,
   isUnresolvable,
-  recordRejection,
   isRetryWaitBackoffElapsed,
   DEFAULT_UNRESOLVABLE_THRESHOLD,
 } from './internalization/internalization-task-guards.js';
@@ -1047,9 +1050,6 @@ export {
 export type {
   DependencyGateDecision,
   DependencyGateResult,
-  TransitionValidation,
-  RejectionFeedbackAction,
-  RejectionFeedbackResult,
   NextTaskProposal,
   GraphErrorType,
   GraphValidationError,
@@ -1058,8 +1058,6 @@ export type {
 
 export {
   validateInternalizationTaskReady,
-  validateTaskTransition,
-  decideArtifactRejectionFeedback,
   createNextTaskProposal,
   validateInternalizationGraph,
 } from './internalization/internalization-state-machine.js';
@@ -1705,6 +1703,14 @@ export {
   // (`readStrategicConflictGate`) and its read connection types stay
   // core-internal — the console must never be able to run the server gate.
   readStrategicConflictView,
+  // Phase-3 production wiring (buildActivePrinciplePromptContext) is the first
+  // real consumer of the tiered selector, so its value export lands here,
+  // narrowed to EXACTLY the symbols that consumer imports and uses (the
+  // export-surface admission gate rejects widening without import-AND-use
+  // proof). DEFAULT_TIERED_RELEVANCE_THRESHOLD, SelectPromptDirectivesByTierInput/Result
+  // and TieredWithheldReason have no production consumer yet and stay core-internal.
+  // Admission records (with a real PRI ticket) must land before retarget to main.
+  selectPromptDirectivesByTier,
 } from './activation/index.js';
 
 export type {
@@ -1724,6 +1730,8 @@ export type {
   ApprovalCompletionInput,
   ApprovalCompletionResult,
   ArtifactDigestCheck,
+  TieredSelectionMode,
+  TieredWithheldEntry,
 } from './activation/index.js';
 
 // ── Schema Conformance Read Model (PRI-95) ──────────────────────────────────
@@ -2391,3 +2399,9 @@ export type {
   AdaptiveDeliveryReceiptState, AdaptiveDeliveryRecord, AdaptiveDeliveryRecordValidation,
   AdaptiveDeliverySelection, AdaptiveDeliverySubmission,
 } from './activation/adaptive-delivery-record.js';
+
+export { OwnerBriefRunner } from './internalization/owner-brief-runner.js';
+export { ownerBrief } from './internalization/owner-brief/projection.js';
+export { ownerBriefAdapterConfig } from './internalization/owner-brief/owner-brief-adapter-config.js';
+export type { BriefSubjectRows } from './internalization/owner-brief/owner-brief-input.js';
+export { sourceRuleWorkerRuntime, sourceRuleOwnerReview } from './internalization/rule-policy/source-rule-runtime-services.js';

@@ -3,6 +3,7 @@ import { HashRouter, Routes, Route, Navigate, useLocation, useNavigate } from "r
 import { I18nextProvider, useTranslation } from "react-i18next";
 import i18n from "./i18n/index.js";
 import { ThemeProvider } from "./components/theme-provider.js";
+import { UpdateProvider } from "./contexts/UpdateContext.js";
 import { AppSidebar, MobileNav } from "./components/layout/app-sidebar.js";
 import { SplashScreen } from "./components/auth/splash-screen.js";
 import { ErrorBoundary } from "./components/error-boundary.js";
@@ -34,6 +35,8 @@ import { IngestionStatusPage } from "./pages/ingestion-status/IngestionStatusPag
 import { NotFoundPage } from "./pages/not-found/NotFoundPage.js";
 import { DesignSystemPage } from "./pages/design-system/DesignSystemPage.js";
 import { WelcomePage } from "./pages/welcome/WelcomePage.js";
+import { ReflectionPage, isReflectionPath } from "./pages/reflection/ReflectionPage.js";
+import { isJudgmentPath } from "./pages/reflection/JudgmentSheet.js";
 import { getOnboardingState } from "./utils/onboarding-state.js";
 
 // Vite replaces import.meta.env.DEV with a boolean literal at build time, so a
@@ -61,7 +64,7 @@ function AuthenticatedShell({ children, featureFlags }: { children: React.ReactN
   // REVIEW_SESSION_SPEC §1.2: the review card is a focused surface — no
   // sidebar, no filters, no overview. It keeps the same <main> landmark and
   // focus contract as every other page, just without the chrome.
-  const bare = location.pathname.startsWith("/review/");
+  const bare = location.pathname.startsWith("/review/") || isReflectionPath(location) || isJudgmentPath(location);
   if (bare) {
     return (
       <div className="min-h-screen bg-paper text-ink">
@@ -190,6 +193,7 @@ function AuthRoutes() {
                         /workbench (deep-link contracts preserved). */}
                     <Route path="/focus" element={<TodayPage featureFlags={featureFlags ?? undefined} />} />
                     <Route path="/review/:id" element={<ReviewPage featureFlags={featureFlags ?? undefined} />} />
+                    <Route path="/reflection" element={<ReflectionPage key={location.key} />} />
                     <Route path="/workbench" element={<FocusPage featureFlags={featureFlags ?? undefined} />} />
                     <Route path="/pain" element={<PainPage />} />
                     {/* PRI-641: static segment must be declared before /principles/:id */}
@@ -241,7 +245,9 @@ export function App() {
     <ThemeProvider>
       <I18nextProvider i18n={i18n}>
         <HashRouter>
-          <AuthRoutes />
+          <UpdateProvider>
+            <AuthRoutes />
+          </UpdateProvider>
         </HashRouter>
         <Toaster />
       </I18nextProvider>

@@ -5,6 +5,7 @@ import { canonicalAdaptiveMappingSha256, validateControlledAdmissionBinding } fr
 import type { PluginHookBeforePromptBuildEvent } from '../openclaw-sdk.js';
 import type { AdaptiveActivationConfig } from './adaptive-activation-config.js';
 import { resolveCurrentUserMessage } from './prompt-helpers.js';
+import { atomicWriteFileSync, isRecord } from '../utils/io.js';
 
 const MAX_INPUT_BYTES = 16 * 1024;
 const MAX_ADMISSION_BYTES = 16 * 1024;
@@ -203,10 +204,6 @@ function readBounded(filePath: string, maxBytes: number): Buffer {
   }
 }
 
-function isJsonObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function parseJsonObject(bytes: Buffer, label: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -214,7 +211,7 @@ function parseJsonObject(bytes: Buffer, label: string): Record<string, unknown> 
   } catch {
     throw new AdmissionFailure('admission_file_invalid', `${label} is not valid JSON`);
   }
-  if (!isJsonObject(parsed)) throw new AdmissionFailure('admission_file_invalid', `${label} must be a JSON object`);
+  if (!isRecord(parsed)) throw new AdmissionFailure('admission_file_invalid', `${label} must be a JSON object`);
   return parsed;
 }
 
@@ -281,7 +278,7 @@ function validateAdmissionDocument(source: Record<string, unknown>, experimentRo
     throw new AdmissionFailure('admission_file_invalid', 'admission.consumedAt must be null or a valid ISO string');
   }
   const consumedBy = source.consumedBy ?? null;
-  if (consumedBy !== null && (!isJsonObject(consumedBy)
+  if (consumedBy !== null && (!isRecord(consumedBy)
     || !isNonEmptyString(consumedBy.sessionId)
     || !isNonEmptyString(consumedBy.hookInvocationId)
     || !(typeof consumedBy.runId === 'string' || consumedBy.runId === null))) {
@@ -312,7 +309,7 @@ function validateManifestDocument(source: Record<string, unknown>, experimentRoo
   const expectedToolName = requireString(source, 'expectedToolName', 'manifest');
   const expectedContentMarker = requireString(source, 'expectedContentMarker', 'manifest');
   const configSnapshot = source.configSnapshot;
-  if (!isJsonObject(configSnapshot)) {
+  if (!isRecord(configSnapshot)) {
     throw new AdmissionFailure('admission_file_invalid', 'manifest.configSnapshot must be an object');
   }
   return {
@@ -348,12 +345,9 @@ function writeConsumedAdmission(admissionFile: string, document: AdmissionDocume
   if (payload.length > MAX_ADMISSION_BYTES) {
     throw new AdmissionFailure('admission_claim_write_failed', 'consumed admission would exceed the byte limit');
   }
-  const tempPath = `${admissionFile}.claim.tmp`;
   try {
-    fs.writeFileSync(tempPath, payload, { encoding: 'utf8', flag: 'wx' });
-    fs.renameSync(tempPath, admissionFile);
+    atomicWriteFileSync(admissionFile, payload);
   } catch (error) {
-    try { fs.unlinkSync(tempPath); } catch { /* original file is untouched */ }
     throw new AdmissionFailure('admission_claim_write_failed', String((error as Error)?.message ?? error));
   }
 }

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { classifyCodexVersion } from './codex-version.js';
 /**
  * Codex conversation ingestion orchestrator (Codex Governance Closure
  * Slice A; SPEC rev 2 §7/§9/§17; PRI-1171 P1 seam migration).
@@ -368,4 +370,39 @@ export function ingestCodexTranscriptFromPath(args: CodexTranscriptFromPathArgs)
     now: args.now ?? new Date(),
     port: args.port ?? activeTranscriptPort({ workspaceDir: args.workspaceDir }),
   });
+}
+
+// A checkpoint may not exist at the first PreToolUse. Read only the bounded
+// first record of the authenticated rollout, never a different session or PATH.
+export function codexSessionVersion(raw: unknown, workspace: string, env: {CODEX_HOME?: string}): string | null {
+  const fields = extractFields(raw);
+  if (!fields?.transcriptPath || resolveCodexConsentGate(workspace).decision !== 'granted') return null;
+  const home = resolveCodexHome(env);
+  if (!home.ok) return null;
+  const file = validateCodexTranscriptPath(fields.transcriptPath, home.home);
+  if (!file.ok || file.rolloutIdentity !== fields.sessionId) return null;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file.canonicalPath, 'r');
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.dev !== file.identity.dev || stat.ino !== file.identity.ino ||
+        stat.size !== file.identity.size || stat.mtimeMs !== file.identity.mtimeMs || stat.nlink !== 1) return null;
+    const bytes = Buffer.alloc(128 * 1024);
+    const n = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    const end = bytes.subarray(0, n).indexOf(10);
+    if (end < 1) return null;
+    const row: unknown = JSON.parse(bytes.toString('utf8', 0, end));
+    if (!row || typeof row !== 'object' || Reflect.get(row, 'type') !== 'session_meta') return null;
+    const meta: unknown = Reflect.get(row, 'payload');
+    if (!meta || typeof meta !== 'object' || Reflect.get(meta, 'id') !== file.rolloutIdentity) return null;
+    const version: unknown = Reflect.get(meta, 'cli_version');
+    return typeof version === 'string' && /^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/.test(version)
+      && classifyCodexVersion(version).status === 'supported' ? version : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* best-effort cleanup */ }
+    }
+  }
 }

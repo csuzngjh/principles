@@ -658,3 +658,46 @@ describe('error cases', () => {
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// updatePrinciple — onlyFromStatus
+//
+// Review finding (PR #3065): a retry of an already-committed activation must
+// repair a ledger still waiting for it and never override what the Owner
+// decided since (an archive, a deprecation). The precondition is evaluated on
+// the state read INSIDE the single-writer lock, so the caller needs no
+// read-then-write of its own.
+// ---------------------------------------------------------------------------
+
+describe('updatePrinciple — onlyFromStatus precondition', () => {
+  it('updates from an allowed state', () => {
+    addPrincipleToLedger(tmpDir, makePrinciple({ id: 'p-guard-ok', status: 'candidate' }));
+
+    const next = updatePrinciple(tmpDir, 'p-guard-ok', { status: 'active' }, { onlyFromStatus: ['candidate', 'probation'] });
+
+    expect(next.status).toBe('active');
+    expect(loadLedger(tmpDir).tree.principles['p-guard-ok']?.status).toBe('active');
+  });
+
+  it('refuses from any other state and leaves the principle untouched', () => {
+    for (const status of ['archived', 'deprecated', 'active'] as const) {
+      const id = `p-guard-${status}`;
+      addPrincipleToLedger(tmpDir, makePrinciple({ id, status, updatedAt: '2026-01-01T00:00:00.000Z' }));
+
+      expect(() => updatePrinciple(tmpDir, id, { status: 'active', updatedAt: '2026-06-01T00:00:00.000Z' }, { onlyFromStatus: ['candidate', 'probation'] }))
+        .toThrow(new RegExp(`Cannot update principle "${id}" from status "${status}"`));
+
+      const stored = loadLedger(tmpDir).tree.principles[id];
+      expect(stored?.status).toBe(status);
+      expect(stored?.updatedAt).toBe('2026-01-01T00:00:00.000Z');
+    }
+  });
+
+  it('without the option keeps the unconditional update every existing caller relies on', () => {
+    addPrincipleToLedger(tmpDir, makePrinciple({ id: 'p-guard-plain', status: 'archived' }));
+
+    updatePrinciple(tmpDir, 'p-guard-plain', { status: 'active' });
+
+    expect(loadLedger(tmpDir).tree.principles['p-guard-plain']?.status).toBe('active');
+  });
+});

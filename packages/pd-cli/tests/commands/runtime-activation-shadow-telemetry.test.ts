@@ -135,12 +135,12 @@ describe('PRI-577 shadow telemetry dual-directory reading', () => {
     for (let index = 0; index < 5; index += 1) {
       store.bumpApplicable({ ruleId: 'rule-policy-eval', mode: 'shadow', hostSessionId: 'session-policy-cli' }, new Date(base + index));
     }
-    for (const [toolCallId, offset, exprResult] of [['tool-cli-1', 1, 'true'], ['tool-cli-2', 2, 'true'], ['tool-cli-3', 3, 'unknown']] as const) {
+    for (const [toolCallId, offset, exprResult] of [['tool-cli-1', 1, 'true'], ['tool-cli-2', 2, 'true'], ['tool-cli-3', 3, 'unknown'], ['neutral-0', 0, 'false'], ['neutral-4', 4, 'false']] as const) {
       store.recordDecision({
         ruleId: 'rule-policy-eval', ruleLineageId: 'lineage-policy-eval', artifactId: 'artifact-policy-cli', activationId: ACTIVATION_ID,
         mode: 'shadow', hostKind: 'openclaw', projectWorkspacePath: workspaceDir, hostSessionId: 'session-policy-cli', toolCallId,
         exprResult, conclusion: exprResult === 'unknown' ? 'unknown' : 'observe', missing: { acts: [], customChecks: [] },
-        trace: { conditions: [], unknownFacts: [], notes: [] }, facts: {}, advisoryDelivered: false,
+        trace: { conditions: [], unknownFacts: [], notes: exprResult === 'false' ? ['policy_conclusion:not_triggered'] : [] }, facts: {}, advisoryDelivered: false,
       }, new Date(base + offset));
     }
     connection.close();

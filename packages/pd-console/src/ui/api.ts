@@ -788,19 +788,25 @@ export function fetchApprovalReview(approvalId: string): Promise<ApiResponse<App
   return request('/api/approvals/' + encodeURIComponent(approvalId), undefined, validateApprovalReview);
 }
 
+import { validateBrief, type BriefResponse } from '../shared/owner-brief.js';
+export function fetchApprovalBrief(id:string) {
+  return request<BriefResponse>('/api/approvals/' + encodeURIComponent(id) + '/brief', undefined, validateBrief);
+}
+
 // ── Approvals ─────────────────────────────────────────────────────────────────
 
-async function approveApproval(approvalId: string, note?: string, options?: { expectedReview?: ApprovalReviewGuard; targetHost?: 'openclaw' | 'codex' | 'workbuddy'; intentReviewed?: boolean; reviewedArtifactId?: string }): Promise<ApiResponse<ApprovalRecordData>> {
+async function approveApproval(approvalId: string, note?: string, options?: { briefReceipt?: string; expectedReview?: ApprovalReviewGuard; targetHost?: 'openclaw' | 'codex' | 'workbuddy'; intentReviewed?: boolean; reviewedArtifactId?: string }): Promise<ApiResponse<ApprovalRecordData>> {
   return request<ApprovalRecordData>('/api/approvals/' + encodeURIComponent(approvalId) + '/approve', {
     method: 'POST',
-    body: JSON.stringify({ note, ...(options?.expectedReview === undefined ? {} : { expectedReview: options.expectedReview }), ...(options?.targetHost !== undefined ? { host: options.targetHost } : {}), ...(options?.intentReviewed !== undefined ? { intentReviewed: options.intentReviewed, reviewedArtifactId: options.reviewedArtifactId } : {}) }),
+    body: JSON.stringify({ note, briefReceipt: options?.briefReceipt, ...(options?.expectedReview === undefined ? {} : { expectedReview: options.expectedReview }), ...(options?.targetHost !== undefined ? { host: options.targetHost } : {}), ...(options?.intentReviewed !== undefined ? { intentReviewed: options.intentReviewed, reviewedArtifactId: options.reviewedArtifactId } : {}) }),
   }, validateApprovalRecordDirect);
 }
 
-async function rejectApproval(approvalId: string, reason: string, expectedReview?: ApprovalReviewGuard): Promise<ApiResponse<ApprovalRecordData>> {
+// eslint-disable-next-line @typescript-eslint/max-params -- the 4th param is the optional brief receipt; keeping (approvalId, reason, expectedReview) positional preserves the existing exported signature and call sites
+async function rejectApproval(approvalId: string, reason: string, expectedReview?: ApprovalReviewGuard, briefReceipt?: string): Promise<ApiResponse<ApprovalRecordData>> {
   return request<ApprovalRecordData>('/api/approvals/' + encodeURIComponent(approvalId) + '/reject', {
     method: 'POST',
-    body: JSON.stringify({ reason, ...(expectedReview === undefined ? {} : { expectedReview }) }),
+    body: JSON.stringify({ reason, briefReceipt, ...(expectedReview === undefined ? {} : { expectedReview }) }),
   }, validateApprovalRecordDirect);
 }
 
@@ -1233,8 +1239,11 @@ async function fetchApprovalsGrouped(targetHost?: 'openclaw' | 'codex' | 'workbu
   return request<ApprovalsGroupedData>(`/api/approvals/grouped${query}`, undefined, validateApprovalsGrouped);
 }
 
-async function fetchAllActivations(targetHost?: 'openclaw' | 'codex' | 'workbuddy'): Promise<ApiResponse<ActivationsData>> {
-  const query = targetHost !== undefined ? `?host=${targetHost}` : '';
+async function fetchAllActivations(targetHost?: 'openclaw' | 'codex' | 'workbuddy', view?: 'reviewed-prompts'): Promise<ApiResponse<ActivationsData>> {
+  const params = new URLSearchParams();
+  if (targetHost) params.set('host', targetHost);
+  if (view) params.set('view', view);
+  const query = params.size ? `?${params.toString()}` : '';
   return request<ActivationsData>(`/api/activations${query}`, undefined, validateActivations);
 }
 
@@ -2341,6 +2350,33 @@ export interface IngestionFlowCountsData {
   readonly painEventsLast7d: number;
 }
 
+export interface StuckPainItemData {
+  readonly painId: string;
+  readonly taskId: string;
+  readonly createdAt: string;
+  readonly ageMinutes: number;
+  readonly recoveryState: string | null;
+  readonly recoveryReasonCode: string | null;
+}
+
+export interface SubmissionRefusalItemData {
+  readonly refusedAt: string;
+  readonly reasonCode: string;
+  readonly refusalCode: string | null;
+  readonly painId: string | null;
+}
+
+export interface SubmissionRefusalsData {
+  readonly total: number;
+  readonly recent: SubmissionRefusalItemData[];
+}
+
+export interface SignalHealthData {
+  readonly stage2Invocations: number;
+  readonly stage2Confirmed: number;
+  readonly stage2DiscoverySkipped: number;
+}
+
 export interface IngestionFlowStatusData {
   readonly generatedAt: string;
   readonly trajectoryDbPresent: boolean;
@@ -2350,6 +2386,11 @@ export interface IngestionFlowStatusData {
   readonly hasConfirmableCandidates: boolean;
   readonly counts: IngestionFlowCountsData;
   readonly perception: PainPerceptionData;
+  readonly stuckPains: StuckPainItemData[];
+  readonly submissionRefusals: SubmissionRefusalsData | null;
+  readonly signalHealth: SignalHealthData | null;
+  readonly signalQueuePending: number | null;
+  readonly signalQueueAbandonedLast7d: number | null;
 }
 
 export interface PainInboxItemData {
@@ -2471,6 +2512,70 @@ function parsePainPerception(raw: unknown): PainPerceptionData | null {
   };
 }
 
+function parseStuckPains(raw: unknown): StuckPainItemData[] {
+  if (!Array.isArray(raw)) return [];
+  const items: StuckPainItemData[] = [];
+  for (const entry of raw) {
+    if (!isPlainRecord(entry)) continue;
+    if (
+      typeof entry.painId !== 'string' ||
+      typeof entry.taskId !== 'string' ||
+      typeof entry.createdAt !== 'string' ||
+      typeof entry.ageMinutes !== 'number'
+    ) {
+      continue;
+    }
+    items.push({
+      painId: entry.painId,
+      taskId: entry.taskId,
+      createdAt: entry.createdAt,
+      ageMinutes: entry.ageMinutes,
+      recoveryState: typeof entry.recoveryState === 'string' ? entry.recoveryState : null,
+      recoveryReasonCode: typeof entry.recoveryReasonCode === 'string' ? entry.recoveryReasonCode : null,
+    });
+  }
+  return items;
+}
+
+function parseSubmissionRefusals(raw: unknown): SubmissionRefusalsData | null {
+  // null in → null out: an unreadable witness must stay distinguishable from
+  // "nothing was ever refused" (the honest-degradation contract of the route).
+  if (!isPlainRecord(raw)) return null;
+  if (typeof raw.total !== 'number' || !Array.isArray(raw.recent)) return null;
+  const recent: SubmissionRefusalItemData[] = [];
+  for (const entry of raw.recent) {
+    if (!isPlainRecord(entry)) continue;
+    if (typeof entry.refusedAt !== 'string' || typeof entry.reasonCode !== 'string') continue;
+    recent.push({
+      refusedAt: entry.refusedAt,
+      reasonCode: entry.reasonCode,
+      refusalCode: typeof entry.refusalCode === 'string' ? entry.refusalCode : null,
+      painId: typeof entry.painId === 'string' ? entry.painId : null,
+    });
+  }
+  return { total: raw.total, recent };
+}
+
+function parseSignalHealth(raw: unknown): SignalHealthData | null {
+  if (!isPlainRecord(raw)) return null;
+  if (
+    typeof raw.stage2Invocations !== 'number' ||
+    typeof raw.stage2Confirmed !== 'number' ||
+    typeof raw.stage2DiscoverySkipped !== 'number'
+  ) {
+    return null;
+  }
+  return {
+    stage2Invocations: raw.stage2Invocations,
+    stage2Confirmed: raw.stage2Confirmed,
+    stage2DiscoverySkipped: raw.stage2DiscoverySkipped,
+  };
+}
+
+function parseNullableCount(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+}
+
 function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null {
   if (!isPlainRecord(raw)) return null;
   if (
@@ -2527,8 +2632,14 @@ function parseIngestionFlowStatus(raw: unknown): IngestionFlowStatusData | null 
       painEventsLast7d: c.painEventsLast7d,
     },
     perception,
+    stuckPains: parseStuckPains(raw.stuckPains),
+    submissionRefusals: parseSubmissionRefusals(raw.submissionRefusals),
+    signalHealth: parseSignalHealth(raw.signalHealth),
+    signalQueuePending: parseNullableCount(raw.signalQueuePending),
+    signalQueueAbandonedLast7d: parseNullableCount(raw.signalQueueAbandonedLast7d),
   };
 }
+
 
 function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
   if (!isPlainRecord(raw)) return null;

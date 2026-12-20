@@ -1,3 +1,4 @@
+import { channel } from 'node:diagnostics_channel';
 import {
   isHostEvent,
   isHostEventResult,
@@ -8,7 +9,7 @@ import {
 import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudget } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import type { AdaptivePriorityProvider } from './adaptive-priority-provider.js';
-import { buildActivePrinciplePromptContext } from './active-principle-prompt.js';
+import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
 import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
 import { createProductionRuleHostGate, type ProductionRuleHostGateOptions, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
 import { createProductionPainEvidenceHandler, type PainDatabaseFactory, type PainEnrichmentProvider } from './production-pain-evidence.js';
@@ -69,6 +70,8 @@ export * from './source-material-authorization.js';
 // PRI-1283 R3: consent-revocation sweep over persisted source-material excerpts.
 export * from './source-revocation-sweep.js';
 export * from './governance-signal-admission.js';
+export * from './cue-feedback.js';
+export { CODEX_NATIVE_PAIN_DELIVERY_ABI, CODEX_NATIVE_PAIN_DELIVERY_ABI_ENV, CODEX_NATIVE_PAIN_DELIVERY_WORKSPACE_ENV, isAdmittedCodexPainReservationCurrent, retireObservedCodexPainReservation, matchesRegisteredCodexPainDelivery, resolveCodexNativePainOwner, readCodexPainInvocation, readCodexPainReservation, reserveCodexPainInvocation } from './pain-delivery/codex-attempt-identity.js';
 export * from './signal-classifier.js';
 export * from './signal-rate-limiter.js';
 export * from './adaptive-selection.js';
@@ -78,6 +81,7 @@ export * from './adaptive-priority-provider.js';
 // first request goes out as Native and one directive may be appended later in
 // the same turn.
 export * from './adaptive-background-append.js';
+export * from './session-async-principle-selection.js';
 export * from './stage2-context-hydrator.js';
 export * from './signal-stage2-cycle.js';
 export * from './pain-inbox.js';
@@ -85,6 +89,23 @@ export * from './trajectory-stall-detector.js';
 export * from './idle-turn-audit.js';
 export * from './idle-turn-auditor.js';
 export * from './host-liveness-contract.js';
+export {
+  WORKER_LIVENESS_STAGE_DEADLINE_MS,
+  createWorkerLogger,
+  directoryExists,
+  finalizeWorkerLiveness,
+  invocationIdLivenessPatch,
+  isPlainRecord,
+  readWorkerLiveness,
+  resolveWorkerCycleDriver,
+  writeWorkerLiveness,
+} from './worker-liveness.js';
+export type {
+  WorkerCycleDriver,
+  WorkerLivenessMode,
+  WorkerLivenessSettlement,
+  WorkerLivenessStage,
+} from './worker-liveness.js';
 // PRI-624 Slice C: shared internalization consumer execution (OpenClaw
 // auto-consumer + Service-Host-spawned workspace workers call the same cycle).
 export * from './internalization-consumer-governance.js';
@@ -394,6 +415,11 @@ export function createProductionHostRuntime(
       deadlineAt?: number;
     } | undefined>;
     /**
+     * Phase 3: optional opt-in session-level async Decisions tiered selection.
+     * When absent, prompt assembly keeps existing fair_rotation_v1 / FIFO behavior.
+     */
+    sessionSelection?: Omit<SessionSelectionOptions, 'sessionId' | 'turnId' | 'currentInstruction'>;
+    /**
      * PRI-750: optional event emission port. When present, the shared-path
      * handlers record injection/tool events carrying the host's natural
      * turn/tool ids (turnId/toolCallId) in the same events_*.jsonl format as
@@ -434,6 +460,20 @@ export function createProductionHostRuntime(
           ...(environmentProvider !== undefined ? { environmentProvider } : {}),
           ...(options.projectDir ? { projectDir: options.projectDir } : {}),
         });
+        // Only a scoped Lab preload subscribes. Freeze after the observation
+        // commits and before any gate result or tool effect can enter the DBs.
+        if (capture.captureGeneration) {
+          const boundary = channel('pd.forward.pre-gate.committed');
+          if (boundary.hasSubscribers) {
+            const pending: Promise<void>[] = [];
+            boundary.publish({workspace:event.context.workspaceDir,host:options.hostKind,
+              opportunityId:capture.opportunityId,generation:capture.captureGeneration,pending});
+            const outcomes = await Promise.allSettled(pending);
+            if (outcomes.some(o=>o.status === 'rejected')) {
+              capture.warnings.push('forward_freeze_failed: check Lab approvals, capture quota and snapshot consistency');
+            }
+          }
+        }
         const result = await gate(event);
         const decisionWarnings = capture.opportunityId === null
           ? []
@@ -528,6 +568,14 @@ export function createProductionHostRuntime(
           ...(adaptivePriority.deadlineAt !== undefined ? { deadlineAt: adaptivePriority.deadlineAt } : {}),
           ...(adaptivePriority.hookInvocationId ? { hookInvocationId: adaptivePriority.hookInvocationId } : {}),
         } : {}),
+        ...(options.sessionSelection ? {
+          sessionSelection: {
+            ...options.sessionSelection,
+            sessionId: event.context.sessionId,
+            ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),
+            ...(typeof event.context.promptContent === 'string' ? { currentInstruction: event.context.promptContent } : {}),
+          },
+        } : {}),
         promptBudget: resolvePromptBudget({
           // SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001: resolve ONCE per request
           // from the host's own hook facts (OpenClaw effective window /
@@ -601,7 +649,7 @@ export * from './behavior-history.js';
 export * from './codex-rule-context-provider.js';
 export * from './cli-recovery-probe.js';
 export * from './workbuddy-rule-context-provider.js';
-export { createWorkspaceBehaviorEvidencePort } from './workspace-behavior-evidence.js';
+export { createWorkspaceBehaviorEvidencePort, listWorkspaceBehaviorExamples, readWorkspaceBehaviorExampleDetail, type WorkspaceBehaviorExampleDetail, type WorkspaceBehaviorExampleDetailItem } from './workspace-behavior-evidence.js';
 
 export * from './explicit-owner-statement-prefix.js';
 
@@ -632,6 +680,12 @@ export {
 } from './correction-cue-learner.js';
 export { readSignalHealth, updateSignalHealth, type SignalHealthState, type SignalHealthWriteError } from './signal-health.js';
 export {
+  recordPainSubmissionRefusal,
+  readPainSubmissionRefusals,
+  type PainSubmissionRefusalRecord,
+  type PainSubmissionRefusalRead,
+} from './pain-submission-refusal-witness.js';
+export {
   KeywordOptimizationService,
   type CorrectionObserverLogger,
   type KeywordOptimizationPorts,
@@ -650,8 +704,12 @@ export {
   type GovernanceCorrectionTrajectoryInput,
 } from './correction-trajectory-reader.js';
 export * from './rule-policy-active.js';
+export * from './turn-end-policy.js';
 export * from './rule-policy-challenger.js';
 export { createWorkspaceFactRequestRecorder } from './fact-request-recorder.js';
 // Operator view of "would the production gate evaluate this activation?" —
 // shares the gate's own decision join and digest check (pd activation list).
 export { evaluateRuleActivation, type RuleActivationEvaluability } from './rule-activation-evaluability.js';
+
+export { readOwnerBrief } from './owner-brief.js';
+export { createWorkspaceSourceRuleEvidence, createWorkspaceSourceRuleGovernance } from './workspace-source-rule-evidence.js';

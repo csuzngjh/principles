@@ -83,7 +83,12 @@ export const SIZE_BUDGETS = {
     // here at all — narrowing the barrel would pay this back.
     // Rebaselined 2026-12-06 (PRI-1337, rule-policy phase 3): CI Linux development
     // measured 837,680 (inline sourcemaps alongside production 112,467). +10% max.
-    development: { baseline: 837680, max: 921448 },
+    // Rebaselined 2026-12-13 (command-class-windows): the positive-only fallback in
+    // `command-class.js` adds 2,552 bytesInOutput under development inline sourcemaps.
+    // Same-machine forensics measured origin/main 918,035 and this PR 928,067
+    // (+10,032 output bytes; production 107,126 -> 108,251, +1,125), with zero
+    // node_modules input changes. The +10% max follows the precedent above.
+    development: { baseline: 928067, max: 1020874 },
   },
 };
 

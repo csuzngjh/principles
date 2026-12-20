@@ -33,7 +33,7 @@ import type {
 import type {
   RuleHostContextResult,
   RuleHostContextRow,
-} from './trajectory-types.js';
+} from '@principles/core/trajectory-types';
 
 // ── types ──────────────────────────────────────────────────────────────────
 

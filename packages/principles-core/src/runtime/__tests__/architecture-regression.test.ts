@@ -575,8 +575,8 @@ describe('PRI-146: RuleHostWriter shadow activation boundary', () => {
     const { resolve } = await import('node:path');
     const src = readFileSync(resolve(__dirname, '..', 'activation', 'writers', 'rule-host-writer.ts'), 'utf-8');
     // PRI-489: Owner approval creates a SHADOW activation first. The only
-    // shadow -> live transition is `pd activation promote` (atomic commit
-    // in SqliteActivationSafetyStore.commitPromotion). Live action
+    // shadow -> live transition is `pd activation promote` (atomic action
+    // rewrite in SqliteActivationSafetyStore.commitPromotion). Live action
     // must never appear as a return value from activate(), only in comments
     // documenting the promote path.
     expect(src).toContain("action: 'code_tool_hook_shadow_activate'");
@@ -1886,8 +1886,8 @@ describe('SPEC-PD-PIPELINE-SPINE-001 Phase 2B: production construction-point whi
   const PAIN_TO_PRINCIPLE_SERVICE_WHITELIST = [
     'packages/pd-cli/src/commands/pain-record.ts',
     'packages/openclaw-plugin/src/core/pain-service.ts',
-    // asyncMode: true — the two async fire-and-forget submission sites.
-    'packages/host-runtime/src/governance-signal-admission.ts',
+    // asyncMode: true — the two async fire-and-forget submission sites (PRI-1359: moved to governance-continuation.ts).
+    'packages/host-runtime/src/governance-continuation.ts',
     'packages/principles-core/src/runtime/pain-submit-capability.ts',
   ];
 
@@ -1906,7 +1906,7 @@ describe('SPEC-PD-PIPELINE-SPINE-001 Phase 2B: production construction-point whi
         `${rel} constructs PainToPrincipleService synchronously — it must resolve full deps via resolveWorkspacePipelineHostDeps`,
       ).toContain('resolveWorkspacePipelineHostDeps');
     }
-    for (const rel of ['host-runtime/src/governance-signal-admission.ts', 'principles-core/src/runtime/pain-submit-capability.ts'] as const) {
+    for (const rel of ['host-runtime/src/governance-continuation.ts', 'principles-core/src/runtime/pain-submit-capability.ts'] as const) {
       expect(
         readProductionSource2B(rel),
         `${rel} must declare the asyncMode contract for its whitelisted construction`,

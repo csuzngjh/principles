@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SqliteActivationSafetyStore,
   computeArtifactDigest,
@@ -10,6 +10,7 @@ import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js
 import { evaluateRuleActivation } from '../src/rule-activation-evaluability.js';
 import { loadActivePolicies } from '../src/rule-policy-active.js';
 import {
+  isProtectedRecoveryCommand,
   observeRulePolicySafety,
   resetRulePolicySafetyCircuitsForTests,
 } from '../src/rule-policy-safety-circuit.js';
@@ -57,6 +58,78 @@ function controlState(activationId: string): { enforcement: string; isolation_de
 }
 
 describe('shared RulePolicyV2 safety circuit breaker', () => {
+  it('recognizes a protected recovery command only in command position', () => {
+    expect(isProtectedRecoveryCommand('pd status')).toBe(true);
+    expect(isProtectedRecoveryCommand('pd activation deactivate --activation-id act-1')).toBe(true);
+    expect(isProtectedRecoveryCommand('pd activation emergency-pause')).toBe(true);
+    expect(isProtectedRecoveryCommand('pd review')).toBe(true);
+    expect(isProtectedRecoveryCommand('/usr/local/bin/pd status')).toBe(true);
+    expect(isProtectedRecoveryCommand('pd.cmd status')).toBe(true);
+    expect(isProtectedRecoveryCommand('npm test && pd status')).toBe(true);
+
+    // The command must really invoke pd — arguments, quoted strings and
+    // comments may not turn an ordinary command into a recovery capability.
+    expect(isProtectedRecoveryCommand('npm test')).toBe(false);
+    expect(isProtectedRecoveryCommand("printf 'pd status'; npm test")).toBe(false);
+    expect(isProtectedRecoveryCommand('echo "pd activation deactivate"')).toBe(false);
+    expect(isProtectedRecoveryCommand('git commit -m "pd status"')).toBe(false);
+    expect(isProtectedRecoveryCommand('pd activation promote')).toBe(false);
+    expect(isProtectedRecoveryCommand('')).toBe(false);
+  });
+
+  it('does not isolate a live rule whose block only mentions pd inside an argument', async () => {
+    const { activationId } = await seedPolicy(workspace.connection, {
+      ruleId: 'rule-argument-text',
+      action: LIVE,
+      enforcement: BLOCK,
+      appliesTo: ['execute'],
+      triggerKind: 'execute',
+    });
+
+    const gate = makeGate('codex');
+    const result = await gate(bashEvent(workspace, "printf 'pd status'; npm test"));
+
+    expect(result.decision).toBe('deny');
+    expect(result.warnings?.join('\n') ?? '').not.toContain('activation_safety_circuit_tripped');
+    expect(controlState(activationId)?.enforcement).toBe('eligible');
+  });
+
+  it('keeps the circuit window across independent hook module instances', async () => {
+    const { activationId } = await seedPolicy(workspace.connection, {
+      ruleId: 'rule-cross-process',
+      action: LIVE,
+      enforcement: BLOCK,
+      appliesTo: ['write'],
+      triggerKind: 'write',
+    });
+
+    const sample = {
+      workspaceDir: workspace.gov,
+      activationId,
+      artifactId: 'artifact-cross-process',
+      ruleId: 'rule-cross-process',
+      appliesTo: ['write'] as const,
+      canonicalKind: 'write' as const,
+      toolName: 'write_file',
+      params: {},
+      decision: 'error' as const,
+      matched: false,
+    };
+
+    // Codex spawns one hook subprocess per event: a fresh module instance is the
+    // closest in-process equivalent, and it must still see the persisted window.
+    for (let index = 0; index < 2; index += 1) {
+      vi.resetModules();
+      const fresh = await import('../src/rule-policy-safety-circuit.js');
+      const outcome = await fresh.observeRulePolicySafety({ ...sample, appliesTo: [...sample.appliesTo] });
+      expect(outcome.tripped).toBe(false);
+    }
+    vi.resetModules();
+    const fresh = await import('../src/rule-policy-safety-circuit.js');
+    const tripped = await fresh.observeRulePolicySafety({ ...sample, appliesTo: [...sample.appliesTo] });
+    expect(tripped).toMatchObject({ tripped: true, tripReason: 'three_consecutive_errors' });
+  });
+
   it('isolates a live RulePolicyV2 in state.db and fails open when it matches a protected pd recovery command', async () => {
     const { activationId, artifactId } = await seedPolicy(workspace.connection, {
       ruleId: 'rule-block-recovery',

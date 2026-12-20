@@ -49,7 +49,7 @@ export const ADAPTIVE_SELECTION_LIMITS = {
 } as const;
 
 export type AdaptiveSelectionModel = {
-  /** Exact Decisions endpoint (for example https://openrouter.ai/api/alpha/decisions). */
+  /** Exact Decisions endpoint (for example https://openrouter.ai/api/v1/systemone). */
   readonly endpoint: string;
   readonly model: string;
   readonly apiKeyEnv: string;
@@ -156,7 +156,7 @@ export function hash(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-function boundText(value: string, max: number): string {
+export function boundText(value: string, max: number): string {
   const text = value.replace(/\s+/gu, ' ').trim();
   if (text.length <= max) return text;
   return `${text.slice(0, max - 1)}…`;

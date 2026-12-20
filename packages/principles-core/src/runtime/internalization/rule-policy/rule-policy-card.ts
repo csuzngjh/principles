@@ -9,6 +9,7 @@ export interface RulePolicyCardHost {
   readonly exemptPrefixes: readonly string[];
   readonly hasDesignGate: boolean;
   readonly hasAdvisoryChannel: boolean;
+  readonly hasTurnEndPushback?: boolean;
 }
 
 export interface RulePolicyCard {
@@ -22,6 +23,7 @@ const ACTION_NAMES: Readonly<Record<string, { readonly zh: string; readonly en: 
   write: { zh: '修改文件', en: 'file writes' },
   execute: { zh: '执行命令', en: 'command execution' },
   agent: { zh: '启动子代理', en: 'agent launches' },
+  turn_end: { zh: '本轮结束', en: 'turn end' },
 };
 const ALL_ACTIONS = ['write', 'execute', 'agent'] as const;
 
@@ -41,7 +43,13 @@ function enforcementText(enforcement: PolicyEnforcement | null, locale: PdLocale
   const selected = enforcement;
   const zh = locale !== 'en';
   if (selected === null) return zh ? '未定（Owner 审批时选择）' : 'undecided (chosen by the Owner at approval)';
-  const start = selected.start === 'observe' ? (zh ? '只观察' : 'observe only') : selected.start === 'remind' ? (zh ? '提醒' : 'remind') : (zh ? '拦截' : 'block');
+  const start = selected.start === 'observe'
+    ? (zh ? '只观察' : 'observe only')
+    : selected.start === 'remind'
+      ? (zh ? '提醒' : 'remind')
+      : selected.start === 'pushback'
+        ? (zh ? '推回核对' : 'push back for verification')
+        : (zh ? '拦截' : 'block');
   const escalation = selected.start === 'remind' && selected.escalateAfterReminders !== null
     ? (zh ? `，忽略 ${selected.escalateAfterReminders} 次后拦截` : `, then block after ${selected.escalateAfterReminders} ignored reminders`)
     : '';
@@ -49,11 +57,12 @@ function enforcementText(enforcement: PolicyEnforcement | null, locale: PdLocale
   return `${start}${escalation}；${zh ? '' : '; '}${waiver}`;
 }
 
-function limitations(host: RulePolicyCardHost, locale: PdLocale): string {
+function limitations(host: RulePolicyCardHost, locale: PdLocale, usesTurnEnd: boolean): string {
   const zh = locale !== 'en';
   const items: string[] = [];
   if (!host.hasAdvisoryChannel) items.push(zh ? '当前宿主没有提醒通道，提醒会降级为只观察且不会升级' : 'this host has no advisory channel; reminders degrade to observe and never escalate');
   if (!host.hasDesignGate) items.push(zh ? '当前宿主没有设计批准事实，相关触发条件会保持未知' : 'this host has no design-approval fact; dependent triggers remain unknown');
+  if (usesTurnEnd && host.hasTurnEndPushback !== true) items.push(zh ? '当前宿主没有本轮结束推回能力，推回规则不能生效' : 'this host has no turn-end pushback capability; pushback rules cannot take effect');
   return items.length > 0 ? items.join(zh ? '；' : '; ') : (zh ? '无已知宿主限制' : 'no known host limitations');
 }
 
@@ -67,6 +76,7 @@ export function rulePolicyCardHostFromArtifact(content: RulePolicyArtifactConten
     exemptPrefixes: exempt,
     hasDesignGate: caps.hasDesignGate === true,
     hasAdvisoryChannel: caps.hasAdvisoryChannel === true,
+    hasTurnEndPushback: caps.hasTurnEndPushback === true,
   };
 }
 
@@ -102,7 +112,7 @@ export function renderRulePolicyCard(
     `${zh ? '范围检查' : 'Scope check'}: ${policy.obligation.scope.enforce ? (zh ? '开启：登记范围后，修改范围外的文件会被要求先更新范围' : 'on: after scope declaration, writes outside the scope require updating the scope first') : (zh ? '关闭' : 'off')}`,
     `${zh ? '不受影响' : 'Not affected'}: ${notAffected}${exempt.length > 0 ? `${zh ? '；写入以下路径：' : '; writes under: '}${exempt.join(', ')}` : ''}`,
     `${zh ? '原因' : 'Why'}: ${policy.messages.why}`,
-    `${zh ? '限制' : 'Limitations'}: ${limitations(host, locale)}`,
+    `${zh ? '限制' : 'Limitations'}: ${limitations(host, locale, policy.appliesTo.includes('turn_end'))}`,
     ...evidenceWarnings.map((warning) => `${zh ? '证据限制' : 'Evidence limitation'}: ${warning}`),
   ];
   const promptLine = zh

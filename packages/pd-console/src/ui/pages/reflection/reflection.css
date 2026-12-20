@@ -1,0 +1,332 @@
+.reflection-sheet {
+  margin-inline: auto;
+  width: min(100%, 47rem);
+  padding: clamp(1.4rem, 4.8vw, 4.25rem) clamp(1.25rem, 5vw, 3rem);
+  display: grid;
+  gap: clamp(1.8rem, 4vw, 3rem);
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.reflection-heading,
+.reflection-quote {
+  font-family: "Songti SC", "Noto Serif CJK SC", SimSun, Georgia, serif;
+  color: var(--color-ink);
+  text-wrap: pretty;
+}
+.reflection-heading {
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  line-height: 1.3;
+  font-weight: 500;
+}
+.reflection-incident {
+  padding: clamp(1.25rem, 4vw, 2rem) 0 0;
+  border-top: 1px solid var(--color-line);
+}
+.reflection-quote {
+  font-size: clamp(1.375rem, 2.4vw, 1.85rem);
+  line-height: 1.68;
+  white-space: pre-wrap;
+  text-wrap: balance;
+}
+.reflection-link,
+.reflection-primary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--color-gov);
+  cursor: pointer;
+  font-size: .94rem;
+}
+summary.reflection-link::before { content: '+'; margin-inline-end: .5em; }
+details[open] > summary.reflection-link::before { content: '−'; }
+.reflection-link:hover { text-decoration: underline; text-underline-offset: .25rem; }
+.reflection-primary {
+  margin-top: 1.75rem;
+  padding: .6rem 1.375rem;
+  color: var(--color-paper);
+  background: var(--color-gov);
+  border-radius: .375rem;
+}
+.reflection-primary:hover { background: var(--color-gov-2); }
+.reflection-sheet :is(button, a, summary):focus-visible {
+  outline: 2px solid var(--color-gov);
+  outline-offset: 4px;
+}
+.reflection-sheet button { min-height: 2.75rem; }
+.reflection-sheet textarea,
+.reflection-sheet input[type=text] { font-size: 1rem; }
+.reflection-sheet textarea { min-height: 6rem; resize: vertical; }
+
+.reflection-sheet .reflection-options {
+  margin-block-start: .25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: .25rem 1.5rem;
+}
+.reflection-options details[open],
+.reflection-options > div {
+  flex-basis: 100%;
+}
+.reflection-decisions:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem .75rem;
+}
+/* A real choice, not a recommended vote. */
+.reflection-decisions [data-reflection-choice] {
+  color: var(--color-gov);
+  border-color: var(--color-gov);
+  background: transparent;
+  padding-inline: 1.125rem;
+}
+.reflection-decisions button:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--color-paper-2);
+}
+.reflection-decisions .reflection-link { margin-inline-start: auto; }
+.reflection-decisions button:disabled { cursor: not-allowed; }
+.reflection-sheet .text-reading { text-wrap: pretty; }
+@media (max-width: 24rem) {
+  .reflection-decisions:not([hidden]) { column-gap: .625rem; }
+  .reflection-decisions [data-reflection-choice] { padding-inline: .875rem; }
+}
+
+/* Read the incident beside the proposal, without widening the measure.
+   This route uses the full viewport (no sidebar). Reserve the spread for
+   paired content; loading, empty and stale states keep a single column. */
+@media (min-width: 100rem) and (min-height: 56.25rem) {
+  .reflection-sheet {
+    --text-body: clamp(1rem, .625rem + .375vw, 1.375rem);
+    --text-body--line-height: 1.6;
+    --text-reading: clamp(1.25rem, .75rem + .5vw, 1.75rem);
+    --text-reading--line-height: 1.7;
+    --text-caption: clamp(.875rem, .625rem + .25vw, 1.125rem);
+    --text-caption--line-height: 1.5;
+    --text-sm: var(--text-body);
+    font-size: var(--text-body);
+    /* A stable top edge keeps the text still when a disclosure opens. */
+    padding-block-start: clamp(4.25rem, 30svh - 14rem, 25rem);
+    row-gap: clamp(3rem, 3svh, 4rem);
+  }
+  .reflection-sheet:not(.judgment-sheet):has(> .reflection-incident) {
+    width: 100%;
+    max-inline-size: 109rem;
+    grid-template-columns: repeat(2, minmax(0, 47.5rem));
+    column-gap: clamp(4rem, 4vw, 8rem);
+    justify-content: center;
+  }
+  .reflection-sheet > :is(header, footer) { grid-column: 1 / -1; }
+  .reflection-heading { font-size: clamp(2.25rem, 1.5rem + .75vw, 3rem); }
+  .reflection-quote {
+    font-size: clamp(2rem, 1.375rem + .625vw, 2.75rem);
+    border-inline-start: 2px solid var(--color-amber);
+    padding-inline-start: .625em;
+  }
+  .reflection-incident { padding-block-start: 1.75rem; }
+  .reflection-sheet :is(.reflection-link, .reflection-primary, textarea, input[type=text]) {
+    font-size: var(--text-body);
+  }
+  .reflection-sheet .text-\[12px\] { font-size: var(--text-caption); }
+  .reflection-sheet :is(button, .reflection-link, .reflection-primary) { min-height: 2.75em; }
+}
+
+/* The reading plane is anchored as one object. A short page starts at the
+   same calm inset as a long one; expanding evidence never repositions it. */
+.judgment-sheet {
+  --judgment-inset: clamp(1rem, 3vw, 4rem);
+  --judgment-gutter: clamp(1.125rem, 3.3vw, 4.25rem);
+  --text-body: clamp(.94rem, .82rem + .29vw, 1.5rem);
+  --text-body--line-height: 1.65;
+  --text-reading: clamp(1.13rem, .92rem + .49vw, 2.125rem);
+  --text-reading--line-height: 1.55;
+  --text-caption: clamp(.81rem, .73rem + .22vw, 1.27rem);
+  --text-caption--line-height: 1.5;
+  --text-sm: var(--text-body);
+  width: min(calc(100% - 2 * var(--judgment-inset)), clamp(46rem, 53vw, 68rem));
+  max-inline-size: none;
+  margin-block: clamp(1.25rem, calc((100svh - 37rem) * .30), 32rem) clamp(1.25rem, 5svh, 5rem);
+  padding: clamp(1.125rem, 3.5svh, 3.5rem) var(--judgment-gutter);
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: clamp(.925rem, 2.35svh, 2.8rem);
+  border: 1px solid var(--color-line);
+  border-radius: clamp(.75rem, 1.3vw, 1.45rem);
+  background: var(--color-panel);
+  box-shadow: var(--shadow-card);
+  font-size: var(--text-body);
+}
+.judgment-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block-end: clamp(.75rem, 2svh, 2rem);
+  border-bottom: 1px solid var(--color-line);
+}
+.judgment-kicker,
+.judgment-panel h2 {
+  color: var(--color-gov);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  line-height: 1.45;
+}
+.judgment-kicker {
+  display: flex;
+  align-items: center;
+  gap: .65em;
+  margin-block-end: .42em;
+}
+.judgment-kicker::before {
+  content: '';
+  width: 1em;
+  border-block-start: 2px solid var(--color-amber);
+}
+.judgment-head .reflection-heading {
+  font-size: clamp(1.65rem, 1.05rem + 1.4vw, 3.625rem);
+  line-height: 1.19;
+}
+.judgment-head h1:focus { outline: none; }
+.judgment-section-title {
+  display: flex;
+  align-items: center;
+  gap: .48em;
+}
+.judgment-section-title > svg {
+  flex: 0 0 auto;
+  inline-size: 1.08em;
+  block-size: 1.08em;
+}
+.judgment-sheet .judgment-panel {
+  min-width: 0;
+  font-size: var(--text-body);
+  line-height: 1.65;
+}
+.judgment-sheet .reflection-link,
+.judgment-sheet .reflection-primary {
+  font-size: var(--text-body);
+  min-height: max(2.75rem, 2.5em);
+}
+.judgment-sheet .judgment-panel.reflection-incident {
+  padding-block-start: .3rem;
+  border: 0;
+}
+.judgment-lead {
+  margin-block-start: .38em;
+  font-size: var(--text-reading);
+  line-height: 1.54;
+  color: var(--color-ink);
+  text-wrap: pretty;
+}
+.judgment-sheet .reflection-quote {
+  margin-block-start: .38em;
+  padding-inline-start: .72em;
+  border-inline-start: 2px solid var(--color-amber);
+  font-size: clamp(1.2rem, 1.02rem + .59vw, 2.55rem);
+  line-height: 1.47;
+  color: var(--color-ink);
+  text-wrap: pretty;
+}
+.judgment-sheet .judgment-proposal {
+  padding: clamp(.9rem, 2.25vw, 2.45rem);
+  background: var(--color-paper);
+  border: 1px solid var(--color-line);
+  border-radius: .7rem;
+}
+.judgment-proposal h2:not(:first-child) {
+  margin-block-start: clamp(.75rem, 2svh, 1.65rem);
+  padding-block-start: clamp(.65rem, 1.55svh, 1.35rem);
+  border-block-start: 1px solid var(--color-line);
+}
+.judgment-proposal > p:not(.judgment-lead) { max-inline-size: 57ch; }
+.judgment-panel[data-evidence="missing"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: .8em;
+  row-gap: .2em;
+}
+.judgment-panel[data-evidence="missing"] .judgment-lead {
+  margin-block-start: 0;
+  color: var(--color-ink-2);
+  font-size: var(--text-body);
+}
+.judgment-gap {
+  margin-block-start: .7em;
+  padding-inline-start: .75em;
+  border-inline-start: 2px solid var(--color-amber);
+  color: var(--color-ink-2);
+}
+.judgment-check {
+  display: flex;
+  gap: .55rem;
+  align-items: start;
+  margin-bottom: .65rem;
+}
+.judgment-check input { margin-block-start: .25rem; }
+.judgment-actions button[data-reflection-choice] {
+  background: transparent;
+  border: 1px solid var(--color-line-2);
+  border-radius: .375rem;
+  color: var(--color-ink);
+  min-height: max(2.75rem, 2.6em);
+  padding-inline: 1em;
+}
+.judgment-actions button[data-reflection-choice]:disabled { opacity: .6; }
+.judgment-material {
+  border-top: 1px solid var(--color-line);
+  padding-block-start: .375rem;
+  color: var(--color-ink-2);
+}
+.judgment-material h3 { margin-block-end: .25rem; font-weight: 600; }
+.judgment-foot, .judgment-continuation { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; }
+.judgment-foot { border-block-start: 1px solid var(--color-line); }
+
+@media (min-width: 64rem) {
+  /* Evidence and the proposal earn the spread; a one-line missing-evidence
+     status, an error or a receipt does not reserve an empty column. */
+  .judgment-sheet:has(> .judgment-panel[data-evidence='available']):has(> .judgment-proposal) {
+    width: min(calc(100% - 2 * var(--judgment-inset)), 112rem);
+    grid-template-columns: minmax(0, .91fr) minmax(0, 1.09fr);
+    column-gap: clamp(2rem, 3.3vw, 6.1rem);
+  }
+  .judgment-sheet > :is(header, footer) { grid-column: 1 / -1; }
+  .judgment-sheet:has(> .judgment-panel[data-evidence='available']):has(> .judgment-proposal) > :is(.judgment-actions, .judgment-material) { grid-column: 2; }
+  .judgment-sheet > .judgment-panel.reflection-incident { align-self: start; }
+  .judgment-actions .reflection-decisions .reflection-link { margin-inline-start: .5em; }
+}
+@media (min-width: 80rem) and (forced-colors: none) {
+  /* A marginal illustration lives in the evidence column's open space.
+     It follows the source in flow, including when the original is opened. */
+  .judgment-sheet:has(> .judgment-proposal):has(> .judgment-actions) > .judgment-panel[data-evidence='available'] {
+    grid-column: 1;
+    grid-row: 2 / span 3;
+  }
+  .judgment-sheet:has(> .judgment-proposal):has(> .judgment-actions) > .judgment-panel[data-evidence='available']::after {
+    content: "";
+    display: block;
+    inline-size: min(100%, 45rem);
+    block-size: clamp(9rem, 12.5svh, 17rem);
+    margin-block-start: clamp(1rem, 2.25svh, 2.75rem);
+    background: url("/assets/judgment-margin-art.webp") 12% center / contain no-repeat;
+    mask-image: radial-gradient(ellipse 65% 76% at 50% 49%, var(--color-ink) 44%, transparent 96%);
+    pointer-events: none;
+  }
+  [data-theme="dark"] .judgment-sheet > .judgment-panel[data-evidence='available']::after {
+    filter: invert(1) hue-rotate(180deg);
+    opacity: .7;
+  }
+}
+@media (max-width: 39rem) {
+  .judgment-sheet {
+    --judgment-inset: .7rem;
+    --judgment-gutter: .94rem;
+    margin-block: .85rem 1.25rem;
+    padding-block: 1rem .85rem;
+    gap: .8rem;
+    box-shadow: none;
+  }
+  .judgment-sheet .reflection-quote { font-size: 1.2rem; }
+  .judgment-sheet .judgment-lead { font-size: 1.15rem; }
+  .judgment-sheet [data-evidence="missing"] .judgment-lead { font-size: var(--text-body); }
+  .judgment-sheet .judgment-head .reflection-link { font-size: .875rem; }
+}

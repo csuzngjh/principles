@@ -23,7 +23,7 @@ import {
   makeIdempotencyKey,
 } from './activation-types.js';
 import { resolveActivationPrincipleId } from './low-risk-writers.js';
-import { resolveLedgerActivationId, type LedgerIdentityLookupDeps } from './ledger-identity.js';
+import { hasMachineSourceIdentityReceipt, resolveLedgerActivationId, type LedgerIdentityLookupDeps } from './ledger-identity.js';
 import { detectPromptReplacementTarget } from './prompt-replacement.js';
 import { detectRuleReplacementTarget } from './rule-replacement.js';
 
@@ -200,6 +200,9 @@ export class ActivationDispatcher {
    */
   private async resolveActivationIdentity(artifact: PIArtifactSnapshot): Promise<{ principleId: string } | { error: { decision: 'invalid_artifact'; reason: string; nextAction?: string } }> {
     if (!this.ledgerIdentity) {
+      if (hasMachineSourceIdentityReceipt(artifact.contentJson)) {
+        return { error: { decision: 'invalid_artifact', reason: 'source_association_authority_missing' } };
+      }
       const strict = resolveActivationPrincipleId(artifact);
       return strict
         ? { principleId: strict }
@@ -212,7 +215,9 @@ export class ActivationDispatcher {
     // PRI-915: an unreadable ledger must not inherit the intake-minting
     // guidance — the repair is to the ledger FILE, not to the intake pipeline.
     let nextAction = 'ensure_intake_minted_a_ledger_principle_for_this_candidate_before_internalization';
-    if (resolution.reason.startsWith('ledger_unavailable')) {
+    if (hasMachineSourceIdentityReceipt(artifact.contentJson)) {
+      nextAction = 'wait_for_current_verified_rule_evidence_no_manual_association';
+    } else if (resolution.reason.startsWith('ledger_unavailable')) {
       nextAction = 'repair_or_restore_the_principle_ledger_then_retry_activation';
     } else if (resolution.reason.startsWith('principle_not_in_ledger')) {
       nextAction = 'check_pi_artifacts_source_principle_id_against_ledger_or_run_identity_reconciliation';
@@ -384,6 +389,7 @@ export class ActivationDispatcher {
     // pre-commit state change).
     const identity = await this.resolveActivationIdentity(artifact);
     if ('error' in identity) return identity.error;
+    const machineAssociation = hasMachineSourceIdentityReceipt(artifact.contentJson);
 
     const writer = this.writers.get(input.channel);
     if (writer) {
@@ -415,9 +421,19 @@ export class ActivationDispatcher {
         input.confidence,
       );
 
+      // Re-check after the writer's awaited validation. The SQLite queue
+      // separately compares the exact artifact inside its insert transaction.
+      if (machineAssociation) {
+        const current = await this.resolveActivationIdentity(artifact);
+        if ('error' in current) return current.error;
+        if (current.principleId !== identity.principleId) {
+          return { decision: 'invalid_artifact', reason: 'source_relation_stale' };
+        }
+      }
       const record = await this.approvalQueueStore.enqueue(
         {
           artifactId: input.artifactId,
+          ...(machineAssociation ? { expectedArtifactDigest: computeArtifactDigest(artifact) } : {}),
           channel: input.channel,
           riskLevel,
           confidence: input.confidence,
@@ -559,7 +575,8 @@ export class ActivationDispatcher {
       if (initialBinding.binding !== null && typeof this.stateReadModel.recordShadowActivationWithOwnerDecision === 'function') {
         // The activation and its Owner-approved digest binding commit in ONE
         // transaction (see buildShadowOwnerBinding for why).
-        await this.stateReadModel.recordShadowActivationWithOwnerDecision({ record: activationRecord, ...initialBinding.binding });
+        await this.stateReadModel.recordShadowActivationWithOwnerDecision({ record: activationRecord, ...initialBinding.binding,
+          ...(input.approvalId===undefined?{}:{sourceApprovalId:input.approvalId}) });
       } else {
         await this.stateReadModel.recordActivation(activationRecord);
       }

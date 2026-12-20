@@ -49,7 +49,6 @@ import {
   SqliteApprovalQueueStore,
   SqliteActivationStateStore,
   SqliteActivationSafetyStore,
-  computeArtifactDigest,
   SqlitePIArtifactStore,
   ActivationDispatcher,
   ApprovalCompletionService,
@@ -580,46 +579,63 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
       expect.objectContaining({ activationId: activationRecord!.activationId }),
     );
 
-    // ── Step 7b: Promote shadow → live (PRI-489) ──────────────────────────
-    // Promote through SqliteActivationSafetyStore.commitPromotion (the single
-    // durable promotion commit path) with a real digest binding and Owner
-    // enforcement decision so the gate evaluates it in live mode.
+    // ── Step 7b: Promote shadow → live via authoritative SqliteActivationSafetyStore.commitPromotion ──
     const activationId = activationRecord!.activationId;
+    const boundRow = sm2.connection.getDb().prepare(
+      'SELECT artifact_digest, enforcement_json FROM activation_decisions WHERE activation_id = ? ORDER BY decided_at DESC, rowid DESC LIMIT 1',
+    ).get(activationId) as { artifact_digest: string; enforcement_json: string | null } | undefined;
+    expect(boundRow).toBeDefined();
     const promotedAt = new Date().toISOString();
-    const artifactDigest = computeArtifactDigest(revisedSnapshot);
-    const snapshotId = `snap-xpkg-${activationId}`;
-    const snapshotDigest = `sha256:${snapshotId}`;
-    const promoteResult = await new SqliteActivationSafetyStore(sm2.connection).commitPromotion({
+    const safetyStore = new SqliteActivationSafetyStore(sm2.connection);
+    const controlBefore = await safetyStore.getControlState(activationId);
+    expect(controlBefore).not.toBeNull();
+    const promoteCommit = await safetyStore.commitPromotion({
       decision: {
-        decisionId: `dec-promote-${activationId}`,
-        subject: { kind: 'activation', activationId, artifactId: revisedArtifactId, artifactDigest },
+        decisionId: `dec-xpkg-promote-${activationId}`,
+        subject: {
+          kind: 'activation',
+          activationId,
+          artifactId: revisedArtifactId,
+          artifactDigest: boundRow!.artifact_digest,
+        },
         decision: 'promote_live',
-        principal: { kind: 'configured_owner', ownerId: 'owner-001' },
-        authentication: { method: 'cli_owner_credential', credentialId: 'cred-test' },
+        principal: { kind: 'configured_owner', ownerId: 'owner-xpkg' },
+        authentication: { method: 'cli_owner_credential', credentialId: 'cred-xpkg' },
         reasonCode: 'owner_accepts_shadow_evidence',
-        note: 'cross-package acceptance promotion',
-        evidenceSnapshotId: snapshotId,
-        enforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: 1 },
+        note: 'Cross-package acceptance promotion',
+        evidenceSnapshotId: `snap-xpkg-${activationId}`,
+        ...(boundRow!.enforcement_json ? { enforcement: JSON.parse(boundRow!.enforcement_json) } : {}),
         decidedAt: promotedAt,
       },
       evidenceSnapshot: {
-        snapshotId,
-        snapshotDigest,
-        artifactDigest,
-        lineageRefs: [],
-        hostRuntimeVersion: 'test',
-        safetyGateResults: [],
-        shadowSummary: { observed: 1, matched: 1, wouldBlock: 1, wouldAllow: 0, requireApproval: 0, autoCorrect: 0, errors: 0, neutralControl: 0, firstObservedAt: null, lastObservedAt: null },
-        configurationVersion: 'config',
-        redaction: { version: 'redaction', rawParametersStored: false },
+        snapshotId: `snap-xpkg-${activationId}`,
+        snapshotDigest: 'sha256:xpkg-snapshot',
+        artifactDigest: boundRow!.artifact_digest,
+        lineageRefs: [revisedArtifactId],
+        hostRuntimeVersion: 'openclaw@xpkg',
+        safetyGateResults: [{ checkId: 'host_liveness', status: 'passed' }],
+        shadowSummary: {
+          observed: 10,
+          matched: 2,
+          wouldBlock: 1,
+          wouldAllow: 9,
+          requireApproval: 0,
+          autoCorrect: 0,
+          errors: 0,
+          neutralControl: 0,
+          firstObservedAt: promotedAt,
+          lastObservedAt: promotedAt,
+        },
+        configurationVersion: 'config-v1',
+        redaction: { version: 'redaction-v1', rawParametersStored: false },
         createdAt: promotedAt,
       },
-      readinessEvaluationId: `readiness-${activationId}`,
-      evidenceSnapshotDigest: snapshotDigest,
-      expectedControlVersion: 1,
-      idempotencyKey: `promote-${activationId}`,
+      readinessEvaluationId: `ready-xpkg-${activationId}`,
+      evidenceSnapshotDigest: 'sha256:xpkg-snapshot',
+      expectedControlVersion: controlBefore!.version,
+      idempotencyKey: `promote-xpkg-${activationId}`,
     });
-    expect(promoteResult.activationId).toBe(activationId);
+    expect(promoteCommit.activationId).toBe(activationId);
 
 
     // Verify the action is now live

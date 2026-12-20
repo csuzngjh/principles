@@ -10,6 +10,10 @@ import * as fs from 'fs';
 import { PDRuntimeError } from '../error-categories.js';
 import { guardWorkspaceLeak } from './workspace-leak-guard.js';
 import { resolveStateDbDir, resolveStateDbPath } from './storage-paths.js';
+import { ensureLatePainReceiptSchema } from './sqlite-late-pain-receipt-store.js';
+import { ensureSourceRuleAssociationFactsSchema } from './candidate/sqlite-source-rule-association.js';
+import { ensureOwnerReviewedRuleBoundarySchema } from '../internalization/rule-policy/owner-reviewed-rule-boundary.js';
+import { ensureSourceRulePrivateDraftSchema } from './candidate/sqlite-source-rule-private-draft.js';
 
 export const STATE_DB_SCHEMA_VERSION = '004';
 export const STATE_SCHEMA_BASELINE_INCOMPATIBLE_REASON_CODE = 'state_schema_baseline_incompatible';
@@ -774,6 +778,7 @@ export interface SqlitePragmaReport {
 }
 
 export class SqliteConnection {
+  readonly workspaceDir: string;
   private db: Database.Database | null = null;
   private readonly dbPath: string;
   private readonly readonlyMode: boolean;
@@ -786,6 +791,7 @@ export class SqliteConnection {
       ? { workspaceDir: workspaceDirOrOpts }
       : workspaceDirOrOpts;
     const workspaceDir = guardWorkspaceLeak(opts.workspaceDir);
+    this.workspaceDir = workspaceDir;
     const pdDir = resolveStateDbDir(workspaceDir);
     this.readonlyMode = opts.readonly ?? false;
     this.bootstrapIfMissing = opts.bootstrapIfMissing ?? true;
@@ -962,6 +968,12 @@ export class SqliteConnection {
   private initSchema(): void {
     const db = this.db as Database.Database;
     db.exec(STATE_DB_BASELINE_SCHEMA_SQL);
+    // Optional forward-readable extension; includes the relation in a
+    // freshly rebuilt target so the existing preserve-data import copies it.
+    ensureLatePainReceiptSchema(this);
+    ensureSourceRuleAssociationFactsSchema(this);
+    ensureSourceRulePrivateDraftSchema(this);
+    ensureOwnerReviewedRuleBoundarySchema(this);
     if (this.readBaselineVersion() !== STATE_DB_SCHEMA_VERSION) {
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(STATE_DB_SCHEMA_VERSION);
     }

@@ -349,6 +349,6 @@ describe('rule-binding identity consumers follow canonical Ledger identity', () 
     expect(ids.filter((id) => id === 'router-rule-candidate')).toHaveLength(1);
     expect(new Set(ids).size).toBe(ids.length);
     expect(queue.items.find((item) => item.candidateId === 'router-rule-candidate')?.binding)
-      .toMatchObject({ status: 'unlinked' });
+      .toMatchObject({ status: 'system_waiting' });
   });
 });

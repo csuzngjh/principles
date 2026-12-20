@@ -24,6 +24,7 @@
  */
 import {
   createRuntimeStateHandle,
+  sourceRuleWorkerRuntime,
   InternalizationOrchestrator,
   buildArtificerHostSemanticContext,
   // PRI-1301: 六种 Peer Runner 与 Default<X>Validator 的 executor 专用导入
@@ -38,7 +39,7 @@ import {
   isRuntimeConfigError,
   type RuntimeConfigResult,
   type RuntimeConfigError,
-  computeConsumerDecision,
+  computeConsumerDecision, ownerBriefAdapterConfig,
   FULL_CHAIN_CONSUMER_RUNNER_KINDS,
   DEFAULT_CONSUMER_RUNNER_KINDS,
   InternalizationQueueReadModel,
@@ -67,11 +68,13 @@ import { loadPdConfigForPlugin, loadFeatureFlagFromConfig } from './pd-config.js
 import { createEvaluatorRepairDeps, createRolloutGovernanceDeps, type ConsumerGovernanceLogger } from './internalization-consumer-governance.js';
 // PRI-1301: 单步 Runner 执行器唯一权威实现 (PRI-1293 Phase 2B 收编本体)
 // 独立成模块 — 本 cycle 只做选择/调度/装配, 构造执行经同一入口。
-import { executeSelectedInternalizationTask, type ExecuteSelectedInternalizationTaskInput } from './internalization-task-executor.js';
+import { executePrivateSourceArtificer, executeSelectedInternalizationTask, type ExecuteSelectedInternalizationTaskInput } from './internalization-task-executor.js';
+import { scanOwnerBriefs } from './owner-brief.js';
 import { scanPolicyRefinementTriggers } from './policy-refinement-scan.js';
 import { scanDeclarationAudits } from './declaration-audit-scan.js';
 import { syncPolicyChallengerCandidates } from './rule-policy-challenger.js';
 import { WorkspaceTelemetryEmitter } from './workspace-telemetry-emitter.js';
+import { createWorkspaceSourceRuleEvidence,sourceToolCallForPrivatePolicy } from './workspace-source-rule-evidence.js';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 
 export const INTERNALIZATION_AUTO_CONSUMER_FLAG_ID = 'internalization_auto_consumer';
@@ -87,6 +90,10 @@ export interface ConsumerHostToolCatalog {
   readonly readOnlyTools: readonly string[];
   readonly writeTools: readonly string[];
 }
+
+type RuleWorkerAdvance = Parameters<typeof sourceRuleWorkerRuntime.advance>[0];
+type IndependentNativeRuleEvidenceReader = RuleWorkerAdvance['evidence'];
+type SourceRuleAssociationFact = Parameters<RuleWorkerAdvance['qualify']>[0];
 
 export interface InternalizationConsumerCyclePorts {
   /**
@@ -138,6 +145,10 @@ export interface InternalizationConsumerCyclePorts {
    * or a transient error.
    */
   readonly trustedFacts?: ArtificerTrustedFactsPort;
+  /** Workspace-owned vetted provider. Missing provenance never enrolls this lane. */
+  readonly sourceRuleEvidence?: IndependentNativeRuleEvidenceReader & {
+    readonly hasCurrentReviewedBoundary: (fact:SourceRuleAssociationFact)=>boolean;
+  };
   /** Log label used in human log prefixes ('AutoConsumer' | 'CodexWorker' | …). */
   readonly logLabel: string;
   readonly envGetter?: (name: string) => string | undefined;
@@ -148,7 +159,7 @@ export interface InternalizationConsumerCycleOutcome {
   readonly skipReason?: string;
   readonly taskId?: string;
   readonly taskKind?: string;
-  readonly runStatus?: 'succeeded' | 'failed' | 'retried';
+  readonly runStatus?: 'succeeded' | 'failed' | 'retried' | 'waiting';
   /**
    * SPEC-PD-PIPELINE-RELIABILITY-AND-EFFICIENCY-001 §4: the failure category of
    * the executed task (absent on success/skip). The host scheduler uses it to
@@ -369,6 +380,30 @@ async function runReconciliationBudget(
  * single object that the inner cycle mutates, so the recovery sweep (finally
  * block, after the return value is built) is still visible to the caller.
  */
+function createConsumerPiAiAdapter(
+  runtime: Exclude<RuntimeConfigResult, RuntimeConfigError>,
+  workspaceDir: string,
+  taskKind?: string,
+): PDRuntimeAdapter {
+  const adapterOptions = {
+    provider: runtime.provider ?? 'openai',
+    model: runtime.model ?? 'gpt-4o',
+    apiKeyEnv: runtime.apiKeyEnv ?? 'OPENAI_API_KEY',
+    maxRetries: runtime.maxRetries,
+    maxTokens: runtime.maxTokens,
+    timeoutMs: runtime.timeoutMs,
+    baseUrl: runtime.baseUrl,
+    workspace: workspaceDir,
+    // PRI-758: profile reasoning level rides to pi-ai (thinking control
+    // for always-thinking zai models, e.g. glm-5.3-flash).
+    ...(runtime.reasoning !== undefined ? { reasoning: runtime.reasoning } : {}),
+    ...(runtime.outputPathStrategy !== undefined ? { outputPathStrategy: runtime.outputPathStrategy } : {}),
+    // PRI-633: profile systemPrompt rides as the append layer.
+    ...(runtime.systemPrompt ? { systemPrompt: runtime.systemPrompt } : {}),
+  };
+  return new PiAiRuntimeAdapter(taskKind === 'owner_brief' ? ownerBriefAdapterConfig(adapterOptions) : adapterOptions);
+}
+
 export async function runInternalizationConsumerCycle(
   workspaceDir: string,
   ports: InternalizationConsumerCyclePorts,
@@ -462,6 +497,7 @@ async function executeConsumerCycle(
   try {
     handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
     const { stateManager } = handle;
+    const sourceRuleEvidence=ports.sourceRuleEvidence??createWorkspaceSourceRuleEvidence(workspaceDir,stateManager.connection);
 
     // A (最终复核): orchestrator 必须在所有队列状态相关的早退之前创建 —
     // 纯 orphan 场景 (succeeded 后 crash、队列全空 → readyTaskCount=0) 恰恰
@@ -482,6 +518,13 @@ async function executeConsumerCycle(
     const fullChainFlag = loadFeatureFlagFromConfig(workspaceDir, 'internalization_full_chain');
 
     if (fullChainFlag.enabled) {
+      const maintenance=sourceRuleWorkerRuntime.maintain({
+        connection:stateManager.connection,sourceMaterialAuthorization:createConsentLedgerSourceMaterialAuthorization(workspaceDir),
+        requeueVerifiedScribes:loadFeatureFlagFromConfig(workspaceDir,'code_rule_capability').enabled,
+        qualifySourceRule:sourceRuleEvidence.hasCurrentReviewedBoundary,
+      });
+      if(maintenance.cleanupFailed)logger.warn(`[PD:${logLabel}] Could not retire private rule draft bodies this cycle.`);
+      if(maintenance.recoveryFailed)logger.warn(`[PD:${logLabel}] Could not recover historical rule source facts; existing decisions are untouched.`);
       try {
         const challengerSync = await syncPolicyChallengerCandidates(workspaceDir);
         if (challengerSync.started.length > 0) {
@@ -492,8 +535,11 @@ async function executeConsumerCycle(
       }
       try {
         const refinementScan = await scanPolicyRefinementTriggers(workspaceDir, stateManager);
-        if (refinementScan.enqueued.length > 0) {
-          emitEvent('POLICY_REFINEMENT_SCAN', JSON.stringify({ scanned: refinementScan.scanned, enqueued: refinementScan.enqueued }));
+        if (refinementScan.enqueued.length > 0 || refinementScan.suppressed.length > 0) {
+          emitEvent('POLICY_REFINEMENT_SCAN', JSON.stringify({
+            ...refinementScan,
+            nextAction: 'Review the existing Refiner task, repair its runtime binding or supply new evidence before retrying.',
+          }));
         }
       } catch (error) {
         emitEvent('POLICY_REFINEMENT_SCAN_FAILED', JSON.stringify({ reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect state.db policy ledger and active activations; consumer continues with existing queued tasks.' }));
@@ -515,10 +561,15 @@ async function executeConsumerCycle(
       }
     }
 
+    const briefs = fullChainFlag.enabled && loadFeatureFlagFromConfig(workspaceDir,'owner_brief_generation').enabled;
+    if (briefs) {
+      try { await scanOwnerBriefs(workspaceDir,stateManager); }
+      catch (error) { logger.warn('[PD] Owner brief scan incomplete. Check source consent and approval lineage. ' + (error instanceof Error ? error.message : 'unknown')); }
+    }
     const readModel = new InternalizationQueueReadModel(stateManager);
     readModel.setPolicy({
       enabledChannels: new Set(['prompt', 'code_tool_hook', 'defer_archive']),
-      actionableTaskKinds: new Set(MVP_CORE_TASK_KINDS),
+      actionableTaskKinds: new Set(briefs ? [...MVP_CORE_TASK_KINDS,'owner_brief'] : MVP_CORE_TASK_KINDS),
     });
     const snapshot = await readModel.getSnapshot();
     // SPEC §4: scheduling facts come from the SAME snapshot the decision used.
@@ -531,6 +582,47 @@ async function executeConsumerCycle(
       logger.warn(`[PD:${logLabel}] Backlog detected: ${snapshot.readyTasks.length} tasks ready. Processing only one task.`);
     }
 
+    // Keep the ordinary one-task-per-cycle and per-agent profile. A private
+    // candidate may consume the slot only after its durable source is known
+    // and a workspace authority can re-prove the reviewed behavioral boundary.
+    if(fullChainFlag.enabled&&loadFeatureFlagFromConfig(workspaceDir,'code_rule_capability').enabled){
+      try{
+        const advanced=await sourceRuleWorkerRuntime.advance({
+          connection:stateManager.connection,
+          sourceMaterialAuthorization:createConsentLedgerSourceMaterialAuthorization(workspaceDir),
+          now:new Date().toISOString(),ordinaryReady:snapshot.readyTasks.length>0,
+          isCapabilityEnabled:()=>loadFeatureFlagFromConfig(workspaceDir,'code_rule_capability').enabled,
+          qualify:sourceRuleEvidence.hasCurrentReviewedBoundary,evidence:sourceRuleEvidence,
+          generate:async scope=>{
+            const sourceToolCallId=sourceToolCallForPrivatePolicy(scope.evidenceRefs);
+            const agentName=AGENT_NAME_FOR_TASK_KIND.artificer;
+            if(sourceToolCallId===null||scope.consentHosts.length!==1||!agentName)return false;
+            const profile=resolveRuntimeConfigForAgent(configResult.effective,agentName,{
+              getEnvVar:(name:string)=>envGetter(name),ignoreAgentEnabled:true,
+            });
+            if(isRuntimeConfigError(profile)||profile.runtimeKind!=='pi-ai')return false;
+            await executePrivateSourceArtificer({
+              stateManager, runtimeAdapter: createConsumerPiAiAdapter(profile, workspaceDir),
+              eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore, workspaceDir,
+              evidenceScope: { hostKinds: scope.consentHosts, sourceToolCallId },
+              runnerOptions: {
+                owner, runtimeKind: profile.runtimeKind, effectiveConfig: configResult.effective, timeoutMs: profile.timeoutMs,
+                outputLanguage: resolveOutputLanguage(configResult.effective.config.principles?.outputLanguage).outputLanguage,
+              },
+              // The private source lane never projects a different host's tool inventory.
+              ...(artificerHostSemanticContext !== undefined && ports.hostKinds?.length === 1 && ports.hostKinds[0] === scope.consentHosts[0]
+                ? { hostSemanticContext: artificerHostSemanticContext } : {}),
+              work: scope,
+            });
+            return true;
+          },
+        });
+        if(advanced)return {ran:true,taskId:advanced.taskId,taskKind:'artificer',runStatus:'waiting'};
+      }catch{
+        logger.warn(`[PD:${logLabel}] A private rule remains queued; the ordinary queue continues.`);
+      }
+    }
+
     const consumerRunnerKinds = fullChainFlag.enabled
       ? FULL_CHAIN_CONSUMER_RUNNER_KINDS
       : DEFAULT_CONSUMER_RUNNER_KINDS;
@@ -538,7 +630,7 @@ async function executeConsumerCycle(
     const decision = computeConsumerDecision({
       autoConsumerEnabled: true,
       readyTaskCount: snapshot.readyTasks.length,
-      runnerKinds: consumerRunnerKinds,
+      runnerKinds: briefs ? [...consumerRunnerKinds, 'owner_brief'] : consumerRunnerKinds,
     });
 
     if (!decision.shouldConsume) {
@@ -888,22 +980,7 @@ async function executeConsumerCycle(
           },
         );
       } else {
-        adapter = new PiAiRuntimeAdapter({
-          provider: taskRuntimeConfig.provider ?? 'openai',
-          model: taskRuntimeConfig.model ?? 'gpt-4o',
-          apiKeyEnv: taskRuntimeConfig.apiKeyEnv ?? 'OPENAI_API_KEY',
-          maxRetries: taskRuntimeConfig.maxRetries,
-          maxTokens: taskRuntimeConfig.maxTokens,
-          timeoutMs: taskRuntimeConfig.timeoutMs,
-          baseUrl: taskRuntimeConfig.baseUrl,
-          workspace: workspaceDir,
-          // PRI-758: profile reasoning level rides to pi-ai (thinking control
-          // for always-thinking zai models, e.g. glm-5.3-flash).
-          ...(taskRuntimeConfig.reasoning !== undefined ? { reasoning: taskRuntimeConfig.reasoning } : {}),
-          ...(taskRuntimeConfig.outputPathStrategy !== undefined ? { outputPathStrategy: taskRuntimeConfig.outputPathStrategy } : {}),
-          // PRI-633: profile systemPrompt rides as the append layer.
-          ...(taskRuntimeConfig.systemPrompt ? { systemPrompt: taskRuntimeConfig.systemPrompt } : {}),
-        });
+        adapter = createConsumerPiAiAdapter(taskRuntimeConfig, workspaceDir, wakeResult.taskKind);
       }
     } else {
       // ADR-0029 retired every backend except pi-ai; the resolver can only hand
@@ -969,6 +1046,7 @@ async function executeConsumerCycle(
         executionInput = {
           taskKind, taskId, workspaceDir, stateManager, runtimeAdapter: adapter,
           eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore, runnerOptions,
+          qualifiesSourceRuleDraft:sourceRuleEvidence.hasCurrentReviewedBoundary,
         };
         break;
       case 'artificer':
@@ -1005,6 +1083,7 @@ async function executeConsumerCycle(
           ...(artificerHostSemanticContext !== undefined ? { hostSemanticContext: artificerHostSemanticContext } : {}),
         };
         break;
+      case 'owner_brief':
       case 'policy_refiner':
         executionInput = {
           taskKind, taskId, workspaceDir, stateManager, runtimeAdapter: adapter,
@@ -1055,6 +1134,9 @@ async function executeConsumerCycle(
       throw runErr;
     }
 
+    if (runResult.status === 'waiting') {
+      return { ran: true, taskId, taskKind, runStatus: 'waiting' };
+    }
     if (runResult.status === 'succeeded') {
       let commitResult: Awaited<ReturnType<typeof orchestrator.commitNextTaskProposal>> | null = null;
       try {

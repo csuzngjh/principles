@@ -1077,6 +1077,26 @@ export function renderSituationGuidance(args: SituationGuidanceArgs): string {
 }
 
 /**
+ * P-13 turn-end pushback text. Only the Owner-authored custom-check questions
+ * are inserted; PD does not infer completion claims or add rule-specific prose.
+ */
+export function renderTurnEndPushbackMessage(args: { readonly policy: RulePolicyV2; readonly locale: PdLocale }): string {
+  const questions = args.policy.obligation.customChecks.map((check) => plain(check.question)).filter((question) => question.length > 0);
+  const lines = args.locale === 'en'
+    ? [
+      "[PD audit · from Principles Disciple, not the Owner] You wrote deliverable files this turn, but you have not checked them item by item against the Owner's acceptance criteria. Check each item now before giving a conclusion:",
+      ...bullets(questions),
+      "If this session does not contain explicit acceptance criteria, say so and use the Owner's original request as the baseline. This message does not represent any approval or new requirement from the Owner.",
+    ]
+    : [
+      '【PD 审计 · 来自 Principles Disciple，不是 Owner 本人】你本轮写入了交付性文件，但还没有对照 Owner 的验收口径逐项核对。请现在逐项核对后再给出结论：',
+      ...bullets(questions),
+      '如果本会话里没有明确的验收口径，请写明这一点，并以 Owner 的原始要求为准。这条消息不代表 Owner 的任何批准或新要求。',
+    ];
+  return lines.join('\n');
+}
+
+/**
  * The real renderer for `toRuleHostResult` and the RuleHost gate. The gate must
  * pass this explicitly; `MINIMAL_POLICY_MESSAGE_RENDERER` stays the default of
  * `toRuleHostResult` for tests only.

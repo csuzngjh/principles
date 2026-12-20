@@ -1,6 +1,6 @@
 {
   "name": "create-principles-disciple",
-  "version": "1.160.8",
+  "version": "1.160.21",
   "description": "Interactive CLI installer for Principles Disciple OpenClaw plugin",
   "type": "module",
   "bin": {
@@ -63,10 +63,10 @@
   "author": "csuzngjh",
   "license": "Apache-2.0",
   "dependencies": {
-    "@earendil-works/pi-agent-core": "1.6.0",
-    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-agent-core": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
     "@inquirer/prompts": "^8.8.0",
-    "@principles/install-layout": "^0.12.1",
+    "@principles/install-layout": "^0.12.2",
     "@sinclair/typebox": "^0.34.52",
     "@tufjs/models": "3.0.1",
     "acorn": "8.16.0",
@@ -81,7 +81,7 @@
     "semver": "^7.8.6",
     "tar": "^7.5.22",
     "tuf-js": "6.0.3",
-    "typebox": "^1.4.7",
+    "typebox": "^1.4.9",
     "undici": "^8.13.0"
   },
   "devDependencies": {

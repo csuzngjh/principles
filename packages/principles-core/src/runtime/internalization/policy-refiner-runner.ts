@@ -76,7 +76,7 @@ export interface PolicyRefinerInputEvidence {
   /** Current artifact input contract, preserved so the candidate keeps provenance and host capabilities. */
   readonly currentInputContract: unknown;
   /** Host capability context under which the current artifact was generated and assessed. */
-  readonly host: { readonly exemptPrefixes: readonly string[]; readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean };
+  readonly host: { readonly exemptPrefixes: readonly string[]; readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean; readonly hasTurnEndPushback?: boolean };
   readonly metrics: PolicyMetrics;
   readonly samples: readonly unknown[];
   readonly rejectionReasons: readonly string[];

@@ -1,3 +1,4 @@
+import { formatForwardObservationAuthorizationFixture } from '../../tests/helpers/forward-authorization-fixture.js';
 /**
  * PRI-1251 remediation — P1 review findings A1..A4 for snapshot-and-discover.mjs.
  *
@@ -717,4 +718,207 @@ describe('A4: write-once publishing', () => {
       cleanupFixture(fx);
     }
   });
+});
+
+it('restores only the schema-pinned version at the observed dual-database instant', {timeout:60000}, async () => {
+  const fx=buildFixture(tmpRoot(),'at-cut');
+  const load = (moduleName:string) => import(pathToFileURL(path.join(REPO_ROOT,'scripts/dev/pd-lab',moduleName)).href);
+  const {buildTimePointDatabase}=await load('time-point-workspace.mjs');
+  const {buildTablePolicy}=await load('core10-table-policy.mjs');
+  try {
+    const sql='CREATE TABLE fixed_rules (session_id TEXT, body TEXT)';
+    const live=new Database(fx.stateDb);
+    live.exec(sql);
+    live.prepare('INSERT INTO fixed_rules VALUES (?,?), (?,?)').run(SESSION_ID,'original','foreign','private');
+    live.close();
+    const result=runScript(['--source-workspace',fx.workspace,'--out',fx.outDir,'--d3-ref','fixture-d3','--d6-ref','fixture-d6']);
+    expect(result.status,result.stderr).toBe(0);
+    const snap=path.join(fx.outDir,'snapshot');
+    const manifest=path.join(snap,'snapshot-manifest.json');
+    const cutoff=JSON.parse(fs.readFileSync(manifest,'utf8')).capture.consistentAt;
+    expect(cutoff).toBeTruthy();
+    const frozenVersion={manifestSha256:sha256File(manifest),d3:'fixture-d3',d6:'fixture-d6',tables:[
+      {db:'state',table:'fixed_rules',schemaDigest:'sha256:'+createHash('sha256').update(sql).digest('hex')}]};
+    const changed=new Database(fx.stateDb);
+    changed.exec("UPDATE fixed_rules SET body='future'");
+    changed.close();
+    const databases=['state','trajectory'].map(label=>({label,path:path.join(snap,label+'.db')}));
+    const policy=buildTablePolicy({databases,now:cutoff,frozenVersion,consumerMap:[
+      {db:'state',table:'fixed_rules',consumer:'fixture'}]});
+    expect(policy.rows).toContainEqual(expect.objectContaining({table:'fixed_rules',decision:'REBUILD',reviewer:'pending-owner'}));
+    const target=path.join(fx.outParent,'view.db');
+    const input={source:path.join(snap,'state.db'),target,cutoff,eventSession:SESSION_ID};
+    expect(()=>buildTimePointDatabase(input)).toThrow(/fixed_rules/);
+    for (const patch of [{d6:'other'},{tables:[]},{manifestSha256:'0'.repeat(64)},
+      {tables:[{db:'state',table:'fixed_rules',schemaDigest:'sha256:'+'0'.repeat(64)}]}]) {
+      expect(()=>buildTimePointDatabase({...input,frozenVersion:{...frozenVersion,...patch}})).toThrow(/ISOLATION/);
+      expect(fs.existsSync(target)).toBe(false);
+    }
+    expect(()=>buildTimePointDatabase({...input,cutoff:PAST_ISO,frozenVersion})).toThrow(/FROZEN_VERSION/);
+    buildTimePointDatabase({...input,frozenVersion});
+    const view=new Database(target,{readonly:true});
+    try {expect(view.prepare('SELECT body FROM fixed_rules').all()).toEqual([{body:'original'}]);}
+    finally {view.close();}
+    fs.appendFileSync(path.join(snap,'trajectory.db'),'changed');
+    expect(()=>buildTimePointDatabase({...input,frozenVersion,target:target+'.other'})).toThrow(/FROZEN_VERSION/);
+  } finally {cleanupFixture(fx);}
+});
+
+it('freezes a newly committed Codex opportunity once before the gate and stops on revocation', {timeout:60000},async()=>{
+  const fx=buildFixture(tmpRoot(),'automatic');
+  const scope=require('@principles/core/runtime/forward-observation-scope');
+  const {createProductionHostRuntime}=require('@principles/host-runtime');
+  const mod=await import(pathToFileURL(path.join(REPO_ROOT,'scripts/dev/pd-lab/core10-forward-freeze.mjs')).href);
+  const previous=process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE;
+  const nonce=previous??'core10-automatic-freeze-synthetic-123456';
+  process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE=nonce;
+  let stop: (()=>void)|undefined;
+  try {
+    fs.writeFileSync(path.join(fx.workspace,'.state','forward-observation-authorization.json'),
+      formatForwardObservationAuthorizationFixture(fx.workspace,nonce,'2099-01-01T00:00:00.000Z'));
+    const out=fs.realpathSync(fx.outParent);
+    const revocations=path.join(out,'registry.json');
+    const registry=(entries:unknown[])=>fs.writeFileSync(revocations,JSON.stringify({schemaVersion:'pd-lab-decision-revocations.v1',entries}));
+    registry([]);
+    const grant=scope.inspectForwardObservationAuthorization(fx.workspace,'codex');
+    expect(grant.ok).toBe(true);
+    const base={host:'codex',workspace:fs.realpathSync.native(fx.workspace),
+      generation:grant.generationDigest,purpose:'core10-forward-freeze',limit:3,out,revocations};
+    function issue(name:string) {
+      const file=path.join(out,name+'.json');
+      fs.writeFileSync(file,JSON.stringify({...base,kind:'owner-decision',scope:name,decisionId:name,
+        approved:true,withdrawn:false,approvalEvidence:'synthetic',retainUntil:'2099-01-01T00:00:00Z',fullFidelity:true,effectiveAt:PAST_ISO,expiresAt:'2099-01-01T00:00:00Z'}));
+      return {file,sha256:sha256File(file)};
+    }
+    const plan=path.join(out,'plan.json');
+    fs.writeFileSync(plan,JSON.stringify({...base,d3:issue('d3'),d6:issue('d6')}));
+    stop=mod.subscribeForwardFreeze(plan,sha256File(plan),2000);
+    const receipt=path.join(out,'capture-1','receipt.json');
+    const seen:boolean[]=[];
+    const digest='sha256:'+'a'.repeat(64);
+    const runtime=createProductionHostRuntime({hostKind:'codex',
+      afterToolCallEnvironment:{hostVersion:'0.150.1',runtimeVersion:process.version,repoCommit:'a'.repeat(40),
+        agentConfigDigest:digest,featureFlagsDigest:digest,workspaceStateDigest:digest,modelConfigDigest:digest},
+      beforeToolCall:async(event:{context:{toolCallId:string}})=>{
+        seen.push(fs.existsSync(receipt));
+        return event.context.toolCallId==='deadline' ? {decision:'deny',reason:'fixture',source:'codex:pre_tool_use'} : {decision:'allow',source:'codex:pre_tool_use'};
+      }});
+    const dispatch=(id:string)=>runtime.dispatch({kind:'before_tool_call',source:'codex:pre_tool_use',rawPayload:{},
+      context:{workspaceDir:fx.workspace,sessionId:SESSION_ID,turnId:'run-0001',toolCallId:id,toolName:'write_file',toolInput:{}}});
+    const started=performance.now();
+    const first=await dispatch('first');
+    const firstMs=performance.now()-started;
+    expect(seen,JSON.stringify(first.warnings)).toEqual([true]);
+    expect(JSON.parse(fs.readFileSync(receipt,'utf8'))).toMatchObject({status:'PENDING_REVIEW',missing:[],d3:'d3',d6:'d6'});
+    await dispatch('first');
+    const id='01a048ae-b2a5-71a1-9faf-0226980f98ff';
+    const home=path.join(out,'home');
+    const sessions=path.join(home,'.codex','sessions');
+    fs.mkdirSync(sessions,{recursive:true});
+    const transcript=path.join(sessions,'rollout-2026-01-05T10-00-00-'+id+'.jsonl');
+    fs.writeFileSync(transcript,JSON.stringify({type:'session_meta',payload:{id,cli_version:'0.150.1'}})+'\n');
+    const config=require('@principles/core/runtime').getDefaultPdConfig();
+    config.features['host.codex'].enabled=true;
+    fs.writeFileSync(path.join(fx.workspace,'.pd','config.yaml'),JSON.stringify(config));
+    const env={...process.env,HOME:home,USERPROFILE:home,CODEX_HOME:path.dirname(sessions),
+      PD_LAB_FREEZE_TIMEOUT_MS:"2000",PD_LAB_FREEZE_PLAN:plan,PD_LAB_FREEZE_SHA256:sha256File(plan)};
+    Reflect.deleteProperty(env,'PD_EXPERIMENT_ROOT');
+    const git=(...args:string[])=>{
+      const result=spawnSync('git',args,{cwd:fx.workspace,encoding:'utf8'});
+      expect(result.status,result.stderr).toBe(0);
+    };
+    fs.writeFileSync(path.join(fx.workspace,'.gitignore'),'.pd/\n.state/\n');
+    git('init','-q');
+    git('add','.gitignore');
+    git('-c','user.name=Fixture','-c','user.email=test@example.invalid','-c','commit.gpgSign=false','commit','-qm','fixture');
+    const child=spawnSync(process.execPath,['--import',pathToFileURL(path.join(REPO_ROOT,'scripts/dev/pd-lab/core10-forward-freeze.mjs')).href,
+      path.join(REPO_ROOT,'packages/codex-adapter/dist/pd-hook.js')],{env,encoding:'utf8',timeout:30000,
+      input:JSON.stringify({session_id:id,turn_id:'t2',cwd:fx.workspace,model:'fixture',permission_mode:'default',
+        transcript_path:transcript,hook_event_name:'PreToolUse',tool_name:'write_file',tool_use_id:'native',tool_input:{file_path:'x'}})});
+    expect(child.status,child.stderr).toBe(0);
+    const second=path.join(out,'capture-2');
+    expect(fs.existsSync(path.join(second,'receipt.json')),child.stderr).toBe(true);
+    const received=JSON.parse(fs.readFileSync(path.join(second,'receipt.json'),'utf8'));
+    expect(received).toMatchObject({status:'PENDING_REVIEW',missing:[]});
+    const frozen=new Database(fs.readFileSync(path.join(second,'version/snapshot/trajectory.db')),{readonly:true});
+    try {
+      expect(frozen.prepare('SELECT host_version,gate_decision_at FROM environment_snapshots JOIN observation_opportunities USING(opportunity_id) WHERE native_tool_call_id=?').get('native'))
+        .toEqual({host_version:'0.150.1',gate_decision_at:null});
+    } finally {frozen.close();}
+    const {buildTimePointDatabase,verifyTimePointWorkspace}=await import(pathToFileURL(path.join(REPO_ROOT,'scripts/dev/pd-lab/time-point-workspace.mjs')).href);
+    const replay=path.join(out,'replay');
+    const snap=path.join(second,'version/snapshot');
+    const tables=[];
+    for (const db of ['state','trajectory']) {
+      const src=new Database(fs.readFileSync(path.join(snap,db+'.db')),{readonly:true});
+      try {
+        // Only this synthetic fixture permits all its known table definitions.
+        for (const row of src.prepare("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()) {
+          tables.push({db,table:row.name,schemaDigest:'sha256:'+createHash('sha256').update(row.sql).digest('hex')});
+        }
+      } finally {src.close();}
+    }
+    for (const db of ['state','trajectory']) {
+      const folder=path.join(replay,db==='state'?'.pd':'.state');
+      fs.mkdirSync(folder,{recursive:true});
+      buildTimePointDatabase({source:path.join(snap,db+'.db'),target:path.join(folder,db+'.db'),
+        cutoff:received.cutoff,eventSession:id,frozenVersion:{...received,tables}});
+    }
+    const verified=verifyTimePointWorkspace({workspace:replay,cutoff:received.cutoff,eventSession:id});
+    expect(verified.problems).toEqual([]);
+    const projected=new Database(path.join(replay,'.state','trajectory.db'),{readonly:true});
+    try {expect(projected.prepare('SELECT opportunity_id FROM observation_opportunities').all()).toEqual([{opportunity_id:received.opportunityId}]);}
+    finally {projected.close();}
+    registry([{decisionId:'d6',revokedAt:PAST_ISO}]);
+    const refused=await dispatch('second');
+    expect(refused.decision).toBe('allow');
+    expect(refused.warnings).toContainEqual(expect.stringContaining('forward_freeze_failed'));
+    expect(fs.existsSync(path.join(out,'capture-3'))).toBe(false);
+    stop();
+    const measure=async(id:string)=>{
+      const start=performance.now();
+      const result=await dispatch(id);
+      expect(result.decision).toBe(id==='deadline'?'deny':'allow');
+      return {ms:Math.round(performance.now()-start),warnings:result.warnings};
+    };
+    const baseline=await measure('baseline');
+    registry([]);
+    stop=mod.subscribeForwardFreeze(plan,sha256File(plan),1);
+    const [timeout,overlap]=await Promise.all([measure('deadline'),measure('overlap')]);
+    expect(overlap.warnings).toContainEqual(expect.stringContaining('forward_freeze_failed'));
+    expect(timeout.warnings).toContainEqual(expect.stringContaining('forward_freeze_failed'));
+    expect(timeout.ms).toBeLessThan(1000);
+    stop();
+    expect(fs.existsSync(path.join(out,'capture-3'))).toBe(false);
+    const larger=new Database(fx.stateDb);
+    larger.exec('CREATE TABLE pressure (bytes BLOB); INSERT INTO pressure VALUES(zeroblob(16777216))');
+    larger.close();
+    stop=mod.subscribeForwardFreeze(plan,sha256File(plan),2000);
+    const large=await measure('large');
+    expect(fs.existsSync(path.join(out,'capture-3','receipt.json'))).toBe(!large.warnings?.some((w:string)=>w.includes('forward_freeze_failed')));
+    expect(large.ms).toBeLessThan(3000);
+    stop();
+    expect(fs.existsSync(path.join(out,'capture-4'))).toBe(false);
+    const {createOpenClawHostRuntime}=await import(pathToFileURL(path.join(REPO_ROOT,
+      'packages/openclaw-plugin/dist/host-runtime/openclaw-host-runtime.js')).href);
+    const oc=createOpenClawHostRuntime({hostVersion:'2026.12.10',beforePromptBuild:async()=>undefined});
+    const dest=path.join(out,'oc');
+    fs.mkdirSync(dest);
+    base.host='openclaw';
+    base.out=dest;
+    fs.writeFileSync(plan,JSON.stringify({...base,d3:issue('d3'),d6:issue('d6')}));
+    stop=mod.subscribeForwardFreeze(plan,sha256File(plan),2000);
+    const ctx={sessionId:SESSION_ID,workspaceDir:fx.workspace,toolName:'write_file',runId:'r',toolCallId:'oc1',modelId:'fixture'};
+    await oc.dispatchBeforeToolCall({toolName:'write_file',runId:'conflict',toolCallId:'oc1',params:{}},ctx);
+    expect(fs.readdirSync(dest)).toEqual([]);
+    await oc.dispatchBeforeToolCall({toolName:'write_file',runId:'r',toolCallId:'oc1',params:{}},ctx);
+    const ocReceipt=JSON.parse(fs.readFileSync(path.join(dest,'capture-1','receipt.json'),'utf8'));
+    expect(ocReceipt).toMatchObject({status:'PENDING_REVIEW',missing:[]});
+    console.log('freeze-ms',JSON.stringify({baseline,firstMs:Math.round(firstMs),timeout,large}));
+  } finally {
+    stop?.();
+    if(previous===undefined) delete process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE;
+    else process.env.PD_FORWARD_SYNTHETIC_FIXTURE_NONCE=previous;
+    cleanupFixture(fx);
+  }
 });

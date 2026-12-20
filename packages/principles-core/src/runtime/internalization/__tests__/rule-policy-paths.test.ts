@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import fc from 'fast-check';
 import {
   isWithinPrefix,
   matchesAnyPrefix,
@@ -124,5 +125,76 @@ describe('matchesAnyPrefix', () => {
     expect(matchesAnyPrefix('src/ab', ['docs', 'src/a'])).toBe(false);
     expect(matchesAnyPrefix('src/a', [])).toBe(false);
     expect(matchesAnyPrefix('src/a', [''])).toBe(false);
+  });
+});
+
+// ─── SPEC-PD-FORMAL-VERIFICATION-001 T1: post-realpath boundary properties ───
+
+const PATH_SEGMENTS = ['src', 'Docs', 'a.ts', 'x', '.', '..', ''] as const;
+const tailArb = fc.array(fc.constantFrom(...PATH_SEGMENTS), { maxLength: 5 }).map((segments) => segments.join('/'));
+
+function expectNormalizedKeyShape(key: string | null): void {
+  if (key === null) return;
+  expect(key.includes('\0')).toBe(false);
+  expect(key.includes('\\')).toBe(false);
+  if (key === '') return;
+  for (const segment of key.split('/')) {
+    expect(segment.length).toBeGreaterThan(0);
+    expect(segment).not.toBe('.');
+    expect(segment).not.toBe('..');
+  }
+}
+
+describe('T1 post-realpath path containment properties', () => {
+  it('posix output is null or a normalized relative key, and re-normalization is stable', () => {
+    fc.assert(
+      fc.property(tailArb, fc.boolean(), (tail, inside) => {
+        const target = `${inside ? '/work/proj' : '/work/other'}/${tail}`;
+        const key = toPolicyPathKey(target, '/work/proj', 'linux');
+        expectNormalizedKeyShape(key);
+        if (key !== null) {
+          const rebuilt = key === '' ? '/work/proj' : `/work/proj/${key}`;
+          expect(toPolicyPathKey(rebuilt, '/work/proj', 'linux')).toBe(key);
+        }
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it('win32 output is null or a lower-case normalized relative key, and re-normalization is stable', () => {
+    fc.assert(
+      fc.property(tailArb, fc.boolean(), (tail, inside) => {
+        const winTail = tail.split('/').join('\\');
+        const target = `${inside ? 'C:\\Work\\Proj' : 'D:\\Work\\Proj'}\\${winTail}`;
+        const key = toPolicyPathKey(target, 'C:\\Work\\Proj', 'win32');
+        expectNormalizedKeyShape(key);
+        if (key !== null) {
+          expect(key).toBe(key.toLowerCase());
+          const rebuilt = key === '' ? 'C:\\Work\\Proj' : `C:\\Work\\Proj\\${key.split('/').join('\\')}`;
+          expect(toPolicyPathKey(rebuilt, 'C:\\Work\\Proj', 'win32')).toBe(key);
+        }
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it('NUL anywhere in an otherwise valid absolute input rejects the path on both platforms', () => {
+    fc.assert(
+      fc.property(tailArb, (tail) => {
+        expect(toPolicyPathKey(`/work/proj/${tail}/a\0b`, '/work/proj', 'linux')).toBeNull();
+        expect(toPolicyPathKey(`C:\\Work\\Proj\\${tail.split('/').join('\\')}\\a\0b`, 'C:\\Work\\Proj', 'win32')).toBeNull();
+      }),
+      { numRuns: 200 },
+    );
+  });
+
+  it('no string is within an empty or slash-only prefix', () => {
+    fc.assert(
+      fc.property(fc.string(), (key) => {
+        expect(isWithinPrefix(key, '')).toBe(false);
+        expect(isWithinPrefix(key, '///')).toBe(false);
+      }),
+      { numRuns: 500 },
+    );
   });
 });

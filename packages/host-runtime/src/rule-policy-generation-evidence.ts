@@ -69,14 +69,19 @@ interface EvidenceSnapshot {
 }
 
 /** Create the production evidence provider for one governance workspace. */
-export function createRulePolicyGenerationEvidenceProvider(workspaceDir: string): PolicyGenerationEvidenceProvider {
+export function createRulePolicyGenerationEvidenceProvider(workspaceDir:string,scope?:{
+  readonly hostKinds:readonly GovernanceHostKind[];
+  readonly sourceToolCallId:number;
+}):PolicyGenerationEvidenceProvider {
   let snapshot: EvidenceSnapshot | undefined;
   const load = (): EvidenceSnapshot => {
     if (snapshot !== undefined) return snapshot;
     const semantics = resolveWorkspaceHostToolSemantics(workspaceDir);
     if (!semantics.ok) throw new Error(`policy_generation_tool_semantics_unavailable:${semantics.reason}`);
+    const source=scope===undefined?undefined:readPolicyReplayTrajectoryRows(workspaceDir,{hostKinds:scope.hostKinds,toolCallId:scope.sourceToolCallId}).rows[0];
+    if(scope!==undefined&&!source)throw new Error('policy_source_outside_authorized_host');
     snapshot = {
-      rows: readPolicyReplayTrajectoryRows(workspaceDir).rows,
+      rows: readPolicyReplayTrajectoryRows(workspaceDir,source&&scope?{hostKinds:scope.hostKinds,projectDir:source.projectDir}:{}).rows,
       toolSemantics: semantics.registry,
     };
     return snapshot;

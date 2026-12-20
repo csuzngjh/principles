@@ -16,7 +16,7 @@ function validPayload(overrides: Record<string, unknown> = {}): Record<string, u
     codex: { enabled: true, serviceConfigured: true, saved: true, timing: 'sync' },
     service: {
       presetId: 'decisions-openrouter-respan',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
+      endpoint: 'https://openrouter.ai/api/v1/systemone',
       model: 'respan/span-01-lite:free',
       provider: 'Respan',
       responseModels: ['respan/span-01-lite:free'],

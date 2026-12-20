@@ -9,7 +9,7 @@
  * mapping. Any missing identity/config/model keeps the Native path unchanged.
  */
 import type { HostEvent } from '@principles/core/host';
-import { pdProviderCredentials, type ActivatedPrinciple, type PdConfig } from '@principles/core/runtime';
+import { pdProviderCredentials, pdProviderCatalog, type ActivatedPrinciple, type PdConfig } from '@principles/core/runtime';
 import type {AdaptiveGapOptions} from './active-principle-prompt.js';
 import {loadPdConfigForPlugin} from './pd-config.js';
 import {
@@ -85,28 +85,84 @@ export function resolveAdaptiveSelectionModel(
       nextAction: 'Add adaptiveActivation: {endpoint, model, apiKeyEnv} to .pd/config.yaml',
     };
   }
-  if (!section.endpoint || !section.model || !section.apiKeyEnv) {
+  if (!section.model) {
     return {
       ok: false,
       readiness: 'needs_setup',
-      reason: 'adaptiveActivation is missing endpoint/model/apiKeyEnv',
-      nextAction: 'Set endpoint (https URL), model and apiKeyEnv on adaptiveActivation',
+      reason: 'adaptiveActivation is missing model',
+      nextAction: 'Set adaptiveActivation.model to the decision model id',
     };
   }
-  if (pdProviderCredentials.resolve(section.apiKeyEnv, { env }).value === null) {
+  // Two resolution modes, chosen by `catalogProvider` (orthogonal to
+  // `provider` — the OpenRouter upstream-routing lock label, which is only
+  // ever passed through, never derived from):
+  // - catalog mode: the pi-ai classifier catalog (via the PD bridge facade,
+  //   never a direct pi-ai import) supplies the endpoint derivation and the
+  //   default credential env; a catalog miss is loud, never a silent pass.
+  // - legacy mode: the historical endpoint/model/apiKeyEnv contract.
+  const catalogProvider =
+    typeof section.catalogProvider === 'string' && section.catalogProvider.trim() !== ''
+      ? section.catalogProvider.trim()
+      : undefined;
+  let endpoint: string;
+  let apiKeyEnv: string | undefined;
+  if (catalogProvider !== undefined) {
+    const projection = pdProviderCatalog.findClassifier(catalogProvider, section.model);
+    if (projection === undefined) {
+      return {
+        ok: false,
+        readiness: 'needs_setup',
+        reason: `catalogProvider '${catalogProvider}' does not ship decision model '${section.model}' in the pi-ai classifier catalog`,
+        nextAction: `Use a provider/model pair that exists in the catalog, or switch to the legacy endpoint form (endpoint + apiKeyEnv)`,
+      };
+    }
+    ({ endpoint } = projection);
+    // Explicit apiKeyEnv wins; otherwise the catalog default fills in. The
+    // validator already rejects unresolvable combinations, but this resolver
+    // stays fail-loud even when handed an unvalidated config object.
+    apiKeyEnv = section.apiKeyEnv ?? pdProviderCatalog.classifierDefaultApiKeyEnv(catalogProvider);
+    if (apiKeyEnv === undefined || apiKeyEnv.trim() === '') {
+      return {
+        ok: false,
+        readiness: 'needs_setup',
+        reason: `apiKeyEnv is required for catalogProvider '${catalogProvider}': the pi-ai catalog declares no default credential variable for this provider`,
+        nextAction: `Set adaptiveActivation.apiKeyEnv to the environment VARIABLE NAME holding the key`,
+      };
+    }
+  } else {
+    if (!section.endpoint) {
+      return {
+        ok: false,
+        readiness: 'needs_setup',
+        reason: 'adaptiveActivation is missing endpoint',
+        nextAction: 'Set adaptiveActivation.endpoint to the Decisions endpoint URL (https://…)',
+      };
+    }
+    ({ endpoint } = section);
+    ({ apiKeyEnv } = section);
+    if (apiKeyEnv === undefined || apiKeyEnv.trim() === '') {
+      return {
+        ok: false,
+        readiness: 'needs_setup',
+        reason: 'adaptiveActivation is missing apiKeyEnv',
+        nextAction: 'Set adaptiveActivation.apiKeyEnv to the environment VARIABLE NAME holding the key',
+      };
+    }
+  }
+  if (pdProviderCredentials.resolve(apiKeyEnv, { env }).value === null) {
     return {
       ok: false,
       readiness: 'needs_setup',
-      reason: `No API key for '${section.apiKeyEnv}' in env or ~/.pd/credentials.yaml`,
-      nextAction: `Save an API key for '${section.apiKeyEnv}' in the console, or set the environment variable`,
+      reason: `No API key for '${apiKeyEnv}' in env or ~/.pd/credentials.yaml`,
+      nextAction: `Save an API key for '${apiKeyEnv}' in the console, or set the environment variable`,
     };
   }
   return {
     ok: true,
     model: {
-      endpoint: section.endpoint,
+      endpoint,
       model: section.model,
-      apiKeyEnv: section.apiKeyEnv,
+      apiKeyEnv: apiKeyEnv.trim(),
       ...(section.provider ? {provider: section.provider} : {}),
       ...(section.responseModels && section.responseModels.length > 0
         ? {allowedResponseModels: section.responseModels}

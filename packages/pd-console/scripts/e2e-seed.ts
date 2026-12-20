@@ -381,13 +381,16 @@ const insertPolicyShadowDecision = stateDb.prepare(`
     project_workspace_path, host_session_id, tool_call_id, decided_at, expr_result, conclusion,
     missing_json, trace_json, facts_json, advisory_delivered
   ) VALUES (?, 'rule-owner-shadow', 'lineage-rule-owner-shadow', 'artifact-rule-owner-shadow',
-    'act-rule-shadow-e2e', 'shadow', 'openclaw', ?, 'session-e2e-policy-shadow', ?, ?, 'true', 'block',
-    '{"acts":[],"customChecks":[]}', '{"conditions":[],"unknownFacts":[],"notes":[]}', '{}', 0)
+    'act-rule-shadow-e2e', 'shadow', 'openclaw', ?, 'session-e2e-policy-shadow', ?, ?, ?, ?,
+    '{"acts":[],"customChecks":[]}', ?, '{}', 0)
 `);
-for (const [index, hoursAgo] of [48, 47, 46].entries()) {
+for (let index = 0; index < 20; index++) {
+  const hoursAgo = 48 - index;
   insertPolicyShadowDecision.run(
     `policy-shadow-decision-${index + 1}`, workspaceDir, `tool-shadow-${index + 1}`,
     new Date(Date.now() - hoursAgo * 60 * 60 * 1000).toISOString(),
+    index < 3 ? 'true' : 'false', index < 3 ? 'block' : 'observe',
+    JSON.stringify({ conditions: [], unknownFacts: [], notes: index < 3 ? [] : ['policy_conclusion:not_triggered'] }),
   );
 }
 // SPEC-PD-EXAMINER-001 v0.10.1 §7.2 browser-level negative: a live rulecode
@@ -598,21 +601,21 @@ insertClickApproval.run(
 // approves "the first pending approval" and would otherwise hit one of these.
 function seedIntentConflictFixtures(): void {
   const INTENT_HASH = 'sha256:e2e-intent-anchor';
-  const strategicContract = (assessment: Record<string, unknown>, channel: string) => JSON.stringify({
+  const strategicContract = (assessment: Record<string, unknown>) => JSON.stringify({
     title: '意图冲突审批测试材料',
     text: '先对齐意图再改变治理行为：冲突未解决前不得批准。',
-    // code_tool_hook cards read their body from RulePolicyV2, and the
-    // readable-subject gate needs a statement — without both the card would be
+    // The readable-subject gate needs a statement — without it the card would be
     // refused for a different reason and mask the strategic fence under test.
+    //
+    // A code_tool_hook card additionally wants a RulePolicyV2 body, but that is
+    // NOT combinable with this fixture: `validateRulePolicyArtifactContent`
+    // rejects unknown fields, so an artifact that carries `intentContract` can
+    // never validate as a RulePolicyV2 envelope. A rule artifact is therefore
+    // either strategically fenced or body-readable, never both. Merging the
+    // envelope here only produced an artifact that failed validation for
+    // `unknown fields` while pretending to be a readable rule. See the
+    // follow-up recorded on the PR.
     principleDraft: { statement: '先对齐意图再改变治理行为。', rationale: '冲突必须对应明确的意图字段。' },
-    ...(channel === 'code_tool_hook'
-      ? rulePolicyArtifactContent({
-        principleId: PRINCIPLE_IDS.intentBlockedHook,
-        ruleId: 'rule-intent-conflict-hook',
-        label: 'intent-conflict-hook',
-        targetKeys: ['intent-conflict.txt'],
-      })
-      : {}),
     intentContract: {
       ownerIntent: '不要在未核对意图的情况下改变治理行为。',
       targetBehavior: '决定前先确认冲突对应的意图字段。',
@@ -651,7 +654,7 @@ function seedIntentConflictFixtures(): void {
     stateDb.prepare(`INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count, max_attempts, diagnostic_json)
       VALUES (?, 'scribe', 'succeeded', ?, ?, 0, 3, ?)`)
       .run(taskId, eightDaysAgo, eightDaysAgo, scribeTaskDiagnosticJson);
-    const content = strategicContract(tradeoffAssessment(fixture.declared, true), fixture.channel);
+    const content = strategicContract(tradeoffAssessment(fixture.declared, true));
     insertPiArtifact.run(
       `artifact-intent-${fixture.suffix}`, 'principle', taskId, fixture.principleId,
       '[]', 'validated', content, now, now,
@@ -691,7 +694,7 @@ function seedIntentConflictFixtures(): void {
     stateDb.prepare(`INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count, max_attempts, diagnostic_json)
       VALUES (?, 'scribe', 'succeeded', ?, ?, 0, 3, ?)`)
       .run(taskId, eightDaysAgo, eightDaysAgo, scribeTaskDiagnosticJson);
-    const content = strategicContract(classAssessment(fixture.conflict), 'prompt');
+    const content = strategicContract(classAssessment(fixture.conflict));
     insertPiArtifact.run(
       `artifact-intent-${fixture.suffix}`, 'principle', taskId, fixture.principleId,
       '[]', 'validated', content, now, now,

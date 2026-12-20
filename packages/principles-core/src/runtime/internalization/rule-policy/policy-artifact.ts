@@ -56,7 +56,11 @@ function validIdentityReceipt(value: unknown): value is CandidateIdentityReceipt
     && text(value.principleId)
     && (basis === 'derived_candidate' || basis === 'principle_reuse' || basis === 'owner_rule_binding' || basis === 'source_declared_relation')
     && (value.bindingRevision === undefined || positiveInt(value.bindingRevision))
-    && (value.decisionId === undefined || text(value.decisionId));
+    && (value.decisionId === undefined || text(value.decisionId))
+    && (basis === 'source_declared_relation'
+      ? typeof value.sourceAssociationDigest === 'string' && /^[a-f0-9]{64}$/.test(value.sourceAssociationDigest)
+        && value.bindingRevision === undefined && value.decisionId === undefined
+      : value.sourceAssociationDigest === undefined);
 }
 
 function validSourceTrace(value: unknown): value is RulePolicyArtifactSourceTrace {
@@ -81,10 +85,12 @@ function validReplayEntries(value: unknown, sample: boolean): boolean {
     && typeof entry.sequence === 'number'
     && Number.isSafeInteger(entry.sequence)
     && entry.sequence >= 1
-    && typeof entry.toolCallId === 'number'
-    && Number.isSafeInteger(entry.toolCallId)
+    && (entry.evaluationPoint === 'tool_call' || entry.evaluationPoint === 'turn_end')
+    && (entry.evaluationPoint === 'turn_end'
+      ? typeof entry.turnEndId === 'number' && Number.isSafeInteger(entry.turnEndId)
+      : typeof entry.toolCallId === 'number' && Number.isSafeInteger(entry.toolCallId))
     && (entry.cause === 'trigger' || entry.cause === 'scope')
-    && (entry.conclusion === 'observe' || entry.conclusion === 'remind' || entry.conclusion === 'block')
+    && (entry.conclusion === 'observe' || entry.conclusion === 'remind' || entry.conclusion === 'block' || entry.conclusion === 'pushback')
     && typeof entry.reason === 'string'
     && (!sample || stringArray(entry.explanation))
     && (sample ? typeof entry.sessionIdPrefix === 'string' : typeof entry.sessionId === 'string'));

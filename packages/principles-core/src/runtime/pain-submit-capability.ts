@@ -16,16 +16,23 @@
  * fails closed (§3.2, §5.7).
  */
 
-import { PainToPrincipleService, type PainToPrincipleServiceOptions } from './pain-to-principle-service.js';
+import { isBehaviorTargetScopeId, issueTargetWitness, targetBodyDigest } from './behavior-target-provenance.js';
+import { PainToPrincipleService, type PainToPrincipleServiceOptions, type PainToPrincipleInput } from './pain-to-principle-service.js';
 import { PrincipleTreeLedgerAdapter } from './adapter/principle-tree-ledger-adapter.js';
 import { RuntimeStateManager } from './store/runtime-state-manager.js';
 import { readLedgerFileState } from '../principle-tree-ledger.js';
 import {
   createDiagnosticianTaskId,
+  mcpOriginalProjectionFingerprint,
   type PainDetectedData,
   type PainEvidenceEntry,
 } from './pain-signal-bridge.js';
 import { evaluatePainIngress } from './pain-ingress.js';
+import { restoreOriginalMcpPainProjection } from './pain-signal-observability.js';
+import type { NativePainMetadataOwner } from './store/native-pain-metadata-authority.js';
+
+import type { TaskRecord } from './task-status.js';
+import { resolveBehaviorTarget } from './host-submission-context.js';
 import {
   parsePainIngressReport,
   type PainIngressReport,
@@ -34,10 +41,14 @@ import {
 import { deriveProvenanceFromIngressFacts, normalizeRequestedTargetTurnId } from './pain-ingress-payload.js';
 // PRI-1274: leaf import — the disposition schema version lives beside its
 // types, with no cycle back into this module.
-import { PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION, targetEvidenceWaitRequired } from './pain-admission-disposition.js';
+import { PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION, classifyHostIdentityRefusal, targetEvidenceWaitRequired } from './pain-admission-disposition.js';
+import { validateScopedTargetTurnEvidenceEntries } from './pain-target-evidence-reconcile.js';
 import type { GovernanceHostKind } from './pain-signal-bridge.js';
 import type { SourceMaterialDenialReason } from './source-material-authorization.js';
 import type { PainAnchor, PainAnchorType } from './context-payload.js';
+
+// Narrow transport read port: the canonical grant is never inferred from MCP metadata.
+export { readActiveNativePainMetadataEpoch } from './store/native-pain-metadata-authority.js';
 
 export const SUBMIT_PAIN_CAPABILITY_ID = 'pd_submit_pain' as const;
 export const SUBMIT_PAIN_RECEIPT_SCHEMA_VERSION = 'pd.pain-submit-receipt.v1' as const;
@@ -54,12 +65,8 @@ export interface PainSubmitInput {
   readonly anchorRef: string;
   readonly painType: PainSubmitPainType;
   /**
-   * PRI-1274 r2b: the caller's EXPLICIT target turn, if named. Model-visible
-   * input — shape-validated only, NEVER trusted for binding. On the verified
-   * path the assembly resolves it into the trusted verification; on an
-   * UNBOUND submission it is persisted as the `requestedTargetTurnId` hint
-   * so the receipt recovery can honor the explicit earlier turn instead of
-   * defaulting to the submission turn.
+   * A model-supplied target is only a hint. Neither session verification
+   * nor existence in the trajectory store turns it into action evidence.
    */
   readonly targetTurnId?: string;
 }
@@ -83,10 +90,14 @@ export interface PainSubmitCapabilityOptions {
    * {@link verifyHostSession} before any association is recorded.
    */
   readonly hostSessionClaim?: HostSessionClaim;
+  /** Produced only by the bound site's matched native delivery resolver. */
+  readonly mcpDelivery?: {
+    readonly receipt: NonNullable<PainToPrincipleInput['mcpDeliveryReceipt']>;
+    readonly owner: NativePainMetadataOwner;
+    readonly isCurrent: () => boolean;
+  };
   /**
-   * PRI-1260: the verification seam — production injects a check against the
-   * workspace's own authorized trajectory store (same-host, same-workspace);
-   * tests inject deterministic results. The capability itself stays I/O-free.
+   * The trusted host adapter checks request metadata and authorization.
    */
   readonly verifyHostSession?: () => HostSessionVerification;
   /** Per-call observation point for the exact receipt-facing association
@@ -115,20 +126,19 @@ export interface HostSessionClaim {
 }
 
 /**
- * PRI-1260: the verification verdict. `verified` carries the session id that
- * resolved in the workspace's own authorized trajectory store — the ONLY form
- * of host association PD binds. `unverified` carries a stable cause so the
- * receipt can report WHY the submission stayed unbound.
+ * A verified session does not imply a verified action. Physical call and
+ * conflict metadata stay inside the task, not in the public receipt.
  */
 export type HostSessionVerification =
   | { readonly status: 'verified'; readonly sessionId: string; readonly submissionTurnId?: string;
+    readonly toolCallId?: string; readonly targetIdentityConflict?: true;
     readonly targetTurnId?: string; readonly inputEvidence?: PainEvidenceEntry[];
     readonly targetEvidenceBlockedReason?: SourceMaterialDenialReason }
   | { readonly status: 'unverified'; readonly detail: string };
 
 /** PRI-1260: the association outcome surfaced on every submit receipt (inlined into the receipt surface). */
 type HostSessionAssociation =
-  | Omit<Extract<HostSessionVerification, { status: 'verified' }>, 'inputEvidence' | 'targetEvidenceBlockedReason'>
+  | Omit<Extract<HostSessionVerification, { status: 'verified' }>, 'inputEvidence' | 'targetEvidenceBlockedReason' | 'toolCallId' | 'targetIdentityConflict'>
   | Extract<HostSessionVerification, { status: 'unverified' }>
   | { readonly status: 'absent' };
 
@@ -138,13 +148,14 @@ type HostSessionAssociation =
  * target evidence) never enter the receipt's association surface. */
 function hostSessionVerificationToAssociation(
   verification: HostSessionVerification | undefined,
+  verifiedTargetTurnId: string | undefined,
 ): HostSessionAssociation {
   return verification?.status === 'verified'
     ? {
       status: 'verified',
       sessionId: verification.sessionId,
       ...(verification.submissionTurnId === undefined ? {} : { submissionTurnId: verification.submissionTurnId }),
-      ...(verification.targetTurnId === undefined ? {} : { targetTurnId: verification.targetTurnId }),
+      ...(verifiedTargetTurnId === undefined ? {} : { targetTurnId: verifiedTargetTurnId }),
     }
     : verification ?? { status: 'absent' };
 }
@@ -455,20 +466,16 @@ export function buildReconciledSubmitReceipt(input: {
   };
 }
 
-/**
- * §5.7 bounded read-back: does the task produced by THIS `painId` exist?
- *
- * Read-only, no bootstrap (a missing state.db must not be created by a
- * recheck). Only an exact `input_ref === painId` hit counts as "found": a task
- * under the same id but a different pain would be foreign state, and claiming
- * it would be a false success. `unreadable` is "outcome unknown", never
- * "not created" (rc-9).
- */
-export async function recheckSubmittedTask(options: {
+type SubmittedTaskLookupOptions = {
   workspaceDir: string;
   painId: string;
   taskId: string;
-}): Promise<SubmittedTaskRecheck> {
+  mcpDeliveryReceipt?: PainToPrincipleInput['mcpDeliveryReceipt'];
+};
+
+async function readSubmittedTask(options: SubmittedTaskLookupOptions): Promise<
+  { status: 'found'; task: TaskRecord; diagnostic?: object } | { status: 'not_found' | 'unreadable' }
+> {
   let manager: RuntimeStateManager | undefined;
   try {
     manager = new RuntimeStateManager({
@@ -478,10 +485,22 @@ export async function recheckSubmittedTask(options: {
     });
     await manager.initialize();
     const task = await manager.getTask(options.taskId);
-    if (task === null) return 'not_found';
-    return task.inputRef === options.painId ? 'found' : 'not_found';
+    if (task === null || task.inputRef !== options.painId) return { status: 'not_found' };
+    const expected = options.mcpDeliveryReceipt;
+    if (expected === undefined) return { status: 'found', task };
+    const diagnostic: unknown = JSON.parse(task.diagnosticJson ?? 'null');
+    if (task.taskKind !== 'diagnostician' || typeof diagnostic !== 'object' || diagnostic === null
+      || Reflect.get(diagnostic, 'sourcePainId') !== options.painId
+      || Reflect.get(diagnostic, 'workspaceDir') !== options.workspaceDir) return { status: 'not_found' };
+    const stored: unknown = Reflect.get(diagnostic, 'mcpDeliveryReceipt');
+    if (typeof stored !== 'object' || stored === null || Object.keys(stored).length !== 5) return { status: 'not_found' };
+    return Reflect.get(stored, 'version') === expected.version
+      && Reflect.get(stored, 'key') === expected.key
+      && Reflect.get(stored, 'operationId') === expected.operationId
+      && Reflect.get(stored, 'requestDigest') === expected.requestDigest
+      && Reflect.get(stored, 'grantEpoch') === expected.grantEpoch ? { status: 'found', task, diagnostic } : { status: 'not_found' };
   } catch {
-    return 'unreadable';
+    return { status: 'unreadable' };
   } finally {
     if (manager !== undefined) {
       try {
@@ -493,6 +512,39 @@ export async function recheckSubmittedTask(options: {
   }
 }
 
+/**
+ * §5.7 bounded read-back: does the task produced by THIS `painId` exist?
+ *
+ * Read-only, no bootstrap (a missing state.db must not be created by a
+ * recheck). Only an exact `input_ref === painId` hit counts as "found": a task
+ * under the same id but a different pain would be foreign state, and claiming
+ * it would be a false success. `unreadable` is "outcome unknown", never
+ * "not created" (rc-9).
+ */
+export async function recheckSubmittedTask(options: SubmittedTaskLookupOptions): Promise<SubmittedTaskRecheck> {
+  return (await readSubmittedTask(options)).status;
+}
+
+function restoreAcceptedProjection(input: {
+  readonly workspaceDir: string;
+  readonly painId: string;
+  readonly task: TaskRecord;
+  readonly original?: object;
+  readonly isCurrent: () => boolean;
+}): ReturnType<typeof restoreOriginalMcpPainProjection> {
+  const { original, task, workspaceDir, painId, isCurrent } = input;
+  if (original === undefined || Reflect.get(original, 'source') !== 'mcp_agent_assisted'
+    || Reflect.get(original, 'provenance') !== 'agent_reported_owner_approved' || Reflect.get(original, 'hostKind') !== 'codex') return 'deferred';
+  const reason: unknown = Reflect.get(original, 'reasonSummary');
+  const sessionId: unknown = Reflect.get(original, 'sessionIdHint');
+  const stamp: unknown = Reflect.get(original, 'mcpOriginalProjectionFingerprint');
+  if (typeof reason !== 'string' || reason.length === 0 || reason.length > 2000
+    || (sessionId !== null && !isBehaviorTargetScopeId(sessionId))
+    || !Number.isFinite(Date.parse(task.createdAt)) || new Date(task.createdAt).toISOString() !== task.createdAt
+    || stamp !== mcpOriginalProjectionFingerprint({ workspaceDir, painId, taskId: task.taskId, reason, sessionId })) return 'deferred';
+
+  return restoreOriginalMcpPainProjection({ workspaceDir, painId, taskId: task.taskId, reason, sessionId, createdAt: task.createdAt, isCurrent });
+}
 
 /**
  * Submit one pain. Never throws: every failure is a structured receipt so the
@@ -522,16 +574,70 @@ export async function submitPainCapability(
     });
   }
 
+  const delivery = options.mcpDelivery;
+  const deliveryIsCurrent = () => {
+    try { return delivery?.isCurrent() === true; } catch { return false; }
+  };
+  const recheckDelivery = () => readSubmittedTask({
+    workspaceDir: options.workspaceDir, painId: options.painId, taskId: expectedTaskId,
+    ...(delivery === undefined ? {} : { mcpDeliveryReceipt: delivery.receipt }),
+  });
+  const deliveryReceipt = (confirmed: Extract<Awaited<ReturnType<typeof readSubmittedTask>>, { status: 'found' }>): PainSubmitReceipt => {
+    const projection = restoreAcceptedProjection({
+      workspaceDir: options.workspaceDir, painId: options.painId, task: confirmed.task,
+      original: confirmed.diagnostic, isCurrent: deliveryIsCurrent,
+    });
+    // Current authority could lapse after the Task committed. Do not say that
+    // the original report was never written or start a new admission.
+    if (!deliveryIsCurrent()) return buildUnconfirmedSubmitReceipt({
+      painId: options.painId, taskId: expectedTaskId, workspaceDir: options.workspaceDir,
+      message: 'The original task was accepted, but current permission does not allow finishing this receipt. Do not resubmit.',
+    });
+    return {
+      ...buildReconciledSubmitReceipt({ painId: options.painId, taskId: expectedTaskId, workspaceDir: options.workspaceDir }),
+      warnings: [
+        'native_attempt_reconciled: the original task is still present. No new report was submitted.',
+        ...(projection === 'deferred' ? ['native_projection_deferred: the original report is saved; its display could not be restored safely.'] : []),
+        ...(projection === 'conflict' ? ['native_projection_conflict: the existing display does not match the original report; it was kept for review.'] : []),
+      ],
+    };
+  };
+  const deliveryRefused = () => refused({
+    options, code: 'mcp_delivery_authority_changed',
+    message: 'The original local delivery is no longer authorized; nothing was written.',
+    nextAction: 'Check the status of the original report rather than submitting it again.',
+  });
+  if (delivery !== undefined) {
+    if (!deliveryIsCurrent()) return deliveryRefused();
+    const prior = await recheckDelivery();
+    if (prior.status === 'found') return deliveryReceipt(prior);
+    if (!deliveryIsCurrent()) return deliveryRefused();
+    if (prior.status === 'unreadable') return buildUnconfirmedSubmitReceipt({
+      painId: options.painId, taskId: expectedTaskId, workspaceDir: options.workspaceDir,
+      message: 'The original report could not be checked safely. No new write was attempted.',
+    });
+  }
+
   const { stateDir } = options;
 
-  // PRI-1260: verify the host-session claim BEFORE any write. The capability
-  // stays I/O-free — the injected verifier owns the authorized trajectory
-  // read. A VERIFIED session becomes the task's sessionIdHint (the authorized
-  // reader then feeds the ORIGINAL turns to Stage A, PRI-1265); anything less
-  // keeps the legal unbound contract with the specific cause surfaced on the
-  // receipt.
+  // Only the host adapter can attest the current submission.
   const verification = options.verifyHostSession?.();
-  const sessionAssociation = hostSessionVerificationToAssociation(verification);
+  // Also enforce the invariant at the shared capability boundary: a buggy
+  // adapter must not persist excerpts on a session-only or blocked proof.
+  const target = verification?.status === 'verified'
+    ? resolveBehaviorTarget(input.targetTurnId, verification.targetTurnId)
+    : undefined;
+  const conflict = verification?.status === 'verified'
+    && (verification.targetIdentityConflict === true || target?.status === 'conflict' || target?.status === 'invalid');
+  const targetScope = !conflict && target?.status === 'verified' && verification?.status === 'verified'
+    && options.hostKind !== undefined && isBehaviorTargetScopeId(verification.sessionId)
+    && isBehaviorTargetScopeId(verification.toolCallId)
+    && (verification.submissionTurnId === undefined || isBehaviorTargetScopeId(verification.submissionTurnId))
+    ? {
+      hostKind: options.hostKind, sessionId: verification.sessionId, submissionTurnId: verification.submissionTurnId,
+      toolCallId: verification.toolCallId, targetTurnId: target.targetTurnId,
+    } : undefined;
+  const sessionAssociation = hostSessionVerificationToAssociation(verification, targetScope?.targetTurnId);
   options.observeSessionAssociation?.(sessionAssociation);
 
   // PRI-1274 / PRI-1283: one target-evidence rule shared with receipt
@@ -539,9 +645,13 @@ export async function submitPainCapability(
   // blocked_by_source_material_consent and cannot enter the diagnostician queue. An explicit
   // Owner statement anchor remains independently admissible and never waits
   // for optional target-turn enrichment.
-  const submittedTurnEvidenceCount = verification?.status === 'verified' && verification.inputEvidence !== undefined
-    ? verification.inputEvidence.length
-    : 0;
+  const rawEvidence = verification?.status === 'verified' && verification.targetEvidenceBlockedReason === undefined
+    ? verification.inputEvidence : undefined;
+  const bodySupplied = rawEvidence !== undefined && (!Array.isArray(rawEvidence) || rawEvidence.length > 0);
+  const checkedEvidence = targetScope !== undefined && bodySupplied
+    ? validateScopedTargetTurnEvidenceEntries(rawEvidence, targetScope) : undefined;
+  const admittedEvidence = checkedEvidence ?? undefined;
+  const submittedTurnEvidenceCount = admittedEvidence?.length ?? 0;
   const targetEvidenceRequired = targetEvidenceWaitRequired({
     hasVerifiedSession: sessionAssociation.status === 'verified',
     targetTurnId: sessionAssociation.status === 'verified' ? sessionAssociation.targetTurnId : undefined,
@@ -553,7 +663,27 @@ export async function submitPainCapability(
     : undefined;
   const blockedByTargetEvidenceConsent = targetEvidenceRequired && targetEvidenceBlockedReason !== undefined;
   const waitingForTargetEvidence = targetEvidenceRequired && !blockedByTargetEvidenceConsent;
-  const admissionDisposition: PainDetectedData['admissionDisposition'] = blockedByTargetEvidenceConsent
+  const unresolved = conflict || (sessionAssociation.status === 'verified'
+    && sessionAssociation.targetTurnId === undefined && submittedTurnEvidenceCount === 0 && input.anchorType !== 'owner_expectation');
+  const sessionRefusal = sessionAssociation.status === 'unverified'
+    ? classifyHostIdentityRefusal(sessionAssociation.detail) : undefined;
+  const admissionDisposition: PainDetectedData['admissionDisposition'] = sessionRefusal !== undefined
+    ? {
+      schemaVersion: PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION,
+      state: 'ambiguous_receipt',
+      reasonCode: sessionRefusal,
+      attemptCount: 1,
+      lastCheckedAt: new Date().toISOString(),
+    }
+    : unresolved
+    ? {
+      schemaVersion: PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION,
+      state: 'waiting_for_receipt',
+      reasonCode: conflict ? 'target_turn_identity_conflict' : 'target_turn_identity_unavailable',
+      attemptCount: 1,
+      lastCheckedAt: new Date().toISOString(),
+    }
+    : blockedByTargetEvidenceConsent
     ? {
       schemaVersion: PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION,
       state: 'blocked_by_source_material_consent',
@@ -565,24 +695,16 @@ export async function submitPainCapability(
       ? {
         schemaVersion: PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION,
         state: 'waiting_for_target_evidence',
-        reasonCode: 'target_turn_text_pending',
+        reasonCode: checkedEvidence === null ? 'target_turn_evidence_invalid' : 'target_turn_text_pending',
         attemptCount: 1,
         lastCheckedAt: new Date().toISOString(),
       }
       : undefined;
-  // PRI-1274 r2b (devin finding 0001) + review round 2 (directives I2/J2):
-  // an UNBOUND submission keeps its explicit target as a NORMALIZED,
-  // explicitly-UNVERIFIED hint inside the versioned ingress block — the
-  // shared normalizeRequestedTargetTurnId rule (trim/empty/length/control
-  // chars; never case-munged) applies at PERSIST time so ` turn-10 ` cannot
-  // be stored as a different identifier than `turn-10`. Two hard exclusions:
-  //   - a CONSENT-BLOCKED submission (blocked_by_consent) persists NO host
-  //     identity metadata at all — the model-named turn id is not Owner
-  //     business input and must not survive into the task (J2);
-  //   - the verified path never writes the hint (the trusted
-  //     verifiedHostSession.targetTurnId is the authority there).
+  // A session alone does not verify the requested target. Retain the hint
+  // for conflict detection only; never persist it when consent is absent.
   const consentBlocked = sessionAssociation.status === 'unverified' && sessionAssociation.detail === 'blocked_by_consent';
-  const requestedTargetTurnId = sessionAssociation.status !== 'verified' && !consentBlocked
+  const requestedTargetTurnId = (sessionAssociation.status !== 'verified' || sessionAssociation.targetTurnId === undefined)
+    && !consentBlocked
     && input.targetTurnId !== undefined
     ? (() => {
       const normalized = normalizeRequestedTargetTurnId(input.targetTurnId);
@@ -666,22 +788,26 @@ export async function submitPainCapability(
       reason: report.reason,
       taskId: expectedTaskId,
       provenance,
+      ...(delivery === undefined ? {} : { mcpDeliveryReceipt: delivery.receipt, mcpDeliveryOwner: delivery.owner, isMcpDeliveryCurrent: deliveryIsCurrent }),
       // PRI-1260: a VERIFIED association rides the versioned payload (the
       // frozen correlation stays unbound for mcp_agent_assisted) so re-entry
       // consistency accepts the sessionIdHint written below.
       painIngress: sessionAssociation.status === 'verified'
-        ? { ...decision.painIngress, verifiedHostSession: {
-          status: 'verified',
-          sessionId: sessionAssociation.sessionId,
-          ...(sessionAssociation.submissionTurnId === undefined ? {} : { submissionTurnId: sessionAssociation.submissionTurnId }),
-          ...(sessionAssociation.targetTurnId === undefined ? {} : { targetTurnId: sessionAssociation.targetTurnId }),
-        },
-        // The verified turn texts land in the task's top-level `evidence`
-        // below — evidenceClass must agree, or checkIngressTopLevelConsistency
-        // rejects the task for carrying entries next to an unavailable class.
-        ...(verification?.status === 'verified' && verification.inputEvidence !== undefined && verification.inputEvidence.length > 0
-          ? { evidenceClass: { status: 'available' as const, entryCount: verification.inputEvidence.length } }
-          : {}) }
+        ? {
+          ...decision.painIngress,
+          ...(requestedTargetTurnId !== undefined ? { requestedTargetTurnId } : {}),
+          verifiedHostSession: {
+            ...sessionAssociation,
+            ...(verification?.status === 'verified' && verification.toolCallId ? { toolCallId: verification.toolCallId } : {}),
+          },
+          ...(targetScope !== undefined ? { targetWitness: issueTargetWitness('host_adapter', {
+            workspaceDir: options.workspaceDir, painId: options.painId, taskId: expectedTaskId, ...targetScope,
+          }) } : {}),
+          // The top-level evidence and count must agree on re-entry.
+          ...(admittedEvidence !== undefined && admittedEvidence.length > 0
+            ? { targetBodyDigest: targetBodyDigest(admittedEvidence), evidenceClass: { status: 'available' as const, entryCount: admittedEvidence.length } }
+            : {}),
+        }
         : {
           ...decision.painIngress,
           ...(requestedTargetTurnId !== undefined ? { requestedTargetTurnId } : {}),
@@ -691,25 +817,28 @@ export async function submitPainCapability(
       ...(deviationAnchor ? { deviationAnchor } : {}),
       anchor: structuredAnchor,
       ...(options.hostKind ? { hostKind: options.hostKind } : {}),
-      // PRI-1260: only a VERIFIED session reaches the task payload — the
-      // verifier's authority (this workspace's own trajectory store), never
-      // the raw claim.
+      // An old session or a model-supplied hint is not a current-call proof.
       ...(sessionAssociation.status === 'verified' ? { sessionId: sessionAssociation.sessionId } : {}),
       // An empty inputEvidence array must not land as available/0:
       // parseEvidenceClass requires entryCount >= 1, so a persisted task
       // carrying it would be rejected on every later diagnostic read.
-      ...(verification?.status === 'verified' && verification.inputEvidence !== undefined && verification.inputEvidence.length > 0
-        ? { evidence: verification.inputEvidence }
+      ...(admittedEvidence !== undefined && admittedEvidence.length > 0
+        ? { evidence: admittedEvidence }
         : {}),
       // PRI-1274 (B1 / P1-3): the waiting marker rides the SAME write that
       // creates the task — no second write, no post-creation patch.
       ...(admissionDisposition !== undefined ? { admissionDisposition } : {}),
     });
     if (result.status === 'failed') {
+      if (delivery !== undefined && !deliveryIsCurrent()) return deliveryRefused();
       // §5.7 / T06: a duplicate is an idempotency outcome the Owner can
       // distinguish from a real write failure — never collapse them.
       const duplicate = /UNIQUE constraint failed|already exists|duplicate/i.test(result.message ?? '');
       if (duplicate) {
+        if (delivery !== undefined) {
+          const committed = await recheckDelivery();
+          if (committed.status === 'found') return deliveryReceipt(committed);
+        }
         return {
           schemaVersion: SUBMIT_PAIN_RECEIPT_SCHEMA_VERSION,
           capability: SUBMIT_PAIN_CAPABILITY_ID,
@@ -756,6 +885,7 @@ export async function submitPainCapability(
       // cause so "registered without association" is never silent (rc-9).
       warnings.push(`host_session_unverified:${sessionAssociation.detail}`);
     }
+    if (unresolved) warnings.push(conflict ? 'target_turn_identity_conflict' : 'target_turn_identity_unavailable');
     if (waitingForTargetEvidence) {
       // rc-9: the wait is disclosed on the receipt, never silent — the task
       // is admitted only after its exact target turn text becomes available.

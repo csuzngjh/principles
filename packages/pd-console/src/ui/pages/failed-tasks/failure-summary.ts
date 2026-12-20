@@ -21,7 +21,7 @@
  *   back to the newest earlier attempt that recorded a real category instead of
  *   showing the mechanism as the diagnosis.
  */
-import type { FailedTaskDetailData, FailedTaskDetailRun } from '../../utils/validators.js';
+import type { FailedOutputFailureProjection, FailedTaskDetailData, FailedTaskDetailRun } from '../../utils/validators.js';
 
 export type FailureNextActionCode =
   | 'retry_budget_available'
@@ -32,6 +32,7 @@ export type FailureNextActionCode =
   | 'investigate_runtime'
   | 'owner_evidence_required'
   | 'owner_binding_required'
+  | 'rule_review_not_ready'
   | 'blocked_safety'
   | 'system_fix_in_progress';
 
@@ -39,13 +40,25 @@ export type FailureProblemClass =
   | 'product_defect'
   | 'owner_evidence_required'
   | 'owner_identity_binding'
+  | 'rule_review_not_ready'
   | 'budget_exhausted'
   | 'safety_blocked'
   | 'unknown';
 
 const TERMINAL_BUDGET_MARKER = 'max_attempts_exceeded';
 
+/**
+ * Size facts of a capacity failure, exactly as persisted. A fact the payload
+ * does not carry is `null` ("unavailable"); it is never derived from another
+ * field (pipeline-prompt-capacity Requirement 6.3 / 6.4).
+ */
+export type FailureCapacity =
+  | { kind: 'prompt_too_large'; actualChars: number | null; limitChars: number | null }
+  | { kind: 'context_overflow'; estimatedInputTokens: number | null; budgetTokens: number | null };
+
 export interface FailureSummary {
+  /** Set only for `prompt_too_large` / `context_overflow` failures. */
+  capacity: FailureCapacity | null;
   /** Stage that failed — the task kind, shown verbatim. */
   stage: string;
   /** Real classified error category (never the budget mechanism when a real category exists). */
@@ -128,6 +141,13 @@ function summaryForClass(problemClass: FailureProblemClass): Pick<FailureSummary
         safetyBoundary: '必须先补齐缺失证据再重试；系统不会代填或伪造证据。',
         nextActionCode: 'owner_evidence_required',
       };
+    case 'rule_review_not_ready':
+      return {
+        ownerActionRequired: false,
+        autoRetryAllowed: false,
+        safetyBoundary: '规则暂未形成可审内容，无需手动关联或重试。系统不会替你批准规则。',
+        nextActionCode: 'rule_review_not_ready',
+      };
     case 'owner_identity_binding':
       return {
         ownerActionRequired: true,
@@ -166,8 +186,61 @@ function summaryForClass(problemClass: FailureProblemClass): Pick<FailureSummary
   }
 }
 
+function parseTime(value: string | null): number | null {
+  if (value === null) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * `output_failure_details` is only overwritten by a failure that carries
+ * details, so after a recovery it can describe an EARLIER execution while the
+ * newest run failed for another reason. The details are current when:
+ * - they were recorded at/after the newest run started (a capacity failure is
+ *   recorded during its own run); or
+ * - nothing proves them stale. When `recordedAt` or the run times are unusable,
+ *   only a newest run that carries a different classified category (neither
+ *   `input_invalid`, which capacity failures use, nor the budget marker) proves
+ *   it. Otherwise they stay: they are the only explanation of the failure.
+ */
+function capacityDetailsAreCurrent(
+  outputFailure: FailedOutputFailureProjection,
+  runs: readonly FailedTaskDetailRun[],
+): boolean {
+  let newest: { startedAt: number; run: FailedTaskDetailRun } | null = null;
+  for (const candidate of runs) {
+    const startedAt = parseTime(candidate.startedAt);
+    if (startedAt !== null && (newest === null || startedAt > newest.startedAt)) newest = { startedAt, run: candidate };
+  }
+  if (newest === null) return true;
+  const recordedAt = parseTime(outputFailure.recordedAt);
+  if (recordedAt !== null) return recordedAt >= newest.startedAt;
+  const category = newest.run.errorCategory;
+  return category === null || category === 'input_invalid' || category === TERMINAL_BUDGET_MARKER;
+}
+
+function deriveCapacity(
+  outputFailure: FailedOutputFailureProjection | null | undefined,
+  runs: readonly FailedTaskDetailRun[],
+): FailureCapacity | null {
+  if (!outputFailure) return null;
+  if (!capacityDetailsAreCurrent(outputFailure, runs)) return null;
+  if (outputFailure.finalFailureReason === 'prompt_too_large') {
+    return { kind: 'prompt_too_large', actualChars: outputFailure.actualChars, limitChars: outputFailure.limitChars };
+  }
+  if (outputFailure.finalFailureReason === 'context_overflow') {
+    return {
+      kind: 'context_overflow',
+      estimatedInputTokens: outputFailure.estimatedInputTokens,
+      budgetTokens: outputFailure.budgetTokens,
+    };
+  }
+  return null;
+}
+
 export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary {
   const {diagnostics} = data;
+  const capacity = deriveCapacity(diagnostics?.outputFailure, data.runs);
   const failedRun = findNewestFailedRun(data.runs);
   const classifiedRun = findNewestClassifiedRun(data.runs);
   const remainingAttempts = Math.max(0, data.maxAttempts - data.attemptCount);
@@ -207,7 +280,13 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
   const reasonCode = diagnostics?.humanReview?.reasonCode
     ?? diagnostics?.identityPreflight?.reasonCode
     ?? diagnostics?.terminalErrorCategory
-    ?? null;
+    ?? (capacity ? capacity.kind : null);
+  const sourceRulePark = data.taskKind === 'scribe' && (
+    reasonCode === 'awaiting_owner_binding'
+    || reasonCode === 'source_rule_waiting_for_evidence'
+    || reasonCode === 'source_rule_dispatch_unconfirmed'
+    || reasonCode === 'source_rule_awaiting_independent_quality'
+  );
   const humanReviewDetail = diagnostics?.humanReview?.detail ?? null;
   // P1-3: a pre-generation identity block says so explicitly. `generated:false`
   // means NO artifact exists yet — never present it as a failed generation.
@@ -215,13 +294,19 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
     && diagnostics.identityPreflight.generated === false
     ? `生成前身份预检阻断（尚未生成任何产物）：缺少可绑定的正式 Principle 身份（detail=${diagnostics.identityPreflight.detail ?? 'unknown'}）。`
     : null;
-  const concreteReason = (humanReviewDetail !== null && humanReviewDetail.trim() !== '' ? humanReviewDetail : null)
+  const ruleNarrative = sourceRulePark
+    ? (diagnostics?.identityPreflight?.generated === false ? '尚未生成任何产物，规则暂未形成可审内容。' : '规则暂未形成可审内容。')
+    : null;
+  const concreteReason = ruleNarrative ?? (humanReviewDetail !== null && humanReviewDetail.trim() !== '' ? humanReviewDetail : null)
     ?? identityNarrative
     ?? diagnostics?.identityPreflight?.detail
     ?? latestError;
   const missingFields = diagnostics?.humanReview?.missingFields ?? [];
   const evidenceSummary = diagnostics?.evidenceSummary ?? [];
-  const problemClass = classifyProblem(reasonCode, errorCategory, budgetExhausted);
+  // A capacity failure is permanent and a product defect whatever the attempt
+  // budget says: retrying the same oversized input cannot succeed.
+  const problemClass = capacity ? 'product_defect'
+    : sourceRulePark ? 'rule_review_not_ready' : classifyProblem(reasonCode, errorCategory, budgetExhausted);
   const classSummary = summaryForClass(problemClass);
 
   let budgetActionCode: FailureNextActionCode;
@@ -242,11 +327,13 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
   // Terminal classes (evidence / identity / safety / budget) own the next step.
   // A product defect keeps the category-specific operational hint (rate limit,
   // schema, storage) while its safety boundary says the system is being fixed.
-  const nextActionCode = problemClass === 'product_defect' || problemClass === 'unknown'
+  let nextActionCode = problemClass === 'product_defect' || problemClass === 'unknown'
     ? budgetActionCode
     : classSummary.nextActionCode;
+  if (capacity) nextActionCode = 'system_fix_in_progress';
 
   return {
+    capacity,
     stage: data.taskKind,
     errorCategory,
     terminalReason,
@@ -263,7 +350,7 @@ export function deriveFailureSummary(data: FailedTaskDetailData): FailureSummary
     missingFields,
     problemClass,
     ownerActionRequired: classSummary.ownerActionRequired,
-    autoRetryAllowed: classSummary.autoRetryAllowed && !budgetExhausted,
+    autoRetryAllowed: classSummary.autoRetryAllowed && !budgetExhausted && capacity === null,
     safetyBoundary: classSummary.safetyBoundary,
   };
 }

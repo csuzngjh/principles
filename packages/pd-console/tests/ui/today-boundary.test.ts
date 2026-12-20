@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 const { newItem, tStub, i18nStub } = vi.hoisted(() => {
   const createdAt = new Date().toISOString();
@@ -43,6 +43,7 @@ vi.mock('../../src/ui/pages/review/review-data.js', () => ({
   loadReviewData: vi.fn(async () => ({
     items: [newItem],
     unavailable: [],
+    statusNotices: [],
     fatal: null,
     lockedReason: null,
     generatedAt: new Date(),
@@ -89,6 +90,9 @@ describe('Today entry without a stored session', () => {
   it('starts the pass and routes to the first card instead of a dead resume button', async () => {
     const { TodayPage } = await import('../../src/ui/pages/today/TodayPage.js');
 
+    function GuardedCard() {
+      return createElement('div', { 'data-testid': 'review-target' }, useLocation().search);
+    }
     render(
       createElement(
         MemoryRouter,
@@ -97,6 +101,7 @@ describe('Today entry without a stored session', () => {
           Routes,
           null,
           createElement(Route, { path: '/focus', element: createElement(TodayPage, {}) }),
+          createElement(Route, { path: '/workbench', element: createElement(GuardedCard) }),
           createElement(Route, { path: '/review/:id', element: createElement('div', { 'data-testid': 'review-target' }) }),
         ),
       ),
@@ -108,7 +113,7 @@ describe('Today entry without a stored session', () => {
 
     fireEvent.click(screen.getByTestId('today-start'));
 
-    await screen.findByTestId('review-target');
+    expect((await screen.findByTestId('review-target')).textContent).toBe('?review=approval%3Aapr-new');
     const stored: unknown = JSON.parse(localStorage.getItem('pd.review.session') ?? 'null');
     expect(stored).toMatchObject({ queueIds: ['a:apr-new'], decisions: [], skippedIds: [] });
   });

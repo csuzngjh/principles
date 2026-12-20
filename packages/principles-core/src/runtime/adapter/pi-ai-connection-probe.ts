@@ -56,6 +56,14 @@ interface ProbeDeps {
   fetchImpl?: FetchLike;
   /** Test seam: the chat fallback must not require a real network call in unit tests. */
   completeSimpleImpl?: typeof completeSimple;
+  /**
+   * SPEC-PD-LAB-CORE-10 v0.3 §6.2: optional transport override governing BOTH
+   * outbound stages (model-list fetch and the chat fallback completeSimple).
+   * Research callers gate every outbound path — without this, the probe was
+   * the one process egress that bypassed any fetch seam. Production default
+   * is unchanged (globalThis / per-API transport).
+   */
+  fetch?: FetchLike;
 }
 
 function clampMessage(text: string, secrets: readonly string[]): string {
@@ -283,7 +291,7 @@ export async function probeProviderConnection(
   const apiKey = resolved.value;
   const secrets = [apiKey];
 
-  const fetchImpl = deps.fetchImpl ?? globalThis.fetch;
+  const fetchImpl = deps.fetchImpl ?? deps.fetch ?? globalThis.fetch;
   const listed = await probeModelList({
     api: model.api,
     baseUrl: model.baseUrl,
@@ -333,6 +341,7 @@ export async function probeProviderConnection(
       maxRetries: 0,
       timeoutMs: CHAT_TIMEOUT_MS,
       signal: AbortSignal.timeout(CHAT_TIMEOUT_MS + 2_000),
+      ...(deps.fetch !== undefined ? { fetch: deps.fetch } : {}),
     });
     if (response.stopReason === 'error' || response.stopReason === 'aborted') {
       const message = clampMessage(

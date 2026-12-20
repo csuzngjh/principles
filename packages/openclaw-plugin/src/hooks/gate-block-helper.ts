@@ -15,10 +15,9 @@ import type { WorkspaceContext } from '../core/workspace-context.js';
 import type { TrajectoryDatabase, TrajectoryGateBlockInput } from '../core/trajectory.js';
 import type { PluginHookBeforeToolCallResult } from '../openclaw-sdk.js';
 import { loadPrincipleReceiptMetadata, type PrincipleReceiptMetadata } from '../core/principle-receipt-metadata.js';
-import {
-  TRAJECTORY_GATE_BLOCK_RETRY_DELAY_MS,
-  TRAJECTORY_GATE_BLOCK_MAX_RETRIES
-} from '../config/index.js';
+
+const TRAJECTORY_GATE_BLOCK_RETRY_DELAY_MS = 250;
+const TRAJECTORY_GATE_BLOCK_MAX_RETRIES = 3;
 
 /**
  * Block context containing all information needed for block persistence
@@ -114,7 +113,7 @@ export function persistGateBlock(
   // persistGateBlock never-throws invariant holds end to end.
   if (sessionId) {
     try {
-      trackBlock(sessionId);
+      trackBlock(sessionId, wctx.workspaceDir);
     } catch (error: unknown) {
       logWarn(`[PD_GATE] Session block tracking skipped (reasonCode=block_track_failed): ${String(error)}`);
     }

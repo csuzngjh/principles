@@ -29,7 +29,7 @@ vi.mock('../../src/core/conversation-capture-auth.js', () => ({
     : { authorized: false, reason: 'consent:consent_missing' }),
 }));
 
-import { SignalCollectorHost, DEFAULT_SIGNAL_CONFIG, buildDefaultKeywordStore } from '../../src/core/signal-collector-host.js';
+import { SignalCollectorHost, DEFAULT_SIGNAL_CONFIG } from '../../src/core/signal-collector-host.js';
 import { readSignalHealth } from '../../src/core/signal-health.js';
 import { buildSharedSeedKeywordStore } from '@principles/host-runtime';
 import { safeRmDir } from '../test-utils.js';
@@ -101,17 +101,22 @@ describe('SignalCollectorHost.detectSync', () => {
     const wctx = makeMockWctx();
     const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
     host.detectSync('这是错的', 'sess-api', 'api', { captureAuthorized: true });
+    // §6.2.2：Stage-1 记录命中词（correctionCue）；correctionDetected 标志只在
+    // Stage-2 确认回写后才置位（见 PRI-788 G1）。
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledWith(expect.objectContaining({
-      correctionDetected: true,
+      correctionCue: '这是错的',
+      correctionDetected: false,
     }));
   });
 
-  it('high-precision correction → writes user_turns with correctionDetected=true', () => {
+  it('high-precision correction → writes user_turns with the cue recorded (flag set only after confirmation)', () => {
     const wctx = makeMockWctx();
     const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
     host.detectSync('这是错的', 'sess1', 'user', { captureAuthorized: true });
+    // §6.2.2：Stage-1 不再声称直达 STRONG 纠正——记录命中词，标志位经确认回写。
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledWith(expect.objectContaining({
-      correctionDetected: true,
+      correctionCue: '这是错的',
+      correctionDetected: false,
     }));
   });
 
@@ -124,9 +129,14 @@ describe('SignalCollectorHost.detectSync', () => {
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledTimes(1);
   });
 
-  it('high-precision correction → fires emitPainDetectedEvent (async, source=user_correction)', async () => {
+  it('high-precision correction → confirmed by Stage-2, fires emitPainDetectedEvent (source=user_correction)', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：Stage-1 不再直达 STRONG——裁判确认后才提交。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     host.detectSync('这是错的', 'sess1', 'user', { captureAuthorized: true });
     // 异步,等微任务
     await flushAsync();
@@ -195,7 +205,12 @@ describe('SignalCollectorHost.detectSync', () => {
     const wctx = makeMockWctx();
     const recordUserTurn = vi.fn().mockReturnValueOnce(undefined).mockReturnValueOnce(77);
     wctx.trajectory.recordUserTurn = recordUserTurn;
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：确认路径的裁决只发生一次——重试复用同一次裁决，不得双重路由。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     const options = { turnIndex: 4, idempotencyKey: 'sess-strong\u0000run-strong', captureAuthorized: true };
 
     const first = host.detectSync('这是错的', 'sess-strong', 'user', options);
@@ -211,9 +226,139 @@ describe('SignalCollectorHost.detectSync', () => {
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
   });
 
+  it('same-run retry flushes a deferred keyword candidate into the batch confirmation queue once', async () => {
+    const wctx = makeMockWctx();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const recordUserTurn = vi.fn().mockReturnValueOnce(undefined).mockReturnValueOnce(64);
+    const enqueueSignalConfirmation = vi.fn().mockReturnValue('sq_deferred');
+    trajectory.recordUserTurn = recordUserTurn;
+    trajectory.enqueueSignalConfirmation = enqueueSignalConfirmation;
+    trajectory.markUserTurnCorrection = vi.fn().mockReturnValue(true);
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, llmClassifier: null });
+    const options = { turnIndex: 5, idempotencyKey: 'sess-deferred\u0000run-q', captureAuthorized: true };
+
+    const first = host.detectSync('这是错的', 'sess-deferred', 'user', options);
+    expect(first.status).toBe('user_turn_persist_failed');
+    await flushAsync();
+    expect(enqueueSignalConfirmation).not.toHaveBeenCalled();
+
+    const retry = host.detectSync('这是错的', 'sess-deferred', 'user', options);
+    expect(retry).toEqual({ status: 'user_turn_persisted', userTurnRowid: 64 });
+    await flushAsync();
+
+    expect(enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(enqueueSignalConfirmation).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess-deferred',
+      userTurnRowid: 64,
+      suggestedType: 'correction',
+    }));
+    expect(emitPainDetectedEvent).not.toHaveBeenCalled();
+  });
+
+  it('same-run retry flushes a deferred queue entry only while auto-pain submission stays authorized', async () => {
+    let authorized = true;
+    const wctx = makeMockWctx();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const recordUserTurn = vi.fn().mockReturnValueOnce(undefined).mockReturnValueOnce(65);
+    const enqueueSignalConfirmation = vi.fn().mockReturnValue('sq_deferred');
+    trajectory.recordUserTurn = recordUserTurn;
+    trajectory.enqueueSignalConfirmation = enqueueSignalConfirmation;
+    trajectory.markUserTurnCorrection = vi.fn().mockReturnValue(true);
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: null,
+      isAutoPainAuthorized: () => authorized,
+    });
+    const options = { turnIndex: 6, idempotencyKey: 'sess-deferred-revoked\u0000run-q', captureAuthorized: true };
+
+    expect(host.detectSync('这是错的', 'sess-deferred-revoked', 'user', options).status).toBe('user_turn_persist_failed');
+    await flushAsync();
+    authorized = false;
+    expect(host.detectSync('这是错的', 'sess-deferred-revoked', 'user', options)).toEqual({ status: 'user_turn_persisted', userTurnRowid: 65 });
+    await flushAsync();
+
+    expect(recordUserTurn).toHaveBeenCalledTimes(2);
+    expect(enqueueSignalConfirmation).not.toHaveBeenCalled();
+    expect(SystemLogger.log).toHaveBeenCalledWith(
+      '/tmp/test-ws',
+      'SIGNAL_CONFIRMATION_NOT_QUEUED',
+      expect.stringContaining('auto_pain_unauthorized'),
+    );
+  });
+
+  it('same-run retry writes back a positive Stage-2 verdict that completed before persistence', async () => {
+    const wctx = makeMockWctx();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const recordUserTurn = vi.fn().mockReturnValueOnce(undefined).mockReturnValueOnce(88);
+    const markUserTurnCorrection = vi.fn().mockReturnValue(true);
+    trajectory.recordUserTurn = recordUserTurn;
+    trajectory.markUserTurnCorrection = markUserTurnCorrection;
+    const llmClassifier = vi.fn().mockResolvedValue({
+      is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction',
+    });
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig, llmClassifier });
+    const options = { turnIndex: 8, idempotencyKey: 'sess-preverdict\u0000run-v', captureAuthorized: true };
+
+    expect(host.detectSync('这个不对', 'sess-preverdict', 'user', options).status).toBe('user_turn_persist_failed');
+    await flushAsync();
+    expect(llmClassifier).toHaveBeenCalledTimes(1);
+    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    expect(markUserTurnCorrection).not.toHaveBeenCalled();
+
+    expect(host.detectSync('这个不对', 'sess-preverdict', 'user', options)).toEqual({ status: 'user_turn_persisted', userTurnRowid: 88 });
+    await flushAsync();
+    expect(markUserTurnCorrection).toHaveBeenCalledWith(88, '不对');
+    expect(llmClassifier).toHaveBeenCalledTimes(1);
+    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    expect(recordUserTurn).toHaveBeenCalledTimes(2);
+  });
+
+  it('same-run retry flushes a deferred keywordless discovery candidate after budget exhaustion', async () => {
+    const wctx = makeMockWctx();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    const recordUserTurn = vi.fn()
+      .mockReturnValueOnce(1)
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(91);
+    const enqueueSignalConfirmation = vi.fn().mockReturnValue('sq_discovery');
+    trajectory.recordUserTurn = recordUserTurn;
+    trajectory.enqueueSignalConfirmation = enqueueSignalConfirmation;
+    trajectory.markUserTurnCorrection = vi.fn().mockReturnValue(true);
+    const budgetConfig = { ...testConfig, discoveryRateLimitPerHour: 1, discoveryRateLimitPerSessionPerHour: 1 };
+    const llmClassifier = vi.fn().mockResolvedValue(null);
+    const host = makeHost(wctx, { keywordStore: testStore, config: budgetConfig, llmClassifier });
+    const sessionId = 'sess-discovery';
+
+    // Exhaust the session's single discovery call with an earlier zero-hit turn.
+    host.detectSync('帮我看看这段命名的风格', sessionId, 'user', { captureAuthorized: true, turnIndex: 1 });
+    await flushAsync();
+    enqueueSignalConfirmation.mockClear();
+
+    const options = { turnIndex: 2, idempotencyKey: 'sess-discovery\u0000run-budget', captureAuthorized: true };
+    expect(host.detectSync('请帮我调整一下页面布局', sessionId, 'user', options).status).toBe('user_turn_persist_failed');
+    await flushAsync();
+    expect(enqueueSignalConfirmation).not.toHaveBeenCalled();
+
+    expect(host.detectSync('请帮我调整一下页面布局', sessionId, 'user', options)).toEqual({ status: 'user_turn_persisted', userTurnRowid: 91 });
+    await flushAsync();
+    expect(enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(enqueueSignalConfirmation.mock.calls[0]?.[0]).toMatchObject({
+      sessionId,
+      userTurnRowid: 91,
+      suggestedType: 'correction',
+    });
+    expect(llmClassifier).toHaveBeenCalledTimes(1);
+  });
+
   it('P1-3 same occurrence retry (same session, same turnIndex) → same canonical pain id', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：确认路径承载 occurrence 身份。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     host.detectSync('这是错的', 'sess-occ', 'user', { captureAuthorized: true, turnIndex: 10 });
     await flushAsync();
     const firstId = (vi.mocked(emitPainDetectedEvent).mock.calls[0][1] as { data: { painId: string } }).data.painId;
@@ -228,7 +373,12 @@ describe('SignalCollectorHost.detectSync', () => {
 
   it('P1-3 same text in a LATER real turn → NEW pain occurrence', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：确认路径承载 occurrence 身份。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     host.detectSync('这是错的', 'sess-occ2', 'user', { captureAuthorized: true, turnIndex: 10 });
     await flushAsync();
     const firstId = (vi.mocked(emitPainDetectedEvent).mock.calls[0][1] as { data: { painId: string } }).data.painId;
@@ -277,7 +427,12 @@ describe('SignalCollectorHost.detectSync', () => {
 
   it('STRONG rate limit: 6th call in same hour suppressed', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：STRONG 来自确认裁判；限流桶仍按会话生效。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     for (let i = 0; i < 5; i++) {
       host.detectSync('这是错的', 'sess-rate', 'user', { captureAuthorized: true });
     }
@@ -298,15 +453,11 @@ describe('SignalCollectorHost.detectSync', () => {
     expect(wctx.trajectory.recordUserTurn).not.toHaveBeenCalled();
   });
 
-  it('PRI-812 C characterization: earned-high learned term → deterministic STRONG fast path, Stage2 skipped, no realtime cue feedback', async () => {
-    // 复现 PRI-807 R-21#3 的真实形态：llm 学习词经 earned precision（TP≥3 且
-    // FP=0）升 high 后，realtime 命中走确定性 STRONG 快速路径——不经 Stage2、
-    // 不产生 TP/FP 反馈。本测试固化该快速路径契约（§5 禁止为降级而每次重跑
-    // Stage2），反证只能来自异步 CorrectionObserver → applyResult 链（该链的
-    // FP-only 裁决投递由 keyword-optimization-service / correction-observer-
-    // service 测试与 earned-high-demotion-roundtrip 测试覆盖）。
+  it('PRI-812 C re-pinned: earned-high learned term is a candidate like every other hit — Stage 2 runs (§6.2.2)', async () => {
+    // 切换前的 earned-high 快速路径（确定性 STRONG、跳过 Stage2）已由 §6.2.2 有意
+    // 废止：precision 只是元数据，每个命中都是候选，裁判裁决。历史：PR #3151/#3158。
     const wctx = makeMockWctx();
-    const llmClassifier = vi.fn();
+    const llmClassifier = vi.fn(async () => ({ is_feedback: true, type: 'correction' as const, confidence: 0.95, reason: 'confirmed correction' }));
     const cueFeedbackRecorder = vi.fn();
     // 与 createSharedCorrectionKeywordStore 对 llm+TP≥3+FP=0 的投影一致
     const earnedHighStore: UnifiedKeywordStore = {
@@ -320,14 +471,12 @@ describe('SignalCollectorHost.detectSync', () => {
     host.detectSync('请你先确认再改，刚才的方案不对', 'sess-earned-high', 'user', { captureAuthorized: true, turnIndex: 3 });
     await flushAsync();
 
-    // 确定性快速路径：不重跑 Stage2 LLM
-    expect(llmClassifier).not.toHaveBeenCalled();
-    // realtime 路径不产生关键词 TP/FP 反馈（升 high 后 realtime 零反馈是现状）
-    expect(cueFeedbackRecorder).not.toHaveBeenCalled();
-    // 但 STRONG 分流与证据写入照常：pain 事件 + user_turns 标记 + 命中词留痕
+    // §6.2.2：确定性快速路径已消失——每个命中都经 Stage2。
+    expect(llmClassifier).toHaveBeenCalledTimes(1);
+    // 确认的纠正发出 pain 事件并记录关键词 TP 反馈。
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    expect(cueFeedbackRecorder).toHaveBeenCalledWith(['先确认再改'], true);
     expect(wctx.trajectory.recordUserTurn).toHaveBeenCalledWith(expect.objectContaining({
-      correctionDetected: true,
       correctionCue: '先确认再改',
     }));
   });
@@ -417,7 +566,12 @@ describe('SignalCollectorHost async routing (LLM confirmation)', () => {
   it('emitPainDetectedEvent throws → does not crash host', async () => {
     vi.mocked(emitPainDetectedEvent).mockRejectedValue(new Error('emit failed'));
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：确认路径的 emit 失败不得崩溃宿主。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     host.detectSync('这是错的', 'sess-emit-fail', 'user', { captureAuthorized: true });
     await flushAsync();
     expect(emitPainDetectedEvent).toHaveBeenCalled();
@@ -463,30 +617,45 @@ describe('SignalCollectorHost edge cases and error handling', () => {
 
   it('different sessions have independent rate limits', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      // §6.2.2：确认路径的裁决才消耗桶；两个会话各自独立。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     for (let i = 0; i < 5; i++) {
-      host.detectSync('这是错的', 'sess-a', 'user', { captureAuthorized: true });
-      host.detectSync('这是错的', 'sess-b', 'user', { captureAuthorized: true });
+      host.detectSync('这是错的', 'sess-a', 'user', { captureAuthorized: true, turnIndex: i + 1 });
+      host.detectSync('这是错的', 'sess-b', 'user', { captureAuthorized: true, turnIndex: i + 1 });
     }
     await flushAsync();
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(10);
   });
 
   it('rate limit resets after one hour', async () => {
+    // §6.2.2：STRONG 来自确认裁判——流程是异步的，用 advanceTimersByTimeAsync
+    // 推进时钟并排空微任务。try/finally：断言失败绝不得把假定时器泄漏给后续
+    // 测试（否则后续每个 flushAsync/settle 都会挂到超时）。
     vi.useFakeTimers();
-    const wctx = makeMockWctx();
-    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
-    for (let i = 0; i < 5; i++) {
-      host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true });
+    try {
+      const wctx = makeMockWctx();
+      const host = makeHost(wctx, {
+        keywordStore: testStore,
+        config: testConfig,
+        llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+      });
+      for (let i = 0; i < 5; i++) {
+        host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true, turnIndex: i + 1 });
+      }
+      await vi.advanceTimersByTimeAsync(100);
+      expect(emitPainDetectedEvent).toHaveBeenCalledTimes(5);
+      vi.clearAllMocks();
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000 + 100);
+      host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true, turnIndex: 6 });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
     }
-    vi.advanceTimersByTime(100);
-    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(5);
-    vi.clearAllMocks();
-    vi.advanceTimersByTime(60 * 60 * 1000 + 100);
-    host.detectSync('这是错的', 'sess-reset', 'user', { captureAuthorized: true });
-    vi.advanceTimersByTime(100);
-    expect(emitPainDetectedEvent).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
   });
 
   it('LLM disabled in config → no async enqueue even for ambiguous terms', () => {
@@ -579,6 +748,8 @@ describe('SignalCollectorHost edge cases and error handling', () => {
       keywordStore: testStore,
       config: { ...testConfig, strongRateLimitPerHour: 0 },
       isAutoPainAuthorized: () => true,
+      // §6.2.2：确认裁判的裁决仍受 0 限额抑制——没有任何 STRONG 提交。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
     });
     host.detectSync('这是错的', 'sess-zero-rate', 'user', { captureAuthorized: true });
     await flushAsync();
@@ -591,9 +762,11 @@ describe('SignalCollectorHost edge cases and error handling', () => {
       keywordStore: testStore,
       config: { ...testConfig, strongRateLimitPerHour: 1000 },
       isAutoPainAuthorized: () => true,
+      // §6.2.2：确认路径的 10 次裁决都不受抑制（限额 1000）。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
     });
     for (let i = 0; i < 10; i++) {
-      host.detectSync('这是错的', 'sess-high-rate', 'user', { captureAuthorized: true });
+      host.detectSync('这是错的', 'sess-high-rate', 'user', { captureAuthorized: true, turnIndex: i + 1 });
     }
     await flushAsync();
     expect(emitPainDetectedEvent).toHaveBeenCalledTimes(10);
@@ -1348,7 +1521,10 @@ describe('SignalCollectorHost — correctionEvidence (PRI-844)', () => {
 
   it('STRONG correction → emits correctionEvidence with the FULL user message (>200 chars, no excerpt cap)', async () => {
     const wctx = makeMockWctx();
-    const host = makeHost(wctx);
+    const host = makeHost(wctx, {
+      // §6.2.2：Stage-1 不再直达 STRONG——证据载荷由确认路径的提交携带。
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.9, reason: 'confirmed correction' }),
+    });
     const longMessage = '这是错的，' + '部署脚本漏改了别只改眼前这一个文件'.repeat(15);
     host.detectSync(longMessage, 'sess-pri844', 'user', { captureAuthorized: true, turnIndex: 9, referencesAssistantTurnId: 8 });
     await flushAsync();
@@ -1530,7 +1706,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = confirmedClassifier();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1546,7 +1722,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
   it('B · confirmed candidate becomes a user_correction Pain', async () => {
     setup();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6 },
       isAutoPainAuthorized: () => true,
       llmClassifier: confirmedClassifier(),
@@ -1565,7 +1741,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = confirmedClassifier();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6, discoveryRateLimitPerSessionPerHour: 2 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1589,7 +1765,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.9, reason: '普通讨论' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1606,7 +1782,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.9, reason: '普通讨论' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 20 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1632,7 +1808,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
     setup();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 1, reason: '普通' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: { ...testConfig, discoveryRateLimitPerHour: 6, discoveryRateLimitPerSessionPerHour: 1 },
       isAutoPainAuthorized: () => true,
       llmClassifier,
@@ -1655,7 +1831,7 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
   it('G · a retried identical message produces one Pain, not duplicates', async () => {
     setup();
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: testConfig,
       isAutoPainAuthorized: () => true,
       llmClassifier: confirmedClassifier(),
@@ -1669,19 +1845,20 @@ describe('SignalCollectorHost — Owner correction regression (P1-1)', () => {
   });
 });
 
-describe('buildDefaultKeywordStore shared 32-word store unification', () => {
+describe('buildSharedSeedKeywordStore integration', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('delegates to buildSharedSeedKeywordStore (identical terms and version, 32 unique seeds)', () => {
-    expect(buildDefaultKeywordStore()).toEqual(buildSharedSeedKeywordStore());
-    expect(Object.keys(buildDefaultKeywordStore().terms)).toHaveLength(32);
+  it('has 44 unique seeds after the 2026-12-15 enrichment', () => {
+    // Change-detector count: 32 pre-incident seeds + 11 interrogative/
+    // comprehension cues added for incident 2026-12-15. Update deliberately.
+    expect(Object.keys(buildSharedSeedKeywordStore().terms)).toHaveLength(44);
   });
 
   it('English seed term absent from the retired v1 store reaches Stage-2 as a candidate (no Pain without confirmation)', async () => {
     const wctx = makeMockWctx();
     const llmClassifier = vi.fn(async () => ({ is_feedback: false, type: 'none' as const, confidence: 0.9, reason: 'ordinary request' }));
     const host = makeHost(wctx, {
-      keywordStore: buildDefaultKeywordStore(),
+      keywordStore: buildSharedSeedKeywordStore(),
       config: testConfig,
       llmClassifier,
     });
@@ -2132,5 +2309,96 @@ describe('Review r3: confirmPendingSignal verdict must not straddle the revocati
     } finally {
       safeRmDir(workspaceDir);
     }
+  });
+});
+
+describe('W2-2 SignalCollectorHost Stage-2 context skip', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    captureAuthState.authorized = true;
+  });
+
+  function makeContextSpyWctx() {
+    return {
+      workspaceDir: '/tmp/test-ws',
+      stateDir: '/tmp/test-ws/.state',
+      trajectory: {
+        recordUserTurn: vi.fn(() => 9),
+        enqueueSignalConfirmation: vi.fn(),
+        getAssistantTurnContext: vi.fn(() => ({
+          priorTurnCount: 1,
+          recentTurns: [{ id: 1, sanitizedText: 'prior reply' }],
+          anchorTurn: null,
+        })),
+      },
+    };
+  }
+
+  it('skips getAssistantTurnContext on keywordless turns when llmClassifier is null', async () => {
+    const wctx = makeContextSpyWctx();
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: null,
+    });
+
+    host.detectSync('请帮我查看一下当前的目录结构', 'sess-w2-2-kwless-null', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(0);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(0);
+  });
+
+  it('skips getAssistantTurnContext on keywordless turns when enableLlmStage is false', async () => {
+    const wctx = makeContextSpyWctx();
+    const classifier = vi.fn();
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: { ...testConfig, enableLlmStage: false },
+      llmClassifier: classifier,
+    });
+
+    host.detectSync('请帮我查看一下当前的目录结构', 'sess-w2-2-kwless-disabled', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(classifier).not.toHaveBeenCalled();
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(0);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(0);
+  });
+
+  it('still calls getAssistantTurnContext on ambiguous keyword hits when llmClassifier is null (queued for batch)', async () => {
+    const wctx = makeContextSpyWctx();
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: null,
+    });
+
+    host.detectSync('这里不对，再检查一下', 'sess-w2-2-ambig-null', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(1);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+  });
+
+  it('still calls getAssistantTurnContext on keywordless turns when llmClassifier is active', async () => {
+    const wctx = makeContextSpyWctx();
+    const classifier = vi.fn().mockResolvedValue({
+      is_feedback: false,
+      type: 'none',
+      confidence: 0.9,
+      reason: 'ordinary request',
+    });
+    const host = makeHost(wctx as never, {
+      keywordStore: testStore,
+      config: testConfig,
+      llmClassifier: classifier,
+    });
+
+    host.detectSync('请帮我查看一下当前的目录结构', 'sess-w2-2-kwless-llm', 'user', { captureAuthorized: true });
+    await flushAsync();
+
+    expect(wctx.trajectory.getAssistantTurnContext).toHaveBeenCalledTimes(1);
+    expect(classifier).toHaveBeenCalledTimes(1);
   });
 });

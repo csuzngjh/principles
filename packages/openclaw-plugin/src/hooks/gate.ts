@@ -22,6 +22,7 @@ import { recordPrincipleApplication } from '../core/principle-application-ledger
 import { recordGateEnforcementEvidence } from '../core/intervention-evidence-recorder.js';
 import { buildProductionRuleContext } from '../core/rule-context-assembler.js';
 import type { HostEventResult } from '@principles/core/host';
+import { isRecord, normalizeWorkspaceKey } from '../utils/io.js';
 
 // PRI-813: metadata.evaluations entries cross the HostEventResult contract as
 // unknown — validate each against the CANONICAL schema authority in core
@@ -65,10 +66,6 @@ function extractLiveActivationId(metadata: HostEventResult['metadata']): string 
 // ---------------------------------------------------------------------------
 // Private helpers
 // ---------------------------------------------------------------------------
-
-function isRecordLike(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /**
  * PD v2 Phase 1: narrow the host-supplied tool-call identity fields (rc-1).
@@ -169,7 +166,7 @@ const recordedRuleHostFaultKeys = new Set<string>();
 const MAX_RECORDED_RULEHOST_FAULT_KEYS = 1000;
 
 function isRuleHostEvaluationFaultFact(value: unknown): value is RuleHostEvaluationFaultFact {
-  if (!isRecordLike(value)) return false;
+  if (!isRecord(value)) return false;
   const mode = value['mode'];
   return (value['kind'] === 'unhealthy' || value['kind'] === 'skipped')
     && typeof value['activationId'] === 'string' && value['activationId'].length > 0
@@ -193,7 +190,7 @@ function recordRuleHostEvaluationFaults(
       logger.warn?.('[PD_GATE:RULE_HOST] shared gate produced an invalid evaluation fault; the event was not persisted (rc-9)');
       continue;
     }
-    const key = `${stateDir}|${entry.kind}|${entry.mode ?? 'na'}|${entry.activationId}|${entry.artifactId}|${entry.reason}`;
+    const key = `${normalizeWorkspaceKey(stateDir)}|${entry.kind}|${entry.mode ?? 'na'}|${entry.activationId}|${entry.artifactId}|${entry.reason}`;
     if (recordedRuleHostFaultKeys.has(key)) continue;
     try {
       eventLog ??= EventLogService.get(stateDir, logger as PluginLogger | undefined);

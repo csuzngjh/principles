@@ -1,3 +1,4 @@
+import { researchGenerationFetch } from './research-generation.js';
 /**
  * PRI-431 Step 3: Shared runtime-adapter resolver.
  *
@@ -285,6 +286,8 @@ export function resolveRuntimeAdapterFromConfig(opts: ResolveAdapterOptions): PD
       );
     }
 
+    const fetch = researchGenerationFetch({ workspace: opts.workspaceDir, provider, modelId: model, key: apiKeyEnv, baseUrl });
+
     // PRI-419: L2 dreamer sub-branch — when l2_dreamer flag is on AND this is the
     // dreamer runner, route through the L2 multi-turn agent loop adapter.
     // Other runners (philosopher/scribe/...) stay on L1.
@@ -297,6 +300,7 @@ export function resolveRuntimeAdapterFromConfig(opts: ResolveAdapterOptions): PD
       if (l2Flag) {
         return new L2AgentLoopAdapter(
           {
+            ...(fetch ? { fetch } : {}),
             provider: String(provider),
             model: String(model),
             apiKeyEnv: String(apiKeyEnv),
@@ -315,6 +319,7 @@ export function resolveRuntimeAdapterFromConfig(opts: ResolveAdapterOptions): PD
     }
 
     return new PiAiRuntimeAdapter({
+      ...(fetch ? { fetch } : {}),
       provider: String(provider),
       model: String(model),
       apiKeyEnv: String(apiKeyEnv),

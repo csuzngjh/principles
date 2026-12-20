@@ -1,5 +1,138 @@
 # create-principles-disciple
 
+## 1.160.21
+
+### Patch Changes
+
+- 30d3b18: Align installer package release with product version 2.14.1 so the published npm `gitHead` carries 2.14.1 and satisfies the PRI-1103 release-metadata check.
+
+## 1.160.20
+
+### Patch Changes
+
+- 50620a5: Remove the dead `packages/openclaw-plugin/src/config/` directory (`errors.ts`, `defaults/runtime.ts`, `index.ts`) by inlining the 3 live runtime constants (`TWO_HOURS_MS`, `TRAJECTORY_GATE_BLOCK_RETRY_DELAY_MS`, `TRAJECTORY_GATE_BLOCK_MAX_RETRIES`) and a minimal `PathResolutionError` directly into their sole consumers, and normalize the remaining 5 Windows raw workspace/stateDir path-key caches (`_processedSignalRunKeys`, `_signalCollectorHosts`, `signalClassifierWarnedWorkspaces`, `startedWorkspaces`, `recordedRuleHostFaultKeys`) with `normalizeWorkspaceKey`.
+
+## 1.160.19
+
+### Patch Changes
+
+- 0f32c4b: Harden `@principles/openclaw-plugin` runtime invariants (Batch 1): canonicalize workspace singleton map keys and `PathResolver` suffix stripping across Windows path variants, close ledger/receipt SQLite connections in `WorkspaceContext.dispose()`, bound in-memory session and cooldown maps with clock-rollback resilience, enforce multi-workspace isolation across session/cooldown/retention-sweep state, and replace the unbounded `listToolCallsForSession` hot-path call in `before_prompt_build` with a bounded projection query.
+- b617e4e: Slim `packages/openclaw-plugin` (Batch 2 cleanup, A1–A7): remove unreachable dead files and pass-through re-export shims, strip dead `EventLog` stats/recording methods and dead `session-tracker` disk persistence, remove retired slash-command workspace resolvers and env-help helpers, narrow top-level public exports in `src/index.ts` and `src/openclaw-worker.ts`, and remove unused runtime npm dependencies (`commander`, `micromatch`; move test-only `@sinclair/typebox` and `js-yaml` to `devDependencies`). `create-principles-disciple` is included to keep the bundled plugin release cohort aligned.
+- 957b4e5: Consolidate OpenClaw plugin Phase 2 Batch 3 internals (B1–B3):
+  - B1: Migrate file locking (`config-health.ts`, `trajectory.ts`) to `@principles/core/principle-tree-ledger`'s `withLock` (`Atomics.wait` + PID-liveness-only eviction), remove duplicate `src/utils/file-lock.ts`, and mark `@principles/core` `"sideEffects": false` so satellite bundles (`rulehost-evidence.js`, `governance-audit.js`) tree-shake unused ledger exports instead of inflating.
+  - B2: Consolidate `src/core/path-resolver.ts` into `src/utils/workspace-resolver.ts` as the single authoritative workspace/path resolver and remove `src/core/path-resolver.ts`.
+  - B3: Streamline `src/core/intent-doc-reader.ts` by reusing shared types from `@principles/core/runtime` and directly re-exporting `resetHostIntentDocCacheForTest` as `resetIntentDocCacheForTest`.
+- 7e429f5: Preserve turn provenance on realtime Stage-2 STRONG routing, re-check live capture and auto-pain authorization after async LLM awaits (and fail closed on batch confirmation with host `pluginEntry` threaded from `CorrectionObserverService`), guard all `signal_confirmations` observer/host mutators against overwriting `inbox_*` or terminal rows with runtime row validation, and stop wall-clock rollbacks from suppressing orphan blob pruning.
+- ea8814c: Eliminate hot-path duplicate locking, duplicate prompt-hook work, and unnecessary synchronous Stage-2 context reads in `@principles/openclaw-plugin` (W2-2). Skip duplicate `recordSession`, `resolveSessionCorrectionAnchor`, `isConversationCaptureAuthorized`, and `resolveCurrentUserMessage` in `handleBeforePromptBuild` when `prepareOpenClawPromptRound` actually invoked `detectSync()`, while preserving session recording on early-return turns. Switch `TrajectoryDatabase.recordToolCall` and `recordPainEvent` to `upsertSessionUnlocked` inside a single `withWrite` lock and move schema convergence off the per-call hot path. Skip `buildStage2Context` synchronously when no LLM call will run and the candidate will not be queued for batch confirmation.
+- 363a0bf: Consolidate duplicate `isRecord*` guards into `src/utils/io.ts`, reuse `getOwnValue` in `src/index.ts`, deduplicate run tracking and zero-signal helpers in `signal-collector-host.ts`, switch `writeConsumedAdmission` to `atomicWriteFileSync`, and remove unused C5 re-exports (`loadFeatureFlagFromWorkspace`, `isRecord`, `PrincipleTreeLedgerAdapter`, `loadContextInjectionConfig`).
+- 713147a: Extract shared worker liveness and lifecycle helpers (`worker-liveness`) into `@principles/host-runtime` and migrate `principles-disciple` (OpenClaw worker), `@principles/codex-adapter`, and `@principles/workbuddy-adapter` to reuse the single authoritative implementation (W2-5).
+
+## 1.160.18
+
+### Patch Changes
+
+- 556ef76: 为产品版本 2.14.0 重铸安装器 payload 身份戳：main 自 2.13.1（79348b7f4）后交付会话级异步分层提示词选择（Phase 1–3，PR #3106/#3107/#3108）、Owner 审批简报与审批阅读体验修复（PRI-1355，PR #3116）、无常规手动配对的规则来源自动恢复（PRI-1352，PR #3119）、增强版 R5 空闲轮次审计（头尾证据保留、确定性客观验证事实与 7 天有效性记分卡，PR #3123/#3126/#3127）、PD Companion 本地反馈草稿（PR #3128）以及预算佐证修复（PR #3105）。Owner 2026-12-18 决策按 minor 发布 2.14.0。兼容下限声明为 2.12.0：对 2.13.1（79348b7f4）至当前 main 的 schema 核验确认 sqlite-connection.ts 与 trajectory-schema.ts 无破坏性 DDL 变更，历史工作区数据保持前向可读。新的 installer patch cohort 让签名更新频道能以 productVersion=2.14.0 发布新的不可变 release 身份。
+
+## 1.160.17
+
+### Patch Changes
+
+- 554a51b: Show pending rule decisions and their evidence first in the Console, surface incomplete evidence and unknown live-rule status before decisions, and preserve existing approval requirements.
+- 11f122a: Fix the Console approval reading entries (Today, the compact reader, the full workbench): a sentence that merely mentions a technical identifier is no longer hidden, the original text is always expandable, and an approval that cannot be adopted says why and where to go next.
+  
+  Add the Owner approval brief behind the `owner_brief_generation` flag (default off, Console settings switch): each pending approval can show a plain-language brief of what happened, what the assistant will do, what adoption means and the risks, with every line resting on the original sentence it cites. The brief is bound to the exact approval revision, is revalidated against current material on every read, is replaced by excerpts when generation fails or the material changes, and is withdrawn when its source is revoked. Adopting or declining records which brief version was shown; a failure to record that is reported, never silent.
+- 67bdbed: Keep the reported behavior separate from the submission receipt across hosts. Preserve confirmed late receipt observations without reopening completed reports or using unverified evidence.
+- 689ef88: Allow compatible registered Codex installations to resume an interrupted Pain submission using its original receipt, without recording it twice or reusing a revoked authorization. Leave unregistered installations on their existing delivery path.
+- 8d48082: Recover a rule's verified source principle when its diagnosis was saved before the principle became available, including after a restart. If no exact relationship is supported, PD does not guess or ask the user to link it by hand. Preserve saved human decisions and the existing distinct approvals for observing and enabling a rule.
+- 95c7ebf: Keep verified same-source rule relationships out of the routine manual-link queue. Allow the explicitly reviewed, recorded-write investigation contract to reach the existing Owner review flow only when independently supported by currently authorized, exactly matched observations. Preserve normal Owner approval and the separate activation decision. Unverified previously linked or unsupported rules do not receive automatic authority.
+- 15a23db: Preserve the startup error message when the MCP launcher refuses an invalid experiment workspace. Access and launch rules are unchanged.
+- Updated dependencies [689ef88]
+  - @principles/install-layout@0.12.2
+
+## 1.160.16
+
+### Patch Changes
+
+- 13502e0: Fix RulePolicy evaluator prompt construction for production-sized generated policies. Valid RulePolicy artifact envelopes no longer duplicate their complete `rulePolicy` and `generationReport` payloads inside the evaluator prompt when the same authoritative evidence is already carried by the `policyReview` projection. The compaction is prompt-only and lossless-reconstructible: stored artifacts, deterministic replay, evaluator output shape, and Owner approval semantics are unchanged. This prevents otherwise valid generated rules from exhausting every evaluator attempt with `prompt input exceeds 50000 characters` solely because a real source-case history and bounded generation evidence were carried twice.
+- 209f40e: SPEC-PD-FORMAL-VERIFICATION-002 PR B: the internalization task status machine is now enforced at the SQLite write boundary. Every task status UPDATE carries an atomic transition-legality predicate inside the same UPDATE statement (no read-then-write window — Companion and CLI are separate processes). Normal forward edges from the census-verified table need no authority; exceptional edges (failed → pending recovery, needs_human_review → pending owner retry, revision reopens, diagnostician pipeline cache invalidation, owner-attention parking, pain re-trigger) may only be performed through their named sanctioned entry points, which declare a transition authority at the write call. Illegal transitions throw input_invalid instead of silently writing. The legacy canTransitionTo table — which diverged from reality — now delegates to the same census-verified edge table, so documentation and enforcement share one source (OD-3). Raw-SQL writers were audited and hardened: diagnostician family reopen and approved-rule revision reopen assert their edges inside their immediate transactions, and lease force-expire paths now refuse to move non-leased rows. MemoryTaskStore has parity enforcement. The operator integrity-repair requeue (`pd runtime internalization-integrity-repair`) now routes through a new integrity_remediation authority and targets pending instead of retry_wait: the repair opens a fresh attempt epoch (zero budget consumed, no transient failure), and retry_wait asserts a backoff that never happened — no spec, doc, or CLI contract promised the old target. Test blast radius was repaired by fidelity class: production-path writes declare their real authority, fixture-only impossible-state arrangements use explicit SQL marked as fixture setup, and runner harnesses now model the lease flip that production performs.
+- 5914421: SPEC-PD-FORMAL-VERIFICATION-002 PR D (OD-2-A, PRI-1351): remove six internalization guard functions from the `@principles/core` public runtime surface that the M0 census proved have zero production callers, plus three orphan types consumed only by them. Removed from `./runtime`: `validateTaskTransition`, `decideArtifactRejectionFeedback`, `areDependenciesMet`, `isResultRefImmutable`, `canUpdateLastError`, `recordRejection`, and the types `TransitionValidation`, `RejectionFeedbackResult`, `RejectionFeedbackAction`. These guards were declared-but-never-invoked copies of logic the live write path either inlines with richer semantics (dependency gating inside `validateInternalizationTaskReady`) or no longer needs after the SQLite write-boundary enforcement landed in PR B. No runtime behavior changes: the deleted symbols had no callers by construction, verified by full-tree grep across all packages and by typecheck. `canTransitionTo` is retained as the normal-edge predicate delegating to the census-verified edge table (OD-3).
+- 7fa9b0e: Replace the unfounded fixed 50,000-character evaluator prompt cap with a capacity derived from the model window. The prompt serializer keeps only a 200,000-character runaway guard (`PROMPT_RUNAWAY_CEILING_CHARS`); exceeding it now throws a permanent `input_invalid` `PDRuntimeError` with `finalFailureReason: 'prompt_too_large'`, `actualChars`, `limitChars`, `capSource` and a `nextAction`, so the evaluator task ends after one attempt with zero model calls instead of a plain `RangeError` retried as `execution_failed`. `resolveEffectivePromptCap` derives the effective cap from `getModelInfo()` through the existing `resolveContextBudget` and the pi-ai token estimator; with an unknown window it falls back to the ceiling and says so (`capSource: 'runaway_ceiling'`). The evaluator prompt carries a compact attempts digest instead of the discarded drafts' failure details (prompt contract v15; stored artifacts are unchanged). The Artificer revision loop rejects drafts whose `rulePolicy` exceeds a budget derived from the same cap (`rule_policy_too_large`), so a rule that passes generation fits an evaluator prompt sized by the Artificer's own adapter model window. The size gate derives its budget from that window only; an Evaluator bound to a smaller, separately configured window is outside this guarantee. The evaluator emits an `evaluator_prompt_size` event (persisted to `critical-events.jsonl` by the host-runtime allowlist), and the Console failed-tasks page shows prompt-size and model-capacity failures with their sizes. No schema, persisted artifact shape or feature flag changes.
+- 79348b7: 为产品版本 2.13.1 重铸安装器 payload 身份戳：main 自 2.13.0 后交付 internalization 任务状态机在写边界的状态迁移 enforcement（SPEC-002 PR B）、formal-verification M3 stateful stress harness 与 I1/I6-I9 不变量负控制（测试设施）、formal-verification M4 public runtime surface 清理（SPEC-002 PR D），以及 RulePolicy evaluator prompt 对 rulePolicy/generationReport 的去重压缩，修复真实 artifact 因重复携带而超过 evaluator 50,000 字符输入上限、无法进入评审的问题。M4 清理从 @principles/core public runtime surface 移除六个无生产调用方的 internalization guard functions 与三个 orphan types；这些符号没有生产调用方，运行时行为不变，但按组件 semver 会发布 @principles/core@14.0.0（major）。组件 major 是组件公共 API 平面事实，不是产品版本平面升级；2.13.1 仍为 Owner 2026-12-16 决策批准的产品 patch 发布。兼容下限声明为 2.12.0：本次发布未引入生产 schema DDL 变化；对 2.12.0 产品版本提交 c4b56677e 到当前 main 的 production source diff 检查显示，非测试生产文件新增 CREATE/ALTER/DROP TABLE 或 CREATE INDEX 计数为 0，state.db 权威 schema 文件 packages/principles-core/src/runtime/store/sqlite-connection.ts、trajectory schema 文件 packages/principles-core/src/runtime/trajectory-schema.ts 与 v3 baseline 文件均无变化；当前源码仍声明 STATE_DB_SCHEMA_VERSION=004 与 TRAJECTORY_SCHEMA_VERSION=4，因此 2.12.0 工作区数据保持可读。新的 installer patch cohort 让签名频道能以 productVersion=2.13.1 发布新的不可变 release 身份。
+
+## 1.160.15
+
+### Patch Changes
+
+- fedb1ee: 为产品版本 2.13.0 重铸安装器 payload 身份戳：main 自 2.12.0 后交付 Adaptive Activation 分类器目录投影与 SystemOne 决策端点、Console workspace 身份绑定/误判修复、internalization formal-verification 状态机 census/reference-oracle 验证设施、pain pipeline 三处静默断点修复、parked judgment 原证据重开可见性、RulePolicy live/shadow 评估原子化与晋升证据修复、pi-agent-core/pi-ai 1.10.0 依赖升级，以及 OpenClaw shared intent reader 回归覆盖。Owner 2026-12-16 决策按 minor 发布 2.13.0。兼容下限声明为 2.12.0：本次发布未引入生产 schema DDL 变化；2.12.0 之后唯一变化的 DDL-bearing production file 是 host-runtime/src/governance-signal-admission.ts，且 diff 不含 CREATE/ALTER/DROP/索引或 schema-version 变更，state.db baseline 004 与 trajectory schema v4 保持不变，2.12.0 工作区数据保持可读。新的 installer patch cohort 让签名频道能以 productVersion=2.13.0 发布新的不可变 release 身份。
+
+## 1.160.14
+
+### Patch Changes
+
+- a2a6992: Adaptive Activation「方案 A+」：借力 pi-ai 分类器目录（catalogProvider 投影模式）
+  
+  - @principles/core：新增分类器目录投影（listClassifierModels / findClassifierModel / classifierDefaultApiKeyEnv，经 pdProviderCatalog 门面暴露）；AdaptiveActivationConfig 新增 catalogProvider 字段与双模式校验（catalog 命中派生端点、endpoint 冲突硬报错、未命中硬报错、默认凭据 env 回退、present-but-invalid apiKeyEnv 硬报错）。
+  - @principles/host-runtime：resolveAdaptiveSelectionModel 接入目录解析；发包与仲裁护栏零改动（单次 POST、0 重试、2s 超时、64KB 封顶、redirect:error、provider 锁定、model 身份校验、本地阈值仲裁）。
+  - create-principles-disciple：installer payload 内的 pd-console 兼容改（catalog 感知配置态判定与投影显示、服务预设写入剔除 catalogProvider，形状稳定、无新 UI 字段）；决策端点常量随本 payload 切换为 /api/v1/systemone（wire 兼容性由 PD 协议模块实弹探针验证，见 docs/implementation-reports/adaptive-activation-systemone-endpoint/PROBE_EVIDENCE.md）。老配置 100% 向后兼容。
+- 3331edd: Console workspace identity (incident 2026-12-15): `/api/health` instance now reports the bound workspaceDir; `pd console open` never silently reuses a console bound to a different workspace or one that cannot prove its workspace — it binds a correct console on a fallback port instead; the console sidebar always shows which workspace it is bound to, with a plain-language hint when that workspace provably holds no conversation activity.
+- Read the original evidence, proposed action, and expected effect together in the Web console. Keep the decision receipt in place until the Owner chooses whether to continue.
+- 4449096: Harden recovery and RulePolicy evaluation semantics verified by the formal-verification stateful/model suites. RulePolicy time facts now require epoch milliseconds or ISO datetimes with an explicit timezone, reject impossible calendar dates and values outside the representable Date range, and keep that behavior independent of the host timezone. Registered win32 scope prefixes use the same lower-case policy keys as write targets, `countHistory` step accounting matches the per-node budget, and pathlist facts are capped at fact coercion (`targets_limit_exceeded`) so `anyUnder`/`allUnder` scans are bounded without penalizing legitimate large writes. The stateful recovery suite now also pins single ownership of expired leases: the recovery sweep reclaims them with retry accounting intact, and zero-change evidence recovery never reopens a family.
+- a24e401: Fix the three pain-pipeline silence defects behind the 2026-12-15 stuck pain signal. (1) Detection: machine-generated pseudo-user turns (`[System] …` notices, `Exec completed` notifications, gateway continuation injections) no longer consume the per-session zero-hit discovery budget that exists for Owner speech, and the correction keyword seeds gain the interrogative/comprehension phrasings two real Owner corrections used (`为什么你`, `看不懂`, `you didn't`, …) — as ambiguous candidates that still require LLM confirmation, never direct STRONG. (2) Binding: the embedded-runtime run→turn correlation registration is decoupled from the byte-exact body proof — the exact-by-construction `user-turn-row:<rowid>` fallback is now always registered, so MCP-submitted pains can bind without guessing. (3) Recovery: `waiting_for_receipt` gains an exact exit — the submission run id joins to the transcript's own `<runId>:user` admission key and the admitted text is byte-matched against PD's user_turns (unique match only), flipping the task to `ready_for_diagnosis`; the evidence-recovery patrol no longer skips still-waiting tasks whose evidence merely classifies complete, and the run id is never written into target-turn identity fields. Observability: the console ingestion flow-status surface now lists diagnostician tasks pending beyond 30 minutes with their recovery state, so a stuck pain is never invisible again.
+- 6dc057e: Keep the original evidence visible when reopening a parked judgment in the Web console.
+- bb30d01: chore(deps): bump @earendil-works/pi-agent-core and @earendil-works/pi-ai to 1.10.0 across principles-core, create-principles-disciple (installer manifest + vendored core payload), and all release-locks.
+  
+  Supersedes closed PR #3058 (pi-agent-core 1.6.0 -> 1.9.1): that branch failed Export Surface Gate / packaged install smoke / quick-check because release-locks and the installer nested lock were not re-resolved. This change re-resolves all 10 release-locks via scripts/generate-release-locks.mjs, regenerates the installer nested lock via isolated `npm install --package-lock-only` (per check-installer-lock-specs nextAction), and aligns the vendored core payload deps (pi-agent-core 1.2.0 -> 1.10.0, pi-ai 1.2.0 -> 1.10.0) with the workspace core (pi-agent-core 1.2.0 -> 1.10.0, pi-ai 1.8.0 -> 1.10.0).
+- 9f1f7d6: Isolate live policy evaluation from oversized and excess shadow rules. Record applicable decisions and counters atomically, deduplicate delivery retries and use explicit neutral observations for first promotion. Challenger trials retain their own time and judgment limits.
+  
+  Let Owners review authorized behavior examples and resume a blocked task in Console. Surface evidence gaps, reminder settlements and disputed comparisons, and avoid rescheduling the same failed refinement solely because the day changed. Existing Owner approvals and promotion thresholds remain in force.
+
+## 1.160.13
+
+### Patch Changes
+
+- c4c22a5: `pd activation approve` now upgrades the ledger principle behind the approved artifact to `active`, the same post-activation step the Console approve entry performs. Before, a CLI approval left `principle_training_state.json` at `candidate` while `activations` said live; a retry on an already-approved activation repairs such a ledger. A retry only repairs a ledger still waiting for that activation: if the Owner archived or deprecated the principle since, that later decision is kept and reported as a `ledgerWarning` instead of being silently overwritten. The ledger's `updatePrinciple` gained an optional `onlyFromStatus` precondition that is evaluated inside the single-writer lock, and the ledger adapter exposes it as `completeActivation`.
+- 6c822b5: Keep the global pause visible in the Web console even when the last active rule has been disabled. Owners can release that pause without re-enabling disabled rules, and optional statistics no longer delay emergency controls.
+- bc8ddbd: Bump i18next 26.5.6 to 26.7.2 in pd-console (installer payload source); ships inside the assembled console bundle via create-principles-disciple.
+- c4c22a5: Pain evidence recovery: pains detected by the host hook or approved from the Pain Inbox (no `submit_pain` tool row) were refused on their first patrol attempt and parked unrecoverable. They now recover through the session PD's own capture bound them to; transcript reading admits every Owner turn of a long session; backfill recovers an Owner turn missed in the middle of a session and a message the host recorded twice; assistant chunks already contained in a captured reply are no longer re-inserted as new evidence (which re-opened completed diagnosis families). `pd pain recover-evidence` and the worker event report the recovered Owner turns.
+  
+  Review hardening of the same paths: a long captured message is matched by its full text (the reader returns every message live capture could have inlined uncut) and is no longer re-inserted as a copy; an assistant chunk counts as present only inside the reply of its own host run, so an independent reply — a later one, or one that merely repeats earlier text — keeps its own row and point in time; session turn lists present a recovered mid-session turn in event order; an unreadable store is retried on the next patrol cycle instead of being parked as a permanent verdict; and recovery no longer writes evidence behind a running diagnosis — it is deferred to the next cycle, and when a diagnosis wins the race for the family after evidence landed, a durable reopen request makes the next patrol cycle re-open the family over the recovered evidence. The patrol serves pending requests before every other pain, and recovery honors such a request before it resolves the session binding — a binding that has become unreadable on a later cycle no longer ends the request unfulfilled, and a request whose family is still in flight waits instead of being refused. The recovery ledger itself is written under the same cross-process lock the Principle Ledger uses, so a patrol bookkeeping write can no longer lose a reopen request the CLI just wrote. A message event without a timestamp of its own takes its time from the row (epoch milliseconds), so a recovered mid-session turn keeps its place in the evidence timeline; and with several agent stores the completeness probe asks every store for the session instead of taking the first store's zero for an answer.
+- 3ae53e5: Open saved console revisions in the version-checked reviewer, show both versions up front, and avoid recommending approval when the original incident has not been verified.
+- c1e29d1: 在宽屏上并排呈现复盘原话和待决定的原则，放大关键文字；手机和普通桌面继续使用单栏阅读。
+- 68aa328: Sync the console release-lock for the @radix-ui/react-dialog 1.3.4 bump (PR #3061): the dependabot bump updated the root lockfile and the pd-console manifest, but the per-component release-lock still resolved react-dialog 1.3.3 and was missing its transitive deps (@radix-ui/react-compose-refs, @radix-ui/react-context, @radix-ui/react-dismissable-layer, @radix-ui/react-focus-guards), so the packaged-install smoke `npm ci` failed. Regenerated the console lock from the payload-shaped manifest; the change is confined to the radix-ui subtree plus the autoprefixer spec-sync.
+- 0c6fd3b: 重新查看“先放着”的内容再返回，今天已做的决定和暂放数量不再被重置。
+- 86fcc90: chore(deps): sync typebox to 1.4.9 across release-locks
+  
+  Dependabot bumped typebox to ^1.4.9 in create-principles-disciple and
+  principles-core, but the pre-generated component release locks still
+  pinned typebox@1.4.8, which broke `npm ci` in the packaged-install
+  smoke test. This regenerates the pinned typebox entries (version,
+  resolved URL, integrity) in all eight release-locks so they satisfy
+  the ^1.4.9 range declared by both packages.
+
+## 1.160.12
+
+### Patch Changes
+
+- 5ed9d00: The bundled PD Web console now lets owners revisit one correction from Today, compare the proposed wording with its source, and decide on the exact version they reviewed. The existing workbench stays available. Owner-requested history distinguishes replaced and manually deactivated prompts without showing their text in the general list.
+
+## 1.160.11
+
+### Patch Changes
+
+- 913094e: Wire OpenClaw turn_end policy evaluation and pushback delivery, including structured Code Mode write recognition, activation admission for turn-end-capable host contracts, ledgered shadow/live outcomes, dedupe and daily caps.
+
+## 1.160.10
+
+### Patch Changes
+
+- 638a1cb: Add core support for the OpenClaw turn_end policy evaluation point, conservative turn.hasWrites fact analysis, pushback enforcement semantics, matrix/replay support, and the P-13 pushback renderer. No live delivery path is wired in this change.
+
+## 1.160.9
+
+### Patch Changes
+
+- 4542202: Recognize positively identifiable git commit and push invocations in Windows/PowerShell command text that the POSIX structural parser reports as unparsed, while preserving unknown rather than empty classification when no positive proof exists.
+
 ## 1.160.8
 
 ### Patch Changes

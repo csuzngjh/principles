@@ -7,12 +7,13 @@ import { appendEventLogLine, redactTelemetryString, isRuleHostEvaluatedEventData
 import type { HostEventEmitter, HostEventKind } from '@principles/core/host';
 import { buildSituationGuidanceInjection, ADAPTIVE_SELECTION_LIMITS, createAdaptivePriorityProviderForConfig, createCodexRuleContextProvider, createProductionHostRuntime, createWorkspaceSessionActivityRowReader, confirmPolicyAdvisoryDelivered, ensureLearningAuthorizationSelfAssembled, liveAdvisoryOf, liveAdvisoryRuleIdsOf, observeForwardTurnClose, environmentFactDigestOrNull, loadPdConfigForPlugin, renderAcceptedAdaptiveAppend, resolveHostToolSemanticsForHook, resolveNearestPdWorkspace, recordIdleAuditTurnCompleted, type AdaptivePriorityProvider, type AdaptiveSelectionDiagnosticLine } from '@principles/host-runtime';
 import { resolvePdHome } from '@principles/install-layout';
+import { matchesRegisteredCodexPainDelivery, reserveCodexPainInvocation, resolveCodexNativePainOwner } from '@principles/host-runtime';
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { CODEX_TOOL_SEMANTIC_MAPPINGS, CODEX_TOOL_SEMANTICS } from './tool-semantics.js';
-import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
+import { computeFeatureFlagsFromConfig, RuntimeStateManager } from '@principles/core/runtime';
 import { CodexHooksHostAdapter } from './host-adapter.js';
 import { CodexDecoderError, CodexEncoderError } from './codec/index.js';
-import { ingestCodexConversation } from './ingestion/ingestion.js';
+import { codexSessionVersion, ingestCodexConversation } from './ingestion/ingestion.js';
 import { runGovernanceAdmission } from './ingestion/admission.js';
 import { attemptPainReceiptFallback, painReceiptFallbackDiagnostic } from './ingestion/pain-receipt-fallback.js';
 import { isPainSubmitPostToolUseToolName } from './codec/input-decoder.js';
@@ -855,12 +856,13 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       projectDir: requestedCwd,
       hostKind: 'codex',
       toolSemantics,
-      afterToolCallEnvironment: {
+      afterToolCallEnvironment: () => ({
+        hostVersion: ingestionEnabled ? codexSessionVersion(parsed, resolution.workspaceDir, _env) : null,
         runtimeVersion: process.version,
         agentConfigDigest: environmentFactDigestOrNull(config.effective),
         modelConfigDigest: environmentFactDigestOrNull(event.context.modelContext),
         featureFlagsDigest: environmentFactDigestOrNull(flags),
-      },
+      }),
       ...(adaptivePriorityProvider ? {adaptiveGapProvider: adaptivePriorityProvider} : {}),
       ruleContextProvider: createCodexRuleContextProvider({
         workspaceDir: resolution.workspaceDir,
@@ -1124,6 +1126,44 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     // host_identity_minimal_metadata authorization. Fail-open: a fallback
     // failure never changes the host decision.
     const receiptDiagnostics: string[] = [];
+    if (event.kind === 'before_tool_call' && result.decision !== 'deny'
+      && event.context.toolName !== undefined && isPainSubmitPostToolUseToolName(event.context.toolName)
+      && event.context.turnId !== undefined && event.context.toolCallId !== undefined
+      && flags.host_identity_minimal_metadata?.enabled === true
+      && matchesRegisteredCodexPainDelivery(resolution.workspaceDir, _env)) {
+      // This is only a reservation, before the real native permission
+      // decision. Hold the same SQLite authority fence as the Owner setting
+      // while creating the small local record; never dispatch here.
+      const audit = new RuntimeStateManager({ workspaceDir: resolution.workspaceDir, bootstrapIfMissing: false });
+      try {
+        const owner = resolveCodexNativePainOwner(_env);
+        if (owner !== null) {
+          await audit.initialize();
+          const invocation = { threadId: event.context.sessionId, turnId: event.context.turnId, callId: event.context.toolCallId };
+          const prepared = await audit.withWriteTransaction(async () => {
+            const epoch = audit.activeNativePainMetadataEpoch(owner);
+            if (epoch === null) return { status: 'not_authorized' as const };
+            return reserveCodexPainInvocation({
+              workspaceDir: resolution.workspaceDir, invocation, grantEpoch: epoch,
+              request: result.modifiedInput ?? event.context.toolInput,
+              metadataGranted: () => {
+                const latest = loadPdConfigForPlugin(resolution.workspaceDir);
+                return latest.ok && computeFeatureFlagsFromConfig(latest.effective).flags.host_identity_minimal_metadata?.enabled === true;
+              },
+            });
+          });
+          if (prepared.status !== 'reserved') receiptDiagnostics.push(diagnostic(
+            'native_pain_attempt:' + prepared.status,
+            'The original delivery could not be verified. Do not repeat an unconfirmed report blindly.',
+          ));
+        }
+      } catch {
+        receiptDiagnostics.push(diagnostic('native_pain_attempt:inconclusive',
+          'The managed report delivery could not be verified. The native permission decision is unchanged.'));
+      } finally {
+        await audit.close().catch(() => undefined);
+      }
+    }
     if (event.kind === 'after_tool_call'
       && event.context.toolName !== undefined
       && isPainSubmitPostToolUseToolName(event.context.toolName)
@@ -1152,9 +1192,17 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
               ? 'The submission identity was restored on the original task; no resubmission is needed.'
               : fallback.outcome.status === 'already_bound'
                 ? 'The original task already carries this identity; nothing to do.'
-                : fallback.outcome.reasonCode === 'blocked_by_consent'
-                  ? 'The Workspace has not granted minimal identity-metadata collection; enable host_identity_minimal_metadata in .pd/config.yaml if binding is wanted.'
-                  : 'The recovery was refused and is not retried automatically; the submission stays legally unbound. Resubmit pd_submit_pain only if the binding is needed.';
+                : fallback.outcome.status === 'fact_recorded'
+                  ? 'The late receipt was recorded separately. It did not change the task or restart diagnosis.'
+                  : fallback.outcome.originalTaskAccepted === true
+                    ? 'The original report was accepted. This receipt did not add evidence or change the task. No resubmission is needed.'
+                    : fallback.outcome.reasonCode === 'late_receipt_observation_conflict'
+                      ? 'The late receipt conflicts with the recorded identity. The original task was not changed. Do not resubmit.'
+                      : fallback.outcome.reasonCode.startsWith('late_receipt_')
+                        ? 'The late receipt did not provide usable evidence. The original task was not changed. Do not resubmit.'
+                        : fallback.outcome.reasonCode === 'blocked_by_consent'
+                          ? 'The Workspace has not granted minimal identity-metadata collection; enable host_identity_minimal_metadata in .pd/config.yaml if binding is wanted.'
+                          : 'The recovery was refused and is not retried automatically; the submission stays legally unbound. Resubmit pd_submit_pain only if the binding is needed.';
           receiptDiagnostics.push(nextAction === undefined
             ? diagnostic(line, 'The receipt fallback outcome was recorded.')
             : diagnostic(line, nextAction));

@@ -37,6 +37,17 @@ export interface ActivatedPrinciple {
   authority?: 'owner' | 'system_policy';
   /** owner 授权时的决定者 (approvals.decided_by) */
   approvedBy?: string;
+  /**
+   * Optional display title from `principleDraft.title` (metadata only — never
+   * a formal identity, never alters rendered directive text).
+   */
+  title?: string;
+  /**
+   * Optional pre-compiled applicability scenarios from
+   * `principleDraft.applicability` (validated non-empty strings, metadata only
+   * for downstream task-relevance selection; never alters rendered directives).
+   */
+  applicability?: readonly string[];
 }
 
 export interface PromptActivationReaderResult {
@@ -215,6 +226,20 @@ export function resolvePrincipleFromArtifact(
     return { ok: false, warning: `artifact_missing_text: artifactId=${activation.artifactId} principleId=${principleIdForResolution}; nextAction=ensure_artifact_has_text_or_principleDraft_statement` };
   }
 
+  const draftTitle = draftObj && Object.hasOwn(draftObj, 'title') && typeof draftObj.title === 'string' && draftObj.title.trim().length > 0
+    ? draftObj.title.trim()
+    : undefined;
+  let draftApplicability: readonly string[] | undefined;
+  if (draftObj && Object.hasOwn(draftObj, 'applicability') && Array.isArray(draftObj.applicability)) {
+    const validEntries = draftObj.applicability
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0);
+    if (validEntries.length > 0) {
+      draftApplicability = validEntries;
+    }
+  }
+
   return {
     ok: true,
     principle: {
@@ -224,6 +249,8 @@ export function resolvePrincipleFromArtifact(
       artifactContentSha256: createHash('sha256').update(raw_content_json, 'utf8').digest('hex'),
       artifactId: activation.artifactId,
       activationId: activation.activationId,
+      ...(draftTitle !== undefined ? { title: draftTitle } : {}),
+      ...(draftApplicability !== undefined ? { applicability: draftApplicability } : {}),
     },
   };
 }

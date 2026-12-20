@@ -221,6 +221,8 @@ export const AGENT_NAME_FOR_TASK_KIND: Readonly<Record<string, InternalAgentName
   evaluator: 'evaluator',
   rollout_reviewer: 'rolloutReviewer',
   policy_refiner: 'artificer',
+  // Owner-brief stage: briefer and reviewer share one profile for now (Owner decision 2026-12-17).
+  owner_brief: 'artificer',
 };
 
 interface ResolveRuntimeConfigForAgentOptions {
@@ -1013,6 +1015,7 @@ async function constructBridge(
     // (prompt_full_pipeline flag; Owner switch via Console / config file).
     fullPipelinePromptSeeds: construction.fullPipelinePromptSeeds,
     isAutoPainSubmissionAuthorized: opts.isAutoPainSubmissionAuthorized,
+    sourceMaterialAuthorization: opts.sourceMaterialAuthorization,
     // rc-9: the persistence path must degrade observably in production. Only
     // the persistence degradation events are forwarded (see
     // createBridgeTelemetryEventEmitter); other bridge events stay dormant as on main.

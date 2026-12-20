@@ -1,5 +1,6 @@
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import {
   createConsentLedgerSourceMaterialAuthorization,
@@ -40,9 +41,14 @@ export function openCorrectionTrajectory(workspaceDir: string): CorrectionTrajec
       });
     },
     listUserTurnsForSession(sessionId) {
+      // Event order, not insertion order: a turn the evidence backfill recovers
+      // from the middle of a session is inserted with the next free turn_index
+      // but carries its ORIGINAL created_at. Ordering by turn_index would read
+      // the Owner's earlier message after a later one, and the observer's tail
+      // window is cut from this sequence.
       return db.prepare(`
         SELECT raw_excerpt, correction_detected, correction_cue, created_at FROM user_turns
-        WHERE session_id = ? ORDER BY turn_index ASC
+        WHERE session_id = ? ORDER BY created_at ASC, turn_index ASC
       `).all(sessionId).map((value) => {
         const row = value as Record<string, unknown>;
         return {
@@ -89,7 +95,7 @@ export function openGovernanceCorrectionTrajectory(input: GovernanceCorrectionTr
     if (!fs.existsSync(dbPath)) return [];
     let db: Database.Database | undefined;
     try {
-      db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: READER_BUSY_TIMEOUT_MS });
+      db = openSqliteDatabase(dbPath, { readonly: true, busyTimeoutMs: READER_BUSY_TIMEOUT_MS });
       // A separate process could have withdrawn consent during open/lock wait.
       return isSourceAuthorized() ? query(db) : [];
     } catch (error) {

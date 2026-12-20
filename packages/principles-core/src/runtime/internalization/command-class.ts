@@ -171,22 +171,107 @@ function classifySegment(segment: ShellSegmentView): SegmentResult {
   return 'none';
 }
 
+const QUOTED_TEXT_WORD = 'pd_quoted_text';
+
+/**
+ * Remove quoted data while preserving a word boundary where the quote appeared.
+ * This is not a shell parser: it is only the input to the positive-only fallback,
+ * so text inside quotes can never become a version-control class by accident.
+ */
+function stripQuotedText(command: string): string | null {
+  let out = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const character = command[i] as string;
+    if (quote !== null) {
+      if (quote === '"' && character === '\\') {
+        i += 1;
+        continue;
+      }
+      if (character === quote) quote = null;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      out += QUOTED_TEXT_WORD;
+      continue;
+    }
+    out += character;
+  }
+  return quote === null ? out : null;
+}
+
+function hasBareAmpersand(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '&' && text[i - 1] !== '&' && text[i + 1] !== '&') return true;
+  }
+  return false;
+}
+
+function isFallbackGitProgram(word: string): boolean {
+  const lower = word.toLowerCase();
+  if (lower === 'git' || lower === 'git.exe') return true;
+  // In the fallback a leading backslash may be a POSIX escape rather than a Windows
+  // separator. Accept only spellings that positively identify a Windows path: a drive
+  // or UNC prefix, with git as the final path component.
+  const backslash = String.fromCharCode(92);
+  const isDrivePath = /^[a-z]:/.test(lower) && (lower[2] === '/' || lower[2] === backslash);
+  const isUncPath = lower.startsWith(backslash + backslash);
+  if (!isDrivePath && !isUncPath) return false;
+  const normalized = lower.replaceAll('/', backslash);
+  return normalized.endsWith(`${backslash}git`) || normalized.endsWith(`${backslash}git.exe`);
+}
+
+function positiveGitClass(tokens: readonly string[]): CommandClass | 'none' {
+  if (tokens.length === 0 || !isFallbackGitProgram(tokens[0] as string)) return 'none';
+  const found = findGitSubcommand(tokens.slice(1));
+  if (found === undefined) return 'none';
+  if (found.sub === 'commit') return 'vcs_commit';
+  if (found.sub === 'push') return isForcePush(found.rest) ? 'vcs_rewrite' : 'vcs_publish';
+  return 'none';
+}
+
+/**
+ * Last-resort recognition for Windows/PowerShell text the POSIX structural parser
+ * rejects as a whole. This never converts an unrecognised command into "no class":
+ * it only adds classes for a git invocation that starts a command segment. Wrapper
+ * programs still do not qualify because the first word must be git itself.
+ */
+function positiveOnlyFallback(command: string): CommandClassification {
+  const found = new Set<CommandClass>();
+  const stripped = stripQuotedText(command);
+  if (stripped === null || hasBareAmpersand(stripped)) return { unparsed: true };
+  const segments = stripped.split(/\r?\n|;|&&|\|\||\|/);
+  const tokenized = segments.map((segment) => segment.trim().split(/\s+/).filter((token) => token.length > 0));
+  if (tokenized.some((tokens) => tokens.length > 0 && COMMAND_WRAPPERS.has(programName(tokens[0] as string)))) return { unparsed: true };
+  for (const tokens of tokenized) {
+    const result = positiveGitClass(tokens);
+    if (result !== 'none') found.add(result);
+  }
+  const classes = CLASS_ORDER.filter((c) => found.has(c));
+  return classes.length > 0 ? { classes } : { unparsed: true };
+}
+
 export function classifyCommand(command: string): CommandClassification {
   if (command.trim() === '') return { classes: [] };
-  if (hasBacktickOutsideSingleQuotes(command) || hasBackslashInCommandPosition(command)) return { unparsed: true };
+  // A backtick has opposite meanings in POSIX shells and PowerShell. Even a visible
+  // git-looking word is not a positive proof under that ambiguity, so this stays unknown.
+  if (hasBacktickOutsideSingleQuotes(command)) return { unparsed: true };
+  if (hasBackslashInCommandPosition(command)) return positiveOnlyFallback(command);
   try {
     const segments = parseShellSegments(normalizeRedactedPathPlaceholders(command));
-    if (segments === null) return { unparsed: true };
+    if (segments === null) return positiveOnlyFallback(command);
     const found = new Set<CommandClass>();
     for (const segment of segments) {
       const result = classifySegment(segment);
-      if (result === 'unparsed') return { unparsed: true };
+      if (result === 'unparsed') return positiveOnlyFallback(command);
       if (result !== 'none') found.add(result);
     }
     return { classes: CLASS_ORDER.filter((c) => found.has(c)) };
   } catch {
     // The parser is total on strings; reaching this means an unforeseen shape.
-    // Report it as unparsed so the fact is unknown rather than falsely empty.
-    return { unparsed: true };
+    // Positive proof may still survive when the shape is a Windows command line;
+    // otherwise report unknown rather than falsely empty.
+    return positiveOnlyFallback(command);
   }
 }

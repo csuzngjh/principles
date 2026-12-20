@@ -5,7 +5,7 @@
  * - split 父子重复不再出现：唯一候选唯一卡片，计数区分候选数与反馈组数；
  * - 已关联受阻卡片直接回答三问（哪次反馈 / 卡在哪 / 要做什么），
  *   修订资格按真实后端判定展示，不摆不能执行的按钮；
- * - 允许的 bind 走到准确回执；stale 版本请求被权威拒绝（409）；
+ * - 未关联规则不是一个需要人处理的待办，旧 POST 首绑及已绑定规则的 stale 请求都拒绝（409）；
  * - 首屏 / 目标卡片 / 来源 / 窄屏 / 错误状态截图。
  */
 import { expect, test, type Page } from '@playwright/test';
@@ -91,7 +91,7 @@ test.describe('PRI-1048 规则归属队列', () => {
     await page.screenshot({ path: path.join(SHOT_DIR, '02-target-card-expanded.png'), fullPage: true });
   });
 
-  test('允许的关联走到准确回执；stale 版本被拒（409）', async ({ page }) => {
+  test('未关联规则只显示说明，合法格式的旧首绑请求仍被服务器拒绝', async ({ page }) => {
     await loginAsOwner(page);
     await page.goto('/#/workbench');
     await page.getByTestId('focus-runtime-records').locator(':scope > summary').click();
@@ -100,36 +100,36 @@ test.describe('PRI-1048 规则归属队列', () => {
     await expect(panel).toBeVisible();
 
     const replyCard = panel.locator('[data-testid^="rule-binding-card-"]', { hasText: '以一句可独立成立的结论开头' }).first();
-    await expect(replyCard).toContainText('待选择原则');
-    await replyCard.getByRole('button', { name: '查看并处理' }).click();
-    await expect(replyCard).toContainText('选择这条规则要落实的原则');
+    await expect(replyCard).toContainText('暂未进入审批');
+    await expect(replyCard).toContainText('你不用查找原则或补关联');
+    await expect(replyCard.getByRole('button', { name: '查看并处理' })).toHaveCount(0);
+    await expect(replyCard.getByText('技术详情')).toHaveCount(0);
+    const replyId = (await replyCard.getAttribute('data-testid'))?.replace('rule-binding-card-', '');
+    expect(replyId).toBeTruthy();
+    const pathFor = (id: string) => '/api/governance/rule-candidate-bindings/' + id;
+    const review = await page.request.get(pathFor(replyId ?? '') + '/review');
+    expect(review.status()).toBe(409);
+    const reviewText = await review.text();
+    expect(reviewText).toContain('无需手动关联');
+    expect(reviewText).not.toContain('eligibleTargets');
+    const body = {
+      action: 'bind', principleId: RULE_BINDING_PRINCIPLE_ID, expectedRevision: 0,
+      expectedCandidateDigest: 'sha256:' + '1'.repeat(64), expectedPrincipleDigest: 'sha256:' + '2'.repeat(64),
+      reason: 'Existing client first association request', requestId: 'legacy-no-first-link', resumeOnce: true,
+    };
+    const refused = await page.request.post(pathFor(replyId ?? ''), { headers: OWNER_AUTH, data: body });
+    expect(refused.status()).toBe(409);
+    expect(await refused.text()).toContain('无需手动关联');
 
-    // 选择目标（真实 eligible target，来自 ledger + material 校验）。
-    const target = replyCard.locator(`label:has(input[value="${RULE_BINDING_PRINCIPLE_ID}"])`);
-    await expect(target).toHaveCount(1);
-    await target.locator('input').check();
-    await replyCard.locator('textarea').fill('e2e：这条回复结构规则是设计确认门禁原则的一种实现。');
-    await replyCard.getByRole('button', { name: '关联并自动续跑一次' }).click();
-
-    // 准确回执：关联保存 + 该候选无链，修订未开始（诚实降级，不算成功生成）。
-    await expect(panel.getByText('关联已保存，但修订尚未开始', { exact: false })).toBeVisible({ timeout: 15000 });
-    // 计数实时更新：2 已关联 · 1 待决定（design-gate 受阻 1 不变）。
-    await expect(page.getByTestId('rule-binding-counts')).toContainText('2 已关联 · 1 待决定');
-
-    // stale 拒绝：旧 expectedRevision 的 bind 请求被权威拒绝。
-    const replyCandidateId = await replyCard.getAttribute('data-testid');
-    expect(replyCandidateId).toBeTruthy();
-    const stale = await page.request.post(`/api/governance/rule-candidate-bindings/${replyCandidateId?.replace('rule-binding-card-', '')}`, {
-      headers: OWNER_AUTH,
-      data: {
-        action: 'bind', principleId: RULE_BINDING_PRINCIPLE_ID, expectedRevision: 0,
-        expectedCandidateDigest: `sha256:${'1'.repeat(64)}`, expectedPrincipleDigest: `sha256:${'2'.repeat(64)}`,
-        reason: 'stale probe', requestId: `stale-${Date.now()}`, resumeOnce: true,
-      },
-    });
+    const boundCard = panel.locator('[data-testid^="rule-binding-card-"]', { hasText: '已关联 · 受阻' }).first();
+    const boundId = (await boundCard.getAttribute('data-testid'))?.replace('rule-binding-card-', '');
+    expect(boundId).toBeTruthy();
+    const stale = await page.request.post(pathFor(boundId ?? ''), { headers: OWNER_AUTH,
+      data: { ...body, requestId: 'legacy-stale-bound-request' } });
     expect(stale.status()).toBe(409);
-    expect(((await stale.json()) as { error?: string }).error).toContain('stale_revision');
-    await page.screenshot({ path: path.join(SHOT_DIR, '03-after-bind-receipt.png'), fullPage: true });
+    expect(await stale.text()).toContain('stale_revision');
+    await expect(replyCard).toContainText('暂未进入审批');
+    await page.screenshot({ path: path.join(SHOT_DIR, '03-system-waits-no-link.png'), fullPage: true });
   });
 
   test('窄屏 320px 无横向溢出', async ({ page }) => {

@@ -65,12 +65,6 @@ vi.mock('../../src/core/session-tracker.js', () => ({
   getGfiDecayElapsed: vi.fn().mockReturnValue(0),
 }));
 
-vi.mock('../../src/core/path-resolver.js', () => {
-  const MockPathResolver = vi.fn().mockImplementation(() => ({}));
-  MockPathResolver.getExtensionRoot = vi.fn().mockReturnValue('/fake/extension');
-  return { PathResolver: MockPathResolver, __esModule: true };
-});
-
 vi.mock('../../src/core/workspace-context.js', () => {
   const mockWctx = {
     workspaceDir: '/fake/workspace',
@@ -92,7 +86,8 @@ vi.mock('../../src/core/workspace-context.js', () => {
   };
 });
 
-vi.mock('../../src/core/correction-cue-learner.js', () => ({
+vi.mock('@principles/host-runtime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@principles/host-runtime')>()),
   CorrectionCueLearner: {
     get: vi.fn().mockReturnValue({
       recordTruePositive: vi.fn(),
@@ -253,36 +248,13 @@ describe('Golden fixture: prompt output', () => {
     }
   });
 
-  it('rejects malformed contextInjection fields from .pd/config.yaml', async () => {
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-prompt-profile-'));
-    try {
-      fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
-      const yaml = await import('js-yaml');
-      fs.writeFileSync(
-        path.join(workspaceDir, '.pd', 'config.yaml'),
-        yaml.dump({
-          contextInjection: {
-            thinkingOs: 'true',
-            projectFocus: 'full',
-          },
-        }),
-        'utf-8',
-      );
-
-      const { loadContextInjectionConfig, resetPromptStateForTest } = await import('../../src/hooks/prompt.js');
-      resetPromptStateForTest(workspaceDir);
-      const config = loadContextInjectionConfig(workspaceDir);
-
-      expect(config.thinkingOs).toBe(false);
-      expect(config.projectFocus).toBe('off');
-    } finally {
-      fs.rmSync(workspaceDir, { recursive: true, force: true });
-    }
-  });
-
-  it('4. deprecated thinkingOs/projectFocus config plus real files produce zero legacy injection', async () => {
+  it.each([
+    ['deprecated', true],
+    ['malformed', 'true'],
+  ])('4. %s thinkingOs/projectFocus config plus real files produce zero legacy injection', async (_case, thinkingOs) => {
     const { WorkspaceContext } = await import('../../src/core/workspace-context.js');
-    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-prompt-golden-'));
+    const fixtureRoot = process.env.PD_EXPERIMENT_ROOT ?? os.tmpdir();
+    const workspaceDir = fs.mkdtempSync(path.join(fixtureRoot, 'pd-prompt-golden-'));
     try {
       fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
       fs.mkdirSync(path.join(workspaceDir, '.principles'), { recursive: true });
@@ -294,7 +266,7 @@ describe('Golden fixture: prompt output', () => {
           features: {},
           runtimeProfiles: { default: { type: 'openclaw' } },
           internalAgents: { defaultRuntime: 'default', agents: {} },
-          contextInjection: { thinkingOs: true, projectFocus: 'full' },
+          contextInjection: { thinkingOs, projectFocus: 'full' },
         }),
         'utf-8',
       );
@@ -321,13 +293,16 @@ describe('Golden fixture: prompt output', () => {
           recordRuntimeActivationsInjected: vi.fn(),
         },
       };
-      (WorkspaceContext.fromHookContext as ReturnType<typeof vi.fn>).mockReturnValueOnce(mockWctx);
+      const resolveWorkspace = vi.mocked(WorkspaceContext.fromHookContext);
+      resolveWorkspace.mockClear();
+      resolveWorkspace.mockReturnValueOnce(mockWctx);
 
       const result = await getPromptOutput(
         { trigger: 'user' },
         { workspaceDir, trigger: 'user' },
       );
 
+      expect(resolveWorkspace).toHaveBeenCalledWith(expect.objectContaining({ workspaceDir }));
       const combined = [result.prependSystemContext, result.prependContext, result.appendSystemContext].join('\n');
       for (const forbidden of [
         '<project_context>',

@@ -10,7 +10,7 @@
  */
 import type { ModeStateFact } from '../rule-context-v2.js';
 import type { RuleHostInput } from '../rule-host-contracts.js';
-import { evaluatePolicy, type PolicyEnv, type PolicyEvaluation } from './policy-evaluator.js';
+import { evaluatePolicy, evaluateTurnEndPolicy, type PolicyEnv, type PolicyEvaluation, type TurnEndEvaluationState } from './policy-evaluator.js';
 import { explainTrace } from './policy-messages.js';
 import { testCaseKindProvenOutsideAppliesTo } from './policy-testing.js';
 import { evaluateExpression, type ExprFacts } from './rule-expression.js';
@@ -33,9 +33,20 @@ export interface ReplayTimelineCall {
   readonly effectiveExemptPrefixes?: readonly string[];
 }
 
+export interface ReplayTurnEnd {
+  /** 1-based position inside the reconstructed run/session timeline. */
+  readonly sequence: number;
+  /** Durable assistant_turns.id when the timeline came from trajectory storage. */
+  readonly turnEndId: number;
+  readonly state: TurnEndEvaluationState;
+  readonly facts: ExprFacts;
+  readonly effectiveExemptPrefixes?: readonly string[];
+}
+
 export interface SessionTimeline {
   readonly sessionId: string;
   readonly calls: readonly ReplayTimelineCall[];
+  readonly turnEnds?: readonly ReplayTurnEnd[];
   /** Provenance marker owned by the evidence assembler; excluded only from judgement-rate budget statistics. */
   readonly budgetExclusionReason?: 'source_case_session';
 }
@@ -45,9 +56,11 @@ export type ReplayTriggerCause = 'trigger' | 'scope';
 export interface ReplaySample {
   readonly sessionIdPrefix: string;
   readonly sequence: number;
-  readonly toolCallId: number;
+  readonly toolCallId?: number;
+  readonly turnEndId?: number;
+  readonly evaluationPoint: 'tool_call' | 'turn_end';
   readonly cause: ReplayTriggerCause;
-  readonly conclusion: 'observe' | 'remind' | 'block';
+  readonly conclusion: 'observe' | 'remind' | 'block' | 'pushback';
   readonly reason: string;
   readonly explanation: readonly string[];
 }
@@ -55,9 +68,11 @@ export interface ReplaySample {
 export interface ReplayFirstTrigger {
   readonly sessionId: string;
   readonly sequence: number;
-  readonly toolCallId: number;
+  readonly toolCallId?: number;
+  readonly turnEndId?: number;
+  readonly evaluationPoint: 'tool_call' | 'turn_end';
   readonly cause: ReplayTriggerCause;
-  readonly conclusion: 'observe' | 'remind' | 'block';
+  readonly conclusion: 'observe' | 'remind' | 'block' | 'pushback';
   readonly reason: string;
 }
 
@@ -88,8 +103,8 @@ export interface ReplayReport {
   readonly samples: readonly ReplaySample[];
 }
 
-const NOT_APPLICABLE_REASONS: ReadonlySet<string> = new Set(['recovery_control', 'action_kind_not_applicable', 'exempt']);
-const ENFORCED_CONCLUSIONS: ReadonlySet<string> = new Set(['observe', 'remind', 'block']);
+const NOT_APPLICABLE_REASONS: ReadonlySet<string> = new Set(['recovery_control', 'action_kind_not_applicable', 'exempt', 'agent_end_not_success', 'final_assistant_has_tool_call', 'pushback_triggered_turn']);
+const ENFORCED_CONCLUSIONS: ReadonlySet<string> = new Set(['observe', 'remind', 'block', 'pushback']);
 const MAX_SAMPLES = 5;
 
 function absentModeState(): ModeStateFact {
@@ -134,7 +149,7 @@ function isApplicable(evaluation: PolicyEvaluation): boolean {
   return !NOT_APPLICABLE_REASONS.has(evaluation.reason);
 }
 
-type EnforcedEvaluation = PolicyEvaluation & { readonly conclusion: 'observe' | 'remind' | 'block' };
+type EnforcedEvaluation = PolicyEvaluation & { readonly conclusion: 'observe' | 'remind' | 'block' | 'pushback' };
 
 function enforced(evaluation: PolicyEvaluation): evaluation is EnforcedEvaluation {
   return ENFORCED_CONCLUSIONS.has(evaluation.conclusion);
@@ -222,28 +237,50 @@ export function simulatePolicyReplay(
     let applicableInSession = false;
     let sessionApplicableJudgements = 0;
     let sessionTriggeredJudgements = 0;
-    let firstTrigger: { call: ReplayTimelineCall; evaluation: EnforcedEvaluation } | undefined;
-    for (const call of session.calls) {
-      const evaluation = evaluatePolicy({
-        policy,
-        enforcement: simulation.enforcement,
-        input: call.input,
-        facts: call.facts,
-        modeState,
-        env: call.effectiveExemptPrefixes === undefined ? env : { ...env, effectiveExemptPrefixes: call.effectiveExemptPrefixes },
-      });
-      if (!isApplicable(evaluation)) continue;
-      applicableInSession = true;
-      applicableJudgements += 1;
-      sessionApplicableJudgements += 1;
-      if (evaluation.exprResult === 'unknown') unknownJudgements += 1;
-      if (evaluation.reason === 'target_unproven') targetUnprovenJudgements += 1;
-      if (evaluation.exprResult === 'true') {
-        allTriggeredJudgements += 1;
-        sessionTriggeredJudgements += 1;
+    let firstTrigger: { point: { readonly sequence: number; readonly toolCallId?: number; readonly turnEndId?: number }; evaluation: EnforcedEvaluation } | undefined;
+    const turnEndReplay = policy.appliesTo.includes('turn_end');
+    if (turnEndReplay) {
+      for (const turnEnd of session.turnEnds ?? []) {
+        const evaluation = evaluateTurnEndPolicy({
+          policy,
+          enforcement: simulation.enforcement,
+          facts: turnEnd.facts,
+          modeState,
+          env: turnEnd.effectiveExemptPrefixes === undefined ? env : { ...env, effectiveExemptPrefixes: turnEnd.effectiveExemptPrefixes },
+          turn: turnEnd.state,
+        });
+        if (!isApplicable(evaluation)) continue;
+        applicableInSession = true;
+        applicableJudgements += 1;
+        sessionApplicableJudgements += 1;
+        if (evaluation.exprResult === 'unknown') unknownJudgements += 1;
+        if (evaluation.exprResult === 'true') {
+          allTriggeredJudgements += 1;
+          sessionTriggeredJudgements += 1;
+        }
+        if (firstTrigger === undefined && enforced(evaluation)) firstTrigger = { point: turnEnd, evaluation };
       }
-      if (firstTrigger === undefined && enforced(evaluation)) {
-        firstTrigger = { call, evaluation };
+    } else {
+      for (const call of session.calls) {
+        const evaluation = evaluatePolicy({
+          policy,
+          enforcement: simulation.enforcement,
+          input: call.input,
+          facts: call.facts,
+          modeState,
+          env: call.effectiveExemptPrefixes === undefined ? env : { ...env, effectiveExemptPrefixes: call.effectiveExemptPrefixes },
+        });
+        if (!isApplicable(evaluation)) continue;
+        applicableInSession = true;
+        applicableJudgements += 1;
+        sessionApplicableJudgements += 1;
+        if (evaluation.exprResult === 'unknown') unknownJudgements += 1;
+        if (evaluation.reason === 'target_unproven') targetUnprovenJudgements += 1;
+        if (evaluation.exprResult === 'true') {
+          allTriggeredJudgements += 1;
+          sessionTriggeredJudgements += 1;
+        }
+        if (firstTrigger === undefined && enforced(evaluation)) firstTrigger = { point: call, evaluation };
       }
     }
     if (applicableInSession) sessionsWithApplicableActions += 1;
@@ -257,8 +294,10 @@ export function simulatePolicyReplay(
       sessionsFirstTriggered += 1;
       firstTriggers.push({
         sessionId: session.sessionId,
-        sequence: firstTrigger.call.sequence,
-        toolCallId: firstTrigger.call.toolCallId,
+        sequence: firstTrigger.point.sequence,
+        ...(firstTrigger.point.toolCallId === undefined ? {} : { toolCallId: firstTrigger.point.toolCallId }),
+        ...(firstTrigger.point.turnEndId === undefined ? {} : { turnEndId: firstTrigger.point.turnEndId }),
+        evaluationPoint: firstTrigger.point.turnEndId === undefined ? 'tool_call' as const : 'turn_end' as const,
         cause: firstTrigger.evaluation.reason === 'scope_drift' ? 'scope' : 'trigger',
         conclusion: firstTrigger.evaluation.conclusion,
         reason: firstTrigger.evaluation.reason,
@@ -266,8 +305,10 @@ export function simulatePolicyReplay(
       if (samples.length < MAX_SAMPLES) {
         samples.push({
           sessionIdPrefix: session.sessionId.slice(0, 8),
-          sequence: firstTrigger.call.sequence,
-          toolCallId: firstTrigger.call.toolCallId,
+          sequence: firstTrigger.point.sequence,
+          ...(firstTrigger.point.toolCallId === undefined ? {} : { toolCallId: firstTrigger.point.toolCallId }),
+          ...(firstTrigger.point.turnEndId === undefined ? {} : { turnEndId: firstTrigger.point.turnEndId }),
+          evaluationPoint: firstTrigger.point.turnEndId === undefined ? 'tool_call' as const : 'turn_end' as const,
           cause: firstTrigger.evaluation.reason === 'scope_drift' ? 'scope' : 'trigger',
           conclusion: firstTrigger.evaluation.conclusion,
           reason: firstTrigger.evaluation.reason,

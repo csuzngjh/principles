@@ -17,7 +17,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { createHash, randomUUID } from 'node:crypto';
-import { RuleCandidateBindingCorruptionError, computeRuleCandidateReviewDigest, isRuleCandidateMaterial, isCanonicalBindingPrincipleId, isBindingDigest } from './runtime/principle-tree/rule-candidate-binding.js';
+import { RuleCandidateBindingCorruptionError, computeRuleCandidateReviewDigest, isRuleCandidateMaterial, isCanonicalBindingPrincipleId, isBindingDigest, isEligibleRuleBindingTarget } from './runtime/principle-tree/rule-candidate-binding.js';
 import type { RuleCandidateBinding, RuleCandidateBindingSources, RuleCandidateBindingMutation, RuleCandidateBindingMutationResult, RuleCandidateBindingReview, RuleCandidateBindingFailure } from './runtime/types/rule-candidate-binding.js';
 
 // PRI-443: Types and constants now live in the pure module
@@ -36,7 +36,7 @@ import type {
 import { TREE_NAMESPACE } from './runtime/types/ledger-store.js';
 import { normalizePrincipleText } from './principle-text-normalization.js';
 // PRI-459: lifecycle enum is the core SSOT (values match the transition table)
-import type { ImplementationLifecycleState } from './runtime/types/principle-enums.js';
+import type { ImplementationLifecycleState, PrincipleStatus } from './runtime/types/principle-enums.js';
 // PRI-917 PR3B: reuse evidence contract lives with the Principle schema SSOT
 import type { ReuseEvidenceActor, ReuseEvidenceEntry } from './runtime/types/principle-schema.js';
 
@@ -363,13 +363,28 @@ export function addPrincipleToLedger(stateDir: string, principle: LedgerPrincipl
   });
 }
 
-export function updatePrinciple(stateDir: string, principleId: string, updates: Partial<LedgerPrinciple>): LedgerPrinciple {
+// `onlyFromStatus` names the lifecycle states the update may upgrade FROM. It
+// is evaluated on the state read INSIDE the single-writer lock, so a caller
+// that must not override what another writer decided since it last looked
+// (an activation committed earlier, retried after the Owner archived the
+// principle) states those states here and the decision is preserved even when
+// it lands between the caller's own read and this write.
+// eslint-disable-next-line @typescript-eslint/max-params -- the optional precondition extends the existing exported signature; a dedicated export would widen the frozen core surface
+export function updatePrinciple(
+  stateDir: string,
+  principleId: string,
+  updates: Partial<LedgerPrinciple>,
+  options?: { readonly onlyFromStatus?: readonly PrincipleStatus[] },
+): LedgerPrinciple {
   return mutateLedger(stateDir, (store) => {
     if (RESERVED_PRINCIPLE_KEYS.has(principleId)) {
       throw new Error(`Cannot update principle with reserved id "${principleId}".`);
     }
     const existing = store.tree.principles[principleId];
     if (!existing) throw new Error(`Cannot update missing principle "${principleId}".`);
+    if (options?.onlyFromStatus !== undefined && !options.onlyFromStatus.includes(existing.status)) {
+      throw new Error(`Cannot update principle "${principleId}" from status "${existing.status}": only ${options.onlyFromStatus.join(', ')} may be updated.`);
+    }
     const next: LedgerPrinciple = {
       ...existing,
       ...updates,
@@ -832,16 +847,6 @@ function bindingFailure(reason: string): RuleCandidateBindingFailure {
   return { ok: false, reason, nextAction: 'Reload the binding review; preserve existing evidence and resolve the reported conflict before retrying.' };
 }
 
-async function eligibleBindingTarget(principle: LedgerPrinciple, sources: RuleCandidateBindingSources): Promise<boolean> {
-  if (!isCanonicalBindingPrincipleId(principle.id) || !['candidate', 'probation', 'active'].includes(principle.status)
-    || !Array.isArray(principle.derivedFromPainIds) || principle.derivedFromPainIds.length === 0) return false;
-  for (const candidateId of principle.derivedFromPainIds) {
-    const material = await sources.loadCandidateMaterial(candidateId);
-    if (!isRuleCandidateMaterial(material, candidateId, 'principle')) return false;
-  }
-  return true;
-}
-
 export async function createRuleCandidateBindingReview(
   stateDir: string, candidateId: string,
   options: { sources: RuleCandidateBindingSources; search?: string; limit?: number },
@@ -872,7 +877,7 @@ export async function createRuleCandidateBindingReview(
     const search = (options.search ?? '').trim().toLowerCase();
     for (const principle of Object.values(state.ledger.tree.principles)) {
       if (search && !principle.id.toLowerCase().includes(search) && !(typeof principle.text === 'string' && principle.text.toLowerCase().includes(search))) continue;
-      if (await eligibleBindingTarget(principle, sources)) eligibleTargets.push({ principle, reviewedPrincipleDigest: computeRuleCandidateReviewDigest(principle) });
+      if (await isEligibleRuleBindingTarget(principle, sources)) eligibleTargets.push({ principle, reviewedPrincipleDigest: computeRuleCandidateReviewDigest(principle) });
       if (eligibleTargets.length >= limit) break;
     }
     return { ok: true, candidateId, candidateMaterial, reviewedCandidateDigest: computeRuleCandidateReviewDigest(candidateMaterial), currentRevision: currentBinding?.revision ?? 0, currentBinding, eligibleTargets };
@@ -918,6 +923,13 @@ export async function mutateRuleCandidateBinding(
         return same ? success(revision, revision.action === 'bind' ? 'already_bound' : 'already_revoked') : bindingFailure('idempotency_conflict');
       }
       if ((current?.revision ?? 0) !== request.expectedRevision) return bindingFailure('stale_revision');
+      // The stored idempotent Owner decisions above remain replayable. The
+      // current product cannot create a new manual link even before evidence
+      // or a machine fact exists, and the decision is made under this lock.
+      if (request.action === 'bind' && sources.writeMode === 'history_only') {
+        return { ok: false, reason: 'source_rule_system_waiting',
+          nextAction: 'No manual linkage is needed. PD only prepares an approval when evidence supports it.' };
+      }
       let principleId: string;
       let reviewedCandidateDigest: string;
       let reviewedPrincipleDigest: string;
@@ -931,7 +943,7 @@ export async function mutateRuleCandidateBinding(
         if (!isRuleCandidateMaterial(candidateMaterial, input.candidateId, 'rule')) return bindingFailure('candidate_ineligible');
         const principle = Object.hasOwn(state.ledger.tree.principles, request.principleId) ? state.ledger.tree.principles[request.principleId] : undefined;
         if (!principle) return bindingFailure('target_missing');
-        if (!await eligibleBindingTarget(principle, sources)) return bindingFailure('target_ineligible');
+        if (!await isEligibleRuleBindingTarget(principle, sources)) return bindingFailure('target_ineligible');
         reviewedCandidateDigest = computeRuleCandidateReviewDigest(candidateMaterial);
         reviewedPrincipleDigest = computeRuleCandidateReviewDigest(principle);
         if (request.expectedCandidateDigest !== reviewedCandidateDigest || request.expectedPrincipleDigest !== reviewedPrincipleDigest) return bindingFailure('stale_digest');

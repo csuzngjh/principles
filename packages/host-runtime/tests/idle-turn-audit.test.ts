@@ -3,14 +3,24 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { applyTrajectorySchemaBase } from '@principles/core/runtime';
+import { applyTrajectorySchemaBase, getDefaultPdConfig } from '@principles/core/runtime';
+import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { recordConversationIngestionConsent } from '../src/conversation-ingestion/consent.js';
+import { createIdleTurnAuditor } from '../src/idle-turn-auditor.js';
+import { extractVerificationFacts } from '../src/verification-evidence-facts.js';
 import {
+  DEFAULT_IDLE_AUDIT_DAILY_LIMIT,
+  DEFAULT_IDLE_AUDIT_IDLE_MS,
+  DEFAULT_IDLE_AUDIT_MAX_SESSIONS_PER_CYCLE,
+  DEFAULT_IDLE_AUDIT_MIN_TURNS,
+  DEFAULT_IDLE_AUDIT_TIMEOUT_MS,
   recordIdleAuditTurnCompleted,
   reserveIdleAuditDailyBudget,
+  resolveIdleAuditConfig,
   verifyPrincipleVisibilityForAudit,
   runIdleTurnAuditCycle,
+  type IdleAuditSessionCandidate,
 } from '../src/idle-turn-audit.js';
 
 const tempDirs: string[] = [];
@@ -64,6 +74,7 @@ function createWorkspace(): { workspaceDir: string; stateDir: string; trajectory
     sdb.exec(`
       CREATE TABLE IF NOT EXISTS pi_artifacts (
         artifact_id TEXT PRIMARY KEY,
+        source_principle_id TEXT,
         content_json TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS activations (
@@ -101,6 +112,7 @@ function writeInjectionEvent(params: {
       principleIds: params.principleIds,
       activationIds: params.activationIds,
       artifactIds: params.artifactIds,
+      runId: 'run-1',
       eventId: params.eventId ?? 'ev-1',
     },
   });
@@ -169,8 +181,15 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's1',
       principleId: 'P_001',
+      runId: 'run-1',
       observedAt: '2026-12-03T10:05:00.000Z',
     });
+    for (const runId of [undefined, 'run-2']) {
+      expect(verifyPrincipleVisibilityForAudit({
+        workspaceDir, stateDir, hostKind: 'codex', sessionId: 's1', principleId: 'P_001',
+        observedAt: '2026-12-03T10:05:00.000Z', ...(runId ? { runId } : {}),
+      }).verdict, 'R5-10 no cross-turn proof').toBe('INCONCLUSIVE');
+    }
     expect(res).toEqual({
       verdict: 'PROVEN',
       deviationAnchor: {
@@ -215,6 +234,7 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's-late',
       principleId: 'P_LATE',
+      runId: 'run-1',
       observedAt: '2026-12-03T09:59:00.000Z',
     });
     expect(res).toEqual({
@@ -252,6 +272,7 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's-schema',
       principleId: 'P_SCHEMA',
+      runId: 'run-1',
       observedAt: '2026-12-03T10:05:00.000Z',
     });
     expect(res).toEqual({
@@ -293,6 +314,7 @@ describe('verifyPrincipleVisibilityForAudit (W6 injection + artifact version + o
       hostKind: 'codex',
       sessionId: 's2',
       principleId: 'P_002',
+      runId: 'run-1',
       observedAt: '2026-12-03T10:05:00.000Z',
     });
     expect(res).toEqual({
@@ -404,7 +426,8 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
       auditor: async () => ({
         detected: true,
         principleId: 'P_OC',
-        observedAt: '2026-12-03T10:05:00.000Z',
+        runId: 'run-1',
+      observedAt: '2026-12-03T10:05:00.000Z',
         excerpt: 'Skipped required test verification before commit',
         confidence: 0.7,
       }),
@@ -533,4 +556,433 @@ describe('runIdleTurnAuditCycle (W6 agent_end trigger, inbox-only admission & ti
     expect(auditedSession).toBe('eligible-late');
   });
 
+  it('keeps scanning when a legacy tool_calls schema breaks priority evidence', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    recordConversationIngestionConsent(workspaceDir, 'openclaw', { decision: 'granted', decidedVia: 'pd_console', disclosureVersion: 'oc-v1' });
+    const db = new Database(trajectoryDbPath);
+    try {
+      db.exec(`DROP TABLE tool_calls; CREATE TABLE tool_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, tool_name TEXT NOT NULL,
+        outcome TEXT NOT NULL, duration_ms INTEGER, exit_code INTEGER, error_type TEXT,
+        error_message TEXT, params_json TEXT NOT NULL, result_preview TEXT, created_at TEXT NOT NULL,
+        project_dir TEXT, tool_use_id TEXT
+      )`);
+      const insert = db.prepare('INSERT INTO user_turns (session_id, turn_index, created_at) VALUES (?, ?, ?)');
+      for (let i = 1; i <= 5; i += 1) insert.run('legacy-session', i, `2026-12-03T10:0${i}:00.000Z`);
+    } finally { db.close(); }
+    recordIdleAuditTurnCompleted({
+      workspaceDir, hostKind: 'openclaw', sessionId: 'legacy-session', turnEndSource: 'agent_end',
+      completedAt: new Date('2026-12-03T10:10:00.000Z'), hasActiveRun: false,
+    });
+    let audited = false;
+    const result = await runIdleTurnAuditCycle({
+      workspaceDir, stateDir, now: new Date('2026-12-03T10:20:00.000Z'),
+      auditor: async () => { audited = true; return { detected: false }; },
+    });
+    expect(result).toMatchObject({ ok: true, auditedSessions: 1 });
+    expect(audited).toBe(true);
+  });
+
+});
+
+
+function writeIdleAuditConfig(workspaceDir: string, idleAudit: unknown): void {
+  fs.writeFileSync(
+    path.join(workspaceDir, '.pd', 'config.yaml'),
+    JSON.stringify({ ...getDefaultPdConfig(), idleAudit }),
+    'utf8',
+  );
+}
+
+function seedOpenClawSession(
+  workspaceDir: string,
+  trajectoryDbPath: string,
+  sessionId: string,
+  completedAt: string,
+): void {
+  const db = new Database(trajectoryDbPath);
+  try {
+    const insert = db.prepare(
+      'INSERT INTO user_turns (session_id, turn_index, raw_text, created_at) VALUES (?, ?, ?, ?)',
+    );
+    for (let i = 1; i <= 5; i += 1) {
+      insert.run(sessionId, i, `user turn ${i}`, `2026-12-03T10:0${i}:00.000Z`);
+    }
+  } finally {
+    db.close();
+  }
+  recordIdleAuditTurnCompleted({
+    workspaceDir,
+    hostKind: 'openclaw',
+    sessionId,
+    turnEndSource: 'agent_end',
+    completedAt: new Date(completedAt),
+    hasActiveRun: false,
+  });
+}
+
+function grantOpenClawConsent(workspaceDir: string): void {
+  expect(
+    recordConversationIngestionConsent(workspaceDir, 'openclaw', {
+      decision: 'granted',
+      decidedVia: 'pd_console',
+      disclosureVersion: 'oc-v1',
+    }).ok,
+  ).toBe(true);
+}
+
+describe('R5 idle audit workspace config (idleAudit, safe clamp, explicit > config > default)', () => {
+  it('falls back to historical defaults when config is absent or unreadable', () => {
+    const { workspaceDir } = createWorkspace();
+    const defaults = {
+      dailyLimit: DEFAULT_IDLE_AUDIT_DAILY_LIMIT,
+      minTurns: DEFAULT_IDLE_AUDIT_MIN_TURNS,
+      idleThresholdMs: DEFAULT_IDLE_AUDIT_IDLE_MS,
+      auditTimeoutMs: DEFAULT_IDLE_AUDIT_TIMEOUT_MS,
+      maxSessionsPerCycle: DEFAULT_IDLE_AUDIT_MAX_SESSIONS_PER_CYCLE,
+    };
+    expect(resolveIdleAuditConfig(workspaceDir)).toEqual(defaults);
+
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), 'idleAudit: [unterminated', 'utf8');
+    expect(resolveIdleAuditConfig(workspaceDir)).toEqual(defaults);
+
+    writeIdleAuditConfig(workspaceDir, { dailyLimit: 'lots', minTurns: 5 });
+    expect(resolveIdleAuditConfig(workspaceDir)).toEqual(defaults);
+  });
+
+  it('clamps configured idleAudit fields into safe ranges', () => {
+    const { workspaceDir } = createWorkspace();
+    writeIdleAuditConfig(workspaceDir, {
+      dailyLimit: 500,
+      minTurns: 0,
+      idleThresholdMs: -1,
+      auditTimeoutMs: 5,
+      maxSessionsPerCycle: 99,
+    });
+    expect(resolveIdleAuditConfig(workspaceDir)).toEqual({
+      dailyLimit: 100,
+      minTurns: 1,
+      idleThresholdMs: 0,
+      auditTimeoutMs: 1_000,
+      maxSessionsPerCycle: 5,
+    });
+
+    writeIdleAuditConfig(workspaceDir, {
+      dailyLimit: 0,
+      minTurns: 999,
+      idleThresholdMs: 999_999_999,
+      auditTimeoutMs: 999_999,
+      maxSessionsPerCycle: 0,
+    });
+    expect(resolveIdleAuditConfig(workspaceDir)).toEqual({
+      dailyLimit: 1,
+      minTurns: 50,
+      idleThresholdMs: 86_400_000,
+      auditTimeoutMs: 120_000,
+      maxSessionsPerCycle: 1,
+    });
+
+    // Count fields are integers; fractional config cannot silently round up a quota.
+    writeIdleAuditConfig(workspaceDir, {
+      dailyLimit: 2.9,
+      minTurns: 5.9,
+      maxSessionsPerCycle: 2.9,
+    });
+    expect(resolveIdleAuditConfig(workspaceDir)).toMatchObject({
+      dailyLimit: 2,
+      minTurns: 5,
+      maxSessionsPerCycle: 2,
+    });
+  });
+
+  it('honors explicit caller values over workspace config and config over defaults', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'cfg-a', '2026-12-03T10:10:00.000Z');
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'cfg-b', '2026-12-03T10:09:00.000Z');
+    writeIdleAuditConfig(workspaceDir, {
+      dailyLimit: 1,
+      minTurns: 50,
+      idleThresholdMs: 86_400_000,
+      auditTimeoutMs: 120_000,
+      maxSessionsPerCycle: 1,
+    });
+    const now = new Date('2026-12-03T11:00:00.000Z');
+    const auditor = async () => ({ detected: false as const });
+
+    // Without explicit overrides the restrictive config yields no eligible session.
+    expect(await runIdleTurnAuditCycle({ workspaceDir, stateDir, now, auditor })).toMatchObject({
+      auditedSessions: 0,
+      skippedReason: 'no_eligible_idle_session',
+    });
+
+    // Explicit values override every configured field and drain two sessions.
+    const explicit = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now,
+      minTurns: 5,
+      idleThresholdMs: 0,
+      dailyLimit: 2,
+      auditTimeoutMs: 1_000,
+      maxSessionsPerCycle: 2,
+      auditor,
+    });
+    expect(explicit).toMatchObject({ ok: true, auditedSessions: 2, budgetReserved: true });
+  });
+
+  it('uses workspace config when callers omit parameters and lets explicit maxSessionsPerCycle=1 win', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'cfg-c', '2026-12-03T10:10:00.000Z');
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'cfg-d', '2026-12-03T10:09:00.000Z');
+    writeIdleAuditConfig(workspaceDir, {
+      dailyLimit: 2,
+      minTurns: 5,
+      idleThresholdMs: 0,
+      maxSessionsPerCycle: 2,
+    });
+    const now = new Date('2026-12-03T11:00:00.000Z');
+    const auditor = async () => ({ detected: false as const });
+
+    const capped = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now,
+      maxSessionsPerCycle: 1,
+      auditor,
+    });
+    expect(capped).toMatchObject({ ok: true, auditedSessions: 1, budgetReserved: true });
+
+    const fromConfig = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now, auditor });
+    expect(fromConfig).toMatchObject({ ok: true, auditedSessions: 1, budgetReserved: true });
+    const db = new Database(trajectoryDbPath, { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM idle_audit_outcomes').get()).toEqual({ n: 2 });
+      expect(db.prepare('SELECT used_count AS used FROM idle_audit_daily_budgets').get()).toEqual({ used: 2 });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('R5 idle audit evidence reuse (no duplicate trajectory.db read)', () => {
+  it('attaches scored evidence and verification facts to the winning candidate', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'reuse-session', '2026-12-03T10:10:00.000Z');
+    let captured: IdleAuditSessionCandidate | undefined;
+    const result = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      auditor: async (candidate) => {
+        captured = candidate;
+        return { detected: false };
+      },
+    });
+    expect(result).toMatchObject({ ok: true, auditedSessions: 1 });
+    expect(captured?.sessionId).toBe('reuse-session');
+    expect(captured?.preloadedEvidence?.length).toBeGreaterThan(0);
+    expect(captured?.preloadedVerificationFacts).toBeDefined();
+  });
+
+  it('lets the production auditor use preloaded evidence without opening trajectory.db', async () => {
+    const { workspaceDir, trajectoryDbPath } = createWorkspace();
+    addPrincipleToLedger(path.join(workspaceDir, '.state'), {
+      id: 'p-idle-reuse',
+      version: 1,
+      text: 'Read before destructive edits',
+      triggerPattern: 'delete',
+      action: 'read first',
+      status: 'active',
+      priority: 'P1',
+      scope: 'general',
+      evaluability: 'manual_only',
+      valueScore: 0.5,
+      adherenceRate: 0.8,
+      painPreventedCount: 0,
+      derivedFromPainIds: [],
+      ruleIds: [],
+      conflictsWithPrincipleIds: [],
+      createdAt: '2026-12-03T10:00:00.000Z',
+      updatedAt: '2026-12-03T10:00:00.000Z',
+    });
+    // Remove trajectory.db: re-reading it would yield no_evidence instead of calling the adapter.
+    fs.rmSync(trajectoryDbPath, { force: true });
+    const evidence = [{
+      at: '2026-12-03T10:00:00.000Z',
+      kind: 'user',
+      text: 'Please clean up that file',
+    }];
+    const candidate: IdleAuditSessionCandidate = {
+      hostKind: 'workbuddy',
+      sessionId: 'reuse-no-db',
+      rolloutIdentity: 'reuse-no-db',
+      turnCount: 5,
+      lastObservationId: 'go:1',
+      lastTurnCompletedAt: '2026-12-03T10:10:00.000Z',
+      turnEndSource: 'hook_stop',
+      preloadedEvidence: evidence,
+      preloadedVerificationFacts: extractVerificationFacts(evidence),
+    };
+    let prompt = '';
+    const auditor = createIdleTurnAuditor(
+      { provider: 'test', model: 'test-model', apiKeyEnv: 'PD_TEST_KEY', timeoutMs: 5_000 },
+      workspaceDir,
+      {
+        adapter: {
+          startRun: async (input: { inputPayload: { prompt: string } }) => {
+            prompt = input.inputPayload.prompt;
+            return { runId: 'run-1' };
+          },
+          pollRun: async () => ({ status: 'succeeded' }),
+          fetchOutput: async () => ({ payload: { detected: false } }),
+        } as never,
+      },
+    );
+    await expect(auditor(candidate)).resolves.toEqual({ detected: false });
+    expect(prompt).toContain('Please clean up that file');
+    expect(JSON.parse(prompt).evidence).toEqual([
+      { evidenceIndex: 0, at: '2026-12-03T10:00:00.000Z', kind: 'user', text: 'Please clean up that file' },
+    ]);
+  });
+});
+
+describe('R5 idle audit maxSessionsPerCycle > 1 (bounded drain + daily budget stop)', () => {
+  it('drains up to maxSessionsPerCycle sessions in one cycle and continues next cycle', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'multi-a', '2026-12-03T10:10:00.000Z');
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'multi-b', '2026-12-03T10:09:00.000Z');
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'multi-c', '2026-12-03T10:08:00.000Z');
+    writeIdleAuditConfig(workspaceDir, {
+      dailyLimit: 10,
+      minTurns: 5,
+      idleThresholdMs: 0,
+      maxSessionsPerCycle: 2,
+    });
+    const now = new Date('2026-12-03T11:00:00.000Z');
+    const seen: string[] = [];
+    const auditor = async (candidate: IdleAuditSessionCandidate) => {
+      seen.push(candidate.sessionId);
+      return { detected: false as const };
+    };
+
+    const first = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now, auditor });
+    expect(first).toMatchObject({ ok: true, auditedSessions: 2, budgetReserved: true });
+    expect(new Set(seen).size).toBe(2);
+    expect(seen).toContain('multi-a');
+    expect(seen).toContain('multi-b');
+
+    const second = await runIdleTurnAuditCycle({ workspaceDir, stateDir, now, auditor });
+    expect(second).toMatchObject({ ok: true, auditedSessions: 1, budgetReserved: true });
+    expect(seen[2]).toBe('multi-c');
+
+    const db = new Database(trajectoryDbPath, { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM idle_audit_outcomes').get()).toEqual({ n: 3 });
+      expect(db.prepare('SELECT used_count AS used FROM idle_audit_daily_budgets').get()).toEqual({ used: 3 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('stops at the atomic dailyLimit without over-spending or dropping counts', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'limit-a', '2026-12-03T10:10:00.000Z');
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'limit-b', '2026-12-03T10:09:00.000Z');
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'limit-c', '2026-12-03T10:08:00.000Z');
+    const now = new Date('2026-12-03T11:00:00.000Z');
+    const seen: string[] = [];
+    const auditor = async (candidate: IdleAuditSessionCandidate) => {
+      seen.push(candidate.sessionId);
+      return { detected: false as const };
+    };
+
+    const result = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now,
+      dailyLimit: 2,
+      maxSessionsPerCycle: 3,
+      auditor,
+    });
+    expect(result).toMatchObject({ ok: true, auditedSessions: 2, budgetReserved: true });
+    expect(seen).toHaveLength(2);
+
+    const next = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now,
+      dailyLimit: 2,
+      maxSessionsPerCycle: 3,
+      auditor,
+    });
+    expect(next).toMatchObject({
+      ok: true,
+      auditedSessions: 0,
+      budgetReserved: false,
+      skippedReason: 'daily_budget_exhausted',
+    });
+    expect(seen).toHaveLength(2);
+
+    const db = new Database(trajectoryDbPath, { readonly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS n FROM idle_audit_outcomes').get()).toEqual({ n: 2 });
+      expect(db.prepare('SELECT used_count AS used FROM idle_audit_daily_budgets').get()).toEqual({ used: 2 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('reports failure when a later step cannot read the trajectory database', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'readfail-a', '2026-12-03T10:10:00.000Z');
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'readfail-b', '2026-12-03T10:09:00.000Z');
+    let factoryCalls = 0;
+    const result = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      maxSessionsPerCycle: 2,
+      auditor: async () => ({ detected: false as const }),
+      databaseFactory: (dbPath) => {
+        factoryCalls += 1;
+        // Step 1 uses read/reserve/outcome (#1-#3); step 2's read fails.
+        if (factoryCalls === 4) throw new Error('read failed');
+        return new Database(dbPath);
+      },
+    });
+    expect(factoryCalls).toBe(4);
+    expect(result).toMatchObject({
+      ok: false,
+      auditedSessions: 1,
+      budgetReserved: true,
+      skippedReason: 'trajectory_read_error',
+    });
+  });
+
+  it('continues auditing after one session auditor failure and aggregates counts', async () => {
+    const { workspaceDir, stateDir, trajectoryDbPath } = createWorkspace();
+    grantOpenClawConsent(workspaceDir);
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'fail-a', '2026-12-03T10:10:00.000Z');
+    seedOpenClawSession(workspaceDir, trajectoryDbPath, 'fail-b', '2026-12-03T10:09:00.000Z');
+    let calls = 0;
+    const result = await runIdleTurnAuditCycle({
+      workspaceDir,
+      stateDir,
+      now: new Date('2026-12-03T11:00:00.000Z'),
+      maxSessionsPerCycle: 2,
+      auditor: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error('boom');
+        return { detected: false };
+      },
+    });
+    expect(calls).toBe(2);
+    expect(result).toMatchObject({ ok: false, auditedSessions: 2, budgetReserved: true });
+  });
 });

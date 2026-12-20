@@ -35,15 +35,17 @@ import {
   buildSharedSeedKeywordStore,
   createSignalClassifierForWorkspace,
   deriveProductionCorrectionPainIdentity,
+  type CueAttributedMatch,
 } from '@principles/host-runtime';
 import { createHash } from 'node:crypto';
 import { emitPainDetectedEvent } from '../hooks/pain.js';
 import { SystemLogger } from './system-logger.js';
 import { createTraceId } from '../utils/trace-id.js';
+import { normalizeWorkspaceKey } from '../utils/io.js';
 import { updateSignalHealth } from './signal-health.js';
 import type { PluginLogger } from '../openclaw-sdk.js';
 import type { WorkspaceContext } from './workspace-context.js';
-import type { TrajectoryUserTurnInput } from './trajectory-types.js';
+import type { TrajectoryUserTurnInput } from '@principles/core/trajectory-types';
 
 // ── 默认配置 / 内置 seed 词库 ─────────────────────────────────────────────────
 //
@@ -87,8 +89,47 @@ export function isUserInteractionTrigger(trigger: string | undefined): boolean {
   return trigger === 'user' || trigger === 'api' || trigger === undefined;
 }
 
-export function buildDefaultKeywordStore(): UnifiedKeywordStore {
-  return buildSharedSeedKeywordStore();
+/**
+ * Machine-generated pseudo-user turns (production incident 2026-12-15).
+ *
+ * OpenClaw delivers host-composed notices through the SAME user-role admission
+ * as Owner speech: `[System] …` delivery/plan notices, `Exec completed (…)`
+ * command-completion notifications and the gateway's continuation injection.
+ * They are not Owner speech — they can never be a correction — but before
+ * this filter they consumed the SAME hourly discovery budget as real Owner
+ * messages and could push genuine Owner corrections past the per-session
+ * budget into a silent skip.
+ *
+ * The predicate is deliberately exact-prefix only: a false negative (noise
+ * passes through) costs one cheap classification, while a false positive
+ * (real Owner speech filtered out) is the catastrophic direction this fix
+ * exists to prevent.
+ */
+const MACHINE_USER_TURN_PREFIXES = [
+  '[System] ',
+  '[Subagent Context] ',
+  'Exec completed (',
+  'Continue the current task from the existing transcript',
+] as const;
+
+export function isMachineGeneratedUserTurn(text: string): boolean {
+  return MACHINE_USER_TURN_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
+/** Detection output shape for a turn that is never scanned: no signal, no
+ * candidate, no LLM confirmation — while the user_turns row still persists
+ * normally (round machinery and target-turn correlation depend on it). */
+function zeroSignalOutput(detectedAt: string): SignalCollectorOutput {
+  return {
+    isSignal: false,
+    type: null,
+    strength: null,
+    matchedTerms: [],
+    matchedPrecision: null,
+    detectionSource: 'none',
+    needsLlmConfirmation: false,
+    evidence: { excerpt: '', detectedAt },
+  };
 }
 
 // ── STRONG 信号 rate limit 门控 (spec §7.2) ──────────────────────────────────
@@ -125,6 +166,8 @@ interface PendingSignal {
    * re-check at the excerpt write point (see queueUnconfirmedForBatch).
    */
   pluginEntry?: unknown;
+  /** Same-run state for deferring batch enqueue / correction write-back until a retry persists userTurnRowid. */
+  runState?: ProcessedSignalRun;
 }
 
 /**
@@ -137,6 +180,16 @@ interface ProcessedSignalRun {
   occurrenceId: string;
   userTurnRowid?: number;
   pendingSignal?: PendingSignal;
+  /** Unqueued batch confirmation candidate waiting for a retry to persist userTurnRowid. */
+  deferredBatchQueue?: {
+    reason: string;
+    options?: { allowKeywordless?: boolean };
+  };
+  /** Positive LLM confirmation that finished before userTurnRowid was persisted on retry. */
+  deferredConfirmedWriteBack?: {
+    confirmed: SignalCollectorOutput;
+    correctionTerms: readonly string[];
+  };
 }
 
 const MAX_PROCESSED_SIGNAL_RUNS = 512;
@@ -167,6 +220,21 @@ export type SignalSyncOutcome =
   | { readonly status: 'user_turn_persisted'; readonly userTurnRowid: number }
   | { readonly status: 'user_turn_persist_failed'; readonly reason: string };
 
+/** One Stage-2 verdict together with the detection it belongs to (§6.1). */
+export interface CueVerdictDelivery {
+  readonly sessionId: string;
+  /** The persisted user_turns row of the original input; undefined = nothing to bind to. */
+  readonly userTurnRowid: number | undefined;
+  readonly occurrenceId: string;
+  readonly verdict: 'positive' | 'negative';
+  /** Detection facts of the correction target; null when the original attribution is unavailable. */
+  readonly detection: {
+    readonly storeRevision: number;
+    readonly recalled: boolean;
+    readonly attribution: readonly CueAttributedMatch[];
+  } | null;
+}
+
 export interface SignalCollectorHostOptions {
   keywordStore?: UnifiedKeywordStore;
   /**
@@ -186,6 +254,24 @@ export interface SignalCollectorHostOptions {
    */
   cueFeedbackRecorder?: (terms: readonly string[], wasCorrection: boolean) => void;
   /**
+   * SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §3.2 / §4.1: the same Stage-2 verdict as ONE
+   * contribution bound to the original turn (shared write path, idempotent).
+   * Independent of the legacy per-term recorder above, which stays until the
+   * lexicon readers switch (phase 2C).
+   */
+  cueVerdictRecorder?: (delivery: CueVerdictDelivery) => void;
+  /**
+   * A candidate queued for batch confirmation hands out the facts of its
+   * ORIGINAL scan, so the later batch verdict can be bound to them (the queue
+   * row itself carries no attribution).
+   */
+  cueDetectionRecorder?: (recorded: {
+    sessionId: string;
+    userTurnRowid: number;
+    occurrenceId: string;
+    detection: NonNullable<CueVerdictDelivery['detection']>;
+  }) => void;
+  /**
    * B-class automatic Pain submission authorization probe (Pain Ingress SPEC
    * §9.6): consulted lazily ONLY when a signal is about to trigger an LLM
    * classification or an automatic submission — never on the plain-message
@@ -204,6 +290,8 @@ export class SignalCollectorHost {
   private readonly config: SignalCollectorConfig;
   private readonly llmClassifier: SignalLlmClassifier | null;
   private readonly cueFeedbackRecorder?: (terms: readonly string[], wasCorrection: boolean) => void;
+  private readonly cueVerdictRecorder?: (delivery: CueVerdictDelivery) => void;
+  private readonly cueDetectionRecorder?: SignalCollectorHostOptions['cueDetectionRecorder'];
   private readonly isAutoPainAuthorized: () => boolean;
 
   private readonly rateLimiter: SignalRateLimiter;
@@ -218,10 +306,12 @@ export class SignalCollectorHost {
   constructor(wctx: WorkspaceContext, options: SignalCollectorHostOptions = {}) {
     this.wctx = wctx;
     this.storeProvider = options.keywordStoreProvider
-      ?? (options.keywordStore ? () => options.keywordStore as UnifiedKeywordStore : () => buildDefaultKeywordStore());
+      ?? (options.keywordStore ? () => options.keywordStore as UnifiedKeywordStore : () => buildSharedSeedKeywordStore());
     this.config = options.config ?? DEFAULT_SIGNAL_CONFIG;
     this.llmClassifier = options.llmClassifier ?? null;
     this.cueFeedbackRecorder = options.cueFeedbackRecorder;
+    this.cueVerdictRecorder = options.cueVerdictRecorder;
+    this.cueDetectionRecorder = options.cueDetectionRecorder;
     this.isAutoPainAuthorized = options.isAutoPainAuthorized ?? (() => false);
     this.rateLimiter = new SignalRateLimiter({
       strongRateLimitPerHour: this.config.strongRateLimitPerHour,
@@ -240,6 +330,39 @@ export class SignalCollectorHost {
         );
       },
     });
+  }
+
+  private lookupOrConflictRun(
+    idempotencyKey: string | undefined,
+    userMessage: string,
+  ): {
+    readonly userMessageDigest: string;
+    readonly cachedRun?: ProcessedSignalRun;
+    readonly shortCircuit?: SignalSyncOutcome;
+  } {
+    const userMessageDigest = createHash('sha256').update(userMessage, 'utf8').digest('hex');
+    const cachedRun = idempotencyKey ? this.processedRuns.get(idempotencyKey) : undefined;
+    if (cachedRun && cachedRun.userMessageDigest !== userMessageDigest) {
+      const reason = 'run_id_reused_with_different_message';
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_RUN_ID_CONFLICT', reason);
+      return { userMessageDigest, shortCircuit: { status: 'user_turn_persist_failed', reason } };
+    }
+    if (cachedRun?.userTurnRowid !== undefined) {
+      return {
+        userMessageDigest,
+        cachedRun,
+        shortCircuit: { status: 'user_turn_persisted', userTurnRowid: cachedRun.userTurnRowid },
+      };
+    }
+    return { userMessageDigest, cachedRun };
+  }
+
+  private rememberRun(idempotencyKey: string, runState: ProcessedSignalRun): void {
+    this.processedRuns.set(idempotencyKey, runState);
+    if (this.processedRuns.size > MAX_PROCESSED_SIGNAL_RUNS) {
+      const oldestKey = this.processedRuns.keys().next().value;
+      if (typeof oldestKey === 'string') this.processedRuns.delete(oldestKey);
+    }
   }
 
   /**
@@ -299,29 +422,22 @@ export class SignalCollectorHost {
     // 2. Stage1 关键词快扫 (同步,零成本)。The first invocation snapshots
     // the live keyword store; a retry reuses that exact classification.
     const idempotencyKey = options?.idempotencyKey;
-    const userMessageDigest = createHash('sha256').update(userMessage, 'utf8').digest('hex');
-    const cachedRun = idempotencyKey ? this.processedRuns.get(idempotencyKey) : undefined;
-    if (cachedRun && cachedRun.userMessageDigest !== userMessageDigest) {
-      const reason = 'run_id_reused_with_different_message';
-      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_RUN_ID_CONFLICT', reason);
-      return { status: 'user_turn_persist_failed', reason };
-    }
-    if (cachedRun?.userTurnRowid !== undefined) {
-      return { status: 'user_turn_persisted', userTurnRowid: cachedRun.userTurnRowid };
-    }
-    const output = cachedRun?.output ?? collectSync(
-      userMessage, sessionId, this.storeProvider(), this.config, new Date().toISOString(),
-    );
+    const { userMessageDigest, cachedRun, shortCircuit } = this.lookupOrConflictRun(idempotencyKey, userMessage);
+    if (shortCircuit) return shortCircuit;
+    const output = cachedRun?.output ?? (isMachineGeneratedUserTurn(userMessage)
+      // Machine-composed pseudo-user turns are persisted but never scanned:
+      // they cannot be Owner corrections, and letting them hit Stage1/the
+      // discovery budget crowds out real Owner speech (incident 2026-12-15).
+      ? zeroSignalOutput(new Date().toISOString())
+      : collectSync(
+        userMessage, sessionId, this.storeProvider(), this.config, new Date().toISOString(),
+      ));
     const occurrenceId = cachedRun?.occurrenceId ?? this.resolveOccurrenceId(sessionId, userMessage, options);
     const runState: ProcessedSignalRun | undefined = cachedRun ?? (idempotencyKey
       ? { userMessageDigest, output, occurrenceId }
       : undefined);
     if (!cachedRun && idempotencyKey && runState) {
-      this.processedRuns.set(idempotencyKey, runState);
-      if (this.processedRuns.size > MAX_PROCESSED_SIGNAL_RUNS) {
-        const oldestKey = this.processedRuns.keys().next().value;
-        if (typeof oldestKey === 'string') this.processedRuns.delete(oldestKey);
-      }
+      this.rememberRun(idempotencyKey, runState);
     }
 
     // 3. 写 user_turns (复用 recordUserTurn)
@@ -346,7 +462,22 @@ export class SignalCollectorHost {
           // The first LLM attempt may still be awaiting its verdict. Updating
           // the shared pending object lets that verdict attach to the row
           // created by a successful retry instead of losing its write-back.
-          if (runState.pendingSignal) runState.pendingSignal.userTurnRowid = rowid;
+          if (runState.pendingSignal) {
+            runState.pendingSignal.userTurnRowid = rowid;
+            if (runState.deferredBatchQueue) {
+              const deferred = runState.deferredBatchQueue;
+              runState.deferredBatchQueue = undefined;
+              const queued = this.queueUnconfirmedForBatch(runState.pendingSignal, deferred.reason, deferred.options);
+              if (deferred.reason === 'inbox_candidate' && queued.confirmationId) {
+                this.wctx.trajectory?.markSignalConfirmationInboxCandidate?.(queued.confirmationId);
+              }
+            }
+            if (runState.deferredConfirmedWriteBack) {
+              const deferred = runState.deferredConfirmedWriteBack;
+              runState.deferredConfirmedWriteBack = undefined;
+              this.writeBackConfirmedCorrection(rowid, deferred.confirmed, deferred.correctionTerms);
+            }
+          }
         }
       } else {
         // No writer / no rowid is a persistence FAILURE, never a silent success.
@@ -360,37 +491,29 @@ export class SignalCollectorHost {
       ? { status: 'user_turn_persisted', userTurnRowid }
       : { status: 'user_turn_persist_failed', reason: persistFailureReason ?? 'record_user_turn_returned_no_rowid' };
 
-    // 5. 高精度短语命中 (high, STRONG) → 直接走 STRONG 分流 (同步)
-    if (!cachedRun && output.isSignal && output.strength === 'STRONG' && output.matchedPrecision === 'high') {
-      // PRI-788 G4: 健康度计数（旁路，失败不阻塞）。
-      // updateSignalHealth 是同步文件 I/O（readFileSync + mkdirSync + 原子写），
-      // 不能留在 before_prompt_build 的同步检测路径上；交由 countStage1Strong
-      // 推迟到微任务队列执行（与 hooks/trajectory-collector.ts 同一惯例），
-      // routeStrong 与 hook 返回不再被磁盘延迟放大。
-      this.countStage1Strong();
-      this.routeStrong(output, sessionId, userMessage, occurrenceId, {
-        turnIndex: options?.turnIndex,
-        referencesAssistantTurnId: options?.referencesAssistantTurnId ?? undefined,
-      });
-      return persistence;
-    }
+    // 5. SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.2 切换：高精度直达 STRONG 分支
+    // 已移除——所有命中现在流入第 6 步确认路径（实时分类器，或持久批量
+    // 确认队列）。STRONG 结果只来自 LLM 确认的裁决（下方确认路径调用
+    // routeStrong）。stage1Strong 健康计数随直通路径一并退役（字段保留在
+    // 持久化形状里，恒为 0）。
 
-    // 6. 普通歧义词 / 未命中 → 入队异步 LLM 确认 (不阻塞 prompt hook)
+    // 6. 所有命中 / 未命中 → 入队异步 LLM 确认 (不阻塞 prompt hook)
     // B-class authorization (SPEC §9.6): the LLM classification call exists
     // ONLY to route automatic Pain submissions — unauthorized workspaces do
     // not spend it and do not persist pain-routing candidates. The
     // user_turns interaction record above is unaffected.
     if (!cachedRun && output.needsLlmConfirmation && this.isAutoPainAuthorized()) {
       // 零命中(Stage1 没有任何候选词)只有「发现新纠正词」这一种价值,不是确认:
-      // 按小时配额放行,超出直接返回(计数可见,不静默)。歧义命中是确认调用,不受限。
+      // 按小时配额放行实时分类。歧义命中是确认调用,不受限。
       // 分类器不可用时本来就不会发生 LLM 调用,不消耗配额(降级语义保持原样)。
       const willCallLlm = this.llmClassifier !== null && this.config.enableLlmStage;
-      if (willCallLlm && output.matchedTerms.length === 0) {
-        if (!this.rateLimiter.tryConsumeDiscoveryBudget(sessionId)) {
-          this.countStage2DiscoverySkipped();
-          return persistence;
-        }
-      }
+      const willQueueWithoutLlm = output.matchedPrecision === 'ambiguous' && output.matchedTerms.length > 0;
+      const stage2Context: Stage2ConversationContext = willCallLlm || willQueueWithoutLlm
+        ? this.buildStage2Context(
+            sessionId,
+            options?.referencesAssistantTurnId,
+          )
+        : { priorAssistantTurnCount: null, recentAssistantTurns: [], snapshotCapturedAt: new Date().toISOString() };
       const pending: PendingSignal = {
         output,
         sessionId,
@@ -404,13 +527,30 @@ export class SignalCollectorHost {
         // SPEC §6.3: capture the facts HERE — on the synchronous detect stack,
         // before the classifier await and before the assistant replies — and
         // build it exactly once for every downstream consumer.
-        stage2Context: this.buildStage2Context(
-          sessionId,
-          options?.referencesAssistantTurnId,
-        ),
+        stage2Context,
+        ...(runState ? { runState } : {}),
       };
-      // fire-and-forget,失败不影响用户消息处理 (spec §4.2)
+      // Track the pending signal BEFORE any early return below: the budget-
+      // exhaustion branch defers its queue entry onto runState and returns, so
+      // a retry can only flush it when pendingSignal was recorded here.
       if (runState) runState.pendingSignal = pending;
+      if (willCallLlm && output.matchedTerms.length === 0) {
+        if (!this.rateLimiter.tryConsumeDiscoveryBudget(sessionId)) {
+          this.countStage2DiscoverySkipped();
+          // Production incident 2026-12-15 / PR review P1-B: budget exhaustion
+          // used to DROP the message here — an Owner correction phrased in
+          // words the seed store has not learned yet died silently with nothing
+          // but a health counter. The hard rule is that Owner speech is never
+          // silently discarded: the candidate instead goes into the SAME
+          // durable batch-confirmation queue the LLM-outage paths already use,
+          // and the CorrectionObserver classifies it in a later cycle
+          // (bounded: 20/cycle, 5 attempts then abandoned — the budget now
+          // shapes realtime latency, never permanence).
+          this.queueUnconfirmedForBatch(pending, 'discovery_budget_exhausted', { allowKeywordless: true });
+          return persistence;
+        }
+      }
+      // fire-and-forget,失败不影响用户消息处理 (spec §4.2)
       void this.detectAsyncAndRoute(pending);
     }
     return persistence;
@@ -428,16 +568,8 @@ export class SignalCollectorHost {
     options?: { referencesAssistantTurnId?: number | null; turnIndex?: number; idempotencyKey?: string; captureDenyReason?: string },
   ): SignalSyncOutcome {
     const idempotencyKey = options?.idempotencyKey;
-    const userMessageDigest = createHash('sha256').update(userMessage, 'utf8').digest('hex');
-    const cachedRun = idempotencyKey ? this.processedRuns.get(idempotencyKey) : undefined;
-    if (cachedRun && cachedRun.userMessageDigest !== userMessageDigest) {
-      const reason = 'run_id_reused_with_different_message';
-      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_RUN_ID_CONFLICT', reason);
-      return { status: 'user_turn_persist_failed', reason };
-    }
-    if (cachedRun?.userTurnRowid !== undefined) {
-      return { status: 'user_turn_persisted', userTurnRowid: cachedRun.userTurnRowid };
-    }
+    const { userMessageDigest, shortCircuit } = this.lookupOrConflictRun(idempotencyKey, userMessage);
+    if (shortCircuit) return shortCircuit;
     const turnInput: TrajectoryUserTurnInput = {
       sessionId,
       turnIndex: options?.turnIndex ?? Date.now(),
@@ -450,27 +582,14 @@ export class SignalCollectorHost {
       const rowid = this.wctx.trajectory?.recordUserTurn?.(turnInput);
       if (typeof rowid === 'number' && Number.isInteger(rowid)) {
         if (idempotencyKey) {
-          this.processedRuns.set(idempotencyKey, {
+          this.rememberRun(idempotencyKey, {
             userMessageDigest,
             // A fact-only run has no classification output; a zero output
             // keeps the ProcessedSignalRun shape without ever carrying body.
-            output: {
-              isSignal: false,
-              type: null,
-              strength: null,
-              matchedTerms: [],
-              matchedPrecision: null,
-              detectionSource: 'none',
-              needsLlmConfirmation: false,
-              evidence: { excerpt: '', detectedAt: new Date().toISOString() },
-            },
+            output: zeroSignalOutput(new Date().toISOString()),
             occurrenceId: `fact-only:${rowid}`,
             userTurnRowid: rowid,
           });
-          if (this.processedRuns.size > MAX_PROCESSED_SIGNAL_RUNS) {
-            const oldestKey = this.processedRuns.keys().next().value;
-            if (typeof oldestKey === 'string') this.processedRuns.delete(oldestKey);
-          }
         }
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CAPTURE_FACT_ONLY', JSON.stringify({
           reason: options?.captureDenyReason ?? 'capture_unauthorized',
@@ -503,7 +622,7 @@ export class SignalCollectorHost {
       // AUDIT-P2-02: 实际发起的分类调用计数。注意：本分支位于 detectSync 的
       // 同步调用栈上（async 函数体在首个 await 前同步执行），计数写入必须推迟
       // 到微任务，否则会把健康文件读改写带回 before_prompt_build（AUDIT-P2-01
-      // 的同族问题，countStage1Strong 惯例）。
+      // 的同族问题）。
       this.countStage2Invocation();
       let llmResult = null;
       // Gate 3: snapshot the conversation facts BEFORE the await. This runs on
@@ -515,12 +634,34 @@ export class SignalCollectorHost {
       try {
         llmResult = await this.llmClassifier(pending.text, stage2Context);
       } catch (e) {
+        const postAwaitAuth = this.checkLiveAuthorization(pending.pluginEntry);
+        if (!postAwaitAuth.authorized) {
+          SystemLogger.log(
+            this.wctx.workspaceDir,
+            'SIGNAL_CONFIRMATION_REVOKED_IN_FLIGHT',
+            `${pending.occurrenceId}: ${postAwaitAuth.reason} (classifier threw)`,
+          );
+          return;
+        }
         SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_LLM_PARSE_FAIL', `LLM classifier threw: ${String(e)}`);
         // PRI-788 G2: 异常不再静默丢候选——持久化待确认（通道恢复后批量确认）。
         // 无 verdict ⇒ 立即结束：绝不能落到下方"当 none 处理"分支，否则通道故障
         // 会被当成"LLM 判为普通消息"并 emitCueFeedback(false)，把通道故障记成
         // 关键词 FP、拉低权重并撤销 earned precision（CodeRabbit G3 review）。
         this.queueUnconfirmedForBatch(pending, 'llm_classifier_threw', { allowKeywordless: true });
+        return;
+      }
+      // Post-await live re-check (Bug 2): consent or automatic_pain_submission
+      // may have been revoked while the classifier call was in flight. Abort
+      // before any inbox mark, turn write-back, cue feedback, health write,
+      // batch enqueue, or pain emission.
+      const postAwaitAuth = this.checkLiveAuthorization(pending.pluginEntry);
+      if (!postAwaitAuth.authorized) {
+        SystemLogger.log(
+          this.wctx.workspaceDir,
+          'SIGNAL_CONFIRMATION_REVOKED_IN_FLIGHT',
+          `${pending.occurrenceId}: ${postAwaitAuth.reason}`,
+        );
         return;
       }
       const llmDetectedAt = new Date().toISOString();
@@ -577,7 +718,9 @@ export class SignalCollectorHost {
 
     // 3. 按 strength 分流
     const correctionTerms = pending.output.matchedTerms;
+    const cueDetection = this.detectionFactsOf(pending.output);
     if (confirmed.isSignal && confirmed.strength === 'STRONG') {
+      this.emitCueVerdict(pending, 'positive', cueDetection);
       // PRI-788 G3: LLM 确认是纠正 → 命中词记 TP（earned precision 证据）
       this.emitCueFeedback(correctionTerms, true);
       // PRI-788 G1: LLM 确认的纠正回写标志位。Stage1 写入时歧义候选置 0，若不
@@ -585,15 +728,22 @@ export class SignalCollectorHost {
       // 陈述"这条消息是纠正"的事实，独立于 pain 事件的 rate limit，故先于
       // routeStrong 执行。correctionTerms 为空时 cue 落 llm: 判词——保留
       // "消息经 LLM 确认为纠正"的事实，但不伪造关键词。
+      if (pending.userTurnRowid === undefined && pending.runState) {
+        pending.runState.deferredConfirmedWriteBack = { confirmed, correctionTerms };
+      }
       this.writeBackConfirmedCorrection(pending.userTurnRowid, confirmed, correctionTerms);
       // PRI-788 G4: 健康度计数
       updateSignalHealth(this.wctx.stateDir, (s) => {
         s.stage2Confirmed += 1;
         s.lastStage2SuccessAt = new Date().toISOString();
       });
-      this.routeStrong(confirmed, pending.sessionId, pending.text, pending.occurrenceId);
+      this.routeStrong(confirmed, pending.sessionId, pending.text, pending.occurrenceId, {
+        turnIndex: pending.turnIndex,
+        referencesAssistantTurnId: pending.referencesAssistantTurnId ?? undefined,
+      });
     } else {
       // LLM 判为普通消息 → 命中词记 FP
+      this.emitCueVerdict(pending, 'negative', cueDetection);
       this.emitCueFeedback(correctionTerms, false);
     }
   }
@@ -602,6 +752,53 @@ export class SignalCollectorHost {
    * PRI-788 G3: 把 LLM 确认 verdict 转成关键词 TP/FP 反馈（earned precision 的
    * 证据源）。recorder 未注入或抛错均不阻塞路由（rc-9：抛错记结构化日志）。
    */
+  private checkLiveAuthorization(pluginEntry: unknown): { authorized: true } | { authorized: false; reason: string } {
+    if (!this.isAutoPainAuthorized()) {
+      return { authorized: false, reason: 'auto_pain_unauthorized' };
+    }
+    const liveAuth = isConversationCaptureAuthorized(this.wctx.workspaceDir, pluginEntry);
+    if (!liveAuth.authorized) {
+      return { authorized: false, reason: `capture_not_authorized:${liveAuth.reason ?? 'unauthorized'}` };
+    }
+    return { authorized: true };
+  }
+
+  /** §3.1 facts of the correction target as this scan produced them; null when absent. */
+  private detectionFactsOf(output: SignalCollectorOutput): CueVerdictDelivery['detection'] {
+    const matches = output.candidates?.find((entry) => entry.targetId === 'correction')?.matches;
+    if (matches === undefined || output.storeRevision === undefined) return null;
+    return { storeRevision: output.storeRevision, recalled: matches.length > 0, attribution: matches };
+  }
+
+  /** Hand one verdict + its detection to the shared feedback path. Never routes anything. */
+  private emitCueVerdict(pending: PendingSignal, verdict: 'positive' | 'negative', detection: CueVerdictDelivery['detection']): void {
+    if (!this.cueVerdictRecorder) return;
+    try {
+      this.cueVerdictRecorder({
+        sessionId: pending.sessionId,
+        userTurnRowid: pending.userTurnRowid,
+        occurrenceId: pending.occurrenceId,
+        verdict,
+        detection,
+      });
+    } catch (e) {
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CUE_VERDICT_FAIL', String(e));
+    }
+  }
+
+  /**
+   * Batch confirmation: the detection facts were recorded when the candidate
+   * was queued, so the verdict travels by its original identity only.
+   */
+  private emitQueuedCueVerdict(item: { sessionId: string; userTurnRowid: number; occurrenceId: string }, verdict: 'positive' | 'negative'): void {
+    if (!this.cueVerdictRecorder) return;
+    try {
+      this.cueVerdictRecorder({ sessionId: item.sessionId, userTurnRowid: item.userTurnRowid, occurrenceId: item.occurrenceId, verdict, detection: null });
+    } catch (e) {
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CUE_VERDICT_FAIL', String(e));
+    }
+  }
+
   private emitCueFeedback(terms: readonly string[] | undefined, wasCorrection: boolean): void {
     if (!terms || terms.length === 0 || !this.cueFeedbackRecorder) return;
     try {
@@ -634,6 +831,16 @@ export class SignalCollectorHost {
     reason: string,
     options: { allowKeywordless?: boolean } = {},
   ): { queued: boolean; confirmationId?: string } {
+    // B-class authorization (SPEC §9.6): an unauthorized workspace never
+    // persists a Pain-routing candidate. Re-checked here because a deferred
+    // same-run enqueue executes on a later retry, after the original
+    // authorization snapshot (detection time / classifier return) may have
+    // been revoked while capture consent stays granted.
+    if (!this.isAutoPainAuthorized()) {
+      this.countStage2Dropped();
+      this.logConfirmationNotQueued(reason, 'auto_pain_unauthorized');
+      return { queued: false };
+    }
     const terms = pending.output.matchedTerms;
     const keywordCandidate = pending.output.matchedPrecision === 'ambiguous' && terms.length > 0;
     const keywordlessDiscovery = options.allowKeywordless === true
@@ -641,6 +848,9 @@ export class SignalCollectorHost {
       && !keywordCandidate
       && terms.length === 0;
     if (pending.userTurnRowid === undefined) { // 无行可回写，持久化无意义
+      if ((keywordCandidate || keywordlessDiscovery) && pending.runState) {
+        pending.runState.deferredBatchQueue = { reason, options };
+      }
       this.countStage2Dropped();
       this.logConfirmationNotQueued(reason, 'no_user_turn_rowid');
       return { queued: false };
@@ -698,6 +908,24 @@ export class SignalCollectorHost {
         contextVersion: 'stage2-snapshot-v1',
       });
       this.countStage2Queued();
+      // SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §4.1: the queue row carries no
+      // attribution, so the facts of the original scan are recorded now; the
+      // batch verdict is applied to that record later. Additive, never routes.
+      if (this.cueDetectionRecorder && pending.userTurnRowid !== undefined) {
+        const queuedDetection = this.detectionFactsOf(pending.output);
+        if (queuedDetection !== null) {
+          try {
+            this.cueDetectionRecorder({
+              sessionId: pending.sessionId,
+              userTurnRowid: pending.userTurnRowid,
+              occurrenceId: pending.occurrenceId,
+              detection: queuedDetection,
+            });
+          } catch (e) {
+            SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CUE_DETECTION_FAIL', String(e));
+          }
+        }
+      }
       SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_QUEUED',
         `${reason}; queued for batch confirmation (suggested=${suggestedType})`);
       return { queued: true, confirmationId };
@@ -760,20 +988,6 @@ export class SignalCollectorHost {
   }
 
   /**
-   * PRI-788 G4: stage1Strong 计数（旁路观测），刻意离开同步检测路径。
-   *
-   * `updateSignalHealth` 是同步 read-modify-write，直接放在 `detectSync` 里会让
-   * `before_prompt_build` 承担磁盘延迟。这里只触发计数，实际写入推迟到微任务
-   * 队列执行（写入本身仍在一个 tick 内同步完成，不会与其它写入交错）。
-   */
-  private countStage1Strong(): void {
-    const stateDir = this.wctx.stateDir;
-    queueMicrotask(() => {
-      updateSignalHealth(stateDir, (s) => { s.stage1Strong += 1; });
-    });
-  }
-
-  /**
    * PRI-788 G2: 批量确认一条持久化的待确认信号（CorrectionObserverService 每
    * 周期调用）。用调用方提供的 classifier（每 cycle 新鲜解析）重新分类：
    * correction → 回写标志 + 复用 realtime STRONG 分流（限流/身份派生一致）；
@@ -800,15 +1014,21 @@ export class SignalCollectorHost {
        * confirmation must use this, never re-read the live session.
        */
       contextSnapshot?: Stage2ConversationContext;
+      /**
+       * Live host plugin entry (incl. hooks.allowConversationAccess) for the
+       * fail-closed capture authorization check (Bug 2). Absent = denied.
+       */
+      pluginEntry?: unknown;
     },
     classifier: SignalLlmClassifier,
-  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed' | 'inbox_candidate'; detail: string; terminalCommitted?: boolean }> {
-    // B-class authorization (SPEC §9.6): batch confirmation is the same
-    // automatic-submission path — no LLM call while unauthorized; the item
-    // stays pending (failed ⇒ retryable) so a later authorization can still
-    // confirm it.
-    if (!this.isAutoPainAuthorized()) {
-      return { disposition: 'failed', detail: 'auto_pain_unauthorized' };
+  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed' | 'inbox_candidate'; detail: string; terminalCommitted?: boolean; authDenied?: boolean }> {
+    // B-class authorization (SPEC §9.6) and live capture consent: batch
+    // confirmation is the same automatic-submission path — no LLM call while
+    // unauthorized; the item stays pending without consuming retry attempts
+    // so a later authorization can still confirm it.
+    const preAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
+    if (!preAwaitAuth.authorized) {
+      return { disposition: 'failed', detail: preAwaitAuth.reason, authDenied: true };
     }
     // AUDIT-P2-02: 批量确认的补跑同样是一次真实的 Stage2 分类调用（花钱），
     // 与 realtime 路径共用 stage2Invocations 计数。
@@ -820,7 +1040,29 @@ export class SignalCollectorHost {
       // prior assistant behavior — the pre-snapshot behaviour, unchanged.
       llmResult = await classifier(item.excerpt, item.contextSnapshot);
     } catch (e) {
+      const postAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
+      if (!postAwaitAuth.authorized) {
+        SystemLogger.log(
+          this.wctx.workspaceDir,
+          'SIGNAL_CONFIRMATION_REVOKED_IN_FLIGHT',
+          `${item.id ?? item.occurrenceId}: ${postAwaitAuth.reason} (classifier threw)`,
+        );
+        return { disposition: 'failed', detail: postAwaitAuth.reason, authDenied: true };
+      }
       return { disposition: 'failed', detail: `classifier threw: ${String(e)}` };
+    }
+    // Post-await live re-check (Bug 2): consent or automatic_pain_submission
+    // may have been revoked while the classifier call was in flight. Abort
+    // before mutating signal_confirmations, user_turns, cue feedback, health,
+    // or emitting pain.
+    const postAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
+    if (!postAwaitAuth.authorized) {
+      SystemLogger.log(
+        this.wctx.workspaceDir,
+        'SIGNAL_CONFIRMATION_REVOKED_IN_FLIGHT',
+        `${item.id ?? item.occurrenceId}: ${postAwaitAuth.reason}`,
+      );
+      return { disposition: 'failed', detail: postAwaitAuth.reason, authDenied: true };
     }
     if (!llmResult) return { disposition: 'failed', detail: 'classifier unavailable' };
     // SPEC v0.3 §3.3 P-3：低置信度不是终态——failed 让调用方 attempts++，
@@ -893,6 +1135,7 @@ export class SignalCollectorHost {
       // stores a 400-char excerpt. turnIndex comes from the numeric
       // occurrenceId; the full text comes from the user_turns row via rowid.
       // Both degrade gracefully: no row → the excerpt is the honest fallback.
+      this.emitQueuedCueVerdict(item, 'positive');
       const turnIndexFromOccurrence = /^\d+$/.test(item.occurrenceId) ? Number(item.occurrenceId) : undefined;
       let storedTurn: { turnIndex: number; text: string; referencesAssistantTurnId: number | null; occurredAt: string } | undefined;
       try {
@@ -931,9 +1174,11 @@ export class SignalCollectorHost {
       // kept its stale FP count/weight forever (the row never re-enters the
       // queue). The commit FAILURE (lost-race) branch above stays
       // feedback-free: purged material must not feed keyword statistics.
+      this.emitQueuedCueVerdict(item, 'negative');
       this.emitCueFeedback(correctionTerms, false);
       return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none', terminalCommitted: true };
     }
+    this.emitQueuedCueVerdict(item, 'negative');
     this.emitCueFeedback(correctionTerms, false);
     return { disposition: 'rejected', detail: confirmed.llmReason ?? 'classified none' };
   }
@@ -1185,7 +1430,7 @@ export function createSignalLlmClassifierFromConfig(
       // PRI-797: needs_setup / config_malformed = 配置不完整，语义确认链停摆——
       // 这是 Owner 必须看见的状态（ERR-101 静默失败家族），升 WARN 并去重。
       const message = `[PD:Signal] 语义纠正检测降级为关键词-only (${resolution.readiness}): ${resolution.reason}. ${resolution.nextAction}`;
-      const warnKey = `${wctx.workspaceDir}:${resolution.readiness}`;
+      const warnKey = `${normalizeWorkspaceKey(wctx.workspaceDir)}:${resolution.readiness}`;
       if (!signalClassifierWarnedWorkspaces.has(warnKey)) {
         signalClassifierWarnedWorkspaces.add(warnKey);
         logger?.warn?.(message);

@@ -441,3 +441,73 @@ describe('resolveTotalInjectionBudgetChars (PRI-1065 total-ceiling reconciliatio
     }
   });
 });
+
+describe('resolvePromptBudget host-budget + unanimous-catalog corroboration', () => {
+  const catalog = fakeCatalog([
+    { provider: 'official-a', modelId: 'unanimous-1m', contextWindowTokens: 1_000_000 },
+    { provider: 'official-b', modelId: 'unanimous-1m', contextWindowTokens: 1_000_000 },
+    { provider: 'official-a', modelId: 'ambiguous-m', contextWindowTokens: 200_000 },
+    { provider: 'official-b', modelId: 'ambiguous-m', contextWindowTokens: 1_000_000 },
+  ]);
+
+  it('confirms when omitted contextWindowSource carries a budget that matches the unanimous modelId catalog window', () => {
+    const result = resolvePromptBudget({
+      hostCapacity: { contextTokenBudget: 1_000_000 },
+      modelIdentity: { providerId: 'my-private-proxy', modelId: 'unanimous-1m' },
+      catalog,
+    });
+    expect(result).toMatchObject({
+      budgetChars: 31_250,
+      capacitySource: 'pi_catalog_model_id',
+      capacityStatus: 'confirmed',
+      contextWindowTokens: 1_000_000,
+    });
+  });
+
+  it('stays on legacy_fallback when the host budget disagrees with the unanimous catalog window (shrunk proxy protection)', () => {
+    const result = resolvePromptBudget({
+      hostCapacity: { contextTokenBudget: 128_000 },
+      modelIdentity: { providerId: 'my-private-proxy', modelId: 'unanimous-1m' },
+      catalog,
+    });
+    expect(result.capacitySource).toBe('legacy_fallback');
+    expect(result.fallbackReason).toBe('host_capacity_source_untrusted');
+    expect(result.budgetChars).toBe(4000);
+  });
+
+  it('stays on legacy_fallback when contextWindowSource is explicitly "default" rather than omitted', () => {
+    const result = resolvePromptBudget({
+      hostCapacity: { contextTokenBudget: 1_000_000, contextWindowSource: 'default' },
+      modelIdentity: { providerId: 'my-private-proxy', modelId: 'unanimous-1m' },
+      catalog,
+    });
+    expect(result.capacitySource).toBe('legacy_fallback');
+    expect(result.fallbackReason).toBe('host_capacity_source_untrusted');
+    expect(result.budgetChars).toBe(4000);
+  });
+
+  it('stays on legacy_fallback when catalog entries for modelId disagree', () => {
+    const result = resolvePromptBudget({
+      hostCapacity: { contextTokenBudget: 1_000_000 },
+      modelIdentity: { providerId: 'my-private-proxy', modelId: 'ambiguous-m' },
+      catalog,
+    });
+    expect(result.capacitySource).toBe('legacy_fallback');
+    expect(result.fallbackReason).toBe('host_capacity_source_untrusted');
+  });
+
+  it('still lets tier-0 operator_declared override corroborated matches', () => {
+    const result = resolvePromptBudget({
+      operatorDeclared: { contextWindowTokens: 256_000 },
+      hostCapacity: { contextTokenBudget: 1_000_000 },
+      modelIdentity: { providerId: 'my-private-proxy', modelId: 'unanimous-1m' },
+      catalog,
+    });
+    expect(result).toMatchObject({
+      budgetChars: 8000,
+      capacitySource: 'operator_declared',
+      capacityStatus: 'confirmed',
+      contextWindowTokens: 256_000,
+    });
+  });
+});

@@ -1,8 +1,10 @@
 {
   "name": "@principles/core",
-  "version": "13.1.2",
+  "version": "14.1.2",
+  "pdCodexNativePainDeliveryAbi": "pd.codex-native-pain-delivery.v1",
   "description": "Pure-logic core of Principles Disciple, an AI Agent Governance System - pain signal capture and principle proposal (no I/O)",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -82,6 +84,14 @@
       "types": "./dist/runtime/forward-observation-scope-public.d.ts",
       "default": "./dist/runtime/forward-observation-scope-public.js"
     },
+    "./runtime/request-budget": {
+      "types": "./dist/runtime/request-budget.d.ts",
+      "default": "./dist/runtime/request-budget.js"
+    },
+    "./runtime/research-send-gate": {
+      "types": "./dist/runtime/adapter/research-send-gate.d.ts",
+      "default": "./dist/runtime/adapter/research-send-gate.js"
+    },
     "./runtime/storage-paths": {
       "types": "./dist/runtime/storage-paths.d.ts",
       "default": "./dist/runtime/storage-paths.js"
@@ -153,13 +163,13 @@
     "lint": "eslint src/"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "1.2.0",
-    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-agent-core": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
     "@sinclair/typebox": "^0.34.52",
     "acorn": "8.16.0",
     "better-sqlite3": "^13.0.3",
     "js-yaml": "^5.4.3",
-    "typebox": "^1.4.7",
+    "typebox": "^1.4.9",
     "undici": "^8.13.0"
   },
   "devDependencies": {

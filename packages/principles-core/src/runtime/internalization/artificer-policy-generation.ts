@@ -1,3 +1,4 @@
+import { readVerifiedSourcePrivateScribeDesign } from '../store/candidate/sqlite-source-rule-private-draft.js';
 /**
  * RulePolicy Artificer generation contract, P-5 prompt rendering, and deterministic
  * draft assessment (SPEC-PD-RULE-POLICY-001 Requirement 15.1-15.3). Pure: no I/O.
@@ -15,6 +16,7 @@ import { assessJudgementTriggerBudget, simulatePolicyReplay, type ReplayReport, 
 import type { PolicyArtifactGenerationReport, RulePolicyArtifactContent } from './rule-policy/policy-artifact.js';
 import type { PolicyEnv } from './rule-policy/policy-evaluator.js';
 import type { WorkspaceStrictnessLevel } from '../config/pd-config-types.js';
+import { projectArtificerHostToolKinds, type ArtificerHostSemanticContext } from './artificer-context.js';
 
 
 export const ArtificerPolicyGenerationOutputSchema = Type.Union([
@@ -43,6 +45,71 @@ export type WorkspaceStrictness = WorkspaceStrictnessLevel;
 export const STRICTNESS_TRIGGER_BUDGETS: Readonly<Record<WorkspaceStrictness, number>> = Object.freeze({ loose: 0.10, medium: 0.25, strict: 0.50 });
 export const GENERATED_POLICY_ENFORCEMENT: PolicyEnforcement = Object.freeze({ start: 'remind', escalateAfterReminders: 1, waiverQuota: 1 });
 
+/**
+ * Characters of the evaluator prompt message (`EvaluatorPromptBuilder.buildPrompt().message`)
+ * that are NOT the `rulePolicy` text itself, with headroom. The generation-stage size gate
+ * subtracts it from 80% of the effective prompt cap to get the `rulePolicy` size budget.
+ *
+ * Measured by `__tests__/prompt-capacity-overhead-calibration.test.ts` on the Worst_Case_Artifact
+ * (`__tests__/fixtures/worst-case-policy-artifact.ts`) on an evaluator REPAIR round, the largest prompt:
+ * 30 tests (RULE_POLICY_LIMITS.testsMax; the per-test result rows and rule card grow with the test count),
+ * a 3-round generationReport (76 distinct details per failure; passed to the prompt as the attempts digest),
+ * 100-row source history, 1,324-char inputContract, scribe artifact, formationContext and a retry's
+ * priorValidatorErrors at their bounds, previousEvaluation at its caps (10 concerns, 800-char repairSummary,
+ * 20 requirements of 500 chars: repair iteration 2 carries <= 10 echoed + <= 10 fresh), 64 host tool kinds,
+ * and a 96-name host tool catalog (3x the real 32-name OpenClaw catalog).
+ * Measured 52,346 chars (30,306 base + 16,574 previousEvaluation + 5,466 tools); rounded UP to the next 500.
+ * MUST be recalibrated when the evaluator prompt grows: the calibration test turns red as soon
+ * as the measured overhead exceeds this constant, or when this constant is more than 1,500 above it.
+ */
+export const EVALUATOR_FIXED_OVERHEAD_CHARS = 52_500;
+
+/** Share of the effective prompt cap the evaluator message may use; the rest is headroom for estimator error. */
+const POLICY_SIZE_BUDGET_CAP_TENTHS = 8;
+
+/**
+ * Largest `JSON.stringify(rulePolicy)` length (characters) a draft may have so the evaluator
+ * prompt (`rulePolicy` + `EVALUATOR_FIXED_OVERHEAD_CHARS`) stays within 80% of the effective cap.
+ * Floored to a multiple of 100, never negative. Pure and total for finite numbers.
+ */
+export function resolvePolicySizeBudget(capChars: number, fixedOverheadChars: number): number {
+  // Integer multiply before dividing keeps exact multiples of 100 exact (0.8 * n can land just below).
+  const raw = (POLICY_SIZE_BUDGET_CAP_TENTHS * capChars) / 10 - fixedOverheadChars;
+  return Math.max(0, Math.floor(raw / 100) * 100);
+}
+
+/**
+ * Generation-stage size gate (not part of persisted-artifact validation). Returns null when the
+ * serialized policy fits `budget` (inclusive), otherwise a revision-loop failure the model can act on.
+ * A value that cannot be serialized (cycle, BigInt, undefined) is reported as a failure instead of
+ * throwing, so one malformed draft cannot abort the revision loop; its message is length-bounded.
+ */
+export function policySizeFailure(policy: unknown, budget: number): DraftFailure | null {
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(policy);
+  } catch (error) {
+    let reason: string;
+    try {
+      reason = (error instanceof Error ? error.message : String(error)).slice(0, 200);
+    } catch {
+      // rc-8: a thrown value (e.g. null-prototype object) can make String() throw too.
+      reason = 'thrown value is not printable';
+    }
+    return { kind: 'validation', summary: `rule_policy_unserializable: ${reason}`, details: { budget } };
+  }
+  if (serialized === undefined) {
+    return { kind: 'validation', summary: 'rule_policy_unserializable: value has no JSON form', details: { budget } };
+  }
+  const actual = serialized.length;
+  if (actual <= budget) return null;
+  return {
+    kind: 'validation',
+    summary: `rule_policy_too_large: ${actual} chars > budget ${budget}; reduce test count or descriptions`,
+    details: { actual, budget },
+  };
+}
+
 export interface FactRequest { readonly observe: string; readonly why: string; readonly possibleSource: string }
 export type ArtificerPolicyGenerationOutput =
   | { readonly kind: 'policy'; readonly policy: Record<string, unknown>; readonly rationale: string }
@@ -51,7 +118,7 @@ export type ArtificerPolicyGenerationOutput =
 export interface PolicyGenerationEvidence {
   readonly sourceCase: PolicyTestCase;
   readonly sessions: readonly SessionTimeline[];
-  readonly host: HostPolicyDefaults & { readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean };
+  readonly host: HostPolicyDefaults & { readonly hasDesignGate: boolean; readonly hasAdvisoryChannel: boolean; readonly hasTurnEndPushback?: boolean };
 }
 
 export interface PolicyGenerationSourceEvidence {
@@ -243,8 +310,11 @@ export function buildPolicyGenerationInputPayload(input: {
   readonly sourcePainSummary: string;
   readonly sourceCase: PolicyTestCase;
   readonly strictness: WorkspaceStrictness;
+  readonly hostSemanticContext?: ArtificerHostSemanticContext;
 }): string {
+  const hostToolKinds = projectArtificerHostToolKinds(input.hostSemanticContext);
   return JSON.stringify({
+    ...(hostToolKinds.length ? { hostToolKinds } : {}),
     principle: input.principle,
     intentContract: input.intentContract ?? null,
     sourcePainSummary: input.sourcePainSummary,
@@ -387,5 +457,49 @@ export function policyArtifactContent(input: {
     meta: { ruleId, versionSequence: input.versionSequence, ruleLineageId: input.ruleLineageId },
     inputContract: input.inputContract ?? null,
     generationReport: input.generationReport,
+  };
+}
+
+/**
+ * Assemble the *native* Artificer prompt from a verified Scribe design and
+ * genuine source replay, with no Owner ExamplePack prerequisite. Nothing
+ * in this preparatory step invokes a model or publishes a policy. The source
+ * case is generation context, never the independent grade.
+ */
+export async function preparePrivateSourceArtificerRequest(input:
+  Parameters<typeof readVerifiedSourcePrivateScribeDesign>[0] & {
+    readonly policyEvidence: Pick<PolicyGenerationEvidenceProvider, 'prepareSource'>;
+    readonly strictness: WorkspaceStrictness;
+    readonly hostSemanticContext?: ArtificerHostSemanticContext;
+  }): Promise<
+    | { readonly status: 'waiting'; readonly reason: 'private_scribe_unavailable' | 'source_case_unavailable' | 'private_scribe_changed' }
+    | { readonly status: 'prepared'; readonly designDigest: string; readonly systemPrompt: string; readonly message: string;
+        readonly usesIndependentGrade: false }
+  > {
+  const initial = readVerifiedSourcePrivateScribeDesign(input);
+  if (!initial) return { status: 'waiting', reason: 'private_scribe_unavailable' };
+  // The ordinary provider matches by tool-call ID. A machine must not guess
+  // the first ID when this single relation contains several possible sources.
+  if (initial.evidenceRefs.filter(ref => /^tool_call:\d+$/.test(ref)).length !== 1) {
+    return { status: 'waiting', reason: 'source_case_unavailable' };
+  }
+  let sourceEvidence: PolicyGenerationSourceEvidence;
+  try { sourceEvidence = await input.policyEvidence.prepareSource({ evidenceRefs: initial.evidenceRefs }); }
+  catch { return { status: 'waiting', reason: 'source_case_unavailable' }; }
+  const current = readVerifiedSourcePrivateScribeDesign(input);
+  if (!current || current.designDigest !== initial.designDigest || current.fact.sourceDigest !== initial.fact.sourceDigest) {
+    return { status: 'waiting', reason: 'private_scribe_changed' };
+  }
+  return {
+    status: 'prepared', designDigest: current.designDigest, systemPrompt: renderArtificerPolicyPrompt(),
+    message: buildPolicyGenerationInputPayload({
+      principle: current.output.principleDraft,
+      intentContract: current.output.intentContract,
+      sourcePainSummary: 'A source-linked behavior has been verified in the original diagnosis.',
+      sourceCase: sourceEvidence.sourceCase,
+      strictness: input.strictness,
+      ...(input.hostSemanticContext === undefined ? {} : { hostSemanticContext: input.hostSemanticContext }),
+    }),
+    usesIndependentGrade: false,
   };
 }

@@ -9,20 +9,19 @@
  * the workbench already used, and "先放着" writes nothing to the server.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
 import { approveApproval, fetchOwnerDecisionView, rejectApproval, resolveOwnerDecision } from '../../api.js';
+import { TechnicalText } from './TechnicalText.js';
+import { JudgmentContinuation } from '../reflection/JudgmentSheet.js';
 import { loadReviewData, type ReviewLoadResult } from './review-data.js';
-import { findReviewItem, splitReviewQueue, type ReviewItem } from './review-items.js';
+import { findReviewItem, isTodayReview, reviewItemPath, splitReviewQueue, type ReviewItem } from './review-items.js';
 import {
-  isSessionForToday,
-  localDateKey,
-  readReviewSession,
+  rememberReviewAction,
   writeLastCompletedAt,
   writeReviewSession,
-  type ReviewSession,
 } from './review-session.js';
 import {
   deriveReviewNarrative,
@@ -45,37 +44,24 @@ interface Feedback {
   nextId: string | null;
 }
 
-function newSession(queueIds: readonly string[]): ReviewSession {
-  const now = new Date();
-  return {
-    date: localDateKey(now),
-    queueIds: [...queueIds],
-    currentIndex: 0,
-    skippedIds: [],
-    decisions: [],
-    lastSeenAt: now.toISOString(),
-  };
-}
-
-function handledIds(session: ReviewSession): Set<string> {
-  return new Set([...session.skippedIds, ...session.decisions.map((entry) => entry.id)]);
-}
-
-function nextIdAfter(currentId: string, order: readonly string[], session: ReviewSession, available: Set<string>): string | null {
-  const handled = handledIds(session);
-  const index = order.indexOf(currentId);
-  const rest = index >= 0 ? order.slice(index + 1) : order;
-  for (const id of rest) {
-    if (id !== currentId && !handled.has(id) && available.has(id)) return id;
-  }
-  return null;
+// The recap remembers every parked item. During a second pass, later
+// parked cards are still readable, without reopening one we just passed.
+function progressAfter(currentId: string, order: readonly string[], fromToday: boolean,
+  { session, wasDeferred }: ReturnType<typeof rememberReviewAction>) {
+  const current = order.indexOf(currentId);
+  const decided = new Set(session.decisions.map(entry => entry.id));
+  const parked = new Set(session.skippedIds);
+  const pending = (id: string, index: number) => !decided.has(id)
+    && (!parked.has(id) || (fromToday && wasDeferred && index > current));
+  const nextId = order.find((id, index) => index > current && pending(id, index)) ?? null;
+  return { nextId, remaining: order.filter(pending).length };
 }
 
 export function ReviewPage({ featureFlags }: ReviewPageProps) {
   const { t, i18n } = useTranslation();
   const { id: rawId } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const id = rawId ?? '';
+  const fromToday = isTodayReview(useLocation().state, id);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [result, setResult] = useState<ReviewLoadResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -132,20 +118,6 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     setBusy(null);
   }, [id]);
 
-  // In-place confirmation, then the next card. 600ms only; no toast, no modal.
-  useEffect(() => {
-    if (feedback === null) return;
-    const timer = window.setTimeout(() => {
-      if (feedback.nextId !== null) {
-        navigate(`/review/${encodeURIComponent(feedback.nextId)}`, { replace: true });
-      } else {
-        writeLastCompletedAt();
-        navigate('/focus', { replace: true });
-      }
-    }, 600);
-    return () => window.clearTimeout(timer);
-  }, [feedback, navigate]);
-
   const queue = result !== null ? splitReviewQueue(result.items).ordered : [];
   const item = result !== null ? findReviewItem(result.items, id) : undefined;
   const progress = (() => {
@@ -157,39 +129,16 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     setFeedback({ kind: action, remaining, nextId });
   }
 
-  function remember(action: ActionKind, targetId: string, queueIds: readonly string[]): ReviewSession {
-    const stored = readReviewSession();
-    const base = isSessionForToday(stored) ? stored : newSession(queueIds);
-    const now = new Date().toISOString();
-    const decisions = action === 'defer'
-      ? base.decisions.filter((entry) => entry.id !== targetId)
-      : [...base.decisions.filter((entry) => entry.id !== targetId), { id: targetId, action: action === 'approve' ? 'approve' as const : 'reject' as const, at: now }];
-    const skippedIds = action === 'defer'
-      ? [...new Set([...base.skippedIds, targetId])]
-      : base.skippedIds.filter((entry) => entry !== targetId);
-    const next: ReviewSession = {
-      ...base,
-      queueIds: base.queueIds.includes(targetId) ? base.queueIds : [...base.queueIds, targetId],
-      skippedIds,
-      decisions,
-      lastSeenAt: now,
-    };
-    writeReviewSession(next);
-    return next;
-  }
-
   function advance(action: ActionKind, target: ReviewItem): void {
     if (result === null) return;
-    const available = new Set(queue.map((entry) => entry.id));
     const order = queue.map((entry) => entry.id);
-    const session = remember(action, target.id, order);
-    const next = nextIdAfter(target.id, order, session, available);
-    if (next === null) {
-      writeReviewSession({ ...session, currentIndex: order.length });
+    const recorded = rememberReviewAction(action, target.id, order);
+    const { nextId, remaining } = progressAfter(target.id, order, fromToday, recorded);
+    if (nextId === null) {
+      writeReviewSession({ ...recorded.session, currentIndex: order.length });
+      writeLastCompletedAt();
     }
-    const handled = handledIds(session);
-    const remaining = order.filter((entry) => !handled.has(entry)).length;
-    commit(action, next, remaining);
+    commit(action, nextId, remaining);
   }
 
   async function approve(target: ReviewItem, acknowledgesPartial: boolean): Promise<void> {
@@ -277,10 +226,9 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
   }
 
   function handleAlreadyHandled(target: ReviewItem): void {
-    const available = new Set(queue.map((entry) => entry.id));
     const order = queue.map((entry) => entry.id);
-    const session = remember('defer', target.id, order);
-    setStale({ nextId: nextIdAfter(target.id, order, session, available) });
+    const recorded = rememberReviewAction('defer', target.id, order);
+    setStale({ nextId: progressAfter(target.id, order, fromToday, recorded).nextId });
   }
 
   function defer(target: ReviewItem): void {
@@ -324,7 +272,8 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           <p className="text-body leading-relaxed text-ink">{t('pages.review.alreadyHandled')}</p>
           <div className="mt-6 flex flex-wrap items-center gap-5">
             {stale.nextId !== null && (
-              <Link to={`/review/${encodeURIComponent(stale.nextId)}`} className="text-body text-gov underline underline-offset-4">
+              <Link to={reviewItemPath(findReviewItem(queue, stale.nextId))}
+                state={fromToday ? { todayReviewId: stale.nextId } : null} className="text-body text-gov underline underline-offset-4">
                 {t('pages.review.nextOne')}
               </Link>
             )}
@@ -346,7 +295,8 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
           <p className="text-body leading-relaxed text-ink">{t('pages.review.alreadyHandled')}</p>
           <div className="mt-6 flex flex-wrap items-center gap-5">
             {next !== undefined && (
-              <Link to={`/review/${encodeURIComponent(next.id)}`} className="text-body text-gov underline underline-offset-4">
+              <Link to={reviewItemPath(next)} state={fromToday ? { todayReviewId: next.id } : null}
+                className="text-body text-gov underline underline-offset-4">
                 {t('pages.review.nextOne')}
               </Link>
             )}
@@ -359,12 +309,25 @@ export function ReviewPage({ featureFlags }: ReviewPageProps) {
     );
   }
 
+  // A saved link can skip Today. Prompt replacements need the exact version
+  // and explicit intent check; keep blocked cards' explanations and exits.
+  const approval = item.approval;
+  if (approval && featureFlags?.owner_brief_generation?.enabled && !approval.record.approveBlock && !approval.group.principleId.startsWith('unlinked:')) {
+    return <Navigate replace to={'/workbench?review=' + encodeURIComponent('approval:' + approval.record.id)} state={fromToday ? {todayReviewId:id} : null} />;
+  }
+  if (approval?.record.channel === 'prompt' && !approval.record.approveBlock
+    && (approval.group.revisionReview || approval.group.revisionReviewUnavailable || approval.record.revisionReviewUnavailable)) {
+    return <Navigate replace to={reviewItemPath(item)} state={fromToday ? { todayReviewId: id } : null} />;
+  }
+
   return (
     <ReviewCard
       item={item}
       progress={progress}
       lockedReason={result.lockedReason}
       feedback={feedback}
+      nextAfterDecision={feedback?.nextId ? reviewItemPath(findReviewItem(result.items, feedback.nextId)) : undefined}
+      nextState={fromToday && feedback?.nextId ? { todayReviewId: feedback.nextId } : undefined}
       busy={busy}
       actionError={actionError}
       rejectOpen={rejectOpen}
@@ -401,6 +364,8 @@ function ReviewCard(props: {
   progress: { index: number; total: number } | null;
   lockedReason: string | null;
   feedback: Feedback | null;
+  nextAfterDecision?: string;
+  nextState?: { todayReviewId: string };
   busy: ActionKind | null;
   actionError: string | null;
   rejectOpen: boolean;
@@ -417,7 +382,7 @@ function ReviewCard(props: {
   t: (key: string, options?: Record<string, unknown>) => string;
 }) {
   const {
-    item, progress, lockedReason, feedback, busy, actionError, rejectOpen, reason,
+    item, progress, lockedReason, feedback, nextAfterDecision, nextState, busy, actionError, rejectOpen, reason,
     acknowledged, onReason, onAcknowledged, onOpenReject, onCloseReject,
     onApprove, onConfirmReject, onDefer, language, t,
   } = props;
@@ -467,6 +432,7 @@ function ReviewCard(props: {
   type IncidentState =
     | { status: 'loading' }
     | { status: 'failed' }
+    | { status: 'mismatch' }
     | { status: 'absent' }
     | { status: 'known'; incident: string };
   const [incidentState, setIncidentState] = useState<{ itemId: string; artifactId: string; state: IncidentState } | null>(null);
@@ -495,7 +461,8 @@ function ReviewCard(props: {
         && subject.revisionArtifactId.status === 'known'
         && subject.revisionArtifactId.value === recordArtifactId
       );
-      if (!matches || view.incidentSummary.status !== 'known') {
+      if (!matches) { settle({ status: 'mismatch' }); return; }
+      if (view.incidentSummary.status !== 'known' || !view.incidentSummary.value.some(entry => entry.text.trim())) {
         settle({ status: 'absent' });
         return;
       }
@@ -528,8 +495,8 @@ function ReviewCard(props: {
             {title}
           </h1>
           <div className="space-y-2 text-reading text-ink [&>p:first-child]:mt-4" data-testid="review-narrative">
-            {narrative.advice !== title && !narrative.textMissing && <p>{narrative.advice}</p>}
-            {narrative.happenedFull !== t('pages.review.fallback.happened') && <p className="text-ink-2">{narrative.happened}</p>}
+            {narrative.advice !== title && !narrative.textMissing && <p><TechnicalText text={narrative.advice} /></p>}
+            {narrative.happenedFull !== t('pages.review.fallback.happened') && <p className="text-ink-2"><TechnicalText text={narrative.happened} /></p>}
             {item.approval?.group.revisionReview !== undefined && <p className="text-ink-2">{narrative.whyNow}</p>}
           </div>
           <p className="mt-4 text-body text-ink-2" data-testid="review-impact">
@@ -632,16 +599,18 @@ function ReviewCard(props: {
                 <p className="text-ink-3" data-testid="review-incident-loading">{t('pages.review.incidentLoading')}</p>
               ) : incident.status === 'failed' ? (
                 <p className="text-ink-3" data-testid="review-incident-unavailable">{t('pages.review.incidentUnavailable')}</p>
+              ) : incident.status === 'mismatch' || incident.status === 'absent' ? (
+                <p role="status">{t(incident.status === 'mismatch' ? 'pages.judgment.gap.subject' : 'pages.judgment.gap.source')}</p>
               ) : incident.status === 'known' ? (
-                <p className="whitespace-pre-wrap" data-testid="review-incident">{incident.incident}</p>
+                <p className="whitespace-pre-wrap" data-testid="review-incident"><TechnicalText text={incident.incident} /></p>
               ) : null
             )}
             {(narrative.happenedFull !== narrative.happened || narrative.adviceFull !== narrative.advice) && (
               <details>
                 <summary className="cursor-pointer text-gov underline underline-offset-4">{t('pages.review.fullText')}</summary>
                 <div className="mt-2 space-y-1 text-ink-3">
-                  {narrative.happenedFull !== narrative.happened && <p>{narrative.happenedFull}</p>}
-                  {narrative.adviceFull !== narrative.advice && <p>{narrative.adviceFull}</p>}
+                  {narrative.happenedFull !== narrative.happened && <p><TechnicalText text={narrative.happenedFull} /></p>}
+                  {narrative.adviceFull !== narrative.advice && <p><TechnicalText text={narrative.adviceFull} /></p>}
                 </div>
               </details>
             )}
@@ -665,6 +634,7 @@ function ReviewCard(props: {
 
           <div className="mt-6 border-t border-line pt-4" data-testid="review-actions">
             {feedback !== null ? (
+              <div>
               <p className="text-body text-ink" role="status" data-testid="review-feedback">
                 {feedback.kind === 'approve'
                   ? t('pages.review.approved', { count: feedback.remaining })
@@ -672,6 +642,9 @@ function ReviewCard(props: {
                     ? t('pages.review.rejected', { count: feedback.remaining })
                     : t('pages.review.deferred', { count: feedback.remaining })}
               </p>
+              {/* Back must not reopen a finished decision from this reader's cached queue. */}
+              <JudgmentContinuation next={nextAfterDecision} nextState={nextState} replaceNext={feedback.kind !== 'defer'} />
+              </div>
             ) : rejectOpen ? (
               <div data-testid="review-reject-panel">
                 <fieldset disabled={busy !== null}>
@@ -712,7 +685,7 @@ function ReviewCard(props: {
                   <button
                     type="button"
                     data-testid="review-approve"
-                    disabled={approveDisabled || busy !== null}
+                    disabled={approveDisabled || busy !== null || incident?.status === 'mismatch'}
                     onClick={onApprove}
                     className="inline-flex min-h-11 items-center rounded-md border border-gov bg-gov px-4 py-2 text-body text-paper hover:bg-gov-2 disabled:opacity-50"
                   >

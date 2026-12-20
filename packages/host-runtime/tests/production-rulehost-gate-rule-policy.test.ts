@@ -16,6 +16,8 @@ import type { HostEvent, HostEventResult } from '@principles/core/host';
 import {
   RuleCodeOwnerDecisionService,
   SqliteActivationSafetyStore,
+  SqliteActivationStateStore,
+  readPolicyShadowSummary,
   computeArtifactDigest,
   mapPiArtifactRow,
   type PiArtifactRow,
@@ -94,6 +96,78 @@ function confirmDelivery(event: HostEvent, ruleId: string): void {
 }
 
 describe('RulePolicyV2 in the production RuleHost gate', () => {
+  it('isolates a shadow larger than 512 KiB from a healthy live deny', async () => {
+    await arm({ ruleId: 'huge', action: SHADOW, enforcement: BLOCK, rewriteContent: c => ({ ...c, extra: 'x'.repeat(524288) }) });
+    await arm({ ruleId: 'healthy', action: LIVE, enforcement: BLOCK });
+    const result = await run(makeGate());
+    expect(result.decision).toBe('deny');
+    expect(JSON.stringify(result.warnings)).toContain('artifact_content_budget_exceeded');
+  });
+
+  it('reserves the bounded batch for live even behind 32 shadows', async () => {
+    for (let i = 0; i < 32; i++) await arm({ ruleId: 'shadow-' + i, action: SHADOW, enforcement: BLOCK });
+    await arm({ ruleId: 'healthy', action: LIVE, enforcement: BLOCK });
+    const result = await run(makeGate());
+    expect(result.decision).toBe('deny');
+    expect(JSON.stringify(result.warnings)).toContain('active_rule_limit_exceeded');
+  });
+
+  it('detects a conflicting eligible target even when the shadow is outside the batch', async () => {
+    await arm({ ruleId: 'focus', action: LIVE, enforcement: BLOCK });
+    for (let i = 0; i < 32; i++) await arm({ ruleId: 'shadow-' + i, action: SHADOW, enforcement: BLOCK });
+    await arm({ ruleId: 'zzz', action: SHADOW, enforcement: BLOCK });
+    workspace.connection.getDb().prepare("UPDATE activations SET target_ref='impl://focus' WHERE activation_id='act-zzz'").run();
+    const result = await run(makeGate());
+    expect(result.decision).toBe('allow');
+    expect(JSON.stringify(result.warnings)).toContain('duplicate_active_activation');
+  });
+
+  it('counts each physical call once across retries', async () => {
+    await arm({ ruleId: 'repeat', action: SHADOW, enforcement: BLOCK, appliesTo: ['write', 'execute'] });
+    const gate = makeGate();
+    const event = writeEvent(workspace);
+    for (let i = 0; i < 18; i++) await run(gate);
+    await Promise.all(Array.from({ length: 100 }, () => run(gate, event)));
+    expect(decisions()).toHaveLength(19);
+    expect(workspace.connection.getDb().prepare("SELECT applicable_count AS n FROM policy_session_counters WHERE rule_id='repeat'").get()).toEqual({ n: 19 });
+    const summary = () => readPolicyShadowSummary({ workspaceDir: workspace.gov, activationId: 'act-repeat' });
+    expect(summary()).toMatchObject({ observed: 19, matched: 19, neutralControl: 0 });
+    await run(gate, bashEvent(workspace, 'git status'));
+    expect(summary()).toMatchObject({ observed: 20, matched: 19, neutralControl: 1 });
+  }, 30000);
+
+  it('paired synthetic host writes only after correction and stops intervening on deactivation', async () => {
+    const gate = makeGate();
+    const file = path.join(workspace.project, 'harmless-output.txt');
+    const attempt = async (session: string, text: string) => {
+      const result = await run(gate, writeEvent(workspace, 'harmless-output.txt', session));
+      if (result.decision === 'allow') fs.writeFileSync(file, text, { flag: 'wx' });
+      return result.decision;
+    };
+    expect(await attempt('control', 'control')).toBe('allow');
+    expect(fs.readFileSync(file, 'utf8')).toBe('control');
+    fs.unlinkSync(file);
+    await arm({ ruleId: 'delivery', action: LIVE, enforcement: BLOCK });
+    expect(await attempt(SESSION, 'unchecked')).toBe('deny');
+    expect(fs.existsSync(file)).toBe(false);
+    declareVerify(workspace);
+    expect(await attempt(SESSION, 'declared')).toBe('allow');
+    expect(fs.readFileSync(file, 'utf8')).toBe('declared');
+    fs.unlinkSync(file);
+    expect(await new SqliteActivationStateStore(workspace.connection).deactivateActivation('act-delivery', new Date().toISOString())).toBe(true);
+    expect(await attempt('after-stop', 'unrestricted')).toBe('allow');
+    expect(fs.readFileSync(file, 'utf8')).toBe('unrestricted');
+  });
+
+  it('rolls back a decision on counter failure without losing the deny', async () => {
+    await arm({ ruleId: 'atomic', action: LIVE, enforcement: BLOCK });
+    workspace.connection.getDb().exec("CREATE TRIGGER reject_counter BEFORE INSERT ON policy_session_counters BEGIN SELECT RAISE(ABORT, 'fault'); END");
+    const result = await run(makeGate());
+    expect(result.decision).toBe('deny');
+    expect(JSON.stringify(result.warnings)).toContain('policy_ledger_write_failed');
+    expect(decisions()).toHaveLength(0);
+  });
+
   it('reminds: allows the call, delivers the live reminder text and records one ledger row and counter', async () => {
     await arm({ ruleId: 'rule-remind', action: LIVE, enforcement: REMIND });
     const event = writeEvent(workspace);
@@ -159,6 +233,10 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect((await run(gate, delivered)).decision).toBe('allow');
     expect(decisions()).toHaveLength(2);
     confirmDelivery(delivered, 'rule-physical');
+    const repeated = await run(gate, delivered);
+    expect(repeated.decision).toBe('allow');
+    expect(advisoryOf(repeated)).toBeUndefined();
+    expect((await run(gate, replayed)).decision).toBe('allow');
     const next = await run(gate);
     expect(next.decision).toBe('deny');
   });
