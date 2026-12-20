@@ -1,5 +1,34 @@
 # @principles/codex-adapter
 
+## 0.17.14
+
+### Patch Changes
+
+- 7074ced: Guard PD-Lab generation requests at the CLI adapter boundary and refuse malformed revocation records.
+  
+  Bind authorized forward observations to clean Git revisions and native OpenClaw model evidence when available.
+  
+  Verify the Codex rollout version and expose a pre-gate observation boundary for authorized Lab snapshots.
+- 8ab3080: Enable the shared Stage-2 context deferral in the Codex workspace worker only when Codex conversation ingestion is enabled, so a pending correction waits for transient transcript ordering instead of classifying without context; with ingestion off `source_order` can never arrive, so the worker keeps the previous no-context path (SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §6.2.5 follow-up).
+- Updated dependencies [9412fcd]
+- Updated dependencies [51e91b7]
+- Updated dependencies [7074ced]
+- Updated dependencies [42f11c4]
+- Updated dependencies [68e7b4e]
+- Updated dependencies [fe9261f]
+- Updated dependencies [b3f4580]
+- Updated dependencies [0a1bf5f]
+- Updated dependencies [8f29ca6]
+- Updated dependencies [0dcd56c]
+- Updated dependencies [acdf565]
+- Updated dependencies [acdf565]
+- Updated dependencies [b2b5fab]
+- Updated dependencies [b2b5fab]
+- Updated dependencies [698d15f]
+- Updated dependencies [8ab3080]
+  - @principles/core@14.2.0
+  - @principles/host-runtime@6.4.1
+
 ## 0.17.13
 
 ### Patch Changes
