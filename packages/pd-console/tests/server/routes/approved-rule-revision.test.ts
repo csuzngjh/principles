@@ -10,6 +10,7 @@ import type { OwnerPromotionActor } from '@principles/core/runtime';
 import { createRuntimeStateHandle, SqliteDiagnosticianCommitter, PrincipleTreeLedgerAdapter, SqliteApprovalQueueStore, SqliteActivationStateStore, createPITaskDiagnosticJson, hydratePITaskRecord } from '@principles/core/runtime';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
 import { validateApprovedRuleRevisionPreview } from '../../../src/shared/approved-rule-revision-contract.js';
+import { validPolicyArtifact } from '../../helpers/policy-artifact.js';
 
 const actor: OwnerPromotionActor = { principal: { kind: 'configured_owner', ownerId: 'real-owner' }, authentication: { method: 'local_owner_session', credentialId: 'real-credential' } };
 const input = { expectedArtifactId: 'approved-artifact', expectedArtifactDigest: 'sha256:' + 'a'.repeat(64), expectedBindingRevision: 2,
@@ -57,7 +58,7 @@ async function seedApprovedRule(workspaceDir: string) {
   for (const [kind, dependency] of [['philosopher', 'dreamer'], ['scribe', 'philosopher'], ['artificer', 'scribe'], ['evaluator', 'artificer'], ['rollout_reviewer', 'evaluator']] as const) {
     await manager.createTask({ taskId: kind, taskKind: kind, status: 'succeeded', attemptCount: 1, maxAttempts: 3, diagnosticJson: createPITaskDiagnosticJson({ channel: 'code_tool_hook', dependencyTaskIds: [dependency], inputArtifactRefs: [], outputArtifactRefs: [], timeoutMs: 1234, correlationId: candidate.candidateId }) });
   }
-  await manager.piArtifactStore.createArtifact({ artifactId: 'approved-artifact', artifactKind: 'rule', sourceTaskId: 'evaluator', sourcePrincipleId: principleId, lineageArtifactIds: [], validationStatus: 'validated', createdAt: now, updatedAt: now, contentJson: JSON.stringify({ identityResolution: { candidateId: candidate.candidateId, principleId, basis: 'owner_rule_binding', bindingRevision: binding.binding.revision, decisionId: binding.binding.decisionId }, implementationCode: 'old-noncompliant-code' }) });
+  await manager.piArtifactStore.createArtifact({ artifactId: 'approved-artifact', artifactKind: 'rule', sourceTaskId: 'evaluator', sourcePrincipleId: principleId, lineageArtifactIds: [], validationStatus: 'validated', createdAt: now, updatedAt: now, contentJson: JSON.stringify({ ...validPolicyArtifact(), identityResolution: { candidateId: candidate.candidateId, principleId, basis: 'owner_rule_binding', bindingRevision: binding.binding.revision, decisionId: binding.binding.decisionId } }) });
   const approvals = new SqliteApprovalQueueStore(manager.connection);
   const queued = await approvals.enqueue({ artifactId: 'approved-artifact', channel: 'code_tool_hook', riskLevel: 'high' }, now);
   if (!(await approvals.approve(queued.approvalId, 'real-owner')).ok) throw new Error('Fixture approval failed');

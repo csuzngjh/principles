@@ -142,9 +142,9 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
       <h3 className="mb-3 text-reading font-medium text-ink">{t('pages.focus.workbench.proposal')}</h3>
       {loading ? <p role="status" className="text-sm text-ink-3">{t('pages.focus.workbench.loading')}</p> : <>
         {bodyText ? <>
-          <p className="mb-2 text-[12px] text-ink-4">{t(body?.kind === 'rule_code' ? 'pages.focus.workbench.codePreview' : 'pages.focus.workbench.textPreview')}</p>
+          <p className="mb-2 text-[12px] text-ink-4">{t('pages.focus.workbench.textPreview')}</p>
           <p className="whitespace-pre-wrap break-words text-reading leading-[1.85] text-ink">{truncateByCodePoints(bodyText, 240)}</p>
-          <details className="mt-4 rounded-[4px] border border-line px-4 py-3 text-body"><summary className="cursor-pointer text-gov">{t(body?.kind === 'rule_code' ? 'pages.focus.workbench.fullCode' : 'pages.focus.workbench.fullText')}</summary>
+          <details className="mt-4 rounded-[4px] border border-line px-4 py-3 text-body"><summary className="cursor-pointer text-gov">{t('pages.focus.workbench.fullText')}</summary>
             <div className="mt-4 whitespace-pre-wrap break-words text-reading leading-[1.85] text-ink-2">{bodyText}</div>
           </details>
         </> : <p className="text-sm text-amber">{t('pages.focus.workbench.exactMaterialMissing')}</p>}

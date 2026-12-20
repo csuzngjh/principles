@@ -873,7 +873,7 @@ export type RuntimePromptActivationsInjectedEventDataStatic = Static<typeof Runt
  * Emitted from rule-host.ts when:
  *   - Compilation throws (syntax error, etc.)
  *   - Module has no evaluate function
- *   - content_json is missing implementationCode
+ *   - content_json is not a valid RulePolicyV2 artifact
  */
 export interface RuleHostUnhealthyEventData {
   activationId: string;

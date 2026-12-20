@@ -192,7 +192,7 @@ describe('Proven Channel Baseline (PRI-240)', () => {
       }
     });
 
-    it('RuleHost fixture fails loud for a historical implementationCode artifact', async () => {
+    it('RuleHost fixture fails loud for a non-RulePolicyV2 artifact', async () => {
       const writer = new RuleHostWriter();
       const badArtifact: ReturnType<typeof makeRuleArtifact> = {
         ...makeRuleArtifact(),
@@ -207,7 +207,7 @@ describe('Proven Channel Baseline (PRI-240)', () => {
 
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.reason).toContain('legacy_rulecode_not_executable');
+        expect(result.reason).toBe('artifact_not_rule_policy');
       }
     });
 

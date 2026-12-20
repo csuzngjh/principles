@@ -299,7 +299,6 @@ insertPiArtifact.run(
   JSON.stringify([BAD_TRACE_DREAMER_ARTIFACT_ID]), 'validated',
   JSON.stringify({
     sourceTrace: { dreamerArtifactId: BAD_TRACE_DREAMER_ARTIFACT_ID },
-    implementationCode: 'function evaluate(input, helpers) { return { decision: "requireApproval", matched: true, reason: "test" }; }',
     goldenTrace: {
       traceId: 'gt-bad-trace-1',
       sourcePainId: 'pain-e2e-1',
@@ -599,14 +598,21 @@ insertClickApproval.run(
 // approves "the first pending approval" and would otherwise hit one of these.
 function seedIntentConflictFixtures(): void {
   const INTENT_HASH = 'sha256:e2e-intent-anchor';
-  const strategicContract = (assessment: Record<string, unknown>) => JSON.stringify({
+  const strategicContract = (assessment: Record<string, unknown>, channel: string) => JSON.stringify({
     title: '意图冲突审批测试材料',
     text: '先对齐意图再改变治理行为：冲突未解决前不得批准。',
-    // code_tool_hook cards read their body from implementationCode, and the
+    // code_tool_hook cards read their body from RulePolicyV2, and the
     // readable-subject gate needs a statement — without both the card would be
     // refused for a different reason and mask the strategic fence under test.
     principleDraft: { statement: '先对齐意图再改变治理行为。', rationale: '冲突必须对应明确的意图字段。' },
-    implementationCode: 'function evaluate(input, helpers) { return { decision: "requireApproval", matched: true, reason: "intent-conflict" }; }',
+    ...(channel === 'code_tool_hook'
+      ? rulePolicyArtifactContent({
+        principleId: PRINCIPLE_IDS.intentBlockedHook,
+        ruleId: 'rule-intent-conflict-hook',
+        label: 'intent-conflict-hook',
+        targetKeys: ['intent-conflict.txt'],
+      })
+      : {}),
     intentContract: {
       ownerIntent: '不要在未核对意图的情况下改变治理行为。',
       targetBehavior: '决定前先确认冲突对应的意图字段。',
@@ -645,7 +651,7 @@ function seedIntentConflictFixtures(): void {
     stateDb.prepare(`INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count, max_attempts, diagnostic_json)
       VALUES (?, 'scribe', 'succeeded', ?, ?, 0, 3, ?)`)
       .run(taskId, eightDaysAgo, eightDaysAgo, scribeTaskDiagnosticJson);
-    const content = strategicContract(tradeoffAssessment(fixture.declared, true));
+    const content = strategicContract(tradeoffAssessment(fixture.declared, true), fixture.channel);
     insertPiArtifact.run(
       `artifact-intent-${fixture.suffix}`, 'principle', taskId, fixture.principleId,
       '[]', 'validated', content, now, now,
@@ -685,7 +691,7 @@ function seedIntentConflictFixtures(): void {
     stateDb.prepare(`INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at, attempt_count, max_attempts, diagnostic_json)
       VALUES (?, 'scribe', 'succeeded', ?, ?, 0, 3, ?)`)
       .run(taskId, eightDaysAgo, eightDaysAgo, scribeTaskDiagnosticJson);
-    const content = strategicContract(classAssessment(fixture.conflict));
+    const content = strategicContract(classAssessment(fixture.conflict), 'prompt');
     insertPiArtifact.run(
       `artifact-intent-${fixture.suffix}`, 'principle', taskId, fixture.principleId,
       '[]', 'validated', content, now, now,

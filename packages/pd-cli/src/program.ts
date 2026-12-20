@@ -1342,9 +1342,9 @@ artifactCmd
 
 registerMvpCommands(program);
 
-// ─── Historical RuleCode inspection (PRI-1338) ─────────────────────────────
-// Read-only display of retained code-bearing artifacts. No validation, replay,
-// activation, mutation, or execution of implementationCode.
+// ─── Rule inspection (PRI-1338) ──────────────────────────────────────────────
+// Read-only display of rule artifacts. No validation, replay, activation,
+// mutation, or execution through this inspection command.
 
 registerRuleCommand(program);
 

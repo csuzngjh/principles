@@ -169,9 +169,9 @@ describe('PRI-577 shadow telemetry dual-directory reading', () => {
     });
   });
 
-  it('keeps legacy code artifacts on the original shadow telemetry path', () => {
+  it('keeps non-RulePolicy rule artifacts on the original shadow telemetry path', () => {
     writeEventsFile('.state/logs', '2026-08-21', [makeEventLine()]);
-    const summary = readShadowSummaryForArtifactActivation({ workspaceDir, activationId: ACTIVATION_ID, artifactContentJson: JSON.stringify({ implementationCode: 'legacy' }) });
+    const summary = readShadowSummaryForArtifactActivation({ workspaceDir, activationId: ACTIVATION_ID, artifactContentJson: JSON.stringify({ ruleId: 'legacy-rule' }) });
     expect(summary.observed).toBe(1);
     expect(summary.unavailableReason).toBeUndefined();
   });

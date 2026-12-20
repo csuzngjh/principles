@@ -101,7 +101,7 @@ describe('recovery-control registry ↔ real console route dispatch (SPEC R1)', 
     const now = '2026-10-29T00:00:00.000Z';
     const db = conn.getDb();
     db.prepare("INSERT INTO tasks (task_id, task_kind, status, created_at, updated_at) VALUES ('task-reg-review', 'diagnosis', 'pending', ?, ?)").run(now, now);
-    db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at) VALUES ('artifact-reg-review', 'rule', 'task-reg-review', '["parent-1"]', 'validated', ?, ?, ?)`).run(JSON.stringify({ implementationCode: 'export function evaluate(){ return { decision: "allow", matched: false, reason: "neutral" }; }' }), now, now);
+    db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at) VALUES ('artifact-reg-review', 'rule', 'task-reg-review', '["parent-1"]', 'validated', ?, ?, ?)`).run(JSON.stringify({ ruleId: 'rule-reg-review', rulePolicy: { version: 2, appliesTo: ['write'] } }), now, now);
     db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at) VALUES ('act-reg-review', 'idem-reg-review', 'artifact-reg-review', 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-reg-review', ?, NULL)`).run(now);
     db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, version, updated_at) VALUES ('act-reg-review', 'eligible', 1, ?)`).run(now);
     conn.close();

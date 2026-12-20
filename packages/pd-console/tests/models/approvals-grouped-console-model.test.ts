@@ -7,7 +7,7 @@
  * 证据边界（SPEC E11 / AC-R1）：
  * - scribe（principleDraft.title+statement）是生产可达分支（runtime scribe
  *   写入该形状）——按生产路径验证；
- * - rule（implementationCode 注释提取）未发现生产写入方——此处为提取函数级
+ * - rule_policy（P-8 卡片渲染）由下方独立用例覆盖；已退役的 JS 代码注释提取路径不再产生描述
  *   验证 + 向后兼容，不冒称当前生产数据路径；
  * - 动态数据疑似损坏原文必须逐字保留：本测试同时锁死「输出不改写真实值」。
  */
@@ -142,26 +142,21 @@ describe("R1 — extractCandidateDescription 静态乱码（生产路径 getAppr
     expect(description.includes(statement)).toBe(true);
   });
 
-  it("rule 分支（提取函数级验证，无生产写入方）：principle+rule 注释提取不再注入替换字符", async () => {
+  it("已退役的 rule 代码注释字段不再产生审批描述", async () => {
     const principleId = "22222222-2222-4222-8222-222222222222";
-    const principleText = "先确认范围，再修改现有内容";
-    const ruleText = "删除或整体重写前必须说明影响";
-    const implementationCode = [
-      "// Principle: " + principleText,
-      "// Rule: " + ruleText,
+    const legacyJs = [
+      "// Principle: 先确认范围，再修改现有内容",
+      "// Rule: 删除或整体重写前必须说明影响",
       "if (changingSharedState) requireConfirmation();",
     ].join("\n");
-    seedArtifact("art-r1-rule", principleId, JSON.stringify({ principleId, implementationCode }));
+    seedArtifact("art-r1-rule", principleId, JSON.stringify({ principleId, legacyJs }));
     seedApproval("apr-r1-rule", "art-r1-rule");
 
     const model = new ApprovalsGroupedConsoleModel(tmpDir);
     const result = await model.getApprovalsGrouped("openclaw");
     const group = result.groups.find((g) => g.records.some((r) => r.artifactId === "art-r1-rule"));
     expect(group).toBeDefined();
-    const description = group?.candidateDescription as string;
-    expect(description.includes(REPLACEMENT_CHAR)).toBe(false);
-    expect(description.includes(principleText)).toBe(true);
-    expect(description.includes(ruleText)).toBe(true);
+    expect(group?.candidateDescription).toBeUndefined();
   });
 
   it("RulePolicy 分支：审批描述使用同一 P-8 卡片渲染，不是空卡片或第二套投影", async () => {

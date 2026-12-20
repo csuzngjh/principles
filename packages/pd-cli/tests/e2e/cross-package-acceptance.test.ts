@@ -48,6 +48,8 @@ import {
   RuntimeStateManager,
   SqliteApprovalQueueStore,
   SqliteActivationStateStore,
+  SqliteActivationSafetyStore,
+  computeArtifactDigest,
   SqlitePIArtifactStore,
   ActivationDispatcher,
   ApprovalCompletionService,
@@ -579,11 +581,45 @@ describe('Cross-Package Acceptance Test (PRI-408 P1/P2 fixes) — unsplippable c
     );
 
     // ── Step 7b: Promote shadow → live (PRI-489) ──────────────────────────
-    // This lower-level store call verifies the persistence transition only;
-    // production callers must enter through RuleCodeOwnerDecisionService.
+    // Promote through SqliteActivationSafetyStore.commitPromotion (the single
+    // durable promotion commit path) with a real digest binding and Owner
+    // enforcement decision so the gate evaluates it in live mode.
     const activationId = activationRecord!.activationId;
-    const promoteResult = await stateStore.promoteActivation(activationId, new Date().toISOString());
-    expect(promoteResult).toBe(true);
+    const promotedAt = new Date().toISOString();
+    const artifactDigest = computeArtifactDigest(revisedSnapshot);
+    const snapshotId = `snap-xpkg-${activationId}`;
+    const snapshotDigest = `sha256:${snapshotId}`;
+    const promoteResult = await new SqliteActivationSafetyStore(sm2.connection).commitPromotion({
+      decision: {
+        decisionId: `dec-promote-${activationId}`,
+        subject: { kind: 'activation', activationId, artifactId: revisedArtifactId, artifactDigest },
+        decision: 'promote_live',
+        principal: { kind: 'configured_owner', ownerId: 'owner-001' },
+        authentication: { method: 'cli_owner_credential', credentialId: 'cred-test' },
+        reasonCode: 'owner_accepts_shadow_evidence',
+        note: 'cross-package acceptance promotion',
+        evidenceSnapshotId: snapshotId,
+        enforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: 1 },
+        decidedAt: promotedAt,
+      },
+      evidenceSnapshot: {
+        snapshotId,
+        snapshotDigest,
+        artifactDigest,
+        lineageRefs: [],
+        hostRuntimeVersion: 'test',
+        safetyGateResults: [],
+        shadowSummary: { observed: 1, matched: 1, wouldBlock: 1, wouldAllow: 0, requireApproval: 0, autoCorrect: 0, errors: 0, neutralControl: 0, firstObservedAt: null, lastObservedAt: null },
+        configurationVersion: 'config',
+        redaction: { version: 'redaction', rawParametersStored: false },
+        createdAt: promotedAt,
+      },
+      readinessEvaluationId: `readiness-${activationId}`,
+      evidenceSnapshotDigest: snapshotDigest,
+      expectedControlVersion: 1,
+      idempotencyKey: `promote-${activationId}`,
+    });
+    expect(promoteResult.activationId).toBe(activationId);
 
 
     // Verify the action is now live

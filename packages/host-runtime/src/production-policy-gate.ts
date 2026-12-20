@@ -125,8 +125,14 @@ export interface PolicyRuleOutcome {
   result: RuleHostResult;
 }
 
+export interface PolicyRuleError {
+  active: ActivePolicy;
+  reason: string;
+}
+
 export interface PolicyRun {
   outcomes: readonly PolicyRuleOutcome[];
+  errors: readonly PolicyRuleError[];
   observations: readonly PolicyObservation[];
   /** Human-readable problems for the host logger, with their next action. */
   warnings: readonly { reason: string; nextAction: string }[];
@@ -436,6 +442,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
     }
 
     const outcomes: PolicyRuleOutcome[] = [];
+    const errors: PolicyRuleError[] = [];
     const unreminded: ActivePolicy[] = [];
     for (const active of args.candidates) {
       try {
@@ -455,8 +462,10 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
         outcomes.push({ active, evaluation, result: toRuleHostResult(evaluation, request, renderer) });
         if (withoutChannel && evaluation.conclusion === 'observe') unreminded.push(active);
       } catch (error: unknown) {
+        const message = errorText(error);
+        errors.push({ active, reason: message });
         warnings.push({
-          reason: `policy_evaluation_failed: rule ${active.ruleId} (${active.mode}): ${errorText(error)}`,
+          reason: `policy_evaluation_failed: rule ${active.ruleId} (${active.mode}): ${message}`,
           nextAction: 'the rule was not judged for this call; report the evaluator fault',
         });
       }
@@ -510,7 +519,7 @@ export function createPolicyRuntime(options: RulePolicyGateOptions | undefined, 
         observations.push({ kind: 'policy_ledger_write_failed', ruleId: subject.active.ruleId, activationId: subject.active.activationId, mode: subject.active.mode, reason: failure.slice(0, MAX_REASON), nextAction });
       }
     }
-    return { outcomes, observations: observations.slice(0, MAX_OBSERVATIONS), warnings, advisory, advisoryRuleIds };
+    return { outcomes, errors, observations: observations.slice(0, MAX_OBSERVATIONS), warnings, advisory, advisoryRuleIds };
   };
 
   return {

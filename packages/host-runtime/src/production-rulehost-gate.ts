@@ -34,6 +34,7 @@ import {
   policyModeOfAction,
   type ActivePolicy,
 } from './rule-policy-active.js';
+import { observeRulePolicySafety } from './rule-policy-safety-circuit.js';
 
 const WARNING_LIMIT = 500;
 const MAX_WARNINGS = 16;
@@ -380,10 +381,19 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
         return { decision: 'allow', source: event.source, warnings: [boundedWarning(`active_rule_limit_exceeded: maximum ${MAX_ACTIVE_RULES}`, 'deactivate excess active RuleHost rules and retry')], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
       } else {
         for (const row of rows) {
-          if (!isRecord(row) || typeof row.content_bytes !== 'number' || !Number.isSafeInteger(row.content_bytes) || row.content_bytes < 0) {
+          if (!isRecord(row)) {
+            return { decision: 'allow', source: event.source, warnings: [boundedWarning('artifact_content_size_invalid', 'inspect state.db artifact content integrity')], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
+          }
+          // Non-live (shadow/challenger) rows must never abort live evaluation in
+          // the pre-loop; let the per-row guard below skip only that row with
+          // warning + fault while live rules continue.
+          const rowMode = policyModeOfAction(row.action);
+          if (typeof row.content_bytes !== 'number' || !Number.isSafeInteger(row.content_bytes) || row.content_bytes < 0) {
+            if (rowMode !== 'live') continue;
             return { decision: 'allow', source: event.source, warnings: [boundedWarning('artifact_content_size_invalid', 'inspect state.db artifact content integrity')], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
           }
           if (row.content_bytes > ARTIFACT_CONTENT_BYTES) {
+            if (rowMode !== 'live') continue;
             const activation = typeof row.activation_id === 'string' ? row.activation_id : 'unknown';
             return { decision: 'allow', source: event.source, warnings: [boundedWarning(`artifact_content_budget_exceeded: activation=${activation} bytes=${row.content_bytes} maximum=${ARTIFACT_CONTENT_BYTES}`, 'reduce the active artifact envelope and reactivate the rule')], metadata: withFaults({ evaluatedLiveRules: 0 }, evaluationFaults) };
           }
@@ -559,18 +569,6 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
               addFault(evaluationFaults, 'skipped', faultSource, `challenger_requires_rule_policy: ${activationId}`, 'only a RulePolicyV2 can be armed as a challenger; deactivate this activation');
               continue;
             }
-            if (!isRecord(content)) {
-              addWarning(warnings, `activation_artifact_invalid: ${activationId}`, 'inspect the artifact content; active rule artifacts must be RulePolicyV2 data');
-              addFault(evaluationFaults, 'skipped', faultSource, `activation_artifact_invalid: ${activationId}`, 'inspect the artifact content; active rule artifacts must be RulePolicyV2 data');
-              continue;
-            }
-            if (typeof content.implementationCode === 'string' && content.implementationCode.length > 0) {
-              const reason = `legacy_rulecode_not_executable: activation=${activationId}`;
-              const nextAction = 'historical code-bearing artifacts are read-only and cannot be executed; deactivate this activation or replace it with an Owner-approved RulePolicyV2 artifact';
-              addWarning(warnings, reason, nextAction);
-              addFault(evaluationFaults, 'skipped', faultSource, reason, nextAction);
-              continue;
-            }
             addWarning(warnings, `activation_artifact_invalid: ${activationId}`, 'active rule artifacts must be RulePolicyV2 data');
             addFault(evaluationFaults, 'skipped', faultSource, `activation_artifact_invalid: ${activationId}`, 'active rule artifacts must be RulePolicyV2 data');
             continue;
@@ -633,7 +631,78 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           });
         }
       }
-      const livePolicyOutcomes = (policyRun?.outcomes ?? []).filter((outcome) => outcome.active.mode === 'live');
+      const livePolicyOutcomes: PolicyRun['outcomes'][number][] = [];
+      for (const outcome of (policyRun?.outcomes ?? [])) {
+        if (outcome.active.mode !== 'live') continue;
+        const isInternalError = outcome.evaluation.conclusion === 'unknown'
+          && outcome.evaluation.reason === 'evaluator_internal_error';
+        const safetyDecision: 'allow' | 'block' | 'error' = isInternalError
+          ? 'error'
+          : outcome.result.decision === 'block'
+            ? 'block'
+            : 'allow';
+        const safety = await observeRulePolicySafety({
+          workspaceDir: event.context.workspaceDir,
+          activationId: outcome.active.activationId,
+          artifactId: outcome.active.artifactId,
+          ruleId: outcome.active.ruleId,
+          appliesTo: outcome.active.policy.appliesTo,
+          canonicalKind,
+          toolName: input.toolName,
+          params: input.params,
+          decision: safetyDecision,
+          matched: outcome.result.matched,
+        });
+        if (safety.tripped) {
+          const tripReason = safety.tripReason ?? 'runtime_health_failure';
+          const reason = safety.isolated
+            ? `activation_safety_circuit_tripped: activation=${outcome.active.activationId} reason=${tripReason}`
+            : `activation_safety_circuit_tripped: activation=${outcome.active.activationId} reason=${tripReason} isolationFailed=${safety.isolationError ?? 'unknown'}`;
+          const nextAction = safety.isolated
+            ? 'the activation was safety-isolated fail-open; review safety evidence and recover to shadow in the Owner Console'
+            : 'the call was forced fail-open, but durable isolation failed; inspect state.db and deactivate or isolate the activation manually';
+          addWarning(warnings, reason, nextAction);
+          addFault(evaluationFaults, 'unhealthy', {
+            activationId: outcome.active.activationId,
+            artifactId: outcome.active.artifactId,
+            ruleId: outcome.active.ruleId,
+            mode: 'live',
+          }, reason, nextAction);
+          continue;
+        }
+        livePolicyOutcomes.push(outcome);
+      }
+      for (const policyError of (policyRun?.errors ?? [])) {
+        if (policyError.active.mode !== 'live') continue;
+        const safety = await observeRulePolicySafety({
+          workspaceDir: event.context.workspaceDir,
+          activationId: policyError.active.activationId,
+          artifactId: policyError.active.artifactId,
+          ruleId: policyError.active.ruleId,
+          appliesTo: policyError.active.policy.appliesTo,
+          canonicalKind,
+          toolName: input.toolName,
+          params: input.params,
+          decision: 'error',
+          matched: false,
+        });
+        if (safety.tripped) {
+          const tripReason = safety.tripReason ?? 'runtime_health_failure';
+          const reason = safety.isolated
+            ? `activation_safety_circuit_tripped: activation=${policyError.active.activationId} reason=${tripReason}`
+            : `activation_safety_circuit_tripped: activation=${policyError.active.activationId} reason=${tripReason} isolationFailed=${safety.isolationError ?? 'unknown'}`;
+          const nextAction = safety.isolated
+            ? 'the activation was safety-isolated fail-open; review safety evidence and recover to shadow in the Owner Console'
+            : 'the call was forced fail-open, but durable isolation failed; inspect state.db and deactivate or isolate the activation manually';
+          addWarning(warnings, reason, nextAction);
+          addFault(evaluationFaults, 'unhealthy', {
+            activationId: policyError.active.activationId,
+            artifactId: policyError.active.artifactId,
+            ruleId: policyError.active.ruleId,
+            mode: 'live',
+          }, reason, nextAction);
+        }
+      }
 
       const implementations: LoadedImplementation[] = [];
       const liveEvaluatedResults: RuleHostResult[] = [];

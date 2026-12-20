@@ -298,10 +298,8 @@ function resolveScribe(output: Record<string, unknown>): StageResolution {
 
 function resolveArtificer(output: Record<string, unknown>): StageResolution {
   // ArtificerRuleOutput has no literal "changed files" / "API surface" field.
-  // `affectedTools` (list of tool names the rule affects) and
-  // `implementationSummary` are the closest semantically-corresponding
-  // fields (Requirement 1.13) — the real `implementationCode` is a tier2
-  // raw field and intentionally excluded from the summary.
+  // `affectedTools` and `implementationSummary` are the closest
+  // semantically-corresponding summary fields (Requirement 1.13).
   const affectedTools = readStringList(output, 'affectedTools');
   const implementationSummary = readString(output, 'implementationSummary');
   const toolCount = readArray(output, 'affectedTools')?.length ?? null;

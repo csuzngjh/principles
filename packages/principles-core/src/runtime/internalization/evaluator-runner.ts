@@ -1201,12 +1201,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const diagnosticReplayEvidence: { ran: true; passed: boolean; failedCaseCount: number } | undefined = undefined;
     const ownerStampRecoveryRequired = false;
 
-    const artificerParsedForRetirement = context.artificerArtifact ? this.parseArtificerArtifact(context.artificerArtifact) : null;
-    const legacyCodeBearing = artificerParsedForRetirement !== null
-      && typeof artificerParsedForRetirement.implementationCode === 'string'
-      && artificerParsedForRetirement.implementationCode.trim().length > 0;
-    const outputWantsLegacyGate = !policyArtifactOk && isEvaluatorOutputV2(output);
-    if (!policyArtifactOk && (legacyCodeBearing || outputWantsLegacyGate)) {
+    if (!policyArtifactOk && isEvaluatorOutputV2(output)) {
       const taskChannel = hydratePITaskRecord(task)?.channel;
       if (taskChannel === 'prompt') {
         finalOutput = withoutAdversarialResult(finalOutput);
@@ -1214,15 +1209,15 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
         this.emitEvent('prompt_code_artifact_ignored', taskId, {
           runId,
           sourceArtificerArtifactId: context.sourceArtificerArtifactId,
-          reason: 'legacy_rulecode_not_executable',
-          nextAction: 'prompt channel output remains a prompt artifact; executable RuleCode is retired',
+          reason: 'artifact_not_rule_policy',
+          nextAction: 'prompt channel output remains a prompt artifact; RulePolicyV2 is required for rule evaluation',
         });
       } else {
         return this.retryOrFail({
           taskId,
           task,
           errorCategory: 'input_invalid',
-          failureReason: `legacy_rulecode_not_executable: Artificer artifact ${context.sourceArtificerArtifactId ?? '(unknown)'} is code-bearing, but executable RuleCode generation and replay are retired. Regenerate the rule as a RulePolicyV2 artifact.`,
+          failureReason: `artifact_not_rule_policy: Artificer artifact ${context.sourceArtificerArtifactId ?? '(unknown)'} is not a valid RulePolicyV2 artifact. Regenerate the rule as a RulePolicyV2 artifact.`,
         });
       }
     }
@@ -2478,40 +2473,6 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     }
   }
 
-  // ── PRI-426: adversarial sandbox replay ─────────────────────────────────────
-
-  /**
-   * Parse the Artificer artifact contentJson defensively (Runtime Contract
-   * Rule 1/2/5). Returns null on any structural issue — the caller degrades.
-   */
-  // eslint-disable-next-line @typescript-eslint/class-methods-use-this
-  private parseArtificerArtifact(
-    contentJson: string,
-  ): {
-    readonly implementationCode: unknown;
-    readonly goldenTraceCases: unknown;
-    readonly ownerGoldenTraceCases: unknown;
-    readonly affectedTools: unknown;
-    readonly requiresContextVersion: unknown;
-    readonly evidenceRefs: unknown;
-  } | null {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(contentJson);
-    } catch {
-      return null;
-    }
-    if (!EvaluatorRunner.isRecord(parsed)) return null;
-    return {
-      implementationCode: parsed.implementationCode,
-      goldenTraceCases: parsed.goldenTraceCases,
-      ownerGoldenTraceCases: parsed.ownerGoldenTraceCases,
-      affectedTools: parsed.affectedTools,
-      requiresContextVersion: parsed.requiresContextVersion,
-      evidenceRefs: parsed.evidenceRefs,
-    };
-  }
-
   /**
    * PRI-911A — WRITER IDENTITY BOUNDARY (I1+I3): the principle id this runner
    * may carry onto a rule artifact is the bearer artifact's
@@ -2771,8 +2732,8 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
 
     this.emitEvent('rule_assembly_failed', taskId, {
       runId,
-      reason: 'legacy_rulecode_not_executable',
-      nextAction: 'regenerate the rule as a RulePolicyV2 artifact; historical implementationCode is read-only',
+      reason: 'artifact_not_rule_policy',
+      nextAction: 'regenerate the rule as a valid RulePolicyV2 artifact',
     });
     return null;
   }

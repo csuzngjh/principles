@@ -526,7 +526,7 @@ export class InternalizationChainIntegrityReadModel {
       // F9-2: Check activations.artifact_id → pi_artifacts.artifact_id (dangling reference).
       // An active activation's artifact_id must reference an existing pi_artifact.
       // If the artifact was deleted or the id was corrupted, the activation cannot
-      // function (RuleHost cannot load implementationCode, dispatcher cannot verify
+      // function (RuleHost cannot load the rule policy, dispatcher cannot verify
       // lineage). This is an error-level break (rc-6-lineage-consistency).
       const activations = db.prepare(
         'SELECT activation_id, artifact_id, channel FROM activations WHERE deactivated_at IS NULL'

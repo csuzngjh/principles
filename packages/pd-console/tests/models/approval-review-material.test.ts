@@ -25,9 +25,9 @@ describe('approvalReviewMaterial RulePolicy artifact', () => {
     expect(material.exactBody?.text).toContain('只有 4 次适用判断，触发率仅供参考');
   });
 
-  it('keeps the legacy implementationCode exact-body path unchanged', () => {
-    const material = approvalReviewMaterial({ artifactId: 'artifact-code', channel: 'code_tool_hook', contentJson: JSON.stringify({ implementationCode: 'function evaluate(input) { return { decision: "allow", matched: false, reason: "legacy" }; }' }) });
-    expect(material.availability).toBe('available');
-    expect(material.exactBody?.text).toContain('function evaluate');
+  it('returns unreadable with no exact body for non-RulePolicy code_tool_hook artifacts', () => {
+    const material = approvalReviewMaterial({ artifactId: 'artifact-code', channel: 'code_tool_hook', contentJson: JSON.stringify({ statement: 'legacy code artifact' }) });
+    expect(material.availability).toBe('unreadable');
+    expect(material.exactBody).toBeNull();
   });
 });

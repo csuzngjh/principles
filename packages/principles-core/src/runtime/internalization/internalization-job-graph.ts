@@ -45,8 +45,7 @@ export const ALLOWED_EDGES: readonly (readonly [PeerRunnerKind, PeerRunnerKind])
  *
  * The RuleCode sub-chain (artificer → evaluator) is never created on these
  * channels: they activate the validated Scribe `principle` artifact via
- * PromptWriter, so Artificer's mandatory RuleCode contract
- * (implementationCode + goldenTraceCases + affectedTools) is wrong-channel
+ * PromptWriter, so Artificer's RulePolicyV2 contract is wrong-channel
  * work. RolloutReviewer runs in its principle semantic mode instead.
  */
 const PRINCIPLE_SEMANTIC_EDGES: readonly (readonly [PeerRunnerKind, PeerRunnerKind])[] = [

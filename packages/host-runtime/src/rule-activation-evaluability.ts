@@ -71,7 +71,7 @@ export function evaluateRuleActivation(db: ReadonlyDb, activationId: string, art
     return { evaluable: false, reason: 'activation_artifact_invalid' };
   }
   if (!isPolicyArtifactContent(content)) {
-    return { evaluable: false, reason: isRecord(content) && typeof content.implementationCode === 'string' && content.implementationCode.length > 0 ? 'legacy_rulecode_not_executable' : 'activation_artifact_invalid' };
+    return { evaluable: false, reason: 'activation_artifact_invalid' };
   }
   if (digest.outcome !== 'verified') return { evaluable: false, reason: 'policy_digest_unbound' };
   const sourceRuleId = typeof row.source_rule_id === 'string' && row.source_rule_id.length > 0 ? row.source_rule_id : null;

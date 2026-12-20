@@ -36,6 +36,7 @@ import {
 } from '@principles/core/runtime';
 import { ApprovalsConsoleModel } from '../../src/server/models/ApprovalsConsoleModel.js';
 import { resolveWorkspaceHostToolSemantics } from '@principles/host-runtime';
+import { validPolicyArtifact } from '../helpers/policy-artifact.js';
 const OWNER_DECISION = { ownerId: 'owner-test', credentialId: 'cred-test', authenticationMethod: 'local_owner_session' as const };
 
 let ws: string;
@@ -60,7 +61,7 @@ const PARITY_ARTIFACT: PIArtifactRecord = {
   sourceRuleId: 'R_parity',
   lineageArtifactIds: [],
   validationStatus: 'validated',
-  contentJson: JSON.stringify({ implementationCode: 'const x = 1;', affectedTools: ['write_file'] }),
+  contentJson: JSON.stringify(validPolicyArtifact()),
   createdAt: '2026-09-04T00:00:00.000Z',
   updatedAt: '2026-09-04T00:00:00.000Z',
 };

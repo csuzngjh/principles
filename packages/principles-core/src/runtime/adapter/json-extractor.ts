@@ -153,7 +153,7 @@ export function extractJsonObjects(text: string): Record<string, unknown>[] {
  * Pick the candidate most likely to be the intended structured output,
  * scored by how many of the schema's required top-level keys it carries.
  * PRI-621 RC3: lineage fragments like {"scribeArtifactId":...} score 0
- * against a schema requiring taskId/implementationCode/etc., so the real
+ * against a schema requiring rulePolicy/taskId/etc., so the real
  * (later, larger) object wins even when a smaller fragment appears first.
  * Ties break toward more own keys, then larger serialized size. Without
  * requiredKeys (or when nothing scores), behavior degrades to the first

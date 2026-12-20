@@ -428,4 +428,60 @@ describe('ActivationDispatcher security boundary: rolloutDecision=approved requi
       expect(result.reason).toContain('approval_channel_mismatch');
     }
   });
+
+  it('does not short-circuit code_tool_hook to already_activated so dispatcher rule-replacement recovery can run', async () => {
+    const artifact = createTestArtifact({
+      artifactId: 'art-rule-rev-2',
+      artifactKind: 'rule',
+      sourcePrincipleId: 'a0000000-0000-4000-8000-000000000001',
+    });
+    const approvalStore = new MemoryApprovalQueueStore();
+    const artifactReadModel = new MemoryArtifactReadModel();
+    artifactReadModel.addArtifact(artifact);
+    const stateStore = new MemoryActivationStateStore();
+    await stateStore.recordActivation({
+      activationId: 'act-rule-rev-2',
+      idempotencyKey: 'art-rule-rev-2::code_tool_hook',
+      artifactId: 'art-rule-rev-2',
+      channel: 'code_tool_hook',
+      action: 'code_tool_hook_shadow_activate',
+      targetRef: 'impl://rule-rev-2',
+      activatedAt: '2026-06-18T01:00:00.000Z',
+      deactivatedAt: null,
+    });
+    const record = await approvalStore.enqueue({
+      artifactId: 'art-rule-rev-2',
+      channel: 'code_tool_hook',
+      riskLevel: 'high',
+    }, '2026-06-18T00:00:00.000Z');
+    await approvalStore.approve(record.approvalId, 'owner-001');
+
+    let dispatchCalls = 0;
+    const fakeDispatcher = {
+      async dispatch(input: Parameters<ActivationDispatcher['dispatch']>[0]) {
+        dispatchCalls += 1;
+        expect(input.channel).toBe('code_tool_hook');
+        expect(input.approvalId).toBe(record.approvalId);
+        return {
+          decision: 'activated' as const,
+          activationId: 'act-rule-rev-2',
+          action: 'code_tool_hook_shadow_activate',
+          targetRef: 'impl://rule-rev-2',
+        };
+      },
+    } as unknown as ActivationDispatcher;
+
+    const service = new ApprovalCompletionService(approvalStore, fakeDispatcher, stateStore);
+    const result = await service.completeApproval({
+      approvalId: record.approvalId,
+      actor: { kind: 'human', userId: 'owner-001' },
+      now: '2026-06-18T02:00:00.000Z',
+    });
+
+    expect(dispatchCalls).toBe(1);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.decision.decision).toBe('activated');
+    }
+  });
 });

@@ -179,7 +179,7 @@ function isMissingTableError(err: unknown): boolean {
  * review decision, instead of staring at a fabricated principleId.
  *
  * Supported shapes:
- * - rule:           extract `// Principle: <text>` and `// Rule: <text>` from implementationCode
+ * - rule_policy:    RulePolicyV2 P-8 card renderer
  * - principle/demo: contentJson.text
  * - scribe:         contentJson.principleDraft.title + .statement
  * - philosopher:    contentJson.principleCandidate.title
@@ -202,19 +202,6 @@ function extractCandidateDescription(contentJson: string, locale: 'zh-CN' | 'en'
   if (policy.ok) {
     const card = renderRulePolicyCard(policy.content.rulePolicy, policy.content.rulePolicy.suggestedEnforcement, rulePolicyCardHostFromArtifact(policy.content), locale, rulePolicyGenerationWarningsFromArtifact(policy.content, locale));
     return `${card.title} — ${card.summary}`;
-  }
-
-  // legacy rule artifact: extract from implementationCode comments
-  if (typeof obj.implementationCode === 'string') {
-    const principleMatch = /\/\/\s*Principle:\s*(.+)/.exec(obj.implementationCode);
-    const ruleMatch = /\/\/\s*Rule:\s*(.+)/.exec(obj.implementationCode);
-    const principleRaw = principleMatch ? principleMatch[1] : undefined;
-    const ruleRaw = ruleMatch ? ruleMatch[1] : undefined;
-    const principleText = principleRaw ? principleRaw.trim() : null;
-    const ruleText = ruleRaw ? ruleRaw.trim() : null;
-    if (principleText && ruleText) return `${principleText} — ${ruleText}`;
-    if (ruleText) return ruleText;
-    if (principleText) return principleText;
   }
 
   // principle artifact (demo shape): text field

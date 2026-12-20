@@ -407,11 +407,35 @@ export class SqliteActivationSafetyStore {
       if (!isRecord(source) || requiredString(source, 'artifact_id') !== decision.subject.artifactId) throw new Error(`Recovery requires one isolated live activation: ${decision.subject.activationId}`);
       const control: unknown = db.prepare(`SELECT enforcement, version FROM activation_control_states WHERE activation_id = ?`).get(decision.subject.activationId);
       if (!isRecord(control) || control.enforcement !== 'safety_isolated' || control.version !== input.expectedControlVersion) throw new Error(`Recovery expected isolated control version ${input.expectedControlVersion}`);
-      db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, 'recover_to_shadow', 'configured_owner', ?, ?, ?, ?, ?, ?, ?)`)
-        .run(decision.decisionId, input.idempotencyKey, decision.subject.activationId, decision.subject.artifactId, decision.subject.artifactDigest, decision.principal.ownerId, decision.authentication.method, decision.authentication.credentialId, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
+      let boundEnforcementJson: string;
+      if (decision.enforcement !== undefined) {
+        boundEnforcementJson = JSON.stringify(decision.enforcement);
+      } else {
+        const priorEnforcementRow: unknown = db.prepare(`
+          SELECT enforcement_json FROM activation_decisions
+          WHERE subject_kind = 'activation'
+            AND activation_id = ?
+            AND principal_kind = 'configured_owner'
+            AND enforcement_json IS NOT NULL
+          ORDER BY decided_at DESC, rowid DESC LIMIT 1
+        `).get(decision.subject.activationId);
+        const priorEnforcement = isRecord(priorEnforcementRow)
+          ? optionalString(priorEnforcementRow, 'enforcement_json')
+          : null;
+        if (priorEnforcement !== null) {
+          boundEnforcementJson = JSON.stringify(parseStoredEnforcement(priorEnforcement));
+        } else {
+          boundEnforcementJson = JSON.stringify({ start: 'observe', escalateAfterReminders: null, waiverQuota: 0 });
+        }
+      }
+      const sourceEnforcementJson = decision.enforcement === undefined ? null : JSON.stringify(decision.enforcement);
+      db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision, principal_kind, owner_id, authentication_method, credential_id, operator_kind, operator_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, ?, 'recover_to_shadow', 'configured_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(decision.decisionId, input.idempotencyKey, decision.subject.activationId, decision.subject.artifactId, decision.subject.artifactDigest, sourceEnforcementJson, decision.principal.ownerId, decision.authentication.method, decision.authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
       db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at) VALUES (?, ?, ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', ?, ?, NULL, NULL)`)
         .run(input.newActivationId, `recovery:${decision.subject.activationId}:${input.idempotencyKey}`, decision.subject.artifactId, requiredString(source, 'target_ref'), decision.decidedAt);
       db.prepare(`INSERT INTO activation_control_states (activation_id, enforcement, isolation_decision_id, version, updated_at) VALUES (?, 'eligible', NULL, 1, ?)`).run(input.newActivationId, decision.decidedAt);
+      db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision, principal_kind, owner_id, authentication_method, credential_id, operator_kind, operator_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, ?, 'recover_to_shadow', 'configured_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(`${decision.decisionId}:shadow`, `${input.idempotencyKey}:shadow`, input.newActivationId, decision.subject.artifactId, decision.subject.artifactDigest, boundEnforcementJson, decision.principal.ownerId, decision.authentication.method, decision.authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
       db.exec('COMMIT'); return { sourceActivationId: decision.subject.activationId, shadowActivationId: input.newActivationId, decisionId: decision.decisionId };
     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* best effort */ } throw error; }
   }
