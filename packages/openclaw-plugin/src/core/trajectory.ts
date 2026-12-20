@@ -1297,25 +1297,28 @@ export class TrajectoryDatabase {
     if (!Number.isFinite(nowMs) || !Number.isFinite(ttlMs) || ttlMs < 0) return 0;
     const nowIso = now.toISOString();
     return this.withWrite(() => {
-      const rows: unknown = this.db.prepare(`
-        SELECT id, created_at FROM signal_confirmations
-        WHERE ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
-      `).all();
-      if (!Array.isArray(rows) || rows.length === 0) return 0;
-      const update = this.db.prepare(`
-        UPDATE signal_confirmations
-        SET status = 'abandoned', resolved_at = ?, resolution = ?
-        WHERE id = ? AND ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
-      `);
-      let expired = 0;
-      for (const row of rows) {
-        if (!isRecord(row) || typeof row.id !== 'string' || row.id.length === 0) continue;
-        const createdMs = typeof row.created_at === 'string' ? Date.parse(row.created_at) : NaN;
-        if (Number.isFinite(createdMs) && nowMs - createdMs < ttlMs) continue;
-        const result = update.run(nowIso, 'ttl_expired', row.id);
-        if (Number(result.changes) > 0) expired += 1;
-      }
-      return expired;
+      const expireAll = this.db.transaction((): number => {
+        const rows: unknown = this.db.prepare(`
+          SELECT id, created_at FROM signal_confirmations
+          WHERE ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
+        `).all();
+        if (!Array.isArray(rows) || rows.length === 0) return 0;
+        const update = this.db.prepare(`
+          UPDATE signal_confirmations
+          SET status = 'abandoned', resolved_at = ?, resolution = ?
+          WHERE id = ? AND ${PENDING_ELIGIBLE_SIGNAL_CONFIRMATION_SQL}
+        `);
+        let expired = 0;
+        for (const row of rows) {
+          if (!isRecord(row) || typeof row.id !== 'string' || row.id.length === 0) continue;
+          const createdMs = typeof row.created_at === 'string' ? Date.parse(row.created_at) : NaN;
+          if (Number.isFinite(createdMs) && nowMs - createdMs < ttlMs) continue;
+          const result = update.run(nowIso, 'ttl_expired', row.id);
+          if (Number(result.changes) > 0) expired += 1;
+        }
+        return expired;
+      });
+      return expireAll();
     });
   }
 
