@@ -23,7 +23,7 @@ Measured directly from the repository before starting Phase 1:
 
 ## 2. Hard Safety & Quality Rules
 
-1. **One PR type per PR**: Never combine dead-file cleanup, structural file splits, DB-factory migration, and runtime behavior switches in the same PR.
+1. **One PR type per PR**: Never combine dead-file cleanup, structural file splits, DB-factory migration, and runtime behavior switches in the same PR. A latent defect uncovered while moving code may be fixed only as a small, separately described, regression-tested commit (never silently inside the move commit).
 2. **Zero external breakage during Phase 2**: When splitting any god file, keep the original file as a thin re-export facade so downstream packages and existing tests remain untouched.
 3. **Zero behavior drift**: Every Phase 1–3 PR must pass full CI (`Verify Merge Gate` + package test suites) with zero weakened assertions.
 4. **Clean-Slate discipline**: In Phase 4, once a switch is approved by the Owner, remove the retired path and its legacy tests in the same week instead of maintaining permanent dual tracks.
@@ -45,13 +45,13 @@ Measured directly from the repository before starting Phase 1:
 
 ### Phase 2 (`PRI-1359`) · God-File Decomposition Behind Re-Export Facades (Risk: Very Low · Est: 1–2 weeks)
 
-- [ ] **P2-1 · Split `packages/host-runtime/src/governance-signal-admission.ts` (3,300L → 6 cohesive modules)**
-  - `shared-correction-keyword-store.ts` (~350L, original L90–446): shared seed/live keyword store, mtime cache, sync detection.
-  - `admission-storage.ts` (~400L, original L447–855): admission DDL, transactional rate-limit bucket, Pain row writers.
-  - `pending-correction-review.ts` (~630L, original L1707–2340): Stage-2 pending claim/verify/release/record/settle lifecycle.
-  - `workbuddy-live-admission.ts` (~160L, original L2341–2502): WorkBuddy native live event gateway.
-  - `governance-continuation.ts` (~800L, original L2503–3300): Diagnostician task continuation, evidence promotion, crash-gap reconciliation, read-only counts.
-  - `governance-signal-admission.ts` (~800L): core admission entrypoint + verbatim re-exports of all existing public symbols.
+- [ ] **P2-1 · Split `packages/host-runtime/src/governance-signal-admission.ts` (3,300L → facade + cohesive internal modules; PR #3164, PRI-1359)**
+  - `shared-correction-keyword-store.ts` (~366L): shared seed/live keyword store, mtime cache, sync detection.
+  - `governance-admission-storage.ts` (~198L): admission DDL, store open/close, shared guards, read-only health counts.
+  - `governance-ingress-facts.ts` (~243L): PainIngress report builders and persisted behavior-trace evidence lookup.
+  - `governance-continuation.ts` (~786L): Diagnostician task continuation, evidence promotion, crash-gap reconciliation.
+  - `governance-signal-admission.ts` (~1,877L): core admission entrypoint, pending Stage-2 review, WorkBuddy gateway + verbatim re-exports of all existing public symbols.
+  - **Remaining**: split the pending Stage-2 review and WorkBuddy gateway out of the facade in a follow-up PR.
   - **Acceptance**: Zero signature/export changes; `Export Surface Gate` & all `host-runtime`/`openclaw-plugin`/`workbuddy-adapter` tests green.
 - [ ] **P2-2 · Split `packages/principles-core/src/runtime/index.ts` (2,407L)**
   - Group runtime exports into clean domain sub-barrels without breaking existing public package export paths.
@@ -93,3 +93,4 @@ Measured directly from the repository before starting Phase 1:
 | Date | Milestone / PR | Summary |
 | --- | --- | --- |
 | 2026-12-19 | Baseline & Plan Created | Completed full-repo architecture X-ray (961k LOC, 95 raw DB sites, 15+ god files, 1,051 dev scripts) and established this 4-phase plan. |
+| 2026-12-20 | P2-1 in review (PR #3164) | Split `governance-signal-admission.ts` (3,300L → 1,877L facade + 4 internal modules) with 59/59 public exports preserved; includes one regression-tested fix (no dangling `diagnostician_task_id` when `recordPain` returns `skipped`). Remaining pending Stage-2 review / WorkBuddy gateway split deferred to a follow-up PR; plan module names reconciled with the landed layout. |
