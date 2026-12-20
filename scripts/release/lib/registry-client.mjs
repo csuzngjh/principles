@@ -176,13 +176,19 @@ export async function fetchPackument(npmName, opts = {}) {
  * Fetch the manifest of one EXACT version. Throws RegistryError on
  * 5xx/network/malformed after bounded retries. Returns null on 404 (the
  * exact version does not exist).
+ *
+ * `fresh: true` appends `?write=true` (plus no-cache headers in `fetchJson`)
+ * just like `fetchPackument`: post-publish verification MUST NOT read a
+ * CDN-cached 404 for a version that just landed. Ordinary callers keep the
+ * default (false).
  */
 export async function fetchExactManifest(npmName, version, opts = {}) {
   assertValidNpmName(npmName);
   if (typeof version !== 'string' || !/^[\w.+-]+$/.test(version)) {
     throw new RegistryError(`invalid version for registry query: ${JSON.stringify(version)}`);
   }
-  const url = `${registryBase()}/${registryPath(npmName, version)}`;
+  const baseUrl = `${registryBase()}/${registryPath(npmName, version)}`;
+  const url = opts.fresh ? withFreshQuery(baseUrl) : baseUrl;
   try {
     return await withRetries(
       (attempt) => fetchJson(url, opts),

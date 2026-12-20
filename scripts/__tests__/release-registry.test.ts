@@ -262,4 +262,41 @@ describe('registry client: cohort freshness', () => {
     expect(parsed.searchParams.has('write')).toBe(false);
     expect(seen[0].headers['cache-control']).toBeUndefined();
   });
+
+  it('fresh exact-manifest reads append ?write=true and no-cache headers without disturbing the scoped version path', async () => {
+    const { fetchExactManifest } = await loadClient();
+    const seen: Array<{ url: string; headers: Record<string, string> }> = [];
+    const out = await fetchExactManifest('@principles/core', '14.2.1', {
+      fresh: true,
+      attempts: 1,
+      fetchImpl: async (url: string, init: { headers: Record<string, string> }) => {
+        seen.push({ url, headers: init.headers });
+        return jsonResponse(200, { name: '@principles/core', version: '14.2.1' });
+      },
+    });
+
+    expect(out).not.toBeNull();
+    const parsed = new URL(seen[0].url);
+    expect(parsed.pathname).toBe('/@principles/core/14.2.1');
+    expect(parsed.searchParams.get('write')).toBe('true');
+    expect(seen[0].headers['cache-control']).toBe('no-cache');
+    expect(seen[0].headers.pragma).toBe('no-cache');
+  });
+
+  it('ordinary exact-manifest reads keep the existing default behaviour', async () => {
+    const { fetchExactManifest } = await loadClient();
+    const seen: Array<{ url: string; headers: Record<string, string> }> = [];
+    await fetchExactManifest('@principles/core', '14.2.1', {
+      attempts: 1,
+      fetchImpl: async (url: string, init: { headers: Record<string, string> }) => {
+        seen.push({ url, headers: init.headers });
+        return jsonResponse(200, { name: '@principles/core', version: '14.2.1' });
+      },
+    });
+
+    const parsed = new URL(seen[0].url);
+    expect(parsed.pathname).toBe('/@principles/core/14.2.1');
+    expect(parsed.searchParams.has('write')).toBe(false);
+    expect(seen[0].headers['cache-control']).toBeUndefined();
+  });
 });

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   assertNoDowngrade,
@@ -647,4 +647,64 @@ describe('Codex pin materialization (Version PR) and post-publication verificati
       }),
     ).rejects.toThrow(/not published[\s\S]*nextAction/);
   });
+
+  it(
+    '--verify queries the registry with fresh=true (?write=true + no-cache) to bypass CDN-cached 404s after publish',
+    withFixture(async (dir) => {
+      seed(dir, target, expectedPins);
+      const { createServer } = await import('node:http');
+      const seen: Array<{ url: string; cacheControl?: string; pragma?: string }> = [];
+      const server = createServer((req, res) => {
+        seen.push({
+          url: req.url ?? '',
+          cacheControl: req.headers['cache-control'],
+          pragma: req.headers.pragma,
+        });
+        const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const match = /^\/(@[^/]+\/[^/]+)\/([^/]+)$/.exec(parsed.pathname);
+        if (!match) {
+          res.statusCode = 404;
+          res.end('{}');
+          return;
+        }
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ name: match[1], version: match[2] }));
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = (server.address() as { port: number }).port;
+      try {
+        const script = path.join(root, 'scripts/release/sync-codex-runtime-pins.mjs');
+        const stdout = await new Promise<string>((resolve, reject) => {
+          execFile(
+            process.execPath,
+            [script, '--verify', '--root', dir],
+            {
+              encoding: 'utf8',
+              env: {
+                ...process.env,
+                PD_RELEASE_REGISTRY: `http://127.0.0.1:${port}`,
+                PD_RELEASE_RETRY_DELAY_MS: '1',
+              },
+            },
+            (err, out) => {
+              if (err) reject(err);
+              else resolve(String(out));
+            },
+          );
+        });
+        const payload = JSON.parse(stdout);
+        expect(payload.ok).toBe(true);
+        expect(payload.verified).toBe(true);
+        expect(seen).toHaveLength(4);
+        for (const req of seen) {
+          const parsed = new URL(req.url, 'http://127.0.0.1');
+          expect(parsed.searchParams.get('write')).toBe('true');
+          expect(req.cacheControl).toBe('no-cache');
+          expect(req.pragma).toBe('no-cache');
+        }
+      } finally {
+        server.close();
+      }
+    }),
+  );
 });
