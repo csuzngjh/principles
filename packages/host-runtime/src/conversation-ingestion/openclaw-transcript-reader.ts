@@ -18,7 +18,8 @@
  *  - bounded in rows and bytes exactly like live capture;
  *  - NEVER throws: all failure is one structured discriminated union.
  */
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '../workspace-database.js';
 import { zstdDecompressSync } from 'node:zlib';
 
 export interface RecoveredTranscriptTurn {
@@ -164,7 +165,7 @@ export function readOpenclawTranscriptTurns(input: {
   const maxTextBytes = Math.max(1024, Math.min(input.maxTextBytes ?? DEFAULT_MAX_TEXT_BYTES, 1024 * 1024));
   let db: Database.Database;
   try {
-    db = new Database(input.agentDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(input.agentDbPath, { readonly: true });
   } catch (err) {
     return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }
@@ -263,7 +264,7 @@ export function findOpenclawTranscriptUserTurnByIdempotencyKey(input: {
   const maxRows = Math.max(1, Math.min(input.maxRows ?? DEFAULT_MAX_ROWS, 2000));
   let db: Database.Database;
   try {
-    db = new Database(input.agentDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(input.agentDbPath, { readonly: true });
   } catch (err) {
     return { status: 'db_unreadable', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }
@@ -327,7 +328,7 @@ export function findOpenclawTranscriptUserTurnByIdempotencyKey(input: {
 export function countOpenclawTranscriptUserTurns(agentDbPath: string, sessionId: string): number | null {
   let db: Database.Database;
   try {
-    db = new Database(agentDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(agentDbPath, { readonly: true });
   } catch {
     return null;
   }

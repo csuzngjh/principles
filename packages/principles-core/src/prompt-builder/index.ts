@@ -13,16 +13,13 @@
 
 // Types
 export type { SizeGuardOptions, TruncateResult } from './types.js';
-export type { RoutingInput, RoutingClassification } from './routing-guidance.js';
 export type { CoreLogger, ModelConfigObject } from './model-config.js';
 
 // Functions
-export { detectCorrectionCue } from './correction-cue.js';
 export { escapeXml } from './xml-escape.js';
 export { extractMessageContent } from './message-extraction.js';
 export { isMinimalTrigger } from './minimal-trigger.js';
 export { truncateInjectionToBudget } from './size-guard.js';
-export { containsKeyword, computeCombinedText, classifyTaskKind, buildReason, buildBlockers, READER_KEYWORDS, EDITOR_KEYWORDS, HIGH_ENTROPY_KEYWORDS } from './routing-guidance.js';
 export { isValidModelFormat, resolveModelFromConfig } from './model-config.js';
 
 

@@ -33,7 +33,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from './workspace-database.js';
 import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { readSourceMaterialAuthorization } from './source-material-authorization.js';
 import type { ObservationDatabaseFactory } from './governance-observation-store.js';
@@ -319,8 +320,10 @@ export function recordIdleAuditTurnCompleted(input: RecordTurnCompletedInput): {
     if (!input.databaseFactory) {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
-    db = input.databaseFactory ? input.databaseFactory(dbPath) : new Database(dbPath);
-    db.pragma('busy_timeout = 5000');
+    db = openSqliteDatabase(dbPath, {
+      wal: false,
+      ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
+    });
     ensureIdleAuditSchema(db);
     db.prepare(
       `INSERT INTO idle_audit_session_activity (
@@ -370,9 +373,11 @@ export function reserveIdleAuditDailyBudget(input: ReserveDailyBudgetInput): Res
     if (!input.databaseFactory) {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
-    const conn = input.databaseFactory ? input.databaseFactory(dbPath) : new Database(dbPath);
+    const conn = openSqliteDatabase(dbPath, {
+      wal: false,
+      ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
+    });
     db = conn;
-    conn.pragma('busy_timeout = 5000');
     ensureIdleAuditSchema(conn);
 
     const tx = conn.transaction((): ReserveDailyBudgetResult => {
@@ -577,9 +582,10 @@ export function verifyPrincipleVisibilityForAudit(
 
   let db: Database.Database | null = null;
   try {
-    db = input.stateDbFactory
-      ? input.stateDbFactory(stateDbPath)
-      : new Database(stateDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(stateDbPath, {
+      readonly: true,
+      ...(input.stateDbFactory ? { factory: input.stateDbFactory } : {}),
+    });
 
     // 1. Resolve immutable `principleVersion` via `artifactIds` from `pi_artifacts`
     let principleVersion: string | null = null;
@@ -921,9 +927,10 @@ async function runSingleIdleTurnAuditStep(
   let candidate: IdleAuditSessionCandidate | null;
   let readDb: Database.Database | null = null;
   try {
-    readDb = input.databaseFactory
-      ? input.databaseFactory(dbPath)
-      : new Database(dbPath, { readonly: true, fileMustExist: true });
+    readDb = openSqliteDatabase(dbPath, {
+      readonly: true,
+      ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
+    });
     candidate = findNextEligibleIdleSession({
       db: readDb,
       workspaceDir: input.workspaceDir,
@@ -988,8 +995,10 @@ async function runSingleIdleTurnAuditStep(
   const finish = (outcome: string, ok = true): RunIdleTurnAuditCycleReport => {
     let outcomeDb: Database.Database | null = null;
     try {
-      outcomeDb = input.databaseFactory ? input.databaseFactory(dbPath) : new Database(dbPath);
-      outcomeDb.pragma('busy_timeout = 5000');
+      outcomeDb = openSqliteDatabase(dbPath, {
+        wal: false,
+        ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
+      });
       recordIdleAuditOutcome({ db: outcomeDb, key: idempotencyKey, outcome, now });
     } catch {
       ok = false;
@@ -1053,8 +1062,10 @@ async function runSingleIdleTurnAuditStep(
   // Write Inbox-only candidate into governance_signal_admissions (never pain_events)
   let writeDb: Database.Database | null = null;
   try {
-    writeDb = input.databaseFactory ? input.databaseFactory(dbPath) : new Database(dbPath);
-    writeDb.pragma('busy_timeout = 5000');
+    writeDb = openSqliteDatabase(dbPath, {
+      wal: false,
+      ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
+    });
     if (!tableExists(writeDb, 'governance_signal_admissions')) {
       return {
         ok: false,
@@ -1345,9 +1356,10 @@ export function summarizeIdleTurnAuditEffectiveness(
 
   let db: Database.Database | null = null;
   try {
-    const conn = input.databaseFactory
-      ? input.databaseFactory(dbPath)
-      : new Database(dbPath, { readonly: true });
+    const conn = openSqliteDatabase(dbPath, {
+      readonly: true,
+      ...(input.databaseFactory ? { factory: input.databaseFactory } : {}),
+    });
     db = conn;
 
     if (tableExists(conn, 'idle_audit_outcomes')) {

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as crypto from 'crypto';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openCoreSqliteDatabase } from './store/sqlite-open.js';
 import { Value } from '@sinclair/typebox/value';
 import { extractPIMetadata } from './internalization-chain-integrity-read-model.js';
 import { createRemediationResult, remediationAction } from './remediation-contract.js';
@@ -555,7 +556,7 @@ export class InternalizationIntegrityRemediation {
   // add connection setup plus schema/DDL side effects to a zero-write path with
   // no safety gain.
   private detectBrokenDreamers(): BrokenDreamer[] {
-    const db = new Database(this.dbPath, { readonly: true });
+    const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     try {
       const dreamerTasks = db.prepare(
         "SELECT task_id, diagnostic_json FROM tasks WHERE task_kind = 'dreamer' AND status = 'succeeded'",
@@ -619,7 +620,7 @@ export class InternalizationIntegrityRemediation {
    * before releasing/renewing the lease.
    */
   private detectStuckLeases(): StuckLease[] {
-    const db = new Database(this.dbPath, { readonly: true });
+    const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     try {
       const leasedTasks = db.prepare(
         "SELECT task_id, lease_owner, lease_expires_at FROM tasks WHERE status = 'leased'",
@@ -672,7 +673,7 @@ export class InternalizationIntegrityRemediation {
    * runners that didn't properly close the run record.
    */
   private detectOrphanedRuns(): OrphanedRun[] {
-    const db = new Database(this.dbPath, { readonly: true });
+    const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     try {
       const runningRuns = db.prepare(
         "SELECT run_id, task_id FROM runs WHERE execution_status = 'running'",
@@ -722,7 +723,7 @@ export class InternalizationIntegrityRemediation {
    * we capture the validation message.
    */
   private detectMalformedRuns(): MalformedRun[] {
-    const db = new Database(this.dbPath, { readonly: true });
+    const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     try {
       const rows = db.prepare('SELECT * FROM runs').all() as Record<string, unknown>[];
       const results: MalformedRun[] = [];
@@ -764,7 +765,7 @@ export class InternalizationIntegrityRemediation {
 
   // Get current task status from DB
   private getTaskStatus(taskId: string): string {
-    const db = new Database(this.dbPath, { readonly: true });
+    const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     try {
       const row = db.prepare('SELECT status FROM tasks WHERE task_id = ?').get(taskId) as { status: string } | undefined;
       return row?.status ?? 'unknown';
@@ -775,7 +776,7 @@ export class InternalizationIntegrityRemediation {
 
   // Get current run execution status from DB
   private getRunStatus(runId: string): string {
-    const db = new Database(this.dbPath, { readonly: true });
+    const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     try {
       const row = db.prepare('SELECT execution_status FROM runs WHERE run_id = ?').get(runId) as { execution_status: string } | undefined;
       return row?.execution_status ?? 'unknown';
@@ -901,7 +902,7 @@ export class InternalizationIntegrityRemediation {
   // ── Successor helpers (unchanged) ──────────────────────────────────────
 
   private findExistingSuccessor(dreamerTaskId: string): string | null {
-    const db = new Database(this.dbPath, { readonly: true });
+    const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     try {
       const philosopherTasks = db.prepare(
         "SELECT task_id, diagnostic_json FROM tasks WHERE task_kind = 'philosopher'",
@@ -1190,7 +1191,7 @@ export class InternalizationIntegrityRemediation {
    * Detect tasks that succeeded but have no succeeded run record.
    */
   private detectSucceededTasksWithoutSucceededRun(): { taskId: string; resultRef: string | null }[] {
-    const db = new Database(this.dbPath, { readonly: true });
+    const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     try {
       const succeededTasks = db.prepare(
         "SELECT task_id, result_ref FROM tasks WHERE status = 'succeeded'",
@@ -1233,7 +1234,7 @@ export class InternalizationIntegrityRemediation {
    * Resolves runtime kind from task's existing runs or defaults to 'openclaw'.
    */
   private supplementSucceededRun(taskId: string, resultRef: string | null): void {
-    const db = new Database(this.dbPath, { readonly: true });
+    const db = openCoreSqliteDatabase(this.dbPath, { readonly: true });
     let runtimeKind: RunRecord['runtimeKind'] = 'openclaw';
     let attemptNumber = 1;
     let startedAt = new Date().toISOString();

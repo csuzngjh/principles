@@ -6,7 +6,6 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  detectCorrectionCue,
   extractMessageContent,
   isMinimalTrigger,
   truncateInjectionToBudget,
@@ -20,53 +19,8 @@ import {
 // buildAttitudeDirective (GFI-driven attitude tiers) was deleted in
 // GFI-COMPLETE-REMOVAL-001; its tests were removed with it.
 
-// ─── detectCorrectionCue tests ────────────────────────────────────────────────
-
-describe('detectCorrectionCue', () => {
-  it('detects 中文 cue: 不是这个', () => {
-    expect(detectCorrectionCue('不是这个')).toBe('不是这个');
-  });
-
-  it('detects 中文 cue: 不对', () => {
-    expect(detectCorrectionCue('不对')).toBe('不对');
-  });
-
-  it('detects 中文 cue: 错了', () => {
-    expect(detectCorrectionCue('错了')).toBe('错了');
-  });
-
-  it('detects 中文 cue: 重新来', () => {
-    expect(detectCorrectionCue('重新来')).toBe('重新来');
-  });
-
-  it('detects 英文 cue: you are wrong', () => {
-    expect(detectCorrectionCue('You are wrong')).toBe('you are wrong');
-  });
-
-  it('detects 英文 cue: try again', () => {
-    expect(detectCorrectionCue('try again')).toBe('try again');
-  });
-
-  it('detects 英文 cue: redo', () => {
-    expect(detectCorrectionCue('redo')).toBe('redo');
-  });
-
-  it('returns null when no cue detected', () => {
-    expect(detectCorrectionCue('hello world')).toBeNull();
-    expect(detectCorrectionCue('what is this')).toBeNull();
-  });
-
-  it('strips punctuation before matching', () => {
-    expect(detectCorrectionCue('不是这个!')).toBe('不是这个');
-    expect(detectCorrectionCue('不对?')).toBe('不对');
-    expect(detectCorrectionCue('you are wrong.')).toBe('you are wrong');
-    expect(detectCorrectionCue('try again!')).toBe('try again');
-  });
-
-  it('handles mixed language input', () => {
-    expect(detectCorrectionCue('Please redo — 不是这个')).toBe('不是这个');
-  });
-});
+// detectCorrectionCue and routing-guidance tests were removed with the unused
+// legacy modules in R5-3 (SPEC-PD-ADAPTIVE-CUE-ENGINE-001 §7.3).
 
 // ─── extractMessageContent tests ──────────────────────────────────────────────
 

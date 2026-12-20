@@ -18,7 +18,8 @@
 import { existsSync, readdirSync, appendFileSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
+import { openSqliteDatabase } from '../workspace-database.js';
 import { RuntimeStateManager, usesExactPainEvidenceRecovery } from '@principles/core/runtime';
 import { withLock } from '@principles/core/principle-tree-ledger';
 import { readSourceMaterialAuthorization } from '../source-material-authorization.js';
@@ -88,7 +89,7 @@ export function classifyPainEvidenceCompleteness(input: {
 }): EvidenceCompleteness {
   let db: Database.Database;
   try {
-    db = new Database(input.trajectoryDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(input.trajectoryDbPath, { readonly: true });
   } catch (err) {
     return { status: 'unclassified', reason: String(err instanceof Error ? err.message : err).slice(0, 200) };
   }
@@ -835,7 +836,7 @@ export async function runPainEvidenceRecovery(input: {
 export function scanRecentPipelinePains(trajectoryDbPath: string, sinceDays: number): { painId: string; sessionId: string | null; createdAt: string }[] {
   let db: Database.Database;
   try {
-    db = new Database(trajectoryDbPath, { readonly: true, fileMustExist: true });
+    db = openSqliteDatabase(trajectoryDbPath, { readonly: true });
   } catch {
     return [];
   }
