@@ -1,0 +1,4 @@
+---
+---
+
+Release-intent declaration: no release needed. This PR bumps the dev-toolchain typescript 7.0.2 -> 7.1.2 across every workspace and reconciles the committed locks (root lockfile, installer nested lockfile, release locks) with it. TypeScript 7.1 graduated the `unstable/ast` API to the stable `typescript/ast` subpath, so the module-graph test's import path is updated to match. TypeScript is a devDependency in every workspace; the release payload installs run `npm ci --omit=dev`, so no shipped artifact byte changes. The reconciliation exists only to keep staging lock/spec consistency validation green.
