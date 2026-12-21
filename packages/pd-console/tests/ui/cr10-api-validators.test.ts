@@ -578,6 +578,35 @@ describe('validateActivations', () => {
   it('rejects wrong field types', () => {
     expect(validateActivations({ ...validActivations, status: 123 })).toBeNull();
   });
+
+  describe('evaluability (continue-observing spec 5.1)', () => {
+    const withEvaluability = (evaluability: unknown) => validateActivations({
+      ...validActivations,
+      activations: [{ ...validActivations.activations[0], evaluability }],
+    })?.activations[0]?.evaluability;
+
+    it('accepts the three strict shapes', () => {
+      expect(withEvaluability({ evaluable: true })).toEqual({ evaluable: true });
+      expect(withEvaluability({ evaluable: false, reasonCode: 'enforcement_missing' })).toEqual({ evaluable: false, reasonCode: 'enforcement_missing' });
+      expect(withEvaluability({ evaluable: 'unknown' })).toEqual({ evaluable: 'unknown' });
+    });
+
+    it('omits the field when the server omitted it', () => {
+      expect(validateActivations(validActivations)?.activations[0]).not.toHaveProperty('evaluability');
+    });
+
+    it.each([
+      ['a string', 'running'],
+      ['null', null],
+      ['evaluable of the wrong type', { evaluable: 'yes' }],
+      ['evaluable false without reasonCode', { evaluable: false }],
+      ['non-string reasonCode', { evaluable: false, reasonCode: 7 }],
+      ['empty reasonCode', { evaluable: false, reasonCode: '' }],
+      ['empty object', {}],
+    ])('treats malformed %s as unknown, never as running', (_label, value) => {
+      expect(withEvaluability(value)).toEqual({ evaluable: 'unknown' });
+    });
+  });
 });
 
 // ── validateDisableActivation ─────────────────────────────────────────────────

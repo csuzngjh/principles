@@ -45,6 +45,9 @@ import {
   resolvePolicyEnforcementSelection,
 } from "./policy-enforcement.js";
 import { RulePolicyGovernancePanel, useRulePolicyOverview } from "./RulePolicyGovernancePanel.js";
+import { projectEvaluabilityNotice, type EvaluabilityNotice } from "./activation-evaluability-notice.js";
+
+const NO_EVALUABILITY_NOTICE: EvaluabilityNotice = { kind: 'none' };
 // PRI-1137 final review (P1-3): the activation page validated its payload
 // through a page-local duplicate that silently DROPPED the per-row
 // `promptInjection` facts and `promptInjectionRoute` — the injection-status
@@ -286,6 +289,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
       : action;
     const body: Record<string, unknown> = { idempotencyKey: `${action}-${crypto.randomUUID()}`, reasonCode, note };
     if (action === 'promote') Object.assign(body, { confirmed: true, artifactId: review.artifact.artifactId, artifactDigest: review.artifact.digest, controlVersion: review.controlState?.version, ...(policyEnforcement === null ? {} : { enforcement: policyEnforcement }) });
+    if (action === 'continue-observing' && policyEnforcement !== null) Object.assign(body, { enforcement: policyEnforcement });
     if (action === 'recover-to-shadow') Object.assign(body, { controlVersion: review.controlState?.version });
     const result = await ruleCodeDecision(record.activationId, action, body); setBusy(false);
     if (result.success) { toast.success(t('pages.activation.ownerDecisionRecorded')); onChanged(); await load(); } else { setError(result.error); if (result.nextAction) toast.info(result.nextAction); }
@@ -449,6 +453,8 @@ export function ActivationFactCard({
   const navigate = useNavigate();
   const [showConfirm, setShowConfirm] = useState(false);
   const neverActivated = record.activatedAt === null;
+  // Only a live activation can be "not running"; a deactivated one never was.
+  const evaluabilityNotice = record.status === 'active' ? projectEvaluabilityNotice(record.evaluability, record.action) : NO_EVALUABILITY_NOTICE;
   const actionLabel = activationActionLabel(record.action, t);
   const statusLabel = record.status === "deactivated" && !neverActivated
     ? t("pages.activation.statusDeactivated")
@@ -614,6 +620,32 @@ export function ActivationFactCard({
         {t("pages.reportProblem.entryFeedback")}
       </Button>
 
+      {evaluabilityNotice.kind !== 'none' && (
+        <div
+          role="status"
+          className="mt-3 border-l-2 border-amber px-3 text-[12px] leading-relaxed text-amber"
+          data-testid={`activation-evaluability-${record.activationId}`}
+          data-kind={evaluabilityNotice.kind}
+        >
+          <div className="font-medium">
+            {t(evaluabilityNotice.kind === 'unknown'
+              ? 'pages.activation.evaluability.unknownTitle'
+              : 'pages.activation.evaluability.notRunningTitle')}
+          </div>
+          {evaluabilityNotice.kind === 'unknown' ? (
+            <div className="mt-1">{t('pages.activation.evaluability.unknownBody')}</div>
+          ) : (
+            <>
+              <div className="mt-1">
+                {t('pages.activation.evaluability.reasonLabel')}: {t(evaluabilityNotice.reasonKey, { code: evaluabilityNotice.rawCode })}
+              </div>
+              <div className="mt-1">
+                {t('pages.activation.evaluability.nextLabel')}: {t(evaluabilityNotice.nextActionKey)}
+              </div>
+            </>
+          )}
+        </div>
+      )}
       {record.legacyDecisionUnknown && <div className="mt-3 border-l-2 border-amber px-3 text-[12px] text-amber">{t('pages.activation.legacyUnknown', { due: record.ownerReviewDueAt ? formatDate(record.ownerReviewDueAt, i18n.language, DATETIME_OPTS) : t('pages.activation.sevenDays') })}</div>}
       {/* 5B-D: per-row server degradation (e.g. orphaned artifact_id). The
           server always computed this; before 5B the browser whitelist dropped

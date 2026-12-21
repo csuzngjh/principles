@@ -20,7 +20,7 @@ import type { RuleTargetEvidence } from '@principles/core/runtime/internalizatio
 import { classifyBashRisk } from '@principles/core/runtime/internalization/bash-risk';
 import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
 import { assessRulePolicyProductionRoute } from './rule-policy-production-route.js';
-import { LATEST_APPROVED_DIGEST_DECISION_ROWID_SQL } from './rule-activation-evaluability.js';
+import { LATEST_APPROVED_DIGEST_DECISION_ROWID_SQL } from './rule-decision-selector.js';
 import type { HostEvent, HostEventResult } from '@principles/core/host';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import {

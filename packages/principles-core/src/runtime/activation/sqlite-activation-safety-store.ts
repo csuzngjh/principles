@@ -7,7 +7,7 @@ import { computeArtifactDigest, verifyPiArtifactRowDigest } from './promotion-ev
 import type { ActivationControlState, ActivationDecisionKind, ActivationDecisionRecord, GlobalRuleCodePause } from './activation-control-types.js';
 import type { PromotionCommitInput } from './rulecode-owner-decision-service.js';
 import { createHash } from 'node:crypto';
-import { insertOwnerActivationDecisionRow } from './owner-activation-decision-row.js';
+import { insertOwnerActivationDecisionRow, selectInheritableEnforcementJson } from './owner-activation-decision-row.js';
 import { assertActivationDecisionAuthorized } from './activation-transitions.js';
 
 type Authentication = ActivationDecisionRecord['authentication'];
@@ -384,16 +384,39 @@ export class SqliteActivationSafetyStore {
     }
     const db = this.connection.getDb(); db.exec('BEGIN IMMEDIATE');
     try {
+      // Idempotent replay: return the original decision, write nothing, recompute nothing.
+      const replayed: unknown = db.prepare('SELECT decision_id, activation_id, decision FROM activation_decisions WHERE idempotency_key = ?').get(idempotencyKey);
+      if (replayed !== undefined) {
+        if (!isRecord(replayed) || replayed.activation_id !== decision.subject.activationId || replayed.decision !== 'continue_observing') {
+          throw new Error('idempotency_conflict: this idempotency key already belongs to a different decision; use a new key');
+        }
+        const originalId = requiredString(replayed, 'decision_id');
+        db.exec('COMMIT');
+        return { decisionId: originalId };
+      }
       const subject: unknown = db.prepare(`SELECT COUNT(*) AS count FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_shadow_activate' AND deactivated_at IS NULL`)
         .get(decision.subject.activationId, decision.subject.artifactId);
       if (!isRecord(subject) || subject.count !== 1) throw new Error(`Continue observing requires exactly one active shadow activation: ${decision.subject.activationId}`);
+      // Enforcement precedence, in this transaction: explicit (validated) > inherited > refuse.
+      let enforcementJson: string;
+      if (decision.enforcement !== undefined) {
+        const validated = validatePolicyEnforcement(decision.enforcement);
+        if (!validated.ok) throw new Error('recordOwnerDecision requires a valid policy enforcement');
+        enforcementJson = JSON.stringify(validated.enforcement);
+      } else {
+        const inheritable = selectInheritableEnforcementJson(db, decision.subject.activationId);
+        if (inheritable === null) {
+          throw new Error(`enforcement_unavailable: activation ${decision.subject.activationId} has no Owner enforcement to keep; specify an enforcement in the request, or inspect this activation's approval record`);
+        }
+        enforcementJson = JSON.stringify(parseStoredEnforcement(inheritable));
+      }
       insertOwnerActivationDecisionRow(db, {
         decisionId: decision.decisionId,
         idempotencyKey,
         activationId: decision.subject.activationId,
         artifactId: decision.subject.artifactId,
         artifactDigest: decision.subject.artifactDigest,
-        enforcementJson: decision.enforcement === undefined ? null : JSON.stringify(decision.enforcement),
+        enforcementJson,
         ownerId: decision.principal.ownerId,
         authenticationMethod: decision.authentication.method,
         credentialId: decision.authentication.credentialId,
@@ -447,16 +470,7 @@ export class SqliteActivationSafetyStore {
       assertActivationDecisionAuthorized(decision);
       // SPEC-003 F4 / OD-3: inherit Owner-approved enforcement_json from source activation so
       // the newly created shadow activation is immediately digest-bound for loadActivePolicies.
-      const priorOwnerDecision: unknown = db.prepare(`
-        SELECT enforcement_json FROM activation_decisions
-        WHERE subject_kind = 'activation' AND activation_id = ?
-          AND principal_kind = 'configured_owner'
-          AND decision IN ('promote_live', 'continue_observing', 'recover_to_shadow')
-          AND enforcement_json IS NOT NULL
-        ORDER BY decided_at DESC, rowid DESC LIMIT 1
-      `).get(subject.activationId);
-      const inheritedEnforcementJson = explicitEnforcementJson
-        ?? (isRecord(priorOwnerDecision) ? optionalString(priorOwnerDecision, 'enforcement_json') : null);
+      const inheritedEnforcementJson = explicitEnforcementJson ?? selectInheritableEnforcementJson(db, subject.activationId);
       // A recovery must always yield an evaluable shadow. Without an Owner row
       // carrying valid enforcement the new activation stays policy_digest_unbound
       // forever, so fall back to the least-privilege observe configuration
@@ -465,7 +479,7 @@ export class SqliteActivationSafetyStore {
         ? JSON.stringify(DEFAULT_RECOVERY_ENFORCEMENT)
         : JSON.stringify(parseStoredEnforcement(inheritedEnforcementJson));
       db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision, principal_kind, owner_id, authentication_method, credential_id, operator_kind, operator_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, ?, 'recover_to_shadow', 'configured_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(decision.decisionId, input.idempotencyKey, subject.activationId, subject.artifactId, subject.artifactDigest, explicitEnforcementJson, principal.ownerId, authentication.method, authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
+        .run(decision.decisionId, input.idempotencyKey, subject.activationId, subject.artifactId, subject.artifactDigest, boundEnforcementJson, principal.ownerId, authentication.method, authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
       db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`)
         .run(decision.decidedAt, subject.activationId);
       db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at) VALUES (?, ?, ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', ?, ?, NULL, NULL)`)

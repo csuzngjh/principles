@@ -25,7 +25,7 @@ import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { isRulePolicyArtifactContent, validatePolicyEnforcement, type PolicyEnforcement } from '@principles/core/runtime/internalization/rule-policy-gate';
 import type { ActivationStatusRecord, PIArtifactRecord, PIArtifactSnapshot, PromotionReadinessResult, PromotionEvidenceSnapshot, ActivationControlState, ActivationDecisionRecord, GlobalRuleCodePause, OwnerPromotionActor, OwnerPromotionResult } from '@principles/core/runtime';
 import type { RecoveryCapabilityEvidence, RecoveryReachabilityEvidence } from '@principles/core/runtime';
-import { createWorkspaceSourceRuleGovernance, resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
+import { createWorkspaceSourceRuleGovernance, resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, evaluateRuleActivation, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
 import { PROMPT_BUDGET_HOST_KINDS } from '@principles/core/runtime';
 import { loadPdConfig, computeFlagsFromLoadResult } from '../config/pd-config-store.js';
 import { errorMessage } from '../utils/response.js';
@@ -109,6 +109,13 @@ export interface ActivationRecord {
   /** Present when the activation references a non-existent artifact. */
   warning?: string;
   enforcement?: 'eligible' | 'safety_isolated';
+  /**
+   * Would the production gate evaluate this rule? Present only for code_tool_hook
+   * activations that are still active and whose artifact is a RulePolicy artifact.
+   * `reasonCode` is the code before the first ':' of the gate's reason; the
+   * Owner-facing wording and next step are mapped by the UI from that code.
+   */
+  evaluability?: ActivationEvaluability;
   legacyDecisionUnknown?: boolean;
   ownerReviewDueAt?: string;
   /**
@@ -120,6 +127,12 @@ export interface ActivationRecord {
    */
   promptInjection?: PromptActivationInjectionStatusWire;
 }
+
+/** Server view of `evaluateRuleActivation`; `unknown` means the evaluation itself could not run. */
+export type ActivationEvaluability =
+  | { evaluable: true }
+  | { evaluable: false; reasonCode: string }
+  | { evaluable: 'unknown' };
 
 export interface ActivationsResponse {
   activations: ActivationRecord[];
@@ -274,6 +287,30 @@ function reviewedPromptPreview(record: ActivationStatusRecord, artifact: PIArtif
   const words = Array.from(resolved.principle.text.trim());
   if (!words.length) return;
   return words.length > 120 ? words.slice(0, 119).join('') + '…' : words.join('');
+}
+
+/**
+ * Gate verdict for one active RulePolicy activation. `evaluateRuleActivation` reports `reason` as
+ * `code: prose`; only the code is exposed. A throw maps to `unknown` by design: the UI renders it as
+ * "cannot confirm", never as running, and the next read recomputes it.
+ */
+function readEvaluability(db: ReturnType<SqliteConnection['getDb']>, activationId: string, artifactId: string): ActivationEvaluability {
+  try {
+    const verdict = evaluateRuleActivation(db, activationId, artifactId);
+    if (verdict.evaluable) return { evaluable: true };
+    const reasonCode = verdict.reason.split(':', 1)[0]?.trim() ?? '';
+    return reasonCode.length > 0 ? { evaluable: false, reasonCode } : { evaluable: 'unknown' };
+  } catch {
+    return { evaluable: 'unknown' };
+  }
+}
+
+/** Validates an Owner-supplied enforcement; absent stays absent, invalid throws before any write. */
+function parseOwnerEnforcement(input: OwnerMutationInput, operationLabel: string): PolicyEnforcement | undefined {
+  if (input.enforcement === undefined) return undefined;
+  const validation = validatePolicyEnforcement(input.enforcement);
+  if (!validation.ok) throw new Error(`${operationLabel} requires a valid policy enforcement`);
+  return validation.enforcement;
 }
 
 function makeActivationDecision(value: { activation: ActivationStatusRecord; artifactDigest: string; decision: 'continue_observing' | 'reject_after_shadow' | 'emergency_deactivate'; input: OwnerMutationInput }): ActivationDecisionRecord {
@@ -521,6 +558,7 @@ export class ActivationsConsoleModel {
       const artifactPrincipleMap = new Map<string, string | null>();
       const artifactMetadata = new Map<string, { contextVersion: 'v1' | 'v2'; evidenceRefs: string[] | null }>();
       const danglingArtifactIds = new Set<string>();
+      const rulePolicyArtifactIds = new Set<string>();
       const digests = approvedPromptDigests(conn, consoleActor ?? undefined);
       const reviewed = new Map<string, PIArtifactRecord>();
       for (const activation of allActivations) {
@@ -554,6 +592,7 @@ export class ActivationsConsoleModel {
               const contextVersion: 'v1' | 'v2' = requiresCtxV2 ? 'v2' : 'v1';
               const evidenceRefs = parsedContent !== null ? extractEvidenceRefs(parsedContent) : null;
               artifactMetadata.set(activation.artifactId, { contextVersion, evidenceRefs });
+              if (isRulePolicyArtifactContent(parsedContent)) rulePolicyArtifactIds.add(activation.artifactId);
             }
           } catch (err) {
             if (isMissingTableError(err)) {
@@ -606,6 +645,9 @@ export class ActivationsConsoleModel {
           }
         }
 
+        const evaluability = status === 'active' && record.channel === 'code_tool_hook' && rulePolicyArtifactIds.has(record.artifactId)
+          ? readEvaluability(conn.getDb(), record.activationId, record.artifactId)
+          : undefined;
         const artifact = reviewed.get(record.artifactId);
         const preview = artifact && reviewedPromptPreview(record, artifact);
         const enriched: ActivationRecord = {
@@ -626,6 +668,7 @@ export class ActivationsConsoleModel {
           evidenceSummary,
           nextAction,
           enforcement: controlByActivation.get(record.activationId)?.enforcement,
+          ...(evaluability ? { evaluability } : {}),
           ...(mode === 'live' && !hasPromotionDecision.has(record.activationId) ? {
             legacyDecisionUnknown: true,
             ownerReviewDueAt: new Date(new Date(record.promotedAt ?? record.activatedAt ?? Date.now()).getTime() + 7 * 24 * 60 * 60 * 1000).toISOString(),
@@ -978,9 +1021,15 @@ export class ActivationsConsoleModel {
 
   async continueObserving(activationId: string, input: OwnerMutationInput): Promise<{ decisionId: string }> {
     this.requireOwnerDecisionFeature();
-    return this.withMutableRuleCode(activationId, async (store, activation, artifactDigest) => store.recordOwnerDecision(
-      makeActivationDecision({ activation, artifactDigest, decision: 'continue_observing', input }), input.idempotencyKey,
-    ));
+    return this.withMutableRuleCode(activationId, async (store, activation, artifactDigest) => {
+      // Absent enforcement is inherited from the latest approval by the store;
+      // a supplied one must be valid before any row is written.
+      const enforcement = parseOwnerEnforcement(input, 'Continue observing');
+      return store.recordOwnerDecision({
+        ...makeActivationDecision({ activation, artifactDigest, decision: 'continue_observing', input }),
+        ...(enforcement === undefined ? {} : { enforcement }),
+      }, input.idempotencyKey);
+    });
   }
 
   async deactivateRuleCode(activationId: string, decision: 'reject_after_shadow' | 'emergency_deactivate', input: OwnerMutationInput): Promise<{ activationId: string; decisionId: string; deactivatedAt: string }> {
@@ -1010,13 +1059,7 @@ export class ActivationsConsoleModel {
       // shadow inherit a configuration the Owner did not choose (and left the
       // audit row unable to show the choice). Invalid values are refused here
       // rather than being written and failing later on read.
-      let enforcement: PolicyEnforcement | undefined;
-      if (input.enforcement !== undefined) {
-        const validation = validatePolicyEnforcement(input.enforcement);
-        if (!validation.ok) throw new Error('Recovery requires a valid policy enforcement');
-        const { enforcement: validated } = validation;
-        enforcement = validated;
-      }
+      const enforcement = parseOwnerEnforcement(input, 'Recovery');
       return store.recoverToShadow({
         ...makeActivationDecision({ activation, artifactDigest, decision: 'continue_observing', input }),
         decision: 'recover_to_shadow',

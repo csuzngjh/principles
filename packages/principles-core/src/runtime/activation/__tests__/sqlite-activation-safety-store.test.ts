@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteConnection } from '../../store/sqlite-connection.js';
 import { SqliteActivationSafetyStore } from '../sqlite-activation-safety-store.js';
 import { SqliteActivationStateStore } from '../sqlite-activation-state-store.js';
+import { insertShadowOwnerBindingRow } from '../owner-activation-decision-row.js';
 import type { ActivationDecisionRecord } from '../activation-control-types.js';
 import type { PromotionCommitInput } from '../rulecode-owner-decision-service.js';
 import type { ActivationStatusRecord } from '../activation-types.js';
@@ -310,6 +311,12 @@ describe('SqliteActivationSafetyStore', () => {
     const connection = new SqliteConnection(makeWorkspace());
     seedArtifact(connection);
     await new SqliteActivationStateStore(connection).recordActivation({ ...liveActivation(), action: 'code_tool_hook_shadow_activate' });
+    const approved = { start: 'observe', escalateAfterReminders: null, waiverQuota: 0 } as const;
+    insertShadowOwnerBindingRow(connection.getDb(), { activationId: 'activation-1', artifactId: 'artifact-1' }, {
+      decisionId: 'dec-shadow-init-activation-1', decisionIdempotencyKey: 'init-key-1', artifactDigest: 'sha256:artifact',
+      enforcement: approved, ownerId: 'owner-1', authenticationMethod: 'local_owner_session', credentialId: 'credential-1',
+      reasonCode: 'initial_shadow_approval', note: null, decidedAt: '2026-08-21T00:01:00.000Z',
+    });
     const decision: ActivationDecisionRecord = {
       decisionId: 'observe-1', subject: { kind: 'activation', activationId: 'activation-1', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact' },
       decision: 'continue_observing', principal: { kind: 'configured_owner', ownerId: 'owner-1' },
@@ -320,6 +327,8 @@ describe('SqliteActivationSafetyStore', () => {
     await expect(store.recordOwnerDecision(decision, 'observe-key-1')).resolves.toEqual({ decisionId: 'observe-1' });
     expect(connection.getDb().prepare("SELECT action, deactivated_at FROM activations WHERE activation_id = 'activation-1'").get())
       .toEqual({ action: 'code_tool_hook_shadow_activate', deactivated_at: null });
+    const written: unknown = connection.getDb().prepare("SELECT enforcement_json FROM activation_decisions WHERE decision_id = 'observe-1'").get();
+    expect(written).toEqual({ enforcement_json: JSON.stringify(approved) });
     connection.close();
   });
 
