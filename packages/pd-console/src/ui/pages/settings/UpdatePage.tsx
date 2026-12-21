@@ -234,6 +234,7 @@ export function UpdatePage() {
   // on offering the update that was just applied.
   const reloadAfterUpdate = useCallback(async (): Promise<boolean> => {
     setStatusData(null);
+    setClientCheckedAt(null);
     return loadData();
   }, [loadData]);
 
@@ -533,11 +534,11 @@ export function UpdatePage() {
             )}
 
             {/* Last checked timestamp */}
-            {(statusData?.checkedAt ?? clientCheckedAt) && (
+            {statusData !== null && (statusData.checkedAt ?? clientCheckedAt) && (
               <div className="flex items-center justify-between" data-testid="update-last-checked-row">
                 <span className="text-ink-3 text-body">{t("pages.update.lastCheckedLabel")}</span>
                 <span className="font-mono text-[13px] text-ink-3">
-                  {formatDate(statusData?.checkedAt ?? clientCheckedAt ?? "", i18n.language)}
+                  {formatDate(statusData.checkedAt ?? clientCheckedAt ?? "", i18n.language)}
                 </span>
               </div>
             )}
