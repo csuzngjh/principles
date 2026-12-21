@@ -15,6 +15,8 @@ import {
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
+import { StatePanel } from "../../components/ui/state-panel.js";
+import { describeApiError } from "../../utils/technical-detail.js";
 import { fetchIntentSummary, fetchIntentDecisionSummary, patchFeatureFlag, fetchIntentContent, fetchIntentVersions } from "../../api.js";
 import type { IntentSummaryData, IntentDocWarningData, IntentDecisionSummaryData, IntentVersionEntry } from "../../api.js";
 import { IntentEditor, CreateIntentButton, EditButton } from "./IntentOnboarding.js";
@@ -799,20 +801,15 @@ export function IntentPage() {
         <h1 className="text-display font-semibold tracking-tight text-ink mb-2">
           {t("pages.intent.title")}
         </h1>
-        <div className="mt-6 p-4 bg-panel border border-line rounded-[6px] text-ink-2 text-sm">
-          <p>{t("pages.intent.loadError")}</p>
-          {errorMsg && (
-            <p className="mt-2 text-ink-4 text-body font-mono">{errorMsg}</p>
-          )}
-        </div>
-        <div className="mt-4">
-          <button
-            type="button"
-            onClick={loadData}
-            className="border border-line bg-surface text-ink rounded-[3px] px-[14px] py-[6px] text-caption hover:border-line-2 transition-colors focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
-          >
-            {t("common.refresh")}
-          </button>
+        <div className="mt-6">
+          <StatePanel
+            kind="unreachable"
+            title={t("pages.intent.loadError")}
+            body={describeApiError(errorMsg).text}
+            technical={describeApiError(errorMsg).technical ?? undefined}
+            action={{ label: t("common.retry"), onClick: () => { void loadData(); } }}
+            testId="intent-error-state"
+          />
         </div>
       </PageShell>
     );

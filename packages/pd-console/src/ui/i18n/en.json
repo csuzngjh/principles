@@ -2174,6 +2174,11 @@
         "confirmCancel": "Cancel",
         "receiptTitle": "Submitted",
         "receiptTrackingId": "Tracking id",
+        "submittedViaLabel": "Submitted via {{channel}}",
+        "viaIngest": "Direct submit",
+        "viaGithub": "GitHub",
+        "viaEmail": "Email",
+        "viaFile": "Local file",
         "openIssue": "View issue",
         "alreadySubmitted": "This draft was already submitted and was not re-submitted.",
         "writeBackNote": "Submission complete, but status write-back failed. Please record the receipt manually."
