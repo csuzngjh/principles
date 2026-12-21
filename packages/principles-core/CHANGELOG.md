@@ -1,5 +1,19 @@
 # Changelog
 
+## 14.3.0
+
+### Minor Changes
+
+- 36c15a5: Make rule activity visible to the Owner (PRI-1362). Core adds the read-only `summarizeRuleActivity` summarizer to the `rule-policy-gate` subpath. The Console adds `GET /api/rule-policy/activity`, a one-sentence rule glance on the Today page, Owner-facing rule cards at the top of the rule panel, and collapses the technical blocks into a default-closed "technical details" section.
+
+### Patch Changes
+
+- 3093b4d: Record eligible Owner-approved principle boundaries in the same transaction as the exact reviewed approval. A temporary ledger or storage failure leaves the decision pending, and a historical approval without explicit review is not backfilled.
+- c4d290d: Let the Console continue the first observation of a machine-sourced rule after a temporary setup failure, using the original Owner decision and rechecking its source evidence. This cannot reactivate a stopped rule or enable live enforcement.
+- 2222a49: Clicking "Continue observing" on a RulePolicy shadow activation no longer silently stops the rule. The Console request carries no enforcement, so the decision row was written with a NULL `enforcement_json`. That newer row shadowed the earlier approval, the gate and `pd activation list` read it as `enforcement_missing`, and the rule stopped judging write-class calls with no signal to the Owner. `recordOwnerDecision` now writes the explicit enforcement when the request has a valid one, otherwise the latest non-null Owner enforcement of that activation, read inside the same write transaction (`selectInheritableEnforcementJson`, which `recoverToShadow` now reuses). An invalid explicit enforcement is rejected with a validation error (Console HTTP 400 `validation_error`), and a missing enforcement with none to inherit is rejected with `enforcement_unavailable` (Console HTTP 409) and a next action; neither writes a row. `recoverToShadow` also writes the bound enforcement on its source row. The "latest Owner decision" selection lives in one leaf module (`rule-decision-selector.ts`) shared by the gate, `evaluateRuleActivation` and the active-policy loader. The pd-console Activation page now shows when an active rule is not running ("not running" / "cannot confirm it is running") with the reason and next step; pd-console is private and ships inside `create-principles-disciple`. Decision tables are append-only, so a rule already affected stays stopped until the Owner clicks "Continue observing" on it once after upgrading. No schema, public export or feature flag changes.
+- 2fb11b5: Close the exact abandoned run when recovering a task whose execution lease expired. Older runs without a recorded lease association are preserved without guessing which run belonged to the lease.
+- 8c38d21: Count RulePolicy shadow evidence only for the resolved promotion host in Console and CLI. Evidence remains unavailable when the host is unresolved or the ledger cannot establish complete history.
+
 ## 14.2.1
 
 ### Patch Changes
