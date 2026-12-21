@@ -1,5 +1,11 @@
 # create-principles-disciple
 
+## 1.160.26
+
+### Patch Changes
+
+- b3b1908: Product release
+
 ## 1.160.25
 
 ### Patch Changes
