@@ -23,6 +23,29 @@ export interface OwnerActivationDecisionRowInput {
 }
 
 /**
+ * The Enforcement an activation's next Owner decision inherits: the latest
+ * non-null `enforcement_json` of a configured_owner promote_live /
+ * continue_observing / recover_to_shadow row. This is the only definition of
+ * that query; recordOwnerDecision and recoverToShadow both read through it,
+ * inside their own write transaction.
+ */
+export function selectInheritableEnforcementJson(db: Db, activationId: string): string | null {
+  const row: unknown = db.prepare(`
+    SELECT enforcement_json FROM activation_decisions
+    WHERE subject_kind = 'activation' AND activation_id = ?
+      AND principal_kind = 'configured_owner'
+      AND decision IN ('promote_live', 'continue_observing', 'recover_to_shadow')
+      AND enforcement_json IS NOT NULL
+    ORDER BY decided_at DESC, rowid DESC LIMIT 1
+  `).get(activationId);
+  if (row === undefined) return null;
+  if (typeof row !== 'object' || row === null) throw new Error('Malformed activation decision row: enforcement_json');
+  const value: unknown = Reflect.get(row, 'enforcement_json');
+  if (typeof value !== 'string') throw new Error('Malformed activation decision row: enforcement_json');
+  return value;
+}
+
+/**
  * THE single write logic for an authenticated configured_owner
  * `continue_observing` activation decision row. Both the post-activation
  * Owner decision path (recordOwnerDecision) and the atomic initial
