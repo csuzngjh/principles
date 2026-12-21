@@ -123,14 +123,20 @@ function formatChannelLabel(channel: InternalizationChannel): string {
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function extractArtifactPreview(artifact: PIArtifactRecord | null): string | null {
   if (!artifact?.contentJson) return null;
   try {
-    const parsed = JSON.parse(artifact.contentJson) as Record<string, unknown>;
-    for (const key of ['statement', 'text', 'rule', 'summary', 'description', 'title', 'content']) {
-      const value = parsed[key];
-      if (typeof value === 'string' && value.trim().length > 0) {
-        return value.trim();
+    const parsed: unknown = JSON.parse(artifact.contentJson);
+    if (isPlainObject(parsed)) {
+      for (const key of ['statement', 'text', 'rule', 'summary', 'description', 'title', 'content']) {
+        const value = parsed[key];
+        if (typeof value === 'string' && value.trim().length > 0) {
+          return value.trim();
+        }
       }
     }
     return JSON.stringify(parsed, null, 2);
@@ -228,7 +234,7 @@ function renderItemCard(
   preview: string | null,
 ): void {
   io.write('');
-  io.write(`[${index + 1}/${total}] ${formatChannelLabel(item.channel)} · risk=${item.riskLevel} · ${item.approvalId}`);
+  io.write(`── [${index + 1}/${total}] ${formatChannelLabel(item.channel)} · risk=${item.riskLevel} · ${item.approvalId}`);
   const summaryText = item.summary?.trim() || preview || '(No summary provided)';
   io.write(`  Summary:   ${summaryText}`);
   if (item.triggerReason) {
@@ -236,6 +242,8 @@ function renderItemCard(
   }
   if (item.effectDescription) {
     io.write(`  Effect:    ${item.effectDescription}`);
+  } else if (item.channel === 'code_tool_hook') {
+    io.write('  Effect:    Enters shadow observation first; does not block until you promote it.');
   }
   io.write(`  Requested: ${item.requestedAt}`);
 }
@@ -246,18 +254,22 @@ export async function handleReview(
 ): Promise<ReviewSessionSummary | null> {
   const io = deps.io ?? createReadlineReviewIO();
 
-  if (opts.channel !== undefined && !isAllowedChannel(opts.channel)) {
-    const message = `Invalid --channel "${opts.channel}". Supported channels: ${ALLOWED_CHANNELS.join(', ')}.`;
-    const nextAction = `Re-run with one of: ${ALLOWED_CHANNELS.join(', ')}, or omit --channel.`;
-    if (opts.json) {
-      io.write(JSON.stringify({ ok: false, reason: 'invalid_channel', channel: opts.channel, nextAction }, null, 2));
-    } else {
-      io.writeError(`Error: ${message}`);
-      io.writeError(`Next action: ${nextAction}`);
+  let validatedChannel: InternalizationChannel | undefined;
+  if (opts.channel !== undefined) {
+    if (!isAllowedChannel(opts.channel)) {
+      const message = `Invalid --channel "${opts.channel}". Supported channels: ${ALLOWED_CHANNELS.join(', ')}.`;
+      const nextAction = `Re-run with one of: ${ALLOWED_CHANNELS.join(', ')}, or omit --channel.`;
+      if (opts.json) {
+        io.write(JSON.stringify({ ok: false, reason: 'invalid_channel', channel: opts.channel, nextAction }, null, 2));
+      } else {
+        io.writeError(`Error: ${message}`);
+        io.writeError(`Next action: ${nextAction}`);
+      }
+      process.exitCode = 1;
+      io.close();
+      return null;
     }
-    process.exitCode = 1;
-    io.close();
-    return null;
+    validatedChannel = opts.channel;
   }
 
   const decidedBy = (opts.decidedBy && opts.decidedBy.trim().length > 0)
@@ -286,7 +298,7 @@ export async function handleReview(
   try {
     const session = await loadPending({
       workspaceDir,
-      channel: opts.channel as InternalizationChannel | undefined,
+      channel: validatedChannel,
     });
     loaded = session;
     const { items } = session;
@@ -393,7 +405,7 @@ export async function handleReview(
             io.write(`  Approved and dispatched ${item.approvalId}.`);
           } else {
             failed += 1;
-            io.writeError(`  Could not approve ${item.approvalId}${res.error ? ` (${res.error})` : ''}. Left pending.`);
+            io.writeError(`  Approval for ${item.approvalId} was not completed${res.error && res.error !== 'activation_approve_refused' ? ` (${res.error})` : ''}. Item remains pending.`);
           }
           decided = true;
           continue;
