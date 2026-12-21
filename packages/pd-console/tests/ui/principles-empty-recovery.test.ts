@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { createElement } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { PrinciplesPage } from '../../src/ui/pages/principles/PrinciplesPage.js';
+
+const api = vi.hoisted(() => ({
+  fetchPrinciples: vi.fn(),
+  fetchApprovalsGrouped: vi.fn(),
+  fetchOwnerDecisionLibrary: vi.fn(),
+}));
+
+vi.mock('../../src/ui/api.js', () => api);
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string) => key,
+    i18n: { language: 'zh-CN' },
+  }),
+}));
+
+const samplePrinciple = {
+  id: 'P_TEST_01',
+  title: 'Ask before running destructive commands',
+  text: 'Ask before destructive commands',
+  status: 'candidate',
+  reviewStatus: 'pending',
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-02T00:00:00.000Z',
+};
+
+async function renderPrinciples(initialEntry = '/principles') {
+  await act(async () => {
+    render(
+      createElement(
+        MemoryRouter,
+        { initialEntries: [initialEntry] },
+        createElement(
+          Routes,
+          null,
+          createElement(Route, { path: '/principles', element: createElement(PrinciplesPage) }),
+          createElement(Route, { path: '/focus', element: createElement('div', { 'data-testid': 'today-route' }, 'today') }),
+        ),
+      ),
+    );
+  });
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  api.fetchApprovalsGrouped.mockResolvedValue({ success: true, data: { groups: [] } });
+  api.fetchOwnerDecisionLibrary.mockResolvedValue({ success: true, data: { entries: {} } });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('PrinciplesPage empty and zero-result recovery (UX-06)', () => {
+  it('shows reset-filters action on zero search/status matches and restores items in one click', async () => {
+    api.fetchPrinciples.mockResolvedValue({
+      success: true,
+      data: { principles: [samplePrinciple], categories: { owner_actionable: 1 } },
+    });
+    await renderPrinciples('/principles?q=no-match&status=approved');
+    const panel = await screen.findByTestId('principles-no-results');
+    expect(panel.textContent).toContain('principles.noResults');
+    const resetBtn = screen.getByRole('button', { name: 'principles.resetFilters' });
+    await act(async () => {
+      fireEvent.click(resetBtn);
+    });
+    expect(screen.queryByTestId('principles-no-results')).toBeNull();
+    expect(screen.getByText(samplePrinciple.text)).toBeTruthy();
+  });
+
+  it('offers one-click Show All when actionable mode is empty but other categories exist', async () => {
+    api.fetchPrinciples.mockImplementation(async (mode?: string) => {
+      if (mode === 'actionable') {
+        return { success: true, data: { principles: [], categories: { owner_actionable: 0, historical: 2 } } };
+      }
+      return { success: true, data: { principles: [samplePrinciple], categories: { owner_actionable: 0, historical: 2 } } };
+    });
+    await renderPrinciples('/principles?mode=actionable');
+    const panel = await screen.findByTestId('principles-empty-state');
+    expect(panel.textContent).toContain('principles.noActionableTitle');
+    const actionBtn = panel.querySelector('button');
+    expect(actionBtn).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(actionBtn!);
+    });
+    expect(await screen.findByText(samplePrinciple.text)).toBeTruthy();
+  });
+
+  it('links truly empty principles state to Today review', async () => {
+    api.fetchPrinciples.mockResolvedValue({
+      success: true,
+      data: { principles: [], categories: { owner_actionable: 0 } },
+    });
+    await renderPrinciples('/principles');
+    const panel = await screen.findByTestId('principles-empty-state');
+    const link = panel.querySelector('a[href="/focus"]');
+    expect(link).toBeTruthy();
+  });
+});
