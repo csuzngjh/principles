@@ -128,6 +128,7 @@ export function UpdatePage() {
   const [checking, setChecking] = useState(false);
   /** Why the last version check failed; shown until a check succeeds. */
   const [statusLoadError, setStatusLoadError] = useState<string | null>(null);
+  const [clientCheckedAt, setClientCheckedAt] = useState<string | null>(null);
   const checkSlow = useLastedLongerThan(checking, CHECK_SLOW_AFTER_MS);
   const [historyErrorReason, setHistoryErrorReason] = useState<string | null>(null);
   const {
@@ -206,6 +207,7 @@ export function UpdatePage() {
     }
     setStatusLoadError(null);
     setStatusData(validated);
+    setClientCheckedAt(validated.checkedAt ?? new Date().toISOString());
     return true;
   }, []);
 
@@ -519,6 +521,26 @@ export function UpdatePage() {
                 )}
               </div>
             </div>
+
+            {/* Update channel */}
+            {statusData?.channel && (
+              <div className="flex items-center justify-between" data-testid="update-channel-row">
+                <span className="text-ink-3 text-body">{t("pages.update.channelLabel")}</span>
+                <span className="font-mono text-body text-ink-2">
+                  {t(`pages.update.channels.${statusData.channel}`, { defaultValue: statusData.channel })}
+                </span>
+              </div>
+            )}
+
+            {/* Last checked timestamp */}
+            {(statusData?.checkedAt ?? clientCheckedAt) && (
+              <div className="flex items-center justify-between" data-testid="update-last-checked-row">
+                <span className="text-ink-3 text-body">{t("pages.update.lastCheckedLabel")}</span>
+                <span className="font-mono text-[13px] text-ink-3">
+                  {formatDate(statusData?.checkedAt ?? clientCheckedAt ?? "", i18n.language)}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* PRI-848: blocked/check-failed detail — localized reason code plus
