@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
+import { formatDate } from "../../utils/format-date.js";
 import {
   Dialog,
   DialogContent,
@@ -279,7 +280,7 @@ function DraftCard({ draft, onCopyMarkdown, onCopyEmail, onOpenGithub, onOpenEma
   onOpenEmail: () => void;
   onDelete: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   return (
@@ -295,9 +296,24 @@ function DraftCard({ draft, onCopyMarkdown, onCopyEmail, onOpenGithub, onOpenEma
       {/* 回执 / 提交元数据(Slice 3, spec §11.3) */}
       {(draft.status === "submitted" || draft.trackingId || draft.submittedVia) && (
         <div className="text-ink-3 text-[12px] mb-2 space-y-0.5">
-          {draft.submittedVia && (
-            <div>via {draft.submittedVia}{draft.submittedAt ? ` · ${draft.submittedAt}` : ""}</div>
-          )}
+          {draft.submittedVia && (() => {
+            const channelKeyMap: Record<string, string> = {
+              ingest: "pages.reportProblem.channel.viaIngest",
+              github: "pages.reportProblem.channel.viaGithub",
+              email: "pages.reportProblem.channel.viaEmail",
+              file: "pages.reportProblem.channel.viaFile",
+            };
+            const channelLabel = channelKeyMap[draft.submittedVia]
+              ? t(channelKeyMap[draft.submittedVia]!)
+              : draft.submittedVia;
+            const formattedAt = draft.submittedAt ? formatDate(draft.submittedAt, i18n.language, { dateStyle: "medium", timeStyle: "short" }) : "";
+            return (
+              <div>
+                {t("pages.reportProblem.channel.submittedViaLabel", { channel: channelLabel })}
+                {formattedAt ? ` · ${formattedAt}` : ""}
+              </div>
+            );
+          })()}
           {draft.trackingId && (
             <div className="font-mono">{t("pages.reportProblem.channel.receiptTrackingId")}: {draft.trackingId}</div>
           )}

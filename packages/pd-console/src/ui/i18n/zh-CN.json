@@ -2179,6 +2179,11 @@
         "confirmCancel": "取消",
         "receiptTitle": "已提交",
         "receiptTrackingId": "回执编号",
+        "submittedViaLabel": "已通过 {{channel}} 提交",
+        "viaIngest": "在线直传",
+        "viaGithub": "GitHub",
+        "viaEmail": "邮件",
+        "viaFile": "本地文件",
         "openIssue": "查看 issue",
         "alreadySubmitted": "此草稿已提交过，未重复提交。",
         "writeBackNote": "提交完成，但状态写回失败。请手动记录回执。"
