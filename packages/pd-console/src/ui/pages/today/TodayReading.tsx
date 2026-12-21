@@ -13,7 +13,8 @@ import { deriveReviewNarrative, isPurelyTechnical } from '../review/review-narra
  * reflection list has a different ordering; never borrow its first result. */
 async function readOpening(item: ReviewItem, approvals: ApprovalsGroupedData, active: () => boolean) {
   const chain = await fetchEvidenceChain();
-  if (!active() || !chain.success || chain.data.degradedReason?.trim()) return null;
+  if (!active()) return null;
+  if (!chain.success || chain.data.degradedReason?.trim()) return { kind: 'unavailable' as const };
   const matches = reflectionChoices(approvals, chain.data.records, [])
     .filter(choice => choice.record.id === item.approval?.record.id);
   const [choice] = matches;
@@ -23,6 +24,7 @@ async function readOpening(item: ReviewItem, approvals: ApprovalsGroupedData, ac
   if (!original) return null;
   if (isPurelyTechnical(original.text)) return { kind: 'technical' as const };
   const verified = await readReflectionMaterial(group.principleId, record, episode);
+  if (verified.kind === 'unavailable' || verified.kind === 'changed') return { kind: 'unavailable' as const };
   if (verified.kind !== 'ready') return null;
   const proposal = verified.candidate.material.exactBody?.text;
   const target = reflectionReviewTarget(verified.candidate.expectedReview);
@@ -47,7 +49,7 @@ export function useTodayOpening(item?: ReviewItem, approvals?: ApprovalsGroupedD
     let active = true;
     void readOpening(item, approvals, () => active).then(
       content => { if (active) setReading({ item, content }); },
-      () => { if (active) setReading({ item, content: null }); },
+      () => { if (active) setReading({ item, content: { kind: 'unavailable' } }); },
     );
     return () => { active = false; };
   }, [eligible, item, approvals]);
@@ -60,13 +62,14 @@ export function TodayReading({ item, source }: { item: ReviewItem; source: Openi
   if (source === undefined) {
     return <p role="status" className="today-loading">{t('pages.today.reading')}</p>;
   }
-  if (!source || source.kind === 'technical') {
+  if (!source || source.kind !== 'ready') {
     const summary = deriveReviewNarrative(item, t, i18n.language);
     return <section className="today-summary" data-testid="today-source-gap">
       <h2 className="today-kicker">{t('pages.today.summary')}</h2>
       <p className="today-statement">{summary.heading}</p>
       {item.approval?.record.channel === 'prompt' && <p className="text-body text-ink-3">
-        {t(source?.kind === 'technical' ? 'pages.today.technicalSource' : 'pages.today.noSource')}
+        {t(source?.kind === 'technical' ? 'pages.today.technicalSource' : source?.kind === 'unavailable'
+          ? 'pages.today.sourceReadUnavailable' : 'pages.today.noSource')}
       </p>}
     </section>;
   }

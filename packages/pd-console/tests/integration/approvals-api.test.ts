@@ -682,6 +682,10 @@ describe('Approvals API — Proven Channel Restrictions', () => {
   // ── 9. GET paths use readonly connection (no DB writes) ───────────────────
 
   describe('GET paths — readonly connection safety', () => {
+    it('GET detail returns 404 for an unknown record with available storage', async () => {
+      const { status } = await fetchJson('/api/approvals/no-such-approval-in-readable-workspace');
+      expect(status).toBe(404);
+    });
     it('GET list does not create new tables via readonly connection', async () => {
       // Use the existing workspace which already has .pd and schema.
       // Record the current table list, then GET, then verify no new tables.
@@ -756,9 +760,10 @@ describe('Approvals API — Proven Channel Restrictions', () => {
       expect(data?.total).toBe(0);
     });
 
-    it('GET detail returns 404 on fresh workspace', async () => {
+    it('GET detail reports unavailable on fresh workspace instead of claiming no record exists', async () => {
       const res = await fetch(`http://127.0.0.1:${freshPort}/api/approvals/nonexistent-id`);
-      expect(res.status).toBe(404);
+      expect(res.status).toBe(503);
+      expect(JSON.stringify(await res.json())).toContain('approval_detail_unavailable');
     });
 
     it('GET list does not create .pd directory', async () => {
