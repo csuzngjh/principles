@@ -24,6 +24,7 @@ const { tStub, i18nStub, setThemeMock } = vi.hoisted(() => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: tStub, i18n: i18nStub }),
+  initReactI18next: { type: "3rdParty", init: () => {} },
 }));
 
 vi.mock("../../src/ui/components/theme-provider.js", () => ({
