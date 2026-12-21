@@ -8,6 +8,7 @@ import { fetchRulePolicyOverview, mutateRulePolicy } from '../../src/ui/api.js';
 
 vi.mock('../../src/ui/api.js', () => ({
   fetchRulePolicyOverview: vi.fn(),
+  fetchRuleActivitySummary: vi.fn(async () => ({ success: true, data: { generatedAt: '2026-01-01T00:00:00.000Z', windowDays: 7, entries: [], unavailable: [] } })),
   mutateRulePolicy: vi.fn(async () => ({ success: true, data: { ok: true } })),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));

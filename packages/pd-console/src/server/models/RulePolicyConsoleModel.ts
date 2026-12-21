@@ -22,7 +22,9 @@ import {
 import {
   evaluatePolicyChallengerPromotionReadiness,
   evaluatePolicyRollbackPromotionReadiness,
+  evaluateRuleActivation,
   loadActivePolicies,
+  policyModeOfAction,
   policyRollbackActivationIdentity,
   readPolicyChallengerStatuses,
   readPolicyReplayTrajectoryRows,
@@ -39,13 +41,18 @@ import {
 import {
   buildPolicyLabelCase,
   referencedFactIds,
+  renderRulePolicyCard,
+  rulePolicyCardHostFromArtifact,
+  summarizeRuleActivity,
   validateRulePolicyArtifactContent,
   validatePolicyEnforcement,
   validateRulePolicyV2,
   type PolicyEnforcement,
+  type RuleActivityDecisionInput,
+  type RuleActivityDigest,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { authorizeGovernanceAction } from 'principles-disciple/governance-audit';
-import { computeFlagsFromLoadResult, loadPdConfig, updateWorkspaceStrictness } from '../config/pd-config-store.js';
+import { computeFlagsFromLoadResult, getPrinciplesOutputLanguage, loadPdConfig, updateWorkspaceStrictness } from '../config/pd-config-store.js';
 
 export interface StrictnessInfo {
   readonly value: 'loose' | 'medium' | 'strict';
@@ -149,6 +156,60 @@ export interface RulePolicyOverview {
   readonly sessions: readonly RulePolicySessionView[];
   readonly factRequests: readonly RulePolicyFactRequestView[];
   readonly unavailable: readonly { area: string; reason: string; nextAction: string }[];
+}
+
+/** Owner-facing activity window. The decision-ledger retention floor is 7 days (docs/runtime/rule-policy-retention.md). */
+const ACTIVITY_WINDOW_DAYS = 7;
+const MAX_REASON_CHARS = 300;
+const ACTIVATION_PAGE_NEXT_ACTION = 'Open the activation page, inspect this rule artifact, and repair or re-propose the rule.';
+
+export interface RuleActivityEntry {
+  readonly activationId: string;
+  readonly ruleId: string;
+  readonly ruleLineageId: string;
+  readonly mode: 'live' | 'shadow';
+  readonly title: string;
+  readonly summary: string;
+  readonly enforcement: PolicyEnforcement;
+  readonly runningState:
+    | { readonly state: 'running' }
+    | { readonly state: 'not_running'; readonly reason: string }
+    | { readonly state: 'unknown'; readonly reason: string };
+  readonly activity:
+    | { readonly status: 'ok'; readonly checkedCount: number; readonly digest: RuleActivityDigest }
+    | { readonly status: 'unavailable'; readonly reason: string };
+}
+
+/**
+ * One thing the activity summary could not show. `activationId` and `notRunning`
+ * appear together, and only for an activation the loader refused in a live or
+ * shadow mode: the gate does not evaluate it. Every other item omits both fields,
+ * because the rule is still evaluated or nothing is known about it.
+ */
+export interface RuleActivityUnavailableItem {
+  readonly area: string;
+  readonly reason: string;
+  readonly nextAction: string;
+  readonly activationId?: string;
+  readonly notRunning?: boolean;
+}
+
+export interface RuleActivitySummary {
+  readonly generatedAt: string;
+  readonly windowDays: typeof ACTIVITY_WINDOW_DAYS;
+  readonly entries: readonly RuleActivityEntry[];
+  readonly unavailable: readonly RuleActivityUnavailableItem[];
+}
+
+/** Collapse whitespace and cap length so a stored or thrown message cannot flood the response. */
+function boundedText(text: string): string {
+  const collapsed = Array.from(text.replace(/\s+/g, ' ').trim());
+  return collapsed.length > MAX_REASON_CHARS ? `${collapsed.slice(0, MAX_REASON_CHARS - 1).join('')}…` : collapsed.join('');
+}
+
+function errorText(error: unknown): string {
+  const text = boundedText(error instanceof Error ? error.message : String(error));
+  return text === '' ? 'unknown_error' : text;
 }
 
 export type MutationResult =
@@ -396,6 +457,133 @@ export class RulePolicyConsoleModel {
       try { challengers = readPolicyChallengerStatuses(this.workspaceDir); }
       catch (error: unknown) { unavailable.push({ area: 'challengers', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect challenger activation state; live rules remain available.' }); }
       return { generatedAt: new Date().toISOString(), strictness, lineages, challengers, recentJudgments, sessions, factRequests, unavailable };
+    } finally { connection.close(); }
+  }
+
+  /** Card title and summary for one active policy, from its stored artifact; `ok: false` when the artifact cannot be rendered. */
+  private static cardFor(
+    connection: SqliteConnection,
+    policy: ReturnType<typeof loadActivePolicies>['active'][number],
+    locale: 'zh-CN' | 'en',
+  ): { ok: true; title: string; summary: string } | { ok: false; reason: string } {
+    let row: unknown;
+    try {
+      row = connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(policy.artifactId);
+    } catch (error: unknown) {
+      return { ok: false, reason: `policy_artifact_invalid: artifact could not be read (${errorText(error)})` };
+    }
+    if (!isRecord(row) || typeof row.content_json !== 'string') {
+      return { ok: false, reason: 'policy_artifact_invalid: artifact content is missing' };
+    }
+    let content: unknown;
+    try {
+      content = JSON.parse(row.content_json);
+    } catch (error: unknown) {
+      return { ok: false, reason: `policy_artifact_invalid: artifact content is not valid JSON (${errorText(error)})` };
+    }
+    const validated = validateRulePolicyArtifactContent(content);
+    if (!validated.ok) {
+      return { ok: false, reason: boundedText(`policy_artifact_invalid: ${validated.errors.slice(0, 3).join('; ')}`) };
+    }
+    const card = renderRulePolicyCard(validated.content.rulePolicy, policy.enforcement, rulePolicyCardHostFromArtifact(validated.content), locale);
+    return { ok: true, title: card.title, summary: card.summary };
+  }
+
+  /**
+   * True only when the refused activation is provably a live or shadow rule.
+   * Loader faults carry no mode, so read `activations.action`; a challenger is not an
+   * activity entry, and an unreadable or unrecognized action is unknown, never "not running".
+   */
+  private static loaderFaultIsNotRunning(connection: SqliteConnection, activationId: string): boolean {
+    try {
+      const row: unknown = connection.getDb().prepare('SELECT action FROM activations WHERE activation_id = ?').get(activationId);
+      const mode = isRecord(row) ? policyModeOfAction(row.action) : null;
+      return mode === 'live' || mode === 'shadow';
+    } catch {
+      return false;
+    }
+  }
+
+  private static runningStateFor(connection: SqliteConnection, activationId: string, artifactId: string): RuleActivityEntry['runningState'] {
+    try {
+      const evaluated = evaluateRuleActivation(connection.getDb(), activationId, artifactId);
+      return evaluated.evaluable ? { state: 'running' } : { state: 'not_running', reason: boundedText(evaluated.reason) };
+    } catch (error: unknown) {
+      return { state: 'unknown', reason: errorText(error) };
+    }
+  }
+
+  private static activityFor(
+    connection: SqliteConnection,
+    policy: ReturnType<typeof loadActivePolicies>['active'][number],
+    options: { readonly mode: 'live' | 'shadow'; readonly locale: 'zh-CN' | 'en'; readonly now: Date },
+  ): RuleActivityEntry['activity'] {
+    const { mode, locale, now } = options;
+    try {
+      const since = new Date(now.getTime() - ACTIVITY_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+      const ledger = new SqliteDecisionLedgerStore(connection);
+      const rows = ledger.listDecisionsForRuleVersionInWindow(policy.ruleId, mode, since);
+      const checkedCount = ledger.countApplicableJudgements(policy.ruleId, mode, { since, until: now });
+      // null = retention pruning removed rows inside the window; a count would be a truncated subset.
+      if (checkedCount === null) return { status: 'unavailable', reason: 'policy_metrics_history_incomplete' };
+      const decisions = rows.map((row): RuleActivityDecisionInput => ({
+        decidedAt: row.decidedAt,
+        conclusion: row.conclusion,
+        advisoryDelivered: row.advisoryDelivered,
+        missingActs: row.missing.acts,
+        facts: row.facts,
+      }));
+      return { status: 'ok', checkedCount, digest: summarizeRuleActivity({ decisions, since, now, locale }) };
+    } catch (error: unknown) {
+      return { status: 'unavailable', reason: errorText(error) };
+    }
+  }
+
+  /**
+   * Read-only per-rule activity for the Owner: live and shadow rules (challengers
+   * excluded) with plain-language card text, whether the rule is running, and the
+   * last 7 days of decisions. Never writes. An unreadable ledger is reported as
+   * `unavailable`, never as zero counts.
+   */
+  getActivitySummary(): RuleActivitySummary {
+    const now = new Date();
+    const unavailable: RuleActivityUnavailableItem[] = [];
+    if (!fs.existsSync(path.join(this.workspaceDir, '.pd', 'state.db'))) {
+      unavailable.push({ area: 'policy activations', reason: 'state.db missing', nextAction: 'Initialize or repair this PD workspace before interpreting rule-policy evidence.' });
+      return { generatedAt: now.toISOString(), windowDays: ACTIVITY_WINDOW_DAYS, entries: [], unavailable };
+    }
+    const language = getPrinciplesOutputLanguage(this.workspaceDir);
+    const locale = language.ok ? language.outputLanguage : 'zh-CN';
+    const connection = this.connection(true);
+    try {
+      const { active, faults } = loadActivePolicies(connection);
+      for (const fault of faults) {
+        const item: RuleActivityUnavailableItem = { area: 'policies', reason: boundedText(fault.reason), nextAction: boundedText(fault.nextAction) };
+        unavailable.push(RulePolicyConsoleModel.loaderFaultIsNotRunning(connection, fault.activationId)
+          ? { ...item, activationId: fault.activationId, notRunning: true }
+          : item);
+      }
+      const entries: RuleActivityEntry[] = [];
+      for (const policy of active) {
+        if (policy.mode !== 'live' && policy.mode !== 'shadow') continue;
+        const card = RulePolicyConsoleModel.cardFor(connection, policy, locale);
+        if (!card.ok) {
+          unavailable.push({ area: `rule ${policy.ruleId}`, reason: card.reason, nextAction: ACTIVATION_PAGE_NEXT_ACTION });
+          continue;
+        }
+        entries.push({
+          activationId: policy.activationId,
+          ruleId: policy.ruleId,
+          ruleLineageId: policy.ruleLineageId,
+          mode: policy.mode,
+          title: card.title,
+          summary: card.summary,
+          enforcement: policy.enforcement,
+          runningState: RulePolicyConsoleModel.runningStateFor(connection, policy.activationId, policy.artifactId),
+          activity: RulePolicyConsoleModel.activityFor(connection, policy, { mode: policy.mode, locale, now }),
+        });
+      }
+      return { generatedAt: now.toISOString(), windowDays: ACTIVITY_WINDOW_DAYS, entries, unavailable };
     } finally { connection.close(); }
   }
 

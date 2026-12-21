@@ -264,6 +264,13 @@
       "remaining": "{{count}} left to decide.",
       "activePrinciples": "See active principles ›",
       "workbench": "Full workbench ›",
+      "rules": {
+        "glance": "In the past 7 days, {{rules}} rule(s) checked {{checked}} agent action(s): the agent said it had already done the required step {{followed}} time(s), was reminded {{reminded}} time(s) and was blocked {{blocked}} time(s).",
+        "allZero": "{{rules}} rule(s) running; none has met an action to check in the past 7 days.",
+        "notRunning": "{{count}} rule(s) are not running.",
+        "unavailable": "Rule status can’t be read right now.",
+        "link": "See these rules ›"
+      },
       "finished": {
         "title": "You reviewed all {{count}} items today.",
         "mixed": "{{approved}} approved, {{deferred}} deferred.",
@@ -3771,7 +3778,135 @@
     },
     "rulePolicy": {
       "title": "Rule policy governance",
-      "subtitle": "Live evidence, labels, challenger trials, rollback and strictness. Challenger observations are trial data, not live behavior.",
+      "subtitle": "Before the agent edits files or runs commands, rules check whether it has first done the steps you asked for.",
+      "technicalDetails": "Technical details",
+      "overview": {
+        "title": "Your rules at a glance",
+        "notRunningTitle": "A rule is not running",
+        "loading": "Reading your rules…",
+        "error": "Can’t read the rule overview right now: {{reason}}",
+        "retry": "Try again",
+        "empty": "No rule is running yet. Rules you approve will appear here.",
+        "badge": {
+          "liveObserve": "Running · records only",
+          "liveRemind": "Running · will remind",
+          "liveBlock": "Running · will block",
+          "shadow": "Observation period · the agent is not interrupted",
+          "notRunning": "Not running",
+          "unknown": "Status unknown"
+        },
+        "enforcementLabel": "How it acts",
+        "reasonLabel": "Why",
+        "nextActionLabel": "Next step",
+        "notRunningReason": {
+          "activation_artifact_missing": "The rule’s content can’t be found.",
+          "activation_action_not_evaluable": "This activation record is not a valid rule start.",
+          "activation_artifact_invalid": "The rule’s content can’t be read or failed validation.",
+          "artifact_digest_mismatch": "The rule’s content no longer matches the version that was approved.",
+          "policy_digest_unbound": "The rule’s content is not tied to an approval record.",
+          "enforcement_missing": "This rule is missing the enforcement level you chose, so the agent’s actions are not being checked against it. Approve the rule again to restore it.",
+          "enforcement_invalid": "The enforcement level recorded for this rule can’t be read, so the agent’s actions are not being checked against it. Approve the rule again and choose the enforcement level again to restore it.",
+          "policy_artifact_invalid": "This rule’s check content can’t be read or failed validation, so the agent’s actions are not being checked against it. Approve the rule again, or ask an engineer to take a look.",
+          "activation_not_eligible": "This rule is not in a state where it can run, so the agent’s actions are not being checked against it. Check whether it was paused or rolled back, and approve it again if needed.",
+          "catalog_version_unsupported": "This rule was written for a newer check format than this version can read, so the agent’s actions are not being checked against it. It will recover after an upgrade.",
+          "policy_digest": "The rule’s content no longer matches the version you approved, so the agent’s actions are not being checked against it. Approve the rule again to restore it.",
+          "generic": "The rule can’t be checked right now (reason code: {{code}}).",
+          "genericNoCode": "The rule can’t be checked right now. The details are under “Technical details” below."
+        },
+        "nextAction": {
+          "notRunning": "Look at this rule’s record under “Technical details” below, and ask an engineer to help if needed.",
+          "unknown": "Refresh in a moment. If it still can’t be read, ask an engineer to check."
+        },
+        "unknownReason": "Status could not be read: {{reason}}",
+        "outcome": {
+          "line": "In the past 7 days, {{parts}}.",
+          "separator": ", ",
+          "checked": "checked {{count}} agent action(s)",
+          "noChecks": "No action needed checking in the past 7 days.",
+          "countsUnavailable": "Past 7 days can’t be read right now: {{reason}}",
+          "live": {
+            "followed": "the agent said it had already done the required step {{count}} time(s)",
+            "reminded": "reminded {{count}} time(s)",
+            "remindedWithUndelivered": "reminded {{count}} time(s) ({{undelivered}} not delivered)",
+            "blocked": "blocked {{count}} time(s)",
+            "recordedOnly": "only recorded {{count}} time(s)",
+            "waived": "let through after the agent explained {{count}} time(s)",
+            "undecidable": "could not be judged {{count}} time(s)"
+          },
+          "shadow": {
+            "line": "In the past 7 days, the rule would have reminded {{reminded}} time(s) and would have blocked {{blocked}} time(s). Both were only recorded; the agent was not interrupted.",
+            "none": "In the past 7 days, the rule would not have reminded or blocked anything. The agent was not interrupted.",
+            "followed": "the agent said it had already done the required step {{count}} time(s)"
+          }
+        },
+        "moments": {
+          "heading": "Most recent checks",
+          "line": "{{time}} · {{outcome}} · {{what}}",
+          "what": {
+            "withFile": "{{action}} “{{file}}”",
+            "actionOnly": "{{action}}",
+            "fileOnly": "file “{{file}}”",
+            "none": "an action"
+          },
+          "missing": "Not yet done: {{steps}}",
+          "stepSeparator": ", ",
+          "unrecognizedStep": "{{step}} (unrecognized step)",
+          "outcome": {
+            "live": {
+              "followed": "The agent said it had already done the required step",
+              "reminded": "The agent was reminded",
+              "reminder_undelivered": "A reminder was due but was not delivered",
+              "blocked": "The action was blocked",
+              "recorded_only": "Recorded only; no reminder",
+              "waived": "Let through after the agent explained",
+              "undecidable": "Could not be judged"
+            },
+            "shadow": {
+              "followed": "The agent said it had already done the required step",
+              "reminded": "Would have reminded; the agent was not interrupted",
+              "reminder_undelivered": "Would have reminded; the agent was not interrupted",
+              "blocked": "Would have blocked; the agent was not interrupted",
+              "recorded_only": "Recorded only",
+              "waived": "Let through after the agent explained",
+              "undecidable": "Could not be judged"
+            }
+          }
+        },
+        "technical": {
+          "summary": "Technical info",
+          "ruleId": "Rule ID: {{id}}"
+        }
+      },
+      "conclusion": {
+        "unknown": "Could not be judged",
+        "satisfied": "The agent said it had already done the required step",
+        "waived": "Let through after the agent explained",
+        "observe": "Recorded only",
+        "remind": "Reminder",
+        "block": "Blocked"
+      },
+      "mode": {
+        "live": "Running",
+        "shadow": "Observation period",
+        "challenger": "Challenger trial"
+      },
+      "enforcementSentence": {
+        "start": {
+          "observe": "Only records the action, with no reminder or block",
+          "remind": "Reminds the agent first",
+          "block": "Blocks the action right away"
+        },
+        "escalation": {
+          "never": "never gets stricter on its own",
+          "count": "gets stricter after {{count}} delivered reminder(s)"
+        },
+        "waiver": {
+          "none": "the agent cannot ask for an exception",
+          "count": "the agent can ask for an exception up to {{count}} time(s) per session"
+        },
+        "withEscalation": "{{start}}; {{escalation}}; {{waiver}}.",
+        "withoutEscalation": "{{start}}; {{waiver}}."
+      },
       "activeStatusUnavailable": "Can’t confirm which rules are in effect.",
       "unavailable": "Rule policy data unavailable: {{reason}}",
       "areaUnavailable": "{{area}} unavailable: {{reason}}",

@@ -7,6 +7,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { fullMaterialsPath } from '../reflection/JudgmentSheet.js';
 import { TodayReading, useTodayOpening } from './TodayReading.js';
+import { RuleGlance } from './RuleGlance.js';
 import { DailyThoughtCard } from '../../components/focus/daily-thought-card.js';
 import { PageShell } from '../../components/layout/page-shell.js';
 import { PageLoading } from '../../components/layout/page-loading.js';
@@ -358,6 +359,7 @@ function TodaySpread({ result, retry, retrying }: {
         )}
 
         {first && readStatus}
+        <RuleGlance />
         {readFailed && (
           <details className="mt-6 text-caption text-ink-3" data-testid="today-unavailable-sources">
             <summary className="cursor-pointer">{t('pages.today.sources.missing')}</summary>
