@@ -128,11 +128,15 @@ describe('Console Rebuild Navigation — CR2', () => {
       expect(sidebarSrc).toContain('href: "/debt"');
     });
 
-    it('has tool nav items for control-center, report-problem, settings, update', () => {
-      expect(sidebarSrc).toContain('id: "control-center"');
-      expect(sidebarSrc).toContain('id: "report-problem"');
-      expect(sidebarSrc).toContain('id: "settings"');
-      expect(sidebarSrc).toContain('id: "update"');
+    it('has tool nav items for control-center, report-problem, settings, update (update visible outside Technical)', () => {
+      const toolSection = sidebarSrc.match(/toolNavItems\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+      const techSection = sidebarSrc.match(/technicalNavItems\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+      expect(toolSection).toContain('id: "control-center"');
+      expect(toolSection).toContain('id: "report-problem"');
+      expect(toolSection).toContain('id: "settings"');
+      expect(toolSection).toContain('id: "update"');
+      expect(techSection).not.toContain('id: "update"');
+      expect(toolSection).not.toContain('id: "control-center", labelKey: "components.sidebar.controlCenter", href: "/control-center", icon: Settings');
     });
 
     it('does not expose old page IDs in nav', () => {
