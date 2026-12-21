@@ -158,14 +158,14 @@ function SidebarDisclosureGroup({
         data-testid={`${testId}-toggle`}
         onClick={() => setIsOpen((prev) => !prev)}
         className={cn(
-          "group flex w-full items-center justify-between gap-2 rounded-[var(--radius-md)] px-2 text-left transition-colors duration-150 hover:bg-paper-2/75",
+          "group flex w-full items-center justify-between gap-2 rounded-[var(--radius-md)] px-2 text-left transition-colors duration-150 hover:bg-paper-2/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40",
           touchTargets ? "min-h-[44px] py-2" : "py-1.5"
         )}
       >
         <span className="flex items-center gap-2 min-w-0">
           <ChevronRight
             className={cn(
-              "h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200",
+              "h-3.5 w-3.5 flex-shrink-0 transition-transform duration-200 motion-reduce:transition-none",
               isOpen ? "rotate-90 text-ink-2" : "text-ink-4 group-hover:text-ink-2"
             )}
             aria-hidden="true"
@@ -197,7 +197,7 @@ function SidebarDisclosureGroup({
         id={panelId}
         aria-hidden={!isOpen}
         className={cn(
-          "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
+          "grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none",
           isOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0 pointer-events-none"
         )}
       >
@@ -215,7 +215,7 @@ function SidebarDisclosureGroup({
                   tabIndex={isOpen ? undefined : -1}
                   onClick={onNavigate}
                   className={cn(
-                    "group flex items-center gap-2.5 px-2.5 rounded-[var(--radius-sm)] text-[12px] transition-all duration-150",
+                    "group flex items-center gap-2.5 px-2.5 rounded-[var(--radius-sm)] text-[12px] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40",
                     touchTargets ? "min-h-[44px] py-2" : "py-1.5",
                     active
                       ? "bg-panel text-ink font-medium ring-1 ring-line/75 shadow-[0_1px_2px_rgba(31,41,51,0.05)] dark:shadow-none"
@@ -311,7 +311,7 @@ function SidebarContent({
                   aria-current={active ? "page" : undefined}
                   onClick={onNavigate}
                   className={cn(
-                    "group relative flex items-center gap-3 px-3 rounded-[var(--radius-md)] text-body transition-all duration-150",
+                    "group relative flex items-center gap-3 px-3 rounded-[var(--radius-md)] text-body transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40",
                     touchTargets ? "min-h-[44px] py-2.5" : "py-2",
                     active
                       ? "bg-panel text-ink font-medium ring-1 ring-line/80 shadow-[0_1px_2px_rgba(31,41,51,0.06)] dark:shadow-none"
@@ -374,7 +374,7 @@ function SidebarContent({
                 aria-current={active ? "page" : undefined}
                 onClick={onNavigate}
                 className={cn(
-                  "group flex items-center gap-2.5 px-2.5 rounded-[var(--radius-sm)] text-[12px] transition-all duration-150",
+                  "group flex items-center gap-2.5 px-2.5 rounded-[var(--radius-sm)] text-[12px] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40",
                   touchTargets ? "min-h-[44px] py-2" : "py-1.5",
                   active
                     ? "bg-panel text-ink font-medium ring-1 ring-line/75"
@@ -414,7 +414,7 @@ function SidebarContent({
             aria-label={themeToggleLabel}
             title={themeToggleLabel}
             className={cn(
-              "inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-line/70 bg-paper-2/50 px-2 text-[11px] font-medium text-ink-3 hover:text-ink hover:bg-paper-2 hover:border-line-2 transition-colors",
+              "inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-line/70 bg-paper-2/50 px-2 text-[11px] font-medium text-ink-3 hover:text-ink hover:bg-paper-2 hover:border-line-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40",
               touchTargets ? "min-h-[44px]" : "h-8"
             )}
           >
@@ -432,7 +432,7 @@ function SidebarContent({
             aria-label={t("components.sidebar.switchLanguage")}
             title={t("components.sidebar.switchLanguage")}
             className={cn(
-              "inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-line/70 bg-paper-2/50 px-2 text-[11px] font-medium text-ink-3 hover:text-ink hover:bg-paper-2 hover:border-line-2 transition-colors",
+              "inline-flex items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-line/70 bg-paper-2/50 px-2 text-[11px] font-medium text-ink-3 hover:text-ink hover:bg-paper-2 hover:border-line-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gov/40",
               touchTargets ? "min-h-[44px]" : "h-8"
             )}
           >
