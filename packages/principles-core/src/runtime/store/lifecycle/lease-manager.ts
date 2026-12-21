@@ -16,6 +16,7 @@ import { RuntimeKindSchema } from '../../runtime-protocol.js';
 import { PDRuntimeError } from '../../error-categories.js';
 import { assertStatusTransitionLegal, legalTransitionSql } from '../task/task-status-transitions.js';
 import type { TaskRecord } from '../../task-status.js';
+import { bindAcquiredLeaseRun } from './lease-run-binding.js';
 import type { TaskStore } from '../task/task-store.js';
 import type { RunStore } from '../run/run-store.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
@@ -241,6 +242,8 @@ export class DefaultLeaseManager implements LeaseManager {
         INSERT INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, attempt_number, created_at, updated_at)
         VALUES (?, ?, ?, 'running', ?, ?, ?, ?)
       `).run(runId, taskId, runtimeKind, nowIso, attemptNumber, nowIso, nowIso);
+
+      bindAcquiredLeaseRun(db, { taskId, leaseGeneration, owner, runId });
 
       return { attemptNumber, runId, leaseGeneration };
     });

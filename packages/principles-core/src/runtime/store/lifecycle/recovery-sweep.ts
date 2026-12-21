@@ -19,7 +19,8 @@ import type { RetryPolicy } from './retry-policy.js';
 import type { PDTaskStatus, TaskRecord } from '../../task-status.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
 import { storeEmitter, type StoreEventEmitter } from '../event-emitter.js';
- 
+import { closeExpiredLeaseRun } from './lease-run-binding.js';
+
 import type { Database } from 'better-sqlite3';
 
 export interface RecoveryResult {
@@ -114,6 +115,7 @@ export class DefaultRecoverySweep implements RecoverySweep {
       `).run(now, taskId, leaseOwner, leaseExpiresAt, leaseGeneration).changes;
 
       if (changed === 0) return null;
+      closeExpiredLeaseRun(db, { taskId, leaseGeneration, owner: leaseOwner, endedAt: now, errorCategory: 'workspace_dirty' });
 
       return { taskId, recoveredAt: now, previousStatus, newStatus: 'needs_human_review' as PDTaskStatus, wasLeaseExpired: true, attemptCount };
     }
@@ -130,6 +132,7 @@ export class DefaultRecoverySweep implements RecoverySweep {
       `).run(retryExpiresAt, 'lease_expired', now, taskId, leaseOwner, leaseExpiresAt, leaseGeneration).changes;
 
       if (changed === 0) return null;
+      closeExpiredLeaseRun(db, { taskId, leaseGeneration, owner: leaseOwner, endedAt: now, errorCategory: 'lease_expired' });
 
       return { taskId, recoveredAt: now, previousStatus, newStatus: 'retry_wait', wasLeaseExpired: true, attemptCount, backoffMs };
     } else {
@@ -142,6 +145,7 @@ export class DefaultRecoverySweep implements RecoverySweep {
       `).run('max_attempts_exceeded', now, taskId, leaseOwner, leaseExpiresAt, leaseGeneration).changes;
 
       if (changed === 0) return null;
+      closeExpiredLeaseRun(db, { taskId, leaseGeneration, owner: leaseOwner, endedAt: now, errorCategory: 'lease_expired' });
 
       return { taskId, recoveredAt: now, previousStatus, newStatus: 'failed', wasLeaseExpired: true, attemptCount };
     }

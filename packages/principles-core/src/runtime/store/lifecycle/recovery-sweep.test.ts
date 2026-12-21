@@ -9,6 +9,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { SqliteConnection } from '../sqlite-connection.js';
 import { SqliteTaskStore } from '../task/sqlite-task-store.js';
+import { SqliteRunStore } from '../run/sqlite-run-store.js';
 import { DefaultLeaseManager } from './lease-manager.js';
 import { DefaultRetryPolicy } from './retry-policy.js';
 import { DefaultRecoverySweep } from './recovery-sweep.js';
@@ -72,6 +73,80 @@ describe('DefaultRecoverySweep', () => {
     } catch {
       // ignore cleanup errors on Windows
     }
+  });
+
+  describe('closing only the abandoned execution', () => {
+    it.each([
+      { expected: 'retry_wait', maxAttempts: 3, errorCategory: 'lease_expired' },
+      { expected: 'failed', maxAttempts: 1, errorCategory: 'lease_expired' },
+      { expected: 'needs_human_review', maxAttempts: 3, errorCategory: 'workspace_dirty' },
+    ])('closes the associated run on $expected and does not close another attempt', async ({ expected, maxAttempts, errorCategory }) => {
+      const runStore = new SqliteRunStore(conn);
+      await taskStore.createTask(makeTaskInput('expired', { maxAttempts }));
+      await taskStore.createTask(makeTaskInput('live'));
+      const live = await leaseManager.acquireLeaseDetailed({ taskId: 'live', owner: 'same-worker', runtimeKind: 'openclaw' });
+      const owned = await leaseManager.acquireLeaseDetailed({ taskId: 'expired', owner: 'same-worker', runtimeKind: 'openclaw' });
+      // Coexisting historical run with a larger ordinal/newer timestamp is not a lease association.
+      await runStore.createRun({ runId: 'unassociated', taskId: 'expired', runtimeKind: 'openclaw',
+        executionStatus: 'running', startedAt: '2099-01-01T00:00:00.000Z', attemptNumber: 9 });
+      await taskStore.updateTask('expired', { leaseExpiresAt: '2000-01-01T00:00:00.000Z',
+        ...(errorCategory === 'workspace_dirty' ? { lastError: 'workspace_dirty' } : {}) });
+      const recovered = await recoverySweep.recoverTask('expired');
+      expect(recovered?.newStatus).toBe(expected);
+      const terminal = await runStore.getRun(owned.runId);
+      expect(terminal).toMatchObject({ executionStatus: 'failed', reason: 'lease_expired',
+        endedAt: recovered?.recoveredAt, errorCategory });
+      expect(await taskStore.getTask('expired')).toMatchObject({ attemptCount: 1, leaseGeneration: owned.leaseGeneration + 1 });
+      expect(await recoverySweep.recoverTask('expired')).toBeNull();
+      expect(await runStore.getRun(owned.runId)).toEqual(terminal);
+      for (const runId of [live.runId, 'unassociated']) {
+        expect(await runStore.getRun(runId)).toMatchObject({ executionStatus: 'running' });
+        expect((await runStore.getRun(runId))?.endedAt).toBeUndefined();
+      }
+    });
+
+    it('recovers an unmapped historical task without guessing which run belongs to it', async () => {
+      const runStore = new SqliteRunStore(conn);
+      await taskStore.createTask(makeTaskInput('legacy'));
+      seedLease('legacy', 'old-writer', '2000-01-01T00:00:00.000Z');
+      await runStore.createRun({ runId: 'legacy-run', taskId: 'legacy', runtimeKind: 'openclaw',
+        executionStatus: 'running', startedAt: '2000-01-01T00:00:00.000Z', attemptNumber: 1 });
+      const before = await runStore.getRun('legacy-run');
+      expect((await recoverySweep.recoverTask('legacy'))?.newStatus).toBe('retry_wait');
+      expect(await runStore.getRun('legacy-run')).toEqual(before);
+    });
+
+    it('leaves the real current run running when its heartbeat renewed the lease', async () => {
+      const runStore = new SqliteRunStore(conn);
+      await taskStore.createTask(makeTaskInput('heartbeat'));
+      const lease = await leaseManager.acquireLeaseDetailed({
+        taskId: 'heartbeat', owner: 'responsive', runtimeKind: 'openclaw',
+      });
+      await leaseManager.renewLease({ taskId: 'heartbeat', owner: 'responsive', leaseGeneration: lease.leaseGeneration });
+      expect(await recoverySweep.recoverTask('heartbeat')).toBeNull();
+      expect((await runStore.getRun(lease.runId))?.executionStatus).toBe('running');
+    });
+
+    it('rolls the lease transition back if closing its run fails', async () => {
+      const runStore = new SqliteRunStore(conn);
+      await taskStore.createTask(makeTaskInput('interrupted'));
+      const lease = await leaseManager.acquireLeaseDetailed({
+        taskId: 'interrupted', owner: 'worker', runtimeKind: 'openclaw',
+      });
+      await taskStore.updateTask('interrupted', { leaseExpiresAt: '2000-01-01T00:00:00.000Z' });
+      conn.getDb().exec(`
+        CREATE TRIGGER synthetic_close_fails BEFORE UPDATE OF execution_status ON runs
+        WHEN OLD.task_id = 'interrupted' BEGIN SELECT RAISE(ABORT, 'synthetic close failure'); END
+      `);
+      const failed = await recoverySweep.recoverAll();
+      expect(failed.recovered).toBe(0);
+      expect(failed.errors).toEqual([expect.stringContaining('synthetic close failure')]);
+      expect(await taskStore.getTask('interrupted')).toMatchObject({ status: 'leased', leaseGeneration: lease.leaseGeneration });
+      expect((await runStore.getRun(lease.runId))?.executionStatus).toBe('running');
+      conn.getDb().exec('DROP TRIGGER synthetic_close_fails');
+      expect(await recoverySweep.recoverAll()).toEqual({ recovered: 1, errors: [] });
+      expect((await runStore.getRun(lease.runId))?.executionStatus).toBe('failed');
+    });
   });
 
   describe('detectExpiredLeases', () => {
