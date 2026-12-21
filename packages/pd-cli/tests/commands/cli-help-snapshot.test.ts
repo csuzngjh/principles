@@ -33,7 +33,8 @@ describe('PRI-455: pd --help shows only MVP owner commands', () => {
     'pain',          // Step 1: Capture
     'diagnose',      // Step 2: Diagnose
     'candidate',     // Step 3: Proposal
-    'console',       // Step 4: Review
+    'console',       // Step 4: Review (browser)
+    'review',        // Step 4: Review (terminal)
     'activation',    // Step 5-6: Activate & Observe (promoted)
     'trace',         // Step 6: Observe (promoted)
     'health',        // Global health
