@@ -57,7 +57,6 @@
     "dev:workspace:cleanup": "node scripts/dev/workspace-cleanup.mjs",
     "dev:lease": "node scripts/dev/workspace-lease.mjs",
     "advisory:test-reality": "node scripts/dev/advisory-test-reality.mjs",
-    "dev:closure-lab": "node scripts/dev/pipeline-closure-lab/generate.mjs",
     "lab:preflight": "node experiment/prompt-v2/scripts/ab/ab-preflight.mjs",
     "lab:run": "node experiment/prompt-v2/scripts/ab/ab-grid.mjs",
     "lab:metrics": "node experiment/prompt-v2/scripts/ab/ab-metrics.mjs",
