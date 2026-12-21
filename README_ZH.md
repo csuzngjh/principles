@@ -11,29 +11,31 @@
 <h1 align="center">Principles Disciple (原则门徒)</h1>
 
 <p align="center">
-  <strong>燃烧痛苦，协同进化。</strong>
+  <strong>把反复纠正，沉淀为由你批准、可回滚的智能体原则。</strong>
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Runtime-OpenClaw%20Adapter-FF6B35" alt="OpenClaw Adapter">
+  <img src="https://img.shields.io/badge/Codex-CLI%20%2B%20Desktop-blue" alt="Codex CLI and Desktop supported">
   <img src="https://img.shields.io/github/v/release/csuzngjh/principles?style=flat-square&color=5865F2" alt="Release">
   <img src="https://img.shields.io/github/license/csuzngjh/principles?style=flat-square&color=green" alt="License">
-  <img src="https://img.shields.io/github/stars/csuzngjh/principles?style=flat-square&color=gold" alt="Stars">
 </p>
 
 ---
 
-> Principles Disciple（PD）是一个 **AI Agent 行为治理系统**：面向 OpenClaw / Codex 智能体的 agent-first 认知治理插件。
-> Owner 监督，本地存储，把反复纠正沉淀为可审查、可回滚的行为原则。
+> Principles Disciple（PD）是一个 **AI Agent 行为治理系统**——面向个人拥有者的本地行为治理运行时。
+> 它将你对编程智能体的反复纠正与行为证据，沉淀为**经你批准、可随时回滚的行为原则**，并通过预算感知的提示词引导与可选的确定性工具拦截通道生效。
 
-Principles Disciple 是一个 OpenClaw 插件，用来帮助编程智能体捕获重复的行为问题，并把经过审核的教训转化为可复用的行为原则。
+PD 目前原生支持 **OpenClaw** 与 **Codex（CLI + Desktop）** 两大宿主，基于统一的运行时适配层构建，不绑定单一智能体工具。
 
-> **MVP 状态（2026-05-24）**：当前验证路径聚焦痛觉捕获、诊断、内化，以及三个已经具备审核路径的激活结果：prompt 引导、RuleHost 拦截、defer/archive。更广泛的学习和内置代理生命周期扩张会等到种子客户证据出现后再评估。
+**PD 与静态规则文件、黑盒记忆的区别**（详见[完整对照基线](docs/concepts/pd-comparisons.md)）：
+- **上下文预算感知投影**：不是把规则越写越长地塞进静态指令文件，而是显式核算模型上下文预算、轮转与超额情况。
+- **双通道治理（软引导 + 硬拦截）**：日常通过提示词软引导生效；对不能失守的底线，可在影子试运行并经你显式确认后，升级为工具调用层的确定性拦截（阻断、转审批或修正参数）。
+- **拥有者主权与随时可回滚**：系统绝不静默替你改写智能体准则——每条原则都附带真实行为出处、必须经你审批生效，且随时可暂停或一键回滚。
 
-它是智能体优先的。
-智能体是日常用户。
-人类是安装者、监督者和风险承担者。
+**当前适用边界**：专为**本地单机、个人拥有者**设计。多人团队云端后台、强制云同步、以及绕过人工确认的自主改写均不在当前版本范围内。
 
-[![OpenClaw Plugin](https://img.shields.io/badge/OpenClaw-Native%20Plugin-FF6B35)](https://github.com/openclaw/openclaw)
+**官方产品定义**：[PRODUCT_IDENTITY.md](docs/product/PRODUCT_IDENTITY.md)
 
 [English](README.md) | [中文](README_ZH.md)
 
@@ -41,7 +43,7 @@ Principles Disciple 是一个 OpenClaw 插件，用来帮助编程智能体捕�
 
 ## ⚡ 从这里开始 (Start here)
 
-**前置条件:** Node.js ≥ 22 | 已安装 OpenClaw CLI | 一个您愿意授权 PD 调用的 LLM 账号
+**前置条件:** Node.js ≥ 22 | 已安装 OpenClaw CLI 或 Codex | 一个您愿意授权 PD 调用的 LLM 账号
 
 PD 的内部智能体（负责诊断反复出现的错误、提出原则的那几个）用的是**您自己的** provider 账号发起 LLM 调用。PD 不带密钥、不保存密钥值、也不向您收费。用 `--yes` 安装却不带 `--provider`，PD 照常捕捉痛苦证据，但不会诊断，也不会提出任何原则。
 
@@ -84,12 +86,12 @@ pd mcp probe --workspace "<路径>" --json
 
 👉 **详见智能体协议:** [`README_AGENT.md`](README_AGENT.md)
 
-### 🧑‍💻 我是人类操作者
+### 🧑‍💻 我是人类拥有者
 
-如果你希望 OpenClaw 编程智能体做到下面这些事，就可以安装 Principles Disciple：
-- 不再反复犯同一种错误。
-- 让危险修改必须先经过你审批的原则约束。
-- 通过本地控制台观察进化状态。
+如果你希望 OpenClaw 或 Codex 智能体做到下面这些事，就可以安装 Principles Disciple：
+- 识别智能体反复偏离你预期的行为习惯，不再一遍遍重复纠正；
+- 审阅并启用由你拍板的行为引导或工具级硬拦截规则；
+- 通过本地控制台随时查看生效情况、暂停或一键回滚。
 
 **它安全吗？** PD 是 local-first 且可回滚的设计：规则以本地沙盒文件写入，所有状态由本地 SQLite 追踪，所有经你审批的行为变更都可被你审查、回滚或禁用。选择 LLM runtime 后，相关输入会发往 Owner 配置的 LLM provider；除此之外，PD 自行运营的唯一外发数据通道是可选的匿名产品遥测（telemetry）——默认关闭，必须你显式同意后才会发送（见[隐私与可选遥测](#隐私与可选遥测)）。
 
