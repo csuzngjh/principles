@@ -311,7 +311,9 @@
         "conflictTargetTitle": "冲突对象：",
         "corePrincipleTarget": "核心原则",
         "unresolvableHint": "这一冲突针对的是边界或核心原则，不属于普通战略取舍：即使作出「确认漂移」决策也不能解除阻断。",
-        "integrityConflict": "这条材料的战略状态与它自己的冲突清单对不上，或者冲突指向的目标无法定位。这类问题不是取舍，任何已有决策都不能修复它。请重新生成材料，让服务端重算状态并给出可定位的冲突目标，再回来判断。"
+        "integrityConflict": "这条材料的战略状态与它自己的冲突清单对不上，或者冲突指向的目标无法定位。这类问题不是取舍，任何已有决策都不能修复它。请重新生成材料，让服务端重算状态并给出可定位的冲突目标，再回来判断。",
+        "goWorkbenchAction": "前往完整工作台确认生效范围 →",
+        "goIntentAction": "前往拥有者意图核对目标与边界 →"
       },
       "acceptBlocked": "这条现在不能批准。可以先放着。",
       "locked": "现在不能批准：控制台还没有开启访问验证。",
@@ -406,7 +408,8 @@
         "previous": "原来的说法：{{text}}",
         "requested": "{{time}} 提交待审",
         "versions": "共有 {{count}} 个待审版本"
-      }
+      },
+      "viewActivationAction": "查看生效情况与回滚入口 →"
     },
     "ingestionStatus": {
       "title": "采集健康",

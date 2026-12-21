@@ -574,6 +574,28 @@ function ReviewCard(props: {
                   {t('pages.review.approveBlocked.integrityConflict')}
                 </p>
               )}
+              {approveBlock.code === 'route_unconfirmed' && (
+                <p className="mt-2.5 text-body">
+                  <Link
+                    to="/workbench"
+                    data-testid="review-approve-blocked-action"
+                    className="text-gov underline underline-offset-4 hover:text-gov-2"
+                  >
+                    {t('pages.review.approveBlocked.goWorkbenchAction')}
+                  </Link>
+                </p>
+              )}
+              {approveBlock.code === 'strategic_conflict_unconfirmed' && (
+                <p className="mt-2.5 text-body">
+                  <Link
+                    to="/intent"
+                    data-testid="review-approve-blocked-action"
+                    className="text-gov underline underline-offset-4 hover:text-gov-2"
+                  >
+                    {t('pages.review.approveBlocked.goIntentAction')}
+                  </Link>
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -642,6 +664,17 @@ function ReviewCard(props: {
                     ? t('pages.review.rejected', { count: feedback.remaining })
                     : t('pages.review.deferred', { count: feedback.remaining })}
               </p>
+              {feedback.kind === 'approve' && (
+                <p className="mt-2 text-body">
+                  <Link
+                    to="/activation"
+                    data-testid="review-feedback-activation-link"
+                    className="text-gov underline underline-offset-4 hover:text-gov-2"
+                  >
+                    {t('pages.review.viewActivationAction')}
+                  </Link>
+                </p>
+              )}
               {/* Back must not reopen a finished decision from this reader's cached queue. */}
               <JudgmentContinuation next={nextAfterDecision} nextState={nextState} replaceNext={feedback.kind !== 'defer'} />
               </div>
