@@ -156,6 +156,12 @@ export function PrinciplesPage() {
   };
   const search = searchParams.get('q') ?? '';
   const setSearch = (value: string) => updateQuery('q', value);
+  const resetFilters = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('q');
+    next.delete('status');
+    setSearchParams(next, { replace: true, preventScrollReset: true, state: location.state });
+  };
   const statusParam = searchParams.get('status');
   const statusFilter: ReviewStatus | 'all' = statusParam === 'pending' || statusParam === 'candidate' || statusParam === 'approved' || statusParam === 'rejected' || statusParam === 'parked' ? statusParam : 'all';
   const setStatusFilter = (value: ReviewStatus | 'all') => updateQuery('status', value);
@@ -433,35 +439,56 @@ export function PrinciplesPage() {
         </div>
       )}
 
-      {!loading && !error && filtered.length === 0 && principles.length === 0 && (
+      {!loading && !error && filtered.length === 0 && principles.length === 0 && (() => {
+        const hasHiddenCategories =
+          filterMode === 'actionable' &&
+          categories !== undefined &&
+          Object.entries(categories).some(([cat, count]) => cat !== 'owner_actionable' && count > 0);
+        return (
+          <div className="py-6">
+            <StatePanel
+              kind="empty"
+              title={hasHiddenCategories ? t("principles.noActionableTitle") : t("principles.emptyTitle")}
+              body={
+                hasHiddenCategories
+                  ? t("principles.noActionableDescription")
+                  : filterMode === 'actionable'
+                    ? t("principles.emptyActionable", { defaultValue: "No owner-actionable principles at this time. When PD captures behavior deviation signals, principle candidates will appear here for your review." })
+                    : t("principles.emptyDescription")
+              }
+              action={
+                hasHiddenCategories
+                  ? { label: t("principles.filterAll", { defaultValue: "Show All" }), onClick: () => setFilterMode('all') }
+                  : { label: t("principles.emptyActionToday"), to: "/focus" }
+              }
+              testId="principles-empty-state"
+            />
+            {categories && filterMode === 'actionable' && (
+              <div className="flex justify-center gap-2 flex-wrap mt-4">
+                {Object.entries(categories).map(([cat, count]) => (
+                  <span
+                    key={cat}
+                    className="font-mono text-eyebrow uppercase tracking-[0.02em] border border-line rounded-[2px] px-2 py-0.5 text-ink-4"
+                  >
+                    {cat}: {count}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {!loading && !error && filtered.length === 0 && principles.length > 0 && (
         <div className="py-6">
           <StatePanel
             kind="empty"
-            title={t("principles.emptyTitle")}
-            body={
-              filterMode === 'actionable'
-                ? t("principles.emptyActionable", { defaultValue: "No owner-actionable principles at this time. When PD captures behavior deviation signals, principle candidates will appear here for your review." })
-                : t("principles.emptyDescription")
-            }
-            testId="principles-empty-state"
+            title={t("principles.noResults")}
+            body={t("principles.noResultsDescription")}
+            action={{ label: t("principles.resetFilters"), onClick: resetFilters }}
+            testId="principles-no-results"
           />
-          {categories && filterMode === 'actionable' && (
-            <div className="flex justify-center gap-2 flex-wrap mt-4">
-              {Object.entries(categories).map(([cat, count]) => (
-                <span
-                  key={cat}
-                  className="font-mono text-eyebrow uppercase tracking-[0.02em] border border-line rounded-[2px] px-2 py-0.5 text-ink-4"
-                >
-                  {cat}: {count}
-                </span>
-              ))}
-            </div>
-          )}
         </div>
-      )}
-
-      {!loading && !error && filtered.length === 0 && principles.length > 0 && (
-        <p className="text-ink-3 text-sm">{t("principles.noResults")}</p>
       )}
 
       {!loading && !error && filtered.length > 0 && suppressedDecisionState && (

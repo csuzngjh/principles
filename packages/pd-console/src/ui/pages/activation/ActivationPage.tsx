@@ -1273,7 +1273,16 @@ export function ActivationPage() {
           </div>
         ) : (
           <div className="text-ink-3 text-body leading-relaxed py-3">
-            {t("pages.activation.emptyActive")}
+            <p>{t("pages.activation.emptyActive")}</p>
+            {pendingRuleCode.length === 0 && safetyAlerts.length === 0 && (
+              <Link
+                to="/focus"
+                className="mt-3 inline-block text-body text-gov underline underline-offset-4"
+                data-testid="activation-empty-goto-today"
+              >
+                {t("pages.activation.emptyActiveGotoToday")}
+              </Link>
+            )}
           </div>
         )}
       </section>
