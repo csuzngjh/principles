@@ -22,7 +22,7 @@ vi.mock('react-i18next', () => ({
 const samplePrinciple = {
   id: 'P_TEST_01',
   title: 'Ask before running destructive commands',
-  text: 'Always ask the owner before running destructive shell commands.',
+  text: 'Ask before destructive commands',
   status: 'candidate',
   reviewStatus: 'pending',
   createdAt: '2026-12-01T00:00:00.000Z',
