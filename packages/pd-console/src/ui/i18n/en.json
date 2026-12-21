@@ -311,7 +311,9 @@
         "conflictTargetTitle": "Conflict target:",
         "corePrincipleTarget": "Core principle",
         "unresolvableHint": "This conflict targets a boundary or a core principle — it is not an ordinary trade-off: even a confirm-drift decision cannot lift the block.",
-        "integrityConflict": "This material's stated strategic status disagrees with its own conflict list, or a conflict points at a target that cannot be located. That is not a trade-off, so no existing decision can repair it. Regenerate the material so the server recomputes the status and emits a locatable conflict target, then review it again."
+        "integrityConflict": "This material's stated strategic status disagrees with its own conflict list, or a conflict points at a target that cannot be located. That is not a trade-off, so no existing decision can repair it. Regenerate the material so the server recomputes the status and emits a locatable conflict target, then review it again.",
+        "goWorkbenchAction": "Open full workbench to confirm target →",
+        "goIntentAction": "Review Owner Intent goals and boundaries →"
       },
       "acceptBlocked": "This one cannot be approved right now. You can defer it.",
       "locked": "You cannot approve yet: console access verification is off.",
@@ -406,7 +408,8 @@
         "previous": "Previous wording: {{text}}",
         "requested": "Submitted {{time}}",
         "versions": "{{count}} versions pending"
-      }
+      },
+      "viewActivationAction": "View activation status & rollback controls →"
     },
     "ingestionStatus": {
       "title": "Ingestion health",
