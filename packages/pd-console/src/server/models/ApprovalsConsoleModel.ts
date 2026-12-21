@@ -265,7 +265,7 @@ export class ApprovalsConsoleModel {
     };
   }
 
-  async getApprovalDetail(approvalId: string): Promise<(ApprovalWithContext & { isMvpProven: boolean; writeGuardVersion: 'approval-review'; review: { expectedReview: ApprovalReviewGuard; material: ApprovalReviewMaterial } }) | null> {
+  async getApprovalDetail(approvalId: string): Promise<(ApprovalWithContext & { isMvpProven: boolean; writeGuardVersion: 'approval-review'; initialShadowPending?: true; review: { expectedReview: ApprovalReviewGuard; material: ApprovalReviewMaterial } }) | null> {
     if (!stateDbExists(this.workspaceDir)) throw new ApprovalDetailStorageUnavailable();
     const { queue, connection } = this.createReadContext();
     const db = connection.getDb();
@@ -283,8 +283,14 @@ export class ApprovalsConsoleModel {
         : { ...common, artifactState: 'missing' };
       const outputLanguage = getPrinciplesOutputLanguage(this.workspaceDir);
       const material = approvalReviewMaterial({ artifactId: record.artifactId, channel: record.channel, contentJson: artifact?.contentJson ?? null, locale: outputLanguage.ok ? outputLanguage.outputLanguage : 'zh-CN' });
+      // Structural readiness only: the write path independently rechecks current Owner, source and evidence.
+      const initialShadowPending = record.status === 'approved' && record.channel === 'code_tool_hook'
+        && record.decidedBy !== undefined && artifact !== null && expectedReview.artifactState === 'present'
+        && record.artifactDigest === expectedReview.artifactDigest && sourceRuleOwnerReview.isMachineArtifact(artifact.contentJson)
+        && sourceRuleOwnerReview.preserveRecordedDecision(connection, record.artifactId)
+        && db.prepare("SELECT 1 FROM activations WHERE artifact_id = ? AND channel = 'code_tool_hook' LIMIT 1").get(record.artifactId) === undefined;
       db.exec('COMMIT');
-      return { ...record, confidenceLabel: mapConfidenceToLabel(record.confidence), isMvpProven: MVP_PROVEN_CHANNELS.has(record.channel),
+      return { ...record, ...(initialShadowPending ? { initialShadowPending: true as const } : {}), confidenceLabel: mapConfidenceToLabel(record.confidence), isMvpProven: MVP_PROVEN_CHANNELS.has(record.channel),
         writeGuardVersion: 'approval-review', review: { expectedReview, material } };
     } catch (error) { try { db.exec('ROLLBACK'); } catch { /* Preserve the original read failure. */ } throw error;
     } finally { connection.close(); }
@@ -306,6 +312,9 @@ export class ApprovalsConsoleModel {
     if (options?.expectedReview && !Value.Equal(reviewed?.review.expectedReview, options?.expectedReview)) return { ok: false, error: 'stale_review', reason: 'The reviewed approval material changed.', nextAction: 'Reload this approval before deciding again.' };
     if (!MVP_PROVEN_CHANNELS.has(existing.channel)) {
       return { ok: false, error: 'unsupported_channel', channel: existing.channel };
+    }
+    if (existing.channel === 'code_tool_hook' && existing.status === 'approved' && options?.retryActivation === true) {
+      return this.resumeInitialMachineShadow(existing, options);
     }
     // RulePolicy shadow approval: the activation must commit together with the
     // Owner's digest-binding decision, which needs the authenticated Owner
@@ -962,10 +971,50 @@ export class ApprovalsConsoleModel {
     }
   }
 
+  /** Continue the same immutable Owner decision, never issue a new approval or replace a shadow. */
+  private async resumeInitialMachineShadow(record: ApprovalRecord, options: {
+    expectedReview?: ApprovalReviewGuard;
+    targetHost?: PromptInjectionTargetHost;
+    shadowOwnerDecision?: DispatchInput['shadowOwnerDecision'];
+  }): Promise<ApproveWithActivationResult> {
+    const { connection } = this.createReadContext();
+    try {
+      if (!sourceRuleOwnerReview.preserveRecordedDecision(connection, record.artifactId)) {
+        return { ok: false, error: 'already_decided', status: record.status };
+      }
+    } finally { connection.close(); }
+    const owner = options.shadowOwnerDecision;
+    if (!owner || owner.ownerId !== record.decidedBy) {
+      return { ok: false, error: 'owner_identity_required',
+        reason: 'Only the Owner who approved this rule can continue its first observation.',
+        nextAction: 'The existing approval has not changed.' };
+    }
+    const review = options.expectedReview;
+    if (review?.artifactState !== 'present' || review.approvalId !== record.approvalId
+      || review.artifactId !== record.artifactId || review.channel !== record.channel
+      || !record.artifactDigest || review.artifactDigest !== record.artifactDigest) {
+      return { ok: false, error: 'stale_review', reason: 'The approved rule is no longer the reviewed version.',
+        nextAction: 'Reload the original approval. No new decision has been recorded.' };
+    }
+    const activation = await this.dispatchActivationAfterApproval(record, owner.ownerId, {
+      shadowOwnerDecision: owner, resumeInitial: { assertedHost: options.targetHost },
+    });
+    if (activation.decision === 'activated' && activation.action === 'code_tool_hook_shadow_activate') {
+      return { ok: true, record, activation };
+    }
+    return { ok: false, error: 'activation_failed', approvalRolledBack: false,
+      reason: 'The original approval is saved. First observation could not start.',
+      nextAction: 'Check the existing observation status. The system will not reopen a stopped rule.' };
+  }
+
   private async dispatchActivationAfterApproval(
     existing: ApprovalRecord,
     decidedBy: string,
-    replacement?: { supersedeActivationId?: string; supersedeArtifactId?: string; shadowOwnerDecision?: DispatchInput['shadowOwnerDecision'] },
+    replacement?: {
+      supersedeActivationId?: string; supersedeArtifactId?: string;
+      shadowOwnerDecision?: DispatchInput['shadowOwnerDecision'];
+      resumeInitial?: { assertedHost?: PromptInjectionTargetHost };
+    },
   ): Promise<ActivationDecision> {
     const { connection } = this.createWriteContext();
     try {
@@ -1040,7 +1089,12 @@ export class ApprovalsConsoleModel {
         approvalId: existing.approvalId,
         actor: { kind: 'human', userId: decidedBy },
         now: new Date().toISOString(),
-        ...(replacement?.shadowOwnerDecision !== undefined ? { shadowOwnerDecision: replacement.shadowOwnerDecision } : {}),
+        ...(replacement?.shadowOwnerDecision !== undefined ? { shadowOwnerDecision: {
+          ...replacement.shadowOwnerDecision,
+          ...(replacement.resumeInitial !== undefined && toolSemantics.ok ? {
+            resumeInitialMachineShadow: { ...replacement.resumeInitial, declaredWorkspaceHosts: toolSemantics.hostKinds },
+          } : {}),
+        } } : {}),
         ...(replacement?.supersedeActivationId !== undefined
           ? { supersedeActivationId: replacement.supersedeActivationId, supersedeArtifactId: replacement.supersedeArtifactId, supersedeDecidedBy: decidedBy }
           : {}),

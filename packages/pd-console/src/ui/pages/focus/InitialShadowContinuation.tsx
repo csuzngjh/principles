@@ -1,0 +1,63 @@
+import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { approveApproval, fetchApprovalReview } from '../../api.js';
+import type { ApprovalReviewData } from '../../utils/approval-review.js';
+
+/** Reconstruct the one action from the saved receipt after a full reload. */
+export function InitialShadowContinuation({ approvalId, locked, initialReview }: {
+  approvalId: string;
+  locked: boolean;
+  initialReview?: ApprovalReviewData;
+}) {
+  const { t } = useTranslation();
+  const [review, setReview] = useState(initialReview ?? null);
+  const [loading, setLoading] = useState(initialReview === undefined);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<'started' | 'failed'>();
+  const working = useRef(false);
+  useEffect(() => {
+    if (initialReview !== undefined) { setReview(initialReview); return; }
+    let active = true;
+    void fetchApprovalReview(approvalId).then(result => {
+      if (active) { setReview(result.success ? result.data : null); setLoading(false); }
+    }, () => { if (active) { setReview(null); setLoading(false); } });
+    return () => { active = false; };
+  }, [approvalId, initialReview]);
+
+  async function start() {
+    if (locked || working.current || review?.initialShadowPending !== true
+      || review.expectedReview.approvalId !== approvalId) return;
+    working.current = true;
+    setBusy(true);
+    setMessage(undefined);
+    try {
+      // Do not pass the prompt-preview host selector. The server rechecks the
+      // original held-out host, approved artifact and current Owner.
+      const result = await approveApproval(approvalId, undefined, { expectedReview: review.expectedReview, retryActivation: true });
+      setMessage(result.success ? 'started' : 'failed');
+      if (result.success) setReview(null);
+      else {
+        const latest = await fetchApprovalReview(approvalId);
+        setReview(latest.success ? latest.data : null);
+      }
+    } catch {
+      setMessage('failed');
+    } finally {
+      working.current = false;
+      setBusy(false);
+    }
+  }
+
+  if (review?.initialShadowPending !== true && message === undefined) {
+    return initialReview === undefined ? <p role="status">{t(loading ? 'pages.focus.workbench.loading' : 'pages.focus.workbench.notCurrentBody')}</p> : null;
+  }
+  return <section className="judgment-panel">
+    {review?.initialShadowPending === true && message === undefined
+      && <p role="status">{t('pages.focus.workbench.initialShadowPending')}</p>}
+    {message !== undefined && <p role={message === 'failed' ? 'alert' : 'status'}>
+      {t(message === 'started' ? 'pages.focus.workbench.initialShadowStarted' : 'pages.focus.workbench.initialShadowFailed')}
+    </p>}
+    {review?.initialShadowPending === true && !locked && <button type="button" className="reflection-link"
+      disabled={busy} onClick={() => { void start(); }}>{t('pages.focus.workbench.initialShadowContinue')}</button>}
+  </section>;
+}

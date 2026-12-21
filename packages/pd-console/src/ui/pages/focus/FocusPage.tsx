@@ -27,6 +27,7 @@ import { selectApprovalGroupDisplayTitle, showsUnlinkedCandidateNote, validateAp
 import { splitReadingTitleBody } from "../../utils/reading-layout.js";
 import { humanizeRuntimeText, describeApiError } from "../../utils/technical-detail.js";
 import { OwnerWorkbench, type OwnerWorkItem, type OwnerWorkItemKind } from "./OwnerWorkbench.js";
+import { InitialShadowContinuation } from './InitialShadowContinuation.js';
 import { ApprovalSubjectReading } from "./ApprovalSubjectReading.js";
 import type { RuleBindingQueueView } from "../../../shared/rule-candidate-binding-contract.js";
 import { OwnerDecisionCard } from "./OwnerDecisionCard.js";
@@ -373,9 +374,10 @@ export function FocusPage(_props: FocusPageProps) {
   return isReflectionPath(location) ? <ReflectionPage key={location.key} /> : <FullWorkbench />;
 }
 
-function WorkbenchJudgment({ item, approval, grouped, selected, ready, completed, next, error }: {
+function WorkbenchJudgment({ item, approval, grouped, selected, ready, completed, next, error, initialShadow }: {
   item?: OwnerWorkItem; approval?: ReviewItem; grouped?: ApprovalsGroupedData; selected: string; ready: boolean;
   completed?: string; next?: string; error?: boolean;
+  initialShadow?: { approvalId: string; locked: boolean };
 }) {
   const { t } = useTranslation();
   const location = useLocation();
@@ -396,6 +398,7 @@ function WorkbenchJudgment({ item, approval, grouped, selected, ready, completed
       <p className="mt-3 text-reading text-gov" role="status" data-testid="reflection-receipt">{completed}</p>
     </section>
       : error ? <p role="alert">{t('pages.judgment.unavailable')}</p>
+      : ready && initialShadow ? <InitialShadowContinuation key={initialShadow.approvalId} {...initialShadow} />
       : !ready || source === undefined ? <p role="status">{t('pages.focus.workbench.loading')}</p>
       : !item ? <p role="status">{t('pages.focus.workbench.notCurrentBody')}</p>
       : actionableApproval ? item.content
@@ -692,13 +695,18 @@ function FullWorkbench() {
     // Ambiguous approval keys stay inert, even if the advanced list displayed
     // one of them. Authority still lives in the existing review/submit action.
     const item = selectedKey.startsWith('approval:') && matched.length !== 1 ? undefined : chosen;
+    const historical = item === undefined && matched.length === 0 ? (groupedData?.groups ?? []).flatMap(group => group.records
+      .filter(record => record.status === 'approved' && record.channel === 'code_tool_hook' && `approval:${record.id}` === selectedKey)) : [];
+    const [initial] = historical;
+    const initialShadow = initial && historical.length === 1
+      ? { approvalId: initial.id, locked: ownerActionsLockedReason !== null } : undefined;
     return <WorkbenchJudgment key={location.key} item={item} approval={approval && matched.length === 1 ? {
       id, kind: 'approval', title: approval.group.principleTitle, createdAt: approval.record.createdAt, approval,
     } : undefined}
       grouped={groupedData ?? undefined} selected={selectedKey} ready={!pendingSources.includes(source)} error={sourceError !== null}
       completed={completedMessage?.key === selectedKey ? completedMessage.message
         : parked === selectedKey ? t('pages.focus.workbench.reflectionDeferred') : undefined}
-      next={next} />;
+      next={next} initialShadow={initialShadow} />;
   }
   return (
     <PageShell className="max-w-[1120px] owner-workbench-container py-6">

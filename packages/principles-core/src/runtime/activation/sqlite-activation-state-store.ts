@@ -165,6 +165,11 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     const commit=db.transaction(()=>{
       const current:unknown=db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId);
       if(!current)throw new Error(`activations.artifact_id references non-existent pi_artifact: ${record.artifactId}`);
+      if (input.resumeInitialMachineShadow !== undefined && (!machine || db.prepare(
+        "SELECT 1 FROM activations WHERE artifact_id = ? AND channel = 'code_tool_hook' LIMIT 1",
+      ).get(record.artifactId) !== undefined)) {
+        throw new Error('first_machine_shadow_already_started_or_unavailable');
+      }
       if(machine||this.isMachineSource(record.artifactId,current)){
         if(!machine||!isPiArtifactRow(current)||computeArtifactDigest(mapPiArtifactRow(current))!==input.artifactDigest) {
           throw new Error('machine_source_rule_evidence_not_current');
@@ -195,7 +200,9 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     });
     if(machine){
       const proof=isPiArtifactRow(preview)&&this.machineSourceDecisionAuthority
-        ?this.machineSourceDecisionAuthority.withVerifiedArtifact(mapPiArtifactRow(preview),()=>commit.immediate()):null;
+        ?this.machineSourceDecisionAuthority.withVerifiedArtifact(
+          mapPiArtifactRow(preview), () => commit.immediate(), input.resumeInitialMachineShadow,
+        ):null;
       if(proof===null)throw new Error('machine_source_rule_evidence_not_current');
       return proof;
     }
