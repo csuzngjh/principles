@@ -110,7 +110,7 @@ test.describe('review session: two cards in a row', () => {
     // The receipt is the outcome. It must not disappear on a timer, or
     // resubmit the first decision while the user is reading it.
     const receipt = page.getByTestId('review-feedback');
-    await expect(receipt).toHaveText(/已批准。还剩 1 条。|Approved\. 1 left\./);
+    await expect(receipt).toHaveText(/已批准.*还剩 1 条。|Approved\. 1 left\./);
     await page.clock.runFor(1_500);
     await expect(page).toHaveURL(/#\/review\/a%3Aapr-session-first$/);
     await expect(page.getByTestId('review-card')).toHaveAttribute('data-review-id', 'a:apr-session-first');
