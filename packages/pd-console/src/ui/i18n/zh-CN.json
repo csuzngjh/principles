@@ -2084,7 +2084,7 @@
           "unmapped": "原因代码：{{code}}"
         },
         "next": {
-          "enforcementMissing": "在这条规则上点一次“继续观察”即可恢复",
+          "enforcementMissing": "在这条规则上点一次“继续观察”即可恢复；若提示缺少历史记录，请先在下方选择执行方式后再点“继续观察”",
           "enforcementInvalid": "请联系维护人员修复这条记录",
           "policyDigestUnbound": "请重新批准这条规则",
           "artifactDigestMismatch": "请重新审阅并批准",

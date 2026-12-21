@@ -289,6 +289,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
       : action;
     const body: Record<string, unknown> = { idempotencyKey: `${action}-${crypto.randomUUID()}`, reasonCode, note };
     if (action === 'promote') Object.assign(body, { confirmed: true, artifactId: review.artifact.artifactId, artifactDigest: review.artifact.digest, controlVersion: review.controlState?.version, ...(policyEnforcement === null ? {} : { enforcement: policyEnforcement }) });
+    if (action === 'continue-observing' && policyEnforcement !== null) Object.assign(body, { enforcement: policyEnforcement });
     if (action === 'recover-to-shadow') Object.assign(body, { controlVersion: review.controlState?.version });
     const result = await ruleCodeDecision(record.activationId, action, body); setBusy(false);
     if (result.success) { toast.success(t('pages.activation.ownerDecisionRecorded')); onChanged(); await load(); } else { setError(result.error); if (result.nextAction) toast.info(result.nextAction); }

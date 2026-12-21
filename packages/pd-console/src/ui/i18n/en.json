@@ -2084,7 +2084,7 @@
           "unmapped": "Reason code: {{code}}"
         },
         "next": {
-          "enforcementMissing": "Press “Continue observing” once on this rule to bring it back",
+          "enforcementMissing": "Press “Continue observing” once on this rule to bring it back; if no prior enforcement exists, choose one below first and retry",
           "enforcementInvalid": "Ask a maintainer to repair this record",
           "policyDigestUnbound": "Approve this rule again",
           "artifactDigestMismatch": "Review it again and approve it",
