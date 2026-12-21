@@ -30,12 +30,21 @@ type OverviewState =
 
 /** Theme-token classes only. Not-running and unknown must never look like running. */
 const BADGE_CLASS: Readonly<Record<BadgeKind, string>> = {
-  live_observe: "border-gov/40 text-gov",
-  live_remind: "border-gov/40 text-gov",
-  live_block: "border-gov/40 text-gov",
-  shadow: "border-line text-ink-2",
-  not_running: "border-amber text-amber",
-  unknown: "border-danger text-danger",
+  live_observe: "border-gov/30 bg-gov/5 text-gov",
+  live_remind: "border-gov/30 bg-gov/5 text-gov",
+  live_block: "border-gov/30 bg-gov/5 text-gov",
+  shadow: "border-line bg-surface text-ink-2",
+  not_running: "border-amber/40 bg-amber/10 text-amber",
+  unknown: "border-danger/40 bg-danger/10 text-danger",
+};
+
+const BADGE_DOT_CLASS: Readonly<Record<BadgeKind, string>> = {
+  live_observe: "bg-gov",
+  live_remind: "bg-gov",
+  live_block: "bg-gov",
+  shadow: "bg-ink-3",
+  not_running: "bg-amber",
+  unknown: "bg-danger",
 };
 
 function formatMomentTime(iso: string, language: string): string {
@@ -51,10 +60,11 @@ function formatMomentTime(iso: string, language: string): string {
 function Badge({ kind, entryId, t }: { kind: BadgeKind; entryId: string; t: TranslateFn }) {
   return (
     <span
-      className={`shrink-0 border px-2 py-0.5 text-caption rounded-[6px] ${BADGE_CLASS[kind]}`}
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-caption font-medium ${BADGE_CLASS[kind]}`}
       data-testid={`rule-overview-badge-${entryId}`}
       data-badge-kind={kind}
     >
+      <span className={`h-1.5 w-1.5 rounded-full ${BADGE_DOT_CLASS[kind]}`} aria-hidden="true" />
       {t(badgeLabelKey(kind))}
     </span>
   );
@@ -74,26 +84,34 @@ function OutcomeLine({ entry, t }: { entry: UiRuleActivityEntry; t: TranslateFn 
   const parts = outcomeLineParts(entry);
   const translateRef = (ref: I18nRef) => t(ref.key, { ...ref.params });
   if (parts.kind === "unavailable") {
-    return <p className="mt-2 text-caption text-amber" data-testid={`rule-overview-outcome-${entry.activationId}`}>{translateRef(parts.message)}</p>;
+    return (
+      <p className="mt-3 rounded-[6px] border-l-2 border-amber bg-surface/60 px-3 py-2 text-caption text-amber" data-testid={`rule-overview-outcome-${entry.activationId}`}>
+        {translateRef(parts.message)}
+      </p>
+    );
   }
   if (parts.kind === "sentence") {
     return (
-      <div className="mt-2 text-caption text-ink-2" data-testid={`rule-overview-outcome-${entry.activationId}`}>
+      <div className="mt-3 rounded-[6px] bg-surface/60 px-3.5 py-2.5 text-caption text-ink-2 tabular-nums" data-testid={`rule-overview-outcome-${entry.activationId}`}>
         <p>{translateRef(parts.message)}</p>
-        {parts.extras.map((extra) => <p key={extra.key} className="text-ink-3">{translateRef(extra)}</p>)}
+        {parts.extras.map((extra) => <p key={extra.key} className="mt-0.5 text-ink-3">{translateRef(extra)}</p>)}
       </div>
     );
   }
   const joined = parts.parts.map(translateRef).join(t(parts.separatorKey));
-  return <p className="mt-2 text-caption text-ink-2" data-testid={`rule-overview-outcome-${entry.activationId}`}>{t(parts.line.key, { parts: joined })}</p>;
+  return (
+    <p className="mt-3 rounded-[6px] bg-surface/60 px-3.5 py-2.5 text-caption font-medium text-ink tabular-nums" data-testid={`rule-overview-outcome-${entry.activationId}`}>
+      {t(parts.line.key, { parts: joined })}
+    </p>
+  );
 }
 
 function Moments({ entry, t, language }: { entry: UiRuleActivityEntry; t: TranslateFn; language: string }) {
   if (entry.activity.status !== "ok" || entry.activity.moments.length === 0) return null;
   return (
-    <div className="mt-3" data-testid={`rule-overview-moments-${entry.activationId}`}>
-      <h4 className="text-caption text-ink-3">{t(`${OVERVIEW}.moments.heading`)}</h4>
-      <ul className="mt-1 space-y-1">
+    <div className="mt-3.5" data-testid={`rule-overview-moments-${entry.activationId}`}>
+      <h4 className="text-caption font-medium text-ink-3">{t(`${OVERVIEW}.moments.heading`)}</h4>
+      <ul className="mt-1.5 space-y-1.5 border-l border-line pl-3">
         {entry.activity.moments.map((moment, index) => {
           const view = momentView(moment, entry.mode);
           const line = t(`${OVERVIEW}.moments.line`, {
@@ -123,7 +141,7 @@ function EntryCard({ entry, t, language }: { entry: UiRuleActivityEntry; t: Tran
   const running = entry.runningState;
   const reasonRef = running.state === "not_running" ? notRunningReasonRef(running.reason) : null;
   return (
-    <article className="border border-line bg-panel rounded-[6px] p-4" data-testid={`rule-overview-card-${entry.activationId}`}>
+    <article className="border border-line bg-panel rounded-[8px] p-5 transition-colors hover:border-line-2" data-testid={`rule-overview-card-${entry.activationId}`}>
       <div className="flex items-start justify-between gap-3">
         <h3 className="font-medium text-ink">{entry.title}</h3>
         <Badge kind={kind} entryId={entry.activationId} t={t} />
@@ -157,7 +175,7 @@ function EntryCard({ entry, t, language }: { entry: UiRuleActivityEntry; t: Tran
 function NotRunningItemCard({ item, id, t }: { item: UiUnavailableItem; id: string; t: TranslateFn }) {
   const reasonRef = notRunningReasonRef(item.reason);
   return (
-    <article className="border border-line bg-panel rounded-[6px] p-4" data-testid={`rule-overview-card-${id}`}>
+    <article className="border border-amber/30 border-l-[3px] border-l-amber bg-panel rounded-[8px] p-5" data-testid={`rule-overview-card-${id}`}>
       <div className="flex items-start justify-between gap-3">
         <h3 className="font-medium text-ink">{t(`${OVERVIEW}.notRunningTitle`)}</h3>
         <Badge kind="not_running" entryId={id} t={t} />

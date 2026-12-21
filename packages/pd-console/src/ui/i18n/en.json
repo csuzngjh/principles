@@ -2065,7 +2065,8 @@
         "escalateCount": "escalate after {{count}}",
         "quotaCount": "{{count}}",
         "incomplete": "Choose the initial strength, escalation behavior when relevant, and waiver quota before confirming.",
-        "applySuggestion": "Use suggestion"
+        "applySuggestion": "Use suggestion",
+        "suggestionApplied": "Suggestion applied"
       },
       "emergencyDeactivate": "Emergency deactivate",
       "recoverToShadow": "Recover to a new Shadow",
@@ -2123,8 +2124,10 @@
       "scopePillTurnEnd": "End-of-reply check",
       "scopePillTools": "Pre-tool check",
       "scopePillPolicy": "Policy check",
-      "applySuggestion": "Use suggestion",
-      "ruleRevisionOpen": "Need to revise this rule?"
+      "ruleRevisionOpen": "Need to revise this rule?",
+      "summaryPending": "{{count}} awaiting decision",
+      "summaryAlerts": "{{count}} safety alert(s)",
+      "summaryLive": "{{count}} active"
     },
     "approvals": {
       "title": "Approval",

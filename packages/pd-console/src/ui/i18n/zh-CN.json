@@ -2065,7 +2065,8 @@
         "escalateCount": "提醒送达 {{count}} 次后升级",
         "quotaCount": "{{count}} 次",
         "incomplete": "确认前请选择起始力度、相关时的升级行为以及申辩额度。",
-        "applySuggestion": "采用建议"
+        "applySuggestion": "采用建议",
+        "suggestionApplied": "已采用建议"
       },
       "emergencyDeactivate": "紧急停用",
       "recoverToShadow": "恢复到影子观察",
@@ -2123,8 +2124,10 @@
       "scopePillTurnEnd": "回复结束后检查",
       "scopePillTools": "工具操作前检查",
       "scopePillPolicy": "策略规则检查",
-      "applySuggestion": "采用建议",
-      "ruleRevisionOpen": "需要修正这条规则的内容？"
+      "ruleRevisionOpen": "需要修正这条规则的内容？",
+      "summaryPending": "{{count}} 条待决定",
+      "summaryAlerts": "{{count}} 条安全告警",
+      "summaryLive": "{{count}} 条运行中"
     },
     "approvals": {
       "title": "审批",

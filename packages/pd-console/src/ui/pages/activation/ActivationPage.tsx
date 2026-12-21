@@ -128,7 +128,7 @@ function EnforcementStatusPanel({ enforcement }: { enforcement: ActivationsData[
   }
   if (enforcement.state === "healthy") {
     return (
-      <div className="mt-2 inline-flex items-center gap-2 text-caption text-ink-3" data-testid="enforcement-status-healthy" role="status">
+      <div className="inline-flex items-center gap-1.5 text-caption text-ink-2" data-testid="enforcement-status-healthy" role="status">
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-green" aria-hidden="true" />
         <span>{t("pages.activation.enforcement.healthy")}</span>
       </div>
@@ -340,7 +340,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
       : t('pages.activation.enforcementSignaturesUnknown');
   };
   const renderWindow = (title: string, window: RuleCodeOwnerReviewData['liveMetrics']['last24Hours']) => <div className="rounded border border-line p-2"><div className="font-medium text-ink">{title}</div><div className="mt-1 grid grid-cols-2 gap-1 md:grid-cols-4"><span>{t('pages.activation.eligibleEvaluations')}: {value(window.eligible)}</span><span>{t('pages.activation.matched')}: {value(window.matched)}</span><span>{t('pages.activation.blocked')}: {value(window.blocked)}</span><span>{t('pages.activation.circuitTrips')}: {window.circuitTrips}</span></div><div className="mt-1 grid grid-cols-1 gap-1 md:grid-cols-2"><span className="text-ink-2">{t('pages.activation.unhealthySignatures')}: {signatureValue(window)}</span><span className="text-ink-4">{t('pages.activation.unhealthy')}: {value(window.unhealthy)}</span></div><div className="mt-1 text-ink-4">{t('pages.activation.toolDistribution')}: {window.toolDistribution === null ? t('pages.activation.notCollected') : Object.entries(window.toolDistribution).map(([tool, count]) => `${tool} ${count}`).join(', ') || '—'}</div></div>;
-  const failedChecks = checkRows.filter(check => check.status !== 'passed');
+  const nonPassedChecks = checkRows.filter(check => check.status !== 'passed');
   const isShadow = record.action === 'code_tool_hook_shadow_activate';
   const canPromote = review.readiness.status === 'ready' || review.readiness.status === 'evidence_insufficient';
   const scopePill = impact === null
@@ -350,14 +350,17 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
       : impact.values.length === 1 && impact.values[0] === 'turn_end'
         ? t('pages.activation.scopePillTurnEnd')
         : t('pages.activation.scopePillPolicy');
+  const suggestedEscalateValue = suggestedPolicyEnforcement?.start === 'remind'
+    ? (suggestedPolicyEnforcement.escalateAfterReminders === null ? 'never' : String(suggestedPolicyEnforcement.escalateAfterReminders))
+    : '';
+  const matchesSuggestion = suggestedPolicyEnforcement !== null
+    && enforcementStart === suggestedPolicyEnforcement.start
+    && escalateAfterReminders === suggestedEscalateValue
+    && waiverQuota === String(suggestedPolicyEnforcement.waiverQuota);
   const applySuggestedEnforcement = () => {
     if (!suggestedPolicyEnforcement) return;
     setEnforcementStart(suggestedPolicyEnforcement.start);
-    setEscalateAfterReminders(
-      suggestedPolicyEnforcement.start === 'remind'
-        ? (suggestedPolicyEnforcement.escalateAfterReminders === null ? 'never' : String(suggestedPolicyEnforcement.escalateAfterReminders))
-        : '',
-    );
+    setEscalateAfterReminders(suggestedEscalateValue);
     setWaiverQuota(String(suggestedPolicyEnforcement.waiverQuota));
   };
   return <div ref={panelRef} className="mt-4 border-t border-line pt-4" data-testid={`owner-review-${record.activationId}`}>
@@ -387,15 +390,18 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
         {t('pages.activation.pendingObservationProgress', { current: sampleShortfall.current, threshold: sampleShortfall.threshold, shortfall: sampleShortfall.shortfall })}
       </p>
     )}
-    {failedChecks.length > 0 && (
-      <div className="mt-3 border-l-2 border-amber bg-surface/50 px-3 py-2 text-caption" role="status">
+    {nonPassedChecks.length > 0 && (
+      <div className="mt-3 rounded-[6px] border-l-2 border-amber bg-surface/60 px-3.5 py-2.5 text-caption" role="status">
         <div className="font-medium text-ink" data-testid="activation-check-summary">
-          {t('pages.activation.checkSummary', { passed: passedChecks, failed: failedChecks.length })}
+          {t('pages.activation.checkSummary', { passed: passedChecks, failed: nonPassedChecks.length })}
         </div>
-        <ul className="mt-1 space-y-0.5 text-ink-2" data-testid="activation-failed-checks">
-          {failedChecks.map(check => (
+        <ul className="mt-1.5 space-y-1 text-ink-2" data-testid="activation-failed-checks">
+          {nonPassedChecks.map(check => (
             <li key={check.id}>
-              <span className="text-amber font-medium">{t(`pages.activation.checks.${check.id}`, { defaultValue: check.id })}</span>
+              <span className={check.status === 'failed' ? 'text-amber font-medium' : 'text-ink-3 font-medium'}>
+                {t(`pages.activation.checks.${check.id}`, { defaultValue: check.id })}
+              </span>
+              <span className="text-ink-4"> ({t(`pages.activation.checkStatus.${check.status}`, { defaultValue: check.status })})</span>
               {check.reasonCode ? <span className="text-ink-3"> · {t(`pages.activation.reasonCodes.${check.reasonCode}`, { defaultValue: check.reasonCode })}</span> : null}
             </li>
           ))}
@@ -451,8 +457,15 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <legend className="font-medium text-ink text-body">{t('pages.activation.policyEnforcement.title')}</legend>
           {suggestedPolicyEnforcement !== null && (
-            <Button type="button" size="sm" variant="outline" onClick={applySuggestedEnforcement} data-testid={`apply-suggestion-${record.activationId}`}>
-              {t('pages.activation.policyEnforcement.applySuggestion')}
+            <Button
+              type="button"
+              size="sm"
+              variant={matchesSuggestion ? 'ghost' : 'outline'}
+              disabled={matchesSuggestion}
+              onClick={applySuggestedEnforcement}
+              data-testid={`apply-suggestion-${record.activationId}`}
+            >
+              {t(matchesSuggestion ? 'pages.activation.policyEnforcement.suggestionApplied' : 'pages.activation.policyEnforcement.applySuggestion')}
             </Button>
           )}
         </div>
@@ -493,13 +506,13 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
       {!pageHandlesPause && review.ownerDecisionEnabled && review.globalPause?.status === 'paused' && <Button disabled={busy} variant="outline" onClick={() => void releasePause()}>{t('pages.activation.releaseGlobalPause')}</Button>}
       {review.ownerDecisionEnabled && isShadow && (
         <>
-          <Button disabled={busy} variant={canPromote ? 'outline' : 'default'} onClick={() => void decide('continue-observing')}>{t('pages.activation.continueObserving')}</Button>
-          <Button disabled={busy} variant="outline" onClick={() => void decide('reject-after-shadow')}>{t('pages.activation.rejectAfterShadow')}</Button>
           {canPromote && (
             <Button disabled={busy || !enforcementComplete || (review.readiness.status === 'evidence_insufficient' && note.trim().length === 0)} onClick={() => void decide('promote')}>
               {t('pages.activation.confirmLive')}
             </Button>
           )}
+          <Button disabled={busy} variant={canPromote ? 'outline' : 'default'} onClick={() => void decide('continue-observing')}>{t('pages.activation.continueObserving')}</Button>
+          <Button disabled={busy} variant="ghost" className="text-ink-3 hover:text-danger hover:bg-danger/5" onClick={() => void decide('reject-after-shadow')}>{t('pages.activation.rejectAfterShadow')}</Button>
         </>
       )}
       {(record.action === 'code_tool_hook_live_activate' || review.controlState?.enforcement === 'safety_isolated') && <Button disabled={busy} variant="destructive" onClick={() => void decide('emergency-deactivate')}>{t('pages.activation.emergencyDeactivate')}</Button>}
@@ -671,48 +684,44 @@ export function ActivationFactCard({
       )}
     </>
   );
+  const statusTone = record.enforcement === "safety_isolated"
+    ? "border-danger/40 bg-danger/10 text-danger"
+    : record.action === "code_tool_hook_shadow_activate"
+      ? "border-line bg-surface text-ink-2"
+      : neverActivated
+        ? "border-amber/40 bg-amber/10 text-amber"
+        : record.status === "active"
+          ? "border-gov/30 bg-gov/5 text-gov"
+          : "border-line bg-surface text-ink-3";
+
   return (
     <article
-      className={`relative pl-[22px] py-[18px] pr-[18px] bg-panel border rounded-[6px] transition-colors hover:border-line-2 ${
+      className={`relative px-5 py-5 bg-panel border rounded-[8px] transition-colors hover:border-line-2 ${
         neverActivated ? "border-amber/30 border-l-[3px] border-l-amber" : "border-line"
       }`}
       data-testid={`activation-card-${record.activationId}`}
     >
-      <div className="pr-20">
-        <Link
-          to={`/principles/${encodeURIComponent(record.principleId)}`}
-          className="text-reading font-semibold text-ink hover:text-gov hover:underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2 [overflow-wrap:anywhere]"
-          data-testid={`principle-link-${record.principleId}`}
-        >
-          {title}
-        </Link>
-        {title !== statusLabel && <p className="mt-1 text-body text-ink-3">
-          {statusLabel}
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <Link
+            to={`/principles/${encodeURIComponent(record.principleId)}`}
+            className="text-reading font-semibold text-ink hover:text-gov hover:underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2 [overflow-wrap:anywhere]"
+            data-testid={`principle-link-${record.principleId}`}
+          >
+            {title}
+          </Link>
           {promptVersion && record.activatedAt && !record.reviewedPromptPreview && (
-            <> · {formatDate(record.activatedAt, i18n.language, DATETIME_OPTS)}</>
+            <p className="mt-1 text-caption text-ink-3">
+              {formatDate(record.activatedAt, i18n.language, DATETIME_OPTS)}
+            </p>
           )}
-        </p>}
+        </div>
+        {title !== statusLabel && (
+          <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-caption font-medium ${statusTone}`}>
+            {statusLabel}
+          </span>
+        )}
       </div>
-
-      {/* Feedback entry — pre-fills activationId + principleId into the draft */}
-      <Button
-        variant="ghost"
-        size="sm"
-        className="absolute top-[14px] right-[14px]"
-        data-testid={`activation-feedback-${record.activationId}`}
-        onClick={() => {
-          const params = new URLSearchParams({
-            source: "activation_page",
-            activationId: record.activationId,
-          });
-          if (record.principleId) {
-            params.set("principleId", record.principleId);
-          }
-          navigate(`/report-problem?${params.toString()}`);
-        }}
-      >
-        {t("pages.reportProblem.entryFeedback")}
-      </Button>
 
       {evaluabilityNotice.kind !== 'none' && (
         <div
@@ -956,6 +965,25 @@ export function ActivationFactCard({
       {record.channel === 'code_tool_hook' && record.status === 'active'
         ? <RuleCodeOwnerPanel record={record} onChanged={onChanged} runtimeBasis={runtimeBasis} pageHandlesPause={pageHandlesPause} />
         : <RuntimeDetails>{runtimeBasis}</RuntimeDetails>}
+      <div className="mt-3 flex justify-end">
+        <button
+          type="button"
+          className="text-caption text-ink-4 hover:text-ink-2 transition-colors focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
+          data-testid={`activation-feedback-${record.activationId}`}
+          onClick={() => {
+            const params = new URLSearchParams({
+              source: "activation_page",
+              activationId: record.activationId,
+            });
+            if (record.principleId) {
+              params.set("principleId", record.principleId);
+            }
+            navigate(`/report-problem?${params.toString()}`);
+          }}
+        >
+          {t("pages.reportProblem.entryFeedback")}
+        </button>
+      </div>
     </article>
   );
 }
@@ -1316,18 +1344,48 @@ export function ActivationPage() {
   );
   const receiptCoverageNeedsAttention = receiptCoverage !== null && receiptCoverage.validationStatus !== "valid";
 
+  const liveCount = ordinaryActive.length;
+  const pendingCount = pendingRuleCode.length;
+  const alertCount = safetyAlerts.length;
+  const showHealthyEnforcement = activationsData?.enforcement?.state === 'healthy'
+    && policyRead.overview !== null && !policyRead.refreshing && !policyRead.activePolicyUnavailable
+    && (!activationsData?.globalPause || activationsData.globalPause.status === 'clear');
+
   return (
     <PageShell width="table">
-      <div>
+      <div className="max-w-[880px]">
       <ActivationHeader t={t} />
+
+      {/* Quiet at-a-glance status bar */}
+      {(showHealthyEnforcement || alertCount > 0 || pendingCount > 0 || liveCount > 0) && (
+        <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-y border-line py-2.5 text-caption tabular-nums" data-testid="activation-status-strip">
+          {showHealthyEnforcement && <EnforcementStatusPanel enforcement={activationsData?.enforcement} />}
+          {alertCount > 0 && (
+            <a href="#section-safety-alerts" className="inline-flex items-center gap-1.5 font-medium text-danger hover:underline">
+              <span className="h-1.5 w-1.5 rounded-full bg-danger" aria-hidden="true" />
+              {t("pages.activation.summaryAlerts", { count: alertCount })}
+            </a>
+          )}
+          {pendingCount > 0 && (
+            <a href="#section-pending-rulecode" className="inline-flex items-center gap-1.5 font-medium text-amber hover:underline">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber" aria-hidden="true" />
+              {t("pages.activation.summaryPending", { count: pendingCount })}
+            </a>
+          )}
+          {liveCount > 0 && (
+            <a href="#section-active" className="inline-flex items-center gap-1.5 text-ink-2 hover:text-ink hover:underline">
+              <span className="h-1.5 w-1.5 rounded-full bg-gov" aria-hidden="true" />
+              {t("pages.activation.summaryLive", { count: liveCount })}
+            </a>
+          )}
+        </div>
+      )}
 
       <GlobalPausePanel state={activationsData?.globalPause} reload={loadData}
         hasLiveRules={activeActivations.some(record => record.action === 'code_tool_hook_live_activate')} />
 
-      {/* PRI-1210: RuleHost enforcement state (healthy / degraded / unknown) */}
-      {(activationsData?.enforcement?.state !== 'healthy'
-        || (policyRead.overview !== null && !policyRead.refreshing && !policyRead.activePolicyUnavailable
-          && (!activationsData?.globalPause || activationsData.globalPause.status === 'clear'))) &&
+      {/* PRI-1210: Non-healthy RuleHost enforcement state (degraded / unknown) */}
+      {activationsData?.enforcement?.state !== 'healthy' &&
         <EnforcementStatusPanel enforcement={activationsData?.enforcement} />}
       {policyRead.activePolicyUnavailable && (
         <div className="mt-4 flex flex-wrap items-center gap-2 border-l-2 border-amber bg-surface/60 px-3 py-2 text-body"
@@ -1392,12 +1450,13 @@ export function ActivationPage() {
       {/* 2. Primary human-readable rule overview (promoted above legacy lists) */}
       <RuleOverview />
 
+      {!receiptCoverageNeedsAttention && receiptCoverageBlock}
+
       {/* 3. Ordinary active activations (prompt / archive / etc.) */}
       <section className="mt-8" aria-labelledby="section-active">
         <SectionTitle id="section-active">
           {t("pages.activation.sectionActive")}
         </SectionTitle>
-        {!receiptCoverageNeedsAttention && receiptCoverageBlock}
 
         {ordinaryActive.length > 0 ? (
           <div className="mt-3 space-y-3.5">
@@ -1434,9 +1493,10 @@ export function ActivationPage() {
 
       {/* 4. Collapsed archive for inactive & never-activated records */}
       {(inactiveActivations.length > 0 || neverActivatedCount > 0) && (
-        <details className="mt-8 border-t border-line pt-4">
-          <summary className="cursor-pointer text-body text-ink-2 hover:text-ink transition-colors">
-            {t("pages.activation.archiveSummary", { count: inactiveActivations.length + neverActivatedCount })}
+        <details className="group mt-8 rounded-[8px] border border-line bg-panel/60 px-4 py-3">
+          <summary className="flex cursor-pointer list-none items-center justify-between text-body font-medium text-ink-2 transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
+            <span>{t("pages.activation.archiveSummary", { count: inactiveActivations.length + neverActivatedCount })}</span>
+            <span className="text-caption text-ink-4 transition-transform group-open:rotate-90" aria-hidden="true">▸</span>
           </summary>
           {inactiveActivations.length > 0 && (
             <section className="mt-4" aria-labelledby="section-inactive">
@@ -1495,8 +1555,11 @@ export function ActivationPage() {
       {/* 5. Technical governance panel (RuleOverview already promoted above) */}
       <RulePolicyGovernancePanel read={policyRead} showOverview={false} />
 
-      <details className="mt-8 border-t border-line pt-4">
-        <summary className="cursor-pointer text-body text-gov">{t("pages.activation.diagnostics")}</summary>
+      <details className="group mt-4 rounded-[8px] border border-line bg-panel/60 px-4 py-3">
+        <summary className="flex cursor-pointer list-none items-center justify-between text-body font-medium text-ink-2 transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
+          <span>{t("pages.activation.diagnostics")}</span>
+          <span className="text-caption text-ink-4 transition-transform group-open:rotate-90" aria-hidden="true">▸</span>
+        </summary>
         {activeActivations.some((record) => record.channel === "code_tool_hook") && (
           <p className="mt-3 text-caption text-ink-3">{t("pages.activation.circuitConditions")}</p>
         )}
