@@ -51,43 +51,55 @@ export function ensureOwnerReviewedRuleBoundarySchema(connection:SqliteConnectio
  * boundary for the exact principle they actually reviewed. No added click,
  * permission, manual association, code approval or live rule.
  */
-export function captureOwnerReviewedRuleBoundary(input:{
+type OwnerReviewedRuleBoundaryInput = {
   readonly connection:SqliteConnection;readonly approvalId:string;
   readonly authenticatedOwnerId:string;readonly reviewedArtifactDigest:string;
-}):boolean {
+};
+
+export function withOwnerReviewedRuleBoundaryLock<T>(connection: SqliteConnection, work: () => T): T {
+  return withLock(getLedgerFilePathPublic(resolvePdPath(connection.workspaceDir, 'STATE_DIR')), work);
+}
+
+export function captureOwnerReviewedRuleBoundary(input: OwnerReviewedRuleBoundaryInput): boolean {
+  try {
+    return withOwnerReviewedRuleBoundaryLock(input.connection, () =>
+      input.connection.getDb().transaction(() => captureOwnerReviewedRuleBoundaryInTransaction(input)).immediate());
+  } catch { return false; }
+}
+
+/** Caller holds the ledger lock before opening its SQLite write transaction. */
+export function captureOwnerReviewedRuleBoundaryInTransaction(input: OwnerReviewedRuleBoundaryInput): boolean {
   const {connection}=input;
   const stateDir=resolvePdPath(connection.workspaceDir,'STATE_DIR');
   const db=connection.getDb();
   if(!input.authenticatedOwnerId||!/^sha256:[a-f0-9]{64}$/.test(input.reviewedArtifactDigest))return false;
-  try{
-    return withLock(getLedgerFilePathPublic(stateDir),()=>db.transaction(()=>{
-      const row:unknown=db.prepare(`
-        SELECT p.* FROM approvals a JOIN pi_artifacts p ON p.artifact_id=a.artifact_id
-        WHERE a.approval_id=? AND a.channel='prompt' AND a.status='approved'
-        AND a.decided_by=? AND a.artifact_digest=? AND p.artifact_kind='principle'
-      `).get(input.approvalId,input.authenticatedOwnerId,input.reviewedArtifactDigest);
-      if(!isPiArtifactRow(row))return false;
-      const artifact=mapPiArtifactRow(row);
-      const principleId=artifact.sourcePrincipleId;
-      if(!principleId||computeArtifactDigest(artifact)!==input.reviewedArtifactDigest)return false;
-      const statement=statementFrom(JSON.parse(artifact.contentJson));
-      const boundary=statement===null?null:interpretOwnerReviewedRuleBoundary(statement);
-      if(!boundary)return false;
-      const snapshot=readLedgerFileState(stateDir);
-      if(snapshot.availability.status==='unreadable')return false;
-      const p=snapshot.ledger.tree.principles[principleId];
-      if(!p||p.version!==1||p.scope!=='general'||p.text!==statement||!['candidate','probation','active'].includes(p.status))return false;
-      const digest=createHash('sha256').update(JSON.stringify([p.id,p.version,p.text,p.triggerPattern,p.action])).digest('hex');
-      db.prepare(`
-        INSERT INTO owner_reviewed_rule_boundaries(principle_id,principle_version,principle_digest,approval_id,artifact_digest,behavior_contract_json)
-        VALUES(?,?,?,?,?,?) ON CONFLICT(principle_id,principle_version) DO NOTHING
-      `).run(principleId,p.version,digest,input.approvalId,input.reviewedArtifactDigest,JSON.stringify(boundary));
-      return db.prepare(`
-        SELECT 1 FROM owner_reviewed_rule_boundaries
-        WHERE principle_id=? AND principle_version=? AND principle_digest=? AND behavior_contract_json=?
-      `).get(principleId,p.version,digest,JSON.stringify(boundary))!==undefined;
-    }).immediate());
-  }catch{return false;}
+  const row:unknown=db.prepare(`
+    SELECT p.* FROM approvals a JOIN pi_artifacts p ON p.artifact_id=a.artifact_id
+    WHERE a.approval_id=? AND a.channel='prompt' AND a.status='approved'
+    AND a.decided_by=? AND a.artifact_digest=? AND p.artifact_kind='principle'
+  `).get(input.approvalId,input.authenticatedOwnerId,input.reviewedArtifactDigest);
+  if(!isPiArtifactRow(row))return false;
+  const artifact=mapPiArtifactRow(row);
+  const principleId=artifact.sourcePrincipleId;
+  if(artifact.validationStatus!=='validated'||!principleId||computeArtifactDigest(artifact)!==input.reviewedArtifactDigest)return false;
+  const statement=statementFrom(JSON.parse(artifact.contentJson));
+  const boundary=statement===null?null:interpretOwnerReviewedRuleBoundary(statement);
+  if(!boundary)return false;
+  const snapshot=readLedgerFileState(stateDir);
+  if(snapshot.availability.status==='unreadable')throw new Error('Reviewed principle ledger unavailable');
+  const p=snapshot.ledger.tree.principles[principleId];
+  if(!p||p.version!==1||p.scope!=='general'||p.text!==statement||!['candidate','probation','active'].includes(p.status))return false;
+  const digest=createHash('sha256').update(JSON.stringify([p.id,p.version,p.text,p.triggerPattern,p.action])).digest('hex');
+  db.prepare(`
+    INSERT INTO owner_reviewed_rule_boundaries(principle_id,principle_version,principle_digest,approval_id,artifact_digest,behavior_contract_json)
+    VALUES(?,?,?,?,?,?) ON CONFLICT(principle_id,principle_version) DO NOTHING
+  `).run(principleId,p.version,digest,input.approvalId,input.reviewedArtifactDigest,JSON.stringify(boundary));
+  const matches = db.prepare(`
+    SELECT 1 FROM owner_reviewed_rule_boundaries
+    WHERE principle_id=? AND principle_version=? AND principle_digest=? AND behavior_contract_json=?
+  `).get(principleId,p.version,digest,JSON.stringify(boundary))!==undefined;
+  if (!matches) throw new Error('Existing reviewed boundary no longer matches the principle');
+  return true;
 }
 
 type BoundaryScope=Pick<SourceRuleAssociationFact,'principleId'|'principleVersion'|'principleDigest'>;
@@ -104,7 +116,7 @@ export function readOwnerReviewedRuleBoundary(connection:SqliteConnection,scope:
   `).get(scope.principleId,scope.principleVersion,scope.principleDigest);
   if(!isPiArtifactRow(row))return null;
   const artifact=mapPiArtifactRow(row);
-  if(computeArtifactDigest(artifact)!==Reflect.get(row,'observed_digest'))return null;
+  if(artifact.validationStatus!=='validated'||computeArtifactDigest(artifact)!==Reflect.get(row,'observed_digest'))return null;
   let visibleStatement:string|null;
   try{visibleStatement=statementFrom(JSON.parse(artifact.contentJson));}catch{return null;}
   const boundary=visibleStatement===null?null:interpretOwnerReviewedRuleBoundary(visibleStatement);

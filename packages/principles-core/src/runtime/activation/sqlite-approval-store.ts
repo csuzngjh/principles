@@ -1,3 +1,7 @@
+import {
+  captureOwnerReviewedRuleBoundaryInTransaction,
+  withOwnerReviewedRuleBoundaryLock,
+} from '../internalization/rule-policy/owner-reviewed-rule-boundary.js';
 import { matchesApprovalReview, staleApprovalReview, type ApprovalReviewGuard } from './approval-review-guard.js';
 import { isArtifactRevisionOf } from './activation-types.js';
 import type {
@@ -451,6 +455,28 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
 
   // eslint-disable-next-line @typescript-eslint/max-params -- preserve the existing positional CLI contract with an additive optional review guard
   async approve(approvalId: string, decidedBy: string, note?: string, expectedReview?: ApprovalReviewGuard): Promise<ApprovalDecisionResult> {
+    return this.commitApproval({ approvalId, decidedBy, note, expectedReview });
+  }
+
+  /** Records exact explicit Owner review and any supported behavior boundary together. */
+  async approveOwnerReviewedPrompt(input: {
+    approvalId: string;
+    ownerId: string;
+    note?: string | undefined;
+    expectedReview: Extract<ApprovalReviewGuard, { artifactState: 'present' }>;
+  }): Promise<ApprovalDecisionResult> {
+    return this.commitApproval({ approvalId: input.approvalId, decidedBy: input.ownerId, note: input.note,
+      expectedReview: input.expectedReview, ownerReviewDigest: input.expectedReview.artifactDigest });
+  }
+
+  private async commitApproval(input: {
+    approvalId: string;
+    decidedBy: string;
+    note?: string | undefined;
+    expectedReview?: ApprovalReviewGuard | undefined;
+    ownerReviewDigest?: string;
+  }): Promise<ApprovalDecisionResult> {
+    const { approvalId, decidedBy, note, expectedReview, ownerReviewDigest } = input;
     const db = this.connection.getDb();
     const previewRow: unknown = db.prepare(
       "SELECT pi.* FROM approvals a JOIN pi_artifacts pi ON pi.artifact_id = a.artifact_id WHERE a.approval_id = ? AND a.status = 'pending'",
@@ -497,6 +523,7 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
         if (expectedReview) return staleApprovalReview();
         throw new Error(`ApprovalQueue approve failed: current PI artifact snapshot is missing or malformed for ${approvalRow.artifactId}`);
       }
+      if (ownerReviewDigest !== undefined && approvalRow.channel !== 'prompt') return staleApprovalReview();
       if (expectedReview && !matchesApprovalReview(approvalRow, mapPiArtifactRow(artifactRow), expectedReview)) return staleApprovalReview();
       const artifactSnapshot = mapPiArtifactRow(artifactRow);
       const artifactDigest = computeArtifactDigest(artifactSnapshot);
@@ -517,8 +544,25 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
         "UPDATE approvals SET status = 'approved', decided_at = ?, decided_by = ?, decision_note = ?, artifact_digest = ? WHERE approval_id = ? AND status = 'pending' RETURNING *"
       ).get(now, decidedBy, note ?? null, artifactDigest, approvalId));
       if (!record) throw new Error(`ApprovalQueue approve failed: pending decision disappeared for ${approvalId}`);
+      if (ownerReviewDigest !== undefined) {
+        captureOwnerReviewedRuleBoundaryInTransaction({ connection: this.connection, approvalId,
+          authenticatedOwnerId: decidedBy, reviewedArtifactDigest: ownerReviewDigest });
+      }
       return { ok: true, record };
     });
+    if (ownerReviewDigest !== undefined) {
+      if (verifiedSourceArtifactDigest !== undefined) return staleApprovalReview();
+      try {
+        return withOwnerReviewedRuleBoundaryLock(this.connection, () => commit.immediate());
+      } catch {
+        // Ledger lock/read, proof conflict and SQLite write outages cannot leave
+        // the Owner decision committed without the boundary. Existing stale-
+        // review response keeps the pending card actionable without a new gate.
+        return { ok: false, error: 'stale_review',
+          reason: 'The system could not safely record this review. No approval was saved.',
+          nextAction: 'Reload this approval and try again once the evidence is available.' };
+      }
+    }
     if (verifiedSourceArtifactDigest !== undefined && preview && authority) {
       try { return authority.withVerifiedArtifact(preview, () => commit.immediate()) ?? staleApprovalReview(); }
       catch { return staleApprovalReview(); }
