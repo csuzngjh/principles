@@ -383,8 +383,8 @@ function loadDecisionRevocations() {
     return { file, present: false, revokedById: new Map() };
   }
   const parsed = readJsonFile('decision-revocations', file);
-  if (!isPlainObject(parsed) || parsed.schema !== 'pd-lab-decision-revocations.v1' || !Array.isArray(parsed.entries)) {
-    structuralFailure('decision_revocations_invalid', 'the decision revocation registry must be a {schema:"pd-lab-decision-revocations.v1", entries:[]} record', { file });
+  if (!isPlainObject(parsed) || parsed.schemaVersion !== 'pd-lab-decision-revocations.v1' || !Array.isArray(parsed.entries)) {
+    structuralFailure('decision_revocations_invalid', 'the decision revocation registry must be a {schemaVersion:"pd-lab-decision-revocations.v1", entries:[]} record', { file });
   }
   const revokedById = new Map();
   for (const [index, entry] of parsed.entries.entries()) {

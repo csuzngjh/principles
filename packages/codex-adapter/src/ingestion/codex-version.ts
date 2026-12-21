@@ -55,6 +55,9 @@ export function classifyCodexVersion(cliVersion: string | null | undefined): Cod
   if (typeof cliVersion !== 'string' || cliVersion.trim().length === 0) {
     return { status: 'unknown', reason: 'codex_version_unverified' };
   }
+  // Windows desktop probe, 2026-12-21. Only this exact build was observed
+  // above the contiguous baseline. See v0.178.0-alpha.5-visible.jsonl.
+  if (cliVersion === '0.178.0-alpha.5') return { status: 'supported' };
   const version = parseSemver(cliVersion);
   const min = parseSemver(CODEX_INGESTION_MIN_VERSION);
   const verified = parseSemver(CODEX_INGESTION_VERIFIED_VERSION);

@@ -3823,7 +3823,7 @@ describe('Phase 1.5: D6 decision verifiable-authorization shape', () => {
     const world = buildHealthyWorld('p15-d6-revoked');
     const registry = path.join(world.root, 'revocations.json');
     fs.writeFileSync(registry, JSON.stringify({
-      schema: 'pd-lab-decision-revocations.v1',
+      schemaVersion: 'pd-lab-decision-revocations.v1',
       entries: [{ decisionId: HEALTHY_D6_DECISION_ID, revokedAt: '2026-11-28T00:00:00.000Z', reason: 'owner withdrew the audit authorization' }],
     }, null, 2), 'utf8');
     const run = runProbeRaw(

@@ -796,6 +796,20 @@ it('freezes a newly committed Codex opportunity once before the gate and stops o
     const receipt=path.join(out,'capture-1','receipt.json');
     const seen:boolean[]=[];
     const digest='sha256:'+'a'.repeat(64);
+    // Production SQLite backups retain WAL mode. Even a read-only
+    // integrity_check can create empty sidecars in writable staging.
+    for (const file of [fx.stateDb, path.join(fx.workspace,'.state','trajectory.db')]) {
+      const db = new Database(file, {fileMustExist:true});
+      try { expect(db.pragma('journal_mode = WAL',{simple:true})).toBe('wal'); } finally { db.close(); }
+    }
+    const incomplete=createProductionHostRuntime({hostKind:'codex',
+      afterToolCallEnvironment:{hostVersion:null,runtimeVersion:process.version,repoCommit:'a'.repeat(40)},
+      beforeToolCall:async()=>({decision:'allow',source:'codex:pre_tool_use'})});
+    const skipped=await incomplete.dispatch({kind:'before_tool_call',source:'codex:pre_tool_use',rawPayload:{},
+      context:{workspaceDir:fx.workspace,sessionId:SESSION_ID,turnId:'run-0001',toolCallId:'no-env',toolName:'write_file',toolInput:{}}});
+    expect(skipped.decision).toBe('allow');
+    expect(skipped.warnings).toContainEqual(expect.stringContaining('forward_freeze_failed'));
+    expect(fs.existsSync(path.join(out,'capture-1'))).toBe(false);
     const runtime=createProductionHostRuntime({hostKind:'codex',
       afterToolCallEnvironment:{hostVersion:'0.150.1',runtimeVersion:process.version,repoCommit:'a'.repeat(40),
         agentConfigDigest:digest,featureFlagsDigest:digest,workspaceStateDigest:digest,modelConfigDigest:digest},
@@ -816,7 +830,7 @@ it('freezes a newly committed Codex opportunity once before the gate and stops o
     const sessions=path.join(home,'.codex','sessions');
     fs.mkdirSync(sessions,{recursive:true});
     const transcript=path.join(sessions,'rollout-2026-01-05T10-00-00-'+id+'.jsonl');
-    fs.writeFileSync(transcript,JSON.stringify({type:'session_meta',payload:{id,cli_version:'0.150.1'}})+'\n');
+    fs.writeFileSync(transcript,JSON.stringify({type:'session_meta',payload:{id,cli_version:'0.178.0-alpha.5'}})+'\n');
     const config=require('@principles/core/runtime').getDefaultPdConfig();
     config.features['host.codex'].enabled=true;
     fs.writeFileSync(path.join(fx.workspace,'.pd','config.yaml'),JSON.stringify(config));
@@ -843,7 +857,7 @@ it('freezes a newly committed Codex opportunity once before the gate and stops o
     const frozen=new Database(fs.readFileSync(path.join(second,'version/snapshot/trajectory.db')),{readonly:true});
     try {
       expect(frozen.prepare('SELECT host_version,gate_decision_at FROM environment_snapshots JOIN observation_opportunities USING(opportunity_id) WHERE native_tool_call_id=?').get('native'))
-        .toEqual({host_version:'0.150.1',gate_decision_at:null});
+        .toEqual({host_version:'0.178.0-alpha.5',gate_decision_at:null});
     } finally {frozen.close();}
     const {buildTimePointDatabase,verifyTimePointWorkspace}=await import(pathToFileURL(path.join(REPO_ROOT,'scripts/dev/pd-lab/time-point-workspace.mjs')).href);
     const replay=path.join(out,'replay');

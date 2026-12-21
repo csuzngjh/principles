@@ -1074,6 +1074,23 @@ export async function runSnapshotPipeline(options, hooks = {}) {
       } finally {
         closeTracked(src);
       }
+      // Backup folds committed frames into the copy but preserves WAL mode.
+      // Make only the fresh private copy standalone before hashing, integrity
+      // checks or test hooks. Buffer-based replay cannot open a WAL database.
+      assertStagingIntact('backup:standalone');
+      const copyStat = lstatSync(destPath);
+      if (!copyStat.isFile() || copyStat.nlink !== 1 ||
+          ['-wal', '-shm', '-journal'].some(suffix => lstatSync(destPath + suffix, { throwIfNoEntry: false }))) {
+        fail('unexpected_backup_file', 'Inspect the private staging files', { stage: 'backup' });
+      }
+      const copy = new Database(destPath, { fileMustExist: true });
+      try {
+        if (copy.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') {
+          fail('snapshot_not_standalone', 'Check staging journal mode', { stage: 'backup' });
+        }
+      } finally {
+        copy.close();
+      }
       hooks.afterBackup?.({ name, stagingDbPath: destPath, sourceDbPath: srcPath });
       // The async backup AND the test-only hook have both completed; re-prove
       // every layer before anything reads or writes through these paths again

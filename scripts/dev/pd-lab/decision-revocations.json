@@ -1,5 +1,5 @@
 {
-  "schema": "pd-lab-decision-revocations.v1",
+  "schemaVersion": "pd-lab-decision-revocations.v1",
   "note": [
     "Phase 1.5 decision revocation registry (admission-probe.mjs).",
     "Code-traveling, git-protected: this file lives with the lab code and any",
