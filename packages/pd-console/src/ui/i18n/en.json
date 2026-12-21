@@ -2064,7 +2064,9 @@
         "escalateNever": "never escalate",
         "escalateCount": "escalate after {{count}}",
         "quotaCount": "{{count}}",
-        "incomplete": "Choose the initial strength, escalation behavior when relevant, and waiver quota before confirming."
+        "incomplete": "Choose the initial strength, escalation behavior when relevant, and waiver quota before confirming.",
+        "applySuggestion": "Use suggestion",
+        "suggestionApplied": "Suggestion applied"
       },
       "emergencyDeactivate": "Emergency deactivate",
       "recoverToShadow": "Recover to a new Shadow",
@@ -2116,7 +2118,16 @@
       "footer": "This page shows activation facts — which principles are in effect and through which channels.",
       "fitUnknown": "unknown",
       "fitYes": "fits",
-      "fitNo": "oversized"
+      "fitNo": "oversized",
+      "failedChecksTitle": "Safety checks not passed",
+      "archiveSummary": "History & inactive records ({{count}})",
+      "scopePillTurnEnd": "End-of-reply check",
+      "scopePillTools": "Pre-tool check",
+      "scopePillPolicy": "Policy check",
+      "ruleRevisionOpen": "Need to revise this rule?",
+      "summaryPending": "{{count}} awaiting decision",
+      "summaryAlerts": "{{count}} safety alert(s)",
+      "summaryLive": "{{count}} active"
     },
     "approvals": {
       "title": "Approval",
