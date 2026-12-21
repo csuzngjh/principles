@@ -428,7 +428,7 @@ export function PrincipleDetailPage() {
       if (epoch !== detailEpoch.current) return;
       if (!result.success || !result.data) return;
       if (result.data.status !== 'ok') {
-        toast.error(result.data.reason ?? '读取更早的干预证据失败');
+        toast.error(result.data.reason ?? t("principles.detail.evidenceLoadFailed"));
         return;
       }
       const section = kind === 'delivery' ? 'deliveries'
@@ -444,7 +444,7 @@ export function PrincipleDetailPage() {
       }));
     } catch (err) {
       if (epoch !== detailEpoch.current) return;
-      toast.error(err instanceof Error ? err.message : '读取更早的干预证据失败');
+      toast.error(err instanceof Error ? err.message : t("principles.detail.evidenceLoadFailed"));
     } finally {
       if (epoch === detailEpoch.current) setLoadingEvidenceKind(null);
     }

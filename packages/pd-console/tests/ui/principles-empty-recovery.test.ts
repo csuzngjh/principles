@@ -101,4 +101,32 @@ describe('PrinciplesPage empty and zero-result recovery (UX-06)', () => {
     const link = panel.querySelector('a[href="/focus"]');
     expect(link).toBeTruthy();
   });
+
+  it('clears search via inline clear button or Escape key while preserving localized control labels', async () => {
+    api.fetchPrinciples.mockResolvedValue({
+      success: true,
+      data: { principles: [samplePrinciple], categories: { owner_actionable: 1 } },
+    });
+    await renderPrinciples('/principles?q=no-match');
+    expect(screen.getByRole('group', { name: 'principles.filterModeLabel' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'principles.statusFilterLabel' })).toBeTruthy();
+    expect(screen.getByLabelText('principles.sortOrderLabel')).toBeTruthy();
+
+    const clearBtn = await screen.findByTestId('principles-clear-search');
+    await act(async () => {
+      fireEvent.click(clearBtn);
+    });
+    expect(screen.queryByTestId('principles-clear-search')).toBeNull();
+    expect(screen.getByText(samplePrinciple.text)).toBeTruthy();
+
+    const input = screen.getByLabelText('principles.searchPlaceholder');
+    await act(async () => {
+      fireEvent.change(input, { target: { value: 'something-else' } });
+    });
+    expect(screen.getByTestId('principles-clear-search')).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Escape' });
+    });
+    expect(screen.queryByTestId('principles-clear-search')).toBeNull();
+  });
 });
