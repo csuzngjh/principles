@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import type { UnifiedKeywordStore, SignalCollectorConfig } from '@principles/core/runtime';
 
 const mockEmitPainDetectedEvent = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
