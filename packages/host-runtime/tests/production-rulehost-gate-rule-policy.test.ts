@@ -130,7 +130,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     await Promise.all(Array.from({ length: 100 }, () => run(gate, event)));
     expect(decisions()).toHaveLength(19);
     expect(workspace.connection.getDb().prepare("SELECT applicable_count AS n FROM policy_session_counters WHERE rule_id='repeat'").get()).toEqual({ n: 19 });
-    const summary = () => readPolicyShadowSummary({ workspaceDir: workspace.gov, activationId: 'act-repeat' });
+    const summary = () => readPolicyShadowSummary({ workspaceDir: workspace.gov, activationId: 'act-repeat', targetHostKind: 'codex' });
     expect(summary()).toMatchObject({ observed: 19, matched: 19, neutralControl: 0 });
     await run(gate, bashEvent(workspace, 'git status'));
     expect(summary()).toMatchObject({ observed: 20, matched: 19, neutralControl: 1 });

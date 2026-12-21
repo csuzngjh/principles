@@ -20,7 +20,12 @@ export function readPolicyShadowSummary(input: {
   readonly workspaceDir: string;
   readonly activationId: string;
   readonly now?: string;
+  readonly targetHostKind?: string | undefined;
 }): PromotionEvidenceSnapshot['shadowSummary'] {
+  const host = input.targetHostKind;
+  if (host !== 'openclaw' && host !== 'codex' && host !== 'workbuddy') {
+    return unavailable('policy_shadow_target_host_unresolved');
+  }
   let connection: SqliteConnection | null = null;
   try {
     connection = new SqliteConnection({ workspaceDir: input.workspaceDir, readonly: true, bootstrapIfMissing: false });
@@ -55,6 +60,7 @@ export function readPolicyShadowSummary(input: {
     `).get(activation.artifact_id, input.activationId, since) !== undefined;
     // Any missing per-event history in this activation precludes exact reconstruction,
     // while retention pruning of a prior shadow activation must not block a fresh one.
+    // Counters cannot prove host ownership, so retain the conservative gap check.
     const gap = db.prepare(`
       SELECT 1 FROM policy_session_counters c
       WHERE c.rule_id = ? AND c.mode = 'shadow' AND c.last_at >= ? AND c.first_at <= ?
@@ -92,8 +98,8 @@ export function readPolicyShadowSummary(input: {
           AND EXISTS (SELECT 1 FROM json_each(trace_json, '$.notes') WHERE value = 'policy_conclusion:not_triggered')) AS neutral,
         MIN(decided_at) AS first_at, MAX(decided_at) AS last_at
       FROM policy_decisions WHERE activation_id = ? AND artifact_id = ? AND rule_id = ?
-        AND mode = 'shadow' AND decided_at >= ? AND decided_at <= ? AND (? IS NULL OR decided_at < ?)
-    `).get(input.activationId, activation.artifact_id, ruleId, since, now, until, until);
+        AND mode = 'shadow' AND host_kind = ? AND decided_at >= ? AND decided_at <= ? AND (? IS NULL OR decided_at < ?)
+    `).get(input.activationId, activation.artifact_id, ruleId, host, since, now, until, until);
     if (!isRecord(row) || typeof row.n !== 'number' || typeof row.matched !== 'number'
       || typeof row.uncertain !== 'number' || typeof row.blocked !== 'number'
       || typeof row.allowed !== 'number' || typeof row.neutral !== 'number') {

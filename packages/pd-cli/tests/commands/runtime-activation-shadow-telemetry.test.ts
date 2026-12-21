@@ -114,7 +114,7 @@ describe('PRI-577 shadow telemetry dual-directory reading', () => {
   });
 
   it('reads RulePolicy evidence from the decision ledger and reports ledger absence explicitly', () => {
-    const summary = readShadowSummaryForArtifactActivation({ workspaceDir, activationId: ACTIVATION_ID, artifactContentJson: JSON.stringify({ rulePolicy: { version: 2 } }) });
+    const summary = readShadowSummaryForArtifactActivation({ workspaceDir, activationId: ACTIVATION_ID, targetHostKind: 'openclaw', artifactContentJson: JSON.stringify({ rulePolicy: { version: 2 } }) });
     expect(summary.observed).toBeNull();
     expect(summary.unavailableReason).toBe('policy_shadow_decision_ledger_unavailable');
   });
@@ -145,9 +145,9 @@ describe('PRI-577 shadow telemetry dual-directory reading', () => {
     }
     connection.close();
 
-    const summary = readShadowSummaryForArtifactActivation({ workspaceDir, activationId: ACTIVATION_ID, artifactContentJson: JSON.stringify({ rulePolicy: { version: 2 } }) });
+    const summary = readShadowSummaryForArtifactActivation({ workspaceDir, activationId: ACTIVATION_ID, targetHostKind: 'openclaw', artifactContentJson: JSON.stringify({ rulePolicy: { version: 2 } }) });
     expect(summary).toMatchObject({ observed: 5, applicableJudgments: 5, matched: 2, neutralControl: 2, triggerRate: 0.4, unknownRate: 0.2 });
-    const direct = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID });
+    const direct = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, targetHostKind: 'openclaw' });
     expect({
       observed: summary.observed,
       applicableJudgments: summary.applicableJudgments,
