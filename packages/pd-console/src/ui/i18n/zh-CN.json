@@ -2067,6 +2067,32 @@
       "safetyAlertsDescription": "这些规则已停止约束智能体，不会自动恢复。",
       "legacyUnknown": "无法确认谁批准了这条规则。请在 {{due}} 前复核。",
       "sevenDays": "7 天内",
+      "evaluability": {
+        "notRunningTitle": "这条规则目前没有在运行",
+        "unknownTitle": "无法确认这条规则是否在运行",
+        "unknownBody": "暂时读不到它的运行状态。请稍后刷新；仍然如此，请查看运行诊断。",
+        "reasonLabel": "原因",
+        "nextLabel": "下一步",
+        "reason": {
+          "enforcementMissing": "缺少执行方式的记录，系统已跳过它",
+          "enforcementInvalid": "执行方式的记录已损坏",
+          "policyDigestUnbound": "还没有经过你批准的版本绑定",
+          "artifactDigestMismatch": "规则内容与批准时不一致",
+          "artifactUnreadable": "规则内容缺失或无法读取",
+          "catalogVersionUnsupported": "当前版本不支持这条规则",
+          "actionNotEvaluable": "这条规则当前所处的状态不会运行",
+          "unmapped": "原因代码：{{code}}"
+        },
+        "next": {
+          "enforcementMissing": "在这条规则上点一次“继续观察”即可恢复",
+          "enforcementInvalid": "请联系维护人员修复这条记录",
+          "policyDigestUnbound": "请重新批准这条规则",
+          "artifactDigestMismatch": "请重新审阅并批准",
+          "artifactUnreadable": "请重新生成并批准这条规则",
+          "catalogVersionUnsupported": "请更新 PD",
+          "generic": "请查看运行诊断，或联系维护人员"
+        }
+      },
       "footer": "本页展示激活事实——哪些原则在生效、通过哪些通道。",
       "fitUnknown": "未知",
       "fitYes": "可装入",

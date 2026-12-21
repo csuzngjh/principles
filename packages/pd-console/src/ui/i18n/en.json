@@ -2067,6 +2067,32 @@
       "safetyAlertsDescription": "These rules have stopped constraining the agent and will not resume automatically.",
       "legacyUnknown": "We could not verify who approved this rule. Review it by {{due}}.",
       "sevenDays": "within 7 days",
+      "evaluability": {
+        "notRunningTitle": "This rule is not running right now",
+        "unknownTitle": "We can't confirm whether this rule is running",
+        "unknownBody": "Its running state can't be read right now. Refresh in a moment. If this keeps happening, check the run diagnostics.",
+        "reasonLabel": "Reason",
+        "nextLabel": "Next step",
+        "reason": {
+          "enforcementMissing": "The record of how to enforce it is missing, so the system skipped it",
+          "enforcementInvalid": "The record of how to enforce it is damaged",
+          "policyDigestUnbound": "It is not tied to a version you approved yet",
+          "artifactDigestMismatch": "The rule's content no longer matches what you approved",
+          "artifactUnreadable": "The rule's content is missing or can't be read",
+          "catalogVersionUnsupported": "This version of PD doesn't support this rule",
+          "actionNotEvaluable": "The rule is in a state where it does not run",
+          "unmapped": "Reason code: {{code}}"
+        },
+        "next": {
+          "enforcementMissing": "Press “Continue observing” once on this rule to bring it back",
+          "enforcementInvalid": "Ask a maintainer to repair this record",
+          "policyDigestUnbound": "Approve this rule again",
+          "artifactDigestMismatch": "Review it again and approve it",
+          "artifactUnreadable": "Regenerate this rule and approve it",
+          "catalogVersionUnsupported": "Update PD",
+          "generic": "Check the run diagnostics, or contact a maintainer"
+        }
+      },
       "footer": "This page shows activation facts — which principles are in effect and through which channels.",
       "fitUnknown": "unknown",
       "fitYes": "fits",

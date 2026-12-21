@@ -177,6 +177,12 @@ export async function handleActivationsRoute(
       const message = errorMessage(err);
       if (operation === 'recover-to-shadow' && message === 'machine_source_rule_evidence_not_current') {
         sendError(res, 409, message, 'Current source evidence could not be verified. The rule stays isolated.', { nextAction: 'Wait for PD to verify current evidence before resuming observation.' });
+      } else if (message.startsWith('enforcement_unavailable')) {
+        sendError(res, 409, 'enforcement_unavailable', message, { nextAction: 'This rule has no recorded enforcement to keep. Choose an enforcement (observe, remind or block) in the request and retry; no decision was recorded.' });
+      } else if (message.startsWith('idempotency_conflict')) {
+        sendError(res, 409, 'idempotency_conflict', message, { nextAction: 'Retry the decision with a new idempotency key; no decision was recorded.' });
+      } else if (message.endsWith('requires a valid policy enforcement')) {
+        sendError(res, 400, 'validation_error', message, { nextAction: 'Choose a valid enforcement and retry; no decision was recorded.' });
       } else {
         sendError(res, message.includes('expected version') || message.includes('requires exactly one') ? 409 : 500, 'owner_decision_failed', message, { nextAction: 'Refresh the Owner review; no partial decision was applied.' });
       }

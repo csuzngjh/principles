@@ -27,6 +27,26 @@ import {
   isPromptProductionRotation,
 } from './prompt-injection.js';
 
+export type ActivationEvaluabilityData =
+  | { evaluable: true }
+  | { evaluable: false; reasonCode: string }
+  | { evaluable: 'unknown' };
+
+/**
+ * A present-but-malformed value must never read as "running": it degrades to
+ * `unknown` ("cannot confirm"). Only an absent field means "not applicable".
+ */
+function validateEvaluability(v: unknown): ActivationEvaluabilityData {
+  if (isObject(v) && Object.hasOwn(v, 'evaluable')) {
+    if (v.evaluable === true) return { evaluable: true };
+    if (v.evaluable === 'unknown') return { evaluable: 'unknown' };
+    if (v.evaluable === false && Object.hasOwn(v, 'reasonCode') && isString(v.reasonCode) && v.reasonCode.length > 0) {
+      return { evaluable: false, reasonCode: v.reasonCode };
+    }
+  }
+  return { evaluable: 'unknown' };
+}
+
 export interface ActivationRecordData {
   reviewedPromptPreview?: string;
   activationId: string;
@@ -38,6 +58,8 @@ export interface ActivationRecordData {
   activatedAt: string | null;
   status: string;
   enforcement?: 'eligible' | 'safety_isolated';
+  /** Gate verdict for active RulePolicy rules; absent for other activations. */
+  evaluability?: ActivationEvaluabilityData;
   legacyDecisionUnknown?: boolean;
   ownerReviewDueAt?: string;
   /** PD_PROMPT_CAPACITY_V1 R-A3: injection status for live prompt activations. */
@@ -106,6 +128,7 @@ function validateActivationRecord(v: unknown): ActivationRecordData | null {
         ? { reviewedPromptPreview: v.reviewedPromptPreview.trim() } : {}),
     status: v.status,
     ...(enforcement ? { enforcement } : {}),
+    ...(Object.hasOwn(v, 'evaluability') ? { evaluability: validateEvaluability(v.evaluability) } : {}),
     ...(Object.hasOwn(v, 'legacyDecisionUnknown') && v.legacyDecisionUnknown === true ? { legacyDecisionUnknown: true } : {}),
     ...(Object.hasOwn(v, 'ownerReviewDueAt') && isString(v.ownerReviewDueAt) ? { ownerReviewDueAt: v.ownerReviewDueAt } : {}),
     ...(Object.hasOwn(v, 'promptInjection')
