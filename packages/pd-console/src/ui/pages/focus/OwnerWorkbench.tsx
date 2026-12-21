@@ -73,15 +73,21 @@ export function OwnerWorkbench({ items, completed, uncertain }: { items: OwnerWo
   const completedHere = completed?.key === selectedKey ? completed : null;
   const selectedIndex = items.findIndex(item => item.key === selectedKey);
   const nextItem = selectedIndex >= 0 ? items[selectedIndex + 1] : undefined;
-  // 1C (F-09): J/K move through the queue without returning to the list.
-  // Ignored while typing so the approval-note fields keep their own keys.
+  // 1C (F-09): J/K move through the queue; Esc returns to the list.
+  // Ignored while typing or inside a modal dialog so form/dialog controls keep their own keys.
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')) return;
+      if (event.key === 'Escape') {
+        if (!selectedKey) return;
+        event.preventDefault();
+        choose('');
+        return;
+      }
       const key = event.key.toLowerCase();
       if (key !== 'j' && key !== 'k') return;
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (items.length === 0) return;
       const index = selectedIndex;
       const nextIndex = key === 'j' ? (index < 0 ? 0 : index + 1) : Math.max(0, index < 0 ? 0 : index - 1);

@@ -483,6 +483,7 @@ export function DebtPage() {
               kind="empty"
               title={t("pages.debt.emptyTitle")}
               body={t("pages.debt.emptyDescription")}
+              action={{ label: t("pages.debt.emptyAction"), to: "/principles" }}
               testId="debt-empty-state"
             />
           )}
