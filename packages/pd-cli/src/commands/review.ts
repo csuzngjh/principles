@@ -226,13 +226,14 @@ async function defaultApproveApproval(input: {
   }
 }
 
-function renderItemCard(
-  io: ReviewIO,
-  item: ApprovalRecord,
-  index: number,
-  total: number,
-  preview: string | null,
-): void {
+function renderItemCard(input: {
+  io: ReviewIO;
+  item: ApprovalRecord;
+  index: number;
+  total: number;
+  preview: string | null;
+}): void {
+  const { io, item, index, total, preview } = input;
   io.write('');
   io.write(`── [${index + 1}/${total}] ${formatChannelLabel(item.channel)} · risk=${item.riskLevel} · ${item.approvalId}`);
   const summaryText = item.summary?.trim() || preview || '(No summary provided)';
@@ -355,10 +356,9 @@ export async function handleReview(
     const nonInteractive = opts.list === true || !io.isTTY;
     if (nonInteractive) {
       io.write(`Pending approvals (${items.length}) in ${workspaceDir}:`);
-      for (let i = 0; i < items.length; i += 1) {
-        const item = items[i]!;
+      for (const [i, item] of items.entries()) {
         const artifact = await session.getArtifact(item.artifactId);
-        renderItemCard(io, item, i, items.length, extractArtifactPreview(artifact));
+        renderItemCard({ io, item, index: i, total: items.length, preview: extractArtifactPreview(artifact) });
       }
       io.write('');
       io.write('Next: run `pd review` in an interactive terminal, `pd runtime activation approve --approval-id <id>`, or `pd console open`.');
@@ -382,10 +382,9 @@ export async function handleReview(
     let failed = 0;
     let quitEarly = false;
 
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i]!;
+    for (const [i, item] of items.entries()) {
       const artifact = await session.getArtifact(item.artifactId);
-      renderItemCard(io, item, i, items.length, extractArtifactPreview(artifact));
+      renderItemCard({ io, item, index: i, total: items.length, preview: extractArtifactPreview(artifact) });
 
       let decided = false;
       while (!decided) {

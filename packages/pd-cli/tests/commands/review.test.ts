@@ -69,7 +69,7 @@ describe('pd review command', () => {
     const program = buildPdProgram();
     const reviewCmd = program.commands.find((c) => c.name() === 'review');
     expect(reviewCmd).toBeDefined();
-    const flags = reviewCmd!.options.map((o) => o.long);
+    const flags = (reviewCmd?.options ?? []).map((o) => o.long);
     expect(flags).toContain('--workspace');
     expect(flags).toContain('--list');
     expect(flags).toContain('--channel');
