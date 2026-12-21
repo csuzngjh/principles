@@ -273,7 +273,7 @@
         "deferred": "先放着 {{count}} 条",
         "separator": " · ",
         "reviewDeferred": "回去看那 {{count}} 条",
-        "nextTime": "下次打开会从还没判断的开始。"
+        "nextTime": "已批准的原则会在后续同类任务中生效，你随时可以在「生效情况」里查看效果或一键回滚；下次打开会从还没判断的开始。"
       },
       "sources": {
         "missing": "有些记录还没读到",
@@ -341,7 +341,7 @@
         "wide": "影响面太大",
         "other": "其他"
       },
-      "approved": "已批准。还剩 {{count}} 条。",
+      "approved": "已批准并加入生效队列，随时可在「生效情况」中暂停或回滚。还剩 {{count}} 条。",
       "rejected": "已记录不批准。还剩 {{count}} 条。",
       "deferred": "已先放着。还剩 {{count}} 条。",
       "copyTechnical": "复制技术信息",
@@ -410,7 +410,7 @@
     },
     "ingestionStatus": {
       "title": "采集健康",
-      "description": "三宿主对话轨迹摄取的只读状态（水位/滞后/同意）——状态视图，不是轨迹浏览。",
+      "description": "查看各工具对话记录的同步进度、延迟与授权状态（仅展示同步状态，不提供对话内容浏览）。",
       "refresh": "刷新",
       "unreachable": "无法读取采集健康（服务未响应或校验失败）。",
       "nextAction": "下一步",
@@ -769,7 +769,7 @@
       "summaryEvidence": "条行为证据进行中",
       "stratLabel": "今日反馈分层",
       "stratGateBlocks": "秒级拦截",
-      "stratGateBlocksHint": "RuleHost 已自动处理，无需您介入",
+      "stratGateBlocksHint": "自动规则拦截已处理，无需您介入",
       "stratInProgress": "系统处理中",
       "stratInProgressHint": "取证/内化管线正在运行",
       "stratPendingReview": "需您判断",
@@ -1049,7 +1049,7 @@
         "task_retry_wait": "内化任务等待重试",
         "task_failed": "内化任务失败",
         "approval_table_missing": "审批表不存在",
-        "trajectory_db_unavailable": "行为证据数据库 (trajectory.db) 不可用"
+        "trajectory_db_unavailable": "行为证据数据库当前不可用"
       },
       "degradedNextAction": {
         "check_task_status": "检查内化管线状态，或等待自动重试。",
@@ -1267,7 +1267,7 @@
       "intentTensionSuggestedActionObserve": "继续观察",
       "intentTensionSuggestedActionDismiss": "忽略",
       "intentTensionSuggestedActionPromoteToPrinciple": "提升为原则",
-      "intentTensionSuggestedActionPromoteToRulehost": "提升为 RuleHost",
+      "intentTensionSuggestedActionPromoteToRulehost": "升级为自动规则拦截",
       "intentTensionIntentDocHashLabel": "INTENT 文档哈希",
       "intentTensionNoTension": "未检测到意图张力",
       "intentTensionArtifactDegraded": "此记录的诊断器产物无法完整解析，意图张力可能不可用。",
@@ -1280,7 +1280,7 @@
       "ownerDecisionSubmitObserve": "观察",
       "ownerDecisionSubmitDismiss": "驳回",
       "ownerDecisionSubmitPromoteToPrinciple": "沉淀为原则",
-      "ownerDecisionSubmitPromoteToRulehost": "转为 RuleHost",
+      "ownerDecisionSubmitPromoteToRulehost": "转为自动规则拦截",
       "ownerDecisionSubmitting": "正在记录决策…",
       "ownerDecisionRecorded": "决策已记录",
       "ownerDecisionFailed": "记录决策失败",
@@ -1296,9 +1296,9 @@
       "followUpNoCandidate": "这条记录还没有可关联的候选。可以先去原则库形成一条。",
       "followUpPrefilledFromEvidenceChain": "已从证据链的链接候选预填。",
       "followUpLinkedSuccess": "已链接候选",
-      "followUpGuideRulehostDescription": "获取将此决策转为 RuleHost 候选的 CLI 命令。PD 将创建一个审批，可在治理队列中审核。",
-      "followUpGuideRulehostButton": "查看 RuleHost 指引",
-      "followUpCliCommandLabel": "CLI 命令",
+      "followUpGuideRulehostDescription": "获取将此决策转为自动拦截规则候选的命令。PD 会生成一条待审批记录，供您在治理队列中审核。",
+      "followUpGuideRulehostButton": "查看自动规则拦截指引",
+      "followUpCliCommandLabel": "终端命令",
       "followUpPatchProposalDescription": "生成只读的意图补丁建议。该建议汇总张力并提示 INTENT.md 可能需要修订的位置。PD 不会自动应用补丁。",
       "followUpViewPatchProposalButton": "查看意图补丁建议",
       "followUpPatchProposalLabel": "意图补丁建议",
@@ -1390,7 +1390,7 @@
       "tabCore": "PD 核心原则",
       "coreSectionTitle": "原则",
       "coreTitle": "PD 核心原则",
-      "coreDescription": "这些是 PD 内置的基本原则，用来指导智能体如何理解问题、作出判断，以及从经验中学习。它们由 PD Runtime 提供，不属于工作区的学习原则。",
+      "coreDescription": "这些是 PD 内置的基本原则，用来指导智能体如何理解问题、作出判断，以及从经验中学习。它们随系统内置提供，不属于当前工作区额外沉淀的原则。",
       "coreReadOnly": "只读",
       "coreLayerFoundational": "基础公理",
       "coreLayerOperating": "操作原则",
@@ -1657,22 +1657,22 @@
           },
           "attention": {
             "approval_pending": "审批待处理",
-            "task_failed": "当前 Runtime 任务失败",
-            "human_review_required": "Runtime 请求人工恢复审查",
+            "task_failed": "当前后台治理任务失败",
+            "human_review_required": "系统请求人工恢复审查",
             "revision_not_materialized": "请求的修订尚未物化",
             "verdict_missing": "自动审查已结束，但缺少持久化结论"
           },
           "issue": {
             "lineage_not_available": "规范血缘尚不可用。",
             "lease_expired_unrecovered": "当前任务租约缺失或已过期。",
-            "ledger_activation_mismatch": "Ledger 与激活记录不一致。",
+            "ledger_activation_mismatch": "原则台账与生效记录不一致。",
             "weak_fact_ignored": "弱事实已从当前权威结论中排除。",
             "lineage_conflict": "冲突血缘证据已被排除。",
             "lineage_cycle": "血缘环路阻止形成权威投影。",
             "lineage_limit_exceeded": "血缘超过安全投影上限。",
             "metadata_malformed": "一条持久化记录格式异常，已被排除。",
             "timestamp_invalid": "一条持久化记录包含无效时间。",
-            "source_unavailable": "Runtime 治理数据源当前不可用。"
+            "source_unavailable": "后台治理数据源当前不可用。"
           },
           "timelineCode": {
             "pain_created": "痛点证据已记录",
@@ -1684,7 +1684,7 @@
             "rejected": "拥有者已拒绝",
             "activated": "通道已激活",
             "deactivated": "通道已停用",
-            "failed": "Runtime 任务失败",
+            "failed": "后台治理任务失败",
             "human_review": "已请求人工恢复审查"
           }
         },
@@ -1927,7 +1927,7 @@
         "feature_not_enabled": "该功能未启用",
         "safety_controls_unavailable": "安全控制不可用",
         "owner_authentication_required": "需要拥有者身份认证",
-        "cli_owner_note_required": "CLI 提升必须提供拥有者评审说明",
+        "cli_owner_note_required": "通过命令行提升规则时，必须填写拥有者评审说明",
         "confirmation_required": "需要明确确认上线执行",
         "promotion_request_invalid": "提升请求参数无效"
       },
@@ -1962,7 +1962,7 @@
       "enforcement": {
         "healthy": "规则执行：正常 —— 本工作区没有降级标记。",
         "degradedTitle": "规则执行已降级（已记录）",
-        "degradedBody": "本工作区的 RuleHost 门曾失败开放，记录此时受治理的规则被绕过。",
+        "degradedBody": "本工作区的自动规则拦截曾触发安全放行，期间受治理的规则未能生效，系统已记录该次绕过。",
         "unknownTitle": "规则执行状态未知",
         "unknownBody": "降级标记存在但无法读取，PD 无法判断执行是否被绕过。这不是健康状态。",
         "unknownNoData": "服务端未上报执行状态，因此按未知处理，而不是健康。",
@@ -2452,7 +2452,7 @@
         "qualityPolishHint": "让原则更精炼，关掉也能用，只是质量略粗",
         "sidechain": "侧链服务",
         "sidechainTag": "独立 · 单独开关",
-        "sidechainHint": "不影响主管道，只影响 pain 信号检测精度"
+        "sidechainHint": "不影响主流程，只影响异常行为信号的检测精度"
       },
       "impact": {
         "label": "关掉会怎样",
@@ -2477,7 +2477,7 @@
         "creating": "创建中…",
         "saving": "保存中…",
         "deleting": "删除中…",
-        "empty": "暂无 runtime profile。",
+        "empty": "暂无模型运行配置。",
         "columnId": "ID",
         "columnType": "类型",
         "columnProvider": "Provider",
@@ -2485,7 +2485,7 @@
         "columnApiKeyEnv": "API Key 环境变量",
         "columnReadiness": "就绪",
         "columnActions": "操作",
-        "formTitleCreate": "新建 Runtime Profile",
+        "formTitleCreate": "新建模型运行配置",
         "formTitleEdit": "编辑 Profile: {{id}}",
         "fieldId": "Profile ID",
         "fieldIdHint": "唯一标识符，创建后不可修改（如 anthropic-cloud）",
@@ -2582,7 +2582,7 @@
       "eyebrow": "更新",
       "slowHint": "正在检查当前安装版本、可用更新与运行时状态，通常最多一分钟。",
       "title": "更新",
-      "subtitle": "检查 PD 更新并查看更新历史。更新保持您的治理工作台处于最新状态。",
+      "subtitle": "检查 PD 更新并查看更新历史。新版本发布后可能需要数分钟完成分发同步，若刚发版未检测到，请稍候再试。",
       "currentVersion": "当前版本",
       "latestVersion": "最新版本",
       "upToDate": "已是最新",
@@ -2749,7 +2749,7 @@
         "title": "Intent 在 PD 中的作用",
         "line1": "帮助智能体理解长期方向。",
         "line2": "参与关键决策。",
-        "line3": "影响 Pain 诊断。",
+        "line3": "影响异常行为证据的诊断判断。",
         "line4": "参与原则形成。",
         "line5": "通过已批准的 Principle 和 RuleCode 进入长期行为机制。",
         "note": "INTENT.md 本身不是 RuleCode，也不是宿主执行权限。只有经过原则形成、审批和激活流程的相应规则，才具备对应的执行能力。"
@@ -2762,12 +2762,12 @@
         "disableConfirmTitle": "确认关闭 Intent？",
         "disableEffect1": "不再读取新的 INTENT.md。",
         "disableEffect2": "不再注入新的意图提示词。",
-        "disableEffect3": "不再捕获新的 IntentSnapshot。",
+        "disableEffect3": "不再记录新的意图快照。",
         "disableEffect4": "不再生成新的 IntentTension。",
         "disableEffect5": "不会删除 INTENT.md。",
         "disableEffect6": "不会删除 Version History。",
-        "disableEffect7": "不会删除历史 Snapshot 与历史 Decision。",
-        "disableEffect8": "不会取消已有 Approval Gate。",
+        "disableEffect7": "不会删除历史意图快照与历史决策记录。",
+        "disableEffect8": "不会取消已有的审批把关规则。",
         "disableConfirmCancel": "取消",
         "disableConfirmConfirm": "确认关闭",
         "disableFailed": "关闭失败，配置未变更"
@@ -2864,7 +2864,7 @@
         "countObserve": "观察",
         "countDismiss": "驳回",
         "countPromoteToPrinciple": "沉淀为原则",
-        "countPromoteToRulehost": "转为 RuleHost",
+        "countPromoteToRulehost": "转为自动规则拦截",
         "lastDecisionAtLabel": "最近决策",
         "noDecisions": "暂无决策记录",
         "loadError": "加载决策摘要失败"
@@ -2920,8 +2920,8 @@
       }
     },
     "examiner": {
-      "loading": "正在加载 Examiner…",
-      "title": "Examiner 验证",
+      "loading": "正在加载效果验证…",
+      "title": "效果验证",
       "subtitle": "检验您的原则是否真的改变了 AI 的行为。",
       "scope": {
         "title": "执行范围与门禁",
@@ -3095,9 +3095,9 @@
       "evidence": {
         "runtimeDeactivated": "运行时已撤销",
         "ruleCount": "RuleCode（账本）",
-        "painRefs": "Pain 溯源",
+        "painRefs": "行为证据溯源",
         "evaluability": "可评估性",
-        "painPrevented": "已预防 Pain",
+        "painPrevented": "已预防同类问题",
         "activation": {
           "title": "运行时激活",
           "promptRows": "提示词激活",
@@ -3159,7 +3159,7 @@
         "summary": "目标 {{target}} · 套件 {{suite}} · 计划 {{pairs}} 对"
       },
       "errors": {
-        "unavailable": "Examiner 研究引擎在此安装中不可用（安装包未包含研究模块）。",
+        "unavailable": "当前安装包未包含效果验证研究模块，暂不可用。",
         "create": "创建 Study 失败。",
         "preflight": "预检失败。",
         "run": "离线执行失败。",
@@ -3280,7 +3280,7 @@
       "subtitle": "审查那些未激活、长期停滞或可能成为技术/行为负债的原则。",
       "emptyTitle": "没有原则债务。",
       "emptyDescription": "活跃原则都在正常运行，审批队列里也没有滞留的条目。",
-      "reasonNeverActivated": "该原则已被批准，但从未真正部署到任何运行通道（如提示词、RuleHost）。",
+      "reasonNeverActivated": "该原则已被批准，但尚未启用到任何生效通道（如提示词提醒或自动规则拦截）。",
       "reasonStagnant": "该原则的审批请求已在队列中滞留超过 7 天，可能已被遗忘。",
       "suggestedAction": "建议操作",
       "triggerLabel": "触发条件：",
@@ -3421,7 +3421,7 @@
       "metrics": {
         "title": "管道指标",
         "windowHours": "统计窗口（小时）",
-        "queuePain": "待诊断 Pain",
+        "queuePain": "待诊断证据",
         "queueReady": "就绪任务",
         "queueRetry": "等待重试",
         "queueLeased": "执行中",
@@ -3445,7 +3445,7 @@
         "providerErrorRate": "Provider 错误率",
         "rateLimit": "限流次数",
         "timeout": "超时次数",
-        "tokensPerPain": "每条 Pain Token",
+        "tokensPerPain": "单条诊断消耗字数",
         "stage2Pending": "Stage-2 待确认",
         "unavailable": "不可用",
         "lineageRecent": "最近阶段执行数（已关联 parentTaskId）",
@@ -3470,7 +3470,7 @@
       "awaitingOwnerDecision": "等待拥有者决策",
       "goGovernanceFocus": "前往治理焦点",
       "taskId": "任务 ID",
-      "painId": "Pain ID",
+      "painId": "证据编号",
       "kind": "类型",
       "status": "状态",
       "lastError": "最近错误",
@@ -3559,7 +3559,7 @@
         "retry_budget_available": "先查看下方每次尝试的原因；若同一错误重复出现，再修复根因或选择「继续演化」。",
         "force_recovery_required": "预算已耗尽：确认原因后使用「强制恢复」重新排队，或创建反馈草稿上报。",
         "wait_rate_limit": "模型侧限流：等待额度恢复后再恢复任务，不要连续手动重试。",
-        "inspect_output_schema": "模型输出不符合 schema：核对输出契约与提示词，修复后再恢复任务。",
+        "inspect_output_schema": "模型返回格式不符合约定：请核对输出格式要求与提示词，修复后再恢复任务。",
         "check_storage": "存储写入失败：检查工作区磁盘空间与 .pd 目录权限后再恢复任务。",
         "investigate_runtime": "运行器未记录错误类别：先查看执行历史与运行时日志，再决定是否恢复。",
         "owner_evidence_required": "需要拥有者补齐缺失证据后才能继续；系统不会代填或伪造证据。",
@@ -3665,7 +3665,7 @@
         "liveKeyword": "实时关键词",
         "decidedAt": "授权时间"
       },
-      "flowTitle": "近 7 天 Pain 感知流转状态",
+      "flowTitle": "近 7 天异常行为感知流转状态",
       "flowActiveCount": "{{count}} 条待确认候选",
       "metrics": {
         "totalUserTurns": "去重用户轮次",
@@ -3778,7 +3778,7 @@
       "noJudgments": "当前没有保留的判断。",
       "correctBlock": "拦对了",
       "falsePositive": "拦错了",
-      "markPain": "记为 pain",
+      "markPain": "记为异常证据",
       "labelSaved": "标注已保存为永久测试用例",
       "sessionsTitle": "会话、登记与申辩",
       "noSessions": "当前没有保留的规则会话。",
@@ -3882,7 +3882,7 @@
       "activation": "生效情况",
       "debt": "原则债务",
       "ingestionStatus": "采集健康",
-      "examiner": "Examiner 验证",
+      "examiner": "效果验证",
       "controlCenter": "控制中心",
       "reportProblem": "产品反馈",
       "failedTasks": "失败任务",
@@ -3920,7 +3920,7 @@
       },
       "decidedBy": "决定者：{{by}}",
       "channel": {
-        "code_tool_hook": "RuleHost",
+        "code_tool_hook": "自动规则拦截",
         "defer_archive": "延迟归档",
         "prompt": "提示词注入",
         "skill": "技能激活（已停用）"
