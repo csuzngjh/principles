@@ -5,40 +5,46 @@ import { createElement } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { IntentPage } from '../../src/ui/pages/intent/IntentPage.js';
 
-const api = vi.hoisted(() => ({
-  fetchIntentSummary: vi.fn(),
-  fetchIntentDecisionSummary: vi.fn(),
-  patchFeatureFlag: vi.fn(),
-  fetchIntentContent: vi.fn(),
-  fetchIntentVersions: vi.fn(),
+const { api, tStub, i18nStub } = vi.hoisted(() => ({
+  api: {
+    fetchIntentSummary: vi.fn(),
+    fetchIntentDecisionSummary: vi.fn(),
+    patchFeatureFlag: vi.fn(),
+    fetchIntentContent: vi.fn(),
+    fetchIntentVersions: vi.fn(),
+  },
+  tStub: (key: string) => key,
+  i18nStub: { language: 'zh-CN' },
 }));
 
 vi.mock('../../src/ui/api.js', () => api);
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
-    i18n: { language: 'zh-CN' },
+    t: tStub,
+    i18n: i18nStub,
   }),
 }));
 
 beforeEach(() => {
   vi.resetAllMocks();
   api.fetchIntentDecisionSummary.mockResolvedValue({ success: true, data: { entries: [] } });
+  api.fetchIntentVersions.mockResolvedValue({ success: true, data: { versions: [] } });
 });
 
 afterEach(cleanup);
 
 describe('IntentPage error state recovery (UX-09)', () => {
   it('renders human-readable StatePanel on load failure and retries on click', async () => {
-    api.fetchIntentSummary.mockResolvedValueOnce({ success: false, error: 'HTTP 503' });
-    api.fetchIntentSummary.mockResolvedValueOnce({
-      success: true,
-      data: {
-        flagEnabled: false,
-        ok: false,
-        reason: 'flag_disabled',
-      },
-    });
+    api.fetchIntentSummary
+      .mockResolvedValueOnce({ success: false, error: 'HTTP 503' })
+      .mockResolvedValue({
+        success: true,
+        data: {
+          flagEnabled: false,
+          ok: false,
+          reason: 'flag_disabled',
+        },
+      });
 
     await act(async () => {
       render(createElement(MemoryRouter, null, createElement(IntentPage)));
