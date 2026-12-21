@@ -80,6 +80,7 @@ import { registerModeCommand } from './commands/mode.js';
 import { registerErrorsListCommand } from './commands/errors-list.js';
 import { registerPrinciplesCommand } from './commands/principles-stats.js';
 import { registerTelemetryCommand } from './commands/telemetry.js';
+import { registerReviewCommand } from './commands/review.js';
 
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
@@ -228,6 +229,10 @@ registerHealthCommand(program);
 // ── Anonymous Product Telemetry v1 control plane (PRI-595~603) ────────────────
 
 registerTelemetryCommand(program);
+
+// ── Lightweight interactive terminal review (UX-12) ──────────────────────────
+
+registerReviewCommand(program);
 
 // ── Runtime v2 task/run commands ──────────────────────────────────────────────鈹€鈹€鈹€鈹€鈹€鈹€
 
