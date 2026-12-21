@@ -280,7 +280,7 @@ function DraftCard({ draft, onCopyMarkdown, onCopyEmail, onOpenGithub, onOpenEma
   onOpenEmail: () => void;
   onDelete: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   return (
@@ -306,7 +306,7 @@ function DraftCard({ draft, onCopyMarkdown, onCopyEmail, onOpenGithub, onOpenEma
             const channelLabel = channelKeyMap[draft.submittedVia]
               ? t(channelKeyMap[draft.submittedVia]!)
               : draft.submittedVia;
-            const formattedAt = draft.submittedAt ? formatDate(draft.submittedAt) : "";
+            const formattedAt = draft.submittedAt ? formatDate(draft.submittedAt, i18n.language, { dateStyle: "medium", timeStyle: "short" }) : "";
             return (
               <div>
                 {t("pages.reportProblem.channel.submittedViaLabel", { channel: channelLabel })}
