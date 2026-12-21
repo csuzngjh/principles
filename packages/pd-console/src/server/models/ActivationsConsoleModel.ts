@@ -432,7 +432,7 @@ function readRuleCodeTelemetry(workspaceDir: string, activationId: string, optio
   const unavailableWindow = (minimumTime: number, maximumTime: number): RuleCodeTelemetryWindow => ({ eligible: null, matched: null, blocked: null, unhealthy: null, unhealthySignatures: null, unhealthySignatureStatus: 'unknown', circuitTrips: countCircuitTrips(minimumTime, maximumTime), toolDistribution: null });
   if (options.policyArtifact === true) {
     return {
-      shadowSummary: readPolicyShadowSummary({ workspaceDir, activationId }),
+      shadowSummary: readPolicyShadowSummary({ workspaceDir, activationId, targetHostKind: options.promotionHostKind }),
       metrics: { last24Hours: unavailableWindow(now - 24 * 60 * 60 * 1000, now), last7Days: unavailableWindow(now - 7 * 24 * 60 * 60 * 1000, now), representativeSamples: [] },
     };
   }

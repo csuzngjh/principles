@@ -61,7 +61,7 @@ describe('Console RulePolicy shadow-summary consistency', () => {
 
   it('uses the shared decision-ledger summary measurements in Owner review', { timeout: 20_000 }, async () => {
     const review = await model.getOwnerReview(ACTIVATION_ID);
-    const direct = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID });
+    const direct = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, targetHostKind: 'openclaw' });
     const summary: unknown = review.readiness.evidenceSnapshot.shadowSummary;
     if (!isRecord(summary)) throw new Error('shadow summary missing');
 
