@@ -846,8 +846,13 @@ export function ControlCenterPage() {
         <h1 className="text-display font-semibold tracking-tight text-ink mb-2">
           {t("pages.controlCenter.title")}
         </h1>
-        <div className="mt-6 p-4 bg-panel border border-line rounded-[6px] text-ink-2 text-sm">
-          <p>{t("pages.controlCenter.loadError")}</p>
+        <div className="mt-6">
+          <StatePanel
+            kind="unreachable"
+            title={t("pages.controlCenter.loadError")}
+            action={{ label: t("common.retry"), onClick: () => { void loadData(); } }}
+            testId="control-center-empty-error"
+          />
         </div>
       </PageShell>
     );
