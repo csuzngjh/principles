@@ -534,8 +534,7 @@ const REASON_CODE_PATTERN = /^[a-z][a-z0-9_]{0,60}$/;
 
 /** The code a loader reason starts with: the text before the first ':' (or all of it), when it looks like a code. */
 function leadingReasonCode(reason: string): string | null {
-  const colon = reason.indexOf(':');
-  const head = (colon === -1 ? reason : reason.slice(0, colon)).trim();
+  const head = (reason.split(':', 1)[0] ?? '').trim();
   return REASON_CODE_PATTERN.test(head) ? head : null;
 }
 
