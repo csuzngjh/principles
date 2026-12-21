@@ -140,6 +140,13 @@ function TodaySpread({ result, retry, retrying }: {
   // Read only after the Owner asks to reopen. Stay with the exact parked
   // record, even if a different item is now first in the evidence chain.
   const [requested, setRequested] = useState<ReviewItem>();
+  const reopening = finishedToday && requested === deferredItems[0] ? requested : undefined;
+  const opening = first ?? reopening;
+  const source = useTodayOpening(opening, result.approvals);
+  const readySource = source?.kind === 'ready' ? source : null;
+  const readFailed = result.unavailable.length > 0;
+  const partial = readFailed || result.statusNotices.length > 0;
+  const elsewhere = !first && result.workbenchOnly;
   const [activeGuardCount, setActiveGuardCount] = useState<number | null>(null);
   const calmReceiptVisible = finishedToday || (queue.ordered.length === 0 && !partial && !elsewhere);
 
@@ -162,13 +169,6 @@ function TodaySpread({ result, retry, retrying }: {
       });
     return () => { active = false; };
   }, [calmReceiptVisible]);
-  const reopening = finishedToday && requested === deferredItems[0] ? requested : undefined;
-  const opening = first ?? reopening;
-  const source = useTodayOpening(opening, result.approvals);
-  const readySource = source?.kind === 'ready' ? source : null;
-  const readFailed = result.unavailable.length > 0;
-  const partial = readFailed || result.statusNotices.length > 0;
-  const elsewhere = !first && result.workbenchOnly;
   const statusTestId = result.fatal !== null ? 'today-error-state' : 'today-partial';
   const readStatus = partial && (
     <section data-testid={statusTestId} aria-busy={retrying || undefined}>
