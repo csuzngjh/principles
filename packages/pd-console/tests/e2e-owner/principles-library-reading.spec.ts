@@ -22,7 +22,7 @@ test('Principle library scans compactly, opens the reader, and preserves its que
   await page.getByRole('button', { name: /返回列表/ }).click();
   expect(page.url()).toBe(url);
   await expect(page.getByRole('textbox', { name: /搜索/ })).toHaveValue('配置');
-  await expect(page.getByRole('combobox', { name: 'Sort order' })).toHaveValue('createdAt');
+  await expect(page.getByRole('combobox', { name: /排序方式|Sort order/ })).toHaveValue('createdAt');
   await page.setViewportSize({ width: 320, height: 720 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await expect(page.locator('article').first()).toBeVisible();
