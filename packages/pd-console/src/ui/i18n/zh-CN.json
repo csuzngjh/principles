@@ -1347,6 +1347,10 @@
       "noResults": "未找到结果",
       "noResultsDescription": "尝试调整搜索条件或筛选器来查找内容。",
       "resetFilters": "重置筛选",
+      "clearSearch": "清空搜索",
+      "filterModeLabel": "视图筛选",
+      "statusFilterLabel": "状态筛选",
+      "sortOrderLabel": "排序方式",
       "emptyActionToday": "去「今天」看看待判断原则 ›",
       "noPrinciples": "暂无原则",
       "noPrinciplesDescription": "系统中创建原则后，它们将显示在这里。",
@@ -1470,6 +1474,7 @@
       "detail": {
         "loading": "加载中…",
         "backToList": "← 返回列表",
+        "evidenceLoadFailed": "读取更早的干预证据失败。",
         "formationDisclosure": "这条原则如何形成",
         "summaryFormation": "形成依据",
         "summaryBehavior": "预期行为",

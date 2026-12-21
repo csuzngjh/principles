@@ -155,7 +155,12 @@ export function PrinciplesPage() {
     setSearchParams(next, { replace: true, preventScrollReset: true, state: location.state });
   };
   const search = searchParams.get('q') ?? '';
-  const setSearch = (value: string) => updateQuery('q', value);
+  const setSearch = (value: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (value) next.set('q', value);
+    else next.delete('q');
+    setSearchParams(next, { replace: true, preventScrollReset: true, state: location.state });
+  };
   const resetFilters = () => {
     const next = new URLSearchParams(searchParams);
     next.delete('q');
@@ -332,7 +337,7 @@ export function PrinciplesPage() {
       {/* Controls */}
       <div className="flex flex-wrap items-center gap-3 mb-6 mt-4">
         {/* PRI-330: Actionable filter toggle */}
-        <div className="flex gap-1" role="group" aria-label="Filter mode">
+        <div className="flex gap-1" role="group" aria-label={t("principles.filterModeLabel")}>
           <button
             onClick={() => setFilterMode('actionable')}
             aria-pressed={filterMode === 'actionable'}
@@ -362,17 +367,39 @@ export function PrinciplesPage() {
         </div>
 
         {/* Search */}
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={t("principles.searchPlaceholder")}
-          className="flex-1 min-w-[200px] border border-line rounded-[var(--radius-md)] bg-surface text-ink px-3 py-2 text-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gov"
-          aria-label={t("principles.searchPlaceholder")}
-        />
+        <div className="relative flex-1 min-w-[200px]">
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && search) {
+                e.preventDefault();
+                setSearch('');
+              }
+            }}
+            placeholder={t("principles.searchPlaceholder")}
+            className={
+              "w-full border border-line rounded-[var(--radius-md)] bg-surface text-ink pl-3 py-2 text-body focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gov " +
+              (search ? "pr-9" : "pr-3")
+            }
+            aria-label={t("principles.searchPlaceholder")}
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label={t("principles.clearSearch")}
+              data-testid="principles-clear-search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-6 w-6 items-center justify-center rounded-[3px] text-ink-3 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gov"
+            >
+              ×
+            </button>
+          )}
+        </div>
 
         {/* Status filter */}
-        <div className="flex gap-1" role="group" aria-label="Status filter">
+        <div className="flex gap-1" role="group" aria-label={t("principles.statusFilterLabel")}>
           {statusFilters.map((sf) => (
             <button
               key={sf.value}
@@ -395,7 +422,7 @@ export function PrinciplesPage() {
           value={sortBy}
           onChange={(e) => setSortBy(e.target.value as "updatedAt" | "createdAt")}
           className="border border-line rounded-[var(--radius-md)] bg-surface text-ink-3 px-2 py-1 text-[12px] font-mono focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gov"
-          aria-label="Sort order"
+          aria-label={t("principles.sortOrderLabel")}
         >
           <option value="updatedAt">{t("principles.sortByUpdated")}</option>
           <option value="createdAt">{t("principles.sortByCreated")}</option>

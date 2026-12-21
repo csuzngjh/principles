@@ -1347,6 +1347,10 @@
       "noResults": "No results found",
       "noResultsDescription": "Try adjusting your search or filters to find what you're looking for.",
       "resetFilters": "Reset filters",
+      "clearSearch": "Clear search",
+      "filterModeLabel": "Filter mode",
+      "statusFilterLabel": "Status filter",
+      "sortOrderLabel": "Sort order",
       "emptyActionToday": "Check Today's review ›",
       "noPrinciples": "No principles yet",
       "noPrinciplesDescription": "Principles will appear here once they are created in the system.",
@@ -1470,6 +1474,7 @@
       "detail": {
         "loading": "Loading…",
         "backToList": "← Back to list",
+        "evidenceLoadFailed": "Could not load earlier intervention evidence.",
         "formationDisclosure": "How this principle formed",
         "summaryFormation": "Formation evidence",
         "summaryBehavior": "Expected behavior",
