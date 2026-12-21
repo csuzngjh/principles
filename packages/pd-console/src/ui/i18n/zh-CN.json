@@ -279,7 +279,9 @@
         "missing": "有些记录还没读到",
         "decisions": "待判断的原则：{{reason}}",
         "approvals": "待审批的版本：{{reason}}"
-      }
+      },
+      "activeGuardSummaryOne": "当前有 1 条已批准原则正在守护你的智能体。",
+      "activeGuardSummary": "当前有 {{count}} 条已批准原则正在守护你的智能体。"
     },
     "review": {
       "loading": "正在读这条原则…",

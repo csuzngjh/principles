@@ -279,7 +279,9 @@
         "missing": "Some records could not be read",
         "decisions": "Decisions: {{reason}}",
         "approvals": "Pending approvals: {{reason}}"
-      }
+      },
+      "activeGuardSummaryOne": "1 approved principle is currently guarding your agent.",
+      "activeGuardSummary": "{{count}} approved principles are currently guarding your agent."
     },
     "review": {
       "loading": "Reading this principle…",
