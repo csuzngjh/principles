@@ -169,7 +169,7 @@ export function readShadowSummaryForArtifactActivation(input: { workspaceDir: st
   if (input.artifactContentJson !== undefined) {
     try {
       const content: unknown = JSON.parse(input.artifactContentJson);
-      if (isRulePolicyArtifactContent(content)) return readPolicyShadowSummary({ workspaceDir: input.workspaceDir, activationId: input.activationId });
+      if (isRulePolicyArtifactContent(content)) return readPolicyShadowSummary({ workspaceDir: input.workspaceDir, activationId: input.activationId, targetHostKind: input.targetHostKind });
     } catch { /* malformed artifacts are rejected by validateProductionArtifact before promotion readiness */ }
   }
   return readShadowSummaryForActivation(input.workspaceDir, input.activationId, input.targetHostKind);

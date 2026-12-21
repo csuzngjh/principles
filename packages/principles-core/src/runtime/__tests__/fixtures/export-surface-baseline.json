@@ -2630,7 +2630,7 @@
     {
       "entry": "./runtime/internalization/rule-policy-gate",
       "source": "src/runtime/internalization/rule-policy/rule-policy-gate-entry.ts",
-      "count": 51,
+      "count": 54,
       "symbols": [
         "COGNITIVE_ACT_REGISTRY_VERSION",
         "FACT_CATALOG",
@@ -2654,6 +2654,8 @@
         "RULE_HOST_ADVISORY_MAX",
         "ReplayReport",
         "ReplayTimelineCall",
+        "RuleActivityDecisionInput",
+        "RuleActivityDigest",
         "RulePolicyArtifactContent",
         "RulePolicyCard",
         "RulePolicyCardHost",
@@ -2678,6 +2680,7 @@
         "runPolicyCaseMatrix",
         "runPolicyTests",
         "simulatePolicyReplay",
+        "summarizeRuleActivity",
         "toRuleHostResult",
         "turnHasWritesFactValue",
         "validatePolicyEnforcement",

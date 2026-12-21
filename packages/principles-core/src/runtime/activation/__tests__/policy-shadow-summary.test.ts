@@ -71,15 +71,15 @@ describe('readPolicyShadowSummary', () => {
     recordEvidence(store, workspaceDir);
     connection.close();
 
-    const summary = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-09T00:00:01.000Z' });
+    const summary = readPolicyShadowSummary({ workspaceDir, targetHostKind: 'openclaw', activationId: ACTIVATION_ID, now: '2026-12-09T00:00:01.000Z' });
 
     expect(summary).toMatchObject({
-      observed: 5,
-      applicableJudgments: 5,
-      matched: 2,
+      observed: 4,
+      applicableJudgments: 4,
+      matched: 1,
       neutralControl: 2,
-      triggerRate: 0.4,
-      unknownRate: 0.2,
+      triggerRate: 0.25,
+      unknownRate: 0.25,
       errors: 0,
       firstObservedAt: ACTIVATED_AT,
       lastObservedAt: '2026-12-09T00:00:00.004Z',
@@ -90,21 +90,33 @@ describe('readPolicyShadowSummary', () => {
     try {
       const rows = verify.getDb().prepare("SELECT COUNT(*) AS n FROM policy_decisions WHERE activation_id = ? AND mode = 'shadow'").get(ACTIVATION_ID) as { n: number };
       expect(rows.n).toBe(5);
-      expect(summary.applicableJudgments).toBe(5);
+      expect(summary.applicableJudgments).toBe(4);
     } finally {
       verify.close();
     }
   });
 
-  it('is rule-scoped across hosts rather than host-filtered', () => {
+  it('reads the selected host’s complete evidence window', () => {
     const connection = seedActivation(workspaceDir);
     recordEvidence(new SqliteDecisionLedgerStore(connection), workspaceDir);
     connection.close();
 
-    const summary = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-09T00:00:01.000Z' });
+    const now = '2026-12-09T00:00:01.000Z';
+    const summary = readPolicyShadowSummary({ workspaceDir, targetHostKind: 'codex', activationId: ACTIVATION_ID, now });
+    expect(summary).toMatchObject({
+      observed: 1, applicableJudgments: 1, matched: 1, neutralControl: 0,
+      firstObservedAt: '2026-12-09T00:00:00.002Z', lastObservedAt: '2026-12-09T00:00:00.002Z',
+    });
+    expect(summary.unavailableReason).toBeUndefined();
+    expect(readPolicyShadowSummary({ workspaceDir, targetHostKind: 'workbuddy', activationId: ACTIVATION_ID, now }))
+      .toMatchObject({ observed: 0, matched: 0, firstObservedAt: null, lastObservedAt: null });
+  });
 
-    expect(summary.applicableJudgments).toBe(5);
-    expect(summary.matched).toBe(2);
+  it('distinguishes an unresolved host from measured zero', () => {
+    for (const targetHostKind of [undefined, 'host-unresolved']) {
+      const summary = readPolicyShadowSummary({ workspaceDir, targetHostKind, activationId: ACTIVATION_ID });
+      expect(summary).toMatchObject({ observed: null, unavailableReason: 'policy_shadow_target_host_unresolved' });
+    }
   });
 
   it('documents aggregate-counter boundary overcount instead of inventing proration the schema cannot prove', () => {
@@ -115,7 +127,7 @@ describe('readPolicyShadowSummary', () => {
     store.bumpApplicable({ ruleId: RULE_ID, mode: 'shadow', hostSessionId: 'session-policy-summary' }, new Date(activatedMs + 1000));
     connection.close();
 
-    const summary = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-09T00:00:02.000Z' });
+    const summary = readPolicyShadowSummary({ workspaceDir, targetHostKind: 'openclaw', activationId: ACTIVATION_ID, now: '2026-12-09T00:00:02.000Z' });
 
     expect(summary.observed).toBeNull();
     expect(summary.unavailableReason).toBe('policy_shadow_aggregate_only');
@@ -134,7 +146,7 @@ describe('readPolicyShadowSummary', () => {
       }, new Date(Date.parse(ACTIVATED_AT) + day * 86400000));
     }
     connection.close();
-    expect(readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-16T12:00:00.000Z' }))
+    expect(readPolicyShadowSummary({ workspaceDir, targetHostKind: 'openclaw', activationId: ACTIVATION_ID, now: '2026-12-16T12:00:00.000Z' }))
       .toMatchObject({ observed: 3, matched: 3, neutralControl: 0 });
   });
 
@@ -142,7 +154,7 @@ describe('readPolicyShadowSummary', () => {
     const connection = seedActivation(workspaceDir);
     connection.close();
 
-    const summary = readPolicyShadowSummary({ workspaceDir, activationId: ACTIVATION_ID, now: '2026-12-09T00:00:01.000Z' });
+    const summary = readPolicyShadowSummary({ workspaceDir, targetHostKind: 'openclaw', activationId: ACTIVATION_ID, now: '2026-12-09T00:00:01.000Z' });
 
     expect(summary).toMatchObject({ observed: 0, applicableJudgments: 0, matched: 0, neutralControl: 0, triggerRate: 0, unknownRate: 0 });
     expect(summary.unavailableReason).toBeUndefined();
@@ -186,7 +198,7 @@ describe('readPolicyShadowSummary', () => {
     }, newDecisionAt);
     connection.close();
 
-    const summary = readPolicyShadowSummary({ workspaceDir, activationId: restoredId, now: readAt });
+    const summary = readPolicyShadowSummary({ workspaceDir, targetHostKind: 'openclaw', activationId: restoredId, now: readAt });
     expect(summary).toMatchObject({ observed: 1, applicableJudgments: 1, matched: 0, neutralControl: 1 });
     expect(summary.unavailableReason).toBeUndefined();
 
@@ -197,7 +209,7 @@ describe('readPolicyShadowSummary', () => {
       brokenBumpAt,
     );
     conn2.close();
-    const broken = readPolicyShadowSummary({ workspaceDir, activationId: restoredId, now: readAt });
+    const broken = readPolicyShadowSummary({ workspaceDir, targetHostKind: 'openclaw', activationId: restoredId, now: readAt });
     expect(broken.observed).toBeNull();
     expect(broken.unavailableReason).toBe('policy_shadow_aggregate_only');
   });

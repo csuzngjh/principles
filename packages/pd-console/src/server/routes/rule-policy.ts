@@ -1,6 +1,7 @@
 /**
  * RulePolicy Console routes.
  * GET /api/rule-policy/overview
+ * GET /api/rule-policy/activity
  * POST /api/rule-policy/labels/decision
  * POST /api/rule-policy/labels/missed
  * POST /api/rule-policy/challenger/:activationId/approve|reject
@@ -153,6 +154,17 @@ export async function handleRulePolicyRoute(
     if (body === null) { sendBadRequest(res, 'Body must be a JSON object'); return; }
     if (res.writableEnded || res.destroyed) return;
     sendMutation(res, model.updateStrictness(body.strictness));
+    return;
+  }
+
+  if (subPath === '/activity') {
+    if (method !== 'GET') { sendMethodNotAllowed(res); return; }
+    try { sendSuccess(res, model.getActivitySummary()); }
+    catch {
+      const nextAction = 'Refresh the page; if this persists, inspect state.db integrity.';
+      logStructured('error', 'rule_activity_summary_failed', nextAction);
+      sendError(res, 500, 'rule_activity_summary_failed', nextAction, { nextAction });
+    }
     return;
   }
 

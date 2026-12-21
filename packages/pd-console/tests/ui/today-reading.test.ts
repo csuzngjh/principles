@@ -290,6 +290,18 @@ describe('No false empty state', () => {
     expect(screen.getByText('pages.today.finished.reviewDeferred')).toBeTruthy();
     expect(api.fetchEvidenceChain).not.toHaveBeenCalled();
   });
+  it('distinguishes unreadable evidence from a successful empty read', async () => {
+    api.fetchEvidenceChain.mockRejectedValueOnce(new Error('synthetic read failure'));
+    await renderToday();
+    await screen.findByText('pages.today.sourceReadUnavailable');
+    expect(screen.queryByText('pages.today.noSource')).toBeNull();
+    expect(screen.queryByTestId('today-incident')).toBeNull();
+    cleanup();
+    api.fetchEvidenceChain.mockResolvedValue(ok({ records: [] }));
+    await renderToday();
+    await screen.findByText('pages.today.noSource');
+    expect(screen.queryByText('pages.today.sourceReadUnavailable')).toBeNull();
+  });
   it('shows a genuinely empty day without an extra read', async () => {
     api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [] }));
     await renderToday();
