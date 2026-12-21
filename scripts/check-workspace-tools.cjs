@@ -92,7 +92,7 @@ function walkFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === 'pipeline-closure-lab' || entry.name === 'pipeline-evolution') continue;
+      if (entry.name === 'pipeline-evolution') continue;
       walkFiles(full, out);
     } else if (/\.(mjs|cjs|js|ts)$/.test(entry.name)) {
       out.push(full);
