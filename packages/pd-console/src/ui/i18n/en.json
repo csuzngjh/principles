@@ -2688,7 +2688,14 @@
       "collapseHistory": "Collapse",
       "updatingBadge": "Updating",
       "updatedBanner": "Successfully updated to {{version}}. You are now running the new version.",
-      "dismiss": "Dismiss"
+      "dismiss": "Dismiss",
+      "channelLabel": "Release channel",
+      "lastCheckedLabel": "Last checked",
+      "channels": {
+        "stable": "Stable",
+        "beta": "Beta",
+        "canary": "Canary"
+      }
     },
     "intent": {
       "currentPlan": "Current goals and boundaries",

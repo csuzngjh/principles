@@ -32,6 +32,10 @@ export interface UpdateStatusData {
   nextAction?: string;
   /** PR-C: present on governed checks — the reported currentVersion comes from the active release identity. */
   versionSource?: 'active-release';
+  /** Active release channel queried for this check (e.g. 'stable', 'beta', 'canary'). */
+  channel?: string;
+  /** ISO-8601 timestamp when the update check completed. */
+  checkedAt?: string;
 }
 
 const UPDATE_STATES = ['up_to_date', 'update_available', 'update_blocked', 'check_failed'] as const;
@@ -57,6 +61,12 @@ export function validateUpdateStatus(v: unknown): UpdateStatusData | null {
   if (Object.hasOwn(v, 'nextAction') && isString(v.nextAction)) result.nextAction = v.nextAction;
   if (Object.hasOwn(v, 'versionSource') && v.versionSource === 'active-release') {
     result.versionSource = v.versionSource;
+  }
+  if (Object.hasOwn(v, 'channel') && isString(v.channel) && v.channel.length > 0) {
+    result.channel = v.channel;
+  }
+  if (Object.hasOwn(v, 'checkedAt') && isString(v.checkedAt) && v.checkedAt.length > 0) {
+    result.checkedAt = v.checkedAt;
   }
   return result;
 }

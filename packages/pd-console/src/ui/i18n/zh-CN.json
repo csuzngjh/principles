@@ -2688,7 +2688,14 @@
       "collapseHistory": "收起",
       "updatingBadge": "更新中",
       "updatedBanner": "已成功更新至 {{version}}，当前正在运行新版本。",
-      "dismiss": "知道了"
+      "dismiss": "知道了",
+      "channelLabel": "更新通道",
+      "lastCheckedLabel": "上次检查",
+      "channels": {
+        "stable": "稳定版 (stable)",
+        "beta": "测试版 (beta)",
+        "canary": "预览版 (canary)"
+      }
     },
     "intent": {
       "currentPlan": "当前目标与边界",

@@ -44,7 +44,8 @@ async function checkUpdate(authority: Authority, res: ServerResponse): Promise<v
   // Do not keep the process alive for a diagnostic timer.
   slowSignal.unref();
   try {
-    const check = await authority.manager.check(authority.installStatus?.channel ?? 'stable');
+    const channel = authority.installStatus?.channel ?? 'stable';
+    const check = await authority.manager.check(channel);
     // PRI-833: derive the active identity from the SAME installStatus snapshot
     // the readiness gate used — no second inspect, no second identity read.
     const { installStatus } = authority;
@@ -71,6 +72,8 @@ async function checkUpdate(authority: Authority, res: ServerResponse): Promise<v
       hasUpdate: decision.allowed && decision.direction !== 'reinstall',
       currentVersion: installStatus?.productVersion ?? 'unknown',
       latestVersion: check.candidate?.productVersion ?? '',
+      channel,
+      checkedAt: new Date().toISOString(),
       ...(activeIdentity !== undefined ? { versionSource: 'active-release' as const } : {}),
       ...(!decision.allowed ? { reason: decision.reason, message: decision.message } : {}),
     });
