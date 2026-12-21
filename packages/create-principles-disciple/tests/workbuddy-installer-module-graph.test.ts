@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createScanner, LanguageVariant, SyntaxKind } = require('typescript/unstable/ast') as {
+const { createScanner, LanguageVariant, SyntaxKind } = require('typescript/ast') as {
   createScanner(skipTrivia: boolean, languageVariant: number, text: string): {
     scan(): number;
     reScanSlashToken(): number;
@@ -19,7 +19,7 @@ const { createScanner, LanguageVariant, SyntaxKind } = require('typescript/unsta
 
 function K(name: string): number {
   const kind = SyntaxKind[name];
-  if (kind === undefined) throw new Error(`typescript/unstable/ast does not expose SyntaxKind.${name}`);
+  if (kind === undefined) throw new Error(`typescript/ast does not expose SyntaxKind.${name}`);
   return kind;
 }
 
