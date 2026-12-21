@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { channel } from 'node:diagnostics_channel';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
+import { resolveTrajectoryDbPath } from '@principles/core/runtime/storage-paths';
 import { inspectForwardObservationAuthorization } from '@principles/core/runtime/forward-observation-scope';
 import { runSnapshotPipeline } from '../../../experiment/prompt-v2/scripts/snapshot-and-discover.mjs';
 import { assertRevocationsFresh } from './decision-revocations.mjs';
@@ -59,8 +60,25 @@ function reserve(plan) {
   }
   throw new Error('CORE10_FREEZE_QUOTA');
 }
-async function freeze(event,file,sha) {
+function readOpportunity(trajectory,event) {
+  const db = new Database(trajectory,{readonly:true,fileMustExist:true,timeout:50});
+
+  try {
+    return db.prepare(`SELECT o.pre_received_at,e.captured_at,e.host_version,e.runtime_version,e.model_config_digest,
+      e.agent_config_digest,e.repo_commit,e.workspace_state_digest,e.feature_flags_digest
+      FROM observation_opportunities o JOIN environment_snapshots e USING(opportunity_id)
+      WHERE o.opportunity_id=? AND o.host_kind=? AND o.identity_status='complete'
+      AND o.gate_decision_at IS NULL AND e.capture_kind='before_tool_call' AND e.session_id=o.host_session_id AND e.host_kind=o.host_kind`).get(event.opportunityId,event.host);
+  } finally { db.close(); }
+}
+async function freeze(event,file,sha,deadline) {
   const {plan,ids} = permission(event,file,sha);
+  // A missing fact in the committed event cannot be recovered by copying it.
+  // Recheck the frozen row below to reject races after this read-only gate.
+  const live = readOpportunity(resolveTrajectoryDbPath(event.workspace),event);
+  check(live && live.captured_at === live.pre_received_at &&
+    Object.values(live).every(value=>typeof value==='string' && value.trim()),'incomplete environment');
+  check(Date.now() < deadline,'deadline before reservation');
   const dir = reserve(plan);
   permission(event,file,sha);
   // Incomplete slots stay charged and quarantined. Only receipt.json marks success.
@@ -75,15 +93,7 @@ async function freeze(event,file,sha) {
   check(digest(trajectory) === manifest.components.trajectoryDb.sha256 && manifest.components.trajectoryDb.wal === 'ABSENT'
     && manifest.consistencyStatus === 'CONSISTENT_WITHIN_WINDOW' && Number.isFinite(Date.parse(cutoff)), 'manifest');
   // Do not create WAL/SHM sidecars inside the sealed tree.
-  const db = new Database(trajectory,{readonly:true});
-  let row;
-  try {
-    row = db.prepare(`SELECT o.pre_received_at,e.captured_at,e.host_version,e.runtime_version,e.model_config_digest,
-      e.agent_config_digest,e.repo_commit,e.workspace_state_digest,e.feature_flags_digest
-      FROM observation_opportunities o JOIN environment_snapshots e USING(opportunity_id)
-      WHERE o.opportunity_id=? AND o.host_kind=? AND o.identity_status='complete'
-      AND o.gate_decision_at IS NULL AND e.capture_kind='before_tool_call' AND e.session_id=o.host_session_id AND e.host_kind=o.host_kind`).get(event.opportunityId,event.host);
-  } finally { db.close(); }
+  const row = readOpportunity(trajectory,event);
   check(row && Date.parse(row.pre_received_at)<=Date.parse(cutoff) && row.captured_at===row.pre_received_at,'event');
   const missing = Object.keys(row).filter(k=>!row[k]);
   const receipt = {opportunityId:event.opportunityId,cutoff,manifestSha256:digest(bytes),d3:ids[0],d6:ids[1],
@@ -97,6 +107,7 @@ async function freeze(event,file,sha) {
 // waiting parent can publish. A late or orphaned child cannot release a sample.
 async function boundedFreeze(event,file,sha,limitMs) {
   const started = performance.now();
+  const deadline = Date.now() + limitMs;
   const {workspace,host,opportunityId,generation} = event;
   const env = {};
   for (const key of ['PATH','Path','SystemRoot','TEMP','TMP','TMPDIR','PD_FORWARD_SYNTHETIC_FIXTURE_NONCE']) {
@@ -112,7 +123,7 @@ async function boundedFreeze(event,file,sha,limitMs) {
       child.once('error',reject);
       child.once('exit',()=>reject(new Error('CORE10_FREEZE_INCOMPLETE')));
       child.once('message',resolve);
-      child.send({event:{workspace,host,opportunityId,generation},file,sha});
+      child.send({event:{workspace,host,opportunityId,generation},file,sha,deadline});
     });
     check(typeof dir==='string' && performance.now()-started < limitMs,'timeout');
     const {plan}=permission(event,file,sha);
@@ -127,8 +138,8 @@ async function boundedFreeze(event,file,sha,limitMs) {
 }
 if (process.argv[2]==='--capture-child' && process.send && process.argv[1]===fileURLToPath(import.meta.url)) {
   process.once('disconnect',()=>process.exit(1));
-  process.once('message',async ({event,file,sha})=>{
-    try { process.send(await freeze(event,file,sha)); }
+  process.once('message',async ({event,file,sha,deadline})=>{
+    try { process.send(await freeze(event,file,sha,deadline)); }
     catch { process.exitCode=1; process.disconnect(); }
   });
 }

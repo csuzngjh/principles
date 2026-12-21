@@ -329,7 +329,24 @@ async function main() {
     // adapter is killed here instead, spawnSync reaps the child (no orphan).
     timeout: 120_000,
   };
-  const result = spawnSync(process.execPath, [resolved.entry], spawnOptions);
+  // Only an explicitly provisioned local plugin includes this sibling.
+  // No project-supplied paths or process-wide NODE_OPTIONS. The adapter
+  // owns the diagnostics channel, so preload there, never in the wrapper.
+  const args = [resolved.entry];
+  const preload = path.join(__dirname, 'core10-local.mjs');
+  if (fs.existsSync(preload)) {
+    try {
+      if (JSON.parse(rawStdin.toString('utf8'))?.hook_event_name === 'PreToolUse') {
+        const url = require('node:url').pathToFileURL(preload).href;
+        const source = "try { await import(" + JSON.stringify(url) +
+          "); } catch { console.error('CORE10_FREEZE_DISABLED: preload unavailable'); }";
+        args.unshift('--import', 'data:text/javascript,' + encodeURIComponent(source));
+      }
+    } catch {
+      diagnostic('CORE10_FREEZE_DISABLED', 'Check the local preload and hook payload.');
+    }
+  }
+  const result = spawnSync(process.execPath, args, spawnOptions);
   if (result.error) {
     failOpen(`pd_runtime_spawn_failed:${result.error.message.slice(0, 200)}`, 'Re-run $pd-control setup to reinstall the PD runtime, then retry.');
   }

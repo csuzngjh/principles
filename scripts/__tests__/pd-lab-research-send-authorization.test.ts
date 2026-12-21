@@ -21,6 +21,10 @@ const { sendCalibrationRequest, assertRevocationsFresh } = require('../dev/pd-la
   assertRevocationsFresh: (registryPath: string, refs: string[]) => void;
 };
 
+it('reads the shipped decision registry before any real capture or send', () => {
+  assertRevocationsFresh(require.resolve('../dev/pd-lab/decision-revocations.json'), []);
+});
+
 let tempRoot: string;
 beforeEach(() => {
   tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-calib-auth-'));

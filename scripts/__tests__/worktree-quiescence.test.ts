@@ -83,7 +83,13 @@ describe.skipIf(!supported)('proveQuarantineQuiescent on a supported platform', 
       const result = proveQuarantineQuiescent({ quarantinePath, quarantineParent });
       expect(result.proven).toBe(false);
       if (process.platform === 'linux') {
-        expect(result.holders?.some((h) => h.pid === process.pid && h.kind === 'cwd')).toBe(true);
+        // A confined CI process can make /proc unprovable before the scan
+        // reaches our own PID. The guard must still refuse with a reason.
+        if (result.holders === undefined) {
+          expect(result.reason).toMatch(/\/proc|descriptors|unreadable/);
+        } else {
+          expect(result.holders.some((h) => h.pid === process.pid && h.kind === 'cwd')).toBe(true);
+        }
       }
     } finally {
       process.chdir(previous);
@@ -111,3 +117,4 @@ describe('proveQuarantineQuiescent without an inspection mechanism', () => {
     expect(fs.readFileSync(path.join(quarantinePath, 'sub', 'deep', 'notes.txt'), 'utf-8')).toBe('data\n');
   });
 });
+

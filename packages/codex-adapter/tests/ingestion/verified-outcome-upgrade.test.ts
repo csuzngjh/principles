@@ -74,6 +74,21 @@ function toolCallsRows(): Array<Record<string, unknown>> {
 }
 
 describe('CR-01 transcript verified-outcome upgrade (production orchestrator)', () => {
+  it.each([true, false])('binds Codex 0.179 exec_command to Bash only for matching native IDs (match=%s)', (match) => {
+    // 0.179.0-alpha.5.1 on-device probe: the Pre hook calls this Bash,
+    // while the transcript pairs function_call with CommandExecution.
+    const transcript = failingTranscript()
+      .replace('0.150.1', '0.179.0-alpha.5.1')
+      .replace('custom_tool_call', 'function_call')
+      .replace(/"name":\s*"exec"/, '"name":"exec_command"')
+      .replace('call_CYLni3uCUFlFtk3fQ3z1pxgJ', match ? TOOL_USE_ID : 'other');
+    fs.writeFileSync(transcriptPath, transcript);
+    const result = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
+    expect(result.status).toBe('ok');
+    expect(toolCallsRows()).toMatchObject([{
+      tool_name: match ? 'Bash' : 'exec_command', outcome: 'failure', exit_code: 1, tool_use_id: TOOL_USE_ID,
+    }]);
+  });
   it('inserts a verified success row for the fixture command (exit 0) with the Bash host name', () => {
     fs.copyFileSync(fs.realpathSync(new URL('transcripts/normal-tool-final-turn.jsonl', FIXTURES)), transcriptPath);
     const result = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });

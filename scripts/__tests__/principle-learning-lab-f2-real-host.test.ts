@@ -20,8 +20,8 @@ const labRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../d
 const ceb001 = path.join(labRoot, 'challenge-studies', 'CEB-001');
 // The canonical study keeps its NOT_AUTHORIZED placeholder; the Owner F2
 // record lives in the archive and the driver injects it into the copy.
-const archivedF2Auth = JSON.parse(fs.readFileSync(path.resolve(labRoot, '..', '..', '..', 'docs', 'research', 'pri1038-f2', 'F2-RUN-AUTHORIZATION.json'), 'utf8'));
-const archivedProbeRecord = path.resolve(labRoot, '..', '..', '..', 'docs', 'research', 'pri1037-probe-attempts', 'attempt-4-PRI-1037.json');
+const archivedF2Auth = JSON.parse(fs.readFileSync(path.resolve(labRoot, '../../__tests__/fixtures/legacy-f2/authorization.json'), 'utf8'));
+const archivedProbeRecord = path.resolve(labRoot, '../../__tests__/fixtures/legacy-f2/probe.json');
 
 let Database: any;
 let root: string;
@@ -245,3 +245,4 @@ describe('PRI-1038 F2 real-host wiring (offline; injected transport)', () => {
     expect(summary.units[0].reasons.join(' ')).toContain('openclawControlledRoot not provided');
   });
 });
+

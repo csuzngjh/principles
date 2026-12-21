@@ -382,6 +382,15 @@ describe('v0.167.0-alpha.4.1 real fixture (2026-11-13 verified envelope extensio
     };
   }
 
+  it('imports the sanitized 0.178.0-alpha.5 user, assistant and command records with a fixture Stop', () => {
+    fs.copyFileSync(fs.realpathSync(new URL('transcripts/v0.178.0-alpha.5-visible.jsonl', FIXTURES)), transcriptPath);
+    remapRecordTimestampsToFreshTime(transcriptPath);
+    const result = ingestCodexConversation(v167StopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
+    expect(result.status).toBe('ok');
+    const listed = listGovernanceObservations({ workspaceDir, rolloutIdentity: V167_ROLLOUT });
+    if (!listed.ok) throw new Error('list failed');
+    expect(listed.observations.map(row => row.kind).sort()).toEqual(['assistant_turn','tool_call','user_turn']);
+  });
   it('ingests the real 0.167.0-alpha.4.1 transcript through the unchanged production path', () => {
     // Pin `now` inside the 7-day retention window of the fixture's fixed
     // 2026-11-11 capture timestamps: at a later wall-clock `now`, pruneRetention

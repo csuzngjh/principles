@@ -407,6 +407,25 @@ describe('wrapper (hooks/pd-hook.cjs) SessionStart runtime-pin self-check (PRI-1
     return pluginData;
   }
 
+  it('loads local freeze only in the PreToolUse adapter and survives an unavailable preload', () => {
+    const data = seedRuntime(pins);
+    const local = tempDir('pd local freeze ');
+    const entry = path.join(local, 'pd-hook.cjs');
+    fs.copyFileSync(wrapper, entry);
+    const preload = path.join(local, 'core10-local.mjs');
+    const invoke = (name: string) => spawnSync(process.execPath, [entry], {
+      input: JSON.stringify({ hook_event_name: name }), encoding: 'utf8',
+      env: { ...process.env, PLUGIN_ROOT: pluginDir, PLUGIN_DATA: data },
+    });
+    fs.writeFileSync(preload, "console.error('freeze:' + process.argv[1]);");
+    expect(invoke('PostToolUse').stderr).not.toContain('freeze:');
+    expect(invoke('PreToolUse').stderr).toMatch(/freeze:.*pd-hook[.]js/);
+    fs.writeFileSync(preload, "throw Error('unavailable');");
+    const failed = invoke('PreToolUse');
+    expect(failed.stderr).toContain('CORE10_FREEZE_DISABLED');
+    expect(failed.stdout.trim()).toBe(ADAPTER_STDOUT);
+  });
+
   function runSessionStart(pluginData: string) {
     return spawnSync(process.execPath, [wrapper], {
       input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 's', cwd: os.tmpdir(), model: 'm', transcript_path: null, source: 'startup' }),
