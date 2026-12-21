@@ -148,13 +148,22 @@ function TodaySpread({ result, retry, retrying }: {
   const partial = readFailed || result.statusNotices.length > 0;
   const elsewhere = !first && result.workbenchOnly;
   const [activeGuardCount, setActiveGuardCount] = useState<number | null>(null);
-  const calmReceiptVisible = finishedToday || (queue.ordered.length === 0 && !partial && !elsewhere);
+  const calmReceiptVisible = (finishedToday || queue.ordered.length === 0) && !partial && !elsewhere;
 
   useEffect(() => {
-    if (!calmReceiptVisible || typeof fetchAllActivations !== 'function') return;
+    if (!calmReceiptVisible) {
+      setActiveGuardCount(null);
+      return;
+    }
     let active = true;
-    void Promise.resolve()
-      .then(() => fetchAllActivations())
+    let request: Promise<Awaited<ReturnType<typeof fetchAllActivations>>> | undefined;
+    try {
+      request = typeof fetchAllActivations === 'function' ? fetchAllActivations() : undefined;
+    } catch {
+      return;
+    }
+    if (!request) return;
+    void Promise.resolve(request)
       .then((res) => {
         if (!active || !res?.success || !Array.isArray(res.data?.activations)) return;
         const activeIds = new Set(
@@ -262,12 +271,12 @@ function TodaySpread({ result, retry, retrying }: {
                 counts.deferred > 0 && t('pages.today.finished.deferred', { count: counts.deferred }),
               ].filter(Boolean).join(t('pages.today.finished.separator'))}
             </p>
-            {counts.approved > 0 && (
-              <p className="mt-2 text-body leading-relaxed text-ink-3" data-testid="today-finished-next-time">
-                {t('pages.today.finished.nextTime')}
+            {!partial && !elsewhere && counts.approved > 0 && (
+              <p className="mt-2 text-body leading-relaxed text-ink-3" data-testid="today-finished-approved-receipt">
+                {t('pages.today.finished.approvedReceipt')}
               </p>
             )}
-            {activeGuardCount !== null && activeGuardCount > 0 && (
+            {calmReceiptVisible && activeGuardCount !== null && activeGuardCount > 0 && (
               <p className="mt-2 text-body leading-relaxed text-ink-3" data-testid="today-active-guard-summary">
                 {activeGuardCount === 1
                   ? t('pages.today.activeGuardSummaryOne')

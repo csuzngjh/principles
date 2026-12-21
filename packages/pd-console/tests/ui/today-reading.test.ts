@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   fetchOwnerDecisions: vi.fn(), fetchApprovalsGrouped: vi.fn(), fetchGovernanceExperience: vi.fn(),
   fetchEvidenceChain: vi.fn(), fetchApprovalReview: vi.fn(), fetchPrincipleDetail: vi.fn(),
   fetchOwnerDecisionView: vi.fn(), fetchAssistantTurn: vi.fn(), fetchPainPerceptionConfig: vi.fn(),
+  fetchAllActivations: vi.fn(),
 }));
 vi.mock('../../src/ui/api.js', () => api);
 const translate = (key: string) => key;
@@ -50,6 +51,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
   api.fetchOwnerDecisions.mockResolvedValue(ok({ items: [], readIssues: [] }));
+  api.fetchAllActivations.mockResolvedValue(ok({ activations: [] }));
   api.fetchGovernanceExperience.mockResolvedValue(ok({ readiness: { ownerIdentityConfiguration: 'configured' } }));
   api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [group('last', 2000), group('first')] }));
   api.fetchEvidenceChain.mockResolvedValue(ok({ records: [episode('last'), episode('first')] }));
@@ -361,5 +363,59 @@ describe('No false empty state', () => {
     expect(screen.getByText('pages.today.heading').closest('a')?.getAttribute('href')).toBe('/focus');
     expect(screen.getByText('pages.judgment.stop').closest('a')?.getAttribute('href')).toBe('/focus');
     expect(screen.queryByText('pages.judgment.next')).toBeNull();
+  });
+});
+
+describe('Calm active-principle guard summary and post-approval receipt (UX-05)', () => {
+  it('shows deduplicated active principle count on a genuinely empty day and fails open on error', async () => {
+    api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [] }));
+    api.fetchAllActivations.mockResolvedValue(ok({
+      activations: [
+        { activationId: 'act-1', principleId: 'p-1', status: 'active' },
+        { activationId: 'act-2', principleId: 'p-1', status: 'active' },
+        { activationId: 'act-3', principleId: 'p-2', status: 'active' },
+        { activationId: 'act-4', principleId: 'p-3', status: 'disabled' },
+      ],
+    }));
+    await renderToday();
+    expect(await screen.findByTestId('today-active-guard-summary')).toBeTruthy();
+    expect(screen.getByTestId('today-active-guard-summary').textContent).toBe('pages.today.activeGuardSummary');
+    cleanup();
+    api.fetchAllActivations.mockRejectedValue(new Error('network down'));
+    await renderToday();
+    await screen.findByTestId('today-empty');
+    expect(screen.queryByTestId('today-active-guard-summary')).toBeNull();
+  });
+
+  it('shows approved receipt only when principles were approved in the finished session', async () => {
+    const now = new Date();
+    api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [] }));
+    api.fetchAllActivations.mockResolvedValue(ok({
+      activations: [{ activationId: 'act-1', principleId: 'p-1', status: 'active' }],
+    }));
+    writeReviewSession({
+      date: localDateKey(now),
+      queueIds: ['a:done'],
+      currentIndex: 1,
+      skippedIds: [],
+      decisions: [{ id: 'a:done', action: 'approve', at: now.toISOString() }],
+      lastSeenAt: now.toISOString(),
+    });
+    await renderToday();
+    expect(await screen.findByTestId('today-finished-approved-receipt')).toBeTruthy();
+    expect(await screen.findByTestId('today-active-guard-summary')).toBeTruthy();
+    expect(screen.getByTestId('today-active-guard-summary').textContent).toBe('pages.today.activeGuardSummaryOne');
+    cleanup();
+    writeReviewSession({
+      date: localDateKey(now),
+      queueIds: ['a:declined'],
+      currentIndex: 1,
+      skippedIds: [],
+      decisions: [{ id: 'a:declined', action: 'reject', at: now.toISOString() }],
+      lastSeenAt: now.toISOString(),
+    });
+    await renderToday();
+    await screen.findByTestId('today-finished');
+    expect(screen.queryByTestId('today-finished-approved-receipt')).toBeNull();
   });
 });

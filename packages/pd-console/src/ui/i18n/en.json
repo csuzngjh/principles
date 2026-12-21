@@ -273,7 +273,8 @@
         "deferred": "{{count}} set aside",
         "separator": " · ",
         "reviewDeferred": "Revisit the {{count}} deferred",
-        "nextTime": "Next time starts with whatever is still open."
+        "nextTime": "Next time starts with whatever is still open.",
+        "approvedReceipt": "Approved principles take effect automatically on similar tasks. You can review or roll them back anytime in Activation."
       },
       "sources": {
         "missing": "Some records could not be read",
