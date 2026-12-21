@@ -11,7 +11,7 @@
 <h1 align="center">Principles Disciple</h1>
 
 <p align="center">
-  <strong>Burn pain, co-evolve.</strong>
+  <strong>Turn repeated corrections into owner-approved, reversible principles.</strong>
 </p>
 
 <p align="center">
@@ -22,16 +22,17 @@
 
 ---
 
-> Principles Disciple (PD) is an **AI Agent Governance System** — a local, agent-first governance and feedback layer for AI agents.
-> Its first practical domain is agentic development: coding agents, terminal agents, and project-operation agents.
-> It helps owners, operators, and maintainers turn repeated agent failures, risky actions, user corrections, and workflow mismatches
-> into structured pain signals, owner-reviewed principles, decision logs, and owner-controlled guardrails.
+> Principles Disciple (PD) is an **AI Agent Governance System** — a local-first governance runtime for individual AI agent owners.
+> It turns repeated corrections and behavioral evidence from your coding agents into **owner-approved, reversible principles** applied through budget-aware prompt guidance and optional deterministic tool-call guardrails.
 
-PD currently ships with two runtime integrations: OpenClaw and Codex (CLI + Desktop, via an installable Codex plugin). The architecture is designed around a runtime adapter layer so that PD can connect with different agent runtimes and task environments without being hard-coded to a single agent tool or task domain.
+PD currently ships with two native runtime integrations: **OpenClaw** and **Codex (CLI + Desktop)**, built on a runtime adapter layer so governance is not hard-coded to a single host.
 
-It is built for agents first.
-Agents are the daily users.
-Humans are the operators, supervisors, and risk owners.
+**How PD differs from static rules files or black-box memory** (see [full comparison](docs/concepts/pd-comparisons.md)):
+- **Context-budget-aware projection**: instead of piling unlimited text into a static instructions file, PD tracks context-window budget, rotation, and overflow explicitly.
+- **Dual governance channels**: start with soft prompt guidance, and harden critical boundaries into deterministic tool-call enforcement (`block`, `requireApproval`, or `auto_correct`) after shadow observation and explicit approval.
+- **Owner sovereignty & reversibility**: nothing silently rewrites your agent's values—every principle links back to real behavioral evidence, requires your approval, and can be paused or rolled back at any time.
+
+**Scope today:** built for **single-machine, individual owners** running OpenClaw or Codex locally. Multi-user team dashboards, cloud sync, and autonomous self-modifying agents are intentionally out of scope in the current release.
 
 **Canonical product definition:** [PRODUCT_IDENTITY.md](docs/product/PRODUCT_IDENTITY.md)
 
@@ -41,7 +42,7 @@ Humans are the operators, supervisors, and risk owners.
 
 ## ⚡ Start here
 
-**Prerequisites:** Node.js ≥ 22 | OpenClaw CLI installed | an LLM account you are willing to let PD call
+**Prerequisites:** Node.js ≥ 22 | OpenClaw CLI or Codex installed | an LLM account you are willing to let PD call
 
 PD's internal agents — the ones that diagnose repeated mistakes and propose principles — make
 their LLM calls with **your** provider account. PD ships no keys, stores no key values, and bills
