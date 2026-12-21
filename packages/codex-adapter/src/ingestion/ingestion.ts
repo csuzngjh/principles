@@ -194,7 +194,11 @@ function collectVerifiedToolOutcomes(observations: readonly GovernanceObservatio
     const {exitCode} = (facts as Record<string, unknown>);
     if (typeof exitCode !== 'number' || !Number.isInteger(exitCode)) continue;
     const rawName = (facts as Record<string, unknown>).toolName;
-    const toolName = rawName === 'exec' || typeof rawName !== 'string' || rawName.length === 0 ? 'Bash' : rawName;
+    // Codex may call the shell Bash in PreToolUse and exec_command in
+    // the transcript. FIFO proximity alone cannot establish that alias.
+    const exactShell = rawName === 'exec_command' && observation.toolUseId.length > 0
+      && observation.transcriptToolCallId === observation.toolUseId;
+    const toolName = exactShell || rawName === 'exec' || typeof rawName !== 'string' || rawName.length === 0 ? 'Bash' : rawName;
     const {stdout} = (facts as Record<string, unknown>);
     const {stderr} = (facts as Record<string, unknown>);
     const previewParts: string[] = [];

@@ -6,9 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 describe('supported Codex version guard (ADR-0020 §11.2 baseline; PRI-953 → 0.162.1; 2026-11-13 → 0.167.0)', () => {
-  it('accepts only the probed desktop build above the contiguous baseline', () => {
+  it('accepts only the probed desktop builds above the contiguous baseline', () => {
     expect(classifyCodexVersion('0.178.0-alpha.5').status).toBe('supported');
-    for (const version of ['0.178.0-alpha.6', '0.178.0', '0.179.0']) {
+    expect(classifyCodexVersion('0.179.0-alpha.5.1').status).toBe('supported');
+    for (const version of ['0.179.0-alpha.5.2', '0.178.0-alpha.6', '0.178.0', '0.179.0']) {
       expect(classifyCodexVersion(version).status).toBe('unverified_above');
     }
   });
