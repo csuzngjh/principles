@@ -221,7 +221,7 @@ export class ApprovalsConsoleModel {
     return { queue: new ApprovalQueue(store), connection };
   }
 
-  private createWriteContext(): { queue: ApprovalQueue; connection: SqliteConnection } {
+  private createWriteContext(): { queue: ApprovalQueue; store: SqliteApprovalQueueStore; connection: SqliteConnection } {
     const connection = new SqliteConnection({ workspaceDir: this.workspaceDir });
     const piArtifactStore = new SqlitePIArtifactStore(connection);
     const ledgerIdentity = sourceRuleOwnerReview.workspaceIdentity({
@@ -230,7 +230,8 @@ export class ApprovalsConsoleModel {
       readVerifiedSourceRuleIdentity: this.readVerifiedSourceRuleIdentity,
       ...(this.composeMachineRuleProof??createWorkspaceSourceRuleGovernance(this.workspaceDir))(connection),
     });
-    return { queue: new ApprovalQueue(new SqliteApprovalQueueStore(connection, ledgerIdentity)), connection };
+    const store = new SqliteApprovalQueueStore(connection, ledgerIdentity);
+    return { queue: new ApprovalQueue(store), store, connection };
   }
 
   async listApprovals(filter?: ApprovalListFilter): Promise<ApprovalListResult> {
@@ -397,7 +398,7 @@ export class ApprovalsConsoleModel {
       const stale = await this.verifyPromptPrecheckFreshness(precheckSnapshot);
       if (stale !== undefined) return stale;
     }
-    const { queue: writeQueue, connection: writeConnection } = this.createWriteContext();
+    const { queue: writeQueue, store: writeStore, connection: writeConnection } = this.createWriteContext();
     let approvalResult: ApprovalDecisionResult;
     let preserveMachineDecision=false;
     try {
@@ -410,13 +411,11 @@ export class ApprovalsConsoleModel {
       const approvedBy=authOwner&&snapshot&&(sourceRuleOwnerReview.isMachineArtifact(snapshot.contentJson)||supportedReviewedPrompt)?authOwner.ownerId:decidedBy;
       approvalResult = existing.channel === 'prompt' && existing.status === 'approved' && options?.retryActivation === true
         ? { ok: true, record: existing }
-        : await writeQueue.approve(approvalId, approvedBy, note, options?.expectedReview);
+        : supportedReviewedPrompt && authOwner && guard?.artifactState === 'present'
+          ? await writeStore.approve(approvalId, authOwner.ownerId, note, guard, { exactOwnerReviewedPrompt: true })
+          : await writeQueue.approve(approvalId, approvedBy, note, options?.expectedReview);
       if(approvalResult.ok){
         preserveMachineDecision=sourceRuleOwnerReview.preserveRecordedDecision(writeConnection,approvalResult.record.artifactId);
-        if(supportedReviewedPrompt&&authOwner&&guard?.artifactState==='present'){
-          sourceRuleOwnerReview.captureExplicitPromptReview({connection:writeConnection,approvalId,
-            authenticatedOwnerId:authOwner.ownerId,reviewedArtifactDigest:guard.artifactDigest});
-        }
       }
     } finally {
       try { writeConnection.close(); } catch { /* best-effort */ }

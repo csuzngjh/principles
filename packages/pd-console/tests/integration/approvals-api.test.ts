@@ -10,8 +10,10 @@ import {
   SqlitePIArtifactStore,
   SqliteActivationStateStore,
   ApprovalQueue,
+  isApprovalReviewGuard,
   PrincipleTreeLedgerAdapter,
 } from '@principles/core/runtime';
+import { addPrincipleToLedger, getLedgerFilePathPublic } from '@principles/core/principle-tree-ledger';
 import { saveHostToolDeclaration } from '@principles/host-runtime';
 import { handleApprovalsRoute, disposeApprovalsModels } from '../../src/server/routes/approvals.js';
 import { sendJson, sendNotFound } from '../../src/server/utils/response.js';
@@ -262,7 +264,10 @@ describe('Approvals API — Proven Channel Restrictions', () => {
         return;
       }
       const subPath = urlPath.slice('/api/approvals'.length);
-      asyncHandler(() => handleApprovalsRoute(req, res, tmpDir, subPath))(req, res);
+      const owner = subPath.startsWith('/apr_prompt_review-boundary-')
+        ? { ownerId: 'boundary-test-owner', credentialId: 'boundary-test-session' }
+        : null;
+      asyncHandler(() => handleApprovalsRoute(req, res, tmpDir, subPath, owner))(req, res);
     });
 
     await new Promise<void>((resolve) => {
@@ -1567,6 +1572,97 @@ describe('Approvals API — Proven Channel Restrictions', () => {
       // The audit requirement: the ORIGINAL artifact must remain traceable.
       // This assertion currently FAILS because previousArtifactId === revisedV2.
       expect(getStringField(data, 'previousArtifactId')).toBe(originalArtifactId);
+    });
+  });
+
+  describe('explicit Owner-reviewed principle boundary', () => {
+    async function seedReviewedBoundary(threshold: number, validationStatus = 'validated') {
+      const principleId = crypto.randomUUID();
+      const artifactId = 'review-boundary-' + principleId;
+      const approvalId = 'apr_prompt_' + artifactId;
+      const text = `If this write leaves at least ${threshold} distinct PD-recorded file targets, even on a reused target, this session must already have an impact investigation record before writing.`;
+      const now = new Date().toISOString();
+      addPrincipleToLedger(path.join(tmpDir, '.state'), { id: principleId, version: 1, text,
+        triggerPattern: 'Recorded file targets ' + threshold, action: 'Record the impact investigation first',
+        status: 'candidate', priority: 'P1', scope: 'general', evaluability: 'deterministic',
+        valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [],
+        ruleIds: [], conflictsWithPrincipleIds: [], createdAt: now, updatedAt: now });
+      await seedPrincipleArtifact(artifactId, { sourcePrincipleId: principleId, validationStatus, contentJson: { principleId, text } });
+      await seedPendingApprovalForArtifact(approvalId, artifactId, 'prompt');
+      const detail = await fetchJson('/api/approvals/' + approvalId);
+      expect(detail.status).toBe(200);
+      const review = requireRecord(getDataObject(detail.body)?.review, 'exact review');
+      const db = sqliteConn.getDb();
+      return { approvalId, review, db,
+        decision: () => db.prepare('SELECT status, decided_by, artifact_digest FROM approvals WHERE approval_id = ?').get(approvalId),
+        boundary: () => db.prepare('SELECT approval_id, artifact_digest, principle_version FROM owner_reviewed_rule_boundaries WHERE principle_id = ?').get(principleId),
+        approve: (body: object) => fetchJson('/api/approvals/' + approvalId + '/approve', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        }),
+      };
+    }
+
+    it('commits the exact human approval and supported boundary together after a failed storage attempt', async () => {
+      const fixture = await seedReviewedBoundary(17);
+      fixture.db.exec(`CREATE TRIGGER test_boundary_disk_fault BEFORE INSERT ON owner_reviewed_rule_boundaries
+        BEGIN SELECT RAISE(ABORT, 'synthetic boundary storage fault'); END`);
+      try {
+        const failed = await fixture.approve({ expectedReview: fixture.review.expectedReview });
+        expect(failed.status, JSON.stringify(failed.body)).toBe(409);
+        expect(JSON.stringify(failed.body)).toContain('No approval was saved.');
+        expect(fixture.decision()).toEqual({ status: 'pending', decided_by: null, artifact_digest: null });
+        expect(fixture.boundary()).toBeUndefined();
+      } finally {
+        fixture.db.exec('DROP TRIGGER test_boundary_disk_fault');
+      }
+
+      await fixture.approve({ expectedReview: fixture.review.expectedReview });
+      const exact = requireRecord(fixture.review.expectedReview, 'expected review');
+      expect(fixture.decision()).toMatchObject({ status: 'approved', decided_by: 'boundary-test-owner', artifact_digest: exact.artifactDigest });
+      expect(fixture.boundary()).toEqual({ approval_id: fixture.approvalId, artifact_digest: exact.artifactDigest, principle_version: 1 });
+    });
+
+    it('leaves the approval pending if the exact proof cannot read the ledger at commit time', async () => {
+      const fixture = await seedReviewedBoundary(20);
+      const guard = fixture.review.expectedReview;
+      if (!isApprovalReviewGuard(guard) || guard.artifactState !== 'present') throw new Error('Expected exact proof guard');
+      const ledger = getLedgerFilePathPublic(path.join(tmpDir, '.state'));
+      const original = fs.readFileSync(ledger);
+      try {
+        fs.writeFileSync(ledger, '{ unreadable synthetic fixture');
+        const result = await new SqliteApprovalQueueStore(sqliteConn).approve(
+          fixture.approvalId, 'boundary-test-owner', undefined, guard, { exactOwnerReviewedPrompt: true },
+        );
+        expect(result).toMatchObject({ ok: false, error: 'stale_review', reason: expect.stringContaining('No approval was saved.') });
+        expect(fixture.decision()).toMatchObject({ status: 'pending', artifact_digest: null });
+        expect(fixture.boundary()).toBeUndefined();
+      } finally {
+        fs.writeFileSync(ledger, original);
+      }
+    });
+
+    it('does not record a boundary for pending validation, preserving the existing Console gate', async () => {
+      const fixture = await seedReviewedBoundary(19, 'pending');
+      const refused = await fixture.approve({ expectedReview: fixture.review.expectedReview });
+      expect(refused.status).toBeGreaterThanOrEqual(400);
+      expect(fixture.decision()).toMatchObject({ status: 'pending' });
+      expect(fixture.boundary()).toBeUndefined();
+    });
+
+    it('does not infer historical explicit review from an already approved principle', async () => {
+      const fixture = await seedReviewedBoundary(18);
+      // A legitimate historical Core approval can record this same Owner without
+      // proving that this particular behavior boundary was explicitly reviewed.
+      const historical = await new SqliteApprovalQueueStore(sqliteConn)
+        .approve(fixture.approvalId, 'boundary-test-owner');
+      expect(historical).toMatchObject({ ok: true });
+      const recorded = fixture.decision();
+      expect(recorded).toMatchObject({ status: 'approved', decided_by: 'boundary-test-owner' });
+      expect(fixture.boundary()).toBeUndefined();
+      const duplicate = await fixture.approve({ expectedReview: fixture.review.expectedReview });
+      expect(duplicate.status).toBe(409);
+      expect(fixture.decision()).toEqual(recorded);
+      expect(fixture.boundary()).toBeUndefined();
     });
   });
 });
