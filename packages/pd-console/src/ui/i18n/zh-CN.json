@@ -3912,7 +3912,11 @@
       "navigation": "主导航",
       "navigationDescription": "导航到控制台各页面；选择后抽屉自动关闭。",
       "workspaceLabel": "当前工作区",
-      "workspaceEmptyHint": "这个工作区里还没有任何对话记录。如果你看不到预期中的数据，请检查这是否是你想查看的工作区。"
+      "workspaceEmptyHint": "这个工作区里还没有任何对话记录。如果你看不到预期中的数据，请检查这是否是你想查看的工作区。",
+      "dailySection": "日常",
+      "exploreGroup": "治理与诊断",
+      "themeLightShort": "亮色",
+      "themeDarkShort": "暗色"
     },
     "approvalCard": {
       "confidence": {
