@@ -1625,9 +1625,9 @@ describe('Approvals API — Proven Channel Restrictions', () => {
       const original = fs.readFileSync(ledger);
       try {
         fs.writeFileSync(ledger, '{ unreadable synthetic fixture');
-        const result = await new SqliteApprovalQueueStore(sqliteConn).approveOwnerReviewedPrompt({
-          approvalId: fixture.approvalId, ownerId: 'boundary-test-owner', expectedReview: guard,
-        });
+        const result = await new SqliteApprovalQueueStore(sqliteConn).approve(
+          fixture.approvalId, 'boundary-test-owner', undefined, guard, { exactOwnerReviewedPrompt: true },
+        );
         expect(result).toMatchObject({ ok: false, error: 'stale_review', reason: expect.stringContaining('No approval was saved.') });
         expect(fixture.decision()).toMatchObject({ status: 'pending', artifact_digest: null });
         expect(fixture.boundary()).toBeUndefined();

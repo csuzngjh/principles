@@ -406,7 +406,7 @@ export class ApprovalsConsoleModel {
       approvalResult = existing.channel === 'prompt' && existing.status === 'approved' && options?.retryActivation === true
         ? { ok: true, record: existing }
         : supportedReviewedPrompt && authOwner && guard?.artifactState === 'present'
-          ? await writeStore.approveOwnerReviewedPrompt({ approvalId, ownerId: authOwner.ownerId, note, expectedReview: guard })
+          ? await writeStore.approve(approvalId, authOwner.ownerId, note, guard, { exactOwnerReviewedPrompt: true })
           : await writeQueue.approve(approvalId, approvedBy, note, options?.expectedReview);
       if(approvalResult.ok){
         preserveMachineDecision=sourceRuleOwnerReview.preserveRecordedDecision(writeConnection,approvalResult.record.artifactId);

@@ -453,28 +453,19 @@ export class SqliteApprovalQueueStore implements ApprovalQueueStore {
     return stats;
   }
 
-  // eslint-disable-next-line @typescript-eslint/max-params -- preserve the existing positional CLI contract with an additive optional review guard
-  async approve(approvalId: string, decidedBy: string, note?: string, expectedReview?: ApprovalReviewGuard): Promise<ApprovalDecisionResult> {
-    return this.commitApproval({ approvalId, decidedBy, note, expectedReview });
+  // eslint-disable-next-line @typescript-eslint/max-params -- preserve the existing positional CLI contract with opt-in exact Owner boundary evidence
+  async approve(approvalId: string, decidedBy: string, note?: string, expectedReview?: ApprovalReviewGuard, ownerReview?: { exactOwnerReviewedPrompt: true }): Promise<ApprovalDecisionResult> {
+    if (ownerReview && expectedReview?.artifactState !== 'present') return staleApprovalReview();
+    const ownerReviewDigest = ownerReview && expectedReview?.artifactState === 'present' ? expectedReview.artifactDigest : undefined;
+    return this.#commitDecision({ approvalId, decidedBy, note, expectedReview, ownerReviewDigest });
   }
 
-  /** Records exact explicit Owner review and any supported behavior boundary together. */
-  async approveOwnerReviewedPrompt(input: {
-    approvalId: string;
-    ownerId: string;
-    note?: string | undefined;
-    expectedReview: Extract<ApprovalReviewGuard, { artifactState: 'present' }>;
-  }): Promise<ApprovalDecisionResult> {
-    return this.commitApproval({ approvalId: input.approvalId, decidedBy: input.ownerId, note: input.note,
-      expectedReview: input.expectedReview, ownerReviewDigest: input.expectedReview.artifactDigest });
-  }
-
-  private async commitApproval(input: {
+  async #commitDecision(input: {
     approvalId: string;
     decidedBy: string;
     note?: string | undefined;
     expectedReview?: ApprovalReviewGuard | undefined;
-    ownerReviewDigest?: string;
+    ownerReviewDigest?: string | undefined;
   }): Promise<ApprovalDecisionResult> {
     const { approvalId, decidedBy, note, expectedReview, ownerReviewDigest } = input;
     const db = this.connection.getDb();

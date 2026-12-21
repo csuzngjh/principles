@@ -60,13 +60,6 @@ export function withOwnerReviewedRuleBoundaryLock<T>(connection: SqliteConnectio
   return withLock(getLedgerFilePathPublic(resolvePdPath(connection.workspaceDir, 'STATE_DIR')), work);
 }
 
-export function captureOwnerReviewedRuleBoundary(input: OwnerReviewedRuleBoundaryInput): boolean {
-  try {
-    return withOwnerReviewedRuleBoundaryLock(input.connection, () =>
-      input.connection.getDb().transaction(() => captureOwnerReviewedRuleBoundaryInTransaction(input)).immediate());
-  } catch { return false; }
-}
-
 /** Caller holds the ledger lock before opening its SQLite write transaction. */
 export function captureOwnerReviewedRuleBoundaryInTransaction(input: OwnerReviewedRuleBoundaryInput): boolean {
   const {connection}=input;
@@ -100,6 +93,13 @@ export function captureOwnerReviewedRuleBoundaryInTransaction(input: OwnerReview
   `).get(principleId,p.version,digest,JSON.stringify(boundary))!==undefined;
   if (!matches) throw new Error('Existing reviewed boundary no longer matches the principle');
   return true;
+}
+
+export function captureOwnerReviewedRuleBoundary(input: OwnerReviewedRuleBoundaryInput): boolean {
+  try {
+    return withOwnerReviewedRuleBoundaryLock(input.connection, () =>
+      input.connection.getDb().transaction(() => captureOwnerReviewedRuleBoundaryInTransaction(input)).immediate());
+  } catch { return false; }
 }
 
 type BoundaryScope=Pick<SourceRuleAssociationFact,'principleId'|'principleVersion'|'principleDigest'>;
