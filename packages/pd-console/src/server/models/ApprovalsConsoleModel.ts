@@ -98,6 +98,12 @@ function describeBudgetBasis(
   return `budget basis=fixed_fallback (no runtime budget observation for ${hostKind})`;
 }
 
+export class ApprovalDetailStorageUnavailable extends Error {
+  constructor() {
+    super('Approval data is unavailable. Retry after the workspace state is available.');
+  }
+}
+
 type UnsupportedChannelResult = { ok: false; error: 'unsupported_channel'; channel: string };
 type ChannelGuardedDecisionResult = ApprovalDecisionResult | UnsupportedChannelResult;
 
@@ -259,7 +265,7 @@ export class ApprovalsConsoleModel {
   }
 
   async getApprovalDetail(approvalId: string): Promise<(ApprovalWithContext & { isMvpProven: boolean; writeGuardVersion: 'approval-review'; review: { expectedReview: ApprovalReviewGuard; material: ApprovalReviewMaterial } }) | null> {
-    if (!stateDbExists(this.workspaceDir)) return null;
+    if (!stateDbExists(this.workspaceDir)) throw new ApprovalDetailStorageUnavailable();
     const { queue, connection } = this.createReadContext();
     const db = connection.getDb();
     db.exec('BEGIN');
@@ -279,7 +285,7 @@ export class ApprovalsConsoleModel {
       db.exec('COMMIT');
       return { ...record, confidenceLabel: mapConfidenceToLabel(record.confidence), isMvpProven: MVP_PROVEN_CHANNELS.has(record.channel),
         writeGuardVersion: 'approval-review', review: { expectedReview, material } };
-    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* Preserve the original read failure. */ } if (isMissingTableError(error)) return null; throw error;
+    } catch (error) { try { db.exec('ROLLBACK'); } catch { /* Preserve the original read failure. */ } throw error;
     } finally { connection.close(); }
   }
 

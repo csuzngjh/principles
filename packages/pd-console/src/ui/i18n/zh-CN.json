@@ -241,6 +241,7 @@
       "details": "回看这件事",
       "reading": "正在核对当时的记录…",
       "summary": "接下来要看的事",
+      "sourceReadUnavailable": "原始记录暂时读不到。",
       "noSource": "暂时没找到能核对的原话。",
       "technicalSource": "这条记录包含代码或路径细节，请在完整工作台核对原文。",
       "partial": "有些记录暂时没读到。",

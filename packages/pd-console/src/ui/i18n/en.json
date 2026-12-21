@@ -241,6 +241,7 @@
       "details": "Read the full moment",
       "reading": "Reading the original moment…",
       "summary": "Up next",
+      "sourceReadUnavailable": "The original record is temporarily unavailable.",
       "noSource": "No verified wording from this moment.",
       "technicalSource": "This record includes code or path details; review the exact wording in the workbench.",
       "partial": "Some of today’s records couldn’t be read.",
