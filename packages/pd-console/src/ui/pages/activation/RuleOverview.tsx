@@ -1,0 +1,263 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { useTranslation } from "react-i18next";
+import { fetchRuleActivitySummary } from "../../api.js";
+import { Button } from "../../components/ui/button.js";
+import { SectionTitle } from "../../components/layout/section-title.js";
+import {
+  badgeKind,
+  badgeLabelKey,
+  momentView,
+  notRunningReasonRef,
+  outcomeLineParts,
+  parseRuleActivitySummary,
+  renderEnforcementSentence,
+  type BadgeKind,
+  type I18nRef,
+  type TranslateFn,
+  type UiRuleActivityEntry,
+  type UiRuleActivitySummary,
+  type UiUnavailableItem,
+} from "./rule-activity.js";
+
+const OVERVIEW = "pages.rulePolicy.overview";
+const ANCHOR_ID = "rule-overview";
+
+type OverviewState =
+  | { status: "loading" }
+  | { status: "error"; reason: string }
+  | { status: "ready"; summary: UiRuleActivitySummary };
+
+/** Theme-token classes only. Not-running and unknown must never look like running. */
+const BADGE_CLASS: Readonly<Record<BadgeKind, string>> = {
+  live_observe: "border-gov/40 text-gov",
+  live_remind: "border-gov/40 text-gov",
+  live_block: "border-gov/40 text-gov",
+  shadow: "border-line text-ink-2",
+  not_running: "border-amber text-amber",
+  unknown: "border-danger text-danger",
+};
+
+function formatMomentTime(iso: string, language: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  try {
+    return date.toLocaleString(language, { dateStyle: "medium", timeStyle: "short" });
+  } catch {
+    return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+}
+
+function Badge({ kind, entryId, t }: { kind: BadgeKind; entryId: string; t: TranslateFn }) {
+  return (
+    <span
+      className={`shrink-0 border px-2 py-0.5 text-caption rounded-[6px] ${BADGE_CLASS[kind]}`}
+      data-testid={`rule-overview-badge-${entryId}`}
+      data-badge-kind={kind}
+    >
+      {t(badgeLabelKey(kind))}
+    </span>
+  );
+}
+
+function LabeledLine({ label, children, testId }: { label: string; children: string; testId?: string }) {
+  return (
+    <p className="mt-2 text-caption text-ink-2" data-testid={testId}>
+      <span className="text-ink-3">{label}</span>
+      {" "}
+      {children}
+    </p>
+  );
+}
+
+function OutcomeLine({ entry, t }: { entry: UiRuleActivityEntry; t: TranslateFn }) {
+  const parts = outcomeLineParts(entry);
+  const translateRef = (ref: I18nRef) => t(ref.key, { ...ref.params });
+  if (parts.kind === "unavailable") {
+    return <p className="mt-2 text-caption text-amber" data-testid={`rule-overview-outcome-${entry.activationId}`}>{translateRef(parts.message)}</p>;
+  }
+  if (parts.kind === "sentence") {
+    return (
+      <div className="mt-2 text-caption text-ink-2" data-testid={`rule-overview-outcome-${entry.activationId}`}>
+        <p>{translateRef(parts.message)}</p>
+        {parts.extras.map((extra) => <p key={extra.key} className="text-ink-3">{translateRef(extra)}</p>)}
+      </div>
+    );
+  }
+  const joined = parts.parts.map(translateRef).join(t(parts.separatorKey));
+  return <p className="mt-2 text-caption text-ink-2" data-testid={`rule-overview-outcome-${entry.activationId}`}>{t(parts.line.key, { parts: joined })}</p>;
+}
+
+function Moments({ entry, t, language }: { entry: UiRuleActivityEntry; t: TranslateFn; language: string }) {
+  if (entry.activity.status !== "ok" || entry.activity.moments.length === 0) return null;
+  return (
+    <div className="mt-3" data-testid={`rule-overview-moments-${entry.activationId}`}>
+      <h4 className="text-caption text-ink-3">{t(`${OVERVIEW}.moments.heading`)}</h4>
+      <ul className="mt-1 space-y-1">
+        {entry.activity.moments.map((moment, index) => {
+          const view = momentView(moment, entry.mode);
+          const line = t(`${OVERVIEW}.moments.line`, {
+            time: formatMomentTime(view.timeIso, language),
+            outcome: t(view.outcomeKey),
+            what: t(view.what.key, { ...view.what.params }),
+          });
+          const steps = view.steps.map((step) => (
+            step.recognized ? step.name : t(`${OVERVIEW}.moments.unrecognizedStep`, { step: step.name })
+          ));
+          return (
+            <li key={`${view.timeIso}-${index}`} className="text-caption text-ink-2">
+              {line}
+              {steps.length > 0 && (
+                <span className="block text-ink-3">{t(`${OVERVIEW}.moments.missing`, { steps: steps.join(t(`${OVERVIEW}.moments.stepSeparator`)) })}</span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function EntryCard({ entry, t, language }: { entry: UiRuleActivityEntry; t: TranslateFn; language: string }) {
+  const kind = badgeKind(entry);
+  const running = entry.runningState;
+  const reasonRef = running.state === "not_running" ? notRunningReasonRef(running.reason) : null;
+  return (
+    <article className="border border-line bg-panel rounded-[6px] p-4" data-testid={`rule-overview-card-${entry.activationId}`}>
+      <div className="flex items-start justify-between gap-3">
+        <h3 className="font-medium text-ink">{entry.title}</h3>
+        <Badge kind={kind} entryId={entry.activationId} t={t} />
+      </div>
+      <p className="mt-1 text-body text-ink-2">{entry.summary}</p>
+      <LabeledLine label={t(`${OVERVIEW}.enforcementLabel`)}>{renderEnforcementSentence(entry.enforcement, t)}</LabeledLine>
+      <OutcomeLine entry={entry} t={t} />
+      {running.state !== "running" && (
+        <div className="mt-2 text-caption" role="status" data-testid={`rule-overview-attention-${entry.activationId}`}>
+          <LabeledLine label={t(`${OVERVIEW}.reasonLabel`)}>
+            {reasonRef !== null ? t(reasonRef.key, { ...reasonRef.params }) : t(`${OVERVIEW}.unknownReason`, { reason: running.reason })}
+          </LabeledLine>
+          <LabeledLine label={t(`${OVERVIEW}.nextActionLabel`)}>
+            {t(running.state === "not_running" ? `${OVERVIEW}.nextAction.notRunning` : `${OVERVIEW}.nextAction.unknown`)}
+          </LabeledLine>
+        </div>
+      )}
+      <Moments entry={entry} t={t} language={language} />
+      <details className="mt-3 text-caption text-ink-3" data-testid={`rule-overview-technical-${entry.activationId}`}>
+        <summary className="cursor-pointer">{t(`${OVERVIEW}.technical.summary`)}</summary>
+        <p className="mt-1 font-mono break-all">{t(`${OVERVIEW}.technical.ruleId`, { id: entry.ruleId })}</p>
+        <p className="font-mono break-all">{entry.ruleLineageId}</p>
+        <p className="font-mono break-all">{entry.activationId}</p>
+        {running.state !== "running" && <p className="font-mono break-all">{running.reason}</p>}
+      </details>
+    </article>
+  );
+}
+
+/** A loader fault: the gate does not evaluate this activation, so no rule title or counts exist. */
+function NotRunningItemCard({ item, id, t }: { item: UiUnavailableItem; id: string; t: TranslateFn }) {
+  const reasonRef = notRunningReasonRef(item.reason);
+  return (
+    <article className="border border-line bg-panel rounded-[6px] p-4" data-testid={`rule-overview-card-${id}`}>
+      <div className="flex items-start justify-between gap-3">
+        <h3 className="font-medium text-ink">{t(`${OVERVIEW}.notRunningTitle`)}</h3>
+        <Badge kind="not_running" entryId={id} t={t} />
+      </div>
+      <div className="mt-2 text-caption" role="status" data-testid={`rule-overview-attention-${id}`}>
+        <LabeledLine label={t(`${OVERVIEW}.reasonLabel`)}>{t(reasonRef.key, { ...reasonRef.params })}</LabeledLine>
+        <LabeledLine label={t(`${OVERVIEW}.nextActionLabel`)}>{t(`${OVERVIEW}.nextAction.notRunning`)}</LabeledLine>
+      </div>
+      <details className="mt-3 text-caption text-ink-3" data-testid={`rule-overview-technical-${id}`}>
+        <summary className="cursor-pointer">{t(`${OVERVIEW}.technical.summary`)}</summary>
+        <p className="mt-1 font-mono break-all">{item.activationId ?? item.area}</p>
+        <p className="font-mono break-all">{item.reason}</p>
+        <p className="font-mono break-all">{item.nextAction}</p>
+      </details>
+    </article>
+  );
+}
+
+export function RuleOverview() {
+  const { t: translate, i18n } = useTranslation();
+  const t: TranslateFn = (key, params) => translate(key, params);
+  const location = useLocation();
+  const rootRef = useRef<HTMLElement | null>(null);
+  const requestId = useRef(0);
+  const [state, setState] = useState<OverviewState>({ status: "loading" });
+
+  const load = useCallback(async () => {
+    const current = ++requestId.current;
+    setState({ status: "loading" });
+    let next: OverviewState;
+    try {
+      const result = await fetchRuleActivitySummary();
+      if (!result.success) {
+        next = { status: "error", reason: result.error };
+      } else {
+        const summary = parseRuleActivitySummary(result.data);
+        // A wrong-shaped response is a failed read, never "no rules" (rc-9).
+        next = summary === null
+          ? { status: "error", reason: "unexpected_rule_activity_shape" }
+          : { status: "ready", summary };
+      }
+    } catch (error: unknown) {
+      next = { status: "error", reason: error instanceof Error ? error.message : String(error) };
+    }
+    if (current === requestId.current) setState(next);
+  }, []);
+
+  useEffect(() => {
+    void load();
+    return () => { requestId.current += 1; };
+  }, [load]);
+
+  useEffect(() => {
+    if (state.status !== "ready" || location.hash !== `#${ANCHOR_ID}`) return;
+    const element = rootRef.current;
+    if (element !== null && typeof element.scrollIntoView === "function") element.scrollIntoView({ block: "start" });
+  }, [state.status, location.hash]);
+
+  const body = (() => {
+    if (state.status === "loading") {
+      return <p className="mt-2 text-body text-ink-3" data-testid="rule-overview-loading">{t(`${OVERVIEW}.loading`)}</p>;
+    }
+    if (state.status === "error") {
+      return (
+        <div data-testid="rule-overview-error">
+          <p className="mt-2 text-body text-danger">{t(`${OVERVIEW}.error`, { reason: state.reason })}</p>
+          <Button className="mt-3" variant="outline" onClick={() => void load()}>{t("common.retry")}</Button>
+        </div>
+      );
+    }
+    const { entries, unavailable } = state.summary;
+    if (entries.length === 0 && unavailable.length === 0) {
+      return <p className="mt-2 text-body text-ink-2" data-testid="rule-overview-empty">{t(`${OVERVIEW}.empty`)}</p>;
+    }
+    const notRunningItems = unavailable.filter((item) => item.notRunning === true);
+    const quietItems = unavailable.filter((item) => item.notRunning !== true);
+    return (
+      <>
+        <div className="space-y-3">
+          {entries.map((entry) => <EntryCard key={entry.activationId} entry={entry} t={t} language={i18n.language} />)}
+          {notRunningItems.map((item, index) => {
+            const id = item.activationId ?? `item-${index}`;
+            return <NotRunningItemCard key={id} item={item} id={id} t={t} />;
+          })}
+        </div>
+        {quietItems.length > 0 && (
+          <ul className="mt-3 space-y-1 text-caption text-ink-3" data-testid="rule-overview-unavailable">
+            {quietItems.map((item, index) => (
+              <li key={`${item.area}-${index}`}>{t("pages.rulePolicy.areaUnavailable", { area: item.area, reason: item.reason })}</li>
+            ))}
+          </ul>
+        )}
+      </>
+    );
+  })();
+
+  return (
+    <section id={ANCHOR_ID} ref={rootRef} className="mt-8" aria-labelledby="rule-overview-title" data-testid="rule-overview">
+      <SectionTitle id="rule-overview-title">{t(`${OVERVIEW}.title`)}</SectionTitle>
+      {body}
+    </section>
+  );
+}

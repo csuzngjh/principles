@@ -2407,6 +2407,42 @@
       ],
       "whyNotInternal": "OpenClaw turn-end evaluation lives in host-runtime because it owns agent_end I/O, ledger connections and enqueueSessionEvent delivery, but the pure policy judgment and fixed P-13 rendering must remain the same core authority used by validation, replay and tests.",
       "alternativeConsidered": "Duplicating the evaluator or renderer in host-runtime was rejected as a second source of truth; a separate narrow subpath was rejected because these symbols are parts of the existing rule-policy gate contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "summarizeRuleActivity",
+      "kind": "value",
+      "addedIn": "PRI-1362",
+      "expiresAt": "2027-12-21",
+      "consumers": [
+        "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts"
+      ],
+      "whyNotInternal": "A pure, read-only summarizer owned by core because it needs the cognitive-act registry and the fact-catalog labels to turn ledger rows into plain-language Owner activity; the Console cannot duplicate those without creating a second copy of the registry and catalog.",
+      "alternativeConsidered": "Re-implementing the summary inside pd-console was rejected because it would duplicate the act registry and fact-catalog labels; a separate narrow subpath was rejected because this is part of the existing rule-policy gate contract."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "RuleActivityDecisionInput",
+      "kind": "type",
+      "addedIn": "PRI-1362",
+      "expiresAt": "2027-12-21",
+      "consumers": [
+        "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts"
+      ],
+      "whyNotInternal": "It is the input contract of summarizeRuleActivity; the Console maps decision-ledger rows into it and must name the exact shape core accepts, so a local copy could drift from the summarizer's reading of conclusion, delivery, missing steps and facts.",
+      "alternativeConsidered": "Declaring a structural copy of the input shape in pd-console was rejected as a second source of truth; typing the mapper as a loose record was rejected because it loses the compile-time coupling to the summarizer."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "RuleActivityDigest",
+      "kind": "type",
+      "addedIn": "PRI-1362",
+      "expiresAt": "2027-12-21",
+      "consumers": [
+        "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts"
+      ],
+      "whyNotInternal": "It is the return contract of summarizeRuleActivity and the digest field of the Console activity response; the Console must name the exact shape core produces so the HTTP payload and its parsers cannot drift from the summarizer.",
+      "alternativeConsidered": "Redeclaring the digest shape in pd-console was rejected as a second source of truth; inferring it with ReturnType was rejected because the response contract should name the type explicitly."
     }
   ],
   "removals": [

@@ -33,6 +33,8 @@ export { buildPolicyLabelCase } from './policy-testing.js';
 export type { PolicyLabelCaseExpectation } from './policy-testing.js';
 export { renderRulePolicyCard, rulePolicyCardHostFromArtifact } from './rule-policy-card.js';
 export type { RulePolicyCard, RulePolicyCardHost } from './rule-policy-card.js';
+export { summarizeRuleActivity } from './rule-activity-summary.js';
+export type { RuleActivityDecisionInput, RuleActivityDigest } from './rule-activity-summary.js';
 export { validateRulePolicyArtifactContent, isRulePolicyArtifactContent } from './policy-artifact.js';
 export type { RulePolicyArtifactContent, PolicyArtifactGenerationReport } from './policy-artifact.js';
 

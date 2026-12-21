@@ -265,6 +265,13 @@
       "remaining": "还剩 {{count}} 条没判断。",
       "activePrinciples": "看看已经生效的原则 ›",
       "workbench": "完整工作台 ›",
+      "rules": {
+        "glance": "过去 7 天，{{rules}} 条规则检查了智能体 {{checked}} 次操作：{{followed}} 次智能体表示已先做到要求，{{reminded}} 次被提醒，{{blocked}} 次被拦下。",
+        "allZero": "{{rules}} 条规则在运行，过去 7 天还没遇到需要检查的操作。",
+        "notRunning": "有 {{count}} 条规则没在运行。",
+        "unavailable": "规则状态暂时读不到。",
+        "link": "看看这些规则 ›"
+      },
       "finished": {
         "title": "今天的 {{count}} 条都看过了。",
         "mixed": "已批准 {{approved}} 条，先放着 {{deferred}} 条。",
@@ -3772,7 +3779,135 @@
     },
     "rulePolicy": {
       "title": "规则治理",
-      "subtitle": "实时证据、标注、挑战者试跑、回滚与严格度。挑战者观测只是影子试用数据，不是正在生效的行为。",
+      "subtitle": "规则在智能体改文件、跑命令前，检查它有没有先做到你要求的步骤。",
+      "technicalDetails": "技术细节",
+      "overview": {
+        "title": "规则一览",
+        "notRunningTitle": "有一条规则没在运行",
+        "loading": "正在读取规则…",
+        "error": "规则一览暂时读不到：{{reason}}",
+        "retry": "重试",
+        "empty": "现在还没有在运行的规则。你批准的规则会出现在这里。",
+        "badge": {
+          "liveObserve": "运行中 · 只记录",
+          "liveRemind": "运行中 · 会提醒",
+          "liveBlock": "运行中 · 会拦下",
+          "shadow": "观察期 · 不打扰智能体",
+          "notRunning": "没在运行",
+          "unknown": "状态未知"
+        },
+        "enforcementLabel": "执行方式",
+        "reasonLabel": "原因",
+        "nextActionLabel": "下一步",
+        "notRunningReason": {
+          "activation_artifact_missing": "这条规则的内容找不到了。",
+          "activation_action_not_evaluable": "这条激活记录不是一次有效的规则启用。",
+          "activation_artifact_invalid": "规则内容读不出来，或没通过校验。",
+          "artifact_digest_mismatch": "规则内容和批准时的版本对不上。",
+          "policy_digest_unbound": "规则内容没有和批准记录绑定。",
+          "enforcement_missing": "这条规则缺少你选定的执行力度，所以智能体的操作没有被它检查。重新批准一次这条规则即可恢复。",
+          "enforcement_invalid": "这条规则记录的执行力度读不出来，所以智能体的操作没有被它检查。重新批准一次并重新选择执行力度即可恢复。",
+          "policy_artifact_invalid": "这条规则的检查内容读不出来，或没通过校验，所以智能体的操作没有被它检查。重新批准一次这条规则，或请工程同事看一下。",
+          "activation_not_eligible": "这条规则当前不在可运行的状态，所以智能体的操作没有被它检查。请先确认它是否已被暂停或回退，需要时重新批准。",
+          "catalog_version_unsupported": "这条规则是用更新版本的检查规格写的，当前版本还读不了，所以智能体的操作没有被它检查。升级后会自动恢复。",
+          "policy_digest": "规则内容和你批准时的版本对不上，所以智能体的操作没有被它检查。重新批准一次这条规则即可恢复。",
+          "generic": "规则暂时没法被检查（原因代码：{{code}}）。",
+          "genericNoCode": "规则暂时没法被检查。具体原因在下方「技术细节」里。"
+        },
+        "nextAction": {
+          "notRunning": "请先在下方「技术细节」里查看这条规则的记录，必要时请工程同事处理。",
+          "unknown": "请稍后刷新再看；如果一直读不到，请工程同事检查。"
+        },
+        "unknownReason": "状态读取失败：{{reason}}",
+        "outcome": {
+          "line": "过去 7 天，{{parts}}。",
+          "separator": "，",
+          "checked": "检查了智能体 {{count}} 次操作",
+          "noChecks": "过去 7 天还没遇到需要检查的操作。",
+          "countsUnavailable": "过去 7 天的情况暂时读不到：{{reason}}",
+          "live": {
+            "followed": "智能体表示已先做到要求 {{count}} 次",
+            "reminded": "提醒 {{count}} 次",
+            "remindedWithUndelivered": "提醒 {{count}} 次（其中 {{undelivered}} 次没送达）",
+            "blocked": "拦下 {{count}} 次",
+            "recordedOnly": "只记录 {{count}} 次",
+            "waived": "智能体申辩后放行 {{count}} 次",
+            "undecidable": "没能判断 {{count}} 次"
+          },
+          "shadow": {
+            "line": "过去 7 天，本会提醒 {{reminded}} 次、本会拦下 {{blocked}} 次，都只记录，没有打扰智能体。",
+            "none": "过去 7 天，没有出现本会提醒或本会拦下的情况，没有打扰智能体。",
+            "followed": "智能体表示已先做到要求 {{count}} 次"
+          }
+        },
+        "moments": {
+          "heading": "最近几次",
+          "line": "{{time}} · {{outcome}} · {{what}}",
+          "what": {
+            "withFile": "{{action}}「{{file}}」",
+            "actionOnly": "{{action}}",
+            "fileOnly": "文件「{{file}}」",
+            "none": "一次操作"
+          },
+          "missing": "还没做到：{{steps}}",
+          "stepSeparator": "、",
+          "unrecognizedStep": "{{step}}（未识别的步骤）",
+          "outcome": {
+            "live": {
+              "followed": "智能体表示已先做到要求",
+              "reminded": "提醒了智能体",
+              "reminder_undelivered": "本想提醒，但提醒没送达",
+              "blocked": "拦下了这次操作",
+              "recorded_only": "只记录，没有提醒",
+              "waived": "智能体申辩后放行",
+              "undecidable": "没能判断"
+            },
+            "shadow": {
+              "followed": "智能体表示已先做到要求",
+              "reminded": "本会提醒，没有打扰智能体",
+              "reminder_undelivered": "本会提醒，没有打扰智能体",
+              "blocked": "本会拦下，没有打扰智能体",
+              "recorded_only": "只记录",
+              "waived": "智能体申辩后放行",
+              "undecidable": "没能判断"
+            }
+          }
+        },
+        "technical": {
+          "summary": "技术信息",
+          "ruleId": "规则 ID：{{id}}"
+        }
+      },
+      "conclusion": {
+        "unknown": "没能判断",
+        "satisfied": "智能体表示已先做到要求",
+        "waived": "智能体申辩后放行",
+        "observe": "只记录",
+        "remind": "提醒",
+        "block": "拦下"
+      },
+      "mode": {
+        "live": "正式运行",
+        "shadow": "观察期",
+        "challenger": "挑战者试跑"
+      },
+      "enforcementSentence": {
+        "start": {
+          "observe": "只记录，不提醒也不拦下",
+          "remind": "先提醒智能体",
+          "block": "直接拦下"
+        },
+        "escalation": {
+          "never": "不会自动加严",
+          "count": "提醒送达 {{count}} 次后加严"
+        },
+        "waiver": {
+          "none": "不允许智能体申辩",
+          "count": "每个会话最多允许申辩 {{count}} 次"
+        },
+        "withEscalation": "{{start}}；{{escalation}}；{{waiver}}。",
+        "withoutEscalation": "{{start}}；{{waiver}}。"
+      },
       "activeStatusUnavailable": "暂时无法确认哪些规则正在生效。",
       "unavailable": "规则数据不可用：{{reason}}",
       "areaUnavailable": "{{area}} 不可用：{{reason}}",

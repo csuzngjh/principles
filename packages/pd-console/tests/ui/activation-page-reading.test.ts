@@ -54,6 +54,7 @@ const RECEIPT_COUNTS_OK = {
 
 vi.mock('../../src/ui/api.js', () => ({
   fetchAllActivations: () => mockFetchAllActivations(),
+  fetchRuleActivitySummary: vi.fn(async () => ({ success: true, data: { generatedAt: '2026-01-01T00:00:00.000Z', windowDays: 7, entries: [], unavailable: [] } })),
   fetchRulePolicyOverview: vi.fn(async () => ({ success: true, data: { strictness: { value: 'medium' } } })),
   fetchReceiptCounts: vi.fn(async () => RECEIPT_COUNTS_OK),
   fetchLifecycleMetrics: vi.fn(async () => ({ success: false, error: 'not used' })),

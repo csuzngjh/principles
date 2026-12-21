@@ -42,6 +42,7 @@ const { mockFetchAllActivations, tStub, i18nStub } = vi.hoisted(() => {
 vi.mock('../../src/ui/api.js', () => ({
   fetchAllActivations: (...args: unknown[]) => mockFetchAllActivations(...args),
   fetchReceiptCounts: vi.fn(async () => ({ success: false, error: 'mock: receipts' })),
+  fetchRuleActivitySummary: vi.fn(async () => ({ success: true, data: { generatedAt: '2026-01-01T00:00:00.000Z', windowDays: 7, entries: [], unavailable: [] } })),
   fetchRulePolicyOverview: vi.fn(async () => ({ success: true, data: { strictness: { value: 'medium' }, unavailable: [] } })),
   fetchLifecycleMetrics: vi.fn(async () => ({ success: false, error: 'mock: lifecycle' })),
   fetchOwnerDecisionLibrary: vi.fn(async () => ({ success: false, error: 'mock: library' })),
