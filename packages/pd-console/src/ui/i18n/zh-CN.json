@@ -273,13 +273,16 @@
         "deferred": "先放着 {{count}} 条",
         "separator": " · ",
         "reviewDeferred": "回去看那 {{count}} 条",
-        "nextTime": "已批准的原则会在后续同类任务中生效，你随时可以在「生效情况」里查看效果或一键回滚；下次打开会从还没判断的开始。"
+        "nextTime": "已批准的原则会在后续同类任务中生效，你随时可以在「生效情况」里查看效果或一键回滚；下次打开会从还没判断的开始。",
+        "approvedReceipt": "已批准的原则会在后续同类任务中自动生效，你随时可以在「生效情况」里查看效果或回滚。"
       },
       "sources": {
         "missing": "有些记录还没读到",
         "decisions": "待判断的原则：{{reason}}",
         "approvals": "待审批的版本：{{reason}}"
-      }
+      },
+      "activeGuardSummaryOne": "当前有 1 条已批准原则正在守护你的智能体。",
+      "activeGuardSummary": "当前有 {{count}} 条已批准原则正在守护你的智能体。"
     },
     "review": {
       "loading": "正在读这条原则…",

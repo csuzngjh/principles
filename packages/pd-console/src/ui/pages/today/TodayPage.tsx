@@ -12,6 +12,7 @@ import { PageShell } from '../../components/layout/page-shell.js';
 import { PageLoading } from '../../components/layout/page-loading.js';
 import { StatePanel } from '../../components/ui/state-panel.js';
 import { Button } from '../../components/ui/button.js';
+import { fetchAllActivations } from '../../api.js';
 import { loadReviewData, type ReviewLoadResult } from '../review/review-data.js';
 import { reviewItemPath, splitReviewQueue, type ReviewItem } from '../review/review-items.js';
 import {
@@ -146,6 +147,37 @@ function TodaySpread({ result, retry, retrying }: {
   const readFailed = result.unavailable.length > 0;
   const partial = readFailed || result.statusNotices.length > 0;
   const elsewhere = !first && result.workbenchOnly;
+  const [activeGuardCount, setActiveGuardCount] = useState<number | null>(null);
+  const calmReceiptVisible = (finishedToday || queue.ordered.length === 0) && !partial && !elsewhere;
+
+  useEffect(() => {
+    if (!calmReceiptVisible) {
+      setActiveGuardCount(null);
+      return;
+    }
+    let active = true;
+    let request: Promise<Awaited<ReturnType<typeof fetchAllActivations>>> | undefined;
+    try {
+      request = typeof fetchAllActivations === 'function' ? fetchAllActivations() : undefined;
+    } catch {
+      return;
+    }
+    if (!request) return;
+    void Promise.resolve(request)
+      .then((res) => {
+        if (!active || !res?.success || !Array.isArray(res.data?.activations)) return;
+        const activeIds = new Set(
+          res.data.activations
+            .filter((entry) => entry.status === 'active')
+            .map((entry) => entry.principleId || entry.activationId),
+        );
+        setActiveGuardCount(activeIds.size);
+      })
+      .catch(() => {
+        // Silent fail-open: Today stays calm even if the activations summary is unavailable.
+      });
+    return () => { active = false; };
+  }, [calmReceiptVisible]);
   const statusTestId = result.fatal !== null ? 'today-error-state' : 'today-partial';
   const readStatus = partial && (
     <section data-testid={statusTestId} aria-busy={retrying || undefined}>
@@ -239,6 +271,18 @@ function TodaySpread({ result, retry, retrying }: {
                 counts.deferred > 0 && t('pages.today.finished.deferred', { count: counts.deferred }),
               ].filter(Boolean).join(t('pages.today.finished.separator'))}
             </p>
+            {!partial && !elsewhere && counts.approved > 0 && (
+              <p className="mt-2 text-body leading-relaxed text-ink-3" data-testid="today-finished-approved-receipt">
+                {t('pages.today.finished.approvedReceipt')}
+              </p>
+            )}
+            {calmReceiptVisible && activeGuardCount !== null && activeGuardCount > 0 && (
+              <p className="mt-2 text-body leading-relaxed text-ink-3" data-testid="today-active-guard-summary">
+                {activeGuardCount === 1
+                  ? t('pages.today.activeGuardSummaryOne')
+                  : t('pages.today.activeGuardSummary', { count: activeGuardCount })}
+              </p>
+            )}
             <div className="mt-6 flex flex-wrap items-center gap-5">
               {deferredItems.length > 0 && (
                 <Button
@@ -279,6 +323,13 @@ function TodaySpread({ result, retry, retrying }: {
         ) : queue.ordered.length === 0 ? (partial || elsewhere ? null : (
           <div data-testid="today-empty">
             <p className="today-headline">{t('pages.today.empty')}</p>
+            {activeGuardCount !== null && activeGuardCount > 0 && (
+              <p className="mt-3 text-body leading-relaxed text-ink-3" data-testid="today-active-guard-summary">
+                {activeGuardCount === 1
+                  ? t('pages.today.activeGuardSummaryOne')
+                  : t('pages.today.activeGuardSummary', { count: activeGuardCount })}
+              </p>
+            )}
             <Link to="/activation" className="mt-6 inline-block text-body text-gov underline underline-offset-4">
               {t('pages.today.activePrinciples')}
             </Link>
