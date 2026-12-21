@@ -24,7 +24,7 @@ import { resolveArtifactCandidateIdentity, readCandidateIdentityReceipt } from '
 import { resolvePdPath } from '../store/storage-paths.js';
 import { PrincipleTreeLedgerAdapter, validateCandidateIdentityReceipt, type CandidatePrincipleIdentityResolution } from '../adapter/principle-tree-ledger-adapter.js';
 import type { SqliteConnection } from '../store/sqlite-connection.js';
-import type { PIArtifactSnapshot } from './activation-types.js';
+import type { PIArtifactSnapshot, ShadowOwnerDecisionInput } from './activation-types.js';
 import { resolveActivationPrincipleId } from './low-risk-writers.js';
 
 /** The subset of PrincipleTreeLedgerAdapter the boundary needs. */
@@ -43,7 +43,7 @@ export interface LedgerIdentityChecker {
 
 /** Holds the current source, evidence, and principle authority until the durable write settles. */
 export interface MachineSourceRuleDecisionAuthority {
-  withVerifiedArtifact<T>(artifact: PIArtifactSnapshot, write: () => T): T | null;
+  withVerifiedArtifact<T>(artifact: PIArtifactSnapshot, write: () => T, resumeInitial?: ShadowOwnerDecisionInput['resumeInitialMachineShadow']): T | null;
 }
 
 export interface LedgerIdentityLookupDeps {

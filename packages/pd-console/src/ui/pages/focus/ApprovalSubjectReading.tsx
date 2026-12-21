@@ -1,3 +1,4 @@
+import { InitialShadowContinuation } from './InitialShadowContinuation.js';
 import { OwnerBrief, useApprovalBrief } from './OwnerBrief.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
@@ -226,7 +227,9 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
         }
         if (trackDay && ownOutcome) rememberReviewAction(action, dailyId, [dailyId]);
         if (result.success && result.data.briefAuditFailed) message += ' ' + t('pages.brief.auditFailed');
-        setResultText(message); onResolved?.(message); return;
+        setResultText(message);
+        if (fresh.initialShadowPending !== true) onResolved?.(message);
+        return;
       }
       if (!result.success) setError(t(result.status === undefined ? 'pages.focus.workbench.resultUnknown' : 'pages.focus.workbench.notRecorded') + ' ' + [result.error, result.nextAction].filter(Boolean).join(' '));
       else if (action === 'edit') { setResultText(t('pages.focus.workbench.replaced')); setMode(null); setReason(''); setNewArtifact(''); setApproveNote(''); }
@@ -261,7 +264,9 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     if (resultText) return <section className="judgment-panel" data-testid="judgment-outcome">
       <h2>{t('pages.judgment.receipt')}</h2>
       <p role="status" className="mt-3 text-reading text-gov" data-testid="reflection-receipt">{resultText}</p>
-      {review.approval.status === 'approved' && <ActivationReceipt principleId={principleId} artifactId={artifactId} />}
+      {review.initialShadowPending === true
+        ? <InitialShadowContinuation key={approvalId} approvalId={approvalId} initialReview={review} locked={Boolean(lockedReason)} />
+        : review.approval.status === 'approved' && <ActivationReceipt principleId={principleId} artifactId={artifactId} />}
     </section>;
     if (reflecting && (!exactPrompt(review, { id: approvalId, artifactId }) || !revisionMatches)) return <p role="alert">{t('pages.reflection.changedReview')}</p>;
     if (deferred === 'saved') return <p role="status" data-testid="reflection-held">{t('pages.focus.workbench.reflectionDeferred')}</p>;
@@ -482,6 +487,8 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
       {lockedReason && <p role="alert" className="mb-3 text-body leading-relaxed text-amber">{lockedReason}</p>}
       {error && <p role="alert" className="mb-3 text-body leading-relaxed text-amber">{error}</p>}
       {resultText && <p role="status" className="mb-3 text-sm leading-relaxed text-ink">{resultText}</p>}
+      {review?.initialShadowPending === true && <InitialShadowContinuation key={approvalId} approvalId={approvalId}
+        initialReview={review} locked={Boolean(lockedReason)} />}
       {!review && !loading && <button type="button" className="text-sm text-gov underline" onClick={() => { void read(); }}>{t('pages.focus.workbench.retry')}</button>}
       {review?.approval.status === 'pending' && <>
         {revisionReview && <label className="mb-2 block text-sm text-ink-2"><input type="checkbox" checked={intentReviewed} onChange={event => setIntentReviewed(event.target.checked)} className="mr-2" />{t('pages.focus.workbench.intentReviewed')}</label>}

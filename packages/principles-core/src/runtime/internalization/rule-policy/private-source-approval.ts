@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { getChannelRiskLevel, type PIArtifactSnapshot } from '../../activation/activation-types.js';
+import { getChannelRiskLevel, type PIArtifactSnapshot, type ShadowOwnerDecisionInput } from '../../activation/activation-types.js';
 import { candidateIdFromDreamerSeed, type LedgerIdentityLookupDeps, type MachineSourceRuleDecisionAuthority, type WorkspaceMachineSourceRuleComposition } from '../../activation/ledger-identity.js';
 import { computeArtifactDigest } from '../../activation/promotion-evidence-snapshot.js';
 import { SqliteApprovalQueueStore } from '../../activation/sqlite-approval-store.js';
@@ -281,7 +281,7 @@ function withdrawPendingSourceRule(connection:SourceGovernancePorts['connection'
 }
 
 /** No dependency on the private body or its lifetime; exact still-authorized proof only. */
-function withCurrentFormalRuleReview<T>(input:SourceGovernancePorts, artifact:PIArtifactSnapshot, use:(receipt:CandidateIdentityReceipt)=>T):T|null {
+function withCurrentFormalRuleReview<T>(input:SourceGovernancePorts & { resumeInitial?: ShadowOwnerDecisionInput['resumeInitialMachineShadow'] }, artifact:PIArtifactSnapshot, use:(receipt:CandidateIdentityReceipt)=>T):T|null {
   const db=input.connection.getDb();
   const validated=validateRulePolicyArtifactContent(JSON.parse(artifact.contentJson));
   if(!validated.ok) return null;
@@ -294,6 +294,13 @@ function withCurrentFormalRuleReview<T>(input:SourceGovernancePorts, artifact:PI
   const caseIds=readStringList(receipt.case_refs_json);
   const generation=readStringList(receipt.generation_sessions_json);
   if (!hosts || !hosts.every(isHost) || !caseIds || !generation) return null;
+  if (input.resumeInitial !== undefined) {
+    const [approvedHost] = hosts;
+    // The continuation scope comes from the durable evidence, not the request.
+    // A co-installed host is not interchangeable with the reviewed source.
+    if (hosts.length !== 1 || approvedHost === undefined || !input.resumeInitial.declaredWorkspaceHosts.includes(approvedHost)
+      || (input.resumeInitial.assertedHost !== undefined && input.resumeInitial.assertedHost !== approvedHost)) return null;
+  }
   const withdrawn=hosts.some(host=>{
     const current=input.sourceMaterialAuthorization.isHostSourceMaterialAuthorized(host);
     return !current.authorized && (current.reason==='consent_revoked'||current.reason==='consent_not_granted');
@@ -348,7 +355,7 @@ export function nativeSourceRuleIdentityReader(input:SourceGovernancePorts):
 
 /** Keep the verified source epoch and the artifact snapshot until the Owner's commit settles. */
 export function nativeMachineSourceRuleDecisionAuthority(input:SourceGovernancePorts):MachineSourceRuleDecisionAuthority {
-  return {withVerifiedArtifact:(artifact,write)=>withCurrentFormalRuleReview(input,artifact,write)};
+  return {withVerifiedArtifact:(artifact,write,resumeInitial)=>withCurrentFormalRuleReview({ ...input, resumeInitial },artifact,write)};
 }
 
 

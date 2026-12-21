@@ -33,6 +33,13 @@ export type ActivationActor =
  * skipped (policy_digest_unbound).
  */
 export interface ShadowOwnerDecisionInput {
+  /** Authenticated Console-only continuation of a never-started machine shadow. */
+  resumeInitialMachineShadow?: {
+    /** Current hosts read from the installed workspace, not from a POST body. */
+    readonly declaredWorkspaceHosts: readonly string[];
+    /** Optional request assertion; never a selector or source of authority. */
+    readonly assertedHost?: 'openclaw' | 'codex' | 'workbuddy';
+  };
   ownerId: string;
   authenticationMethod: 'console_token' | 'cli_owner_credential' | 'local_owner_session';
   credentialId: string;
@@ -56,6 +63,7 @@ export interface ShadowActivationOwnerDecisionCommit extends ShadowOwnerBinding 
   record: ActivationStatusRecord;
   /** For a machine-source shadow, bind the existing actual approved row in the write transaction. */
   sourceApprovalId?: string;
+  resumeInitialMachineShadow?: ShadowOwnerDecisionInput['resumeInitialMachineShadow'];
 }
 /**
  * Rollout activation decision from the rollout reviewer.

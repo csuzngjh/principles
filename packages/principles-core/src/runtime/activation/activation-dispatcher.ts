@@ -242,6 +242,12 @@ export class ActivationDispatcher {
 
     const idempotencyKey = input.idempotencyKey ?? makeIdempotencyKey(input.artifactId, input.channel);
 
+    const resumeInitial = input.shadowOwnerDecision?.resumeInitialMachineShadow !== undefined;
+    if (resumeInitial && (input.channel !== 'code_tool_hook' || input.rolloutDecision !== 'approved'
+      || input.supersedeActivationId !== undefined || !hasMachineSourceIdentityReceipt(artifact.contentJson)
+      || typeof this.stateReadModel.recordShadowActivationWithOwnerDecision !== 'function')) {
+      return { decision: 'refused', channel: input.channel, reason: 'first_machine_shadow_resume_unavailable' };
+    }
     if (input.supersedeActivationId !== undefined) {
       const capability = this.replacementCapability(input.channel);
       if (capability === null) {
@@ -252,6 +258,9 @@ export class ActivationDispatcher {
     }
     const existingResult = await this.checkIdempotency(idempotencyKey, input.artifactId);
     if (existingResult.decision) {
+      if (resumeInitial && existingResult.decision.decision === 'already_activated') {
+        return { decision: 'refused', channel: input.channel, reason: 'first_machine_shadow_already_started' };
+      }
       if (existingResult.decision.decision === 'already_activated' && input.channel === 'prompt'
         && input.supersedeActivationId === undefined && artifact.lineageArtifactIds.length > 0) {
         const detection = await detectPromptReplacementTarget({
@@ -576,7 +585,9 @@ export class ActivationDispatcher {
         // The activation and its Owner-approved digest binding commit in ONE
         // transaction (see buildShadowOwnerBinding for why).
         await this.stateReadModel.recordShadowActivationWithOwnerDecision({ record: activationRecord, ...initialBinding.binding,
-          ...(input.approvalId===undefined?{}:{sourceApprovalId:input.approvalId}) });
+          ...(input.approvalId===undefined?{}:{sourceApprovalId:input.approvalId}),
+          ...(input.shadowOwnerDecision?.resumeInitialMachineShadow === undefined ? {}
+            : { resumeInitialMachineShadow: input.shadowOwnerDecision.resumeInitialMachineShadow }) });
       } else {
         await this.stateReadModel.recordActivation(activationRecord);
       }

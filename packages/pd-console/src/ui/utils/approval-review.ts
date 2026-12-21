@@ -11,6 +11,7 @@ export type ApprovalReviewGuard = {
 const APPROVAL_REVIEW_GUARD_VERSIONS: ReadonlySet<string> = new Set(['approval-review', 'approval-review-v1']);
 export interface ApprovalReviewData {
   approval: ApprovalRecordData;
+  initialShadowPending?: true;
   expectedReview: ApprovalReviewGuard;
   material: { availability: 'available' | 'missing' | 'unreadable'; artifactId: string; statement: string | null;
     rationale: string | null; targetBehavior: string | null; scope: string[]; risks: string[] | null; exactBody: { kind: 'principle' | 'rule_policy'; text: string } | null };
@@ -56,6 +57,8 @@ export function validateApprovalReview(value: unknown): ApprovalReviewData | nul
     : { schemaVersion: guardVersion, approvalId: approval.approvalId, artifactId: approval.artifactId, channel, artifactState: 'missing' };
   const {availability} = material;
   if (availability !== 'available' && availability !== 'missing' && availability !== 'unreadable') return null;
-  return { approval, expectedReview, material: { availability, artifactId: approval.artifactId, statement: material.statement,
+  const canContinue = value.initialShadowPending === true && approval.status === 'approved'
+    && channel === 'code_tool_hook' && expectedReview.artifactState === 'present';
+  return { approval, expectedReview, ...(canContinue ? { initialShadowPending: true } : {}), material: { availability, artifactId: approval.artifactId, statement: material.statement,
     rationale: material.rationale, targetBehavior: material.targetBehavior, scope: material.scope, risks: material.risks, exactBody } };
 }
