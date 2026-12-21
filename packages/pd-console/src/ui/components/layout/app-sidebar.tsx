@@ -12,6 +12,7 @@ import {
   Compass,
   FlaskConical,
   Settings,
+  SlidersHorizontal,
   MessageSquare,
   RefreshCw,
   Languages,
@@ -59,21 +60,21 @@ export function visibleMainNavItems() {
 }
 
 const toolNavItems = [
-  { id: "control-center", labelKey: "components.sidebar.controlCenter", href: "/control-center", icon: Settings },
+  { id: "control-center", labelKey: "components.sidebar.controlCenter", href: "/control-center", icon: SlidersHorizontal },
   { id: "ingestion-status", labelKey: "components.sidebar.ingestionStatus", href: "/ingestion-status", icon: Activity },
   { id: "report-problem", labelKey: "components.sidebar.reportProblem", href: "/report-problem", icon: MessageSquare },
   { id: "settings", labelKey: "components.sidebar.settings", href: "/settings", icon: Settings },
+  { id: "update", labelKey: "components.sidebar.update", href: "/update", icon: RefreshCw },
 ];
 
 /**
- * Owner decision 2026-11-11 (SPEC-PD-UIUX-002): Examiner, 失败任务 and 更新 are
- * engineering-facing surfaces. They stay reachable, but they no longer sit next
- * to the Owner's daily work — the first screen is quiet by default.
+ * Engineering-facing surfaces stay reachable in a collapsed group so the
+ * Owner's daily path stays quiet, while Updates stays directly visible next to
+ * Settings so Owners can check and track releases without hunting inside Technical.
  */
 const technicalNavItems = [
   { id: "examiner", labelKey: "components.sidebar.examiner", href: "/examiner", icon: FlaskConical },
   { id: "failed-tasks", labelKey: "components.sidebar.failedTasks", href: "/failed-tasks", icon: AlertCircle },
-  { id: "update", labelKey: "components.sidebar.update", href: "/update", icon: RefreshCw },
 ];
 
 /** Engineering-facing entries stay reachable, in their own group. */
@@ -158,6 +159,7 @@ function SidebarContent({
             {toolNavItems.map((item) => {
               const Icon = item.icon;
               const active = isActive(item.href);
+              const showUpdateActive = item.id === "update" && isUpdateRunning;
               return (
                 <Link
                   key={item.id}
@@ -173,8 +175,19 @@ function SidebarContent({
                       : "border-l-2 border-l-transparent text-ink-4 hover:text-ink-3 hover:bg-paper-2"
                   )}
                 >
-                  <Icon className="h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
+                  <Icon
+                    className={cn("h-3.5 w-3.5 flex-shrink-0", showUpdateActive && "animate-spin text-gov")}
+                    aria-hidden="true"
+                  />
                   <span className="flex-1">{t(item.labelKey)}</span>
+                  {showUpdateActive && (
+                    <span
+                      className="text-[10px] font-mono text-gov bg-gov/10 border border-gov/25 rounded-[2px] px-1.5 py-0.5"
+                      data-testid="nav-update-badge"
+                    >
+                      {t("pages.update.updatingBadge", { defaultValue: "更新中" })}
+                    </span>
+                  )}
                 </Link>
               );
             })}
@@ -191,21 +204,11 @@ function SidebarContent({
             <details className="group mt-4 border-t border-line mx-4 pt-3" data-testid="nav-group-technical">
               <summary className="cursor-pointer list-none px-1 pb-1 text-caption font-mono tracking-[0.1em] uppercase text-ink-4 flex items-center justify-between gap-2">
                 <span>{t("components.sidebar.technical", { defaultValue: "Technical" })}</span>
-                {isUpdateRunning && (
-                  <span
-                    className="inline-flex group-open:hidden items-center gap-1 text-[10px] font-sans normal-case tracking-normal text-gov"
-                    data-testid="nav-technical-updating"
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-gov animate-pulse" aria-hidden="true" />
-                    {t("pages.update.updatingBadge", { defaultValue: "更新中" })}
-                  </span>
-                )}
               </summary>
               <div className="px-0">
                 {items.map((item) => {
                   const Icon = item.icon;
                   const active = isActive(item.href);
-                  const showUpdateActive = item.id === "update" && isUpdateRunning;
                   return (
                     <Link
                       key={item.id}
@@ -221,19 +224,8 @@ function SidebarContent({
                           : "border-l-2 border-l-transparent text-ink-4 hover:text-ink-3 hover:bg-paper-2"
                       )}
                     >
-                      <Icon
-                        className={cn("h-3.5 w-3.5 flex-shrink-0", showUpdateActive && "animate-spin text-gov")}
-                        aria-hidden="true"
-                      />
+                      <Icon className="h-3.5 w-3.5 flex-shrink-0" aria-hidden="true" />
                       <span className="flex-1">{t(item.labelKey)}</span>
-                      {showUpdateActive && (
-                        <span
-                          className="text-[10px] font-mono text-gov bg-gov/10 border border-gov/25 rounded-[2px] px-1.5 py-0.5"
-                          data-testid="nav-update-badge"
-                        >
-                          {t("pages.update.updatingBadge", { defaultValue: "更新中" })}
-                        </span>
-                      )}
                     </Link>
                   );
                 })}
