@@ -13,7 +13,7 @@ function readFile(relPath: string): string {
 }
 
 function extractNavHrefs(src: string, arrayName: string): string[] {
-  const match = src.match(new RegExp(`${arrayName}\\s*=\\s*\\[([\\s\\S]*?)\\]`));
+  const match = src.match(new RegExp(`${arrayName}(?::[^=]+)?\\s*=\\s*\\[([\\s\\S]*?)\\]`));
   if (!match) return [];
   const hrefs: string[] = [];
   const hrefRegex = /href:\s*"([^"]+)"/g;
@@ -128,27 +128,38 @@ describe('Console Rebuild Navigation — CR2', () => {
       expect(sidebarSrc).toContain('href: "/debt"');
     });
 
-    it('has tool nav items for control-center, report-problem, settings, update (update visible outside Technical)', () => {
-      const toolSection = sidebarSrc.match(/toolNavItems\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
-      const techSection = sidebarSrc.match(/technicalNavItems\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
-      expect(toolSection).toContain('id: "control-center"');
-      expect(toolSection).toContain('id: "report-problem"');
-      expect(toolSection).toContain('id: "settings"');
-      expect(toolSection).toContain('id: "update"');
+    it('separates primary daily loop, governance & diagnostics, utilities, and technical (update stays outside Technical)', () => {
+      const primarySection = sidebarSrc.match(/primaryNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+      const exploreSection = sidebarSrc.match(/exploreNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+      const utilitySection = sidebarSrc.match(/utilityNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+      const techSection = sidebarSrc.match(/technicalNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+      expect(primarySection).toContain('id: "focus"');
+      expect(primarySection).toContain('id: "principles"');
+      expect(primarySection).toContain('id: "activation"');
+      expect(exploreSection).toContain('id: "pain"');
+      expect(exploreSection).toContain('id: "debt"');
+      expect(exploreSection).toContain('id: "intent"');
+      expect(exploreSection).toContain('id: "control-center"');
+      expect(exploreSection).toContain('id: "ingestion-status"');
+      expect(utilitySection).toContain('id: "settings"');
+      expect(utilitySection).toContain('id: "update"');
+      expect(utilitySection).toContain('id: "report-problem"');
       expect(techSection).not.toContain('id: "update"');
-      expect(toolSection).not.toContain('id: "control-center", labelKey: "components.sidebar.controlCenter", href: "/control-center", icon: Settings');
+      expect(exploreSection).not.toContain('id: "control-center", labelKey: "components.sidebar.controlCenter", href: "/control-center", icon: Settings');
     });
 
     it('does not expose old page IDs in nav', () => {
-      const mainSection = sidebarSrc.match(/mainNavItems\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
-      expect(mainSection).not.toContain('overview');
-      expect(mainSection).not.toContain('approvals');
-      expect(mainSection).not.toContain('tasks');
-      expect(mainSection).not.toContain('agents');
-      expect(mainSection).not.toContain('gates');
-      expect(mainSection).not.toContain('samples');
-      expect(mainSection).not.toContain('central');
-      expect(mainSection).not.toContain('thinking-models');
+      const primarySection = sidebarSrc.match(/primaryNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+      const exploreSection = sidebarSrc.match(/exploreNavItems(?::[^=]+)?\s*=\s*\[([\s\S]*?)\]/)?.[1] ?? '';
+      const combined = primarySection + exploreSection;
+      expect(combined).not.toContain('overview');
+      expect(combined).not.toContain('approvals');
+      expect(combined).not.toContain('tasks');
+      expect(combined).not.toContain('agents');
+      expect(combined).not.toContain('gates');
+      expect(combined).not.toContain('samples');
+      expect(combined).not.toContain('central');
+      expect(combined).not.toContain('thinking-models');
     });
 
     it('has ThresholdMark brand component', () => {
@@ -168,26 +179,33 @@ describe('Console Rebuild Navigation — CR2', () => {
   describe('Nav-to-route mapping (real route contract)', () => {
     let sidebarSrc: string;
     let appSrc: string;
-    let mainHrefs: string[];
-    let toolHrefs: string[];
+    let primaryHrefs: string[];
+    let exploreHrefs: string[];
+    let utilityHrefs: string[];
+    let techHrefs: string[];
     let appRoutes: Map<string, string>;
 
     beforeAll(() => {
       sidebarSrc = readFile(SIDEBAR_PATH);
       appSrc = readFile(APP_PATH);
-      mainHrefs = extractNavHrefs(sidebarSrc, 'mainNavItems');
-      toolHrefs = extractNavHrefs(sidebarSrc, 'toolNavItems');
+      primaryHrefs = extractNavHrefs(sidebarSrc, 'primaryNavItems');
+      exploreHrefs = extractNavHrefs(sidebarSrc, 'exploreNavItems');
+      utilityHrefs = extractNavHrefs(sidebarSrc, 'utilityNavItems');
+      techHrefs = extractNavHrefs(sidebarSrc, 'technicalNavItems');
       appRoutes = extractAppRoutes(appSrc);
     });
 
-    it('every main nav href has a corresponding App route', () => {
-      for (const href of mainHrefs) {
+    it('every primary nav href has a corresponding App route', () => {
+      expect(primaryHrefs.length).toBeGreaterThanOrEqual(3);
+      for (const href of primaryHrefs) {
         expect(appRoutes.has(href), `Route ${href} not found in App.tsx`).toBe(true);
       }
     });
 
-    it('every tool nav href has a corresponding App route', () => {
-      for (const href of toolHrefs) {
+    it('every explore, utility, and technical nav href has a corresponding App route', () => {
+      const secondaryHrefs = [...exploreHrefs, ...utilityHrefs, ...techHrefs];
+      expect(secondaryHrefs.length).toBeGreaterThanOrEqual(10);
+      for (const href of secondaryHrefs) {
         expect(appRoutes.has(href), `Route ${href} not found in App.tsx`).toBe(true);
       }
     });
