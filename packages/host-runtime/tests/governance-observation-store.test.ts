@@ -125,6 +125,22 @@ describe('governance observation store — schema and idempotency', () => {
   });
 });
 
+describe('governance observation store — admission degradations', () => {
+  it('prefixes assessment degradations and after-commit projection failures as warnings', () => {
+    const result = ingestGovernanceObservations({
+      workspaceDir,
+      observations: [observation({ kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'codex|rollout-uuid-1|t1|user', visibleText: 'hello' })],
+      now: NOW,
+    }, ({ afterCommit, onDegradation }) => {
+      onDegradation('CUE_DETECTION_NOT_RECORDED');
+      afterCommit(() => { throw new Error('projection failed'); });
+    });
+    expect(result.ok).toBe(true);
+    expect(result.warnings).toContain('admission_degradation:CUE_DETECTION_NOT_RECORDED');
+    expect(result.warnings).toContain('admission_degradation:correction_cue_projection_failed');
+  });
+});
+
 describe('live + transcript convergence (SPEC §10 source precedence)', () => {
   it('a live user observation is enriched, not duplicated, by the transcript replay', () => {
     expect(ingest({ observations: [observation({ kind: 'user_turn', hostTurnId: 't1', logicalObservationKey: 'codex|rollout-uuid-1|t1|user', visibleText: 'fix the login bug', source: 'live_hook' })] })).toMatchObject({ ok: true, inserted: 1 });

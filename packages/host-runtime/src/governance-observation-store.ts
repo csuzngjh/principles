@@ -753,6 +753,9 @@ export interface IngestGovernanceObservationsInput {
  * with SQLITE_BUSY. A failure rolls everything back (checkpoint not advanced)
  * and returns a structured reason/nextAction; warnings stay observable.
  */
+/** Warning prefix for governance-admission degradations that ride the ingestion result. */
+export const GOVERNANCE_ADMISSION_DEGRADATION_WARNING = 'admission_degradation:';
+
 export function ingestGovernanceObservations(
   input: IngestGovernanceObservationsInput,
   assessWithinTransaction?: (args: {
@@ -873,7 +876,7 @@ export function ingestGovernanceObservations(
       assessWithinTransaction?.({
         db,
         afterCommit: work => { afterCommit.push(work); },
-        onDegradation: reason => { warnings.push(reason); },
+        onDegradation: reason => { warnings.push(`${GOVERNANCE_ADMISSION_DEGRADATION_WARNING}${reason}`); },
       });
       return 'committed';
     }).immediate();
@@ -886,7 +889,7 @@ export function ingestGovernanceObservations(
     }
     for (const work of afterCommit) {
       try { work(); }
-      catch { warnings.push('correction_cue_projection_failed'); }
+      catch { warnings.push(`${GOVERNANCE_ADMISSION_DEGRADATION_WARNING}correction_cue_projection_failed`); }
     }
     return { ok: true, inserted, enriched, duplicates, checkpointCommitted: input.checkpoint !== undefined, warnings };
   } catch (error) {
