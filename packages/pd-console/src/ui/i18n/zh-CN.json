@@ -2134,7 +2134,9 @@
         "policy_shadow_aggregate_only": "早期观察日志已被自动清理，需重新开始观察以开启新窗口",
         "rulecode_event_log_source_missing": "当前工作区尚未产生该规则的观察日志",
         "policy_shadow_target_host_unresolved": "当前宿主环境尚未识别"
-      }
+      },
+      "expandFullText": "展开全文",
+      "collapseFullText": "收起"
     },
     "approvals": {
       "title": "审批",

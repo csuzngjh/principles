@@ -2134,7 +2134,9 @@
         "policy_shadow_aggregate_only": "Older shadow logs were pruned by retention; restart observation to open a fresh window",
         "rulecode_event_log_source_missing": "No shadow evaluation logs have been recorded in this workspace yet",
         "policy_shadow_target_host_unresolved": "Current host environment could not be identified"
-      }
+      },
+      "expandFullText": "Expand full text",
+      "collapseFullText": "Collapse"
     },
     "approvals": {
       "title": "Approval",
