@@ -448,8 +448,8 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
     expect(injected[2]?.budgetCapacitySource).toBe('legacy_fallback');
     expect(injected[2]?.budgetFallbackReason).toBe('catalog_no_exact_match');
     // v0.3: a provider-less UNANIMOUS name derives its window (weaker tier).
-    await runtime.dispatch(promptEvent(dir, { modelId: 'glm-4.7' }));
-    expect(injected[3]?.budget).toBe(6336); // 202752-token window
+    await runtime.dispatch(promptEvent(dir, { modelId: 'claude-opus-5' }));
+    expect(injected[3]?.budget).toBe(31250); // 1000000-token window
     expect(injected[3]?.budgetCapacitySource).toBe('pi_catalog_model_id');
     expect(injected[3]?.budgetCapacityStatus).toBe('confirmed');
   });
