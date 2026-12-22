@@ -11,7 +11,8 @@
  * only be deleted once older than a 7-day floor, so the retention purge
  * (`purgeDecisionsOlderThan`) is the only way a decision ever disappears, and it
  * never deletes the decisions of a still-active shadow activation.
- * `policy_session_counters` is the one mutable table and can only increase.
+ * `policy_session_counters` can only increase; compact pruning evidence keeps
+ * only ranges and counts of deleted judgments.
  *
  * Write path: validate -> refuse unredactable secrets -> sanitize every string ->
  * fit the size budget -> insert -> read the row back through the read validation.
@@ -26,6 +27,7 @@
  * values of catalog facts the expression referenced, redacted, and size-capped.
  */
 import { randomUUID } from 'node:crypto';
+import type { Database } from 'better-sqlite3';
 import { isFactId } from '../../internalization/rule-policy/fact-catalog.js';
 import type { ExprTrace } from '../../internalization/rule-policy/rule-expression.js';
 import type { ValidationError } from '../../internalization/rule-policy/cognitive-acts.js';
@@ -688,6 +690,68 @@ function cleanText(value: unknown, field: string): string {
   }
   return clean;
 }
+// Optional internal evidence: opening an existing state.db must not change its baseline.
+function ensureRetentionAccounting(db: Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS policy_decision_retention (
+      rule_id TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      host_session_id TEXT NOT NULL,
+      deleted_count INTEGER NOT NULL DEFAULT 0,
+      first_deleted_at TEXT,
+      last_deleted_at TEXT,
+      uncertain INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (rule_id, mode, host_session_id)
+    )
+  `);
+}
+
+function hasRetentionAccounting(db: Database): boolean {
+  return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'policy_decision_retention'").get() !== undefined;
+}
+
+/** Standalone row/counter writes cannot prove one row per applicable judgment. */
+function noteUnpairedDecisionWrite(db: Database, { ruleId, mode, hostSessionId }: BumpApplicableInput): void {
+  ensureRetentionAccounting(db);
+  db.prepare(`
+    INSERT INTO policy_decision_retention (rule_id, mode, host_session_id, uncertain) VALUES (?, ?, ?, 1)
+    ON CONFLICT(rule_id, mode, host_session_id) DO UPDATE SET uncertain = 1
+  `).run(ruleId, mode, hostSessionId);
+}
+
+/** The caller holds the same write transaction as the following DELETE. */
+function accountForPurgedDecisions(db: Database, cutoff: string): void {
+  ensureRetentionAccounting(db);
+  db.prepare(`
+    WITH removed AS (
+      SELECT d.rule_id, d.mode, d.host_session_id, COUNT(*) AS n,
+        MIN(d.decided_at) AS earliest, MAX(d.decided_at) AS latest
+      FROM policy_decisions d
+      WHERE d.decided_at < ? AND NOT EXISTS (
+        SELECT 1 FROM activations a WHERE a.activation_id = d.activation_id
+          AND a.action = 'code_tool_hook_shadow_activate' AND a.deactivated_at IS NULL
+      )
+      GROUP BY d.rule_id, d.mode, d.host_session_id
+    )
+    INSERT INTO policy_decision_retention
+      (rule_id, mode, host_session_id, deleted_count, first_deleted_at, last_deleted_at, uncertain)
+    SELECT r.rule_id, r.mode, r.host_session_id, r.n, r.earliest, r.latest,
+      CASE WHEN coalesce(c.applicable_count, 0) <> coalesce(p.deleted_count, 0) + (
+        SELECT COUNT(*) FROM policy_decisions d
+        WHERE d.rule_id = r.rule_id AND d.mode = r.mode AND d.host_session_id = r.host_session_id
+      ) THEN 1 ELSE 0 END
+    FROM removed r
+    LEFT JOIN policy_session_counters c USING (rule_id, mode, host_session_id)
+    LEFT JOIN policy_decision_retention p USING (rule_id, mode, host_session_id)
+    WHERE TRUE
+    ON CONFLICT(rule_id, mode, host_session_id) DO UPDATE SET
+      deleted_count = policy_decision_retention.deleted_count + excluded.deleted_count,
+      first_deleted_at = MIN(coalesce(policy_decision_retention.first_deleted_at, excluded.first_deleted_at), excluded.first_deleted_at),
+      last_deleted_at = MAX(coalesce(policy_decision_retention.last_deleted_at, excluded.last_deleted_at), excluded.last_deleted_at),
+      uncertain = MAX(policy_decision_retention.uncertain, excluded.uncertain)
+  `).run(cutoff);
+}
+
 /** Append-only decision history, session counters, labels and label cases over the existing state.db connection. */
 export class SqliteDecisionLedgerStore {
   constructor(private readonly connection: SqliteConnection) {}
@@ -744,13 +808,21 @@ export class SqliteDecisionLedgerStore {
         session.projectWorkspacePath, session.hostSessionId, input.toolCallId, decidedAt, input.exprResult, input.conclusion,
         JSON.stringify(cleanMissing), JSON.stringify(trace), JSON.stringify(facts), input.advisoryDelivered ? 1 : 0,
       );
-      if (count) this.bumpApplicable(input, now);
+      if (count) {
+        this.persistApplicable(input, now, false);
+      } else {
+        noteUnpairedDecisionWrite(db, { ruleId: input.ruleId, mode: input.mode, hostSessionId: session.hostSessionId });
+      }
       return { record: parseDecisionRow(db.prepare('SELECT * FROM policy_decisions WHERE decision_id = ?').get(decisionId)), inserted: true };
     });
   }
 
   /** Counts one applicable judgment of a rule in a session (trigger-rate denominator). Returns the new count. */
   bumpApplicable(input: BumpApplicableInput, now: Date): number {
+    return this.persistApplicable(input, now, true);
+  }
+
+  private persistApplicable(input: BumpApplicableInput, now: Date, unpaired: boolean): number {
     const at = checkClock(now);
     const ruleId = checkId(input.ruleId, 'ruleId');
     if (!isOneOf(MODES, input.mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
@@ -774,6 +846,7 @@ export class SqliteDecisionLedgerStore {
           VALUES (?, ?, ?, 1, ?, ?)
         `).run(ruleId, input.mode, session.sessionId, at, at);
       }
+      if (unpaired) noteUnpairedDecisionWrite(db, { ruleId, mode: input.mode, hostSessionId: session.sessionId });
       return readCount(
         db.prepare('SELECT applicable_count FROM policy_session_counters WHERE rule_id = ? AND mode = ? AND host_session_id = ?')
           .get(ruleId, input.mode, session.sessionId),
@@ -936,20 +1009,38 @@ export class SqliteDecisionLedgerStore {
     const from = checkClock(since);
     const to = checkClock(until);
     const db = this.connection.getDb();
-    const incomplete = db.prepare(`
-      SELECT 1 FROM policy_session_counters c
-      WHERE c.rule_id = ? AND c.mode = ? AND c.last_at >= ? AND c.first_at <= ?
-        AND c.applicable_count > (
-          SELECT COUNT(*) FROM policy_decisions d
-          WHERE d.rule_id = c.rule_id AND d.mode = c.mode AND d.host_session_id = c.host_session_id
-        )
-      LIMIT 1
-    `).get(rule, mode, from, to);
-    if (incomplete !== undefined) return null;
-    const row: unknown = db.prepare(`
-      SELECT COUNT(*) AS n FROM policy_decisions WHERE rule_id = ? AND mode = ? AND decided_at >= ? AND decided_at <= ?
-    `).get(rule, mode, from, to);
-    return readCount(row, 'n');
+    // In WAL, a concurrent retention sweep cannot change the rows between the
+    // completeness check and the denominator read.
+    return db.transaction(() => {
+      const incomplete = hasRetentionAccounting(db)
+        ? db.prepare(`
+          SELECT 1 FROM policy_decision_retention p
+          WHERE p.rule_id = ? AND p.mode = ? AND p.first_deleted_at <= ? AND p.last_deleted_at >= ?
+          UNION ALL
+          SELECT 1 FROM policy_session_counters c
+          LEFT JOIN policy_decision_retention p USING (rule_id, mode, host_session_id)
+          WHERE c.rule_id = ? AND c.mode = ? AND c.last_at >= ? AND c.first_at <= ?
+            AND ((p.uncertain = 1 AND p.deleted_count > 0) OR c.applicable_count > coalesce(p.deleted_count, 0) + (
+              SELECT COUNT(*) FROM policy_decisions d
+              WHERE d.rule_id = c.rule_id AND d.mode = c.mode AND d.host_session_id = c.host_session_id
+            ))
+          LIMIT 1
+        `).get(rule, mode, to, from, rule, mode, from, to)
+        : db.prepare(`
+          SELECT 1 FROM policy_session_counters c
+          WHERE c.rule_id = ? AND c.mode = ? AND c.last_at >= ? AND c.first_at <= ?
+            AND c.applicable_count > (
+              SELECT COUNT(*) FROM policy_decisions d
+              WHERE d.rule_id = c.rule_id AND d.mode = c.mode AND d.host_session_id = c.host_session_id
+            )
+          LIMIT 1
+        `).get(rule, mode, from, to);
+      if (incomplete !== undefined) return null;
+      const row: unknown = db.prepare(`
+        SELECT COUNT(*) AS n FROM policy_decisions WHERE rule_id = ? AND mode = ? AND decided_at >= ? AND decided_at <= ?
+      `).get(rule, mode, from, to);
+      return readCount(row, 'n');
+    })();
   }
 
   /** Distinct sessions with at least one decision of the rule in the window (trigger-rate numerator). */
@@ -968,40 +1059,37 @@ export class SqliteDecisionLedgerStore {
   }
 
   /**
-   * Retention purge: deletes decisions decided before `cutoff` and reports how many. Touches only
-   * `policy_decisions`. Decisions of a still-active shadow activation are exempt and counted in
-   * the result rather than skipped silently: the shadow evidence summary refuses aggregate-only
+   * Retention purge: deletes decisions decided before `cutoff`, recording only the range and
+   * count of deleted rows in the same transaction. Decisions of a still-active shadow
+   * activation are exempt and counted in the result rather than skipped silently: the shadow evidence summary refuses aggregate-only
    * history, so pruning an unpromoted rule's rows would lock it out of promotion until the Owner
    * restarts the observation. The delete trigger refuses rows younger than the 7-day floor, so a
    * cutoff inside the floor fails with `retention_floor` and deletes nothing.
    */
   purgeDecisionsOlderThan(cutoff: Date): { purged: number; retainedForActiveShadow: { activations: number; decisions: number } } {
     const before = checkClock(cutoff);
-    try {
+    return this.write(() => {
       const db = this.connection.getDb();
-      // Pre-collect the small active-shadow set once instead of scanning activations per row.
-      const activeShadowRows: unknown[] = db.prepare(`
-        SELECT DISTINCT activation_id FROM activations
+      const protectedIds = db.prepare(`
+        SELECT COUNT(*) AS n FROM activations
         WHERE action = 'code_tool_hook_shadow_activate' AND deactivated_at IS NULL
-      `).all();
-      const protectedIds = activeShadowRows
-        .filter(isPlainRecord)
-        .map((row) => row.activation_id)
-        .filter((id): id is string => typeof id === 'string' && id.length > 0);
-      if (protectedIds.length === 0) {
-        const purged = db.prepare('DELETE FROM policy_decisions WHERE decided_at < ?').run(before).changes;
-        return { purged, retainedForActiveShadow: { activations: 0, decisions: 0 } };
-      }
-      const placeholders = protectedIds.map(() => '?').join(', ');
-      // Count the exemption while those rows still exist; the delete pass removes everything else.
-      const retained: unknown = db.prepare(`SELECT COUNT(*) AS n FROM policy_decisions WHERE decided_at < ? AND activation_id IN (${placeholders})`)
-        .get(before, ...protectedIds);
-      const purged = db.prepare(`DELETE FROM policy_decisions WHERE decided_at < ? AND activation_id NOT IN (${placeholders})`)
-        .run(before, ...protectedIds).changes;
-      return { purged, retainedForActiveShadow: { activations: protectedIds.length, decisions: readCount(retained, 'n') } };
-    } catch (error) {
-      throw translateWriteError(error);
-    }
+      `).get();
+      // Both counts, pruning evidence, and the physical deletion use the same write snapshot.
+      const retained: unknown = db.prepare(`
+        SELECT COUNT(*) AS n FROM policy_decisions d WHERE d.decided_at < ? AND EXISTS (
+          SELECT 1 FROM activations a WHERE a.activation_id = d.activation_id
+            AND a.action = 'code_tool_hook_shadow_activate' AND a.deactivated_at IS NULL
+        )
+      `).get(before);
+      accountForPurgedDecisions(db, before);
+      const purged = db.prepare(`
+        DELETE FROM policy_decisions AS d WHERE d.decided_at < ? AND NOT EXISTS (
+          SELECT 1 FROM activations a WHERE a.activation_id = d.activation_id
+            AND a.action = 'code_tool_hook_shadow_activate' AND a.deactivated_at IS NULL
+        )
+      `).run(before).changes;
+      return { purged, retainedForActiveShadow: { activations: readCount(protectedIds, 'n'), decisions: readCount(retained, 'n') } };
+    });
   }
 
   addLabel(input: AddLabelInput, now: Date): PolicyLabelRecord {

@@ -10,6 +10,10 @@ This document records the retention policy for the RulePolicy tables in the gove
 
 The accepted consequence is that a shadow activation which is never promoted, rejected or restarted keeps its decisions for as long as it stays active, whatever their age; they return to the ordinary age rule as soon as the activation is closed. A maximum observation lifetime would be a separate product decision and is not introduced here. An activation poisoned before the exemption existed does not recover by itself: the Console offers *Restart observation*, which closes it and opens a fresh window.
 
+### Completeness of recent refinement windows
+
+The purge records the actual deleted count and oldest/newest deleted judgment time per rule version, mode and session in `policy_decision_retention`, in the same SQLite transaction as the deletion. This compact record contains no tool data or text. It does not replace a decision or change the retention cutoff. An intact recent window can still be used after pruning only outside the window, even within a long-lived session. If the recorded deletion bounds overlap a window, or counts indicate an untracked gap, the denominator remains unavailable. The bounds intentionally do not reconstruct individual events across multiple sweeps. Standalone decision or counter writes cannot prove a complete one-to-one history after a purge.
+
 ## `policy_session_counters`
 
 `policy_session_counters` is not independently time-purged in this batch. It contains only small per-rule/per-session monotonic counters (`rule_id`, host session identity, and integer counts) needed for escalation correctness. Deleting a live counter early would silently reset escalation state. Its upper bound is operational rather than time-based: one row per `(rule, host session)` pair. Sessions are finite host lifetimes, and rows contain no message text, paths, facts, or reasons. A correct cleanup rule needs lifecycle-aware evidence that the rule/session pair can no longer affect enforcement; that policy belongs to the later lifecycle work and must not be approximated by age alone.
