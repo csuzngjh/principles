@@ -106,6 +106,16 @@ describe('pd-hook Stop behavior', () => {
     expect(result.stderr[0]).toContain('nextAction=');
   });
 
+  it('reports a failed degradation log without changing the neutral Stop response', async () => {
+    const root = workspace(true);
+    fs.writeFileSync(path.join(root, '.state', 'logs'), 'not a directory');
+    const result = await processHookInvocation(stopPayload(root), { CODEX_HOME: root }, root);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toEqual({});
+    expect(result.stderr.join(' ')).toContain('reason=transcript_unavailable');
+    expect(result.stderr.join(' ')).toContain('reason=degradation_event_log_failed');
+  });
+
   it('Stop never dispatches a runtime route — flag on + missing workspace store degrades via ingestion only', async () => {
     const root = workspace(true);
     const bogusTranscript = path.join(os.tmpdir(), 'pd-codex-stop-missing.jsonl');

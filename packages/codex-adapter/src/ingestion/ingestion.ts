@@ -163,7 +163,7 @@ function ingestLiveObservation({ fields, rolloutIdentity, workspaceDir, now }: L
 interface TranscriptDeltaArgs {
   readonly fallbackRootSessionId: string;
   /** Raw transcript path from the hook payload / checkpoint resolution — the source adapter revalidates it. */
-  readonly transcriptPath: string;
+  readonly transcriptPath: string | null;
   readonly workspaceDir: string;
   readonly env: { CODEX_HOME?: string | undefined };
   readonly now: Date;
@@ -266,7 +266,9 @@ function ingestTranscriptDelta({ fallbackRootSessionId, transcriptPath, workspac
     workspaceDir,
     source: createCodexTranscriptSource({ env, fallbackRootSessionId, now }),
     session: { sessionId: fallbackRootSessionId },
-    hints: { transcriptPath },
+    // Let the shared locator record a missing Stop path. It never discovers
+    // other sessions or creates a checkpoint when the hint is absent.
+    hints: transcriptPath === null ? {} : { transcriptPath },
     // The double FLAG gate (host.codex ∧ codex_conversation_ingestion) is
     // checked by pd-hook / catch-up BEFORE this module is entered; the consent
     // LEDGER gate below is the PRI-1262 formal judgment.
@@ -304,13 +306,12 @@ export function ingestCodexConversation(rawPayload: unknown, kind: HostEventKind
   if (fields === null || fields.sessionId.length === 0) {
     return { status: 'degraded', reason: 'transcript_path_invalid', nextAction: 'the hook payload lacks the required Codex identity fields.', warnings: [] };
   }
-  if (fields.transcriptPath === null) {
-    // SPEC §9: never scan for another file; keep a neutral degraded result.
-    return { status: 'degraded', reason: 'transcript_unavailable', nextAction: 'Codex supplied no transcript for this event; nothing is read or fabricated.', warnings: [] };
-  }
   const now = options.now ?? new Date();
 
   if (kind === 'before_prompt_build' || kind === 'after_tool_call') {
+    if (fields.transcriptPath === null) {
+      return { status: 'degraded', reason: 'transcript_unavailable', nextAction: 'Codex supplied no transcript for this event; nothing is read or fabricated.', warnings: [] };
+    }
     // PRI-1262 review fix (2026-11-18): the live path used to write the user
     // prompt (and tool facts) WITHOUT the formal consent ledger judgment,
     // contradicting this module's own contract comment — a revoked / pending /
