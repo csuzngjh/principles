@@ -5,13 +5,14 @@ import { createElement } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { TodayPage } from '../../src/ui/pages/today/TodayPage.js';
 import { ReflectionPage } from '../../src/ui/pages/reflection/ReflectionPage.js';
+import { ApprovalSubjectReading } from '../../src/ui/pages/focus/ApprovalSubjectReading.js';
 import { localDateKey, readReviewSession, rememberReviewAction, writeReviewSession } from '../../src/ui/pages/review/review-session.js';
 
 const api = vi.hoisted(() => ({
   fetchOwnerDecisions: vi.fn(), fetchApprovalsGrouped: vi.fn(), fetchGovernanceExperience: vi.fn(),
   fetchEvidenceChain: vi.fn(), fetchApprovalReview: vi.fn(), fetchPrincipleDetail: vi.fn(),
   fetchOwnerDecisionView: vi.fn(), fetchAssistantTurn: vi.fn(), fetchPainPerceptionConfig: vi.fn(),
-  fetchAllActivations: vi.fn(),
+  fetchAllActivations: vi.fn(), fetchApprovalBrief: vi.fn(),
 }));
 vi.mock('../../src/ui/api.js', () => api);
 const translate = (key: string) => key;
@@ -52,6 +53,7 @@ beforeEach(() => {
   localStorage.clear();
   api.fetchOwnerDecisions.mockResolvedValue(ok({ items: [], readIssues: [] }));
   api.fetchAllActivations.mockResolvedValue(ok({ activations: [] }));
+  api.fetchApprovalBrief.mockResolvedValue(ok({ status: 'off' }));
   api.fetchGovernanceExperience.mockResolvedValue(ok({ readiness: { ownerIdentityConfiguration: 'configured' } }));
   api.fetchApprovalsGrouped.mockResolvedValue(ok({ groups: [group('last', 2000), group('first')] }));
   api.fetchEvidenceChain.mockResolvedValue(ok({ records: [episode('last'), episode('first')] }));
@@ -429,5 +431,45 @@ describe('Calm active-principle guard summary and post-approval receipt (UX-05)'
     await renderToday();
     await screen.findByTestId('today-finished');
     expect(screen.queryByTestId('today-finished-approved-receipt')).toBeNull();
+  });
+});
+
+describe('Today session tracking on /workbench for non-prompt channels', () => {
+  it('keeps defer button and records Today progress for defer_archive approvals redirected from Today', async () => {
+    api.fetchApprovalReview.mockResolvedValue(ok({
+      expectedReview: {
+        artifactState: 'present', artifactDigest: 'digest-archive-1',
+        approvalId: 'archive-1', artifactId: 'artifact-archive-1', channel: 'defer_archive',
+      },
+      approval: { status: 'pending' },
+      material: { availability: 'available', exactBody: { kind: 'principle', text: 'Archive rule' }, scope: [] },
+    }));
+    api.fetchOwnerDecisionView.mockResolvedValue(ok({
+      principleId: 'principle-archive-1',
+      decisionSubjects: [],
+      availableActions: [],
+    }));
+    const entry = {
+      pathname: '/workbench',
+      search: '?review=approval%3Aarchive-1',
+      state: { todayReviewId: 'a:archive-1' },
+    };
+    await act(async () => {
+      render(createElement(MemoryRouter, { initialEntries: [entry] }, createElement(Routes, null,
+        createElement(Route, {
+          path: '/workbench',
+          element: createElement(ApprovalSubjectReading, {
+            principleId: 'principle-archive-1',
+            approvalId: 'archive-1',
+            artifactId: 'artifact-archive-1',
+            channel: 'defer_archive',
+          }),
+        }),
+        createElement(Route, { path: '/focus', element: createElement('div', { 'data-testid': 'back-focus' }, 'focus') }))));
+    });
+    const later = await screen.findByText('pages.reflection.later');
+    fireEvent.click(later);
+    expect(await screen.findByTestId('back-focus')).toBeTruthy();
+    expect(readReviewSession()?.skippedIds).toContain('a:archive-1');
   });
 });

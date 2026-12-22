@@ -115,7 +115,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
   const reflecting = reflectionRef !== undefined;
   const focused = quiet || reflecting;
   const dailyId = approvalRouteId(approvalId);
-  const fromToday = !reflecting && channel === 'prompt' && location.pathname === '/workbench'
+  const fromToday = !reflecting && location.pathname === '/workbench'
     && isTodayReview(location.state, dailyId) && new URLSearchParams(location.search).get('review') === 'approval:' + approvalId;
   const trackDay = reflecting || fromToday;
   const reviewRecord = { id: approvalId, artifactId };
