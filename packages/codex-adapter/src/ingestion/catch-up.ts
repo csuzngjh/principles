@@ -17,8 +17,8 @@
  * too).
  */
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
+import * as hostRuntime from '@principles/host-runtime';
 import {
-  GOVERNANCE_ADMISSION_DEGRADATION_WARNING,
   deferGovernanceCheckpoint,
   loadPdConfigForPlugin,
   listGovernanceCheckpoints,
@@ -70,11 +70,14 @@ const ADMISSION_DEGRADATION_NEXT_ACTION = 'Inspect the PD workspace governance a
 export function admissionDegradationsFromWarnings(
   warnings: readonly string[],
 ): readonly { reason: string; nextAction: string }[] {
+  // Keep mixed installs loadable; an older runtime has no admission-warning protocol.
+  const prefix = hostRuntime.GOVERNANCE_ADMISSION_DEGRADATION_WARNING;
+  if (typeof prefix !== 'string' || prefix.length === 0) return [];
   const degradations: { reason: string; nextAction: string }[] = [];
   for (const warning of warnings) {
-    if (!warning.startsWith(GOVERNANCE_ADMISSION_DEGRADATION_WARNING)) continue;
+    if (!warning.startsWith(prefix)) continue;
     if (degradations.length >= 4) break;
-    const reason = warning.slice(GOVERNANCE_ADMISSION_DEGRADATION_WARNING.length).slice(0, 300);
+    const reason = warning.slice(prefix.length).slice(0, 300);
     if (reason.length === 0) continue;
     degradations.push({ reason, nextAction: ADMISSION_DEGRADATION_NEXT_ACTION });
   }
