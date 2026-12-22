@@ -1,0 +1,309 @@
+/** Real split diagnosis, persisted stage retry-after, and cold continuation.
+ * Only the external model transport is replaced by fixed synthetic replies.
+ */
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as os from 'node:os';
+
+vi.mock('@earendil-works/pi-ai/compat', () => ({
+  getModel: vi.fn(),
+  getProviders: vi.fn(() => ['openrouter', 'anthropic', 'openai', 'google']),
+  completeSimple: vi.fn(),
+}));
+
+import { getModel, completeSimple } from '@earendil-works/pi-ai/compat';
+import { PiAiRuntimeAdapter } from '../../adapter/pi-ai-runtime-adapter.js';
+import { RuntimeStateManager } from '../../store/runtime-state-manager.js';
+import { SqliteDiagnosticianCommitter } from '../../store/commit/diagnostician-committer.js';
+import { SqliteContextAssembler } from '../../store/context/sqlite-context-assembler.js';
+import { SqliteHistoryQuery } from '../../store/history/sqlite-history-query.js';
+import { PainSignalBridge } from '../../pain-signal-bridge.js';
+import { CandidateIntakeService } from '../../candidate-intake-service.js';
+import { PrincipleTreeLedgerAdapter } from '../../adapter/principle-tree-ledger-adapter.js';
+import { addPrincipleToLedger } from '../../../principle-tree-ledger.js';
+import type { LedgerPrinciple } from '../../types/ledger-store.js';
+import { DiagRootCauseRunner } from '../diag-rootcause-runner.js';
+import { DiagDistillerRunner } from '../diag-distiller-runner.js';
+import { DiagRouterRunner } from '../diag-router-runner.js';
+import { SplitDiagnosticianRunner } from '../split-diagnostician-runner.js';
+import { DefaultDiagRootCauseValidator } from '../../diagnostician/diag-rootcause-output.js';
+import { DefaultDiagDistillerValidator } from '../../diagnostician/diag-distiller-output.js';
+import {
+  readRouterContextReceipt,
+  type RouterContextReceipt,
+} from '../router-context-evidence.js';
+import { MOCK_ROOT_CAUSE_OUTPUTS, MOCK_DISTILLER_OUTPUTS, MOCK_ROUTER_OUTPUTS } from '../../adapter/split-pipeline-fixtures.js';
+import type { StoreEventEmitter } from '../../store/event-emitter.js';
+
+const OWNER = 'test-receipt-restart-owner';
+const RUNTIME_KIND = 'pi-ai';
+const PAIN_ID = 'pain-receipt-restart';
+const PARENT_TASK_ID = `diagnosis_${PAIN_ID}`;
+const ROUTER_TASK_ID = `diag_router-${PARENT_TASK_ID}`;
+const ROOTCAUSE_TASK_ID = `diag_rootcause-${PARENT_TASK_ID}`;
+const DISTILLER_TASK_ID = `diag_distiller-${PARENT_TASK_ID}`;
+const SEEDED_PRINCIPLE_ID = '22222222-2222-4222-8222-222222222222';
+const PROFILE_LAYER = 'PROFILE-LAYER: always answer with terse JSON.';
+
+const mockGetModel = getModel as ReturnType<typeof vi.fn>;
+const mockComplete = completeSimple as ReturnType<typeof vi.fn>;
+
+function makeAssistantMessage(text: string) {
+  return {
+    content: [{ type: 'text' as const, text }],
+    role: 'assistant' as const,
+    stopReason: 'stop' as const,
+    api: 'openai-completions',
+    provider: 'openrouter',
+    model: 'anthropic/claude-sonnet-4',
+    usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    timestamp: Date.now(),
+  };
+}
+
+function makePrinciple(id: string): LedgerPrinciple {
+  return {
+    id, version: 1, text: 'Limit blast radius', triggerPattern: '', action: '',
+    status: 'active', priority: 'P2', scope: 'general', evaluability: 'weak_heuristic',
+    valueScore: 0, adherenceRate: 0, painPreventedCount: 0, derivedFromPainIds: [],
+    ruleIds: [], conflictsWithPrincipleIds: [],
+    createdAt: '2026-11-09T00:00:00.000Z', updatedAt: '2026-11-09T00:00:00.000Z',
+  };
+}
+
+describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persisted Stage C retry: %s', (mode) => {
+  let tmpDir = '';
+  let receipt: RouterContextReceipt;
+  let routerRunCount = 0;
+  let parentTerminal = '';
+  let pendingRouter = '';
+  let clockOffset = 0;
+  let providerCalls = 0;
+  let retryDueAt = 0;
+  let retryObservedAt = 0;
+
+  beforeAll(async () => {
+    vi.stubEnv('TEST_API_KEY', 'test-key-123');
+    mockGetModel.mockReturnValue({ id: 'anthropic/claude-sonnet-4' });
+    vi.clearAllMocks();
+
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-receipt-restart-int-'));
+    const ledgerStateDir = path.join(tmpDir, '.state');
+    fs.mkdirSync(ledgerStateDir, { recursive: true });
+    addPrincipleToLedger(ledgerStateDir, makePrinciple(SEEDED_PRINCIPLE_ID));
+
+    const cold = mode === 'cold retry';
+    const budget = mode === 'budget';
+    const stagedClockStart = performance.now();
+    const open = async () => {
+      const manager = new RuntimeStateManager({ workspaceDir: tmpDir, retryPolicyConfig: { baseDelayMs: 650, maxDelayMs: 4000, jitterFactor: 0 } });
+      await manager.initialize();
+      return manager;
+    };
+    let manager = await open();
+    const build = (stateManager: RuntimeStateManager) => {
+      const ledgerAdapter = new PrincipleTreeLedgerAdapter({ stateDir: ledgerStateDir });
+      const committer = new SqliteDiagnosticianCommitter(stateManager.connection);
+      const contextAssembler = new SqliteContextAssembler(
+        stateManager.taskStore,
+        new SqliteHistoryQuery(stateManager.connection),
+        stateManager.runStore,
+        { trajectoryTurnReader: { listUserTurnsForSession: vi.fn().mockReturnValue([]), listAssistantTurns: vi.fn().mockReturnValue([]) } },
+      );
+
+      const runtimeAdapter = new PiAiRuntimeAdapter({
+        provider: 'openrouter',
+        model: 'anthropic/claude-sonnet-4',
+        apiKeyEnv: 'TEST_API_KEY',
+        outputPathStrategy: 'free_form_only',
+        systemPrompt: PROFILE_LAYER,
+      });
+
+      const eventEmitter = { emitTelemetry: vi.fn() } as Pick<StoreEventEmitter, 'emitTelemetry'>;
+      const options = { owner: OWNER, runtimeKind: RUNTIME_KIND, pollIntervalMs: 10, timeoutMs: 1000 };
+        const rootCauseRunner = new DiagRootCauseRunner(
+          { stateManager, runtimeAdapter, eventEmitter, artifactStore: stateManager.piArtifactStore, validator: new DefaultDiagRootCauseValidator(), contextAssembler },
+          options,
+        );
+        const distillerRunner = new DiagDistillerRunner(
+          { stateManager, runtimeAdapter, eventEmitter, artifactStore: stateManager.piArtifactStore, validator: new DefaultDiagDistillerValidator() },
+          options,
+        );
+        const routerRunner = new DiagRouterRunner(
+          { stateManager, runtimeAdapter, eventEmitter, artifactStore: stateManager.piArtifactStore, committer, trustedPrincipleSource: ledgerAdapter },
+          options,
+        );
+        const splitRunner = new SplitDiagnosticianRunner({ rootCauseRunner, distillerRunner, routerRunner, stateManager, committer, ...(cold ? { leaseTtlMs: 250, heartbeatIntervalMs: 50 } : {}), ...(budget ? { perStageTimeoutMs: 1000, parentBudgetMs: 3000, monotonicClock: () => performance.now() + clockOffset } : {}) });
+        const intakeService = new CandidateIntakeService({ stateManager, ledgerAdapter });
+        return new PainSignalBridge({ stateManager, runner: splitRunner, intakeService, ledgerAdapter, autoIntakeEnabled: true, workspaceDir: tmpDir, isAutoPainSubmissionAuthorized: () => true });
+    };
+    // Deterministic provider: Stage A → B → C in call order. The distiller's
+    // source artifact id is read back from the real store at call time, exactly
+    // like production.
+    mockComplete.mockImplementation(async () => {
+      providerCalls++;
+      if (providerCalls === 1) {
+        return makeAssistantMessage(JSON.stringify({
+          ...MOCK_ROOT_CAUSE_OUTPUTS.R6,
+          diagnosisId: 'diag-restart-001',
+          taskId: ROOTCAUSE_TASK_ID,
+        }));
+      }
+      if (providerCalls === 2) {
+        const stageAArtifacts = await manager.piArtifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID);
+        const stageAArtifactId = stageAArtifacts[0]?.artifactId;
+        if (!stageAArtifactId) throw new Error('stage A artifact missing before stage B');
+        return makeAssistantMessage(JSON.stringify({
+          ...MOCK_DISTILLER_OUTPUTS.R6,
+          taskId: DISTILLER_TASK_ID,
+          sourceRootCauseArtifactId: stageAArtifactId,
+        }));
+      }
+      if ((providerCalls === 3 && (mode !== 'healthy')) || (cold && providerCalls === 4)) {
+        return makeAssistantMessage(JSON.stringify({ invalidFixture: true }));
+      }
+      if (providerCalls === (cold ? 5 : 4)) {
+        retryObservedAt = Date.now();
+        const [first] = await manager.getRunsByTask(ROUTER_TASK_ID);
+        if (!first || first.executionStatus !== 'failed') throw new Error('no real failed Stage C run');
+      }
+      if (providerCalls > (cold ? 5 : 4)) throw new Error('unexpected repeated model call');
+      return makeAssistantMessage(JSON.stringify({
+        ...MOCK_ROUTER_OUTPUTS.R6,
+        diagnosisId: 'diag-restart-001',
+      }));
+    });
+
+    const writeRetryWait = manager.markTaskRetryWait.bind(manager);
+    vi.spyOn(manager, 'markTaskRetryWait').mockImplementation(async (...args) => {
+      const written = await writeRetryWait(...args);
+      if (args[0] === ROUTER_TASK_ID && typeof written.leaseExpiresAt === 'string') {
+        retryDueAt = Date.parse(written.leaseExpiresAt);
+        if (budget) clockOffset = 2900 - (performance.now() - stagedClockStart);
+      }
+      return written;
+    });
+
+    const bridge = build(manager);
+    const send = () => bridge.onPainDetected({
+      painId: PAIN_ID,
+      painType: 'tool_failure',
+      source: 'test-source',
+      reason: 'test reason',
+      evidence: [{ sourceRef: 'owner_reported:cli', note: 'evidence note' }],
+    });
+    if (cold) {
+      const abruptStop = new Error('simulated worker interruption just after durable C retry_wait');
+      const get = manager.getTask.bind(manager);
+      vi.spyOn(manager, 'getTask').mockImplementation(async (id) => {
+        if (id === ROUTER_TASK_ID && retryDueAt > 0 && providerCalls === 4) throw abruptStop;
+        return get(id);
+      });
+      await expect(send()).rejects.toBe(abruptStop);
+      expect(providerCalls).toBe(4);
+      expect((await get(ROUTER_TASK_ID))?.status).toBe('retry_wait');
+      const initialParent = await get(PARENT_TASK_ID);
+      expect(initialParent?.status).toBe('leased');
+      expect(initialParent?.leaseExpiresAt).toEqual(expect.any(String));
+      manager.close();
+      const waitUntil = async (iso: string | undefined) => {
+        if (typeof iso !== 'string') throw new Error('missing durable deadline');
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, Date.parse(iso) - Date.now() + 20)));
+      };
+      await waitUntil(initialParent?.leaseExpiresAt);
+      manager = await open();
+      expect(await manager.runRecoverySweep()).toMatchObject({ recovered: 1, errors: [] });
+      const recoveredParent = await manager.getTask(PARENT_TASK_ID);
+      expect(recoveredParent?.status).toBe('retry_wait');
+      await waitUntil(recoveredParent?.leaseExpiresAt);
+      expect(Date.now()).toBeLessThan(retryDueAt);
+      const reopenedBridge = build(manager);
+      const resumed = await reopenedBridge.executePendingDiagnosis({ taskId: PARENT_TASK_ID });
+      expect((await manager.getTask(PARENT_TASK_ID))?.status).toBe('succeeded');
+      expect(resumed.candidateIds.length).toBeGreaterThan(0);
+    } else {
+      await send();
+    }
+
+    if (budget) {
+      parentTerminal = (await manager.getTask(PARENT_TASK_ID))?.status ?? '';
+      pendingRouter = (await manager.getTask(ROUTER_TASK_ID))?.status ?? '';
+      routerRunCount = (await manager.getRunsByTask(ROUTER_TASK_ID)).length;
+      expect(await manager.getCandidatesByTaskId(PARENT_TASK_ID)).toHaveLength(0);
+      manager.close();
+      return;
+    }
+    expect((await manager.getTask(ROUTER_TASK_ID))?.status).toBe('succeeded');
+
+    const routerArtifacts = await manager.piArtifactStore.listBySourceTaskId(ROUTER_TASK_ID);
+    const [routerArtifact] = routerArtifacts;
+    if (!routerArtifact) throw new Error('missing persisted router artifact');
+    const parsedEnvelope: unknown = JSON.parse(routerArtifact.contentJson);
+    if (parsedEnvelope === null || typeof parsedEnvelope !== 'object') throw new Error('invalid router envelope');
+    const receiptNode = Reflect.get(parsedEnvelope, 'trustedContextReceipt');
+    if (typeof receiptNode !== 'object' || receiptNode === null) throw new Error('missing trustedContextReceipt');
+    const runIdForRead = Reflect.get(receiptNode, 'runId');
+    if (typeof runIdForRead !== 'string') throw new Error('receipt runId missing');
+    const read = readRouterContextReceipt(parsedEnvelope, { taskId: ROUTER_TASK_ID, runId: runIdForRead });
+    if (read.status !== 'available') throw new Error(`receipt unreadable: ${read.reason}`);
+    ({receipt} = read);
+
+    manager.close();
+  });
+
+  afterAll(() => {
+    vi.unstubAllEnvs();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* Windows may hold the closed SQLite handle briefly */ }
+  });
+
+
+  const testName = mode === 'budget'
+    ? 'stops without a second request when the stored backoff cannot fit the parent budget'
+    : 'preserves the retry deadline, a single commit, and the exact candidate identities on replay';
+  it(testName, async () => {
+    if (mode === 'budget') {
+      expect(providerCalls).toBe(3);
+      expect(parentTerminal).toBe('failed');
+      expect(pendingRouter).toBe('retry_wait');
+      expect(routerRunCount).toBe(1);
+      expect(retryDueAt).toBeGreaterThan(0);
+      return;
+    }
+    const reopened = new RuntimeStateManager({ workspaceDir: tmpDir });
+    await reopened.initialize();
+    try {
+      const expectedCalls = mode === 'healthy' ? 3 : mode === 'cold retry' ? 5 : 4;
+      expect(providerCalls).toBe(expectedCalls);
+      for (const id of [ROOTCAUSE_TASK_ID, DISTILLER_TASK_ID]) {
+        const runs = await reopened.getRunsByTask(id);
+        expect(runs).toHaveLength(1);
+        expect(runs[0]?.executionStatus).toBe('succeeded');
+      }
+      const routerRuns = await reopened.getRunsByTask(ROUTER_TASK_ID);
+      expect(routerRuns).toHaveLength(expectedCalls - 2);
+      expect(routerRuns.at(-1)).toMatchObject({ runId: receipt.runId, executionStatus: 'succeeded' });
+      const db = reopened.connection.getDb();
+      const commits = db.prepare('SELECT commit_id, run_id FROM commits WHERE task_id = ?').all(ROUTER_TASK_ID);
+      expect(commits).toHaveLength(1);
+      expect(commits[0]).toMatchObject({ run_id: receipt.runId });
+      const candidates = await reopened.getCandidatesByTaskId(PARENT_TASK_ID);
+      expect(candidates.length).toBeGreaterThan(0);
+      expect(candidates.every((candidate) => candidate.sourceRunId === receipt.runId)).toBe(true);
+      const noRunner = { run: vi.fn(async () => { throw new Error('cold replay unexpectedly called the diagnosis runner'); }) };
+      const ledgerAdapter = new PrincipleTreeLedgerAdapter({ stateDir: path.join(tmpDir, '.state') });
+      const bridge = new PainSignalBridge({ stateManager: reopened, runner: noRunner, ledgerAdapter, autoIntakeEnabled: false, workspaceDir: tmpDir });
+      const replay = await bridge.executePendingDiagnosis({ taskId: PARENT_TASK_ID });
+      expect(replay).toMatchObject({ status: 'succeeded', candidateIds: candidates.map((candidate) => candidate.candidateId) });
+      expect(noRunner.run).not.toHaveBeenCalled();
+      expect(db.prepare('SELECT commit_id, run_id FROM commits WHERE task_id = ?').all(ROUTER_TASK_ID)).toEqual(commits);
+      expect((await reopened.getCandidatesByTaskId(PARENT_TASK_ID)).map((candidate) => candidate.candidateId)).toEqual(candidates.map((candidate) => candidate.candidateId));
+      if (expectedCalls > 3) {
+        expect(retryDueAt).toBeGreaterThan(0);
+        expect(retryObservedAt).toBeGreaterThanOrEqual(retryDueAt);
+      }
+    } finally {
+      reopened.close();
+    }
+  });
+});
