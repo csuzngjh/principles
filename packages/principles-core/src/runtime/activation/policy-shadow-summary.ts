@@ -76,7 +76,7 @@ export function readPolicyShadowSummary(input: {
           OR (
             c.first_at < ? AND ? = 1 AND c.last_at <= ?
             AND NOT EXISTS (
-              SELECT 1 FROM policy_decisions d WHERE d.activation_id = ? AND d.artifact_id = ?
+              SELECT 1 FROM policy_decisions d WHERE d.artifact_id = ?
                 AND d.rule_id = c.rule_id AND d.mode = c.mode AND d.host_session_id = c.host_session_id
                 AND d.decided_at = c.last_at
             )
@@ -86,7 +86,7 @@ export function readPolicyShadowSummary(input: {
       ruleId, since, upper,
       since, hasPriorShadowActivation ? 1 : 0, since, since,
       since, hasPriorShadowActivation ? 1 : 0, upper,
-      input.activationId, activation.artifact_id,
+      activation.artifact_id,
     );
     if (gap !== undefined) return unavailable('policy_shadow_aggregate_only');
     const row: unknown = db.prepare(`

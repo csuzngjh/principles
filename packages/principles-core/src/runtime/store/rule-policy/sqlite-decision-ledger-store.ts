@@ -976,16 +976,21 @@ export class SqliteDecisionLedgerStore {
     try {
       // Preserve shadow evidence for still-active shadow activations so retention
       // sweeps never poison an unpromoted rule into policy_shadow_aggregate_only.
-      return this.connection.getDb().prepare(`
-        DELETE FROM policy_decisions
-        WHERE decided_at < ?
-          AND NOT EXISTS (
-            SELECT 1 FROM activations a
-            WHERE a.activation_id = policy_decisions.activation_id
-              AND a.action = 'code_tool_hook_shadow_activate'
-              AND a.deactivated_at IS NULL
-          )
-      `).run(before).changes;
+      // Pre-collect the small active-shadow set once instead of scanning activations per row.
+      const db = this.connection.getDb();
+      const activeShadowRows = db.prepare(`
+        SELECT activation_id FROM activations
+        WHERE action = 'code_tool_hook_shadow_activate' AND deactivated_at IS NULL
+      `).all() as Array<{ activation_id?: unknown }>;
+      const protectedIds = activeShadowRows
+        .map((row) => row.activation_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      if (protectedIds.length === 0) {
+        return db.prepare('DELETE FROM policy_decisions WHERE decided_at < ?').run(before).changes;
+      }
+      const placeholders = protectedIds.map(() => '?').join(', ');
+      return db.prepare(`DELETE FROM policy_decisions WHERE decided_at < ? AND activation_id NOT IN (${placeholders})`)
+        .run(before, ...protectedIds).changes;
     } catch (error) {
       throw translateWriteError(error);
     }

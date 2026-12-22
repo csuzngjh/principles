@@ -3861,7 +3861,7 @@
             "none": "In the past 7 days, the rule would not have reminded or blocked anything. The agent was not interrupted.",
             "followed": "the agent said it had already done the required step {{count}} time(s)"
           },
-          "historyIncomplete": "Some older logs from the past 7 days were pruned by retention, so the 7-day summary is temporarily incomplete."
+          "historyIncomplete": "The 7-day summary is currently unavailable because earlier decision history in an active session was pruned (the rule itself keeps running normally)."
         },
         "moments": {
           "heading": "Most recent checks",
