@@ -111,13 +111,17 @@ describe.skipIf(!config)('SPEC-PD-PI12-COMPAT-001 AC-6 B1 — Dreamer L2 on real
       expect(Number(complete?.payload.turnCount)).toBeLessThanOrEqual(recorder.requests.length);
 
       // Wire transcript (real HTTP): every request leads with the layered system
-      // message; the user task data appears exactly once across the whole run.
+      // message; the task prompt appears exactly once. The one-shot finalization
+      // nudge may add one follow-up user message after a tool turn.
       const { requests } = recorder;
       expect(requests.length).toBeGreaterThanOrEqual(1);
-      for (const request of requests) {
+      for (const [index, request] of requests.entries()) {
         expect(request.hasAuthorizationHeader).toBe(true);
         expect(request.messageRoles[0]).toBe('system');
-        expect(request.messageRoles.filter((role) => role === 'user')).toHaveLength(1);
+        const userMessages = request.messageRoles.filter((role) => role === 'user').length;
+        expect(userMessages).toBeGreaterThanOrEqual(1);
+        expect(userMessages).toBeLessThanOrEqual(index === 0 ? 1 : 2);
+        expect(request.userTextPreviews.filter((text) => text.includes(TASK_ID))).toHaveLength(1);
       }
       const [first] = requests;
       if (first === undefined) throw new Error('unreachable: requests.length >= 1 asserted');
