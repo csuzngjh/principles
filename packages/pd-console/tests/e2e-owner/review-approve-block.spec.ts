@@ -93,6 +93,20 @@ test('the server itself refuses the self-contradictory V2 (UI is not the gate)',
 });
 
 test('clears the fence once an effective decision covers the trade-off', async ({ page }) => {
+  // Keep ReviewPage on the in-place ReviewCard (with owner_brief_generation default-on,
+  // unblocked linked approvals redirect to /workbench).
+  await page.route('**/api/config/summary', async route => {
+    const response = await route.fetch();
+    const body = await response.json() as {
+      data?: { features?: Array<{ id: string; enabled: boolean }> };
+    };
+    if (body.data?.features) {
+      body.data.features = body.data.features.map(f =>
+        f.id === 'owner_brief_generation' ? { ...f, enabled: false } : f,
+      );
+    }
+    await route.fulfill({ response, json: body });
+  });
   await openApproval(page, 'apr-intent-resolved');
   await expect(page.getByTestId('review-approve-blocked')).toHaveCount(0);
   await expect(page.getByTestId('review-approve')).toBeEnabled();
