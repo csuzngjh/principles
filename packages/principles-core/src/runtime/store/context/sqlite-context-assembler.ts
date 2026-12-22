@@ -351,11 +351,23 @@ export class SqliteContextAssembler implements ContextAssembler {
         ambiguityNotes.push(`MCP target turn ${target.targetTurnId} has no readable text in the authorized sealed snapshot; session-wide substitution skipped`);
       }
     }
-    if (!mcp && !usedPromotedWindow && !historyHasUsableText && dt.sessionIdHint && dt.workspaceDir !== '<unknown>' && this.trajectoryTurnReader) {
+    // OpenClaw automatic corrections name a plugin-table row, not a host
+    // turn id. A later diagnostic retry must not substitute its own history.
+    const correction = !mcp && !usedPromotedWindow && !dt.targetTurnId
+      && dt.hostKind === 'openclaw' && dt.source === 'user_correction'
+      && diagnosisTarget.correctionEvidence?.referencesAssistantTurnId !== undefined
+      ? diagnosisTarget.correctionEvidence : undefined;
+    if (correction) {
+      conversationEntries = [];
+      if (!this.trajectoryTurnReader || !dt.sessionIdHint || dt.workspaceDir === '<unknown>') {
+        ambiguityNotes.push('correction_target_unavailable: restore authorized OpenClaw trajectory access before diagnosis');
+      }
+    }
+    if (!mcp && !usedPromotedWindow && (!historyHasUsableText || correction) && dt.sessionIdHint && dt.workspaceDir !== '<unknown>' && this.trajectoryTurnReader) {
       // PRI-1274 (B1 / P1-3): a NAMED target turn narrows the read to that
       // exact (session, turn) — never the whole session (the other turns
       // must not substitute the target), and never a guessed "latest" turn.
-      const trajectoryResult = this.readTrajectoryTurns(dt.sessionIdHint, ambiguityNotes, { targetTurnId: dt.targetTurnId, hostKind: dt.hostKind });
+      const trajectoryResult = this.readTrajectoryTurns(dt.sessionIdHint, ambiguityNotes, { targetTurnId: dt.targetTurnId, hostKind: dt.hostKind, correction });
       if (trajectoryResult.entries.length > 0) {
         if (conversationEntries.length > 0) {
           ambiguityNotes.push(
@@ -881,7 +893,7 @@ export class SqliteContextAssembler implements ContextAssembler {
   private readTrajectoryTurns(
     sessionId: string,
     ambiguityNotes: string[],
-    target?: { readonly targetTurnId?: string; readonly hostKind?: 'openclaw' | 'codex' | 'workbuddy' },
+    target?: { readonly correction?: PainCorrectionEvidence; readonly targetTurnId?: string; readonly hostKind?: 'openclaw' | 'codex' | 'workbuddy' },
   ): { entries: HistoryQueryEntry[]; userTurnIndices: (number | undefined)[] } {
     const { targetTurnId } = target ?? {};
     const reader = this.trajectoryTurnReader;
@@ -924,6 +936,46 @@ export class SqliteContextAssembler implements ContextAssembler {
     // pain named one — a reader that serves several stores must never return
     // another host's turns for the same session id. Legacy readers that
     // ignore the parameter behave exactly as before.
+    const correction = target?.correction;
+    if (correction && correction.referencesAssistantTurnId !== undefined) {
+      const replyId = correction.referencesAssistantTurnId;
+      const index = correction.turnIndex;
+      const missing = () => {
+        ambiguityNotes.push('correction_target_unavailable: verify original OpenClaw session, correction and reply before diagnosis');
+        return { entries: [], userTurnIndices: [] };
+      };
+      if (correction.sessionId !== sessionId || index === undefined || !Number.isSafeInteger(index)
+        || !Number.isSafeInteger(replyId) || replyId <= 0) return missing();
+      const rows = reader.readOpenClawCorrection?.(sessionId, index, replyId);
+      const users = rows ? rows.userTurns : reader.listUserTurnsForSession(sessionId, 'openclaw');
+      const replies = rows ? rows.assistantTurns : reader.listAssistantTurns(sessionId, 'openclaw');
+      const matching = users.filter(row => row.turnIndex === index);
+      const anchors = replies.filter(row => row.id === replyId && row.sessionId === sessionId);
+      const [user] = matching;
+      const [reply] = anchors;
+      if (matching.length !== 1 || anchors.length !== 1 || !user || !reply || !reply.sanitizedText.trim()
+        || (user.referencesAssistantTurnId !== undefined && user.referencesAssistantTurnId !== replyId)) return missing();
+      const boundary = parseIsoTimestampMs(reply.createdAt);
+      const correctedAt = parseIsoTimestampMs(user.createdAt);
+      if (boundary === null || correctedAt === null || boundary >= correctedAt) return missing();
+      // Keep the correction separately in diagnosisTarget. Exclude even
+      // intervening replies between the named decision and the correction.
+      const earlier: HistoryQueryEntry[] = [];
+      for (const row of users) {
+        const time = parseIsoTimestampMs(row.createdAt);
+        if (row.turnIndex < index && time !== null && time < boundary)
+          earlier.push({ role: 'user', ts: row.createdAt, text: row.rawExcerpt });
+      }
+      for (const row of replies) {
+        const time = parseIsoTimestampMs(row.createdAt);
+        if (row.sessionId === sessionId && row.id < replyId && time !== null && time < boundary)
+          earlier.push({ role: 'assistant', ts: row.createdAt, text: sanitizeString(row.sanitizedText) });
+      }
+      earlier.sort((x, y) => Date.parse(x.ts) - Date.parse(y.ts));
+      const entries = earlier.slice(1 - DEFAULT_PROMPT_BUILDER_LIMITS.maxConversationEntries);
+      entries.push({ role: 'assistant', ts: reply.createdAt, text: sanitizeString(reply.sanitizedText) });
+      return { entries, userTurnIndices: [] };
+    }
     const userTurns = reader.listUserTurnsForSession(sessionId, target?.hostKind);
     const assistantTurns = reader.listAssistantTurns(sessionId, target?.hostKind);
 
