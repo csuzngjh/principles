@@ -61,9 +61,9 @@ describe('WorkBuddy decoder carries optional model identity (soft, non-blocking)
   });
 
   it('an unresolvable id resolves the legacy fixed budget — no fabricated dynamic support (AC-04)', () => {
-    // gpt-5 is catalog-ambiguous (400000 vs cloudflare-ai-gateway 128000), so a
+    // gpt-5.1 is catalog-ambiguous (400000 vs cloudflare-ai-gateway 128000), so a
     // WorkBuddy workspace sending it must fall back honestly.
-    const event = decodeWorkbuddyInput(userPromptPayload({ model: 'gpt-5' }));
+    const event = decodeWorkbuddyInput(userPromptPayload({ model: 'gpt-5.1' }));
     const resolution = resolvePromptBudget({
       modelIdentity: { modelId: event.context.modelContext?.modelId },
       catalog: getPromptModelCatalog(),

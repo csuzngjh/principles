@@ -438,7 +438,7 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
     expect(injected[0]?.budget).toBe(6250); // 200000-token window
     expect(injected[0]?.budgetCapacitySource).toBe('pi_catalog_exact');
     // conflicting bare model id → honest fallback with the bounded reason code
-    await runtime.dispatch(promptEvent(dir, { modelId: 'gpt-5' }));
+    await runtime.dispatch(promptEvent(dir, { modelId: 'gpt-5.1' }));
     expect(injected[1]?.budget).toBe(4000);
     expect(injected[1]?.budgetCapacitySource).toBe('legacy_fallback');
     expect(injected[1]?.budgetFallbackReason).toBe('catalog_ambiguous_model_id');

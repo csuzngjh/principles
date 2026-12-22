@@ -61,21 +61,21 @@ describe('Codex decoder carries model identity for the model-aware budget', () =
 
   it('v0.3 derivation: a catalog-unanimous model id without a provider uses the derived window (own source label)', () => {
     const payload = fixture('02-user-prompt-submit.json') as Record<string, unknown>;
-    payload.model = 'glm-4.7';
+    payload.model = 'claude-opus-5';
     const event = decodeCodexInput(payload);
     const resolution = resolvePromptBudget({
       modelIdentity: { modelId: event.context.modelContext?.modelId },
       catalog: getPromptModelCatalog(),
     });
-    // glm-4.7 exists only under provider zai (contextWindow 202752). The Codex
-    // hook contract carries NO provider identity, so this is the weaker
-    // `pi_catalog_model_id` tier: the catalog has exactly one answer, the
-    // source label records the weaker basis, and the Owner's tier-0
+    // claude-opus-5 is unanimous across all providers (contextWindow 1000000) in
+    // pi-ai 1.11.0. The Codex hook contract carries NO provider identity, so this
+    // is the weaker `pi_catalog_model_id` tier: the catalog has exactly one
+    // answer, the source label records the weaker basis, and the Owner's tier-0
     // declaration remains the override for a custom endpoint.
     expect(resolution.capacitySource).toBe('pi_catalog_model_id');
     expect(resolution.capacityStatus).toBe('confirmed');
-    expect(resolution.contextWindowTokens).toBe(202752);
-    expect(resolution.budgetChars).toBe(promptBudgetCharsForContextWindow(202752));
+    expect(resolution.contextWindowTokens).toBe(1_000_000);
+    expect(resolution.budgetChars).toBe(promptBudgetCharsForContextWindow(1_000_000));
     expect(resolution.fallbackReason).toBeUndefined();
   });
 });
