@@ -964,7 +964,7 @@ export class SqliteContextAssembler implements ContextAssembler {
       for (const row of users) {
         const time = parseIsoTimestampMs(row.createdAt);
         if (row.turnIndex < index && time !== null && time < boundary)
-          earlier.push({ role: 'user', ts: row.createdAt, text: row.rawExcerpt });
+          earlier.push({ role: 'user', ts: row.createdAt, text: sanitizeString(row.rawExcerpt) });
       }
       for (const row of replies) {
         const time = parseIsoTimestampMs(row.createdAt);
@@ -972,7 +972,8 @@ export class SqliteContextAssembler implements ContextAssembler {
           earlier.push({ role: 'assistant', ts: row.createdAt, text: sanitizeString(row.sanitizedText) });
       }
       earlier.sort((x, y) => Date.parse(x.ts) - Date.parse(y.ts));
-      const entries = earlier.slice(1 - DEFAULT_PROMPT_BUILDER_LIMITS.maxConversationEntries);
+      const maxEntries = DEFAULT_PROMPT_BUILDER_LIMITS.maxConversationEntries;
+      const entries = maxEntries > 1 ? earlier.slice(1 - maxEntries) : [];
       entries.push({ role: 'assistant', ts: reply.createdAt, text: sanitizeString(reply.sanitizedText) });
       return { entries, userTurnIndices: [] };
     }

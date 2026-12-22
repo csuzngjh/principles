@@ -140,6 +140,8 @@ export function readPluginCorrection(workspaceDir: string, keys: { sessionId: st
       }
       return { userTurns, assistantTurns };
     })();
+  } catch {
+    return { userTurns: [], assistantTurns: [] };
   } finally {
     db.close();
   }
