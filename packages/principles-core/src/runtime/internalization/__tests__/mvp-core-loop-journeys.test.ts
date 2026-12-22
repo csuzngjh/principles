@@ -9,7 +9,7 @@
  * Journey 8 — rollout approve_rollout → 自动 dispatch: 低风险 prompt 渠道
  *            直接产生 activation 行 (system_policy),无需人工 CLI。
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -31,6 +31,8 @@ import { SqliteApprovalQueueStore } from '../../activation/sqlite-approval-store
 import { SqlitePIArtifactStore } from '../../store/artifact/sqlite-pi-artifact-store.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../../runtime-protocol.js';
 import type { TaskRecord } from '../../task-status.js';
+import { TestDoubleRuntimeAdapter } from '../../adapter/test-double-runtime-adapter.js';
+import { PDRuntimeError } from '../../error-categories.js';
 
 let workspaceDir: string;
 let stateManager: RuntimeStateManager;
@@ -446,6 +448,88 @@ function makeDispatcherDeps(): { dispatchActivation: NonNullable<RolloutReviewer
     },
   };
 }
+
+describe('rollout retry cause survives the actual SQLite execution lifecycle', () => {
+  it.each(['timed_out_status', 'typed_exception'] as const)(
+    'retains timeout on all three attempts without exposing provider text or creating a decision (%s)',
+    async (failureMode) => {
+      const artifactStore = await seedRolloutLineage(true);
+      const beforeTasks = await countTasks();
+      const beforeApprovals = countApprovals();
+      const beforeActivations = countActivations();
+      const providerText = 'synthetic provider detail: not a durable reason';
+      const onPollRun = vi.fn((runId: string): RunStatus => {
+        if (failureMode === 'typed_exception') throw new PDRuntimeError('timeout', providerText);
+        return { runId, status: 'timed_out', reason: providerText };
+      });
+      const onFetchOutput = vi.fn(() => null);
+      const dispatchActivation = vi.fn(async () => ({ decision: 'unexpected_dispatch' }));
+      const emitTelemetry = vi.fn((event: Parameters<RolloutReviewerRunnerDeps['eventEmitter']['emitTelemetry']>[0]) => {
+        storeEmitter.emitTelemetry(event);
+      });
+      const runner = new RolloutReviewerRunner({
+        stateManager,
+        artifactStore,
+        runtimeAdapter: new TestDoubleRuntimeAdapter({ onPollRun, onFetchOutput }),
+        eventEmitter: { emitTelemetry },
+        validator: new DefaultRolloutReviewerValidator(),
+        dispatchActivation,
+      }, { owner: 'j78-timeout', runtimeKind: 'test-double' });
+
+      const history = [];
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          const result = await runner.run(ROLLOUT_ID);
+          const task = await stateManager.getTask(ROLLOUT_ID);
+          const runs = await stateManager.getRunsByTask(ROLLOUT_ID);
+          const run = runs.find(entry => entry.attemptNumber === attempt);
+          if (task === null || run === undefined) throw new Error('expected saved task and leased execution attempt');
+          expect(task.attemptCount).toBe(attempt);
+          expect(runs).toHaveLength(attempt);
+          expect(task.leaseOwner).toBeUndefined();
+          expect(run.executionStatus).toBe('failed');
+          expect(run.endedAt).toBeDefined();
+          history.push({ taskStatus: task.status, taskCause: task.lastError, runCause: run.errorCategory,
+            storedReason: run.reason, result });
+          if (attempt < 3) {
+            const nextAt = task.leaseExpiresAt;
+            if (nextAt === undefined) throw new Error('expected persisted retry deadline');
+            expect(Date.parse(nextAt)).toBeGreaterThan(Date.now());
+            vi.setSystemTime(new Date(nextAt));
+          } else {
+            expect(task.leaseExpiresAt).toBeUndefined();
+          }
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(await orchestrator.wakeOnce('rollout_reviewer')).toMatchObject({ decision: 'no_ready_tasks' });
+      expect(onPollRun).toHaveBeenCalledTimes(3);
+      expect(onFetchOutput).not.toHaveBeenCalled();
+      expect(dispatchActivation).not.toHaveBeenCalled();
+      expect(await artifactStore.listBySourceTaskId(ROLLOUT_ID)).toEqual([]);
+      expect(countApprovals()).toBe(beforeApprovals);
+      expect(countActivations()).toBe(beforeActivations);
+      expect((await countTasks()).size).toBe(beforeTasks.size);
+      expect(history).toMatchObject([
+        { taskStatus: 'retry_wait', taskCause: 'timeout', runCause: 'timeout', storedReason: 'rollout_reviewer_retry_wait:timeout',
+          result: { status: 'retried', errorCategory: 'timeout', attemptCount: 1 } },
+        { taskStatus: 'retry_wait', taskCause: 'timeout', runCause: 'timeout', storedReason: 'rollout_reviewer_retry_wait:timeout',
+          result: { status: 'retried', errorCategory: 'timeout', attemptCount: 2 } },
+        { taskStatus: 'failed', taskCause: 'timeout', runCause: 'timeout', storedReason: 'task_failed',
+          result: { status: 'failed', errorCategory: 'timeout', terminalReason: 'max_attempts_exceeded', attemptCount: 3 } },
+      ]);
+      expect(emitTelemetry).toHaveBeenCalledWith(expect.objectContaining({
+        eventType: 'rollout_reviewer_task_failed',
+        payload: expect.objectContaining({ errorCategory: 'timeout', terminalReason: 'max_attempts_exceeded', attemptCount: 3 }),
+      }));
+      expect(JSON.stringify(history)).not.toContain(providerText);
+      expect(JSON.stringify(emitTelemetry.mock.calls)).not.toContain(providerText);
+    },
+  );
+});
 
 describe('Journey 7 — rollout needs_revision → scribe reopen,不进 approval', () => {
   it('needs_revision: scribe 被 reopen (revisionFeedback 注入),approvals 表零新增', async () => {

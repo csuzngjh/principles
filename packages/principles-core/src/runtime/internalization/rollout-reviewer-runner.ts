@@ -45,6 +45,7 @@ export interface RolloutReviewerRunnerResult {
   readonly contextHash?: string;
   readonly output?: RolloutReviewerOutputV1;
   readonly errorCategory?: PDErrorCategory;
+  readonly terminalReason?: 'max_attempts_exceeded';
   readonly failureReason?: string;
   readonly attemptCount: number;
 }
@@ -1770,14 +1771,20 @@ export class RolloutReviewerRunner {
     task: TaskRecord,
     error: unknown,
   ): Promise<RolloutReviewerRunnerResult> {
-    const classified = this.classifyError(error);
+    const { category } = this.classifyError(error);
 
     this.emitRolloutReviewerEvent('rollout_reviewer_run_failed', taskId, {
-      errorCategory: classified.category,
-      errorMessage: classified.message,
+      errorCategory: category,
     });
 
-    return this.retryOrFail({ taskId, task, errorCategory: classified.category, failureReason: classified.message });
+    // The adapter may include provider response text in a thrown error. Only
+    // the classified code needs to cross the durable/telemetry boundary.
+    return this.retryOrFail({
+      taskId,
+      task,
+      errorCategory: category,
+      failureReason: `Rollout reviewer attempt failed (${category}).`,
+    });
   }
 
   private async retryOrFail(ctx: FailureContext): Promise<RolloutReviewerRunnerResult> {
@@ -1816,7 +1823,10 @@ export class RolloutReviewerRunner {
     const shouldRetry = this.stateManager.getRetryPolicy().shouldRetry(ctx.task);
     if (shouldRetry) {
       try {
-        await this.stateManager.markTaskRetryWait(ctx.taskId, ctx.errorCategory, undefined, this.requireLeaseFence(), this.requireExecutionRunId());
+        await this.stateManager.markTaskRetryWait(
+          ctx.taskId, ctx.errorCategory, `rollout_reviewer_retry_wait:${ctx.errorCategory}`,
+          this.requireLeaseFence(), this.requireExecutionRunId(),
+        );
       } catch (stateErr) {
         this.emitRolloutReviewerEvent('rollout_reviewer_mark_retry_error', ctx.taskId, {
           errorCategory: 'storage_unavailable',
@@ -1845,8 +1855,12 @@ export class RolloutReviewerRunner {
       };
     }
 
+    // Exhaustion explains why the scheduler stopped, not why the run failed.
+    // The fenced store should keep the classified cause in both task and run.
+    const terminalReason = 'max_attempts_exceeded';
+    const failureReason = `Max attempts exceeded: rollout reviewer failed (${ctx.errorCategory}).`;
     try {
-      await this.stateManager.markTaskFailed(ctx.taskId, 'max_attempts_exceeded', undefined, this.requireLeaseFence(), this.requireExecutionRunId());
+      await this.stateManager.markTaskFailed(ctx.taskId, ctx.errorCategory, undefined, this.requireLeaseFence(), this.requireExecutionRunId());
     } catch (stateErr) {
       this.emitRolloutReviewerEvent('rollout_reviewer_mark_failed_error', ctx.taskId, {
         errorCategory: 'storage_unavailable',
@@ -1862,16 +1876,18 @@ export class RolloutReviewerRunner {
       };
     }
     this.emitRolloutReviewerEvent('rollout_reviewer_task_failed', ctx.taskId, {
-      errorCategory: 'max_attempts_exceeded',
+      errorCategory: ctx.errorCategory,
+      terminalReason,
       attemptCount: ctx.task.attemptCount,
-      failureReason: `Max attempts exceeded: ${ctx.failureReason}`,
+      failureReason,
     });
     this.phase = RunnerPhase.Failed;
     return {
       status: 'failed',
       taskId: ctx.taskId,
-      errorCategory: 'max_attempts_exceeded',
-      failureReason: `Max attempts exceeded: ${ctx.failureReason}`,
+      errorCategory: ctx.errorCategory,
+      terminalReason,
+      failureReason,
       attemptCount: ctx.task.attemptCount,
     };
   }
