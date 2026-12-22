@@ -97,6 +97,87 @@ function parsePolicyLineage(contentJson: string, artifactId: string): { readonly
   return { ruleLineageId: validated.content.ruleLineageId, principleId: validated.content.rulePolicy.principleId };
 }
 
+type ActivationDb = ReturnType<SqliteConnection['getDb']>;
+type PolicyIdentity = { readonly ruleLineageId: string; readonly principleId: string; readonly sourceArtifactId: string | null };
+type ChallengerSourceStatus = 'current' | 'retired' | 'unavailable';
+
+function readPolicyIdentity(contentJson: string): PolicyIdentity | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(contentJson); } catch { return null; }
+  const policy = validateRulePolicyArtifactContent(parsed);
+  if (!policy.ok) return null;
+  const contract = policy.content.inputContract;
+  const source = isRecord(contract) ? contract.refinementOfArtifactId : null;
+  return {
+    ruleLineageId: policy.content.ruleLineageId,
+    principleId: policy.content.rulePolicy.principleId,
+    sourceArtifactId: typeof source === 'string' && source.length > 0 ? source : null,
+  };
+}
+
+function samePolicyLineage(left: PolicyIdentity, right: PolicyIdentity | null): boolean {
+  return right !== null && left.ruleLineageId === right.ruleLineageId && left.principleId === right.principleId;
+}
+
+function readChallengerSource(db: ActivationDb, identity: PolicyIdentity, startSequence?: number): ChallengerSourceStatus {
+  if (identity.sourceArtifactId === null) return 'unavailable';
+  const source: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(identity.sourceArtifactId);
+  if (!isRecord(source) || !isPiArtifactRow(source) || !samePolicyLineage(identity, readPolicyIdentity(source.content_json))) return 'unavailable';
+  // A previously ended baseline does not revive an old trial if the same
+  // artifact is later re-enabled. Only an actual authenticated supersession
+  // after that trial began is positive retirement evidence.
+  const retired: unknown = startSequence === undefined ? undefined : db.prepare(`
+    SELECT d.artifact_digest FROM activation_decisions d
+    JOIN activations a ON a.activation_id = d.activation_id AND a.artifact_id = d.artifact_id
+    WHERE a.artifact_id = ? AND a.channel = 'code_tool_hook' AND a.action = 'code_tool_hook_live_activate'
+      AND a.deactivated_at = d.decided_at AND d.rowid > ?
+      AND d.decision = 'supersede' AND d.reason_code = 'new_rulecode_version_promoted'
+      AND d.principal_kind = 'configured_owner' AND d.authentication_method IN ('console_token', 'cli_owner_credential', 'local_owner_session')
+      AND length(d.credential_id) > 0 AND length(d.owner_id) > 0 ORDER BY d.decided_at DESC LIMIT 1
+  `).get(identity.sourceArtifactId, startSequence);
+  if (isRecord(retired) && typeof retired.artifact_digest === 'string'
+    && verifyPiArtifactRowDigest(source, source.content_json, retired.artifact_digest).outcome === 'verified') return 'retired';
+  const current: unknown = db.prepare(`
+    SELECT d.artifact_digest FROM activations a
+    JOIN activation_control_states c ON c.activation_id = a.activation_id AND c.enforcement = 'eligible'
+    JOIN activation_decisions d ON d.activation_id = a.activation_id AND d.artifact_id = a.artifact_id
+    WHERE a.artifact_id = ? AND a.channel = 'code_tool_hook' AND a.action = 'code_tool_hook_live_activate'
+      AND a.deactivated_at IS NULL AND d.decision = 'promote_live' AND d.principal_kind = 'configured_owner'
+      AND d.authentication_method IN ('console_token', 'cli_owner_credential', 'local_owner_session')
+      AND length(d.credential_id) > 0 AND length(d.owner_id) > 0
+  `).all(identity.sourceArtifactId);
+  if (!Array.isArray(current) || current.length !== 1 || !isRecord(current[0])) return 'unavailable';
+  const [baseline] = current;
+  return typeof baseline.artifact_digest === 'string'
+    && verifyPiArtifactRowDigest(source, source.content_json, baseline.artifact_digest).outcome === 'verified' ? 'current' : 'unavailable';
+}
+
+function listActiveChallengerIdentities(db: ActivationDb, activationId: string | null = null): readonly {
+  readonly activationId: string; readonly artifactId: string; readonly identity: PolicyIdentity;
+  readonly startSequence: number | undefined; readonly trialDigest: string | null;
+}[] {
+  const rows: unknown = db.prepare(`
+    SELECT p.*, a.activation_id AS challenger_activation_id, d.rowid AS trial_rowid, d.artifact_digest AS trial_digest
+    FROM activations a JOIN pi_artifacts p ON p.artifact_id = a.artifact_id
+    LEFT JOIN activation_decisions d ON d.activation_id = a.activation_id AND d.artifact_id = a.artifact_id
+      AND d.decision = 'continue_observing' AND d.principal_kind = 'system_safety' AND d.authentication_method = 'system'
+      AND d.reason_code = 'policy_challenger_trial_start'
+    WHERE a.channel = 'code_tool_hook' AND a.action = 'code_tool_hook_challenger_activate' AND a.deactivated_at IS NULL
+      AND (? IS NULL OR a.activation_id = ?)
+  `).all(activationId, activationId);
+  if (!Array.isArray(rows)) throw new Error('active_challenger_rows_invalid');
+  return rows.flatMap((row: unknown) => {
+    if (!isRecord(row) || !isPiArtifactRow(row) || typeof row.challenger_activation_id !== 'string'
+      ) return [];
+    const identity = readPolicyIdentity(row.content_json);
+    if (identity === null) return [];
+    const trialDigest = typeof row.trial_digest === 'string'
+      && verifyPiArtifactRowDigest(row, row.content_json, row.trial_digest).outcome === 'verified' ? row.trial_digest : null;
+    return [{ activationId: row.challenger_activation_id, artifactId: row.artifact_id, identity,
+      startSequence: typeof row.trial_rowid === 'number' && Number.isSafeInteger(row.trial_rowid) ? row.trial_rowid : undefined, trialDigest }];
+  });
+}
+
 function countRows(value: unknown, message: string): number {
   if (!isRecord(value) || typeof value.count !== 'number') throw new Error(message);
   return value.count;
@@ -280,6 +361,13 @@ export class SqliteActivationSafetyStore {
    * the evaluation enforcement context, while the action remains
    * `code_tool_hook_challenger_activate` and therefore can never deliver or block.
    */
+  /** Read a trial's effective source without changing historic activation rows. */
+  readPolicyChallengerSourceStatus(activationId: string): ChallengerSourceStatus {
+    const db = this.connection.getDb();
+    const [trial] = listActiveChallengerIdentities(db, activationId);
+    return trial?.trialDigest ? readChallengerSource(db, trial.identity, trial.startSequence) : 'unavailable';
+  }
+
   async startPolicyChallenger(input: {
     activationId: string;
     idempotencyKey: string;
@@ -296,6 +384,18 @@ export class SqliteActivationSafetyStore {
     try {
       const artifact: unknown = db.prepare('SELECT COUNT(*) AS count FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
       if (!isRecord(artifact) || artifact.count !== 1) throw new Error(`Challenger artifact is missing: ${input.artifactId}`);
+      const candidate: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
+      const scope = isPiArtifactRow(candidate) ? readPolicyIdentity(candidate.content_json) : null;
+      // Refiner-produced trials always carry this exact source. Keep the
+      // historical low-level untyped transition readable without giving it
+      // sampling or the ability to release another candidate's slot.
+      if (scope !== null) {
+        if (readChallengerSource(db, scope) !== 'current') throw new Error('source_not_current_live');
+        const occupied = listActiveChallengerIdentities(db).some(trial =>
+          scope.ruleLineageId === trial.identity.ruleLineageId
+          && (trial.trialDigest === null || readChallengerSource(db, trial.identity, trial.startSequence) !== 'retired'));
+        if (occupied) throw new Error('challenger_already_active');
+      }
       const duplicate: unknown = db.prepare(`SELECT COUNT(*) AS count FROM activations WHERE artifact_id = ? AND channel = 'code_tool_hook'`).get(input.artifactId);
       if (!isRecord(duplicate) || duplicate.count !== 0) throw new Error(`Challenger artifact already has an activation lifecycle row: ${input.artifactId}`);
       const decisionId = `decision-challenger-${input.activationId}`;
@@ -762,6 +862,23 @@ export class SqliteActivationSafetyStore {
           db.prepare(`INSERT INTO activation_decisions (decision_id, subject_kind, activation_id, artifact_id, artifact_digest, decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, 'activation', ?, ?, ?, 'supersede', 'configured_owner', ?, ?, ?, 'new_rulecode_version_promoted', ?, NULL, ?)`)
             .run(`${decision.decisionId}:supersede:${oldActivationId}`, oldActivationId, oldArtifact.artifactId, oldArtifactDigest, boundPrincipal.ownerId, boundAuthentication.method, boundAuthentication.credentialId, `Superseded by ${boundSubject.activationId}.`, decision.decidedAt);
           db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`).run(decision.decidedAt, oldActivationId);
+          const previousPolicy = readPolicyIdentity(oldArtifact.contentJson);
+          if (previousPolicy !== null && currentArtifact !== null && samePolicyLineage(previousPolicy, readPolicyIdentity(currentArtifact.contentJson))) {
+            for (const trial of listActiveChallengerIdentities(db)) {
+              if (trial.activationId === boundSubject.activationId || trial.trialDigest === null
+                || trial.identity.sourceArtifactId !== oldArtifact.artifactId || !samePolicyLineage(previousPolicy, trial.identity)
+                || readChallengerSource(db, trial.identity, trial.startSequence) !== 'retired') continue;
+              db.prepare(`
+                INSERT INTO activation_decisions (decision_id, subject_kind, activation_id, artifact_id, artifact_digest,
+                  decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, decided_at)
+                VALUES (?, 'activation', ?, ?, ?, 'supersede', 'configured_owner', ?, ?, ?, 'challenger_source_superseded', ?, ?)
+              `).run(`${decision.decisionId}:end-challenger:${trial.activationId}`, trial.activationId, trial.artifactId,
+                trial.trialDigest, boundPrincipal.ownerId, boundAuthentication.method, boundAuthentication.credentialId,
+                `Trial baseline retired by Owner decision ${decision.decisionId}.`, decision.decidedAt);
+              db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`)
+                .run(decision.decidedAt, trial.activationId);
+            }
+          }
         }
       }
       const activationResult = db.prepare(`

@@ -7,7 +7,7 @@
  * observed on the returned background promise so the immutable ledger row can
  * contain the final delivery evidence without blocking agent end.
  */
-import { SqliteConnection, type GovernanceHostKind } from '@principles/core/runtime';
+import { SqliteActivationSafetyStore, SqliteConnection, type GovernanceHostKind } from '@principles/core/runtime';
 import {
   analyzeTurnEndMessages,
   effectiveExemptPrefixes,
@@ -20,7 +20,7 @@ import {
 import type { ToolSemanticRegistry } from '@principles/core/runtime/internalization/tool-semantic-registry';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { recordDegradedEnforcement } from './degraded-enforcement-marker.js';
-import { loadActivePolicies, type ActivePolicy } from './rule-policy-active.js';
+import { effectiveChallengerSourceStatus, loadActivePolicies, type ActivePolicy } from './rule-policy-active.js';
 import { evaluateRuleActivation } from './rule-activation-evaluability.js';
 import { BUILTIN_EXEMPT_PREFIXES, defaultExemptPrefixes } from './rule-policy-host-defaults.js';
 import { loadModeStateFact } from './mode-state-facts.js';
@@ -301,9 +301,11 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
       return skipped('no_turn_end_rules', warnings);
     }
     const loaded = loadActivePolicies(connection);
+    const challengerSafety = new SqliteActivationSafetyStore(connection);
     for (const fault of loaded.faults) warnings.push(`turn_end_policy_load_fault:${fault.activationId}:${fault.reason}`);
     candidates = loaded.active.filter((active) => {
       if (!exactTurnEndPolicy(active)) return false;
+      if (active.mode === 'challenger' && effectiveChallengerSourceStatus(challengerSafety, active.activationId) !== 'current') return false;
       // Do not create a second trust decision: reuse the operator/production
       // digest-binding evaluator before this activation can influence a turn.
       const evaluable = evaluateRuleActivation((connection as SqliteConnection).getDb(), active.activationId, active.artifactId);

@@ -4,6 +4,7 @@ import {
   estimateLineChanges,
   mergeDecisions,
   SqliteConnection,
+  SqliteActivationSafetyStore,
   UNAVAILABLE_RULE_CONTEXT,
   validateRuleContextV2,
   verifyPiArtifactRowDigest,
@@ -29,6 +30,7 @@ import {
   type RulePolicyGateOptions,
 } from './production-policy-gate.js';
 import {
+  effectiveChallengerSourceStatus,
   isPolicyArtifactContent,
   parseActivePolicy,
   policyModeOfAction,
@@ -358,6 +360,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           );
         }
       }
+      const challengerSafety = new SqliteActivationSafetyStore(connection);
       const rows: unknown = connection.getDb().prepare(`
         SELECT a.activation_id, a.artifact_id, a.target_ref, a.action,
                c.enforcement, c.isolation_decision_id,
@@ -541,6 +544,9 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
                 addFault(evaluationFaults, 'skipped', faultSource, parsedPolicy.fault.reason, parsedPolicy.fault.nextAction);
                 continue;
               }
+              // A challenger is research against one exact live baseline;
+              // unknown or retired sources cannot create new observations.
+              if (activationMode === 'challenger' && effectiveChallengerSourceStatus(challengerSafety, activationId) !== 'current') continue;
               policyCandidates.push(parsedPolicy.active);
               continue;
             }

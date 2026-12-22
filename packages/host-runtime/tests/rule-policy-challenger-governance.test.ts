@@ -213,6 +213,32 @@ describe('RulePolicy challenger governance', () => {
     expect(count).toMatchObject({ n: 1 });
   });
 
+  it('retains a trial with a temporarily isolated baseline and does not affect another workspace', async () => {
+    const w = createWorkspace();
+    const unrelated = createWorkspace();
+    workspaces.push(w, unrelated);
+    const {liveArtifactId, candidateArtifactId} = await seedLiveAndCandidate(w);
+    await seedLiveAndCandidate(unrelated);
+    expect((await syncPolicyChallengerCandidates(w.gov)).started).toEqual([candidateArtifactId]);
+    expect((await syncPolicyChallengerCandidates(unrelated.gov)).started).toEqual([candidateArtifactId]);
+    const [first] = readPolicyChallengerStatuses(w.gov);
+    expect(first?.sourceStatus).toBe('current');
+    if(!first) throw new Error('trial was not started');
+    const live = w.connection.getDb().prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(liveArtifactId);
+    if (!live) throw new Error('The live fixture was not written');
+    const safety = new SqliteActivationSafetyStore(w.connection);
+    await safety.safetyIsolate({
+      decisionId: 'fixture-temporarily-isolate-live',
+      subject: {kind:'activation', activationId:'act-seed-live',artifactId:liveArtifactId,artifactDigest:computeArtifactDigest(mapPiArtifactRow(live as PiArtifactRow))},
+      decision:'safety_isolate', principal:{kind:'system_safety',policyVersion:'rulecode-circuit-v1'},authentication:{method:'system'},
+      reasonCode:'circuit_tripped',note:null,evidenceSnapshotId:null,decidedAt:new Date().toISOString(),
+    }, 1);
+    expect(safety.readPolicyChallengerSourceStatus(first.activationId)).toBe('unavailable');
+    expect((await syncPolicyChallengerCandidates(w.gov)).started).toHaveLength(0);
+    expect(w.connection.getDb().prepare('SELECT deactivated_at FROM activations WHERE activation_id=?').pluck().get(first.activationId)).toBe(null);
+    expect(readPolicyChallengerStatuses(unrelated.gov)[0]?.sourceStatus).toBe('current');
+  });
+
   // PRI-1342: communicate is in the schema vocabulary but no RuleHost input can carry it. A
   // challenger for such a rule must be refused at approval time with the same named reason
   // generation and refinement use — never promotable through the Owner approval surface.

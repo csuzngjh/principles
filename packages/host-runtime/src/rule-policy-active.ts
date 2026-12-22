@@ -19,6 +19,7 @@
  */
 import { LATEST_APPROVED_DIGEST_DECISION_ROWID_SQL } from './rule-decision-selector.js';
 import {
+  type SqliteActivationSafetyStore,
   verifyPiArtifactRowDigest,
   type SqliteConnection,
 } from '@principles/core/runtime';
@@ -257,4 +258,12 @@ export function loadActivePolicies(connection: SqliteConnection): ActivePolicyLo
     else refuse(parsed);
   }
   return { active, faults };
+}
+
+/** Older mixed Core packages cannot certify a challenger, but must not affect live rules. */
+export function effectiveChallengerSourceStatus(safety: SqliteActivationSafetyStore, activationId: string):
+  'current' | 'retired' | 'unavailable' {
+  if (typeof safety.readPolicyChallengerSourceStatus !== 'function') return 'unavailable';
+  try { return safety.readPolicyChallengerSourceStatus(activationId); }
+  catch { return 'unavailable'; }
 }

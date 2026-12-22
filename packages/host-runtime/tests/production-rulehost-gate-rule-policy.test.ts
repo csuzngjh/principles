@@ -426,7 +426,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(JSON.stringify(result.metadata?.policyObservations)).toContain('policy_target_unproven');
   });
 
-  it('keeps shadow and challenger verdicts out of the live decision, advisory and evaluatedLiveRules', async () => {
+  it('keeps shadow verdicts out of live decisions and does not sample a challenger with no baseline', async () => {
     await arm({ ruleId: 'rule-shadow', action: SHADOW, enforcement: BLOCK });
     await arm({ ruleId: 'rule-challenger', action: CHALLENGER, enforcement: BLOCK });
     await arm({ ruleId: 'rule-shadow-remind', action: SHADOW, enforcement: REMIND, label: 'Shadow reminder label' });
@@ -442,7 +442,7 @@ describe('RulePolicyV2 in the production RuleHost gate', () => {
     expect(JSON.stringify(evaluations)).not.toContain('rule-challenger');
     const byMode = new Map(decisions().map((row) => [row.ruleId, row.mode]));
     expect(byMode.get('rule-shadow')).toBe('shadow');
-    expect(byMode.get('rule-challenger')).toBe('challenger');
+    expect(byMode.has('rule-challenger')).toBe(false);
   });
 
   it('skips an oversized shadow RulePolicyV2 without aborting live blocking enforcement', async () => {

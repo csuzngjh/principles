@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import {
   SqliteConnection,
+  SqliteActivationSafetyStore,
   createPITaskDiagnosticJson,
   resolveRuntimeConfigForAgent,
   isRuntimeConfigError,
@@ -16,7 +17,7 @@ import {
   shouldRefine,
   type ShouldRefineResult,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
-import { loadActivePolicies } from './rule-policy-active.js';
+import { effectiveChallengerSourceStatus, loadActivePolicies } from './rule-policy-active.js';
 import { loadPdConfigForPlugin } from './pd-config.js';
 import { readPolicyAppealsInWindow } from './rule-policy-appeals.js';
 import { readOwnerRejectionReasons } from './rule-policy-refiner-evidence.js';
@@ -78,6 +79,10 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
   try {
     const allActivePolicies = loadActivePolicies(connection).active;
     const activePolicies = allActivePolicies.filter((policy) => policy.mode === 'live');
+    const safety = new SqliteActivationSafetyStore(connection);
+    const occupyingChallengers = new Set(allActivePolicies
+      .filter(policy => policy.mode === 'challenger' && effectiveChallengerSourceStatus(safety, policy.activationId) !== 'retired')
+      .map(policy => policy.ruleLineageId));
     const ledger = new SqliteDecisionLedgerStore(connection);
     const { effective } = loadPdConfigForPlugin(workspaceDir);
     const strictness = effective.config.workspace?.strictness ?? 'medium';
@@ -119,7 +124,7 @@ export async function scanPolicyRefinementTriggers(workspaceDir: string, stateMa
         appeals,
         now,
       });
-      const challengerActive = allActivePolicies.some((policy) => policy.mode === 'challenger' && policy.ruleLineageId === active.ruleLineageId);
+      const challengerActive = occupyingChallengers.has(active.ruleLineageId);
       const decision: ShouldRefineResult = shouldRefine({ metrics, strictnessBudget: STRICTNESS_TRIGGER_BUDGETS[strictness], challengerActive });
       if (!decision.refine) {
         if (applicableCount === null) {
