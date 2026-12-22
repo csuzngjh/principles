@@ -585,14 +585,11 @@ export function ActivationFactCard({
           ? actionLabel
         : t("pages.activation.statusInactive");
   const promptVersion = record.channel === 'prompt' && record.action === 'prompt_activate' && !neverActivated;
-  const familyText = principle?.learnedPrinciple.status === 'known'
-    ? principle.learnedPrinciple.text.trim() : '';
-  const familyLayout = splitReadingTitleBody(familyText);
-  const hasExpandableTitle = !promptVersion && familyLayout.body !== null;
+  const familyTitle = principle?.learnedPrinciple.status === 'known'
+    ? splitReadingTitleBody(principle.learnedPrinciple.text).title : '';
   const title = promptVersion
     ? (!record.warning && record.reviewedPromptPreview) || t('pages.activation.versionNotVerified')
-    : familyText || (statusLabel === actionLabel ? actionLabel : getChannelLabel(record.channel, t));
-  const [titleExpanded, setTitleExpanded] = useState(false);
+    : familyTitle || (statusLabel === actionLabel ? actionLabel : getChannelLabel(record.channel, t));
   const reversible = isReversibleChannel(record.channel);
   // PD_PROMPT_CAPACITY_V1 R-B3: “修改为可注入版本”入口——只对 live prompt 激活开放。
   const canProposeRevision = record.channel === "prompt" && record.status === "active";
@@ -720,25 +717,11 @@ export function ActivationFactCard({
         <div className="min-w-0">
           <Link
             to={`/principles/${encodeURIComponent(record.principleId)}`}
-            title={hasExpandableTitle && !titleExpanded ? title : undefined}
-            className={`block text-reading font-semibold text-ink hover:text-gov hover:underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2 [overflow-wrap:anywhere]${
-              hasExpandableTitle ? (titleExpanded ? " whitespace-pre-wrap" : " line-clamp-2") : ""
-            }`}
+            className="text-reading font-semibold text-ink hover:text-gov hover:underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2 [overflow-wrap:anywhere]"
             data-testid={`principle-link-${record.principleId}`}
           >
             {title}
           </Link>
-          {hasExpandableTitle && (
-            <button
-              type="button"
-              onClick={() => setTitleExpanded((prev) => !prev)}
-              aria-expanded={titleExpanded}
-              data-testid={`principle-title-toggle-${record.activationId}`}
-              className="mt-1 inline-flex items-center text-caption text-gov hover:underline focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
-            >
-              {t(titleExpanded ? "pages.activation.collapseFullText" : "pages.activation.expandFullText")}
-            </button>
-          )}
           {promptVersion && record.activatedAt && !record.reviewedPromptPreview && (
             <p className="mt-1 text-caption text-ink-3">
               {formatDate(record.activatedAt, i18n.language, DATETIME_OPTS)}
