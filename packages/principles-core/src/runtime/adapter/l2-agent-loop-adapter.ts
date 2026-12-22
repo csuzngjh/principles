@@ -475,6 +475,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
       const outputCapture: L2OutputCapture = { output: null };
       let turnCount = 0;
       const attemptState: { hardStop: { stopReason: 'error' | 'aborted'; errorMessage?: string } | null } = { hardStop: null };
+      let sawToolCall = false;
       let didFinalizationNudge = false;
       let pendingFinalizationNudge = false;
 
@@ -552,10 +553,14 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
           if (outputCapture.output !== null || turnCount >= maxTurns) {
             return { action: 'end' };
           }
-          // In-place finalization nudge: if the model tried to stop without calling
-          // any tool (and without submitting output), request one more turn while
-          // keeping prior tool results instead of discarding the entire loop.
-          if (turn.toolResults.length === 0 && !didFinalizationNudge) {
+          const toolResultCount = Array.isArray(turn.toolResults) ? turn.toolResults.length : 0;
+          if (toolResultCount > 0) {
+            sawToolCall = true;
+          }
+          // In-place finalization nudge: if the model already gathered tool results
+          // and then tried to stop without calling submit_output, request one more
+          // turn to preserve those results instead of discarding the entire loop.
+          if (sawToolCall && toolResultCount === 0 && !didFinalizationNudge) {
             didFinalizationNudge = true;
             pendingFinalizationNudge = true;
             return { action: 'continue' };

@@ -183,12 +183,10 @@ describe('SPEC-PD-PI12-COMPAT-001 E02 — Dreamer L2 on real Pi 1.2 runAgentLoop
       },
     ]);
 
-    // 0.85-parity semantics: the aborted turn yields no submit_output and no
-    // parseable text, so the (fallback-disabled) dreamer fails loud as
-    // output_invalid — the strict abort classification lives in Artificer
-    // (PRI-795). The contract here: bounded calls + loud failure, never a
-    // silent success.
-    await expect(adapter.startRun(makeStartRun())).rejects.toMatchObject({ category: 'output_invalid' });
+    // Pi 1.2 returns normally with stopReason='aborted' on budget timeout;
+    // L2AgentLoopAdapter captures the hard stop reason so timeout is surfaced
+    // directly instead of being misclassified as output_invalid.
+    await expect(adapter.startRun(makeStartRun())).rejects.toMatchObject({ category: 'timeout' });
     expect(faux().state.callCount).toBe(1);
   });
 
