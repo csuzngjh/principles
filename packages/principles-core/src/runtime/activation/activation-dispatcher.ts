@@ -24,7 +24,10 @@ import {
 } from './activation-types.js';
 import { resolveActivationPrincipleId } from './low-risk-writers.js';
 import { hasMachineSourceIdentityReceipt, resolveLedgerActivationId, type LedgerIdentityLookupDeps } from './ledger-identity.js';
-import { detectPromptReplacementTarget } from './prompt-replacement.js';
+import {
+  detectPromptReplacementTarget, ownerPromptRevisionBaseId,
+  PROMPT_REPLACEMENT_BASE_CHANGED, PROMPT_REPLACEMENT_BASE_NEXT_ACTION,
+} from './prompt-replacement.js';
 import { detectRuleReplacementTarget } from './rule-replacement.js';
 
 /**
@@ -365,6 +368,25 @@ export class ActivationDispatcher {
     if (input.rolloutDecision === 'approved') {
       const refusal = await this.verifyApprovedDispatch(input);
       if (refusal !== null) return refusal;
+      if (input.channel === 'prompt' && ownerPromptRevisionBaseId(artifact) !== undefined) {
+        const detection = await detectPromptReplacementTarget({
+          approvalArtifactId: artifact.artifactId,
+          getArtifactById: (id) => this.artifactReadModel.getArtifactById(id),
+          listPromptActivations: () => this.stateReadModel.listPromptActivations(),
+        });
+        if (!detection.ok) {
+          return { decision: 'refused', channel: input.channel, reason: detection.error, nextAction: detection.nextAction };
+        }
+        if (detection.target === null || (input.supersedeActivationId !== undefined
+          && input.supersedeActivationId !== detection.target.supersededActivationId)
+          || (input.supersedeArtifactId !== undefined && input.supersedeArtifactId !== detection.target.supersededArtifactId)) {
+          return { decision: 'refused', channel: input.channel, reason: PROMPT_REPLACEMENT_BASE_CHANGED, nextAction: PROMPT_REPLACEMENT_BASE_NEXT_ACTION };
+        }
+        if (typeof this.stateReadModel.replacePromptActivation !== 'function') {
+          return { decision: 'refused', channel: input.channel, reason: 'prompt_replacement_not_supported', nextAction: 'use a store supporting atomic prompt replacement' };
+        }
+        input = { ...input, supersedeActivationId: detection.target.supersededActivationId, supersedeArtifactId: detection.target.supersededArtifactId };
+      }
       return this.activateArtifact(input, artifact, idempotencyKey);
     }
 

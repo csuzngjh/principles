@@ -8,6 +8,7 @@ import type { SqliteConnection } from '../store/sqlite-connection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { assertChannelActionLegal } from './activation-transitions.js';
 import { isArtifactRevisionOf, type ArtifactLineageIdentity } from './activation-types.js';
+import { matchesOwnerPromptRevisionBase, ownerPromptRevisionBaseId, PROMPT_REPLACEMENT_BASE_CHANGED, reversesPromptRevision } from './prompt-replacement.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -121,6 +122,18 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     try {
       if (this.isMachineSource(record.artifactId, db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId))) {
         throw new Error('machine_source_rule_requires_verified_shadow_decision');
+      }
+      if (record.channel === 'prompt') {
+        const artifact: unknown = db.prepare('SELECT source_task_id, source_principle_id, lineage_artifact_ids FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId);
+        const identity = readArtifactIdentity(artifact, record.artifactId);
+        const retired = db.prepare(
+          `SELECT 1 FROM activation_decisions WHERE activation_id = (
+            SELECT activation_id FROM activations WHERE idempotency_key = ? AND channel = 'prompt'
+          ) AND artifact_id = ? AND decision = 'supersede' AND reason_code = 'prompt_revision_replacement'`,
+        ).get(record.idempotencyKey, record.artifactId);
+        if (retired !== undefined || (identity !== null && ownerPromptRevisionBaseId(identity) !== undefined)) {
+          throw new Error(PROMPT_REPLACEMENT_BASE_CHANGED);
+        }
       }
       this.assertActivationReplaceable(record.idempotencyKey);
       db.prepare(`
@@ -395,6 +408,10 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
       const newIdentity = readArtifactIdentity(newArtifact, newRecord.artifactId);
       if (oldIdentity === null || newIdentity === null || !isArtifactRevisionOf(newIdentity, oldIdentity)) {
         throw new Error(`${cfg.errorPrefix}: artifacts have no verified revision relationship`);
+      }
+      if (cfg.channel === 'prompt' && (reversesPromptRevision(newIdentity, oldIdentity)
+        || (ownerPromptRevisionBaseId(newIdentity) !== undefined && !matchesOwnerPromptRevisionBase(newIdentity, oldIdentity)))) {
+        throw new Error(PROMPT_REPLACEMENT_BASE_CHANGED);
       }
       const digest = `sha256:${createHash('sha256').update(JSON.stringify({ artifact_id: old.artifactId, content_json: oldArtifact.content_json }), 'utf8').digest('hex')}`;
       const newRaw = db.prepare('SELECT * FROM activations WHERE idempotency_key = ?').get(newRecord.idempotencyKey);

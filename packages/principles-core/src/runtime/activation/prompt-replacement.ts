@@ -19,7 +19,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import type { ActivationStatusRecord, PIArtifactSnapshot } from './activation-types.js';
+import type { ActivationStatusRecord, ArtifactLineageIdentity, PIArtifactSnapshot } from './activation-types.js';
 import { isArtifactRevisionOf } from './activation-types.js';
 import { DefaultScribeValidator } from '../internalization/scribe-output.js';
 
@@ -31,6 +31,33 @@ export interface PromptReplacementTarget {
 export type PromptReplacementDetection =
   | { ok: true; target: PromptReplacementTarget | null }
   | { ok: false; error: string; nextAction: string };
+
+const OWNER_REVISION_TASK_SUFFIX = /-ownerrev-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+export const PROMPT_REPLACEMENT_BASE_CHANGED = 'prompt_replacement_reviewed_base_changed';
+export const PROMPT_REPLACEMENT_BASE_NEXT_ACTION = 'The active principle changed. Keep it active; to replace it, create a revision from the current active version.';
+
+export function ownerPromptRevisionBaseId(artifact: ArtifactLineageIdentity): string | undefined {
+  // Only the production Owner-revision builder promises its last lineage ref is
+  // the original prompt version. Other sources also carry evidence references.
+  return artifact.artifactId === `pi-art-${artifact.sourceTaskId}`
+      && OWNER_REVISION_TASK_SUFFIX.test(artifact.sourceTaskId)
+    ? artifact.lineageArtifactIds.at(-1) : undefined;
+}
+
+export function matchesOwnerPromptRevisionBase(candidate: ArtifactLineageIdentity, baseline: ArtifactLineageIdentity): boolean {
+  return ownerPromptRevisionBaseId(candidate) === baseline.artifactId
+    && candidate.sourceTaskId.replace(OWNER_REVISION_TASK_SUFFIX, '') === baseline.sourceTaskId
+    && candidate.sourcePrincipleId === baseline.sourcePrincipleId;
+}
+
+export function reversesPromptRevision(candidate: ArtifactLineageIdentity, current: ArtifactLineageIdentity): boolean {
+  // A proven descendant cannot be replaced by replaying its own ancestor.
+  return ownerPromptRevisionBaseId(current) !== undefined
+    && candidate.sourcePrincipleId !== undefined && candidate.sourcePrincipleId === current.sourcePrincipleId
+    && current.lineageArtifactIds.includes(candidate.artifactId)
+    && !candidate.lineageArtifactIds.includes(current.artifactId);
+}
 
 /**
  * Find the single live prompt activation whose artifact is a prior version of
@@ -54,6 +81,11 @@ export async function detectPromptReplacementTarget(input: {
   }
   const matches: PromptReplacementTarget[] = [];
   const activations = await input.listPromptActivations();
+  const boundBaseId = ownerPromptRevisionBaseId(approvalArtifact);
+  const boundBase = boundBaseId === undefined ? null : await input.getArtifactById(boundBaseId);
+  const alreadyLive = activations.some(row => row.artifactId === approvalArtifact.artifactId && row.deactivatedAt === null);
+  let changesReviewedBase = boundBaseId !== undefined && (boundBase === null
+    || boundBase.artifactKind !== 'principle' || !matchesOwnerPromptRevisionBase(approvalArtifact, boundBase));
   for (const activation of activations) {
     if (activation.deactivatedAt !== null) continue;
     if (activation.artifactId === input.approvalArtifactId) continue;
@@ -64,19 +96,9 @@ export async function detectPromptReplacementTarget(input: {
         && approvalArtifact.sourcePrincipleId !== artifact.sourcePrincipleId) {
         return { ok: false, error: 'prompt_replacement_source_principle_mismatch', nextAction: 'review the artifact lineage and source principle before approval' };
       }
+      changesReviewedBase ||= reversesPromptRevision(approvalArtifact, artifact)
+        || (boundBaseId !== undefined && boundBaseId !== artifact.artifactId);
       matches.push({ supersededActivationId: activation.activationId, supersededArtifactId: activation.artifactId });
-    }
-  }
-  if (matches.length === 0 && input.includeHistoricalTargets === true) {
-    // Recovery of an already live revision must bind the nearest explicit
-    // lineage artifact, even when its old activation is now inactive.
-    for (const artifactId of [...approvalArtifact.lineageArtifactIds].reverse()) {
-      const historical = activations.filter((activation) => activation.artifactId === artifactId);
-      if (historical.length === 0) continue;
-      if (historical.length !== 1) return { ok: false, error: 'ambiguous_prompt_replacement_history', nextAction: 'inspect the bound historical artifact and activation before retrying' };
-      const [target] = historical;
-      if (target !== undefined) matches.push({ supersededActivationId: target.activationId, supersededArtifactId: target.artifactId });
-      break;
     }
   }
   if (matches.length > 1) {
@@ -85,6 +107,22 @@ export async function detectPromptReplacementTarget(input: {
       error: `ambiguous_prompt_replacement: ${matches.length} live prompt activations match this revision (${matches.map((m) => m.supersededActivationId).join(', ')})`,
       nextAction: 'deactivate the stale versions manually, then retry the approval — replacement never migrates history in bulk',
     };
+  }
+  if (changesReviewedBase || (boundBaseId !== undefined && !alreadyLive && matches.length === 0)) {
+    return { ok: false, error: PROMPT_REPLACEMENT_BASE_CHANGED, nextAction: PROMPT_REPLACEMENT_BASE_NEXT_ACTION };
+  }
+  if (matches.length === 0 && input.includeHistoricalTargets === true) {
+    // For the already-live retry, keep historical convergence on exactly the
+    // reviewed predecessor. Legacy revisions retain their prior behavior.
+    const historicalIds = boundBaseId === undefined ? [...approvalArtifact.lineageArtifactIds].reverse() : [boundBaseId];
+    for (const artifactId of historicalIds) {
+      const historical = activations.filter((activation) => activation.artifactId === artifactId);
+      if (historical.length === 0) continue;
+      if (historical.length !== 1) return { ok: false, error: 'ambiguous_prompt_replacement_history', nextAction: 'inspect the bound historical artifact and activation before retrying' };
+      const [target] = historical;
+      if (target !== undefined) matches.push({ supersededActivationId: target.activationId, supersededArtifactId: target.artifactId });
+      break;
+    }
   }
   return { ok: true, target: matches[0] ?? null };
 }
