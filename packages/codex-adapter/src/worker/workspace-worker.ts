@@ -42,7 +42,6 @@ import {
   createWorkspaceBehaviorEvidencePort,
   createCodexArtificerTrustedFactsPort,
   loadPdConfigForPlugin,
-  loadFeatureFlagFromConfig,
   reconcileGovernanceContinuation,
   executeQueuedDiagnosisWithInboxRecovery,
   runInternalizationConsumerCycle,
@@ -288,7 +287,6 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   });
 
   const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
-  const consumerFlag = loadFeatureFlagFromConfig(workspaceDir, 'internalization_auto_consumer', { info: (m) => logger.info(m), warn: (m) => logger.warn(m) });
 
   // PRI-638 P1-C: the Diagnostician capability gate is resolved from the same
   // canonical authority the runtime factory uses. An Owner-disabled agent is
@@ -300,9 +298,8 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   const capability = resolveDiagnosticianCapability(config.effective);
   const diagnosticianDisabled = !capability.available;
 
-  // Step 2 — Catch-up transcript lag (SPEC §13: gated by the ingestion flag,
-  // NOT by the consumer flag; catchUpCodexIngestion re-checks and returns a
-  // zero-I/O skip when ingestion is off).
+  // Step 2 — Catch-up transcript lag (SPEC §13: consent-gated inside
+  // catchUpCodexIngestion / ingestCodexTranscriptFromPath).
   const catchUp = await catchUpCodexIngestion({
     workspaceDir,
     env: options.env,
@@ -313,12 +310,12 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   // Step 3 — Slice B idempotent reconciliation (always runs; creates no LLM work).
   const reconcile = await reconcileGovernanceContinuation({
     workspaceDir,
-    codexConversationIngestionEnabled: flags.codex_conversation_ingestion?.enabled === true,
+    codexConversationIngestionEnabled: true,
     // Legacy alias for an older installed host-runtime (P2 review).
-    conversationIngestionEnabled: flags.codex_conversation_ingestion?.enabled === true,
+    conversationIngestionEnabled: true,
   });
 
-  // Steps 4–6 — execution authority: internalization_auto_consumer.
+  // Steps 4–6 — built-in background internalization execution.
   let diagnostician: CodexWorkerCycleStepReport['diagnostician'] = null;
   // PRI-1274 (B1 / P1-3): filled by the waiting-task reconcile below.
   let targetEvidenceReconcile: TargetEvidenceReconcileReport | null = null;
@@ -332,25 +329,12 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
       message: 'capability_disabled',
       nextAction: capability.available ? undefined : capability.nextAction,
     };
-  } else if (!consumerFlag.enabled) {
-    // paused: execution pause, NOT evidence freeze. Catch-up + reconcile
-    // already ran above; manual CLI remains allowed (SPEC §13).
-    // F9: settle the liveness record — the cycle ENDED here (paused), so the
-    // in-flight `catch_up` stage and its deadline must not survive it.
-    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'paused' });
-    return {
-      ...base,
-      mode: 'paused',
-      reason: 'internalization_auto_consumer_disabled',
-      nextAction: 'Automatic internalization execution is paused for this Workspace; manual commands remain available: pd diagnose, pd runtime internalization run-once.',
-      report: { catchUp, reconcile, postProcessing: null, diagnostician: null, downstream: null },
-    };
   } else {
     // Step 4 — expired-lease recovery sweep, then Step 5/6: at most one
     // Diagnostician task via the existing bridge lease/runner contract.
-    // (Reached only when the Diagnostician capability is enabled AND the
-    // consumer flag is on — an intentional capability pause never reaches
-    // candidate picking or any provider call.)
+    // (Reached only when the Diagnostician capability is enabled — an
+    // intentional capability pause never reaches candidate picking or any
+    // provider call.)
     try {
       const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
       try {
@@ -484,7 +468,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   // (SPEC §9.1: each eligible class served within 3 full cycles).
   let postProcessing: CodexWorkerPostProcessingReport | null = null;
   writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'post_processing', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.post_processing).toISOString() });
-  if (consumerFlag.enabled && !diagnosticianDisabled) {
+  if (!diagnosticianDisabled) {
     try {
       const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
       try {
@@ -641,9 +625,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     workspaceDir,
     classifier: stage2Classifier,
     classifierState: stage2ClassifierState,
-    // Wait for transient context ordering only when transcript catch-up can
-    // actually hydrate it; with ingestion off, source_order never arrives.
-    ...(flags.codex_conversation_ingestion?.enabled === true ? { contextDeferral: {} } : {}),
+    contextDeferral: {},
     ...(options.stage2AggregateBudgetMs !== undefined ? { aggregateBudgetMs: options.stage2AggregateBudgetMs } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     onEvent: emitEvent,
@@ -690,7 +672,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   // Optional optimization is outside the outcome/heartbeat calculation.
   // An eligible one-shot worker awaits only its bounded tail, so a late model
   // response cannot strand the main cycle or degrade liveness.
-  if (flags.correction_observer?.enabled === true) {
+  {
     const stateDir = path.join(workspaceDir, '.state');
     try {
       await runCorrectionObserverOptimizationCycle({

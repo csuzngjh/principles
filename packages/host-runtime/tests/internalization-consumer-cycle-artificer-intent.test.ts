@@ -47,7 +47,6 @@ function makeWorkspace(): string {
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
   const config = getDefaultPdConfig();
-  config.features.internalization_auto_consumer.enabled = true;
   config.features.internalization_full_chain.enabled = true;
   (config.runtimeProfiles as Record<string, unknown>) = {
     ...(config.runtimeProfiles as Record<string, unknown>),

@@ -123,7 +123,6 @@ export * from './internalization-consumer-governance.js';
 // (pure move — identical symbol names/types; the cycle entries stay
 // sourced from the consumer cycle module).
 export {
-  INTERNALIZATION_AUTO_CONSUMER_FLAG_ID,
   orderKindsByOldestReadyStage,
   oldestReadyAgeMs,
   runInternalizationConsumerCycle,

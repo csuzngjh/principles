@@ -191,10 +191,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   { id: 'rulecode_safety_controls', category: 'core', enabled: true, since: '2026-08-21', description: 'Durable RuleCode safety isolation authority. Default ON; emergency enforcement shutdown remains the code_tool_hook core flag.' },
   { id: 'rulecode_owner_live_decision', category: 'core', enabled: true, since: '2026-08-21', description: 'Owner-reviewed RuleCode shadow-to-live decision authority. Default ON after the readiness, authenticated Console, CLI, audit, and rollback rollout gates passed; flag-off refuses promotion.' },
   { id: 'defer_archive', category: 'core', enabled: true, since: '2026-05-24', description: 'Defer/archive activation writer' },
-  { id: 'correction_observer', category: 'quiet', enabled: true, since: '2026-06-02', description: 'Background correction keyword optimization defaults on for all three hosts, but only runs with explicit conversation consent and a configured model. Synchronous correction detection remains independent.' },
-  { id: 'signal_collector', category: 'quiet', enabled: true, since: '2026-06-30', description: 'Unified signal collection host (correction + empathy upstream merge). NOTE: keyword detection (high-precision phrases) runs regardless of this flag; this flag only gates the LLM deep-judgment path (ambiguous terms / missed keywords). Default ON per Owner directive 2026-09-15 (PRI-797): when the runtime profile is unconfigured the classifier degrades to keyword-only and the gap is surfaced as a visible WARN + pd config doctor needs_setup — never silently. AUDIT-P2-04 (2026-10-21): this flag also owns the periodic batch confirmation of persisted signal_confirmations (bounded: at most 20 rows per 15-min cycle, one classifier call per row, zero model calls when the queue is empty or the classifier is unconfigured); the keyword-optimization observer stays gated separately by correction_observer.' },
-  { id: 'internalization_auto_consumer', category: 'quiet', enabled: true, since: '2026-06-13', description: 'Bounded auto-consumer for dreamer internalization tasks — prevents ready tasks from pending forever (PRI-381; quiet flag, default on, disableable via config)' },
-  { id: 'automatic_pain_submission', category: 'quiet', enabled: true, since: '2026-11-20', description: 'B-class automatic Pain submission authorization (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6; originally SPEC-PD-AGENT-PAIN-INGRESS-001 §9.6). Default ON per Owner directive (2026-12-02): explicit workspace override enabled=false pauses automatic Pain submission while keeping observation-only capture. Deliberately independent from signal_collector and internalization_auto_consumer.' },
+  { id: 'automatic_pain_submission', category: 'quiet', enabled: true, since: '2026-11-20', description: 'B-class automatic Pain submission authorization (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6; originally SPEC-PD-AGENT-PAIN-INGRESS-001 §9.6). Default ON per Owner directive (2026-12-02): explicit workspace override enabled=false pauses automatic Pain submission while keeping observation-only capture. Deliberately independent from built-in signal collection and background internalization.' },
   // PRI-419 amendment: internalization auto-consumer full-chain scope.
   // Extends auto-consumer advancement from dreamer-only to the full peer-runner
   // chain (dreamer→philosopher→scribe→artificer→evaluator→rollout_reviewer)
@@ -233,42 +230,11 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
 
   // MVP-Quiet — opt-in or opt-out via config; enabled value varies per flag
   // Only flags with real consumption paths are registered (PRI-239 constraint)
-  { id: 'feedback_channel', category: 'quiet', enabled: true, since: '2026-06-01', description: 'MVP seed feedback channel — privacy-preserving report drafts. PRI-543: flag scope extended to also cover the feedback SUBMIT ladder (ingest relay / gh CLI / mailto / export-file channels + submit endpoints). Flag-off = submit endpoints 403 + submit UI hidden; config `feedback:` segment and channel parameters still available.' },
-  // PRI-738: migration routing retired; gone tombstones reject stale overrides observably.
-  { id: 'release_manager_shadow', category: 'gone', enabled: false, since: '2026-08-25', description: 'Retired PRI-738: signed ReleaseManager checks are unconditional; no legacy comparison.' },
-  { id: 'release_manager_write_authority', category: 'gone', enabled: false, since: '2026-09-06', description: 'Retired PRI-738: ReleaseManager is the sole update authority; no alternate writer.' },
-  // GFI retired 2026-11-04 (GFI-COMPLETE-REMOVAL-001): scoring kernel, session
-  // state and every observation surface were deleted, so the flag has no
-  // runtime owner. `gone` tombstone rejects stale overrides observably.
-  { id: 'gfi', category: 'gone', enabled: false, since: '2026-05-24', description: 'Retired 2026-11-04: Global Friction Index removed; no runtime owner remains.' },
-  // PRI-752: worker code deleted in PRI-737; flag entry moved to `gone` here
-  // (the "separate change" PRI-737 deferred). The census retirement window
-  // (2026-12-01) was superseded — its subject, the quarantined worker, no
-  // longer exists; live evidence: flag=off, 0 rows in evolution_tasks/events.
-  { id: 'evolution_worker', category: 'gone', enabled: false, since: '2026-06-01', description: 'Legacy evolution worker heartbeat (worker deleted in PRI-737; flag locked off, retired 2026-09-12 PRI-752)' },
-  // empathy_observer retired in PRI-751 (reality re-verified by PRI-752's
-  // audit): zero executable readers. The signal-collector refactor moved
-  // empathy detection to signal-collector-host (unconditional keyword path)
-  // and the observer service never materialized; the Console Control Center
-  // manages the `internalAgents.empathyObserver` agent binding instead
-  // (feature-flag-governance.md §3.2). Kept as a gone tombstone per the
-  // census lifecycle contract so a stale `enabled: true` override is
-  // rejected observably; the '共情观察器' label in pd-console enum-labels
-  // doubles as the agent display name for the cost hint.
-  { id: 'empathy_observer', category: 'gone', enabled: false, since: '2026-06-02', description: 'Empathy observer service for sentiment checking — retired (PRI-751, reality re-verified PRI-752): detection moved to signal-collector-host; gone tombstone' },
   // PRI-763: painEvidenceAdmission / painEvidenceAdmissionDefault retired —
   // pain admission is unconditional Gate B (TriggerController); PRI-752/762
   // confirmed zero executable consumers; stale config keys now warn unknown.
 
   { id: 'diagnostician_async_cli', category: 'quiet', enabled: false, since: '2026-06-11', description: 'Async pain-record CLI — submit and return immediately, diagnosis runs in background. Default: false until orchestrator exists.' },
-  // internalization_core_grounding retired in PRI-751 (reality re-verified by
-  // PRI-752's audit): no production reader ever materialized — the
-  // dreamer/philosopher/scribe runners enable core grounding unconditionally
-  // via their own `coreGrounding: true` runner-option defaults. Kept as a gone
-  // tombstone per the census lifecycle contract so a stale `enabled: true`
-  // override is rejected observably instead of silently honoring a future
-  // re-registration of the same ID.
-  { id: 'internalization_core_grounding', category: 'gone', enabled: false, since: '2026-06-16', description: 'Core principle grounding in internalization prompt builders — retired (PRI-751, reality re-verified PRI-752): unconditional runner behavior; gone tombstone' },
   // PRI-419: L2 multi-turn agent loop for the dreamer runner. Scoped single-runner exception
   // per ADR-0014 amendment (mirrors the 2026-06-10 diagnostician-split owner exception).
   // Default off; flips dreamer from one-shot completeSimple to a multi-turn agentLoop with
@@ -287,14 +253,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
 
   // PRI-465: Intent Engineering MVP — default off; quiet flag.
   { id: 'intent_engineering', category: 'quiet', enabled: false, since: '2026-06-25', description: 'INTENT.md-grounded constructive friction and Stage-A intent tension diagnosis (PRI-465). Default off; flag-off = no INTENT read, no prompt injection, no intentTension.' },
-  // PRI-819 R-06 (Owner decision 2026-09-18): the three dormant
-  // progressive-disclosure flags are retired — their runtime readers and the
-  // gated Layer 0/1/2 branches were deleted in the same change. Kept as gone
-  // tombstones per the census lifecycle contract so a stale `enabled: true`
-  // override is rejected observably instead of being silently ignored.
-  { id: 'artifact_summary_redundancy', category: 'gone', enabled: false, since: '2026-07-26', description: 'Internalization progressive disclosure Layer 0 (writer-side ArtifactSummary envelope) — retired PRI-819 R-06: runtime reader and gated branch deleted; gone tombstone' },
-  { id: 'context_manifest_budget', category: 'gone', enabled: false, since: '2026-07-26', description: 'Internalization progressive disclosure Layer 1 (manifest + budget context injection) — retired PRI-819 R-06: runtime reader and gated branch deleted; gone tombstone' },
-  { id: 'progressive_evaluator', category: 'gone', enabled: false, since: '2026-07-26', description: 'Internalization progressive disclosure Layer 2 (two-stage evaluation) — retired PRI-819 R-06: runtime reader and gated branch deleted; evaluator is single-stage only; gone tombstone' },
   // ADR-0020: Codex CLI host adapter. Flipped to MVP-Core (default ON) on
   // 2026-08-12 after PRI-282 E2E validation passed (pd-hook stdin/stdout
   // contract, output whitelist, HostAdapter decode/encode for all 4 events).
@@ -314,12 +272,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // + exit 0 with an observable skip record (rc-9), no dispatch, no
   // transcript access. Enable via .pd/config.yaml: host.workbuddy: { enabled: true }.
   { id: 'host.workbuddy', category: 'quiet', enabled: false, since: '2026-10-12', description: 'WorkBuddy host adapter (ADR-0020 third host, SPEC workbuddy-host-adapter v0.3.0 OD-03). Default OFF; explicit user opt-in required. Flag-off = neutral JSON + exit 0 + observable skip, no dispatch, no transcript reads.' },
-  // PRI-1137: gone tombstone. The shared host runtime is the ONLY route for every
-  // host; the OpenClaw legacy injection route and its per-workspace gate were
-  // deleted. The id is kept so an old `.pd/config.yaml` entry stays recognizable
-  // (and is reported as a no-op), but a stale `enabled: true` can never re-open
-  // the retired route.
-  { id: 'abstraction_layer_v1', category: 'gone', enabled: false, since: '2026-08-13', description: 'Retired by PRI-1137: shared host runtime is the only route for all hosts (OpenClaw legacy route deleted). Gone tombstone; a stale enabled:true is inert.' },
   // PRI-532: Principle Receipt P1-a — agent self-report line. When on, the
   // directive block gains a footer instructing the agent to append one 📌 line
   // when a directive actually changes its behavior, and llm_output /
@@ -339,7 +291,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   { id: 'pain_diagnosis_persistence', category: 'quiet', enabled: false, since: '2026-08-23', description: 'Persist diagnostician root-cause attribution to pain_diagnoses (state.db, keyed by canonical pain_id) + Evidence First attribution rules in the Stage A prompt. Default off; flag-off = no writes, prompt byte-identical.' },
   // L3 — automatic diagnosis in OpenClaw (SPEC-PD-AGENT-PAIN-INGRESS-001 §8.4 /
   // TECHNICAL-DESIGN §8.4). Gates ONE half of the degradation ladder: the
-  // OpenClaw internalization_auto_consumer service runs at most one diagnostician
+  // OpenClaw background internalization consumer runs at most one diagnostician
   // task per 120s tick. L2 (Console request-driven) is NOT gated by this flag.
   // Default on: a diagnosed pain is the escalation path an Owner expects after a
   // pain signal, and flag-off leaves the task pending for L2 (not lost).
@@ -354,16 +306,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // Flag-off = zero export attempts from any surface. Roll back = set
   // enabled: false in .pd/config.yaml.
   { id: 'anonymous_product_telemetry', category: 'quiet', enabled: false, since: '2026-08-26', description: 'Anonymous Product Telemetry v1 — opt-in daily boolean-milestone snapshot (initialized/pain/principle/activation/receipt presence+effect), daily unlinkable IDs, zero content collection. Default off; export also requires explicit consent (pd telemetry enable) + production eligibility.' },
-  // Codex Governance Closure Slice A (PRI-622; SPEC rev 2 §17, ADR-0020 §11.2).
-  // Gates ONLY bounded conversation ingestion for the Codex host: reading the
-  // transcript the authenticated hook itself supplies, projecting visible
-  // user/assistant/tool facts into governance_observations in trajectory.db.
-  // Default off; flag-off = the Codex hook never opens or reads any transcript
-  // (zero filesystem calls at the transcript boundary) and no observations are
-  // written — prompt injection, RuleHost, and existing tool evidence are
-  // unchanged. Broader Codex kill switch remains host.codex.
   { id: 'workbuddy_live_keyword_pain', category: 'quiet', enabled: true, since: '2026-10-19', description: 'WorkBuddy live keyword Pain detection (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6). Default ON per Owner directive (2026-12-02); explicit workspace override enabled=false disables live keyword detection while keeping explicit "PD记录痛苦：" intake active.' },
-  { id: 'codex_conversation_ingestion', category: 'quiet', enabled: true, since: '2026-08-29', description: 'Codex Governance Closure Slice A — bounded governance-observation ingestion from the authenticated Codex Stop-hook transcript (visible user/assistant/tool facts only, ≤32 turns/≤7 days operational window, promotion substrate). Default ON per SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6; explicit enabled=false stops transcript reads; still requires granted v3 consent ledger.' },
   // PRI-1171 P2 (ticket ⑥): the third host joins the unified trajectory
   // ingestion seam. Three gates: host.workbuddy AND this flag AND a granted
   // v3 consent record for hostKind=workbuddy. Unlike Codex, the WorkBuddy
@@ -372,7 +315,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   { id: 'workbuddy_conversation_ingestion', category: 'quiet', enabled: true, since: '2026-11-11', description: 'PRI-1171 unified trajectory ingestion — bounded WorkBuddy transcript ingestion through the shared seam (visible Owner utterances, assistant turns, reasoning, tool facts) into governance_observations in trajectory.db. Default ON per SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6; explicit enabled=false stops transcript reads. Strictly fail-closed without an explicit Owner-confirmed granted v3 consent record for hostKind=workbuddy (W1).' },
   // PRI-1274 (B1): the one-time Workspace-level minimal identity-metadata
   // disclosure/authorization — SEPARATE from full conversation ingestion
-  // (codex_conversation_ingestion) and from automatic Pain submission
+  // (which requires explicit v3 consent) and from automatic Pain submission
   // (automatic_pain_submission). When granted, host-generated MCP request
   // `_meta` may pre-bind the submission session at the ORIGINAL Pain/Task
   // write, and the PostToolUse structured-receipt fallback may restore the
@@ -384,9 +327,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // implies this authorization, and this flag never implies conversation
   // ingestion.
   { id: 'host_identity_minimal_metadata', category: 'quiet', enabled: true, since: '2026-11-21', description: 'PRI-1274 B1 minimal identity-metadata authorization — allows persisting host session/turn/tool-call identity metadata (ids only, no content) from trusted MCP request _meta prebinding and the PostToolUse structured-receipt fallback. Default ON since SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07): session/turn ids are pseudonymous metadata strictly weaker than the conversation bodies the learning authorization already covers, and an off-by-default second gate was the silent-degradation trap the zero-config posture removes. Explicit enabled:false in a workspace config remains honored; flag-off = Pain submissions stay legally unbound (blocked_by_consent), zero identity metadata persisted, no transcript reads.' },
-  // MVP-Gone — permanently disabled, cannot be re-enabled
-  { id: 'nocturnal', category: 'gone', enabled: false, since: '2026-05-24', description: 'Nocturnal trinity pipeline (retired)' },
-  { id: 'idle_trigger', category: 'gone', enabled: false, since: '2026-05-24', description: 'Idle trigger for background processing (retired)' },
   // New user onboarding wizard — first-visit redirect to /welcome + demo story-a
   // trigger endpoint. Maintainer-approved MVP-Core (2026-07-01): promoted from
   // MVP-Quiet (default-off) to MVP-Core (default-on) after explicit maintainer

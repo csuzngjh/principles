@@ -142,7 +142,7 @@ const VALID_CONFIG = {
     prompt: { category: 'core', enabled: true },
     code_tool_hook: { category: 'core', enabled: true },
     defer_archive: { category: 'core', enabled: true },
-    feedback_channel: { category: 'quiet', enabled: true },
+    openclaw_diagnostician_consumer: { category: 'quiet', enabled: true },
   },
   runtimeProfiles: {
     'openclaw.default': { type: 'openclaw', source: 'default' },
@@ -2203,19 +2203,19 @@ describe('PRI-637: Console toggle records owner provenance', () => {
   it('writes source: owner for the toggled flag', async () => {
     writeConfig(VALID_CONFIG);
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/feedback_channel',
+      url: '/api/config/features/openclaw_diagnostician_consumer',
       body: { enabled: false },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/feedback_channel',
+      subPath: '/features/openclaw_diagnostician_consumer',
     });
     expect(res.statusCode).toBe(200);
 
     const features = readFeatures();
-    expect(features.feedback_channel?.enabled).toBe(false);
-    expect(features.feedback_channel?.source).toBe('owner');
+    expect(features.openclaw_diagnostician_consumer?.enabled).toBe(false);
+    expect(features.openclaw_diagnostician_consumer?.source).toBe('owner');
   });
 
   it('auto-creates a SPARSE features section on fresh configs (no default snapshot)', async () => {
@@ -2250,24 +2250,24 @@ describe('PRI-637: Console toggle records owner provenance', () => {
       ...VALID_CONFIG,
       features: {
         ...VALID_CONFIG.features,
-        feedback_channel: { category: 'quiet', enabled: false },
+        openclaw_diagnostician_consumer: { category: 'quiet', enabled: false },
       },
     });
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/feedback_channel',
+      url: '/api/config/features/openclaw_diagnostician_consumer',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/feedback_channel',
+      subPath: '/features/openclaw_diagnostician_consumer',
     });
     expect(res.statusCode).toBe(200);
 
     const features = readFeatures();
-    expect(features.feedback_channel?.enabled).toBe(true);
+    expect(features.openclaw_diagnostician_consumer?.enabled).toBe(true);
     // Explicit Owner action converts LEGACY_UNKNOWN → OWNER_PIN (PRI-637 §9.C).
-    expect(features.feedback_channel?.source).toBe('owner');
+    expect(features.openclaw_diagnostician_consumer?.source).toBe('owner');
     // Other flags untouched.
     expect(features.prompt?.enabled).toBe(true);
   });
@@ -2284,7 +2284,7 @@ describe('PRI-637: config writers do not snapshot merged defaults (sparse overri
     // must NOT materialize into config after an agent-binding update.
     writeConfig({
       ...VALID_CONFIG,
-      features: { feedback_channel: { category: 'quiet', enabled: false } },
+      features: { openclaw_diagnostician_consumer: { category: 'quiet', enabled: false } },
     });
     const req = createMockRequest('PATCH', {
       url: '/api/config/agents/diagnostician/binding',
@@ -2298,14 +2298,14 @@ describe('PRI-637: config writers do not snapshot merged defaults (sparse overri
     expect(res.statusCode).toBe(200);
 
     const features = readConfig().features as Record<string, unknown>;
-    expect(Object.keys(features)).toEqual(['feedback_channel']);
-    expect(features.feedback_channel).toEqual({ category: 'quiet', enabled: false });
+    expect(Object.keys(features)).toEqual(['openclaw_diagnostician_consumer']);
+    expect(features.openclaw_diagnostician_consumer).toEqual({ category: 'quiet', enabled: false });
   });
 
   it('updateDefaultRuntime preserves a sparse features section', async () => {
     writeConfig({
       ...VALID_CONFIG,
-      features: { feedback_channel: { category: 'quiet', enabled: false } },
+      features: { openclaw_diagnostician_consumer: { category: 'quiet', enabled: false } },
     });
     const req = createMockRequest('PATCH', {
       url: '/api/config/default-runtime',
@@ -2319,8 +2319,8 @@ describe('PRI-637: config writers do not snapshot merged defaults (sparse overri
     expect(res.statusCode).toBe(200);
 
     const features = readConfig().features as Record<string, unknown>;
-    expect(Object.keys(features)).toEqual(['feedback_channel']);
-    expect(features.feedback_channel).toEqual({ category: 'quiet', enabled: false });
+    expect(Object.keys(features)).toEqual(['openclaw_diagnostician_consumer']);
+    expect(features.openclaw_diagnostician_consumer).toEqual({ category: 'quiet', enabled: false });
   });
 
   it('updateFeatureFlag preserves other unknown flags and sections', async () => {
@@ -2333,13 +2333,13 @@ describe('PRI-637: config writers do not snapshot merged defaults (sparse overri
       customSection: { note: 'preserve-me' },
     });
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/feedback_channel',
+      url: '/api/config/features/openclaw_diagnostician_consumer',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/feedback_channel',
+      subPath: '/features/openclaw_diagnostician_consumer',
     });
     expect(res.statusCode).toBe(200);
 

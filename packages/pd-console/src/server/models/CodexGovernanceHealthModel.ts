@@ -51,7 +51,6 @@ export interface CodexGovernanceHealth {
   runtimeVersion: string;
   codexIngestionMinVersion: string;
   codexIngestionVerifiedVersion: string;
-  ingestionFlag: { enabled: boolean; source: string };
   consent: { state: string; disclosureStale?: boolean; failureReason?: string; nextAction?: string };
   workspaceInit: { initialized: boolean; reason?: string };
   hooksTrust: { detectable: boolean; trusted?: boolean; reason?: string };

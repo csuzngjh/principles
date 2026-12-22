@@ -978,7 +978,7 @@ describe('WorkBuddyHostInstaller — explicit governance enable/disable', () => 
       // key at 2-space indent, then the required top-level sections at 0.
       fs.writeFileSync(configPath, governanceConfigYaml(
         ['    category: quiet', '    source: owner', '    enabled: false'],
-        ['  signal_collector:', '    enabled: true # neighbor override', '    category: quiet'],
+        ['  automatic_pain_submission:', '    enabled: true # neighbor override', '    category: quiet'],
       ));
 
       const outcome = setWorkbuddyGovernanceFlag(dir, true);
@@ -987,11 +987,11 @@ describe('WorkBuddyHostInstaller — explicit governance enable/disable', () => 
       const text = fs.readFileSync(configPath, 'utf8');
       expect(text).toContain('enabled: true # neighbor override');
       const parsed = parseYaml(text) as { features: Record<string, Record<string, unknown>> };
-      expect(parsed.features.signal_collector!.enabled).toBe(true);
+      expect(parsed.features.automatic_pain_submission!.enabled).toBe(true);
       expect(parsed.features['host.workbuddy']!.enabled).toBe(true);
       expect(parsed.features['host.workbuddy']!.source).toBe('owner');
       expect(readGovernanceFlagThroughProductionLoader(dir)).toBe(true);
-      expect(readGovernanceFlagThroughProductionLoader(dir, 'signal_collector')).toBe(true);
+      expect(readGovernanceFlagThroughProductionLoader(dir, 'automatic_pain_submission')).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1404,16 +1404,16 @@ describe('line-targeted flag editing (comment-preserving migration)', () => {
   it('the generic editor works for any flag id (not just host.workbuddy)', () => {
     const beforeText = [
       'features:',
-      '  signal_collector:',
+      '  automatic_pain_submission:',
       '    enabled: true # neighbor',
-      '    category: core',
+      '    category: quiet',
       '',
     ].join('\n');
     const { dir, configPath } = seed(beforeText);
-    const outcome = setWorkbuddyFeatureFlag(dir, { flagId: 'signal_collector', enabled: false, category: 'core' });
+    const outcome = setWorkbuddyFeatureFlag(dir, { flagId: 'automatic_pain_submission', enabled: false, category: 'quiet' });
     expect(outcome.ok).toBe(true);
     const afterText = fs.readFileSync(configPath, 'utf8');
-    expect(afterText).toBe('features:\n  signal_collector:\n    enabled: false # neighbor\n    category: core\n');
+    expect(afterText).toBe('features:\n  automatic_pain_submission:\n    enabled: false # neighbor\n    category: quiet\n');
   });
 
   it('tolerates quoted values, trailing spaces and reversed key order, preserving quote style', () => {

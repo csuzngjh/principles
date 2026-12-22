@@ -342,7 +342,7 @@ export async function registerCurrentTurnOwnerStatement(args: {
       nextAction: 'The workspace .pd/config.yaml could not be validated, so conversation-ingestion consent could not be determined; nothing was recorded. Repair the workspace configuration and retry.',
     };
   }
-  const conversationIngestionEnabled = computeFeatureFlagsFromConfig(config.effective).flags.codex_conversation_ingestion?.enabled === true;
+  const conversationIngestionEnabled = computeFeatureFlagsFromConfig(config.effective).flags['host.codex']?.enabled === true;
   return recordExplicitOwnerStatement({
     rawPayload: {
       session_id: context.sessionId,

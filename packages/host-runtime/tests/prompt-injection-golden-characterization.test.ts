@@ -42,7 +42,6 @@ function tempWorkspace(): string {
   tempDirs.push(workspaceDir);
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   const config = getDefaultPdConfig();
-  config.features.abstraction_layer_v1 = { ...config.features.abstraction_layer_v1, enabled: true };
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
   return workspaceDir;
 }

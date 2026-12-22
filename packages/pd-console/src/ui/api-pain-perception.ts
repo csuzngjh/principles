@@ -29,7 +29,6 @@ export interface PainPerceptionData {
   readonly flags: {
     readonly automatic_pain_submission: boolean;
     readonly workbuddy_live_keyword_pain: boolean;
-    readonly codex_conversation_ingestion: boolean;
     readonly workbuddy_conversation_ingestion: boolean;
   };
   readonly hosts: {
@@ -191,7 +190,6 @@ function parsePainPerception(raw: unknown): PainPerceptionData | null {
   if (
     typeof f.automatic_pain_submission !== 'boolean' ||
     typeof f.workbuddy_live_keyword_pain !== 'boolean' ||
-    typeof f.codex_conversation_ingestion !== 'boolean' ||
     typeof f.workbuddy_conversation_ingestion !== 'boolean'
   ) {
     return null;
@@ -207,7 +205,6 @@ function parsePainPerception(raw: unknown): PainPerceptionData | null {
     flags: {
       automatic_pain_submission: f.automatic_pain_submission,
       workbuddy_live_keyword_pain: f.workbuddy_live_keyword_pain,
-      codex_conversation_ingestion: f.codex_conversation_ingestion,
       workbuddy_conversation_ingestion: f.workbuddy_conversation_ingestion,
     },
     hosts: { openclaw, codex, workbuddy },

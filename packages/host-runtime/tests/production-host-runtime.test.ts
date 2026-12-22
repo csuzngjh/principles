@@ -70,14 +70,14 @@ describe('shared production workspace and config', () => {
     const workspaceDir = tempWorkspace();
     const config = getDefaultPdConfig();
     config.features['host.codex'].enabled = false;
-    config.features.abstraction_layer_v1.enabled = false;
+    config.features.openclaw_diagnostician_consumer.enabled = false;
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
     expect(loadPdConfigForPlugin(workspaceDir)).toMatchObject({
       ok: true,
       source: 'user_config',
       effective: { config: { features: {
         'host.codex': { enabled: false },
-        abstraction_layer_v1: { enabled: false },
+        openclaw_diagnostician_consumer: { enabled: false },
       } } },
     });
 

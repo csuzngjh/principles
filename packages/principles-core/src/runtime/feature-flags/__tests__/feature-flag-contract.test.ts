@@ -150,7 +150,7 @@ describe('computeEffectiveFlags', () => {
 
   it('returns workspace_file source when user flags are provided', () => {
     const userFlags = {
-      feedback_channel: { enabled: true, since: '2026-06-01' },
+      openclaw_diagnostician_consumer: { enabled: true, since: '2026-11-11' },
     };
     const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
     expect(result.source).toBe('workspace_file');
@@ -220,65 +220,25 @@ describe('computeEffectiveFlags', () => {
     const result = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
     const quietFlags = Object.values(result.flags).filter(f => f.category === 'quiet');
     for (const flag of quietFlags) {
-      // feedback_channel is a quiet flag that defaults on (MVP seed channel)
-      if (flag.id === 'feedback_channel') continue;
-      if (flag.id === 'correction_observer') continue;
       if (flag.id === 'diagnostician_async_cli') continue;
-      if (flag.id === 'internalization_auto_consumer') continue;
       // SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §8.4 / v0.5 changelog: L3
       // automatic diagnosis ships default-on (there was no automatic
       // diagnosis before it); flag-off leaves tasks pending for L2.
       if (flag.id === 'openclaw_diagnostician_consumer') continue;
-      // PRI-738 retirement (2026-09-17): both migrated flags are 'gone'
-      // tombstones now — observable rejection of stale config, no lifecycle
-      // row, no runtime branch.
-      if (flag.id === 'release_manager_shadow') continue;
-      if (flag.id === 'release_manager_write_authority') continue;
-      // PRI-797 graduation (Owner directive 2026-09-15): signalCollector
-      // defaults on — an unconfigured runtime profile degrades to keyword-only
-      // with a visible WARN + `pd config doctor` needs_setup instead of a
-      // silent semantic-detection gap — see QUIET_FLAG_LIFECYCLE GRADUATE
-      // row; rollback = config override.
-      if (flag.id === 'signal_collector') continue;
       // SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07):
       // identity metadata defaults on — the off-by-default second gate caused
       // silent evidence-chain degradation in production; explicit workspace
       // override enabled=false remains honored.
       if (flag.id === 'host_identity_minimal_metadata') continue;
       // SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6 (Owner directive 2026-12-02):
-      // the 4 pain perception flags default on (rollback = explicit config override).
+      // remaining default-on quiet pain perception flags (rollback = explicit config override).
       if (
         flag.id === 'automatic_pain_submission' ||
         flag.id === 'workbuddy_live_keyword_pain' ||
-        flag.id === 'codex_conversation_ingestion' ||
         flag.id === 'workbuddy_conversation_ingestion'
       ) continue;
       expect(flag.enabled, `quiet flag ${flag.id} should default off`).toBe(false);
     }
-  });
-
-  // PRI-797 (Owner directive 2026-09-15): signal_collector graduates to
-  // default-on while staying quiet. The flag gates only the LLM deep-judgment
-  // path (ambiguous terms / missed keywords) — keyword detection runs
-  // regardless; an unconfigured runtime profile must degrade to keyword-only
-  // with a visible WARN + `pd config doctor` needs_setup instead of failing
-  // silently. Category stays quiet: rollback is an explicit config override,
-  // not a core-flag promotion.
-  it('PRI-797: signal_collector graduates to default-on while staying quiet (rollback = config override)', () => {
-    const result = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-    const flag = result.flags.signal_collector;
-    expect(flag, 'flag must stay registered').toBeDefined();
-    expect(flag?.enabled, 'graduated flag should default on').toBe(true);
-    expect(flag?.category, 'stays quiet — rollback path is a config override').toBe('quiet');
-  });
-
-  it('PRI-797: signal_collector remains disableable via explicit config override', () => {
-    const result = computeEffectiveFlags(
-      { signal_collector: { enabled: false, since: '2026-09-15' } },
-      DEFAULT_FEATURE_FLAGS,
-      '/test/.pd/feature-flags.yaml',
-    );
-    expect(result.flags.signal_collector?.enabled).toBe(false);
   });
 
   it('enables every approved MVP-Core flag after the RuleCode rollout gate', () => {
@@ -300,16 +260,17 @@ describe('computeEffectiveFlags', () => {
   });
 
   it('gone flags are always disabled regardless of config', () => {
-    const goneDefault = DEFAULT_FEATURE_FLAGS.find(f => f.category === 'gone');
-    if (!goneDefault) return;
+    const syntheticDefaults = [
+      { id: 'synthetic_gone_flag', category: 'gone' as const, enabled: false, since: '2026-05-24', description: 'Synthetic gone tombstone' },
+    ];
     const userFlags = {
-      [goneDefault.id]: { enabled: true, since: '2026-05-24' },
+      synthetic_gone_flag: { enabled: true, since: '2026-05-24' },
     };
-    const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-    const goneFlag = result.flags[goneDefault.id];
-    if (goneFlag) {
-      expect(goneFlag.enabled).toBe(false);
-    }
+    const result = computeEffectiveFlags(userFlags, syntheticDefaults, '/test/.pd/feature-flags.yaml');
+    const goneFlag = result.flags.synthetic_gone_flag;
+    expect(goneFlag).toBeDefined();
+    expect(goneFlag?.enabled).toBe(false);
+    expect(result.warnings.some(w => w.includes('synthetic_gone_flag') && w.includes('cannot be re-enabled'))).toBe(true);
   });
 
   it('allows diagnostician_async_cli to be enabled independently', () => {
@@ -371,22 +332,22 @@ describe('DEFAULT_FEATURE_FLAGS', () => {
     }
   });
 
-  it('keeps gfi as a gone tombstone (GFI removed 2026-11-04)', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'gfi');
-    expect(flag).toBeDefined();
-    if (flag) {
-      expect(flag.category).toBe('gone');
-      expect(flag.enabled).toBe(false);
-    }
-  });
-
-  it('contains feedback_channel quiet flag (default on)', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'feedback_channel');
-    expect(flag).toBeDefined();
-    if (flag) {
-      expect(flag.category).toBe('quiet');
-      expect(flag.enabled).toBe(true);
-    }
+  it('legacy .pd/config.yaml overrides containing Batch 1 removed flags emit unknown flag ignored warnings without throwing or enabling them', () => {
+    const result = computeEffectiveFlags(
+      {
+        gfi: { category: 'gone', enabled: true },
+        feedback_channel: { category: 'quiet', enabled: false },
+        codex_conversation_ingestion: { category: 'quiet', enabled: true },
+      },
+      DEFAULT_FEATURE_FLAGS,
+      '/test/.pd/config.yaml',
+    );
+    expect(Object.hasOwn(result.flags, 'gfi')).toBe(false);
+    expect(Object.hasOwn(result.flags, 'feedback_channel')).toBe(false);
+    expect(Object.hasOwn(result.flags, 'codex_conversation_ingestion')).toBe(false);
+    expect(result.warnings).toContain("flag 'gfi': unknown flag ignored");
+    expect(result.warnings).toContain("flag 'feedback_channel': unknown flag ignored");
+    expect(result.warnings).toContain("flag 'codex_conversation_ingestion': unknown flag ignored");
   });
 
   it('all flags have valid since dates', () => {
@@ -542,35 +503,39 @@ describe('new_user_onboarding flag', () => {
   });
 });
 
-describe('PRI-1137 shared host runtime rollout flag', () => {
-  it('registers abstraction_layer_v1 as a gone tombstone, default-off, keeping its original date', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'abstraction_layer_v1');
-    expect(flag).toMatchObject({
-      id: 'abstraction_layer_v1',
-      category: 'gone',
-      enabled: false,
-      since: '2026-08-13',
-    });
+describe('synthetic gone tombstone contract (computeEffectiveFlags)', () => {
+  const syntheticGoneRegistry = [
+    { id: 'synthetic_retired_route', category: 'gone' as const, enabled: false, since: '2026-08-13', description: 'Synthetic gone tombstone' },
+  ];
+
+  it('a stale enabled:true override on a gone tombstone cannot resurrect it', () => {
+    const result = computeEffectiveFlags(
+      { synthetic_retired_route: { category: 'gone', enabled: true } },
+      syntheticGoneRegistry,
+      '/test/.pd/config.yaml',
+    );
+    expect(result.flags.synthetic_retired_route?.enabled).toBe(false);
+    expect(result.warnings.some(w => w.includes('synthetic_retired_route') && w.includes('cannot be re-enabled'))).toBe(true);
   });
 
-  it('a stale enabled:true in an old config cannot resurrect the legacy route', () => {
+  it('an explicit gone rollback stays false without warning', () => {
+    const result = computeEffectiveFlags(
+      { synthetic_retired_route: { category: 'gone', enabled: false } },
+      syntheticGoneRegistry,
+      '/test/.pd/config.yaml',
+    );
+    expect(result.flags.synthetic_retired_route?.enabled).toBe(false);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('abstraction_layer_v1 tombstone was removed in Batch 1 and emits unknown flag ignored', () => {
+    expect(DEFAULT_FEATURE_FLAGS.find(f => f.id === 'abstraction_layer_v1')).toBeUndefined();
     const result = computeEffectiveFlags(
       { abstraction_layer_v1: { category: 'gone', enabled: true } },
       DEFAULT_FEATURE_FLAGS,
       '/test/.pd/config.yaml',
     );
-    // Gone tombstone: the override is rejected observably and the computed
-    // value stays false — no runtime consumer may read it as a route switch.
-    expect(result.flags.abstraction_layer_v1?.enabled).toBe(false);
-    expect(result.warnings.some(w => w.includes('abstraction_layer_v1') && w.includes('cannot be re-enabled'))).toBe(true);
-  });
-
-  it('an explicit abstraction_layer_v1 rollback stays false', () => {
-    const result = computeEffectiveFlags(
-      { abstraction_layer_v1: { category: 'gone', enabled: false } },
-      DEFAULT_FEATURE_FLAGS,
-      '/test/.pd/config.yaml',
-    );
-    expect(result.flags.abstraction_layer_v1?.enabled).toBe(false);
+    expect(Object.hasOwn(result.flags, 'abstraction_layer_v1')).toBe(false);
+    expect(result.warnings).toContain("flag 'abstraction_layer_v1': unknown flag ignored");
   });
 });

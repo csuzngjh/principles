@@ -538,7 +538,6 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
   // ingestion consent gate emits its structured degradation diagnostic on
   // every turn (fail-loud).
   ensureLearningAuthorizationSelfAssembled(resolution.workspaceDir, 'codex');
-  const ingestionEnabled = flags.codex_conversation_ingestion?.enabled === true;
   // PRI-1196: selection timing. Absent = 'sync' — every existing workspace
   // keeps the historical behavior. Background mode never builds the sync
   // provider, so this turn cannot be scored twice.
@@ -567,13 +566,9 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     // Stop is the turn-complete ingestion trigger (G1 §2): no dispatch route,
     // and Codex's Stop output schema has no hookSpecificOutput — the neutral
     // result is exactly `{}` on stdout (runtime contract: "PD emits empty
-    // stdout on Stop"). Flag-off preserves the zero-transcript-read invariant
-    // and emits ONE bounded structured feature_disabled fact per completed
-    // turn on stderr — never stdout, and never on the per-tool events (that
-    // would be per-event noise).
-    const stderr = ingestionEnabled
-      ? [...closeWarnings, ...clearDiagnostics, ...await runConversationIngestion({ rawPayload: parsed, kind: event.kind, workspaceDir: resolution.workspaceDir, env: _env })]
-      : [...closeWarnings, ...clearDiagnostics, diagnostic('feature_disabled', 'Enable bounded conversation ingestion in the selected Workspace .pd/config.yaml — in the existing "features:" block set codex_conversation_ingestion: {enabled: true} (one flat key, not nested).')];
+    // stdout on Stop"). Consent-gated transcript reads remain fail-closed
+    // inside runConversationIngestion / ingestCodexConversation.
+    const stderr = [...closeWarnings, ...clearDiagnostics, ...await runConversationIngestion({ rawPayload: parsed, kind: event.kind, workspaceDir: resolution.workspaceDir, env: _env })];
     // Clean up the background turn whenever THIS turn was tracked, even if the
     // timing was switched back to `sync` mid-turn: the started marker outlives
     // the setting, and leaving it behind would strand a late result (P1-2).
@@ -586,15 +581,13 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       };
       if (hasAdaptiveAppendTurn(backgroundKey)) finalizeBackgroundTurn(backgroundKey);
     }
-    if (ingestionEnabled) {
-      recordIdleAuditTurnCompleted({
-        workspaceDir: resolution.workspaceDir,
-        hostKind: 'codex',
-        sessionId: event.context.sessionId,
-        turnEndSource: 'stop_hook',
-        hasActiveRun: false,
-      });
-    }
+    recordIdleAuditTurnCompleted({
+      workspaceDir: resolution.workspaceDir,
+      hostKind: 'codex',
+      sessionId: event.context.sessionId,
+      turnEndSource: 'stop_hook',
+      hasActiveRun: false,
+    });
     return { stdout: {}, exitCode: 0, stderr };
   }
 
@@ -620,15 +613,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     // ingestion or admission runs — then, when the prefix matched, the live
     // observation ingestion for this SAME payload runs BEFORE the explicit
     // registration, because the registration's evidence promotion requires
-    // the trigger observation to already be persisted. Registering first and
-    // ingesting afterwards made every FIRST submission of a rollout degrade
-    // with rollout_not_found/trigger_not_found (the trigger row only appeared
-    // in the later ingestion pass). Works regardless of the
-    // codex_conversation_ingestion flag: flag-off skips the ingestion call
-    // entirely, and the registration discloses promotion as skipped
-    // (conversation_ingestion_disabled) instead of misreporting a missing
-    // substrate; only the transcript PATH is ever validated (rollout
-    // identity), never conversation content.
+    // the trigger observation to already be persisted.
     let explicitReceiptContext: string | undefined;
     const explicitDiagnostics: string[] = [];
     let explicitPrefixMatched = false;
@@ -639,9 +624,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       // host-verified identity (ids and paths only — never prompt text) so
       // `pd pain explicit` can register the Owner's verbatim words through
       // the same admission chain as the prefix entry, with the model never
-      // seeing or guessing lineage ids. Not gated by the ingestion flag; a
-      // write failure degrades only that entry (the prefix entry never
-      // needed this file).
+      // seeing or guessing lineage ids.
       const turnContext = writeCurrentTurnContext({ rawPayload: parsed, workspaceDir: resolution.workspaceDir, env: _env });
       if (!turnContext.ok) {
         explicitDiagnostics.push(diagnostic(`turn_context_${turnContext.reason}`, turnContext.nextAction));
@@ -655,20 +638,18 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       }
     }
 
-    const ingestionDiagnostics = ingestionEnabled
-      ? await runConversationIngestion({
-        rawPayload: parsed,
-        kind: event.kind,
-        workspaceDir: resolution.workspaceDir,
-        env: _env,
-        // CR-07: the prefix parse above already decided this turn's user
-        // prompt belongs to the explicit path — suppress the generic
-        // correction candidate so exactly one writer processes the
-        // observation (A17), and the trigger observation is in place before
-        // the explicit registration promotes evidence around it.
-        ...(explicitPrefixMatched ? { suppressCorrectionCandidate: true } : {}),
-      })
-      : [];
+    const ingestionDiagnostics = await runConversationIngestion({
+      rawPayload: parsed,
+      kind: event.kind,
+      workspaceDir: resolution.workspaceDir,
+      env: _env,
+      // CR-07: the prefix parse above already decided this turn's user
+      // prompt belongs to the explicit path — suppress the generic
+      // correction candidate so exactly one writer processes the
+      // observation (A17), and the trigger observation is in place before
+      // the explicit registration promotes evidence around it.
+      ...(explicitPrefixMatched ? { suppressCorrectionCandidate: true } : {}),
+    });
 
     if (explicitPrefixMatched) {
       if (explicitStatementText === null) {
@@ -684,7 +665,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
           workspaceDir: resolution.workspaceDir,
           statementText: explicitStatementText,
           env: _env,
-          conversationIngestionEnabled: ingestionEnabled,
+          conversationIngestionEnabled: true,
         });
         if (receipt.status === 'received') {
           const promotionNotice = receipt.promotionDegraded === 'conversation_ingestion_disabled'
@@ -857,7 +838,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       hostKind: 'codex',
       toolSemantics,
       afterToolCallEnvironment: () => ({
-        hostVersion: ingestionEnabled ? codexSessionVersion(parsed, resolution.workspaceDir, _env) : null,
+        hostVersion: codexSessionVersion(parsed, resolution.workspaceDir, _env),
         runtimeVersion: process.version,
         agentConfigDigest: environmentFactDigestOrNull(config.effective),
         modelConfigDigest: environmentFactDigestOrNull(event.context.modelContext),
@@ -867,7 +848,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       ruleContextProvider: createCodexRuleContextProvider({
         workspaceDir: resolution.workspaceDir,
         projectDir: requestedCwd,
-        enabled: ingestionEnabled,
+        enabled: true,
         cutoffAt: hookEpoch,
         currentToolUseId: event.context.toolCallId ?? '',
         toolSemantics,

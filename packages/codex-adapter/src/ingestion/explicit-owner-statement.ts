@@ -204,6 +204,9 @@ export async function recordExplicitOwnerStatement(args: {
     return { status: 'rejected', reason: 'lineage_invalid', nextAction: `${validated.reason}: ${validated.nextAction}`.slice(0, 400) };
   }
 
+  const ingestionAuthorized = args.conversationIngestionEnabled
+    && readSourceMaterialAuthorization({ workspaceDir: args.workspaceDir, hostKind: 'codex' }).status === 'authorized';
+
   const candidate: GovernanceSignalCandidate = {
     kind: 'user_correction',
     hostKind: 'codex',
@@ -221,12 +224,7 @@ export async function recordExplicitOwnerStatement(args: {
     // CONTENT, so it runs only under the conversation-ingestion consent;
     // when consent is off (or the match fails) the statement persists as
     // Agent-derived — classified down, never rejected outright.
-    ...(args.explicitChannel === 'codex_explicit_agent' && args.conversationIngestionEnabled
-      // Transcript content is consent-governed material: the feature flag
-      // alone is not the authority — the consent ledger must still grant
-      // codex ingestion before any confirmation reads transcript content
-      // (a revoked-but-still-flagged workspace must not mint exemptions).
-      && readSourceMaterialAuthorization({ workspaceDir: args.workspaceDir, hostKind: 'codex' }).status === 'authorized'
+    ...(args.explicitChannel === 'codex_explicit_agent' && ingestionAuthorized
       && verifyOwnerVerbatimTurnMatch({ validated, turnId: fields.turnId, statementText: args.statementText })
       ? { ownerVerbatimConfirmed: true }
       : {}),
@@ -260,7 +258,7 @@ export async function recordExplicitOwnerStatement(args: {
   // (Case A: task missing → created later; Case C: promotion missing →
   // retried once the trigger observation arrives).
   let promotionDegraded: string | undefined;
-  if (args.conversationIngestionEnabled) {
+  if (ingestionAuthorized) {
     const promoted = promoteAdmittedGovernanceEvidence({
       workspaceDir: args.workspaceDir,
       rolloutIdentity: validated.rolloutIdentity,

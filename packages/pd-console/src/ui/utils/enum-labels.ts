@@ -106,12 +106,7 @@ const LOCAL_LABELS: Record<EnumCategory, Record<string, string>> = {
     'prompt': '提示词注入',
     'code_tool_hook': '代码工具钩子',
     'defer_archive': '延迟归档',
-    'correction_observer': '纠正观察器',
-    'internalization_auto_consumer': '内化自动消费器',
-    'feedback_channel': '反馈通道',
-    'evolution_worker': '进化工作器',
     'diagnostician_async_cli': '诊断器异步 CLI',
-    'internalization_core_grounding': '内化核心锚定',
     'l2_dreamer': 'L2 Dreamer 循环',
   },
   confidence: {

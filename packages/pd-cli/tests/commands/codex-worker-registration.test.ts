@@ -107,7 +107,6 @@ describe('codex ingest catch-up handler (functional)', () => {
     fs.writeFileSync(path.join(workspaceDir, '.state', 'trajectory.db'), '');
     const config = getDefaultPdConfig();
     config.features['host.codex'].enabled = true;
-    config.features.codex_conversation_ingestion.enabled = false;
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
     logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   });
@@ -117,14 +116,14 @@ describe('codex ingest catch-up handler (functional)', () => {
     fs.rmSync(workspaceDir, { recursive: true, force: true });
   });
 
-  it('emits exactly one JSON object and skips with reason+nextAction when ingestion is off', { timeout: 20_000 }, async () => {
+  it('emits exactly one JSON object and skips with reason+nextAction when v3 consent is not granted', { timeout: 20_000 }, async () => {
     const { handleCodexIngestCatchUp } = await import('../../src/commands/codex-ingest-catchup.js');
     await handleCodexIngestCatchUp({ workspace: workspaceDir, json: true });
     expect(logSpy).toHaveBeenCalledTimes(1);
     const report = JSON.parse(logSpy.mock.calls[0]?.[0] as string) as { status: string; reason: string; nextAction: string };
     expect(report.status).toBe('skipped');
-    expect(report.reason).toBe('feature_disabled');
-    expect(report.nextAction).toContain('codex_conversation_ingestion');
+    expect(report.reason).toBe('consent_not_granted:not_present');
+    expect(report.nextAction).toContain('pd codex setup');
     expect(process.exitCode ?? 0).toBe(0);
   });
 });
@@ -162,8 +161,7 @@ describe('codex worker handler (functional)', () => {
     fs.writeFileSync(path.join(workspaceDir, '.state', 'trajectory.db'), '');
     writeOwnership('service_host_owned');
     const config = getDefaultPdConfig();
-    config.features['host.codex'].enabled = true;
-    config.features.internalization_auto_consumer.enabled = false;
+    config.features['host.codex'].enabled = false;
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
     logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   });
@@ -176,14 +174,14 @@ describe('codex worker handler (functional)', () => {
     fs.rmSync(pdHomeDir, { recursive: true, force: true });
   });
 
-  it('--once reports paused with reason+nextAction when the consumer flag is off', { timeout: 20_000 }, async () => {
+  it('--once reports paused with reason+nextAction when host.codex is off', { timeout: 20_000 }, async () => {
     const { handleCodexWorker } = await import('../../src/commands/codex-worker.js');
     await handleCodexWorker({ workspace: workspaceDir, once: true, json: true });
     expect(logSpy).toHaveBeenCalledTimes(1);
     const report = JSON.parse(logSpy.mock.calls[0]?.[0] as string) as { mode: string; reason: string; nextAction: string };
     expect(report.mode).toBe('paused');
-    expect(report.reason).toBe('internalization_auto_consumer_disabled');
-    expect(report.nextAction).toContain('pd diagnose');
+    expect(report.reason).toBe('host.codex_disabled');
+    expect(report.nextAction).toContain('host.codex');
     expect(process.exitCode ?? 0).toBe(0);
   });
 
@@ -199,23 +197,43 @@ describe('codex worker handler (functional)', () => {
   });
 
   it('--once without --json prints the human-readable cycle report', { timeout: 20_000 }, async () => {
-    const { handleCodexWorker } = await import('../../src/commands/codex-worker.js');
-    await handleCodexWorker({ workspace: workspaceDir, once: true, json: false });
-    // Human-readable form: one multi-line report, no JSON envelope.
-    const output = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
-    expect(output).toContain('Codex workspace worker');
-    expect(output).toContain('mode: paused');
-    expect(output).toContain('catch-up:');
-    expect(output).toContain('reconcile:');
-    expect(output).toContain('next action:');
-    expect(process.exitCode ?? 0).toBe(0);
+    const { createRuntimeStateHandle } = await import('@principles/core/runtime');
+    const { initTrajectorySchema } = await import('principles-disciple');
+    fs.rmSync(path.join(workspaceDir, '.state', 'trajectory.db'), { force: true });
+    initTrajectorySchema(workspaceDir);
+    const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: true });
+    await handle.close();
+    const config = getDefaultPdConfig();
+    config.features['host.codex'].enabled = true;
+    config.runtimeProfiles['pd.default'] = {
+      type: 'pi-ai',
+      provider: 'anthropic',
+      model: 'claude-3-5-sonnet',
+      apiKeyEnv: 'PD_CLI_TEST_API_KEY',
+    };
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+    const prevKey = process.env.PD_CLI_TEST_API_KEY;
+    process.env.PD_CLI_TEST_API_KEY = 'test-key';
+    try {
+      const { handleCodexWorker } = await import('../../src/commands/codex-worker.js');
+      await handleCodexWorker({ workspace: workspaceDir, once: true, json: false });
+      // Human-readable form: one multi-line report, no JSON envelope.
+      const output = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(output).toContain('Codex workspace worker');
+      expect(output).toContain('mode: ready');
+      expect(output).toContain('catch-up:');
+      expect(output).toContain('reconcile:');
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      if (prevKey === undefined) delete process.env.PD_CLI_TEST_API_KEY;
+      else process.env.PD_CLI_TEST_API_KEY = prevKey;
+    }
   });
 
   it('--status reports Service Host ownership truthfully and pauses a no-record workspace without Companion copy', async () => {
     const { handleCodexWorker } = await import('../../src/commands/codex-worker.js');
     const config = getDefaultPdConfig();
     config.features['host.codex'].enabled = true;
-    config.features.internalization_auto_consumer.enabled = true;
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
     writeOwnership('no_record');
     await handleCodexWorker({ workspace: workspaceDir, status: true, json: true });

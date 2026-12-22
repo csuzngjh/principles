@@ -227,7 +227,7 @@ function safeAssess(assess: () => HostIngestionHealth): HostIngestionHealth {
   }
 }
 
-function resolveFlags(workspaceDir: string, hostFlagKey: string, ingestionFlagKey: string): FlagVerdict {
+function resolveFlags(workspaceDir: string, hostFlagKey: string, ingestionFlagKey: string | null): FlagVerdict {
   const configLoad = loadPdConfigForPlugin(workspaceDir);
   if (!configLoad.ok) {
     const [first] = configLoad.errors;
@@ -242,7 +242,7 @@ function resolveFlags(workspaceDir: string, hostFlagKey: string, ingestionFlagKe
   return {
     source: configLoad.source,
     hostEnabled: isFeatureEnabled(flags, hostFlagKey),
-    ingestionEnabled: isFeatureEnabled(flags, ingestionFlagKey),
+    ingestionEnabled: ingestionFlagKey !== null ? isFeatureEnabled(flags, ingestionFlagKey) : true,
   };
 }
 
@@ -389,7 +389,7 @@ function summarizeCheckpoints(
 }
 
 function assessCodex(workspaceDir: string, locator: CodexLocator | null, codexHomeOverride: string | undefined): HostIngestionHealth {
-  const verdict = resolveFlags(workspaceDir, 'host.codex', 'codex_conversation_ingestion');
+  const verdict = resolveFlags(workspaceDir, 'host.codex', null);
   // Consent BEFORE any transcript locate (privacy ordering, same discipline as
   // the workbuddy row): a revoked or absent grant must not walk the host's
   // sessions tree — the health surface then describes store rows only.

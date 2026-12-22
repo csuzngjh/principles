@@ -27,9 +27,7 @@ vi.mock('@principles/core/runtime', () => ({
 const { mockLoadPdConfig, mockComputeFlagsFromLoadResult } = vi.hoisted(() => ({
   mockLoadPdConfig: vi.fn().mockReturnValue({ ok: true, effective: {}, source: 'defaults' }),
   mockComputeFlagsFromLoadResult: vi.fn().mockReturnValue({
-    flags: {
-      internalization_auto_consumer: { id: 'internalization_auto_consumer', enabled: true, category: 'quiet' },
-    },
+    flags: {},
     enabledChannels: ['prompt', 'code_tool_hook', 'defer_archive'],
     warnings: [],
   }),
@@ -73,9 +71,7 @@ describe('handleRuntimeInternalizationQueue', () => {
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockLoadPdConfig.mockReturnValue({ ok: true, effective: {}, source: 'defaults' });
     mockComputeFlagsFromLoadResult.mockReturnValue({
-      flags: {
-        internalization_auto_consumer: { id: 'internalization_auto_consumer', enabled: true, category: 'quiet' },
-      },
+      flags: {},
       enabledChannels: ['prompt', 'code_tool_hook', 'defer_archive'],
       warnings: [],
     });
@@ -292,9 +288,7 @@ describe('handleRuntimeInternalizationQueue', () => {
       noReadyTasks: null,
     });
     mockComputeFlagsFromLoadResult.mockReturnValue({
-      flags: {
-        internalization_auto_consumer: { id: 'internalization_auto_consumer', enabled: true, category: 'quiet' },
-      },
+      flags: {},
       enabledChannels: ['prompt', 'code_tool_hook', 'defer_archive'],
       warnings: [],
     });
@@ -304,30 +298,6 @@ describe('handleRuntimeInternalizationQueue', () => {
     const output = JSON.parse(consoleLogSpy.mock.calls[0][0]);
     expect(output.consumerStatus).toBe('auto_consumer_enabled');
     expect(output.nextAction).toBeUndefined();
-  });
-
-  it('ready tasks + auto-consumer disabled via config → consumerStatus=manual_action_required + nextAction in JSON', async () => {
-    mockGetSnapshot.mockResolvedValue({
-      ...emptySnapshot(),
-      pendingCount: 3,
-      readyTasks: [
-        { taskId: 'task_dreamer_1', taskKind: 'dreamer', channel: 'prompt' },
-      ],
-      noReadyTasks: null,
-    });
-    mockComputeFlagsFromLoadResult.mockReturnValue({
-      flags: {
-        internalization_auto_consumer: { id: 'internalization_auto_consumer', enabled: false, category: 'quiet' },
-      },
-      enabledChannels: ['prompt', 'code_tool_hook', 'defer_archive'],
-      warnings: [],
-    });
-
-    await handleRuntimeInternalizationQueue({ workspace: WS, json: true });
-
-    const output = JSON.parse(consoleLogSpy.mock.calls[0][0]);
-    expect(output.consumerStatus).toBe('manual_action_required');
-    expect(output.nextAction).toContain('pd runtime internalization run-once');
   });
 
   it('no ready tasks → no consumerStatus or nextAction in JSON', async () => {
@@ -340,7 +310,7 @@ describe('handleRuntimeInternalizationQueue', () => {
     expect(output.nextAction).toBeUndefined();
   });
 
-  it('ready tasks in text output show auto_consumer status (not manual nextAction when enabled)', async () => {
+  it('ready tasks in text output show auto_consumer status (not manual nextAction)', async () => {
     mockGetSnapshot.mockResolvedValue({
       ...emptySnapshot(),
       pendingCount: 1,
@@ -353,28 +323,5 @@ describe('handleRuntimeInternalizationQueue', () => {
     const text = consoleLogSpy.mock.calls.map(c => c.join(' ')).join('\n');
     expect(text).toContain('auto_consumer_enabled');
     expect(text).not.toContain('nextAction:');
-  });
-
-  it('ready tasks + auto-consumer disabled in text output shows manual_action_required + nextAction', async () => {
-    mockGetSnapshot.mockResolvedValue({
-      ...emptySnapshot(),
-      pendingCount: 1,
-      readyTasks: [{ taskId: 'task_003', taskKind: 'dreamer', channel: 'prompt' }],
-      noReadyTasks: null,
-    });
-    mockComputeFlagsFromLoadResult.mockReturnValue({
-      flags: {
-        internalization_auto_consumer: { id: 'internalization_auto_consumer', enabled: false, category: 'quiet' },
-      },
-      enabledChannels: ['prompt', 'code_tool_hook', 'defer_archive'],
-      warnings: [],
-    });
-
-    await handleRuntimeInternalizationQueue({ workspace: WS, json: false });
-
-    const text = consoleLogSpy.mock.calls.map(c => c.join(' ')).join('\n');
-    expect(text).toContain('manual_action_required');
-    expect(text).toContain('nextAction:');
-    expect(text).toContain('pd runtime internalization run-once');
   });
 });

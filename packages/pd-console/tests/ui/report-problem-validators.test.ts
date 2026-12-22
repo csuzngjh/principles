@@ -281,7 +281,7 @@ describe('buildFeedbackDiagnostics', () => {
 
   it('maps config summary features array to featureFlags', () => {
     const features = [
-      { id: 'feedback_channel', category: 'core', enabled: true },
+      { id: 'openclaw_diagnostician_consumer', category: 'quiet', enabled: true },
       { id: 'l2_dreamer', category: 'quiet', enabled: false },
     ];
     const config = fulfilled({ success: true, data: { features, defaultRuntime: 'pi-ai' } });

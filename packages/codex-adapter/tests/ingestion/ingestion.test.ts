@@ -485,60 +485,55 @@ describe('degradation contract (SPEC §20)', () => {
   });
 });
 
-describe('hard privacy invariant: flag-off means zero transcript reads (SPEC §10)', () => {
-  it('the ingest entry is never reached when the flag is off — spied port receives zero calls', async () => {
+describe('hard privacy invariant: unconsented workspace means zero transcript reads (SPEC §10)', () => {
+  it('the transcript port receives zero calls when v3 consent is not_present', async () => {
     const { processHookInvocation } = await import('../../src/pd-hook.js');
     const { getDefaultPdConfig } = await import('@principles/core/runtime');
-    const flagOffWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-flagoff-'));
+    const unconsentedWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-noconsent-'));
     try {
-      fs.mkdirSync(path.join(flagOffWorkspace, '.pd'), { recursive: true });
+      fs.mkdirSync(path.join(unconsentedWorkspace, '.pd'), { recursive: true });
       // A real store target exists, so "no writes" is provable, not vacuous.
-      fs.mkdirSync(path.join(flagOffWorkspace, '.state'), { recursive: true });
-      initializeCodexRuntimeBaseline(flagOffWorkspace);
+      fs.mkdirSync(path.join(unconsentedWorkspace, '.state'), { recursive: true });
+      initializeCodexRuntimeBaseline(unconsentedWorkspace);
       const config = getDefaultPdConfig();
       config.features['host.codex'].enabled = true;
-      // codex_conversation_ingestion is default-on in the registry (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6);
-      // explicitly set enabled=false to verify zero transcript I/O when disabled.
-      expect(config.features['codex_conversation_ingestion']).toMatchObject({ enabled: true });
-      config.features['codex_conversation_ingestion'].enabled = false;
-      fs.writeFileSync(path.join(flagOffWorkspace, '.pd', 'config.yaml'), JSON.stringify(config));
+      fs.writeFileSync(path.join(unconsentedWorkspace, '.pd', 'config.yaml'), JSON.stringify(config));
+      writeCodexConsent(unconsentedWorkspace, 'revoked');
 
       const calls: string[] = [];
       setCodexTranscriptPortForTest({
         read: (canonicalPath: string) => { calls.push(canonicalPath); return { bytes: Buffer.alloc(0), fileSize: 0 }; },
       });
-      const payload = JSON.stringify({ ...stopPayload(), cwd: flagOffWorkspace });
-      const result = await processHookInvocation(payload, { CODEX_HOME: codexHome }, flagOffWorkspace);
+      const payload = JSON.stringify({ ...stopPayload(), cwd: unconsentedWorkspace });
+      const result = await processHookInvocation(payload, { CODEX_HOME: codexHome }, unconsentedWorkspace);
       expect(result.stdout).toEqual({});
       expect(result.exitCode).toBe(0);
-      // Non-noisy structured fact: exactly one bounded line, Stop-only.
+      // Non-noisy structured fact: bounded line disclosing consent gate.
       expect(result.stderr).toHaveLength(1);
-      expect(result.stderr[0]).toContain('reason=feature_disabled');
+      expect(result.stderr[0]).toContain('reason=consent_not_granted:revoked');
       expect(calls).toEqual([]);
       // No observation side effects either.
-      const listed = listGovernanceObservations({ workspaceDir: flagOffWorkspace });
+      const listed = listGovernanceObservations({ workspaceDir: unconsentedWorkspace });
       if (!listed.ok) throw new Error('list failed');
       expect(listed.observations).toHaveLength(0);
     } finally {
-      fs.rmSync(flagOffWorkspace, { recursive: true, force: true });
+      fs.rmSync(unconsentedWorkspace, { recursive: true, force: true });
     }
   });
 
-  it('negative control: with the flag explicitly enabled the same payload DOES reach the transcript boundary', async () => {
+  it('negative control: with host.codex enabled and consent granted the same payload DOES reach the transcript boundary', async () => {
     const { processHookInvocation } = await import('../../src/pd-hook.js');
     const { getDefaultPdConfig } = await import('@principles/core/runtime');
-    const flagOnWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-flagon-'));
+    const consentedWorkspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-consented-'));
     try {
-      fs.mkdirSync(path.join(flagOnWorkspace, '.pd'), { recursive: true });
-      fs.mkdirSync(path.join(flagOnWorkspace, '.state'), { recursive: true });
-      initializeCodexRuntimeBaseline(flagOnWorkspace);
+      fs.mkdirSync(path.join(consentedWorkspace, '.pd'), { recursive: true });
+      fs.mkdirSync(path.join(consentedWorkspace, '.state'), { recursive: true });
+      initializeCodexRuntimeBaseline(consentedWorkspace);
       const config = getDefaultPdConfig();
       config.features['host.codex'].enabled = true;
-      config.features['codex_conversation_ingestion'] = { category: 'quiet', enabled: true };
-      fs.writeFileSync(path.join(flagOnWorkspace, '.pd', 'config.yaml'), JSON.stringify(config));
-      // PRI-1262: the enabled-flag negative control must still pass the FORMAL
-      // consent gate to reach the transcript boundary.
-      writeGrantedCodexConsent(flagOnWorkspace);
+      fs.writeFileSync(path.join(consentedWorkspace, '.pd', 'config.yaml'), JSON.stringify(config));
+      // PRI-1262: must pass the FORMAL consent gate to reach the transcript boundary.
+      writeGrantedCodexConsent(consentedWorkspace);
 
       const calls: string[] = [];
       const identities: Array<unknown> = [];
@@ -551,8 +546,8 @@ describe('hard privacy invariant: flag-off means zero transcript reads (SPEC §1
           return { bytes: fixtureBytes, fileSize: fixtureBytes.length };
         },
       });
-      const payload = JSON.stringify({ ...stopPayload(), cwd: flagOnWorkspace });
-      const result = await processHookInvocation(payload, { CODEX_HOME: codexHome }, flagOnWorkspace);
+      const payload = JSON.stringify({ ...stopPayload(), cwd: consentedWorkspace });
+      const result = await processHookInvocation(payload, { CODEX_HOME: codexHome }, consentedWorkspace);
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toEqual({}); // Stop: no hookSpecificOutput — empty stdout contract
       const { realpathSync, statSync } = await import('node:fs');
@@ -565,11 +560,11 @@ describe('hard privacy invariant: flag-off means zero transcript reads (SPEC §1
       const currentStats = statSync(expectedCanonical);
       expect(forwarded.size).toBe(currentStats.size);
       expect(forwarded.ino).toBe(Number(currentStats.ino));
-      const listed = listGovernanceObservations({ workspaceDir: flagOnWorkspace });
+      const listed = listGovernanceObservations({ workspaceDir: consentedWorkspace });
       if (!listed.ok) throw new Error('list failed');
       expect(listed.observations.length).toBe(6);
     } finally {
-      fs.rmSync(flagOnWorkspace, { recursive: true, force: true });
+      fs.rmSync(consentedWorkspace, { recursive: true, force: true });
     }
   });
 
@@ -584,7 +579,6 @@ describe('hard privacy invariant: flag-off means zero transcript reads (SPEC §1
       initializeCodexRuntimeBaseline(swappedWorkspace);
       const config = getDefaultPdConfig();
       config.features['host.codex'].enabled = true;
-      config.features['codex_conversation_ingestion'] = { category: 'quiet', enabled: true };
       fs.writeFileSync(path.join(swappedWorkspace, '.pd', 'config.yaml'), JSON.stringify(config));
       // PRI-1262: the TOCTOU test must pass the consent gate to reach the
       // transcript boundary where the race fires.

@@ -18,7 +18,7 @@ interface QueueOptions {
   json?: boolean;
 }
 
-function formatTextOutput(snap: InternalizationQueueSnapshot, workspaceDir: string, autoConsumerEnabled: boolean): string {
+function formatTextOutput(snap: InternalizationQueueSnapshot): string {
   const lines: string[] = [];
   lines.push(`Internalization Queue Snapshot`);
   lines.push(`  pending: ${snap.pendingCount}  retry_wait: ${snap.retryWaitCount}`);
@@ -79,13 +79,7 @@ function formatTextOutput(snap: InternalizationQueueSnapshot, workspaceDir: stri
   }
 
   if (snap.readyTasks.length > 0) {
-    if (autoConsumerEnabled) {
-      lines.push(`  consumerStatus: auto_consumer_enabled`);
-    } else {
-      const nextAction = `pd runtime internalization run-once --workspace "${workspaceDir}" --runner dreamer --runtime config --json`;
-      lines.push(`  consumerStatus: manual_action_required`);
-      lines.push(`  nextAction: ${nextAction}`);
-    }
+    lines.push(`  consumerStatus: auto_consumer_enabled`);
   }
 
   return lines.join('\n');
@@ -106,7 +100,6 @@ export async function handleRuntimeInternalizationQueue(opts: QueueOptions): Pro
   }
   const pdFlags = computeFlagsFromLoadResult(pdConfigResult);
   const enabledChannels = new Set(pdFlags.enabledChannels);
-  const autoConsumerEnabled = pdFlags.flags.internalization_auto_consumer?.enabled ?? false;
 
   const { readModel, close } = await createInternalizationQueueReadModel({ workspaceDir, readonly: true, bootstrapIfMissing: false, enabledChannels });
 
@@ -117,17 +110,12 @@ export async function handleRuntimeInternalizationQueue(opts: QueueOptions): Pro
       const output: Record<string, unknown> = { ...snapshot };
 
       if (snapshot.readyTasks.length > 0) {
-        if (autoConsumerEnabled) {
-          output.consumerStatus = 'auto_consumer_enabled';
-        } else {
-          output.nextAction = `pd runtime internalization run-once --workspace "${workspaceDir}" --runner dreamer --runtime config --json`;
-          output.consumerStatus = 'manual_action_required';
-        }
+        output.consumerStatus = 'auto_consumer_enabled';
       }
 
       console.log(JSON.stringify(output, null, 2));
     } else {
-      console.log(formatTextOutput(snapshot, workspaceDir, autoConsumerEnabled));
+      console.log(formatTextOutput(snapshot));
     }
   } finally {
     await close();

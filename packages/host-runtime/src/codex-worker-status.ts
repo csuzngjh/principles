@@ -53,9 +53,6 @@ export function computeCodexWorkerStatusMode(input: {
   if (flags['host.codex']?.enabled !== true) {
     return { mode: 'paused', reason: 'host.codex_disabled', nextAction: 'Set features.host.codex.enabled=true in the Workspace .pd/config.yaml to enable Codex PD behavior.' };
   }
-  if (flags.internalization_auto_consumer?.enabled !== true) {
-    return { mode: 'paused', reason: 'internalization_auto_consumer_disabled', nextAction: 'Automatic execution is paused; manual commands remain available: pd diagnose, pd runtime internalization run-once.' };
-  }
   if (!input.registeredInInstallManifest) {
     return {
       mode: 'manual_action_required',

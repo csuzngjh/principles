@@ -98,7 +98,7 @@ describe('PRI-610 feature flag lifecycle census', () => {
   });
 
   it('gone flags are permanently disabled and never carry lifecycle entries (terminal state)', () => {
-    expect(goneFlags.length).toBeGreaterThan(0);
+    expect(goneFlags.length).toBe(0);
     for (const flag of goneFlags) {
       expect(flag.enabled, `gone flag '${flag.id}' must default false`).toBe(false);
       expect(

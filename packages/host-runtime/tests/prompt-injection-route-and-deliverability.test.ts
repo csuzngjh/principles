@@ -50,7 +50,7 @@ function tempWorkspace(opts?: WorkspaceOpts): string {
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   const config = getDefaultPdConfig();
   if (opts?.sharedFlag) {
-    config.features.abstraction_layer_v1 = { ...config.features.abstraction_layer_v1, enabled: true };
+    (config.features as Record<string, unknown>).abstraction_layer_v1 = { category: 'quiet', enabled: true };
   }
   if (opts?.selfReport) {
     config.features.principle_receipt_self_report = { ...config.features.principle_receipt_self_report, enabled: true };

@@ -38,7 +38,6 @@ function makeWorkerWorkspace(): string {
   const governance = makeGovernance(home, { workbuddyFlag: true, readyRuntime: true });
   const configPath = path.join(governance, '.pd', 'config.yaml');
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { features: Record<string, { enabled: boolean } | undefined> };
-  if (config.features['internalization_auto_consumer']) config.features['internalization_auto_consumer'].enabled = true;
   fs.writeFileSync(configPath, JSON.stringify(config));
   makeTrajectory(governance);
   makeStateDb(governance);

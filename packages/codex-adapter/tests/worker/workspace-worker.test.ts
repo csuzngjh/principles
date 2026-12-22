@@ -28,7 +28,7 @@ import { setCodexTranscriptPortForTest } from '../../src/ingestion/ingestion.js'
 import type { CodexCatchUpResult } from '../../src/ingestion/catch-up.js';
 import { readCodexTargetTurnEvidence } from '../../src/ingestion/pain-receipt-fallback.js';
 import { runHookExecutable, type HookRunResult } from '../helpers/pd-hook-runner.js';
-import { writeGrantedCodexConsent } from '../helpers/consent.js';
+import { writeCodexConsent, writeGrantedCodexConsent } from '../helpers/consent.js';
 import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
 
 /**
@@ -58,11 +58,9 @@ interface WorkerWorkspace {
   transcriptPath: string;
 }
 
-function writeConfig(ws: WorkerWorkspace, overrides: { ingestion?: boolean; consumer?: boolean; hostCodex?: boolean; diagnostician?: boolean }): void {
+function writeConfig(ws: WorkerWorkspace, overrides: { hostCodex?: boolean; diagnostician?: boolean }): void {
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = overrides.hostCodex ?? true;
-  config.features.codex_conversation_ingestion.enabled = overrides.ingestion ?? true;
-  config.features.internalization_auto_consumer.enabled = overrides.consumer ?? true;
   config.features.automatic_pain_submission = { category: 'quiet', enabled: true };
   // PRI-638 P1-C: canonical Diagnostician capability switch.
   config.internalAgents = config.internalAgents ?? { defaultRuntime: 'pd.default', agents: {} };
@@ -82,18 +80,15 @@ function writeConfig(ws: WorkerWorkspace, overrides: { ingestion?: boolean; cons
   fs.writeFileSync(path.join(ws.root, '.pd', 'config.yaml'), JSON.stringify(config));
 }
 
-function makeWorkspace(overrides: { ingestion?: boolean; consumer?: boolean; hostCodex?: boolean } = {}): WorkerWorkspace {
+function makeWorkspace(overrides: { hostCodex?: boolean; diagnostician?: boolean; consent?: boolean } = {}): WorkerWorkspace {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-worker-'));
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(root, '.state'), { recursive: true });
   initializeCodexRuntimeBaseline(root);
-  // PRI-1262 review-followup: the live hook consults the FORMAL consent ledger
-  // before its first write — a fixture without a granted record degrades
-  // before governance_signal_admissions even exists. Carry the granted record
-  // a real granted workspace has (flag-off "ZERO transcript I/O" cases are
-  // unaffected: the feature flag gate precedes the consent read).
-  writeGrantedCodexConsent(root);
+  if (overrides.consent !== false) {
+    writeGrantedCodexConsent(root);
+  }
   const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-codex-worker-home-'));
   dirs.push(codexHome);
   const sessions = path.join(codexHome, 'sessions', '2026', '08', '28');
@@ -306,7 +301,7 @@ async function seedAdmittedPendingTask(ws: WorkerWorkspace): Promise<{ painId: s
 
 describe('worker cycle — SPEC §13 flag ladder (matrix B)', () => {
   it.each([true, false])('T10: an exact, independently witnessed target recovers once (trusted=%s)', async (trusted) => {
-    const ws = makeWorkspace({ ingestion: true });
+    const ws = makeWorkspace();
     const { submitPainCapability } = await import('@principles/core/runtime/pain-submit-capability');
     const painId = 'mcp_1700000000051_7f000051';
     const taskId = 'diagnosis_' + painId;
@@ -416,7 +411,7 @@ describe('worker cycle — SPEC §13 flag ladder (matrix B)', () => {
     // downstream internalization cycle, which could create RuleCode
     // activations on a workspace whose promotion would then fall back to the
     // OpenClaw liveness contract (false capability PASS).
-    const ws = makeWorkspace({ ingestion: true, consumer: true });
+    const ws = makeWorkspace();
     // Block the declarations directory with a regular file so
     // saveHostToolDeclaration cannot create codex.json.
     fs.writeFileSync(path.join(ws.root, '.pd', 'host-tool-semantics'), 'not a directory');
@@ -426,12 +421,12 @@ describe('worker cycle — SPEC §13 flag ladder (matrix B)', () => {
     expect(result.report?.downstream).toBeNull();
   });
 
-  it('codex_conversation_ingestion=false → ZERO transcript I/O while reconcile + diagnostician still run', async () => {
-    const ws = makeWorkspace({ ingestion: true });
+  it('v3 consent revoked → ZERO transcript I/O while reconcile + diagnostician still run', async () => {
+    const ws = makeWorkspace();
     await seedAdmittedPendingTask(ws);
-    // Flip ingestion off AFTER seeding; remove the sessions root so even a
+    // Revoke consent AFTER seeding; remove the sessions root so even a
     // directory walk would have to surface — a clean skip proves the gate.
-    writeConfig(ws, { ingestion: false });
+    writeCodexConsent(ws.root, 'revoked');
     fs.rmSync(path.join(ws.codexHome, 'sessions'), { recursive: true, force: true });
     const readCalls: string[] = [];
     setCodexTranscriptPortForTest({ read: (args: { canonicalPath: string }) => { readCalls.push(args.canonicalPath); throw new Error('must not read'); } });
@@ -441,28 +436,11 @@ describe('worker cycle — SPEC §13 flag ladder (matrix B)', () => {
     expect(result.mode).toBe('ready');
     expect(readCalls).toEqual([]);
     const catchUp = result.report?.catchUp as CodexCatchUpResult;
-    expect(catchUp).toMatchObject({ status: 'skipped', reason: 'feature_disabled' });
-    // Reconciliation and execution are NOT gated by the ingestion flag.
+    expect(catchUp).toMatchObject({ status: 'skipped', reason: 'consent_not_granted:revoked' });
+    // Reconciliation and execution are NOT gated by conversation consent.
     expect(result.report?.reconcile).toMatchObject({ ok: true });
     expect(result.report?.diagnostician).toMatchObject({ status: 'succeeded' });
     void spy;
-  });
-
-  it('internalization_auto_consumer=false → paused: NO lease, NO LLM, but catch-up attempt + reconcile continue', async () => {
-    const ws = makeWorkspace({ consumer: false });
-    await seedAdmittedPendingTask(ws);
-    const spy = spySplitPipelineSuccess(ws);
-
-    const result = await runCodexWorkspaceWorkerCycle({ workspaceDir: ws.root, env: { CODEX_HOME: ws.codexHome } });
-    expect(result.mode).toBe('paused');
-    expect(result.reason).toBe('internalization_auto_consumer_disabled');
-    expect(spy.calls).toEqual([]);
-    expect(result.report?.diagnostician).toBeNull();
-    expect(result.report?.downstream).toBeNull();
-    expect(result.report?.reconcile).toMatchObject({ ok: true });
-    expect(result.report?.catchUp).toBeDefined();
-    const task = diagnosticianTask(ws.root);
-    expect(task).toMatchObject({ status: 'pending' }); // execution paused ≠ evidence frozen; manual path available
   });
 });
 
@@ -753,9 +731,10 @@ describe('worker cycle — concurrent consumers (matrix G)', () => {
 describe('worker cycle — multi-workspace isolation (matrix H)', () => {
   it('workspace A execution never touches workspace B state', async () => {
     const wsA = makeWorkspace();
-    const wsB = makeWorkspace({ consumer: false });
+    const wsB = makeWorkspace();
     await seedAdmittedPendingTask(wsA);
     await seedAdmittedPendingTask(wsB);
+    writeConfig(wsB, { hostCodex: false });
 
     const spy = spySplitPipelineSuccess(wsA);
     const resultA = await runCodexWorkspaceWorkerCycle({ workspaceDir: wsA.root, env: { CODEX_HOME: wsA.codexHome } });
@@ -830,7 +809,7 @@ describe('worker cycle — downstream reuse (shared executor)', () => {
   });
 
   it('PRI-992: real worker with no labels reaches Owner review without model calls or attempts', async () => {
-    const ws = makeWorkspace({ ingestion: false });
+    const ws = makeWorkspace({ consent: false });
     const config = JSON.parse(fs.readFileSync(path.join(ws.root, '.pd', 'config.yaml'), 'utf8'));
     config.features.internalization_full_chain.enabled = true;
     config.internalAgents.agents.artificer.enabled = true;
@@ -854,7 +833,7 @@ describe('worker cycle — downstream reuse (shared executor)', () => {
   });
 
   it('PRI-992: labelled real worker assembles Codex history before reaching the model boundary', async () => {
-    const ws = makeWorkspace({ ingestion: false });
+    const ws = makeWorkspace({ consent: false });
     const config = JSON.parse(fs.readFileSync(path.join(ws.root, '.pd', 'config.yaml'), 'utf8'));
     config.features.internalization_full_chain.enabled = true;
     config.internalAgents.agents.artificer.enabled = true;
@@ -1086,13 +1065,6 @@ describe('worker status mode (SPEC §15) — computeCodexWorkerStatusMode', () =
     expect(status.nextAction).toBeTruthy();
   });
 
-  it('consumer flag off → paused before the manifest check', async () => {
-    const ws = makeWorkspace({ consumer: false });
-    const { computeCodexWorkerStatusMode } = await import('../../src/worker/workspace-worker.js');
-    const status = computeCodexWorkerStatusMode({ workspaceDir: ws.root, registeredInInstallManifest: true });
-    expect(status).toMatchObject({ mode: 'paused', reason: 'internalization_auto_consumer_disabled' });
-  });
-
   it('execution enabled but not registered → manual_action_required', async () => {
     const ws = makeWorkspace();
     const { computeCodexWorkerStatusMode } = await import('../../src/worker/workspace-worker.js');
@@ -1314,7 +1286,7 @@ describe('worker cycle — PRI-638 P1-C Diagnostician capability disabled', () =
 
 describe('worker cycle — PRI-1264 driver liveness + degraded catch-up recovery', () => {
   it('degraded catch-up (transcript gone) does NOT block claiming: the pending diagnosis still executes in the same cycle', async () => {
-    const ws = makeWorkspace({ ingestion: true, consumer: true });
+    const ws = makeWorkspace();
     await seedAdmittedPendingTask(ws);
     // Seed a durable transcript checkpoint directly (a live Stop replay would
     // collide with the hook's already-committed user turn), then delete the
@@ -1343,7 +1315,7 @@ describe('worker cycle — PRI-1264 driver liveness + degraded catch-up recovery
   });
 
   it('records WHO drove the cycle in the liveness file (service_host vs manual; legacy companion collapses to manual)', async () => {
-    const ws = makeWorkspace({ ingestion: true, consumer: true });
+    const ws = makeWorkspace();
     const previous = process.env.PD_INVOCATION_SOURCE;
     try {
       // Phase 2 (PRI-1280): the Service Host driver identity — without it,
@@ -1370,7 +1342,7 @@ describe('worker cycle — PRI-1264 driver liveness + degraded catch-up recovery
   });
 
   it('parse tolerance: a historical liveness record written with the retired companion driver still reads back verbatim', () => {
-    const ws = makeWorkspace({ ingestion: true, consumer: true });
+    const ws = makeWorkspace();
     // Pre-removal workers persisted `lastCycleDriver: 'companion'`. Those
     // records are durable facts: readers must tolerate them as-is (the
     // string is never rewritten, never migrated, never rejected).
@@ -1395,7 +1367,7 @@ describe('worker cycle — PRI-1264 driver liveness + degraded catch-up recovery
   });
 
   it('R5: a manual (non-Service-Host) cycle CLEARS the previous shadow run\'s invocation id from liveness', async () => {
-    const ws = makeWorkspace({ ingestion: true, consumer: true });
+    const ws = makeWorkspace();
     const previousSource = process.env.PD_INVOCATION_SOURCE;
     const previousId = process.env.PD_INVOCATION_ID;
     try {

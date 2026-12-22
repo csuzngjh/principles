@@ -169,7 +169,6 @@ export interface PainPerceptionView {
   readonly flags: {
     readonly automatic_pain_submission: boolean;
     readonly workbuddy_live_keyword_pain: boolean;
-    readonly codex_conversation_ingestion: boolean;
     readonly workbuddy_conversation_ingestion: boolean;
   };
   readonly hosts: {
@@ -222,12 +221,11 @@ export function buildPainPerceptionView(dir: string): PainPerceptionView {
     flags: {
       automatic_pain_submission: flagEnabled('automatic_pain_submission'),
       workbuddy_live_keyword_pain: flagEnabled('workbuddy_live_keyword_pain'),
-      codex_conversation_ingestion: flagEnabled('codex_conversation_ingestion'),
       workbuddy_conversation_ingestion: flagEnabled('workbuddy_conversation_ingestion'),
     },
     hosts: {
       openclaw: buildHostStatus('openclaw', 'host.openclaw', null),
-      codex: buildHostStatus('codex', 'host.codex', 'codex_conversation_ingestion'),
+      codex: buildHostStatus('codex', 'host.codex', null),
       workbuddy: buildHostStatus('workbuddy', 'host.workbuddy', 'workbuddy_conversation_ingestion'),
     },
   };
@@ -780,7 +778,6 @@ export async function handleConfigRoute(
   const ALLOWED_PAIN_PERCEPTION_FLAGS = new Set<string>([
     'automatic_pain_submission',
     'workbuddy_live_keyword_pain',
-    'codex_conversation_ingestion',
     'workbuddy_conversation_ingestion',
   ]);
 

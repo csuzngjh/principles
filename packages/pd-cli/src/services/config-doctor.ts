@@ -479,7 +479,7 @@ export function buildSignalHealthEntry(stateDir: string): SignalHealthEntry {
     observerConsecutiveFailures: null,
     updatedAt: null,
     reason: 'signal-health.json missing or unreadable (plugin not running, or pre-G4 runtime)',
-    nextAction: 'If correction detection should be active, verify the OpenClaw gateway is running and the signal_collector / correction_observer flags are enabled',
+    nextAction: 'If correction detection should be active, verify the OpenClaw gateway is running and internalAgents.agents.signalCollector / correctionObserver are enabled in .pd/config.yaml',
   };
   let parsed: unknown;
   try {
@@ -527,7 +527,7 @@ export function buildSignalHealthEntry(stateDir: string): SignalHealthEntry {
     entry.reason = updatedAt === null
       ? 'Health file carries no timestamp'
       : `Signal health not updated for >24h (last: ${updatedAt})`;
-    entry.nextAction = 'Verify the OpenClaw plugin is running and the signal_collector / correction_observer flags are enabled';
+    entry.nextAction = 'Verify the OpenClaw plugin is running and internalAgents.agents.signalCollector / correctionObserver are enabled in .pd/config.yaml';
     return entry;
   }
 
@@ -537,7 +537,7 @@ export function buildSignalHealthEntry(stateDir: string): SignalHealthEntry {
   if (counts && counts.pendingCount > 0 && counts.stage2BatchSkipped > 0) {
     entry.status = 'degraded';
     entry.reason = `Signal confirmation backlog stands at ${counts.pendingCount} pending rows while batch confirmation was skipped ${counts.stage2BatchSkipped} time(s) today — the signal classifier is unavailable`;
-    entry.nextAction = 'Fix the signal_collector runtime profile (provider/model/apiKeyEnv), then run pd config doctor again; pending rows are preserved and will be consumed once the classifier resolves';
+    entry.nextAction = 'Fix the signalCollector runtime profile (provider/model/apiKeyEnv) and verify internalAgents.agents.signalCollector.enabled in .pd/config.yaml, then run pd config doctor again; pending rows are preserved and will be consumed once the classifier resolves';
     return entry;
   }
 

@@ -39,7 +39,6 @@ function makeWorkspace(): string {
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
   const config = getDefaultPdConfig();
-  config.features.internalization_auto_consumer.enabled = true;
   config.features.internalization_full_chain.enabled = true;
   // ADR-0029: the shipped default pi-ai profile carries empty placeholders and
   // is deliberately `needs_setup`; these tests are about telemetry routing, so
@@ -220,7 +219,6 @@ describe('runInternalizationConsumerCycle — PRI-634 A3 workspace telemetry (sh
     // finish a stage.
     const workspace = makeWorkspace();
     const config = getDefaultPdConfig();
-    config.features.internalization_auto_consumer.enabled = true;
     config.features.internalization_full_chain.enabled = true;
     (config.internalAgents.agents as Record<string, { enabled: boolean }>).evaluator.enabled = true;
     (config.internalAgents.agents as Record<string, { enabled: boolean }>).diagnostician.enabled = true;

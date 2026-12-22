@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { writeGrantedCodexConsent } from './helpers/consent.js';
+import { writeCodexConsent, writeGrantedCodexConsent } from './helpers/consent.js';
 import Database from 'better-sqlite3';
 import { getDefaultPdConfig } from '@principles/core/runtime';
 import { ingestGovernanceObservations, reconcileGovernanceContinuation } from '@principles/host-runtime';
@@ -31,14 +31,13 @@ const dirs: string[] = [];
 
 interface Workspace { root: string; codexHome: string; transcriptPath: string }
 
-function makeWorkspace(ingestionEnabled: boolean): Workspace {
+function makeWorkspace(consentGranted: boolean): Workspace {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-explicit-stmt-'));
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(root, '.state'), { recursive: true });
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
-  config.features['codex_conversation_ingestion'].enabled = ingestionEnabled;
   // ADR-0029: the shipped default pi-ai profile carries empty placeholders and is
   // deliberately needs_setup, so a workspace that must reach the Diagnostician
   // declares a ready profile — the same thing the installer does.
@@ -48,7 +47,11 @@ function makeWorkspace(ingestionEnabled: boolean): Workspace {
   };
   process.env.PD_EXPLICIT_STMT_TEST_KEY = 'test-key';
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
-  writeGrantedCodexConsent(root);
+  if (consentGranted) {
+    writeGrantedCodexConsent(root);
+  } else {
+    writeCodexConsent(root, 'revoked');
+  }
   // Canonical base tables (what `pd runtime init` creates in a real workspace).
   initializeCodexRuntimeBaseline(root);
   const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-explicit-home-'));
@@ -198,10 +201,10 @@ describe('CR-07 explicit statement through the production hook', () => {
     db.close();
   });
 
-  it('works with the conversation-ingestion flag OFF (no transcript content read)', async () => {
+  it('works when conversation-ingestion consent is NOT granted (no transcript content read)', async () => {
     const ws = makeWorkspace(false);
-    // Fail-loud port spy: with the flag off, the ingestion module must never
-    // be entered, so even one transcript read attempt would surface here.
+    // Fail-loud port spy: without granted consent, the ingestion module fails
+    // closed before any read, so even one transcript read attempt would surface here.
     let portReads = 0;
     setCodexTranscriptPortForTest({
       read() { portReads += 1; throw new Error('transcript_read_forbidden_under_flag_off'); },

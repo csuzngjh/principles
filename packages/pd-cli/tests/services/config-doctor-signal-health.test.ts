@@ -45,7 +45,7 @@ describe('buildSignalHealthEntry (PRI-788 G4)', () => {
     const entry = buildSignalHealthEntry(makeStateDir());
     expect(entry.status).toBe('unknown');
     expect(entry.counts).toBeNull();
-    expect(entry.nextAction).toMatch(/signal_collector/);
+    expect(entry.nextAction).toMatch(/signalCollector|internalAgents/);
   });
 
   it('corrupt file → unknown', () => {
@@ -145,7 +145,7 @@ describe('buildSignalHealthEntry (AUDIT-P2-04 队列积压分级)', () => {
     expect(entry.status).toBe('degraded');
     expect(entry.reason).toContain('backlog stands at 7');
     expect(entry.reason).toContain('skipped 4');
-    expect(entry.nextAction).toContain('signal_collector');
+    expect(entry.nextAction).toMatch(/signalCollector|internalAgents/);
   });
 
   it('pending>0 但 batchSkipped=0 → 维持 ok（积压等待下一周期消费，不是站桩）', () => {

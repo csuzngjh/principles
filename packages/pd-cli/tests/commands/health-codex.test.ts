@@ -152,7 +152,6 @@ import { handleHealthCodex } from '../../src/commands/health-codex.js';
 function flagMap(): Record<string, { enabled: boolean }> {
   return {
     'host.codex': { enabled: true },
-    codex_conversation_ingestion: { enabled: true },
   };
 }
 
@@ -336,8 +335,8 @@ describe('pd health --host codex — consent surface (no captured text)', () => 
     expect(report.ready).toBe(false);
   });
 
-  it('declined consent with flag off does not block readiness on consent', async () => {
-    mockIsFeatureEnabled.mockImplementation((_flags: unknown, id: string) => id === 'host.codex');
+  it('declined consent with host.codex off does not block readiness on consent', async () => {
+    mockIsFeatureEnabled.mockReturnValue(false);
     mockReadCodexIngestionConsent.mockReturnValue({ ok: true, existed: true, record: { ...grantedConsentRecord(), decision: 'revoked' } });
     mockDeriveConsentState.mockReturnValue('revoked');
     const report = await runJson();

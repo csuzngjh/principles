@@ -267,42 +267,13 @@ describe('handleFeedbackReportsRoute', () => {
     });
   });
 
-  describe('feature flag gate', () => {
-    it('POST returns 403 when feedback_channel flag is disabled', async () => {
-      const req = createMockRequest('POST', {
-        input: {
-          type: 'bug',
-          title: 'Should be blocked',
-          description: 'This draft must not be written.',
-        },
-        diagnostics: {},
-      });
-      const res = createMockResponse();
-      await handleFeedbackReportsRoute(req, res, {
-        workspaceDir,
-        subPath: '',
-        featureFlags: { feedback_channel: { enabled: false } },
-      });
-
-      expect(res.statusCode).toBe(403);
-      const body = parseResponseBody<{ success: false; error: string; message: string }>(res);
-      expect(body.success).toBe(false);
-      expect(body.error).toContain('feedback_channel');
-      expect(body.message).toContain('feedback_channel');
-
-      // Verify no draft was written
-      const draftsDir = path.join(workspaceDir, '.pd', 'feedback', 'drafts');
-      const exists = fs.existsSync(draftsDir);
-      expect(exists).toBe(false);
-    });
-
-    it('GET list still works when feedback_channel flag is disabled', async () => {
+  describe('unconditional feedback report routes', () => {
+    it('GET list works without feature flag configuration', async () => {
       const req = createMockRequest('GET');
       const res = createMockResponse();
       await handleFeedbackReportsRoute(req, res, {
         workspaceDir,
         subPath: '',
-        featureFlags: { feedback_channel: { enabled: false } },
       });
 
       expect(res.statusCode).toBe(200);
@@ -310,8 +281,7 @@ describe('handleFeedbackReportsRoute', () => {
       expect(data.drafts).toEqual([]);
     });
 
-    it('DELETE still works when feedback_channel flag is disabled', async () => {
-      // First create a draft without flag restriction
+    it('DELETE works without feature flag configuration', async () => {
       const createReq = createMockRequest('POST', {
         input: { type: 'bug', title: 'Temp', description: 'Delete me' },
         diagnostics: {},
@@ -320,13 +290,11 @@ describe('handleFeedbackReportsRoute', () => {
       await handleFeedbackReportsRoute(createReq, createRes, { workspaceDir, subPath: '' });
       const created = okEnvelope<{ id: string }>(createRes);
 
-      // Now delete with flag disabled
       const delReq = createMockRequest('DELETE');
       const delRes = createMockResponse();
       await handleFeedbackReportsRoute(delReq, delRes, {
         workspaceDir,
         subPath: `/${created.id}`,
-        featureFlags: { feedback_channel: { enabled: false } },
       });
 
       expect(delRes.statusCode).toBe(200);
@@ -361,7 +329,6 @@ describe('handleFeedbackReportsRoute', () => {
       await handleFeedbackReportsRoute(req, res, {
         workspaceDir,
         subPath: `/${id}/submit`,
-        featureFlags: { feedback_channel: { enabled: true } },
         channelConfig: ingestConfig,
         submitDeps: { fetchFn },
       });
@@ -392,7 +359,6 @@ describe('handleFeedbackReportsRoute', () => {
       );
       const ctx = {
         workspaceDir,
-        featureFlags: { feedback_channel: { enabled: true } },
         channelConfig: ingestConfig,
         submitDeps: { fetchFn },
       };
@@ -414,21 +380,6 @@ describe('handleFeedbackReportsRoute', () => {
       expect(fetchFn).toHaveBeenCalledTimes(1); // no second POST to relay
     });
 
-    it('returns 403 when the feature flag is disabled', async () => {
-      const id = await createDraft('bug', 'Flagged');
-      const req = createMockRequest('POST', { channel: 'ingest' });
-      const res = createMockResponse();
-      await handleFeedbackReportsRoute(req, res, {
-        workspaceDir,
-        subPath: `/${id}/submit`,
-        featureFlags: { feedback_channel: { enabled: false } },
-        channelConfig: ingestConfig,
-      });
-      expect(res.statusCode).toBe(403);
-      const body = parseResponseBody<{ success: false; error: string }>(res);
-      expect(body.error).toContain('feedback_channel');
-    });
-
     it('returns 400 for an unknown channel value', async () => {
       const id = await createDraft('bug', 'Bad channel');
       const req = createMockRequest('POST', { channel: 'telepathy' });
@@ -436,7 +387,6 @@ describe('handleFeedbackReportsRoute', () => {
       await handleFeedbackReportsRoute(req, res, {
         workspaceDir,
         subPath: `/${id}/submit`,
-        featureFlags: { feedback_channel: { enabled: true } },
         channelConfig: ingestConfig,
       });
       expect(res.statusCode).toBe(400);
@@ -448,7 +398,6 @@ describe('handleFeedbackReportsRoute', () => {
       await handleFeedbackReportsRoute(req, res, {
         workspaceDir,
         subPath: '/fb-does-not-exist/submit',
-        featureFlags: { feedback_channel: { enabled: true } },
         channelConfig: ingestConfig,
       });
       expect(res.statusCode).toBe(404);
@@ -464,7 +413,6 @@ describe('handleFeedbackReportsRoute', () => {
       await handleFeedbackReportsRoute(req, res, {
         workspaceDir,
         subPath: `/${id}/submit`,
-        featureFlags: { feedback_channel: { enabled: true } },
         channelConfig: ingestConfig,
         submitDeps: { fetchFn },
       });

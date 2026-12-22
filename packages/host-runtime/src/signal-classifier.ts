@@ -150,9 +150,7 @@ export type SignalClassifierResolution =
  */
 export function createSignalClassifierForWorkspace(
   workspaceDir: string,
-  options: CreateSignalClassifierOptions & {
-    readonly flagId?: string;
-  } = {},
+  options: CreateSignalClassifierOptions = {},
 ): SignalClassifierResolution {
   const configResult = loadPdConfigForPlugin(workspaceDir);
   if (!configResult.ok) {
@@ -164,17 +162,7 @@ export function createSignalClassifierForWorkspace(
     };
   }
   const {config} = configResult.effective;
-  const flagId = options.flagId ?? 'signal_collector';
   const agentName = 'signalCollector' as const;
-  const feature = config.features[flagId];
-  if (!feature?.enabled) {
-    return {
-      ok: false,
-      readiness: 'disabled',
-      reason: `${flagId} is disabled in .pd/config.yaml`,
-      nextAction: `Enable it in the existing "features:" block as ${flagId}: {enabled: true}`,
-    };
-  }
   const agent = config.internalAgents.agents[agentName];
   if (!agent?.enabled) {
     return {

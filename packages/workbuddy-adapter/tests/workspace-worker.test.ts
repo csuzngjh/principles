@@ -22,7 +22,6 @@ import { readWorkbuddyTargetTurnEvidence } from '../src/ingestion/pain-receipt-f
 
 interface WorkerOverrides {
   workbuddy?: boolean;
-  consumer?: boolean;
   codex?: boolean;
   malformed?: boolean;
 }
@@ -33,7 +32,6 @@ function makeWorkerWorkspace(overrides: WorkerOverrides = {}): string {
   if (!overrides.malformed) {
     const configPath = path.join(governance, '.pd', 'config.yaml');
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { features: Record<string, { enabled: boolean } | undefined> };
-    if (config.features['internalization_auto_consumer']) config.features['internalization_auto_consumer'].enabled = overrides.consumer ?? true;
     if (config.features['host.codex']) config.features['host.codex'].enabled = overrides.codex ?? false;
     fs.writeFileSync(configPath, JSON.stringify(config));
   }
@@ -69,20 +67,11 @@ describe('WorkBuddy worker cycle — flag ladder', () => {
     expect(result.mode).toBe('degraded');
     expect(result.reason).toContain('pd_config_invalid');
   });
-
-  it('internalization_auto_consumer=false → paused execution (reconcile already ran)', async () => {
-    const governance = makeWorkerWorkspace({ consumer: false });
-    const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
-    expect(result.mode).toBe('paused');
-    expect(result.reason).toBe('internalization_auto_consumer_disabled');
-    expect(result.report?.downstream).toBeNull();
-    expect(fs.existsSync(path.join(governance, '.pd', 'host-tool-semantics'))).toBe(false);
-  });
 });
 
 describe('WorkBuddy worker cycle — production ready path (empty queue, zero LLM)', () => {
   it('runs reconcile + downstream and persists the WorkBuddy host tool declaration', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
     expect(result.mode).toBe('ready');
     expect(result.reason).toBeUndefined();
@@ -100,7 +89,7 @@ describe('WorkBuddy worker cycle — production ready path (empty queue, zero LL
   });
 
   it('invokes the idle-turn auditor through the production worker cycle for an eligible WorkBuddy session', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     const consent = recordConversationIngestionConsent(governance, 'workbuddy', {
       decision: 'granted', decidedVia: 'owner_directive', disclosureVersion: 'test-v1', evidenceRef: 'idle-audit-worker-test',
     });
@@ -145,7 +134,7 @@ describe('WorkBuddy worker cycle — production ready path (empty queue, zero LL
   });
 
   it('declaration persist failure degrades and SKIPS the downstream cycle', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     // Block the declarations directory with a regular file so
     // saveHostToolDeclaration cannot create workbuddy.json.
     fs.writeFileSync(path.join(governance, '.pd', 'host-tool-semantics'), 'not a directory');
@@ -156,7 +145,7 @@ describe('WorkBuddy worker cycle — production ready path (empty queue, zero LL
   });
 
   it('never borrows the Codex catch-up: no CODEX_HOME/env read, no transcript access', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     // The cycle options carry no Codex env at all — if the cycle tried any
     // Codex ingestion it would need CODEX_HOME or a sessions directory;
     // neither exists. The run must still be ready.
@@ -170,7 +159,7 @@ describe('WorkBuddy worker status mode (host-runtime authority)', () => {
     const { computeWorkbuddyWorkerStatusMode } = await import('@principles/host-runtime');
     const off = makeWorkerWorkspace({ workbuddy: false });
     expect(computeWorkbuddyWorkerStatusMode({ workspaceDir: off, registeredInInstallManifest: true })).toMatchObject({ mode: 'paused', reason: 'host.workbuddy_disabled' });
-    const ready = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const ready = makeWorkerWorkspace({ workbuddy: true });
     expect(computeWorkbuddyWorkerStatusMode({ workspaceDir: ready, registeredInInstallManifest: true })).toMatchObject({ mode: 'ready' });
     expect(computeWorkbuddyWorkerStatusMode({ workspaceDir: ready, registeredInInstallManifest: false })).toMatchObject({ mode: 'manual_action_required', reason: 'workspace_not_in_install_manifest' });
   });
@@ -206,7 +195,7 @@ describe('WorkBuddy worker cycle — bare Pain is evidence only (Phase A)', () =
   }
 
   it('never creates an admission marker or a Diagnostician task for a bare WorkBuddy pain', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     const painId = seedHistoricalBarePain(governance);
 
     const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
@@ -236,7 +225,7 @@ describe('WorkBuddy worker cycle — bare Pain is evidence only (Phase A)', () =
   });
 
   it('a corrupt trajectory store still degrades the cycle observably and stays retryable (rc-9)', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     seedHistoricalBarePain(governance);
     // Corrupt the trajectory store: the reconciliation pass must report the
     // degradation; the cycle becomes degraded with a nextAction and no silent skip.
@@ -250,7 +239,7 @@ describe('WorkBuddy worker cycle — bare Pain is evidence only (Phase A)', () =
 
 describe('WorkBuddy worker cycle — cycle liveness (Phase 2, PRI-1280)', () => {
   it('a completed cycle records start, completion, duration, mode and the driver identity', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     const previous = process.env.PD_INVOCATION_SOURCE;
     try {
       process.env.PD_INVOCATION_SOURCE = 'service_host';
@@ -275,7 +264,7 @@ describe('WorkBuddy worker cycle — cycle liveness (Phase 2, PRI-1280)', () => 
   });
 
   it('driver mapping covers the two live identities and collapses the retired companion driver to manual', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     const previous = process.env.PD_INVOCATION_SOURCE;
     try {
       // PRI-1278 Phase 5: 'companion' is retired — no Companion runtime exists
@@ -295,7 +284,7 @@ describe('WorkBuddy worker cycle — cycle liveness (Phase 2, PRI-1280)', () => 
   });
 
   it('parse tolerance: a historical liveness record written with the retired companion driver still reads back verbatim', () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     // Pre-removal workers persisted `lastCycleDriver: 'companion'`. Those
     // records are durable facts: readers must tolerate them as-is (the
     // string is never rewritten, never migrated, never rejected).
@@ -320,7 +309,7 @@ describe('WorkBuddy worker cycle — cycle liveness (Phase 2, PRI-1280)', () => 
   });
 
   it('a degraded cycle records the degradation reason in the liveness file', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     fs.writeFileSync(path.join(governance, '.state', 'trajectory.db'), 'definitely not a sqlite database');
     const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
     expect(result.mode).toBe('degraded');
@@ -341,22 +330,8 @@ describe('WorkBuddy worker cycle — cycle liveness (Phase 2, PRI-1280)', () => 
     expect(Date.now() - started).toBeLessThan(60_000);
   });
 
-  it('F9: a consumer-flag pause SETTLES the liveness record — no stale mid-stage runningStage', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: false });
-    const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
-    expect(result.mode).toBe('paused');
-    expect(result.reason).toBe('internalization_auto_consumer_disabled');
-    const liveness = readWorkbuddyWorkerLiveness(governance);
-    // The cycle ENDED (paused): the catch_up stage write must not survive it.
-    expect(liveness?.runningStage).toBeNull();
-    expect(liveness?.stageDeadline).toBeNull();
-    expect(liveness?.lastCycleMode).toBe('paused');
-    expect(typeof liveness?.lastCycleCompletedAt).toBe('string');
-    expect(typeof liveness?.lastCycleDurationMs).toBe('number');
-  });
-
   it('F13: a service_host-driven cycle records the coordinator invocation id in liveness', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     const previousSource = process.env.PD_INVOCATION_SOURCE;
     const previousId = process.env.PD_INVOCATION_ID;
     try {
@@ -374,7 +349,7 @@ describe('WorkBuddy worker cycle — cycle liveness (Phase 2, PRI-1280)', () => 
   });
 
   it('R5: a manual (non-Service-Host) cycle CLEARS the previous shadow run\'s invocation id from liveness', async () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     const previousSource = process.env.PD_INVOCATION_SOURCE;
     const previousId = process.env.PD_INVOCATION_ID;
     try {
@@ -399,13 +374,13 @@ describe('WorkBuddy worker cycle — cycle liveness (Phase 2, PRI-1280)', () => 
   });
 
   it('readWorkbuddyWorkerLiveness returns null for an unreadable/missing record', () => {
-    const governance = makeWorkerWorkspace({ workbuddy: true, consumer: true });
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     expect(readWorkbuddyWorkerLiveness(governance)).toBeNull();
     expect(readWorkbuddyWorkerLiveness(path.join(os.tmpdir(), 'pd-workbuddy-no-such-ws'))).toBeNull();
   });
 });
 
-describe('P2-01 final-remediation — paused path aggregates EVERY earlier stage failure', () => {
+describe('P2-01 — earlier stage failures degrade the cycle observably', () => {
   function enableIngestion(governance: string): void {
     const configPath = path.join(governance, '.pd', 'config.yaml');
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { features: Record<string, { enabled: boolean } | undefined> };
@@ -413,49 +388,35 @@ describe('P2-01 final-remediation — paused path aggregates EVERY earlier stage
     fs.writeFileSync(configPath, JSON.stringify(config));
   }
 
-  it('paused + catch-up failure → degraded with catch_up: reason, catch-up nextAction kept', async () => {
-    const governance = makeWorkerWorkspace({ consumer: false });
+  it('catch-up failure → degraded with catch_up: reason and actionable nextAction', async () => {
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     enableIngestion(governance);
     fs.writeFileSync(path.join(governance, '.state', 'conversation-ingestion-consent.json'), '{not-json', 'utf8');
     const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
     expect(result.mode).toBe('degraded');
-    expect(result.reason).toContain('paused_stage_failures');
     expect(result.reason).toContain('catch_up:consent_unreadable');
-    expect(result.degradations).toBeDefined();
-    expect(result.degradations?.some((d) => d.startsWith('catch_up:'))).toBe(true);
-    // The real failing stage's recovery hint wins over the generic pause text.
     expect(result.nextAction).toBeDefined();
-    expect(result.nextAction).not.toContain('internalization execution is paused');
     const liveness = readWorkbuddyWorkerLiveness(governance);
     expect(liveness?.lastCycleMode).toBe('degraded');
   });
 
-  it('paused + reconcile failure → degraded with reconcile: reason', async () => {
-    const governance = makeWorkerWorkspace({ consumer: false });
+  it('reconcile failure → degraded with reconcile: reason', async () => {
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     fs.writeFileSync(path.join(governance, '.state', 'trajectory.db'), 'garbage-not-sqlite', 'utf8');
     const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
     expect(result.mode).toBe('degraded');
     expect(result.reason).toContain('reconcile:');
-    expect(result.degradations?.some((d) => d.startsWith('reconcile:'))).toBe(true);
   });
 
-  it('paused + BOTH stages failing → both degradation categories surface', async () => {
-    const governance = makeWorkerWorkspace({ consumer: false });
+  it('BOTH stages failing → degraded with reconcile/catch_up failure surfaced', async () => {
+    const governance = makeWorkerWorkspace({ workbuddy: true });
     enableIngestion(governance);
     fs.writeFileSync(path.join(governance, '.state', 'conversation-ingestion-consent.json'), '{not-json', 'utf8');
     fs.writeFileSync(path.join(governance, '.state', 'trajectory.db'), 'garbage-not-sqlite', 'utf8');
     const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
     expect(result.mode).toBe('degraded');
-    expect(result.degradations?.some((d) => d.startsWith('catch_up:'))).toBe(true);
-    expect(result.degradations?.some((d) => d.startsWith('reconcile:'))).toBe(true);
-  });
-
-  it('paused + NO failures → clean paused, unchanged behavior', async () => {
-    const governance = makeWorkerWorkspace({ consumer: false });
-    const result = await runWorkbuddyWorkspaceWorkerCycle({ workspaceDir: governance });
-    expect(result.mode).toBe('paused');
-    expect(result.reason).toBe('internalization_auto_consumer_disabled');
-    expect(result.degradations).toBeUndefined();
+    expect(result.report?.catchUp.status).toBe('degraded');
+    expect(result.report?.reconcile.ok).toBe(false);
   });
 });
 

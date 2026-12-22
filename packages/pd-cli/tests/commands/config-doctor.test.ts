@@ -42,8 +42,6 @@ function makeValidConfigYaml(): string {
       prompt: { category: 'core', enabled: true },
       code_tool_hook: { category: 'core', enabled: true },
       defer_archive: { category: 'core', enabled: true },
-      correction_observer: { category: 'quiet', enabled: false },
-      gfi: { category: 'quiet', enabled: false },
     },
     runtimeProfiles: {
       'openclaw.default': { type: 'openclaw', source: 'default' },

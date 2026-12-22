@@ -262,9 +262,7 @@ describe('W2-3 Property Tests — Windows Canonical Workspace Keys & Path Varian
     it('emits needs_setup WARN only once across equivalent workspace path spellings', () => {
       const config = {
         version: 1,
-        features: {
-          signal_collector: { category: 'quiet', enabled: true },
-        },
+        features: {},
         runtimeProfiles: {
           'pi-ai.unused': { type: 'pi-ai', provider: 'openai', model: 'test-model', apiKeyEnv: 'PD_TEST_KEY_NOT_SET' },
         },

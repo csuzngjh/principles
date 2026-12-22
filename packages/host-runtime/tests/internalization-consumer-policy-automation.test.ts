@@ -24,7 +24,6 @@ function workspace(): string {
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
   const config = getDefaultPdConfig();
-  config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
   config.features.internalization_full_chain = { category: 'core', enabled: true };
   (config.runtimeProfiles as Record<string, unknown>)['pd.default'] = { type: 'pi-ai', provider: 'base-prov', model: 'base-model', apiKeyEnv: 'BASE_KEY' };
   config.internalAgents.defaultRuntime = 'pd.default';

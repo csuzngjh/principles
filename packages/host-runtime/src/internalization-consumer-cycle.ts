@@ -77,8 +77,6 @@ import { WorkspaceTelemetryEmitter } from './workspace-telemetry-emitter.js';
 import { createWorkspaceSourceRuleEvidence,sourceToolCallForPrivatePolicy } from './workspace-source-rule-evidence.js';
 import { createConsentLedgerSourceMaterialAuthorization } from './source-material-authorization.js';
 
-export const INTERNALIZATION_AUTO_CONSUMER_FLAG_ID = 'internalization_auto_consumer';
-
 /** Structural logger port — OpenClaw PluginLogger and worker loggers satisfy this. */
 export interface ConsumerCycleLogger extends ConsumerGovernanceLogger {
   info: (msg: string) => void;
@@ -183,10 +181,6 @@ export interface InternalizationConsumerCycleSignals {
   readonly retryQueueDepth: number;
   readonly oldestReadyAgeMs: number | null;
   readonly recovered: number;
-}
-
-function formatRunOnceCommand(workspaceDir: string): string {
-  return `pd runtime internalization run-once --workspace "${workspaceDir}" --runner dreamer --runtime config --json`;
 }
 
 function getNextActionForError(category?: string): string {
@@ -435,21 +429,6 @@ async function executeConsumerCycle(
     : undefined;
   const envGetter = ports.envGetter ?? ((name: string) => process.env[name]);
   let orchestrator: InternalizationOrchestrator | null = null;
-  const flag = loadFeatureFlagFromConfig(workspaceDir, INTERNALIZATION_AUTO_CONSUMER_FLAG_ID, {
-    info: (msg: string) => logger.info(msg),
-    warn: (msg: string) => logger.warn(msg),
-  });
-
-  if (!flag.enabled) {
-    const disabledInfo = JSON.stringify({
-      reason: 'internalization_auto_consumer_disabled',
-      nextAction: formatRunOnceCommand(workspaceDir),
-      flagSource: flag.source,
-    });
-    emitEvent('INTERNALIZATION_CONSUMER_SKIP', disabledInfo);
-    logger.info(`[PD:${logLabel}] Cycle skipped: auto-consumer disabled. Source: ${flag.source}`);
-    return { ran: false, skipReason: 'internalization_auto_consumer_disabled' };
-  }
 
   const configResult = loadPdConfigForPlugin(workspaceDir);
   if (!configResult.ok) {

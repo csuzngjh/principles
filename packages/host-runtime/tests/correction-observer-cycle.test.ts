@@ -34,7 +34,6 @@ features:
   prompt: { category: core, enabled: true }
   code_tool_hook: { category: core, enabled: true }
   defer_archive: { category: core, enabled: true }
-  correction_observer: { category: quiet, enabled: true }
 runtimeProfiles:
   openclaw.default: { type: openclaw, source: default }
   fake:
@@ -56,7 +55,7 @@ internalAgents:
     correctionObserver: { enabled: true, runtimeProfile: fake }
 `);
   vi.stubEnv('PD_TEST_CORRECTION_CYCLE_KEY', 'fixture-not-a-real-key');
-  const config = resolveObserverConfig(workspaceDir, 'correction_observer', 'correctionObserver');
+  const config = resolveObserverConfig(workspaceDir, 'correctionObserver');
   expect(config.readiness, config.reason).toBe('not_ready');
   if (withTrajectory) {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });

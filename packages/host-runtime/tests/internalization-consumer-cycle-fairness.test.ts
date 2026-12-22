@@ -45,7 +45,6 @@ function makeWorkspace(): string {
   state.getDb();
   state.close();
   const config = getDefaultPdConfig();
-  config.features.internalization_auto_consumer.enabled = true;
   config.features.internalization_full_chain.enabled = true;
   // ADR-0029: the shipped default is a pi-ai profile with empty placeholders,
   // which is deliberately `needs_setup`. This test is about ordering, not

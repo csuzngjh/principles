@@ -74,11 +74,11 @@ describe('PRI-645 category semantics under config absence', () => {
     expect(effective.config.features.prompt).toEqual({ category: 'core', enabled: true });
   });
 
-  it('quiet ON-default flag absence → registry default ON (feedback_channel)', () => {
+  it('quiet ON-default flag absence → registry default ON (openclaw_diagnostician_consumer)', () => {
     const effective = computeEffectivePdConfig(sparseConfig());
-    const def = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'feedback_channel');
+    const def = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'openclaw_diagnostician_consumer');
     expect(def?.enabled).toBe(true);
-    expect(effective.config.features.feedback_channel).toEqual({ category: 'quiet', enabled: true });
+    expect(effective.config.features.openclaw_diagnostician_consumer).toEqual({ category: 'quiet', enabled: true });
   });
 
   it('quiet OFF-default flag absence → registry default OFF (diagnostician_async_cli)', () => {
@@ -88,18 +88,26 @@ describe('PRI-645 category semantics under config absence', () => {
     expect(effective.config.features.diagnostician_async_cli).toEqual({ category: 'quiet', enabled: false });
   });
 
-  it('gone flag absence → gone behavior, and config cannot resurrect it', () => {
-    const absent = computeEffectivePdConfig(sparseConfig());
-    expect(absent.config.features.nocturnal).toEqual({ category: 'gone', enabled: false });
+  it('gone flag contract rejects resurrection on synthetic gone flag and treats removed nocturnal as unknown', () => {
+    const syntheticGone = [
+      { id: 'synthetic_gone', category: 'gone' as const, enabled: false, since: '2026-05-24' },
+    ];
+    const absent = computeEffectiveFlags({}, syntheticGone, 'sparse-test');
+    expect(absent.flags.synthetic_gone?.enabled).toBe(false);
 
-    // Explicit resurrection attempt is refused observably — with or without
-    // a sparse bootstrap, gone semantics live in the resolver, never in
-    // config presence.
-    const resurrect = computeEffectivePdConfig(withFeatures({
+    const resurrect = computeEffectiveFlags(
+      { synthetic_gone: { category: 'gone', enabled: true } },
+      syntheticGone,
+      'sparse-test',
+    );
+    expect(resurrect.flags.synthetic_gone?.enabled).toBe(false);
+    expect(resurrect.warnings.some(w => w.includes('gone flag cannot be re-enabled'))).toBe(true);
+
+    const legacy = computeEffectivePdConfig(withFeatures({
       nocturnal: { category: 'gone', enabled: true },
     }));
-    expect(resurrect.config.features.nocturnal).toEqual({ category: 'gone', enabled: false });
-    expect(resurrect.warnings.some(w => w.includes("gone flag cannot be re-enabled"))).toBe(true);
+    expect(Object.hasOwn(legacy.config.features, 'nocturnal')).toBe(false);
+    expect(legacy.warnings.some(w => w.includes('nocturnal') && w.includes('unknown'))).toBe(true);
   });
 });
 

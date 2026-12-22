@@ -47,8 +47,7 @@ function makeValidConfigWithObserverEnabled(): string {
       prompt: { category: 'core', enabled: true },
       code_tool_hook: { category: 'core', enabled: true },
       defer_archive: { category: 'core', enabled: true },
-      correction_observer: { category: 'quiet', enabled: true },
-      gfi: { category: 'quiet', enabled: false },
+      openclaw_diagnostician_consumer: { category: 'quiet', enabled: true },
     },
     runtimeProfiles: {
       'openclaw.default': { type: 'openclaw', source: 'default' },
@@ -78,8 +77,6 @@ function makeValidConfigWithObserverDisabled(): string {
       prompt: { category: 'core', enabled: true },
       code_tool_hook: { category: 'core', enabled: true },
       defer_archive: { category: 'core', enabled: true },
-      correction_observer: { category: 'quiet', enabled: false },
-      gfi: { category: 'quiet', enabled: false },
     },
     runtimeProfiles: {
       'openclaw.default': { type: 'openclaw', source: 'default' },
@@ -104,14 +101,14 @@ function makeValidConfigWithObserverDisabled(): string {
 // ── Observer disabled ────────────────────────────────────────────────────────
 
 describe('Observer disabled', () => {
-  it('returns readiness=disabled when feature flag is off', () => {
+  it('returns readiness=disabled when internalAgents.agents.correctionObserver.enabled is false', () => {
     const tmp = mkTmpDir();
     writeConfig(tmp, makeValidConfigWithObserverDisabled());
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       expect(result.enabled).toBe(false);
       expect(result.readiness).toBe('disabled');
-      expect(result.reason).toContain('disabled');
+      expect(result.reason).toContain('correctionObserver.enabled is false');
       expect(result.nextAction).toContain('.pd/config.yaml');
     } finally { rmTmpDir(tmp); }
   });
@@ -119,7 +116,7 @@ describe('Observer disabled', () => {
   it('defaults to enabled without pretending an unconfigured model is ready', () => {
     const tmp = mkTmpDir();
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       expect(result.enabled).toBe(true);
       expect(result.readiness).toBe('needs_setup');
     } finally { rmTmpDir(tmp); }
@@ -135,7 +132,7 @@ describe('Observer needs_setup', () => {
     const originalKey = process.env.ANTHROPIC_API_KEY;
     delete process.env.ANTHROPIC_API_KEY;
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       expect(result.enabled).toBe(true);
       expect(result.readiness).toBe('needs_setup');
       expect(result.apiKeyEnv).toBe('ANTHROPIC_API_KEY');
@@ -177,7 +174,7 @@ describe('Observer needs_setup', () => {
     });
     writeConfig(tmp, config);
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       expect(result.enabled).toBe(true);
       expect(result.readiness).toBe('needs_setup');
       expect(result.reason).toContain('not found');
@@ -194,7 +191,7 @@ describe('Observer ready', () => {
     const originalKey = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = 'sk-ant-test-key-1234567890';
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       expect(result.enabled).toBe(true);
       expect(result.readiness).toBe('not_ready');
       expect(result.apiKeyPresent).toBe(true);
@@ -233,7 +230,7 @@ describe('Observer ready', () => {
     const originalKey = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = 'sk-ant-test-key-1234567890';
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       expect(result.readiness).toBe('not_ready');
       expect(result.maxTokens).toBe(16000);
     } finally {
@@ -273,7 +270,7 @@ describe('Observer ready', () => {
     });
     writeConfig(tmp, config);
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       expect(result.enabled).toBe(true);
       expect(result.readiness).toBe('needs_setup');
       expect(result.runtimeProfileType).toBe('openclaw');
@@ -293,7 +290,7 @@ describe('No secret output', () => {
     const originalKey = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = 'sk-ant-test-key-1234567890';
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       const json = JSON.stringify(result);
       expect(json).not.toContain('sk-ant-test-key');
       expect(json).not.toContain('sk-ant-');
@@ -321,7 +318,7 @@ describe('Feature flag loading from .pd/config.yaml', () => {
   it('loadFeatureFlagFromConfig returns disabled for quiet flags by default', () => {
     const tmp = mkTmpDir();
     try {
-      const result = loadFeatureFlagFromConfig(tmp, 'gfi');
+      const result = loadFeatureFlagFromConfig(tmp, 'intent_engineering');
       expect(result.enabled).toBe(false);
     } finally { rmTmpDir(tmp); }
   });
@@ -330,21 +327,21 @@ describe('Feature flag loading from .pd/config.yaml', () => {
     const tmp = mkTmpDir();
     writeConfig(tmp, makeValidConfigWithObserverEnabled());
     try {
-      const result = loadFeatureFlagFromConfig(tmp, 'correction_observer');
+      const result = loadFeatureFlagFromConfig(tmp, 'openclaw_diagnostician_consumer');
       expect(result.enabled).toBe(true);
       expect(result.source).toBe('user_config');
     } finally { rmTmpDir(tmp); }
   });
 
-  it('reports abstraction_layer_v1=false from user config, and it no longer selects a route (PRI-1137 gone tombstone)', () => {
+  it('treats retired Batch 1 flags as unknown/not-enabled even when present in legacy user config', () => {
     const tmp = mkTmpDir();
     const parsed = yaml.load(makeValidConfigWithObserverDisabled()) as Record<string, unknown>;
     const features = parsed.features as Record<string, unknown>;
-    features.abstraction_layer_v1 = { category: 'quiet', enabled: false };
+    features.abstraction_layer_v1 = { category: 'quiet', enabled: true };
     writeConfig(tmp, yaml.dump(parsed));
     try {
       const result = loadFeatureFlagFromConfig(tmp, 'abstraction_layer_v1');
-      expect(result).toEqual({ enabled: false, source: 'user_config' });
+      expect(result.enabled).toBe(false);
     } finally { rmTmpDir(tmp); }
   });
 });
@@ -382,7 +379,7 @@ describe('Config malformed → fail loud', () => {
     const tmp = mkTmpDir();
     writeConfig(tmp, 'version: [unterminated');
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       expect(result.enabled).toBe(false);
       expect(result.readiness).toBe('config_malformed');
       expect(result.reason).toContain('Config validation failed');
@@ -396,16 +393,16 @@ describe('Config malformed → fail loud', () => {
     const tmp = mkTmpDir();
     writeConfig(tmp, yaml.dump({ version: 99, features: {}, runtimeProfiles: {}, internalAgents: { defaultRuntime: 'x', agents: {} } }));
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       expect(result.readiness).toBe('config_malformed');
     } finally { rmTmpDir(tmp); }
   });
 });
 
-// ── Feature flag vs agent enabled mismatch ──────────────────────────────────
+// ── Agent enabled=false ─────────────────────────────────────────────────────
 
-describe('Feature flag vs agent enabled mismatch', () => {
-  it('returns readiness=disabled when feature flag is on but agent.enabled=false', () => {
+describe('Agent enabled=false', () => {
+  it('returns readiness=disabled when agent.enabled=false', () => {
     const tmp = mkTmpDir();
     const config = yaml.dump({
       version: 1,
@@ -413,8 +410,6 @@ describe('Feature flag vs agent enabled mismatch', () => {
         prompt: { category: 'core', enabled: true },
         code_tool_hook: { category: 'core', enabled: true },
         defer_archive: { category: 'core', enabled: true },
-        correction_observer: { category: 'quiet', enabled: true },  // feature flag ON
-        gfi: { category: 'quiet', enabled: false },
       },
       runtimeProfiles: {
         'openclaw.default': { type: 'openclaw', source: 'default' },
@@ -436,15 +431,11 @@ describe('Feature flag vs agent enabled mismatch', () => {
     });
     writeConfig(tmp, config);
     try {
-      const result = resolveObserverConfig(tmp, 'correction_observer', 'correctionObserver');
+      const result = resolveObserverConfig(tmp, 'correctionObserver');
       expect(result.enabled).toBe(false);
       expect(result.readiness).toBe('disabled');
       expect(result.reason).toContain('enabled is false');
-      // PRI-1063 (review fix): internalAgents IS a real nested path, so the
-      // hint describes it as one — but as a single line, and the alternative
-      // (disable the flag) must point at the flat features key.
       expect(result.nextAction).toContain('internalAgents > agents > correctionObserver > enabled: true');
-      expect(result.nextAction).toContain('correction_observer: {enabled: false}');
       expect(result.nextAction).not.toContain('\n');
     } finally { rmTmpDir(tmp); }
   });

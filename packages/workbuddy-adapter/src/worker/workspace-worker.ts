@@ -45,7 +45,6 @@ import {
 } from '@principles/core/runtime';
 import {
   loadPdConfigForPlugin,
-  loadFeatureFlagFromConfig,
   reconcileGovernanceContinuation,
   executeQueuedDiagnosisWithInboxRecovery,
   runInternalizationConsumerCycle,
@@ -243,7 +242,6 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
   });
 
   const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
-  const consumerFlag = loadFeatureFlagFromConfig(workspaceDir, 'internalization_auto_consumer', { info: (m) => logger.info(m), warn: (m) => logger.warn(m) });
 
   // The Diagnostician capability gate resolves from the same canonical
   // authority as the runtime factory. An Owner-disabled agent is an
@@ -252,9 +250,9 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
   const capability = resolveDiagnosticianCapability(config.effective);
   const diagnosticianDisabled = !capability.available;
 
-  // Step 2 — Bounded transcript catch-up (PRI-1171 P2 ⑤). Runs BEFORE the
-  // consumer paused early-return, and performs ZERO transcript I/O when the
-  // flag or the consent record is off (both gates live in the orchestrator).
+  // Step 2 — Bounded transcript catch-up (PRI-1171 P2 ⑤). Performs ZERO
+  // transcript I/O when the flag or the consent record is off (both gates live
+  // in the orchestrator).
   const ingestionEnabled = flags.workbuddy_conversation_ingestion?.enabled === true;
   const catchUp = catchUpWorkbuddyIngestion({
     workspaceDir,
@@ -265,9 +263,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
   // Step 3 — Idempotent reconciliation (always runs; creates no LLM work).
   // `codexConversationIngestionEnabled` gates the CODEX-only promotion
   // recovery (it promotes Codex transcript evidence). The WorkBuddy worker has
-  // no authority over that consent, so it never passes its own flag: doing so
-  // would let opting into WorkBuddy ingestion unlock promotion of Codex
-  // session evidence after a Codex opt-out.
+  // no authority over that consent, so it stays false.
   const reconcile = await reconcileGovernanceContinuation({
     workspaceDir,
     codexConversationIngestionEnabled: false,
@@ -275,7 +271,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     conversationIngestionEnabled: false,
   });
 
-  // Steps 3–5 — execution authority: internalization_auto_consumer.
+  // Steps 3–5 — built-in background internalization execution.
   let diagnostician: WorkbuddyWorkerCycleStepReport['diagnostician'] = null;
   // PRI-1296: filled by the exact-target evidence reconcile below.
   let targetEvidenceReconcile: TargetEvidenceReconcileReport | null = null;
@@ -285,48 +281,6 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
       status: 'skipped',
       message: 'capability_disabled',
       nextAction: capability.available ? undefined : capability.nextAction,
-    };
-  } else if (!consumerFlag.enabled) {
-    // F9: the cycle ENDED here (paused) — settle the liveness record so the
-    // in-flight `catch_up` stage and its deadline do not survive it.
-    // P2-01 (final-remediation review): EVERY earlier stage's failure must
-    // reach the result — not catch-up only. A reconcile failure under a
-    // consumer pause is a degraded cycle, never a clean paused + exit 0.
-    const prePauseDegradations: string[] = [];
-    if (catchUp.status === 'degraded') {
-      prePauseDegradations.push(`catch_up:${catchUp.reason ?? 'degraded'}`);
-    }
-    if (!reconcile.ok) {
-      prePauseDegradations.push(`reconcile:${reconcile.reason ?? 'failed'}`);
-    }
-    for (const d of reconcile.degradations) {
-      const tagged = `reconcile:${d}`;
-      if (!prePauseDegradations.includes(tagged)) prePauseDegradations.push(tagged);
-    }
-    if (prePauseDegradations.length > 0) {
-      const reason = `paused_stage_failures:${prePauseDegradations.join('|').slice(0, 160)}`;
-      finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason });
-      return {
-        ...base,
-        mode: 'degraded',
-        reason,
-        // Keep the REAL failing stage's recovery guidance ahead of the
-        // generic pause hint (P2-01 §C: catchUp.nextAction must not be
-        // overwritten by a generic paused suggestion).
-        nextAction: catchUp.status === 'degraded' && catchUp.nextAction !== undefined
-          ? catchUp.nextAction
-          : (reconcile.nextAction ?? 'Inspect the governance workspace trajectory store and transcript consent; the worker retries automatically on the next cycle.'),
-        degradations: prePauseDegradations,
-        report: { catchUp, reconcile, diagnostician: null, downstream: null },
-      };
-    }
-    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'paused' });
-    return {
-      ...base,
-      mode: 'paused',
-      reason: 'internalization_auto_consumer_disabled',
-      nextAction: 'Automatic internalization execution is paused for this governance workspace; manual commands remain available: pd diagnose, pd runtime internalization run-once.',
-      report: { catchUp, reconcile, diagnostician: null, downstream: null },
     };
   } else {
     try {
@@ -519,7 +473,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
   // Optional optimization is outside the outcome/heartbeat calculation.
   // An eligible one-shot worker awaits only its bounded tail, so a late model
   // response cannot strand the main cycle or degrade liveness.
-  if (flags.correction_observer?.enabled === true) {
+  {
     const stateDir = path.join(workspaceDir, '.state');
     try {
       await runCorrectionObserverOptimizationCycle({

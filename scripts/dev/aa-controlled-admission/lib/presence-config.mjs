@@ -51,9 +51,6 @@ export const PRESENCE_AGENT_SETTINGS = Object.freeze({ retry: Object.freeze({ pr
  */
 export const PRESENCE_PD_FEATURE_EXPECTATIONS = Object.freeze({
   prompt: true,
-  signal_collector: false,
-  internalization_auto_consumer: false,
-  correction_observer: false,
   anonymous_product_telemetry: false,
 });
 

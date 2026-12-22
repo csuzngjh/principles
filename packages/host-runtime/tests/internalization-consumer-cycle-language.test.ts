@@ -44,7 +44,6 @@ function makeWorkspace(outputLanguage?: 'en'): string {
     runtimeProfiles: Record<string, unknown>;
     principles?: { outputLanguage?: string };
   };
-  config.features.internalization_auto_consumer.enabled = true;
   config.features.internalization_full_chain.enabled = true;
   config.internalAgents.agents.dreamer.enabled = true;
   config.internalAgents.agents.diagnostician.enabled = true;
