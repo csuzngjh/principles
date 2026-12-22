@@ -301,7 +301,7 @@ describe('Today states do not depend on the Rule_Glance request (3.7)', () => {
     else if (checked === 4) expect(sentence).toContain('1 条规则检查了智能体 4 次操作');
     else expect(sentence).not.toBe('规则状态暂时读不到。');
     if (partial) expect(screen.getByTestId('rule-glance-partial').textContent).toBe(
-      '部分规则的活动暂时读不到，以上只统计可读取的规则。',
+      '部分规则的状态或活动暂时读不到，以上只统计可读取的规则。',
     );
     else expect(screen.queryByTestId('rule-glance-partial')).toBeNull();
     expect(screen.queryByTestId('rule-glance-not-running') !== null).toBe(stopped);
