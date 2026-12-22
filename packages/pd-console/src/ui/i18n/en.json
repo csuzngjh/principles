@@ -2128,7 +2128,8 @@
       "summaryPending": "{{count}} awaiting decision",
       "summaryAlerts": "{{count}} safety alert(s)",
       "summaryLive": "{{count}} active",
-      "shadowHistoryPrunedNotice": "This rule has been in shadow observation for over 7 days and its older logs were pruned by retention, so this old observation window can no longer pass. Click \"Restart observation\" below to start a fresh window.",
+      "shadowHistoryIncompleteNotice": "This rule's observation history is incomplete (usually because older observation logs were cleaned up automatically), so the current window cannot be evaluated.",
+      "shadowHistoryRestartNotice": "This rule's observation history is incomplete (usually because older observation logs were cleaned up automatically), so the current window cannot be evaluated. Click \"Restart observation\" below to start a fresh window.",
       "restartShadowObservation": "Restart observation",
       "shadowUnavailableReasons": {
         "policy_shadow_aggregate_only": "Older shadow logs were pruned by retention; restart observation to open a fresh window",

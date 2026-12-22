@@ -344,7 +344,10 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   const nonPassedChecks = checkRows.filter(check => check.status !== 'passed');
   const isShadow = record.action === 'code_tool_hook_shadow_activate';
   const canPromote = review.readiness.status === 'ready' || review.readiness.status === 'evidence_insufficient';
-  const isShadowHistoryPruned = isShadow && summary.unavailableReason === 'policy_shadow_aggregate_only';
+  // `policy_shadow_aggregate_only`: the evidence gap check found session history without its detail
+  // rows. Since active shadows are exempt from retention this is mostly a window that was pruned
+  // before the exemption existed; it never clears on its own, so the Owner restarts the observation.
+  const isShadowHistoryIncomplete = isShadow && summary.unavailableReason === 'policy_shadow_aggregate_only';
   const scopePill = impact === null
     ? null
     : impact.kind === 'tools'
@@ -392,9 +395,10 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
         {t('pages.activation.pendingObservationProgress', { current: sampleShortfall.current, threshold: sampleShortfall.threshold, shortfall: sampleShortfall.shortfall })}
       </p>
     )}
-    {isShadowHistoryPruned && (
-      <div className="mt-3 rounded-[6px] border-l-2 border-amber bg-amber/5 px-3.5 py-2.5 text-body text-ink" role="status" data-testid={`shadow-history-pruned-${record.activationId}`}>
-        {t('pages.activation.shadowHistoryPrunedNotice')}
+    {isShadowHistoryIncomplete && (
+      <div className="mt-3 rounded-[6px] border-l-2 border-amber bg-amber/5 px-3.5 py-2.5 text-body text-ink" role="status" data-testid={`shadow-history-incomplete-${record.activationId}`}>
+        {/* Only point at "Restart observation" when the Owner-decision rollout actually renders that button. */}
+        {t(review.ownerDecisionEnabled ? 'pages.activation.shadowHistoryRestartNotice' : 'pages.activation.shadowHistoryIncompleteNotice')}
       </div>
     )}
     {nonPassedChecks.length > 0 && (
@@ -518,7 +522,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
               {t('pages.activation.confirmLive')}
             </Button>
           )}
-          {isShadowHistoryPruned && (
+          {isShadowHistoryIncomplete && (
             <Button disabled={busy} variant="default" data-testid={`restart-shadow-${record.activationId}`} onClick={() => void decide('recover-to-shadow', 'restart_shadow_observation')}>
               {t('pages.activation.restartShadowObservation')}
             </Button>

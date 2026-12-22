@@ -2128,7 +2128,8 @@
       "summaryPending": "{{count}} 条待决定",
       "summaryAlerts": "{{count}} 条安全告警",
       "summaryLive": "{{count}} 条运行中",
-      "shadowHistoryPrunedNotice": "这条规则在观察阶段放超过 7 天，早期明细日志已被自动清理，旧观察窗口已失效。点击下方「重新开始观察」即可开启新窗口并恢复正常。",
+      "shadowHistoryIncompleteNotice": "这条规则的观察历史不完整（常见原因：早期观察日志已被自动清理），当前窗口无法用于评估。",
+      "shadowHistoryRestartNotice": "这条规则的观察历史不完整（常见原因：早期观察日志已被自动清理），当前窗口无法用于评估。点击下方「重新开始观察」开启新窗口。",
       "restartShadowObservation": "重新开始观察",
       "shadowUnavailableReasons": {
         "policy_shadow_aggregate_only": "早期观察日志已被自动清理，需重新开始观察以开启新窗口",
