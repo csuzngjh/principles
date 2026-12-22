@@ -320,7 +320,8 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
       expect(candidates.every((candidate) => candidate.sourceRunId === receipt.runId)).toBe(true);
       const noRunner = { run: vi.fn(async () => { throw new Error('cold replay unexpectedly called the diagnosis runner'); }) };
       const ledgerAdapter = new PrincipleTreeLedgerAdapter({ stateDir: path.join(tmpDir, '.state') });
-      const bridge = new PainSignalBridge({ stateManager: reopened, runner: noRunner, ledgerAdapter, autoIntakeEnabled: false, workspaceDir: tmpDir });
+      const intakeService = new CandidateIntakeService({ stateManager: reopened, ledgerAdapter });
+      const bridge = new PainSignalBridge({ stateManager: reopened, runner: noRunner, intakeService, ledgerAdapter, autoIntakeEnabled: false, workspaceDir: tmpDir });
       const replay = await bridge.executePendingDiagnosis({ taskId: PARENT_TASK_ID });
       expect(replay).toMatchObject({ status: 'succeeded', candidateIds: candidates.map((candidate) => candidate.candidateId) });
       expect(noRunner.run).not.toHaveBeenCalled();
