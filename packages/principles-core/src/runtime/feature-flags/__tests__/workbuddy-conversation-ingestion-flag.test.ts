@@ -52,10 +52,13 @@ describe('workbuddy_conversation_ingestion flag registration', () => {
     expect(both.flags.workbuddy_conversation_ingestion?.enabled).toBe(true);
     expect(both.flags['host.workbuddy']?.enabled).toBe(true);
 
-    // Turning ingestion on alone must NOT switch the host master on: the
-    // runtime still short-circuits on host.workbuddy (three-gate invariant).
-    const flagOnly = computeEffectiveFlags({ workbuddy_conversation_ingestion: { enabled: true } }, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(flagOnly.flags.workbuddy_conversation_ingestion?.enabled).toBe(true);
-    expect(flagOnly.flags['host.workbuddy']?.enabled).toBe(false);
+    // Turning ingestion on while host.workbuddy is explicitly disabled must NOT
+    // re-enable the host master: the runtime still short-circuits on host.workbuddy.
+    const hostOff = computeEffectiveFlags({
+      workbuddy_conversation_ingestion: { enabled: true },
+      'host.workbuddy': { enabled: false },
+    }, DEFAULT_FEATURE_FLAGS, configPath);
+    expect(hostOff.flags.workbuddy_conversation_ingestion?.enabled).toBe(true);
+    expect(hostOff.flags['host.workbuddy']?.enabled).toBe(false);
   });
 });

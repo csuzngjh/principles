@@ -168,11 +168,11 @@ describe('WorkBuddy host contract — intervention evidence', () => {
 });
 
 describe('WorkBuddy host contract — feature flag (OD-03)', () => {
-  it('registers host.workbuddy as quiet, default off in the flag SSoT', () => {
+  it('registers host.workbuddy as quiet, default on in the flag SSoT', () => {
     const flag = DEFAULT_FEATURE_FLAGS.find((entry) => entry.id === 'host.workbuddy');
     expect(flag).toBeDefined();
-    expect(flag).toMatchObject({ category: 'quiet', enabled: false });
-    expect(flag?.description).toContain('Default OFF');
+    expect(flag).toMatchObject({ category: 'quiet', enabled: true });
+    expect(flag?.description).toContain('Default ON');
   });
 
   it('has a complete KEEP_QUIET lifecycle census entry', () => {
@@ -185,18 +185,18 @@ describe('WorkBuddy host contract — feature flag (OD-03)', () => {
     expect(entry.retirementCriteria.length).toBeGreaterThan(0);
   });
 
-  it('stays off under pure defaults (sparse config never implicitly enables it)', () => {
+  it('defaults on under pure defaults (Owner directive 2026-12-22)', () => {
     const effective = computeEffectivePdConfig(null);
     const flags = computeFeatureFlagsFromConfig(effective);
-    expect(isFeatureEnabled(flags, 'host.workbuddy')).toBe(false);
+    expect(isFeatureEnabled(flags, 'host.workbuddy')).toBe(true);
   });
 
-  it('turns on only via an explicit user override, independently of host.codex', () => {
+  it('can be explicitly disabled via user override independently of host.codex', () => {
     const configPath = '/workspace/.pd/config.yaml';
     const base = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(base.flags['host.workbuddy']?.enabled).toBe(false);
-    const enabled = computeEffectiveFlags({ 'host.workbuddy': { enabled: true } }, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(enabled.flags['host.workbuddy']?.enabled).toBe(true);
-    expect(enabled.flags['host.codex']?.enabled).toBe(true);
+    expect(base.flags['host.workbuddy']?.enabled).toBe(true);
+    const disabled = computeEffectiveFlags({ 'host.workbuddy': { enabled: false } }, DEFAULT_FEATURE_FLAGS, configPath);
+    expect(disabled.flags['host.workbuddy']?.enabled).toBe(false);
+    expect(disabled.flags['host.codex']?.enabled).toBe(true);
   });
 });

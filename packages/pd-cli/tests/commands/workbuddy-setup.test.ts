@@ -254,7 +254,7 @@ describe('pd workbuddy setup — --accept', () => {
   });
 
   it('reports host.workbuddy off as a warning but still records the grant', async () => {
-    const ws = makeWorkspace(PRELUDE + 'features:\n  workbuddy_conversation_ingestion:\n    category: quiet\n    enabled: false\n');
+    const ws = makeWorkspace(PRELUDE + 'features:\n  host.workbuddy:\n    category: quiet\n    enabled: false\n  workbuddy_conversation_ingestion:\n    category: quiet\n    enabled: false\n');
     const { json } = await run({ workspace: ws, accept: true, json: true });
     const report = json[0] as { status: string; hostWorkbuddyFlagEnabled: boolean; warnings: string[] };
     expect(report.status).toBe('ok');

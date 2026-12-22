@@ -19,10 +19,10 @@ import { computeEffectivePdConfig } from '../../config/pd-config-effective.js';
 const FLAG_ID = 'owner_brief_generation';
 
 describe('owner_brief_generation flag registration', () => {
-  it('is registered quiet and default-OFF in the flag SSoT', () => {
+  it('is registered quiet and default-ON in the flag SSoT', () => {
     const flag = DEFAULT_FEATURE_FLAGS.find((entry) => entry.id === FLAG_ID);
     expect(flag).toBeDefined();
-    expect(flag).toMatchObject({ category: 'quiet', enabled: false, since: '2026-12-17' });
+    expect(flag).toMatchObject({ category: 'quiet', enabled: true, since: '2026-12-17' });
     expect(flag?.description).toMatch(/model call/i);
   });
 
@@ -42,15 +42,15 @@ describe('owner_brief_generation flag registration', () => {
     expect(entry.retirementCriteria).toMatch(/Owner/);
   });
 
-  it('is OFF under pure defaults (flag-off is the shipped behavior)', () => {
+  it('is ON under pure defaults (Owner directive 2026-12-22)', () => {
     const flags = computeFeatureFlagsFromConfig(computeEffectivePdConfig(null));
-    expect(isFeatureEnabled(flags, FLAG_ID)).toBe(false);
+    expect(isFeatureEnabled(flags, FLAG_ID)).toBe(true);
   });
 
   it('is switchable by workspace override and independent of internalization_full_chain', () => {
     const configPath = '/workspace/.pd/config.yaml';
     const base = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(base.flags[FLAG_ID]?.enabled).toBe(false);
+    expect(base.flags[FLAG_ID]?.enabled).toBe(true);
     const fullChainDefault = base.flags.internalization_full_chain?.enabled;
 
     const on = computeEffectiveFlags({ [FLAG_ID]: { enabled: true } }, DEFAULT_FEATURE_FLAGS, configPath);

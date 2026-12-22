@@ -718,13 +718,13 @@ describe('writeHostJsonFileProtected — backup + atomic replace discipline', ()
 // ─── enable / disable (OD-03 explicit opt-in) ────────────────────────────────
 
 describe('WorkBuddyHostInstaller — explicit governance enable/disable', () => {
-  it('fresh install explicitly enables host while registry remains OFF for existing users', async () => {
+  it('fresh install explicitly enables host and registry defaults ON', async () => {
     const created = lab();
     await created.installer.install(installCtx(created));
 
-    // No explicit override → registry default (quiet, false) via computeEffectiveFlags.
+    // No explicit override → registry default (quiet, true) via computeEffectiveFlags.
     const effective = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, 'memory://installed-config');
-    expect(effective.flags['host.workbuddy']!.enabled).toBe(false);
+    expect(effective.flags['host.workbuddy']!.enabled).toBe(true);
     expect(created.installer.detectDetails().flagOverride).toBe(true);
   });
 

@@ -234,7 +234,9 @@ describe('computeEffectiveFlags', () => {
       if (
         flag.id === 'automatic_pain_submission' ||
         flag.id === 'workbuddy_live_keyword_pain' ||
-        flag.id === 'workbuddy_conversation_ingestion'
+        flag.id === 'workbuddy_conversation_ingestion' ||
+        flag.id === 'owner_brief_generation' ||
+        flag.id === 'host.workbuddy'
       ) continue;
       expect(flag.enabled, `quiet flag ${flag.id} should default off`).toBe(false);
     }
