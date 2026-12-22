@@ -27,7 +27,7 @@ import {
   createRuntimeStateHandle,
   createPITaskDiagnosticJson,
   getDefaultPdConfig,
-  PiAiRuntimeAdapter,
+  L2AgentLoopAdapter,
   type StartRunInput,
 } from '@principles/core/runtime';
 import { runInternalizationConsumerCycle } from '../src/internalization-consumer-cycle.js';
@@ -107,7 +107,7 @@ function spyDreamerBoundary(): { messages: string[]; systemPrompts: string[] } {
   const systemPrompts: string[] = [];
   const caps = {
     supportsStructuredJsonOutput: false,
-    supportsToolUse: false,
+    supportsToolUse: true,
     supportsWorkingDirectory: false,
     supportsModelSelection: false,
     supportsLongRunningSessions: false,
@@ -116,15 +116,15 @@ function spyDreamerBoundary(): { messages: string[]; systemPrompts: string[] } {
     supportsConcurrentRuns: false,
     supportsStreaming: false,
   };
-  vi.spyOn(PiAiRuntimeAdapter.prototype, 'startRun').mockImplementation(async function (this: unknown, input: StartRunInput) {
+  vi.spyOn(L2AgentLoopAdapter.prototype, 'startRun').mockImplementation(async function (this: unknown, input: StartRunInput) {
     messages.push(typeof input.inputPayload === 'string' ? input.inputPayload : JSON.stringify(input.inputPayload));
     systemPrompts.push(String(input.systemPrompt));
-    return { runId: `run-${input.taskRef.taskId}`, runtimeKind: 'pi-ai', startedAt: new Date().toISOString() };
+    return { runId: `run-${input.taskRef.taskId}`, runtimeKind: 'pi-ai-l2', startedAt: new Date().toISOString() };
   });
-  vi.spyOn(PiAiRuntimeAdapter.prototype, 'pollRun').mockImplementation(async (runId: string) => ({
+  vi.spyOn(L2AgentLoopAdapter.prototype, 'pollRun').mockImplementation(async (runId: string) => ({
     status: 'succeeded' as const, runId,
   }));
-  vi.spyOn(PiAiRuntimeAdapter.prototype, 'fetchOutput').mockImplementation(async (runId: string) => {
+  vi.spyOn(L2AgentLoopAdapter.prototype, 'fetchOutput').mockImplementation(async (runId: string) => {
     const taskId = runId.replace(/^run-/, '');
     const message = messages.find((m) => m.includes(taskId)) ?? '';
     const parsed: unknown = message === '' ? {} : JSON.parse(message);
@@ -151,9 +151,9 @@ function spyDreamerBoundary(): { messages: string[]; systemPrompts: string[] } {
       },
     };
   });
-  vi.spyOn(PiAiRuntimeAdapter.prototype, 'cancelRun').mockImplementation(async () => undefined);
-  vi.spyOn(PiAiRuntimeAdapter.prototype, 'getCapabilities').mockImplementation(async () => caps);
-  vi.spyOn(PiAiRuntimeAdapter.prototype, 'healthCheck').mockImplementation(async () => ({
+  vi.spyOn(L2AgentLoopAdapter.prototype, 'cancelRun').mockImplementation(async () => undefined);
+  vi.spyOn(L2AgentLoopAdapter.prototype, 'getCapabilities').mockImplementation(async () => caps);
+  vi.spyOn(L2AgentLoopAdapter.prototype, 'healthCheck').mockImplementation(async () => ({
     healthy: true, degraded: false, warnings: [], lastCheckedAt: new Date().toISOString(),
   }));
   return { messages, systemPrompts };

@@ -71,14 +71,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // Flags removed from DEFAULT_FEATURE_FLAGS — zero executable consumers verified
   // (PRI-652-B1/PRI-752/PRI-762); admission is unconditional Gate B. Gone/deleted
   // flags carry no lifecycle entry (terminal state).
-  diagnostician_async_cli: {
-    decision: 'KEEP_QUIET',
-    consumers: ['pd-cli/src/commands/pain-record.ts', 'principles-core pain-sign* async path'],
-    evidence: 'Async pain-record submission (since 2026-06-11); default-off until orchestrator exists',
-    decided: '2026-08-27',
-    graduationCriteria: 'Background orchestrator shipped and validated',
-    retirementCriteria: 'Async path abandoned (orchestrator descoped) — delete CLI path + flag',
-  },
+  // diagnostician_async_cli: RETIRED in Clean-Slate Batch 3 (2026-12-21) —
+  // graduated to unconditional built-in capability (`pd pain record` defaults
+  // to async submission; `--wait` forces synchronous diagnosis).
   // diagnostician_core_grounding: RETIRED in Clean-Slate Wave 2G (default-on
   // since 2026-06-11; Stage A/B diagnostician runners enable coreGrounding unconditionally).
   // diagnostician_split_pipeline: RETIRED in Clean-Slate Wave 2B (3-stage split
@@ -87,14 +82,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // default-on since PRI-571 / 2026-08-24; BasePeerRunner now applies
   // ADR-0019 rate-limit graceful degradation unconditionally when effectiveConfig
   // is present).
-  l2_dreamer: {
-    decision: 'KEEP_QUIET',
-    consumers: ['openclaw-plugin/src/service/internaliz* dreamer runner', 'pd-cli runtime-adapter resolution'],
-    evidence: 'PRI-419 L2 multi-turn agent loop for dreamer (since 2026-06-16); default-off, zero-migration rollback',
-    decided: '2026-08-27',
-    graduationCriteria: 'L2 loop quality validated over one-shot baseline on dogfood artifacts',
-    retirementCriteria: 'Agent-loop direction abandoned for dreamer runner',
-  },
+  // l2_dreamer: RETIRED in Clean-Slate Batch 3 (2026-12-21) — graduated to
+  // unconditional built-in capability (dreamer runner always uses
+  // L2AgentLoopAdapter with read-only tools).
   // intent_engineering: RETIRED in Clean-Slate Batch 2 (2026-12-21) —
   // graduated to unconditional built-in capability (workspaces without
   // INTENT.md degrade cleanly with zero error and zero injection).
@@ -151,14 +141,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // governance_experience_v1: RETIRED in Clean-Slate Wave 2E (graduated
   // default-on since 2026-08-29; GET /api/governance/experience and Focus
   // experience UI are now unconditional; legacy !experienceMode UI deleted).
-  anonymous_product_telemetry: {
-    decision: 'KEEP_QUIET',
-    consumers: ['host-runtime/src/product-telemetry/service*', 'pd-cli/src/commands/telemetry.ts'],
-    evidence: 'Anonymous Product Telemetry v1 (PRI-595~603, PR #1419 merged); maintainer release gate, default-off; export also requires explicit consent',
-    decided: '2026-08-27',
-    graduationCriteria: 'Maintainer flips release gate after dogfood period (consent UX + data quality validated)',
-    retirementCriteria: 'Telemetry program cancelled — delete exporter + flag',
-  },
+  // anonymous_product_telemetry: RETIRED in Clean-Slate Batch 3 (2026-12-21) —
+  // maintainer release gate removed; export remains gated by explicit Owner
+  // consent (pd telemetry enable --confirm) AND production eligibility.
   // codex_conversation_ingestion: RETIRED in Clean-Slate Batch 1 (2026-12-21) —
   // graduated to unconditional built-in capability under host.codex + v3 consent ledger.
   workbuddy_conversation_ingestion: {

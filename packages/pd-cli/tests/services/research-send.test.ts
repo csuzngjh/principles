@@ -50,7 +50,7 @@ function world() {
     if (l2) {
       mkdirSync(join(workspace,'.pd'));
       writeFileSync(join(workspace,'.pd','config.yaml'),JSON.stringify({version:1,
-        features:{l2_dreamer:{category:'quiet',enabled:true}},
+        features:{},
         runtimeProfiles:{fixture:{type:'pi-ai',provider:model.provider,model:model.modelId,apiKeyEnv:'PD_TEST_ONLY_KEY'}},
         internalAgents:{defaultRuntime:'fixture',agents:{}}}));
     }

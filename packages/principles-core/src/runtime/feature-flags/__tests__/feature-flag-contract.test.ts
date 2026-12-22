@@ -158,10 +158,10 @@ describe('computeEffectiveFlags', () => {
 
   it('does not allow enabling quiet flags from malformed input', () => {
     const userFlags = {
-      diagnostician_async_cli: { enabled: 'yes', since: '2026-06-11' },
+      prompt_full_pipeline: { enabled: 'yes', since: '2026-09-15' },
     };
     const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-    const targetFlag = result.flags.diagnostician_async_cli;
+    const targetFlag = result.flags.prompt_full_pipeline;
     expect(targetFlag).toBeDefined();
     // Malformed enabled field must NOT enable a quiet flag
     if (targetFlag) {
@@ -207,10 +207,10 @@ describe('computeEffectiveFlags', () => {
 
   it('allows explicit enable of quiet flag with valid input', () => {
     const userFlags = {
-      diagnostician_async_cli: { enabled: true, since: '2026-06-11' },
+      prompt_full_pipeline: { enabled: true, since: '2026-09-15' },
     };
     const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-    const targetFlag = result.flags.diagnostician_async_cli;
+    const targetFlag = result.flags.prompt_full_pipeline;
     if (targetFlag) {
       expect(targetFlag.enabled).toBe(true);
     }
@@ -220,7 +220,6 @@ describe('computeEffectiveFlags', () => {
     const result = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
     const quietFlags = Object.values(result.flags).filter(f => f.category === 'quiet');
     for (const flag of quietFlags) {
-      if (flag.id === 'diagnostician_async_cli') continue;
       // SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §8.4 / v0.5 changelog: L3
       // automatic diagnosis ships default-on (there was no automatic
       // diagnosis before it); flag-off leaves tasks pending for L2.
@@ -273,14 +272,14 @@ describe('computeEffectiveFlags', () => {
     expect(result.warnings.some(w => w.includes('synthetic_gone_flag') && w.includes('cannot be re-enabled'))).toBe(true);
   });
 
-  it('allows diagnostician_async_cli to be enabled independently', () => {
+  it('allows prompt_full_pipeline to be enabled independently', () => {
     const userFlags = {
-      diagnostician_async_cli: { enabled: true },
+      prompt_full_pipeline: { enabled: true },
     };
     const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-    const asyncFlag = result.flags.diagnostician_async_cli;
-    if (asyncFlag) {
-      expect(asyncFlag.enabled).toBe(true);
+    const fullPipelineFlag = result.flags.prompt_full_pipeline;
+    if (fullPipelineFlag) {
+      expect(fullPipelineFlag.enabled).toBe(true);
     }
   });
 });
@@ -387,38 +386,25 @@ describe('DEFAULT_FEATURE_FLAGS', () => {
     expect(result.warnings.some(w => w.includes("flag 'totally_unknown_flag': unknown flag ignored"))).toBe(true);
   });
 
-  it('PRI-375: diagnostician_async_cli is registered as quiet, default-off', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'diagnostician_async_cli');
-    expect(flag).toBeDefined();
-    if (!flag) throw new Error('diagnostician_async_cli flag not found');
-    expect(flag.category).toBe('quiet');
-    expect(flag.enabled).toBe(false);
-    expect(flag.since).toBe('2026-06-11');
-    expect(flag.description).toContain('Async pain-record CLI');
-  });
-
-  it('PRI-419: l2_dreamer is registered as quiet, default-off', () => {
-    const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'l2_dreamer');
-    expect(flag).toBeDefined();
-    if (!flag) throw new Error('l2_dreamer flag not found');
-    expect(flag.category).toBe('quiet');
-    expect(flag.enabled).toBe(false);
-    expect(flag.since).toBe('2026-06-16');
-    expect(flag.description).toContain('L2 multi-turn agent loop');
-    expect(flag.description).toContain('PRI-419');
-  });
-
-  it('PRI-419: l2_dreamer can be explicitly enabled via config', () => {
-    const userFlags = {
-      l2_dreamer: { enabled: true },
-    };
-    const result = computeEffectiveFlags(userFlags, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-    const l2Flag = result.flags.l2_dreamer;
-    expect(l2Flag).toBeDefined();
-    if (l2Flag) {
-      expect(l2Flag.enabled).toBe(true);
+  it('Batch 3 retired flags (l2_dreamer, diagnostician_async_cli, anonymous_product_telemetry) are absent from DEFAULT_FEATURE_FLAGS and emit unknown flag ignored', () => {
+    for (const retiredId of ['l2_dreamer', 'diagnostician_async_cli', 'anonymous_product_telemetry']) {
+      expect(DEFAULT_FEATURE_FLAGS.find(f => f.id === retiredId)).toBeUndefined();
     }
-    expect(result.warnings.some(w => w.includes('l2_dreamer') && w.includes('unknown'))).toBe(false);
+    const result = computeEffectiveFlags(
+      {
+        l2_dreamer: { enabled: true },
+        diagnostician_async_cli: { enabled: false },
+        anonymous_product_telemetry: { enabled: true },
+      },
+      DEFAULT_FEATURE_FLAGS,
+      '/test/.pd/config.yaml',
+    );
+    expect(Object.hasOwn(result.flags, 'l2_dreamer')).toBe(false);
+    expect(Object.hasOwn(result.flags, 'diagnostician_async_cli')).toBe(false);
+    expect(Object.hasOwn(result.flags, 'anonymous_product_telemetry')).toBe(false);
+    expect(result.warnings).toContain("flag 'l2_dreamer': unknown flag ignored");
+    expect(result.warnings).toContain("flag 'diagnostician_async_cli': unknown flag ignored");
+    expect(result.warnings).toContain("flag 'anonymous_product_telemetry': unknown flag ignored");
   });
 });
 

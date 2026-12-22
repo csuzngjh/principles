@@ -100,12 +100,7 @@ const VALID_CONFIG_BASE = [
   '      enabled: false',
 ].join('\n');
 
-function configWithFeaturesLine(featuresLine: string): string {
-  return `${VALID_CONFIG_BASE}\nfeatures:\n  anonymous_product_telemetry:\n${featuresLine}\n`;
-}
-
-const FLAG_ON_CONFIG = configWithFeaturesLine('    category: quiet\n    enabled: true');
-const FLAG_OFF_CONFIG = configWithFeaturesLine('    category: quiet\n    enabled: false');
+const VALID_CONFIG = `${VALID_CONFIG_BASE}\nfeatures: {}\n`;
 function makeService(overrides: Partial<ProductTelemetryServiceDeps> = {}) {
   return createProductTelemetryService({
     homeDir,
@@ -137,7 +132,7 @@ beforeEach(() => {
   requests = [];
   fetchStatus = async () => 204;
   seedCanonicalInstall();
-  freshWorkspace(FLAG_ON_CONFIG);
+  freshWorkspace(VALID_CONFIG);
 });
 
 afterEach(() => {
@@ -149,7 +144,7 @@ function setWorkspaceEnvironment(environment: 'test' | 'demo' | 'development' | 
   const workspacePath = workspaceDir.split(path.sep).join('/');
   fs.writeFileSync(
     path.join(workspaceDir, '.pd', 'config.yaml'),
-    `${FLAG_ON_CONFIG}workspace:\n  default: ${workspacePath}\n  environment: ${environment}\n`,
+    `${VALID_CONFIG}workspace:\n  default: ${workspacePath}\n  environment: ${environment}\n`,
   );
 }
 
@@ -166,15 +161,6 @@ describe('gate matrix — zero network requests unless every gate is open', () =
     await service.disable();
     const outcome = await service.maybeExportDaily(workspaceDir);
     expect(outcome).toEqual({ attempted: false, skipReason: 'consent_denied' });
-    expect(requests).toHaveLength(0);
-  });
-
-  it('makes zero requests when the feature flag is off', async () => {
-    freshWorkspace(FLAG_OFF_CONFIG);
-    const service = makeService();
-    await service.enable();
-    const outcome = await service.maybeExportDaily(workspaceDir);
-    expect(outcome).toEqual({ attempted: false, skipReason: 'feature_flag_disabled' });
     expect(requests).toHaveLength(0);
   });
 
@@ -205,9 +191,9 @@ describe('gate matrix — zero network requests unless every gate is open', () =
   it('makes zero requests for test/demo/development workspaces', async () => {
     for (const environment of ['test', 'demo', 'development'] as const) {
       requests = [];
-      freshWorkspace(FLAG_ON_CONFIG);
+      freshWorkspace(VALID_CONFIG);
       setWorkspaceEnvironment(environment);
-      // The fixture must parse (otherwise flag_disabled masks the suppression under test).
+      // The fixture must parse (otherwise config fallback masks the suppression under test).
       const loaded = loadPdConfigForPlugin(workspaceDir);
       expect(loaded.ok).toBe(true);
       const service = makeService();
@@ -392,7 +378,7 @@ describe('daily export flow — bounded frequency, identity rotation, resilience
 describe('workspace-scoped measurement — Case A–F (review remediation P1-1)', () => {
   function secondWorkspace(): string {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-tel-svc-ws2-'));
-    seedWorkspaceConfig(dir, FLAG_ON_CONFIG);
+    seedWorkspaceConfig(dir, VALID_CONFIG);
     seedWorkspaceDatabases(dir);
     return dir;
   }
@@ -595,32 +581,28 @@ describe('control plane — enable / disable / reset / status / preview', () => 
     expect(secretValue).toMatch(/^[0-9a-f]{64}$/);
     expect(serialized).not.toContain(secretValue as string);
     expect(status.view.consent).toBe('granted');
-    expect(status.view.flagEnabled).toBe(true);
     expect(status.view.hasSecret).toBe(true);
     expect(status.view.lastSucceededAt).toBeDefined();
     expect(status.view.lastFailureCode).toBeUndefined();
     expect(status.view.canExport).toBe(true);
+    expect(status.view.blockers).toEqual([]);
   });
 
-  it('names an unresolved flag distinctly from a disabled flag (review round 2)', async () => {
+  it('status reports consent and environment blockers without legacy feature_flag blockers', async () => {
     const service = makeService();
+    const unsetStatus = service.getStatus(undefined);
+    expect(unsetStatus.ok).toBe(true);
+    if (!unsetStatus.ok) return;
+    expect(unsetStatus.view.blockers).toContain('consent_unset');
+    expect(unsetStatus.view.blockers).not.toContain('feature_flag_unresolved');
+    expect(unsetStatus.view.blockers).not.toContain('feature_flag_disabled');
+
     await service.enable();
-    // No workspace → the workspace-scope flag cannot be resolved at all.
-    const status = service.getStatus(undefined);
-    expect(status.ok).toBe(true);
-    if (!status.ok) return;
-    expect(status.view.flagEnabled).toBeNull();
-    expect(status.view.blockers).toContain('feature_flag_unresolved');
-    expect(status.view.blockers).not.toContain('feature_flag_disabled');
-    // A workspace with the flag explicitly OFF reports 'disabled'; ON reports neither.
-    const flagOnWorkspace = workspaceDir;
-    const flagOffWorkspace = freshWorkspace(FLAG_OFF_CONFIG);
-    const withOff = service.getStatus(flagOffWorkspace);
-    expect(withOff.ok && withOff.view.blockers).toContain('feature_flag_disabled');
-    expect(withOff.ok && withOff.view.blockers).not.toContain('feature_flag_unresolved');
-    const withOn = service.getStatus(flagOnWorkspace);
-    expect(withOn.ok && withOn.view.blockers).not.toContain('feature_flag_unresolved');
-    expect(withOn.ok && withOn.view.blockers).not.toContain('feature_flag_disabled');
+    const grantedStatus = service.getStatus(undefined);
+    expect(grantedStatus.ok).toBe(true);
+    if (!grantedStatus.ok) return;
+    expect(grantedStatus.view.canExport).toBe(true);
+    expect(grantedStatus.view.blockers).toEqual([]);
   });
 
   it('disable immediately stops future exports and deletes identity (SPEC §19)', async () => {

@@ -4,8 +4,8 @@
  *
  * Consent lives at the machine level (~/.pd/product-telemetry.json via
  * host-runtime); measurement (daily ID, dedup, retry, lock) is
- * workspace-scoped. The release feature flag (anonymous_product_telemetry)
- * is an INDEPENDENT gate read from the resolved workspace's .pd/config.yaml.
+ * workspace-scoped. Export requires explicit Owner consent
+ * (`pd telemetry enable --confirm`) AND production environment eligibility.
  *
  * Commands:
  *   pd telemetry status   — gates, consent, eligibility, bounded export status
@@ -36,8 +36,6 @@ export interface TelemetryStatusOutput {
   consent: string;
   consentVersion: string;
   hasSecret: boolean;
-  flagEnabled: boolean | null;
-  flagSource: string | null;
   environmentSuppressed: boolean;
   suppressionReasons: string[];
   canExport: boolean;
@@ -70,7 +68,6 @@ export interface TelemetryPreviewOutput {
   banner: string;
   snapshot: Record<string, unknown>;
   gates: {
-    flagEnabled: boolean | null;
     consent: string;
     environmentSuppressed: boolean;
     suppressionReasons: string[];
@@ -88,7 +85,6 @@ function formatStatusText(output: TelemetryStatusOutput): string {
   const lines: string[] = [];
   lines.push('PD Anonymous Product Telemetry');
   lines.push(`consent: ${output.consent} (v${output.consentVersion})`);
-  lines.push(`feature flag: ${output.flagEnabled === null ? 'unknown (no workspace)' : output.flagEnabled ? 'on' : 'off'}${output.flagSource ? ` (${output.flagSource})` : ''}`);
   lines.push(`environment: ${output.environmentSuppressed ? `suppressed (${output.suppressionReasons.join(', ')})` : 'eligible'}`);
   lines.push(`can export: ${output.canExport ? 'yes' : `no (${output.blockers.join(', ')})`}`);
   lines.push(`local secret: ${output.hasSecret ? 'present' : 'absent'}`);
@@ -121,9 +117,9 @@ function formatPreviewText(output: TelemetryPreviewOutput): string {
   lines.push('');
   lines.push(JSON.stringify(output.snapshot, null, 2));
   lines.push('');
-    lines.push(`Collected: PD version, anonymous tri-state milestones (true/false/unavailable), coarse reliability.`);
+  lines.push(`Collected: PD version, anonymous tri-state milestones (true/false/unavailable), coarse reliability.`);
   lines.push(`Never collected: conversations, code/files, Principle content, Pain content.`);
-  lines.push(`Gates: flag=${output.gates.flagEnabled ?? 'unresolved'} consent=${output.gates.consent} environment=${output.gates.environmentSuppressed ? 'suppressed' : 'eligible'} → wouldExport=${output.gates.canExport}`);
+  lines.push(`Gates: consent=${output.gates.consent} environment=${output.gates.environmentSuppressed ? 'suppressed' : 'eligible'} → wouldExport=${output.gates.canExport}`);
   if (output.notes.length > 0) {
     lines.push('Notes:');
     for (const note of output.notes) lines.push(`  [!] ${note}`);
@@ -148,7 +144,7 @@ function resolveWorkspaceOrNull(opts: TelemetryOptions): string | undefined {
     return resolveWorkspaceDir();
   } catch {
     // Consent/identity commands are machine-scope; a workspace is only needed
-    // to report the workspace-scope flag gate. Absent workspace = flag unknown.
+    // to resolve workspace environment eligibility and export bookkeeping.
     return undefined;
   }
 }
@@ -182,8 +178,6 @@ export async function handleTelemetryStatus(opts: TelemetryOptions): Promise<voi
     consent: view.consent,
     consentVersion: view.consentVersion,
     hasSecret: view.hasSecret,
-    flagEnabled: view.flagEnabled,
-    flagSource: view.flagSource,
     environmentSuppressed: view.environmentSuppressed,
     suppressionReasons: view.suppressionReasons,
     canExport: view.canExport,
@@ -202,7 +196,7 @@ export async function handleTelemetryStatus(opts: TelemetryOptions): Promise<voi
 type MutationKind = 'enable' | 'disable' | 'reset';
 
 const MUTATION_EFFECTS: Record<MutationKind, string> = {
-  enable: 'Records explicit telemetry consent (granted) and creates a local random secret for daily unlinkable IDs. Nothing is exported unless the feature flag and environment eligibility also allow it.',
+  enable: 'Records explicit telemetry consent (granted) and creates a local random secret for daily unlinkable IDs. Nothing is exported unless environment eligibility also allows it.',
   disable: 'Records consent denied and deletes the local telemetry secret and export status. Future telemetry export requests: 0.',
   reset: 'Deletes the local telemetry secret and export status. If consent remains granted, a fresh secret is generated — future daily IDs are unrelated to previous ones.',
 };
@@ -276,7 +270,6 @@ export async function handleTelemetryPreview(opts: TelemetryOptions): Promise<vo
     banner: PREVIEW_BANNER,
     snapshot: preview.snapshot,
     gates: {
-      flagEnabled: preview.gates.flagEnabled,
       consent: preview.gates.consent,
       environmentSuppressed: preview.gates.environmentSuppressed,
       suppressionReasons: preview.gates.suppressionReasons,
@@ -299,7 +292,7 @@ export function registerTelemetryCommand(parent: Command): Command {
   telemetry
     .command('status')
     .description('Show telemetry consent, gates, eligibility, and bounded export status')
-    .option('-w, --workspace <path>', 'Workspace directory (for the feature-flag gate)')
+    .option('-w, --workspace <path>', 'Workspace directory')
     .option('--json', 'Output raw JSON')
     .action(async (opts) => {
       await handleTelemetryStatus({ workspace: opts.workspace, json: opts.json });

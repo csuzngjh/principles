@@ -210,7 +210,7 @@ describe('Scenario 2: Valid MVP config → effective config correct', () => {
     const effective = computeEffectivePdConfig(result.value);
     expect(effective.source).toBe('user_config');
     expect(nn(effective.config.features.prompt).enabled).toBe(true);
-    expect(nn(effective.config.features.diagnostician_async_cli).enabled).toBe(false);
+    expect(nn(effective.config.features.prompt_full_pipeline).enabled).toBe(false);
   });
 
   it('effective config preserves runtime profiles', () => {
@@ -594,12 +594,12 @@ describe('Scenario 7: Feature flags from new config contract', () => {
 
   it('quiet flags can be toggled', () => {
     const raw = makeValidConfig();
-    raw.features.diagnostician_async_cli = { category: 'quiet', enabled: true };
+    raw.features.prompt_full_pipeline = { category: 'quiet', enabled: true };
     const result = validatePdConfig(raw);
     if (!result.ok) throw new Error('Expected ok');
     const effective = computeEffectivePdConfig(result.value);
     const flags = computeFeatureFlagsFromConfig(effective);
-    expect(nn(flags.flags.diagnostician_async_cli).enabled).toBe(true);
+    expect(nn(flags.flags.prompt_full_pipeline).enabled).toBe(true);
   });
 
   it('unknown flags are diagnosed but never become effective capabilities (PRI-609)', () => {
@@ -988,10 +988,11 @@ describe('Regression: Flag Registry Consistency', () => {
     }
   });
 
-  it('PRI-375: diagnostician_async_cli is in defaults as disabled', () => {
+  it('Batch 3 retired flags (diagnostician_async_cli, l2_dreamer, anonymous_product_telemetry) are absent from defaults', () => {
     const defaults = getDefaultPdConfig();
-    expect(Object.hasOwn(defaults.features, 'diagnostician_async_cli')).toBe(true);
-    expect(defaults.features.diagnostician_async_cli).toEqual({ category: 'quiet', enabled: false });
+    expect(Object.hasOwn(defaults.features, 'diagnostician_async_cli')).toBe(false);
+    expect(Object.hasOwn(defaults.features, 'l2_dreamer')).toBe(false);
+    expect(Object.hasOwn(defaults.features, 'anonymous_product_telemetry')).toBe(false);
   });
 
   it('internalization_core_grounding tombstone was removed in Batch 1 (runners hardcode coreGrounding=true)', () => {

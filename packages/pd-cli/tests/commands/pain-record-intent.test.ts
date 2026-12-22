@@ -236,6 +236,7 @@ async function runRecord(workspaceDir: string): Promise<RecordOutcome> {
     await handlePainRecord({
       reason: '测试重复出现的行为偏离——CLI 接线验证',
       score: 70,
+      wait: true,
       json: true,
       session: SESSION_ID,
       workspace: workspaceDir,

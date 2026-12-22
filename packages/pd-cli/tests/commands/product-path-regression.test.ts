@@ -16,17 +16,13 @@ describe('Real CLI JSON product-path regression test (PRI-376)', () => {
     const pdDir = path.join(tmpDir, '.pd');
     fs.mkdirSync(pdDir, { recursive: true });
 
-    // Write a config to enable async mode. ADR-0029: pi-ai is the only
-    // internal-agent runtime backend, so the product path is pinned on a
-    // ready pi-ai profile — the sentinel env var is a name-presence stub, not
-    // a credential, and async mode defers the actual LLM call to
-    // `pd diagnose run` (the nextAction asserted below).
+    // ADR-0029: pi-ai is the only internal-agent runtime backend, so the
+    // product path is pinned on a ready pi-ai profile — the sentinel env var
+    // is a name-presence stub, not a credential, and default async mode defers
+    // the actual LLM call to `pd diagnose run` (the nextAction asserted below).
     const configContent = `
 version: 1
-features:
-  diagnostician_async_cli:
-    category: quiet
-    enabled: true
+features: {}
 runtimeProfiles:
   pd.default:
     type: pi-ai

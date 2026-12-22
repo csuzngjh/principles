@@ -923,10 +923,9 @@ async function executeConsumerCycle(
 
     let adapter: PDRuntimeAdapter;
     if (taskRuntimeKind === 'pi-ai') {
-      // PRI-419: when l2_dreamer flag is on AND this is a dreamer task, route
-      // through the L2 multi-turn agent loop. Non-dreamer runners always use PiAi.
-      const l2Flag = loadFeatureFlagFromConfig(workspaceDir, 'l2_dreamer');
-      if (l2Flag.enabled && wakeResult.taskKind === 'dreamer') {
+      // PRI-419 (graduated Batch 3): dreamer tasks always route through the L2
+      // multi-turn agent loop with read-only tools. Non-dreamer runners use PiAi.
+      if (wakeResult.taskKind === 'dreamer') {
         const stateDir = `${workspaceDir}/.state`;
         const principleReader = buildL2PrincipleReaderFromLedger(loadLedger(stateDir), {
           logger: { warn: (msg: string) => logger.warn(msg) },

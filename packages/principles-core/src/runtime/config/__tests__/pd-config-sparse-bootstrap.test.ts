@@ -81,11 +81,11 @@ describe('PRI-645 category semantics under config absence', () => {
     expect(effective.config.features.openclaw_diagnostician_consumer).toEqual({ category: 'quiet', enabled: true });
   });
 
-  it('quiet OFF-default flag absence → registry default OFF (diagnostician_async_cli)', () => {
+  it('quiet OFF-default flag absence → registry default OFF (prompt_full_pipeline)', () => {
     const effective = computeEffectivePdConfig(sparseConfig());
-    const def = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'diagnostician_async_cli');
+    const def = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'prompt_full_pipeline');
     expect(def?.enabled).toBe(false);
-    expect(effective.config.features.diagnostician_async_cli).toEqual({ category: 'quiet', enabled: false });
+    expect(effective.config.features.prompt_full_pipeline).toEqual({ category: 'quiet', enabled: false });
   });
 
   it('gone flag contract rejects resurrection on synthetic gone flag and treats removed nocturnal as unknown', () => {
@@ -117,24 +117,24 @@ describe('PRI-645 registry authority — sparse config does not pin old defaults
     // parameter, so a graduation flip is simulated without rewriting the
     // production constant (no brittle source rewriting).
     const flippedRegistry = DEFAULT_FEATURE_FLAGS.map(f =>
-      f.id === 'diagnostician_async_cli' ? { ...f, enabled: !f.enabled } : f,
+      f.id === 'prompt_full_pipeline' ? { ...f, enabled: !f.enabled } : f,
     );
-    const flagDefaultBefore = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'diagnostician_async_cli')?.enabled;
-    const flagDefaultAfter = flippedRegistry.find(f => f.id === 'diagnostician_async_cli')?.enabled;
+    const flagDefaultBefore = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'prompt_full_pipeline')?.enabled;
+    const flagDefaultAfter = flippedRegistry.find(f => f.id === 'prompt_full_pipeline')?.enabled;
     expect(flagDefaultAfter).toBe(!flagDefaultBefore);
 
     // Sparse fresh config follows the NEW registry default.
     const sparse = computeEffectiveFlags({}, flippedRegistry, 'sparse-test');
-    expect(sparse.flags.diagnostician_async_cli?.enabled).toBe(flagDefaultAfter);
+    expect(sparse.flags.prompt_full_pipeline?.enabled).toBe(flagDefaultAfter);
 
     // The pre-PRI-645 bootstrap shape (a materialized default snapshot)
     // would keep serving the OLD value after the flip — frozen default.
     const oldSnapshot = computeEffectiveFlags(
-      { diagnostician_async_cli: { category: 'quiet', enabled: flagDefaultBefore ?? false } },
+      { prompt_full_pipeline: { category: 'quiet', enabled: flagDefaultBefore ?? false } },
       flippedRegistry,
       'dense-test',
     );
-    expect(oldSnapshot.flags.diagnostician_async_cli?.enabled).toBe(flagDefaultBefore);
+    expect(oldSnapshot.flags.prompt_full_pipeline?.enabled).toBe(flagDefaultBefore);
   });
 });
 

@@ -730,8 +730,8 @@ export async function handleRuntimeInternalizationRunOnce(opts: RunOnceOptions):
         timeoutMs: cliTimeoutMs,
         allowTestDouble: true,
         testDoublePayloadBuilder: () => buildTestDoubleAdapter(runnerKind, wakeResult.taskId),
-        // PRI-419: pass the L2 readers so the resolver can build an L2AgentLoopAdapter
-        // when l2_dreamer is enabled. Only consumed for dreamer; harmless for other runners.
+        // PRI-419 (graduated Batch 3): pass the L2 readers so the resolver builds
+        // an L2AgentLoopAdapter for dreamer. Only consumed for dreamer; harmless for other runners.
         l2ArtifactReader: artifactStore,
         l2StateDir: `${workspaceDir}/.state`,
       });

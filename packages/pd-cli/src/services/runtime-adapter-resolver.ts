@@ -14,13 +14,12 @@ import { researchGenerationFetch } from './research-generation.js';
  * - CLI-gate concerns (process.exit, telemetry, help text) stay at call sites.
  *   This resolver throws structured `ConfigResolutionError` that handlers translate.
  * - Lives in pd-cli/services (NOT core) because it constructs adapters and reads
- *   PD config via `loadPdConfig` + `computeFlagsFromLoadResult`, which are pd-cli services.
+ *   PD config via `resolveRuntimeFromPdConfig`, which is a pd-cli service.
  *
  * ERR refs:
  * - ERR-001 (no any): all types explicit
  * - ERR-005 (no as bypass): no type casts
  * - ERR-009 (fail-loud): ConfigResolutionError thrown with structured fields
- * - ERR-013 (Object.hasOwn): feature flag check uses Object.hasOwn
  * - ERR-002 (graceful degradation with reason): structured error includes reason + nextAction
  */
 
@@ -35,7 +34,6 @@ import {
 } from '@principles/core/runtime';
 import type { PDRuntimeAdapter, PdL2ArtifactReader, RuntimeConfig, RuntimeConfigResult, InternalAgentName } from '@principles/core/runtime';
 import { loadLedger } from '@principles/core/principle-tree-ledger';
-import { loadPdConfig, computeFlagsFromLoadResult } from './pd-config-loader.js';
 import { resolveRuntimeFromPdConfig } from './resolve-runtime-from-pd-config.js';
 import type { ResolvedRuntimeFromPdConfig } from './resolve-runtime-from-pd-config.js';
 
@@ -125,9 +123,9 @@ export interface ResolveAdapterOptions {
     maxRetries?: number;
     maxTokens?: number;
   };
-  /** PRI-419: L2 artifact reader (only used when l2_dreamer is on). */
+  /** PRI-419: L2 artifact reader (used by the dreamer runner). */
   l2ArtifactReader?: PdL2ArtifactReader;
-  /** PRI-419: workspace stateDir for L2 principle reader (only used when l2_dreamer is on). */
+  /** PRI-419: workspace stateDir for L2 principle reader (used by the dreamer runner). */
   l2StateDir?: string;
   /**
    * PRI-431 Step 1d: Whether config resolution errors are tolerated (proceed with CLI overrides alone).
@@ -288,34 +286,27 @@ export function resolveRuntimeAdapterFromConfig(opts: ResolveAdapterOptions): PD
 
     const fetch = researchGenerationFetch({ workspace: opts.workspaceDir, provider, modelId: model, key: apiKeyEnv, baseUrl });
 
-    // PRI-419: L2 dreamer sub-branch — when l2_dreamer flag is on AND this is the
-    // dreamer runner, route through the L2 multi-turn agent loop adapter.
+    // PRI-419 (graduated Batch 3): L2 dreamer sub-branch — route the dreamer
+    // runner through the L2 multi-turn agent loop adapter unconditionally.
     // Other runners (philosopher/scribe/...) stay on L1.
     if (opts.runnerKind === 'dreamer' && opts.l2ArtifactReader && opts.l2StateDir) {
-      const effectiveFlags = computeFlagsFromLoadResult(loadPdConfig(opts.workspaceDir));
-      const l2FlagDef = Object.hasOwn(effectiveFlags.flags, 'l2_dreamer')
-        ? effectiveFlags.flags.l2_dreamer
-        : undefined;
-      const l2Flag = l2FlagDef ? l2FlagDef.enabled : false;
-      if (l2Flag) {
-        return new L2AgentLoopAdapter(
-          {
-            ...(fetch ? { fetch } : {}),
-            provider: String(provider),
-            model: String(model),
-            apiKeyEnv: String(apiKeyEnv),
-            baseUrl,
-            workspace: opts.workspaceDir,
-            totalBudgetMs: adapterTimeoutMs,
-            // PRI-633: profile systemPrompt rides as the append layer.
-            ...(configFields.systemPrompt ? { systemPrompt: configFields.systemPrompt } : {}),
-          },
-          {
-            artifactReader: opts.l2ArtifactReader,
-            principleReader: buildL2PrincipleReaderFromLedger(loadLedger(opts.l2StateDir)),
-          },
-        );
-      }
+      return new L2AgentLoopAdapter(
+        {
+          ...(fetch ? { fetch } : {}),
+          provider: String(provider),
+          model: String(model),
+          apiKeyEnv: String(apiKeyEnv),
+          baseUrl,
+          workspace: opts.workspaceDir,
+          totalBudgetMs: adapterTimeoutMs,
+          // PRI-633: profile systemPrompt rides as the append layer.
+          ...(configFields.systemPrompt ? { systemPrompt: configFields.systemPrompt } : {}),
+        },
+        {
+          artifactReader: opts.l2ArtifactReader,
+          principleReader: buildL2PrincipleReaderFromLedger(loadLedger(opts.l2StateDir)),
+        },
+      );
     }
 
     return new PiAiRuntimeAdapter({

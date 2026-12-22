@@ -84,15 +84,10 @@ function makeWorkspace(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'pd-diagnose-intent-'));
 }
 
-function writeConfig(workspaceDir: string, intentEnabled: boolean): void {
+function writeConfig(workspaceDir: string, _intentEnabled: boolean): void {
   const config = {
     version: 1,
-    features: {
-      intent_engineering: { category: 'quiet', enabled: intentEnabled },
-      // Async submission: the record creates the durable pending task without
-      // running Stage A — `pd diagnose` is then the REAL first execution.
-      diagnostician_async_cli: { category: 'quiet', enabled: true },
-    },
+    features: {},
     runtimeProfiles: {
       'diag-profile': {
         type: 'pi-ai',

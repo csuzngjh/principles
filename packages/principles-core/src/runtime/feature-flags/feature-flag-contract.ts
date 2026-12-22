@@ -234,12 +234,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // pain admission is unconditional Gate B (TriggerController); PRI-752/762
   // confirmed zero executable consumers; stale config keys now warn unknown.
 
-  { id: 'diagnostician_async_cli', category: 'quiet', enabled: false, since: '2026-06-11', description: 'Async pain-record CLI — submit and return immediately, diagnosis runs in background. Default: false until orchestrator exists.' },
-  // PRI-419: L2 multi-turn agent loop for the dreamer runner. Scoped single-runner exception
-  // per ADR-0014 amendment (mirrors the 2026-06-10 diagnostician-split owner exception).
-  // Default off; flips dreamer from one-shot completeSimple to a multi-turn agentLoop with
-  // read-only tools. Roll back = flip flag, reverts to PiAiRuntimeAdapter with zero migration.
-  { id: 'l2_dreamer', category: 'quiet', enabled: false, since: '2026-06-16', description: 'L2 multi-turn agent loop for the dreamer runner (PRI-419) — read-only tools + submit_output, scoped to dreamer only' },
   // PRI-435: Code-rule capability promoted to MVP-Core, default ON.
   // Atomic: ArtificerL2 + Evaluator. The RuleHost pipeline runs the adversarial
   // validate-test-replay loop through the policy generation contract when
@@ -278,15 +272,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // pain signal, and flag-off leaves the task pending for L2 (not lost).
   // Roll back = set features.openclaw_diagnostician_consumer.enabled: false.
   { id: 'openclaw_diagnostician_consumer', category: 'quiet', enabled: true, since: '2026-11-11', description: 'L3 automatic diagnosis on the OpenClaw consumer tick (≤1 diagnostician task per 120s). Default on; flag-off = tasks stay pending for the Console request-driven path (L2), nothing is dropped.' },
-  // Anonymous Product Telemetry v1 (PRI-595~603, "Collect signals, not users").
-  // Maintainer release gate — INDEPENDENT of user consent (which lives in
-  // ~/.pd/product-telemetry.json and must ALSO be 'granted'). Export requires
-  // flag ON AND consent granted AND environment eligibility (host-runtime
-  // product-telemetry/eligibility). One boolean-milestone snapshot per
-  // installation/day over daily unlinkable IDs; zero content collection.
-  // Flag-off = zero export attempts from any surface. Roll back = set
-  // enabled: false in .pd/config.yaml.
-  { id: 'anonymous_product_telemetry', category: 'quiet', enabled: false, since: '2026-08-26', description: 'Anonymous Product Telemetry v1 — opt-in daily boolean-milestone snapshot (initialized/pain/principle/activation/receipt presence+effect), daily unlinkable IDs, zero content collection. Default off; export also requires explicit consent (pd telemetry enable) + production eligibility.' },
   { id: 'workbuddy_live_keyword_pain', category: 'quiet', enabled: true, since: '2026-10-19', description: 'WorkBuddy live keyword Pain detection (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6). Default ON per Owner directive (2026-12-02); explicit workspace override enabled=false disables live keyword detection while keeping explicit "PD记录痛苦：" intake active.' },
   // PRI-1171 P2 (ticket ⑥): the third host joins the unified trajectory
   // ingestion seam. Three gates: host.workbuddy AND this flag AND a granted

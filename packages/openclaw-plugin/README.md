@@ -205,10 +205,10 @@ obfuscated.
 ### Optional anonymous product telemetry
 
 Default: **OFF**. The plugin makes **no telemetry network request at all**
-unless the `anonymous_product_telemetry` feature flag is enabled AND you
-have run `pd telemetry enable --confirm`. Zero consent = zero telemetry
-network requests; this is enforced by transport-level gate tests, not just
-policy.
+unless you have run `pd telemetry enable --confirm` AND the workspace is
+running in an eligible production environment. Zero consent = zero
+telemetry network requests; this is enforced by transport-level gate tests,
+not just policy.
 
 When opted in, the plugin sends one small HTTPS POST per workspace per day
 to `https://principles-website.pages.dev/api/product-telemetry/snapshot`

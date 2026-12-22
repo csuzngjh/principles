@@ -284,14 +284,9 @@ describe('resolveRuntimeAdapterFromConfig (PRI-431)', () => {
   // ── L2 dreamer sub-branch ────────────────────────────────────────────────
 
   describe('L2 dreamer sub-branch', () => {
-    it('returns L2AgentLoopAdapter when runnerKind=dreamer + l2ArtifactReader + l2StateDir + flag enabled', () => {
+    it('returns L2AgentLoopAdapter unconditionally when runnerKind=dreamer + l2ArtifactReader + l2StateDir', () => {
       const config = makeValidPiAiConfig();
       mockResolveRuntimeFromPdConfig.mockReturnValue(makeResolvedConfig(config));
-      mockComputeFlagsFromLoadResult.mockReturnValue({
-        flags: { l2_dreamer: { id: 'l2_dreamer', enabled: true, category: 'quiet' } },
-        enabledChannels: [],
-        warnings: [],
-      });
       const fakeArtifactReader = { readArtifact: vi.fn() };
 
       const result = resolveRuntimeAdapterFromConfig({
@@ -307,35 +302,9 @@ describe('resolveRuntimeAdapterFromConfig (PRI-431)', () => {
       expect(mockBuildL2PrincipleReader).toHaveBeenCalled();
     });
 
-    it('falls back to PiAiRuntimeAdapter when l2_dreamer flag is disabled', () => {
-      const config = makeValidPiAiConfig();
-      mockResolveRuntimeFromPdConfig.mockReturnValue(makeResolvedConfig(config));
-      mockComputeFlagsFromLoadResult.mockReturnValue({
-        flags: { l2_dreamer: { id: 'l2_dreamer', enabled: false, category: 'quiet' } },
-        enabledChannels: [],
-        warnings: [],
-      });
-
-      const result = resolveRuntimeAdapterFromConfig({
-        runtimeKind: 'pi-ai',
-        workspaceDir: '/ws',
-        runnerKind: 'dreamer',
-        l2ArtifactReader: { readArtifact: vi.fn() } as never,
-        l2StateDir: '/ws/.principles',
-      });
-
-      expect(result).toHaveProperty('__type', 'PiAiRuntimeAdapter');
-      expect(mockL2AgentLoopCtor).not.toHaveBeenCalled();
-    });
-
     it('falls back to PiAiRuntimeAdapter when l2ArtifactReader is missing', () => {
       const config = makeValidPiAiConfig();
       mockResolveRuntimeFromPdConfig.mockReturnValue(makeResolvedConfig(config));
-      mockComputeFlagsFromLoadResult.mockReturnValue({
-        flags: { l2_dreamer: { id: 'l2_dreamer', enabled: true, category: 'quiet' } },
-        enabledChannels: [],
-        warnings: [],
-      });
 
       const result = resolveRuntimeAdapterFromConfig({
         runtimeKind: 'pi-ai',
@@ -351,11 +320,6 @@ describe('resolveRuntimeAdapterFromConfig (PRI-431)', () => {
     it('falls back to PiAiRuntimeAdapter when runnerKind is not dreamer', () => {
       const config = makeValidPiAiConfig();
       mockResolveRuntimeFromPdConfig.mockReturnValue(makeResolvedConfig(config));
-      mockComputeFlagsFromLoadResult.mockReturnValue({
-        flags: { l2_dreamer: { id: 'l2_dreamer', enabled: true, category: 'quiet' } },
-        enabledChannels: [],
-        warnings: [],
-      });
 
       const result = resolveRuntimeAdapterFromConfig({
         runtimeKind: 'pi-ai',
