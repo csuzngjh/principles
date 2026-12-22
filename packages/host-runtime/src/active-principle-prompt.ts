@@ -997,7 +997,9 @@ export async function buildActivePrinciplePromptContext(input: {
 
   const [stillValid, outgoingValid] = await Promise.all([
     revalidateAdaptivePrinciple(input.workspaceDir, authorizedTarget, signal),
-    outgoing ? revalidateAdaptivePrinciple(input.workspaceDir, outgoing, signal, replacementPermission === 'openclaw_rotation') : true,
+    outgoing ? revalidateAdaptivePrinciple(input.workspaceDir, {
+      ...outgoing, requireLowRisk: replacementPermission === 'openclaw_rotation',
+    }, signal) : true,
   ]);
   if (gapPriority && (signal.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt))) {
     return { ...nativeResult, adaptivePacking: report('unavailable', 'deadline') };

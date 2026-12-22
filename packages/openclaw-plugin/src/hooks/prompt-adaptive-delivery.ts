@@ -373,8 +373,10 @@ export async function finalizeAdaptiveDelivery(input: FinalizeAdaptiveDeliveryIn
       const signal = AbortSignal.timeout(Math.max(1, Math.min(input.adaptiveDeadlineAt - Date.now(), 15000)));
       const [valid, outgoingValid] = await Promise.all([
         revalidateAdaptivePrinciple(input.workspaceDir, adaptiveExpectedTarget, signal),
-        input.adaptiveDisplaced ? revalidateAdaptivePrinciple(input.workspaceDir, input.adaptiveDisplaced, signal,
-          sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission === 'openclaw_rotation') : true,
+        input.adaptiveDisplaced ? revalidateAdaptivePrinciple(input.workspaceDir, {
+          ...input.adaptiveDisplaced,
+          requireLowRisk: sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission === 'openclaw_rotation',
+        }, signal) : true,
       ]);
       const replacementConfig = input.adaptiveDisplaced ? loadPdConfigForPlugin(input.workspaceDir) : undefined;
       if (!valid || Date.now() >= input.adaptiveDeadlineAt) {
