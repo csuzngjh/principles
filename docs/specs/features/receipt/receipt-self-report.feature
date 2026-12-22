@@ -3,8 +3,8 @@ Feature: Principle Receipt — 软原则自述行 (PRI-532, PRI-755 校验)
   追加一行 📌 自述（引用 directive id）；llm_output / before_message_write
   捕获该标记并写入 self_reported 履历（每原则×会话去重）。
   诚实边界：自述是 agent 自述（probabilistic），标记文本按不可信数据处理；
-  PRI-755 起捕获侧校验 id 是否真的在本会话 prompt 注入集合中（session-tracker
-  逐轮跟踪）：不可验证（未注入/无跟踪集合）的标记不写履历，只发可观测告警；
+  捕获侧在同工作区、同会话、同一个宿主运行中查找该原则唯一的 prompt 提交回执；
+  未注入、缺少宿主运行标识或在同次运行出现多个版本时，不写新自述，只发告警；
   过时的 principle_receipt_self_report=false 配置不会关闭该内置能力。
 
   Scenario: 渲染原则指令块——默认包含自述要求

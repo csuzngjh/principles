@@ -91,9 +91,10 @@ export function handleBeforeMessageWrite(
   if (msg.role === 'assistant') {
     // PRI-532: self-report capture persists only bounded matched-marker
     // digests — it is not conversation body ingestion.
-    const captureSessionId = ctx.sessionId ?? (event.sessionKey as string | undefined) ?? 'unknown';
+    // Older message hooks may not carry the native run. Never substitute
+    // the session's last prompt as proof of this assistant message.
     try {
-      recordSelfReportFromText(workspaceDir, content, captureSessionId, ctx.logger);
+      recordSelfReportFromText(workspaceDir, content, ctx.sessionId, { runId: ctx.runId, logger: ctx.logger });
     } catch {
       // capture must never block the sync before_message_write hook
     }

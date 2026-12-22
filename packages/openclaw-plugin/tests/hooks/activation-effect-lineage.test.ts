@@ -24,6 +24,7 @@
  * Both directions are pinned — a decision with no attributable activation must
  * still write an UNLINKED receipt rather than invent lineage.
  */
+import { recordPromptDeliveryEvidence } from '../../src/core/intervention-evidence-recorder.js';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -365,7 +366,11 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
       [SELF_REPORT_ACTIVATION_ID, ''],
     );
 
-    const written = recordSelfReportFromText(workspaceDir, SELF_REPORT_TEXT, sessionId);
+    recordPromptDeliveryEvidence({
+      workspaceDir, sessionId, runId: 'native-run',
+      injected: [{ principleId: SELF_REPORT_PRINCIPLE_ID, activationId: SELF_REPORT_ACTIVATION_ID, artifactId: `art-${SELF_REPORT_ACTIVATION_ID}` }],
+    });
+    const written = recordSelfReportFromText(workspaceDir, SELF_REPORT_TEXT, sessionId, { runId: 'native-run' });
 
     expect(written).toBe(1);
     const row = effectRow('self_reported');
@@ -374,17 +379,17 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
     expect(joinedActivationCount()).toBe(1);
   });
 
-  it('legacy caller without a pairing array still records the receipt (unlinked, unchanged)', () => {
+  it('a legacy caller without a native run does not create a self-report', () => {
     const sessionId = 'sess-pri899-legacy';
     seedSession(sessionId);
     insertActivation(SELF_REPORT_ACTIVATION_ID, SELF_REPORT_PRINCIPLE_ID, 'prompt');
-    // 3-arg call — the pre-PRI-899 signature used by older callers.
+    // A session-only snapshot is not authority for this callback.
     setInjectedPrincipleIds(sessionId, [SELF_REPORT_PRINCIPLE_ID], workspaceDir);
 
     const written = recordSelfReportFromText(workspaceDir, SELF_REPORT_TEXT, sessionId);
 
-    expect(written).toBe(1);
-    expect(effectRow('self_reported')?.activation_id).toBeNull();
+    expect(written).toBe(0);
+    expect(effectRow('self_reported')).toBeUndefined();
     expect(joinedActivationCount()).toBe(0);
   });
 
@@ -415,10 +420,15 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
     expect(getInjectedPrincipleIds(sessionId)).toEqual([pairedPrincipleId, 'principle-b']);
     expect(getInjectedActivationIds(sessionId)).toEqual([SELF_REPORT_ACTIVATION_ID, '']);
 
+    recordPromptDeliveryEvidence({
+      workspaceDir, sessionId, runId: 'native-run',
+      injected: [{ principleId: pairedPrincipleId, activationId: SELF_REPORT_ACTIVATION_ID, artifactId: `art-${SELF_REPORT_ACTIVATION_ID}` }],
+    });
     const written = recordSelfReportFromText(
       workspaceDir,
       `📌 应用了你的原则「${pairedPrincipleId}」：先取证再下结论`,
       sessionId,
+      { runId: 'native-run' },
     );
     expect(written).toBe(1);
     expect(effectRow('self_reported')?.activation_id).toBe(SELF_REPORT_ACTIVATION_ID);

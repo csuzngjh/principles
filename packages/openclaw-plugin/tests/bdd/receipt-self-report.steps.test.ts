@@ -18,10 +18,9 @@ import {
   recordSelfReportFromText,
   clearPrincipleApplicationLedgerCache,
 } from '../../src/core/principle-application-ledger.js';
-import { setInjectedPrincipleIds, clearSession } from '../../src/core/session-tracker.js';
 import { createStepRegistry, defineFeature } from '../../../../tests/bdd/support/vitest-bdd.js';
 import { resolveFeaturePath } from '../../../../tests/bdd/support/repo-root.js';
-import { primeOpenclawTestDatabases } from '../test-utils.js';
+import { primeOpenclawTestDatabases, seedOpenClawPromptDelivery } from '../test-utils.js';
 
 const registry = createStepRegistry();
 
@@ -34,11 +33,10 @@ const PRINCIPLES = [
   { principleId: 'princ-A', text: '修改前先调查相关上下文', artifactId: 'art-A', activationId: 'act-A' },
 ];
 
-/** Every session id seeded or captured against in this feature — cleared in afterEach. */
-const TRACKED_SESSIONS = ['sess-sr', 'sess-dup', 'sess-bad', 'sess-off', 'sess-fresh', 'sess-stale'];
+const FIXTURE_RUN = 'native-run';
 
-function captureLogger(): { warn?: (m: string) => void } {
-  return { warn: (m: string) => captureWarnings.push(m) };
+function captureOptions(runId = FIXTURE_RUN) {
+  return { runId, logger: { warn: (message: string) => captureWarnings.push(message) } };
 }
 
 function writeConfig(enabled: boolean): void {
@@ -62,15 +60,13 @@ registry.given(/存在过时的 principle_receipt_self_report 关闭配置/, () 
 });
 
 registry.given(/会话 (sess-[\w-]+) 已注入原则 (princ-[\w-]+)/, (_m: string, sessionId: string, principleId: string) => {
-  // PRI-755: what production prompt.ts does per prompt build — track the
-  // injected v2 principle ids the capture side validates against.
-  setInjectedPrincipleIds(sessionId, [principleId], workspaceDir);
+  seedOpenClawPromptDelivery({
+    workspaceDir, sessionId, runId: FIXTURE_RUN, principleId, activationId: 'act-A', artifactId: 'art-A',
+  });
 });
 
-registry.given(/会话 (sess-[\w-]+) 当前轮注入集合为空/, (_m: string, sessionId: string) => {
-  // PRI-755 review fix: an empty round OVERWRITES the stale set (production
-  // prompt.ts now records every build, empty included).
-  setInjectedPrincipleIds(sessionId, [], workspaceDir);
+registry.given(/会话 (sess-[\w-]+) 当前轮注入集合为空/, () => {
+  // The later run is known by the callback, with no matching delivery.
 });
 
 registry.when(/渲染原则指令块/, () => {
@@ -98,7 +94,7 @@ registry.when(/assistant 回复包含「📌 应用了你的原则「princ-A」�
     workspaceDir,
     '我先查了相关模块的调用方。\n📌 应用了你的原则「princ-A」：先读文档再动手',
     'sess-sr',
-    captureLogger(),
+    captureOptions(),
   );
   expect(written).toBe(1);
 });
@@ -109,7 +105,7 @@ registry.when(/assistant 回复包含「📌 应用了你的原则「princ-B」�
     workspaceDir,
     '📌 应用了你的原则「princ-B」：自称用了别的原则',
     'sess-sr',
-    captureLogger(),
+    captureOptions(),
   );
   expect(written).toBe(0);
 });
@@ -121,7 +117,7 @@ registry.when(/assistant 回复包含「📌 应用了你的原则「princ-A」�
     workspaceDir,
     '📌 应用了你的原则「princ-A」：先读文档再动手',
     'sess-fresh',
-    captureLogger(),
+    captureOptions(),
   );
   expect(written).toBe(0);
 });
@@ -133,7 +129,7 @@ registry.when(/assistant 回复包含「📌 应用了你的原则「princ-A」�
     workspaceDir,
     '📌 应用了你的原则「princ-A」：上一轮用过',
     'sess-stale',
-    captureLogger(),
+    captureOptions('later-empty-run'),
   );
   expect(written).toBe(0);
 });
@@ -156,8 +152,8 @@ registry.when(/assistant 回复包含「📌 应用了你的原则「princ-A」�
 });
 
 registry.when(/同一会话的两次 assistant 回复包含相同原则的标记行/, () => {
-  recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「princ-A」：先看调用方', 'sess-dup');
-  recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「princ-A」：再次先看调用方', 'sess-dup');
+  recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「princ-A」：先看调用方', 'sess-dup', captureOptions());
+  recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「princ-A」：再次先看调用方', 'sess-dup', captureOptions());
 });
 
 registry.when(/assistant 回复包含空 id 与超长 id 的伪标记行/, () => {
@@ -206,7 +202,6 @@ afterEach(() => {
   readerConn?.close();
   readerConn = undefined;
   clearPrincipleApplicationLedgerCache();
-  for (const sessionId of TRACKED_SESSIONS) clearSession(sessionId);
   fs.rmSync(workspaceDir, { recursive: true, force: true });
 });
 

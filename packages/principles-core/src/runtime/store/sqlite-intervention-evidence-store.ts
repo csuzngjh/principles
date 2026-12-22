@@ -718,6 +718,42 @@ export class SqliteInterventionEvidenceStore {
   }
 
   /**
+   * Read the single submitted prompt delivery for an exact OpenClaw callback.
+   * Receipt keys also include the activation, so two activations for one
+   * principle in the same native run are ambiguous even if one arrived later.
+   */
+  readOpenClawPromptDelivery(input: { sessionId: string; runId: string; principleId: string }): {
+    activationRef: InterventionActivationOccurrenceRef;
+    contentRef: InterventionContentRef;
+  } | null {
+    const { sessionId, runId, principleId } = input;
+    const prefix = `openclaw|delivery|agent_context|${sessionId}|${runId}|`;
+    const db = this.connection.getDb();
+    const rows: unknown[] = db.prepare(`
+      SELECT r.* FROM intervention_evidence_records r
+      WHERE r.source_kind = 'openclaw_plugin_event_log' AND r.source_locator = ?
+        AND r.record_kind = 'delivery' AND r.principle_id = ?
+        AND instr(r.observation_key, ?) = 1
+        AND r.scope_id = (SELECT scope_id FROM intervention_evidence_scope LIMIT 1)
+        AND json_extract(r.native_refs_json, '$.hostKind') = 'openclaw'
+        AND json_extract(r.native_refs_json, '$.sessionId') = ?
+        AND json_extract(r.native_refs_json, '$.runId') = ?
+      LIMIT 2
+    `).all(`openclaw-plugin-event-log:${sessionId}`, principleId, prefix, sessionId, runId);
+    if (rows.length !== 1) return null;
+    const row = mapRowToSummary(rows[0], new Set());
+    const { activationRef, contentRef, payload } = row;
+    // The row decoder already checked these members are own properties.
+    if (row.kind !== 'delivery' || Reflect.get(payload, 'targetKind') !== 'agent_context'
+      || Reflect.get(payload, 'confirmation') !== 'submitted'
+      || Reflect.get(payload, 'outcome') !== 'attempted'
+      || activationRef?.channel !== 'prompt' || !activationRef.artifactId
+      || row.observationKey !== prefix + activationRef.activationId
+      || contentRef?.resolution !== 'resolved' || contentRef.artifactId !== activationRef.artifactId) return null;
+    return { activationRef, contentRef };
+  }
+
+  /**
    * Read-side for the four audit queries (SPEC §13.8). Read-only friendly:
    * on a state.db that predates the evidence tables this reports
    * unavailable instead of creating anything.

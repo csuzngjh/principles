@@ -23,7 +23,9 @@
  */
 import { getInterventionEvidenceIngress } from '@principles/host-runtime';
 import type {
+  InterventionActivationOccurrenceRef,
   InterventionCapabilityDeclaration,
+  InterventionContentRef,
   InterventionEvidenceBatchInput,
   InterventionObservationInput,
 } from '@principles/core/runtime';
@@ -61,7 +63,7 @@ function openclawCapabilityDeclarations(): InterventionCapabilityDeclaration[] {
     {
       hostKind: 'openclaw', capability: 'application_self_report', status: 'supported',
       adapterVersion: OPENCLAW_EVIDENCE_ADAPTER_VERSION, channel: 'prompt',
-      note: 'marker parse from llm_output, membership-verified against the session injection set',
+      note: 'marker parse from llm_output, matched to a single persisted prompt submission for the native run',
     },
     {
       hostKind: 'openclaw', capability: 'behavior_observation', status: 'supported',
@@ -312,6 +314,10 @@ export interface SelfReportEvidenceInput {
   principleId: string;
   activationId?: string;
   claimText: string;
+  deliveryRefs?: {
+    activationRef: InterventionActivationOccurrenceRef;
+    contentRef: InterventionContentRef;
+  };
   occurredAt?: string;
   logger?: RecorderLogger;
 }
@@ -322,9 +328,9 @@ export interface SelfReportEvidenceInput {
  */
 export function recordSelfReportEvidence(input: SelfReportEvidenceInput): void {
   const ingress = getInterventionEvidenceIngress();
-  const activationRef = input.activationId
+  const activationRef = input.deliveryRefs?.activationRef ?? (input.activationId
     ? ingress.resolveActivationOccurrenceRef(input.workspaceDir, input.activationId)
-    : null;
+    : null);
   const observation: InterventionObservationInput = {
     observationKey: `openclaw|application|agent_claimed|${input.sessionId ?? '-'}|${input.principleId}`,
     sourceLocator: `openclaw-application-ledger:${input.sessionId ?? 'no-session'}`,
@@ -337,6 +343,7 @@ export function recordSelfReportEvidence(input: SelfReportEvidenceInput): void {
     ...(input.occurredAt ? { occurredAt: input.occurredAt } : {}),
     ...(input.activationId && !activationRef ? { activationId: input.activationId } : {}),
     ...(activationRef ? { activationRef } : {}),
+    ...(input.deliveryRefs ? { contentRef: input.deliveryRefs.contentRef } : {}),
     payload: { proofMethod: 'agent_claimed', action: 'self_reported', claimText: input.claimText.slice(0, 200) },
   };
   appendBatch(input.workspaceDir, [observation], input.logger, 'openclaw_application_ledger');
