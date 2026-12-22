@@ -57,6 +57,10 @@ describe('Stage-2 classifier schema contract (real adapter)', () => {
       for (const error of [
         new PDRuntimeError('rate_limit', '429'),
         new PDRuntimeError('execution_failed', 'connect ECONNREFUSED'),
+        new PDRuntimeError('execution_failed', 'LLM completion failed: provider request failed', {
+          providerEvidence: 'Error: connect ECONNREFUSED 127.0.0.1:443',
+        }),
+        new PDRuntimeError('execution_failed', 'LLM completion failed: Connection error.'),
         new PDRuntimeError('input_invalid', 'model is not ready'),
         new PDRuntimeError('execution_failed', 'provider', { providerErrorClass: 'provider_upstream' }),
         new PDRuntimeError('timeout', 'deadline'),
@@ -68,7 +72,9 @@ describe('Stage-2 classifier schema contract (real adapter)', () => {
       }
       start.mockRejectedValueOnce(new PDRuntimeError('timeout', 'deadline'));
       expect(await classify('test')).toBeNull();
-      expect(onUnavailable.mock.calls.flat()).toEqual(['rate_limit', 'connection', 'model_not_ready', 'upstream', 'timeout']);
+      expect(onUnavailable.mock.calls.flat()).toEqual([
+        'rate_limit', 'connection', 'connection', 'connection', 'model_not_ready', 'upstream', 'timeout',
+      ]);
     } finally {
       start.mockRestore();
     }

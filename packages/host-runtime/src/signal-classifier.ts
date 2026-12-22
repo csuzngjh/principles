@@ -29,6 +29,8 @@ import { loadPdConfigForPlugin } from './pd-config.js';
 
 export type SignalClassifierOutage = 'rate_limit' | 'timeout' | 'runtime_unavailable' | 'connection' | 'upstream' | 'model_not_ready';
 
+const CONNECTION_FAILURE_PATTERN = /\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_[A-Z0-9_]+)\b|\b(?:connection error|fetch failed|socket hang up)\b/i;
+
 function classifierOutage(error: unknown): SignalClassifierOutage | undefined {
   if (!(error instanceof PDRuntimeError)) return undefined;
   const { category, details, message } = error;
@@ -36,7 +38,10 @@ function classifierOutage(error: unknown): SignalClassifierOutage | undefined {
   if (category !== 'execution_failed' && category !== 'input_invalid') return undefined;
   if (details?.providerErrorClass === 'provider_upstream') return 'upstream';
   if (/\bmodel (?:is )?not ready\b/i.test(message)) return 'model_not_ready';
-  if (category === 'execution_failed' && /\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN)\b/.test(message)) {
+  // Provider SDKs can wrap a network failure as "Connection error." and keep
+  // the socket code only in details.providerEvidence, so check both surfaces.
+  const providerEvidence = typeof details?.providerEvidence === 'string' ? details.providerEvidence : '';
+  if (category === 'execution_failed' && CONNECTION_FAILURE_PATTERN.test(`${message} ${providerEvidence}`)) {
     return 'connection';
   }
   return undefined;
