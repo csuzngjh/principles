@@ -382,6 +382,27 @@ describe('v0.167.0-alpha.4.1 real fixture (2026-11-13 verified envelope extensio
     };
   }
 
+  it('records a pathless Stop without a checkpoint, then ingests a supplied desktop transcript once', () => {
+    const options = { workspaceDir, env: { CODEX_HOME: codexHome } };
+    const missing = { ...v167StopPayload(), transcript_path: null, last_assistant_message: 'never-log-this' };
+    const result = ingestCodexConversation(missing, 'turn_complete', options);
+    expect(result).toMatchObject({ status: 'degraded', reason: 'transcript_unavailable' });
+    expect(readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: V167_ROLLOUT })).toBeNull();
+    const logs = path.join(workspaceDir, '.state', 'logs');
+    const records = fs.readdirSync(logs).filter(file => file.startsWith('events_'))
+      .map(file => fs.readFileSync(path.join(logs, file), 'utf8')).join('\n');
+    expect(records.match(/transcript_unavailable/g)).toHaveLength(1);
+    expect(records).not.toContain('never-log-this');
+    fs.copyFileSync(fs.realpathSync(new URL('transcripts/v0.178.0-alpha.5-visible.jsonl', FIXTURES)), transcriptPath);
+    remapRecordTimestampsToFreshTime(transcriptPath);
+    const resume = () => ingestCodexConversation(v167StopPayload(), 'turn_complete', options);
+    expect(resume()).toMatchObject({ status: 'ok', inserted: 3 });
+    expect(resume()).toMatchObject({ status: 'ok', inserted: 0, admissionCandidates: [] });
+    const listed = listGovernanceObservations({ workspaceDir, rolloutIdentity: V167_ROLLOUT });
+    if (!listed.ok) throw new Error('list failed');
+    expect(listed.observations.map(row => row.kind).sort()).toEqual(['assistant_turn', 'tool_call', 'user_turn']);
+  });
+
   it('imports the sanitized 0.178.0-alpha.5 user, assistant and command records with a fixture Stop', () => {
     fs.copyFileSync(fs.realpathSync(new URL('transcripts/v0.178.0-alpha.5-visible.jsonl', FIXTURES)), transcriptPath);
     remapRecordTimestampsToFreshTime(transcriptPath);
