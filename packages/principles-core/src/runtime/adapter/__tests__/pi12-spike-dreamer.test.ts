@@ -244,6 +244,6 @@ describe('SPEC-PD-PI12-COMPAT-001 E02 — Dreamer L2 on real Pi 1.2 runAgentLoop
     expect(output?.payload).toEqual(VALID_DREAMER_OUTPUT);
     expect(faux().state.callCount).toBe(3);
     expect(seen).toHaveLength(1);
-    expect(seen[0]?.messages.some((m) => m.role === 'user' && m.text.includes('submit_output'))).toBe(true);
+    expect(seen[0]?.messages.some((m) => m.role === 'user' && m.text?.includes('submit_output') === true)).toBe(true);
   });
 });
