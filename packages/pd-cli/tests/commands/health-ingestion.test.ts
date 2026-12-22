@@ -107,7 +107,7 @@ describe('three-host ingestion health contract (ticket ⑦)', () => {
     const section = await assessIngestionHealth({ workspaceDir, home });
     expect(section.codex.hostFlag).toMatchObject({ state: 'ENABLED', source: 'defaults' });
     expect(section.codex.ingestionFlag).toMatchObject({ state: 'ENABLED', source: 'defaults' });
-    expect(section.workbuddy.hostFlag).toMatchObject({ state: 'DISABLED', source: 'defaults' });
+    expect(section.workbuddy.hostFlag).toMatchObject({ state: 'ENABLED', source: 'defaults' });
     expect(section.workbuddy.ingestionFlag).toMatchObject({ state: 'ENABLED', source: 'defaults' });
     for (const host of ['codex', 'workbuddy'] as const) {
       expect(section[host].consent.state).toBe('flag_on_without_grant');
