@@ -207,19 +207,47 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
       expect(initialParent?.status).toBe('leased');
       expect(initialParent?.leaseExpiresAt).toEqual(expect.any(String));
       manager.close();
-      const waitUntil = async (iso: string | undefined) => {
+      // Move only the cold recovery clock. Parent expiry and backoff still
+      // come from the real SQLite writer; host scheduling speed is irrelevant.
+      const movePast = (iso: string | undefined) => {
         if (typeof iso !== 'string') throw new Error('missing durable deadline');
-        await new Promise((resolve) => setTimeout(resolve, Math.max(0, Date.parse(iso) - Date.now() + 20)));
+        vi.setSystemTime(Date.parse(iso) + 1);
       };
-      await waitUntil(initialParent?.leaseExpiresAt);
-      manager = await open();
-      expect(await manager.runRecoverySweep()).toMatchObject({ recovered: 1, errors: [] });
-      const recoveredParent = await manager.getTask(PARENT_TASK_ID);
-      expect(recoveredParent?.status).toBe('retry_wait');
-      await waitUntil(recoveredParent?.leaseExpiresAt);
-      expect(Date.now()).toBeLessThan(retryDueAt);
-      const reopenedBridge = build(manager);
-      const resumed = await reopenedBridge.executePendingDiagnosis({ taskId: PARENT_TASK_ID });
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      let resumed: Awaited<ReturnType<PainSignalBridge['executePendingDiagnosis']>>;
+      try {
+        movePast(initialParent?.leaseExpiresAt);
+        manager = await open();
+        expect(await manager.runRecoverySweep()).toMatchObject({ recovered: 1, errors: [] });
+        const recoveredParent = await manager.getTask(PARENT_TASK_ID);
+        expect(recoveredParent?.status).toBe('retry_wait');
+        movePast(recoveredParent?.leaseExpiresAt);
+
+        const beforeRetryMs = retryDueAt - Date.now() - 1;
+        expect(beforeRetryMs).toBeGreaterThan(0);
+        const readTask = manager.getTask.bind(manager);
+        let reachedRouter: (() => void) | undefined;
+        const routerRead = new Promise<void>((resolve) => { reachedRouter = resolve; });
+        const coldRead = vi.spyOn(manager, 'getTask').mockImplementation(async (id) => {
+          const row = await readTask(id);
+          if (id === ROUTER_TASK_ID) reachedRouter?.();
+          return row;
+        });
+        try {
+          const reopenedBridge = build(manager);
+          const resumedWork = reopenedBridge.executePendingDiagnosis({ taskId: PARENT_TASK_ID });
+          await Promise.race([routerRead, resumedWork]);
+          await vi.advanceTimersByTimeAsync(beforeRetryMs);
+          expect(providerCalls).toBe(4);
+          expect((await readTask(ROUTER_TASK_ID))?.status).toBe('retry_wait');
+          await vi.advanceTimersByTimeAsync(50);
+          resumed = await resumedWork;
+        } finally {
+          coldRead.mockRestore();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
       expect((await manager.getTask(PARENT_TASK_ID))?.status).toBe('succeeded');
       expect(resumed.candidateIds.length).toBeGreaterThan(0);
     } else {
