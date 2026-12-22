@@ -86,14 +86,12 @@ describe('PRI-645 installer bootstrap config ↔ registry sparse-override contra
 
   it('pins the installer Pain-automation display mirror to the registry defaults it projects', () => {
     // create-principles-disciple cannot import @principles/core at runtime,
-    // so its read-only install projection mirrors exactly three defaults.
+    // so its read-only install projection mirrors automatic_pain_submission.
     // This core-side contract is the drift guard for that deliberate mirror.
-    const mirrorPattern = /(?:signalCollection|automaticPainSubmission|internalizationAutoConsumer):\s*\{\s*id:\s*'([a-z0-9_]+)',\s*enabled:\s*(true|false)\s*\}/g;
-    const mirrored = [...source.matchAll(mirrorPattern)].map((match) => ({ id: match[1]!, enabled: match[2] === 'true' }));
+    const mirrorPattern = /automaticPainSubmission:\s*\{\s*id:\s*'([a-z0-9_]+)',\s*enabled:\s*(true|false)\s*\}/g;
+    const mirrored = [...source.matchAll(mirrorPattern)].map((match) => ({ id: match[1] ?? '', enabled: match[2] === 'true' }));
     expect(mirrored.map((entry) => entry.id).sort()).toEqual([
       'automatic_pain_submission',
-      'internalization_auto_consumer',
-      'signal_collector',
     ]);
     for (const entry of mirrored) {
       const registry = REGISTRY_BY_ID.get(entry.id);

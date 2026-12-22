@@ -6,8 +6,7 @@
  * preview/reset`) and the two fire-and-forget export triggers (OpenClaw plugin
  * workspace init, pd-console startup). Export requires ALL gates:
  *
- *   canExport = feature flag anonymous_product_telemetry (workspace config)
- *             AND consent granted (~/.pd/product-telemetry.json)
+ *   canExport = consent granted (~/.pd/product-telemetry.json)
  *             AND environment not suppressed (eligibility.ts)
  *
  * Scope model (review remediation P1-1): the MEASUREMENT UNIT is the
@@ -29,7 +28,7 @@ import {
   type ProductTelemetrySnapshotV1,
 } from '@principles/core/runtime';
 import { getInstallLayoutPathsFromPdHome, parseInstallManifest, resolveInstallLayout, resolvePdHome, type InstallManifest, type PdHomePaths, type PdHomeResolution } from '@principles/install-layout';
-import { loadFeatureFlagFromConfig, loadPdConfigForPlugin } from '../pd-config.js';
+import { loadPdConfigForPlugin } from '../pd-config.js';
 import {
   deniedControlState,
   defaultProductTelemetryControlState,
@@ -49,7 +48,6 @@ import { DEFAULT_PRODUCT_TELEMETRY_ENDPOINT, exportSnapshot, nextRetryDelayMs, t
 import { readMilestoneFacts } from './milestone-readers.js';
 import { workspaceExportLockPath, workspaceScopeIdFor } from './workspace-scope.js';
 
-export const ANONYMOUS_PRODUCT_TELEMETRY_FLAG = 'anonymous_product_telemetry';
 export const PD_TELEMETRY_DISABLED_ENV = 'PD_TELEMETRY_DISABLED';
 export const PREVIEW_BANNER = 'Preview only. Nothing was sent.';
 
@@ -135,8 +133,6 @@ export interface ProductTelemetryServiceDeps {
 }
 
 export interface TelemetryGates {
-  flagEnabled: boolean | null;
-  flagSource: string | null;
   consent: ProductTelemetryConsent;
   environmentSuppressed: boolean;
   suppressionReasons: TelemetrySuppressionReason[];
@@ -292,22 +288,11 @@ export function createProductTelemetryService(deps: ProductTelemetryServiceDeps 
   }
 
   function gatesFor(state: ProductTelemetryControlState, workspaceDir: string | undefined, homePaths: PdHomePaths): TelemetryGates {
-    let flagEnabled: boolean | null = null;
-    let flagSource: string | null = null;
-    if (workspaceDir) {
-      const flag = loadFeatureFlagFromConfig(workspaceDir, ANONYMOUS_PRODUCT_TELEMETRY_FLAG);
-      flagEnabled = flag.enabled;
-      flagSource = flag.source;
-    }
     const environment = environmentResult(workspaceDir, homePaths);
     const blockers: string[] = [];
-    if (flagEnabled === null) blockers.push('feature_flag_unresolved');
-    else if (flagEnabled !== true) blockers.push('feature_flag_disabled');
     if (state.consent !== 'granted') blockers.push(`consent_${state.consent}`);
     blockers.push(...environment.reasons);
     return {
-      flagEnabled,
-      flagSource,
       consent: state.consent,
       environmentSuppressed: environment.suppressed,
       suppressionReasons: environment.reasons,
@@ -319,7 +304,6 @@ export function createProductTelemetryService(deps: ProductTelemetryServiceDeps 
   function nextActionFor(gates: TelemetryGates): string | undefined {
     if (gates.canExport) return undefined;
     if (gates.suppressionReasons.includes('env_kill_switch')) return `Unset ${PD_TELEMETRY_DISABLED_ENV} to allow telemetry export.`;
-    if (gates.flagEnabled === false) return `Set features.${ANONYMOUS_PRODUCT_TELEMETRY_FLAG}.enabled: true in the workspace .pd/config.yaml.`;
     if (gates.consent !== 'granted') return 'Run: pd telemetry enable --confirm';
     if (gates.environmentSuppressed) return `Telemetry is suppressed in this environment (${gates.suppressionReasons.join(', ')}). This is expected for CI/test/dev environments.`;
     return 'Resolve the blockers listed above.';
@@ -483,7 +467,6 @@ export function createProductTelemetryService(deps: ProductTelemetryServiceDeps 
       }
       const {state} = read;
       const gates = gatesFor(state, workspaceDir, homePaths);
-      if (!gates.flagEnabled) return { attempted: false, skipReason: 'feature_flag_disabled' };
       if (state.consent !== 'granted') return { attempted: false, skipReason: `consent_${state.consent}` };
       if (gates.environmentSuppressed) {
         logger.info?.(`[PD:Telemetry] Export suppressed (${gates.suppressionReasons.join(', ')}).`);

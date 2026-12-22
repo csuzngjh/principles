@@ -29,7 +29,7 @@ const CORRECTION_OBSERVER_MAX_MESSAGE_CHARS = 400;
  * PRI-307: Resolve CorrectionObserver from .pd/config.yaml.
  *
  * States:
- * - disabled: feature flag off → return null, no noisy logs
+ * - disabled: internalAgents.agents.correctionObserver.enabled is false → return null, no noisy logs
  * - needs_setup: enabled but missing API key or profile → return null with structured reason
  * - ready/not_ready: enabled and configured → return observer instance
  */
@@ -37,7 +37,6 @@ export function resolveCorrectionObserver(workspaceDir: string, logger?: Correct
     try {
         const observerConfig = resolveConfig(
             workspaceDir,
-            'correction_observer',
             'correctionObserver',
         );
 

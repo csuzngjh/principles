@@ -4,13 +4,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { isFeatureEnabled, PainToPrincipleService } from '@principles/core/runtime';
+import { PainToPrincipleService } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { acquireBackgroundExecutionCasLock, getInstallLayoutPaths, isPathWithinRoot } from '@principles/install-layout';
 import { readManifest } from './service-host/coordinator-common.js';
 import { resolveCoordinatorInstallIdentity, type InstallIdentity } from './service-host/install-identity.js';
 import { projectWorkspaceOwnerAliases } from './service-host/owner-projection.js';
-import { computeFlagsFromLoadResult, loadPdConfig } from './pd-config-loader.js';
+import { loadPdConfig } from './pd-config-loader.js';
 
 type Prepared = NonNullable<ReturnType<typeof PainToPrincipleService.prepareLocalCliPain>>;
 type Acceptance = Awaited<ReturnType<typeof PainToPrincipleService.acceptLocalCliPain>>;
@@ -91,8 +91,7 @@ function dirAccess(scope: DbScope, create: boolean): boolean {
 /** Recheck the same existing capability, never grant it by discovering a
  * file. A broken config, a missing grant, and a revoked grant all deny. */
 function currentLocalCliAuthority(workspace: string): boolean {
-  const config = loadPdConfig(workspace);
-  return config.ok && isFeatureEnabled(computeFlagsFromLoadResult(config), 'diagnostician_async_cli');
+  return loadPdConfig(workspace).ok;
 }
 
 function isCurrentJournal(scope: DbScope): boolean {

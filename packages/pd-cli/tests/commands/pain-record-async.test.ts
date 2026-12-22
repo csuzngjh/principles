@@ -1,12 +1,11 @@
 /**
- * pd pain record async mode tests — PRI-369
+ * pd pain record async mode tests — PRI-369 (graduated Batch 3)
  *
  * Tests the async CLI behavior:
  * - --json output is a single parseable JSON object in async mode
  * - Failed task-creation spawns nothing and mutates nothing
- * - Flag off => legacy sync behavior unchanged
- * - --wait overrides async flag to force sync
- * - asyncMode=true when flag enabled and --wait not set
+ * - asyncMode=true by default (no flag required)
+ * - --wait forces synchronous diagnosis (asyncMode=false)
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -14,7 +13,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 let mockRecordPainResult: PainToPrincipleOutput;
 let lastServiceOpts: Record<string, unknown> | null = null;
-let mockIsFeatureEnabledReturn = false;
 
 const { localSender, managedInstall } = vi.hoisted(() => ({
   localSender: vi.fn(),
@@ -67,7 +65,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
     isRuntimeConfigError: vi.fn().mockReturnValue(false),
     resolveOutputLanguage: vi.fn().mockReturnValue({ outputLanguage: 'zh-CN' }),
     resolveDiagnosticianCapability: vi.fn().mockReturnValue({ available: true }),
-    isFeatureEnabled: vi.fn().mockImplementation(() => mockIsFeatureEnabledReturn),
   };
 });
 
@@ -128,11 +125,9 @@ describe('pd pain record async mode (PRI-369)', () => {
     managedInstall.mockReset().mockReturnValue(managedScope);
     mockRecordPainResult = { ...SUBMITTED_RESULT };
     lastServiceOpts = null;
-    mockIsFeatureEnabledReturn = false;
   });
 
   it.each([true,false])('the eligible %s JSON output flushes before journal acknowledgement', async (json) => {
-    mockIsFeatureEnabledReturn = true;
     let outputWritten = false;
     const output: string[] = [];
     const stdout = vi.spyOn(process.stdout,'write').mockImplementation((chunk, encodingOrCallback, callback) => {
@@ -162,7 +157,6 @@ describe('pd pain record async mode (PRI-369)', () => {
   });
 
   it.each([true,false])('keeps the exact report when %s JSON stdout never flushes successfully', async (json) => {
-    mockIsFeatureEnabledReturn = true;
     const priorExit = process.exitCode;
     const acknowledge = vi.fn();
     const stdout = vi.spyOn(process.stdout,'write').mockImplementation((_chunk, encodingOrCallback, callback) => {
@@ -187,7 +181,6 @@ describe('pd pain record async mode (PRI-369)', () => {
   });
 
   it('ambiguous local acceptance tells the caller not to create a new report', async () => {
-    mockIsFeatureEnabledReturn = true;
     localSender.mockResolvedValue({ state:'submit_unconfirmed' });
     const previousExit = process.exitCode;
     const logSpy = vi.spyOn(console,'log').mockImplementation(() => {});
@@ -204,9 +197,8 @@ describe('pd pain record async mode (PRI-369)', () => {
     }
   });
 
-  // 1. --json output is a single parseable JSON object in legacy async mode
+  // 1. --json output is a single parseable JSON object in default async mode
   it('--json output is a single parseable JSON object with status=submitted', async () => {
-    mockIsFeatureEnabledReturn = true;
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const exitSpy = mockProcessExit();
 
@@ -234,7 +226,6 @@ describe('pd pain record async mode (PRI-369)', () => {
 
   // 2. submitted status outputs [SUBMITTED] in text mode
   it('outputs [SUBMITTED] in text mode with no-consumer warning (PRI-570)', async () => {
-    mockIsFeatureEnabledReturn = true;
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const exitSpy = mockProcessExit();
@@ -257,43 +248,8 @@ describe('pd pain record async mode (PRI-369)', () => {
     exitSpy.mockRestore();
   });
 
-  // 3. Flag off => legacy sync behavior unchanged
-  it('flag off => legacy sync behavior (asyncMode=false passed to service)', async () => {
-    // mockIsFeatureEnabledReturn defaults to false
-    mockRecordPainResult = { ...SUCCEEDED_RESULT };
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const exitSpy = mockProcessExit();
-
-    await handlePainRecord({ reason: 'test pain', json: true });
-
-    // asyncMode should be false because the flag is off by default
-    expect(lastServiceOpts).toBeTruthy();
-    expect(lastServiceOpts!.asyncMode).toBe(false);
-
-    logSpy.mockRestore();
-    exitSpy.mockRestore();
-  });
-
-  // 4. --wait overrides async flag to force sync
-  it('--wait overrides async flag to force sync (asyncMode=false even if flag on)', async () => {
-    mockIsFeatureEnabledReturn = true;
-    mockRecordPainResult = { ...SUCCEEDED_RESULT };
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const exitSpy = mockProcessExit();
-
-    await handlePainRecord({ reason: 'test pain', wait: true, json: true });
-
-    // --wait should force asyncMode=false even though flag is on
-    expect(lastServiceOpts).toBeTruthy();
-    expect(lastServiceOpts!.asyncMode).toBe(false);
-
-    logSpy.mockRestore();
-    exitSpy.mockRestore();
-  });
-
-  // 5. asyncMode=true when flag is enabled and --wait is not set
-  it('asyncMode=true when flag enabled and --wait not set', async () => {
-    mockIsFeatureEnabledReturn = true;
+  // 3. Default without --wait is async (asyncMode=true passed to service)
+  it('defaults to async mode when --wait is omitted (asyncMode=true passed to service)', async () => {
     mockRecordPainResult = { ...SUBMITTED_RESULT };
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const exitSpy = mockProcessExit();
@@ -307,8 +263,25 @@ describe('pd pain record async mode (PRI-369)', () => {
     exitSpy.mockRestore();
   });
 
+  // 4. --wait forces synchronous diagnosis
+  it('--wait forces synchronous diagnosis (asyncMode=false)', async () => {
+    mockRecordPainResult = { ...SUCCEEDED_RESULT };
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const exitSpy = mockProcessExit();
+
+    await handlePainRecord({ reason: 'test pain', wait: true, json: true });
+
+    // --wait forces asyncMode=false
+    expect(lastServiceOpts).toBeTruthy();
+    expect(lastServiceOpts!.asyncMode).toBe(false);
+
+    logSpy.mockRestore();
+    exitSpy.mockRestore();
+  });
+
   // 6. Failed task-creation: no side effects (no spawn, no ledger writes)
   it('failed task-creation produces no candidateIds or ledgerEntryIds', async () => {
+    managedInstall.mockReturnValue(null);
     mockRecordPainResult = {
       status: 'failed',
       painId: 'manual_123_abc',
@@ -338,6 +311,7 @@ describe('pd pain record async mode (PRI-369)', () => {
 
   // 7. Stubbed process.exit(1) does not cause side effects in JSON mode
   it('stubbed process.exit(1) in JSON mode does not execute else branch', async () => {
+    managedInstall.mockReturnValue(null);
     mockRecordPainResult = {
       status: 'failed',
       painId: 'manual_123_abc',
@@ -375,6 +349,7 @@ describe('pd pain record async mode (PRI-369)', () => {
 
   // 8. Stubbed process.exit(1) does not cause side effects in text mode
   it('stubbed process.exit(1) in text mode stops after error message', async () => {
+    managedInstall.mockReturnValue(null);
     mockRecordPainResult = {
       status: 'failed',
       painId: 'manual_123_abc',
@@ -412,7 +387,6 @@ describe('pd pain record async mode (PRI-369)', () => {
   });
   it('keeps ordinary unmanaged explicit reporting on its existing path', async () => {
     managedInstall.mockReturnValue(null);
-    mockIsFeatureEnabledReturn = true;
     const log = vi.spyOn(console,'log').mockImplementation(() => undefined);
     await handlePainRecord({ reason: 'unmanaged Owner report', workspace: '/tmp/fake-workspace', json: true });
     expect(localSender).not.toHaveBeenCalled();

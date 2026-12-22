@@ -2794,14 +2794,6 @@
       "eyebrow": "Owner Intent",
       "title": "Owner intent",
       "subtitle": "Set the goals your agent should help you reach and the boundaries it should respect.",
-      "flagStatus": {
-        "enabled": "Flag on",
-        "disabled": "Flag off",
-        "ariaLabel": "intent_engineering feature flag status",
-        "enable": "Enable Intent Engineering",
-        "enabling": "Enabling…",
-        "enableFailed": "Failed to enable. Try again later or manually edit .pd/config.yaml"
-      },
       "editEntry": {
         "heading": "Edit INTENT.md",
         "title": "Owner-owned document",
@@ -2809,12 +2801,7 @@
         "copy": "Copy path",
         "copyAriaLabel": "Copy INTENT.md file path to clipboard"
       },
-      "flagDisabled": {
-        "title": "Intent Engineering is off",
-        "description": "The intent_engineering feature flag is disabled. PD is not reading INTENT.md, not injecting intent context into prompts, and not surfacing intent tension in diagnosis. This is the default quiet state."
-      },
       "status": {
-        "disabled": "Feature off",
         "missing": "Not created yet",
         "templateOnly": "Template content only",
         "incomplete": "Partially filled — usable",
@@ -2836,24 +2823,6 @@
         "line4": "Participates in principle formation.",
         "line5": "Enters long-term behavior through approved Principles and RuleCodes.",
         "note": "INTENT.md itself is not a RuleCode and not host execution permission. Only rules that went through principle formation, approval and activation carry the corresponding enforcement capability."
-      },
-      "flagControl": {
-        "enable": "Enable Intent",
-        "enabling": "Enabling…",
-        "disable": "Disable Intent",
-        "disabling": "Disabling…",
-        "disableConfirmTitle": "Disable Intent?",
-        "disableEffect1": "Stops reading new INTENT.md content.",
-        "disableEffect2": "Stops injecting new Intent prompts.",
-        "disableEffect3": "Stops capturing new IntentSnapshots.",
-        "disableEffect4": "Stops generating new IntentTension.",
-        "disableEffect5": "Does NOT delete INTENT.md.",
-        "disableEffect6": "Does NOT delete Version History.",
-        "disableEffect7": "Does NOT delete historical Snapshots or Decisions.",
-        "disableEffect8": "Does NOT cancel existing Approval Gates.",
-        "disableConfirmCancel": "Cancel",
-        "disableConfirmConfirm": "Confirm disable",
-        "disableFailed": "Disable failed — configuration unchanged"
       },
       "notFound": {
         "title": "Set a direction for your agent",

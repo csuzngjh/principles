@@ -10,10 +10,11 @@
  * incremental delta from the checkpoint, and feed any admission candidates
  * through the same Slice B admission/continuation pass the hook runs.
  *
- * Gated by `codex_conversation_ingestion`: flag-off performs ZERO transcript
- * filesystem I/O — no checkpoint-to-path resolution, no sessions-tree lookup,
- * no reads (SPEC §10 hard privacy invariant; the port spy test covers the
- * lookup path too).
+ * Gated by `host.codex` and the Codex conversation-ingestion consent ledger:
+ * a non-granted or unreadable consent performs ZERO transcript filesystem
+ * I/O — no checkpoint-to-path resolution, no sessions-tree lookup, no reads
+ * (SPEC §10 hard privacy invariant; the port spy test covers the lookup path
+ * too).
  */
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import {
@@ -59,16 +60,6 @@ export type CodexCatchUpResult =
 
 const DEFAULT_MAX_ROLLOUTS = 8;
 
-// PRI-1063 (review fix): the hint must survive two hard constraints.
-// 1. It may travel through `diagnostic()` elsewhere, which collapses ALL
-//    whitespace (`replace(/\s+/g, ' ')`) — a multi-line YAML block would be
-//    flattened into unusable text, so the snippet itself is single-line.
-// 2. A real .pd/config.yaml ALWAYS already has a top-level `features:` key, so
-//    pasting a second `features:` block throws "duplicated mapping key". The
-//    instruction therefore says "in the existing features: block", and the
-//    flow mapping keeps the edited line copy-pasteable.
-export const CODEX_CATCH_UP_NEXT_ACTION = 'Enable bounded conversation ingestion in the selected Workspace .pd/config.yaml — in the existing "features:" block set codex_conversation_ingestion: {enabled: true} (one flat key, not nested).';
-
 /**
  * Perform one bounded catch-up pass. `remainingLagRollouts` is derived from
  * each processed rollout's reported lag plus the checkpoints left unprocessed
@@ -76,7 +67,7 @@ export const CODEX_CATCH_UP_NEXT_ACTION = 'Enable bounded conversation ingestion
  */
 export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promise<CodexCatchUpResult> {
   const { workspaceDir } = options;
-  // Flag gate FIRST — before resolveCodexHome, checkpoint listing, any FS I/O.
+  // Flag + consent gates FIRST — before resolveCodexHome, checkpoint listing, or any transcript FS I/O.
   const config = loadPdConfigForPlugin(workspaceDir);
   if (!config.ok) {
     const [first] = config.errors;
@@ -86,8 +77,17 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   if (flags['host.codex']?.enabled !== true) {
     return { status: 'skipped', reason: 'host.codex_disabled', nextAction: 'Enable PD in the selected Workspace .pd/config.yaml — in the existing "features:" block set host.codex: {enabled: true} (one flat key, not nested).' };
   }
-  if (flags.codex_conversation_ingestion?.enabled !== true) {
-    return { status: 'skipped', reason: 'feature_disabled', nextAction: CODEX_CATCH_UP_NEXT_ACTION };
+  const consent = readConversationIngestionConsent(workspaceDir, 'codex');
+  if (!consent.ok) {
+    return { status: 'skipped', reason: `consent_unreadable:${consent.reason}`, nextAction: consent.nextAction };
+  }
+  const consentDecision = consent.record?.decision ?? 'not_present';
+  if (consentDecision !== 'granted') {
+    return {
+      status: 'skipped',
+      reason: `consent_not_granted:${consentDecision}`,
+      nextAction: 'Run `pd codex setup` to review the disclosure and accept Codex conversation ingestion before running catch-up. Nothing was read.',
+    };
   }
 
   const home = resolveCodexHome(options.env);
@@ -105,8 +105,8 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
   // The store lists oldest first. A failed rollout must yield its slot
   // without moving the committed byte offset or consuming later records.
   const deferFailure = (rolloutIdentity: string, failure: Extract<CodexIngestionOutcome, { status: 'degraded' }>) => {
-    const consent = readConversationIngestionConsent(workspaceDir, 'codex');
-    if (!consent.ok || consent.record?.decision !== 'granted' || failure.reason.startsWith('consent_not_granted:')) {
+    const currentConsent = readConversationIngestionConsent(workspaceDir, 'codex');
+    if (!currentConsent.ok || currentConsent.record?.decision !== 'granted' || failure.reason.startsWith('consent_not_granted:')) {
       return failure;
     }
     const deferred = deferGovernanceCheckpoint({

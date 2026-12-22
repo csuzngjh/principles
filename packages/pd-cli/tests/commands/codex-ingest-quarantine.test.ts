@@ -29,7 +29,6 @@ beforeEach(() => {
   fs.writeFileSync(path.join(workspaceDir, '.state', 'trajectory.db'), '');
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
-  config.features.codex_conversation_ingestion.enabled = true;
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
   const now = new Date('2026-08-29T12:00:00.000Z');
   const seeded = ingestGovernanceObservations({

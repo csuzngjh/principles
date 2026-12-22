@@ -294,9 +294,8 @@ export interface PainSignalBridgeOptions {
   /**
    * Pain Diagnosis Persistence: persist the diagnostician's root-cause
    * attribution into state.db pain_diagnoses (keyed by the canonical pain_id)
-   * on diagnosis completion. Gated by the `pain_diagnosis_persistence`
-   * feature flag — the factory resolves it from effectiveConfig; default
-   * false keeps the pre-feature behavior (no writes).
+   * on diagnosis completion. Unconditionally enabled on production bridges;
+   * disabled-capability bridges or unit tests may pass false.
    */
   diagnosisPersistenceEnabled?: boolean;
   /**

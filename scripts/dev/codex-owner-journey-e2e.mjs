@@ -164,8 +164,6 @@ const configObject = {
   features: {
     ...CORE.features,
     'host.codex': { ...CORE.features['host.codex'], enabled: true },
-    codex_conversation_ingestion: { category: 'quiet', enabled: false },
-    internalization_auto_consumer: { ...CORE.features.internalization_auto_consumer, enabled: true },
   },
 };
 if (!SKIP_LLM) {
@@ -253,10 +251,10 @@ try {
 } catch {
   acceptReport = {};
 }
-if (acceptReport.status !== 'ok' || acceptReport.decision !== 'granted' || acceptReport.ingestionFlag?.enabled !== true) {
-  fail('S2-consent', `accept did not grant+enable: ${consentAccept.stdout.slice(0, 200)} ${consentAccept.stderr.slice(0, 200)}`, 'Run pd codex setup manually to inspect.');
+if (acceptReport.status !== 'ok' || acceptReport.decision !== 'granted' || acceptReport.consentState !== 'granted') {
+  fail('S2-consent', `accept did not grant consent: ${consentAccept.stdout.slice(0, 200)} ${consentAccept.stderr.slice(0, 200)}`, 'Run pd codex setup manually to inspect.');
 }
-stage('S2-consent', 'passed', { disclosurePresented: true, decision: 'granted', flagEnabled: true });
+stage('S2-consent', 'passed', { disclosurePresented: true, decision: 'granted' });
 
 // ── S3+S4 session + ingestion: the real correction through the real hook ────
 const correction = spawnSync(process.execPath, [hookEntry], {
@@ -540,8 +538,8 @@ if (SKIP_LLM) {
 // ── S8 reversibility (always executable) ────────────────────────────────────
 const decline = spawnSync(process.execPath, [pdCliEntry, 'codex', 'setup', '--workspace', workspace, '--decline', '--json'], { encoding: 'utf8', env: { ...process.env, PD_WORKSPACE_DIR: workspace } });
 const declineReport = parseCliJson(decline.stdout ?? '');
-if (declineReport.status !== 'ok' || declineReport.decision !== 'revoked' || declineReport.ingestionFlag?.enabled !== false) {
-  fail('S8-reversibility', `decline did not disable: ${decline.stdout.slice(0, 200)}`, 'Inspect the decline path.');
+if (declineReport.status !== 'ok' || declineReport.decision !== 'revoked' || declineReport.consentState !== 'revoked') {
+  fail('S8-reversibility', `decline did not revoke consent: ${decline.stdout.slice(0, 200)}`, 'Inspect the decline path.');
 }
 // Round 3 review: to prove "flag-off performs ZERO reads" (not "reads then
 // discards"), remove the transcript entirely before invoking the hook — the

@@ -58,9 +58,7 @@ function tempWorkspace(opts?: WorkspaceOpts): string {
   if (opts?.promptBudget !== undefined) {
     config.promptBudget = opts.promptBudget;
   }
-  if (opts?.selfReport) {
-    config.features.principle_receipt_self_report = { ...config.features.principle_receipt_self_report, enabled: true };
-  }
+  // Batch 2: principle_receipt_self_report is unconditionally enabled in directive rendering.
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
   for (const hostKind of opts?.declare ?? []) {
     const saved = saveHostToolDeclaration(workspaceDir, {

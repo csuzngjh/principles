@@ -133,7 +133,7 @@ describe('ScribeRunner — strategic contract assembly (SIA v1.2)', () => {
     expect(contract.corePrincipleRefs).toEqual(['T-01']);
   });
 
-  it('flag off: persists the historical V1 contract unchanged', async () => {
+  it('stale intent_engineering=false config still persists a complete V2 contract unconditionally', async () => {
     intentEngineering = false;
     const { runner, store } = await seedChain({ ...VALID_CONTRACT });
     const result = await runner.run(SCRIBE_TASK);
@@ -142,8 +142,9 @@ describe('ScribeRunner — strategic contract assembly (SIA v1.2)', () => {
     const [artifact] = await store.listBySourceTaskId(SCRIBE_TASK);
     const persisted = JSON.parse(artifact?.contentJson ?? '{}') as Record<string, unknown>;
     const contract = persisted.intentContract as Record<string, unknown>;
-    expect(contract).toEqual(VALID_CONTRACT);
-    expect(Object.hasOwn(contract, 'schemaVersion')).toBe(false);
+    expect(contract.schemaVersion).toBe(2);
+    expect((contract.strategicAssessment as Record<string, unknown>).relevance).toBe('relevant');
+    expect((contract.strategicIntent as Record<string, unknown>).contentHash).toBe('sha256:stage-a-hash');
   });
 
   it('flag on: the model cannot author relevance — the server overrides it', async () => {

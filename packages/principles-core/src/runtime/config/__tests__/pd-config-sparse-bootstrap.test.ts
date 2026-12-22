@@ -74,32 +74,40 @@ describe('PRI-645 category semantics under config absence', () => {
     expect(effective.config.features.prompt).toEqual({ category: 'core', enabled: true });
   });
 
-  it('quiet ON-default flag absence → registry default ON (feedback_channel)', () => {
+  it('quiet ON-default flag absence → registry default ON (openclaw_diagnostician_consumer)', () => {
     const effective = computeEffectivePdConfig(sparseConfig());
-    const def = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'feedback_channel');
+    const def = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'openclaw_diagnostician_consumer');
     expect(def?.enabled).toBe(true);
-    expect(effective.config.features.feedback_channel).toEqual({ category: 'quiet', enabled: true });
+    expect(effective.config.features.openclaw_diagnostician_consumer).toEqual({ category: 'quiet', enabled: true });
   });
 
-  it('quiet OFF-default flag absence → registry default OFF (diagnostician_async_cli)', () => {
+  it('quiet OFF-default flag absence → registry default OFF (prompt_full_pipeline)', () => {
     const effective = computeEffectivePdConfig(sparseConfig());
-    const def = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'diagnostician_async_cli');
+    const def = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'prompt_full_pipeline');
     expect(def?.enabled).toBe(false);
-    expect(effective.config.features.diagnostician_async_cli).toEqual({ category: 'quiet', enabled: false });
+    expect(effective.config.features.prompt_full_pipeline).toEqual({ category: 'quiet', enabled: false });
   });
 
-  it('gone flag absence → gone behavior, and config cannot resurrect it', () => {
-    const absent = computeEffectivePdConfig(sparseConfig());
-    expect(absent.config.features.nocturnal).toEqual({ category: 'gone', enabled: false });
+  it('gone flag contract rejects resurrection on synthetic gone flag and treats removed nocturnal as unknown', () => {
+    const syntheticGone = [
+      { id: 'synthetic_gone', category: 'gone' as const, enabled: false, since: '2026-05-24' },
+    ];
+    const absent = computeEffectiveFlags({}, syntheticGone, 'sparse-test');
+    expect(absent.flags.synthetic_gone?.enabled).toBe(false);
 
-    // Explicit resurrection attempt is refused observably — with or without
-    // a sparse bootstrap, gone semantics live in the resolver, never in
-    // config presence.
-    const resurrect = computeEffectivePdConfig(withFeatures({
+    const resurrect = computeEffectiveFlags(
+      { synthetic_gone: { category: 'gone', enabled: true } },
+      syntheticGone,
+      'sparse-test',
+    );
+    expect(resurrect.flags.synthetic_gone?.enabled).toBe(false);
+    expect(resurrect.warnings.some(w => w.includes('gone flag cannot be re-enabled'))).toBe(true);
+
+    const legacy = computeEffectivePdConfig(withFeatures({
       nocturnal: { category: 'gone', enabled: true },
     }));
-    expect(resurrect.config.features.nocturnal).toEqual({ category: 'gone', enabled: false });
-    expect(resurrect.warnings.some(w => w.includes("gone flag cannot be re-enabled"))).toBe(true);
+    expect(Object.hasOwn(legacy.config.features, 'nocturnal')).toBe(false);
+    expect(legacy.warnings.some(w => w.includes('nocturnal') && w.includes('unknown'))).toBe(true);
   });
 });
 
@@ -109,24 +117,24 @@ describe('PRI-645 registry authority — sparse config does not pin old defaults
     // parameter, so a graduation flip is simulated without rewriting the
     // production constant (no brittle source rewriting).
     const flippedRegistry = DEFAULT_FEATURE_FLAGS.map(f =>
-      f.id === 'diagnostician_async_cli' ? { ...f, enabled: !f.enabled } : f,
+      f.id === 'prompt_full_pipeline' ? { ...f, enabled: !f.enabled } : f,
     );
-    const flagDefaultBefore = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'diagnostician_async_cli')?.enabled;
-    const flagDefaultAfter = flippedRegistry.find(f => f.id === 'diagnostician_async_cli')?.enabled;
+    const flagDefaultBefore = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'prompt_full_pipeline')?.enabled;
+    const flagDefaultAfter = flippedRegistry.find(f => f.id === 'prompt_full_pipeline')?.enabled;
     expect(flagDefaultAfter).toBe(!flagDefaultBefore);
 
     // Sparse fresh config follows the NEW registry default.
     const sparse = computeEffectiveFlags({}, flippedRegistry, 'sparse-test');
-    expect(sparse.flags.diagnostician_async_cli?.enabled).toBe(flagDefaultAfter);
+    expect(sparse.flags.prompt_full_pipeline?.enabled).toBe(flagDefaultAfter);
 
     // The pre-PRI-645 bootstrap shape (a materialized default snapshot)
     // would keep serving the OLD value after the flip — frozen default.
     const oldSnapshot = computeEffectiveFlags(
-      { diagnostician_async_cli: { category: 'quiet', enabled: flagDefaultBefore ?? false } },
+      { prompt_full_pipeline: { category: 'quiet', enabled: flagDefaultBefore ?? false } },
       flippedRegistry,
       'dense-test',
     );
-    expect(oldSnapshot.flags.diagnostician_async_cli?.enabled).toBe(flagDefaultBefore);
+    expect(oldSnapshot.flags.prompt_full_pipeline?.enabled).toBe(flagDefaultBefore);
   });
 });
 
@@ -157,14 +165,14 @@ describe('PRI-645 existing-config compatibility preserved', () => {
 
   it('explicit owner overrides keep their source on a sparse-config workspace', () => {
     const config = withFeatures({
-      intent_engineering: { category: 'quiet', enabled: true, source: 'owner' },
+      prompt_full_pipeline: { category: 'quiet', enabled: true, source: 'owner' },
     });
     const effective = computeEffectivePdConfig(config);
-    expect(effective.config.features.intent_engineering).toEqual({
+    expect(effective.config.features.prompt_full_pipeline).toEqual({
       category: 'quiet',
       enabled: true,
       source: 'owner',
     });
-    expect(effective.featuresChangedFromDefault).toContain('intent_engineering');
+    expect(effective.featuresChangedFromDefault).toContain('prompt_full_pipeline');
   });
 });

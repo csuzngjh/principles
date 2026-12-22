@@ -2069,7 +2069,6 @@ export {
   MVP_CHANNEL_IDS,
   computeFeatureFlagsFromConfig,
   isFeatureEnabled,
-  isIntentAnchoringEnabled,
   getEnabledFlagIds,
 } from './config/index.js';
 

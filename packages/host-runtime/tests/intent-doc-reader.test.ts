@@ -128,32 +128,39 @@ describe('createHostIntentDocReader', () => {
     vi.restoreAllMocks();
   });
 
-  it('flag-off performs ZERO filesystem access and ZERO cache access', () => {
+  it('reads INTENT.md unconditionally even with stale intent_engineering=false config', () => {
     writeIntent(workspaceDir, 'zh-CN', AUTHORED_DOC);
     const reader = createHostIntentDocReader({
       workspaceDir,
       effectiveConfig: makeConfig(false),
     });
 
-    vi.mocked(fs.statSync).mockClear();
-    vi.mocked(fs.openSync).mockClear();
-    vi.mocked(fs.existsSync).mockClear();
-
     const result = reader.readIntentDoc();
 
     expect(result).toEqual({
-      ok: false,
-      found: false,
-      flagEnabled: false,
-      reason: 'flag_disabled',
-      nextAction: expect.any(String),
+      ok: true,
+      found: true,
+      flagEnabled: true,
+      doc: {
+        raw: AUTHORED_DOC,
+        contentHash: computeIntentContentHash(AUTHORED_DOC),
+        path: path.join(workspaceDir, '.principles', 'INTENT.zh-CN.md'),
+      },
     });
-    expect(fs.statSync).not.toHaveBeenCalled();
-    expect(fs.openSync).not.toHaveBeenCalled();
-    expect(fs.existsSync).not.toHaveBeenCalled();
   });
 
-  it('an off entry config cannot reuse a reference cached by an enabled entry', () => {
+  it('returns clean not_found with zero error when workspace has no INTENT.md', () => {
+    const reader = createHostIntentDocReader({ workspaceDir, effectiveConfig: undefined });
+    const result = reader.readIntentDoc();
+    expect(result).toMatchObject({
+      ok: false,
+      found: false,
+      flagEnabled: true,
+      reason: 'not_found',
+    });
+  });
+
+  it('shares the cached reference even when another reader receives stale intent_engineering=false config', () => {
     writeIntent(workspaceDir, 'zh-CN', AUTHORED_DOC);
     const enabled = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(true) });
     const loaded = enabled.readIntentDoc();
@@ -166,17 +173,8 @@ describe('createHostIntentDocReader', () => {
       },
     });
 
-    const disabled = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(false) });
-    vi.mocked(fs.statSync).mockClear();
-    vi.mocked(fs.openSync).mockClear();
-    vi.mocked(fs.existsSync).mockClear();
-    expect(disabled.readIntentDoc()).toEqual({
-      ok: false, found: false, flagEnabled: false, reason: 'flag_disabled',
-      nextAction: 'Enable the intent_engineering feature flag in .pd/config.yaml to read the INTENT document.',
-    });
-    expect(fs.statSync).not.toHaveBeenCalled();
-    expect(fs.openSync).not.toHaveBeenCalled();
-    expect(fs.existsSync).not.toHaveBeenCalled();
+    const staleOff = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(false) });
+    expect(staleOff.readIntentDoc().doc).toBe(loaded.doc);
     expect(enabled.readIntentDoc().doc).toBe(loaded.doc);
   });
 
@@ -203,17 +201,15 @@ describe('createHostIntentDocReader', () => {
     });
   });
 
-  it('undefined effectiveConfig behaves as flag-off (zero filesystem access)', () => {
+  it('undefined effectiveConfig reads INTENT.md unconditionally', () => {
     writeIntent(workspaceDir, 'zh-CN', AUTHORED_DOC);
     const reader = createHostIntentDocReader({ workspaceDir, effectiveConfig: undefined });
 
-    vi.mocked(fs.openSync).mockClear();
     const result = reader.readIntentDoc();
 
-    expect(result.ok).toBe(false);
-    expect(result.flagEnabled).toBe(false);
-    expect(result.reason).toBe('flag_disabled');
-    expect(fs.openSync).not.toHaveBeenCalled();
+    expect(result.ok).toBe(true);
+    expect(result.flagEnabled).toBe(true);
+    expect(result.doc?.raw).toBe(AUTHORED_DOC);
   });
 
   it('flag-on reads the zh-CN document and returns raw + hash + absolute path', () => {
@@ -388,13 +384,13 @@ describe('createHostIntentDocReader', () => {
     expect(readerZh.readIntentDoc().doc?.raw).toBe(AUTHORED_DOC);
   });
 
-  it('lazy language resolution performs no filesystem probe while the flag is off', () => {
+  it('lazy language resolution still probes and reads en even with stale intent_engineering=false config', () => {
     writeIntent(workspaceDir, 'en', AUTHORED_DOC_EN);
-    vi.mocked(fs.existsSync).mockClear();
     const reader = createHostIntentDocReader({ workspaceDir, effectiveConfig: makeConfig(false) });
 
-    expect(reader.readIntentDoc().reason).toBe('flag_disabled');
-    expect(fs.existsSync).not.toHaveBeenCalled();
+    const result = reader.readIntentDoc();
+    expect(result.ok).toBe(true);
+    expect(result.doc?.raw).toBe(AUTHORED_DOC_EN);
   });
 
   // ── PR #2684 P1: concurrent-read consistency regression scenarios ──────────

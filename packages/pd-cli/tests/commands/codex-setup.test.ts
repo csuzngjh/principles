@@ -123,14 +123,15 @@ describe('pd codex setup — show-disclosure', () => {
 });
 
 describe('pd codex setup — accept flow', () => {
-  it('records granted consent, enables the flag, preserves comments, and round-trips', async () => {
-    const ws = makeWorkspace(PRELUDE + 'features: {}\n');
+  it('records granted consent, leaves config.yaml untouched, and round-trips', async () => {
+    const original = PRELUDE + 'features: {}\n';
+    const ws = makeWorkspace(original);
     const { json } = await run({ workspace: ws, accept: true, json: true });
     expect(json).toHaveLength(1);
     const report = json[0] as Record<string, unknown>;
     expect(report.status, JSON.stringify(report)).toBe('ok');
     expect(report.decision).toBe('granted');
-    expect((report.ingestionFlag as Record<string, unknown>).enabled).toBe(true);
+    expect(report.consentState).toBe('granted');
     expect(report.disclosureVersion).toBe('g2b-2026-11-12');
 
     const consent = readConsent(ws);
@@ -138,54 +139,34 @@ describe('pd codex setup — accept flow', () => {
     expect(consent?.decidedVia).toBe('pd_codex_setup');
 
     const configAfter = readConfig(ws);
-    expect(configAfter).toContain('Comments must survive consent-driven flag edits.');
-    expect(configAfter).toContain('  codex_conversation_ingestion:');
-
-    // Production loader is the round-trip authority.
-    const { computeFeatureFlagsFromConfig, isFeatureEnabled } = await import('@principles/core/runtime');
-    const { loadPdConfigForPlugin } = await import('@principles/host-runtime');
-    const result = loadPdConfigForPlugin(ws);
-    expect(result.ok).toBe(true);
-    expect(isFeatureEnabled(computeFeatureFlagsFromConfig(result.effective), 'codex_conversation_ingestion')).toBe(true);
+    expect(configAfter).toBe(renderConfig(ws, original));
+    expect(configAfter).not.toContain('codex_conversation_ingestion');
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('replaces an empty features mapping with the enabled flag block', async () => {
-    const ws = makeWorkspace(PRELUDE + 'features: {}\n');
-    const { json } = await run({ workspace: ws, accept: true, json: true });
-    expect((json[0] as Record<string, unknown>).status, JSON.stringify(json[0])).toBe('ok');
-    expect(readConfig(ws)).toMatch(/features:\r?\n {2}codex_conversation_ingestion:\r?\n {4}category: quiet\r?\n {4}enabled: true/);
-  });
-
-  it('inserts the flag into an existing features block that has other overrides', async () => {
-    const withOtherFlags = PRELUDE + 'features:\n  prompt:\n    category: core\n    enabled: true\n  internalization_auto_consumer:\n    category: core\n    enabled: true\n';
+  it('preserves existing features block and comments byte-for-byte', async () => {
+    const withOtherFlags = PRELUDE + 'features:\n  prompt:\n    category: core\n    enabled: true\n';
     const ws = makeWorkspace(withOtherFlags);
     const { json } = await run({ workspace: ws, accept: true, json: true });
     expect((json[0] as Record<string, unknown>).status, JSON.stringify(json[0])).toBe('ok');
-    const configAfter = readConfig(ws);
-    expect(configAfter).toMatch(/ {2}codex_conversation_ingestion:\r?\n {4}category: quiet\r?\n {4}enabled: true/);
-    // Sibling overrides survive byte-for-byte.
-    expect(configAfter).toContain('  internalization_auto_consumer:');
-    expect(configAfter).toContain('  prompt:');
+    expect(readConfig(ws)).toBe(renderConfig(ws, withOtherFlags));
   });
 });
 
 describe('pd codex setup — decline flow', () => {
-  it('records revoked consent and regularizes a hand-enabled flag back off', async () => {
-    const handEnabled = PRELUDE + 'features:\n  host.codex:\n    category: core\n    enabled: true\n  codex_conversation_ingestion:\n    category: quiet\n    enabled: true # hand-edited without consent\n';
-    const ws = makeWorkspace(handEnabled);
+  it('records revoked consent and leaves config.yaml untouched', async () => {
+    const existingConfig = PRELUDE + 'features:\n  host.codex:\n    category: core\n    enabled: true\n';
+    const ws = makeWorkspace(existingConfig);
     const { json } = await run({ workspace: ws, decline: true, json: true });
     const report = json[0] as Record<string, unknown>;
     expect(report.status, JSON.stringify(report)).toBe('ok');
     expect(report.decision).toBe('revoked');
-    expect((report.ingestionFlag as Record<string, unknown>).enabled).toBe(false);
+    expect(report.consentState).toBe('revoked');
     expect(report.nextAction).toContain('No transcript');
 
     expect(readConsent(ws)?.decision).toBe('revoked');
     const configAfter = readConfig(ws);
-    // The inline comment survives; only the value flips.
-    expect(configAfter).toContain('enabled: false # hand-edited without consent');
-    // host.codex governance is untouched by the decline.
+    expect(configAfter).toBe(renderConfig(ws, existingConfig));
     expect(configAfter).toContain('category: core');
     expect(configAfter).toContain('host.codex:');
     expect(process.exitCode).toBeUndefined();
@@ -193,59 +174,28 @@ describe('pd codex setup — decline flow', () => {
 });
 
 describe('pd codex setup — consent transition state machine (review round 2)', () => {
-  it('Case 1: consent write ok + flag enable ok ⇒ state=granted, runtime enabled=true', async () => {
+  it('Case 1: consent write ok ⇒ state=granted, hostCodexFlagEnabled=true', async () => {
     const ws = makeWorkspace(PRELUDE + 'features: {}\n');
     const { json } = await run({ workspace: ws, accept: true, json: true });
     const report = json[0] as Record<string, unknown>;
     expect(report.status, JSON.stringify(report)).toBe('ok');
     expect(report.decision).toBe('granted');
     expect(report.consentState).toBe('granted');
-    expect((report.ingestionFlag as Record<string, unknown>).enabled).toBe(true);
+    expect(report.hostCodexFlagEnabled).toBe(true);
     expect(readConsent(ws)?.decision).toBe('granted');
   });
 
-  it('Case 2: flag enable fails ⇒ state != granted, runtime enabled=false, failure reason recorded and surfaced', async () => {
+  it('Case 2: consent ledger write fails ⇒ status=degraded, nothing granted', async () => {
     const ws = makeWorkspace(PRELUDE + 'features: {}\n');
-    // Break the config AFTER the initial validation so the round-trip
-    // verification inside the flag editor fails: consent went to 'pending'
-    // first, then the activation fails ⇒ terminal state 'failed' with the
-    // reason, and the flag stays off (no granted/disabled mismatch).
-    const original = await import('../../src/commands/codex-setup.js');
-    const brokenLoader = await import('@principles/host-runtime');
-    const realLoad = brokenLoader.loadPdConfigForPlugin;
-    let loadCalls = 0;
-    const spy = vi.spyOn(brokenLoader, 'loadPdConfigForPlugin').mockImplementation((dir: string) => {
-      loadCalls += 1;
-      // Call 1 is the handler's pre-check (ok); call 2 is the round-trip
-      // verification INSIDE setCodexConversationIngestionFlag — break it there.
-      if (loadCalls === 1) return realLoad(dir);
-      return {
-        ok: false,
-        effective: realLoad(dir).effective,
-        source: 'malformed',
-        configPath: dir,
-        warnings: [],
-        errors: [{ path: 'features', reason: 'injected round-trip failure (test)', nextAction: 'fix yaml' }],
-      };
-    });
-    try {
-      const { json } = await run({ workspace: ws, accept: true, json: true });
-      const report = json[0] as Record<string, unknown>;
-      expect(report.status, JSON.stringify(report)).toBe('degraded');
-      expect(report.decision).toBe('failed');
-      expect(report.consentState).toBe('failed');
-      expect(report.reason).toContain('injected round-trip failure');
-      expect((report.ingestionFlag as Record<string, unknown>).enabled).toBe(false);
-      // NOT granted — the whole point of the state machine.
-      expect(report.consentState).not.toBe('granted');
-      const consent = readConsent(ws);
-      expect(consent?.decision).toBe('failed');
-      expect(String(consent?.failureReason)).toContain('injected round-trip failure');
-      expect(process.exitCode).toBe(1);
-    } finally {
-      spy.mockRestore();
-      void original;
-    }
+    // Occupy .state with a regular file so recording the consent ledger fails loudly.
+    fs.rmSync(path.join(ws, '.state'), { recursive: true, force: true });
+    fs.writeFileSync(path.join(ws, '.state'), 'not-a-directory');
+    const { json } = await run({ workspace: ws, accept: true, json: true });
+    const report = json[0] as Record<string, unknown>;
+    expect(report.status, JSON.stringify(report)).toBe('degraded');
+    expect(report.consentState).not.toBe('granted');
+    expect(report.reason).toBeTruthy();
+    expect(process.exitCode).toBe(1);
   });
 
   it('re-running accept after a failed attempt reaches granted (state machine recovers)', async () => {

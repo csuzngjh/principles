@@ -84,15 +84,10 @@ function makeWorkspace(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'pd-diagnose-intent-'));
 }
 
-function writeConfig(workspaceDir: string, intentEnabled: boolean): void {
+function writeConfig(workspaceDir: string, _intentEnabled: boolean): void {
   const config = {
     version: 1,
-    features: {
-      intent_engineering: { category: 'quiet', enabled: intentEnabled },
-      // Async submission: the record creates the durable pending task without
-      // running Stage A — `pd diagnose` is then the REAL first execution.
-      diagnostician_async_cli: { category: 'quiet', enabled: true },
-    },
+    features: {},
     runtimeProfiles: {
       'diag-profile': {
         type: 'pi-ai',
@@ -406,9 +401,10 @@ describe('PRI-1231/1232: pd diagnose + pd pain retry intent snapshot semantics',
     }
   }, 180_000);
 
-  it('flag OFF: no snapshot captured and the normal diagnosis path is unaffected', async () => {
-    const ws = await makeSubmittedWorkspace(false, AUTHORED_INTENT);
+  it('without INTENT.md: no snapshot captured and the normal diagnosis path is unaffected', async () => {
+    const ws = await makeSubmittedWorkspace(true, AUTHORED_INTENT);
     try {
+      fs.unlinkSync(path.join(ws.dir, '.principles', 'INTENT.zh-CN.md'));
       installTestDoubleSpy();
       await runDiagnose(ws.dir, ws.taskId);
       expect(await readStageSnapshot(ws.dir, ws.taskId)).toBeUndefined();
@@ -418,7 +414,7 @@ describe('PRI-1231/1232: pd diagnose + pd pain retry intent snapshot semantics',
     }
   }, 180_000);
 
-  it('flag OFF retry keeps the historical snapshot untouched (real pd pain retry entry)', async () => {
+  it('stale flag-off retry keeps the historical snapshot untouched (real pd pain retry entry)', async () => {
     // Owner review directive (PR #2684): the retry leg must go through the
     // REAL `pd pain retry` CLI entry with `--runtime test-double`, not the
     // diagnose entry — retry has its own status/consistency semantics.
@@ -429,7 +425,8 @@ describe('PRI-1231/1232: pd diagnose + pd pain retry intent snapshot semantics',
       const first = await readStageSnapshot(ws.dir, ws.taskId);
       expect(first).toBeDefined();
 
-      // Owner switches the flag OFF, edits the file, retries.
+      // Even with stale flag-off config and a modified INTENT.md on disk,
+      // retry preserves the persisted snapshot verbatim.
       writeConfig(ws.dir, false);
       writeIntent(ws.dir, MODIFIED_INTENT);
       resetHostIntentDocCacheForTest();
@@ -448,9 +445,6 @@ describe('PRI-1231/1232: pd diagnose + pd pain retry intent snapshot semantics',
       });
 
       const second = await readStageSnapshot(ws.dir, ws.taskId);
-      // The historical snapshot is preserved verbatim (SPEC §10.3): the retry
-      // reused the persisted snapshot — the flag-off reader never re-read the
-      // modified INTENT.md, and nothing was overwritten or deleted.
       expect(second?.contentHash).toBe(first?.contentHash);
       expect(second?.contentHash).toBe(computeIntentContentHash(AUTHORED_INTENT));
       expect(second?.contentHash).not.toBe(computeIntentContentHash(MODIFIED_INTENT));

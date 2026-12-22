@@ -61,7 +61,7 @@ function openclawCapabilityDeclarations(): InterventionCapabilityDeclaration[] {
     {
       hostKind: 'openclaw', capability: 'application_self_report', status: 'supported',
       adapterVersion: OPENCLAW_EVIDENCE_ADAPTER_VERSION, channel: 'prompt',
-      note: 'marker parse from llm_output, membership-verified against the session injection set (principle_receipt_self_report flag)',
+      note: 'marker parse from llm_output, membership-verified against the session injection set',
     },
     {
       hostKind: 'openclaw', capability: 'behavior_observation', status: 'supported',

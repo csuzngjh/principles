@@ -179,6 +179,18 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
       fetchArtifacts: vi.fn().mockResolvedValue([]),
     };
   }),
+  L2AgentLoopAdapter: vi.fn().mockImplementation(function () {
+    return {
+      kind: vi.fn().mockReturnValue('pi-ai-l2'),
+      getCapabilities: vi.fn(),
+      healthCheck: vi.fn(),
+      startRun: vi.fn().mockResolvedValue({ runId: 'run-l2-001', runtimeKind: 'pi-ai-l2', startedAt: new Date().toISOString() }),
+      pollRun: vi.fn().mockResolvedValue({ runId: 'run-l2-001', status: 'succeeded' }),
+      cancelRun: vi.fn().mockResolvedValue(undefined),
+      fetchOutput: vi.fn().mockResolvedValue({ runId: 'run-l2-001', payload: {} }),
+      fetchArtifacts: vi.fn().mockResolvedValue([]),
+    };
+  }),
   // ADR-0029 retired the openclaw-cli backend: the barrel no longer exports
   // OpenClawCliRuntimeAdapter, so the factory mock dies with it.
   isRuntimeConfigError: vi.fn().mockImplementation((result: unknown) => result != null && typeof result === 'object' && Object.hasOwn(result, 'reason') && !Object.hasOwn(result, 'runtimeKind')),
@@ -478,7 +490,7 @@ describe('handleRuntimeInternalizationRunOnce', () => {
     }
   });
 
-  it('--runtime pi-ai resolves PiAiRuntimeAdapter', async () => {
+  it('--runtime pi-ai resolves L2AgentLoopAdapter for dreamer and PiAiRuntimeAdapter for non-dreamer', async () => {
     mockWakeOnce.mockResolvedValue({
       decision: 'would_lease',
       taskId: 'task-dreamer-006',
@@ -495,6 +507,27 @@ describe('handleRuntimeInternalizationRunOnce', () => {
     });
 
     await handleRuntimeInternalizationRunOnce({ workspace: WS, runtime: 'pi-ai', json: true });
+
+    const L2Mock = vi.mocked(
+      await import('@principles/core/runtime').then(m => m.L2AgentLoopAdapter),
+    );
+    expect(L2Mock).toHaveBeenCalled();
+
+    mockWakeOnce.mockResolvedValue({
+      decision: 'would_lease',
+      taskId: 'task-philosopher-006',
+      taskKind: 'philosopher',
+    });
+    mockRun.mockResolvedValue({
+      status: 'succeeded',
+      taskId: 'task-philosopher-006',
+      runId: 'run-p-006',
+      artifactId: 'pi-art-task-philosopher-006-run-p-006',
+      resultRef: 'philosopher://run-p-006',
+      attemptCount: 1,
+    });
+
+    await handleRuntimeInternalizationRunOnce({ workspace: WS, runner: 'philosopher', runtime: 'pi-ai', json: true });
 
     const PiAiMock = vi.mocked(
       await import('@principles/core/runtime').then(m => m.PiAiRuntimeAdapter),

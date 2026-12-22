@@ -85,9 +85,7 @@ function seedTrajectory(root: string): void {
 function writeConfig(root: string): void {
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
-  // Ingestion off ⇒ catch-up is a zero-I/O skip; nothing reaches a provider.
-  config.features.codex_conversation_ingestion.enabled = false;
-  config.features.internalization_auto_consumer.enabled = true;
+  // Consent not granted ⇒ catch-up is a zero-I/O skip; nothing reaches a provider.
   // ADR-0029: the shipped default pi-ai profile is deliberately needs_setup; the
   // worker must advance the healthy candidate, so declare a ready profile.
   (config.runtimeProfiles as Record<string, unknown>)['pd.default'] = {

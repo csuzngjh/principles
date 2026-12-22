@@ -26,7 +26,6 @@ beforeEach(async () => {
   earlier=Date.now()-30_000;
   workspace=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'pd-single-local-intent-')));
   const config = getDefaultPdConfig();
-  config.features.diagnostician_async_cli = { category: 'quiet', enabled: true };
   fs.mkdirSync(path.join(workspace,'.pd'),{recursive:true,mode:0o700});
   fs.writeFileSync(path.join(workspace,'.pd','config.yaml'),JSON.stringify(config),{mode:0o600});
   manager=new RuntimeStateManager({workspaceDir:workspace});
@@ -488,4 +487,14 @@ it('local clock rollback keeps a recoverable prepared feedback nonterminal', asy
   expect(await replayState(workspace, install, grant)).toBe('settled');
   expect(await roots()).toHaveLength(1);
   expect(observed).toEqual({state:'unconfirmed'});
+});
+
+it('malformed .pd/config.yaml still denies local-pain-journal authority', async () => {
+  fs.writeFileSync(path.join(workspace, '.pd', 'config.yaml'), 'not: [valid: yaml', { mode: 0o600 });
+  expect(prepareManagedLocalPain(workspace, { reason, score: 80 }, install)).toBeNull();
+  expect(await sendNewLocalCliPain(workspace, { reason, score: 80 }, install)).toEqual({
+    state: 'refused',
+    reason: 'not_authorized',
+  });
+  expect(await roots()).toHaveLength(0);
 });

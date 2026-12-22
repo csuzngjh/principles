@@ -40,7 +40,7 @@ const HOST_ORDER: readonly PainInboxHostKind[] = ['openclaw', 'codex', 'workbudd
 
 const INGESTION_FLAG_BY_HOST: Readonly<Record<PainInboxHostKind, string | null>> = {
   openclaw: null,
-  codex: 'codex_conversation_ingestion',
+  codex: null,
   workbuddy: 'workbuddy_conversation_ingestion',
 };
 

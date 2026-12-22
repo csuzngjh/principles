@@ -57,9 +57,6 @@ export function computeWorkbuddyWorkerStatusMode(input: {
     // block would be a duplicate-key YAML error.
     return { mode: 'paused', reason: 'host.workbuddy_disabled', nextAction: 'Enable WorkBuddy PD behavior in the governance workspace .pd/config.yaml — in the existing "features:" block set host.workbuddy: {enabled: true} (one flat key, not nested).' };
   }
-  if (flags.internalization_auto_consumer?.enabled !== true) {
-    return { mode: 'paused', reason: 'internalization_auto_consumer_disabled', nextAction: 'Automatic execution is paused; manual commands remain available: pd diagnose, pd runtime internalization run-once.' };
-  }
   if (!input.registeredInInstallManifest) {
     return {
       mode: 'manual_action_required',

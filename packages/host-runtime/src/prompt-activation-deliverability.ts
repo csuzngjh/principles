@@ -6,7 +6,6 @@ import {
   SqliteConnection,
   SqlitePIArtifactStore,
   classifySingleItemBudgetTier,
-  computeFeatureFlagsFromConfig,
   renderPrinciplesToDirectives,
   resolvePrincipleFromArtifact,
   type ActivatedPrinciple,
@@ -14,7 +13,6 @@ import {
   type PromptBudgetTierFit,
 } from '@principles/core/runtime';
 import { escapeXml } from '@principles/core/prompt-builder';
-import { loadPdConfigForPlugin } from './pd-config.js';
 import { readPromptActivationAuthority } from './prompt-activation-authority.js';
 import {
   PROMPT_INJECTION_TARGET_HOSTS,
@@ -33,7 +31,7 @@ import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
  * approve, CLI approve) and by the pre-approval candidate fit (R-A2).
  * PRI-1137: the cost is measured with the ONE live production serializer —
  * the full single-principle directive render (including the self-report
- * footer when that flag is on). The retired list-route selected-lines
+ * footer). The retired list-route selected-lines
  * arithmetic is gone. The principle identity is
  * the REAL resolved id (content `principleId` or draft title) — never a
  * fixed-length UUID allowance (a title-derived id can only be longer).
@@ -151,12 +149,6 @@ export function resolvePromptCandidatePrinciple(
   );
 }
 
-function selfReportEnabledFor(workspaceDir: string): boolean {
-  return computeFeatureFlagsFromConfig(
-    loadPdConfigForPlugin(workspaceDir).effective,
-  ).flags.principle_receipt_self_report?.enabled === true;
-}
-
 /**
  * Positive single-item evidence under the live route, using the production
  * serializer itself (AC-06: a row is "fits" because its own serialized
@@ -252,7 +244,7 @@ export async function checkPromptArtifactDeliverability(input: {
       nextAction: 'fix the artifact content (kind/validation/principleId/statement), then retry',
     };
   }
-  const selfReportEnabled = selfReportEnabledFor(input.workspaceDir);
+  const selfReportEnabled = true;
   const authorityRead = readAuthorityForArtifact(input.workspaceDir, input.artifact.artifactId);
   if (!authorityRead.ok) {
     // A broken authority read must not be billed as "unannotated" — the cost

@@ -144,7 +144,7 @@ beforeEach(() => {
     runtimeProfiles: Record<string, unknown>;
     internalAgents: { defaultRuntime: string };
   };
-  config.features = { ...config.features, intent_engineering: { ...config.features.intent_engineering, enabled: true } };
+  config.features = { ...config.features };
   config.runtimeProfiles = {
     ...config.runtimeProfiles,
     'pd.default': { type: 'pi-ai', provider: 'canary-prov', model: 'canary-model', apiKeyEnv: ENV_KEY, baseUrl: 'http://127.0.0.1:8080/v1' },

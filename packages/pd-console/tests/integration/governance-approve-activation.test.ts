@@ -1496,12 +1496,13 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
 
   it('AC-09: window full but single item deliverable → activation proceeds with the queued (rotation) explanation, not a global admission gate', async () => {
     const base = Date.now();
-    // PRI-1137: the budget is billed by the ONE shared renderer — 755 fixed
-    // wrapper + directive id + text (+ the 26c authority annotation). Saturate
-    // that window while leaving less than the new entry's ~900c cost, so the
-    // new entry is deliverable ALONE yet does not fit next to the filler.
+    // PRI-1137/Batch 2: the budget is billed by the ONE shared renderer — 1077
+    // single-item wrapper (incl. always-on 355-char self-report footer) + directive id
+    // + text (+ the 26c authority annotation). Saturate that 4000-char window while
+    // leaving less than the new entry's cost, so the new entry is deliverable ALONE
+    // yet does not fit next to the filler.
     const fillerPrinciple = newPrincipleId();
-    const fillerLen = Math.max(0, 4000 - 755 - fillerPrinciple.length - 26 - 40);
+    const fillerLen = Math.max(0, 4000 - 1077 - fillerPrinciple.length - 26 - 40);
     seedLedgerPrinciple(fillerPrinciple, 'F'.repeat(fillerLen));
     const fillerArtifact = `art-window-filler-${base}`;
     await seedPrincipleArtifact(fillerArtifact, {

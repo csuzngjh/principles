@@ -1,15 +1,12 @@
 /**
- * IntentDocReader — port interface for reading INTENT.md from the plugin layer.
+ * IntentDocReader — port interface for reading INTENT.md from the host layer.
  *
  * PRI-468 / SPEC §12 — the diagnostician Stage A runner needs INTENT.md
  * content to optionally produce `intentTension`. Core cannot do I/O, so it
- * defines this port; the plugin provides a concrete implementation that
- * wraps `safeReadIntentDoc()` with feature-flag checking.
+ * defines this port; the host provides a concrete implementation that
+ * reads INTENT.md safely.
  *
  * Contract (SPEC §12):
- *   - When `intent_engineering` flag is off, implementations MUST return
- *     `{ ok: false, flagEnabled: false, reason: 'flag_disabled' }` WITHOUT
- *     any filesystem access.
  *   - Implementations MUST NOT throw — all error paths return a structured
  *     `reason` + `nextAction` (EP-03 / ERR-002: no silent fallback).
  *   - `doc.raw` is unescaped; the caller is responsible for escaping when
@@ -60,7 +57,7 @@ export interface IntentDocReadResult {
   readonly ok: boolean;
   /** True when the INTENT.md file exists on disk (false when not_found). */
   readonly found: boolean;
-  /** True when the intent_engineering flag is enabled. */
+  /** Always true for active readers (kept on the port contract for callers). */
   readonly flagEnabled: boolean;
   /** The parsed IntentDoc, present only when ok=true. */
   readonly doc?: IntentDocReference;
@@ -73,8 +70,8 @@ export interface IntentDocReadResult {
 /**
  * Port interface for reading INTENT.md.
  *
- * Core defines this interface; the plugin provides a concrete implementation
- * that wraps `safeReadIntentDoc(workspaceDir)` with feature-flag checking.
+ * Core defines this interface; the host provides a concrete implementation
+ * that safely reads INTENT.md for the workspace.
  *
  * The implementation is expected to be a closure bound to a specific
  * workspaceDir (created in `pain-signal-runtime-factory.ts`), so this
@@ -85,18 +82,12 @@ export interface IntentDocReader {
    * Read INTENT.md for the bound workspace.
    *
    * NEVER throws — all error paths return a structured result.
-   * When `intent_engineering` flag is off, returns `flag_disabled` WITHOUT
-   * any filesystem access (SPEC §12).
    */
   readIntentDoc(): IntentDocReadResult;
 }
 
 /**
- * No-op IntentDocReader for backward compatibility.
- *
- * Used when no reader is provided (e.g., in unit tests that don't care
- * about INTENT). Always returns `flag_disabled` — ensuring the runner
- * behaves as if the flag is off, producing byte-identical prompts.
+ * No-op IntentDocReader for unit tests that don't configure INTENT.md.
  */
 export class NullIntentDocReader implements IntentDocReader {
   // eslint-disable-next-line @typescript-eslint/class-methods-use-this
@@ -104,9 +95,9 @@ export class NullIntentDocReader implements IntentDocReader {
     return {
       ok: false,
       found: false,
-      flagEnabled: false,
-      reason: 'flag_disabled',
-      nextAction: 'No IntentDocReader configured — intent_engineering is effectively off.',
+      flagEnabled: true,
+      reason: 'not_found',
+      nextAction: 'No IntentDocReader configured — create or wire INTENT.md reader if strategic anchoring is needed.',
     };
   }
 }

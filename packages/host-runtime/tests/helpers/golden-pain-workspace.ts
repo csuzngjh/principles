@@ -33,7 +33,6 @@ export function createGoldenPainWorkspace(host?: 'codex' | 'workbuddy' | 'opencl
     }
     if (host === 'codex') {
       flags['host.codex'] = { category: 'quiet', enabled: true };
-      flags.codex_conversation_ingestion = { category: 'quiet', enabled: true };
     }
     config.runtimeProfiles['pd.default'] = {
       type: 'pi-ai', provider: 'canary-prov', model: 'canary-model',

@@ -18,16 +18,16 @@ Feature: Codex conversation-ingestion consent and reversibility
     When setup presents the ingestion disclosure
     Then the frozen Chinese text is shown verbatim with the version of the approved decision package
 
-  Scenario: Accepting records consent before the flag moves (§18-17 / R1-1)
+  Scenario: Accepting records consent without rewriting config (§18-17 / R1-1)
     Given an isolated Codex Workspace without a consent record
     When the Owner explicitly accepts after the disclosure
-    Then the consent record exists with the granted decision and the ingestion flag is enabled
+    Then the consent record exists with the granted decision and config stays unchanged
     And no config outside the workspace consent flow was modified
 
-  Scenario: Declining leaves the flag off, governance intact, and no transcript read (§18-17 / R1-2, R1-3)
-    Given an isolated Codex Workspace with the ingestion flag hand-enabled and no consent record
+  Scenario: Declining leaves consent revoked, governance intact, and no transcript read (§18-17 / R1-2, R1-3)
+    Given an isolated Codex Workspace without a consent record
     When the Owner explicitly declines
-    Then the consent record exists with the declined decision and the ingestion flag is off
+    Then the consent record exists with the declined decision and config stays unchanged
     And no transcript was opened by the decline
 
   Scenario: Machine mode refuses to decide by itself (decision-guard)
@@ -38,10 +38,10 @@ Feature: Codex conversation-ingestion consent and reversibility
   Scenario: Re-running the upgrade-time initializer never enables ingestion (§18-15 / R1-4)
     Given an isolated Codex Workspace where the Owner declined ingestion
     When the production runtime initializer re-runs over the workspace
-    Then the ingestion flag is still off and the declined consent record is untouched
+    Then config stays unchanged and the declined consent record is untouched
 
-  Scenario: Reversibility — flag off stops ingestion and promoted evidence remains (§18-15)
-    Given an isolated Codex Workspace with conversation ingestion enabled and evidence recorded
-    When the ingestion flag is turned off
-    Then catch-up reports feature_disabled with zero transcript reads
+  Scenario: Reversibility — revoking consent stops ingestion and promoted evidence remains (§18-15)
+    Given an isolated Codex Workspace with conversation ingestion consented and evidence recorded
+    When conversation ingestion consent is revoked
+    Then catch-up reports consent_not_granted:revoked with zero transcript reads
     And previously promoted evidence remains intact

@@ -75,10 +75,7 @@ beforeEach(() => {
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), [
     'version: 1',
-    'features:',
-    '  internalization_auto_consumer:',
-    '    category: quiet',
-    '    enabled: true',
+    'features: {}',
     '',
   ].join('\n'));
 });
@@ -245,8 +242,7 @@ describe('computeOpenClawWorkerReadiness (no-consume self-check)', () => {
     // runtime_config_error on pd.b).
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), [
       'version: 1',
-      'features:',
-      '  internalization_auto_consumer: { category: quiet, enabled: true }',
+      'features: {}',
       'runtimeProfiles:',
       "  pd.a: { type: pi-ai, provider: p, model: m, apiKeyEnv: PD_TEST_BOUND_A_KEY, baseUrl: 'http://127.0.0.1/v1' }",
       "  pd.b: { type: pi-ai, provider: p, model: m, apiKeyEnv: PD_TEST_UNBOUND_B_KEY, baseUrl: 'http://127.0.0.1/v1' }",
@@ -266,8 +262,7 @@ describe('computeOpenClawWorkerReadiness (no-consume self-check)', () => {
       // credential the cycle will actually use.
       fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), [
         'version: 1',
-        'features:',
-        '  internalization_auto_consumer: { category: quiet, enabled: true }',
+        'features: {}',
         'runtimeProfiles:',
         "  pd.a: { type: pi-ai, provider: p, model: m, apiKeyEnv: PD_TEST_BOUND_A_KEY, baseUrl: 'http://127.0.0.1/v1' }",
         "  pd.b: { type: pi-ai, provider: p, model: m, apiKeyEnv: PD_TEST_UNBOUND_B_KEY, baseUrl: 'http://127.0.0.1/v1' }",
@@ -539,7 +534,6 @@ describe('PRI-1296 — OpenClaw target-evidence reconcile before diagnosis execu
     grantOpenclawConsent();
     const config = getDefaultPdConfig();
     config.features.host_identity_minimal_metadata.enabled = true;
-    config.features.internalization_auto_consumer.enabled = true;
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
     // Keep a nearby turn and the reporting turn available; neither should
     // appear in A's proof. A's independently witnessed identity arrives

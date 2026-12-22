@@ -42,7 +42,6 @@ function tempWorkspace(): string {
   tempDirs.push(workspaceDir);
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   const config = getDefaultPdConfig();
-  config.features.abstraction_layer_v1 = { ...config.features.abstraction_layer_v1, enabled: true };
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
   return workspaceDir;
 }
@@ -188,13 +187,12 @@ describe('AC-04 golden characterization — production prompt builders must stay
       + directiveBlock(escT02, 'system_policy').replaceAll('id="T-K"', 'id="T-02"')
       + directiveBlock(escT03, 'system_policy').replaceAll('id="T-K"', 'id="T-03"')
       + directiveBlock(T04, 'system_policy').replaceAll('id="T-K"', 'id="T-04"')
+      + SELF_REPORT_BLOCK
       + DIRECTIVE_NOTE;
     expect(context.additionalContext).toBe(expected);
-    // PRI-1137: the shared prompt annotates authority (P0-G INV-05), so every
-    // directive carries ` authority="system_policy"` (+26 chars each).
-    // PRI-1161: header line +53 (125 -> 178), each block -86 (the 85-char
-    // boilerplate line plus its join newline removed): 1580 +53 -86*4 = 1289.
-    expect(context.additionalContext.length).toBe(1289);
+    // PRI-1137: authority="system_policy" (+26*4); PRI-1161: header +53, block -86*4 → 1289;
+    // Batch 2 graduation of principle_receipt_self_report adds SELF_REPORT_BLOCK (+355) → 1644.
+    expect(context.additionalContext.length).toBe(1644);
     expect(context.principleIds).toEqual(['T-01', 'T-02', 'T-03', 'T-04']);
     expect(context.activationIds).toEqual(['act-T-01', 'act-T-02', 'act-T-03', 'act-T-04']);
     expect(context.truncated).toBe(false);
@@ -211,6 +209,7 @@ describe('AC-04 golden characterization — production prompt builders must stay
       + directiveBlock(T04, 'system_policy').replaceAll('id="T-K"', 'id="T-04"')
       + directiveBlock(escT01, 'system_policy').replaceAll('id="T-K"', 'id="T-01"')
       + directiveBlock(escT02, 'system_policy').replaceAll('id="T-K"', 'id="T-02"')
+      + SELF_REPORT_BLOCK
       + DIRECTIVE_NOTE;
     expect(context.additionalContext).toBe(expected);
     expect(context.principleIds).toEqual(['T-03', 'T-04', 'T-01', 'T-02']);
@@ -227,8 +226,7 @@ describe('AC-04 golden characterization — production prompt builders must stay
     expect(context.droppedActivationIds ?? []).toEqual([]);
     expect(context.truncated).toBe(false);
     expect(context.principleIds).toEqual(['T-01', 'T-02', 'T-03', 'T-04']);
-    // PRI-1137: authority annotation adds 26 chars per directive.
-    // PRI-1161: header line +53 (125 -> 178), each block -86: 1580 +53 -86*4 = 1289.
-    expect(context.additionalContext.length).toBe(1289);
+    // 1289 + 355 (always-on SELF_REPORT_BLOCK after Batch 2 graduation) = 1644.
+    expect(context.additionalContext.length).toBe(1644);
   });
 });

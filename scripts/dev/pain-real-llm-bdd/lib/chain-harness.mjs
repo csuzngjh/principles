@@ -62,9 +62,9 @@ export function writeLearnedKeywordStore(workspaceDir, keywords) {
 
 /**
  * Build the workspace .pd/config.yaml from the DEFAULT config (same pattern as
- * host-runtime tests): enable host.codex + codex_conversation_ingestion +
- * signal_collector, bind the signalCollector internal agent to a pi-ai
- * profile. Provider/model come from env so the dataset stays provider-neutral.
+ * host-runtime tests): enable host.codex and bind the signalCollector internal
+ * agent to a pi-ai profile. Provider/model come from env so the dataset stays
+ * provider-neutral.
  */
 export function buildWorkspaceConfig({ provider, model, apiKeyEnv, timeoutMs, maxTokens, reasoning, baseUrl }) {
   // PRI-1150 review P2-E: getDefaultPdConfig shallow-spreads DEFAULT_FEATURE_FLAGS,
@@ -73,8 +73,6 @@ export function buildWorkspaceConfig({ provider, model, apiKeyEnv, timeoutMs, ma
   // production-chain samples). Deep-clone before mutating.
   const config = structuredClone(getDefaultPdConfig());
   if (config.features['host.codex']) config.features['host.codex'].enabled = true;
-  config.features['codex_conversation_ingestion'] = { enabled: true, category: 'quiet' };
-  config.features['signal_collector'] = { enabled: true, category: 'quiet' };
   config.internalAgents.defaultRuntime = 'pi-ai-bdd';
   config.internalAgents.agents.signalCollector = { enabled: true, runtimeProfile: 'pi-ai-bdd' };
   config.runtimeProfiles['pi-ai-bdd'] = {

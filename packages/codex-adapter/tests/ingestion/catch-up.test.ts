@@ -11,7 +11,7 @@ import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
 /**
  * PRI-624 Slice C catch-up: bounded non-destructive recovery of transcript
  * lag from durable checkpoints, resolved by EXACT rollout uuid — with the
- * flag-off zero-transcript-I/O invariant extended over the lookup path.
+ * consent-not-granted zero-transcript-I/O invariant extended over the lookup path.
  */
 
 const FIXTURES = new URL('../fixtures/g1-contract/', import.meta.url);
@@ -23,14 +23,14 @@ let workspaceDir: string;
 let codexHome: string;
 let transcriptPath: string;
 
-function writeConfig(ingestionEnabled: boolean): void {
+function writeConfig(): void {
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), [
     'version: 1',
     'features:',
-    '  codex_conversation_ingestion:',
-    '    category: quiet',
-    `    enabled: ${ingestionEnabled ? 'true' : 'false'}`,
+    '  host.codex:',
+    '    category: core',
+    '    enabled: true',
     'runtimeProfiles:',
     '  openclaw.default:',
     '    type: openclaw',
@@ -53,7 +53,7 @@ beforeEach(() => {
   fs.mkdirSync(sessions, { recursive: true });
   transcriptPath = path.join(sessions, `rollout-2026-08-28T22-03-23-${ROLLOUT_UUID}.jsonl`);
   fs.copyFileSync(new URL('transcripts/normal-tool-final-turn.jsonl', FIXTURES), transcriptPath);
-  writeConfig(true);
+  writeConfig();
   // PRI-1262: catch-up reuses the formal consent judgment — happy-path tests
   // need a granted ledger record.
   writeGrantedCodexConsent(workspaceDir);
@@ -104,19 +104,19 @@ describe('locateCodexTranscriptByRolloutIdentity', () => {
 });
 
 describe('catchUpCodexIngestion', () => {
-  it('performs ZERO transcript I/O when codex_conversation_ingestion is off — even with a checkpoint present and the sessions root removed', async () => {
-    // Seed a checkpoint through the hook path first (ingestion enabled).
+  it('performs ZERO transcript I/O when consent is revoked — even with a checkpoint present and the sessions root removed', async () => {
+    // Seed a checkpoint through the hook path first (consent granted).
     const seeded = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
     expect(seeded.status).toBe('ok');
     appendGrowthRecord();
-    writeConfig(false);
+    writeCodexConsent(workspaceDir, 'revoked');
     // Remove the sessions root entirely — any lookup attempt would have to fail loudly,
     // so a clean skip proves the gate preceded the walk, not just the read.
     fs.rmSync(path.join(codexHome, 'sessions'), { recursive: true, force: true });
     const readCalls: string[] = [];
     setCodexTranscriptPortForTest({ read: (args: { canonicalPath: string }) => { readCalls.push(args.canonicalPath); throw new Error('must not read'); } });
     const result = await catchUpCodexIngestion({ workspaceDir, env: { CODEX_HOME: codexHome } });
-    expect(result).toMatchObject({ status: 'skipped', reason: 'feature_disabled' });
+    expect(result).toMatchObject({ status: 'skipped', reason: 'consent_not_granted:revoked' });
     expect(readCalls).toEqual([]);
   });
 

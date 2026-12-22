@@ -59,7 +59,7 @@ describe('PRI-637 override provenance — resolution precedence', () => {
 
   it('owner pin false + default true → false (emergency disable, quiet flag)', () => {
     // Use a real registered quiet flag whose registry default is true.
-    const id = 'feedback_channel';
+    const id = 'openclaw_diagnostician_consumer';
     expect(DEFAULT_FEATURE_FLAGS[id]?.enabled).toBe(true);
     const effective = computeEffectivePdConfig(mkConfig({
       [id]: { category: 'quiet', enabled: false, source: 'owner' },
@@ -69,7 +69,7 @@ describe('PRI-637 override provenance — resolution precedence', () => {
   });
 
   it('owner pin true + default false → true', () => {
-    const id = 'intent_engineering';
+    const id = 'prompt_full_pipeline';
     expect(DEFAULT_FEATURE_FLAGS[id]?.enabled).toBe(false);
     const effective = computeEffectivePdConfig(mkConfig({
       [id]: { category: 'quiet', enabled: true, source: 'owner' },
@@ -79,7 +79,7 @@ describe('PRI-637 override provenance — resolution precedence', () => {
   });
 
   it('system override respects its enabled value and keeps source', () => {
-    const id = 'diagnostician_async_cli';
+    const id = 'prompt_full_pipeline';
     const effective = computeEffectivePdConfig(mkConfig({
       [id]: { category: 'quiet', enabled: true, source: 'system' },
     }));
@@ -90,7 +90,7 @@ describe('PRI-637 override provenance — resolution precedence', () => {
 
 describe('PRI-637 legacy unknown — preserve, never guess', () => {
   it('legacy bare false → preserved, source stays undefined', () => {
-    const id = 'feedback_channel';
+    const id = 'openclaw_diagnostician_consumer';
     expect(DEFAULT_FEATURE_FLAGS[id]?.enabled).toBe(true);
     const effective = computeEffectivePdConfig(mkConfig({
       [id]: { category: 'quiet', enabled: false },
@@ -102,7 +102,7 @@ describe('PRI-637 legacy unknown — preserve, never guess', () => {
   });
 
   it('legacy bare true → preserved, source stays undefined', () => {
-    const id = 'intent_engineering';
+    const id = 'prompt_full_pipeline';
     expect(DEFAULT_FEATURE_FLAGS[id]?.enabled).toBe(false);
     const effective = computeEffectivePdConfig(mkConfig({
       [id]: { category: 'quiet', enabled: true },
@@ -112,7 +112,7 @@ describe('PRI-637 legacy unknown — preserve, never guess', () => {
   });
 
   it('effective computation is a pure function — repeated runs are idempotent (observation safety)', () => {
-    const id = 'feedback_channel';
+    const id = 'openclaw_diagnostician_consumer';
     const legacy: PdConfig = mkConfig({
       [id]: { category: 'quiet', enabled: false },
     });
@@ -132,34 +132,34 @@ describe('PRI-637 validation — source metadata', () => {
     const validSources = ['owner', 'system'] as const;
     for (const source of validSources) {
       const ok = validatePdConfig(mkConfig({
-        feedback_channel: { category: 'quiet', enabled: true, source },
+        openclaw_diagnostician_consumer: { category: 'quiet', enabled: true, source },
       }));
       expect(ok.ok).toBe(true);
     }
     // Deliberately invalid provenance value — the validator must fail loud (rc-3).
     const bad = validatePdConfig(mkConfig({
-      feedback_channel: { category: 'quiet', enabled: true, source: 'opener' as FeatureFlagSource },
+      openclaw_diagnostician_consumer: { category: 'quiet', enabled: true, source: 'opener' as FeatureFlagSource },
     }));
     expect(bad.ok).toBe(false);
   });
 
   it('absent source is legal (LEGACY_UNKNOWN)', () => {
     const result = validatePdConfig(mkConfig({
-      feedback_channel: { category: 'quiet', enabled: false },
+      openclaw_diagnostician_consumer: { category: 'quiet', enabled: false },
     }));
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error('unreachable');
-    expect(result.value.features.feedback_channel?.source).toBeUndefined();
+    expect(result.value.features.openclaw_diagnostician_consumer?.source).toBeUndefined();
   });
 });
 
 describe('PRI-637 source reaches the effective feature-flag surface', () => {
   it('computeFeatureFlagsFromConfig surfaces override source', () => {
     const effective = computeEffectivePdConfig(mkConfig({
-      feedback_channel: { category: 'quiet', enabled: false, source: 'owner' },
+      openclaw_diagnostician_consumer: { category: 'quiet', enabled: false, source: 'owner' },
     }));
     const flags = computeFeatureFlagsFromConfig(effective);
-    const flag = flags.flags.feedback_channel;
+    const flag = flags.flags.openclaw_diagnostician_consumer;
     expect(nn(flag).enabled).toBe(false);
     expect(nn(flag).source).toBe('owner');
   });
@@ -185,7 +185,7 @@ describe('PRI-637 system is an origin hint, never an auto-delete license', () =>
   // value in place, leaving source untouched. Provenance must never gate the
   // value — the current `enabled` always wins regardless of label.
   it('an Owner hand-edit on a system-origin entry is honored (system does not pin the value)', () => {
-    const id = 'diagnostician_async_cli';
+    const id = 'prompt_full_pipeline';
     expect(DEFAULT_FEATURE_FLAGS[id]?.enabled).toBe(false);
     // Simulate: installer wrote { enabled: false, source: 'system' }, then the
     // Owner hand-edited enabled → true directly in config.yaml.

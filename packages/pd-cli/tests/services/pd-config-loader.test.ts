@@ -58,7 +58,7 @@ function makeValidConfigYaml(): string {
       prompt: { category: 'core', enabled: true },
       code_tool_hook: { category: 'core', enabled: true },
       defer_archive: { category: 'core', enabled: true },
-      correction_observer: { category: 'quiet', enabled: false },
+      automatic_pain_submission: { category: 'quiet', enabled: false },
       gfi: { category: 'quiet', enabled: false },
     },
     runtimeProfiles: {
@@ -124,13 +124,27 @@ describe('Missing config → defaults', () => {
     } finally { rmTmpDir(tmp); }
   });
 
-  it('defaults include gone features disabled', () => {
+  it('excludes retired Batch 1 gone tombstones from default features and ignores legacy entries cleanly', () => {
     const tmp = mkTmpDir();
     try {
-      const result = loadPdConfig(tmp);
-      if (!result.ok) throw new Error('Expected ok');
-      expect(result.effective.config.features.nocturnal.enabled).toBe(false);
-      expect(result.effective.config.features.nocturnal.category).toBe('gone');
+      const defaults = loadPdConfig(tmp);
+      if (!defaults.ok) throw new Error('Expected ok');
+      expect(defaults.effective.config.features.nocturnal).toBeUndefined();
+
+      const parsed = yaml.load(makeValidConfigYaml()) as Record<string, unknown>;
+      writeConfig(tmp, yaml.dump({
+        ...parsed,
+        features: {
+          prompt: { category: 'core', enabled: true },
+          code_tool_hook: { category: 'core', enabled: true },
+          defer_archive: { category: 'core', enabled: true },
+          nocturnal: { category: 'gone', enabled: true },
+        },
+      }));
+      const legacy = loadPdConfig(tmp);
+      if (!legacy.ok) throw new Error('Expected ok');
+      expect(legacy.effective.config.features.nocturnal).toBeUndefined();
+      expect(legacy.warnings.some((w) => w.includes('nocturnal') && w.includes('unknown flag ignored'))).toBe(true);
     } finally { rmTmpDir(tmp); }
   });
 
@@ -289,7 +303,7 @@ describe('Valid config → effective config', () => {
     try {
       const result = loadPdConfig(tmp);
       if (!result.ok) throw new Error('Expected ok');
-      expect(result.effective.config.features.correction_observer.enabled).toBe(false);
+      expect(result.effective.config.features.automatic_pain_submission.enabled).toBe(false);
     } finally { rmTmpDir(tmp); }
   });
 

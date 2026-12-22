@@ -12,7 +12,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { PainToPrincipleOutput } from '@principles/core/runtime';
 
 let lastServiceOpts: Record<string, unknown> | null = null;
-let mockIsFeatureEnabledReturn = false;
 
 vi.mock('../../src/resolve-workspace.js', () => ({
   resolveWorkspaceDir: vi.fn().mockReturnValue('/tmp/fake-ws-d1'),
@@ -46,7 +45,6 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
     }),
     isRuntimeConfigError: vi.fn().mockReturnValue(false),
     resolveOutputLanguage: vi.fn().mockReturnValue({ outputLanguage: 'zh-CN' }),
-    isFeatureEnabled: vi.fn().mockImplementation(() => mockIsFeatureEnabledReturn),
   };
 });
 
@@ -92,8 +90,7 @@ describe('D1 — pd pain record --wait wires the sync collaborators', () => {
     expect(typeof reader!.listAssistantTurns).toBe('function');
   });
 
-  it('async mode (flag on, no --wait) does not require the sync collaborators', async () => {
-    mockIsFeatureEnabledReturn = true;
+  it('default async mode (no --wait) does not require the sync collaborators', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as () => never);
     try {

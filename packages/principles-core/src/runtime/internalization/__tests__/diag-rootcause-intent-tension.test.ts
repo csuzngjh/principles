@@ -218,9 +218,9 @@ describe('DiagRootCauseRunner — PRI-468 INTENT.md injection', () => {
     // No global setup needed — each test creates its own deps
   });
 
-  it('flag off → does NOT inject INTENT.md (byte-identical to pre-PRI-468)', async () => {
+  it('absent INTENT.md (not_found) → reads once, does NOT inject INTENT.md, degrades with zero error', async () => {
     const reader = makeIntentDocReader({
-      ok: false, found: false, flagEnabled: false, reason: 'flag_disabled',
+      ok: false, found: false, flagEnabled: true, reason: 'not_found',
     });
     const deps = createMockDeps({ intentDocReader: reader });
     const runner = new DiagRootCauseRunner(deps, {
@@ -233,8 +233,8 @@ describe('DiagRootCauseRunner — PRI-468 INTENT.md injection', () => {
 
     await runner.run(ROOTCAUSE_TASK_ID);
 
-    // Reader should NOT have been called (flag off → short-circuit)
-    expect(reader.readIntentDoc).not.toHaveBeenCalled();
+    // Reader is invoked unconditionally (even with stale intent_engineering: false)
+    expect(reader.readIntentDoc).toHaveBeenCalledTimes(1);
 
     // Verify the prompt message does NOT contain intentDoc or PHASE 3.6
     const startRunCall = deps._runtimeAdapter.startRun?.mock.calls[0];
@@ -403,7 +403,7 @@ describe('DiagRootCauseRunner — PRI-468 INTENT.md injection', () => {
     expect(telemetryCall).toBeUndefined();
   });
 
-  it('no effectiveConfig → flag off behavior, no reader call', async () => {
+  it('no effectiveConfig → reader still called and INTENT.md injected unconditionally', async () => {
     const reader = makeIntentDocReader({
       ok: true,
       found: true,
@@ -411,7 +411,6 @@ describe('DiagRootCauseRunner — PRI-468 INTENT.md injection', () => {
       doc: { raw: INTENT_RAW, contentHash: INTENT_CONTENT_HASH, path: INTENT_PATH },
     });
     const deps = createMockDeps({ intentDocReader: reader });
-    // No effectiveConfig → flag resolution skipped, intentGrounding stays false
     const runner = new DiagRootCauseRunner(deps, {
       owner: OWNER,
       runtimeKind: RUNTIME_KIND,
@@ -421,14 +420,13 @@ describe('DiagRootCauseRunner — PRI-468 INTENT.md injection', () => {
 
     await runner.run(ROOTCAUSE_TASK_ID);
 
-    // Reader NOT called (no effectiveConfig → flag not read → intentGrounding false)
-    expect(reader.readIntentDoc).not.toHaveBeenCalled();
+    expect(reader.readIntentDoc).toHaveBeenCalledTimes(1);
 
     const startRunMock = deps._runtimeAdapter.startRun;
     if (!startRunMock) throw new Error('startRun mock not configured');
     const [startRunCall] = startRunMock.mock.calls;
     const message = startRunCall?.[0]?.inputPayload as string;
     const parsed = JSON.parse(message) as Record<string, unknown>;
-    expect(parsed).not.toHaveProperty('intentDoc');
+    expect(parsed).toHaveProperty('intentDoc');
   });
 });

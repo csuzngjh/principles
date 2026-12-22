@@ -1,23 +1,13 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Compass, Focus, Lightbulb, OctagonPause, RotateCcw, Shield, Target } from "lucide-react";
-import {
-  AlertDialog,
-  AlertDialogContent,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogCancel,
-  AlertDialogAction,
-} from "../../components/ui/alert-dialog.js";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
 import { StatePanel } from "../../components/ui/state-panel.js";
 import { describeApiError } from "../../utils/technical-detail.js";
-import { fetchIntentSummary, fetchIntentDecisionSummary, patchFeatureFlag, fetchIntentContent, fetchIntentVersions } from "../../api.js";
+import { fetchIntentSummary, fetchIntentDecisionSummary, fetchIntentContent, fetchIntentVersions } from "../../api.js";
 import type { IntentSummaryData, IntentDocWarningData, IntentDecisionSummaryData, IntentVersionEntry } from "../../api.js";
 import { IntentEditor, CreateIntentButton, EditButton } from "./IntentOnboarding.js";
 import { computeVersionDiff } from "@principles/core/runtime/intent-browser";
@@ -28,32 +18,6 @@ import { formatDate } from "../../utils/format-date.js";
 type PageState = "loading" | "loaded" | "error";
 
 // ── Sub-components ────────────────────────────────────────────────────────────
-
-function FlagStatusBadge({ enabled }: { enabled: boolean }) {
-  const { t } = useTranslation();
-  // SPEC §22.1.1: Intent Page must show intent_engineering flag status.
-  // Badge has a text label, not color-only (SPEC §23.14.10).
-  const label = enabled
-    ? t("pages.intent.flagStatus.enabled")
-    : t("pages.intent.flagStatus.disabled");
-  return (
-    <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-[3px] text-caption font-mono border ${
-        enabled
-          ? "border-emerald/40 text-emerald bg-emerald/5"
-          : "border-line text-ink-3 bg-surface"
-      }`}
-      role="status"
-      aria-label={t("pages.intent.flagStatus.ariaLabel")}
-    >
-      <span
-        className={`w-1.5 h-1.5 rounded-full ${enabled ? "bg-emerald" : "bg-ink-4"}`}
-        aria-hidden="true"
-      />
-      {label}
-    </span>
-  );
-}
 
 function EditEntry({ filePath }: { filePath: string }) {
   const { t } = useTranslation();
@@ -89,186 +53,20 @@ function EditEntry({ filePath }: { filePath: string }) {
 }
 
 /**
- * FlagControlCard — SPEC-PD-INTENT-UNIFICATION-001 §10.4 (PRI-1236)
- *
- * The single intent_engineering switch, both directions, through the existing
- * PATCH /api/config/features/intent_engineering + patchFeatureFlag() — no
- * second API, no second flag.
- *
- * - Enable (flag off): one click, same as before.
- * - Disable (flag on): explicit confirmation dialog listing exactly what
- *   stops and what is preserved (eight effects, SPEC §10.3). Cancel changes
- *   nothing; confirm calls the same PATCH API. After ANY change the parent
- *   re-fetches the summary so the UI shows the PERSISTED configuration, and
- *   a failed call surfaces an error — never a fake success.
- */
-interface FlagControlCardProps {
-  flagEnabled: boolean;
-  onAfterChange?: () => void;
-  /**
-   * CodeRabbit PR #2684 review: while the editor holds UNSAVED draft changes,
-   * the flag switch must be inert — applyFlag's re-fetch would unmount the
-   * editor and silently destroy the draft, bypassing the editor's own
-   * discard-confirmation protection. Same rationale as the disabled language
-   * selector during editing.
-   */
-  disabled?: boolean;
-}
-
-function FlagControlCard({ flagEnabled, onAfterChange, disabled = false }: FlagControlCardProps) {
-  const { t } = useTranslation();
-  const [busy, setBusy] = useState(false);
-  const [showDisableConfirm, setShowDisableConfirm] = useState(false);
-  const [acknowledged, setAcknowledged] = useState(false);
-  // PR #2684 P2: Radix restores focus for primitive Cancel/Action closes, but
-  // a controlled close (Escape / programmatic) can skip that path — restore
-  // focus to the trigger explicitly on every close.
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  function closeDialog(): void {
-    setShowDisableConfirm(false);
-    requestAnimationFrame(() => triggerRef.current?.focus());
-  }
-
-  async function applyFlag(enabled: boolean): Promise<boolean> {
-    const res = await patchFeatureFlag("intent_engineering", enabled);
-    if (!res.success) {
-      toast.error(res.error ?? t(enabled ? "pages.intent.flagStatus.enableFailed" : "pages.intent.flagControl.disableFailed"));
-      return false;
-    }
-    setAcknowledged(true);
-    // Re-read the summary: the persisted config is the authority. If the flag
-    // did not actually flip, the refreshed page state exposes it (no fake OK).
-    onAfterChange?.();
-    return true;
-  }
-
-  // Enable-side card (disabled state): keep the explanatory banner shape.
-  if (!flagEnabled) {
-    if (acknowledged) return null;
-    return (
-      <div className="bg-panel border border-amber/20 border-l-2 border-l-amber rounded-[6px] p-4 mb-5">
-        <h2 className="text-ink text-reading font-semibold mb-2">
-          {t("pages.intent.flagDisabled.title")}
-        </h2>
-        <p className="text-ink-3 text-body leading-relaxed mb-3">
-          {t("pages.intent.flagDisabled.description")}
-        </p>
-        <button
-          type="button"
-          disabled={busy || disabled}
-          data-testid="intent-flag-enable"
-          onClick={async () => {
-            setBusy(true);
-            try {
-              await applyFlag(true);
-            } finally {
-              setBusy(false);
-            }
-          }}
-          className="border border-gov bg-gov text-paper rounded-[3px] px-[14px] py-[6px] text-caption font-medium hover:bg-gov-2 transition-colors disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
-          aria-label={t("pages.intent.flagControl.enable")}
-        >
-          {busy ? t("pages.intent.flagControl.enabling") : t("pages.intent.flagControl.enable")}
-        </button>
-      </div>
-    );
-  }
-
-  // Flag on: a quiet disable control (no banner — the feature is working).
-  if (acknowledged) return null;
-  return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        disabled={busy || disabled}
-        data-testid="intent-flag-disable"
-        onClick={() => setShowDisableConfirm(true)}
-        className="border border-line bg-surface text-ink-2 rounded-[3px] px-3 py-1.5 text-[12px] hover:border-line-2 transition-colors disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
-        aria-label={t("pages.intent.flagControl.disable")}
-      >
-        {busy ? t("pages.intent.flagControl.disabling") : t("pages.intent.flagControl.disable")}
-      </button>
-
-      {/* CodeRabbit PR #2684 review (P2): the disable confirmation uses the
-          project's existing Radix AlertDialog — focus trap, background inert,
-          Escape-to-close and focus restoration to the trigger are provided by
-          the primitive; Cancel keeps initial focus via data-autofocus. */}
-      {/* CodeRabbit PR #2684 r2: while the PATCH is in flight (busy), Escape
-          and overlay clicks must NOT close the dialog — a failed PATCH would
-          otherwise leave the Owner with the dialog gone and the flag
-          unchanged. The explicit success closeDialog() is unaffected. */}
-      <AlertDialog open={showDisableConfirm} onOpenChange={(open) => { if (!open && !busy) closeDialog(); }}>
-        <AlertDialogContent className="max-w-[480px] gap-3 rounded-[8px] border border-line bg-surface p-5">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="text-ink text-[14px] font-semibold">
-              {t("pages.intent.flagControl.disableConfirmTitle")}
-            </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <ul className="space-y-1.5">
-                {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-                  <li key={n} className="text-ink-2 text-body leading-relaxed flex items-start gap-2">
-                    <span className="text-ink-4 mt-1" aria-hidden="true">•</span>
-                    {t(`pages.intent.flagControl.disableEffect${n}`)}
-                  </li>
-                ))}
-              </ul>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="flex-row justify-end gap-2">
-            <AlertDialogCancel
-              data-testid="intent-disable-cancel"
-              data-autofocus
-              disabled={busy}
-              onClick={() => closeDialog()}
-              className="border border-line bg-surface text-ink-2 rounded-[4px] px-3 py-1.5 text-[12px] hover:border-line-2 transition-colors"
-            >
-              {t("pages.intent.flagControl.disableConfirmCancel")}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              data-testid="intent-disable-confirm"
-              disabled={busy}
-              onClick={async (e) => {
-                // Keep the dialog open until applyFlag succeeds — a failed
-                // PATCH must NOT close the confirmation (rc-9), so we prevent
-                // Radix's default close-on-action and close only on success.
-                e.preventDefault();
-                setBusy(true);
-                try {
-                  const ok = await applyFlag(false);
-                  if (ok) closeDialog();
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="bg-red-600 text-white rounded-[4px] px-3 py-1.5 text-[12px] hover:bg-red-700 transition-colors disabled:opacity-50"
-            >
-              {busy ? t("pages.intent.flagControl.disabling") : t("pages.intent.flagControl.disableConfirmConfirm")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
-  );
-}
-
-/**
  * IntentStatusHero — SPEC §11.3 (PRI-1235).
  *
- * One line answering: is Intent on? Is there valid content? How many sections
- * are filled? Six states with STRICT priority:
- *   1. Disabled  (!flagEnabled)
- *   2. Error     (flag on, !ok, reason read_error/parse_error/oversized)
- *   3. Missing   (flag on, !found / reason not_found)
- *   4. Template Only / Incomplete / Configured (ok, by contentReadiness)
+ * One line answering: is there valid content? How many sections are filled?
+ * Five states with STRICT priority:
+ *   1. Error   (!ok, reason read_error/parse_error/oversized)
+ *   2. Missing (!found / reason not_found)
+ *   3. Template Only / Incomplete / Configured (ok, by contentReadiness)
  *
  * Missing/Error can NEVER be displayed as Template Only — they are keyed off
- * flagEnabled/found/ok/reason, not off contentReadiness.
+ * found/ok/reason, not off contentReadiness.
  */
-type IntentUiState = 'disabled' | 'error' | 'missing' | 'templateOnly' | 'incomplete' | 'configured';
+type IntentUiState = 'error' | 'missing' | 'templateOnly' | 'incomplete' | 'configured';
 
 function deriveIntentUiState(summary: IntentSummaryData): IntentUiState {
-  if (!summary.flagEnabled) return 'disabled';
   if (!summary.ok) {
     if (summary.reason === 'not_found') return 'missing';
     return 'error';
@@ -279,7 +77,6 @@ function deriveIntentUiState(summary: IntentSummaryData): IntentUiState {
 }
 
 const INTENT_STATE_STYLE: Record<IntentUiState, string> = {
-  disabled: 'border-line text-ink-3 bg-surface',
   error: 'border-red-200 text-red-700 bg-red-50',
   missing: 'border-line text-ink-3 bg-surface',
   templateOnly: 'border-amber/40 text-amber bg-amber/5',
@@ -817,7 +614,7 @@ export function IntentPage() {
 
   // ── Loaded state ─────────────────────────────────────────────────────────
   const summary = data;
-  const reviewKey = summary?.flagEnabled && summary.ok && summary.path && summary.contentHash
+  const reviewKey = summary?.ok && summary.path && summary.contentHash
     && summary.sectionStates?.desiredOutcome === "authored"
     ? `pd.intent.review:${lang}:${summary.path}:${summary.contentHash}`
     : null;
@@ -851,32 +648,23 @@ export function IntentPage() {
           {t("pages.intent.subtitle")}
         </p>
 
-        {/* PRI-1235 / SPEC §11.3: six-state status hero — strict priority
-            Disabled → Error → Missing → TemplateOnly/Incomplete/Configured. */}
-        {summary && (summary.found || !summary.flagEnabled || summary.reason !== "not_found")
+        {/* PRI-1235 / SPEC §11.3: five-state status hero — strict priority
+            Error → Missing → TemplateOnly/Incomplete/Configured. */}
+        {summary && (summary.found || summary.reason !== "not_found")
           && <IntentStatusHero summary={summary} />}
 
-        {/* Flag-disabled short-circuit — spec §13.5: interactive toggle */}
-        {summary && !summary.flagEnabled && (
-          <FlagControlCard
-            flagEnabled={summary.flagEnabled}
-            onAfterChange={() => void loadData()}
-            disabled={isEditing || editorLoading}
-          />
-        )}
-
-        {/* Flag-on but file not found — PRI-477: add Create button + onboarding */}
-        {summary && summary.flagEnabled && !summary.found && summary.reason === "not_found" && (
+        {/* File not found — PRI-477: add Create button + onboarding */}
+        {summary && !summary.found && summary.reason === "not_found" && (
           <NotFoundBanner onCreated={handleCreated} lang={lang} />
         )}
 
-        {/* Flag-on but oversized */}
-        {summary && summary.flagEnabled && summary.found && summary.reason === "oversized" && (
+        {/* Oversized */}
+        {summary && summary.found && summary.reason === "oversized" && (
           <OversizedBanner />
         )}
 
-        {/* Flag-on and valid — show sections OR inline editor (PRI-477) */}
-        {summary && summary.flagEnabled && summary.ok && summary.sections && (
+        {/* Valid — show sections OR inline editor (PRI-477) */}
+        {summary && summary.ok && summary.sections && (
           <>
             {/* PRI-477: Inline editor — shown when user clicks "Edit" */}
             {isEditing && (
@@ -955,8 +743,8 @@ export function IntentPage() {
           </>
         )}
 
-        {/* Flag-on but other error (read_error / parse_error) */}
-        {summary && summary.flagEnabled && !summary.ok && summary.reason && summary.reason !== "not_found" && summary.reason !== "oversized" && (
+        {/* Other error (read_error / parse_error) */}
+        {summary && !summary.ok && summary.reason && summary.reason !== "not_found" && summary.reason !== "oversized" && (
           <div className="bg-panel border border-red-200 rounded-[6px] p-5">
             <h2 className="text-ink text-reading font-semibold mb-2">
               {t("pages.intent.loadError")}
@@ -972,16 +760,12 @@ export function IntentPage() {
           </div>
         )}
 
-        {/* Decision Summary — SPEC §22.1.1: bottom section, shown when flag is on.
+        {/* Decision Summary — SPEC §22.1.1: bottom section.
             Decisions are persisted independently of INTENT.md state, so this
             section appears regardless of whether INTENT.md was found/OK. */}
-        {summary && summary.flagEnabled && !isEditing && (
+        {summary && !isEditing && (
           <details className="mt-6 border-t border-line pt-4" data-testid="intent-history-settings">
             <summary className="cursor-pointer text-body text-gov">{t("pages.intent.historyAndSettings")}</summary>
-            <div className="mt-4 flex flex-wrap items-center gap-3">
-              <FlagStatusBadge enabled={summary.flagEnabled} />
-              <FlagControlCard flagEnabled={summary.flagEnabled} onAfterChange={() => void loadData()} disabled={editorLoading} />
-            </div>
             <DecisionSummarySection />
           </details>
         )}

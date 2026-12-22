@@ -790,7 +790,7 @@ describe('CR review fixes — signal kill + paused degradations', () => {
           stdout: JSON.stringify({
             workspaceDir: workspace,
             mode: 'paused',
-            reason: 'internalization_auto_consumer_disabled',
+            reason: 'host.codex_disabled',
             degradations: ['catch_up:consent_records_unreadable', 'catch_up:openclaw_bridge_missing'],
           }),
         }),
@@ -813,12 +813,12 @@ describe('CR review fixes — signal kill + paused degradations', () => {
       probes: {
         ...FIXTURE_ENTRY_PROBE,
         spawnWorkerProcess: async () => procResult({
-          stdout: JSON.stringify({ workspaceDir: workspace, mode: 'paused', reason: 'internalization_auto_consumer_disabled' }),
+          stdout: JSON.stringify({ workspaceDir: workspace, mode: 'paused', reason: 'host.codex_disabled' }),
         }),
       },
     });
     expect(result.cycleOutcome).toBe('paused');
-    expect(result.reason).toBe('internalization_auto_consumer_disabled');
+    expect(result.reason).toBe('host.codex_disabled');
   });
 });
 
@@ -1037,7 +1037,7 @@ describe('final-remediation review — progress decoupled from outcome (P2-02)',
           } finally {
             await handle.close().catch(() => undefined);
           }
-          return procResult({ stdout: JSON.stringify({ workspaceDir: workspace, mode: 'paused', reason: 'internalization_auto_consumer_disabled' }) });
+          return procResult({ stdout: JSON.stringify({ workspaceDir: workspace, mode: 'paused', reason: 'host.codex_disabled' }) });
         },
       },
     });

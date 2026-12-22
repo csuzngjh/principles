@@ -229,7 +229,7 @@ function ageMinutes(iso: string | null | undefined, nowMs: number): number | nul
   return Math.max(0, Math.floor((nowMs - ms) / 60000));
 }
 
-async function derivePipelineHealth(store: SqliteTaskStore, consumerEnabled: boolean): Promise<PipelineHealth> {
+async function derivePipelineHealth(store: SqliteTaskStore): Promise<PipelineHealth> {
   const nowMs = Date.now();
   try {
     // C2/C4 (PRI-955 review): exact, untruncated aggregates over the
@@ -240,13 +240,6 @@ async function derivePipelineHealth(store: SqliteTaskStore, consumerEnabled: boo
     const {pendingCount} = agg;
     const oldestPendingAgeMinutes = ageMinutes(agg.oldestPendingCreatedAt, nowMs);
     const lastProgressAgeMinutes = ageMinutes(agg.lastSucceededAt, nowMs);
-    if (!consumerEnabled) {
-      return {
-        status: 'disabled', pendingCount, oldestPendingTaskKind: agg.oldestPendingTaskKind, oldestPendingAgeMinutes, lastProgressAt: agg.lastSucceededAt,
-        note: `内化自动消费者已禁用（internalization_auto_consumer=false）——学习管道不会推进。当前待处理 ${pendingCount} 个。`,
-        nextAction: '在 .pd/config.yaml 设置 features.internalization_auto_consumer.enabled=true，或改用 pd runtime internalization run-once 手动推进。',
-      };
-    }
     if (pendingCount > 0) {
       const stalled = (oldestPendingAgeMinutes ?? 0) > PIPELINE_STALL_WINDOW_MS / 60000
         && (lastProgressAgeMinutes === null || lastProgressAgeMinutes > PIPELINE_STALL_WINDOW_MS / 60000);
@@ -791,11 +784,7 @@ export async function handleFailedTasksRoute(
       // PRI-955 (F11): "no failed tasks" ≠ "pipeline healthy" — derive the
       // learning-queue health projection from the same state.db facts and let
       // the UI show it next to the empty claim.
-      const consumerFlag = ctx.featureFlags && Object.hasOwn(ctx.featureFlags, 'internalization_auto_consumer')
-        ? ctx.featureFlags.internalization_auto_consumer
-        : undefined;
-      const consumerEnabled = consumerFlag ? consumerFlag.enabled === true : true; // 无该 flag 时无法断言禁用——不因缺失而宣称 disabled
-      const pipeline = await derivePipelineHealth(store, consumerEnabled);
+      const pipeline = await derivePipelineHealth(store);
 
       // Only claim anything like "healthy" from the pipeline projection, never
       // from the failed-task count alone. When tasks.length === 0 but

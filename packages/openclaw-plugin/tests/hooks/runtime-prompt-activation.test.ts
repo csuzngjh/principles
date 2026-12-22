@@ -924,7 +924,7 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
     const candidates = await import('@principles/host-runtime').then(({ readPromptActivationCandidates }) =>
       readPromptActivationCandidates({ workspaceDir: tempWorkspaceDir, includeAuthority: true }));
     const target = candidates.principles.find((principle) => principle.principleId === 'DELIVERY')!;
-    const cost = (entries: typeof candidates.principles) => renderPrinciplesToDirectives(entries, new Set(entries.map((entry) => entry.principleId)), { escapeFn: escapeXml }).length;
+    const cost = (entries: typeof candidates.principles) => renderPrinciplesToDirectives(entries, new Set(entries.map((entry) => entry.principleId)), { escapeFn: escapeXml, selfReportInstruction: true }).length;
     const singleBudget = Math.max(...candidates.principles.map((principle) => cost([principle])));
     const promptBudget = { ...resolvePromptBudget(), budgetChars: singleBudget + 2 };
 
@@ -2476,7 +2476,7 @@ describe('Runtime V2 prompt injection — PRI-904 fair rotation (plugin-local pr
     const expected = packSharedDirectives({
       scanOrder: fixturePrinciples(),
       budgetChars: RUNTIME_PRINCIPLE_BUDGET,
-      selfReportEnabled: false,
+      selfReportEnabled: true,
       continueOnNonFit: false,
     });
     expect(payload.injectedCount).toBe(expected.included.length);
@@ -2585,7 +2585,7 @@ describe('Runtime V2 prompt injection — PRI-904 fair rotation (plugin-local pr
     const expected = packSharedDirectives({
       scanOrder: scanOrder.slice(start).concat(scanOrder.slice(0, start)),
       budgetChars: RUNTIME_PRINCIPLE_BUDGET,
-      selfReportEnabled: false,
+      selfReportEnabled: true,
       continueOnNonFit: true,
     });
     expect(payload.injectedCount).toBe(expected.included.length);

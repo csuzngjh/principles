@@ -6,21 +6,19 @@ import { DEFAULT_FEATURE_FLAGS, computeEffectiveFlags } from '@principles/core/r
 // file only ever asserted correction_observer / evolution_worker flag and
 // surface-registry governance (no worker code), so it outlives the worker.
 describe('Correction Observer Ownership — Feature Flag & Surface Registry Consistency (PRI-293, ERR-027)', () => {
-  it('correction_observer feature flag is registered as quiet with enabled:true (disableable runtime kill switch)', () => {
+  it('correction_observer feature flag is retired from DEFAULT_FEATURE_FLAGS (graduated built-in capability)', () => {
     const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'correction_observer');
-    expect(flag).toBeDefined();
-    expect(flag!.category).toBe('quiet');
-    expect(flag!.enabled).toBe(true);
+    expect(flag).toBeUndefined();
   });
 
-  it('correction_observer can be disabled via workspace config (P1 fix — runtime kill switch)', () => {
+  it('legacy correction_observer override emits unknown flag ignored warning', () => {
     const result = computeEffectiveFlags(
       { correction_observer: { enabled: false } },
       DEFAULT_FEATURE_FLAGS,
       '.pd/config.yaml',
     );
-    expect(result.flags['correction_observer'].enabled).toBe(false);
-    expect(result.warnings).not.toContain(expect.stringContaining('core flag cannot be disabled'));
+    expect(result.flags['correction_observer']).toBeUndefined();
+    expect(result.warnings.some((w) => w.includes('unknown flag') && w.includes('correction_observer'))).toBe(true);
   });
 
   it('service:correction-observer surface is registered as core with enabledByDefault:true', () => {
@@ -38,12 +36,10 @@ describe('Correction Observer Ownership — Feature Flag & Surface Registry Cons
   });
 
   // Tombstone guards (PRI-752): the worker was deleted in PRI-737 and its
-  // registry residue retired — these assertions keep the ghost from returning.
-  it('evolution_worker feature flag is gone/permanently disabled (retired PRI-752)', () => {
+  // registry residue and tombstone retired in Clean-Slate Batch 1.
+  it('evolution_worker feature flag is removed from DEFAULT_FEATURE_FLAGS', () => {
     const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === 'evolution_worker');
-    expect(flag).toBeDefined();
-    expect(flag!.category).toBe('gone');
-    expect(flag!.enabled).toBe(false);
+    expect(flag).toBeUndefined();
   });
 
   it('evolution-worker surfaces are removed from the registry (retired PRI-752)', () => {

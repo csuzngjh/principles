@@ -1536,22 +1536,22 @@ describe('validateApprovalRecordDirect', () => {
 
 describe('validateFeatureFlagUpdate', () => {
   it('accepts a valid feature flag update', () => {
-    const result = validateFeatureFlagUpdate({ feature: 'intent_engineering', enabled: true });
-    expect(result).toEqual({ feature: 'intent_engineering', enabled: true });
+    const result = validateFeatureFlagUpdate({ feature: 'prompt_full_pipeline', enabled: true });
+    expect(result).toEqual({ feature: 'prompt_full_pipeline', enabled: true });
   });
 
   it('rejects missing or invalid fields', () => {
     expect(validateFeatureFlagUpdate(null)).toBeNull();
     expect(validateFeatureFlagUpdate({})).toBeNull();
-    expect(validateFeatureFlagUpdate({ feature: 'intent_engineering' })).toBeNull();
+    expect(validateFeatureFlagUpdate({ feature: 'prompt_full_pipeline' })).toBeNull();
     expect(validateFeatureFlagUpdate({ enabled: true })).toBeNull();
     expect(validateFeatureFlagUpdate({ feature: 123, enabled: true })).toBeNull();
-    expect(validateFeatureFlagUpdate({ feature: 'intent_engineering', enabled: 'true' })).toBeNull();
+    expect(validateFeatureFlagUpdate({ feature: 'prompt_full_pipeline', enabled: 'true' })).toBeNull();
   });
 
   it('rejects inherited properties (ERR-013)', () => {
     const obj = Object.create({
-      feature: 'intent_engineering',
+      feature: 'prompt_full_pipeline',
       enabled: true,
     });
     expect(validateFeatureFlagUpdate(obj)).toBeNull();

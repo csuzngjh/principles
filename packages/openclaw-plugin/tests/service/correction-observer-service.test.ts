@@ -49,8 +49,6 @@ vi.mock('@principles/host-runtime', async (importOriginal) => {
             prompt: { category: 'core', enabled: true },
             code_tool_hook: { category: 'core', enabled: true },
             defer_archive: { category: 'core', enabled: true },
-            correction_observer: { category: 'quiet', enabled: true },
-            gfi: { category: 'quiet', enabled: false },
           },
           runtimeProfiles: {
             'openclaw.default': { type: 'openclaw', source: 'default' },
@@ -78,9 +76,8 @@ vi.mock('@principles/host-runtime', async (importOriginal) => {
       errors: [],
     })),
     loadFeatureFlagFromConfig: vi.fn(() => ({ enabled: true, source: 'defaults' })),
-    resolveObserverConfig: vi.fn((_workspaceDir: string, flagId: string, _agentName: string) => {
-      // Default: return disabled for correction_observer (no config file in test tmp dirs)
-      if (flagId === 'correction_observer') {
+    resolveObserverConfig: vi.fn((_workspaceDir: string, agentName: string) => {
+      if (agentName === 'correctionObserver') {
         return {
           enabled: true,
           readiness: 'not_ready',
@@ -101,8 +98,8 @@ vi.mock('@principles/host-runtime', async (importOriginal) => {
         enabled: false,
         readiness: 'disabled',
         source: 'defaults',
-        reason: `${flagId} is disabled`,
-        nextAction: `Set features.${flagId}.enabled=true in .pd/config.yaml`,
+        reason: `${agentName} is disabled`,
+        nextAction: `Set internalAgents.agents.${agentName}.enabled=true in .pd/config.yaml`,
         runtimeProfileId: null,
         runtimeProfileType: null,
         apiKeyEnv: null,
@@ -659,8 +656,8 @@ describe('resolveCorrectionObserver — Configuration Resolution (PRI-307)', () 
       enabled: false,
       readiness: 'disabled',
       source: 'defaults',
-      reason: 'correction_observer is disabled in .pd/config.yaml',
-      nextAction: 'Set features.correction_observer.enabled=true in .pd/config.yaml to enable',
+      reason: 'correctionObserver is disabled in .pd/config.yaml',
+      nextAction: 'Set internalAgents.agents.correctionObserver.enabled=true in .pd/config.yaml to enable',
       runtimeProfileId: null,
       runtimeProfileType: null,
       apiKeyEnv: null,
@@ -798,7 +795,7 @@ describe('AUDIT-P2-04: 启动门解耦 — correction_observer 关闭时消费�
   function overrideGates(corrObserver: ReturnType<typeof configResult>, signalCollector: ReturnType<typeof configResult>) {
     return import('@principles/host-runtime').then(({ resolveObserverConfig }) => {
       vi.mocked(resolveObserverConfig).mockImplementation(
-        (_dir: string, flagId: string) => (flagId === 'correction_observer' ? corrObserver : signalCollector) as never,
+        (_dir: string, agentName: string) => (agentName === 'correctionObserver' ? corrObserver : signalCollector) as never,
       );
     });
   }

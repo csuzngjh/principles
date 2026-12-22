@@ -22,7 +22,7 @@ import Database from 'better-sqlite3';
 import { getDefaultPdConfig, fingerprintStatement } from '@principles/core/runtime';
 import { processHookInvocation } from '../src/pd-hook.js';
 import { registerCurrentTurnOwnerStatement, writeCurrentTurnContext, TURN_CONTEXT_FILENAME_PREFIX, TURN_CONTEXT_MAX_AGE_MS } from '../src/ingestion/turn-context.js';
-import { writeGrantedCodexConsent } from './helpers/consent.js';
+import { writeCodexConsent, writeGrantedCodexConsent } from './helpers/consent.js';
 import { MAX_OWNER_STATEMENT_CHARS } from '../src/ingestion/explicit-owner-statement.js';
 import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
 
@@ -38,14 +38,13 @@ const originalCallerThreadId = process.env.CODEX_THREAD_ID;
 
 interface Workspace { root: string; codexHome: string; transcriptPath: string }
 
-function makeWorkspace(ingestionEnabled: boolean): Workspace {
+function makeWorkspace(consentGranted: boolean): Workspace {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-turn-ctx-'));
   dirs.push(root);
   fs.mkdirSync(path.join(root, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(root, '.state'), { recursive: true });
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
-  config.features['codex_conversation_ingestion'].enabled = ingestionEnabled;
   config.features = { ...config.features, automatic_pain_submission: { category: 'quiet', enabled: false } };
   (config.runtimeProfiles as Record<string, unknown>)['pd.default'] = {
     type: 'pi-ai', provider: 'test-provider', model: 'test-model',
@@ -54,10 +53,14 @@ function makeWorkspace(ingestionEnabled: boolean): Workspace {
   process.env.PD_TURN_CTX_TEST_KEY = 'test-key';
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
   // PRI-1262 review-followup: the live hook now consults the FORMAL consent
-  // ledger BEFORE its first write (schema init included), so a fixture without
-  // a granted record never even creates governance_signal_admissions. Sample
-  // workspaces carry the granted record a real granted workspace has.
-  writeGrantedCodexConsent(root);
+  // ledger BEFORE its first write (schema init included), and
+  // ensureLearningAuthorizationSelfAssembled auto-grants when absent. Use
+  // terminal 'revoked' when testing unconsented behavior.
+  if (consentGranted) {
+    writeGrantedCodexConsent(root);
+  } else {
+    writeCodexConsent(root, 'revoked');
+  }
   initializeCodexRuntimeBaseline(root);
   const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-turn-ctx-home-'));
   dirs.push(codexHome);
@@ -368,24 +371,15 @@ describe('agent-assisted registration through the real chain', () => {
     expect(stateDbTaskIds(ws.root)).toHaveLength(0);
   });
 
-  it('works with the conversation-ingestion flag OFF (no transcript content read)', async () => {
+  it('fails closed on task creation when conversation-ingestion consent is revoked (no transcript read, no task created)', async () => {
     const ws = makeWorkspace(false);
     await processHookInvocation(promptPayload(ws, ownerRequest('请用 PD 记录：' + OWNER_WORDS)), { CODEX_HOME: ws.codexHome }, ws.root);
     const receipt = await registerCurrentTurnOwnerStatement({ workspaceDir: ws.root, statementText: OWNER_WORDS });
-    expect(receipt.status).toBe('received');
-    const db = trajectoryOf(ws.root);
-    expect((db.prepare('SELECT COUNT(*) AS n FROM pain_events').get() as { n: number }).n).toBe(1);
-    db.close();
-
-    const taskIds = stateDbTaskIds(ws.root);
-    expect(taskIds).toHaveLength(1);
-    const diagnostic = stateDbDiagnostic(ws.root, taskIds[0]);
-    expect(diagnostic.provenance).toBe('agent_reported_owner_approved');
-    expect(diagnostic.evidence).toEqual([]);
-    const correction = diagnostic.correctionEvidence as Record<string, unknown>;
-    expect(correction.channel).toBe('codex_explicit_agent');
-    expect(correction.classification).toBeUndefined();
-    expect(correction.ownerConfirmation).toBeUndefined();
+    expect(receipt.status).toBe('rejected');
+    if (receipt.status !== 'rejected') return;
+    expect(receipt.reason).toBe('continuation_failed');
+    expect(receipt.nextAction).toContain('source_authorization_revoked');
+    expect(stateDbTaskIds(ws.root)).toHaveLength(0);
   });
 });
 

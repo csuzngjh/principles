@@ -33,12 +33,15 @@ function writeWorkspace(workspaceDir: string, host: HostKind, enabled = true): v
   fs.mkdirSync(path.join(workspaceDir, '.state'), { recursive: true });
   const config = getDefaultPdConfig();
   config.features[`host.${host}`] = { category: 'core', enabled: true };
-  config.features[`${host}_conversation_ingestion`] = { category: 'quiet', enabled: false };
-  config.features.internalization_auto_consumer.enabled = true;
-  if (enabled) delete config.features.correction_observer;
-  else config.features.correction_observer.enabled = false;
+  if (host === 'workbuddy') {
+    config.features.workbuddy_conversation_ingestion = { category: 'quiet', enabled: false };
+  }
   config.internalAgents.agents.diagnostician.enabled = false;
-  delete config.internalAgents.agents.correctionObserver;
+  if (enabled) {
+    delete config.internalAgents.agents.correctionObserver;
+  } else {
+    config.internalAgents.agents.correctionObserver = { enabled: false };
+  }
   config.runtimeProfiles['pd.default'] = {
     type: 'pi-ai', provider: 'anthropic', model: 'claude-3-5-sonnet',
     apiKeyEnv: 'PD_WORKER_CORRECTION_FIXTURE_KEY', baseUrl: 'http://127.0.0.1:9/v1',
@@ -131,8 +134,8 @@ export function describeGovernedCorrectionWorker(
       expect(readSignalHealth(stateDir)?.observerLastSuccessAt).toBe(at(16).toISOString());
     });
 
-    it.each(['missing', 'revoked', 'flag-off'])('does not dispatch or write a dictionary when %s', async (reason) => {
-      const { workspaceDir, stateDir } = workspace(reason !== 'flag-off');
+    it.each(['missing', 'revoked', 'agent-disabled'])('does not dispatch or write a dictionary when %s', async (reason) => {
+      const { workspaceDir, stateDir } = workspace(reason !== 'agent-disabled');
       if (reason !== 'missing') setConsent(workspaceDir, host, 'granted');
       if (reason === 'revoked') setConsent(workspaceDir, host, 'revoked');
       const run = spyModel();

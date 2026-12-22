@@ -57,11 +57,8 @@ function countRows(where: string): number {
   return row.n;
 }
 
-let selfReportEnabled = false;
-
-registry.given(/principle_receipt_self_report (已|未)启用/, (_m: string, state: string) => {
-  selfReportEnabled = state === '已';
-  writeConfig(selfReportEnabled);
+registry.given(/存在过时的 principle_receipt_self_report 关闭配置/, () => {
+  writeConfig(false);
 });
 
 registry.given(/会话 (sess-[\w-]+) 已注入原则 (princ-[\w-]+)/, (_m: string, sessionId: string, principleId: string) => {
@@ -77,12 +74,10 @@ registry.given(/会话 (sess-[\w-]+) 当前轮注入集合为空/, (_m: string, 
 });
 
 registry.when(/渲染原则指令块/, () => {
-  // Exactly what the production call sites do: flag state → renderer option
-  // (prompt.ts fallback path and host-runtime shared path read the same flag).
   rendered = renderPrinciplesToDirectives(
     PRINCIPLES,
     new Set(PRINCIPLES.map(p => p.principleId)),
-    { selfReportInstruction: selfReportEnabled },
+    { selfReportInstruction: true },
   );
 });
 
@@ -96,18 +91,6 @@ registry.then(/输出包含"每原则每会话至多一行"约束/, () => {
 
 registry.then(/输出指示使用 directive 的 id/, () => {
   expect(rendered).toContain("directive's exact id attribute");
-});
-
-registry.then(/输出不包含「📌」/, () => {
-  expect(rendered).not.toContain('📌');
-});
-
-registry.then(/输出与既有模板逐字节一致/, () => {
-  const legacy = renderPrinciplesToDirectives(
-    PRINCIPLES,
-    new Set(PRINCIPLES.map(p => p.principleId)),
-  );
-  expect(rendered).toBe(legacy);
 });
 
 registry.when(/assistant 回复包含「📌 应用了你的原则「princ-A」：先读文档再动手」（会话 sess-sr）/, () => {

@@ -21,7 +21,7 @@ import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // PRI-1137 retired the plugin-local activation reader; the shared runtime is
 // the only ordinary Runtime principle authority (main's resolution, kept).
 import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
-import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, loadFeatureFlagFromConfig, loadPdConfigForPlugin, resolveHostIntentLang, applyCueVerdictToRecordedDetection, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, recordCueFeedback } from '@principles/host-runtime';
+import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, loadPdConfigForPlugin, resolveHostIntentLang, applyCueVerdictToRecordedDetection, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, recordCueFeedback } from '@principles/host-runtime';
 import { hasBackReference, resolveCorrectionAnchor } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
 import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
@@ -896,29 +896,25 @@ export async function handleBeforePromptBuild(
   }
 
   // ── PRI-467: Intent Engineering — INTENT.md friction block injection ──
-  // SPEC §5: flag off → no fs access, no cache access, no injection, no telemetry.
-  // SPEC §13.1: inject only when flag on + INTENT.md exists + safeReadIntentDoc ok=true.
+  // SPEC §13.1: inject when INTENT.md exists and safeReadIntentDoc ok=true.
   // SPEC §14.1 Mode A: prompt-only — no output-hook capture, no check_emitted counter.
   let intentBlockContent: string | undefined;
   try {
-    const intentFlag = loadFeatureFlagFromConfig(workspaceDir, 'intent_engineering', logger);
-    if (intentFlag.enabled) {
-      const intentLang = resolveHostIntentLang(workspaceDir);
-      const intentResult = safeReadIntentDoc(workspaceDir, intentLang, { logger });
-      if (intentResult.ok && intentResult.doc) {
-        // Same deterministic section classification as Stage A: template /
-        // blank sections never reach the prompt as strategic instructions.
-        const block = buildIntentFrictionBlock({ rawIntentMd: intentResult.doc.raw, lang: intentLang });
-        if (block.length > 0) {
-          intentBlockContent = block;
-        }
-      } else if (!intentResult.ok && intentResult.reason !== 'not_found') {
-        // SPEC §13.1: missing file is silent (no debug noise). Other degraded
-        // paths (oversized, read_error, flag_disabled) log a debug reason.
-        logger?.debug?.(
-          `[PD:Intent] INTENT.md injection skipped: reason=${intentResult.reason ?? 'unknown'}, nextAction=${intentResult.nextAction ?? 'none'}`
-        );
+    const intentLang = resolveHostIntentLang(workspaceDir);
+    const intentResult = safeReadIntentDoc(workspaceDir, intentLang, { logger });
+    if (intentResult.ok && intentResult.doc) {
+      // Same deterministic section classification as Stage A: template /
+      // blank sections never reach the prompt as strategic instructions.
+      const block = buildIntentFrictionBlock({ rawIntentMd: intentResult.doc.raw, lang: intentLang });
+      if (block.length > 0) {
+        intentBlockContent = block;
       }
+    } else if (!intentResult.ok && intentResult.reason !== 'not_found') {
+      // SPEC §13.1: missing file is silent (no debug noise). Other degraded
+      // paths (oversized, read_error) log a debug reason.
+      logger?.debug?.(
+        `[PD:Intent] INTENT.md injection skipped: reason=${intentResult.reason ?? 'unknown'}, nextAction=${intentResult.nextAction ?? 'none'}`
+      );
     }
   } catch (intentErr) {
     // ERR-002 — fail-open: never let INTENT injection break the prompt hook.

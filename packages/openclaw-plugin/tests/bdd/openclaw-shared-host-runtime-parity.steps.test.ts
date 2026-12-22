@@ -53,10 +53,8 @@ function apiForWorkspace(): OpenClawPluginApi {
 
 function writeConfig(): void {
   const config = getDefaultPdConfig();
-  config.features.abstraction_layer_v1.enabled = true;
   config.profile = { risk_paths: ['/etc'] };
-  config.features.correction_observer.enabled = false;
-  config.features.internalization_auto_consumer.enabled = false;
+  config.internalAgents.agents.correctionObserver = { enabled: false };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
 }

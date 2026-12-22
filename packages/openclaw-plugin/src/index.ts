@@ -90,30 +90,6 @@ export function loadFeatureFlagFromWorkspace(
   return loadFeatureFlagFromConfig(workspaceDir, flagId, logger);
 }
 
-export interface CorrectionObserverGateResult {
-  shouldStart: boolean;
-  flagSource: string;
-  disabledInfo: string | null;
-}
-
-export function shouldStartCorrectionObserver(
-  workspaceDir: string,
-  logger: { info?: (msg: string) => void; warn?: (msg: string) => void },
-): CorrectionObserverGateResult {
-  const flag = loadFeatureFlagFromConfig(workspaceDir, 'correction_observer', logger);
-  if (flag.enabled) {
-    return { shouldStart: true, flagSource: flag.source, disabledInfo: null };
-  }
-  const disabledInfo = JSON.stringify({
-    reason: 'correction_observer_disabled',
-    nextAction: 'set features.correction_observer.enabled=true in .pd/config.yaml to enable',
-    featureFlag: 'correction_observer',
-    boundedContext: 'correction_observer_service',
-    flagSource: flag.source,
-  });
-  return { shouldStart: false, flagSource: flag.source, disabledInfo };
-}
-
 /**
  * Gate 4 (PRI-1071): keep the host-wide launcher binding in lockstep with an
  * EXPLICITLY DECLARED PD workspace only.
@@ -584,22 +560,15 @@ const plugin = {
             ensureOpenClawLearningAuthorization(workspaceDir, api.logger);
 
             // ── Start CorrectionObserver for THIS workspace ──
-            // MVP-Core per ADR-0014 amendment, independently owned (PRI-293).
-            // (Legacy EvolutionWorker startup removed in PRI-737; the flag entry
-            // moved to `gone` in PRI-752.)
-            const corrGate = shouldStartCorrectionObserver(workspaceDir, api.logger);
-            if (corrGate.shouldStart) {
-              CorrectionObserverService.start({
-                config: api.config,
-                workspaceDir,
-                stateDir: path.join(workspaceDir, '.state'),
-                logger: api.logger,
-              });
-              api.logger.info(`[PD] CorrectionObserver started for workspace: ${workspaceDir} (flag source: ${corrGate.flagSource})`);
-            } else {
-              api.logger.info(`[PD] CorrectionObserver NOT started for workspace: ${workspaceDir}. ${corrGate.disabledInfo}`);
-              SystemLogger.log(workspaceDir, 'CORRECTION_OBSERVER_DISABLED', corrGate.disabledInfo ?? '');
-            }
+            // Built-in capability (agent enablement, model profile, and consent
+            // checks live inside CorrectionObserverService).
+            CorrectionObserverService.start({
+              config: api.config,
+              workspaceDir,
+              stateDir: path.join(workspaceDir, '.state'),
+              logger: api.logger,
+            });
+            api.logger.info(`[PD] CorrectionObserver started for workspace: ${workspaceDir}`);
 
             // ── Persist the OpenClaw host tool declaration for THIS workspace ──
             // PRI-1278 (service-host-only consolidation): the Gateway's

@@ -544,7 +544,7 @@ describe('DiagRootCauseRunner — IntentSnapshot persistence', () => {
     expect(Value.Check(DiagRootCauseOutputV1Schema, content)).toBe(true);
   });
 
-  it('flag off: a model-authored intentSnapshot is never persisted (P0-5)', async () => {
+  it('absent INTENT.md: a model-authored intentSnapshot is never persisted (P0-5)', async () => {
     const forged = buildIntentSnapshot({
       raw: INTENT_A,
       contentHash: HASH_A,
@@ -552,7 +552,7 @@ describe('DiagRootCauseRunner — IntentSnapshot persistence', () => {
       lang: 'zh-CN',
     });
     const harness = createHarness({
-      intentEngineering: false,
+      reader: { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: true, reason: 'not_found' }) },
       // The output schema is permissive about extra keys, so the model CAN
       // emit this field; the server must ignore it.
       output: { ...makeOutput(), intentSnapshot: forged },
@@ -567,13 +567,15 @@ describe('DiagRootCauseRunner — IntentSnapshot persistence', () => {
     expect(harness.persistedSnapshot()).toBeUndefined();
   });
 
-  it('flag off: does not read INTENT.md and writes no snapshot', async () => {
-    const harness = createHarness({ intentEngineering: false });
+  it('absent INTENT.md (not_found): reads once and writes no snapshot', async () => {
+    const harness = createHarness({
+      reader: { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: true, reason: 'not_found' }) },
+    });
 
     const result = await harness.runner.run(TASK_ID);
 
     expect(result.status).toBe('succeeded');
-    expect(harness.reader.readIntentDoc).not.toHaveBeenCalled();
+    expect(harness.reader.readIntentDoc).toHaveBeenCalledTimes(1);
     expect(harness.persistedSnapshot()).toBeUndefined();
 
     const content = await artifactContent(harness.artifactStore);
@@ -628,8 +630,8 @@ function tensionFor(fields: readonly IntentRelatedField[], overrides: Record<str
   };
 }
 
-describe('Stage A — flag owns the whole anchoring chain (P1-1)', () => {
-  it('flag off never injects a HISTORICAL persisted snapshot and keeps the record', async () => {
+describe('Stage A — persisted snapshot reuse even with stale flag-off config (Batch 2)', () => {
+  it('stale intent_engineering=false still injects a persisted snapshot without re-reading INTENT.md', async () => {
     const persisted = buildIntentSnapshot({
       raw: INTENT_A,
       contentHash: HASH_A,
@@ -654,14 +656,11 @@ describe('Stage A — flag owns the whole anchoring chain (P1-1)', () => {
     expect(harness.reader.readIntentDoc).not.toHaveBeenCalled();
 
     const startRunArg = harness.runtimeAdapter.startRun.mock.calls[0]?.[0] as { inputPayload: string };
-    expect(startRunArg.inputPayload).not.toContain(HASH_A);
-    expect(startRunArg.inputPayload).not.toContain('Owner trust is the long-term asset.');
+    expect(startRunArg.inputPayload).toContain(HASH_A);
+    expect(startRunArg.inputPayload).toContain('Owner trust is the long-term asset.');
 
     const content = await artifactContent(harness.artifactStore);
-    expect(content).not.toHaveProperty('intentSnapshot');
-    expect(content).not.toHaveProperty('intentTension');
-
-    // The durable record survives a temporary switch-off.
+    expect(content).toHaveProperty('intentSnapshot');
     expect((harness.persistedSnapshot() as IntentSnapshot | undefined)?.contentHash).toBe(HASH_A);
   });
 
@@ -847,9 +846,9 @@ describe('Stage A — section-level trust boundary (P0-1)', () => {
 });
 
 describe('Stage A — no snapshot means no model-authored strategy (P0-2)', () => {
-  it('removes a model-forged intentTension when the flag is off', async () => {
+  it('removes a model-forged intentTension when no INTENT.md snapshot exists', async () => {
     const harness = createHarness({
-      intentEngineering: false,
+      reader: { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: true, reason: 'not_found' }) },
       output: makeOutput({
         intentTension: tensionFor(['why'], { intentDocHash: HASH_A }),
       }),

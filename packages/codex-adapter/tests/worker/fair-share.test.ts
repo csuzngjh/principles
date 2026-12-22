@@ -34,8 +34,6 @@ describe('review round-3: fair-share pick with persisted rotation cursor', () =>
     fs.mkdirSync(path.join(root, '.state'), { recursive: true });
     const config = getDefaultPdConfig();
     config.features['host.codex'].enabled = true;
-    config.features.codex_conversation_ingestion.enabled = false;
-    config.features.internalization_auto_consumer.enabled = true;
     fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), JSON.stringify(config));
 
     // Two diagnostician tasks: one pending, one due retry_wait (backoff elapsed).

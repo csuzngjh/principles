@@ -34,7 +34,6 @@ import type { ScribeOutputV1, ScribeValidator } from './scribe-output.js';
 import { normalizeStringEncodedIntentContract } from './scribe-output.js';
 import type { TaskRecord } from '../task-status.js';
 import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
-import { isIntentAnchoringEnabled } from '../config/pd-config-feature-flags.js';
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
 import { assembleIntentContractV2 } from './intent-contract.js';
 import { hydratePITaskRecord, isFreshForNextAttempt, parseLastValidatorErrors, parseSeedSourcePainId, type LastValidatorErrors } from './pitask-metadata.js';
@@ -42,7 +41,6 @@ import { ScribePromptBuilder } from './scribe-prompt-builder.js';
 import {
   FORMATION_DIAGNOSIS_TASK_KINDS,
   resolveFormationContext,
-  stripStrategicIntentFromFormationContext,
 } from './formation-context.js';
 import type { FormationContext, FormationTaskView } from './formation-context.js';
 import type { PIArtifactRecord } from './pi-artifact.js';
@@ -117,9 +115,9 @@ interface ScribeContext {
   /** SPEC-PRI-1047: 任务的权威通道（intake bridge 写入；validateOutput 只对 code_tool_hook 施加锚定）。 */
   readonly channel?: string | null;
   /**
-   * SIA v1.2 (SPEC §8.2 / §12): `intent_engineering` is enabled for this run,
-   * so the success boundary must assemble and validate a complete
-   * IntentContract V2 (the server owns the strategic fields).
+   * SIA v1.2 (SPEC §8.2 / §12): strategic anchoring is enabled for Scribe runs,
+   * so the success boundary assembles and validates a complete IntentContract
+   * V2 (the server owns the strategic fields).
    */
   readonly strategicAnchoring: boolean;
   /**
@@ -239,9 +237,8 @@ export interface ScribeRunnerResult {
 // ── Constructor Options (backward-compatible exports) ────────────────────────
 
 /**
- * SIA v1.2: the Scribe owns the V2 assembly boundary, so it must be able to
- * read `intent_engineering` — the same `effectiveConfig` plumbing the
- * diagnostic runners already use (ADR-0019).
+ * SIA v1.2: the Scribe owns the V2 assembly boundary; `effectiveConfig`
+ * carries runner configuration such as degradation flags (ADR-0019).
  */
 export type ScribeRunnerOptions = PeerRunnerOptions & {
   readonly effectiveConfig?: EffectivePdConfig;
@@ -335,8 +332,6 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
       expectedTaskKind: 'scribe',
       defaultAgentId: 'scribe',
       resultRefPrefix: 'scribe',
-      // SIA v1.2: the Scribe must resolve `intent_engineering` itself (it owns
-      // the V2 assembly boundary). Same plumbing as DiagRootCauseRunner.
       effectiveConfig: options.effectiveConfig,
     });
     this.validator = deps.validator;
@@ -518,14 +513,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
           emitEvent: (eventName, eventTaskId, payload) => this.emitEvent(eventName, eventTaskId, payload),
           taskId,
         });
-        // P1-2: with `intent_engineering` off no strategic snapshot / tension /
-        // provenance may reach the Scribe prompt. The ordinary formation
-        // material (pain, root cause, evidence, dreamer proposals) is untouched,
-        // so the V1 contract is still produced; V2 is never assembled.
-        const formationContext = resolvedFormationContext !== undefined
-          && !isIntentAnchoringEnabled(this.config.effectiveConfig)
-          ? stripStrategicIntentFromFormationContext(resolvedFormationContext)
-          : resolvedFormationContext;
+        const formationContext = resolvedFormationContext;
 
         // The context hash now covers the evidence the prompt actually carries,
         // matching what dreamer-runner already does for its own predecessors.
@@ -562,7 +550,7 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
           ...(formationContext !== undefined ? { formationContext } : {}),
           philosopherTaskId: depId,
           channel: piTask?.channel ?? null,
-          strategicAnchoring: this.isIntentAnchoringEnabled(),
+          strategicAnchoring: true,
           evidenceSourceRefs: upstreamEvidence.evidenceSourceRefs,
           ...(upstreamEvidence.evidenceAuthorizationUnverifiable !== undefined
             ? { evidenceAuthorizationUnverifiable: upstreamEvidence.evidenceAuthorizationUnverifiable }
@@ -834,15 +822,6 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
       status: 'readable',
       view: { taskKind: pi.taskKind, status: pi.status, dependencyTaskIds: pi.dependencyTaskIds },
     };
-  }
-
-  /**
-   * SIA v1.2 (SPEC §12): `intent_engineering` is the ONLY switch. No second
-   * flag is introduced; absent effectiveConfig keeps the legacy (flag-off)
-   * behavior.
-   */
-  private isIntentAnchoringEnabled(): boolean {
-    return isIntentAnchoringEnabled(this.config.effectiveConfig);
   }
 
   /**

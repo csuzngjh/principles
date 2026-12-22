@@ -15,8 +15,7 @@
  *     consent ledger = granted).
  *   - What remains here: (1) the structured CONVERSATION_HOOK_BLOCKED
  *     observability record (rc-9, ERR-002) when the host flag denies the
- *     conversation hooks, and (2) the PRI-532 self-report capture, which has
- *     its own feature-flag authority (principle_receipt_self_report) and
+ *     conversation hooks, and (2) the PRI-532 self-report capture, which
  *     persists only bounded matched-marker digests, never free text.
  *
  * before_message_write is NOT in OpenClaw's CONVERSATION_HOOK_NAMES, so the
@@ -61,8 +60,8 @@ function extractContent(content: unknown): string {
  * conversation hooks, llm_output is the authoritative capture path and this
  * hook does nothing. When the flag does NOT authorize them, this hook used to
  * write body text as a fallback — that branch is removed (unauthorized
- * capture); only the structured observability record and the separately
- * flag-gated self-report scan remain.
+ * capture); only the structured observability record and the self-report scan
+ * remain.
  */
 export function handleBeforeMessageWrite(
   event: PluginHookBeforeMessageWriteEvent,
@@ -90,8 +89,7 @@ export function handleBeforeMessageWrite(
   const content = extractContent(msg.content);
 
   if (msg.role === 'assistant') {
-    // PRI-532: self-report capture has its OWN authority (feature flag
-    // principle_receipt_self_report) and persists only bounded matched-marker
+    // PRI-532: self-report capture persists only bounded matched-marker
     // digests — it is not conversation body ingestion.
     const captureSessionId = ctx.sessionId ?? (event.sessionKey as string | undefined) ?? 'unknown';
     try {

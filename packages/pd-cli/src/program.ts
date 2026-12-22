@@ -137,7 +137,7 @@ painCmd
   .option('--host-turn-id <id>', 'PRI-743: Codex turn id — required by --host codex', undefined)
   .option('--logical-key <key>', 'PRI-743: Codex logical observation key override for --host codex (default: codex|<rollout-id>|<host-turn-id>|user)', undefined)
   .option('--owner-statement <text>', 'SPEC-CODEX-PAIN-CLOSURE-001 CR-02: the Owner verbatim statement (explicit submission, max 500 chars, rejected when longer — never truncated). It satisfies only the empty-input-evidence admission condition and is disclosed as an unverified owner_statement.', undefined)
-  .option('--wait', 'Wait for diagnosis to complete (sync mode, overrides async flag)')
+  .option('--wait', 'Wait for diagnosis to complete synchronously (overrides default async submission)')
   .option('--json', 'Output raw JSON')
   .action(async (opts) => {
     await handlePainRecord(opts);
@@ -615,16 +615,15 @@ const codexCmd = program
   .description('Codex host governance operations');
 
 // ── pd codex setup — consent UX for conversation ingestion (Slice D) ─────────
-// PRI-625, SPEC rev 2 §17 + G2A frozen disclosure: the ONE authority that can
-// enable codex_conversation_ingestion — presents the frozen disclosure and
-// records the explicit Owner decision BEFORE flipping the flag. Declining
-// leaves all existing governance unchanged and reads no transcript.
+// PRI-625, SPEC rev 2 §17 + G2A frozen disclosure: presents the frozen
+// disclosure and records the explicit Owner decision in the v3 consent ledger.
+// Declining leaves all existing governance unchanged and reads no transcript.
 codexCmd
   .command('setup')
-  .description('Present the frozen ingestion disclosure and record the explicit consent decision (accept enables codex_conversation_ingestion; decline keeps everything off)')
+  .description('Present the frozen ingestion disclosure and record the explicit consent decision (accept records granted consent; decline revokes and reads no transcripts)')
   .option('-w, --workspace <path>', 'Workspace directory')
   .option('--accept', 'Explicitly accept after the disclosure has been presented (non-interactive)')
-  .option('--decline', 'Explicitly decline; the ingestion flag stays off and no transcript is ever read')
+  .option('--decline', 'Explicitly decline; consent stays revoked and no transcript is ever read')
   .option('--show-disclosure', 'Print the frozen disclosure text (zh default, --lang en) and exit without mutating anything')
   .option('--lang <zh|en>', 'Disclosure language for presentation', undefined)
   .option('--json', 'Output raw JSON (decision must be explicit: --accept or --decline)')

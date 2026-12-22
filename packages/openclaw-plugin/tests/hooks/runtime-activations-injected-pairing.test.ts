@@ -175,7 +175,7 @@ describe('PRI-537: activations-injected event pairs source arrays with the injec
         authority: 'system_policy' as const,
       })),
       budgetChars: RUNTIME_PRINCIPLE_BUDGET,
-      selfReportEnabled: false,
+      selfReportEnabled: true,
       continueOnNonFit: d['selectionPolicy'] === 'fair_rotation_v1',
     });
     expect(principleIds).toEqual(expected.included.map((p) => p.principleId));

@@ -1731,8 +1731,6 @@ describe('PRI-935: pd pain retry — pain_diagnoses ledger dispatch', () => {
 
     const output = JSON.parse(logSpy.mock.calls[0][0]);
     expect(output.painDiagnosisLedgerWrite).toBe('attempted');
-    // The handler must consult the canonical flag name, not a CLI-local one.
-    expect(vi.mocked(coreRuntime.isFeatureEnabled).mock.calls.some((call) => call[1] === 'pain_diagnosis_persistence')).toBe(true);
 
     logSpy.mockRestore();
     exitSpy.mockRestore();
@@ -1762,7 +1760,7 @@ describe('PRI-935: pd pain retry — pain_diagnoses ledger dispatch', () => {
     exitSpy.mockRestore();
   });
 
-  it('LEDGER-02: flag off (default) → no ledger dispatch, JSON says disabled', async () => {
+  it('LEDGER-02: unconditional ledger dispatch even when other feature flags are off', async () => {
     mockGetTask.mockResolvedValue(RETRY_WAIT_TASK);
     const coreRuntime = await import('@principles/core/runtime');
     vi.mocked(coreRuntime.isFeatureEnabled).mockReturnValue(false);
@@ -1777,9 +1775,9 @@ describe('PRI-935: pd pain retry — pain_diagnoses ledger dispatch', () => {
       json: true,
     });
 
-    expect(mockPersistPainDiagnosis).not.toHaveBeenCalled();
+    expect(mockPersistPainDiagnosis).toHaveBeenCalledTimes(1);
     const output = JSON.parse(logSpy.mock.calls[0][0]);
-    expect(output.painDiagnosisLedgerWrite).toBe('disabled');
+    expect(output.painDiagnosisLedgerWrite).toBe('attempted');
 
     logSpy.mockRestore();
     exitSpy.mockRestore();
@@ -1903,7 +1901,7 @@ describe('PRI-935: pd pain retry — pain_diagnoses ledger dispatch', () => {
     exitSpy.mockRestore();
   });
 
-  it('LEDGER-05: dead-letter JSON says disabled when the persistence flag is off', async () => {
+  it('LEDGER-05: dead-letter JSON still attempts persistence even when other flags are off', async () => {
     mockGetTask.mockResolvedValue(null);
     mockDeadLetterGetByPainId.mockReturnValue({
       id: 'dl-2',
@@ -1935,7 +1933,7 @@ describe('PRI-935: pd pain retry — pain_diagnoses ledger dispatch', () => {
       try { JSON.parse(call[0] as string); return true; } catch { return false; }
     })![0] as string);
     expect(output.source).toBe('dead_letter');
-    expect(output.painDiagnosisLedgerWrite).toBe('disabled');
+    expect(output.painDiagnosisLedgerWrite).toBe('attempted');
 
     logSpy.mockRestore();
     exitSpy.mockRestore();

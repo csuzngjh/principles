@@ -43,7 +43,6 @@ import * as fs from 'fs';
 import type { Command } from 'commander';
 import { SqliteConnection } from '@principles/core';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
-import { loadPdConfig, computeFlagsFromLoadResult } from '../services/pd-config-loader.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 
 const EVENT_TYPE = 'runtime_v2_prompt_activations_injected';
@@ -617,14 +616,7 @@ export async function handlePrinciplesStats(opts: PrinciplesStatsOptions): Promi
     const ledger = readLedgerAggregate(workspaceDir, cutoffIso, warnings);
 
     const receiptLedgerFlagEnabled = true;
-    let receiptSelfReportFlagEnabled: boolean | null = null;
-    try {
-      const loadResult = loadPdConfig(workspaceDir);
-      const { flags } = computeFlagsFromLoadResult(loadResult);
-      receiptSelfReportFlagEnabled = flags.principle_receipt_self_report?.enabled ?? null;
-    } catch {
-      warnings.push('feature flag states could not be determined (.pd/config.yaml unreadable?)');
-    }
+    const receiptSelfReportFlagEnabled = true;
 
     const result = buildResult({
       workspaceDir,

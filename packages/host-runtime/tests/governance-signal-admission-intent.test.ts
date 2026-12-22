@@ -72,14 +72,13 @@ const AUTHORED_INTENT = [
 
 let workspaceDir: string;
 
-function writeConfig(intentEnabled: boolean): void {
+function writeConfig(_intentEnabled = true): void {
   const config = getDefaultPdConfig() as Record<string, unknown> & {
     features: Record<string, unknown>;
     runtimeProfiles: Record<string, unknown>;
   };
   config.features = {
     ...config.features,
-    intent_engineering: { category: 'quiet', enabled: intentEnabled },
     // L3 automatic diagnosis is the execution path under test.
     openclaw_diagnostician_consumer: { category: 'quiet', enabled: true },
     // SPEC §9.6: this suite exercises the authorized B-class path.
@@ -337,9 +336,9 @@ describe('PRI-1233: governance admission → L3 execution captures the intent sn
     expect(snapshot).toMatchObject({ contentHash: computeIntentContentHash(AUTHORED_INTENT), lang: 'zh-CN' });
   }, 180_000);
 
-  it('flag OFF: the admitted pain diagnoses normally with NO snapshot and zero intent capture', async () => {
-    writeConfig(false);
-    writeIntent(AUTHORED_INTENT);
+  it('without INTENT.md: the admitted pain diagnoses normally with NO snapshot and zero intent capture', async () => {
+    writeConfig();
+    // No writeIntent(...) — workspace has no INTENT.md
     seedObservation();
     installAdapterSpy();
 

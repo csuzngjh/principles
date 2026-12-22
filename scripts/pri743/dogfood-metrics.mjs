@@ -113,7 +113,7 @@ try {
         diagnosedPains: diagnosed,
         diagnosisSuccessRate: totalPains > 0 ? Number((diagnosed / totalPains).toFixed(4)) : null,
         diagnosesByCategory: Object.fromEntries(byCategory.map((r) => [r.category, r.n])),
-        note: 'pain_diagnoses is gated by the pain_diagnosis_persistence flag (default off) — a zero rate may mean the flag is off, not that diagnosis failed',
+        note: 'pain_diagnoses records Stage A root-cause attribution rows written during diagnosis',
       };
       if (hasDiag.includes('principle_candidates')) {
         const promotedTasks = get(

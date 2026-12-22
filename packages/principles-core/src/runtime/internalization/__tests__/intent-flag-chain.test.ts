@@ -1,17 +1,6 @@
 /**
- * SIA v1.2 · P1-2 — `intent_engineering` closes the WHOLE chain, at the RUNNER
- * boundary.
- *
- * Prompt-builder unit tests cannot prove this: each runner reads the flag
- * itself and decides what reaches the runtime. This file therefore drives the
- * REAL DreamerRunner → PhilosopherRunner → ScribeRunner sequence over one
- * SQLite-backed state handle:
- *
- *   1. Stage A captured a snapshot (persisted in the diagnosis artifact);
- *   2. the flag is OFF for the whole run;
- *   3. every prompt payload is inspected at `startRun`;
- *   4. Scribe still emits V1, never V2;
- *   5. the persisted snapshot is untouched, and re-enabling the flag reuses it.
+ * Batch 2 Graduation — strategic intent propagation across Dreamer → Philosopher
+ * → Scribe runs unconditionally regardless of stale `intent_engineering` config.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -35,7 +24,7 @@ const DIAG_TASK = 'diag-router-task';
 const DREAMER_TASK = 'dreamer-task';
 const PHILOSOPHER_TASK = 'philosopher-task';
 const SCRIBE_TASK = 'scribe-task';
-const SCRIBE_TASK_FLAG_ON = 'scribe-task-flag-on';
+const SCRIBE_TASK_NO_INTENT = 'scribe-task-no-intent';
 
 const SNAPSHOT = {
   contentHash: 'sha256:stage-a-hash',
@@ -66,7 +55,7 @@ function effectiveConfig(intentEngineering: boolean): EffectivePdConfig {
   };
 }
 
-function diagContent(): Record<string, unknown> {
+function diagContent(withIntent = true): Record<string, unknown> {
   return {
     taskId: DIAG_TASK,
     rootCause: 'the merge bypassed the authoritative source check',
@@ -75,14 +64,18 @@ function diagContent(): Record<string, unknown> {
     evidence: [{ sourceRef: 'diag#ev1', note: 'observed bypass' }],
     recommendations: ['verify before merging'],
     confidence: 0.8,
-    intentTension: {
-      source: 'action_drift',
-      evidenceStrength: 'strong',
-      relatedIntentFields: ['why'],
-      evidence: ['diag#ev1'],
-      explanation: 'drifted from the owner intent',
-    },
-    intentSnapshot: SNAPSHOT,
+    ...(withIntent
+      ? {
+          intentTension: {
+            source: 'action_drift',
+            evidenceStrength: 'strong',
+            relatedIntentFields: ['why'],
+            evidence: ['diag#ev1'],
+            explanation: 'drifted from the owner intent',
+          },
+          intentSnapshot: SNAPSHOT,
+        }
+      : {}),
   };
 }
 
@@ -140,7 +133,7 @@ function scribePayload(): Record<string, unknown> {
   };
 }
 
-describe('intent_engineering flag — whole-chain shutdown (P1-2)', () => {
+describe('intent anchoring chain — unconditional propagation (Batch 2)', () => {
   let dir: string;
   let handle: RuntimeStateHandle;
 
@@ -154,7 +147,7 @@ describe('intent_engineering flag — whole-chain shutdown (P1-2)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  async function seedChain(): Promise<void> {
+  async function seedChain(withIntent = true): Promise<void> {
     const state = handle.stateManager;
     await state.createTask({ taskId: DIAG_TASK, taskKind: 'diag_router', status: 'succeeded', attemptCount: 1, maxAttempts: 3, diagnosticJson: '{}' });
     await state.createTask({
@@ -175,7 +168,7 @@ describe('intent_engineering flag — whole-chain shutdown (P1-2)', () => {
       sourceTaskId: DIAG_TASK,
       lineageArtifactIds: [],
       validationStatus: 'pending',
-      contentJson: JSON.stringify(diagContent()),
+      contentJson: JSON.stringify(diagContent(withIntent)),
       createdAt: NOW,
       updatedAt: NOW,
     });
@@ -236,20 +229,17 @@ describe('intent_engineering flag — whole-chain shutdown (P1-2)', () => {
     };
   }
 
-  it('flag off: no strategic field reaches Dreamer / Philosopher / Scribe, and Scribe stays V1', async () => {
-    await seedChain();
+  it('propagates strategic fields unconditionally across Dreamer / Philosopher / Scribe even with stale intent_engineering=false config', async () => {
+    await seedChain(true);
 
     // ── Dreamer ───────────────────────────────────────────────────────────────
     const dreamerRun = dreamer(false);
     const dreamerResult = await dreamerRun.runner.run(DREAMER_TASK);
     expect(dreamerResult.status).toBe('succeeded');
     const dreamerPrompt = dreamerRun.prompt();
-    expect(dreamerPrompt).not.toContain('intentSnapshot');
-    expect(dreamerPrompt).not.toContain('intentTension');
-    expect(dreamerPrompt).not.toContain('protect owner intent');
-    // Ordinary diagnosis material still reaches the prompt.
-    expect(dreamerPrompt).toContain('bypassed the authoritative source check');
-    expect(dreamerPrompt).toContain('diag#ev1');
+    expect(dreamerPrompt).toContain('intentSnapshot');
+    expect(dreamerPrompt).toContain('intentTension');
+    expect(dreamerPrompt).toContain('protect owner intent');
 
     const [dreamerArtifact] = await handle.stateManager.piArtifactStore.listBySourceTaskId(DREAMER_TASK);
     expect(dreamerArtifact).toBeDefined();
@@ -259,52 +249,46 @@ describe('intent_engineering flag — whole-chain shutdown (P1-2)', () => {
     const philosopherResult = await philosopherRun.runner.run(PHILOSOPHER_TASK);
     expect(philosopherResult.status).toBe('succeeded');
     const philosopherPrompt = philosopherRun.prompt();
-    expect(philosopherPrompt).not.toContain('intentSnapshot');
-    expect(philosopherPrompt).not.toContain('intentTension');
-    expect(philosopherPrompt).not.toContain('protect owner intent');
-    expect(philosopherPrompt).toContain('bypassed the authoritative source check');
-    expect(philosopherPrompt).toContain('diag#ev1');
+    expect(philosopherPrompt).toContain('intentSnapshot');
+    expect(philosopherPrompt).toContain('intentTension');
+    expect(philosopherPrompt).toContain('protect owner intent');
 
     // ── Scribe ────────────────────────────────────────────────────────────────
     const scribeRun = scribe(false);
     const scribeResult = await scribeRun.runner.run(SCRIBE_TASK);
     expect(scribeResult.status).toBe('succeeded');
     const scribePrompt = scribeRun.prompt();
-    expect(scribePrompt).not.toContain('intentSnapshot');
-    expect(scribePrompt).not.toContain('intentTension');
-    expect(scribePrompt).not.toContain('strategicIntent');
-    expect(scribePrompt).not.toContain('protect owner intent');
-    // Root cause / evidence / dreamer proposals are still present.
-    expect(scribePrompt).toContain('bypassed the authoritative source check');
-    expect(scribePrompt).toContain('diag#ev1');
-    expect(scribePrompt).toContain('merge without verification');
+    expect(scribePrompt).toContain('strategicIntent');
+    expect(scribePrompt).toContain('protect owner intent');
 
     const [scribeArtifact] = await handle.stateManager.piArtifactStore.listBySourceTaskId(SCRIBE_TASK);
     const contract = (JSON.parse(scribeArtifact?.contentJson ?? '{}') as Record<string, unknown>).intentContract as Record<string, unknown>;
-    expect(contract).toEqual(VALID_CONTRACT);
-    expect(Object.hasOwn(contract, 'schemaVersion')).toBe(false);
-    expect(Object.hasOwn(contract, 'strategicAssessment')).toBe(false);
+    expect(contract.schemaVersion).toBe(2);
+    expect((contract.strategicIntent as Record<string, unknown>).contentHash).toBe('sha256:stage-a-hash');
+    expect((contract.strategicAssessment as Record<string, unknown>).relevance).toBe('relevant');
+  }, 60000);
 
-    // ── The persisted Stage A snapshot is untouched ───────────────────────────
-    const persistedDiag = await handle.stateManager.piArtifactStore.getArtifactById('pi-diag');
-    const diag = JSON.parse(persistedDiag?.contentJson ?? '{}') as Record<string, unknown>;
-    expect(diag.intentSnapshot).toEqual(SNAPSHOT);
-    expect(diag.intentTension).toBeDefined();
+  it('degrades cleanly to relevance=not_configured in Scribe V2 when Stage A has no INTENT.md snapshot', async () => {
+    await seedChain(false);
 
-    // ── Re-enabling the flag reuses the ORIGINAL snapshot ─────────────────────
+    const dreamerRun = dreamer(false);
+    expect((await dreamerRun.runner.run(DREAMER_TASK)).status).toBe('succeeded');
+    const [dreamerArtifact] = await handle.stateManager.piArtifactStore.listBySourceTaskId(DREAMER_TASK);
+
+    const philosopherRun = await philosopher(false, dreamerArtifact?.artifactId ?? '');
+    expect((await philosopherRun.runner.run(PHILOSOPHER_TASK)).status).toBe('succeeded');
+
     await handle.stateManager.createTask({
-      taskId: SCRIBE_TASK_FLAG_ON, taskKind: 'scribe', status: 'pending', attemptCount: 0, maxAttempts: 3,
+      taskId: SCRIBE_TASK_NO_INTENT, taskKind: 'scribe', status: 'pending', attemptCount: 0, maxAttempts: 3,
       diagnosticJson: createPITaskDiagnosticJson({ dependencyTaskIds: [PHILOSOPHER_TASK], channel: 'prompt', timeoutMs: 1000, inputArtifactRefs: [], outputArtifactRefs: [] }),
     });
-    const scribeFlagOn = scribe(true, SCRIBE_TASK_FLAG_ON);
-    const flagOnResult = await scribeFlagOn.runner.run(SCRIBE_TASK_FLAG_ON);
-    expect(flagOnResult.status).toBe('succeeded');
-    expect(scribeFlagOn.prompt()).toContain('protect owner intent');
+    const scribeRun = scribe(false, SCRIBE_TASK_NO_INTENT);
+    expect((await scribeRun.runner.run(SCRIBE_TASK_NO_INTENT)).status).toBe('succeeded');
 
-    const [flagOnArtifact] = await handle.stateManager.piArtifactStore.listBySourceTaskId(SCRIBE_TASK_FLAG_ON);
-    const flagOnContract = (JSON.parse(flagOnArtifact?.contentJson ?? '{}') as Record<string, unknown>).intentContract as Record<string, unknown>;
-    expect(flagOnContract.schemaVersion).toBe(2);
-    expect((flagOnContract.strategicIntent as Record<string, unknown>).contentHash).toBe('sha256:stage-a-hash');
-    expect((flagOnContract.strategicAssessment as Record<string, unknown>).relevance).toBe('relevant');
+    const [scribeArtifact] = await handle.stateManager.piArtifactStore.listBySourceTaskId(SCRIBE_TASK_NO_INTENT);
+    const contract = (JSON.parse(scribeArtifact?.contentJson ?? '{}') as Record<string, unknown>).intentContract as Record<string, unknown>;
+    expect(contract.schemaVersion).toBe(2);
+    expect(contract.strategicIntent).toBeUndefined();
+    expect((contract.strategicAssessment as Record<string, unknown>).relevance).toBe('not_configured');
   }, 60000);
 });

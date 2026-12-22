@@ -719,15 +719,13 @@ const PAIN_AUTOMATION_CONFIG_MAX_BYTES = 256 * 1024;
 const VALID_FEATURE_CATEGORIES_FOR_PROJECTION = new Set(['core', 'quiet', 'gone', 'legacy_retire']);
 const VALID_FEATURE_SOURCES_FOR_PROJECTION = new Set(['owner', 'system']);
 
-// Mirror of the current registry defaults for exactly the three projected
-// flags (authoritative source: principles-core runtime/feature-flags/
+// Mirror of the current registry default for automatic_pain_submission
+// (authoritative source: principles-core runtime/feature-flags/
 // feature-flag-contract.ts). This is a display projection, not a second
-// authority: signal_collector=true, automatic_pain_submission=false,
-// internalization_auto_consumer=true.
+// authority. signalCollection and internalizationAutoConsumer graduated to
+// unconditional built-in capabilities in Clean-Slate Batch 1.
 const PAIN_AUTOMATION_PROJECTION_DEFAULTS = {
-  signalCollection: { id: 'signal_collector', enabled: true },
   automaticPainSubmission: { id: 'automatic_pain_submission', enabled: true },
-  internalizationAutoConsumer: { id: 'internalization_auto_consumer', enabled: true },
 } as const;
 
 function isPlainConfigRecord(value: unknown): value is Record<string, unknown> {
@@ -928,11 +926,7 @@ export function projectPainAutomation(
     workspaceDir,
     configPath,
     configStatus: 'read',
-    signalCollection: projectPainFeature(
-      features,
-      PAIN_AUTOMATION_PROJECTION_DEFAULTS.signalCollection.id,
-      PAIN_AUTOMATION_PROJECTION_DEFAULTS.signalCollection.enabled,
-    ),
+    signalCollection: { enabled: true, source: 'registry_default' },
     automaticPainSubmission: {
       ...automaticPain,
       nextAction: automaticPain.enabled === true
@@ -942,11 +936,8 @@ export function projectPainAutomation(
           : `Inspect or repair ${configPath}; the installer could not determine the workspace automatic Pain submission state. No ON/OFF value was inferred.`,
     },
     internalizationAutoConsumer: {
-      ...projectPainFeature(
-        features,
-        PAIN_AUTOMATION_PROJECTION_DEFAULTS.internalizationAutoConsumer.id,
-        PAIN_AUTOMATION_PROJECTION_DEFAULTS.internalizationAutoConsumer.enabled,
-      ),
+      enabled: true,
+      source: 'registry_default',
       meaning: 'Bounded consumer for ready internalization tasks; independent from Pain submission authorization.',
     },
     notes,

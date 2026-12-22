@@ -1170,10 +1170,7 @@ console.log(`[e2e-seed] principle_training_state.json written: ${Object.keys(led
 
 // ── 10. 写入最小有效 .pd/config.yaml ─────────────────────────────────────────
 // 必须包含 validatePdConfig 要求的所有 required sections（version/runtimeProfiles/
-// internalAgents/ui），features section 包含 intent_engineering=false（默认 off）。
-// 这样 intent-onboarding-flow.spec.ts 的 PATCH /config/features/intent_engineering
-// 只需 toggle 已存在的 flag，不会触发 auto-create-features 路径（该路径生成的不完整
-// config 会 fail validatePdConfig → 409 conflict）。
+// internalAgents/ui）。intent_engineering 已从特征开关毕业为无条件内置能力。
 const configPath = path.join(stateDir, 'config.yaml');
 const minimalConfig = {
   version: 1,
@@ -1183,7 +1180,6 @@ const minimalConfig = {
     environment: 'test',
   },
   features: {
-    intent_engineering: { category: 'quiet', enabled: false },
     rulecode_owner_live_decision: { category: 'core', enabled: ownerIdentityEnabled },
     rulecode_safety_controls: { category: 'core', enabled: true },
   },
@@ -1204,7 +1200,7 @@ const minimalConfig = {
   ui: { diagnostics: { mode: 'simple' } },
 };
 fs.writeFileSync(configPath, yaml.dump(minimalConfig), 'utf8');
-console.log('[e2e-seed] .pd/config.yaml written: intent_engineering=false (flag-off default)');
+console.log('[e2e-seed] .pd/config.yaml written');
 
 // PD_PROMPT_CAPACITY_V1 R-B2: prompt-channel approvals pass the route-aware
 // capacity precheck. This workspace is OpenClaw-hosted (flag-off → legacy list

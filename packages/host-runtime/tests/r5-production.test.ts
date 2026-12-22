@@ -270,7 +270,6 @@ async function exercise(hostKind:Host, mode:'positive'|'revoked'|'forged'|'inval
       const config=JSON.parse(fs.readFileSync(configFile,'utf8'));
       config.runtimeProfiles['pd.default'].baseUrl=server.baseUrl;
       config.runtimeProfiles['pd.default'].model='pd-test-model';
-      config.features.signal_collector.enabled=true;
       config.internalAgents.agents.signalCollector={...config.internalAgents.agents.signalCollector,enabled:true,runtimeProfile:'pd.default'};
       fs.writeFileSync(configFile,JSON.stringify(config));
     }

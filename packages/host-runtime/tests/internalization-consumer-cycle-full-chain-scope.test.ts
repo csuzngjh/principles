@@ -134,7 +134,6 @@ function cycle(workspace: string): Promise<{ ran: boolean; taskId?: string; task
 describe('internalization_full_chain scan scope — real cycle config composition', () => {
   it('flag explicitly OFF: the cycle executes dreamer tasks but never scans non-dreamer kinds', async () => {
     const workspace = makeWorkspace((config) => {
-      config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
       // Core flags honor an explicit emergency disable (computeEffectivePdConfig
       // core-flag branch) — this is the documented rollback path.
       config.features.internalization_full_chain = { category: 'core', enabled: false };
@@ -176,7 +175,6 @@ describe('internalization_full_chain scan scope — real cycle config compositio
 
   it('flag explicitly OFF: refinement triggers are not auto-enqueued even when scan evidence crosses the threshold', async () => {
     const workspace = makeWorkspace((config) => {
-      config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
       config.features.internalization_full_chain = { category: 'core', enabled: false };
     });
     const connection = new SqliteConnection({ workspaceDir: workspace });
@@ -210,8 +208,7 @@ describe('internalization_full_chain scan scope — real cycle config compositio
     const workspace = makeWorkspace((config) => {
       // Extreme sparse shape: the features section exists (required by the
       // validator) but carries NO entries at all — every flag, including
-      // internalization_auto_consumer and internalization_full_chain, must
-      // fall back to the registry defaults (both ON).
+      // internalization_full_chain, must fall back to the registry default (ON).
       config.features = {};
     });
     await seedTask(workspace, 'dreamer-seed-corr-scope-prompt', 'dreamer', 'succeeded', []);
@@ -236,7 +233,6 @@ describe('internalization_full_chain scan scope — real cycle config compositio
       // flag existed (2026-08-12) carries sibling entries but no
       // internalization_full_chain row. computeFeatureFlagsFromConfig seeds
       // every registry default first, so the missing row must resolve ON.
-      config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
       delete config.features.internalization_full_chain;
     });
     await seedTask(workspace, 'dreamer-seed-corr-scope-prompt', 'dreamer', 'succeeded', []);
@@ -250,7 +246,6 @@ describe('internalization_full_chain scan scope — real cycle config compositio
 
   it('dispatches a ready policy_refiner task through the real consumer switch, then continues to later ready work', async () => {
     const workspace = makeWorkspace((config) => {
-      config.features.internalization_auto_consumer = { category: 'quiet', enabled: true };
       config.features.internalization_full_chain = { category: 'core', enabled: true };
     });
     await seedTask(workspace, 'policy-refiner-oldest-corr-scope-prompt', 'policy_refiner', 'pending', []);
@@ -280,10 +275,9 @@ const briefArtifact = (statement: string): string => JSON.stringify({ principleI
 const briefTasks = (workspace: string): Promise<{ task_id: string; status: string; last_error: string | null }[]> =>
   withState(workspace, async sm => sm.connection.getDb().prepare("SELECT task_id,status,last_error FROM tasks WHERE task_kind='owner_brief' ORDER BY created_at,task_id").all() as { task_id: string; status: string; last_error: string | null }[]);
 
-/** One pending prompt approval whose artifact is a scribe output; both flags the brief stage needs are on. */
+/** One pending prompt approval whose artifact is a scribe output; the brief stage flag is on. */
 async function seedBriefSubject(): Promise<string> {
   const workspace = makeWorkspace(config => {
-    config.features.internalization_auto_consumer = { category:'quiet', enabled:true };
     config.features.owner_brief_generation = { category:'quiet', enabled:true };
   });
   await seedTask(workspace,'scribe-task','scribe','succeeded',[]);

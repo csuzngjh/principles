@@ -86,7 +86,6 @@ function writeConfig(): void {
   };
   config.features = {
     ...config.features,
-    intent_engineering: { category: 'quiet', enabled: true },
     automatic_pain_submission: { category: 'quiet', enabled: true },
   };
   config.runtimeProfiles = {

@@ -22,7 +22,7 @@ export type { CodexIngestionOptions, CodexIngestionOutcome, CodexTranscriptFromP
 export { decodeTranscriptWindow, createNodeTranscriptPort, TranscriptReplacedError, CODEX_INGESTION_MAX_BATCH_BYTES, CODEX_INGESTION_MAX_BATCH_RECORDS } from './ingestion/transcript-decoder.js';
 export type { TranscriptPort, TranscriptExpectedIdentity, DecodedDelta, TranscriptDecodeStop } from './ingestion/transcript-decoder.js';
 // PRI-624 Slice C: bounded catch-up + per-workspace worker cycle.
-export { catchUpCodexIngestion, CODEX_CATCH_UP_NEXT_ACTION } from './ingestion/catch-up.js';
+export { catchUpCodexIngestion } from './ingestion/catch-up.js';
 export type { CodexCatchUpOptions, CodexCatchUpResult, CodexCatchUpRolloutResult } from './ingestion/catch-up.js';
 export { locateCodexTranscriptByRolloutIdentity } from './ingestion/transcript-locate.js';
 export type { CodexTranscriptLookup } from './ingestion/transcript-locate.js';

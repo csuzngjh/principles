@@ -42,17 +42,13 @@ function pdFile(root: string, name: string): string | null {
 
 const FILENAME_ALLOWLIST = ['config.yaml', 'codex-ingestion-consent.json', 'conversation-ingestion-consent.json'];
 
-function makeWorkspace(options: { handEnableIngestion?: boolean } = {}): string {
+function makeWorkspace(): string {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-bdd-consent-'));
   fs.mkdirSync(path.join(ws, '.pd'), { recursive: true });
   fs.mkdirSync(path.join(ws, '.state'), { recursive: true });
   fs.writeFileSync(path.join(ws, '.state', 'trajectory.db'), '');
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
-  if (options.handEnableIngestion) {
-    config.features['codex_conversation_ingestion'].enabled = true;
-  }
-  // Multi-line YAML dump: the line-targeted editor needs a `features:` line.
   fs.writeFileSync(path.join(ws, '.pd', 'config.yaml'), yaml.dump(config, { indent: 2, lineWidth: 200, noRefs: true }));
   return ws;
 }
@@ -135,11 +131,6 @@ registry.given('an isolated Codex Workspace without a consent record', () => {
   beforeFiles = snapshot(ws);
 });
 
-registry.given('an isolated Codex Workspace with the ingestion flag hand-enabled and no consent record', () => {
-  ws = makeWorkspace({ handEnableIngestion: true });
-  beforeFiles = snapshot(ws);
-});
-
 registry.when('setup presents the ingestion disclosure', async () => {
   await runSetup({ workspace: ws, showDisclosure: true });
 });
@@ -160,7 +151,7 @@ registry.when('the Owner explicitly accepts after the disclosure', async () => {
   expect(report.status, JSON.stringify(report)).toBe('ok');
 });
 
-registry.then('the consent record exists with the granted decision and the ingestion flag is enabled', () => {
+registry.then('the consent record exists with the granted decision and config stays unchanged', () => {
   const read = readCodexIngestionConsent(ws);
   expect(read.ok && read.record?.decision).toBe('granted');
   if (read.ok && read.record) {
@@ -170,17 +161,15 @@ registry.then('the consent record exists with the granted decision and the inges
   const config = pdFile(ws, 'config.yaml');
   expect(config).not.toBeNull();
   if (config !== null) {
-    expect(fs.readFileSync(config, 'utf8')).toContain('enabled: true');
+    expect(fs.readFileSync(config, 'utf8')).toBe(beforeFiles.get(config));
   }
 });
 
 registry.then('no config outside the workspace consent flow was modified', () => {
-  // The consent flow touches exactly two files: config.yaml and the consent
-  // record (the allowlisted snapshot). New files may only be the consent
-  // record; every pre-existing file may only be the config.yaml flip.
+  // The consent flow touches only the consent ledger (new file); config.yaml
+  // and any other allowlisted files remain unchanged.
   const after = snapshot(ws);
   for (const [file, content] of beforeFiles) {
-    if (file.endsWith('config.yaml')) continue; // the flag flip is the point
     expect(after.get(file) ?? '', `unexpected change: ${file}`).toBe(content);
   }
   const consentPath = path.join(ws, '.state', 'conversation-ingestion-consent.json');
@@ -193,23 +182,17 @@ registry.when('the Owner explicitly declines', async () => {
   expect(report.decision).toBe('revoked');
 });
 
-registry.then('the consent record exists with the declined decision and the ingestion flag is off', () => {
+registry.then('the consent record exists with the declined decision and config stays unchanged', () => {
   const read = readCodexIngestionConsent(ws);
   expect(read.ok && read.record?.decision).toBe('revoked');
   const config = pdFile(ws, 'config.yaml');
   expect(config).not.toBeNull();
   if (config !== null) {
-    const content = fs.readFileSync(config, 'utf8');
-    expect(content).toContain('codex_conversation_ingestion:');
-    expect(content).toContain('enabled: false');
+    expect(fs.readFileSync(config, 'utf8')).toBe(beforeFiles.get(config));
   }
 });
 
 registry.then('no transcript was opened by the decline', () => {
-  // The decline only rewrites the two allowlisted .pd files; the handler has
-  // no transcript argument and no Codex-home FS surface. (The CODEX_HOME env
-  // assertion was removed in review round 3: it depends on the developer's
-  // machine environment, not on the behavior under test.)
   expect(readCodexIngestionConsent(ws).ok && readCodexIngestionConsent(ws).record?.decision).toBe('revoked');
 });
 
@@ -226,10 +209,13 @@ registry.then('nothing is recorded and nothing is enabled', () => {
   }
 });
 
-// ── §18-15 flag-off reversibility ─────────────────────────────────────────────
+// ── §18-15 consent revocation reversibility ───────────────────────────────────
 
-registry.given('an isolated Codex Workspace with conversation ingestion enabled and evidence recorded', () => {
-  ws = makeWorkspace({ handEnableIngestion: true });
+registry.given('an isolated Codex Workspace with conversation ingestion consented and evidence recorded', async () => {
+  ws = makeWorkspace();
+  const report = await runSetup({ workspace: ws, accept: true, json: true });
+  expect(report.status).toBe('ok');
+  beforeFiles = snapshot(ws);
   const now = new Date();
   const seeded = ingestGovernanceObservations({
     workspaceDir: ws,
@@ -244,17 +230,17 @@ registry.given('an isolated Codex Workspace with conversation ingestion enabled 
   expect(seeded.ok).toBe(true);
 });
 
-registry.when('the ingestion flag is turned off', async () => {
+registry.when('conversation ingestion consent is revoked', async () => {
   const report = await runSetup({ workspace: ws, decline: true, json: true });
   expect(report.status).toBe('ok');
 });
 
-registry.then('catch-up reports feature_disabled with zero transcript reads', async () => {
+registry.then('catch-up reports consent_not_granted:revoked with zero transcript reads', async () => {
   const result = await catchUpCodexIngestion({ workspaceDir: ws });
   expect(result.status).toBe('skipped');
   if (result.status === 'skipped') {
-    expect(result.reason).toBe('feature_disabled');
-    expect(result.nextAction).toContain('codex_conversation_ingestion');
+    expect(result.reason).toBe('consent_not_granted:revoked');
+    expect(result.nextAction).toContain('pd codex setup');
   }
 });
 
@@ -277,6 +263,7 @@ registry.given('an isolated Codex Workspace where the Owner declined ingestion',
   const report = await runSetup({ workspace: ws, decline: true, json: true });
   expect(report.status).toBe('ok');
   expect(report.decision).toBe('revoked');
+  beforeFiles = snapshot(ws);
 });
 
 registry.when('the production runtime initializer re-runs over the workspace', async () => {
@@ -294,13 +281,16 @@ registry.when('the production runtime initializer re-runs over the workspace', a
   void captured;
 });
 
-registry.then('the ingestion flag is still off and the declined consent record is untouched', () => {
+registry.then('config stays unchanged and the declined consent record is untouched', () => {
   const read = readCodexIngestionConsent(ws);
   expect(read.ok && read.record?.decision).toBe('revoked');
-  const config = fs.readFileSync(path.join(ws, '.pd', 'config.yaml'), 'utf8');
-  expect(config).toContain('codex_conversation_ingestion:');
-  expect(config).toContain('enabled: false');
-  expect(config).not.toMatch(/codex_conversation_ingestion:[\s\S]{0,40}enabled: true/);
+  const configPath = pdFile(ws, 'config.yaml');
+  expect(configPath).not.toBeNull();
+  if (configPath !== null) {
+    const config = fs.readFileSync(configPath, 'utf8');
+    expect(config).toBe(beforeFiles.get(configPath));
+    expect(config).not.toContain('codex_conversation_ingestion');
+  }
 });
 
 defineFeature(fs.readFileSync(resolveFeaturePath('docs/specs/features/codex-governance/codex-consent-reversibility.feature'), 'utf8'), registry);

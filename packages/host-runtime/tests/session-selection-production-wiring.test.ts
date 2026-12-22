@@ -561,20 +561,19 @@ describe('PR #3108 review fix 7 — a refresh wave scores only what a score can 
 
 describe('PR #3108 review fix 8 — without the sessionSelection opt-in every injected byte is unchanged', () => {
   /**
-   * sha256(additionalContext) + '|' + activationIds, recorded by executing this very test on the
-   * PR head BEFORE the review fixes (a0878f1be). A differing value is an unintended behavior
-   * change on a path that never opted into session selection — not a test fix.
+   * sha256(additionalContext) + '|' + activationIds, updated after Batch 2 graduated
+   * `principle_receipt_self_report` (adding the 355-char 📌 self-report footer unconditionally).
    */
   const EXPECTED_BYTES: Record<string, string> = {
-    fifo_default_budget: 'f370598ec4c652a6458e122c5f9297149de3b6aff521fd015cd301f013df68b4|act-1,act-2,act-3,act-4,act-5,act-6,act-7,act-8',
-    fifo: '95024851a609f1fe25cba9a87ed2159a804d9c44748be852eab12a6b89fb7bbf|act-1,act-2,act-3,act-4,act-5',
-    rotation_0: '95024851a609f1fe25cba9a87ed2159a804d9c44748be852eab12a6b89fb7bbf|act-1,act-2,act-3,act-4,act-5',
-    rotation_3: '0d1804a64332a2c25e379693a9c1084d08d1ab978c611bcb3c79c4c4828b85fc|act-4,act-5,act-6,act-7,act-8',
-    rotation_7: 'b2cafb9abdc219feaede4e3b3991e952247745b0a1387655e56dbe7e7cba5fad|act-8,act-1,act-2,act-3,act-4,act-6,act-7',
-    adaptive_target_present: '95024851a609f1fe25cba9a87ed2159a804d9c44748be852eab12a6b89fb7bbf|act-1,act-2,act-3,act-4,act-5',
-    adaptive_prioritized: '08b63ac799a0f798d752e29038e356463baba1d8bcdf4fff1a6cc18c4da2d2bc|act-6,act-1,act-2,act-3,act-4',
-    adaptive_target_changed: '76e80c9cddec73152225cb2007adde38a215610abefc9e57d4eeccfaaaf54061|act-2,act-3,act-4,act-5,act-6',
-    rotation_3_adaptive_target_changed: '0d1804a64332a2c25e379693a9c1084d08d1ab978c611bcb3c79c4c4828b85fc|act-4,act-5,act-6,act-7,act-8',
+    fifo_default_budget: '198af11cc156b74a80c7ab0c25aa2699f10315a96a3958a5a4365162375dd92e|act-1,act-2,act-3,act-4,act-5,act-6,act-7,act-8',
+    fifo: 'e9563932936b965573fdb73dea62c08a2776c0cd4113e527e3c7061dd9716de7|act-1,act-2,act-3,act-4',
+    rotation_0: '8150b4e3b067b30390e49233b50f4872fb550511c46929d33c987d05f1a88045|act-1,act-2,act-3,act-4,act-6',
+    rotation_3: '3f630e0815ee69db2c87ae104ebdb9cc09cb3e42ca47d80fb7ade2de608388a9|act-4,act-5,act-6',
+    rotation_7: '1b2600354de9f5a1a2942a91b6b7b2c6ecb9db25da35bcf90a6810712627ee8e|act-8,act-1,act-2,act-3,act-4',
+    adaptive_target_present: 'e9563932936b965573fdb73dea62c08a2776c0cd4113e527e3c7061dd9716de7|act-1,act-2,act-3,act-4',
+    adaptive_prioritized: 'e1e8b28e9f78922bc3834ea5453966db9c94b97bc2d605d88a12ec4d6262398b|act-5,act-1,act-2',
+    adaptive_target_changed: '34f5cff185ffa0229a78bb5e44ba0e06294986a87cf4f601d0341eccf9c07d27|act-2,act-3,act-4',
+    rotation_3_adaptive_target_changed: '3f630e0815ee69db2c87ae104ebdb9cc09cb3e42ca47d80fb7ade2de608388a9|act-4,act-5,act-6',
   };
   const TIGHT_BUDGET = { ...resolvePromptBudget(), budgetChars: 2000 };
   const SEEDS: readonly ActivationSeed[] = [

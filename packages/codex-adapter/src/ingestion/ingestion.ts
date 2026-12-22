@@ -4,9 +4,9 @@ import { classifyCodexVersion } from './codex-version.js';
  * Codex conversation ingestion orchestrator (Codex Governance Closure
  * Slice A; SPEC rev 2 §7/§9/§17; PRI-1171 P1 seam migration).
  *
- * Called by pd-hook ONLY after both `host.codex` and
- * `codex_conversation_ingestion` are enabled — the flag check happens
- * before any transcript filesystem I/O, so flag-off means this module is
+ * Called by pd-hook ONLY after `host.codex` is enabled and Codex
+ * conversation-ingestion consent is granted — the gate check happens before
+ * any transcript filesystem I/O, so non-granted consent means this module is
  * never entered and the transcript boundary receives zero calls (SPEC §10
  * hard privacy invariant, proven by a port spy test).
  *
@@ -269,9 +269,8 @@ function ingestTranscriptDelta({ fallbackRootSessionId, transcriptPath, workspac
     // Let the shared locator record a missing Stop path. It never discovers
     // other sessions or creates a checkpoint when the hint is absent.
     hints: transcriptPath === null ? {} : { transcriptPath },
-    // The double FLAG gate (host.codex ∧ codex_conversation_ingestion) is
-    // checked by pd-hook / catch-up BEFORE this module is entered; the consent
-    // LEDGER gate below is the PRI-1262 formal judgment.
+    // The host.codex gate is checked by pd-hook / catch-up BEFORE this module
+    // is entered; the consent LEDGER gate below is the PRI-1262 formal judgment.
     flags: { ingestionEnabled: true },
     consent: resolveCodexConsentGate(workspaceDir),
     // PRI-1179: the STORED TEXT bound is a separate fact from the gate above —

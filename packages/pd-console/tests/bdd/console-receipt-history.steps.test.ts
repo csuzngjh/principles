@@ -109,8 +109,8 @@ registry.given(/原则 princ-B 有一条 kind 异常的脏记录/, () => {
   conn.close();
 });
 
-registry.given(/\.pd\/config\.yaml 关闭 principle_receipt_self_report/, () => {
-  expect(updateFeatureFlag(workspaceDir, 'principle_receipt_self_report', false).ok).toBe(true);
+registry.given(/\.pd\/config\.yaml 关闭 prompt_full_pipeline/, () => {
+  expect(updateFeatureFlag(workspaceDir, 'prompt_full_pipeline', false).ok).toBe(true);
 });
 
 registry.when(/查询原则 (\S+) 的生效履历/, async (_m: string, principleId: string) => {

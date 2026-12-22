@@ -30,7 +30,6 @@ import {
   PainToPrincipleService,
   PrincipleTreeLedgerAdapter,
   isRuntimeConfigError,
-  isFeatureEnabled,
   resolveDiagnosticianCapability,
   evaluatePainIngress,
   DEFAULT_PAIN_SCORE,
@@ -39,7 +38,7 @@ import type { PainIngressDecision, IngressEvidenceEntry, PainEvidenceEntry, Pain
 import { resolveWorkspacePipelineHostDeps } from '@principles/host-runtime';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { resolveRuntimeFromPdConfig } from '../services/resolve-runtime-from-pd-config.js';
-import { loadPdConfig, computeFlagsFromLoadResult } from '../services/pd-config-loader.js';
+import { loadPdConfig } from '../services/pd-config-loader.js';
 import { findManagedPainInstall, sendNewLocalCliPain } from '../services/local-pain-journal.js';
 import { acquireTrajectoryEvidenceFromDb, acquireCodexToolFailureEvidenceFromDb } from './build-trajectory-evidence.js';
 
@@ -444,10 +443,8 @@ export async function handlePainRecord(opts: RecordOptions): Promise<void> {
   }
   const effectiveConfig = configResult.ok ? configResult.effective : configResult.defaults;
 
-  // PRI-369: Determine async mode from feature flag + --wait override
-  const featureFlags = computeFlagsFromLoadResult(configResult);
-  const asyncFlagEnabled = isFeatureEnabled(featureFlags, 'diagnostician_async_cli');
-  const asyncMode = asyncFlagEnabled && !opts.wait; // --wait overrides flag to force sync
+  // PRI-369 (graduated Batch 3): async by default; --wait forces synchronous diagnosis
+  const asyncMode = !opts.wait;
 
   // SPEC-PD-PIPELINE-SPINE-001 §4.2 (PRI-1292 Phase 2A): the five host
   // collaborators come from the ONE assembly point — the trajectory reader and

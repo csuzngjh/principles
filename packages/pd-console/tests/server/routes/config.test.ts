@@ -142,7 +142,7 @@ const VALID_CONFIG = {
     prompt: { category: 'core', enabled: true },
     code_tool_hook: { category: 'core', enabled: true },
     defer_archive: { category: 'core', enabled: true },
-    feedback_channel: { category: 'quiet', enabled: true },
+    openclaw_diagnostician_consumer: { category: 'quiet', enabled: true },
   },
   runtimeProfiles: {
     'openclaw.default': { type: 'openclaw', source: 'default' },
@@ -1239,27 +1239,27 @@ describe('PRI-332: GET/PATCH /principles/output-language', () => {
 
 describe('PATCH /api/config/features/:featureName', () => {
   it('enables a registered feature flag and persists to config.yaml', async () => {
-    // Config with a features section that includes intent_engineering (disabled)
+    // Config with a features section that includes prompt_full_pipeline (disabled)
     writeConfig({
       ...VALID_CONFIG,
       features: {
         ...VALID_CONFIG.features,
-        intent_engineering: { category: 'quiet', enabled: false },
+        prompt_full_pipeline: { category: 'quiet', enabled: false },
       },
     });
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(200);
     const data = okEnvelope<{ feature: string; enabled: boolean }>(res);
-    expect(data.feature).toBe('intent_engineering');
+    expect(data.feature).toBe('prompt_full_pipeline');
     expect(data.enabled).toBe(true);
 
     // Verify persisted to disk
@@ -1267,7 +1267,7 @@ describe('PATCH /api/config/features/:featureName', () => {
     const raw = fs.readFileSync(configPath, 'utf8');
     const parsed = yaml.load(raw) as Record<string, unknown>;
     const features = parsed.features as Record<string, unknown>;
-    const ie = features.intent_engineering as Record<string, unknown>;
+    const ie = features.prompt_full_pipeline as Record<string, unknown>;
     expect(ie.enabled).toBe(true);
 
     // Verify other feature flags are preserved
@@ -1295,13 +1295,13 @@ describe('PATCH /api/config/features/:featureName', () => {
   it('rejects non-boolean enabled with 400', async () => {
     writeConfig(VALID_CONFIG);
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       body: { enabled: 'true' },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(400);
@@ -1318,18 +1318,18 @@ describe('PATCH /api/config/features/:featureName', () => {
       ui: { diagnostics: { mode: 'simple' } },
     });
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(200);
     const body = okEnvelope<{ feature: string; enabled: boolean }>(res);
-    expect(body.feature).toBe('intent_engineering');
+    expect(body.feature).toBe('prompt_full_pipeline');
     expect(body.enabled).toBe(true);
 
     // N1 — verify the auto-create side effect on disk, not just the response.
@@ -1342,9 +1342,9 @@ describe('PATCH /api/config/features/:featureName', () => {
     if (!isRecord(parsed)) throw new Error('unreachable: parsed config is not a record');
     expect(isRecord(parsed.features)).toBe(true);
     if (!isRecord(parsed.features)) throw new Error('unreachable: features is not a record');
-    const intentEngineering = parsed.features.intent_engineering;
+    const intentEngineering = parsed.features.prompt_full_pipeline;
     expect(isRecord(intentEngineering)).toBe(true);
-    if (!isRecord(intentEngineering)) throw new Error('unreachable: intent_engineering is not a record');
+    if (!isRecord(intentEngineering)) throw new Error('unreachable: prompt_full_pipeline is not a record');
     expect(intentEngineering.enabled).toBe(true);
   });
 
@@ -1364,13 +1364,13 @@ describe('PATCH /api/config/features/:featureName', () => {
       ].join('\n'),
     );
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(409);
@@ -1386,13 +1386,13 @@ describe('PATCH /api/config/features/:featureName', () => {
   it('rejects malformed existing config with 409', async () => {
     writeMalformedConfig('version: [unclosed\n');
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(409);
@@ -1403,18 +1403,18 @@ describe('PATCH /api/config/features/:featureName', () => {
       ...VALID_CONFIG,
       features: {
         ...VALID_CONFIG.features,
-        intent_engineering: { category: 'quiet', enabled: false },
+        prompt_full_pipeline: { category: 'quiet', enabled: false },
       },
       principles: { outputLanguage: 'en' },
     });
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(200);
@@ -1431,12 +1431,12 @@ describe('PATCH /api/config/features/:featureName', () => {
 
   it('returns 405 on non-PATCH methods for features', async () => {
     const req = createMockRequest('GET', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(405);
@@ -1450,13 +1450,13 @@ describe('PATCH /api/config/features/:featureName', () => {
 
     try {
       const req = createMockRequest('PATCH', {
-        url: '/api/config/features/intent_engineering',
+        url: '/api/config/features/prompt_full_pipeline',
         body: { enabled: true },
       });
       const res = createMockResponse();
       await handleConfigRoute(req, res, {
         workspaceDir,
-        subPath: '/features/intent_engineering',
+        subPath: '/features/prompt_full_pipeline',
       });
 
       expect(res.statusCode).toBe(500);
@@ -1489,13 +1489,13 @@ describe('PATCH /api/config/features/:featureName', () => {
 
     try {
       const req = createMockRequest('PATCH', {
-        url: '/api/config/features/intent_engineering',
+        url: '/api/config/features/prompt_full_pipeline',
         body: { enabled: true },
       });
       const res = createMockResponse();
       await handleConfigRoute(req, res, {
         workspaceDir,
-        subPath: '/features/intent_engineering',
+        subPath: '/features/prompt_full_pipeline',
       });
 
       expect(res.statusCode).toBe(500);
@@ -1512,13 +1512,13 @@ describe('PATCH /api/config/features/:featureName', () => {
   it('rejects invalid JSON body with 400', async () => {
     writeConfig(VALID_CONFIG);
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       rawBody: '{invalid json',
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(400);
@@ -1529,13 +1529,13 @@ describe('PATCH /api/config/features/:featureName', () => {
   it('rejects array body (not object) with 400', async () => {
     writeConfig(VALID_CONFIG);
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       rawBody: '[1, 2, 3]',
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(400);
@@ -1546,13 +1546,13 @@ describe('PATCH /api/config/features/:featureName', () => {
   it('rejects body missing enabled field with 400', async () => {
     writeConfig(VALID_CONFIG);
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       body: { foo: 'bar' },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(400);
@@ -1583,13 +1583,13 @@ describe('PATCH /api/config/features/:featureName', () => {
     // Construct a body > 64KB to trigger readBody rejection
     const hugePayload = { enabled: true, padding: 'x'.repeat(70 * 1024) };
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       body: hugePayload,
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
 
     expect(res.statusCode).toBe(400);
@@ -1605,7 +1605,7 @@ describe('PATCH /api/config/features/:featureName', () => {
     writeConfig(VALID_CONFIG);
     const result = store.updateFeatureFlag(
       workspaceDir,
-      'intent_engineering',
+      'prompt_full_pipeline',
       'not-boolean' as unknown as boolean,
     );
     expect(result.ok).toBe(false);
@@ -1625,7 +1625,7 @@ describe('PATCH /api/config/features/:featureName', () => {
     });
 
     try {
-      const result = store.updateFeatureFlag(workspaceDir, 'intent_engineering', true);
+      const result = store.updateFeatureFlag(workspaceDir, 'prompt_full_pipeline', true);
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error).toBe('read_error');
@@ -2203,19 +2203,19 @@ describe('PRI-637: Console toggle records owner provenance', () => {
   it('writes source: owner for the toggled flag', async () => {
     writeConfig(VALID_CONFIG);
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/feedback_channel',
+      url: '/api/config/features/openclaw_diagnostician_consumer',
       body: { enabled: false },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/feedback_channel',
+      subPath: '/features/openclaw_diagnostician_consumer',
     });
     expect(res.statusCode).toBe(200);
 
     const features = readFeatures();
-    expect(features.feedback_channel?.enabled).toBe(false);
-    expect(features.feedback_channel?.source).toBe('owner');
+    expect(features.openclaw_diagnostician_consumer?.enabled).toBe(false);
+    expect(features.openclaw_diagnostician_consumer?.source).toBe('owner');
   });
 
   it('auto-creates a SPARSE features section on fresh configs (no default snapshot)', async () => {
@@ -2227,22 +2227,22 @@ describe('PRI-637: Console toggle records owner provenance', () => {
       ui: { diagnostics: { mode: 'simple' } },
     });
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
     expect(res.statusCode).toBe(200);
 
     const features = readFeatures();
     // PRI-637: only the toggled flag is written — the feature section must NOT
     // become a permanent snapshot of every registry default.
-    expect(Object.keys(features)).toEqual(['intent_engineering']);
-    expect(features.intent_engineering?.enabled).toBe(true);
-    expect(features.intent_engineering?.source).toBe('owner');
+    expect(Object.keys(features)).toEqual(['prompt_full_pipeline']);
+    expect(features.prompt_full_pipeline?.enabled).toBe(true);
+    expect(features.prompt_full_pipeline?.source).toBe('owner');
   });
 
   it('upgrades a legacy source-less entry to owner on explicit toggle', async () => {
@@ -2250,24 +2250,24 @@ describe('PRI-637: Console toggle records owner provenance', () => {
       ...VALID_CONFIG,
       features: {
         ...VALID_CONFIG.features,
-        feedback_channel: { category: 'quiet', enabled: false },
+        openclaw_diagnostician_consumer: { category: 'quiet', enabled: false },
       },
     });
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/feedback_channel',
+      url: '/api/config/features/openclaw_diagnostician_consumer',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/feedback_channel',
+      subPath: '/features/openclaw_diagnostician_consumer',
     });
     expect(res.statusCode).toBe(200);
 
     const features = readFeatures();
-    expect(features.feedback_channel?.enabled).toBe(true);
+    expect(features.openclaw_diagnostician_consumer?.enabled).toBe(true);
     // Explicit Owner action converts LEGACY_UNKNOWN → OWNER_PIN (PRI-637 §9.C).
-    expect(features.feedback_channel?.source).toBe('owner');
+    expect(features.openclaw_diagnostician_consumer?.source).toBe('owner');
     // Other flags untouched.
     expect(features.prompt?.enabled).toBe(true);
   });
@@ -2284,7 +2284,7 @@ describe('PRI-637: config writers do not snapshot merged defaults (sparse overri
     // must NOT materialize into config after an agent-binding update.
     writeConfig({
       ...VALID_CONFIG,
-      features: { feedback_channel: { category: 'quiet', enabled: false } },
+      features: { openclaw_diagnostician_consumer: { category: 'quiet', enabled: false } },
     });
     const req = createMockRequest('PATCH', {
       url: '/api/config/agents/diagnostician/binding',
@@ -2298,14 +2298,14 @@ describe('PRI-637: config writers do not snapshot merged defaults (sparse overri
     expect(res.statusCode).toBe(200);
 
     const features = readConfig().features as Record<string, unknown>;
-    expect(Object.keys(features)).toEqual(['feedback_channel']);
-    expect(features.feedback_channel).toEqual({ category: 'quiet', enabled: false });
+    expect(Object.keys(features)).toEqual(['openclaw_diagnostician_consumer']);
+    expect(features.openclaw_diagnostician_consumer).toEqual({ category: 'quiet', enabled: false });
   });
 
   it('updateDefaultRuntime preserves a sparse features section', async () => {
     writeConfig({
       ...VALID_CONFIG,
-      features: { feedback_channel: { category: 'quiet', enabled: false } },
+      features: { openclaw_diagnostician_consumer: { category: 'quiet', enabled: false } },
     });
     const req = createMockRequest('PATCH', {
       url: '/api/config/default-runtime',
@@ -2319,8 +2319,8 @@ describe('PRI-637: config writers do not snapshot merged defaults (sparse overri
     expect(res.statusCode).toBe(200);
 
     const features = readConfig().features as Record<string, unknown>;
-    expect(Object.keys(features)).toEqual(['feedback_channel']);
-    expect(features.feedback_channel).toEqual({ category: 'quiet', enabled: false });
+    expect(Object.keys(features)).toEqual(['openclaw_diagnostician_consumer']);
+    expect(features.openclaw_diagnostician_consumer).toEqual({ category: 'quiet', enabled: false });
   });
 
   it('updateFeatureFlag preserves other unknown flags and sections', async () => {
@@ -2333,13 +2333,13 @@ describe('PRI-637: config writers do not snapshot merged defaults (sparse overri
       customSection: { note: 'preserve-me' },
     });
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/feedback_channel',
+      url: '/api/config/features/openclaw_diagnostician_consumer',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/feedback_channel',
+      subPath: '/features/openclaw_diagnostician_consumer',
     });
     expect(res.statusCode).toBe(200);
 
@@ -2370,19 +2370,19 @@ describe('PRI-645: Console writers on a sparse fresh workspace', () => {
     // Fresh PRI-645 bootstrap shape: section present, map empty.
     writeConfig({ ...VALID_CONFIG, features: {} });
     const req = createMockRequest('PATCH', {
-      url: '/api/config/features/intent_engineering',
+      url: '/api/config/features/prompt_full_pipeline',
       body: { enabled: true },
     });
     const res = createMockResponse();
     await handleConfigRoute(req, res, {
       workspaceDir,
-      subPath: '/features/intent_engineering',
+      subPath: '/features/prompt_full_pipeline',
     });
     expect(res.statusCode).toBe(200);
 
     const features = readConfig().features as Record<string, unknown>;
-    expect(Object.keys(features)).toEqual(['intent_engineering']);
-    expect(features.intent_engineering).toEqual({ category: 'quiet', enabled: true, source: 'owner' });
+    expect(Object.keys(features)).toEqual(['prompt_full_pipeline']);
+    expect(features.prompt_full_pipeline).toEqual({ category: 'quiet', enabled: true, source: 'owner' });
   });
 
   it('updateAgentBinding keeps features: {} sparse (empty object is a valid feature map)', async () => {

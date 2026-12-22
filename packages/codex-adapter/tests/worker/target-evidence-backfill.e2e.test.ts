@@ -174,8 +174,6 @@ function makeWorkspace(): E2eWorkspace {
   writeGrantedCodexConsent(root);
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
-  config.features.codex_conversation_ingestion.enabled = true;
-  config.features.internalization_auto_consumer.enabled = true;
   config.features.automatic_pain_submission = { category: 'quiet', enabled: true };
   config.features.host_identity_minimal_metadata = { category: 'quiet', enabled: true };
   config.internalAgents = config.internalAgents ?? { defaultRuntime: 'pd.default', agents: {} };

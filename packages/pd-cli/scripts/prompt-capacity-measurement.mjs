@@ -59,7 +59,7 @@ function makeWorkspace(opts) {
   const config = getDefaultPdConfig();
   // PRI-1137: `abstraction_layer_v1` is a gone tombstone — there is no route to
   // switch, so the measurement never toggles it.
-  if (opts.selfReport) config.features.principle_receipt_self_report = { ...config.features.principle_receipt_self_report, enabled: true };
+  // Batch 2: `principle_receipt_self_report` graduated unconditionally into the directive renderer.
   fs.writeFileSync(path.join(dir, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
   return dir;
 }

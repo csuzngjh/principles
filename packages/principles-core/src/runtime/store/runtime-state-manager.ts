@@ -904,7 +904,7 @@ export class RuntimeStateManager {
 
   /**
    * Persist the diagnostician's root-cause attribution for a pain. Called by
-   * PainSignalBridge.onDiagnosisComplete when pain_diagnosis_persistence is on.
+   * PainSignalBridge.onDiagnosisComplete on diagnosis completion.
    * Idempotent per (taskId, diagnosisId).
    */
   async recordPainDiagnosis(input: PainDiagnosisWriteInput): Promise<PainDiagnosisRecord> {

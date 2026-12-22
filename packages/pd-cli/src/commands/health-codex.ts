@@ -73,11 +73,6 @@ interface CodexHealthReport {
     reason?: string;
     nextAction?: string;
   };
-  ingestionFlag: Degradable<{
-    name: 'codex_conversation_ingestion';
-    enabled: boolean;
-    source: 'user_config' | 'defaults' | 'malformed';
-  }>;
   consent: Degradable<{
     state: 'granted' | 'revoked' | 'pending' | 'failed' | 'not_present' | 'flag_on_without_grant';
     decidedAt?: string;
@@ -375,14 +370,7 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
       workspaceInit = { initialized: true };
     }
   }
-  const ingestionFlag: CodexHealthReport['ingestionFlag'] = configLoad.ok
-    ? {
-        name: 'codex_conversation_ingestion',
-        enabled: isFeatureEnabled(computeFeatureFlagsFromConfig(configLoad.effective), 'codex_conversation_ingestion'),
-        source: configLoad.source,
-      }
-    : { reason: `config_unreadable: ${configLoad.errors[0]?.reason ?? 'unknown'}`, nextAction: 'Repair .pd/config.yaml so the flag state can be evaluated.' };
-  const ingestionEnabled = 'enabled' in ingestionFlag ? ingestionFlag.enabled : false;
+  const ingestionEnabled = configLoad.ok && hostCodexEnabled;
 
   // ── Consent state (decision metadata only — never captured text) ──────────
   let consent: CodexHealthReport['consent'];
@@ -403,7 +391,7 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
         ...(state === 'flag_on_without_grant'
           ? {
               reason: 'flag_enabled_without_consent_record',
-              nextAction: 'The ingestion flag was enabled outside the disclosed consent flow. Run `pd codex setup` to present the disclosure and record (or reverse) the decision.',
+              nextAction: 'Codex conversation ingestion is active without a consent record. Run `pd codex setup` to present the disclosure and record (or reverse) the decision.',
             }
           : {}),
         ...(disclosureStale
@@ -596,7 +584,6 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
             nextAction: `Enable the Codex host adapter by setting features.host.codex.enabled=true in ${resolvedWorkspace}/.pd/config.yaml, then re-run \`pd health --host codex\`.`,
           }),
     },
-    ingestionFlag,
     consent,
     workspaceInit,
     hooksTrust,
@@ -656,12 +643,6 @@ export async function handleHealthCodex(opts: CodexHealthOptions = {}): Promise<
   line('codexIngestionVerifiedVersion', report.codexIngestionVerifiedVersion);
   for (const mcpLine of formatMcpHealthLines(report.mcp)) console.log(mcpLine);
   line('featureFlag.host.codex', `${String(report.featureFlag.enabled)} (${report.featureFlag.source})`);
-  if ('enabled' in report.ingestionFlag) {
-    line('ingestionFlag.codex_conversation_ingestion', `${String(report.ingestionFlag.enabled)} (${report.ingestionFlag.source})`);
-  } else {
-    line('ingestionFlag', `unknown (${report.ingestionFlag.reason})`);
-    line('ingestionFlag.nextAction', report.ingestionFlag.nextAction);
-  }
   if ('state' in report.consent) line('consent.state', report.consent.state);
   else {
     line('consent', `unknown (${report.consent.reason})`);

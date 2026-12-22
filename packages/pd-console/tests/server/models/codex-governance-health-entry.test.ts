@@ -74,7 +74,6 @@ function makePdCliEntry(runtimeDir: string, mode: 'file' | 'absent' | 'directory
     "  workspace: argv[argv.indexOf('--workspace') + 1] ?? '',",
     "  adapterVersion: 'fixture', runtimeVersion: 'fixture',",
     "  codexIngestionMinVersion: '0', codexIngestionVerifiedVersion: '0',",
-    "  ingestionFlag: { enabled: true, source: 'fixture' },",
     "  consent: { state: 'granted' }, workspaceInit: { initialized: true },",
     '  hooksTrust: { detectable: false },',
     "  worker: { mode: 'fixture', registeredInInstallManifest: true },",

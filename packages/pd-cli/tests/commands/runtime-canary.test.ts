@@ -148,7 +148,7 @@ describe('runCanaryChecks', () => {
         prompt: { id: 'prompt', category: 'core', enabled: true },
         code_tool_hook: { id: 'code_tool_hook', category: 'core', enabled: true },
         defer_archive: { id: 'defer_archive', category: 'core', enabled: true },
-        gfi: { id: 'gfi', category: 'quiet', enabled: true },
+        openclaw_diagnostician_consumer: { id: 'openclaw_diagnostician_consumer', category: 'quiet', enabled: true },
       },
       enabledChannels: ['prompt', 'code_tool_hook', 'defer_archive'],
       warnings: [],

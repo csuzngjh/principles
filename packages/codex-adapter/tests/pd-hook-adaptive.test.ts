@@ -130,12 +130,12 @@ async function fixture(options: FixtureOptions): Promise<string> {
 /** Measures the same shared-directive costs the production packer uses. */
 async function measureCosts(root: string) {
   const read = await readPromptActivationCandidates({ workspaceDir: root, includeAuthority: true });
-  const base = sharedDirectiveBaseChars({ escapeFn: escapeXml, selfReportInstruction: false });
+  const base = sharedDirectiveBaseChars({ escapeFn: escapeXml, selfReportInstruction: true });
   const blocks: Record<string, number> = {};
   for (const principle of read.principles) {
     blocks[principle.principleId] = measureSharedDirectiveBlockChars(principle, {
       escapeFn: escapeXml,
-      selfReportInstruction: false,
+      selfReportInstruction: true,
     });
   }
   return { base, blocks };

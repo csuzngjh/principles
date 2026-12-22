@@ -12,43 +12,26 @@ import { computeEffectivePdConfig } from '../../config/pd-config-effective.js';
  * Closure Slice A; SPEC rev 2 §17, ADR-0020 §11.2).
  */
 
-describe('codex_conversation_ingestion flag registration', () => {
-  it('is registered quiet and default-on in the flag SSoT (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6)', () => {
+describe('codex_conversation_ingestion flag retirement (Clean-Slate Batch 1)', () => {
+  it('is no longer registered in DEFAULT_FEATURE_FLAGS or QUIET_FLAG_LIFECYCLE', () => {
     const flag = DEFAULT_FEATURE_FLAGS.find((entry) => entry.id === 'codex_conversation_ingestion');
-    expect(flag).toBeDefined();
-    expect(flag).toMatchObject({ category: 'quiet', enabled: true, since: '2026-08-29' });
-    expect(flag?.description).toContain('SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6');
+    expect(flag).toBeUndefined();
+    expect(Object.hasOwn(QUIET_FLAG_LIFECYCLE, 'codex_conversation_ingestion')).toBe(false);
   });
 
-  it('has a complete KEEP_QUIET lifecycle census entry', () => {
-    const entry = QUIET_FLAG_LIFECYCLE.codex_conversation_ingestion;
-    expect(entry).toBeDefined();
-    if (entry === undefined) throw new Error('census entry missing');
-    expect(entry.decision).toBe('KEEP_QUIET');
-    expect(entry.consumers.length).toBeGreaterThan(0);
-    expect(entry.decided).toBe('2026-08-29');
-    expect(entry.graduationCriteria).toContain('R1');
-    expect(entry.retirementCriteria.length).toBeGreaterThan(0);
-  });
-
-  it('defaults on under pure defaults (SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6)', () => {
+  it('is absent from pure default flags and stale overrides emit unknown flag ignored', () => {
     const effective = computeEffectivePdConfig(null);
     const flags = computeFeatureFlagsFromConfig(effective);
-    expect(isFeatureEnabled(flags, 'codex_conversation_ingestion')).toBe(true);
-  });
+    expect(isFeatureEnabled(flags, 'codex_conversation_ingestion')).toBe(false);
+    expect(Object.hasOwn(flags.flags, 'codex_conversation_ingestion')).toBe(false);
 
-  it('is independently switchable via workspace config override without touching host.codex', () => {
     const configPath = '/workspace/.pd/config.yaml';
-    const base = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(base.flags.codex_conversation_ingestion?.enabled).toBe(true);
-    const disabled = computeEffectiveFlags({ codex_conversation_ingestion: { enabled: false } }, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(disabled.flags.codex_conversation_ingestion?.enabled).toBe(false);
-    const enabled = computeEffectiveFlags({ codex_conversation_ingestion: { enabled: true } }, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(enabled.flags.codex_conversation_ingestion?.enabled).toBe(true);
-    expect(enabled.flags['host.codex']?.enabled).toBe(true);
-    const hostOff = computeEffectiveFlags({ 'host.codex': { enabled: false }, codex_conversation_ingestion: { enabled: true } }, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(hostOff.flags['host.codex']?.enabled).toBe(false);
-    expect(hostOff.flags.codex_conversation_ingestion?.enabled).toBe(true);
-    expect(hostOff.warnings.join(' ')).toContain('core flag explicitly disabled');
+    const staleDisabled = computeEffectiveFlags({ codex_conversation_ingestion: { enabled: false } }, DEFAULT_FEATURE_FLAGS, configPath);
+    expect(Object.hasOwn(staleDisabled.flags, 'codex_conversation_ingestion')).toBe(false);
+    expect(staleDisabled.warnings).toContain("flag 'codex_conversation_ingestion': unknown flag ignored");
+
+    const staleEnabled = computeEffectiveFlags({ codex_conversation_ingestion: { enabled: true } }, DEFAULT_FEATURE_FLAGS, configPath);
+    expect(Object.hasOwn(staleEnabled.flags, 'codex_conversation_ingestion')).toBe(false);
+    expect(staleEnabled.warnings).toContain("flag 'codex_conversation_ingestion': unknown flag ignored");
   });
 });

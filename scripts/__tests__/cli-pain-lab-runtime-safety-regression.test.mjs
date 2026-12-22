@@ -76,10 +76,10 @@ features:
   prompt:
     category: core
     enabled: true
-  diagnostician_async_cli:
+  prompt_full_pipeline:
     category: quiet
     enabled: false
-  intent_engineering:
+  owner_brief_generation:
     category: quiet
     enabled: false
 internalAgents:
@@ -280,8 +280,8 @@ const rawConfig = () => ({
   baseConfigFile: BASE_CONFIG_FILE,
   profileRebind: { from: 'pi-ai.amd-ds-vision', to: 'pi-ai.glm' },
   arms: {
-    wtbase: { worktree: WT_BASE, expectedHead: headOf(WT_BASE), featureOverrides: { diagnostician_async_cli: true } },
-    wtcand: { worktree: WT_CAND, expectedHead: headOf(WT_CAND), featureOverrides: { diagnostician_async_cli: true, intent_engineering: true } },
+    wtbase: { worktree: WT_BASE, expectedHead: headOf(WT_BASE), featureOverrides: { prompt_full_pipeline: true } },
+    wtcand: { worktree: WT_CAND, expectedHead: headOf(WT_CAND), featureOverrides: { prompt_full_pipeline: true, owner_brief_generation: true } },
   },
   modelEnv: [MODEL_ENV_SENTINEL],
 });
@@ -447,7 +447,7 @@ describe('P1-02 host attribution — REAL pd-cli on isolated workspaces', () => 
     const cfg = `version: 1
 features:
   prompt: { category: core, enabled: true }
-  diagnostician_async_cli: { category: quiet, enabled: true }
+  prompt_full_pipeline: { category: quiet, enabled: true }
 workspace:
   default: ${ws.split(path.sep).join('/')}
 internalAgents:

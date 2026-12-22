@@ -134,26 +134,23 @@ afterEach(() => {
   try { fs.rmSync(workspaceDir, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
-// ── Feature flag gate ───────────────────────────────────────────────────────
+// ── Unconditional availability (Batch 2) ────────────────────────────────────
 
-describe('IntentDecisions route — flag gate', () => {
-  it('returns 403 when intent_engineering is disabled', async () => {
+describe('IntentDecisions route — unconditional availability', () => {
+  it('allows access even when stale intent_engineering=false is in config', async () => {
     writeConfig(false);
     const res = makeRes();
-    await handleIntentDecisionsRoute(makeGetReq('/api/intent-decisions'), res, workspaceDir, '');
-    expect(getStatus(res)).toBe(403);
-    const body = parseError(res);
-    expect(body.success).toBe(false);
-    expect(body.reason).toBe('flag_disabled');
-    expect(body.nextAction).toContain('intent_engineering');
+    await handleIntentDecisionsRoute(makeGetReq('/api/intent-decisions/summary'), res, workspaceDir, '/summary');
+    expect(getStatus(res)).toBe(200);
+    expect(parseBody(res).success).toBe(true);
   });
 
-  it('returns 403 when no config exists (defaults)', async () => {
+  it('allows access when no config exists (defaults)', async () => {
     fs.unlinkSync(path.join(pdDir, 'config.yaml'));
     const res = makeRes();
-    await handleIntentDecisionsRoute(makeGetReq('/api/intent-decisions'), res, workspaceDir, '');
-    expect(getStatus(res)).toBe(403);
-    expect(parseError(res).reason).toBe('flag_disabled');
+    await handleIntentDecisionsRoute(makeGetReq('/api/intent-decisions/summary'), res, workspaceDir, '/summary');
+    expect(getStatus(res)).toBe(200);
+    expect(parseBody(res).success).toBe(true);
   });
 });
 
@@ -774,18 +771,26 @@ describe('IntentDecisions route — POST /:id/follow-up', () => {
     expect(getStatus(res)).toBe(400);
   });
 
-  // ── feature flag ────────────────────────────────────────────────────────
-  it('returns 403 when intent_engineering is disabled', async () => {
+  it('allows follow-up even when stale intent_engineering=false is in config', async () => {
     writeConfig(false);
+    const createRes = makeRes();
+    await handleIntentDecisionsRoute(
+      makePostReq('/api/intent-decisions', VALID_INPUT),
+      createRes,
+      workspaceDir,
+      '',
+    );
+    expect(getStatus(createRes)).toBe(201);
+
     const res = makeRes();
     await handleIntentDecisionsRoute(
-      makePostReq('/api/intent-decisions/some-id/follow-up', { type: 'guide_rulehost' }),
+      makePostReq(`/api/intent-decisions/${VALID_INPUT.id}/follow-up`, { type: 'guide_rulehost' }),
       res,
       workspaceDir,
-      '/some-id/follow-up',
+      `/${VALID_INPUT.id}/follow-up`,
     );
-    expect(getStatus(res)).toBe(403);
-    expect(parseError(res).reason).toBe('flag_disabled');
+    expect(getStatus(res)).toBe(200);
+    expect(parseBody(res).success).toBe(true);
   });
 
   // ── degradation paths (EP-03: every degraded branch carries a reason) ──

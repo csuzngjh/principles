@@ -243,18 +243,6 @@ function writeConfig(workspaceDir: string): void {
     '  defer_archive:',
     '    category: core',
     '    enabled: true',
-    '  correction_observer:',
-    '    category: quiet',
-    '    enabled: false',
-    '  gfi:',
-    '    category: quiet',
-    '    enabled: false',
-    '  nocturnal:',
-    '    category: gone',
-    '    enabled: false',
-    '  idle_trigger:',
-    '    category: gone',
-    '    enabled: false',
     '  model_training:',
     '    category: gone',
     '    enabled: false',
@@ -443,7 +431,10 @@ describe('PRI-1146 P1-01 — diag_router_trusted_context_unavailable reaches dis
     expect(emittedToStore.map((event) => event.eventType)).toContain(NON_ALLOWLISTED_EVENT);
     expect(emittedToStore.map((event) => event.eventType)).toContain(EVENT_TYPE);
     // The event never becomes a second persistence surface for non-critical data.
-    expect(events.every((event) => event.eventType === EVENT_TYPE || event.eventType === 'replay_review_source_invalid')).toBe(true);
+    expect(events.every((event) =>
+      event.eventType === EVENT_TYPE
+      || event.eventType === 'replay_review_source_invalid'
+      || event.eventType === 'diag_rootcause_intent_doc_read_failed')).toBe(true);
   }, 60_000);
 
   it('pd pain record persists the router event through the full bridge chain', async () => {

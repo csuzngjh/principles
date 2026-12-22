@@ -104,12 +104,10 @@ describe('Scenario 1: Missing config → deterministic defaults', () => {
     expect(nn(config.features.defer_archive).category).toBe('core');
   });
 
-  it('defaults include gone features disabled', () => {
+  it('defaults contain zero gone tombstones after Batch 1 cleanup', () => {
     const effective = computeEffectivePdConfig(null);
-    expect(nn(effective.config.features.nocturnal).enabled).toBe(false);
-    expect(nn(effective.config.features.nocturnal).category).toBe('gone');
-    expect(nn(effective.config.features.idle_trigger).enabled).toBe(false);
-    expect(nn(effective.config.features.idle_trigger).category).toBe('gone');
+    const goneEntries = Object.values(effective.config.features).filter(f => f.category === 'gone');
+    expect(goneEntries).toEqual([]);
   });
 
   it('defaults seed ONLY the pi-ai profile — no openclaw profile is produced (ADR-0029)', () => {
@@ -212,7 +210,7 @@ describe('Scenario 2: Valid MVP config → effective config correct', () => {
     const effective = computeEffectivePdConfig(result.value);
     expect(effective.source).toBe('user_config');
     expect(nn(effective.config.features.prompt).enabled).toBe(true);
-    expect(nn(effective.config.features.diagnostician_async_cli).enabled).toBe(false);
+    expect(nn(effective.config.features.prompt_full_pipeline).enabled).toBe(false);
   });
 
   it('effective config preserves runtime profiles', () => {
@@ -569,22 +567,19 @@ describe('Scenario 7: Feature flags from new config contract', () => {
     expect(nn(flags.flags.code_tool_hook).category).toBe('core');
   });
 
-  it('gone flags cannot be re-enabled via config', () => {
+  it('removed gone tombstones cannot be re-enabled via config and emit unknown flag warnings', () => {
     const raw = makeValidConfig();
     raw.features.nocturnal = { category: 'gone', enabled: true };
     const result = validatePdConfig(raw);
     if (!result.ok) throw new Error('Expected ok');
     const effective = computeEffectivePdConfig(result.value);
     const flags = computeFeatureFlagsFromConfig(effective);
-    expect(nn(flags.flags.nocturnal).enabled).toBe(false);
-    expect(effective.warnings.some(w => w.includes('gone flag cannot be re-enabled'))).toBe(true);
+    expect(Object.hasOwn(flags.flags, 'nocturnal')).toBe(false);
+    expect(isFeatureEnabled(flags, 'nocturnal')).toBe(false);
+    expect(effective.warnings.some(w => w.includes('nocturnal') && w.includes('unknown flag ignored'))).toBe(true);
   });
 
-  it('PRI-752: legacy quiet shape of a retired flag normalizes to the registry tombstone', () => {
-    // Upgraded workspaces still store the pre-retirement entry
-    // `evolution_worker: { category: 'quiet', enabled: false }`; the effective
-    // config and flag map must observe the registry's terminal category
-    // (`gone`), not echo the stored `quiet`.
+  it('removed retired flag in legacy config emits unknown flag ignored without leaking into effective features', () => {
     const raw = makeValidConfig();
     raw.features.evolution_worker = { category: 'quiet', enabled: false };
     const result = validatePdConfig(raw);
@@ -592,22 +587,19 @@ describe('Scenario 7: Feature flags from new config contract', () => {
     const effective = computeEffectivePdConfig(result.value);
     const flags = computeFeatureFlagsFromConfig(effective);
 
-    expect(nn(flags.flags.evolution_worker).category).toBe('gone');
-    expect(nn(flags.flags.evolution_worker).enabled).toBe(false);
-    expect(nn(effective.config.features.evolution_worker).category).toBe('gone');
-    expect(nn(effective.config.features.evolution_worker).enabled).toBe(false);
-    // Disabled legacy shape is a silent normalization — no re-enable warning.
-    expect(effective.warnings.some(w => w.includes('evolution_worker'))).toBe(false);
+    expect(Object.hasOwn(flags.flags, 'evolution_worker')).toBe(false);
+    expect(Object.hasOwn(effective.config.features, 'evolution_worker')).toBe(false);
+    expect(effective.warnings.some(w => w.includes('evolution_worker') && w.includes('unknown flag ignored'))).toBe(true);
   });
 
   it('quiet flags can be toggled', () => {
     const raw = makeValidConfig();
-    raw.features.diagnostician_async_cli = { category: 'quiet', enabled: true };
+    raw.features.prompt_full_pipeline = { category: 'quiet', enabled: true };
     const result = validatePdConfig(raw);
     if (!result.ok) throw new Error('Expected ok');
     const effective = computeEffectivePdConfig(result.value);
     const flags = computeFeatureFlagsFromConfig(effective);
-    expect(nn(flags.flags.diagnostician_async_cli).enabled).toBe(true);
+    expect(nn(flags.flags.prompt_full_pipeline).enabled).toBe(true);
   });
 
   it('unknown flags are diagnosed but never become effective capabilities (PRI-609)', () => {
@@ -996,14 +988,15 @@ describe('Regression: Flag Registry Consistency', () => {
     }
   });
 
-  it('PRI-375: diagnostician_async_cli is in defaults as disabled', () => {
+  it('Batch 3 retired flags (diagnostician_async_cli, l2_dreamer, anonymous_product_telemetry) are absent from defaults', () => {
     const defaults = getDefaultPdConfig();
-    expect(Object.hasOwn(defaults.features, 'diagnostician_async_cli')).toBe(true);
-    expect(defaults.features.diagnostician_async_cli).toEqual({ category: 'quiet', enabled: false });
+    expect(Object.hasOwn(defaults.features, 'diagnostician_async_cli')).toBe(false);
+    expect(Object.hasOwn(defaults.features, 'l2_dreamer')).toBe(false);
+    expect(Object.hasOwn(defaults.features, 'anonymous_product_telemetry')).toBe(false);
   });
 
-  it('internalization_core_grounding is a gone tombstone (PRI-751: runners hardcode coreGrounding=true)', () => {
+  it('internalization_core_grounding tombstone was removed in Batch 1 (runners hardcode coreGrounding=true)', () => {
     const defaults = getDefaultPdConfig();
-    expect(defaults.features.internalization_core_grounding).toEqual({ category: 'gone', enabled: false });
+    expect(defaults.features.internalization_core_grounding).toBeUndefined();
   });
 });

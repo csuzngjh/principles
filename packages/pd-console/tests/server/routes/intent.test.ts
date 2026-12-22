@@ -137,14 +137,15 @@ describe('Intent route — GET /api/intent', () => {
     expect(body.data.found).toBe(false); // no INTENT.md yet
   });
 
-  it('returns 403 when flag is disabled', async () => {
+  it('ignores stale intent_engineering=false config and returns summary with flagEnabled=true', async () => {
     writeConfig(false);
     const res = makeRes();
     await handleIntentRoute(makeGetReq('/api/intent'), res, { workspaceDir, subPath: '' });
-    expect(getStatus(res)).toBe(200); // GET returns summary with flagEnabled=false
+    expect(getStatus(res)).toBe(200);
     const body = parseBody(res);
-    expect(body.data.flagEnabled).toBe(false);
-    expect(body.data.reason).toBe('flag_disabled');
+    expect(body.success).toBe(true);
+    expect(body.data.flagEnabled).toBe(true);
+    expect(body.data.reason).toBe('not_found');
   });
 });
 
@@ -214,13 +215,12 @@ describe('Intent route — POST /api/intent/init', () => {
     expect(fs.existsSync(path.join(principlesDir, 'INTENT.zh-CN.md'))).toBe(true);
   });
 
-  it('returns 403 when flag is disabled', async () => {
+  it('creates template even when stale intent_engineering=false is in config', async () => {
     writeConfig(false);
     const res = makeRes();
     await handleIntentRoute(makePostReq('/api/intent/init', {}), res, { workspaceDir, subPath: '/init' });
-    expect(getStatus(res)).toBe(403);
-    const body = parseError(res);
-    expect(body.reason).toBe('flag_disabled');
+    expect(getStatus(res)).toBe(201);
+    expect(parseBody(res).data.created).toBe(true);
   });
 
   it('handles empty body gracefully', async () => {
@@ -261,12 +261,13 @@ describe('Intent route — GET /api/intent/content', () => {
     expect(body.reason).toBe('not_found');
   });
 
-  it('returns 403 when flag is disabled', async () => {
+  it('returns raw content even when stale intent_engineering=false is in config', async () => {
     writeConfig(false);
+    fs.writeFileSync(path.join(principlesDir, 'INTENT.zh-CN.md'), '# My Intent\n\ncontent', 'utf8');
     const res = makeRes();
     await handleIntentRoute(makeGetReq('/api/intent/content'), res, { workspaceDir, subPath: '/content' });
-    expect(getStatus(res)).toBe(403);
-    expect(parseError(res).reason).toBe('flag_disabled');
+    expect(getStatus(res)).toBe(200);
+    expect(parseBody(res).data.content).toContain('# My Intent');
   });
 
   it('returns 413 oversized when INTENT.md exceeds 32KB (rc-9-no-silent-fallback)', async () => {
@@ -372,7 +373,7 @@ describe('Intent route — PUT /api/intent/content', () => {
     expect(parseError(res).reason).toBe('oversized');
   });
 
-  it('returns 403 when flag is disabled', async () => {
+  it('saves content even when stale intent_engineering=false is in config', async () => {
     writeConfig(false);
     const res = makeRes();
     await handleIntentRoute(
@@ -380,8 +381,8 @@ describe('Intent route — PUT /api/intent/content', () => {
       res,
       { workspaceDir, subPath: '/content' },
     );
-    expect(getStatus(res)).toBe(403);
-    expect(parseError(res).reason).toBe('flag_disabled');
+    expect(getStatus(res)).toBe(200);
+    expect(parseBody(res).data.saved).toBe(true);
   });
 
   it('returns 400 on invalid JSON body', async () => {

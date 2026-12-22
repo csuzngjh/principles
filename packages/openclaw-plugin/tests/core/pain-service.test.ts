@@ -21,7 +21,7 @@ const captured = {
 };
 
 const FAKE_DEPS = {
-  intentDocReader: { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: false, reason: 'flag_disabled' }) },
+  intentDocReader: { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: true, reason: 'not_found' }) },
   trajectoryTurnReader: { listUserTurnsForSession: () => [], listAssistantTurns: () => [] },
   sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: true }) },
   telemetrySink: { emitTelemetry: () => true },

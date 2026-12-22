@@ -306,10 +306,10 @@ describe('ReceiptsConsoleModel — evidence coverage (PRI-590)', () => {
     expect(entryB).toMatchObject({ effectCount: 0, presenceCount: 0 });
   });
 
-  it('case 7 — self-report flag disabled independently leaves coverage available (flag independence)', async () => {
+  it('case 7 — unrelated quiet flag disabled independently leaves coverage available (flag independence)', async () => {
     enableLedgerFlag();
-    const selfReportOff = updateFeatureFlag(workspaceDir, 'principle_receipt_self_report', false);
-    expect(selfReportOff.ok).toBe(true);
+    const unrelatedOff = updateFeatureFlag(workspaceDir, 'prompt_full_pipeline', false);
+    expect(unrelatedOff.ok).toBe(true);
     seedLedger([
       { principleId: 'princ-A', kind: 'rule_blocked', level: 'effect', createdAt: '2026-08-14T10:00:00.000Z' },
     ]);

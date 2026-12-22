@@ -388,23 +388,6 @@ describe('handleFailedTasksRoute', () => {
       expect(data.nextAction).not.toContain('healthy');
     });
 
-    it('consumer disabled → disabled state with enable nextAction (C3)', async () => {
-      const now = Date.now();
-      const store = createMockStore({
-        aggregatePipelineHealth: aggregateMock({ pendingCount: 2, oldestPendingCreatedAt: new Date(now - 60000).toISOString(), lastSucceededAt: null }),
-      });
-      const req = createMockRequest('GET', '/api/failed-tasks');
-      const res = createMockResponse();
-      await handleFailedTasksRoute(req, res, {
-        workspaceDir, subPath: '',
-        sqliteTaskStore: store,
-        featureFlags: { internalization_auto_consumer: { enabled: false } },
-      } as never);
-      const data = okEnvelope<{ pipeline: PipelineBlock }>(res);
-      expect(data.pipeline.status).toBe('disabled');
-      expect(data.pipeline.nextAction).toContain('internalization_auto_consumer');
-    });
-
     it('rejects limit > 200 with 400', async () => {
       const store = createMockStore();
 

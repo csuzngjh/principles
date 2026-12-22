@@ -53,7 +53,6 @@ function makeValidConfigYaml(overrides?: { provider?: string; model?: string }):
     version: 1,
     features: {
       prompt: { enabled: true, category: 'core' },
-      correction_observer: { enabled: false, category: 'quiet' },
     },
     runtimeProfiles: {
       lmstudio: {

@@ -56,7 +56,7 @@ const AUTHORED = {
 describe('IntentPageModel.getSummary content readiness (PRI-1234)', () => {
   it('all five authored → configured, 5/5, all sectionStates authored', async () => {
     writeIntent(sectionDoc(AUTHORED));
-    const result = await new IntentPageModel(workspaceDir).getSummary(true, 'zh-CN');
+    const result = await new IntentPageModel(workspaceDir).getSummary('zh-CN');
     expect(result.ok).toBe(true);
     expect(result.contentReadiness).toBe('configured');
     expect(result.usableSectionCount).toBe(5);
@@ -72,7 +72,7 @@ describe('IntentPageModel.getSummary content readiness (PRI-1234)', () => {
 
   it('one authored section → incomplete, 1/5 (partial is usable, not an error)', async () => {
     writeIntent(sectionDoc({ why: AUTHORED.why }));
-    const result = await new IntentPageModel(workspaceDir).getSummary(true, 'zh-CN');
+    const result = await new IntentPageModel(workspaceDir).getSummary('zh-CN');
     expect(result.contentReadiness).toBe('incomplete');
     expect(result.usableSectionCount).toBe(1);
     expect(result.sectionStates?.why).toBe('authored');
@@ -85,14 +85,14 @@ describe('IntentPageModel.getSummary content readiness (PRI-1234)', () => {
       nonNegotiables: AUTHORED.nonNegotiables,
       stopEscalation: AUTHORED.stopEscalation,
     }));
-    const result = await new IntentPageModel(workspaceDir).getSummary(true, 'zh-CN');
+    const result = await new IntentPageModel(workspaceDir).getSummary('zh-CN');
     expect(result.contentReadiness).toBe('incomplete');
     expect(result.usableSectionCount).toBe(3);
   });
 
   it('shipped template content → template_only, 0/5 — a template question is never Owner intent', async () => {
     writeIntent(createIntentTemplate('zh-CN'));
-    const result = await new IntentPageModel(workspaceDir).getSummary(true, 'zh-CN');
+    const result = await new IntentPageModel(workspaceDir).getSummary('zh-CN');
     expect(result.ok).toBe(true);
     expect(result.contentReadiness).toBe('template_only');
     expect(result.usableSectionCount).toBe(0);
@@ -103,7 +103,7 @@ describe('IntentPageModel.getSummary content readiness (PRI-1234)', () => {
     // INTENT_DOC_TEMPLATE (the legacy short template) shipped in earlier
     // releases; documents created from it must classify as placeholder too.
     writeIntent(INTENT_DOC_TEMPLATE);
-    const result = await new IntentPageModel(workspaceDir).getSummary(true, 'zh-CN');
+    const result = await new IntentPageModel(workspaceDir).getSummary('zh-CN');
     expect(result.contentReadiness).toBe('template_only');
     expect(result.usableSectionCount).toBe(0);
   });
@@ -115,7 +115,7 @@ describe('IntentPageModel.getSummary content readiness (PRI-1234)', () => {
       `## 1. Why\n\n这个项目 / 阶段为什么重要？\n真实回答：减少 Owner 的纠正成本。`,
     );
     writeIntent(withAnswer);
-    const result = await new IntentPageModel(workspaceDir).getSummary(true, 'zh-CN');
+    const result = await new IntentPageModel(workspaceDir).getSummary('zh-CN');
     expect(result.contentReadiness).toBe('incomplete');
     expect(result.usableSectionCount).toBe(1);
     expect(result.sectionStates?.why).toBe('authored');
@@ -130,28 +130,25 @@ describe('IntentPageModel.getSummary content readiness (PRI-1234)', () => {
       stopEscalation: 'tbd',
       currentStrategicFocus: '补充说明',
     }));
-    const result = await new IntentPageModel(workspaceDir).getSummary(true, 'zh-CN');
+    const result = await new IntentPageModel(workspaceDir).getSummary('zh-CN');
     expect(result.contentReadiness).toBe('template_only');
     expect(result.usableSectionCount).toBe(0);
   });
 
-  it('every degraded read (flag off / not found / oversized / read error) reports template_only with 0/5', async () => {
+  it('every degraded read (not found / oversized / read error) reports template_only with 0/5', async () => {
     const model = new IntentPageModel(workspaceDir);
 
-    const flagOff = await model.getSummary(false, 'zh-CN');
-    expect(flagOff).toMatchObject({ ok: false, contentReadiness: 'template_only', usableSectionCount: 0, totalSectionCount: 5, reason: 'flag_disabled' });
-
-    const missing = await model.getSummary(true, 'zh-CN');
-    expect(missing).toMatchObject({ ok: false, contentReadiness: 'template_only', usableSectionCount: 0, reason: 'not_found' });
+    const missing = await model.getSummary('zh-CN');
+    expect(missing).toMatchObject({ ok: false, contentReadiness: 'template_only', usableSectionCount: 0, totalSectionCount: 5, reason: 'not_found' });
 
     writeIntent('z'.repeat(33 * 1024));
-    const oversized = await model.getSummary(true, 'zh-CN');
+    const oversized = await model.getSummary('zh-CN');
     expect(oversized).toMatchObject({ ok: false, found: true, contentReadiness: 'template_only', usableSectionCount: 0, reason: 'oversized' });
   });
 
   it('empty document (headers only) → template_only 0/5 with missing states', async () => {
     writeIntent(sectionDoc({}));
-    const result = await new IntentPageModel(workspaceDir).getSummary(true, 'zh-CN');
+    const result = await new IntentPageModel(workspaceDir).getSummary('zh-CN');
     expect(result.contentReadiness).toBe('template_only');
     expect(result.usableSectionCount).toBe(0);
     expect(Object.values(result.sectionStates ?? {}).every((s) => s === 'missing')).toBe(true);
@@ -159,7 +156,7 @@ describe('IntentPageModel.getSummary content readiness (PRI-1234)', () => {
 
   it('saveContent projects the SAME readiness fields onto the save response (SPEC §12.1)', async () => {
     const model = new IntentPageModel(workspaceDir);
-    const saved = await model.saveContent(true, sectionDoc({ why: AUTHORED.why }), 'zh-CN');
+    const saved = await model.saveContent(sectionDoc({ why: AUTHORED.why }), 'zh-CN');
     expect(saved.ok).toBe(true);
     expect(saved.contentReadiness).toBe('incomplete');
     expect(saved.usableSectionCount).toBe(1);
@@ -167,7 +164,7 @@ describe('IntentPageModel.getSummary content readiness (PRI-1234)', () => {
     expect(saved.sectionStates?.why).toBe('authored');
     expect(saved.sectionStates?.desiredOutcome).toBe('missing');
 
-    const configured = await model.saveContent(true, sectionDoc(AUTHORED), 'zh-CN');
+    const configured = await model.saveContent(sectionDoc(AUTHORED), 'zh-CN');
     expect(configured.contentReadiness).toBe('configured');
     expect(configured.usableSectionCount).toBe(5);
   });

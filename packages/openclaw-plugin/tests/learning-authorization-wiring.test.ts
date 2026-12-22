@@ -45,8 +45,7 @@ function makeWorkspace(): string {
 
 function writeConfig(workspaceDir: string): void {
   const config = getDefaultPdConfig();
-  config.features.correction_observer.enabled = false;
-  config.features.internalization_auto_consumer.enabled = false;
+  config.internalAgents.agents.correctionObserver = { enabled: false };
   fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
 }

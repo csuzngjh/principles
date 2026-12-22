@@ -5,10 +5,9 @@
  *   - init : create .principles/INTENT.{lang}.md from the canonical template
  *   - show : display a read-only summary of INTENT.{lang}.md (sections, hash, warnings)
  *
- * `init` is not gated by the intent_engineering flag — the Owner can
- * initialise the intent doc at any time. `show` IS gated: flag-off returns
- * a structured `flag_disabled` result without touching the filesystem,
- * matching the Console backend contract.
+ * `init` and `show` are unconditionally enabled: `show` reads
+ * `.principles/INTENT.{lang}.md` directly and returns a structured
+ * `not_found` result when absent.
  *
  * Bilingual: --lang zh-CN|en (default zh-CN) selects the intent doc language.
  * File naming: INTENT.zh-CN.md / INTENT.en.md via getIntentFilename(lang).
@@ -22,7 +21,7 @@
  *   - ERR-005 (no as bypass): no type casts on untrusted data
  *   - ERR-002 (graceful degradation with reason): all failure paths include
  *     reason + nextAction
- *   - ERR-009 (fail loud): missing file / flag-off surfaced explicitly
+ *   - ERR-009 (fail loud): missing file surfaced explicitly
  */
 
 import * as fs from 'node:fs';
@@ -35,11 +34,9 @@ import {
   parseIntentDocSections,
   computeIntentContentHash,
   validateIntentDocSections,
-  isFeatureEnabled,
 } from '@principles/core/runtime';
 import type { IntentDocSections, IntentDocWarning, IntentLang } from '@principles/core/runtime';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
-import { loadPdConfig, computeFlagsFromLoadResult } from '../services/pd-config-loader.js';
 import { emitResult } from '../services/cli-output.js';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -389,7 +386,7 @@ export async function handleIntentShow(opts: IntentShowOptions): Promise<void> {
     const reason = err instanceof Error ? err.message : String(err);
     const output: IntentShowOutput = {
       status: 'read_error',
-      flagEnabled: false,
+      flagEnabled: true,
       found: false,
       warnings: [],
       reason,
@@ -403,29 +400,7 @@ export async function handleIntentShow(opts: IntentShowOptions): Promise<void> {
     return;
   }
 
-  // Flag check — flag-off short-circuits without fs access
-  const configResult = loadPdConfig(workspaceDir);
-  const flagsResult = computeFlagsFromLoadResult(configResult);
-  const flagEnabled = isFeatureEnabled(flagsResult, 'intent_engineering');
-
   const filename = getIntentFilename(lang);
-
-  if (!flagEnabled) {
-    const output: IntentShowOutput = {
-      status: 'flag_disabled',
-      flagEnabled: false,
-      found: false,
-      warnings: [],
-      reason: 'flag_disabled',
-      nextAction: `Enable the intent_engineering feature flag in .pd/config.yaml to read ${filename}.`,
-    };
-    emitResult(output, {
-      json: opts.json ?? false,
-      formatText: (o) => `Intent Engineering is disabled (flag off).\n→ ${o.nextAction}`,
-    });
-    return;
-  }
-
   const filePath = getIntentFilePath(workspaceDir, lang);
 
   try {

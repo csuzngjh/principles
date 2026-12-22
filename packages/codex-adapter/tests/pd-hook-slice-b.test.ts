@@ -41,7 +41,6 @@ function sliceBWorkspace(): SliceBWorkspace {
   fs.mkdirSync(path.join(root, '.state'), { recursive: true });
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
-  config.features['codex_conversation_ingestion'].enabled = true;
   config.features.automatic_pain_submission = { category: 'quiet', enabled: true };
   // ADR-0029: the shipped default pi-ai profile is deliberately needs_setup; Slice B
   // admission must reach the Diagnostician, so declare a ready profile.

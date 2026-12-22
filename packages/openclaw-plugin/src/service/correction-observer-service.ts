@@ -377,22 +377,19 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
         }
 
         // PRI-307 + AUDIT-P2-04: 本周期承载两个能力，各自的门是独立的：
-        //  ① signal_confirmations 批量确认 —— 归属 signal_collector 能力域
-        //     （队列的生产者与确认用的 classifier 都解析自 signal_collector 配置）；
-        //  ② 关键词优化 dispatch —— 仍只由 correction_observer 门控
-        //     （resolveCorrectionObserver 在其 flag 关闭时每轮返回 null，
+        //  ① signal_confirmations 批量确认 —— 归属 signalCollector agent 能力域；
+        //  ② 关键词优化 dispatch —— 由 correctionObserver agent 门控
+        //     （resolveCorrectionObserver 在其关闭时每轮返回 null，
         //      周期对优化部分退化为 no-op）。
-        // 解耦消除审计发现的 permanent-pending 失效模式：correction_observer
-        // 显式关闭而 signal_collector 开启时，队列仍被每周期消费。
+        // 解耦消除审计发现的 permanent-pending 失效模式：correctionObserver
+        // 显式关闭而 signalCollector 开启时，队列仍被每周期消费。
         // 关闭该项仍不会做周期性词库优化；实际运行必须另有对话授权。
         const observerConfig = resolveObserverConfig(
             workspaceDir,
-            'correction_observer',
             'correctionObserver',
         );
         const consumerConfig = resolveObserverConfig(
             workspaceDir,
-            'signal_collector',
             'signalCollector',
         );
         const confirmConsumerEnabled = consumerConfig.enabled;
@@ -400,7 +397,7 @@ export const CorrectionObserverService: CorrectionObserverServiceShape = {
         if (!observerConfig.enabled && !confirmConsumerEnabled) {
             // 两者皆关 → 不启动周期（结构化单条日志，不刷屏）。
             logger?.info?.(
-                `[PD:CorrectionObserver] correction_observer disabled and signal_collector disabled — periodic cycle (batch confirmation + optimization) not started. ${observerConfig.nextAction}`,
+                `[PD:CorrectionObserver] internalAgents.agents.correctionObserver and internalAgents.agents.signalCollector disabled — periodic cycle (batch confirmation + optimization) not started. ${observerConfig.nextAction}`,
             );
             return;
         }

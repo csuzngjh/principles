@@ -73,7 +73,7 @@ export async function handleCodexReconcile(options: CodexReconcileOptions): Prom
     process.exitCode = 1;
     return;
   }
-  const codexConversationIngestionEnabled = computeFeatureFlagsFromConfig(config.effective).flags.codex_conversation_ingestion?.enabled === true;
+  const codexConversationIngestionEnabled = computeFeatureFlagsFromConfig(config.effective).flags['host.codex']?.enabled === true;
 
   const result = await reconcileGovernanceContinuation({
     workspaceDir: workspace,

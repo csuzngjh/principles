@@ -84,13 +84,15 @@ describe('pd telemetry status', () => {
     expect(json.status).toBe('ok');
     expect(json.command).toBe('telemetry:status');
     expect(json.consent).toBe('granted');
-    expect(json.canExport).toBe(false); // flag off + repo-checkout suppression in tests — expected
+    expect(json.canExport).toBe(false); // repo-checkout suppression in tests — expected
     const stateRead = readProductTelemetryControlState(tmpHome);
     const secret = stateRead.ok ? stateRead.state.telemetrySecret : undefined;
     expect(secret).toMatch(/^[0-9a-f]{64}$/);
     expect(text).not.toContain(secret as string);
     expect(JSON.stringify(json)).not.toContain(secret as string);
-    expect(json.blockers).toEqual(expect.arrayContaining(['feature_flag_disabled']));
+    expect(json.environmentSuppressed).toBe(true);
+    expect(json.blockers).not.toContain('feature_flag_disabled');
+    expect(json.blockers).not.toContain('feature_flag_unresolved');
   });
 
   it('works with no resolvable workspace passed explicitly (machine-scope status)', async () => {
@@ -102,7 +104,8 @@ describe('pd telemetry status', () => {
     expect(json.command).toBe('telemetry:status');
     expect(json.consent).toBe('unset');
     expect(json.hasSecret).toBe(false);
-    expect(json.flagEnabled).toBeDefined();
+    expect(json.flagEnabled).toBeUndefined();
+    expect(json.flagSource).toBeUndefined();
   });
 });
 

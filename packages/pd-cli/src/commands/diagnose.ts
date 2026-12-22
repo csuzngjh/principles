@@ -22,8 +22,6 @@ import {
   persistPainDiagnosis,
   createBridgeTelemetryEventEmitter,
   createReuseRecommendationHook,
-  computeFeatureFlagsFromConfig,
-  isFeatureEnabled,
   evaluateDreamerSeedSuppression,
   pendingOwnerDecision,
   validateRecommendationKind,
@@ -488,14 +486,8 @@ export async function handleDiagnoseRun(opts: DiagnoseRunOptions): Promise<void>
       throw err;
     }
 
-    // PRI-935: derive pain_diagnosis_persistence from the SAME canonical
-    // authority the production factory uses (pain-signal-runtime-factory),
-    // so a manual `pd diagnose run` ledger write is gated identically to the
-    // automatic bridge path — no CLI-local flag.
-    const diagnosisPersistenceEnabled = isFeatureEnabled(
-      computeFeatureFlagsFromConfig(effectiveConfig),
-      'pain_diagnosis_persistence',
-    );
+    // Stage A pain_diagnoses ledger persistence is unconditionally enabled.
+    const diagnosisPersistenceEnabled = true;
 
     const resolvedKind = typeof runtimeAdapter.kind === 'function' ? runtimeAdapter.kind() : runtimeKind;
     // PRI-638: implementation selection is gone. The split pipeline is the only
@@ -1091,7 +1083,7 @@ export async function handleDiagnoseRun(opts: DiagnoseRunOptions): Promise<void>
     } else if (painDiagnosisLedgerWrite === 'skipped_no_pain_lineage') {
       console.log(`  Diagnosis Ledger: SKIPPED — task has no sourcePainId lineage (manual diagnosis; nothing to attribute)`);
     } else {
-      console.log(`  Diagnosis Ledger: disabled — pain_diagnosis_persistence flag off (or no diagnosis output); no attribution row written`);
+      console.log(`  Diagnosis Ledger: skipped — no diagnosis output; no attribution row written`);
     }
 
     if (intakeResults.length > 0) {

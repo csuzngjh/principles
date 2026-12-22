@@ -1693,12 +1693,10 @@ describe('generateConfigYamlContent produces valid .pd/config.yaml', () => {
     expect(features).toEqual({});
   });
 
-  it('PRI-645: receipt flags follow registry defaults (no snapshot entries)', () => {
+  it('PRI-645: retired receipt flag is absent from generated features snapshot', () => {
     const parsed = yaml.load(generateConfigYamlContent()) as Record<string, unknown>;
     const features = parsed.features as Record<string, unknown>;
-    for (const key of ['principle_receipt_self_report']) {
-      expect(Object.hasOwn(features, key)).toBe(false);
-    }
+    expect(Object.hasOwn(features, 'principle_receipt_self_report')).toBe(false);
   });
 
   it('written to temp workspace is loadable', () => {

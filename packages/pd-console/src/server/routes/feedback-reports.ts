@@ -146,23 +146,6 @@ export async function handleFeedbackReportsRoute(
       return;
     }
     if (method === 'POST') {
-      // Feature flag gate — feedback_channel must be enabled to create drafts
-      if (
-        ctx.featureFlags
-        && Object.hasOwn(ctx.featureFlags, 'feedback_channel')
-      ) {
-        const feedbackChannel = ctx.featureFlags.feedback_channel;
-        if (feedbackChannel && !feedbackChannel.enabled) {
-          sendError(
-            res,
-            403,
-            'feedback_channel_disabled',
-            'feedback_channel feature flag is disabled. Enable feedback_channel in .pd/config.yaml to use feedback reports.',
-          );
-          return;
-        }
-      }
-
       const bodyResult = await readJsonBody(req);
       if (!bodyResult.ok) {
         sendBadRequest(res, bodyResult.error);
@@ -198,28 +181,11 @@ export async function handleFeedbackReportsRoute(
     return;
   }
 
-  // Submit: POST /api/feedback/reports/:id/submit (feature-flag gated).
+  // Submit: POST /api/feedback/reports/:id/submit.
   if (SUBMIT_SUBPATH.test(subPath)) {
     if (method !== 'POST') {
       sendMethodNotAllowed(res);
       return;
-    }
-    // Feature flag gate — feedback_channel off ⇒ submit endpoint 403 (spec §12).
-    if (
-      ctx.featureFlags
-      && Object.hasOwn(ctx.featureFlags, 'feedback_channel')
-    ) {
-      const feedbackChannel = ctx.featureFlags.feedback_channel;
-      if (feedbackChannel && !feedbackChannel.enabled) {
-        sendError(
-          res,
-          403,
-          'feedback_channel_disabled',
-          'feedback_channel feature flag is disabled. Enable feedback_channel in .pd/config.yaml to submit feedback.',
-          { nextAction: '在 .pd/config.yaml 将 features.feedback_channel.enabled 改为 true' },
-        );
-        return;
-      }
     }
 
     // The report id is everything before the trailing "/submit".
@@ -271,22 +237,6 @@ export async function handleFeedbackReportsRoute(
     if (method !== 'POST') {
       sendMethodNotAllowed(res);
       return;
-    }
-    if (
-      ctx.featureFlags
-      && Object.hasOwn(ctx.featureFlags, 'feedback_channel')
-    ) {
-      const feedbackChannel = ctx.featureFlags.feedback_channel;
-      if (feedbackChannel && !feedbackChannel.enabled) {
-        sendError(
-          res,
-          403,
-          'feedback_channel_disabled',
-          'feedback_channel feature flag is disabled. Enable feedback_channel in .pd/config.yaml to mark feedback as sent.',
-          { nextAction: '在 .pd/config.yaml 将 features.feedback_channel.enabled 改为 true' },
-        );
-        return;
-      }
     }
 
     const reportId = subPath.slice(1, subPath.length - '/mark-sent'.length);

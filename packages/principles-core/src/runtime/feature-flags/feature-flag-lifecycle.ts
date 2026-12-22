@@ -37,22 +37,12 @@ export interface QuietFlagLifecycleEntry {
 }
 
 export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEntry>> = {
-  correction_observer: {
-    decision: 'GRADUATE',
-    consumers: ['openclaw-plugin/src/service/correction-observer*', 'openclaw-plugin/src/index.ts', 'codex-adapter/src/worker/workspace-worker.ts', 'workbuddy-adapter/src/worker/workspace-worker.ts'],
-    evidence: 'Default-on per Owner decision 2026-12-05: all three hosts use consent- and model-gated correction keyword optimization; deterministic keyword detection stays independent. Explicit workspace opt-outs are retained.',
-    decided: '2026-12-05',
-    graduationCriteria: 'MET 2026-12-05: Owner approved default-on with consent, model and worker boundaries retained; no claim of live precision improvement.',
-    retirementCriteria: 'No dogfood activation for 6 months (ADR-0014 §2.5) or owner abandons LLM optimization path',
-  },
-  signal_collector: {
-    decision: 'GRADUATE',
-    consumers: ['openclaw-plugin/src/core/signal-collect*'],
-    evidence: 'Graduated default-on 2026-09-15 (PRI-797, Owner directive): keyword-only detection was failing silently on unconfigured runtime profiles — semantic detection now defaults on, and an unconfigured profile degrades to keyword-only with a visible WARN + `pd config doctor` needs_setup instead of a silent gap. Rollback = explicit config override (features.signal_collector.enabled=false). Keyword path runs regardless (since 2026-06-30).',
-    decided: '2026-09-15',
-    graduationCriteria: 'MET 2026-09-15 (PRI-797 Owner directive): silent semantic-detection failure eliminated; unconfigured-profile gap surfaced as WARN + needs_setup',
-    retirementCriteria: 'No dogfood activation for 6 months or signal merge design replaced',
-  },
+  // correction_observer: RETIRED in Clean-Slate Batch 1 (2026-12-21) —
+  // graduated to unconditional built-in capability (still gated by
+  // internalAgents.agents.correctionObserver.enabled, model profile, and consent).
+  // signal_collector: RETIRED in Clean-Slate Batch 1 (2026-12-21) —
+  // graduated to unconditional built-in capability (still gated by
+  // internalAgents.agents.signalCollector.enabled and runtime profile).
   automatic_pain_submission: {
     decision: 'KEEP_QUIET',
     consumers: ['openclaw-plugin signal-collector-host + emitPainDetectedEvent', 'host-runtime diagnostician-auto-run', 'pd-cli pain retry (dead-letter replay)'],
@@ -61,24 +51,12 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'B-class automatic Pain evidence quality proven on dogfood workspaces (precision of automatic submissions at parity with owner-manual)',
     retirementCriteria: 'B-class path retired, or graduated to default-on once Owner evidence shows the authorization step adds no safety',
   },
-  internalization_auto_consumer: {
-    decision: 'KEEP_QUIET',
-    consumers: ['host-runtime/src/internalization-consumer-cycle*', 'pd-cli runtime-internalization commands', 'codex-adapter workspace worker (PRI-624, via shared host-runtime consumer cycle)'],
-    evidence: 'MVP core-loop liveness — advances ready internalization tasks (PRI-381; default-on since 2026-06-13). PRI-1278: the shared host-runtime consumer cycle is the single execution authority, driven exclusively by the PD Service Host bounded workers; flag-off = execution pause, never an evidence freeze.',
-    decided: '2026-08-27',
-    graduationCriteria: 'Core-loop closure validated (PR #1358, merged 2026-08-20) — promotion to core optional once stability window passes',
-    retirementCriteria: 'Consumer removed from production auto-consumer wiring (would break INV-07 liveness — retire only with replacement)',
-  },
+  // internalization_auto_consumer: RETIRED in Clean-Slate Batch 1 (2026-12-21) —
+  // graduated to unconditional built-in capability.
   // story_a_approval_completion: RETIRED in Clean-Slate Wave 2B (default-on since
   // 2026-06-18; ApprovalsConsoleModel now dispatches activation unconditionally).
-  feedback_channel: {
-    decision: 'KEEP_QUIET',
-    consumers: ['pd-console/src/server/routes/feedback-report*', 'openclaw-plugin feedback skill surface'],
-    evidence: 'MVP seed feedback channel incl. submit ladder (PRI-543); default-on (since 2026-06-01)',
-    decided: '2026-08-27',
-    graduationCriteria: 'Channel is part of the default product experience already; category stays quiet for per-workspace disable',
-    retirementCriteria: 'Owner removes the feedback product surface',
-  },
+  // feedback_channel: RETIRED in Clean-Slate Batch 1 (2026-12-21) —
+  // graduated to unconditional built-in capability.
   // gfi: RETIRED 2026-11-04 (GFI-COMPLETE-REMOVAL-001). Scoring kernel and all
   // observation surfaces deleted; flag moved to `gone`. Gone flags carry no
   // lifecycle entry (terminal state, enforced by feature-flag-lifecycle.test).
@@ -93,14 +71,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // Flags removed from DEFAULT_FEATURE_FLAGS — zero executable consumers verified
   // (PRI-652-B1/PRI-752/PRI-762); admission is unconditional Gate B. Gone/deleted
   // flags carry no lifecycle entry (terminal state).
-  diagnostician_async_cli: {
-    decision: 'KEEP_QUIET',
-    consumers: ['pd-cli/src/commands/pain-record.ts', 'principles-core pain-sign* async path'],
-    evidence: 'Async pain-record submission (since 2026-06-11); default-off until orchestrator exists',
-    decided: '2026-08-27',
-    graduationCriteria: 'Background orchestrator shipped and validated',
-    retirementCriteria: 'Async path abandoned (orchestrator descoped) — delete CLI path + flag',
-  },
+  // diagnostician_async_cli: RETIRED in Clean-Slate Batch 3 (2026-12-21) —
+  // graduated to unconditional built-in capability (`pd pain record` defaults
+  // to async submission; `--wait` forces synchronous diagnosis).
   // diagnostician_core_grounding: RETIRED in Clean-Slate Wave 2G (default-on
   // since 2026-06-11; Stage A/B diagnostician runners enable coreGrounding unconditionally).
   // diagnostician_split_pipeline: RETIRED in Clean-Slate Wave 2B (3-stage split
@@ -109,36 +82,12 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // default-on since PRI-571 / 2026-08-24; BasePeerRunner now applies
   // ADR-0019 rate-limit graceful degradation unconditionally when effectiveConfig
   // is present).
-  l2_dreamer: {
-    decision: 'KEEP_QUIET',
-    consumers: ['openclaw-plugin/src/service/internaliz* dreamer runner', 'pd-cli runtime-adapter resolution'],
-    evidence: 'PRI-419 L2 multi-turn agent loop for dreamer (since 2026-06-16); default-off, zero-migration rollback',
-    decided: '2026-08-27',
-    graduationCriteria: 'L2 loop quality validated over one-shot baseline on dogfood artifacts',
-    retirementCriteria: 'Agent-loop direction abandoned for dreamer runner',
-  },
-  intent_engineering: {
-    decision: 'KEEP_QUIET',
-    consumers: [
-      'openclaw-plugin/src/core/intent-doc-read* (safeReadIntentDoc flag-first read)',
-      'openclaw-plugin/src/hooks/prompt.ts (INTENT friction block injection)',
-      'openclaw-plugin/src/hooks/pain.ts + src/commands/pain.ts (Pain ingress passes the plugin reader into Stage A)',
-      'host-runtime/src/intent-doc-reader.ts (neutral host reader — PRI-1229; consumed by pd-cli pain-record / diagnose / pain-retry, governance-signal-admission, host-runtime diagnostician-auto-run, codex-adapter + workbuddy-adapter workspace workers)',
-      'principles-core diag-rootcause-runner (Stage A snapshot capture + prompt injection)',
-      'principles-core formation-context (projectDiagnosisOutput / stripStrategicIntentFromFormationContext)',
-      'principles-core dreamer-runner (predecessorOutput strategic strip when off)',
-      'principles-core philosopher-runner (diagnosisArtifact strategic strip when off)',
-      'principles-core scribe-runner (V2 assembly AND formation-context strategic strip when off)',
-      'principles-core config/pd-config-feature-flags (isIntentAnchoringEnabled — the single predicate)',
-      'pd-console/src/server/models/IntentPageModel.ts (Intent console surface)',
-      'pd-console/src/server/routes/intent-decisions.ts (Intent Decision API flag gate)',
-      'pd-cli intent command family + diagnosis entry points',
-    ],
-    evidence: 'PRI-465 INTENT.md-grounded constructive friction (since 2026-06-25); default-off. Unification (2026-11-15): the flag owns the WHOLE anchoring chain — Stage A snapshot capture, Dreamer predecessor output, Philosopher diagnosis artifact, Scribe formation context and V2 assembly all read the same isIntentAnchoringEnabled predicate. Flag off keeps persisted snapshots untouched and preserves root cause / pain / evidence / dreamer proposals. B-phase (2026-11-16, PRI-1229~1233): every production entry now passes a reader — OpenClaw hooks/commands keep the plugin reader; CLI pain record / diagnose / pain retry and host-runtime governance admission use the neutral host-runtime reader bound to the entry-provided effectiveConfig.',
-    decided: '2026-08-27',
-    graduationCriteria: 'Intent friction validated as owner-valued in dogfood workspace',
-    retirementCriteria: 'INTENT.md direction descoped by owner',
-  },
+  // l2_dreamer: RETIRED in Clean-Slate Batch 3 (2026-12-21) — graduated to
+  // unconditional built-in capability (dreamer runner always uses
+  // L2AgentLoopAdapter with read-only tools).
+  // intent_engineering: RETIRED in Clean-Slate Batch 2 (2026-12-21) —
+  // graduated to unconditional built-in capability (workspaces without
+  // INTENT.md degrade cleanly with zero error and zero injection).
   // rulecode_context_v2: RETIRED in Clean-Slate Wave 2I (graduated default-on
   // since 2026-09-13 / PRI-780; Runtime Governance Context is now unconditional
   // while preserving Codex ingestion privacy and missing-fact suspension).
@@ -169,28 +118,18 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // principle_receipt_ledger: RETIRED in Clean-Slate Wave 2F (graduated
   // default-on since PRI-571 / 2026-08-24; receipt ledger and intervention
   // evidence writes are now unconditional across all hosts).
-  principle_receipt_self_report: {
-    decision: 'KEEP_QUIET',
-    consumers: ['openclaw-plugin/src/core/principle-applica* (self-report capture)', 'host-runtime active-principle-prompt*'],
-    evidence: 'PRI-532 P1-a agent self-report 📌 line (since 2026-08-16); default-off pending agent-compliance validation',
-    decided: '2026-08-27',
-    graduationCriteria: 'Self-report line proven reliable across hosts (agents actually append 📌 when behavior changes)',
-    retirementCriteria: 'Self-report mechanism abandoned (ledger covers evidence need)',
-  },
+  // principle_receipt_self_report: RETIRED in Clean-Slate Batch 2 (2026-12-21) —
+  // graduated to unconditional built-in capability (directive 📌 footer and
+  // session-verified self_reported capture are always enabled).
   // principle_governance_projection_v2: RETIRED in Clean-Slate Wave 2E (graduated
   // default-on since PRI-571 / 2026-08-24; per-principle governance and owner
   // decision Console read endpoints are now unconditional).
   // failed_task_recovery_console: RETIRED in Clean-Slate Wave 2H (default-on
   // since 2026-08-24; POST /api/failed-tasks/:id/recover and AlertDialog
   // recovery button are now unconditional).
-  pain_diagnosis_persistence: {
-    decision: 'KEEP_QUIET',
-    consumers: ['principles-core diagnostician stage-A prompt', 'PainSignalBridge persistence'],
-    evidence: 'Pain diagnosis persistence (since 2026-08-23, PR #1389); default-off pending review merge + validation',
-    decided: '2026-08-27',
-    graduationCriteria: 'Root-cause attribution proven accurate in dogfood pain diagnoses',
-    retirementCriteria: 'Attribution persistence direction descoped',
-  },
+  // pain_diagnosis_persistence: RETIRED in Clean-Slate Batch 2 (2026-12-21) —
+  // graduated to unconditional built-in capability (Evidence First Attribution
+  // and pain_diagnoses ledger persistence are always enabled).
   openclaw_diagnostician_consumer: {
     decision: 'KEEP_QUIET',
     consumers: ['pd openclaw worker --once consumer cycle (Service-Host-driven)', 'host-runtime runPendingDiagnosticianOnce'],
@@ -202,22 +141,11 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // governance_experience_v1: RETIRED in Clean-Slate Wave 2E (graduated
   // default-on since 2026-08-29; GET /api/governance/experience and Focus
   // experience UI are now unconditional; legacy !experienceMode UI deleted).
-  anonymous_product_telemetry: {
-    decision: 'KEEP_QUIET',
-    consumers: ['host-runtime/src/product-telemetry/service*', 'pd-cli/src/commands/telemetry.ts'],
-    evidence: 'Anonymous Product Telemetry v1 (PRI-595~603, PR #1419 merged); maintainer release gate, default-off; export also requires explicit consent',
-    decided: '2026-08-27',
-    graduationCriteria: 'Maintainer flips release gate after dogfood period (consent UX + data quality validated)',
-    retirementCriteria: 'Telemetry program cancelled — delete exporter + flag',
-  },
-  codex_conversation_ingestion: {
-    decision: 'KEEP_QUIET',
-    consumers: ['codex-adapter/src/pd-hook.ts ingestion gate', 'codex-adapter/src/ingestion/*', 'host-runtime/src/governance-observation-store.ts'],
-    evidence: 'Codex Governance Closure Slice A (PRI-622; SPEC rev 2 §17, SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6): default-on bounded transcript ingestion (explicit enabled=false disables; requires granted v3 consent ledger, flag-off means zero transcript filesystem reads)',
-    decided: '2026-08-29',
-    graduationCriteria: 'Slices A–D complete + R1 consent UX verified on installed path + opt-in dogfood release with no privacy/lineage P1 + explicit Owner default-on decision (SPEC §17)',
-    retirementCriteria: 'Codex conversation ingestion descoped, or graduated and observability confirms stable default-on (flag collapses into host.codex contract)',
-  },
+  // anonymous_product_telemetry: RETIRED in Clean-Slate Batch 3 (2026-12-21) —
+  // maintainer release gate removed; export remains gated by explicit Owner
+  // consent (pd telemetry enable --confirm) AND production eligibility.
+  // codex_conversation_ingestion: RETIRED in Clean-Slate Batch 1 (2026-12-21) —
+  // graduated to unconditional built-in capability under host.codex + v3 consent ledger.
   workbuddy_conversation_ingestion: {
     decision: 'KEEP_QUIET',
     consumers: ['workbuddy-adapter/src/pd-hook.ts', 'workbuddy-adapter/src/ingestion/ingestion.ts', 'workbuddy-adapter/src/worker/workspace-worker.ts'],
@@ -229,7 +157,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   host_identity_minimal_metadata: {
     decision: 'KEEP_QUIET',
     consumers: ['pd-mcp-server/src/submit-assembly.ts prebind authorization gate', 'codex-adapter/src/ingestion/pain-receipt-fallback.ts receipt fallback authorization gate'],
-    evidence: 'PRI-1274 B1 (SPEC-PD-FEEDBACK-RESILIENCE-001 v0.7 §G2): the one-time Workspace-level minimal identity-metadata disclosure/authorization, deliberately SEPARATE from codex_conversation_ingestion and automatic_pain_submission; default-off = submissions stay legally unbound (blocked_by_consent) and no identity metadata is persisted from _meta prebind or the PostToolUse receipt fallback. Default flipped ON by SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07): the graduation criterion "Owner default-on decision" is met — the off-by-default gate caused silent evidence-chain degradation in production (pain mcp_1796555542533_9c43734f stayed unbound despite the host session existing); explicit workspace override enabled=false remains honored',
+    evidence: 'PRI-1274 B1 (SPEC-PD-FEEDBACK-RESILIENCE-001 v0.7 §G2): the one-time Workspace-level minimal identity-metadata disclosure/authorization, deliberately SEPARATE from full conversation ingestion and automatic_pain_submission; default-off = submissions stay legally unbound (blocked_by_consent) and no identity metadata is persisted from _meta prebind or the PostToolUse receipt fallback. Default flipped ON by SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07): the graduation criterion "Owner default-on decision" is met — the off-by-default gate caused silent evidence-chain degradation in production (pain mcp_1796555542533_9c43734f stayed unbound despite the host session existing); explicit workspace override enabled=false remains honored',
     decided: '2026-11-21',
     graduationCriteria: 'B1 T1/T2 acceptance green on an isolated install with the flag enabled plus revoked-path evidence; Owner default-on decision after dogfooding confirms the metadata-only scope holds (no content persisted)',
     retirementCriteria: 'Identity prebind becomes an unconditional part of the pd_submit_pain contract (Owner decides the disclosure step adds no safety), or the B1 binding design is replaced',

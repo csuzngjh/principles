@@ -122,31 +122,26 @@ afterEach(() => {
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 describe('safeReadIntentDoc (PRI-467)', () => {
-  // SPEC §12 — flag off returns flag_disabled WITHOUT fs access
-  it('returns flag_disabled when intent_engineering flag is off (no INTENT.md access)', () => {
+  it('returns clean not_found when INTENT.md is absent (even with stale intent_engineering=false config)', () => {
     writeConfig(workspaceDir, false);
-    // Do NOT write INTENT.md — if the reader accesses fs, it would still
-    // return not_found, but the contract requires flag_disabled first.
     const result = safeReadIntentDoc(workspaceDir, 'zh-CN');
     expect(result.ok).toBe(false);
-    expect(result.flagEnabled).toBe(false);
-    expect(result.reason).toBe('flag_disabled');
-    expect(result.nextAction).toBeTruthy();
+    expect(result.flagEnabled).toBe(true);
+    expect(result.reason).toBe('not_found');
     expect(result.doc).toBeUndefined();
   });
 
-  // SPEC §12 — flag off does not access INTENT cache
-  it('returns flag_disabled even when INTENT.md exists (flag off short-circuits before fs)', () => {
+  it('reads INTENT.md unconditionally even when stale intent_engineering=false is in config', () => {
     writeConfig(workspaceDir, false);
-    writeIntentMd(workspaceDir, VALID_INTENT);
+    const file = writeIntentMd(workspaceDir, VALID_INTENT);
     const result = safeReadIntentDoc(workspaceDir, 'zh-CN');
-    expect(result.ok).toBe(false);
-    expect(result.flagEnabled).toBe(false);
-    expect(result.reason).toBe('flag_disabled');
-    expect(result.doc).toBeUndefined();
+    expect(result.ok).toBe(true);
+    expect(result.flagEnabled).toBe(true);
+    expect(result.doc?.raw).toBe(VALID_INTENT);
+    expect(result.doc?.path).toBe(file);
   });
 
-  it('does not return or read cached intent once the workspace setting is disabled or malformed', () => {
+  it('serves cached intent regardless of stale intent_engineering=false or malformed config', () => {
     writeConfig(workspaceDir, true);
     const file = writeIntentMd(workspaceDir, VALID_INTENT);
     const first = safeReadIntentDoc(workspaceDir, 'zh-CN');
@@ -161,11 +156,9 @@ describe('safeReadIntentDoc (PRI-467)', () => {
       read.mockClear();
       for (const malformed of [false, true]) {
         if (malformed) fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), 'features: [');
-        expect(safeReadIntentDoc(workspaceDir, 'zh-CN')).toEqual({
-          ok: false, found: false, flagEnabled: false, reason: 'flag_disabled',
-          nextAction: 'Enable the intent_engineering feature flag in .pd/config.yaml to read INTENT.zh-CN.md.',
-          warnings: [],
-        });
+        const cached = safeReadIntentDoc(workspaceDir, 'zh-CN');
+        expect(cached.ok).toBe(true);
+        expect(cached.doc?.raw).toBe(VALID_INTENT);
         expect(read).not.toHaveBeenCalled();
       }
     } finally {
