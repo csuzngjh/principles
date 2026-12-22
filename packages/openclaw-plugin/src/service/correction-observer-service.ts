@@ -115,6 +115,7 @@ export async function batchConfirmPendingSignals(
     const host = getSignalCollectorHost(wctx, logger);
 
     let resolved = expired;
+    let outage: string | undefined;
 
     /**
      * 单条候选确认失败一次：attempts++，达上限转 abandoned。
@@ -243,6 +244,11 @@ export async function batchConfirmPendingSignals(
                     );
                     break;
                 }
+                if (result.unavailable) {
+                    // Stop until the next scheduled cycle. TTL remains authoritative.
+                    outage = result.unavailable;
+                    break;
+                }
                 recordFailedAttempt(item.id, result.detail);
                 continue;
             }
@@ -277,6 +283,11 @@ export async function batchConfirmPendingSignals(
             logger?.warn?.(`[PD:CorrectionObserver] confirm failed for ${item.id}: ${String(err)}`);
             recordFailedAttempt(item.id, `threw: ${String(err)}`);
         }
+    }
+    // Keep telemetry outside the per-item catch: a health write cannot charge a candidate.
+    if (outage) {
+        SystemLogger.log(wctx.workspaceDir, 'SIGNAL_CONFIRMATION_BATCH_UNAVAILABLE', outage);
+        updateSignalHealth(wctx.stateDir, (s) => { s.stage2BatchSkipped += 1; });
     }
     return resolved;
 }

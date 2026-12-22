@@ -1124,7 +1124,7 @@ describe('PRI-788 G2: confirmPendingSignal', () => {
 
     const result = await host.confirmPendingSignal({ ...item, contextSnapshot }, classifier);
 
-    expect(classifier).toHaveBeenCalledWith('这个不对', contextSnapshot);
+    expect(classifier).toHaveBeenCalledWith('这个不对', contextSnapshot, expect.any(Function));
     expect(result.disposition).toBe('confirmed');
   });
 });
@@ -1360,6 +1360,19 @@ describe('PRI-2053: Stage2 归因不变量', () => {
     // 命中词只作为 FP（wasCorrection=false）反馈，不升级为纠正词证据
     expect(recorder).toHaveBeenCalledWith(['搞什么'], false);
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
+  });
+
+  it('preserves service failure across batch authorization without recording a verdict', async () => {
+    const { wctx, trajectory } = makeWctxForAttribution();
+    const host = makeHost(wctx, { keywordStore: testStore, config: testConfig });
+    const result = await host.confirmPendingSignal({
+      sessionId: 's', userTurnRowid: 20, occurrenceId: '20', excerpt: '不对', terms: ['不对'], termsVerified: true,
+    }, async (_text, _context, onUnavailable) => {
+      onUnavailable?.('connection');
+      return null;
+    });
+    expect(result).toMatchObject({ disposition: 'failed', unavailable: 'connection' });
+    expect(trajectory.markUserTurnCorrection).not.toHaveBeenCalled();
   });
 
   it('批量恢复路径与实时路径归因一致；旧格式行保守降级（不伪造证据）', async () => {

@@ -14,6 +14,7 @@
  */
 import path from 'node:path';
 import {
+  PDRuntimeError,
   PiAiRuntimeAdapter,
   RUNTIME_CONTRACT_SCHEMA_VERSION,
   SIGNAL_CLASSIFIER_SYSTEM_PROMPT,
@@ -26,7 +27,29 @@ import {
 } from '@principles/core/runtime';
 import { loadPdConfigForPlugin } from './pd-config.js';
 
+export type SignalClassifierOutage = 'rate_limit' | 'timeout' | 'runtime_unavailable' | 'connection' | 'upstream' | 'model_not_ready';
+
+const CONNECTION_FAILURE_PATTERN = /\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_[A-Z0-9_]+)\b|\b(?:connection error|fetch failed|socket hang up)\b/i;
+
+function classifierOutage(error: unknown): SignalClassifierOutage | undefined {
+  if (!(error instanceof PDRuntimeError)) return undefined;
+  const { category, details, message } = error;
+  if (category === 'rate_limit' || category === 'runtime_unavailable' || category === 'timeout') return category;
+  if (category !== 'execution_failed' && category !== 'input_invalid') return undefined;
+  if (details?.providerErrorClass === 'provider_upstream') return 'upstream';
+  if (/\bmodel (?:is )?not ready\b/i.test(message)) return 'model_not_ready';
+  // Provider SDKs can wrap a network failure as "Connection error." and keep
+  // the socket code only in details.providerEvidence, so check both surfaces.
+  const providerEvidence = typeof details?.providerEvidence === 'string' ? details.providerEvidence : '';
+  if (category === 'execution_failed' && CONNECTION_FAILURE_PATTERN.test(`${message} ${providerEvidence}`)) {
+    return 'connection';
+  }
+  return undefined;
+}
+
 export interface SignalClassifierCallOptions {
+  /** Batch callers can defer a service outage without charging the candidate. */
+  readonly onUnavailable?: (reason: SignalClassifierOutage) => void;
   /**
    * Per-call timeout override. The worker passes the cycle's REMAINING
    * aggregate budget so the real adapter request (startRun/poll deadline)
@@ -119,6 +142,7 @@ export function createSignalLlmClassifier(
         status = await adapter.pollRun(handle.runId);
       }
       if (status.status !== 'succeeded') {
+        if (status.status === 'running') callOptions?.onUnavailable?.('timeout');
         options.log?.('SIGNAL_LLM_TIMEOUT', JSON.stringify({ status: status.status }));
         return null;
       }
@@ -132,6 +156,8 @@ export function createSignalLlmClassifier(
       options.log?.('SIGNAL_LLM_PARSE_FAIL', `unusable classifier payload path=${resolved.path}: ${safeStringifyPreview(output?.payload)}`);
       return null;
     } catch (error) {
+      const outage = classifierOutage(error);
+      if (outage) callOptions?.onUnavailable?.(outage);
       options.log?.('SIGNAL_LLM_FAILED', String(error).slice(0, 200));
       return null;
     }

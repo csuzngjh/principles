@@ -244,6 +244,19 @@ describe('batchConfirmPendingSignals (PRI-788 G2)', () => {
     expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledWith('sq_b', 'rejected', 'classified none');
   });
 
+  it('pauses the batch through six outages and resolves both candidates on recovery', async () => {
+    const { wctx, trajectory } = makeWctx([makePendingRow({ id: 'sq_a', attempts: 4 }), makePendingRow({ id: 'sq_b' })]);
+    mockConfirmPendingSignal.mockResolvedValue({ disposition: 'failed', unavailable: 'rate_limit', detail: 'classifier unavailable' });
+    for (let i = 0; i < 6; i++) expect(await batchConfirmPendingSignals(wctx, console)).toBe(0);
+    expect(mockConfirmPendingSignal).toHaveBeenCalledTimes(6);
+    expect(trajectory.bumpSignalConfirmationAttempt).not.toHaveBeenCalled();
+    expect(trajectory.markSignalConfirmationResult).not.toHaveBeenCalled();
+    expect(SystemLogger.log).toHaveBeenCalledWith(wctx.workspaceDir, 'SIGNAL_CONFIRMATION_BATCH_UNAVAILABLE', 'rate_limit');
+    mockConfirmPendingSignal.mockResolvedValue({ disposition: 'confirmed', detail: 'ok' });
+    expect(await batchConfirmPendingSignals(wctx, console)).toBe(2);
+    expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledTimes(2);
+  });
+
   it('failed confirmation bumps attempts; reaching the cap transitions to abandoned', async () => {
     mockConfirmPendingSignal.mockResolvedValue({ disposition: 'failed', detail: 'classifier threw' });
     const { wctx, trajectory } = makeWctx([makePendingRow({ id: 'sq_cap', attempts: 4 })]);

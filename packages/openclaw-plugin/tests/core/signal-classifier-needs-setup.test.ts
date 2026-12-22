@@ -7,6 +7,7 @@
  * Owner 刻意关闭（flag/agent enabled:false）保持低噪声 debug，不算告警。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { PiAiRuntimeAdapter, PDRuntimeError } from '@principles/core/runtime';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -123,13 +124,18 @@ describe('signalCollector needs_setup 显性提醒 (PRI-797)', () => {
     expect(needsSetupCalls).toHaveLength(0);
   });
 
-  it('env credentials still enable OpenClaw Stage 2 through the unified resolution', () => {
+  it('env credentials still enable OpenClaw Stage 2 through the unified resolution', async () => {
     const { workspaceDir, logger } = makeWorkspace(configWithAgent(true));
     vi.stubEnv('PD_EXPERIMENT_ROOT', workspaceDir);
     vi.stubEnv('PD_TEST_KEY_NOT_SET', 'test-env-key');
 
     const wctx = { workspaceDir } as Parameters<typeof createSignalLlmClassifierFromConfig>[0];
-    expect(createSignalLlmClassifierFromConfig(wctx, logger)).toBeTypeOf('function');
+    const classifier = createSignalLlmClassifierFromConfig(wctx, logger);
+    expect(classifier).toBeTypeOf('function');
+    vi.spyOn(PiAiRuntimeAdapter.prototype, 'startRun').mockRejectedValueOnce(new PDRuntimeError('rate_limit', '429'));
+    const onUnavailable = vi.fn();
+    expect(await classifier?.('test', undefined, onUnavailable)).toBeNull();
+    expect(onUnavailable).toHaveBeenCalledWith('rate_limit');
     expect(logger.warn).not.toHaveBeenCalled();
   });
 

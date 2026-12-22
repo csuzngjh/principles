@@ -1,9 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startFakeOpenAi } from './helpers/loopback-openai.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PiAiRuntimeAdapter } from '@principles/core/runtime';
+import { PDRuntimeError, PiAiRuntimeAdapter } from '@principles/core/runtime';
 import {
   createSignalLlmClassifier,
   SIGNAL_CLASSIFICATION_SCHEMA_REF,
@@ -46,6 +46,39 @@ const NONE_PAYLOAD = JSON.stringify({
 describe('Stage-2 classifier schema contract (real adapter)', () => {
   let workspaceDir: string;
   let previousKey: string | undefined;
+
+  it('reports only service outages to the requesting call and preserves null for other callers', async () => {
+    const classify = createSignalLlmClassifier({
+      provider: 'pd-test-provider', model: MODEL, apiKeyEnv: API_KEY_ENV, baseUrl: 'http://127.0.0.1:1', timeoutMs: 5000,
+    }, workspaceDir);
+    const onUnavailable = vi.fn();
+    const start = vi.spyOn(PiAiRuntimeAdapter.prototype, 'startRun');
+    try {
+      for (const error of [
+        new PDRuntimeError('rate_limit', '429'),
+        new PDRuntimeError('execution_failed', 'connect ECONNREFUSED'),
+        new PDRuntimeError('execution_failed', 'LLM completion failed: provider request failed', {
+          providerEvidence: 'Error: connect ECONNREFUSED 127.0.0.1:443',
+        }),
+        new PDRuntimeError('execution_failed', 'LLM completion failed: Connection error.'),
+        new PDRuntimeError('input_invalid', 'model is not ready'),
+        new PDRuntimeError('execution_failed', 'provider', { providerErrorClass: 'provider_upstream' }),
+        new PDRuntimeError('timeout', 'deadline'),
+        new PDRuntimeError('output_invalid', 'model is not ready'),
+        new PDRuntimeError('input_invalid', 'invalid schema'),
+      ]) {
+        start.mockRejectedValueOnce(error);
+        expect(await classify('test', { onUnavailable })).toBeNull();
+      }
+      start.mockRejectedValueOnce(new PDRuntimeError('timeout', 'deadline'));
+      expect(await classify('test')).toBeNull();
+      expect(onUnavailable.mock.calls.flat()).toEqual([
+        'rate_limit', 'connection', 'connection', 'connection', 'model_not_ready', 'upstream', 'timeout',
+      ]);
+    } finally {
+      start.mockRestore();
+    }
+  });
 
   beforeAll(() => {
     workspaceDir = mkdtempSync(path.join(os.tmpdir(), 'pd-signal-contract-'));
