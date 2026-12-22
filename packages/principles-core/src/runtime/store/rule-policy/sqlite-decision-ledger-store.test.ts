@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -271,6 +271,112 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(store.countDecisionSessions('r1', 'live', { since: day(-1), conclusions: ['satisfied'] })).toBe(1);
       expect(store.countDecisionSessions('r1', 'live', { since: day(3), conclusions: ['remind', 'block'] })).toBe(1);
       expect(storeError(() => store.countDecisionSessions('r1', 'live', { since: day(0), conclusions: [] })).code).toBe('invalid_input');
+    });
+
+    describe('pruning evidence', () => {
+      let clock = 0;
+      const relative = (offset: number) => new Date(clock + offset * DAY_MS);
+      const ruleId = 'r-retention';
+      const liveWindow = () => ({ since: relative(-14), until: relative(0) });
+      const readLive = (ledger = store) => ledger.countApplicableJudgements(ruleId, 'live', liveWindow());
+      const record = (offset: number, overrides: Partial<RecordDecisionInput> = {}) => store.recordApplicable(
+        decisionInput({ ruleId, ...overrides }), relative(offset),
+      );
+      const hasAccounting = () => connection.getDb()
+        .prepare("SELECT 1 FROM sqlite_master WHERE name = 'policy_decision_retention'").get() !== undefined;
+
+      beforeEach(() => { clock = Date.now(); });
+
+      it('keeps the recent denominator for the same session after real outside-window pruning and restart', () => {
+        record(-18);
+        record(-16);
+        record(-1);
+        expect(readLive()).toBe(1);
+        expect(hasAccounting()).toBe(false);
+        expect(store.purgeDecisionsOlderThan(relative(-16)).purged).toBe(1);
+        expect(store.purgeDecisionsOlderThan(relative(-15)).purged).toBe(1);
+        expect(store.purgeDecisionsOlderThan(relative(-15)).purged).toBe(0);
+        expect(hasAccounting()).toBe(true);
+        connection.close();
+        connection = new SqliteConnection({ workspaceDir, readonly: true });
+        store = new SqliteDecisionLedgerStore(connection);
+        expect(readLive()).toBe(1);
+        expect(store.countApplicableJudgements(ruleId, 'live', { since: relative(-18), until: relative(-18) })).toBeNull();
+        expect(store.countApplicableJudgements(ruleId, 'live', { since: relative(-16), until: relative(-16) })).toBeNull();
+        expect(store.countApplicableJudgements(ruleId, 'live', { since: relative(-25), until: relative(-19) })).toBe(0);
+      });
+
+      it('keeps an unknown pre-accounting loss unknown after deleting a different old judgment', () => {
+        const old = record(-19);
+        record(-18);
+        record(-1);
+        // Model a persisted database written by the original purge, without a retention witness.
+        connection.getDb().prepare('DELETE FROM policy_decisions WHERE decision_id = ?').run(old.record.decisionId);
+        expect(hasAccounting()).toBe(false);
+        expect(readLive()).toBeNull();
+        expect(store.purgeDecisionsOlderThan(relative(-15)).purged).toBe(1);
+        expect(readLive()).toBeNull();
+      });
+
+      it('does not use standalone decisions to hide unpaired applicability after pruning', () => {
+        record(-18);
+        record(-1);
+        store.bumpApplicable({ ruleId, mode: 'live', hostSessionId: 'session-1' }, relative(-3));
+        store.recordDecision(decisionInput({ ruleId }), relative(-2));
+        expect(store.purgeDecisionsOlderThan(relative(-15)).purged).toBe(1);
+        expect(readLive()).toBeNull();
+      });
+
+      it('rejects real pruning on the inclusive boundary without affecting another rule or mode', () => {
+        record(-14, { hostSessionId: 'pruned' });
+        record(-1, { hostSessionId: 'other' });
+        record(-18, { ruleId: 'r-other' });
+        record(-1, { ruleId: 'r-other' });
+        record(-18, { mode: 'shadow' });
+        record(-1, { mode: 'shadow' });
+        expect(store.purgeDecisionsOlderThan(relative(-13)).purged).toBe(3);
+        expect(readLive()).toBeNull();
+        expect(store.countApplicableJudgements(ruleId, 'shadow', liveWindow())).toBe(1);
+        expect(store.countApplicableJudgements('r-other', 'live', liveWindow())).toBe(1);
+        expect(store.countApplicableJudgements(ruleId, 'live', { since: relative(-13), until: relative(0) })).toBe(1);
+      });
+
+      it('rolls back both retention accounting and decisions when the real retention floor stops a purge', () => {
+        record(-18);
+        record(-1);
+        expect(storeError(() => store.purgeDecisionsOlderThan(relative(0))).code).toBe('retention_floor');
+        expect(countRows('policy_decisions')).toBe(2);
+        expect(hasAccounting()).toBe(false);
+        expect(readLive()).toBe(1);
+        expect(store.purgeDecisionsOlderThan(relative(-15)).purged).toBe(1);
+        expect(countRows('policy_decisions')).toBe(1);
+        expect(readLive()).toBe(1);
+      });
+
+      it('does not mix snapshots when a real WAL purge commits before the count query', () => {
+        record(-10);
+        record(-1);
+        const reader = new SqliteConnection({ workspaceDir, readonly: true });
+        const db = reader.getDb();
+        const prepare = db.prepare.bind(db);
+        let concurrentDeletion: number | undefined;
+        // Interleave the other real connection just as the final count is prepared.
+        const seam = vi.spyOn(db, 'prepare').mockImplementation((sql) => {
+          if (sql.includes('AS n FROM policy_decisions WHERE rule_id') && concurrentDeletion === undefined) {
+            concurrentDeletion = store.purgeDecisionsOlderThan(relative(-8)).purged;
+          }
+          return prepare(sql);
+        });
+        try {
+          const readStore = new SqliteDecisionLedgerStore(reader);
+          expect(readLive(readStore)).toBe(2);
+          expect(concurrentDeletion).toBe(1);
+          expect(readLive(readStore)).toBeNull();
+        } finally {
+          seam.mockRestore();
+          reader.close();
+        }
+      });
     });
 
     it('returns null from countApplicableJudgements when retention pruning leaves the requested window incomplete', () => {
