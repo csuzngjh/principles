@@ -146,8 +146,14 @@ describe('DiagRootCauseRunner V-slice', () => {
     await expect(h.deps.artifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID)).resolves.toHaveLength(0);
   });
 
-  it.each(['unavailable', 'clipped', 'dropped', 'complete'])('checks the pinned OpenClaw reply before invocation (%s)', async mode => {
-    const h = createDiagRunnerHarness('rootcause');
+  it.each(['unavailable', 'clipped', 'dropped', 'complete', 'revoked'])('checks the pinned OpenClaw reply before invocation (%s)', async mode => {
+    const h = createDiagRunnerHarness('rootcause', {
+      sourceMaterialAuthorization: {
+        isHostSourceMaterialAuthorized: (host: string) => host === 'openclaw' && mode !== 'revoked'
+          ? { authorized: true }
+          : { authorized: false, reason: 'consent_revoked' },
+      },
+    });
     h.deps._contextAssembler.assemble.mockResolvedValue({
       sourceRefs: ['ref-1', 'ref-2', 'owner_reported:cli', mode === 'dropped' ? 'x'.repeat(90000) : 'ref-3'],
       diagnosisTarget: {
@@ -166,7 +172,9 @@ describe('DiagRootCauseRunner V-slice', () => {
       expect(result.status).toBe('succeeded');
       return;
     }
-    expect(result.failureReason).toContain(mode === 'unavailable' ? 'correction_target_unavailable' : 'correction_target_incomplete');
+    const expectedReason = mode === 'revoked' ? 'source_authorization_revoked'
+      : mode === 'unavailable' ? 'correction_target_unavailable' : 'correction_target_incomplete';
+    expect(result.failureReason).toContain(expectedReason);
     expect(h.deps._runtimeAdapter.startRun).not.toHaveBeenCalled();
     expect(h.deps._stateManager.markTaskSucceeded).not.toHaveBeenCalled();
     await expect(h.deps.artifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID)).resolves.toHaveLength(0);
