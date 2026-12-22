@@ -118,7 +118,7 @@ function renderActs(): string {
   return Object.values(COGNITIVE_ACTS).map((act) => `- ${act.id}: ${act.text.en.oneLine}`).join('\n');
 }
 
-/** P-11, verbatim except the fact-catalog and cognitive-act registry placeholders. */
+/** P-11, with rendered fact and act catalogs and the waiver evidence boundary. */
 export function renderPolicyRefinerPrompt(): string {
   return `You improve an existing PD rule using evidence from how it behaved. You work like an engineer fixing a bug: find the cause in the evidence, make the smallest change that fixes it, and keep every previously correct behavior.
 
@@ -126,7 +126,7 @@ You receive:
 - the current rule, its card, and the principle with its intent contract;
 - all test cases: the rule's own cases and the Owner-labeled cases (these are permanent: your version must pass every one);
 - metrics over the last window: trigger share against the budget, compliance after reminders and blocks, waiver rate, false positives, misses;
-- up to 20 examples of false positives and waivers (with the agent's reason and the facts at that moment), and of misses (with the facts at the missed moment);
+- up to 20 examples of false positives, waivers and misses; waiver reasons are included, and facts about the referred action require a verified link to that exact decision;
 - reasons the Owner gave when rejecting earlier proposals, if any;
 - the fact catalog and expression building blocks (same as for rule generation).
 
@@ -147,8 +147,8 @@ Cognitive acts:
 ${renderActs()}
 
 What to do:
-1. Group the examples by cause. Waiver reasons often say why the trigger did not fit; check whether the facts support the reason before you accept it. An agent may waive to avoid work.
-2. For false positives and justified waivers: find what those moments have in common that the true triggers do not, and exclude it with the narrowest condition the facts allow.
+1. Group the examples by cause. Waiver reasons often say why the trigger did not fit; check whether the facts support the reason before you accept it. An agent may waive to avoid work. An unlinked waiver records a reason, not the action it refers to. If provided, precedingDecisionContext describes only an earlier decision; do not treat it as the action, cause or outcome of this waiver.
+2. For false positives and waivers supported by verified action facts, find what those moments have in common that the true triggers do not, and exclude it with the narrowest condition the facts allow. An unlinked waiver reason can guide investigation, but does not by itself justify narrowing the rule.
 3. For misses: find which condition was false or unknown at the missed moment, and widen only that part.
 4. If the obligation, not the trigger, is the problem (for example the agent complied but the custom check asked the wrong thing), change the obligation instead.
 5. If the evidence cannot be explained with the current facts, do not guess: say so and file a factRequest.

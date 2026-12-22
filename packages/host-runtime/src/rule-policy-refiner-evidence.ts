@@ -90,7 +90,9 @@ function buildRefinerSamples(input: {
     readonly projectWorkspacePath: string;
     readonly hostSessionId: string;
     readonly decidedAt: string;
+    readonly exprResult: string;
     readonly conclusion: string;
+    readonly advisoryDelivered: boolean;
     readonly facts: Readonly<Record<string, unknown>>;
   }[];
   readonly appeals: readonly {
@@ -109,6 +111,9 @@ function buildRefinerSamples(input: {
   type AppealDecision = (typeof input.decisions)[number];
   const decisionsBySession = new Map<string, AppealDecision[]>();
   for (const decision of input.decisions) {
+    // A neutral observation (or text that was never delivered) is not an appeal-relevant intervention.
+    if (decision.exprResult !== 'true'
+      || (decision.conclusion !== 'block' && !(decision.conclusion === 'remind' && decision.advisoryDelivered))) continue;
     const key = sessionKey(decision);
     const bucket = decisionsBySession.get(key);
     if (bucket === undefined) decisionsBySession.set(key, [decision]);
@@ -124,8 +129,15 @@ function buildRefinerSamples(input: {
   // proportional to decisions-per-session instead of appeals × all decisions.
   for (const appeal of input.appeals.slice(0, 20)) {
     const bucket = decisionsBySession.get(sessionKey(appeal)) ?? [];
-    const decision = bucket.find((candidate) => candidate.decidedAt <= appeal.appealedAt);
-    samples.push({ kind: 'waiver', appealedAt: appeal.appealedAt, hostSessionId: appeal.hostSessionId, reason: appeal.reason, decisionId: decision?.decisionId ?? null, facts: decision?.facts ?? null, conclusion: decision?.conclusion ?? null });
+    const preceding = bucket.find((candidate) => candidate.decidedAt < appeal.appealedAt);
+    // A waiver records a rule/session, not the action it refers to. Do not turn temporal proximity into a link.
+    samples.push({
+      kind: 'waiver', appealedAt: appeal.appealedAt, hostSessionId: appeal.hostSessionId, reason: appeal.reason,
+      decisionId: null, facts: null, conclusion: null,
+      precedingDecisionContext: preceding === undefined
+        ? null
+        : { decisionId: preceding.decisionId, facts: preceding.facts, conclusion: preceding.conclusion },
+    });
   }
   for (const label of input.labels.filter((item) => item.label === 'false_positive')) {
     const decision = decisionsById.get(label.targetId);

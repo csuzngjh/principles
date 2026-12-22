@@ -107,7 +107,7 @@ describe('createPolicyRefinerEvidenceProvider', () => {
       mode: 'live', hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: SESSION, toolCallId: 'call-live',
       exprResult: 'true', conclusion: 'remind', missing: { acts: ['verify'], customChecks: [] },
       trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: true,
-    }, new Date());
+    }, new Date(Date.now() - 1000));
     workspace.ledger.recordDecision({
       ruleId: 'rule-evidence', ruleLineageId: 'lineage-evidence', artifactId, activationId: 'act-rule-evidence',
       mode: 'shadow', hostKind: 'codex', projectWorkspacePath: workspace.project, hostSessionId: 'shadow-session', toolCallId: 'call-shadow',
@@ -139,7 +139,10 @@ describe('createPolicyRefinerEvidenceProvider', () => {
     const falsePositive = input.samples.find((sample) => typeof sample === 'object' && sample !== null && Reflect.get(sample, 'kind') === 'false_positive');
     expect(falsePositive).toMatchObject({ decisionId: decision.decisionId, facts: { 'action.kind': 'write' } });
     const waiver = input.samples.find((sample) => typeof sample === 'object' && sample !== null && Reflect.get(sample, 'kind') === 'waiver');
-    expect(waiver).toMatchObject({ hostSessionId: SESSION, facts: { 'action.kind': 'write' } });
+    expect(waiver).toMatchObject({
+      hostSessionId: SESSION, decisionId: null, facts: null, conclusion: null,
+      precedingDecisionContext: { decisionId: decision.decisionId, facts: { 'action.kind': 'write' }, conclusion: 'remind' },
+    });
     expect(input.samples.filter((sample) => typeof sample === 'object' && sample !== null && Reflect.get(sample, 'decisionId') === 'call-shadow')).toEqual([]);
   });
 
@@ -159,7 +162,7 @@ describe('createPolicyRefinerEvidenceProvider', () => {
     expect(input.metrics.applicableCount).toBe(0);
   });
 
-  it('keeps the full appeal window and binds each appeal to the pre-appeal decision of its exact host/project/session', async () => {
+  it('keeps the full appeal window and only adds an eligible pre-appeal decision from its exact host/project/session as context', async () => {
     const { workspace, artifactId } = await seedEvidenceWorkspace();
     const base = Date.now() - 60_000;
     const recordDecision = (input: {
@@ -168,14 +171,23 @@ describe('createPolicyRefinerEvidenceProvider', () => {
       readonly toolCallId: string;
       readonly offsetMs: number;
       readonly fact: string;
+      readonly trigger?: boolean;
+      readonly delivered?: boolean;
     }) => workspace.ledger.recordDecision({
       ruleId: 'rule-evidence', ruleLineageId: 'lineage-evidence', artifactId, activationId: 'act-rule-evidence',
       mode: 'live', hostKind: input.hostKind, projectWorkspacePath: input.projectWorkspacePath, hostSessionId: SESSION,
-      toolCallId: input.toolCallId, exprResult: 'true', conclusion: 'remind', missing: { acts: ['verify'], customChecks: [] },
-      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': input.fact }, advisoryDelivered: true,
+      toolCallId: input.toolCallId, exprResult: input.trigger === false ? 'false' : 'true',
+      conclusion: input.trigger === false ? 'observe' : 'remind', missing: { acts: ['verify'], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': input.fact },
+      advisoryDelivered: input.trigger !== false && input.delivered !== false,
     }, new Date(base + input.offsetMs));
 
-    recordDecision({ projectWorkspacePath: workspace.project, hostKind: 'codex', toolCallId: 'before-appeal', offsetMs: 0, fact: 'write' });
+    const original = recordDecision({ projectWorkspacePath: workspace.project, hostKind: 'codex', toolCallId: 'before-appeal', offsetMs: 0, fact: 'write' });
+    recordDecision({ projectWorkspacePath: workspace.project, hostKind: 'codex', toolCallId: 'neutral-before-appeal', offsetMs: 100, fact: 'execute', trigger: false });
+    recordDecision({ projectWorkspacePath: workspace.project, hostKind: 'codex', toolCallId: 'undelivered-before-appeal', offsetMs: 200, fact: 'write', delivered: false });
+    recordDecision({ projectWorkspacePath: path.join(workspace.gov, 'other-project'), hostKind: 'codex', toolCallId: 'other-project-before-appeal', offsetMs: 300, fact: 'read' });
+    recordDecision({ projectWorkspacePath: workspace.project, hostKind: 'workbuddy', toolCallId: 'other-host-before-appeal', offsetMs: 400, fact: 'read' });
+    recordDecision({ projectWorkspacePath: workspace.project, hostKind: 'codex', toolCallId: 'same-time-as-appeal', offsetMs: 1000, fact: 'execute' });
     workspace.modeStore.waive({
       hostKind: 'codex',
       projectWorkspacePath: workspace.project,
@@ -207,8 +219,8 @@ describe('createPolicyRefinerEvidenceProvider', () => {
     const waiver = input.samples.find((sample) => typeof sample === 'object' && sample !== null && Reflect.get(sample, 'kind') === 'waiver');
     expect(waiver).toMatchObject({
       hostSessionId: SESSION,
-      facts: { 'action.kind': 'write' },
-      decisionId: expect.any(String),
+      facts: null, decisionId: null, conclusion: null,
+      precedingDecisionContext: { decisionId: original.decisionId, facts: { 'action.kind': 'write' }, conclusion: 'remind' },
     });
   });
 
@@ -230,6 +242,7 @@ describe('createPolicyRefinerEvidenceProvider', () => {
     const waiverSamples = input.samples.filter((sample) => typeof sample === 'object' && sample !== null && Reflect.get(sample, 'kind') === 'waiver');
     expect(input.metrics.appealCount).toBe(21);
     expect(waiverSamples).toHaveLength(20);
+    expect(waiverSamples).toEqual(expect.arrayContaining([expect.objectContaining({ decisionId: null, facts: null, conclusion: null, precedingDecisionContext: null })]));
     expect(Reflect.get(waiverSamples[0] as object, 'appealedAt')).toBe(new Date(base + 20_000).toISOString());
     expect(waiverSamples.some((sample) => Reflect.get(sample as object, 'appealedAt') === new Date(base).toISOString())).toBe(false);
   });
