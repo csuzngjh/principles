@@ -9,7 +9,8 @@
  * one-way `advisory_delivered` receipt bit, which the host sets after the
  * reminder is verifiably handed to the model. Labels and cases refuse DELETE. Decisions may
  * only be deleted once older than a 7-day floor, so the retention purge
- * (`purgeDecisionsOlderThan`) is the only way a decision ever disappears.
+ * (`purgeDecisionsOlderThan`) is the only way a decision ever disappears, and it
+ * never deletes the decisions of a still-active shadow activation.
  * `policy_session_counters` is the one mutable table and can only increase.
  *
  * Write path: validate -> refuse unredactable secrets -> sanitize every string ->
@@ -967,14 +968,37 @@ export class SqliteDecisionLedgerStore {
   }
 
   /**
-   * Retention purge: deletes decisions decided before `cutoff` and returns how many. Touches only
-   * `policy_decisions`. The delete trigger refuses rows younger than the 7-day floor, so a cutoff
-   * inside the floor fails with `retention_floor` and deletes nothing.
+   * Retention purge: deletes decisions decided before `cutoff` and reports how many. Touches only
+   * `policy_decisions`. Decisions of a still-active shadow activation are exempt and counted in
+   * the result rather than skipped silently: the shadow evidence summary refuses aggregate-only
+   * history, so pruning an unpromoted rule's rows would lock it out of promotion until the Owner
+   * restarts the observation. The delete trigger refuses rows younger than the 7-day floor, so a
+   * cutoff inside the floor fails with `retention_floor` and deletes nothing.
    */
-  purgeDecisionsOlderThan(cutoff: Date): number {
+  purgeDecisionsOlderThan(cutoff: Date): { purged: number; retainedForActiveShadow: { activations: number; decisions: number } } {
     const before = checkClock(cutoff);
     try {
-      return this.connection.getDb().prepare('DELETE FROM policy_decisions WHERE decided_at < ?').run(before).changes;
+      const db = this.connection.getDb();
+      // Pre-collect the small active-shadow set once instead of scanning activations per row.
+      const activeShadowRows: unknown[] = db.prepare(`
+        SELECT DISTINCT activation_id FROM activations
+        WHERE action = 'code_tool_hook_shadow_activate' AND deactivated_at IS NULL
+      `).all();
+      const protectedIds = activeShadowRows
+        .filter(isPlainRecord)
+        .map((row) => row.activation_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      if (protectedIds.length === 0) {
+        const purged = db.prepare('DELETE FROM policy_decisions WHERE decided_at < ?').run(before).changes;
+        return { purged, retainedForActiveShadow: { activations: 0, decisions: 0 } };
+      }
+      const placeholders = protectedIds.map(() => '?').join(', ');
+      // Count the exemption while those rows still exist; the delete pass removes everything else.
+      const retained: unknown = db.prepare(`SELECT COUNT(*) AS n FROM policy_decisions WHERE decided_at < ? AND activation_id IN (${placeholders})`)
+        .get(before, ...protectedIds);
+      const purged = db.prepare(`DELETE FROM policy_decisions WHERE decided_at < ? AND activation_id NOT IN (${placeholders})`)
+        .run(before, ...protectedIds).changes;
+      return { purged, retainedForActiveShadow: { activations: protectedIds.length, decisions: readCount(retained, 'n') } };
     } catch (error) {
       throw translateWriteError(error);
     }

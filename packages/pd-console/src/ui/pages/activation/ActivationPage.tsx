@@ -284,11 +284,12 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   const enforcementSelection = resolvePolicyEnforcementSelection({ start: enforcementStart, escalateAfterReminders, waiverQuota });
   const enforcementComplete = !isPolicyArtifact || enforcementSelection.complete;
   const policyEnforcement = isPolicyArtifact && enforcementSelection.complete ? enforcementSelection.enforcement : null;
-  const decide = async (action: 'continue-observing' | 'reject-after-shadow' | 'emergency-deactivate' | 'promote' | 'recover-to-shadow') => {
+  const decide = async (action: 'continue-observing' | 'reject-after-shadow' | 'emergency-deactivate' | 'promote' | 'recover-to-shadow', explicitReasonCode?: string) => {
     if (!review || (action === 'promote' && isPolicyArtifact && policyEnforcement === null)) return; setBusy(true);
-    const reasonCode = action === 'promote' && review.readiness.status === 'evidence_insufficient'
-      ? overrideReason
-      : action;
+    const reasonCode = explicitReasonCode
+      ?? (action === 'promote' && review.readiness.status === 'evidence_insufficient'
+        ? overrideReason
+        : action);
     const body: Record<string, unknown> = { idempotencyKey: `${action}-${crypto.randomUUID()}`, reasonCode, note };
     if (action === 'promote') Object.assign(body, { confirmed: true, artifactId: review.artifact.artifactId, artifactDigest: review.artifact.digest, controlVersion: review.controlState?.version, ...(policyEnforcement === null ? {} : { enforcement: policyEnforcement }) });
     if (action === 'continue-observing' && policyEnforcement !== null) Object.assign(body, { enforcement: policyEnforcement });
@@ -343,6 +344,10 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
   const nonPassedChecks = checkRows.filter(check => check.status !== 'passed');
   const isShadow = record.action === 'code_tool_hook_shadow_activate';
   const canPromote = review.readiness.status === 'ready' || review.readiness.status === 'evidence_insufficient';
+  // `policy_shadow_aggregate_only`: the evidence gap check found session history without its detail
+  // rows. Since active shadows are exempt from retention this is mostly a window that was pruned
+  // before the exemption existed; it never clears on its own, so the Owner restarts the observation.
+  const isShadowHistoryIncomplete = isShadow && summary.unavailableReason === 'policy_shadow_aggregate_only';
   const scopePill = impact === null
     ? null
     : impact.kind === 'tools'
@@ -390,6 +395,12 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
         {t('pages.activation.pendingObservationProgress', { current: sampleShortfall.current, threshold: sampleShortfall.threshold, shortfall: sampleShortfall.shortfall })}
       </p>
     )}
+    {isShadowHistoryIncomplete && (
+      <div className="mt-3 rounded-[6px] border-l-2 border-amber bg-amber/5 px-3.5 py-2.5 text-body text-ink" role="status" data-testid={`shadow-history-incomplete-${record.activationId}`}>
+        {/* Only point at "Restart observation" when the Owner-decision rollout actually renders that button. */}
+        {t(review.ownerDecisionEnabled ? 'pages.activation.shadowHistoryRestartNotice' : 'pages.activation.shadowHistoryIncompleteNotice')}
+      </div>
+    )}
     {nonPassedChecks.length > 0 && (
       <div className="mt-3 rounded-[6px] border-l-2 border-amber bg-surface/60 px-3.5 py-2.5 text-caption" role="status">
         <div className="font-medium text-ink" data-testid="activation-check-summary">
@@ -421,7 +432,7 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
           <span>{t('pages.activation.evaluationErrors')}: {value(summary.errors)}</span>
         </div>
         <div className="mt-2 text-caption text-ink-4">{t('pages.activation.shadowWindow', { first: summary.firstObservedAt ?? t('pages.activation.notCollected'), last: summary.lastObservedAt ?? t('pages.activation.notCollected') })}</div>
-        {summary.unavailableReason !== undefined && <div className="mt-1 text-caption text-amber" data-testid="shadow-summary-unavailable-reason">{t('pages.activation.shadowUnavailableReason', { reason: summary.unavailableReason })}</div>}
+        {summary.unavailableReason !== undefined && <div className="mt-1 text-caption text-amber" data-testid="shadow-summary-unavailable-reason">{t('pages.activation.shadowUnavailableReason', { reason: t(`pages.activation.shadowUnavailableReasons.${summary.unavailableReason}`, { defaultValue: summary.unavailableReason }) })}</div>}
         <div className="mt-2 text-[12px] text-ink-3">{t('pages.activation.runtimeCapability', { version: review.runtimeCapability.hostRuntimeVersion, supported: t(review.runtimeCapability.shadowEvidence ? 'pages.activation.supported' : 'pages.activation.unsupported') })}</div>
         <div className="mt-3 grid gap-2 text-caption text-ink-3 md:grid-cols-2">{renderWindow(t('pages.activation.live24Hours'), review.liveMetrics.last24Hours)}{renderWindow(t('pages.activation.live7Days'), review.liveMetrics.last7Days)}</div>
         <div className="mt-2 text-caption text-ink-3">{t('pages.activation.behaviorDrift', { approved: value(review.behaviorDrift.approvedBlockRate), live: value(review.behaviorDrift.liveBlockRate), delta: value(review.behaviorDrift.delta) })}</div>
@@ -511,7 +522,12 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
               {t('pages.activation.confirmLive')}
             </Button>
           )}
-          <Button disabled={busy} variant={canPromote ? 'outline' : 'default'} onClick={() => void decide('continue-observing')}>{t('pages.activation.continueObserving')}</Button>
+          {isShadowHistoryIncomplete && (
+            <Button disabled={busy} variant="default" data-testid={`restart-shadow-${record.activationId}`} onClick={() => void decide('recover-to-shadow', 'restart_shadow_observation')}>
+              {t('pages.activation.restartShadowObservation')}
+            </Button>
+          )}
+          <Button disabled={busy} variant="outline" onClick={() => void decide('continue-observing')}>{t('pages.activation.continueObserving')}</Button>
           <Button disabled={busy} variant="ghost" className="text-ink-3 hover:text-danger hover:bg-danger/5" onClick={() => void decide('reject-after-shadow')}>{t('pages.activation.rejectAfterShadow')}</Button>
         </>
       )}

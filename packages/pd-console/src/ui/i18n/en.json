@@ -2127,7 +2127,15 @@
       "ruleRevisionOpen": "Need to revise this rule?",
       "summaryPending": "{{count}} awaiting decision",
       "summaryAlerts": "{{count}} safety alert(s)",
-      "summaryLive": "{{count}} active"
+      "summaryLive": "{{count}} active",
+      "shadowHistoryIncompleteNotice": "This rule's observation history is incomplete (usually because older observation logs were cleaned up automatically), so the current window cannot be evaluated.",
+      "shadowHistoryRestartNotice": "This rule's observation history is incomplete (usually because older observation logs were cleaned up automatically), so the current window cannot be evaluated. Click \"Restart observation\" below to start a fresh window.",
+      "restartShadowObservation": "Restart observation",
+      "shadowUnavailableReasons": {
+        "policy_shadow_aggregate_only": "Older shadow logs were pruned by retention; restart observation to open a fresh window",
+        "rulecode_event_log_source_missing": "No shadow evaluation logs have been recorded in this workspace yet",
+        "policy_shadow_target_host_unresolved": "Current host environment could not be identified"
+      }
     },
     "approvals": {
       "title": "Approval",
@@ -3853,7 +3861,8 @@
             "line": "In the past 7 days, the rule would have reminded {{reminded}} time(s) and would have blocked {{blocked}} time(s). Both were only recorded; the agent was not interrupted.",
             "none": "In the past 7 days, the rule would not have reminded or blocked anything. The agent was not interrupted.",
             "followed": "the agent said it had already done the required step {{count}} time(s)"
-          }
+          },
+          "historyIncomplete": "The 7-day summary is currently unavailable because earlier decision history in an active session was pruned (the rule itself keeps running normally)."
         },
         "moments": {
           "heading": "Most recent checks",

@@ -463,10 +463,31 @@ export class SqliteActivationSafetyStore {
       )) {
         throw new Error('machine_source_rule_evidence_not_current');
       }
-      const source: unknown = db.prepare(`SELECT artifact_id, target_ref FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL`).get(subject.activationId, subject.artifactId);
-      if (!isRecord(source) || requiredString(source, 'artifact_id') !== subject.artifactId) throw new Error(`Recovery requires one isolated live activation: ${subject.activationId}`);
+      // The reason code selects the whole transition. `restart_shadow_observation` closes a
+      // still-active shadow activation whose evidence window can no longer be reconstructed
+      // and opens a fresh one; every other recovery keeps requiring one safety-isolated live
+      // activation, and neither path can stand in for the other.
+      const restartShadow = decision.reasonCode === 'restart_shadow_observation';
+      const source: unknown = db.prepare(
+        restartShadow
+          ? `SELECT artifact_id, target_ref FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_shadow_activate' AND deactivated_at IS NULL`
+          : `SELECT artifact_id, target_ref FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL`,
+      ).get(subject.activationId, subject.artifactId);
+      if (!isRecord(source) || requiredString(source, 'artifact_id') !== subject.artifactId) {
+        throw new Error(restartShadow
+          ? `Shadow observation restart requires exactly one active shadow activation: ${subject.activationId}`
+          : `Recovery requires one isolated live activation: ${subject.activationId}`);
+      }
       const control: unknown = db.prepare(`SELECT enforcement, version FROM activation_control_states WHERE activation_id = ?`).get(subject.activationId);
-      if (!isRecord(control) || control.enforcement !== 'safety_isolated' || control.version !== input.expectedControlVersion) throw new Error(`Recovery expected isolated control version ${input.expectedControlVersion}`);
+      // A shadow activation is created `eligible` and only promotion changes its control row, so a
+      // restartable source is always `eligible`; a recoverable live one is always `safety_isolated`.
+      // Both messages name the clauses the Console route maps to 409 so a stale review is refreshed.
+      const expectedEnforcement = restartShadow ? 'eligible' : 'safety_isolated';
+      if (!isRecord(control) || control.enforcement !== expectedEnforcement || control.version !== input.expectedControlVersion) {
+        throw new Error(restartShadow
+          ? `Shadow observation restart expected version ${input.expectedControlVersion}`
+          : `Recovery expected isolated control version ${input.expectedControlVersion}`);
+      }
       assertActivationDecisionAuthorized(decision);
       // SPEC-003 F4 / OD-3: inherit Owner-approved enforcement_json from source activation so
       // the newly created shadow activation is immediately digest-bound for loadActivePolicies.

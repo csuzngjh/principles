@@ -21,7 +21,7 @@ function passingChecks() {
 
 /**
  * Every numeric fixture value is derived from PROMOTION_EVIDENCE_THRESHOLDS —
- * the same source the evaluator reads. Re-declaring 20 / 3 / 1 / 24h here would
+ * the same source the evaluator reads. Spelling the numbers out here would
  * turn this file into a second truth for the thresholds.
  */
 function snapshotWith(

@@ -456,6 +456,14 @@ describe('outcomeLineParts', () => {
     });
   });
 
+  it('uses plain-language historyIncomplete copy for policy_metrics_history_incomplete', () => {
+    const parts = outcomeLineParts(entry({ activity: { status: 'unavailable', reason: 'policy_metrics_history_incomplete' } }));
+    expect(parts).toEqual({
+      kind: 'unavailable',
+      message: { key: 'pages.rulePolicy.overview.outcome.historyIncomplete', params: {} },
+    });
+  });
+
   it('says nothing was checked when there are no checks and no outcomes', () => {
     const parts = outcomeLineParts(entry());
     expect(parts).toMatchObject({ kind: 'sentence', message: { key: 'pages.rulePolicy.overview.outcome.noChecks' } });

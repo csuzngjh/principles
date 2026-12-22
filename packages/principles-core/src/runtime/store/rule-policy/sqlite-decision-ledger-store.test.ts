@@ -281,7 +281,7 @@ describe('SqliteDecisionLedgerStore', () => {
       store.recordApplicable(decisionInput({ ruleId: 'r-pruned', mode: 'live', hostSessionId: 'old-s', exprResult: 'false', conclusion: 'observe', advisoryDelivered: false }), tenDaysAgo);
       store.recordApplicable(decisionInput({ ruleId: 'r-pruned', mode: 'live', hostSessionId: 'new-s', exprResult: 'true', conclusion: 'remind', advisoryDelivered: true }), oneDayAgo);
       expect(store.countApplicableJudgements('r-pruned', 'live', { since: fourteenDaysAgo, until: new Date(nowMs) })).toBe(2);
-      expect(store.purgeDecisionsOlderThan(new Date(nowMs - 8 * DAY_MS))).toBe(1);
+      expect(store.purgeDecisionsOlderThan(new Date(nowMs - 8 * DAY_MS)).purged).toBe(1);
       // The 14-day window overlaps the pruned 10-day-old session counter -> unavailable (null).
       expect(store.countApplicableJudgements('r-pruned', 'live', { since: fourteenDaysAgo, until: new Date(nowMs) })).toBeNull();
       // A 7-day window that does not overlap the pruned counter remains intact.
@@ -485,14 +485,38 @@ describe('SqliteDecisionLedgerStore', () => {
       const label = store.addLabel(ownerLabel({ targetKind: 'decision', targetId: old.decisionId, label: 'correct_block' }), new Date(now - 100 * DAY_MS));
       store.addLabelCase({ ruleLineageId: 'artifact-first', labelId: label.labelId, facts: old.facts, expect: 'trigger', description: 'from decision' }, new Date(now - 100 * DAY_MS));
 
-      expect(store.purgeDecisionsOlderThan(new Date(now - 90 * DAY_MS))).toBe(1);
+      expect(store.purgeDecisionsOlderThan(new Date(now - 90 * DAY_MS))).toEqual({ purged: 1, retainedForActiveShadow: { activations: 0, decisions: 0 } });
       expect(store.getDecision(old.decisionId)).toBeNull();
       expect(store.getDecision(mid.decisionId)).not.toBeNull();
       expect(store.getDecision(fresh.decisionId)).not.toBeNull();
       expect(countRows('policy_labels')).toBe(1);
       expect(countRows('policy_label_cases')).toBe(1);
       expect(countRows('policy_session_counters')).toBe(1);
-      expect(store.purgeDecisionsOlderThan(new Date(now - 90 * DAY_MS))).toBe(0);
+      expect(store.purgeDecisionsOlderThan(new Date(now - 90 * DAY_MS)).purged).toBe(0);
+    });
+
+    it('keeps the decisions of a still-active shadow activation and reports the exemption instead of skipping it silently', () => {
+      const now = Date.now();
+      const db = connection.getDb();
+      const activatedAt = new Date(now - 120 * DAY_MS).toISOString();
+      const insertActivation = db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at) VALUES (?, ?, 'artifact-1', 'code_tool_hook', ?, 'impl://rule', ?, ?)`);
+      insertActivation.run('act-shadow-open', 'idem-shadow-open', 'code_tool_hook_shadow_activate', activatedAt, null);
+      insertActivation.run('act-shadow-closed', 'idem-shadow-closed', 'code_tool_hook_shadow_activate', activatedAt, new Date(now - 110 * DAY_MS).toISOString());
+      const shadow = (ruleId: string, activationId: string) => decisionInput({ ruleId, activationId, mode: 'shadow' });
+      store.recordDecision(shadow('kept', 'act-shadow-open'), new Date(now - 100 * DAY_MS));
+      store.recordDecision(shadow('kept', 'act-shadow-open'), new Date(now - 40 * DAY_MS));
+      store.recordDecision(shadow('closed', 'act-shadow-closed'), new Date(now - 100 * DAY_MS));
+      store.recordDecision(shadow('live', 'act-live'), new Date(now - 100 * DAY_MS));
+
+      // Two expired rows are deleted (the closed shadow's and the live activation's). Both rows of
+      // the open shadow stay, and the result counts the one of them that had already expired.
+      expect(store.purgeDecisionsOlderThan(new Date(now - 90 * DAY_MS))).toEqual({ purged: 2, retainedForActiveShadow: { activations: 1, decisions: 1 } });
+      expect(countRows('policy_decisions')).toBe(2);
+
+      // Closing the shadow releases its rows back to the ordinary retention rule.
+      db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = 'act-shadow-open'`).run(new Date(now - 50 * DAY_MS).toISOString());
+      expect(store.purgeDecisionsOlderThan(new Date(now - 90 * DAY_MS))).toEqual({ purged: 1, retainedForActiveShadow: { activations: 0, decisions: 0 } });
+      expect(countRows('policy_decisions')).toBe(1);
     });
 
     it('refuses a cutoff inside the 7-day floor and deletes nothing', () => {

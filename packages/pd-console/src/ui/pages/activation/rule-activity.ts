@@ -590,6 +590,9 @@ function pushCount(parts: I18nRef[], key: string, count: number): void {
 export function outcomeLineParts(entry: UiRuleActivityEntry): OutcomeLineParts {
   const outcome = `${OVERVIEW}.outcome`;
   if (entry.activity.status !== 'ok') {
+    if (entry.activity.reason === 'policy_metrics_history_incomplete') {
+      return { kind: 'unavailable', message: { key: `${outcome}.historyIncomplete`, params: {} } };
+    }
     return { kind: 'unavailable', message: { key: `${outcome}.countsUnavailable`, params: { reason: entry.activity.reason } } };
   }
   const { counts, checkedCount } = entry.activity;

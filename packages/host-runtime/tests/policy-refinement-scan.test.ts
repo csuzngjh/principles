@@ -348,7 +348,7 @@ describe('scanPolicyRefinementTriggers', () => {
       exprResult: 'true', conclusion: 'remind', missing: { acts: [], customChecks: [] },
       trace: { conditions: [], unknownFacts: [], notes: [] }, facts: { 'action.kind': 'write' }, advisoryDelivered: true,
     }, oneDayAgo);
-    expect(workspace.ledger.purgeDecisionsOlderThan(new Date(nowMs - 8 * 24 * 60 * 60 * 1000))).toBe(10);
+    expect(workspace.ledger.purgeDecisionsOlderThan(new Date(nowMs - 8 * 24 * 60 * 60 * 1000)).purged).toBe(10);
 
     const handle = await createRuntimeStateHandle({ workspaceDir: workspace.gov, readonly: false });
     try {
