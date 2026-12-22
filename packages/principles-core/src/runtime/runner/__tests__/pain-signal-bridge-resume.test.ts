@@ -11,7 +11,7 @@
  *  - an exhausted processing budget is a saved terminal state — the resume
  *    reports it instead of looping.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PainSignalBridge } from '../../pain-signal-bridge.js';
 import type { CandidateIntakeService, ReuseRecommendationOutcome } from '../../candidate-intake-service.js';
 import type { LedgerAdapter, LedgerPrincipleEntry } from '../../candidate-intake.js';
@@ -225,18 +225,30 @@ describe('CR-05 resumeSucceededDiagnosisPostProcessing', () => {
     expect(afterFailure?.processing?.attempts).toBe(1);
     expect(afterFailure?.processing?.state).toBe('in_progress');
 
-    // Round 2 (infrastructure recovered): re-use the same harness state — the
-    // processing domain is in_progress so the candidate stays eligible.
-    const recovered = makeHarness({
-      diagnosticJson: failing.taskRecord.diagnosticJson,
-    });
-    // seed the recovered harness with the post-failure document
-    recovered.admissions.set('c-cr05', afterFailure as CandidateAdmissionDocument);
-    const second = await recovered.bridge.resumeSucceededDiagnosisPostProcessing({ taskId: TASK_ID });
-    expect(second.status).toBe('resumed');
-    expect(recovered.intakeCalls).toEqual(['c-cr05']);
-    expect(recovered.ledgerWritten).toEqual(['c-cr05']);
-    expect(recovered.processingUpdates).toContain('c-cr05:complete');
+    // The same persisted candidate is still recoverable, but not until the
+    // stored deadline; a due sibling cannot spend its attempts ahead of time.
+    const retryAt = afterFailure?.processing?.nextRetryAt;
+    if (afterFailure === undefined || retryAt === undefined) throw new Error('expected a persisted retry deadline');
+    const recovered = makeHarness({ diagnosticJson: failing.taskRecord.diagnosticJson });
+    recovered.admissions.set('c-cr05', afterFailure);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(Date.parse(retryAt) - 1));
+      const early = await recovered.bridge.resumeSucceededDiagnosisPostProcessing({ taskId: TASK_ID });
+      expect(early.status).toBe('not_applicable');
+      expect(early.skipped).toEqual([{ candidateId: 'c-cr05', reason: 'processing_retry_wait' }]);
+      expect(recovered.intakeCalls).toEqual([]);
+      expect(recovered.ledgerWritten).toEqual([]);
+
+      vi.setSystemTime(new Date(retryAt));
+      const second = await recovered.bridge.resumeSucceededDiagnosisPostProcessing({ taskId: TASK_ID });
+      expect(second.status).toBe('resumed');
+      expect(recovered.intakeCalls).toEqual(['c-cr05']);
+      expect(recovered.ledgerWritten).toEqual(['c-cr05']);
+      expect(recovered.processingUpdates).toContain('c-cr05:complete');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('an exhausted budget is a saved terminal state: resume reports instead of looping (A19)', async () => {

@@ -20,6 +20,7 @@ import {
   fingerprintStatement,
   pendingOwnerDecision,
   type AdmissionEvaluationRecord,
+  isAdmissionProcessingRetryDeferred,
   type AdmissionProcessingRecord,
 } from './store/candidate/admission-document.js';
 import { evaluateDreamerSeedSuppression } from './candidate-seed-suppression.js';
@@ -235,7 +236,7 @@ export class PainSignalBridge {
       for (const candidate of candidates) {
         try {
           await this.withCandidateCoordination(candidate.candidateId, async () => {
-            if (await this.automaticProcessingProtected(candidate.candidateId, true)) return;
+            if (await this.automaticProcessingProtected(candidate.candidateId, { protectAllOwnerParks: true })) return;
             const appended = await this.stateManager.appendAdmissionEvaluation(candidate.candidateId, {
               evaluationId: `ae_blocked_${fingerprintMaterial([candidate.candidateId, reentry.errorCode]).slice(0, 16)}`,
               decision: 'needs_evidence',
@@ -307,6 +308,10 @@ export class PainSignalBridge {
         // the explicit audited recovery transition may move this row from
         // awaiting_owner to the existing in_progress worker backlog.
         skipped.push({ candidateId: candidate.candidateId, reason: `processing_${processingState}` });
+        continue;
+      }
+      if (isAdmissionProcessingRetryDeferred(admission.document?.processing)) {
+        skipped.push({ candidateId: candidate.candidateId, reason: 'processing_retry_wait' });
         continue;
       }
       eligible.push(candidate);
@@ -778,7 +783,10 @@ export class PainSignalBridge {
   }
 
   /** Check durable governance inside the same lock as any automatic write. */
-  private async automaticProcessingProtected(candidateId: string, protectAllOwnerParks = false): Promise<boolean> {
+  private async automaticProcessingProtected(
+    candidateId: string,
+    options: { protectAllOwnerParks?: boolean; finishingOwnSeedFailure?: boolean } = {},
+  ): Promise<boolean> {
     if (typeof this.stateManager.getAdmissionDocument !== 'function') {
       // Only narrow legacy test doubles lack the production read seam.
       return typeof this.ledgerAdapter.withCandidateCoordination === 'function';
@@ -790,8 +798,9 @@ export class PainSignalBridge {
     return pendingOwnerDecision(read.document ?? null) !== null
       || processing?.state === 'complete'
       || processing?.state === 'exhausted'
+      || (options.finishingOwnSeedFailure !== true && isAdmissionProcessingRetryDeferred(processing))
       || (processing?.state === 'awaiting_owner' && (
-        protectAllOwnerParks || blocker === 'reuse_pending_owner'
+        options.protectAllOwnerParks === true || blocker === 'reuse_pending_owner'
         || blocker.startsWith('candidate_kind_invalid') || blocker.startsWith('candidate_identity_')
       ));
   }
@@ -807,9 +816,9 @@ export class PainSignalBridge {
     }
   }
 
-  private async consumeCandidateIfUnblocked(candidateId: string): Promise<void> {
+  private async consumeCandidateIfUnblocked(candidateId: string, finishingOwnSeedFailure = false): Promise<void> {
     await this.withCandidateCoordination(candidateId, async () => {
-      if (await this.automaticProcessingProtected(candidateId)) return;
+      if (await this.automaticProcessingProtected(candidateId, { finishingOwnSeedFailure })) return;
       await this.stateManager.updateCandidateStatus(candidateId, { status: 'consumed' });
     });
   }
@@ -836,6 +845,7 @@ export class PainSignalBridge {
       if (!read.ok) return;
       const current = read.document?.processing;
       if (current?.state === 'awaiting_owner' || current?.state === 'complete' || current?.state === 'exhausted'
+        || isAdmissionProcessingRetryDeferred(current)
         || pendingOwnerDecision(read.document ?? null) !== null) return;
       const attempts = (current?.attempts ?? 0) + 1;
       const nowIso = new Date().toISOString();
@@ -1022,9 +1032,18 @@ export class PainSignalBridge {
           if (typeof this.stateManager.appendAdmissionEvaluation !== 'function') {
             throw new Error('state_manager_admission_persistence_unavailable');
           }
-          const persisted = await this.withCandidateCoordination(candidate.candidateId, () =>
-            this.stateManager.appendAdmissionEvaluation(candidate.candidateId, evaluation),
-          );
+          const persisted = await this.withCandidateCoordination(candidate.candidateId, async () => {
+            if (opts.candidateIds !== undefined
+              && typeof this.stateManager.getAdmissionDocument === 'function') {
+              const current = await this.stateManager.getAdmissionDocument(candidate.candidateId);
+              if (current.ok && isAdmissionProcessingRetryDeferred(current.document?.processing)) return null;
+            }
+            return this.stateManager.appendAdmissionEvaluation(candidate.candidateId, evaluation);
+          });
+          if (persisted === null) {
+            admissionPersistBlocked.add(candidate.candidateId);
+            continue;
+          }
           if (persisted.status === 'refused') {
             admissionPersistBlocked.add(candidate.candidateId);
             this.eventEmitter?.emitTelemetry({
@@ -1116,7 +1135,10 @@ export class PainSignalBridge {
             // flag-gated pain_diagnoses store has no row for the task —
             // without it, a workspace with pain-diagnosis persistence off
             // would fail every dedup resolution as reuse_pain_unresolvable.
-            intakeResult = await this.intakeService.intake(candidate.candidateId, { painIdHint: painId });
+            intakeResult = await this.intakeService.intake(candidate.candidateId, {
+              painIdHint: painId,
+              ...(opts.candidateIds === undefined ? {} : { respectPostProcessingBackoff: true }),
+            });
           }
         } catch (intakeErr) {
           this.eventEmitter?.emitTelemetry({
@@ -1129,6 +1151,10 @@ export class PainSignalBridge {
           // intake is an orphan the worker continuation must pick up — record
           // the attempt in the independent processing domain.
           await this.recordPostProcessingFailure(candidate.candidateId, `intake_failed:${intakeErr instanceof Error ? intakeErr.message : String(intakeErr)}`);
+          admissionPersistBlocked.add(candidate.candidateId);
+          continue;
+        }
+        if (intakeResult.outcome === 'refused' && intakeResult.reason === 'post_processing_retry_wait') {
           admissionPersistBlocked.add(candidate.candidateId);
           continue;
         }
@@ -1265,6 +1291,10 @@ export class PainSignalBridge {
             return;
           }
           const processing = admissionDoc.document?.processing;
+          if (opts.candidateIds !== undefined && isAdmissionProcessingRetryDeferred(processing)) {
+            admissionPersistBlocked.add(candidate.candidateId);
+            return;
+          }
           if (processing?.state === 'awaiting_owner' && processing.blockedReason === 'reuse_pending_owner') {
             seedSuppressedByCandidate.set(candidate.candidateId, { suppress: true, reason: 'reuse_park_pending_owner' });
             return;
@@ -1503,7 +1533,8 @@ export class PainSignalBridge {
         // Do not consume or complete any candidate whose durable seed
         // authorization failed or which still awaits an Owner decision.
         if (seedRefusedByCandidate.has(candidate.candidateId)
-          || ownerDecisionPendingByCandidate.has(candidate.candidateId)) {
+          || ownerDecisionPendingByCandidate.has(candidate.candidateId)
+          || admissionPersistBlocked.has(candidate.candidateId)) {
           continue;
         }
 
@@ -1521,7 +1552,7 @@ export class PainSignalBridge {
           // A failed Dreamer seed does not undo a successful Ledger write.
           // Preserve the established consumed contract, but still re-check
           // Owner governance under the candidate lock before changing status.
-          await this.consumeCandidateIfUnblocked(candidate.candidateId);
+          await this.consumeCandidateIfUnblocked(candidate.candidateId, seedFailureCandidateIds.includes(candidate.candidateId));
         }
       }
     }

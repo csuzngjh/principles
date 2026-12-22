@@ -24,6 +24,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type Database from 'better-sqlite3';
+import * as hostRuntime from '@principles/host-runtime';
 import { openSqliteDatabase } from '@principles/host-runtime/workspace-database';
 import {
   HOST_TOOL_DECLARATION_VERSION,
@@ -33,6 +34,8 @@ import {
   loadPdConfigForPlugin,
   runInternalizationConsumerCycle,
   runPendingDiagnosticianOnce,
+  DIAGNOSTICIAN_AUTO_RUN_OWNER,
+  type DiagnosisPostProcessingReport,
   runIdleTurnAuditCycle,
   createIdleTurnAuditorForWorkspace,
   saveHostToolDeclaration,
@@ -103,6 +106,8 @@ export interface OpenClawWorkerCycleStepReport {
   /** PRI-1296: exact target-turn evidence reconcile before diagnosis. */
   targetEvidenceReconcile?: TargetEvidenceReconcileReport;
   diagnostician: { served: boolean; status: 'succeeded' | 'no_candidate' | 'skipped' | 'failed'; reason?: string; taskId?: string };
+  postProcessing?: DiagnosisPostProcessingReport | null;
+  postProcessingError?: string;
   idleAudit?: RunIdleTurnAuditCycleReport;
 }
 
@@ -139,7 +144,8 @@ export type OpenClawWorkerStage =
   | 'declaration'
   | 'downstream_cycle'
   | 'pain_evidence_recovery'
-  | 'diagnosis_execution';
+  | 'diagnosis_execution'
+  | 'post_processing';
 
 /** Public legacy completeness predicate. Core's exact-evidence ownership
  * is checked separately before the patrol calls this predicate. */
@@ -837,13 +843,14 @@ export async function runOpenClawWorkspaceWorkerCycle(
   // reconcile failure cannot make waiting evidence consumable; the failure is
   // still reported as bounded worker evidence (rc-9). ──
   let targetEvidenceReconcile: TargetEvidenceReconcileReport | undefined;
+  const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(workspaceDir);
   try {
     const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
     try {
       targetEvidenceReconcile = await reconcileWaitingTargetEvidenceTasks({
         stateManager: handle.stateManager,
         readTargetTurnEvidence: (sessionId, turnId) => readOpenclawTargetTurnEvidence(workspaceDir, sessionId, turnId),
-        sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(workspaceDir),
+        sourceMaterialAuthorization,
         hostKind: 'openclaw',
         nowIso: new Date().toISOString(),
       });
@@ -876,6 +883,31 @@ export async function runOpenClawWorkspaceWorkerCycle(
     diagnosticianFailed = true;
     const message = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
     emitEvent('DIAGNOSTICIAN_AUTO_RUN_FAILED', JSON.stringify({ message }));
+  }
+
+  let postProcessing: DiagnosisPostProcessingReport | null = null;
+  let postProcessingFailure: string | undefined;
+  // The fresh-diagnosis entry already checked the OpenClaw execution flag
+  // and capability. Neither a pause nor an unavailable capability can start
+  // continuation work. A normal "no candidate" does not exclude a backlog.
+  if (diagnostician !== undefined && diagnostician.reason !== 'flag_off'
+    && diagnostician.reason !== 'capability_disabled' && diagnostician.reason !== 'service_not_running') {
+    const config = loadPdConfigForPlugin(workspaceDir);
+    if (config.ok) {
+      beginStage(workspaceDir, 'post_processing');
+      if (typeof hostRuntime.runSucceededDiagnosisPostProcessing !== 'function') {
+        postProcessingFailure = 'post_processing_runtime_requires_update';
+      } else {
+        try {
+          postProcessing = await hostRuntime.runSucceededDiagnosisPostProcessing({
+            workspaceDir, owner: DIAGNOSTICIAN_AUTO_RUN_OWNER, effectiveConfig: config.effective, sourceMaterialAuthorization,
+            emitEvent: (event, detail) => emitEvent('OPENCLAW_WORKER_' + event, detail),
+          });
+        } catch (error) {
+          postProcessingFailure = 'post_processing_continuation_failed:' + (error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200));
+        }
+      }
+    }
   }
 
   // R5: one bounded idle-turn audit after diagnosis/internalization work.
@@ -920,6 +952,8 @@ export async function runOpenClawWorkspaceWorkerCycle(
     downstream,
     targetEvidenceReconcile,
     diagnostician: diagnosticianReport,
+    postProcessing,
+    ...(postProcessingFailure === undefined ? {} : { postProcessingError: postProcessingFailure }),
     idleAudit,
   };
 
@@ -933,6 +967,15 @@ export async function runOpenClawWorkspaceWorkerCycle(
     };
     finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason: result.reason });
     return result;
+  }
+
+  if (postProcessingFailure !== undefined) {
+    finalizeLiveness(workspaceDir, cycleStartedAt, { mode: 'degraded', reason: postProcessingFailure });
+    return { workspaceDir, mode: 'degraded', reason: postProcessingFailure,
+      nextAction: postProcessingFailure === 'post_processing_runtime_requires_update'
+        ? 'Update PD Host Runtime and its host adapters together, then let the worker retry post-processing.'
+        : 'Inspect the workspace state.db candidate processing; the next worker cycle retries.',
+      report };
   }
 
   // ready: the bounded cycle completed. `ran=false` is a legal empty cycle —

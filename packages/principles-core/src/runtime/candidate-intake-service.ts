@@ -62,7 +62,7 @@ import type { ReuseEvaluationOutputV1 } from './principle-reuse/reuse-evaluation
 import type { ReuseCandidateInput } from './principle-reuse/reuse-domain.js';
 import type { ReuseEvidenceEntry } from './types/principle-schema.js';
 import type { OwnerDecisionRecord } from './store/candidate/admission-document.js';
-import { pendingOwnerDecision } from './store/candidate/admission-document.js';
+import { isAdmissionProcessingRetryDeferred, pendingOwnerDecision } from './store/candidate/admission-document.js';
 
 /**
  * Phase 7.2 P1-01/P2-01 — per-call intake context.
@@ -81,6 +81,8 @@ import { pendingOwnerDecision } from './store/candidate/admission-document.js';
 export interface IntakeCallOptions {
   painIdHint?: string;
   ownerDecision?: { decisionId: string };
+  /** Only automatic diagnosis continuation checks its recorded retry schedule. */
+  respectPostProcessingBackoff?: boolean;
 }
 
 /**
@@ -132,7 +134,8 @@ export type LedgerRefusalReason =
   | 'owner_decision_pending'
   | 'candidate_kind_recovery_required'
   | 'admission_document_unreadable'
-  | 'candidate_changed_during_intake';
+  | 'candidate_changed_during_intake'
+  | 'post_processing_retry_wait';
 
 /**
  * Explicit disposition returned by {@link CandidateIntakeService.intake}.
@@ -440,7 +443,7 @@ export function extractIntakeRecommendation(
    */
 function automaticGateRefusal(
   candidateId: string,
-  context: { ok: boolean; park: boolean; invalidKindPark: boolean; pendingDecision: OwnerDecisionRecord | null },
+  context: { ok: boolean; park: boolean; invalidKindPark: boolean; retryDeferred: boolean; pendingDecision: OwnerDecisionRecord | null },
 ): CandidateIntakeResult | null {
   if (!context.ok) {
     return {
@@ -489,6 +492,15 @@ function automaticGateRefusal(
         `Candidate ${candidateId} is still parked because its persisted RAW kind was invalid. Repair the original kind, then obtain explicit Owner authorization with `
         + `pd candidate resume-post-processing --candidate-id ${candidateId} --reason "<why this repair is safe>" --confirm. `
         + 'Automatic intake will not lift this park or create a Dreamer task.',
+    };
+  }
+  if (context.retryDeferred) {
+    return {
+      outcome: 'refused',
+      reason: 'post_processing_retry_wait',
+      candidateId,
+      rawRecommendationKind: null,
+      message: 'Automatic diagnosis continuation is waiting for the recorded candidate retry time.',
     };
   }
   return null;
@@ -550,17 +562,19 @@ export class CandidateIntakeService {
    * as "no park, no pending decision" here; the CLI write gates own the
    * admission-document validity refusal.
    */
-  async #readAdmissionContext(candidateId: string): Promise<{
+  async #readAdmissionContext(candidateId: string, respectBackoff = false): Promise<{
     ok: boolean;
     park: boolean;
     invalidKindPark: boolean;
+    retryDeferred: boolean;
     pendingDecision: OwnerDecisionRecord | null;
   }> {
     const admission = await this.#stateManager.getAdmissionDocument(candidateId);
-    if (!admission.ok) return { ok: false, park: false, invalidKindPark: false, pendingDecision: null };
+    if (!admission.ok) return { ok: false, park: false, invalidKindPark: false, retryDeferred: false, pendingDecision: null };
     const processing = admission.document?.processing;
     return {
       ok: true,
+      retryDeferred: respectBackoff && isAdmissionProcessingRetryDeferred(processing),
       park: processing?.state === 'awaiting_owner' && processing.blockedReason === 'reuse_pending_owner',
       invalidKindPark: processing?.state === 'awaiting_owner'
         && typeof processing.blockedReason === 'string'
@@ -736,7 +750,7 @@ export class CandidateIntakeService {
     if (!reviewOnly && opts.ownerDecision) {
       ownerDecisionRecord = await this.#verifyOwnerDecisionExecution(candidateId, opts.ownerDecision);
     } else if (!reviewOnly) {
-      const fastContext = await this.#readAdmissionContext(candidateId);
+      const fastContext = await this.#readAdmissionContext(candidateId, opts.respectPostProcessingBackoff);
       const fastRefusal = automaticGateRefusal(candidateId, fastContext);
       if (fastRefusal !== null) return fastRefusal;
     }
@@ -846,7 +860,7 @@ export class CandidateIntakeService {
         }
         // The saved Owner park outranks a concurrent kind repair. Re-read
         // governance under the lock before deciding that the row changed.
-        const context = await this.#readAdmissionContext(candidateId);
+        const context = await this.#readAdmissionContext(candidateId, opts.respectPostProcessingBackoff);
         const existingRefusal = automaticGateRefusal(candidateId, context);
         if (existingRefusal !== null) return existingRefusal;
         // A concurrent repair between the fast read and this lock is not an
@@ -1182,7 +1196,7 @@ export class CandidateIntakeService {
             // failure propagates and the candidate stays pending — it NEVER
             // degrades into creating a Principle (INV-R03/INV-R08).
             return this.#runCoordinated(candidateId, async (): Promise<CandidateIntakeResult> => {
-              const context = await this.#readAdmissionContext(candidateId);
+              const context = await this.#readAdmissionContext(candidateId, opts.respectPostProcessingBackoff);
               const refusal = automaticGateRefusal(candidateId, context);
               if (refusal !== null) return refusal;
 
@@ -1253,7 +1267,7 @@ export class CandidateIntakeService {
       if (opts.ownerDecision) {
         ownerDecisionRecord = await this.#verifyOwnerDecisionExecution(candidateId, opts.ownerDecision);
       } else {
-        const context = await this.#readAdmissionContext(candidateId);
+        const context = await this.#readAdmissionContext(candidateId, opts.respectPostProcessingBackoff);
         const refusal = automaticGateRefusal(candidateId, context);
         if (refusal !== null) return refusal;
       }
@@ -1295,7 +1309,7 @@ export class CandidateIntakeService {
       // is the answer; otherwise the persist is fail-loud (an unpersisted park
       // is exactly the bypass window B2 closed).
       if (parkIntent !== undefined) {
-        const parkContext = await this.#readAdmissionContext(candidateId);
+        const parkContext = await this.#readAdmissionContext(candidateId, opts.respectPostProcessingBackoff);
         if (parkContext.park || parkContext.pendingDecision !== null) {
           const raced = automaticGateRefusal(candidateId, parkContext);
           if (raced !== null) return raced;

@@ -26,6 +26,7 @@
  * never by process-local state.
  */
 import path from 'node:path';
+import * as hostRuntime from '@principles/host-runtime';
 import {
   computeFeatureFlagsFromConfig,
   createRuntimeStateHandle,
@@ -70,6 +71,7 @@ import {
   type Stage2CorrectionCycleReport,
   type RunIdleTurnAuditCycleReport,
   type IdleTurnAuditor,
+  type DiagnosisPostProcessingReport,
 } from '@principles/host-runtime';
 import { catchUpCodexIngestion, type CodexCatchUpResult } from '../ingestion/catch-up.js';
 import type { TranscriptPort } from '../ingestion/transcript-decoder.js';
@@ -78,20 +80,14 @@ import { CODEX_TOOL_SEMANTIC_MAPPINGS, CODEX_TOOL_SEMANTICS } from '../tool-sema
 
 export type CodexWorkerMode = 'ready' | 'manual_action_required' | 'paused' | 'degraded';
 
-export interface CodexWorkerPostProcessingReport {
-  readonly resumedTaskIds: readonly string[];
-  readonly processedCount: number;
-  /** Eligible-after-this-cycle backlog size (oldest-first scan is bounded). */
-  readonly remainingCount: number;
-  readonly oldestAgeMs: number | null;
-  readonly blocked: readonly { candidateId: string; reason: string }[];
-}
+export type CodexWorkerPostProcessingReport = DiagnosisPostProcessingReport;
 
 export interface CodexWorkerCycleStepReport {
   readonly catchUp: CodexCatchUpResult;
   readonly reconcile: ReconcileGovernanceContinuationResult;
   /** CR-05: succeeded-diagnosis post-processing continuation (no LLM). */
   readonly postProcessing: CodexWorkerPostProcessingReport | null;
+  readonly postProcessingError?: string;
   /** At most ONE diagnostician execution per cycle (bounded work). */
   readonly diagnostician: {
     readonly taskId: string;
@@ -157,8 +153,6 @@ export interface CodexWorkerCycleOptions {
 // Lease/consumer owner label written by the Service-Host-spawned worker.
 const WORKER_OWNER = 'service-host-worker';
 const DEFAULT_DIAG_CANDIDATE_LIMIT = 5;
-/** CR-05 §9.1: bounded per-cycle post-processing continuation budget. */
-const DEFAULT_POST_PROCESSING_LIMIT = 2;
 /** CR-08 §9.3: liveness facts are worker-owned runtime state (not governance truth). */
 const LIVENESS_FILE = 'codex-worker-liveness.json';
 
@@ -467,87 +461,19 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   // every cycle it has eligible work, so no class can starve another
   // (SPEC §9.1: each eligible class served within 3 full cycles).
   let postProcessing: CodexWorkerPostProcessingReport | null = null;
+  let postProcessingError: string | undefined;
   writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'post_processing', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.post_processing).toISOString() });
   if (!diagnosticianDisabled) {
     try {
-      const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
-      try {
-        const { eligible: backlog, corrupt } = await handle.stateManager.listDiagnosisPostProcessingBacklog({ limit: DEFAULT_POST_PROCESSING_LIMIT });
-        const { eligible: backlogAll, corrupt: corruptAll } = await handle.stateManager.listDiagnosisPostProcessingBacklog({ limit: 200 });
-        const oldestCreatedAt = backlogAll[0]?.createdAt;
-        const blocked: { candidateId: string; reason: string }[] = [];
-        // SPEC review round-4 P1: corrupt admission_json rows are surfaced as a
-        // candidate-level queryable blocker — never deleted, never eligible for
-        // writes, never blocking healthy work (the scan filters via json_valid).
-        for (const item of corruptAll) {
-          blocked.push({ candidateId: item.candidateId, reason: 'admission_json_corrupt: repair or re-run the diagnosis (pd candidate show reports the unreadable disposition)' });
-        }
-        const resumedTaskIds = new Set<string>();
-        if (backlog.length > 0) {
-          const stateDir = path.join(workspaceDir, '.state');
-          let releaseBridge: (() => Promise<void>) | undefined;
-          try {
-            // SPEC-PD-PIPELINE-SPINE-001 §4.2 (PRI-1292 Phase 2A): same single
-            // assembly point as the diagnosis site above — PRI-1265 authorized
-            // trajectory context, PRI-1283 R2 latest-consent gate, and the
-            // SAME consent-ledger authorization instance for both.
-            const hostDeps = resolveWorkspacePipelineHostDeps({
-              workspaceDir,
-              effectiveConfig: config.effective,
-              sourceMaterialAuthorization,
-              telemetryPersistenceFailureHandler: (detail) => {
-                try {
-                  emitEvent('CODEX_WORKER_CRITICAL_TELEMETRY_PERSIST_FAILED', detail);
-                } catch {
-                  // Telemetry persistence warnings must never fail the worker cycle.
-                }
-              },
-            });
-            const bridge = await createPainSignalBridge({
-              workspaceDir,
-              stateDir,
-              ledgerAdapter: new PrincipleTreeLedgerAdapter({ stateDir }),
-              owner: WORKER_OWNER,
-              effectiveConfig: config.effective,
-              getEnvVar: (name: string) => process.env[name],
-              intentDocReader: hostDeps.intentDocReader,
-              trajectoryTurnReader: hostDeps.trajectoryTurnReader,
-              sourceMaterialAuthorization: hostDeps.sourceMaterialAuthorization,
-              // PRI-939 Option A: allowlisted runner/bridge events persist to
-              // the workspace sink instead of the unsubscribed singleton.
-              telemetrySink: hostDeps.telemetrySink,
-              // SPEC §9.6: lazy probe — automatic_hook backlog resumes honor
-              // the Workspace authorization too.
-              isAutoPainSubmissionAuthorized: hostDeps.isAutoPainSubmissionAuthorized,
-            }, (release) => { releaseBridge = release; });
-            for (const item of backlog) {
-              const resumed = await bridge.resumeSucceededDiagnosisPostProcessing({ taskId: item.taskId });
-              if (resumed.status === 'resumed') {
-                resumedTaskIds.add(item.taskId);
-              } else if (resumed.status === 'blocked') {
-                blocked.push({ candidateId: item.candidateId, reason: resumed.reason ?? 'blocked' });
-              }
-              for (const skip of resumed.skipped ?? []) blocked.push(skip);
-            }
-          } finally {
-            await releaseBridge?.();
-          }
-        }
-        postProcessing = {
-          resumedTaskIds: [...resumedTaskIds],
-          processedCount: backlog.length,
-          remainingCount: Math.max(0, backlogAll.length - backlog.length),
-          oldestAgeMs: oldestCreatedAt !== undefined ? Math.max(0, Date.now() - Date.parse(oldestCreatedAt)) : null,
-          blocked,
-        };
-        if (corrupt.length > 0) {
-          emitEvent('CODEX_WORKER_ADMISSION_CORRUPT', JSON.stringify({ candidateIds: corruptAll.map((c) => c.candidateId) }));
-        }
-        if (backlog.length > 0) {
-          emitEvent('CODEX_WORKER_POST_PROCESSING', JSON.stringify(postProcessing));
-        }
-      } finally {
-        await handle.close().catch(() => undefined);
+      if (typeof hostRuntime.runSucceededDiagnosisPostProcessing !== 'function') {
+        // Mixed installs lack only this continuation stage; do not stop the
+        // already supported downstream cycle or its authority checks.
+        postProcessingError = 'post_processing_runtime_requires_update';
+      } else {
+        postProcessing = await hostRuntime.runSucceededDiagnosisPostProcessing({
+          workspaceDir, owner: WORKER_OWNER, effectiveConfig: config.effective, sourceMaterialAuthorization,
+          emitEvent: (event, detail) => emitEvent('CODEX_WORKER_' + event, detail),
+        });
       }
     } catch (error) {
       const detail = error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200);
@@ -662,7 +588,7 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
     : diagnostician?.status === 'degraded' ? `diagnostician_degraded:${diagnostician.message ?? 'unknown'}`
     : downstream.skipReason === 'runtime_config_error' || downstream.skipReason === 'cycle_error' || downstream.skipReason === 'config_malformed' ? `downstream:${downstream.skipReason}`
     : !stage2.ok ? `stage2:${stage2.reason ?? 'failed'}`
-    : undefined;
+    : postProcessingError;
   // PRI-1264: driver of the last COMPLETED cycle — the stall verdict reads
   // this so a no_recent_cycle report names WHO stopped driving.
   finalizeLiveness(workspaceDir, cycleStartedAt, {
@@ -696,8 +622,17 @@ export async function runCodexWorkspaceWorkerCycle(options: CodexWorkerCycleOpti
   return {
     ...base,
     mode: degradedReason !== undefined ? 'degraded' : 'ready',
-    ...(degradedReason !== undefined ? { reason: degradedReason, nextAction: 'Inspect the Workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.' } : {}),
-    report: { catchUp, reconcile, postProcessing, diagnostician, downstream, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}), stage2, idleAudit },
+    ...(degradedReason !== undefined ? {
+      reason: degradedReason,
+      nextAction: degradedReason === postProcessingError
+        ? 'Update PD Host Runtime and its host adapters together, then let the worker retry post-processing.'
+        : 'Inspect the Workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.',
+    } : {}),
+    report: {
+      catchUp, reconcile, postProcessing, diagnostician, downstream, stage2, idleAudit,
+      ...(postProcessingError !== undefined ? { postProcessingError } : {}),
+      ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}),
+    },
   };
 }
 

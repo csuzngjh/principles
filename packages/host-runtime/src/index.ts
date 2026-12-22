@@ -146,6 +146,7 @@ export type {
 // policy for the existing consumer timer chain (no new background service).
 export * from './adaptive-consumer-schedule.js';
 export * from './diagnostician-auto-run.js';
+export { runSucceededDiagnosisPostProcessing, type DiagnosisPostProcessingReport } from './diagnosis-post-processing.js';
 // SPEC-PD-PIPELINE-SPINE-001 §4.2 (PRI-1292 Phase 2A): the single workspace
 // pipeline host collaborator assembly point — all five collaborators required,
 // one shared consent-ledger authorization instance.
