@@ -61,9 +61,9 @@ describe('WorkBuddy decoder carries optional model identity (soft, non-blocking)
   });
 
   it('an unresolvable id resolves the legacy fixed budget — no fabricated dynamic support (AC-04)', () => {
-    // gpt-5 is catalog-ambiguous (400000 vs cloudflare-ai-gateway 128000), so a
+    // gpt-5.1 is catalog-ambiguous (400000 vs cloudflare-ai-gateway 128000), so a
     // WorkBuddy workspace sending it must fall back honestly.
-    const event = decodeWorkbuddyInput(userPromptPayload({ model: 'gpt-5' }));
+    const event = decodeWorkbuddyInput(userPromptPayload({ model: 'gpt-5.1' }));
     const resolution = resolvePromptBudget({
       modelIdentity: { modelId: event.context.modelContext?.modelId },
       catalog: getPromptModelCatalog(),
@@ -73,18 +73,19 @@ describe('WorkBuddy decoder carries optional model identity (soft, non-blocking)
     expect(resolution.capacityStatus).toBe('unknown');
     expect(resolution.fallbackReason).toBe('catalog_ambiguous_model_id');
 
-    // v0.3 derivation: a catalog-unanimous id (glm-4.7, only zai, 202752
-    // tokens) now derives a real window even though the WorkBuddy contract
-    // exposes no provider identity. The source label records that the basis is
-    // name-only, so the Owner can still override with a tier-0 declaration.
+    // v0.3 derivation: a catalog-unanimous id (claude-opus-5, all providers
+    // 1000000 tokens in pi-ai 1.11.0) now derives a real window even though the
+    // WorkBuddy contract exposes no provider identity. The source label records
+    // that the basis is name-only, so the Owner can still override with a
+    // tier-0 declaration.
     const unanimous = resolvePromptBudget({
-      modelIdentity: { modelId: 'glm-4.7' },
+      modelIdentity: { modelId: 'claude-opus-5' },
       catalog: getPromptModelCatalog(),
     });
     expect(unanimous.capacitySource).toBe('pi_catalog_model_id');
     expect(unanimous.capacityStatus).toBe('confirmed');
-    expect(unanimous.contextWindowTokens).toBe(202752);
-    expect(unanimous.budgetChars).toBe(promptBudgetCharsForContextWindow(202752));
+    expect(unanimous.contextWindowTokens).toBe(1_000_000);
+    expect(unanimous.budgetChars).toBe(promptBudgetCharsForContextWindow(1_000_000));
     expect(unanimous.fallbackReason).toBeUndefined();
   });
 });
