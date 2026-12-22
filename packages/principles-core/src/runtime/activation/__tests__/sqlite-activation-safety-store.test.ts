@@ -358,6 +358,31 @@ describe('SqliteActivationSafetyStore', () => {
     connection.close();
   });
 
+  it('restarts an active shadow activation into a fresh shadow window when reasonCode is restart_shadow_observation', async () => {
+    const connection = new SqliteConnection(makeWorkspace());
+    seedArtifact(connection);
+    await new SqliteActivationStateStore(connection).recordActivation({ ...liveActivation(), action: 'code_tool_hook_shadow_activate', promotedAt: null });
+    const store = new SqliteActivationSafetyStore(connection);
+    const restart: ActivationDecisionRecord = {
+      decisionId: 'restart-1',
+      subject: { kind: 'activation', activationId: 'activation-1', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact' },
+      decision: 'recover_to_shadow',
+      principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+      authentication: { method: 'console_token', credentialId: 'console-1' },
+      reasonCode: 'restart_shadow_observation',
+      note: 'Reset shadow window after retention gap.',
+      evidenceSnapshotId: null,
+      decidedAt: '2026-08-22T06:00:00.000Z',
+    };
+    await expect(store.recoverToShadow(restart, { expectedControlVersion: 1, newActivationId: 'activation-restart-1', idempotencyKey: 'restart-key-1' }))
+      .resolves.toMatchObject({ sourceActivationId: 'activation-1', shadowActivationId: 'activation-restart-1' });
+    expect(connection.getDb().prepare("SELECT deactivated_at FROM activations WHERE activation_id = 'activation-1'").get())
+      .toEqual({ deactivated_at: '2026-08-22T06:00:00.000Z' });
+    expect(connection.getDb().prepare("SELECT action, deactivated_at FROM activations WHERE activation_id = 'activation-restart-1'").get())
+      .toEqual({ action: 'code_tool_hook_shadow_activate', deactivated_at: null });
+    connection.close();
+  });
+
   it('recoverToShadow inherits the source activation latest configured_owner enforcement_json', async () => {
     const connection = new SqliteConnection(makeWorkspace());
     seedArtifact(connection);

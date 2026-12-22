@@ -463,10 +463,17 @@ export class SqliteActivationSafetyStore {
       )) {
         throw new Error('machine_source_rule_evidence_not_current');
       }
-      const source: unknown = db.prepare(`SELECT artifact_id, target_ref FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL`).get(subject.activationId, subject.artifactId);
+      const restartShadow = decision.reasonCode === 'restart_shadow_observation';
+      const source: unknown = db.prepare(
+        restartShadow
+          ? `SELECT artifact_id, target_ref, action FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action IN ('code_tool_hook_live_activate', 'code_tool_hook_shadow_activate') AND deactivated_at IS NULL`
+          : `SELECT artifact_id, target_ref, action FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_live_activate' AND deactivated_at IS NULL`,
+      ).get(subject.activationId, subject.artifactId);
       if (!isRecord(source) || requiredString(source, 'artifact_id') !== subject.artifactId) throw new Error(`Recovery requires one isolated live activation: ${subject.activationId}`);
       const control: unknown = db.prepare(`SELECT enforcement, version FROM activation_control_states WHERE activation_id = ?`).get(subject.activationId);
-      if (!isRecord(control) || control.enforcement !== 'safety_isolated' || control.version !== input.expectedControlVersion) throw new Error(`Recovery expected isolated control version ${input.expectedControlVersion}`);
+      const isShadowSource = source.action === 'code_tool_hook_shadow_activate';
+      const expectedEnforcement = isShadowSource ? 'eligible' : 'safety_isolated';
+      if (!isRecord(control) || control.enforcement !== expectedEnforcement || control.version !== input.expectedControlVersion) throw new Error(`Recovery expected isolated control version ${input.expectedControlVersion}`);
       assertActivationDecisionAuthorized(decision);
       // SPEC-003 F4 / OD-3: inherit Owner-approved enforcement_json from source activation so
       // the newly created shadow activation is immediately digest-bound for loadActivePolicies.

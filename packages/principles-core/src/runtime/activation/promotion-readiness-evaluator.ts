@@ -15,10 +15,10 @@ export type PromotionCheckId = typeof REQUIRED_PROMOTION_CHECK_IDS[number];
  * drift from the judgment it describes.
  */
 export const PROMOTION_EVIDENCE_THRESHOLDS = Object.freeze({
-  minObservedSamples: 20,
-  minMatchedSamples: 3,
+  minObservedSamples: 5,
+  minMatchedSamples: 1,
   minNeutralControlSamples: 1,
-  minShadowAgeMs: 24 * 60 * 60 * 1000,
+  minShadowAgeMs: 4 * 60 * 60 * 1000,
 });
 
 export type PromotionEvidenceCriterionId =

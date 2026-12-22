@@ -2127,7 +2127,14 @@
       "ruleRevisionOpen": "需要修正这条规则的内容？",
       "summaryPending": "{{count}} 条待决定",
       "summaryAlerts": "{{count}} 条安全告警",
-      "summaryLive": "{{count}} 条运行中"
+      "summaryLive": "{{count}} 条运行中",
+      "shadowHistoryPrunedNotice": "这条规则在观察阶段放超过 7 天，早期明细日志已被自动清理，旧观察窗口已失效。点击下方「重新开始观察」即可开启新窗口并恢复正常。",
+      "restartShadowObservation": "重新开始观察",
+      "shadowUnavailableReasons": {
+        "policy_shadow_aggregate_only": "早期观察日志已被自动清理，需重新开始观察以开启新窗口",
+        "rulecode_event_log_source_missing": "当前工作区尚未产生该规则的观察日志",
+        "policy_shadow_target_host_unresolved": "当前宿主环境尚未识别"
+      }
     },
     "approvals": {
       "title": "审批",
@@ -3853,7 +3860,8 @@
             "line": "过去 7 天，本会提醒 {{reminded}} 次、本会拦下 {{blocked}} 次，都只记录，没有打扰智能体。",
             "none": "过去 7 天，没有出现本会提醒或本会拦下的情况，没有打扰智能体。",
             "followed": "智能体表示已先做到要求 {{count}} 次"
-          }
+          },
+          "historyIncomplete": "过去 7 天有部分早期日志已超出保留期被清理，统计暂不完整（不影响规则正常运行）。"
         },
         "moments": {
           "heading": "最近几次",
