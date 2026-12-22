@@ -47,7 +47,7 @@ import {
   type TranscriptSourceAdapter,
 } from './source.js';
 import { withCurrentConversationConsentGeneration, type ConversationIngestionConsentDecision } from './consent.js';
-import { assessCodexTranscriptCorrections } from '../governance-signal-admission.js';
+import { prepareCodexTranscriptCorrectionAssessment } from '../governance-signal-admission.js';
 import { TEXT_POLICY_BOUNDED_MAX_CHARS, type TextPolicy } from './text-policy.js';
 
 /** Verdict of a pre-ingest host side-write: failure holds the checkpoint (retry-safe). */
@@ -403,6 +403,10 @@ function runIngestion(args: RunIngestionArgs, consentGeneration?: string): Conve
     // the observation/assessment commit under the same current consent check.
     const verdict = args.preIngest?.({ workspaceDir: args.workspaceDir, delta, now });
     if (verdict !== undefined && !verdict.ok) return { ...verdict, warnings: [] };
+    // The consent lock is already held for Codex. Prepare its lexicon before
+    // taking the trajectory write lock: cue publication uses another connection.
+    const assessWithinTransaction = consentGeneration === undefined ? undefined
+      : prepareCodexTranscriptCorrectionAssessment({ workspaceDir: args.workspaceDir, observations: delta.observations, now });
     return ingestGovernanceObservations({
       workspaceDir: args.workspaceDir,
       maxVisibleTextChars: textPolicy.maxChars,
@@ -441,8 +445,7 @@ function runIngestion(args: RunIngestionArgs, consentGeneration?: string): Conve
       })()),
       ...(delta.rollbackTurns.length > 0 ? { rollbackTurns: delta.rollbackTurns } : {}),
       now,
-    }, consentGeneration === undefined ? undefined : scope =>
-      assessCodexTranscriptCorrections({ ...scope, workspaceDir: args.workspaceDir, observations: delta.observations, now }));
+    }, assessWithinTransaction);
   };
 
   const result = consentGeneration === undefined ? commit()

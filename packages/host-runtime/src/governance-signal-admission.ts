@@ -57,7 +57,7 @@ import {
   deriveProductionCorrectionPainIdentity,
   hasProductionPainSchema,
 } from './production-pain-evidence.js';
-import type { GovernanceObservationInput, ObservationDatabaseFactory } from './governance-observation-store.js';
+import type { GovernanceObservationInput, ObservationDatabaseFactory, ingestGovernanceObservations } from './governance-observation-store.js';
 import {
   applyCueVerdictToRecordedDetection,
   recordCueFeedback,
@@ -1188,46 +1188,42 @@ function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDe
   }
 }
 
-/**
- * Codex transcript Stage 1 reuses the existing admission marker in the
- * observation/checkpoint transaction. No model, runtime-task write, or
- * second durable queue. The optional cue-feedback projection runs only after
- * this transaction commits, on its existing separate writer.
- */
-export function assessCodexTranscriptCorrections(input: {
-  readonly db: Database.Database;
+/** Prepare the shared lexicon outside the trajectory writer; publishing it can write cue identities. */
+export function prepareCodexTranscriptCorrectionAssessment(input: {
   readonly workspaceDir: string;
   readonly observations: readonly GovernanceObservationInput[];
   readonly now: Date;
-  readonly afterCommit: (work: () => void) => void;
-  readonly onDegradation: (reason: string) => void;
-}): void {
-  const { db, workspaceDir, now, afterCommit, onDegradation } = input;
-  if (!db.inTransaction) throw new Error('codex_correction_assessment_requires_open_transaction');
+}): Parameters<typeof ingestGovernanceObservations>[1] {
+  const { workspaceDir, now } = input;
   const candidates = input.observations.filter(item => item.hostKind === 'codex' && item.source === 'transcript'
     && item.kind === 'user_turn' && item.completeness === 'complete' && item.visibleText !== undefined);
-  if (candidates.length === 0) return;
-  if (!hasProductionPainSchema(db)) throw new Error('trajectory_schema_invalid_for_correction_assessment');
-  ensureGovernanceAdmissionSchema(db);
-  const retained = db.prepare(`SELECT 1 FROM governance_observations
-    WHERE logical_key = ? AND host_kind = 'codex' AND rollout_identity = ? AND root_session_id = ? AND host_turn_id = ?
-      AND transcript_record_key = ? AND kind = 'user_turn' AND completeness = 'complete'
-      AND retention_class IN ('operational', 'promoted') AND visible_text IS NOT NULL`);
+  if (candidates.length === 0) return undefined;
   const keywordStore = resolveSharedCorrectionKeywordStoreForDetection(workspaceDir);
   const nowIso = now.toISOString();
-  for (const item of candidates) {
-    if (item.visibleText === undefined || item.transcriptRecordKey === undefined
-      || !retained.get(item.logicalObservationKey, item.rolloutIdentity, item.rootSessionId, item.hostTurnId, item.transcriptRecordKey)) continue;
-    const outcome = admitOne({
-      db, workspaceDir, now, nowIso, keywordStore, afterCommit, onDegradation,
-      candidate: {
-        hostKind: 'codex', kind: 'user_correction', logicalObservationKey: item.logicalObservationKey,
-        rolloutIdentity: item.rolloutIdentity, rootSessionId: item.rootSessionId, hostTurnId: item.hostTurnId,
-        text: item.visibleText, observedAt: item.observedAt,
-      },
-    });
-    if (!('disposition' in outcome)) throw new Error(outcome.reason);
-  }
+  // Stage 1 reuses the existing marker in the observation/checkpoint transaction.
+  // Cue feedback and runtime work are not part of that write transaction.
+  return ({ db, afterCommit, onDegradation }) => {
+    if (!db.inTransaction) throw new Error('codex_correction_assessment_requires_open_transaction');
+    if (!hasProductionPainSchema(db)) throw new Error('trajectory_schema_invalid_for_correction_assessment');
+    ensureGovernanceAdmissionSchema(db);
+    const retained = db.prepare(`SELECT 1 FROM governance_observations
+      WHERE logical_key = ? AND host_kind = 'codex' AND rollout_identity = ? AND root_session_id = ? AND host_turn_id = ?
+        AND transcript_record_key = ? AND kind = 'user_turn' AND completeness = 'complete'
+        AND retention_class IN ('operational', 'promoted') AND visible_text IS NOT NULL`);
+    for (const item of candidates) {
+      if (item.visibleText === undefined || item.transcriptRecordKey === undefined
+        || !retained.get(item.logicalObservationKey, item.rolloutIdentity, item.rootSessionId, item.hostTurnId, item.transcriptRecordKey)) continue;
+      const outcome = admitOne({
+        db, workspaceDir, now, nowIso, keywordStore, afterCommit, onDegradation,
+        candidate: {
+          hostKind: 'codex', kind: 'user_correction', logicalObservationKey: item.logicalObservationKey,
+          rolloutIdentity: item.rolloutIdentity, rootSessionId: item.rootSessionId, hostTurnId: item.hostTurnId,
+          text: item.visibleText, observedAt: item.observedAt,
+        },
+      });
+      if (!('disposition' in outcome)) throw new Error(outcome.reason);
+    }
+  };
 }
 
 // ─── Admission entrypoint ───────────────────────────────────────────────────
