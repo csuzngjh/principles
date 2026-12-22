@@ -219,7 +219,7 @@ describe('buildLivePromptInjectionProjection (PR #1844 production path alignment
         authority: 'system_policy',
       }],
       budgetChars: Number.MAX_SAFE_INTEGER,
-      selfReportEnabled: false,
+      selfReportEnabled: true,
       continueOnNonFit: false,
     }).additionalContext.length;
     const exactTextLen = RUNTIME_PRINCIPLE_BUDGET - emptyCost;

@@ -24,7 +24,7 @@ import { DefaultDiagRootCauseValidator } from './diagnostician/diag-rootcause-ou
 import { DefaultDiagDistillerValidator } from './diagnostician/diag-distiller-output.js';
 import { resolveOutputLanguage } from './language-directive.js';
 import type { OutputLanguage } from './language-directive.js';
-import { computeFeatureFlagsFromConfig, isFeatureEnabled, isIntentAnchoringEnabled } from './config/pd-config-feature-flags.js';
+import { computeFeatureFlagsFromConfig, isFeatureEnabled } from './config/pd-config-feature-flags.js';
 import { resolveExecutionTiming } from './config/execution-timing.js';
 import { PDRuntimeError } from './error-categories.js';
 import { CandidateIntakeService, type CandidateIntakeServiceOptions, type ReuseRecommendationOutcome } from './candidate-intake-service.js';
@@ -1170,26 +1170,15 @@ async function createPainSignalBridgeInner(
   }
   validateRuntimeConfig(runtimeConfig);
 
-  // Pain Diagnosis Persistence: resolve the flag before the cache key so a
-  // later call with the flag toggled cannot collide with a cached bridge.
-  let diagnosisPersistenceEnabled = false;
-  // PRI-720: same cache-key discipline for the full-prompt-pipeline override —
+  // Pain Diagnosis Persistence: graduated to unconditional built-in capability.
+  const diagnosisPersistenceEnabled = true;
+  // PRI-720: cache-key discipline for the full-prompt-pipeline override —
   // a toggle must never resurrect a bridge cached under the other topology.
   let fullPipelinePromptSeeds = false;
   if (opts.effectiveConfig) {
     const featureFlags = computeFeatureFlagsFromConfig(opts.effectiveConfig);
-    diagnosisPersistenceEnabled = isFeatureEnabled(featureFlags, 'pain_diagnosis_persistence');
     fullPipelinePromptSeeds = isFeatureEnabled(featureFlags, 'prompt_full_pipeline');
   }
-  // PRI-1229/B-phase: same cache-key discipline for the intent anchoring
-  // chain. The Stage A reader is captured at bridge construction; without the
-  // flag in the key, a long-lived host (governance worker, OpenClaw plugin)
-  // that cached a bridge while intent_engineering was ON would keep reading
-  // INTENT.md through the old reader after the Owner switched it OFF — the
-  // plugin reader hid this by re-reading config per read, but the neutral
-  // host reader (and the SPEC §13.1 flag-first contract) binds to the config
-  // the ENTRY provided. The flag therefore participates in the cache key.
-  const intentAnchoringEnabled = isIntentAnchoringEnabled(opts.effectiveConfig);
 
   // PRI-917 v0.3.3 review fix (P2-1): build the reuse-gate hook BEFORE the
   // cache key and fold its presence into the key. A long-lived host (OpenClaw
@@ -1197,7 +1186,7 @@ async function createPainSignalBridgeInner(
   // bridge, so a hook that captured the OLD reuseEvaluation setting would keep
   // running after the Owner flipped the switch — in BOTH directions — and the
   // T11 rollback would silently require a process restart. Same cache-key
-  // discipline as the persistence / prompt-seed toggles below.
+  // discipline as the prompt-seed toggle below.
   const reuseRecommendation = createReuseRecommendationHook({
     effectiveConfig: opts.effectiveConfig,
     workspaceDir: opts.workspaceDir,
@@ -1222,7 +1211,7 @@ async function createPainSignalBridgeInner(
   // collaborators (workspace, runtime kind, the toggles below, the reuse
   // gate, automatic intake). The collaborator tokens extend it into the
   // full cache key (see "collaborator identity" next to the cache).
-  const slotKey = `${opts.workspaceDir}:${runtimeConfig.runtimeKind}:${diagnosisPersistenceEnabled ? 'pdp' : 'nopdp'}:${fullPipelinePromptSeeds ? 'pfp' : 'nopfp'}:${intentAnchoringEnabled ? 'ia' : 'noia'}:${reuseCacheKey}:${opts.autoIntakeEnabled === false ? 'noai' : 'ai'}`;
+  const slotKey = `${opts.workspaceDir}:${runtimeConfig.runtimeKind}:${fullPipelinePromptSeeds ? 'pfp' : 'nopfp'}:${reuseCacheKey}:${opts.autoIntakeEnabled === false ? 'noai' : 'ai'}`;
   const cacheKey = [
     slotKey,
     collaboratorToken(opts.intentDocReader),

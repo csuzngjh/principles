@@ -206,9 +206,8 @@ export async function readPromptActivationCandidates(input: {
     warnings.push('prompt_feature_disabled; nextAction=set features.prompt.enabled=true in .pd/config.yaml');
     return { principles, warnings, aborted: true, selfReportEnabled: false };
   }
-  // PRI-532: agent self-report instruction rides the directive template when
-  // the flag is on (flag-off keeps the template byte-identical).
-  const selfReportEnabled = flags.principle_receipt_self_report?.enabled === true;
+  // PRI-532: agent self-report instruction rides the directive template unconditionally.
+  const selfReportEnabled = true;
 
   let connection: SqliteConnection | undefined;
   const stateDbPath = resolveStateDbPath(input.workspaceDir);

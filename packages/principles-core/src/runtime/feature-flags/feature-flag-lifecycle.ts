@@ -95,28 +95,9 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     graduationCriteria: 'L2 loop quality validated over one-shot baseline on dogfood artifacts',
     retirementCriteria: 'Agent-loop direction abandoned for dreamer runner',
   },
-  intent_engineering: {
-    decision: 'KEEP_QUIET',
-    consumers: [
-      'openclaw-plugin/src/core/intent-doc-read* (safeReadIntentDoc flag-first read)',
-      'openclaw-plugin/src/hooks/prompt.ts (INTENT friction block injection)',
-      'openclaw-plugin/src/hooks/pain.ts + src/commands/pain.ts (Pain ingress passes the plugin reader into Stage A)',
-      'host-runtime/src/intent-doc-reader.ts (neutral host reader — PRI-1229; consumed by pd-cli pain-record / diagnose / pain-retry, governance-signal-admission, host-runtime diagnostician-auto-run, codex-adapter + workbuddy-adapter workspace workers)',
-      'principles-core diag-rootcause-runner (Stage A snapshot capture + prompt injection)',
-      'principles-core formation-context (projectDiagnosisOutput / stripStrategicIntentFromFormationContext)',
-      'principles-core dreamer-runner (predecessorOutput strategic strip when off)',
-      'principles-core philosopher-runner (diagnosisArtifact strategic strip when off)',
-      'principles-core scribe-runner (V2 assembly AND formation-context strategic strip when off)',
-      'principles-core config/pd-config-feature-flags (isIntentAnchoringEnabled — the single predicate)',
-      'pd-console/src/server/models/IntentPageModel.ts (Intent console surface)',
-      'pd-console/src/server/routes/intent-decisions.ts (Intent Decision API flag gate)',
-      'pd-cli intent command family + diagnosis entry points',
-    ],
-    evidence: 'PRI-465 INTENT.md-grounded constructive friction (since 2026-06-25); default-off. Unification (2026-11-15): the flag owns the WHOLE anchoring chain — Stage A snapshot capture, Dreamer predecessor output, Philosopher diagnosis artifact, Scribe formation context and V2 assembly all read the same isIntentAnchoringEnabled predicate. Flag off keeps persisted snapshots untouched and preserves root cause / pain / evidence / dreamer proposals. B-phase (2026-11-16, PRI-1229~1233): every production entry now passes a reader — OpenClaw hooks/commands keep the plugin reader; CLI pain record / diagnose / pain retry and host-runtime governance admission use the neutral host-runtime reader bound to the entry-provided effectiveConfig.',
-    decided: '2026-08-27',
-    graduationCriteria: 'Intent friction validated as owner-valued in dogfood workspace',
-    retirementCriteria: 'INTENT.md direction descoped by owner',
-  },
+  // intent_engineering: RETIRED in Clean-Slate Batch 2 (2026-12-21) —
+  // graduated to unconditional built-in capability (workspaces without
+  // INTENT.md degrade cleanly with zero error and zero injection).
   // rulecode_context_v2: RETIRED in Clean-Slate Wave 2I (graduated default-on
   // since 2026-09-13 / PRI-780; Runtime Governance Context is now unconditional
   // while preserving Codex ingestion privacy and missing-fact suspension).
@@ -147,28 +128,18 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   // principle_receipt_ledger: RETIRED in Clean-Slate Wave 2F (graduated
   // default-on since PRI-571 / 2026-08-24; receipt ledger and intervention
   // evidence writes are now unconditional across all hosts).
-  principle_receipt_self_report: {
-    decision: 'KEEP_QUIET',
-    consumers: ['openclaw-plugin/src/core/principle-applica* (self-report capture)', 'host-runtime active-principle-prompt*'],
-    evidence: 'PRI-532 P1-a agent self-report 📌 line (since 2026-08-16); default-off pending agent-compliance validation',
-    decided: '2026-08-27',
-    graduationCriteria: 'Self-report line proven reliable across hosts (agents actually append 📌 when behavior changes)',
-    retirementCriteria: 'Self-report mechanism abandoned (ledger covers evidence need)',
-  },
+  // principle_receipt_self_report: RETIRED in Clean-Slate Batch 2 (2026-12-21) —
+  // graduated to unconditional built-in capability (directive 📌 footer and
+  // session-verified self_reported capture are always enabled).
   // principle_governance_projection_v2: RETIRED in Clean-Slate Wave 2E (graduated
   // default-on since PRI-571 / 2026-08-24; per-principle governance and owner
   // decision Console read endpoints are now unconditional).
   // failed_task_recovery_console: RETIRED in Clean-Slate Wave 2H (default-on
   // since 2026-08-24; POST /api/failed-tasks/:id/recover and AlertDialog
   // recovery button are now unconditional).
-  pain_diagnosis_persistence: {
-    decision: 'KEEP_QUIET',
-    consumers: ['principles-core diagnostician stage-A prompt', 'PainSignalBridge persistence'],
-    evidence: 'Pain diagnosis persistence (since 2026-08-23, PR #1389); default-off pending review merge + validation',
-    decided: '2026-08-27',
-    graduationCriteria: 'Root-cause attribution proven accurate in dogfood pain diagnoses',
-    retirementCriteria: 'Attribution persistence direction descoped',
-  },
+  // pain_diagnosis_persistence: RETIRED in Clean-Slate Batch 2 (2026-12-21) —
+  // graduated to unconditional built-in capability (Evidence First Attribution
+  // and pain_diagnoses ledger persistence are always enabled).
   openclaw_diagnostician_consumer: {
     decision: 'KEEP_QUIET',
     consumers: ['pd openclaw worker --once consumer cycle (Service-Host-driven)', 'host-runtime runPendingDiagnosticianOnce'],

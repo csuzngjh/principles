@@ -69,7 +69,7 @@ describe('PRI-637 override provenance — resolution precedence', () => {
   });
 
   it('owner pin true + default false → true', () => {
-    const id = 'intent_engineering';
+    const id = 'prompt_full_pipeline';
     expect(DEFAULT_FEATURE_FLAGS[id]?.enabled).toBe(false);
     const effective = computeEffectivePdConfig(mkConfig({
       [id]: { category: 'quiet', enabled: true, source: 'owner' },
@@ -102,7 +102,7 @@ describe('PRI-637 legacy unknown — preserve, never guess', () => {
   });
 
   it('legacy bare true → preserved, source stays undefined', () => {
-    const id = 'intent_engineering';
+    const id = 'prompt_full_pipeline';
     expect(DEFAULT_FEATURE_FLAGS[id]?.enabled).toBe(false);
     const effective = computeEffectivePdConfig(mkConfig({
       [id]: { category: 'quiet', enabled: true },

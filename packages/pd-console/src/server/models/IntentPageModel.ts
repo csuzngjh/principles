@@ -205,21 +205,7 @@ export class IntentPageModel {
     this.workspaceDir = workspaceDir;
   }
 
-  async getSummary(flagEnabled: boolean, lang: IntentLang): Promise<IntentPageResult> {
-    if (!flagEnabled) {
-      return {
-        ok: false,
-        found: false,
-        flagEnabled: false,
-        contentReadiness: 'template_only',
-        usableSectionCount: 0,
-        totalSectionCount: INTENT_SECTION_KEYS.length,
-        warnings: [],
-        reason: 'flag_disabled',
-        nextAction: `Enable the intent_engineering feature flag in .pd/config.yaml to read ${getIntentFilename(lang)}.`,
-      };
-    }
-
+  async getSummary(lang: IntentLang): Promise<IntentPageResult> {
     const filePath = path.join(this.workspaceDir, INTENT_DIR, getIntentFilename(lang));
 
     try {
@@ -312,15 +298,7 @@ export class IntentPageModel {
     }
   }
 
-  async getRawContent(flagEnabled: boolean, lang: IntentLang): Promise<IntentRawContentResult> {
-    if (!flagEnabled) {
-      return {
-        ok: false,
-        reason: 'flag_disabled',
-        nextAction: 'Enable the intent_engineering feature flag first.',
-      };
-    }
-
+  async getRawContent(lang: IntentLang): Promise<IntentRawContentResult> {
     const filePath = path.join(this.workspaceDir, INTENT_DIR, getIntentFilename(lang));
 
     try {
@@ -355,16 +333,7 @@ export class IntentPageModel {
     }
   }
 
-  async createTemplate(flagEnabled: boolean, force: boolean, lang: IntentLang): Promise<IntentInitResult> {
-    if (!flagEnabled) {
-      return {
-        ok: false,
-        created: false,
-        reason: 'flag_disabled',
-        nextAction: 'Enable the intent_engineering feature flag first.',
-      };
-    }
-
+  async createTemplate(force: boolean, lang: IntentLang): Promise<IntentInitResult> {
     const dirPath = path.join(this.workspaceDir, INTENT_DIR);
     const filePath = path.join(dirPath, getIntentFilename(lang));
 
@@ -411,16 +380,7 @@ export class IntentPageModel {
     }
   }
 
-  async saveContent(flagEnabled: boolean, content: unknown, lang: IntentLang): Promise<IntentSaveResult> {
-    if (!flagEnabled) {
-      return {
-        ok: false,
-        saved: false,
-        reason: 'flag_disabled',
-        nextAction: 'Enable the intent_engineering feature flag first.',
-      };
-    }
-
+  async saveContent(content: unknown, lang: IntentLang): Promise<IntentSaveResult> {
     if (typeof content !== 'string') {
       return {
         ok: false,

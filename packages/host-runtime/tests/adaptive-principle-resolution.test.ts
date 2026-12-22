@@ -104,7 +104,7 @@ function cost(entries: ActivatedPrinciple[]): number {
   return renderPrinciplesToDirectives(
     entries,
     new Set(entries.map((entry) => entry.principleId)),
-    { escapeFn: escapeXml, selfReportInstruction: false },
+    { escapeFn: escapeXml, selfReportInstruction: true },
   ).length;
 }
 

@@ -45,8 +45,7 @@ export interface AppendSystemContextParts {
   /**
    * PRI-467: Intent Engineering friction block. Bounded + escaped INTENT.md
    * reference. Positioned as the stable reference data (lower priority than
-   * principles). Only populated when intent_engineering flag is on and
-   * INTENT.md is valid.
+   * principles). Populated whenever INTENT.md is present and valid.
    *
    * Principle Context (SPEC v1.1 §9.2): projectContext/workingMemory parts
    * were retired with the legacy CURRENT_FOCUS injection chain.

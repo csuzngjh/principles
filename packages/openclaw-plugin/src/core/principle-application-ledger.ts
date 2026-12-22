@@ -15,7 +15,6 @@
 import { SqliteConnection, RECEIPT_RETENTION_POLICY_DAYS, safeStringifyPreview } from '@principles/core/runtime';
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { loadFeatureFlagFromConfig } from '@principles/host-runtime';
 import { getInjectedPrincipleIds, getInjectedActivationIds } from './session-tracker.js';
 import { recordSelfReportEvidence } from './intervention-evidence-recorder.js';
 import { isRecord, normalizeWorkspaceKey } from '../utils/io.js';
@@ -173,7 +172,7 @@ export function recordInjectionPresence(
 
 /**
  * PRI-532 (SPEC §5.2): capture agent self-report 📌 lines from assistant text.
- * The directive template (flag on) instructs the agent to append
+ * The directive template instructs the agent to append
  * `📌 应用了你的原则「<directive id>」：<one clause>` — this helper scans the
  * final text, resolves the principleId from the marker (the directive id), and
  * writes one self_reported effect row per unique principle×session (partial
@@ -184,30 +183,6 @@ export function recordInjectionPresence(
  */
 const SELF_REPORT_MARKER = /📌\s*应用了你的原则「([^」]{1,200})」[：:](.{0,200})/gu;
 
-/**
- * 60s flag cache keyed by resolved workspaceDir (ERR-092: per-input-derived
- * module caches must be Map-keyed with path normalization, not single-valued
- * slots) — capture runs on every llm_output turn, avoid a disk read each time.
- */
-const SELF_REPORT_FLAG_TTL_MS = 60_000;
-const selfReportFlagCache = new Map<string, { expiresAt: number; enabled: boolean }>();
-
-function isSelfReportEnabled(workspaceDir: string, logger?: { warn?: (m: string) => void }): boolean {
-  const now = Date.now();
-  const cacheKey = normalizeWorkspaceKey(workspaceDir);
-  const cached = selfReportFlagCache.get(cacheKey);
-  if (cached) {
-    const remaining = cached.expiresAt - now;
-    // Clock-rollback resilient: if remaining > TTL, clock moved backward → recompute.
-    if (remaining > 0 && remaining <= SELF_REPORT_FLAG_TTL_MS) {
-      return cached.enabled;
-    }
-  }
-  const enabled = loadFeatureFlagFromConfig(workspaceDir, 'principle_receipt_self_report', logger).enabled;
-  selfReportFlagCache.set(cacheKey, { expiresAt: now + SELF_REPORT_FLAG_TTL_MS, enabled });
-  return enabled;
-}
-
 export function recordSelfReportFromText(
   workspaceDir: string,
   text: unknown,
@@ -215,7 +190,6 @@ export function recordSelfReportFromText(
   logger?: { warn?: (message: string) => void; info?: (message: string) => void },
 ): number {
   if (typeof text !== 'string' || text.length === 0) return 0;
-  if (!isSelfReportEnabled(workspaceDir, logger)) return 0;
 
   // PRI-755: a self-report row is evidence only if the reported id was actually
   // injected into this session's prompt context (tracked per turn by
@@ -387,7 +361,6 @@ function safeLogField(value: string | undefined): string {
 /** Dispose cached connection and per-workspace caches for one workspace. */
 export function disposePrincipleApplicationLedger(workspaceDir: string): void {
   const key = normalizeWorkspaceKey(workspaceDir);
-  selfReportFlagCache.delete(key);
   lastRetentionSweepAtByWorkspace.delete(key);
   const conn = connections.get(key);
   if (conn) {
@@ -402,7 +375,6 @@ export function disposePrincipleApplicationLedger(workspaceDir: string): void {
 
 /** Test hook: close cached connections and reset the retention sweep clock. */
 export function clearPrincipleApplicationLedgerCache(): void {
-  selfReportFlagCache.clear();
   for (const conn of connections.values()) {
     try {
       conn.close();

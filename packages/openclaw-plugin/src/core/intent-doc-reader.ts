@@ -65,13 +65,6 @@ export function safeReadIntentDoc(
   }).readIntentDoc();
 
   const { doc: reference, ...status } = result;
-  if (status.reason === 'flag_disabled') {
-    return {
-      ...status,
-      nextAction: `Enable the intent_engineering feature flag in .pd/config.yaml to read ${getIntentFilename(lang)}.`,
-      warnings: [],
-    };
-  }
   if (!status.ok || !reference) return { ...status, warnings: [] };
   let doc = parsedDocs.get(reference);
   if (doc === undefined) {

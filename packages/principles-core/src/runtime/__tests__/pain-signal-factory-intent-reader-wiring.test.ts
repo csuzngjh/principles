@@ -54,7 +54,7 @@ import {
 } from '../pain-signal-runtime-factory.js';
 import { computeEffectivePdConfig } from '../config/pd-config-effective.js';
 
-const NULL_INTENT_READER = { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: false, reason: 'flag_disabled' as const, nextAction: 'test-only disabled intent reader' }) };
+const NULL_INTENT_READER = { readIntentDoc: () => ({ ok: false, found: false, flagEnabled: true, reason: 'not_found' as const, nextAction: 'test-only missing intent reader' }) };
 const EMPTY_TRAJECTORY_READER = { listUserTurnsForSession: () => [], listAssistantTurns: () => [] };
 const DENY_AUTHORIZATION = { isHostSourceMaterialAuthorized: () => ({ authorized: false as const, reason: 'authorization_unavailable' as const }) };
 import { getDefaultPdConfig } from '../config/pd-config-defaults.js';
@@ -99,8 +99,8 @@ function makeReader(mark: string): IntentDocReader {
     readIntentDoc: () => ({
       ok: false,
       found: false,
-      flagEnabled: false,
-      reason: 'flag_disabled' as const,
+      flagEnabled: true,
+      reason: 'not_found' as const,
       nextAction: `wiring-test reader ${mark}`,
     }),
   };
@@ -166,10 +166,10 @@ describe('PRI-1229: intentDocReader factory wiring + cache-key discipline', () =
     }
   });
 
-  it('intent flag toggle changes the bridge cache slot — the flag-off call never reuses the flag-on bridge', async () => {
+  it('stale intent_engineering config values share the same bridge cache slot for the same reader', async () => {
     const workspaceDir = makeWorkspace();
     try {
-      const readerOn = makeReader('flag-on');
+      const reader = makeReader('shared');
       const first = await createPainSignalBridge({
       trajectoryTurnReader: EMPTY_TRAJECTORY_READER,
       sourceMaterialAuthorization: DENY_AUTHORIZATION,
@@ -179,14 +179,10 @@ describe('PRI-1229: intentDocReader factory wiring + cache-key discipline', () =
         owner: OWNER,
         effectiveConfig: makeEffectiveConfig(true),
         getEnvVar: (name: string) => (name === ENV_KEY ? 'sentinel' : undefined),
-        intentDocReader: readerOn,
+        intentDocReader: reader,
       });
       expect(rootCauseCaptures()).toHaveLength(1);
 
-      // Same workspace + same runtime profile, flag now OFF. If the cache key
-      // ignored the intent flag, this would return `first` and construct no
-      // new runner — leaving Stage A pinned to the flag-on reader forever.
-      const readerOff = makeReader('flag-off');
       const second = await createPainSignalBridge({
       trajectoryTurnReader: EMPTY_TRAJECTORY_READER,
       sourceMaterialAuthorization: DENY_AUTHORIZATION,
@@ -196,31 +192,11 @@ describe('PRI-1229: intentDocReader factory wiring + cache-key discipline', () =
         owner: OWNER,
         effectiveConfig: makeEffectiveConfig(false),
         getEnvVar: (name: string) => (name === ENV_KEY ? 'sentinel' : undefined),
-        intentDocReader: readerOff,
+        intentDocReader: reader,
       });
 
-      expect(second).not.toBe(first);
-      const captures = rootCauseCaptures();
-      expect(captures).toHaveLength(2);
-      const deps = captures[1]?.deps as Record<string, unknown>;
-      expect(deps?.intentDocReader).toBe(readerOff);
-
-      // Toggling back ON may legitimately reuse the warm flag-on slot (same
-      // reader binding, same flag state) — but never the flag-off bridge, and
-      // no additional runner construction happens.
-      const third = await createPainSignalBridge({
-      trajectoryTurnReader: EMPTY_TRAJECTORY_READER,
-      sourceMaterialAuthorization: DENY_AUTHORIZATION,
-        workspaceDir,
-        stateDir: join(workspaceDir, '.state'),
-        ledgerAdapter: {} as never,
-        owner: OWNER,
-        effectiveConfig: makeEffectiveConfig(true),
-        getEnvVar: (name: string) => (name === ENV_KEY ? 'sentinel' : undefined),
-        intentDocReader: readerOn,
-      });
-      expect(third).not.toBe(second);
-      expect(rootCauseCaptures()).toHaveLength(2);
+      expect(second).toBe(first);
+      expect(rootCauseCaptures()).toHaveLength(1);
     } finally {
       await disposePainSignalBridgesForWorkspace(workspaceDir).catch(() => undefined);
       rmSync(join(workspaceDir, '..'), { recursive: true, force: true });

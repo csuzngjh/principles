@@ -2249,7 +2249,7 @@ describe('PRI-935: pd diagnose run — pain_diagnoses ledger dispatch', () => {
     exitSpy.mockRestore();
   });
 
-  it('LEDGER-02: flag off (default) → no ledger dispatch, JSON says disabled', async () => {
+  it('LEDGER-02: unconditional ledger dispatch even when other feature flags are off', async () => {
     const coreRuntime = await import('@principles/core/runtime');
     vi.mocked(coreRuntime.isFeatureEnabled).mockReturnValue(false);
 
@@ -2263,9 +2263,9 @@ describe('PRI-935: pd diagnose run — pain_diagnoses ledger dispatch', () => {
       json: true,
     } as DiagnoseRunOptions);
 
-    expect(mockPersistPainDiagnosis).not.toHaveBeenCalled();
+    expect(mockPersistPainDiagnosis).toHaveBeenCalledTimes(1);
     const output = parseJsonLine(consoleSpy.mock.calls);
-    expect(output.painDiagnosisLedgerWrite).toBe('disabled');
+    expect(output.painDiagnosisLedgerWrite).toBe('attempted');
 
     consoleSpy.mockRestore();
     exitSpy.mockRestore();

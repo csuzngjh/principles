@@ -1,7 +1,7 @@
 /**
  * IntentDecisions route — HTTP surface for IntentDecisionRecord (PRI-470, SPEC §21.7).
  *
- * Endpoints (all gated by the `intent_engineering` feature flag):
+ * Endpoints:
  * - POST   /api/intent-decisions                       → create (201) or idempotent replay (200)
  * - GET    /api/intent-decisions?painId=…              → list by painId
  * - GET    /api/intent-decisions?taskId=…              → list by taskId
@@ -42,7 +42,6 @@ import type {
 import { IntentDecisionModel, type IntentDecisionRecordResultModel, type FollowUpDispatchResultModel } from '../models/IntentDecisionModel.js';
 import { sendJson, sendSuccess, sendError, sendNotFound, sendBadRequest, errorMessage } from '../utils/response.js';
 import { parseQuery, readBody } from '../utils/request.js';
-import { loadPdConfig, computeFlagsFromLoadResult } from '../config/pd-config-store.js';
 
 // Per-workspace model cache (same pattern as approvals.ts). IntentDecisionModel
 // holds workspaceDir, so each workspace needs its own instance.
@@ -80,31 +79,6 @@ function parseJsonBody(body: string, res: ServerResponse): Record<string, unknow
     return null;
   }
   return raw;
-}
-
-/**
- * Feature flag gate: `intent_engineering` MUST be enabled for any
- * intent-decisions operation. Fail-closed with a structured reason (ERR-002).
- * Returns true when the caller may proceed.
- */
-function checkFlag(workspaceDir: string, res: ServerResponse): boolean {
-  const configResult = loadPdConfig(workspaceDir);
-  const flagsResult = computeFlagsFromLoadResult(configResult);
-  const flagEnabled = flagsResult.flags.intent_engineering?.enabled === true;
-  if (!flagEnabled) {
-    sendError(
-      res,
-      403,
-      'Feature intent_engineering is disabled',
-      'Feature intent_engineering is disabled',
-      {
-        reason: 'flag_disabled',
-        nextAction: 'Enable intent_engineering flag to use this endpoint',
-      },
-    );
-    return false;
-  }
-  return true;
 }
 
 /**
@@ -310,9 +284,6 @@ export async function handleIntentDecisionsRoute(
   workspaceDir: string,
   subPath: string,
 ): Promise<void> {
-  // Feature flag gate applies to every method on this route.
-  if (!checkFlag(workspaceDir, res)) return;
-
   const model = getModel(workspaceDir);
 
   // POST /api/intent-decisions — create / idempotent replay

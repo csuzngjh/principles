@@ -494,18 +494,6 @@
     },
     {
       "entry": "./runtime",
-      "symbol": "isIntentAnchoringEnabled",
-      "kind": "value",
-      "addedIn": "PRI-1224",
-      "expiresAt": "2027-11-16",
-      "consumers": [
-        "packages/host-runtime/src/intent-doc-reader.ts"
-      ],
-      "whyNotInternal": "Host-runtime (and through it pd-cli, codex-adapter, workbuddy-adapter) must evaluate the single intent_engineering predicate against the ENTRY-provided effectiveConfig; core owns the predicate so no entry re-implements the flag decision (SPEC-PD-INTENT-UNIFICATION-001 \u00a79.3 rule 5).",
-      "alternativeConsidered": "Re-exporting computeFeatureFlagsFromConfig and re-deriving the flag per consumer, rejected because SPEC \u00a77.2/P2-2 requires ONE predicate for the whole anchoring chain; a second derivation is exactly the drift the unification removed."
-    },
-    {
-      "entry": "./runtime",
       "symbol": "isOwnerExplicitStatementReason",
       "kind": "value",
       "consumers": [

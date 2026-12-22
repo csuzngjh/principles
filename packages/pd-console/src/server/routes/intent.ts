@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { IntentPageModel } from '../models/IntentPageModel.js';
 import { sendSuccess, sendError, sendJson } from '../utils/response.js';
-import { loadPdConfig, computeFlagsFromLoadResult } from '../config/pd-config-store.js';
 import { readBody } from '../utils/request.js';
 import type { IntentLang } from '@principles/core/runtime';
 
@@ -29,13 +28,6 @@ function getModel(workspaceDir: string): IntentPageModel {
   const model = new IntentPageModel(workspaceDir);
   models.set(workspaceDir, { model, cachedAt: Date.now() });
   return model;
-}
-
-/** Load the intent_engineering flag state from config. */
-function loadFlagEnabled(workspaceDir: string): boolean {
-  const configResult = loadPdConfig(workspaceDir);
-  const flagsResult = computeFlagsFromLoadResult(configResult);
-  return flagsResult.flags.intent_engineering?.enabled === true;
 }
 
 interface StructuredErrorPayload {
@@ -68,28 +60,16 @@ export async function handleIntentRoute(
   try {
     // ── GET /api/intent — read Intent summary ──────────────────────────
     if (req.method === 'GET' && subPath === '') {
-      const flagEnabled = loadFlagEnabled(workspaceDir);
       const model = getModel(workspaceDir);
-      const summary = await model.getSummary(flagEnabled, lang);
+      const summary = await model.getSummary(lang);
       sendSuccess(res, summary);
       return;
     }
 
     // ── GET /api/intent/content — read raw INTENT.md for editing ─────────
     if (req.method === 'GET' && subPath === '/content') {
-      const flagEnabled = loadFlagEnabled(workspaceDir);
-      if (!flagEnabled) {
-        sendStructuredError(res, {
-          statusCode: 403,
-          error: 'flag_disabled',
-          reason: 'flag_disabled',
-          nextAction: 'Enable the intent_engineering feature flag first.',
-        });
-        return;
-      }
-
       const model = getModel(workspaceDir);
-      const result = await model.getRawContent(flagEnabled, lang);
+      const result = await model.getRawContent(lang);
 
       if (!result.ok) {
         // Map model error reason → HTTP status (rc-9-no-silent-fallback).
@@ -98,7 +78,6 @@ export async function handleIntentRoute(
         const statusCode =
           result.reason === 'not_found' ? 404 :
           result.reason === 'oversized' ? 413 :
-          result.reason === 'flag_disabled' ? 403 :
           500;
         sendStructuredError(res, {
           statusCode,
@@ -127,17 +106,6 @@ export async function handleIntentRoute(
 
     // ── POST /api/intent/init — create INTENT.md template ──────────────
     if (req.method === 'POST' && subPath === '/init') {
-      const flagEnabled = loadFlagEnabled(workspaceDir);
-      if (!flagEnabled) {
-        sendStructuredError(res, {
-          statusCode: 403,
-          error: 'flag_disabled',
-          reason: 'flag_disabled',
-          nextAction: 'Enable the intent_engineering feature flag first.',
-        });
-        return;
-      }
-
       const body = await readBody(req);
       let parsedBody: unknown = {};
       if (body.trim().length > 0) {
@@ -164,7 +132,7 @@ export async function handleIntentRoute(
       }
 
       const model = getModel(workspaceDir);
-      const result = await model.createTemplate(flagEnabled, force, lang);
+      const result = await model.createTemplate(force, lang);
 
       if (result.ok) {
         if (result.created) {
@@ -186,17 +154,6 @@ export async function handleIntentRoute(
 
     // ── PUT /api/intent/content — save INTENT.md content ───────────────
     if (req.method === 'PUT' && subPath === '/content') {
-      const flagEnabled = loadFlagEnabled(workspaceDir);
-      if (!flagEnabled) {
-        sendStructuredError(res, {
-          statusCode: 403,
-          error: 'flag_disabled',
-          reason: 'flag_disabled',
-          nextAction: 'Enable the intent_engineering feature flag first.',
-        });
-        return;
-      }
-
       const body = await readBody(req);
       let parsedBody: unknown;
       try {
@@ -234,7 +191,7 @@ export async function handleIntentRoute(
       }
 
       const model = getModel(workspaceDir);
-      const result = await model.saveContent(flagEnabled, bodyObj.content, lang);
+      const result = await model.saveContent(bodyObj.content, lang);
 
       if (result.ok) {
         sendSuccess(res, result);

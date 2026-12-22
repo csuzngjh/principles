@@ -361,7 +361,7 @@ describe('PRI-1230: pd pain record passes the neutral host reader into the real 
     expect(snapshot).toBeUndefined();
   }, 120_000);
 
-  it('flag OFF → no snapshot, normal pain flow', async () => {
+  it('stale intent_engineering=false → still captures snapshot unconditionally when INTENT.md exists', async () => {
     writeConfig(workspaceDir, false);
     writeIntent(workspaceDir, AUTHORED_INTENT);
     writeTrajectory(workspaceDir);
@@ -370,7 +370,8 @@ describe('PRI-1230: pd pain record passes the neutral host reader into the real 
     const outcome = await runRecord(workspaceDir);
     expect(['succeeded', 'degraded']).toContain(outcome.status);
     const snapshot = await readTaskSnapshot(workspaceDir, outcome.taskId as string);
-    expect(snapshot).toBeUndefined();
+    expect(snapshot).toBeDefined();
+    expect(snapshot?.contentHash).toBe(computeIntentContentHash(AUTHORED_INTENT));
   }, 120_000);
 
   it('flag ON + oversized INTENT.md → reader degrades (no snapshot), pain flow still succeeds', async () => {

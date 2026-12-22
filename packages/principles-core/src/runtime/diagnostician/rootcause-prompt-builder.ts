@@ -149,13 +149,11 @@ interface RootCausePromptBuilderOptions {
    */
   intentGrounding?: boolean;
   /**
-   * Evidence First Attribution (Pain Diagnosis Persistence SPEC §2.2/§6,
-   * gated by the `pain_diagnosis_persistence` flag; default: false).
+   * Evidence First Attribution (Pain Diagnosis Persistence SPEC §2.2/§6).
    *
    * When true, inserts attribution rules that constrain PHASE 3 classification
    * to be evidence-driven (People only on agent-avoidable-behavior evidence,
-   * never as a default). When false/undefined, the prompt is byte-identical
-   * to the pre-feature prompt (EP-03: no silent fallback).
+   * never as a default).
    */
   evidenceFirstAttribution?: boolean;
   /**

@@ -318,7 +318,7 @@ describe('Feature flag loading from .pd/config.yaml', () => {
   it('loadFeatureFlagFromConfig returns disabled for quiet flags by default', () => {
     const tmp = mkTmpDir();
     try {
-      const result = loadFeatureFlagFromConfig(tmp, 'intent_engineering');
+      const result = loadFeatureFlagFromConfig(tmp, 'prompt_full_pipeline');
       expect(result.enabled).toBe(false);
     } finally { rmTmpDir(tmp); }
   });
@@ -333,15 +333,20 @@ describe('Feature flag loading from .pd/config.yaml', () => {
     } finally { rmTmpDir(tmp); }
   });
 
-  it('treats retired Batch 1 flags as unknown/not-enabled even when present in legacy user config', () => {
+  it('treats retired Batch 1 and Batch 2 flags as unknown/not-enabled even when present in legacy user config', () => {
     const tmp = mkTmpDir();
     const parsed = yaml.load(makeValidConfigWithObserverDisabled()) as Record<string, unknown>;
     const features = parsed.features as Record<string, unknown>;
     features.abstraction_layer_v1 = { category: 'quiet', enabled: true };
+    features.intent_engineering = { category: 'quiet', enabled: true };
+    features.pain_diagnosis_persistence = { category: 'quiet', enabled: true };
+    features.principle_receipt_self_report = { category: 'quiet', enabled: true };
     writeConfig(tmp, yaml.dump(parsed));
     try {
-      const result = loadFeatureFlagFromConfig(tmp, 'abstraction_layer_v1');
-      expect(result.enabled).toBe(false);
+      expect(loadFeatureFlagFromConfig(tmp, 'abstraction_layer_v1').enabled).toBe(false);
+      expect(loadFeatureFlagFromConfig(tmp, 'intent_engineering').enabled).toBe(false);
+      expect(loadFeatureFlagFromConfig(tmp, 'pain_diagnosis_persistence').enabled).toBe(false);
+      expect(loadFeatureFlagFromConfig(tmp, 'principle_receipt_self_report').enabled).toBe(false);
     } finally { rmTmpDir(tmp); }
   });
 });

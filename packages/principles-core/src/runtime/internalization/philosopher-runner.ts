@@ -37,7 +37,6 @@ import { PhilosopherPromptBuilder } from './philosopher-prompt-builder.js';
 import {
   partitionDiagnosisEvidenceByVisibility,
   resolveDiagnosisDependency,
-  stripStrategicDiagnosisKeys,
 } from './formation-context.js';
 import type { FormationTaskView } from './formation-context.js';
 import {
@@ -48,7 +47,6 @@ import {
   assertArtifactEvidenceAuthorized,
   collectArtifactEvidenceSourceRefs,
 } from './source-authorization-boundary.js';
-import { isIntentAnchoringEnabled } from '../config/pd-config-feature-flags.js';
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
 import { normalizePeerValidationResult, reconcileLineageEcho } from './peer-runner-contracts.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
@@ -102,8 +100,7 @@ export interface PhilosopherRunnerResult {
 
 export interface PhilosopherRunnerOptions extends PeerRunnerOptions {
   /**
-   * P1-2: `intent_engineering` must gate what reaches the Philosopher prompt,
-   * so the runner owns the read exactly like the Scribe does.
+   * Optional effective config forwarded to BasePeerRunner.
    */
   readonly effectiveConfig?: EffectivePdConfig;
 }
@@ -170,8 +167,6 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
       expectedTaskKind: 'philosopher',
       defaultAgentId: 'philosopher',
       resultRefPrefix: 'philosopher',
-      // P1-2: same flag plumbing as the other peers — the runner resolves
-      // `intent_engineering` itself instead of relying on a prompt builder.
       effectiveConfig: options.effectiveConfig,
     });
     this.validator = deps.validator;
@@ -328,12 +323,6 @@ export class PhilosopherRunner extends BasePeerRunner<PhilosopherContext, Philos
           'input_invalid',
           `source_authorization_unverifiable: diagnosis artifact ${context.diagnosisArtifactId ?? 'unknown'} contains unparseable JSON; Philosopher model input for task ${taskId} is blocked.`,
         );
-      }
-      // P1-2: with `intent_engineering` off the strategic half of Stage A's
-      // artifact must not reach the Philosopher prompt; root cause / evidence /
-      // recommendations are preserved.
-      if (!isIntentAnchoringEnabled(this.config.effectiveConfig)) {
-        parsedDiagnosisArtifact = stripStrategicDiagnosisKeys(parsedDiagnosisArtifact);
       }
     }
 

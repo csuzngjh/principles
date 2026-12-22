@@ -86,7 +86,7 @@ function constrainedBudget(principles: ActivatedPrinciple[], target: ActivatedPr
   const cost = (entries: ActivatedPrinciple[]) => renderPrinciplesToDirectives(
     entries,
     new Set(entries.map((entry) => entry.principleId)),
-    { escapeFn: escapeXml, selfReportInstruction: false },
+    { escapeFn: escapeXml, selfReportInstruction: true },
   ).length;
   const singleBudget = Math.max(...principles.map((principle) => cost([principle])));
   expect(cost([target, ...principles.filter((principle) => principle !== target)])).toBeGreaterThan(singleBudget + 2);

@@ -747,11 +747,11 @@ describe('milestone readers', () => {
     expect(notes.join()).toContain('state_db_unreadable');
   });
 
-  it('keeps receipt milestones evaluable when only the self-report sub-flag is disabled', () => {
+  it('keeps receipt milestones evaluable when unrelated quiet flags are disabled', () => {
     seedWorkspace();
-    writeWorkspaceFlagConfig('principle_receipt_self_report', false);
+    writeWorkspaceFlagConfig('prompt_full_pipeline', false);
     const { facts, notes } = readMilestoneFacts(workspaceDir);
-    // The ledger flag stays at its default (on) — milestones remain evaluable.
+    // Receipt ledger remains active regardless of unrelated quiet flags.
     expect(facts.presenceReceiptObserved).toBe(true);
     expect(facts.effectReceiptObserved).toBe(false);
     expect(notes).not.toContain('receipt_collection_disabled');

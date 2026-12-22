@@ -182,11 +182,9 @@ export interface ScribeValidationResult {
 interface ScribeAnchoringOptions {
   readonly upstreamAnchorMaterial?: { readonly normalisedText: string } | null;
   /**
-   * SIA v1.2 (SPEC §8.2 / §12): the run is executing with `intent_engineering`
-   * enabled, so the resulting contract must be a complete IntentContractV2.
-   * The server assembles the authoritative V2 at the success boundary; this
-   * flag makes the MODEL surface checked for consistency and makes a V1-only
-   * contract on a flag-off run the only accepted shape.
+   * SIA v1.2 (SPEC §8.2 / §12): strategic intent anchoring is enabled so the
+   * resulting contract is assembled as a complete IntentContractV2 at the
+   * success boundary.
    */
   readonly strategicAnchoring?: boolean;
 }

@@ -127,7 +127,7 @@ export async function readPromptActivationInjectionStatuses(input: {
     warnings.push(...config.errors.map((error) => `config_invalid: ${error.reason}; nextAction=${error.nextAction}`));
   }
   const { flags } = computeFeatureFlagsFromConfig(config.effective);
-  const selfReportEnabled = flags.principle_receipt_self_report?.enabled === true;
+  const selfReportEnabled = true;
   const route = resolvePromptInjectionRouteDecision(input);
 
   if (!flags.prompt?.enabled) {

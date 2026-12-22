@@ -367,7 +367,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1981,
+      "count": 1980,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -2111,7 +2111,6 @@
         "isGateBypassEventEntry",
         "isGovernanceActionEventEntry",
         "isHookExecutionEventEntry",
-        "isIntentAnchoringEnabled",
         "isIntentRelatedField",
         "isIntentTensionSource",
         "isInternalizationChannel",

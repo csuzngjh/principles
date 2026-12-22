@@ -198,15 +198,15 @@ describe('PhilosopherRunner — Stage A diagnosis context (SIA v1.2)', () => {
     expect((diagnosis?.intentSnapshot as Record<string, unknown> | undefined)?.contentHash).toBe('sha256:stage-a-hash');
   });
 
-  it('P1-2: flag off strips the strategic half but keeps the diagnosis', async () => {
+  it('retains strategic fields unconditionally even when stale intent_engineering=false config is passed', async () => {
     const { result, startArgs } = await runPhilosopher({ withDiagnosis: true, intentEngineering: false });
     expect(result.status).toBe('succeeded');
     const payload = JSON.parse(startArgs?.inputPayload ?? '{}') as Record<string, unknown>;
     const diagnosis = payload.diagnosisArtifact as Record<string, unknown> | undefined;
     expect(diagnosis?.rootCause).toBe('bypassed the intent');
     expect(diagnosis?.evidence).toBeDefined();
-    expect(Object.hasOwn(diagnosis ?? {}, 'intentTension')).toBe(false);
-    expect(Object.hasOwn(diagnosis ?? {}, 'intentSnapshot')).toBe(false);
+    expect((diagnosis?.intentTension as Record<string, unknown> | undefined)?.source).toBe('action_drift');
+    expect((diagnosis?.intentSnapshot as Record<string, unknown> | undefined)?.contentHash).toBe('sha256:stage-a-hash');
   });
 
   it('degrades observably when no diagnostic stage is reachable', async () => {

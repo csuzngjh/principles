@@ -277,17 +277,17 @@ describe('handleIntentInit', () => {
 // ── handleIntentShow ─────────────────────────────────────────────────────────
 
 describe('handleIntentShow', () => {
-  it('returns flag_disabled when intent_engineering is off', async () => {
+  it('ignores stale intent_engineering=false config and returns not_found when INTENT.md is absent', async () => {
     writeConfig(false);
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
     await handleIntentShow({ workspace: workspaceDir, json: true });
 
     const jsonOutput = JSON.parse(logSpy.mock.calls[0][0] as string);
-    expect(jsonOutput.status).toBe('flag_disabled');
-    expect(jsonOutput.flagEnabled).toBe(false);
-    expect(jsonOutput.reason).toBe('flag_disabled');
-    expect(jsonOutput.nextAction).toBeDefined();
+    expect(jsonOutput.status).toBe('not_found');
+    expect(jsonOutput.flagEnabled).toBe(true);
+    expect(jsonOutput.found).toBe(false);
+    expect(jsonOutput.nextAction).toContain('pd intent init');
 
     logSpy.mockRestore();
   });

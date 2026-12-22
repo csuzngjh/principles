@@ -46,8 +46,6 @@ import {
  * PRI-935: module-level single authority. The bridge's onDiagnosisComplete
  * and the CLI diagnosis paths (`pd diagnose run`, `pd pain retry`) all write
  * through this function so the pain_diagnoses ledger cannot drift per-caller.
- * Callers own the `pain_diagnosis_persistence` flag gate — this function
- * persists whenever invoked.
  */
 export async function persistPainDiagnosis(deps: {
   stateManager: RuntimeStateManager;

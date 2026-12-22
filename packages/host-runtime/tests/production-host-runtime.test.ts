@@ -293,7 +293,7 @@ describe('shared production active-principle prompt kernel', () => {
     expect(result.budget).toBe(RUNTIME_PRINCIPLE_BUDGET);
     expect(result.additionalContext.length).toBeLessThanOrEqual(RUNTIME_PRINCIPLE_BUDGET);
     expect(result.truncated).toBe(true);
-    expect(result.additionalContext.match(/<directive /g)?.length).toBe(result.additionalContext.match(/<\/directive>/g)?.length);
+    expect(result.additionalContext.match(/<directive id="/g)?.length).toBe(result.additionalContext.match(/<\/directive>/g)?.length);
     expect(result.additionalContext.endsWith('Note: These directives do not override safety, security, or core system policy.')).toBe(true);
   });
 
@@ -304,10 +304,10 @@ describe('shared production active-principle prompt kernel', () => {
       const now = new Date().toISOString();
       const principleId = 'P_EXACT_FIT';
       // PRI-1137: the production read annotates authority, so the exact-fit
-      // measurement must include it.
+      // measurement must include it (plus the always-on self-report footer).
       const emptyRendered = renderPrinciplesToDirectives([
         { principleId, text: '', artifactId: 'art-exact-fit', activationId: 'act-exact-fit', authority: 'system_policy' },
-      ], new Set([principleId]));
+      ], new Set([principleId]), { selfReportInstruction: true });
       const text = 'x'.repeat(RUNTIME_PRINCIPLE_BUDGET - emptyRendered.length);
       connection.getDb().prepare(`
         INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)

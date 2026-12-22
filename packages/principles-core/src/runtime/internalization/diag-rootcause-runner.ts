@@ -73,7 +73,6 @@ import {
   formatUnboundEvidenceRefErrors,
 } from '../diagnostician/evidence-ref-binding.js';
 import { injectRunnerLineageIfAbsent } from './peer-runner-contracts.js';
-import { computeFeatureFlagsFromConfig, isFeatureEnabled, isIntentAnchoringEnabled } from '../config/pd-config-feature-flags.js';
 import { BasePeerRunner } from '../runner/base-peer-runner.js';
 import type {
   PeerRunnerOptions,
@@ -94,8 +93,8 @@ interface DiagRootCauseContext {
    * strategic basis for THIS task. Resolved from the persisted task input when
    * present, otherwise captured once (and persisted before the model runs).
    *
-   * Absent = flag off / no reader / no usable INTENT.md. The prompt then stays
-   * byte-identical to the pre-SIA prompt (EP-03: no silent fallback).
+   * Absent = no reader / no usable INTENT.md. The prompt then stays
+   * unchanged without intent injection (EP-03: no silent fallback).
    */
   readonly intentSnapshot?: IntentSnapshot;
 }
@@ -121,12 +120,12 @@ export interface DiagRootCauseRunnerDeps extends PeerRunnerDeps {
   /**
    * PRI-468: Optional INTENT.md reader for Stage A intent tension check.
    *
-   * When provided AND `intent_engineering` flag is on, the runner reads
+   * When provided and an authored INTENT.md exists, the runner reads
    * INTENT.md and injects it into the Stage A prompt as reference context
    * for the LLM to optionally produce `intentTension`.
    *
-   * When absent or flag off, the runner behaves as before (byte-identical
-   * prompt — EP-03: no silent fallback).
+   * When absent or no usable INTENT.md exists, the runner degrades cleanly
+   * with zero error and zero intent injection (EP-03: no silent fallback).
    */
   readonly intentDocReader?: IntentDocReader;
   /**
@@ -161,7 +160,6 @@ interface DiagRootCauseRunnerOptions extends PeerRunnerOptions {
 export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, DiagRootCauseOutputV1> {
   private readonly validator: DiagRootCauseValidator;
   private readonly contextAssembler: ContextAssembler;
-  private readonly effectiveConfig?: EffectivePdConfig;
   private readonly intentDocReader?: IntentDocReader;
   private readonly sourceMaterialAuthorization: SourceMaterialAuthorizationPort;
 
@@ -183,7 +181,6 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     });
     this.validator = deps.validator;
     this.contextAssembler = deps.contextAssembler;
-    this.effectiveConfig = options.effectiveConfig;
     this.intentDocReader = deps.intentDocReader;
     this.sourceMaterialAuthorization = deps.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
   }
@@ -257,33 +254,21 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
   }
 
   /**
-   * Resolve the strategic basis for this task (SPEC v1.2 §6.3/§6.6, SPEC
-   * unification §20.4).
+   * Resolve the strategic basis for this task (SPEC v1.2 §6.3/§6.6).
    *
-   * Order is the contract — the FLAG is decided first:
-   *   0. flag off → no snapshot at all (persisted records are not deleted, they
-   *      are simply not injected). A retry after the flag is re-enabled resumes
-   *      from the persisted snapshot, so a task never switches basis.
+   * Order is the contract:
    *   1. persisted `pi_metadata.intentSnapshot` → use it, never touch INTENT.md
    *   2. corrupted persisted snapshot → fail closed (never silently re-capture)
    *   3. persisted snapshot with NO authored section → treated as not_configured
    *      (a template-only legacy capture is not Owner intent)
    *   4. absent + reader → capture, persist via CAS, then continue
    *   5. no authored section in the fresh capture → not_configured, not persisted
-   *   6. anything else → no snapshot (degraded, prompt byte-identical)
+   *   6. anything else → no snapshot (degraded, no intent injection)
    *
    * Steps 3 and 5 are degradations, never silent ones: each records a
    * structured reason + nextAction (PRI-1287, rc-9).
    */
   private async resolveIntentSnapshot(task: TaskRecord): Promise<IntentSnapshot | undefined> {
-    // PRI-468 / SPEC §20.4: the flag owns the WHOLE anchoring chain. Checking it
-    // after the persisted-snapshot read made the switch cosmetic: a historical
-    // snapshot kept being injected, re-anchoring Stage A and letting Scribe
-    // build a new V2 while the Owner believed the feature was off.
-    // P2-2: one predicate for the Intent chain — the same one Dreamer /
-    // Philosopher / Scribe / Scribe-assembly read, never a second local copy.
-    if (!isIntentAnchoringEnabled(this.effectiveConfig)) return undefined;
-
     const persisted = readPersistedIntentSnapshot(readDiagnosticJson(task));
     if (persisted.state === 'corrupt') {
       // rc-3: a corrupted strategic input is a real fault. Re-reading the
@@ -494,13 +479,8 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     // `coreGrounding: false` for E-suppressing arms; production callers never
     // set it, so the shipped prompt stays byte-identical.
     const coreGrounding = this.resolvedOptions.coreGrounding ?? true;
-    // Pain Diagnosis Persistence: Evidence First Attribution rules in the
-    // Stage A prompt. Flag off (default) keeps the prompt byte-identical.
-    let evidenceFirstAttribution = false;
-    if (this.effectiveConfig) {
-      const featureFlags = computeFeatureFlagsFromConfig(this.effectiveConfig);
-      evidenceFirstAttribution = isFeatureEnabled(featureFlags, 'pain_diagnosis_persistence');
-    }
+    // Evidence First Attribution rules in the Stage A prompt (always enabled).
+    const evidenceFirstAttribution = true;
 
     // SPEC v1.2 §6.6 / TECH v1.1 §5.4 step 5: the prompt is rebuilt from the
     // SNAPSHOT resolved in buildContext(). INTENT.md is never read a second

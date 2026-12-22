@@ -1,50 +1,42 @@
 import { describe, it, expect } from 'vitest';
-import { DEFAULT_FEATURE_FLAGS, computeEffectiveFlags, type FeatureFlagDefinition } from '../feature-flag-contract.js';
+import { DEFAULT_FEATURE_FLAGS, computeEffectiveFlags } from '../feature-flag-contract.js';
 import { computeFeatureFlagsFromConfig, isFeatureEnabled } from '../../config/pd-config-feature-flags.js';
 import type { EffectivePdConfig } from '../../config/pd-config-types.js';
 
-const FLAG_ID = 'pain_diagnosis_persistence';
-
-function findFlag(): FeatureFlagDefinition {
-  const flag = DEFAULT_FEATURE_FLAGS.find(f => f.id === FLAG_ID);
-  if (!flag) { throw new Error(`${FLAG_ID} must be registered in DEFAULT_FEATURE_FLAGS`); }
-  return flag;
-}
+const DIAG_PERSIST_FLAG_ID = 'pain_diagnosis_persistence';
+const SELF_REPORT_FLAG_ID = 'principle_receipt_self_report';
 
 function effectiveConfigWithFeatures(features: Record<string, unknown>): EffectivePdConfig {
   return { config: { features } } as unknown as EffectivePdConfig;
 }
 
-describe('pain_diagnosis_persistence flag registration (Pain Diagnosis Persistence SPEC §11)', () => {
-  it('is registered in DEFAULT_FEATURE_FLAGS', () => { expect(findFlag()).toBeDefined(); });
-  it('has category "quiet" (MVP-Quiet per ADR-0014)', () => { expect(findFlag().category).toBe('quiet'); });
-  it('defaults to enabled=false', () => { expect(findFlag().enabled).toBe(false); });
-  it('has since field matching YYYY-MM-DD', () => { expect(/^\d{4}-\d{2}-\d{2}$/.test(findFlag().since)).toBe(true); });
-
-  it('is disabled by default with no overrides (contract loader)', () => {
-    const r = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-    expect(r.flags[FLAG_ID]?.enabled).toBe(false);
+describe('pain_diagnosis_persistence & principle_receipt_self_report graduation (Clean-Slate Batch 2)', () => {
+  it('neither retired flag is registered in DEFAULT_FEATURE_FLAGS', () => {
+    expect(DEFAULT_FEATURE_FLAGS.find((f) => f.id === DIAG_PERSIST_FLAG_ID)).toBeUndefined();
+    expect(DEFAULT_FEATURE_FLAGS.find((f) => f.id === SELF_REPORT_FLAG_ID)).toBeUndefined();
   });
 
-  // Production loader path — this is the resolution createPainSignalBridge and
-  // DiagRootCauseRunner use (pd-config-feature-flags, not the legacy contract
-  // loader). Registration only counts when the production loader exercises it.
-  it('is disabled by default through the production loader (computeFeatureFlagsFromConfig)', () => {
-    const r = computeFeatureFlagsFromConfig(effectiveConfigWithFeatures({}));
-    expect(isFeatureEnabled(r, FLAG_ID)).toBe(false);
-  });
+  it('stale .pd/config.yaml overrides emit unknown flag ignored warnings without throwing', () => {
+    const r = computeEffectiveFlags(
+      {
+        [DIAG_PERSIST_FLAG_ID]: { category: 'quiet', enabled: false },
+        [SELF_REPORT_FLAG_ID]: { category: 'quiet', enabled: true },
+      },
+      DEFAULT_FEATURE_FLAGS,
+      '/test/.pd/config.yaml',
+    );
+    expect(Object.hasOwn(r.flags, DIAG_PERSIST_FLAG_ID)).toBe(false);
+    expect(Object.hasOwn(r.flags, SELF_REPORT_FLAG_ID)).toBe(false);
+    expect(r.warnings).toContain(`flag '${DIAG_PERSIST_FLAG_ID}': unknown flag ignored`);
+    expect(r.warnings).toContain(`flag '${SELF_REPORT_FLAG_ID}': unknown flag ignored`);
 
-  it('can be enabled via workspace config through the production loader', () => {
-    const r = computeFeatureFlagsFromConfig(effectiveConfigWithFeatures({
-      [FLAG_ID]: { category: 'quiet', enabled: true },
+    const prod = computeFeatureFlagsFromConfig(effectiveConfigWithFeatures({
+      [DIAG_PERSIST_FLAG_ID]: { category: 'quiet', enabled: true },
+      [SELF_REPORT_FLAG_ID]: { category: 'quiet', enabled: false },
     }));
-    expect(isFeatureEnabled(r, FLAG_ID)).toBe(true);
-  });
-
-  it('can be explicitly disabled via config (single-flag rollback path)', () => {
-    const r = computeFeatureFlagsFromConfig(effectiveConfigWithFeatures({
-      [FLAG_ID]: { category: 'quiet', enabled: false },
-    }));
-    expect(isFeatureEnabled(r, FLAG_ID)).toBe(false);
+    expect(isFeatureEnabled(prod, DIAG_PERSIST_FLAG_ID)).toBe(false);
+    expect(isFeatureEnabled(prod, SELF_REPORT_FLAG_ID)).toBe(false);
+    expect(prod.warnings).toContain(`feature '${DIAG_PERSIST_FLAG_ID}': unknown flag ignored (not a registered capability)`);
+    expect(prod.warnings).toContain(`feature '${SELF_REPORT_FLAG_ID}': unknown flag ignored (not a registered capability)`);
   });
 });

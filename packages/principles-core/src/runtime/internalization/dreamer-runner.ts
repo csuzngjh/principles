@@ -22,11 +22,9 @@ import type { TaskRecord } from '../task-status.js';
 import type { OutputLanguage } from '../language-directive.js';
 import { PDRuntimeError, type PDErrorCategory } from '../error-categories.js';
 import { hydratePITaskRecord, parseSeedSourcePainId } from './pitask-metadata.js';
-import { isIntentAnchoringEnabled } from '../config/pd-config-feature-flags.js';
 import type { EffectivePdConfig } from '../config/pd-config-types.js';
 import {
   partitionDiagnosisEvidenceByVisibility,
-  stripStrategicDiagnosisKeys,
 } from './formation-context.js';
 import { DreamerPromptBuilder, type DreamerFocusedRecommendation } from './dreamer-prompt-builder.js';
 import { reconcileLineageEcho } from './peer-runner-contracts.js';
@@ -177,8 +175,7 @@ export interface DreamerRunnerResult {
 
 export interface DreamerRunnerOptions extends PeerRunnerOptions {
   /**
-   * P1-2: `intent_engineering` must gate what reaches the Dreamer prompt, so
-   * the runner owns the read exactly like the Scribe does.
+   * Optional effective config forwarded to BasePeerRunner (e.g. for model/degradation settings).
    */
   readonly effectiveConfig?: EffectivePdConfig;
 }
@@ -245,8 +242,6 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
       expectedTaskKind: 'dreamer',
       defaultAgentId: 'dreamer',
       resultRefPrefix: 'dreamer',
-      // P1-2: same flag plumbing as the other peers — the runner resolves
-      // `intent_engineering` itself instead of relying on a prompt builder.
       effectiveConfig: options.effectiveConfig,
     });
     this.validator = deps.validator;
@@ -306,12 +301,7 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
                   `source_authorization_unverifiable: predecessor artifact ${first.artifactId} contains unparseable JSON; Dreamer model input for task ${taskId} is blocked.`,
                 );
               }
-              // P1-2: with `intent_engineering` off the strategic half of the
-              // predecessor artifact must not reach the Dreamer prompt. Ordinary
-              // diagnosis material is passed through untouched.
-              predecessorOutput = isIntentAnchoringEnabled(this.config.effectiveConfig)
-                ? parsedContent
-                : stripStrategicDiagnosisKeys(parsedContent);
+              predecessorOutput = parsedContent;
             }
           }
         }

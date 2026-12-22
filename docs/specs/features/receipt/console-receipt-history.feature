@@ -61,9 +61,9 @@ Feature: Principle Receipt — Console 生效履历展示 (PRI-533)
     Then 生效计数的 coverage validationStatus=partial
     And 生效计数的 coverage reasonCode 为 receipt_rows_dropped
 
-  Scenario: self-report 独立关闭不影响 coverage 可用性
+  Scenario: 其他静默开关独立关闭不影响 coverage 可用性
     Given 一个已安装 PD 的工作区
-    And .pd/config.yaml 关闭 principle_receipt_self_report
+    And .pd/config.yaml 关闭 prompt_full_pipeline
     And 原则 princ-A 有一条 effect 记录
     When 查询原则 princ-A 的生效履历
     Then 返回 coverage sourceStatus=available validationStatus=valid

@@ -1755,11 +1755,10 @@ export class CandidateIntakeService {
    * persistence path. Rows for one task are re-diagnoses / mixed attributions,
    * so the LATEST row wins — ordered by (createdAt, id) for determinism.
    *
-   * Phase 7.2 P2-01 review fix — `painIdHint` BACKSTOP: the pain-diagnosis
-   * persistence is flag-gated (`pain_diagnosis_persistence`), so in a
-   * workspace with that flag off the store lookup can NEVER resolve, and the
-   * B1 exact-duplicate audit would fail every dedup resolution (production
-   * evidence: the codex-adapter workspace-worker backlog test — two identical
+   * Phase 7.2 P2-01 review fix — `painIdHint` BACKSTOP: in tests or
+   * isolated runs where no `pain_diagnoses` row was written, the store lookup
+   * cannot resolve, and the B1 exact-duplicate audit would fail dedup
+   * resolution (production evidence: the codex-adapter workspace-worker backlog
    * corrections, second candidate deduped, intake failed
    * `reuse_pain_unresolvable`). The bridge passes the pain that triggered the
    * diagnosis as an authoritative in-memory lineage fact (rc-6: a validated

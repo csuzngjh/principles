@@ -52,9 +52,7 @@ function tempWorkspace(opts?: WorkspaceOpts): string {
   if (opts?.sharedFlag) {
     (config.features as Record<string, unknown>).abstraction_layer_v1 = { category: 'quiet', enabled: true };
   }
-  if (opts?.selfReport) {
-    config.features.principle_receipt_self_report = { ...config.features.principle_receipt_self_report, enabled: true };
-  }
+  // Batch 2: principle_receipt_self_report is unconditionally enabled in directive rendering.
   if (opts?.promptFlagOff) {
     config.features.prompt = { ...config.features.prompt, enabled: false };
   }
@@ -392,13 +390,10 @@ describe('AC-05/AC-02: checkPromptArtifactDeliverability — real identity, rout
 
   it('shared route: tier boundaries — exactly at the min tier is deliverable, mid-band is model_dependent, two chars over the max tier is refused by exactly 2 (SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001 §6.3)', async () => {
     const dir = tempWorkspace({ declare: ['openclaw'] });
-    // PRI-1137: openclaw now bills the shared directive render. The single-item
-    // cost is the production serializer's output: a fixed directive wrapper
-    // (755 measured) + the entry's id + text.
-    // PRI-1161: a single-item render = header +53 AND its one block -86, so
-    // the wrapper is 755 - 33 = 722 (verified against the live serializer).
-    // All tier boundaries below derive from this constant.
-    const sharedCost = (textLen: number) => 722 + 'B-1'.length + textLen;
+    // PRI-1137: openclaw now bills the shared directive render.
+    // PRI-1161: single-item wrapper = 722; Batch 2 graduation of
+    // principle_receipt_self_report adds the 355-char footer unconditionally -> 1077.
+    const sharedCost = (textLen: number) => 1077 + 'B-1'.length + textLen;
     const textFor = (cost: number) => 'x'.repeat(cost - sharedCost(0));
     const artifactFor = (text: string) => ({ artifactId: 'art-B-1', artifactKind: 'principle', contentJson: JSON.stringify({ principleId: 'B-1', text }), validationStatus: 'validated' as const });
 
@@ -442,9 +437,8 @@ describe('AC-05/AC-02: checkPromptArtifactDeliverability — real identity, rout
       if (verdict.status !== 'model_dependent') continue;
       expect(verdict.route).toBe('shared_render');
       expect(verdict.budgetScope).toBe('full_directive_context');
-      // PRI-1137: 1250 chars of text + fixed wrapper + id = 2009 for EVERY host.
-      // PRI-1161: single-item render = header +53, block -86 → 1976 (−33).
-      expect(verdict.costChars).toBe(1976);
+      // 1250 chars of text + 1077 wrapper (incl. always-on 355-char self-report footer) + 4 ('SR-1') = 2331.
+      expect(verdict.costChars).toBe(2331);
     }
   });
 
@@ -458,7 +452,7 @@ describe('AC-05/AC-02: checkPromptArtifactDeliverability — real identity, rout
       expect(result.route).toBe('shared_render');
       expect(result.hostKind).toBe('workbuddy');
       expect(result.basis).toBe('explicit_target');
-      expect(result.costChars).toBe(1976); // PRI-1161: 2009 − 33.
+      expect(result.costChars).toBe(2331); // 1976 + 355 (always-on self-report footer)
       expect(result.budgetScope).toBe('full_directive_context');
     }
 
@@ -470,7 +464,7 @@ describe('AC-05/AC-02: checkPromptArtifactDeliverability — real identity, rout
     }
 
     // 超出最大支持档位才不可投递（共享路由完整渲染计费：34000 字符正文
-    // 在共享路由 = 34759 > 32000 上限）
+    // 在共享路由 > 32000 上限）
     const hugeArtifact = { ...artifact, contentJson: JSON.stringify({ principleId: 'WB-3', text: 'S'.repeat(34000) }) };
     const undeliverable = await checkPromptArtifactDeliverability({ workspaceDir: dir, targetHost: 'workbuddy', artifact: hugeArtifact });
     expect(undeliverable.status).toBe('undeliverable');
@@ -482,22 +476,25 @@ describe('AC-05/AC-02: checkPromptArtifactDeliverability — real identity, rout
     }
   });
 
-  it('self-report switch: the footer is billed — a candidate inside the max tier without it becomes undeliverable with it (31726 → 32081)', async () => {
-    // The footer costs +355 chars (measured). Scale the text to 31000 so the
-    // plain render (31726 after the PRI-1161 single-item −33) stays inside the
-    // 32000 max tier while the footer render (32081) crosses it — the footer
-    // alone flips the verdict.
-    const artifact = { artifactId: 'art-SR', artifactKind: 'principle', contentJson: JSON.stringify({ principleId: 'SR-1', text: 'S'.repeat(31000) }), validationStatus: 'validated' as const };
-    const plainDir = tempWorkspace({ declare: ['codex'] });
-    const plain = await checkPromptArtifactDeliverability({ workspaceDir: plainDir, artifact });
-    expect(plain.status).toBe('model_dependent');
-    if (plain.status === 'model_dependent') expect(plain.costChars).toBe(31726);
+  it('self-report footer is unconditionally billed (31726 without footer vs 32081 in production)', async () => {
+    // The footer costs +355 chars (measured). Scale the text to 31000 so
+    // selfReportEnabled=false stays inside the 32000 max tier (31726) while
+    // the graduated production path (selfReportEnabled=true, 32081) crosses it.
+    const text = 'S'.repeat(31000);
+    const plainFit = computePromptSingleItemFit({
+      principle: { principleId: 'SR-1', text, artifactId: 'art-SR', activationId: 'act-SR' },
+      selfReportEnabled: false,
+      budget: PROMPT_BUDGET_MAX_CHARS,
+    });
+    expect(plainFit.costChars).toBe(31726);
+    expect(plainFit.fits).toBe(true);
 
-    const selfReportDir = tempWorkspace({ declare: ['codex'], selfReport: true });
-    const withFooter = await checkPromptArtifactDeliverability({ workspaceDir: selfReportDir, artifact });
+    const artifact = { artifactId: 'art-SR', artifactKind: 'principle', contentJson: JSON.stringify({ principleId: 'SR-1', text }), validationStatus: 'validated' as const };
+    const dir = tempWorkspace({ declare: ['codex'] });
+    const withFooter = await checkPromptArtifactDeliverability({ workspaceDir: dir, artifact });
     expect(withFooter.status).toBe('undeliverable');
     if (withFooter.status === 'undeliverable') {
-      expect(withFooter.costChars).toBe(32081); // PRI-1161: 32114 − 33.
+      expect(withFooter.costChars).toBe(32081);
       expect(withFooter.overByChars).toBe(81);
     }
   });
@@ -517,9 +514,7 @@ describe('AC-05/AC-02: checkPromptArtifactDeliverability — real identity, rout
 
   it('several host facts → one confirmed verdict: the artifact is judged by the single shared serializer', async () => {
     const dir = tempWorkspace({ declare: ['openclaw', 'codex'] });
-    // PRI-1137: with ONE route there is no per-host divergence to report. An
-    // 800-char statement costs 1526 on the shared render → model_dependent
-    // (PRI-1161: single-item −33).
+    // 800-char statement costs 1881 on the shared render (incl. 355-char self-report footer) → model_dependent.
     const artifact = { artifactId: 'art-SR', artifactKind: 'principle', contentJson: JSON.stringify({ principleId: 'SR-1', text: 'S'.repeat(800) }), validationStatus: 'validated' as const };
     const result = await checkPromptArtifactDeliverability({ workspaceDir: dir, artifact });
     expect(result.status).toBe('model_dependent');
@@ -527,7 +522,7 @@ describe('AC-05/AC-02: checkPromptArtifactDeliverability — real identity, rout
       expect(result.route).toBe('shared_render');
       expect(result.basis).toBe('single_route_all_hosts');
       expect(result.hostKind).toBeUndefined();
-      expect(result.costChars).toBe(1526);
+      expect(result.costChars).toBe(1881);
       expect(result.budgetScope).toBe('full_directive_context');
     }
   });
@@ -550,8 +545,7 @@ describe('AC-02/AC-06: readPromptActivationInjectionStatuses — positive per-it
     await seedActivation(dir, 'K-1', '第一条短原则');
     await seedActivation(dir, 'K-2', '第二条短原则');
     // SPEC-PD-MODEL-AWARE-PROMPT-BUDGET-001 v0.3: 单条超出最大支持档位(32000)才是
-    // oversized；2000 字符正文(共享整块计费 2786：wrapper 755 + authority 26 + id + text)
-    // 落在支持区间内 → model_dependent，且在 4000 的兜底投影窗口内。
+    // oversized；2000 字符正文落在支持区间内 → model_dependent，且在 4000 的兜底投影窗口内。
     await seedActivation(dir, 'K-BIG', 'Z'.repeat(2000));
     await seedActivation(dir, 'K-HUGE', 'Z'.repeat(33000));
     const report = await readPromptActivationInjectionStatuses({ workspaceDir: dir });
@@ -569,12 +563,10 @@ describe('AC-02/AC-06: readPromptActivationInjectionStatuses — positive per-it
   });
 
   it('SPEC §6.3 consistency: an entry in (1250, 4000] that fits the fallback estimate is model_dependent — never an unconditional injectable (CodeRabbit review)', async () => {
-    // 1500-char statement → shared cost 2256 (755−33 wrapper + 26 authority +
-    // id + text, PRI-1161): fits the console's fallback projection budget
-    // (4000), sits IN the current window, yet exceeds the measured floor — on a
-    // 32K/64K model (budget = floor) it would NOT inject. The status surface
-    // must tell the Owner exactly what the approval-time precheck tells them:
-    // model_dependent.
+    // 1500-char statement → shared cost 2611 (1077 single-item wrapper incl.
+    // 355-char self-report footer + 26 authority + id + text): fits the console's
+    // fallback projection budget (4000), sits IN the current window, yet exceeds
+    // the measured floor.
     const dir = tempWorkspace({ declare: ['openclaw'] });
     await seedActivation(dir, 'MID-BAND', 'B'.repeat(1500));
     const report = await readPromptActivationInjectionStatuses({ workspaceDir: dir });
@@ -582,16 +574,17 @@ describe('AC-02/AC-06: readPromptActivationInjectionStatuses — positive per-it
     const row = report.statuses[0];
     expect(row.status).toBe('model_dependent');
     expect(row.inCurrentWindow).toBe(true);
-    expect(row.costChars).toBe(2256);
+    expect(row.costChars).toBe(2611);
     expect(row.reason).toContain('model_dependent_capacity');
     expect(row.reason).toContain('fallback-budget estimate');
   });
 
   it('window full but single-item deliverable → window_excluded, not oversized (mid-band filler is model_dependent, keeping its window fact)', async () => {
     const dir = tempWorkspace({ declare: ['openclaw'] });
-    // Shared render bills wrapper(755) + authority(26) + id + text; fill the
-    // 4000 fallback projection window with one entry, then try to add a second.
-    const bigLen = PROMPT_BUDGET_FALLBACK_CHARS - 755 - 26 - 'W-1'.length;
+    // Shared render bills single-item wrapper (1077 incl. always-on self-report
+    // footer) + authority (26) + id + text; fill the 4000 fallback projection
+    // window with one entry, then try to add a second.
+    const bigLen = PROMPT_BUDGET_FALLBACK_CHARS - 1077 - 26 - 'W-1'.length;
     await seedActivation(dir, 'W-1', 'x'.repeat(bigLen)); // 恰好占满（成本 4000 ∈ (1250,4000] 当前投影窗口）
     await seedActivation(dir, 'W-2', '第二条原则');
     const report = await readPromptActivationInjectionStatuses({ workspaceDir: dir });
@@ -619,7 +612,7 @@ describe('AC-02/AC-06: readPromptActivationInjectionStatuses — positive per-it
     expect(report.statuses).toHaveLength(1);
     expect(report.statuses[0].status).toBe('injectable');
     expect(report.statuses[0].route).toBe('shared_render');
-    expect(report.statuses[0].costChars).toBe(755); // PRI-1161: 788 − 33.
+    expect(report.statuses[0].costChars).toBe(1110); // 755 + 355 (always-on self-report footer)
     expect(report.statuses[0].inCurrentWindow).toBe(true);
   });
 

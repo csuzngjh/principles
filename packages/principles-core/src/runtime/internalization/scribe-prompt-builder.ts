@@ -31,9 +31,9 @@ interface ScribePromptBuilderInput {
   /** Inject core axiom grounding section (default: false). */
   coreGrounding?: boolean;
   /**
-   * SIA v1.2 (SPEC §8.2): the run executes with `intent_engineering` enabled,
-   * so the emitted contract must carry the V2 model surface
-   * (`schemaVersion: 2`, `strategicAssessment.conflicts`, `corePrincipleRefs`).
+   * SIA v1.2 (SPEC §8.2): strategic anchoring is enabled, so the emitted
+   * contract carries the V2 model surface (`schemaVersion: 2`,
+   * `strategicAssessment.conflicts`, `corePrincipleRefs`).
    */
   strategicAnchoring?: boolean;
 }
@@ -103,8 +103,6 @@ source intent (sourceDiagnosis) > critique conclusions (philosopherArtifact) > p
  * The server assembles the authoritative strategic fields from Stage A's
  * artifact, so this block tells the model exactly which parts it OWNS
  * (conflicts + core principle references) and which it must not author.
- * Included only when `intent_engineering` is enabled — a flag-off run keeps
- * the V1 wire shape byte-identical.
  */
 export const STRATEGIC_CONTRACT_BLOCK = `
 STRATEGIC CONTRACT (SIA v1.2 — intent anchoring is enabled for this run):
@@ -342,12 +340,9 @@ ${formationEvidenceBlock}${temporalVisibilityBlock}${strategicBlock}${languageDi
  * default-first in the execution-condition instructions. This prevents the
  * example from teaching the model to invent external approval dependencies.
  *
- * SIA v1.2 conditionally adds STRATEGIC_CONTRACT_BLOCK when intent_engineering
- * is enabled. The model owns only conflicts/corePrincipleRefs; the server
+ * SIA v1.2 adds STRATEGIC_CONTRACT_BLOCK unconditionally when strategic
+ * anchoring is active. The model owns only conflicts/corePrincipleRefs; the server
  * derives the remaining strategic fields from the fixed Stage A basis.
- *
- * Flag-off runs retain the V1 output shape; flag-on runs may emit the optional
- * V2 strategic fields. The V2 default-empty rule applies in both modes.
  */
 export const SCRIBE_PROMPT_CONTRACT_VERSION = 'scribe-output-v1.prompt.v11';
 

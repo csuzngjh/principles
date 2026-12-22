@@ -27,8 +27,6 @@ import {
   PainSignalBridge,
   recoverFailedTask,
   persistPainDiagnosis,
-  computeFeatureFlagsFromConfig,
-  isFeatureEnabled,
   createBridgeTelemetryEventEmitter,
   createReuseRecommendationHook,
   pdProviderCredentials,
@@ -660,14 +658,8 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
     }
     const effectiveConfig = configLoadResult.ok ? configLoadResult.effective : configLoadResult.defaults;
 
-    // PRI-935: derive the pain_diagnosis_persistence flag from the SAME
-    // canonical authority the production factory uses
-    // (pain-signal-runtime-factory), so a `pd pain retry` ledger write is
-    // gated identically to the automatic bridge path — no CLI-local flag.
-    const diagnosisPersistenceEnabled = isFeatureEnabled(
-      computeFeatureFlagsFromConfig(effectiveConfig),
-      'pain_diagnosis_persistence',
-    );
+    // Stage A pain_diagnoses ledger persistence is unconditionally enabled.
+    const diagnosisPersistenceEnabled = true;
 
     const resolvedKind = typeof runtimeAdapter.kind === 'function' ? runtimeAdapter.kind() : runtimeKind;
     // PRI-638: implementation selection is gone. The split pipeline is the only
@@ -856,7 +848,7 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
       if (dlLedgerWrite === 'attempted') {
         console.log(`  Diagnosis Ledger: pain_diagnoses write dispatched by the bridge (skips/failures surface as pain_diagnosis_persist_* events)`);
       } else {
-        console.log(`  Diagnosis Ledger: disabled — pain_diagnosis_persistence flag off; no attribution row written`);
+        console.log(`  Diagnosis Ledger: skipped — no diagnosis output; no attribution row written`);
       }
       if (success) {
         console.log(`  Candidates:      ${bridgeResult.candidateIds.length}`);
@@ -1321,7 +1313,7 @@ export async function handlePainRetry(opts: PainRetryOptions): Promise<void> {
     if (painDiagnosisLedgerWrite === 'attempted') {
       console.log(`  Diagnosis Ledger: pain_diagnoses write dispatched (skips/failures surface as pain_diagnosis_persist_* events)`);
     } else {
-      console.log(`  Diagnosis Ledger: disabled — pain_diagnosis_persistence flag off (or no diagnosis output); no attribution row written`);
+      console.log(`  Diagnosis Ledger: skipped — no diagnosis output; no attribution row written`);
     }
     console.log(`  Candidates:      ${candidateIds.length}`);
     if (result.contextHash) {

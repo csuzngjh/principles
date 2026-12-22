@@ -84,30 +84,14 @@ test.describe('PainPage evidence-chain + intent 流程', () => {
     }
   });
 
-  test('intent-decisions summary 端点：返回决策汇总或 flag-disabled 降级', async () => {
-    // intent-decisions 受 intent_engineering feature flag 控制：
-    // - flag 开启：返回 200 + 决策汇总
-    // - flag 关闭：返回 403 + reason/nextAction（ERR-002：不静默）
+  test('intent-decisions summary 端点：返回决策汇总', async () => {
     const resp = await apiGet('/api/intent-decisions/summary');
-    if (resp.status === 200) {
-      const body = resp.body as {
-        success: boolean;
-        data: { totalDecisions?: number; recentDecisions?: unknown[] };
-      };
-      expect(body.success).toBe(true);
-    } else if (resp.status === 403) {
-      // flag-disabled 路径：必须有 reason + nextAction（Runtime Contract Rule 9）
-      const body = resp.body as {
-        success: boolean;
-        reason?: string;
-        nextAction?: string;
-      };
-      expect(body.success).toBe(false);
-      expect(body.reason).toBeTruthy();
-      expect(body.nextAction).toBeTruthy();
-    } else {
-      throw new Error(`unexpected status ${resp.status}: ${JSON.stringify(resp.body)}`);
-    }
+    expect(resp.status).toBe(200);
+    const body = resp.body as {
+      success: boolean;
+      data: { totalDecisions?: number; recentDecisions?: unknown[] };
+    };
+    expect(body.success).toBe(true);
   });
 
   test('intent-decisions 按 painId 查询：空结果或 flag-disabled 不报错', async () => {

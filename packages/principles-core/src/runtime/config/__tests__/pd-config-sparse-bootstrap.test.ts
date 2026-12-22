@@ -165,14 +165,14 @@ describe('PRI-645 existing-config compatibility preserved', () => {
 
   it('explicit owner overrides keep their source on a sparse-config workspace', () => {
     const config = withFeatures({
-      intent_engineering: { category: 'quiet', enabled: true, source: 'owner' },
+      prompt_full_pipeline: { category: 'quiet', enabled: true, source: 'owner' },
     });
     const effective = computeEffectivePdConfig(config);
-    expect(effective.config.features.intent_engineering).toEqual({
+    expect(effective.config.features.prompt_full_pipeline).toEqual({
       category: 'quiet',
       enabled: true,
       source: 'owner',
     });
-    expect(effective.featuresChangedFromDefault).toContain('intent_engineering');
+    expect(effective.featuresChangedFromDefault).toContain('prompt_full_pipeline');
   });
 });

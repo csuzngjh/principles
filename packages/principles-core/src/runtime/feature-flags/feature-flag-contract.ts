@@ -251,8 +251,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   { id: 'code_rule_capability', category: 'core', enabled: true, since: '2026-06-18', description: 'Code-rule capability (atomic: ArtificerL2 + Evaluator) for RuleHost pipeline — MVP-Core, default ON (PRI-435)' },
 
 
-  // PRI-465: Intent Engineering MVP — default off; quiet flag.
-  { id: 'intent_engineering', category: 'quiet', enabled: false, since: '2026-06-25', description: 'INTENT.md-grounded constructive friction and Stage-A intent tension diagnosis (PRI-465). Default off; flag-off = no INTENT read, no prompt injection, no intentTension.' },
   // ADR-0020: Codex CLI host adapter. Flipped to MVP-Core (default ON) on
   // 2026-08-12 after PRI-282 E2E validation passed (pd-hook stdin/stdout
   // contract, output whitelist, HostAdapter decode/encode for all 4 events).
@@ -272,23 +270,6 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // + exit 0 with an observable skip record (rc-9), no dispatch, no
   // transcript access. Enable via .pd/config.yaml: host.workbuddy: { enabled: true }.
   { id: 'host.workbuddy', category: 'quiet', enabled: false, since: '2026-10-12', description: 'WorkBuddy host adapter (ADR-0020 third host, SPEC workbuddy-host-adapter v0.3.0 OD-03). Default OFF; explicit user opt-in required. Flag-off = neutral JSON + exit 0 + observable skip, no dispatch, no transcript reads.' },
-  // PRI-532: Principle Receipt P1-a — agent self-report line. When on, the
-  // directive block gains a footer instructing the agent to append one 📌 line
-  // when a directive actually changes its behavior, and llm_output /
-  // before_message_write capture writes self_reported ledger rows (deduped per
-  // principle×session). Governs P1-a's own ledger writes. Default off;
-  // flag-off = byte-identical template.
-  { id: 'principle_receipt_self_report', category: 'quiet', enabled: false, since: '2026-08-16', description: 'Principle Receipt P1-a — agent self-report 📌 line (injection instruction + capture, PRI-532). Default off; flag-off = directive template unchanged, no capture.' },
-  // Pain diagnosis persistence (SPEC: PD Pain Diagnosis Persistence Enhancement).
-  // Gates BOTH halves of one feature so the disable path is a single flag:
-  //   1. Stage A prompt gains the Evidence First Attribution block
-  //      (People/Design/Assumption/Tooling chosen strictly from evidence).
-  //   2. PainSignalBridge.onDiagnosisComplete persists the diagnostician's
-  //      root-cause attribution into state.db pain_diagnoses, keyed by the
-  //      canonical pain_id (logical link — pain_events lives in trajectory.db).
-  // Default off; flag-off = no pain_diagnoses writes AND the Stage A prompt
-  // is byte-identical to the pre-feature prompt. Roll back = set enabled: false.
-  { id: 'pain_diagnosis_persistence', category: 'quiet', enabled: false, since: '2026-08-23', description: 'Persist diagnostician root-cause attribution to pain_diagnoses (state.db, keyed by canonical pain_id) + Evidence First attribution rules in the Stage A prompt. Default off; flag-off = no writes, prompt byte-identical.' },
   // L3 — automatic diagnosis in OpenClaw (SPEC-PD-AGENT-PAIN-INGRESS-001 §8.4 /
   // TECHNICAL-DESIGN §8.4). Gates ONE half of the degradation ladder: the
   // OpenClaw background internalization consumer runs at most one diagnostician

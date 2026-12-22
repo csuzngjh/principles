@@ -27,7 +27,21 @@ vi.mock('react-i18next', () => ({
 
 beforeEach(() => {
   vi.resetAllMocks();
-  api.fetchIntentDecisionSummary.mockResolvedValue({ success: true, data: { entries: [] } });
+  api.fetchIntentDecisionSummary.mockResolvedValue({
+    success: true,
+    data: {
+      total: 0,
+      counts: {
+        confirm_drift: 0,
+        revise_intent: 0,
+        observe: 0,
+        dismiss: 0,
+        promote_to_principle: 0,
+        promote_to_rulehost: 0,
+      },
+      lastDecisionAt: null,
+    },
+  });
   api.fetchIntentVersions.mockResolvedValue({ success: true, data: { versions: [] } });
 });
 
@@ -40,9 +54,9 @@ describe('IntentPage error state recovery (UX-09)', () => {
       .mockResolvedValue({
         success: true,
         data: {
-          flagEnabled: false,
+          flagEnabled: true,
           ok: false,
-          reason: 'flag_disabled',
+          reason: 'not_found',
         },
       });
 

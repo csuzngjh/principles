@@ -182,7 +182,7 @@ async function fixture(options: FixtureOptions): Promise<string> {
 
 async function measuredCosts(root: string): Promise<{base: number; blocks: Record<string, number>}> {
   const read = await readPromptActivationCandidates({workspaceDir: root, includeAuthority: true});
-  const renderOptions = {escapeFn: escapeXml, selfReportInstruction: false};
+  const renderOptions = {escapeFn: escapeXml, selfReportInstruction: true};
   const blocks: Record<string, number> = {};
   for (const principle of read.principles) blocks[principle.principleId] = measureSharedDirectiveBlockChars(principle, renderOptions);
   return {base: sharedDirectiveBaseChars(renderOptions), blocks};

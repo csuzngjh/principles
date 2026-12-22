@@ -2775,14 +2775,6 @@
       "eyebrow": "拥有者意图",
       "title": "拥有者意图",
       "subtitle": "写下你希望智能体帮你达成的目标，以及它应该守住的边界。",
-      "flagStatus": {
-        "enabled": "标志已开启",
-        "disabled": "标志已关闭",
-        "ariaLabel": "intent_engineering 功能标志状态",
-        "enable": "启用意图工程",
-        "enabling": "启用中…",
-        "enableFailed": "启用失败，请稍后重试或手动修改 .pd/config.yaml"
-      },
       "editEntry": {
         "heading": "编辑 INTENT.md",
         "title": "拥有者自有文档",
@@ -2790,12 +2782,7 @@
         "copy": "复制路径",
         "copyAriaLabel": "复制 INTENT.md 文件路径到剪贴板"
       },
-      "flagDisabled": {
-        "title": "意图工程已关闭",
-        "description": "intent_engineering 功能标志未开启。PD 当前不会读取 INTENT.md，不会将意图上下文注入提示词，也不会在诊断中呈现意图张力。这是默认的安静状态。"
-      },
       "status": {
-        "disabled": "功能关闭",
         "missing": "尚未创建",
         "templateOnly": "仅有模板内容",
         "incomplete": "已填写部分章节，可以使用",
@@ -2817,24 +2804,6 @@
         "line4": "参与原则形成。",
         "line5": "通过已批准的 Principle 和 RuleCode 进入长期行为机制。",
         "note": "INTENT.md 本身不是 RuleCode，也不是宿主执行权限。只有经过原则形成、审批和激活流程的相应规则，才具备对应的执行能力。"
-      },
-      "flagControl": {
-        "enable": "开启 Intent",
-        "enabling": "开启中…",
-        "disable": "关闭 Intent",
-        "disabling": "关闭中…",
-        "disableConfirmTitle": "确认关闭 Intent？",
-        "disableEffect1": "不再读取新的 INTENT.md。",
-        "disableEffect2": "不再注入新的意图提示词。",
-        "disableEffect3": "不再记录新的意图快照。",
-        "disableEffect4": "不再生成新的 IntentTension。",
-        "disableEffect5": "不会删除 INTENT.md。",
-        "disableEffect6": "不会删除 Version History。",
-        "disableEffect7": "不会删除历史意图快照与历史决策记录。",
-        "disableEffect8": "不会取消已有的审批把关规则。",
-        "disableConfirmCancel": "取消",
-        "disableConfirmConfirm": "确认关闭",
-        "disableFailed": "关闭失败，配置未变更"
       },
       "notFound": {
         "title": "为智能体设定方向",

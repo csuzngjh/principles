@@ -886,7 +886,7 @@ describe('SIA v1.2 Phase 4 — flags, compatibility, concurrency, retry', () => 
     }
   });
 
-  it('S11 flag off: INTENT.md is neither read nor injected, and no snapshot is written', async () => {
+  it('S11 stale intent_engineering=false config: INTENT.md is still read, injected, and snapshotted unconditionally', async () => {
     const ws = await createWorkspace('s11');
     try {
       await seedStageATask(ws);
@@ -894,15 +894,15 @@ describe('SIA v1.2 Phase 4 — flags, compatibility, concurrency, retry', () => 
       const result = await stageA.runner.run(TASK_ID);
 
       expect(result.status).toBe('succeeded');
-      expect(ws.reads.count).toBe(0);
-      expect(await readPersistedSnapshot(ws)).toBeNull();
+      expect(ws.reads.count).toBe(1);
+      expect(await readPersistedSnapshot(ws)).not.toBeNull();
 
       const content = await readArtifactContent(ws);
       expect(content).not.toBeNull();
-      expect(content).not.toHaveProperty('intentSnapshot');
+      expect(content).toHaveProperty('intentSnapshot');
       const call = asRecord(stageA.startRun.mock.calls[0]?.[0]);
-      expect(String(call?.inputPayload)).not.toContain(computeIntentContentHash(INTENT_A));
-      expect(String(call?.systemPrompt)).not.toContain('PHASE 3.6');
+      expect(String(call?.inputPayload)).toContain(computeIntentContentHash(INTENT_A));
+      expect(String(call?.systemPrompt)).toContain('PHASE 3.6');
     } finally {
       await disposeWorkspace(ws);
     }

@@ -11,15 +11,13 @@
  * dependency of pd-cli or host-runtime — that would invert the dependency
  * direction. All BUSINESS logic stays in Core and is shared by every entry
  * point (no second copy):
- *   - flag predicate: `isIntentAnchoringEnabled(effectiveConfig)`
  *   - content hash:   `computeIntentContentHash(raw)`
  *   - path naming:    `getIntentFilename(lang)`
  * This module only performs the file read and maps it onto the Core port
  * result — the same responsibility split as the plugin-side adapter.
  *
  * Contract (SPEC §12 / §13.1, mirroring the plugin reader):
- *   - Flag check FIRST from the entry-provided effectiveConfig. Flag off →
- *     `flag_disabled` WITHOUT any filesystem or cache access.
+ *   - INTENT.md reading is always enabled; missing file returns `not_found`.
  *   - 32KB cap enforced on the actually-read bytes (single open descriptor:
  *     no stat-then-read TOCTOU; the fixed buffer also bounds a file that
  *     grows while being read).
@@ -35,7 +33,6 @@ import {
   INTENT_MAX_BYTES,
   computeIntentContentHash,
   getIntentFilename,
-  isIntentAnchoringEnabled,
   type EffectivePdConfig,
   type IntentDocReader,
   type IntentDocReadResult,
@@ -122,10 +119,6 @@ export function resetHostIntentDocCacheForTest(workspaceDir?: string, lang?: Int
 /**
  * Detect which language's INTENT file exists on disk (zh-CN first, then en,
  * default zh-CN) — the same resolution the OpenClaw plugin adapter applies.
- *
- * Filesystem-touching by design: callers MUST only invoke it when the
- * intent_engineering flag is already known to be on, so flag-off keeps the
- * zero-file-access contract.
  */
 export function resolveHostIntentLang(workspaceDir: string): IntentLang {
   const zhPath = path.join(workspaceDir, INTENT_DIR, getIntentFilename('zh-CN'));
@@ -140,12 +133,8 @@ export function resolveHostIntentLang(workspaceDir: string): IntentLang {
 export interface HostIntentDocReaderOptions {
   /** Absolute path to the workspace root the reader is bound to. */
   readonly workspaceDir: string;
-  /**
-   * Effective PD config from the CURRENT production entry point. The flag
-   * predicate (`isIntentAnchoringEnabled`) is Core-owned — this adapter never
-   * re-reads config and never re-implements the flag decision.
-   */
-  readonly effectiveConfig: EffectivePdConfig | undefined;
+  /** Optional effective PD config (retained on options for caller compatibility; INTENT reading is always enabled). */
+  readonly effectiveConfig?: EffectivePdConfig | undefined;
   /** Explicit language binding. When omitted, resolved lazily per read. */
   readonly lang?: IntentLang;
   /** Optional logger for debug-level diagnostics. */
@@ -155,30 +144,15 @@ export interface HostIntentDocReaderOptions {
 /**
  * Create an IntentDocReader bound to a specific workspace.
  *
- * The returned reader is a closure over (workspaceDir, effectiveConfig, lang)
- * — each `readIntentDoc()` call re-evaluates the Core flag predicate against
- * the captured config, then reads through the TTL+mtime cache.
+ * Reads INTENT.md through the TTL+mtime cache (degrading cleanly to `not_found`
+ * when absent).
  */
 export function createHostIntentDocReader(options: HostIntentDocReaderOptions): IntentDocReader {
-  const { workspaceDir, effectiveConfig, logger } = options;
+  const { workspaceDir, logger } = options;
   const { lang: boundLang } = options;
 
   return {
     readIntentDoc(): IntentDocReadResult {
-      // SPEC §12 / §13.1 — flag check FIRST, from the entry-provided config.
-      // Flag off → no filesystem access, no cache access.
-      if (!isIntentAnchoringEnabled(effectiveConfig)) {
-        return {
-          ok: false,
-          found: false,
-          flagEnabled: false,
-          reason: 'flag_disabled',
-          nextAction: 'Enable the intent_engineering feature flag in .pd/config.yaml to read the INTENT document.',
-        };
-      }
-
-      // Language is resolved lazily (AFTER the flag gate) so a flag-off read
-      // performs zero filesystem probes.
       const lang = boundLang ?? resolveHostIntentLang(workspaceDir);
       const cacheKey = `${workspaceDir}:${lang}`;
       const filePath = path.resolve(workspaceDir, INTENT_DIR, getIntentFilename(lang));

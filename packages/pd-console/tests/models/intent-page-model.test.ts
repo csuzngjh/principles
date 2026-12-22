@@ -64,34 +64,16 @@ If a change expands PD into orchestration, stop and ask Owner.
 Validate the smallest loop: Pain to Principle to Delta.
 `;
 
-describe('IntentPageModel — flag-off short-circuit', () => {
-  it('returns flag_disabled without filesystem access', async () => {
+describe('IntentPageModel — file missing', () => {
+  it('returns not_found with flagEnabled=true when INTENT.md does not exist', async () => {
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.getSummary(false, 'zh-CN');
+    const result = await model.getSummary('zh-CN');
     expect(result.ok).toBe(false);
     expect(result.found).toBe(false);
-    expect(result.flagEnabled).toBe(false);
-    expect(result.reason).toBe('flag_disabled');
-    expect(result.warnings).toEqual([]);
-  });
-
-  it('does not read INTENT.md when flag is off', async () => {
-    writeIntent(VALID_INTENT);
-    const model = new IntentPageModel(workspaceDir);
-    const result = await model.getSummary(false, 'zh-CN');
-    expect(result.reason).toBe('flag_disabled');
-    expect(result.found).toBe(false);
-  });
-});
-
-describe('IntentPageModel — flag-on, file missing', () => {
-  it('returns not_found when INTENT.md does not exist', async () => {
-    const model = new IntentPageModel(workspaceDir);
-    const result = await model.getSummary(true, 'zh-CN');
-    expect(result.ok).toBe(false);
-    expect(result.found).toBe(false);
+    expect(result.flagEnabled).toBe(true);
     expect(result.reason).toBe('not_found');
     expect(result.nextAction).toBeDefined();
+    expect(result.warnings).toEqual([]);
   });
 });
 
@@ -100,7 +82,7 @@ describe('IntentPageModel — flag-on, file oversized', () => {
     const big = '# INTENT.md\n\n## 1. Why\n\n' + 'x'.repeat(33 * 1024) + '\n';
     writeIntent(big);
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.getSummary(true, 'zh-CN');
+    const result = await model.getSummary('zh-CN');
     expect(result.ok).toBe(false);
     expect(result.found).toBe(true);
     expect(result.reason).toBe('oversized');
@@ -111,7 +93,7 @@ describe('IntentPageModel — flag-on, valid file', () => {
   it('parses sections and returns hash/mtime', async () => {
     writeIntent(VALID_INTENT);
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.getSummary(true, 'zh-CN');
+    const result = await model.getSummary('zh-CN');
     expect(result.ok).toBe(true);
     expect(result.found).toBe(true);
     expect(result.flagEnabled).toBe(true);
@@ -126,7 +108,7 @@ describe('IntentPageModel — flag-on, valid file', () => {
   it('returns empty warnings for valid INTENT.md', async () => {
     writeIntent(VALID_INTENT);
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.getSummary(true, 'zh-CN');
+    const result = await model.getSummary('zh-CN');
     expect(result.warnings).toEqual([]);
   });
 });
@@ -135,7 +117,7 @@ describe('IntentPageModel — missing sections', () => {
   it('emits missing_section warnings for partial INTENT.md', async () => {
     writeIntent(`# INTENT.md\n\n## 1. Why\n\nJust the why section.\n`);
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.getSummary(true, 'zh-CN');
+    const result = await model.getSummary('zh-CN');
     expect(result.ok).toBe(true);
     expect(result.warnings.length).toBe(4);
     expect(result.warnings.every(w => w.code === 'missing_section')).toBe(true);
@@ -145,7 +127,7 @@ describe('IntentPageModel — missing sections', () => {
 describe('IntentPageModel — never-throws contract', () => {
   it('does not throw when workspaceDir does not exist', async () => {
     const model = new IntentPageModel(INVALID_PATH);
-    const result = await model.getSummary(true, 'zh-CN');
+    const result = await model.getSummary('zh-CN');
     expect(result.ok).toBe(false);
     expect(result.reason).toBeDefined();
   });
@@ -154,7 +136,7 @@ describe('IntentPageModel — never-throws contract', () => {
     fs.rmSync(principlesDir, { recursive: true, force: true });
     fs.writeFileSync(principlesDir, 'not a directory');
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.getSummary(true, 'zh-CN');
+    const result = await model.getSummary('zh-CN');
     expect(result.ok).toBe(false);
     expect(result.reason).toBeDefined();
   });
@@ -165,7 +147,7 @@ describe('IntentPageModel — never-throws contract', () => {
     // This triggers the catch block in getSummary().
     fs.mkdirSync(path.join(principlesDir, 'INTENT.zh-CN.md'), { recursive: true });
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.getSummary(true, 'zh-CN');
+    const result = await model.getSummary('zh-CN');
     expect(result.ok).toBe(false);
     expect(result.found).toBe(false);
     expect(result.flagEnabled).toBe(true);
@@ -179,7 +161,7 @@ describe('IntentPageModel — never-throws contract', () => {
 describe('IntentPageModel — createTemplate', () => {
   it('creates INTENT.md from template when file does not exist', async () => {
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.createTemplate(true, false, 'zh-CN');
+    const result = await model.createTemplate(false, 'zh-CN');
     expect(result.ok).toBe(true);
     expect(result.created).toBe(true);
     expect(result.path).toContain('INTENT.zh-CN.md');
@@ -194,7 +176,7 @@ describe('IntentPageModel — createTemplate', () => {
     fs.writeFileSync(path.join(principlesDir, 'INTENT.zh-CN.md'), 'existing content', 'utf8');
 
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.createTemplate(true, false, 'zh-CN');
+    const result = await model.createTemplate(false, 'zh-CN');
     expect(result.ok).toBe(true);
     expect(result.created).toBe(false);
     expect(result.reason).toBe('already_exists');
@@ -209,7 +191,7 @@ describe('IntentPageModel — createTemplate', () => {
     fs.writeFileSync(path.join(principlesDir, 'INTENT.zh-CN.md'), 'old content', 'utf8');
 
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.createTemplate(true, true, 'zh-CN');
+    const result = await model.createTemplate(true, 'zh-CN');
     expect(result.ok).toBe(true);
     expect(result.created).toBe(true);
 
@@ -225,7 +207,7 @@ describe('IntentPageModel — createTemplate', () => {
     expect(fs.existsSync(principlesDir)).toBe(false);
 
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.createTemplate(true, false, 'zh-CN');
+    const result = await model.createTemplate(false, 'zh-CN');
     expect(result.ok).toBe(true);
     expect(result.created).toBe(true);
 
@@ -234,18 +216,9 @@ describe('IntentPageModel — createTemplate', () => {
     expect(fs.existsSync(path.join(principlesDir, 'INTENT.zh-CN.md'))).toBe(true);
   });
 
-  it('returns flag_disabled when flag is off', async () => {
-    const model = new IntentPageModel(workspaceDir);
-    const result = await model.createTemplate(false, false, 'zh-CN');
-    expect(result.ok).toBe(false);
-    expect(result.created).toBe(false);
-    expect(result.reason).toBe('flag_disabled');
-    expect(result.nextAction).toBeDefined();
-  });
-
   it('returns write_error when workspaceDir does not exist', async () => {
     const model = new IntentPageModel(INVALID_PATH);
-    const result = await model.createTemplate(true, false, 'zh-CN');
+    const result = await model.createTemplate(false, 'zh-CN');
     expect(result.ok).toBe(false);
     expect(result.created).toBe(false);
     expect(result.reason).toBe('write_error');
@@ -259,7 +232,7 @@ describe('IntentPageModel — getRawContent', () => {
     fs.writeFileSync(path.join(principlesDir, 'INTENT.zh-CN.md'), '# My Intent\n\ntest', 'utf8');
 
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.getRawContent(true, 'zh-CN');
+    const result = await model.getRawContent('zh-CN');
     expect(result.ok).toBe(true);
     expect(result.content).toBe('# My Intent\n\ntest');
     expect(result.path).toContain('INTENT.zh-CN.md');
@@ -267,7 +240,7 @@ describe('IntentPageModel — getRawContent', () => {
 
   it('returns not_found when file does not exist', async () => {
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.getRawContent(true, 'zh-CN');
+    const result = await model.getRawContent('zh-CN');
     expect(result.ok).toBe(false);
     expect(result.reason).toBe('not_found');
     expect(result.nextAction).toBeDefined();
@@ -278,7 +251,7 @@ describe('IntentPageModel — getRawContent', () => {
     fs.writeFileSync(path.join(principlesDir, 'INTENT.zh-CN.md'), big, 'utf8');
 
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.getRawContent(true, 'zh-CN');
+    const result = await model.getRawContent('zh-CN');
     expect(result.ok).toBe(false);
     expect(result.reason).toBe('oversized');
     expect(result.nextAction).toContain('32768');
@@ -294,7 +267,7 @@ describe('IntentPageModel — getRawContent', () => {
 
     try {
       const model = new IntentPageModel(workspaceDir);
-      const result = await model.getRawContent(true, 'zh-CN');
+      const result = await model.getRawContent('zh-CN');
       expect(result.ok).toBe(false);
       expect(result.reason).toBe('oversized');
       expect(readSpy.mock.calls[0]?.[3]).toBe(32 * 1024 + 1);
@@ -305,20 +278,12 @@ describe('IntentPageModel — getRawContent', () => {
     }
   });
 
-  it('returns flag_disabled when flag is off', async () => {
-    const model = new IntentPageModel(workspaceDir);
-    const result = await model.getRawContent(false, 'zh-CN');
-    expect(result.ok).toBe(false);
-    expect(result.reason).toBe('flag_disabled');
-    expect(result.nextAction).toBeDefined();
-  });
-
   it('returns not_found when workspaceDir does not exist (existsSync=false)', async () => {
     // When the workspace directory doesn't exist, existsSync(filePath) returns
     // false, so the model returns not_found (not read_error). This is correct:
     // the file genuinely doesn't exist.
     const model = new IntentPageModel(INVALID_PATH);
-    const result = await model.getRawContent(true, 'zh-CN');
+    const result = await model.getRawContent('zh-CN');
     expect(result.ok).toBe(false);
     expect(result.reason).toBe('not_found');
     expect(result.nextAction).toBeDefined();
@@ -330,7 +295,7 @@ describe('IntentPageModel — getRawContent', () => {
 describe('IntentPageModel — saveContent', () => {
   it('saves valid content and returns updated metadata', async () => {
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.saveContent(true, '# INTENT.md\n\nnew content', 'zh-CN');
+    const result = await model.saveContent('# INTENT.md\n\nnew content', 'zh-CN');
     expect(result.ok).toBe(true);
     expect(result.saved).toBe(true);
     expect(result.path).toContain('INTENT.zh-CN.md');
@@ -346,7 +311,7 @@ describe('IntentPageModel — saveContent', () => {
     fs.writeFileSync(path.join(principlesDir, 'INTENT.zh-CN.md'), 'old content', 'utf8');
 
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.saveContent(true, 'new content', 'zh-CN');
+    const result = await model.saveContent('new content', 'zh-CN');
     expect(result.ok).toBe(true);
     expect(result.saved).toBe(true);
 
@@ -358,7 +323,7 @@ describe('IntentPageModel — saveContent', () => {
     fs.rmSync(principlesDir, { recursive: true, force: true });
 
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.saveContent(true, 'content', 'zh-CN');
+    const result = await model.saveContent('content', 'zh-CN');
     expect(result.ok).toBe(true);
     expect(fs.existsSync(principlesDir)).toBe(true);
     expect(fs.existsSync(path.join(principlesDir, 'INTENT.zh-CN.md'))).toBe(true);
@@ -366,7 +331,7 @@ describe('IntentPageModel — saveContent', () => {
 
   it('returns invalid_content when content is not a string', async () => {
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.saveContent(true, 123, 'zh-CN');
+    const result = await model.saveContent(123, 'zh-CN');
     expect(result.ok).toBe(false);
     expect(result.saved).toBe(false);
     expect(result.reason).toBe('invalid_content');
@@ -374,7 +339,7 @@ describe('IntentPageModel — saveContent', () => {
 
   it('returns empty_content when content is empty string', async () => {
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.saveContent(true, '', 'zh-CN');
+    const result = await model.saveContent('', 'zh-CN');
     expect(result.ok).toBe(false);
     expect(result.saved).toBe(false);
     expect(result.reason).toBe('empty_content');
@@ -382,25 +347,16 @@ describe('IntentPageModel — saveContent', () => {
 
   it('returns oversized when content > 32KB', async () => {
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.saveContent(true, 'x'.repeat(33 * 1024), 'zh-CN');
+    const result = await model.saveContent('x'.repeat(33 * 1024), 'zh-CN');
     expect(result.ok).toBe(false);
     expect(result.saved).toBe(false);
     expect(result.reason).toBe('oversized');
     expect(result.nextAction).toContain('32768');
   });
 
-  it('returns flag_disabled when flag is off', async () => {
-    const model = new IntentPageModel(workspaceDir);
-    const result = await model.saveContent(false, 'content', 'zh-CN');
-    expect(result.ok).toBe(false);
-    expect(result.saved).toBe(false);
-    expect(result.reason).toBe('flag_disabled');
-    expect(result.nextAction).toBeDefined();
-  });
-
   it('returns write_error when workspaceDir does not exist', async () => {
     const model = new IntentPageModel(INVALID_PATH);
-    const result = await model.saveContent(true, 'content', 'zh-CN');
+    const result = await model.saveContent('content', 'zh-CN');
     expect(result.ok).toBe(false);
     expect(result.saved).toBe(false);
     expect(result.reason).toBe('write_error');
@@ -408,7 +364,7 @@ describe('IntentPageModel — saveContent', () => {
 
   it('returns warnings for content with missing sections', async () => {
     const model = new IntentPageModel(workspaceDir);
-    const result = await model.saveContent(true, '# INTENT.md\n\n## 1. Why\n\nOnly why section.\n', 'zh-CN');
+    const result = await model.saveContent('# INTENT.md\n\n## 1. Why\n\nOnly why section.\n', 'zh-CN');
     expect(result.ok).toBe(true);
     expect(result.warnings).toBeDefined();
     expect(result.warnings!.length).toBeGreaterThan(0);
