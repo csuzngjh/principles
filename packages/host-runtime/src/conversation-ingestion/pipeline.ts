@@ -46,7 +46,8 @@ import {
   type TranscriptPort,
   type TranscriptSourceAdapter,
 } from './source.js';
-import type { ConversationIngestionConsentDecision } from './consent.js';
+import { withCurrentConversationConsentGeneration, type ConversationIngestionConsentDecision } from './consent.js';
+import { assessCodexTranscriptCorrections } from '../governance-signal-admission.js';
 import { TEXT_POLICY_BOUNDED_MAX_CHARS, type TextPolicy } from './text-policy.js';
 
 /** Verdict of a pre-ingest host side-write: failure holds the checkpoint (retry-safe). */
@@ -221,7 +222,7 @@ function detectOversizedCompactionMarker(head: Buffer): { timestamp: string } | 
   return { timestamp };
 }
 
-export function runConversationIngestion(args: RunIngestionArgs): ConversationIngestionOutcome {
+function runIngestion(args: RunIngestionArgs, consentGeneration?: string): ConversationIngestionOutcome {
   const texts: PipelineDegradeTexts = {
     readFailedNextAction: 'verify the transcript file still exists and is a regular file inside the host sessions root.',
     checkpointInconsistentNextAction: 'the transcript is shorter than the committed checkpoint; quarantine the stale records or re-ingest from a fresh session.',
@@ -393,58 +394,64 @@ export function runConversationIngestion(args: RunIngestionArgs): ConversationIn
 
   const rootSessionId = delta.rollout.rootSessionId ?? existing?.rootSessionId ?? args.session.sessionId;
 
-  // 9. Pre-ingest host side-writes — failure holds the checkpoint (retry-safe).
-  if (args.preIngest !== undefined) {
-    const verdict = args.preIngest({ workspaceDir: args.workspaceDir, delta, now });
-    if (verdict !== null && !verdict.ok) {
-      return degraded(verdict.reason, verdict.nextAction, delta.warnings);
-    }
-  }
-
   // 10. Sanitize-at-store ingest with the durable checkpoint. The text bound
   // comes from the caller's consent-tiered policy (PRI-1179); the store's
   // generic evidence bound stays the default when no policy is supplied.
   const textPolicy: TextPolicy = args.textPolicy ?? { tier: 'bounded', maxChars: TEXT_POLICY_BOUNDED_MAX_CHARS };
-  const result = ingestGovernanceObservations({
-    workspaceDir: args.workspaceDir,
-    maxVisibleTextChars: textPolicy.maxChars,
-    rollout: {
-      hostKind: args.source.hostKind,
-      rolloutIdentity: locator.sessionIdentity,
-      rootSessionId,
-      ...(delta.rollout.parentRolloutIdentity !== undefined ? { parentRolloutIdentity: delta.rollout.parentRolloutIdentity } : {}),
-      ...(delta.rollout.agentIdentity !== undefined ? { agentIdentity: delta.rollout.agentIdentity } : {}),
-      ...(delta.rollout.agentDepth !== undefined ? { agentDepth: delta.rollout.agentDepth } : {}),
-    },
-    observations: delta.observations,
-    checkpoint: {
-      hostKind: args.source.hostKind,
-      rolloutIdentity: locator.sessionIdentity,
-      byteOffset: checkpointByteOffset,
-      lastOrdinal: delta.lastOrdinal >= 0 ? delta.lastOrdinal : existing?.lastOrdinal ?? 0,
-      ...(delta.rollout.cliVersion !== undefined ? { cliVersion: delta.rollout.cliVersion } : {}),
-      rootSessionId,
-      incompleteTail: delta.stop.kind === 'incomplete_tail' || oversizedHeldIncomplete,
-    },
-    ...(degradations.length > 0 ? { degradations } : {}),
-    ...((() => {
-      // Two markers in one window (decoded + skipped-oversized): the LATER
-      // timestamp tombstones the union of both ranges, so applying it covers
-      // the earlier marker too.
-      if (delta.compactionTimestamp === null) {
-        return oversizedCompactionTimestamp !== null ? { compactionTimestamp: oversizedCompactionTimestamp } : {};
-      }
-      if (oversizedCompactionTimestamp === null) return { compactionTimestamp: delta.compactionTimestamp };
-      return {
-        compactionTimestamp: Date.parse(oversizedCompactionTimestamp) > Date.parse(delta.compactionTimestamp)
-          ? oversizedCompactionTimestamp
-          : delta.compactionTimestamp,
-      };
-    })()),
-    ...(delta.rollbackTurns.length > 0 ? { rollbackTurns: delta.rollbackTurns } : {}),
-    now,
-  });
+  const commit = () => {
+    // Host side-writes precede the checkpoint. Codex keeps these writes and
+    // the observation/assessment commit under the same current consent check.
+    const verdict = args.preIngest?.({ workspaceDir: args.workspaceDir, delta, now });
+    if (verdict !== undefined && !verdict.ok) return { ...verdict, warnings: [] };
+    return ingestGovernanceObservations({
+      workspaceDir: args.workspaceDir,
+      maxVisibleTextChars: textPolicy.maxChars,
+      rollout: {
+        hostKind: args.source.hostKind,
+        rolloutIdentity: locator.sessionIdentity,
+        rootSessionId,
+        ...(delta.rollout.parentRolloutIdentity !== undefined ? { parentRolloutIdentity: delta.rollout.parentRolloutIdentity } : {}),
+        ...(delta.rollout.agentIdentity !== undefined ? { agentIdentity: delta.rollout.agentIdentity } : {}),
+        ...(delta.rollout.agentDepth !== undefined ? { agentDepth: delta.rollout.agentDepth } : {}),
+      },
+      observations: delta.observations,
+      checkpoint: {
+        hostKind: args.source.hostKind,
+        rolloutIdentity: locator.sessionIdentity,
+        byteOffset: checkpointByteOffset,
+        lastOrdinal: delta.lastOrdinal >= 0 ? delta.lastOrdinal : existing?.lastOrdinal ?? 0,
+        ...(delta.rollout.cliVersion !== undefined ? { cliVersion: delta.rollout.cliVersion } : {}),
+        rootSessionId,
+        incompleteTail: delta.stop.kind === 'incomplete_tail' || oversizedHeldIncomplete,
+      },
+      ...(degradations.length > 0 ? { degradations } : {}),
+      ...((() => {
+        // Two markers in one window (decoded + skipped-oversized): the LATER
+        // timestamp tombstones the union of both ranges, so applying it covers
+        // the earlier marker too.
+        if (delta.compactionTimestamp === null) {
+          return oversizedCompactionTimestamp !== null ? { compactionTimestamp: oversizedCompactionTimestamp } : {};
+        }
+        if (oversizedCompactionTimestamp === null) return { compactionTimestamp: delta.compactionTimestamp };
+        return {
+          compactionTimestamp: Date.parse(oversizedCompactionTimestamp) > Date.parse(delta.compactionTimestamp)
+            ? oversizedCompactionTimestamp
+            : delta.compactionTimestamp,
+        };
+      })()),
+      ...(delta.rollbackTurns.length > 0 ? { rollbackTurns: delta.rollbackTurns } : {}),
+      now,
+    }, consentGeneration === undefined ? undefined : scope =>
+      assessCodexTranscriptCorrections({ ...scope, workspaceDir: args.workspaceDir, observations: delta.observations, now }));
+  };
 
+  const result = consentGeneration === undefined ? commit()
+    : withCurrentConversationConsentGeneration(args.workspaceDir, ['codex'], generation =>
+      generation === consentGeneration ? commit() : null);
+  if (result === null) {
+    return degraded('codex_ingestion_consent_changed',
+      'Conversation-ingestion consent changed or is temporarily unavailable; no observation, checkpoint, or correction assessment was committed.', delta.warnings);
+  }
   const warnings = [...delta.warnings, ...result.warnings];
   if (!result.ok) {
     return degraded(result.reason ?? 'governance_write_failed', result.nextAction ?? 'inspect the workspace trajectory database.', warnings);
@@ -481,4 +488,22 @@ export function runConversationIngestion(args: RunIngestionArgs): ConversationIn
     sessionIdentity: locator.sessionIdentity,
     checkpointByteOffset,
   };
+}
+
+export function runConversationIngestion(args: RunIngestionArgs): ConversationIngestionOutcome {
+  return runIngestion(args);
+}
+
+/** Codex transcript ingestion and synchronous correction assessment commit together. */
+export function runCodexTranscriptIngestion(
+  args: RunIngestionArgs,
+  consentGeneration: string | undefined,
+): ConversationIngestionOutcome {
+  if (args.source.hostKind !== 'codex') {
+    return { status: 'degraded', reason: 'codex_ingestion_invalid_source', nextAction: 'Use the Codex transcript source.', warnings: [] };
+  }
+  if (args.consent.decision === 'granted' && consentGeneration === undefined) {
+    return { status: 'degraded', reason: 'codex_ingestion_consent_unavailable', nextAction: 'Retry after the workspace consent ledger can be read.', warnings: [] };
+  }
+  return runIngestion(args, consentGeneration);
 }

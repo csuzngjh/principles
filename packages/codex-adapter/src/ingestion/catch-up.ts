@@ -28,7 +28,6 @@ import { resolveCodexHome } from './codex-home.js';
 import { locateCodexTranscriptByRolloutIdentity } from './transcript-locate.js';
 import { ingestCodexTranscriptFromPath, type CodexIngestionOutcome } from './ingestion.js';
 import type { TranscriptPort } from './transcript-decoder.js';
-import { runGovernanceAdmission } from './admission.js';
 
 export interface CodexCatchUpOptions {
   readonly workspaceDir: string;
@@ -138,18 +137,13 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
       now: options.now,
       port: options.port,
     });
-    let admissionDegradations: { reason: string; nextAction: string }[] = [];
-    if (outcome.status === 'ok' && outcome.admissionCandidates.length > 0) {
-      const admission = await runGovernanceAdmission({ workspaceDir, candidates: outcome.admissionCandidates });
-      admissionDegradations = [...admission.degradations];
-    }
     if (outcome.status !== 'ok' || outcome.lagBytes > 0) {
       remainingLagRollouts.push(checkpoint.rolloutIdentity);
     }
     rollouts.push({
       rolloutIdentity: checkpoint.rolloutIdentity,
       outcome: outcome.status === 'degraded' ? deferFailure(checkpoint.rolloutIdentity, outcome) : outcome,
-      admissionDegradations,
+      admissionDegradations: [], // Transcript Stage 1 is included in the ingestion transaction.
     });
   }
   const unexaminedRollouts = unprocessed.map((leftover) => leftover.rolloutIdentity);

@@ -753,7 +753,14 @@ export interface IngestGovernanceObservationsInput {
  * with SQLITE_BUSY. A failure rolls everything back (checkpoint not advanced)
  * and returns a structured reason/nextAction; warnings stay observable.
  */
-export function ingestGovernanceObservations(input: IngestGovernanceObservationsInput): IngestGovernanceObservationsResult {
+export function ingestGovernanceObservations(
+  input: IngestGovernanceObservationsInput,
+  assessWithinTransaction?: (args: {
+    readonly db: Database.Database;
+    readonly afterCommit: (work: () => void) => void;
+    readonly onDegradation: (reason: string) => void;
+  }) => void,
+): IngestGovernanceObservationsResult {
   const opened = openStore(input.workspaceDir, input.databaseFactory);
   if (!('db' in opened)) return { ok: false, reason: opened.reason, nextAction: opened.nextAction, inserted: 0, enriched: 0, duplicates: 0, checkpointCommitted: false, warnings: [] };
   const { db, close } = opened;
@@ -766,6 +773,7 @@ export function ingestGovernanceObservations(input: IngestGovernanceObservations
     let duplicates = 0;
     let conflictStop: number | undefined;
     let conflictKey = '';
+    const afterCommit: (() => void)[] = [];
 
     // `.immediate()` takes the write lock up front. With the default deferred
     // BEGIN, two concurrent Stop hooks for the same session both read first
@@ -862,6 +870,11 @@ export function ingestGovernanceObservations(input: IngestGovernanceObservations
       if (rolloutRowId !== null) completePendingTails(db, rolloutRowId, now);
       expireStalePendingTails(db, new Date(now));
       pruneRetention(db, rolloutRowId, new Date(now));
+      assessWithinTransaction?.({
+        db,
+        afterCommit: work => { afterCommit.push(work); },
+        onDegradation: reason => { warnings.push(reason); },
+      });
       return 'committed';
     }).immediate();
 
@@ -870,6 +883,10 @@ export function ingestGovernanceObservations(input: IngestGovernanceObservations
         ok: false, reason: 'logical_key_content_conflict', nextAction: 'the first committed content was preserved and the observation is marked partial; run `pd codex ingest quarantine --workspace <path> --rollout <id> --record <id>` (audited, dry-run default) or re-ingest from a fresh rollout',
         inserted, enriched, duplicates, checkpointCommitted: false, warnings: [`conflict:${conflictKey}`],
       };
+    }
+    for (const work of afterCommit) {
+      try { work(); }
+      catch { warnings.push('correction_cue_projection_failed'); }
     }
     return { ok: true, inserted, enriched, duplicates, checkpointCommitted: input.checkpoint !== undefined, warnings };
   } catch (error) {

@@ -24,13 +24,14 @@ import { classifyCodexVersion } from './codex-version.js';
  * the transcript replay later converges with (SPEC §10 source precedence).
  */
 import type { HostEventKind } from '@principles/core/host';
+import * as hostRuntime from '@principles/host-runtime';
 import {
   CODEX_INGESTION_DISCLOSURE_VERSION,
   ingestGovernanceObservations,
   readConversationIngestionConsent,
+  withCurrentConversationConsentGeneration,
   recordVerifiedToolOutcomes,
   resolveTextPolicy,
-  runConversationIngestion,
   type ConversationIngestionOutcome,
   type GovernanceObservationInput,
   type GovernanceSignalCandidate,
@@ -44,7 +45,7 @@ import { createCodexTranscriptSource } from './transcript-source.js';
 import { resolveCodexHome } from './codex-home.js';
 import { validateCodexTranscriptPath } from './transcript-path.js';
 import { extractFields, type PayloadFields } from './ingestion-fields.js';
-import { buildLiveCorrectionCandidate, buildTranscriptCandidates } from './admission.js';
+import { buildLiveCorrectionCandidate } from './admission.js';
 
 export interface CodexIngestionOptions {
   readonly workspaceDir: string;
@@ -56,7 +57,7 @@ export interface CodexIngestionOptions {
 export type CodexIngestionOutcome =
   | {
     status: 'ok'; inserted: number; enriched: number; duplicates: number; warnings: readonly string[]; lagBytes: number;
-    /** Slice B: normalized admission candidates for the committed observations (host-neutral; consumed by pd-hook's admission pass). */
+    /** Live admission only; Stop/catch-up assess transcript corrections atomically at commit. */
     readonly admissionCandidates: readonly GovernanceSignalCandidate[];
     readonly rolloutIdentity: string;
   }
@@ -262,7 +263,18 @@ function resolveCodexConsentGate(workspaceDir: string): { decision: 'granted' | 
 }
 
 function ingestTranscriptDelta({ fallbackRootSessionId, transcriptPath, workspaceDir, env, now, port }: TranscriptDeltaArgs): CodexIngestionOutcome {
-  const outcome: ConversationIngestionOutcome = runConversationIngestion({
+  // Mixed runtime components cannot silently advance an old checkpoint without
+  // the new atomic handoff. Refuse before decoding or writing observations.
+  if (typeof hostRuntime.runCodexTranscriptIngestion !== 'function') {
+    return { status: 'degraded', reason: 'codex_ingestion_runtime_requires_update',
+      nextAction: 'Update the installed PD runtime as one cohort, then retry the transcript.', warnings: [] };
+  }
+  const consent = resolveCodexConsentGate(workspaceDir);
+  const grant = consent.decision === 'granted'
+    ? withCurrentConversationConsentGeneration(workspaceDir, ['codex'], generation =>
+      ({ generation, textPolicy: resolveCodexTextPolicy(workspaceDir) }))
+    : null;
+  const outcome: ConversationIngestionOutcome = hostRuntime.runCodexTranscriptIngestion({
     workspaceDir,
     source: createCodexTranscriptSource({ env, fallbackRootSessionId, now }),
     session: { sessionId: fallbackRootSessionId },
@@ -272,16 +284,16 @@ function ingestTranscriptDelta({ fallbackRootSessionId, transcriptPath, workspac
     // The host.codex gate is checked by pd-hook / catch-up BEFORE this module
     // is entered; the consent LEDGER gate below is the PRI-1262 formal judgment.
     flags: { ingestionEnabled: true },
-    consent: resolveCodexConsentGate(workspaceDir),
+    consent: grant !== null ? consent : { decision: consent.decision === 'granted' ? 'failed' : consent.decision },
     // PRI-1179: the STORED TEXT bound is a separate fact from the gate above —
     // it comes from the recorded v3 consent record, so a stale disclosure or a
     // revoke can only ever narrow what is stored, never widen it.
-    textPolicy: resolveCodexTextPolicy(workspaceDir),
+    ...(grant !== null ? { textPolicy: grant.textPolicy } : {}),
     now,
     port,
     degradeTexts: CODEX_PIPELINE_DEGRADE_TEXTS,
     preIngest: codexVerifiedOutcomesPreIngest,
-  });
+  }, grant?.generation);
   if (outcome.status === 'degraded') {
     return outcome;
   }
@@ -292,10 +304,9 @@ function ingestTranscriptDelta({ fallbackRootSessionId, transcriptPath, workspac
     duplicates: outcome.duplicates,
     warnings: outcome.warnings,
     lagBytes: outcome.lagBytes,
-    // Slice B: transcript-only user turns / tool calls that were never seen
-    // live get their admission evaluation here (SPEC §10/§12) — already
-    // admitted logical keys no-op on the marker.
-    admissionCandidates: buildTranscriptCandidates(outcome.observations),
+    // Transcript Stage 1 already landed in the observation transaction. Keep
+    // the hook's existing deferred candidate shape for live observations only.
+    admissionCandidates: [],
     rolloutIdentity: outcome.sessionIdentity,
   };
 }

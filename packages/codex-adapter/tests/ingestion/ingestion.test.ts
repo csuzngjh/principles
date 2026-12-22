@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
+import { createNodeTranscriptPort } from '../../src/ingestion/transcript-decoder.js';
 import { codexSessionVersion, ingestCodexConversation, setCodexTranscriptPortForTest } from '../../src/ingestion/ingestion.js';
 import {
   CODEX_INGESTION_DISCLOSURE_VERSION,
@@ -237,6 +238,31 @@ describe('Stop ingestion through the production orchestrator', () => {
     if (result.status === 'degraded') expect(result.reason).toBe('transcript_record_malformed');
     const checkpoint = readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: ROLLOUT_UUID });
     expect(checkpoint && 'lastDegradationReason' in checkpoint ? checkpoint.lastDegradationReason : null).toBe('transcript_record_malformed');
+  });
+
+  it('does not commit a decoded batch if consent is revoked and re-granted during its read', () => {
+    const real = createNodeTranscriptPort();
+    let changed = false;
+    const port = {
+      read: (input: Parameters<typeof real.read>[0]) => {
+        const result = real.read(input);
+        if (!changed) {
+          changed = true;
+          writeCodexConsent(workspaceDir, 'revoked');
+          // Rewrite through replacement: even if a re-grant has byte-identical
+          // ledger text, it is a newer authority than the one used for this read.
+          fs.renameSync(path.join(workspaceDir, '.state', 'conversation-ingestion-consent.json'),
+            path.join(workspaceDir, '.state', 'superseded-test-consent.json'));
+          writeGrantedCodexConsent(workspaceDir);
+        }
+        return result;
+      },
+    };
+    const result = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome }, port });
+    expect(changed).toBe(true);
+    expect(result).toMatchObject({ status: 'degraded', reason: 'codex_ingestion_consent_changed' });
+    expect(readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: ROLLOUT_UUID })).toBeNull();
+    expect(listGovernanceObservations({ workspaceDir })).toMatchObject({ ok: true, observations: [] });
   });
 
   it('a truncated/replaced transcript below the checkpoint degrades as checkpoint_inconsistent', () => {
