@@ -540,7 +540,7 @@ async function repairQueuedLegacyInboxProvenance(input: {
 
     const updated = await stateManager.updateTaskIfDiagnosticJsonUnchanged(task.taskId, task.diagnosticJson, {
       diagnosticJson: JSON.stringify({
-        ...record, provenance: 'automatic_hook', provenanceReason: 'Pain detected by automatic hook (after_tool_call)',
+        ...record, provenance: 'automatic_hook', provenanceReason: 'Pain detected by automatic hook',
       }),
     }, {
       expectedStatus: task.status, expectedAttemptCount: task.attemptCount,

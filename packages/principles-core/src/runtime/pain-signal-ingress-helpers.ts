@@ -255,7 +255,7 @@ export function provenanceReason(provenance: PainProvenance): string {
     case 'owner_reported_no_host_trace':
       return 'No authenticated host session provenance available for CLI-submitted pain; fullTrace unavailable';
     case 'automatic_hook':
-      return 'Pain detected by automatic hook (after_tool_call)';
+      return 'Pain detected by automatic hook';
     // SPEC v0.8 §6.6.3: never phrased as an Owner report — the Owner
     // authorized the submission, the agent observed the behaviour.
     case 'agent_reported_owner_approved':
