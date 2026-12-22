@@ -15,6 +15,7 @@
  *     from buildDiagnosticJson; this fix adds it explicitly.
  */
 import { describe, it, expect, vi } from 'vitest';
+import { buildDiagnosticJson } from '../pain-signal-ingress-helpers.js';
 import { PainSignalBridge } from '../pain-signal-bridge.js';
 import type { RuntimeStateManager } from '../store/runtime-state-manager.js';
 import type { DiagnosticianRunnerLike } from '../pain-signal-bridge.js';
@@ -201,4 +202,18 @@ describe('PRI-349: workspaceDir propagation through diagnosticJson', () => {
       expect(Object.hasOwn(parsed, 'provenance')).toBe(true);
     }
   });
+});
+
+describe('PRI-1365: diagnostic provenance preserves the automatic source', () => {
+  it.each(['user_correction', 'after_tool_call', 'gate_blocked', 'codex:Stop', 'workbuddy:prompt'])(
+    'keeps %s in the source field without inferring an event from provenance',
+    source => {
+      const record: unknown = JSON.parse(buildDiagnosticJson({
+        painId: 'p', painType: 'unclassified', reason: 'test', source, provenance: 'automatic_hook',
+      }));
+      expect(record).toMatchObject({
+        source, provenance: 'automatic_hook', provenanceReason: 'Pain detected by automatic hook',
+      });
+    },
+  );
 });
