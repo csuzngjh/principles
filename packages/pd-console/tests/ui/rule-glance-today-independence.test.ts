@@ -270,6 +270,43 @@ describe('Today states do not depend on the Rule_Glance request (3.7)', () => {
     expect(screen.getByTestId('rule-glance-link').getAttribute('href')).toBe('/activation#rule-overview');
   });
 
+  it.each([
+    ['zero plus unknown', 0, 'unknown', true, false],
+    ['positive plus unavailable history', 4, 'retention', true, false],
+    ['positive plus loader fault', 4, 'loader', true, false],
+    ['all known zero', 0, 'none', false, false],
+    ['all known positive', 4, 'none', false, false],
+    ['unreadable only', null, 'unknown', false, false],
+    ['positive with known not running', 4, 'stopped', false, true],
+  ])('reports coverage accurately: %s', async (_name, checked, other, partial, stopped) => {
+    arrange('entry');
+    const sample = goodSummary.data.entries[0]!;
+    const entries = [];
+    if (checked !== null) entries.push({
+      ...sample, activity: { ...sample.activity, checkedCount: checked, digest: {
+        ...sample.activity.digest, counts: checked === 0
+          ? { followed: 0, reminded: 0, reminder_undelivered: 0, blocked: 0, recorded_only: 0, waived: 0, undecidable: 0 }
+          : sample.activity.digest.counts,
+      } },
+    });
+    const second = { ...sample, activationId: 'act-2', ruleId: 'rule-2' };
+    if (other === 'unknown') entries.push({ ...second, runningState: { state: 'unknown', reason: 'fixture' } });
+    if (other === 'retention') entries.push({ ...second, activity: { status: 'unavailable', reason: 'policy_metrics_history_incomplete' } });
+    if (other === 'stopped') entries.push({ ...second, runningState: { state: 'not_running', reason: 'artifact_digest_mismatch' } });
+    const unavailable = other === 'loader' ? [{ area: 'rules', reason: 'fixture', nextAction: 'retry' }] : [];
+    mocks.glance.impl = vi.fn(async () => ({ success: true, data: { ...goodSummary.data, entries, unavailable } }));
+    await renderToday();
+    const sentence = screen.getByTestId('rule-glance-sentence').textContent;
+    if (checked === null) expect(sentence).toBe('规则状态暂时读不到。');
+    else if (checked === 4) expect(sentence).toContain('1 条规则检查了智能体 4 次操作');
+    else expect(sentence).not.toBe('规则状态暂时读不到。');
+    if (partial) expect(screen.getByTestId('rule-glance-partial').textContent).toBe(
+      '部分规则的状态或活动暂时读不到，以上只统计可读取的规则。',
+    );
+    else expect(screen.queryByTestId('rule-glance-partial')).toBeNull();
+    expect(screen.queryByTestId('rule-glance-not-running') !== null).toBe(stopped);
+  });
+
   it('keeps Today working when the glance api function is missing or throws synchronously', async () => {
     arrange('entry');
     mocks.glance.impl = undefined;
