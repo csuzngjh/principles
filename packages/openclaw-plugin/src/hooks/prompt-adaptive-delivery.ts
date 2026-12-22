@@ -12,6 +12,7 @@ import {
 } from '@principles/core/runtime';
 import { escapeXml, truncateInjectionToBudget } from '@principles/core/prompt-builder';
 import {
+  adaptiveReplacementPermission,
   revalidateAdaptivePrinciple,
   type ActivePrinciplePromptResult,
 } from '@principles/host-runtime';
@@ -372,15 +373,17 @@ export async function finalizeAdaptiveDelivery(input: FinalizeAdaptiveDeliveryIn
       const signal = AbortSignal.timeout(Math.max(1, Math.min(input.adaptiveDeadlineAt - Date.now(), 15000)));
       const [valid, outgoingValid] = await Promise.all([
         revalidateAdaptivePrinciple(input.workspaceDir, adaptiveExpectedTarget, signal),
-        input.adaptiveDisplaced ? revalidateAdaptivePrinciple(input.workspaceDir, input.adaptiveDisplaced, signal) : true,
+        input.adaptiveDisplaced ? revalidateAdaptivePrinciple(input.workspaceDir, input.adaptiveDisplaced, signal,
+          sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission === 'openclaw_rotation') : true,
       ]);
       const replacementConfig = input.adaptiveDisplaced ? loadPdConfigForPlugin(input.workspaceDir) : undefined;
       if (!valid || Date.now() >= input.adaptiveDeadlineAt) {
         restore(adaptiveSafeFallback, signal.aborted || Date.now() >= input.adaptiveDeadlineAt ? 'deadline' : 'target_changed');
       } else if (!outgoingValid) {
         restore(adaptiveSafeFallback, 'replacement_changed');
-      } else if (input.adaptiveDisplaced && (!replacementConfig?.ok
-        || !replacementConfig.effective.config.adaptiveActivation?.replaceableActivationIds?.includes(input.adaptiveDisplaced.activationId))) {
+      } else if (input.adaptiveDisplaced && (!replacementConfig || !sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission
+        || adaptiveReplacementPermission(replacementConfig, sharedActivePrinciplePrompt.selectionPolicy,
+          input.adaptiveDisplaced.activationId) !== sharedActivePrinciplePrompt.adaptivePacking.replacementPermission)) {
         restore(adaptiveSafeFallback, 'replacement_permission_changed');
       } else if (adaptiveOutcome?.addedTarget && input.adaptiveBaseline
         && prependSystemContext.length + prependContext.length + appendSystemContext.length

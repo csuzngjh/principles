@@ -60,8 +60,12 @@ export function revalidateAdaptivePrinciple(
   workspaceDir: string,
   expected: ActivatedPrinciple,
   signal: AbortSignal,
+  requireLowRisk = false,
 ): Promise<boolean> {
-  const readWithAuthority: AdaptivePrincipleReader = ({ workspaceDir: currentWorkspaceDir }) =>
-    readPromptActivationCandidates({ workspaceDir: currentWorkspaceDir, includeAuthority: true, noBusyWait: true });
+  const readWithAuthority: AdaptivePrincipleReader = async ({ workspaceDir: currentWorkspaceDir }) => {
+    const current = await readPromptActivationCandidates({ workspaceDir: currentWorkspaceDir, includeAuthority: true, noBusyWait: true });
+    if (requireLowRisk && !current.lowRiskArtifactIds?.has(expected.artifactId)) return {...current, aborted: true};
+    return current;
+  };
   return revalidateWithReader({ workspaceDir, expected, signal }, readWithAuthority);
 }

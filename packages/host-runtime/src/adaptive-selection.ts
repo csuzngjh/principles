@@ -143,6 +143,7 @@ export interface AdaptiveSelectionDiagnostics {
     reason: string;
     scores: Readonly<Record<string, number>>;
   } | null;
+  sentCandidates?: number;
   failures: AdaptiveFailureCode[];
   /**
    * S3 marker (SPEC v1.1 sect 5.3): the context was read and normalized but the
@@ -560,12 +561,13 @@ export async function runAdaptiveSelection(
     ...(options.principleContext !== undefined ? {principleContext: options.principleContext} : {}),
   });
   if (!built.ok) return unavailable(built.reason, 'idle');
+  let count = built.input.entries.length;
   const buildRequest = (withPrincipleContext: boolean) => buildDecisionRequest({
     model: options.model.model,
     ...(options.model.provider !== undefined ? {provider: options.model.provider} : {}),
     currentInstruction: built.input.payload.currentInstruction,
     priorMessages: built.input.payload.priorMessages,
-    candidates: built.input.payload.candidates,
+    candidates: built.input.payload.candidates.slice(0, count),
     ...(withPrincipleContext && built.input.payload.principleContext !== undefined
       ? {principleContext: built.input.payload.principleContext}
       : {}),
@@ -575,13 +577,18 @@ export async function runAdaptiveSelection(
   // Principle Context budget rule (SPEC v1.1 sect 5.3): build WITH the
   // context first; on overflow remove the WHOLE field and rebuild. Never
   // truncate the instruction and never drop candidates to keep the context.
-  // Still overflowing without the context => the existing INPUT_REFUSED.
+  // If the plans alone overflow, drop whole tail plans before any network send.
   let contextDropped = false;
   if (!request.ok && request.reason === 'INPUT_REFUSED' && built.input.payload.principleContext !== undefined) {
     contextDropped = true;
     request = buildRequest(false);
   }
+  while (!request.ok && request.reason === 'INPUT_REFUSED' && count > 1) {
+    count--;
+    request = buildRequest(false);
+  }
   if (!request.ok) return unavailable(request.reason, 'idle');
+  const sentEntries = built.input.entries.slice(0, count);
 
   const selector = createDecisionSelector({
     model: options.model,
@@ -592,6 +599,7 @@ export async function runAdaptiveSelection(
     ...(options.fetchImpl ? {fetchImpl: options.fetchImpl} : {}),
   });
 
+  selector.report().diagnostics.sentCandidates = count;
   if (contextDropped) {
     // S3 marker on the diagnostics the report will carry (bounded code only).
     selector.report().diagnostics.contextDropped = 'principle_context_dropped:budget';
@@ -602,7 +610,7 @@ export async function runAdaptiveSelection(
     decision = await selector.select({
       body: request.body,
       questionIds: request.questionIds,
-      candidates: built.input.entries,
+      candidates: sentEntries,
     });
   } catch {
     const report = selector.report();
@@ -633,7 +641,7 @@ export async function runAdaptiveSelection(
       diagnostics,
     };
   }
-  const selected = built.input.entries.find((entry) => entry.ref === decision.ref);
+  const selected = sentEntries.find((entry) => entry.ref === decision.ref);
   if (!selected) {
     diagnostics.stage = 'validate';
     diagnostics.failures.push('SELECTION_OUTPUT_INVALID');

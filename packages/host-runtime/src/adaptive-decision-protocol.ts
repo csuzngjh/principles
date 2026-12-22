@@ -31,6 +31,7 @@ export const ADAPTIVE_DECISION_INSUFFICIENT_QUESTION = 'insufficient_context';
  * condition of v2 unchanged, which is why the version bump is required to
  * tell the two evidence generations apart.
  *
+ * v5: compare the incremental benefit of a swap, and abstain on near ties.
  * v4 (Principle Context, SPEC v1.1 sect 5.4): a NEW evidence generation. When
  * the request state carries `principleContext`, every question's instructions
  * gain the supplemental-background clause; without it the instructions stay
@@ -39,11 +40,12 @@ export const ADAPTIVE_DECISION_INSUFFICIENT_QUESTION = 'insufficient_context';
  * and keyword matches in it never justify promotion or replacement.
  */
 export const ADAPTIVE_DECISION_CRITERIA = {
-  version: 'v4-20261116',
+  version: 'v5-20261222',
   /** A candidate (and, when it replaces something, its safety condition) must reach this score. */
   selectThreshold: 0.7,
   /** Above this "information is insufficient" score, PD refuses to select. */
   insufficientThreshold: 0.6,
+  minimumLead: 0.02,
 } as const;
 
 export interface DecisionQuestion {
@@ -121,9 +123,9 @@ export function buildDecisionQuestions(
   candidates: readonly {readonly ref: string; readonly text: string; readonly replaces?: string}[],
   options?: {readonly withPrincipleContext?: boolean},
 ): DecisionQuestions {
-  // Criteria v4 (SPEC v1.1 sect 5.4): the instructions branch on whether the
+  // The v4 context distinction still applies. Instructions branch on whether the
   // request state carries principleContext. WITHOUT it the strings are
-  // byte-identical to v3 (S1-S3 keep v3 scoring semantics); WITH it each
+  // independent of optional background. WITH it each
   // applicability/value question gains the supplemental-background clause and
   // the anti-keyword guard. The question ID set itself never changes.
   const withCtx = options?.withPrincipleContext === true;
@@ -149,6 +151,7 @@ export function buildDecisionQuestions(
           ? `依据 currentInstruction（并结合可用的 state.principleContext 作为补充背景）判断用户现在要求完成的下一步，并比较 state.candidates。候选 ${candidate.ref} 是否直接帮助完成这一步？`
           : `依据 currentInstruction 判断用户现在要求完成的下一步，并比较 state.candidates。候选 ${candidate.ref} 是否直接帮助完成这一步？`)
         + '为完成这一步所需的核对、验证和证据整理也算直接帮助，即使用户没有逐字说出这些动作。'
+        + '若已有证据表明这一步已完成，或换入后不能比原原则更好地防止本轮具体偏差，给低分。不要推测未提供的执行进度。'
         + (withCtx
           ? '仅主题相近、重复用户已明确的要求、或对下一步没有实质帮助时给低分。principleContext 中出现该原则不等于它更适合本任务。没有合适候选时全部给低分。'
           : '仅主题相近、重复用户已明确的要求、或对下一步没有实质帮助时给低分。没有合适候选时全部给低分。'),
@@ -311,6 +314,7 @@ export type DecisionOutcome =
         /** The incoming candidate fits, but dropping the listed outgoing principle was not shown safe this turn. */
         | 'replacement_unsafe'
         | 'candidate_tied'
+        | 'candidate_near_tie'
         | 'information_insufficient';
       readonly scores: Readonly<Record<string, number>>;
     };
@@ -362,6 +366,10 @@ export function adjudicateDecision(
   }
   if (runnerUp && top.value === runnerUp.value) {
     return {status: 'uncertain', ref: null, reason: 'candidate_tied', scores};
+  }
+  // Conservative abstention band, not a calibrated probability estimate.
+  if (runnerUp && top.value < runnerUp.value + criteria.minimumLead) {
+    return {status: 'uncertain', ref: null, reason: 'candidate_near_tie', scores};
   }
   return {status: 'selected', ref: top.ref, reason: 'selected', scores};
 }

@@ -155,12 +155,15 @@ export interface AdaptivePackingReport {
   /** Internal return-boundary checks; these snapshots are not delivery evidence. */
   targetSnapshot?: ActivatedPrinciple;
   displacedSnapshot?: ActivatedPrinciple;
+  replacementPermission?: 'listed' | 'openclaw_rotation';
   targetBody?: string;
   nativeBaseline?: ActivePrinciplePromptResult;
   deadlineAt?: number;
 }
 
 export interface PromptActivationCandidates {
+  /** Positive batch evidence only. A failed bulk lookup never grants automatic swaps. */
+  lowRiskArtifactIds?: ReadonlySet<string>;
   principles: ActivatedPrinciple[];
   warnings: string[];
   /** true = prompt flag off or state.db missing — candidates are necessarily empty */
@@ -196,6 +199,7 @@ export async function readPromptActivationCandidates(input: {
 }): Promise<PromptActivationCandidates> {
   const warnings: string[] = [];
   const principles: ActivatedPrinciple[] = [];
+  const lowRiskArtifactIds = new Set<string>();
   const config = loadPdConfigForPlugin(input.workspaceDir);
   if (!config.ok) {
     warnings.push(...config.errors.map((error) => `config_invalid: ${error.reason}; nextAction=${error.nextAction}`));
@@ -276,6 +280,7 @@ export async function readPromptActivationCandidates(input: {
       if (input.includeAuthority === true) {
         if (authoritiesById !== null) {
           const authority = authoritiesById.get(artifact.artifactId);
+          if (authority?.lowRisk && authority.approvedBy?.trim()) lowRiskArtifactIds.add(artifact.artifactId);
           if (authority?.authority) resolved.principle.authority = authority.authority;
           if (authority?.approvedBy) resolved.principle.approvedBy = authority.approvedBy;
         } else {
@@ -297,7 +302,7 @@ export async function readPromptActivationCandidates(input: {
   } finally {
     connection?.close();
   }
-  return { principles, warnings, aborted: false, selfReportEnabled };
+  return { principles, warnings, aborted: false, selfReportEnabled, lowRiskArtifactIds };
 }
 
 export interface SharedDirectivePacking {
@@ -479,6 +484,22 @@ export function packSharedDirectives(input: {
 }
 
 
+// Preserve the original grant across scoring and delivery. Removing an explicit
+// list during a request must not turn a listed swap into an automatic one.
+export function adaptiveReplacementPermission(
+  config: ReturnType<typeof loadPdConfigForPlugin>,
+  selectionPolicy: PromptSelectionPolicy | undefined,
+  activationId: string,
+): AdaptivePackingReport['replacementPermission'] {
+  if (!config.ok) return undefined;
+  const {features, adaptiveActivation} = config.effective.config;
+  if (!adaptiveActivation) return undefined;
+  const list = adaptiveActivation.replaceableActivationIds;
+  if (list !== undefined) return list.includes(activationId) ? 'listed' : undefined;
+  return selectionPolicy === 'fair_rotation_v1' && features['host.openclaw.adaptive_activation']?.enabled === true
+    ? 'openclaw_rotation' : undefined;
+}
+
 export interface AdaptiveGapOptions {
   readonly excludedByBudget: boolean;
   readonly replacementByActivationId: ReadonlyMap<string, ActivatedPrinciple>;
@@ -546,7 +567,7 @@ export async function buildActivePrinciplePromptContext(input: {
   // noBusyWait (line ~459): that one is an optional enhancement whose
   // fast-fail falls back to the native baseline, so waiting there would risk
   // the hook timeout for no injection benefit.
-  const { principles, warnings, aborted, selfReportEnabled } =
+  const { principles, warnings, aborted, selfReportEnabled, lowRiskArtifactIds } =
     await readPromptActivationCandidates({ workspaceDir: input.workspaceDir, includeAuthority: true });
   if (aborted) {
     return {
@@ -803,19 +824,25 @@ export async function buildActivePrinciplePromptContext(input: {
   const mandatoryIds = input.mandatoryPrincipleIds ?? [];
   let feasible: ActivatedPrinciple[] = [];
   const replacements = new Map<string, ActivatedPrinciple>();
+  let replacementPermission: AdaptivePackingReport['replacementPermission'];
   if (input.adaptivePriority === undefined && input.selectNativeGap && warnings.length === 0) {
-    const omitted = principles.filter((principle) => !nativeResult.principleIds.includes(principle.principleId));
+    const omitted = nativeScanOrder.filter((principle) => !nativeResult.principleIds.includes(principle.principleId));
     const renderOptions = { escapeFn: escapeXml, selfReportInstruction: selfReportEnabled };
     const nativeChars = nativePacking.additionalContext.length || sharedDirectiveBaseChars(renderOptions);
     const remaining = budgetChars - nativeChars;
     const config = loadPdConfigForPlugin(input.workspaceDir);
-    const replaceableIds = new Set(config.ok ? config.effective.config.adaptiveActivation?.replaceableActivationIds : undefined);
-    // Prefer the last explicitly replaceable Native directive that can cover
+    const permissionFor = (p: ActivatedPrinciple) => adaptiveReplacementPermission(config, selectionPolicy, p.activationId);
+    // Prefer the last authorized ordinary Native directive that can cover
     // the shortfall. Each question scores one concrete plan, never a free-form removal.
     const replaceable = nativePacking.included.slice().reverse()
-      .filter((p) => replaceableIds.has(p.activationId) && p.authority === 'owner'
-        && p.artifactContentSha256 && Array.isArray(mandatoryIds) && !mandatoryIds.includes(p.principleId)
-        && principles.filter((candidate) => candidate.principleId === p.principleId).length === 1)
+      .filter((p) => {
+        const permission = permissionFor(p);
+        return !input.additiveOnly && p.authority === 'owner'
+          && (permission === 'listed' || (permission === 'openclaw_rotation' && lowRiskArtifactIds?.has(p.artifactId)))
+          && !ss?.alwaysOnPrincipleIds?.has(p.principleId)
+          && p.artifactContentSha256 && Array.isArray(mandatoryIds) && !mandatoryIds.includes(p.principleId)
+          && principles.filter((candidate) => candidate.principleId === p.principleId).length === 1;
+      })
       .map((principle) => ({ principle, chars: measureSharedDirectiveBlockChars(principle, renderOptions) }));
     feasible = omitted.filter((principle) => {
       const shortfall = measureSharedDirectiveBlockChars(principle, renderOptions) - remaining;
@@ -834,6 +861,8 @@ export async function buildActivePrinciplePromptContext(input: {
       excludedByBudget: feasible.length < omitted.length,
       replacementByActivationId: replacements,
     });
+    const displaced = gapPriority && replacements.get(gapPriority.activationId);
+    if (displaced) replacementPermission = permissionFor(displaced);
   }
   const priority = input.adaptivePriority ?? gapPriority;
   if (priority === undefined) return nativeResult;
@@ -916,7 +945,7 @@ export async function buildActivePrinciplePromptContext(input: {
   const targetBody = targetRendered.slice(targetRendered.indexOf('<directive '), targetRendered.indexOf('</directive>') + '</directive>'.length);
   const prepared = (status: 'target_present' | 'prioritized', displaced: string[] = []): AdaptivePackingReport => ({
     ...report(status, undefined, displaced), targetSnapshot: authorizedTarget, targetBody,
-    ...(outgoing ? { displacedSnapshot: outgoing } : {}),
+    ...(outgoing ? { displacedSnapshot: outgoing, replacementPermission } : {}),
     nativeBaseline: nativeResult, ...(deadlineAt !== undefined ? { deadlineAt } : {}),
   });
   if (baselineHasTarget) {
@@ -968,7 +997,7 @@ export async function buildActivePrinciplePromptContext(input: {
 
   const [stillValid, outgoingValid] = await Promise.all([
     revalidateAdaptivePrinciple(input.workspaceDir, authorizedTarget, signal),
-    outgoing ? revalidateAdaptivePrinciple(input.workspaceDir, outgoing, signal) : true,
+    outgoing ? revalidateAdaptivePrinciple(input.workspaceDir, outgoing, signal, replacementPermission === 'openclaw_rotation') : true,
   ]);
   if (gapPriority && (signal.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt))) {
     return { ...nativeResult, adaptivePacking: report('unavailable', 'deadline') };
@@ -977,7 +1006,7 @@ export async function buildActivePrinciplePromptContext(input: {
   if (!outgoingValid) return withoutTarget('replacement_changed');
   if (outgoing) {
     const config = loadPdConfigForPlugin(input.workspaceDir);
-    if (!config.ok || !config.effective.config.adaptiveActivation?.replaceableActivationIds?.includes(outgoing.activationId)) {
+    if (!replacementPermission || adaptiveReplacementPermission(config, selectionPolicy, outgoing.activationId) !== replacementPermission) {
       return withoutTarget('replacement_permission_changed');
     }
     if (signal.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt)) return withoutTarget('deadline');

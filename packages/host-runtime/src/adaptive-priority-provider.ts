@@ -172,6 +172,8 @@ export function resolveAdaptiveSelectionModel(
 }
 
 export interface AdaptiveSelectionDiagnosticLine {
+  readonly offeredCandidates?: number;
+  readonly sentCandidates?: number;
   readonly status: string;
   readonly reason: string;
   readonly stage: string;
@@ -298,6 +300,7 @@ export function createAdaptivePriorityProvider(
     });
     if (skip.skip || (candidates.length === 0 && excludedByBudget)) {
       options.onDiagnostic?.({
+        offeredCandidates: candidates.length, sentCandidates: 0,
         status: 'skipped',
         reason: skip.skip ? skip.reason : 'no_appendable_gap',
         stage: 'gate',
@@ -388,6 +391,8 @@ export function createAdaptivePriorityProvider(
             : principleContext !== undefined && outcome.sends > 0 ? 'sent' : undefined;
 
     options.onDiagnostic?.({
+      offeredCandidates: candidates.length,
+      sentCandidates: outcome.sends ? outcome.diagnostics.sentCandidates ?? 0 : 0,
       status: outcome.status,
       reason: outcome.reason,
       stage: outcome.diagnostics.stage,

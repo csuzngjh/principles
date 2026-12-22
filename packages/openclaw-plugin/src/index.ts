@@ -192,7 +192,7 @@ export async function resolveOpenClawNativeGap(
   const adaptive = createAdaptivePriorityProviderForConfig(config.effective.config, context.workspaceDir, {
     flag: 'host.openclaw.adaptive_activation',
     outerDeadlineAt: Date.now() + 2500,
-    onDiagnostic: (line) => api.logger.info(`[PD:AA] Native gap ${line.status}:${line.reason} sends=${line.sends} principleContext=${line.principleContext ?? 'not_reached'}`),
+    onDiagnostic: (line) => api.logger.info(`[PD:AA] Native gap ${line.status}:${line.reason} sends=${line.sends} offered=${line.offeredCandidates ?? 0} sent=${line.sentCandidates ?? 0} decision=${line.decision?.reason ?? "none"} principleContext=${line.principleContext ?? 'not_reached'}`),
   });
   if (!adaptive.ok) {
     if (adaptive.readiness !== 'disabled') api.logger.warn(`[PD:AA] ${adaptive.reason}`);
