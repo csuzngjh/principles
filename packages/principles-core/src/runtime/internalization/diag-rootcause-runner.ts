@@ -192,15 +192,20 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     return new Set(['storage_unavailable', 'workspace_invalid', 'capability_missing', 'cancelled', 'input_invalid']);
   }
 
-  /**
-   * PRI-1319 (SPEC v1.1 §8.1): the exact prompt message of the in-flight
-   * invocation. BasePeerRunner persists it to runs.input_payload right after
-   * invokeRuntime, so a later audit can hash and quote the Stage A model
-   * input verbatim instead of reconstructing it. Freshness (rc-7): set
-   * immediately before startRun, read immediately after invokeRuntime
-   * returns — the same runInternal pass.
-   */
-  private lastInvocationMessage: string | undefined = undefined;
+  // Keep each rendered prompt with its own invocation. The weak key
+  // releases both message and evidence when the run context is discarded.
+  private readonly invocations = new WeakMap<DiagRootCauseContext, {
+    message: string;
+    payload: DiagnosticianContextPayload;
+  }>();
+
+  private renderedPayload(context: DiagRootCauseContext): DiagnosticianContextPayload {
+    const invocation = this.invocations.get(context);
+    if (!invocation) {
+      throw new PDRuntimeError('context_assembly_failed', 'diagnosis_prompt_unavailable: reassemble the authorized diagnosis input');
+    }
+    return invocation.payload;
+  }
 
   async buildContext(taskId: string): Promise<DiagRootCauseContext> {
     const task = await this.stateManager.getTask(taskId);
@@ -470,7 +475,10 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     // revocation landing in that window must BLOCK the model input here, not
     // silently ship pre-revocation material. Re-reads the port live, never a
     // cached verdict.
+    this.invocations.delete(context);
     assertPayloadSourceAuthorization(context.painPayload, this.sourceMaterialAuthorization, taskId);
+    const missing = context.painPayload.ambiguityNotes?.find(note => note.startsWith('correction_target_unavailable:'));
+    if (missing) throw new PDRuntimeError('context_assembly_failed', missing);
 
     // Core principle grounding: option-driven with the production default of
     // true (the retired `internalization_core_grounding` flag is NOT revived —
@@ -495,7 +503,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       : undefined;
 
     const builder = new RootCausePromptBuilder();
-    const { message, systemPrompt } = builder.buildPrompt(context.painPayload, {
+    const { message, systemPrompt, promptInput } = builder.buildPrompt(context.painPayload, {
       outputLanguage: this.resolvedOptions.outputLanguage,
       coreGrounding,
       intentGrounding: intentSnapshot !== undefined,
@@ -503,8 +511,20 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
       evidenceFirstAttribution,
     });
 
-    // PRI-1319: capture the exact input for the run-row persistence hook.
-    this.lastInvocationMessage = message;
+    const target = context.painPayload.diagnosisTarget;
+    if (target?.hostKind === 'openclaw' && target.source === 'user_correction'
+      && target.correctionEvidence?.referencesAssistantTurnId !== undefined) {
+      // The assembler places the named reply last. Both entry clipping and
+      // total-message limits can still remove evidence during rendering.
+      const original = context.painPayload.conversationWindow.at(-1);
+      const rendered = promptInput.conversationWindow.at(-1);
+      if (original?.role !== 'assistant' || !original.text?.trim()
+        || rendered?.role !== 'assistant' || rendered.ts !== original.ts || rendered.text !== original.text) {
+        throw new PDRuntimeError('context_assembly_failed',
+          'correction_target_incomplete: restore the complete authorized reply within the diagnosis budget before retrying');
+      }
+    }
+    this.invocations.set(context, { message, payload: promptInput.context });
     return this.runtimeAdapter.startRun({
       agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
       taskRef: { taskId },
@@ -519,8 +539,8 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
   }
 
   /** PRI-1319 (SPEC v1.1 §8.1): Stage A input auditability via runs.input_payload. */
-  protected override getInvocationInputPayload(_context: DiagRootCauseContext): string | undefined {
-    return this.lastInvocationMessage;
+  protected override getInvocationInputPayload(context: DiagRootCauseContext): string | undefined {
+    return this.invocations.get(context)?.message;
   }
 
   async validateOutput(output: unknown, taskId: string, context: DiagRootCauseContext): Promise<PeerRunnerValidationResult> {
@@ -529,7 +549,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     // PRI-1059: structure is not provenance. Bind every cited evidence ref to
     // the context this run actually received; a copied prompt example (or any
     // fabricated reference) must fail before it can become a PIArtifact.
-    const trustedRefs = collectTrustedEvidenceRefs(context.painPayload);
+    const trustedRefs = collectTrustedEvidenceRefs(this.renderedPayload(context));
     const unbound = findUnboundEvidenceRefs(output, trustedRefs);
     const bindingErrors = formatUnboundEvidenceRefErrors(unbound);
 
@@ -551,6 +571,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     contextHash: string,
     context: DiagRootCauseContext,
   ): Promise<PeerRunnerResult<DiagRootCauseOutputV1>> {
+    const painPayload = this.renderedPayload(context);
     // 1. Store output before marking succeeded
     try {
       await this.stateManager.updateRunOutput(runId, JSON.stringify(output));
@@ -600,7 +621,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
           taskId,
           output,
           snapshot: context.intentSnapshot,
-          painPayload: context.painPayload,
+          painPayload,
         })),
         createdAt: now,
         updatedAt: now,

@@ -127,6 +127,59 @@ describe('DiagRootCauseRunner V-slice', () => {
     await expect(h.deps.artifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID)).resolves.toHaveLength(0);
   });
 
+  it('rejects a conversation citation removed by the Stage A prompt budget', async () => {
+    const h = createDiagRunnerHarness('rootcause');
+    const conversationWindow = Array.from({ length: 31 }, (_, i) => ({
+      ts: new Date(1700000000000 + i * 1000).toISOString(), role: 'assistant', text: 'reply',
+    }));
+    h.deps._contextAssembler.assemble.mockResolvedValue({
+      sourceRefs: ['ref-1', 'ref-2', 'owner_reported:cli'], diagnosisTarget: { evidence: [] }, conversationWindow,
+    });
+    const sourceRef = `agent_turn:${conversationWindow[30]?.ts}`;
+    (h.deps._runtimeAdapter.fetchOutput as MockFn).mockResolvedValue({
+      payload: { ...h.makeOutput(), evidence: [{ sourceRef, note: 'not sent' }] },
+    });
+
+    const result = await h.runner.run(ROOTCAUSE_TASK_ID);
+    expect(result.failureReason).toContain('evidence_ref_unbound');
+    expect(result.failureReason).toContain(sourceRef);
+    await expect(h.deps.artifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID)).resolves.toHaveLength(0);
+  });
+
+  it.each(['unavailable', 'clipped', 'dropped', 'complete', 'revoked'])('checks the pinned OpenClaw reply before invocation (%s)', async mode => {
+    const h = createDiagRunnerHarness('rootcause', {
+      sourceMaterialAuthorization: {
+        isHostSourceMaterialAuthorized: (host: string) => host === 'openclaw' && mode !== 'revoked'
+          ? { authorized: true }
+          : { authorized: false, reason: 'consent_revoked' },
+      },
+    });
+    h.deps._contextAssembler.assemble.mockResolvedValue({
+      sourceRefs: ['ref-1', 'ref-2', 'owner_reported:cli', mode === 'dropped' ? 'x'.repeat(90000) : 'ref-3'],
+      diagnosisTarget: {
+        hostKind: 'openclaw', source: 'user_correction', evidence: [],
+        correctionEvidence: { text: 'Please verify the result', referencesAssistantTurnId: 7 },
+      },
+      ambiguityNotes: mode === 'unavailable' ? ['correction_target_unavailable: verify original session'] : [],
+      conversationWindow: mode === 'unavailable' ? [] : [{
+        ts: '2026-10-30T13:22:05.000Z', role: 'assistant', text: mode === 'clipped' ? 'a'.repeat(2001) : 'I searched',
+      }],
+    });
+
+    const result = await h.runner.run(ROOTCAUSE_TASK_ID);
+    if (mode === 'complete') {
+      expect(h.deps._runtimeAdapter.startRun).toHaveBeenCalledTimes(1);
+      expect(result.status).toBe('succeeded');
+      return;
+    }
+    const expectedReason = mode === 'revoked' ? 'source_authorization_revoked'
+      : mode === 'unavailable' ? 'correction_target_unavailable' : 'correction_target_incomplete';
+    expect(result.failureReason).toContain(expectedReason);
+    expect(h.deps._runtimeAdapter.startRun).not.toHaveBeenCalled();
+    expect(h.deps._stateManager.markTaskSucceeded).not.toHaveBeenCalled();
+    await expect(h.deps.artifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID)).resolves.toHaveLength(0);
+  });
+
   it('PRI-1059: accepts owner_correction only when the context carries the Owner words', async () => {
     const h = createDiagRunnerHarness('rootcause');
     h.deps._contextAssembler.assemble.mockResolvedValue({
