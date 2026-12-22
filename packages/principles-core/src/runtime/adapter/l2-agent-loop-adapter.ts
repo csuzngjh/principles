@@ -392,7 +392,11 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     const perRequestMaxTokens = this.resolvePerRequestMaxTokens(input);
     const abortController = new AbortController();
     this.abortControllers.set(runId, abortController);
-    const budgetTimer = setTimeout(() => abortController.abort(), totalBudgetMs);
+    let budgetTimedOut = false;
+    const budgetTimer = setTimeout(() => {
+      budgetTimedOut = true;
+      abortController.abort();
+    }, totalBudgetMs);
 
     // Build the prompt message (the dreamer prompt builder already produces one JSON-string message).
     // Serialized before the try block: if inputPayload is non-serializable (circular/BigInt),
@@ -450,6 +454,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
 
     // Telemetry accumulator shared across all L2 attempts (PRI-420 retry loop).
     const toolsInvoked: Record<string, number> = {};
+    const toolDurationsMs: Record<string, number> = {};
     let totalRetryCount = 0;
     let totalTurnCount = 0;
 
@@ -576,22 +581,8 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
           agentContext,
           loopConfig,
           async (event: AgentEvent) => {
-            if (event.type === 'tool_execution_end') {
-              this.eventEmitter.emitTelemetry({
-                eventType: 'dreamer_l2_turn',
-                traceId: taskId,
-                timestamp: new Date().toISOString(),
-                sessionId: 'l2-adapter',
-                agentId: 'dreamer-l2',
-                payload: {
-                  runId,
-                  phase: 'tool_execution_end',
-                  toolName: event.toolName,
-                  isError: event.isError,
-                  durationMs: event.durationMs,
-                  turn: turnCount,
-                },
-              });
+            if (event.type === 'tool_execution_end' && typeof event.durationMs === 'number' && Number.isFinite(event.durationMs)) {
+              toolDurationsMs[event.toolName] = (toolDurationsMs[event.toolName] ?? 0) + event.durationMs;
             }
           },
           abortController.signal,
@@ -602,7 +593,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         );
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
-        return { status: 'error', reason, timedOut: abortController.signal.aborted };
+        return { status: 'error', reason, timedOut: budgetTimedOut };
       }
 
       totalTurnCount += turnCount;
@@ -618,7 +609,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         return {
           status: 'error',
           reason: detail ? `L2 turn ended with ${stopReason}: ${detail}` : `L2 turn ended with ${stopReason}`,
-          timedOut: stopReason === 'aborted' || abortController.signal.aborted,
+          timedOut: budgetTimedOut,
         };
       }
       const fallbackText = extractLastAssistantText(transcript);
@@ -673,7 +664,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
       runState.status = 'succeeded';
       runState.endedAt = new Date().toISOString();
       runState.output = { runId, payload: l2Result.output };
-      this.emitComplete({ taskId, runId, turnCount: totalTurnCount, toolsInvoked, usedFallback: l2Result.usedTextFallback, timedOut: false, retryCount: totalRetryCount });
+      this.emitComplete({ taskId, runId, turnCount: totalTurnCount, toolsInvoked, toolDurationsMs, usedFallback: l2Result.usedTextFallback, timedOut: false, retryCount: totalRetryCount });
       return { runId, runtimeKind: 'pi-ai-l2', startedAt };
     }
 
@@ -699,7 +690,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         runState.status = 'succeeded';
         runState.endedAt = new Date().toISOString();
         runState.output = { runId, payload: l1Output };
-        this.emitComplete({ taskId, runId, turnCount: totalTurnCount, toolsInvoked, usedFallback: true, timedOut: false, retryCount: totalRetryCount });
+        this.emitComplete({ taskId, runId, turnCount: totalTurnCount, toolsInvoked, toolDurationsMs, usedFallback: true, timedOut: false, retryCount: totalRetryCount });
         return { runId, runtimeKind: 'pi-ai-l2', startedAt };
       } catch (l1Err) {
         // Both L2 and L1 failed — fail loud with both reasons (R9: observable degradation).
@@ -707,7 +698,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         runState.status = 'failed';
         runState.reason = `L2 failed (${failureReason}); L1 fallback also failed (${l1Reason})`;
         runState.endedAt = new Date().toISOString();
-        this.emitComplete({ taskId, runId, turnCount: totalTurnCount, toolsInvoked, usedFallback: false, timedOut: failureTimedOut, retryCount: totalRetryCount });
+        this.emitComplete({ taskId, runId, turnCount: totalTurnCount, toolsInvoked, toolDurationsMs, usedFallback: false, timedOut: failureTimedOut, retryCount: totalRetryCount });
         throw new PDRuntimeError(
           'execution_failed',
           `L2 dreamer failed and L1 fallback also failed. L2: ${failureReason}. L1: ${l1Reason}`,
@@ -720,7 +711,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     runState.status = failureTimedOut ? 'timed_out' : 'failed';
     runState.reason = failureReason;
     runState.endedAt = new Date().toISOString();
-    this.emitComplete({ taskId, runId, turnCount: totalTurnCount, toolsInvoked, usedFallback: false, timedOut: failureTimedOut, retryCount: totalRetryCount });
+    this.emitComplete({ taskId, runId, turnCount: totalTurnCount, toolsInvoked, toolDurationsMs, usedFallback: false, timedOut: failureTimedOut, retryCount: totalRetryCount });
     throw new PDRuntimeError(
       failureTimedOut ? 'timeout' : 'output_invalid',
       `L2 dreamer failed after ${totalRetryCount} retries: ${failureReason}`,
@@ -854,6 +845,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     runId: string;
     turnCount: number;
     toolsInvoked: Record<string, number>;
+    toolDurationsMs?: Record<string, number>;
     usedFallback: boolean;
     timedOut: boolean;
     retryCount: number;
@@ -868,6 +860,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         runId: opts.runId,
         turnCount: opts.turnCount,
         toolsInvoked: opts.toolsInvoked,
+        ...(opts.toolDurationsMs && Object.keys(opts.toolDurationsMs).length > 0 ? { toolDurationsMs: opts.toolDurationsMs } : {}),
         usedFallback: opts.usedFallback,
         timedOut: opts.timedOut,
         retryCount: opts.retryCount,

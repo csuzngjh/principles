@@ -145,6 +145,18 @@ describe('PRI-419 read_artifact tool', () => {
     const text = resultText(result);
     expect(text).toContain('Provide either artifactId');
   });
+
+  it('sets isError=true when the artifact reader throws', async () => {
+    const artifactReader: PdL2ArtifactReader = {
+      getArtifactById: async () => { throw new Error('artifact store offline'); },
+      listBySourceTaskId: async () => [],
+    };
+    const tools = buildDreamerL2Tools(makeContext({ artifactReader }));
+    const readArtifact = findTool(tools, 'read_artifact');
+    const result = await readArtifact.execute('call-1', { artifactId: 'art-1' });
+    expect(resultText(result)).toContain('artifact store offline');
+    expect(result.isError).toBe(true);
+  });
 });
 
 describe('PRI-419 submit_output tool', () => {

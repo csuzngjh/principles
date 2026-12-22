@@ -159,9 +159,13 @@ describe('SPEC-PD-PI12-COMPAT-001 E02 — Dreamer L2 on real Pi 1.2 runAgentLoop
     expect(output?.payload).toEqual(VALID_DREAMER_OUTPUT);
     expect(faux().state.callCount).toBe(2);
     const toolEvents = emitTelemetryMock.mock.calls
-      .map((c) => (c[0] as { payload?: { toolName?: string } }).payload?.toolName)
-      .filter(Boolean);
-    expect(toolEvents).toEqual(expect.arrayContaining(['read_principles', 'read_artifact']));
+      .map((c) => c[0] as { eventType?: string; payload?: { toolName?: string } })
+      .filter((e) => e.eventType === 'dreamer_l2_turn' && e.payload?.toolName)
+      .map((e) => e.payload?.toolName);
+    // Each tool execution must emit exactly one dreamer_l2_turn event with toolName (no double-counting).
+    expect(toolEvents.filter((n) => n === 'read_principles')).toHaveLength(1);
+    expect(toolEvents.filter((n) => n === 'read_artifact')).toHaveLength(1);
+    expect(toolEvents.filter((n) => n === 'submit_output')).toHaveLength(1);
   });
 
   it('turn cap: repeated tool turns stop at maxTurns with no unbounded model calls', async () => {
@@ -206,5 +210,39 @@ describe('SPEC-PD-PI12-COMPAT-001 E02 — Dreamer L2 on real Pi 1.2 runAgentLoop
     expect(faux().state.callCount).toBe(4);
     const events = emitTelemetryMock.mock.calls.map((c) => (c[0] as { eventType?: string }).eventType);
     expect(events).toContain('dreamer_l2_fallback_to_l1');
+  });
+
+  it('stopReason=error surfaces the provider error immediately without retrying as empty', async () => {
+    const adapter = makeAdapter({ maxTurns: 5, maxEmptyRetries: 2, l2FallbackToL1: false });
+    faux().setResponses([
+      fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'rate limit exceeded' }),
+    ]);
+
+    await expect(adapter.startRun(makeStartRun())).rejects.toMatchObject({
+      category: 'output_invalid',
+      message: expect.stringContaining('rate limit exceeded'),
+    });
+    // Must stop after the single failed turn instead of burning empty-response retries.
+    expect(faux().state.callCount).toBe(1);
+  });
+
+  it('in-place finalization nudge preserves prior tool results when model stops without submit_output', async () => {
+    const adapter = makeAdapter({ maxTurns: 5, maxEmptyRetries: 0, l2FallbackToL1: false });
+    const seen: SeenRequest[] = [];
+    faux().setResponses([
+      fauxAssistantMessage([fauxToolCall('read_principles', {})], { stopReason: 'toolUse' }),
+      fauxAssistantMessage('Done reviewing principles, stopping now.'),
+      (ctx) => {
+        seen.push(snapshot(ctx));
+        return fauxAssistantMessage([fauxToolCall('submit_output', VALID_DREAMER_OUTPUT)], { stopReason: 'toolUse' });
+      },
+    ]);
+
+    const handle = await adapter.startRun(makeStartRun());
+    const output = await adapter.fetchOutput(handle.runId);
+    expect(output?.payload).toEqual(VALID_DREAMER_OUTPUT);
+    expect(faux().state.callCount).toBe(3);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.messages.some((m) => m.role === 'user' && m.text.includes('submit_output'))).toBe(true);
   });
 });
