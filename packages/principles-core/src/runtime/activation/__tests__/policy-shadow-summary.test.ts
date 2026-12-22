@@ -187,7 +187,7 @@ describe('readPolicyShadowSummary', () => {
       VALUES (?, 'idem-policy-summary-restored', ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-policy-eval', ?, NULL)`)
       .run(restoredId, ARTIFACT_ID, restoredActivatedAt);
     // Exercise the real retention purge on the prior activation's decision row while the session counter remains.
-    expect(ledger.purgeDecisionsOlderThan(new Date(nowMs - 10 * 86400000))).toBe(1);
+    expect(ledger.purgeDecisionsOlderThan(new Date(nowMs - 10 * 86400000)).purged).toBe(1);
 
     ledger.recordApplicable({
       ruleId: RULE_ID, ruleLineageId: 'lineage-policy-eval', artifactId: ARTIFACT_ID,
@@ -231,7 +231,8 @@ describe('readPolicyShadowSummary', () => {
       trace: { conditions: [], unknownFacts: [], notes: [] }, facts: {}, advisoryDelivered: false,
     }, oldDecisionAt);
 
-    expect(ledger.purgeDecisionsOlderThan(new Date(nowMs - 8 * 86400000))).toBe(0);
+    // Nothing is deleted, and the result reports the kept row instead of hiding it.
+    expect(ledger.purgeDecisionsOlderThan(new Date(nowMs - 8 * 86400000))).toEqual({ purged: 0, retainedForActiveShadow: { activations: 1, decisions: 1 } });
     connection.close();
 
     const summary = readPolicyShadowSummary({ workspaceDir, targetHostKind: 'openclaw', activationId: ACTIVATION_ID, now: new Date(nowMs).toISOString() });

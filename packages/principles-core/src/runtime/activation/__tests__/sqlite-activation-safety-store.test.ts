@@ -383,6 +383,58 @@ describe('SqliteActivationSafetyStore', () => {
     connection.close();
   });
 
+  function restartDecision(decisionId: string): ActivationDecisionRecord {
+    return {
+      decisionId,
+      subject: { kind: 'activation', activationId: 'activation-1', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact' },
+      decision: 'recover_to_shadow',
+      principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+      authentication: { method: 'console_token', credentialId: 'console-1' },
+      reasonCode: 'restart_shadow_observation',
+      note: 'Reset shadow window after retention gap.',
+      evidenceSnapshotId: null,
+      decidedAt: '2026-08-22T06:00:00.000Z',
+    };
+  }
+
+  it('refuses a shadow observation restart on a stale control version and writes nothing', async () => {
+    const connection = new SqliteConnection(makeWorkspace());
+    seedArtifact(connection);
+    await new SqliteActivationStateStore(connection).recordActivation({ ...liveActivation(), action: 'code_tool_hook_shadow_activate', promotedAt: null });
+    const store = new SqliteActivationSafetyStore(connection);
+    // The message names the clause the Console route maps to 409 ("refresh the review"), not a 500.
+    await expect(store.recoverToShadow(restartDecision('restart-stale'), { expectedControlVersion: 2, newActivationId: 'activation-restart-stale', idempotencyKey: 'restart-stale-key' }))
+      .rejects.toThrow('Shadow observation restart expected version 2');
+    expect(connection.getDb().prepare("SELECT deactivated_at FROM activations WHERE activation_id = 'activation-1'").get()).toEqual({ deactivated_at: null });
+    expect(connection.getDb().prepare("SELECT COUNT(*) AS n FROM activations WHERE activation_id = 'activation-restart-stale'").get()).toEqual({ n: 0 });
+    await expect(store.listDecisions('activation-1')).resolves.toEqual([]);
+    connection.close();
+  });
+
+  it('keeps a shadow observation restart and a live recovery on separate sources', async () => {
+    // A plain recovery still cannot restart a shadow activation.
+    const shadow = new SqliteConnection(makeWorkspace()); seedArtifact(shadow);
+    await new SqliteActivationStateStore(shadow).recordActivation({ ...liveActivation(), action: 'code_tool_hook_shadow_activate', promotedAt: null });
+    const plainRecovery: ActivationDecisionRecord = { ...restartDecision('recover-on-shadow'), reasonCode: 'owner_requests_revalidation' };
+    await expect(new SqliteActivationSafetyStore(shadow).recoverToShadow(plainRecovery, { expectedControlVersion: 1, newActivationId: 'activation-recovery-shadow', idempotencyKey: 'recover-on-shadow-key' }))
+      .rejects.toThrow('Recovery requires one isolated live activation: activation-1');
+    expect(shadow.getDb().prepare("SELECT deactivated_at FROM activations WHERE activation_id = 'activation-1'").get()).toEqual({ deactivated_at: null });
+    shadow.close();
+
+    // The restart reason no longer turns a safety-isolated live activation into a shadow.
+    const live = new SqliteConnection(makeWorkspace()); seedArtifact(live);
+    await new SqliteActivationStateStore(live).recordActivation(liveActivation());
+    const store = new SqliteActivationSafetyStore(live);
+    await store.safetyIsolate(isolateDecision(), 1);
+    await expect(store.recoverToShadow(restartDecision('restart-on-live'), { expectedControlVersion: 2, newActivationId: 'activation-restart-live', idempotencyKey: 'restart-on-live-key' }))
+      .rejects.toThrow('Shadow observation restart requires exactly one active shadow activation: activation-1');
+    expect(live.getDb().prepare("SELECT deactivated_at FROM activations WHERE activation_id = 'activation-1'").get()).toEqual({ deactivated_at: null });
+    expect(live.getDb().prepare("SELECT COUNT(*) AS n FROM activations WHERE activation_id = 'activation-restart-live'").get()).toEqual({ n: 0 });
+    await expect(store.getControlState('activation-1')).resolves.toMatchObject({ enforcement: 'safety_isolated', version: 2 });
+    await expect(store.listDecisions('activation-1')).resolves.toEqual([isolateDecision()]);
+    live.close();
+  });
+
   it('recoverToShadow inherits the source activation latest configured_owner enforcement_json', async () => {
     const connection = new SqliteConnection(makeWorkspace());
     seedArtifact(connection);

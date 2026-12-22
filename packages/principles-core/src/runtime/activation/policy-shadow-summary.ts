@@ -61,6 +61,10 @@ export function readPolicyShadowSummary(input: {
     // Any missing per-event history in this activation precludes exact reconstruction,
     // while retention pruning of a prior shadow activation must not block a fresh one.
     // Counters cannot prove host ownership, so retain the conservative gap check.
+    // For a session that began earlier, the check is that the session's latest decision still
+    // has a detail row for THIS artifact, under any activation of it: a host that still holds the
+    // pre-restart policy list can record one more decision against the activation that was just
+    // closed, and that row is the session's latest decision, not a gap in the fresh window.
     const gap = db.prepare(`
       SELECT 1 FROM policy_session_counters c
       WHERE c.rule_id = ? AND c.mode = 'shadow' AND c.last_at >= ? AND c.first_at <= ?
