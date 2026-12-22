@@ -52,6 +52,11 @@ export function RuleGlance() {
   const kind = glanceKind(summary);
   const totals = summary === null ? null : glanceTotals(summary);
   const notRunning = totals?.notRunning ?? 0;
+  const partial = summary !== null && (kind === 'normal' || kind === 'allZero')
+    && (summary.entries.some(entry => entry.runningState.state === 'unknown'
+      || (entry.runningState.state === 'running' && entry.activity.status === 'unavailable'))
+      || summary.unavailable.some(item => item.notRunning !== true));
+
   // `hidden` with every rule not running keeps the not-running sentence and the link.
   if (kind === 'hidden' && notRunning === 0) return null;
   let sentence: string | null = null;
@@ -74,6 +79,7 @@ export function RuleGlance() {
   return (
     <div className="mt-4 space-y-1 text-body leading-relaxed text-ink-3" data-testid="rule-glance">
       {sentence !== null && <p data-testid="rule-glance-sentence">{sentence}</p>}
+      {partial && <p data-testid="rule-glance-partial">{t('pages.today.rules.partial')}</p>}
       {notRunning > 0 && (
         <p data-testid="rule-glance-not-running">{t('pages.today.rules.notRunning', { count: notRunning })}</p>
       )}

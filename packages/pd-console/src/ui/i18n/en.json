@@ -266,6 +266,7 @@
       "activePrinciples": "See active principles ›",
       "workbench": "Full workbench ›",
       "rules": {
+        "partial": "Some rule activity is unavailable. The counts only cover rules whose activity could be read.",
         "glance": "In the past 7 days, {{rules}} rule(s) checked {{checked}} agent action(s): the agent said it had already done the required step {{followed}} time(s), was reminded {{reminded}} time(s) and was blocked {{blocked}} time(s).",
         "allZero": "{{rules}} rule(s) running; none has met an action to check in the past 7 days.",
         "notRunning": "{{count}} rule(s) are not running.",

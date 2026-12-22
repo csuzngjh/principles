@@ -266,6 +266,7 @@
       "activePrinciples": "看看已经生效的原则 ›",
       "workbench": "完整工作台 ›",
       "rules": {
+        "partial": "部分规则的活动暂时读不到，以上只统计可读取的规则。",
         "glance": "过去 7 天，{{rules}} 条规则检查了智能体 {{checked}} 次操作：{{followed}} 次智能体表示已先做到要求，{{reminded}} 次被提醒，{{blocked}} 次被拦下。",
         "allZero": "{{rules}} 条规则在运行，过去 7 天还没遇到需要检查的操作。",
         "notRunning": "有 {{count}} 条规则没在运行。",
