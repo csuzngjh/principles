@@ -2435,6 +2435,12 @@
   ],
   "removals": [
     {
+      "entry": "./runtime",
+      "symbol": "isIntentAnchoringEnabled",
+      "removedIn": "PRI-760",
+      "changeset": ".changeset/feature-flag-cleanup-graduation.md"
+    },
+    {
       "entry": ".",
       "symbol": "FunnelPolicy",
       "removedIn": "PRI-393",

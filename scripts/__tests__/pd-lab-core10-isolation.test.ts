@@ -158,10 +158,10 @@ features:
   prompt:
     category: core
     enabled: true
-  diagnostician_async_cli:
+  prompt_full_pipeline:
     category: quiet
     enabled: false
-  intent_engineering:
+  owner_brief_generation:
     category: quiet
     enabled: false
 internalAgents:
@@ -245,8 +245,8 @@ function buildMiniFixture(label: string) {
     baseConfigFile,
     profileRebind: { from: 'pi-ai.amd-ds-vision', to: 'pi-ai.glm' },
     arms: {
-      wtbase: { worktree: path.join(root, 'arms', 'wtbase'), expectedHead: headBase, featureOverrides: { diagnostician_async_cli: true } },
-      wtcand: { worktree: path.join(root, 'arms', 'wtcand'), expectedHead: headCand, featureOverrides: { diagnostician_async_cli: true } },
+      wtbase: { worktree: path.join(root, 'arms', 'wtbase'), expectedHead: headBase, featureOverrides: { prompt_full_pipeline: true } },
+      wtcand: { worktree: path.join(root, 'arms', 'wtcand'), expectedHead: headCand, featureOverrides: { prompt_full_pipeline: true } },
     },
     modelEnv: ['PD_LAB_CORE10_ISO_KEY'],
   });

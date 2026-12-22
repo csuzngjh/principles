@@ -34,7 +34,7 @@
       "worktree": "<absolute path to the candidate arm worktree — MAY equal the baseline worktree for a same-commit switch experiment>",
       "expectedHead": "<40-hex commit the candidate arm HEAD must equal>",
       "featureOverrides": {
-        "intent_engineering": true
+        "prompt_full_pipeline": true
       },
       "workspaceFiles": [
         {

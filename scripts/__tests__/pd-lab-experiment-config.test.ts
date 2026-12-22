@@ -180,7 +180,7 @@ function buildFixture(label: string): Fixture {
       wtcand: {
         worktree: wtCand,
         expectedHead: 'b'.repeat(40),
-        featureOverrides: { intent_engineering: true },
+        featureOverrides: { prompt_full_pipeline: true },
         workspaceFiles: [{ source: wsSource, target: '.principles/INTENT.synth.md', sha256: sha256File(wsSource) }],
       },
     },
@@ -390,7 +390,7 @@ describe('PD-Lab T3a experiment-config: valid loads', () => {
     expect(loaded.verification.snapshotVerified.trajectory).toBe(true);
     expect(loaded.verification.snapshotVerified.blobManifest).toBe(true);
     expect(loaded.verification.snapshotVerified.blobsVerified).toBe(1);
-    expect(loaded.arms.wtcand.featureOverrides).toEqual({ intent_engineering: true });
+    expect(loaded.arms.wtcand.featureOverrides).toEqual({ prompt_full_pipeline: true });
     expect(loaded.arms.wtcand.workspaceFiles).toEqual([
       { source: fx.wsSource, target: '.principles/INTENT.synth.md', sha256: sha256File(fx.wsSource) },
     ]);
@@ -556,9 +556,9 @@ describe('PD-Lab T3a experiment-config: structure', () => {
   it('rejects non-boolean featureOverrides values', () => {
     const fx = buildFixture('flagtype');
     const problems = expectRejected(fx.writeConfig((raw) => {
-      ((raw.arms as Record<string, { featureOverrides: Record<string, unknown> }>).wtcand).featureOverrides = { intent_engineering: 'yes' };
+      ((raw.arms as Record<string, { featureOverrides: Record<string, unknown> }>).wtcand).featureOverrides = { prompt_full_pipeline: 'yes' };
     }));
-    expect(hasProblem(problems, 'arms.wtcand.featureOverrides.intent_engineering', 'invalid_type')).toBe(true);
+    expect(hasProblem(problems, 'arms.wtcand.featureOverrides.prompt_full_pipeline', 'invalid_type')).toBe(true);
   });
 
   it('rejects invalid modelEnv entries', () => {

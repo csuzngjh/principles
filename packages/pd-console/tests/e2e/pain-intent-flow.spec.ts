@@ -115,47 +115,36 @@ test.describe('PainPage evidence-chain + intent 流程', () => {
     }
   });
 
-  test('intent-decisions 创建：验证 201/200（flag 开启）或 403 降级（flag 关闭）', async () => {
-    // 创建一个 intent decision
+  test('intent-decisions 创建：验证 201/200 与创建后可查询', async () => {
+    // 创建一个 intent decision（intent_engineering 已无条件启用）
     const createResp = await apiPost('/api/intent-decisions', {
+      id: 'idr-e2e-1',
       painId: 'pain-e2e-1',
       taskId: 'task-diag-1',
-      source: 'owner',
+      source: 'action_drift',
       evidenceStrength: 'strong',
-      ownerAction: 'acknowledge',
-      ownerNote: 'E2E test: acknowledge the pain signal',
+      ownerAction: 'confirm_drift',
+      relatedIntentFields: ['why'],
+      evidenceRefs: ['ev-e2e-1'],
+      note: 'E2E test: confirm the intent drift',
     });
 
-    if (createResp.status === 200 || createResp.status === 201) {
-      // flag 开启路径：201 = 新建成功，200 = 幂等重放
-      const createBody = createResp.body as {
-        success: boolean;
-        data: { id?: string; painId?: string; ownerAction?: string };
-      };
-      expect(createBody.success).toBe(true);
+    expect([200, 201]).toContain(createResp.status);
+    const createBody = createResp.body as {
+      success: boolean;
+      data: { created?: boolean; record?: { id?: string; painId?: string; ownerAction?: string } };
+    };
+    expect(createBody.success).toBe(true);
+    expect(createBody.data.record?.id).toBe('idr-e2e-1');
+    expect(createBody.data.record?.painId).toBe('pain-e2e-1');
 
-      // 验证创建后能查询到
-      if (createBody.data.id) {
-        const queryResp = await apiGet('/api/intent-decisions?painId=pain-e2e-1');
-        const queryBody = queryResp.body as {
-          success: boolean;
-          data: { decisions?: Array<{ id: string; painId: string }> };
-        };
-        const found = queryBody.data.decisions?.find(d => d.id === createBody.data.id);
-        expect(found, 'created intent decision not found in query').toBeTruthy();
-      }
-    } else if (createResp.status === 403) {
-      // flag-disabled：验证 reason + nextAction（ERR-002）
-      const body = createResp.body as {
-        success: boolean;
-        reason?: string;
-        nextAction?: string;
-      };
-      expect(body.success).toBe(false);
-      expect(body.reason).toBeTruthy();
-      expect(body.nextAction).toBeTruthy();
-    } else {
-      throw new Error(`unexpected status ${createResp.status}: ${JSON.stringify(createResp.body)}`);
-    }
+    const queryResp = await apiGet('/api/intent-decisions?painId=pain-e2e-1');
+    expect(queryResp.status).toBe(200);
+    const queryBody = queryResp.body as {
+      success: boolean;
+      data?: Array<{ id: string; painId: string }>;
+    };
+    const found = queryBody.data?.find(d => d.id === createBody.data.record?.id);
+    expect(found, 'created intent decision not found in query').toBeTruthy();
   });
 });

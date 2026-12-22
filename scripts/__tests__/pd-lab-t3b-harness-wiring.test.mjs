@@ -79,10 +79,10 @@ features:
   prompt:
     category: core
     enabled: true
-  diagnostician_async_cli:
+  prompt_full_pipeline:
     category: quiet
     enabled: false
-  intent_engineering:
+  owner_brief_generation:
     category: quiet
     enabled: false
 internalAgents:
@@ -217,11 +217,11 @@ function buildFixture(label) {
     baseConfigFile,
     profileRebind: { from: 'pi-ai.amd-ds-vision', to: 'pi-ai.glm' },
     arms: {
-      wtbase: { worktree: path.join(root, 'arms', 'wtbase'), expectedHead: headBase, featureOverrides: { diagnostician_async_cli: true } },
+      wtbase: { worktree: path.join(root, 'arms', 'wtbase'), expectedHead: headBase, featureOverrides: { prompt_full_pipeline: true } },
       wtcand: {
         worktree: path.join(root, 'arms', 'wtcand'),
         expectedHead: headCand,
-        featureOverrides: { diagnostician_async_cli: true, intent_engineering: true },
+        featureOverrides: { prompt_full_pipeline: true, owner_brief_generation: true },
         workspaceFiles: [{ source: wsSource, target: '.principles/INTENT.synth.md', sha256: sha256File(wsSource) }],
       },
     },
@@ -265,8 +265,8 @@ describe('T3b §5.2 — structured YAML derivation (declared sections only)', ()
     expect(obj.ui).toBeUndefined();
     expect(obj.feedback).toBeUndefined();
     expect(JSON.stringify(obj)).not.toContain('SECRET-MUST-BE-DROPPED');
-    expect(obj.features.diagnostician_async_cli.enabled).toBe(true);
-    expect(obj.features.intent_engineering.enabled).toBe(true);
+    expect(obj.features.prompt_full_pipeline.enabled).toBe(true);
+    expect(obj.features.owner_brief_generation.enabled).toBe(true);
     expect(obj.features.prompt).toEqual({ category: 'core', enabled: true }); // untouched
     expect(obj.internalAgents.defaultRuntime).toBe('pi-ai.glm');
     expect(obj.internalAgents.agents.diagnostician.runtimeProfile).toBe('pi-ai.glm');
@@ -289,7 +289,7 @@ describe('T3b §5.2 — structured YAML derivation (declared sections only)', ()
     expect(diff.undeclared, `undeclared differences: ${JSON.stringify(diff.undeclared)}`).toEqual([]);
     const changedPaths = diff.differences.map((d) => d.path).sort();
     expect(changedPaths).toContain('.workspace.default');
-    expect(changedPaths).toContain('.features.intent_engineering.enabled');
+    expect(changedPaths).toContain('.features.owner_brief_generation.enabled');
     expect(changedPaths.some((p) => p.startsWith('.internalAgents'))).toBe(false);
     expect(changedPaths.some((p) => p.startsWith('.trajectoryRetention'))).toBe(false);
   });
@@ -748,11 +748,11 @@ describe('ab-preflight — generic checks over the config (CF-04/06/10/14/15)', 
   it('CF-10: an unregistered feature flag id is rejected with the flag name', () => {
     const fx = buildFixture('cf10');
     const configFile = fx.writeConfig((raw) => {
-      raw.arms.wtcand.featureOverrides = { diagnostician_async_clii: true }; // typo'd flag
+      raw.arms.wtcand.featureOverrides = { prompt_full_pipeline_typo: true }; // typo'd flag
     });
     const res = runRepoScript(ENTRY_AB_PREFLIGHT, ['--config', configFile]);
     expect(res.status).toBe(1);
-    expect(res.stderr).toMatch(/diagnostician_async_clii/);
+    expect(res.stderr).toMatch(/prompt_full_pipeline_typo/);
     expect(res.stderr).toMatch(/unregistered_feature_flag/);
   });
 
