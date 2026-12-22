@@ -826,7 +826,7 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
     const fetchFixture = vi.fn(async (_url, init) => {
       const body = JSON.parse(String(init?.body));
       const state = JSON.parse(body.state);
-      expect(state.currentInstruction).toBe('Please verify delivery');
+      expect(['Please verify delivery', '继续', '确认']).toContain(state.currentInstruction);
       expect(state.candidates.some((candidate: {text: string}) => candidate.text.includes('OC_NATIVE_SCOPE'))).toBe(false);
       const target = state.candidates.find((candidate: {text: string}) => candidate.text.includes('OC_GAP_DELIVERY'));
       expect(target).toBeDefined();
@@ -856,6 +856,29 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
       expect(admitted?.prependSystemContext).toContain('OC_GAP_DELIVERY');
       expect(admitted?.prependSystemContext).toContain('OC_NATIVE_SCOPE');
       expect(admitted?.prependSystemContext).not.toContain('OC_DRAFT_ONLY');
+      if (plan === 'rotation') {
+        const follow = async (message: string, id: string, session = ctx.sessionId) => {
+          const before = fetchFixture.mock.calls.length;
+          await runtime.dispatchBeforePromptBuild({
+            ...makeMinimalEvent(), currentUserMessage: message, currentUserMessageId: id,
+          }, {...ctx, sessionId: session});
+          expect(fetchFixture).toHaveBeenCalledTimes(before + 1);
+          const body = JSON.parse(String(fetchFixture.mock.calls[before]?.[1]?.body));
+          const state = JSON.parse(body.state);
+          expect(state.currentInstruction).toBe(message);
+          return state.priorMessages;
+        };
+        expect(await follow('继续', 'foreign', 'another-session')).toEqual([]);
+        expect(await follow('继续', 'same-session')).toEqual([
+          {text: 'Please verify delivery', source: 'previous_user_task', index: 0},
+        ]);
+        expect(await follow('确认', 'not-continuation')).toEqual([]);
+        expect(await follow('继续', 'after-confirmation')).toEqual([]);
+        await follow('Please verify delivery', 'restart');
+        config.adaptiveActivation.endpoint = 'https://other.test/alpha/decisions';
+        fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+        expect(await follow('继续', 'changed-service')).toEqual([]);
+      }
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();

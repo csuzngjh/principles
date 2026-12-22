@@ -511,6 +511,7 @@ export function createDecisionSelector(options: DecisionSelectorOptions): Decisi
 }
 
 export interface RunAdaptiveSelectionOptions {
+  readonly previousUserTask?: string;
   readonly workspaceDir: string;
   readonly currentPrompt: string;
   readonly candidates: readonly ActivatedPrinciple[];
@@ -556,6 +557,7 @@ export async function runAdaptiveSelection(
 
   const built = buildBoundedSelectionInput({
     currentInput: options.currentPrompt,
+    ...(options.previousUserTask ? {priorMessages: [{text: options.previousUserTask, source: 'previous_user_task'}]} : {}),
     candidates: options.candidates,
     replacementByActivationId: options.replacementByActivationId,
     ...(options.principleContext !== undefined ? {principleContext: options.principleContext} : {}),

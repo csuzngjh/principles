@@ -212,7 +212,7 @@ function tokenJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
   return union === 0 ? 0 : intersection / union;
 }
 
-function isShortContinuation(prompt: string, minTopicChars: number): boolean {
+export function isShortContinuation(prompt: string, minTopicChars: number = SESSION_SELECTION_DEFAULTS.minTopicShiftPromptChars): boolean {
   const trimmed = prompt.trim();
   if (!trimmed) return true;
   if (isTrivialConfirmation(trimmed)) return true;

@@ -28,6 +28,7 @@ export type { ConversationAccessCheckResult } from './core/config-health.js';
 // SAME experiment containment as the plugin hooks — the guard authority lives
 // here, so it is re-exported rather than reimplemented (no second truth).
 export { assertExperimentPathInsideRoot } from './core/experiment-workspace-guard.js';
+import { beginAdaptiveTurn, clearAdaptiveTurn } from './hooks/adaptive-continuation.js';
 import { WorkspaceContext } from './core/workspace-context.js';
 import { ensureOpenClawLearningAuthorization } from './core/learning-authorization.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
@@ -188,11 +189,21 @@ export async function resolveOpenClawNativeGap(
   if (typeof text !== 'string' || !text.trim() || typeof id !== 'string' || !id.trim()
     || resolveCurrentUserMessage(event, sessionId).isAgentToAgent) return undefined;
   const config = loadPdConfigForPlugin(context.workspaceDir);
-  if (!config.ok) return undefined;
+  const key = JSON.stringify([context.workspaceDir, context.agentId, context.sessionKey, sessionId]);
+  if (!config.ok || config.effective.config.features['host.openclaw.adaptive_activation']?.enabled !== true) {
+    clearAdaptiveTurn(key);
+    return undefined;
+  }
+  const task = ['unknown', 'openclaw:session-unavailable'].includes(sessionId.trim()) ? undefined
+    : beginAdaptiveTurn(key, id, JSON.stringify(config.effective.config.adaptiveActivation ?? null), text);
   const adaptive = createAdaptivePriorityProviderForConfig(config.effective.config, context.workspaceDir, {
     flag: 'host.openclaw.adaptive_activation',
     outerDeadlineAt: Date.now() + 2500,
-    onDiagnostic: (line) => api.logger.info(`[PD:AA] Native gap ${line.status}:${line.reason} sends=${line.sends} offered=${line.offeredCandidates ?? 0} sent=${line.sentCandidates ?? 0} decision=${line.decision?.reason ?? "none"} principleContext=${line.principleContext ?? 'not_reached'}`),
+    ...(task?.prior ? {previousUserTask: task.prior} : {}),
+    onDiagnostic: (line) => {
+      if (line.sends === 1 && line.validatedAt !== null) task?.validated();
+      api.logger.info(`[PD:AA] Native gap ${line.status}:${line.reason} sends=${line.sends} offered=${line.offeredCandidates ?? 0} sent=${line.sentCandidates ?? 0} decision=${line.decision?.reason ?? "none"} resume=${Boolean(task?.prior && line.sends)} principleContext=${line.principleContext ?? 'not_reached'}`);
+    },
   });
   if (!adaptive.ok) {
     if (adaptive.readiness !== 'disabled') api.logger.warn(`[PD:AA] ${adaptive.reason}`);
