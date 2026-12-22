@@ -88,9 +88,6 @@ interface DiagRootCauseContext {
   readonly contextHash: string;
   readonly contextRefs: string[];
   readonly painPayload: DiagnosticianContextPayload;
-  // The assembler can see more than the final prompt. Keep the rendered
-  // evidence and audit message together, scoped to this invocation.
-  invocation?: { message: string; payload: DiagnosticianContextPayload };
   /**
    * SPEC-PD-STRATEGIC-INTENT-ANCHORING-001 v1.2 §6.3: the server-authored
    * strategic basis for THIS task. Resolved from the persisted task input when
@@ -195,11 +192,19 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     return new Set(['storage_unavailable', 'workspace_invalid', 'capability_missing', 'cancelled', 'input_invalid']);
   }
 
+  // Keep each rendered prompt with its own invocation. The weak key
+  // releases both message and evidence when the run context is discarded.
+  private readonly invocations = new WeakMap<DiagRootCauseContext, {
+    message: string;
+    payload: DiagnosticianContextPayload;
+  }>();
+
   private renderedPayload(context: DiagRootCauseContext): DiagnosticianContextPayload {
-    if (!context.invocation) {
+    const invocation = this.invocations.get(context);
+    if (!invocation) {
       throw new PDRuntimeError('context_assembly_failed', 'diagnosis_prompt_unavailable: reassemble the authorized diagnosis input');
     }
-    return context.invocation.payload;
+    return invocation.payload;
   }
 
   async buildContext(taskId: string): Promise<DiagRootCauseContext> {
@@ -470,7 +475,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
     // revocation landing in that window must BLOCK the model input here, not
     // silently ship pre-revocation material. Re-reads the port live, never a
     // cached verdict.
-    delete context.invocation;
+    this.invocations.delete(context);
     assertPayloadSourceAuthorization(context.painPayload, this.sourceMaterialAuthorization, taskId);
     const missing = context.painPayload.ambiguityNotes?.find(note => note.startsWith('correction_target_unavailable:'));
     if (missing) throw new PDRuntimeError('context_assembly_failed', missing);
@@ -519,7 +524,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
           'correction_target_incomplete: restore the complete authorized reply within the diagnosis budget before retrying');
       }
     }
-    context.invocation = { message, payload: promptInput.context };
+    this.invocations.set(context, { message, payload: promptInput.context });
     return this.runtimeAdapter.startRun({
       agentSpec: { agentId: this.resolvedOptions.agentId, schemaVersion: RUNTIME_CONTRACT_SCHEMA_VERSION },
       taskRef: { taskId },
@@ -535,7 +540,7 @@ export class DiagRootCauseRunner extends BasePeerRunner<DiagRootCauseContext, Di
 
   /** PRI-1319 (SPEC v1.1 §8.1): Stage A input auditability via runs.input_payload. */
   protected override getInvocationInputPayload(context: DiagRootCauseContext): string | undefined {
-    return context.invocation?.message;
+    return this.invocations.get(context)?.message;
   }
 
   async validateOutput(output: unknown, taskId: string, context: DiagRootCauseContext): Promise<PeerRunnerValidationResult> {
