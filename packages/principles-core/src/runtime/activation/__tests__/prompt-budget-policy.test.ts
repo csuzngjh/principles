@@ -321,9 +321,9 @@ describe('getPromptModelCatalog against the installed pi-ai catalog', () => {
     }
   });
 
-  it('a real conflicting cross-provider id (gpt-5) falls back with the ambiguity code', () => {
+  it('a real conflicting cross-provider id (gpt-5.1) falls back with the ambiguity code', () => {
     const resolved = resolvePromptBudget({
-      modelIdentity: { modelId: 'gpt-5' },
+      modelIdentity: { modelId: 'gpt-5.1' },
       catalog: getPromptModelCatalog(),
     });
     expect(resolved.capacitySource).toBe('legacy_fallback');
