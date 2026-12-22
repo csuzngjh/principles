@@ -89,6 +89,12 @@ export interface AdmissionProcessingRecord {
   blockedReason?: string;
 }
 
+/** A durable deadline belongs to the candidate, even when a sibling is ready. */
+export function isAdmissionProcessingRetryDeferred(processing: AdmissionProcessingRecord | undefined): boolean {
+  return processing?.state === 'in_progress'
+    && processing.nextRetryAt !== undefined && Date.parse(processing.nextRetryAt) > Date.now();
+}
+
 /**
  * Phase 7.2 P1-01 — TYPED, append-only Owner decision record. The durable
  * authority for an Owner verdict on a candidate (`pd candidate review

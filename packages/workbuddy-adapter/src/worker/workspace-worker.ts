@@ -31,6 +31,7 @@
  * they share one workspace and the lease serialises consumption.
  */
 import path from 'node:path';
+import * as hostRuntime from '@principles/host-runtime';
 import {
   computeFeatureFlagsFromConfig,
   createRuntimeStateHandle,
@@ -73,6 +74,7 @@ import {
   type Stage2CorrectionCycleReport,
   type RunIdleTurnAuditCycleReport,
   type IdleTurnAuditor,
+  type DiagnosisPostProcessingReport,
 } from '@principles/host-runtime';
 import { WORKBUDDY_TOOL_SEMANTICS, WORKBUDDY_TOOL_SEMANTIC_MAPPINGS } from '../tool-semantics.js';
 import { catchUpWorkbuddyIngestion, type WorkbuddyCatchUpResult } from '../ingestion/catch-up.js';
@@ -93,6 +95,8 @@ export interface WorkbuddyWorkerCycleStepReport {
     readonly nextAction?: string;
   } | null;
   readonly downstream: InternalizationConsumerCycleOutcome | null;
+  readonly postProcessing?: DiagnosisPostProcessingReport | null;
+  readonly postProcessingError?: string;
   /** PRI-1296: bounded exact-target evidence reconcile, before candidate picking. */
   readonly targetEvidenceReconcile?: TargetEvidenceReconcileReport;
   /** Phase B Stage-2 review step (after downstream, ≤2 candidates / ≤60s aggregate). */
@@ -383,6 +387,24 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     }
   }
 
+  let postProcessing: DiagnosisPostProcessingReport | null = null;
+  let postProcessingFailure: string | undefined;
+  if (!diagnosticianDisabled) {
+    writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'post_processing', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.post_processing).toISOString() });
+    if (typeof hostRuntime.runSucceededDiagnosisPostProcessing !== 'function') {
+      postProcessingFailure = 'post_processing_runtime_requires_update';
+    } else {
+      try {
+        postProcessing = await hostRuntime.runSucceededDiagnosisPostProcessing({
+          workspaceDir, owner: WORKER_OWNER, effectiveConfig: config.effective, sourceMaterialAuthorization,
+          emitEvent: (event, detail) => emitEvent('WORKBUDDY_WORKER_' + event, detail),
+        });
+      } catch (error) {
+        postProcessingFailure = 'post_processing_continuation_failed:' + (error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200));
+      }
+    }
+  }
+
   // Step 6 — ONE bounded downstream consumer cycle via the shared executor,
   // with the WorkBuddy host declaration (probe-verified tool names: Read /
   // Write / Edit / Bash are capitalized) persisted for host-neutral consumers.
@@ -402,7 +424,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
       mode: 'degraded',
       reason,
       nextAction: 'Repair WorkBuddy host declaration persistence (.pd/host-tool-semantics/workbuddy.json) before running the downstream internalization cycle; the worker retries automatically on the next cycle.',
-      report: { catchUp, reconcile, diagnostician, downstream: null, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}) },
+      report: { catchUp, reconcile, diagnostician, postProcessing, ...(postProcessingFailure === undefined ? {} : { postProcessingError: postProcessingFailure }), downstream: null, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}) },
     };
   }
   writeWorkerLiveness(workspaceDir, LIVENESS_FILE, { runningStage: 'downstream_cycle', stageDeadline: new Date(Date.now() + WORKER_LIVENESS_STAGE_DEADLINE_MS.downstream_cycle).toISOString() });
@@ -463,6 +485,7 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
     : catchUp.status === 'degraded' ? `catch_up:${catchUp.reason ?? 'degraded'}`
     : diagnostician?.status === 'failed' && diagnostician.errorCategory !== 'lease_conflict' ? `diagnostician_failed:${diagnostician.message ?? 'max_attempts_exceeded'}`
     : diagnostician?.status === 'degraded' ? `diagnostician_degraded:${diagnostician.message ?? 'unknown'}`
+    : postProcessingFailure !== undefined ? postProcessingFailure
     : downstream.skipReason === 'runtime_config_error' || downstream.skipReason === 'cycle_error' || downstream.skipReason === 'config_malformed' ? `downstream:${downstream.skipReason}`
     : !stage2.ok ? `stage2:${stage2.reason ?? 'failed'}`
     : undefined;
@@ -497,7 +520,9 @@ export async function runWorkbuddyWorkspaceWorkerCycle(options: WorkbuddyWorkerC
   return {
     ...base,
     mode: degradedReason !== undefined ? 'degraded' : 'ready',
-    ...(degradedReason !== undefined ? { reason: degradedReason, nextAction: 'Inspect the governance workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.' } : {}),
-    report: { catchUp, reconcile, diagnostician, downstream, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}), stage2, idleAudit },
+    ...(degradedReason !== undefined ? { reason: degradedReason, nextAction: degradedReason === 'post_processing_runtime_requires_update'
+      ? 'Update PD Host Runtime and its host adapters together, then let the worker retry post-processing.'
+      : 'Inspect the governance workspace .pd/config.yaml runtime profile and the per-step report above; the worker retries automatically on the next cycle.' } : {}),
+    report: { catchUp, reconcile, diagnostician, postProcessing, ...(postProcessingFailure === undefined ? {} : { postProcessingError: postProcessingFailure }), downstream, ...(targetEvidenceReconcile !== null ? { targetEvidenceReconcile } : {}), stage2, idleAudit },
   };
 }
