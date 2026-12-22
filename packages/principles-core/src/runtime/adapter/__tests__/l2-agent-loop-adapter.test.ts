@@ -12,7 +12,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // vi.hoisted runs before vi.mock factories, so shared mutable state lives here.
-type LoopCfg = { finishTurn?: (turn: { message: { stopReason: string } }) => unknown; beforeToolCall?: (ctx: { toolCall: { name: string } }) => Promise<unknown> };
+type LoopCfg = {
+  finishTurn?: (turn: { message: { stopReason: string }; toolResults?: unknown[] }) => unknown;
+  prepareNextTurn?: () => unknown;
+  beforeToolCall?: (ctx: { toolCall: { name: string } }) => Promise<unknown>;
+};
 type LoopImpl = ((...args: never[]) => Promise<unknown[]>) | null;
 
 const hoisted = vi.hoisted((): {
@@ -293,9 +297,78 @@ describe('PRI-419 L2AgentLoopAdapter — telemetry', () => {
     const turnCalls = emitTelemetryMock.mock.calls.filter(c => c[0]?.eventType === 'dreamer_l2_turn' && c[0]?.payload?.toolName);
     expect(turnCalls.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('aggregates tool execution durations into dreamer_l2_complete telemetry', async () => {
+    const adapter = makeAdapter();
+    hoisted.impl = async (...args: unknown[]) => {
+      const context = args[1] as { tools?: { name: string; execute: (id: string, params: unknown) => Promise<unknown> }[] };
+      const emit = args[3] as (event: Record<string, unknown>) => Promise<void>;
+      await emit({ type: 'tool_execution_end', toolName: 'read_principles', isError: true, durationMs: 42 });
+      await emit({ type: 'tool_execution_end', toolName: 'read_principles', isError: false, durationMs: 8 });
+      await emit({ type: 'tool_execution_end', toolName: 'read_artifact', isError: false });
+      const submit = context.tools?.find(t => t.name === 'submit_output');
+      if (submit) await submit.execute('call-1', VALID_DREAMER_OUTPUT);
+      return [];
+    };
+
+    await adapter.startRun(makeStartRun());
+    const completeCalls = emitTelemetryMock.mock.calls.filter(c => c[0]?.eventType === 'dreamer_l2_complete');
+    expect(completeCalls[0]?.[0]?.payload?.toolDurationsMs).toEqual({ read_principles: 50 });
+    // Duration capture must not duplicate the per-tool dreamer_l2_turn event.
+    const endEvents = emitTelemetryMock.mock.calls.filter(
+      c => c[0]?.eventType === 'dreamer_l2_turn' && c[0]?.payload?.phase === 'tool_execution_end',
+    );
+    expect(endEvents).toHaveLength(0);
+  });
 });
 
 describe('PRI-419 L2AgentLoopAdapter — error paths', () => {
+  it('surfaces stopReason error as a hard failure without empty-response retries', async () => {
+    const adapter = makeAdapter({ maxEmptyRetries: 2, l2FallbackToL1: false, totalBudgetMs: 60_000 });
+    let attempts = 0;
+    hoisted.impl = async (
+      _p: unknown,
+      _c: unknown,
+      config: { finishTurn?: (turn: unknown) => unknown },
+    ) => {
+      attempts += 1;
+      config.finishTurn?.({ message: { stopReason: 'error', errorMessage: 'provider exploded' }, toolResults: [] });
+      return [{ role: 'assistant', content: '' }];
+    };
+
+    await expect(adapter.startRun(makeStartRun())).rejects.toThrow(/L2 turn ended with error: provider exploded/);
+    expect(attempts).toBe(1);
+    const completeCalls = emitTelemetryMock.mock.calls.filter(c => c[0]?.eventType === 'dreamer_l2_complete');
+    expect(completeCalls[0]?.[0]?.payload?.retryCount).toBe(0);
+  });
+
+  it('classifies a caller cancelRun as cancelled, not timeout, and skips the L1 fallback', async () => {
+    const adapter = makeAdapter({ l2FallbackToL1: true, totalBudgetMs: 60_000 });
+    let markStarted: () => void = () => undefined;
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    hoisted.impl = async (...args: unknown[]) => {
+      markStarted();
+      const signal = args[4] as AbortSignal | undefined;
+      await new Promise<void>((resolve) => {
+        if (signal?.aborted) resolve();
+        else signal?.addEventListener('abort', () => resolve(), { once: true });
+      });
+      throw new Error('aborted by caller');
+    };
+
+    const runPromise = adapter.startRun(makeStartRun());
+    await started;
+    const startedEvent = emitTelemetryMock.mock.calls.find(
+      c => c[0]?.eventType === 'dreamer_l2_turn' && c[0]?.payload?.phase === 'loop_started',
+    );
+    const runId = startedEvent?.[0]?.payload?.runId as string | undefined;
+    if (runId === undefined) { expect.fail('loop_started telemetry missing runId'); return; }
+    await adapter.cancelRun(runId);
+
+    await expect(runPromise).rejects.toMatchObject({ category: 'cancelled' });
+    expect(mockComplete).not.toHaveBeenCalled();
+  });
+
   it('throws runtime_unavailable when the API key env is missing', async () => {
     delete process.env.TEST_API_KEY;
     const adapter = makeAdapter();
@@ -311,6 +384,31 @@ describe('PRI-419 L2AgentLoopAdapter — error paths', () => {
     const adapter = makeAdapter();
     const caps = await adapter.getCapabilities();
     expect(caps.supportsToolUse).toBe(true);
+  });
+});
+
+describe('PRI-419 L2AgentLoopAdapter — in-place finalization nudge', () => {
+  it('nudges once after prior tool results and never without them', async () => {
+    const adapter = makeAdapter({ maxTurns: 6 });
+    hoisted.mockReturn = [{ role: 'assistant', content: JSON.stringify(VALID_DREAMER_OUTPUT) }];
+    await adapter.startRun(makeStartRun());
+    const config = hoisted.lastLoopConfig;
+    const finishFn = config.finishTurn;
+    const {prepareNextTurn} = config;
+    if (!finishFn || !prepareNextTurn) { expect.fail('loop hooks not wired'); return; }
+
+    // A text-only stop with no prior tool results stays a plain empty turn.
+    expect(finishFn({ message: { stopReason: 'stop' }, toolResults: [] })).toBeUndefined();
+    // Tool results recorded on a turn make the next text-only stop eligible for one nudge.
+    expect(finishFn({ message: { stopReason: 'stop' }, toolResults: [{ role: 'toolResult' }] })).toBeUndefined();
+    expect(finishFn({ message: { stopReason: 'stop' }, toolResults: [] })).toEqual({ action: 'continue' });
+    // The reminder is injected exactly once, on the following turn start.
+    expect(prepareNextTurn()).toMatchObject({
+      messages: [{ role: 'user', content: expect.stringContaining('submit_output') }],
+    });
+    expect(prepareNextTurn()).toBeUndefined();
+    // A second text-only stop after the single nudge is not nudged again.
+    expect(finishFn({ message: { stopReason: 'stop' }, toolResults: [] })).toBeUndefined();
   });
 });
 

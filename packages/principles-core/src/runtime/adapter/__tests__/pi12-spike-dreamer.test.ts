@@ -229,11 +229,12 @@ describe('SPEC-PD-PI12-COMPAT-001 E02 — Dreamer L2 on real Pi 1.2 runAgentLoop
   it('in-place finalization nudge preserves prior tool results when model stops without submit_output', async () => {
     const adapter = makeAdapter({ maxTurns: 5, maxEmptyRetries: 0, l2FallbackToL1: false });
     const seen: SeenRequest[] = [];
+    const recordRequest = capture(seen);
     faux().setResponses([
       fauxAssistantMessage([fauxToolCall('read_principles', {})], { stopReason: 'toolUse' }),
       fauxAssistantMessage('Done reviewing principles, stopping now.'),
       (ctx) => {
-        seen.push(snapshot(ctx));
+        recordRequest(ctx);
         return fauxAssistantMessage([fauxToolCall('submit_output', VALID_DREAMER_OUTPUT)], { stopReason: 'toolUse' });
       },
     ]);

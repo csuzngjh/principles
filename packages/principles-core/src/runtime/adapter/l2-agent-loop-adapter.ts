@@ -252,7 +252,7 @@ const DEFAULT_MAX_EMPTY_RETRIES = 2;
 type L2AttemptResult =
   | { status: 'ok'; output: unknown; usedTextFallback: boolean }
   | { status: 'empty' }
-  | { status: 'error'; reason: string; timedOut: boolean };
+  | { status: 'error'; reason: string; timedOut: boolean; cancelled?: boolean };
 /**
  * Maximum number of completed run records retained in memory. The runs Map is bounded to
  * prevent unbounded growth in long-running services (e.g. the auto-consumer wakes every 120s).
@@ -397,6 +397,8 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
       budgetTimedOut = true;
       abortController.abort();
     }, totalBudgetMs);
+    const ownerCancelled = (): boolean =>
+      abortController.signal.aborted && abortController.signal.reason === 'cancelled';
 
     // Build the prompt message (the dreamer prompt builder already produces one JSON-string message).
     // Serialized before the try block: if inputPayload is non-serializable (circular/BigInt),
@@ -593,7 +595,12 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         );
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
-        return { status: 'error', reason, timedOut: budgetTimedOut };
+        return {
+          status: 'error',
+          reason,
+          timedOut: budgetTimedOut,
+          ...(ownerCancelled() ? { cancelled: true } : {}),
+        };
       }
 
       totalTurnCount += turnCount;
@@ -610,6 +617,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
           status: 'error',
           reason: detail ? `L2 turn ended with ${stopReason}: ${detail}` : `L2 turn ended with ${stopReason}`,
           timedOut: budgetTimedOut,
+          ...(ownerCancelled() ? { cancelled: true } : {}),
         };
       }
       const fallbackText = extractLastAssistantText(transcript);
@@ -626,7 +634,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     // Each retry uses fresh state (EP-05). Empty responses (no submit_output, no parseable
     // text) trigger a retry; the model API returns content=[] ~57% of the time on long prompts.
     let l2Result: L2AttemptResult | null = null;
-    let lastError: { reason: string; timedOut: boolean } | null = null;
+    let lastError: { reason: string; timedOut: boolean; cancelled?: boolean } | null = null;
     const maxAttempts = 1 + maxEmptyRetries;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -649,7 +657,11 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
       }
       if (l2Result.status === 'error') {
         // Loop threw (timeout or execution error). Stop retrying — retrying a timeout wastes budget.
-        lastError = { reason: l2Result.reason, timedOut: l2Result.timedOut };
+        lastError = {
+          reason: l2Result.reason,
+          timedOut: l2Result.timedOut,
+          ...(l2Result.cancelled === true ? { cancelled: true } : {}),
+        };
         break;
       }
       // status === 'empty' → retry if attempts remain (loop continues).
@@ -671,8 +683,9 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     // L2 failed (empty response on all attempts, or a throw). Try L1 fallback if enabled.
     const failureReason = lastError ? lastError.reason : 'L2 loop produced empty response on all attempts (no submit_output, no parseable JSON)';
     const failureTimedOut = lastError ? lastError.timedOut : false;
+    const failureCancelled = lastError?.cancelled === true;
 
-    if (l2FallbackToL1) {
+    if (l2FallbackToL1 && !failureCancelled) {
       this.eventEmitter.emitTelemetry({
         eventType: 'dreamer_l2_fallback_to_l1',
         traceId: taskId,
@@ -713,9 +726,13 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
     runState.endedAt = new Date().toISOString();
     this.emitComplete({ taskId, runId, turnCount: totalTurnCount, toolsInvoked, toolDurationsMs, usedFallback: false, timedOut: failureTimedOut, retryCount: totalRetryCount });
     throw new PDRuntimeError(
-      failureTimedOut ? 'timeout' : 'output_invalid',
+      failureCancelled ? 'cancelled' : failureTimedOut ? 'timeout' : 'output_invalid',
       `L2 dreamer failed after ${totalRetryCount} retries: ${failureReason}`,
-      { nextAction: failureTimedOut ? 'increase totalBudgetMs or use a faster model' : 'check model tool-use support or enable l2FallbackToL1' },
+      {
+        nextAction: failureCancelled
+          ? 'rerun the task if the cancellation was unintended'
+          : failureTimedOut ? 'increase totalBudgetMs or use a faster model' : 'check model tool-use support or enable l2FallbackToL1',
+      },
     );
   }
 
@@ -809,7 +826,7 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
   async cancelRun(runId: string): Promise<void> {
     const controller = this.abortControllers.get(runId);
     if (controller) {
-      controller.abort();
+      controller.abort('cancelled');
     }
   }
 
