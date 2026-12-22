@@ -156,7 +156,7 @@ describe('catchUpCodexIngestion', () => {
     expect(result.remainingLagRollouts).toEqual([ROLLOUT_UUID]);
   });
 
-  it('bounds rollouts per invocation and repeated passes converge the remainder', async () => {
+  function seedPair() {
     ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
     const secondUuid = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
     const secondSessions = path.join(codexHome, 'sessions', '2026', '08', '30');
@@ -172,6 +172,41 @@ describe('catchUpCodexIngestion', () => {
     const listed = listGovernanceCheckpoints({ workspaceDir, hostKind: 'codex' });
     expect(listed.ok && listed.checkpoints.length).toBe(2);
 
+    return secondUuid;
+  }
+
+  it.each(['missing', 'truncated'])('rotates a %s transcript without advancing its cursor', async failure => {
+    const secondUuid = seedPair();
+    const checkpoint = () => readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: ROLLOUT_UUID });
+    const before = checkpoint();
+    if (!before || !('byteOffset' in before)) throw new Error('missing seeded checkpoint');
+    const original = fs.readFileSync(transcriptPath);
+    if (failure === 'missing') fs.renameSync(transcriptPath, transcriptPath + '.away');
+    else fs.writeFileSync(transcriptPath, original.subarray(0, 10));
+    const pass = (step: number) => catchUpCodexIngestion({
+      workspaceDir, env: { CODEX_HOME: codexHome }, maxRollouts: 1, now: new Date(Date.now() + step * 1000),
+    });
+    expect(await pass(1)).toMatchObject({ status: 'degraded', remainingLagRollouts: [ROLLOUT_UUID] });
+    expect(await pass(2)).toMatchObject({ status: 'ok', rollouts: [{ rolloutIdentity: secondUuid }] });
+    expect(checkpoint()).toMatchObject({
+      byteOffset: before.byteOffset, lastOrdinal: before.lastOrdinal, lastDegradationReason: expect.any(String),
+    });
+    fs.writeFileSync(transcriptPath, original);
+    expect(await pass(3)).toMatchObject({ status: 'ok', rollouts: [{ rolloutIdentity: ROLLOUT_UUID, outcome: { inserted: 0 } }] });
+  });
+
+  it('does not reschedule a missing rollout after consent is revoked', async () => {
+    seedPair();
+    const list = () => listGovernanceCheckpoints({ workspaceDir, hostKind: 'codex' });
+    const before = list();
+    fs.renameSync(transcriptPath, transcriptPath + '.away');
+    writeCodexConsent(workspaceDir, 'revoked');
+    await catchUpCodexIngestion({ workspaceDir, env: { CODEX_HOME: codexHome }, maxRollouts: 1 });
+    expect(list()).toEqual(before);
+  });
+
+  it('bounds rollouts per invocation and repeated passes converge the remainder', async () => {
+    seedPair();
     const first = await catchUpCodexIngestion({ workspaceDir, env: { CODEX_HOME: codexHome }, maxRollouts: 1 });
     if (first.status === 'skipped') throw new Error(`unexpected skip: ${first.reason}`);
     expect(first.rollouts).toHaveLength(1);

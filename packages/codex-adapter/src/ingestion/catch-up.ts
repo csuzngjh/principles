@@ -17,6 +17,7 @@
  */
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import {
+  deferGovernanceCheckpoint,
   loadPdConfigForPlugin,
   listGovernanceCheckpoints,
   readConversationIngestionConsent,
@@ -100,13 +101,30 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
 
   const rollouts: CodexCatchUpRolloutResult[] = [];
   const remainingLagRollouts: string[] = [];
+  // The store lists oldest first. A failed rollout must yield its slot
+  // without moving the committed byte offset or consuming later records.
+  const deferFailure = (rolloutIdentity: string, failure: Extract<CodexIngestionOutcome, { status: 'degraded' }>) => {
+    const currentConsent = readConversationIngestionConsent(workspaceDir, 'codex');
+    if (!currentConsent.ok || currentConsent.record?.decision !== 'granted' || failure.reason.startsWith('consent_not_granted:')) {
+      return failure;
+    }
+    const deferred = deferGovernanceCheckpoint({
+      workspaceDir, hostKind: 'codex', rolloutIdentity, reason: failure.reason, now: (options.now ?? new Date()).toISOString(),
+    });
+    return deferred.ok ? failure : {
+      ...failure,
+      warnings: [...failure.warnings, `checkpoint_defer_failed:${deferred.reason}`],
+    };
+  };
   for (const checkpoint of checkpoints) {
     const located = locateCodexTranscriptByRolloutIdentity(home.home, checkpoint.rolloutIdentity);
     if (!located.ok) {
       remainingLagRollouts.push(checkpoint.rolloutIdentity);
       rollouts.push({
         rolloutIdentity: checkpoint.rolloutIdentity,
-        outcome: { status: 'degraded', reason: located.reason, nextAction: located.nextAction, warnings: [] },
+        outcome: deferFailure(checkpoint.rolloutIdentity, {
+          status: 'degraded', reason: located.reason, nextAction: located.nextAction, warnings: [],
+        }),
         admissionDegradations: [],
       });
       continue;
@@ -127,7 +145,11 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
     if (outcome.status !== 'ok' || outcome.lagBytes > 0) {
       remainingLagRollouts.push(checkpoint.rolloutIdentity);
     }
-    rollouts.push({ rolloutIdentity: checkpoint.rolloutIdentity, outcome, admissionDegradations });
+    rollouts.push({
+      rolloutIdentity: checkpoint.rolloutIdentity,
+      outcome: outcome.status === 'degraded' ? deferFailure(checkpoint.rolloutIdentity, outcome) : outcome,
+      admissionDegradations,
+    });
   }
   const unexaminedRollouts = unprocessed.map((leftover) => leftover.rolloutIdentity);
 

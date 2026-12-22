@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PROMOTION_EVIDENCE_THRESHOLDS,
   REQUIRED_PROMOTION_CHECK_IDS,
   evaluateRuleCodePromotionReadiness,
   type PromotionEvidenceSnapshot,
@@ -90,10 +91,10 @@ describe('evaluateRuleCodePromotionReadiness', () => {
   });
 
   it.each([
-    ['less than 24 hours', { firstObservedAt: '2026-08-20T00:00:00.001Z' }],
-    ['fewer than 20 eligible evaluations', { observed: 19 }],
-    ['fewer than 3 matches', { matched: 2 }],
-    ['no neutral-control sample', { neutralControl: 0 }],
+    ['less than minimum shadow age', { firstObservedAt: new Date(Date.parse(snapshot.createdAt) - PROMOTION_EVIDENCE_THRESHOLDS.minShadowAgeMs + 1).toISOString() }],
+    ['fewer than minimum eligible evaluations', { observed: PROMOTION_EVIDENCE_THRESHOLDS.minObservedSamples - 1 }],
+    ['fewer than minimum matches', { matched: PROMOTION_EVIDENCE_THRESHOLDS.minMatchedSamples - 1 }],
+    ['no neutral-control sample', { neutralControl: PROMOTION_EVIDENCE_THRESHOLDS.minNeutralControlSamples - 1 }],
   ])('keeps promotion evidence-insufficient when %s', (_name, shadowSummary) => {
     const result = evaluateRuleCodePromotionReadiness({
       evaluationId: 'eval-insufficient', artifactId: 'artifact-1', artifactDigest: 'sha256:artifact',

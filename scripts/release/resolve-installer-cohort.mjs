@@ -96,6 +96,108 @@ function gitHeads(packument) {
   return heads;
 }
 
+function parsePositiveIntEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseNonNegativeIntEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function evaluatePackument({ packument, productVersion, expectCohort, pkg }) {
+  if (packument === null) {
+    return { ok: false, retryable: true, status: 'REGISTRY_ERROR', detail: `${pkg} is not published to the registry — the npm channel this release must be bound to does not exist.` };
+  }
+
+  const latestVersion = packument?.['dist-tags']?.latest;
+  if (typeof latestVersion !== 'string') {
+    return { ok: false, retryable: false, status: 'ABSENT_COHORT', detail: `${pkg} has no \`latest\` dist-tag on the registry — there is no npm channel release to bind this asset to.` };
+  }
+  const latestManifest = packument.versions?.[latestVersion] ?? null;
+  const cohort = typeof latestManifest?.gitHead === 'string' && GIT_SHA.test(latestManifest.gitHead)
+    ? latestManifest.gitHead
+    : null;
+
+  if (expectCohort !== undefined) {
+    // cohort_sha is an identity ASSERTION about the current npm latest, never
+    // a historical selector. Once `latest` moved to another commit, naming an
+    // older published cohort would make the console-update channel ship
+    // different bytes than a fresh npm install receives.
+    if (cohort === null) {
+      return { ok: false, retryable: false, status: 'ABSENT_COHORT', detail: `${pkg}@${latestVersion} carries no gitHead, so the commit the npm channel currently serves cannot be identified. An explicit cohort_sha cannot substitute for a live channel identity.`, extra: { installerVersion: latestVersion, expectedCohort: expectCohort } };
+    }
+    if (expectCohort !== cohort) {
+      const heads = gitHeads(packument);
+      if (!heads.has(expectCohort)) {
+        // Immediately after publish-npm.yml uploads create-principles-disciple,
+        // npm registry CDN propagation can lag 15-60s before dist-tags.latest
+        // reflects the newly published cohort. Retryable in mode=publish only.
+        return { ok: false, retryable: true, status: 'EXPLICIT_UNPUBLISHED', detail: `cohort ${expectCohort} is not recorded as the gitHead of any published ${pkg} release, so it cannot be the bytes a fresh install receives. Publish the npm train for this cohort first.`, extra: { expectedCohort: expectCohort } };
+      }
+      const latestProduct = productVersionAt(cohort);
+      return {
+        ok: false,
+        retryable: false,
+        status: 'EXPLICIT_NOT_LATEST',
+        detail: `EXPLICIT_NOT_LATEST: cohort_sha ${expectCohort} is a published ${pkg} release, but npm \`latest\` now points at ${cohort} (${pkg}@${latestVersion}, product version ${latestProduct.ok ? latestProduct.version : 'unreadable'}). Publishing the older cohort would make the console-update channel carry a different code identity than a fresh npm install. cohort_sha asserts the CURRENT npm latest commit; historical cohorts cannot be republished onto the active channel.`,
+        extra: {
+          expectedCohort: expectCohort,
+          expectedCommit: expectCohort,
+          actualLatestCommit: cohort,
+          installerVersion: latestVersion,
+          actualProductVersion: latestProduct.ok ? latestProduct.version : null,
+        },
+      };
+    }
+    const atCohort = productVersionAt(expectCohort);
+    if (!atCohort.ok) {
+      return { ok: false, retryable: false, status: 'COMMIT_UNAVAILABLE', detail: `cohort ${expectCohort} is the npm latest commit but its root manifest is not readable in this checkout (fetch the commit before dispatching).`, extra: { expectedCohort: expectCohort, installerVersion: latestVersion } };
+    }
+    if (atCohort.version !== productVersion) {
+      return { ok: false, retryable: false, status: 'VERSION_MISMATCH', detail: `npm latest (${pkg}@${latestVersion}) points at cohort ${expectCohort}, whose root manifest carries product version ${atCohort.version}, not ${productVersion}. Publish the product version that cohort carries.`, extra: { expectedCohort: expectCohort, installerVersion: latestVersion, cohortProductVersion: atCohort.version } };
+    }
+    return {
+      ok: true,
+      payload: { status: 'MATCH', via: 'explicit', productVersion, package: pkg, installerVersion: latestVersion, cohort: expectCohort },
+      log: `npm channel: product ${productVersion} is ${pkg}@${latestVersion} from ${expectCohort.slice(0, 10)} (explicit cohort, asserted equal to npm latest).`,
+    };
+  }
+
+  if (cohort === null) {
+    // rc-9: an identity this check depends on being unreadable is reported,
+    // never treated as agreement.
+    return { ok: false, retryable: false, status: 'ABSENT_COHORT', detail: `${pkg}@${latestVersion} carries no gitHead, so the cohort the npm channel shipped cannot be identified. Refusing to publish an asset that might differ from those bytes.`, extra: { installerVersion: latestVersion } };
+  }
+  const atCohort = productVersionAt(cohort);
+  if (!atCohort.ok) {
+    return { ok: false, retryable: false, status: 'COMMIT_UNAVAILABLE', detail: `the npm channel's cohort ${cohort} is not readable in this checkout — fetch it before dispatching this release.`, extra: { installerVersion: latestVersion, cohort } };
+  }
+  if (atCohort.version === productVersion) {
+    return {
+      ok: true,
+      payload: { status: 'MATCH', via: 'latest', productVersion, package: pkg, installerVersion: latestVersion, cohort },
+      log: `npm channel: ${pkg}@${latestVersion} from ${cohort.slice(0, 10)} carries product ${productVersion}; the release asset must build from that cohort.`,
+    };
+  }
+
+  // The live channel serves a different product version. There is deliberately
+  // no "pass cohort_sha = <older cohort>" suggestion: an older cohort may not
+  // be republished onto the active channel while `latest` points elsewhere.
+  return {
+    ok: false,
+    retryable: true,
+    status: 'VERSION_LAGS',
+    detail: `the npm channel serves product version ${atCohort.version} (${pkg}@${latestVersion}, cohort ${cohort.slice(0, 10)}), not ${productVersion}. Build the release for the product version npm currently serves; an older cohort cannot overwrite the active channel.`,
+    extra: { installerVersion: latestVersion, cohort, channelProductVersion: atCohort.version },
+  };
+}
+
 async function main() {
   const asJson = process.argv.includes('--json');
   const productVersion = argValue('--product-version');
@@ -118,92 +220,44 @@ async function main() {
     process.exit(2);
   }
 
-  let packument;
-  try {
-    // PRI-1103 freshness: never accept a cached packument. A stale
-    // `dist-tags.latest` would be read as "no drift" by every gate.
-    packument = await fetchPackument(pkg, { fresh: true });
-  } catch (err) {
-    const detail = err instanceof RegistryError ? `registry read failed (${err.status ?? 'network'}): ${err.message}` : `registry read failed: ${String(err?.message ?? err)}`;
-    // A failed registry read is never evidence of "no drift".
-    fail('REGISTRY_ERROR', `cannot resolve the npm installer channel for ${pkg}: ${detail}. Refusing to publish an asset whose cross-channel identity is unprovable.`);
-  }
-  if (packument === null) {
-    fail('REGISTRY_ERROR', `${pkg} is not published to the registry — the npm channel this release must be bound to does not exist.`);
-  }
+  // Bounded retry only in mode=publish (or when explicitly configured via env):
+  // dry-run and local invocations stay single-shot with zero wait.
+  const defaultAttempts = process.env.MODE === 'publish' ? 12 : 1;
+  const maxAttempts = parsePositiveIntEnv('PD_COHORT_RETRY_ATTEMPTS', defaultAttempts);
+  const retryDelayMs = parseNonNegativeIntEnv('PD_COHORT_RETRY_DELAY_MS', 15_000);
 
-  const latestVersion = packument?.['dist-tags']?.latest;
-  if (typeof latestVersion !== 'string') {
-    fail('ABSENT_COHORT', `${pkg} has no \`latest\` dist-tag on the registry — there is no npm channel release to bind this asset to.`);
-  }
-  const latestManifest = packument.versions?.[latestVersion] ?? null;
-  const cohort = typeof latestManifest?.gitHead === 'string' && GIT_SHA.test(latestManifest.gitHead)
-    ? latestManifest.gitHead
-    : null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let outcome;
+    try {
+      // PRI-1103 freshness: never accept a cached packument. A stale
+      // `dist-tags.latest` would be read as "no drift" by every gate.
+      const packument = await fetchPackument(pkg, { fresh: true });
+      outcome = evaluatePackument({ packument, productVersion, expectCohort, pkg });
+    } catch (err) {
+      const detail = err instanceof RegistryError ? `registry read failed (${err.status ?? 'network'}): ${err.message}` : `registry read failed: ${String(err?.message ?? err)}`;
+      // A failed registry read is never evidence of "no drift".
+      outcome = {
+        ok: false,
+        retryable: true,
+        status: 'REGISTRY_ERROR',
+        detail: `cannot resolve the npm installer channel for ${pkg}: ${detail}. Refusing to publish an asset whose cross-channel identity is unprovable.`,
+      };
+    }
 
-  if (expectCohort !== undefined) {
-    // cohort_sha is an identity ASSERTION about the current npm latest, never
-    // a historical selector. Once `latest` moved to another commit, naming an
-    // older published cohort would make the console-update channel ship
-    // different bytes than a fresh npm install receives.
-    if (cohort === null) {
-      fail('ABSENT_COHORT', `${pkg}@${latestVersion} carries no gitHead, so the commit the npm channel currently serves cannot be identified. An explicit cohort_sha cannot substitute for a live channel identity.`, { installerVersion: latestVersion, expectedCohort: expectCohort });
+    if (outcome.ok) {
+      if (asJson) process.stdout.write(`${JSON.stringify(outcome.payload)}\n`);
+      console.error(outcome.log);
+      process.exit(0);
     }
-    if (expectCohort !== cohort) {
-      const heads = gitHeads(packument);
-      if (!heads.has(expectCohort)) {
-        fail('EXPLICIT_UNPUBLISHED', `cohort ${expectCohort} is not recorded as the gitHead of any published ${pkg} release, so it cannot be the bytes a fresh install receives. Publish the npm train for this cohort first.`, { expectedCohort: expectCohort });
-      }
-      const latestProduct = productVersionAt(cohort);
-      fail(
-        'EXPLICIT_NOT_LATEST',
-        `EXPLICIT_NOT_LATEST: cohort_sha ${expectCohort} is a published ${pkg} release, but npm \`latest\` now points at ${cohort} (${pkg}@${latestVersion}, product version ${latestProduct.ok ? latestProduct.version : 'unreadable'}). Publishing the older cohort would make the console-update channel carry a different code identity than a fresh npm install. cohort_sha asserts the CURRENT npm latest commit; historical cohorts cannot be republished onto the active channel.`,
-        {
-          expectedCohort: expectCohort,
-          expectedCommit: expectCohort,
-          actualLatestCommit: cohort,
-          installerVersion: latestVersion,
-          actualProductVersion: latestProduct.ok ? latestProduct.version : null,
-        },
-      );
-    }
-    const atCohort = productVersionAt(expectCohort);
-    if (!atCohort.ok) {
-      fail('COMMIT_UNAVAILABLE', `cohort ${expectCohort} is the npm latest commit but its root manifest is not readable in this checkout (fetch the commit before dispatching).`, { expectedCohort: expectCohort, installerVersion: latestVersion });
-    }
-    if (atCohort.version !== productVersion) {
-      fail('VERSION_MISMATCH', `npm latest (${pkg}@${latestVersion}) points at cohort ${expectCohort}, whose root manifest carries product version ${atCohort.version}, not ${productVersion}. Publish the product version that cohort carries.`, { expectedCohort: expectCohort, installerVersion: latestVersion, cohortProductVersion: atCohort.version });
-    }
-    const payload = { status: 'MATCH', via: 'explicit', productVersion, package: pkg, installerVersion: latestVersion, cohort: expectCohort };
-    if (asJson) process.stdout.write(`${JSON.stringify(payload)}\n`);
-    console.error(`npm channel: product ${productVersion} is ${pkg}@${latestVersion} from ${expectCohort.slice(0, 10)} (explicit cohort, asserted equal to npm latest).`);
-    process.exit(0);
-  }
 
-  if (cohort === null) {
-    // rc-9: an identity this check depends on being unreadable is reported,
-    // never treated as agreement.
-    fail('ABSENT_COHORT', `${pkg}@${latestVersion} carries no gitHead, so the cohort the npm channel shipped cannot be identified. Refusing to publish an asset that might differ from those bytes.`, { installerVersion: latestVersion });
+    if (!outcome.retryable || attempt >= maxAttempts) {
+      fail(outcome.status, outcome.detail, outcome.extra);
+    }
+    console.error(`npm registry has not propagated ${productVersion} yet (${outcome.status}, attempt ${attempt}/${maxAttempts}); waiting ${retryDelayMs}ms before retry...`);
+    if (retryDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    }
   }
-  const atCohort = productVersionAt(cohort);
-  if (!atCohort.ok) {
-    fail('COMMIT_UNAVAILABLE', `the npm channel's cohort ${cohort} is not readable in this checkout — fetch it before dispatching this release.`, { installerVersion: latestVersion, cohort });
-  }
-  if (atCohort.version === productVersion) {
-    const payload = { status: 'MATCH', via: 'latest', productVersion, package: pkg, installerVersion: latestVersion, cohort };
-    if (asJson) process.stdout.write(`${JSON.stringify(payload)}\n`);
-    console.error(`npm channel: ${pkg}@${latestVersion} from ${cohort.slice(0, 10)} carries product ${productVersion}; the release asset must build from that cohort.`);
-    process.exit(0);
-  }
-
-  // The live channel serves a different product version. There is deliberately
-  // no "pass cohort_sha = <older cohort>" suggestion: an older cohort may not
-  // be republished onto the active channel while `latest` points elsewhere.
-  fail(
-    'VERSION_LAGS',
-    `the npm channel serves product version ${atCohort.version} (${pkg}@${latestVersion}, cohort ${cohort.slice(0, 10)}), not ${productVersion}. Build the release for the product version npm currently serves; an older cohort cannot overwrite the active channel.`,
-    { installerVersion: latestVersion, cohort, channelProductVersion: atCohort.version },
-  );
 }
 
 await main();

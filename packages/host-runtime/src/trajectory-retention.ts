@@ -401,6 +401,13 @@ function skipReport(args: {
 export interface PolicyDecisionRetentionReport {
   status: 'purged' | 'skipped' | 'degraded';
   purged: number;
+  /**
+   * Present on `purged`. Expired decisions that were kept because they belong to a still-active
+   * shadow activation: its evidence window must stay reconstructable until the Owner promotes,
+   * rejects or restarts the observation. Reported, never silent — the count is how an operator
+   * sees that the ledger is growing for that reason.
+   */
+  retainedForActiveShadow?: { activations: number; decisions: number };
   reason?: string;
   nextAction?: string;
 }
@@ -413,8 +420,8 @@ function purgePolicyDecisions(workspaceDir: string, cutoff: string): PolicyDecis
   let connection: SqliteConnection | undefined;
   try {
     connection = new SqliteConnection({ workspaceDir, readonly: false, bootstrapIfMissing: false, busyTimeoutMs: TRAJECTORY_RETENTION_WRITE_LOCK_WAIT_MS });
-    const purged = new SqliteDecisionLedgerStore(connection).purgeDecisionsOlderThan(new Date(cutoff));
-    return { status: 'purged', purged };
+    const purge = new SqliteDecisionLedgerStore(connection).purgeDecisionsOlderThan(new Date(cutoff));
+    return { status: 'purged', purged: purge.purged, retainedForActiveShadow: purge.retainedForActiveShadow };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { status: 'degraded', purged: 0, reason: `policy_decisions_retention_failed:${message}`, nextAction: 'Inspect the governance state.db policy_decisions ledger; trajectory retention continued and this purge can be retried on the next sweep' };

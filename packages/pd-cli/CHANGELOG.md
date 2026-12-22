@@ -1,5 +1,23 @@
 # @principles/pd-cli
 
+## 5.0.10
+
+### Patch Changes
+
+- 8c38d21: Count RulePolicy shadow evidence only for the resolved promotion host in Console and CLI. Evidence remains unavailable when the host is unresolved or the ledger cannot establish complete history.
+- 9b8ee31: UX-12: Add lightweight interactive terminal review (`pd review`) so Owners can inspect, approve, or reject pending principle approvals directly from the CLI without switching to a browser.
+- Updated dependencies [3093b4d]
+- Updated dependencies [c4d290d]
+- Updated dependencies [2222a49]
+- Updated dependencies [197d380]
+- Updated dependencies [2fb11b5]
+- Updated dependencies [36c15a5]
+- Updated dependencies [8c38d21]
+  - @principles/core@14.3.0
+  - @principles/host-runtime@6.4.2
+  - principles-disciple@8.2.4
+  - @principles/codex-adapter@0.17.15
+
 ## 5.0.9
 
 ### Patch Changes

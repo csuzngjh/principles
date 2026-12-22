@@ -408,6 +408,9 @@ async function runConversationIngestion(args: { rawPayload: unknown; kind: HostE
     const outcome = ingestCodexConversation(rawPayload, kind, { workspaceDir, env });
     if (outcome.status === 'degraded') {
       diagnostics.push(diagnostic(outcome.reason, outcome.nextAction));
+      if (outcome.warnings.some(warning => warning.startsWith('degradation_event_log_failed:'))) {
+        diagnostics.push(diagnostic('degradation_event_log_failed', 'Check workspace event log writability. This ingestion failure was not logged.'));
+      }
     } else {
       for (const warning of outcome.warnings.slice(0, 2)) {
         diagnostics.push(diagnostic(warning, 'Inspect PD Workspace governance-observation state; ingestion continued.'));

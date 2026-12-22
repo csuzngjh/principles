@@ -187,7 +187,7 @@ describe('readPolicyShadowSummary', () => {
       VALUES (?, 'idem-policy-summary-restored', ?, 'code_tool_hook', 'code_tool_hook_shadow_activate', 'impl://rule-policy-eval', ?, NULL)`)
       .run(restoredId, ARTIFACT_ID, restoredActivatedAt);
     // Exercise the real retention purge on the prior activation's decision row while the session counter remains.
-    expect(ledger.purgeDecisionsOlderThan(new Date(nowMs - 10 * 86400000))).toBe(1);
+    expect(ledger.purgeDecisionsOlderThan(new Date(nowMs - 10 * 86400000)).purged).toBe(1);
 
     ledger.recordApplicable({
       ruleId: RULE_ID, ruleLineageId: 'lineage-policy-eval', artifactId: ARTIFACT_ID,
@@ -212,5 +212,31 @@ describe('readPolicyShadowSummary', () => {
     const broken = readPolicyShadowSummary({ workspaceDir, targetHostKind: 'openclaw', activationId: restoredId, now: readAt });
     expect(broken.observed).toBeNull();
     expect(broken.unavailableReason).toBe('policy_shadow_aggregate_only');
+  });
+
+  it('preserves decisions belonging to an active shadow activation during retention purge', () => {
+    const connection = seedActivation(workspaceDir);
+    const db = connection.getDb();
+    const ledger = new SqliteDecisionLedgerStore(connection);
+    const nowMs = Date.now();
+    const oldActivatedAt = new Date(nowMs - 12 * 86400000).toISOString();
+    const oldDecisionAt = new Date(nowMs - 10 * 86400000);
+    db.prepare('UPDATE activations SET activated_at = ?, deactivated_at = NULL WHERE activation_id = ?')
+      .run(oldActivatedAt, ACTIVATION_ID);
+    ledger.recordApplicable({
+      ruleId: RULE_ID, ruleLineageId: 'lineage-policy-eval', artifactId: ARTIFACT_ID,
+      activationId: ACTIVATION_ID, mode: 'shadow', hostKind: 'openclaw',
+      projectWorkspacePath: workspaceDir, hostSessionId: 'active-shadow-session', toolCallId: 'old-active-call-1',
+      exprResult: 'true', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+      trace: { conditions: [], unknownFacts: [], notes: [] }, facts: {}, advisoryDelivered: false,
+    }, oldDecisionAt);
+
+    // Nothing is deleted, and the result reports the kept row instead of hiding it.
+    expect(ledger.purgeDecisionsOlderThan(new Date(nowMs - 8 * 86400000))).toEqual({ purged: 0, retainedForActiveShadow: { activations: 1, decisions: 1 } });
+    connection.close();
+
+    const summary = readPolicyShadowSummary({ workspaceDir, targetHostKind: 'openclaw', activationId: ACTIVATION_ID, now: new Date(nowMs).toISOString() });
+    expect(summary.unavailableReason).toBeUndefined();
+    expect(summary).toMatchObject({ observed: 1, matched: 1 });
   });
 });

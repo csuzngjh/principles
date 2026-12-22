@@ -257,7 +257,7 @@ export function useRulePolicyOverview(enabled: boolean) {
 
 type RulePolicyRead = ReturnType<typeof useRulePolicyOverview>;
 
-export function RulePolicyGovernancePanel({ read }: { read: RulePolicyRead }) {
+export function RulePolicyGovernancePanel({ read, showOverview = true }: { read: RulePolicyRead; showOverview?: boolean }) {
   const { t } = useTranslation();
   const translate: TranslateFn = (key, params) => t(key, params);
   const enforcementText = (e: Enforcement) => renderEnforcementSentence(e, translate);
@@ -298,16 +298,23 @@ export function RulePolicyGovernancePanel({ read }: { read: RulePolicyRead }) {
   const noteFor = (id: string) => notes[id]?.trim() ?? "";
 
   if (error !== null) return <>
-    <RuleOverview />
+    {showOverview && <RuleOverview />}
     <section className="mt-8 border border-line bg-panel p-4 rounded-[6px]" data-testid="rule-policy-error"><SectionTitle>{t("pages.rulePolicy.title")}</SectionTitle><p className="mt-2 text-body text-danger">{t("pages.rulePolicy.unavailable", { reason: error })}</p><Button className="mt-3" variant="outline" disabled={refreshing} onClick={() => void load()}>{t("common.retry")}</Button></section>
   </>;
   if (overview === null) return <section className="mt-8 border border-line bg-panel p-4 rounded-[6px]"><SectionTitle>{t("pages.rulePolicy.title")}</SectionTitle><p className="mt-2 text-body text-ink-3">{t("common.loading")}</p></section>;
 
-  return <section className="mt-8 space-y-6" aria-labelledby="rule-policy-title" data-testid="rule-policy-panel">
-    <div><SectionTitle id="rule-policy-title">{t("pages.rulePolicy.title")}</SectionTitle><p className="text-caption text-ink-3">{t("pages.rulePolicy.subtitle")}</p></div>
-    <RuleOverview />
-    <details className="space-y-6" data-testid="rule-policy-technical-details" open={technicalOpen} onToggle={(event) => { if (event.target === event.currentTarget) setTechnicalOpen(event.currentTarget.open); }}>
-    <summary className="cursor-pointer text-body font-medium text-ink">{t("pages.rulePolicy.technicalDetails")}</summary>
+  return <section className="mt-4 space-y-4" aria-labelledby="rule-policy-title" data-testid="rule-policy-panel">
+    {showOverview && (
+      <>
+        <div><SectionTitle id="rule-policy-title">{t("pages.rulePolicy.title")}</SectionTitle><p className="text-caption text-ink-3">{t("pages.rulePolicy.subtitle")}</p></div>
+        <RuleOverview />
+      </>
+    )}
+    <details className="group rounded-[8px] border border-line bg-panel/60 px-4 py-3 space-y-6" data-testid="rule-policy-technical-details" open={technicalOpen} onToggle={(event) => { if (event.target === event.currentTarget) setTechnicalOpen(event.currentTarget.open); }}>
+    <summary className="flex cursor-pointer list-none items-center justify-between text-body font-medium text-ink-2 transition-colors hover:text-ink [&::-webkit-details-marker]:hidden">
+      <span>{t("pages.rulePolicy.technicalDetails")}</span>
+      <span className="text-caption text-ink-4 transition-transform group-open:rotate-90" aria-hidden="true">▸</span>
+    </summary>
     {overview.unavailable.map((item) => <div key={`${item.area}-${item.reason}`} className="border-l-2 border-amber px-3 py-2 text-caption text-amber" role="alert">{t("pages.rulePolicy.areaUnavailable", { area: item.area, reason: item.reason })}<span className="block font-mono">{item.nextAction}</span></div>)}
 
     <div className="border border-line bg-panel rounded-[6px] p-4" data-testid="strictness-card">

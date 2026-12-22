@@ -1,5 +1,33 @@
 # create-principles-disciple
 
+## 1.160.26
+
+### Patch Changes
+
+- b3b1908: Product release
+
+## 1.160.25
+
+### Patch Changes
+
+- 3093b4d: Record eligible Owner-approved principle boundaries in the same transaction as the exact reviewed approval. A temporary ledger or storage failure leaves the decision pending, and a historical approval without explicit review is not backfilled.
+- c4d290d: Let the Console continue the first observation of a machine-sourced rule after a temporary setup failure, using the original Owner decision and rechecking its source evidence. This cannot reactivate a stopped rule or enable live enforcement.
+- 78fa960: Distinguish unreadable workspace records from absent records in Today and approval detail.
+- 2222a49: Clicking "Continue observing" on a RulePolicy shadow activation no longer silently stops the rule. The Console request carries no enforcement, so the decision row was written with a NULL `enforcement_json`. That newer row shadowed the earlier approval, the gate and `pd activation list` read it as `enforcement_missing`, and the rule stopped judging write-class calls with no signal to the Owner. `recordOwnerDecision` now writes the explicit enforcement when the request has a valid one, otherwise the latest non-null Owner enforcement of that activation, read inside the same write transaction (`selectInheritableEnforcementJson`, which `recoverToShadow` now reuses). An invalid explicit enforcement is rejected with a validation error (Console HTTP 400 `validation_error`), and a missing enforcement with none to inherit is rejected with `enforcement_unavailable` (Console HTTP 409) and a next action; neither writes a row. `recoverToShadow` also writes the bound enforcement on its source row. The "latest Owner decision" selection lives in one leaf module (`rule-decision-selector.ts`) shared by the gate, `evaluateRuleActivation` and the active-policy loader. The pd-console Activation page now shows when an active rule is not running ("not running" / "cannot confirm it is running") with the reason and next step; pd-console is private and ships inside `create-principles-disciple`. Decision tables are append-only, so a rule already affected stays stopped until the Owner clicks "Continue observing" on it once after upgrading. No schema, public export or feature flag changes.
+- 36c15a5: Make rule activity visible to the Owner (PRI-1362). Core adds the read-only `summarizeRuleActivity` summarizer to the `rule-policy-gate` subpath. The Console adds `GET /api/rule-policy/activity`, a one-sentence rule glance on the Today page, Owner-facing rule cards at the top of the rule panel, and collapses the technical blocks into a default-closed "technical details" section.
+- 8c38d21: Count RulePolicy shadow evidence only for the resolved promotion host in Console and CLI. Evidence remains unavailable when the host is unresolved or the ledger cannot establish complete history.
+- 79061ba: De-jargonize zh-CN Owner-facing copy in pd-console and clarify post-approval activation/rollback and update sync-delay feedback (UX-01).
+- 5c09c4e: Promote Updates from the collapsed Technical section to the visible Tools section alongside Settings, give Config Readiness a distinct icon, and align sidebar labels with page titles (UX-02).
+- 9e96461: Add direct recovery links on blocked approvals (`/workbench` for unconfirmed route, `/intent` for strategic conflicts) and an activation/rollback quick link in the post-approval receipt on ReviewPage (UX-03).
+- cc01b18: Return release channel and check completion timestamp from `/api/update/check` and render both rows in the pd-console Updates status card (UX-04).
+- 6aef3c4: Surface calm active-principle guard summary and post-approval reassurance on TodayPage finished and empty states (UX-05).
+- edbfff9: Add one-click filter reset and actionable empty-state recovery links on PrinciplesPage and ActivationPage (UX-06).
+- b97e855: Add Esc shortcut to return to the workbench queue, plus actionable recovery links/retry on DebtPage and ControlCenterPage (UX-07).
+- da852bb: Add inline clear button and Esc clearing on Principles search, localize filter/sort aria-labels, and localize intervention evidence load error on PrincipleDetailPage (UX-08).
+- 47fff9c: Upgrade IntentPage error state to human-readable StatePanel with Retry and localize submission channel/timestamp on ReportProblemPage (UX-09).
+- 2d201ce: UX-11: Redesign the pd-console sidebar into a calm three-tier editorial hierarchy (3 daily core entries, smoothly animated auto-expanding Governance & Diagnostics and Technical drawers with active-route orientation cues, and a compact bottom utility dock).
+- 9b8ee31: UX-12: Add lightweight interactive terminal review (`pd review`) so Owners can inspect, approve, or reject pending principle approvals directly from the CLI without switching to a browser.
+
 ## 1.160.24
 
 ### Patch Changes

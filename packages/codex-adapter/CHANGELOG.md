@@ -1,5 +1,19 @@
 # @principles/codex-adapter
 
+## 0.17.15
+
+### Patch Changes
+
+- 197d380: Verify supported Codex desktop builds and bind shell outcomes by native tool identity.
+- Updated dependencies [3093b4d]
+- Updated dependencies [c4d290d]
+- Updated dependencies [2222a49]
+- Updated dependencies [2fb11b5]
+- Updated dependencies [36c15a5]
+- Updated dependencies [8c38d21]
+  - @principles/core@14.3.0
+  - @principles/host-runtime@6.4.2
+
 ## 0.17.14
 
 ### Patch Changes

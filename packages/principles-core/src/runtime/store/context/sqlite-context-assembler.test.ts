@@ -9,6 +9,7 @@
  * RunStore + HistoryQuery for integration coverage.
  */
 import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
+import { RootCausePromptBuilder } from '../../diagnostician/rootcause-prompt-builder.js';
 import Database from 'better-sqlite3';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -2723,5 +2724,58 @@ describe('SqliteContextAssembler — only a credibly Owner-authored correction i
     expect(payload.diagnosisTarget.correctionEvidence).toBeUndefined();
     expect(payload.diagnosisTarget.decisionBoundaryAt).toBeUndefined();
     expect(payload.conversationWindow.every((entry) => entry.visibility === undefined)).toBe(true);
+  });
+});
+
+describe('PRI-1364 — OpenClaw correction window', () => {
+  it.each(['wrong-session', 'duplicate-index', 'wrong-reply', 'later-reply'])('refuses to substitute history for %s', async failure => {
+    const sessionId = 's';
+    const correctionEvidence = { sessionId, turnIndex: 7, referencesAssistantTurnId: 42, text: 'feedback' };
+    const task = makeDiagnosticianTask({ sessionIdHint: sessionId, diagnosticJson: JSON.stringify({
+      hostKind: 'openclaw', source: 'user_correction', sessionIdHint: sessionId, correctionEvidence,
+    }) });
+    const user = { id: 44, turnIndex: 7, rawExcerpt: 'feedback', correctionDetected: true, correctionCue: null,
+      referencesAssistantTurnId: failure === 'wrong-reply' ? 43 : 42, createdAt: '2026-11-01T10:00:00Z' };
+    const replies = [{ id: 42, sessionId: failure === 'wrong-session' ? 'other' : sessionId,
+      runId: '', provider: '', model: '', sanitizedText: 'unrelated',
+      createdAt: failure === 'later-reply' ? '2026-11-01T10:01:00Z' : '2026-11-01T09:59:00Z' }];
+    const reader = createMockTrajectoryTurnReader(new Map([[sessionId, failure === 'duplicate-index' ? [user, user] : [user]]]),
+      new Map([[sessionId, replies]]));
+    const f = createFixture(new Map([[task.taskId, task]]), { trajectoryTurnReader: reader });
+    try {
+      const context = await f.assembler.assemble(task.taskId);
+      expect(context.conversationWindow).toEqual([]);
+      expect(context.ambiguityNotes?.join(' ')).toContain('correction_target_unavailable');
+    } finally { cleanupFixture(f); }
+  });
+
+  it.each([12, 139, 183])('pins the actual reply across %i entries and delayed processing', async (size) => {
+    const stamp = (i: number) => new Date(Date.UTC(2026, 10, 1, 0, i)).toISOString();
+    const sessionId = 'owner-session';
+    const users: TrajectoryUserTurn[] = [];
+    const replies: TrajectoryAssistantTurn[] = [];
+    const target = size % 2 ? size - 4 : size - 5;
+    for (let i = 0; i < size; i++) {
+      if (i % 2) replies.push({ id: i, sessionId, runId: '', provider: '', model: '',
+        sanitizedText: i === target ? 'original reply' : 'other '.repeat(290), createdAt: stamp(i) });
+      else users.push({ id: i, turnIndex: i + 10, rawExcerpt: i === target - 1 ? 'original request' : 'same text',
+        correctionCue: null, correctionDetected: i === target + 1, createdAt: stamp(i) });
+    }
+    const correctionEvidence = { sessionId, turnIndex: target + 11, referencesAssistantTurnId: target,
+      occurredAt: stamp(target + 2), text: 'same text' };
+    const task = makeDiagnosticianTask({ sessionIdHint: sessionId, source: 'user_correction',
+      diagnosticJson: JSON.stringify({ hostKind: 'openclaw', source: 'user_correction', sessionIdHint: sessionId, correctionEvidence }) });
+    const reader = createMockTrajectoryTurnReader(new Map([[sessionId, users]]), new Map([[sessionId, replies.reverse()]]));
+    const f = createFixture(new Map([[task.taskId, task]]), { trajectoryTurnReader: reader });
+    try {
+      const context = await f.assembler.assemble(task.taskId);
+      const input = JSON.parse(new RootCausePromptBuilder().buildPrompt(context, {
+        limits: { maxConversationEntries: 30, maxEntryTextChars: 2000, maxMessageChars: 6000 },
+      }).message);
+      expect(input.conversationWindow).toEqual(input.context.conversationWindow);
+      expect(input.conversationWindow.slice(-2).map((row: {text: string}) => row.text)).toEqual(['original request', 'original reply']);
+      expect(context.conversationWindow.every(row => row.ts <= stamp(target))).toBe(true);
+      expect(input.diagnosisTarget.correctionEvidence.text).toBe('same text');
+    } finally { cleanupFixture(f); }
   });
 });

@@ -29,6 +29,7 @@
  *     `query_failed` vs success-with-zero-rows — a query failure is NEVER
  *     served as a successful empty result (SPEC AC-05).
  */
+import type { TrajectoryUserTurn, TrajectoryAssistantTurn } from '@principles/core/runtime';
 import fs from 'node:fs';
 import type Database from 'better-sqlite3';
 import { openSqliteDatabase } from './workspace-database.js';
@@ -89,6 +90,7 @@ function openReadonly(
 function readRows(input: {
   readonly db: Database.Database;
   readonly sql: string;
+  readonly through?: number;
   readonly sessionId: string;
   readonly limit: number;
 }): readonly Record<string, unknown>[] {
@@ -96,7 +98,7 @@ function readRows(input: {
   const statement = input.db.prepare(input.sql);
   statement.raw(true);
   const columns = statement.columns().map((column) => column.name);
-  const rows: unknown[] = statement.all(input.sessionId, boundedLimit);
+  const rows: unknown[] = statement.all(input.sessionId, ...(input.through === undefined ? [] : [input.through]), boundedLimit);
   return rows.map((row) => {
     const record: Record<string, unknown> = {};
     if (Array.isArray(row)) {
@@ -107,6 +109,42 @@ function readRows(input: {
     }
     return record;
   });
+}
+
+// Native correction identities belong to the plugin tables. Query backwards
+// from both keys in one snapshot, even after the first 200 rows have expired.
+export function readPluginCorrection(workspaceDir: string, keys: { sessionId: string; turnIndex: number; replyId: number }) {
+  const { sessionId, turnIndex, replyId } = keys;
+  const opened = openReadonly(workspaceDir);
+  if (!opened.ok) return { userTurns: [], assistantTurns: [] };
+  const { db } = opened;
+  try {
+    return db.transaction(() => {
+      const userTurns: TrajectoryUserTurn[] = [];
+      const assistantTurns: TrajectoryAssistantTurn[] = [];
+      for (const row of readRows({ db, sessionId, through: turnIndex, limit: MAX_TURNS_PER_SESSION,
+        sql: `SELECT id, turn_index, references_assistant_turn_id, created_at, raw_text, raw_excerpt, correction_detected
+          FROM user_turns WHERE session_id = ? AND turn_index <= ? ORDER BY turn_index DESC LIMIT ?` })) {
+        if (typeof row.id !== 'number' || typeof row.turn_index !== 'number' || typeof row.created_at !== 'string') continue;
+        userTurns.push({ id: row.id, turnIndex: row.turn_index, createdAt: row.created_at,
+          referencesAssistantTurnId: typeof row.references_assistant_turn_id === 'number' ? row.references_assistant_turn_id : null,
+          rawExcerpt: typeof row.raw_text === 'string' && row.raw_text ? row.raw_text : typeof row.raw_excerpt === 'string' ? row.raw_excerpt : '',
+          correctionDetected: row.correction_detected === 1, correctionCue: null });
+      }
+      for (const row of readRows({ db, sessionId, through: replyId, limit: MAX_TURNS_PER_SESSION,
+        sql: `SELECT id, created_at, sanitized_text FROM assistant_turns
+          WHERE session_id = ? AND id <= ? ORDER BY id DESC LIMIT ?` })) {
+        if (typeof row.id !== 'number' || typeof row.created_at !== 'string' || typeof row.sanitized_text !== 'string') continue;
+        assistantTurns.push({ id: row.id, createdAt: row.created_at, sanitizedText: row.sanitized_text,
+          sessionId, runId: '', provider: '', model: '' });
+      }
+      return { userTurns, assistantTurns };
+    })();
+  } catch {
+    return { userTurns: [], assistantTurns: [] };
+  } finally {
+    db.close();
+  }
 }
 
 function readUserTurnRows(db: Database.Database, sessionId: string, limit: number): readonly PluginTurnTextRow[] {

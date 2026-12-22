@@ -35,6 +35,7 @@ import {
   buildSharedSeedKeywordStore,
   createSignalClassifierForWorkspace,
   deriveProductionCorrectionPainIdentity,
+  type SignalClassifierOutage,
   type CueAttributedMatch,
 } from '@principles/host-runtime';
 import { createHash } from 'node:crypto';
@@ -205,7 +206,11 @@ const MAX_PROCESSED_SIGNAL_RUNS = 512;
  * passed `''` or the unused template. Passing real context is what the R3
  * misclassification was missing.
  */
-export type SignalLlmClassifier = (text: string, context?: Stage2ConversationContext) =>
+export type SignalLlmClassifier = (
+  text: string,
+  context?: Stage2ConversationContext,
+  onUnavailable?: (reason: SignalClassifierOutage) => void,
+) =>
   Promise<{ is_feedback: boolean; type: 'correction' | 'none'; confidence: number; reason: string } | null>;
 
 /**
@@ -1021,7 +1026,7 @@ export class SignalCollectorHost {
       pluginEntry?: unknown;
     },
     classifier: SignalLlmClassifier,
-  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed' | 'inbox_candidate'; detail: string; terminalCommitted?: boolean; authDenied?: boolean }> {
+  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed' | 'inbox_candidate'; detail: string; terminalCommitted?: boolean; authDenied?: boolean; unavailable?: SignalClassifierOutage }> {
     // B-class authorization (SPEC §9.6) and live capture consent: batch
     // confirmation is the same automatic-submission path — no LLM call while
     // unauthorized; the item stays pending without consuming retry attempts
@@ -1033,12 +1038,13 @@ export class SignalCollectorHost {
     // AUDIT-P2-02: 批量确认的补跑同样是一次真实的 Stage2 分类调用（花钱），
     // 与 realtime 路径共用 stage2Invocations 计数。
     this.countStage2Invocation();
+    let unavailable: SignalClassifierOutage | undefined;
     let llmResult: Awaited<ReturnType<SignalLlmClassifier>> = null;
     try {
       // §6.3: pass the enqueue-time snapshot. Legacy rows (no snapshot) omit it,
       // so the prompt keeps saying "facts unavailable" instead of implying
       // prior assistant behavior — the pre-snapshot behaviour, unchanged.
-      llmResult = await classifier(item.excerpt, item.contextSnapshot);
+      llmResult = await classifier(item.excerpt, item.contextSnapshot, (reason) => { unavailable = reason; });
     } catch (e) {
       const postAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
       if (!postAwaitAuth.authorized) {
@@ -1064,7 +1070,7 @@ export class SignalCollectorHost {
       );
       return { disposition: 'failed', detail: postAwaitAuth.reason, authDenied: true };
     }
-    if (!llmResult) return { disposition: 'failed', detail: 'classifier unavailable' };
+    if (!llmResult) return { disposition: 'failed', detail: 'classifier unavailable', ...(unavailable ? { unavailable } : {}) };
     // SPEC v0.3 §3.3 P-3：低置信度不是终态——failed 让调用方 attempts++，
     // 达上限转 abandoned；不确定性的保留与 LLM 通道故障使用同一状态机。
     // §6.3: apply the same Gate-3 bar the realtime path uses, but ONLY when the
@@ -1441,8 +1447,8 @@ export function createSignalLlmClassifierFromConfig(
 
     // Gate 3: forward the host-owned conversation facts into the ONE shared
     // Stage-2 implementation (no second classifier).
-    return (text: string, context?: Stage2ConversationContext) =>
-      resolution.classifier(text, context ? { context } : undefined);
+    return (text, context, onUnavailable) =>
+      resolution.classifier(text, onUnavailable ? { context, onUnavailable } : context ? { context } : undefined);
   } catch (e) {
     logger?.warn?.(`[PD:Signal] createSignalLlmClassifierFromConfig failed: ${String(e)}`);
     return null;
