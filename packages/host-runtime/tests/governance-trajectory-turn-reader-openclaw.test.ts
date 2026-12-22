@@ -68,6 +68,29 @@ afterAll(async () => {
 });
 
 describe('openclaw plugin-tables fallback (audit B-2)', () => {
+  it('reads sparse correction identities beyond the first page, scoped to session and current consent', () => {
+    const db = new Database(resolveTrajectoryDbPath(workspaceDir));
+    const session = 'sparse-turns';
+    try {
+      const insert = db.prepare(`INSERT INTO user_turns (session_id, turn_index, raw_text, created_at, references_assistant_turn_id)
+        VALUES (?,?,?, ?,?)`);
+      for (let i = 0; i < 205; i++) insert.run(session, i, 'old', '2026-12-01T01:00:00Z', null);
+      db.prepare(`INSERT INTO assistant_turns (id,session_id,run_id,provider,model,sanitized_text,usage_json,empathy_signal_json,created_at)
+        VALUES (806,?,'r','p','m','target','{}','{}','2026-12-01T02:00:00Z')`).run(session);
+      insert.run(session, 333, 'correction', '2026-12-01T03:00:00Z', 806);
+      insert.run(session, 334, 'later', '2026-12-01T04:00:00Z', 806);
+    } finally { db.close(); }
+    const reader = makeReader();
+    const rows = reader.readOpenClawCorrection?.(session, 333, 806);
+    expect(rows?.userTurns[0]).toMatchObject({ turnIndex: 333, referencesAssistantTurnId: 806 });
+    expect(rows?.assistantTurns[0]?.sanitizedText).toBe('target');
+    expect(reader.readOpenClawCorrection?.('other', 333, 806)?.assistantTurns).toEqual([]);
+    grantConsent('revoked');
+    try {
+      expect(reader.readOpenClawCorrection?.(session, 333, 806)).toEqual({ userTurns: [], assistantTurns: [] });
+    } finally { grantConsent(); }
+  });
+
   it('serves plugin user_turns for an openclaw session when governance has no rows', () => {
     insertPluginUserTurn('oc-sess-1', 'Owner（原文）：不要停下来等待确认，自主完成。');
     const reader = makeReader();

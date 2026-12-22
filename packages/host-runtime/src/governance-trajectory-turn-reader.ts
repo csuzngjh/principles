@@ -36,7 +36,7 @@ import {
   type SourceMaterialHostKind,
 } from '@principles/core/runtime';
 import { listGovernanceConversationTextsForHostTurn, listGovernanceTurnTexts, type GovernanceTurnTextRow } from './governance-observation-store.js';
-import { listPluginTurnTexts } from './plugin-trajectory-turn-store.js';
+import { listPluginTurnTexts, readPluginCorrection } from './plugin-trajectory-turn-store.js';
 
 /** Bound on turns per list call — the assembler bounds the window again. */
 const MAX_TURNS_PER_SESSION = 200;
@@ -129,6 +129,10 @@ function readTurnRows(
 export function createGovernanceTrajectoryTurnReader(args: GovernanceTrajectoryTurnReaderArgs): TrajectoryTurnReader {
   const port = args.sourceMaterialAuthorization ?? denyAllSourceMaterialAuthorization;
   return {
+    readOpenClawCorrection(sessionId, turnIndex, replyId) {
+      if (!port.isHostSourceMaterialAuthorized('openclaw').authorized) return { userTurns: [], assistantTurns: [] };
+      return readPluginCorrection(args.workspaceDir, { sessionId, turnIndex, replyId });
+    },
     listUserTurnsForSession(sessionId: string, hostKind?: 'openclaw' | 'codex' | 'workbuddy'): TrajectoryUserTurn[] {
       return readTurnRows(args.workspaceDir, 'user_turn', { sessionId, port, ...(hostKind !== undefined ? { hostKind } : {}) }).map((row, index) => ({
         id: row.id,

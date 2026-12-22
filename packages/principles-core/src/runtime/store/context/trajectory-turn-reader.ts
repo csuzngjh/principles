@@ -10,6 +10,7 @@
  */
 
 export interface TrajectoryUserTurn {
+  referencesAssistantTurnId?: number | null;
   id: number;
   turnIndex: number;
   rawExcerpt: string;
@@ -29,6 +30,10 @@ export interface TrajectoryAssistantTurn {
 }
 
 export interface TrajectoryTurnReader {
+  /** Bounded plugin-table lookup; never mix governance observation ids with native ids. */
+  readOpenClawCorrection?(sessionId: string, turnIndex: number, replyId: number): {
+    userTurns: TrajectoryUserTurn[]; assistantTurns: TrajectoryAssistantTurn[];
+  };
   /**
    * PRI-1319: optional host scoping for session-level reads. When the
    * diagnosis knows the pain's hostKind, it passes it through so a reader

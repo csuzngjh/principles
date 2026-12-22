@@ -442,7 +442,11 @@ export class RootCausePromptBuilder {
 
     // DPB-04: Apply truncation to conversationWindow to prevent token overflow
     const rawWindow = summarizeConversationWindow(payload.conversationWindow);
-    const windowEntries = rawWindow.slice(0, limits.maxConversationEntries);
+    const pinnedReply = payload.diagnosisTarget?.hostKind === 'openclaw'
+      && payload.diagnosisTarget.source === 'user_correction'
+      && payload.diagnosisTarget.correctionEvidence?.referencesAssistantTurnId !== undefined;
+    const windowEntries = pinnedReply && limits.maxConversationEntries > 0
+      ? rawWindow.slice(-limits.maxConversationEntries) : rawWindow.slice(0, limits.maxConversationEntries);
     if (rawWindow.length > limits.maxConversationEntries) {
       truncationWarnings.push(
         `conversationWindow truncated from ${rawWindow.length} to ${limits.maxConversationEntries} entries`,
@@ -502,7 +506,7 @@ export class RootCausePromptBuilder {
     // PRI-633 review fix (P1): the instruction no longer rides in the message,
     // so the overflow budget must bound the ACTUAL payload. Shrink the most
     // compressible payload part — drop conversationWindow entries from the
-    // tail (keeping the head, consistent with the maxConversationEntries
+    // oldest end for pinned replies, otherwise the tail (consistent with the
     // slice above) from BOTH the top-level field and the nested context copy
     // until the serialized message fits. The systemPrompt is an independent
     // channel and stays byte-intact. If even an empty window cannot fit
@@ -524,7 +528,7 @@ export class RootCausePromptBuilder {
       };
       do {
         if (entries.length > 0) {
-          entries = entries.slice(0, -1);
+          entries = pinnedReply ? entries.slice(1) : entries.slice(0, -1);
           dropped += 1;
         }
         message = serializeWithOverflowWarning(dropped);
