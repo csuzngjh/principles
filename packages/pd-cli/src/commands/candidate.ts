@@ -130,17 +130,15 @@ async function executeOwnerDecision(deps: {
     return;
   }
 
-  // INV-R08 FIRST: verify the selected principle is in the current proposal
-  // BEFORE recording the intent — recording a verdict that then fails
-  // validation would leave a dead pending decision on the candidate.
   const decisionCandidate = await stateManager.getCandidate(opts.candidateId);
-  if (opts.decide === 'reuse') {
+  // INV-R08: a new or pending reuse must still be in the current proposal.
+  // Phase A checks the exact historical receipt before asking this validator.
+  const validateReuseSelection = async () => {
     const candidate = decisionCandidate;
     const artifact = candidate ? await stateManager.getArtifact(candidate.artifactId) : null;
     const extracted = candidate ? extractIntakeRecommendation(candidate, artifact) : null;
     if (!candidate || !extracted || !extracted.ok) {
-      failCli('Cannot build the reuse proposal for this candidate', 'Run `pd candidate review --candidate-id <id>` first.');
-      return;
+      return { reason: 'Cannot build the reuse proposal for this candidate', nextAction: 'Run `pd candidate review --candidate-id <id>` first.' };
     }
     const proposal = buildReuseProposal(opts.candidateId, buildReuseShortlist({
       text: extracted.recommendation.text || candidate.description || '',
@@ -148,9 +146,10 @@ async function executeOwnerDecision(deps: {
       action: extracted.recommendation.action ?? '',
     }, stateDir, { recommendationKind: candidate.rawRecommendationKind }));
     if (!proposal.candidates.some((c) => c.principleId === opts.principleId)) {
-      failCli(`Principle ${opts.principleId} is not in the current reuse proposal`, 'Re-run `pd candidate review` to see the current proposal.');
+      return { reason: `Principle ${opts.principleId} is not in the current reuse proposal`, nextAction: 'Re-run `pd candidate review` to see the current proposal.' };
     }
-  }
+    return null;
+  };
 
   // ── Phase A — record the decision INTENT (park NOT cleared) ──
   const rawKind = typeof decisionCandidate?.rawRecommendationKind === 'string' ? decisionCandidate.rawRecommendationKind : null;
@@ -167,8 +166,12 @@ async function executeOwnerDecision(deps: {
     ownerId: identity.ownerId,
     identitySource: identity.source,
     rawRecommendationKind: rawKind,
-    ...(opts.decide === 'reuse' ? { selectedPrincipleId: opts.principleId } : {}),
+    ...(opts.decide === 'reuse' ? { selectedPrincipleId: opts.principleId, validateReuseSelection } : {}),
   });
+  if (phaseA.status === 'invalid_selection') {
+    failCli(phaseA.reason, phaseA.nextAction);
+    return;
+  }
   if (phaseA.status === 'failed') {
     failCli(`Cannot record the ${opts.decide} decision: ${phaseA.reason}`, phaseA.nextAction);
     return;

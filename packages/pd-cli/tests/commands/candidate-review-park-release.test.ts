@@ -38,7 +38,7 @@ vi.mock('@principles/core/runtime', async (importOriginal) => ({
 import { handleCandidateReview, handleCandidateIntake } from '../../src/commands/candidate.js';
 import { RuntimeStateManager, ADMISSION_POLICY_VERSION, fingerprintAdmissionMaterial } from '@principles/core/runtime';
 import type { AdmissionEvaluationRecord } from '@principles/core/runtime';
-import { addPrincipleToLedger, loadLedger } from '@principles/core/principle-tree-ledger';
+import { addPrincipleToLedger, loadLedger, updatePrinciple } from '@principles/core/principle-tree-ledger';
 import type { LedgerPrinciple } from '@principles/core/principle-tree-ledger';
 import { REUSE_PARK_RELEASE_POLICY_VERSION } from '../../src/services/reuse-park-release.js';
 
@@ -304,6 +304,60 @@ describe('Phase 7.2 B2 — persisted reuse park: automatic replay + Owner releas
     });
     expect(candidateStatus(candidateId)).toBe('consumed');
     expect(Object.keys(loadLedger(join(workspaceDir, '.state')).tree.principles)).toHaveLength(1);
+  });
+
+  it('reports the exact two completed reuse receipts after their shared principle is retired, without rerunning them', async () => {
+    const stateDir = join(workspaceDir, '.state');
+    const existing = makePrinciple();
+    addPrincipleToLedger(stateDir, existing);
+    const first = await seedPrincipleCandidate();
+    const second = await seedPrincipleCandidate();
+    await parkCandidate(first);
+    await parkCandidate(second);
+    const decide = (candidateId: string, reason = 'Owner confirms prior recurrence') => handleCandidateReview({
+      candidateId, workspace: workspaceDir, decide: 'reuse', principleId: existing.id, reason, json: true,
+    });
+
+    await decide(first);
+    updatePrinciple(stateDir, existing.id, { version: 2, text: `${existing.text}（二次确认）` });
+    await decide(second);
+    expect(exitSpy).not.toHaveBeenCalled();
+    const firstAdmission = await admissionOf(first);
+    const secondAdmission = await admissionOf(second);
+    const firstId = firstAdmission?.ownerDecisions?.[0]?.decisionId;
+    const secondId = secondAdmission?.ownerDecisions?.[0]?.decisionId;
+    expect(firstAdmission?.ownerDecisions?.[0]).toMatchObject({ decisionId: expect.any(String), executionStatus: 'applied' });
+    expect(secondAdmission?.ownerDecisions?.[0]).toMatchObject({ decisionId: expect.any(String), executionStatus: 'applied' });
+    expect(firstId).not.toBe(secondId);
+
+    updatePrinciple(stateDir, existing.id, { status: 'archived' });
+    const retired = loadLedger(stateDir).tree.principles[existing.id];
+    expect(retired).toMatchObject({ status: 'archived', version: 2 });
+    expect(retired?.reuseEvidence).toHaveLength(2);
+
+    const exit = new Error('synthetic CLI exit');
+    exitSpy.mockImplementation(() => { throw exit; });
+    for (const [candidateId, decisionId] of [[first, firstId], [second, secondId]] as const) {
+      consoleLogSpy.mockClear();
+      await decide(candidateId);
+      expect(printedJson()).toMatchObject({ candidateId, decisionId, status: 'already_applied', resultingPrincipleId: existing.id });
+    }
+    expect(exitSpy).not.toHaveBeenCalled();
+
+    consoleLogSpy.mockClear();
+    await expect(decide(first, 'a different reason is not the original decision')).rejects.toBe(exit);
+    expect(printedJson()).toMatchObject({ status: 'refused', error: expect.stringContaining('not in the current reuse proposal') });
+
+    const pending = await seedPrincipleCandidate();
+    await parkCandidate(pending);
+    const pendingAdmission = await admissionOf(pending);
+    consoleLogSpy.mockClear();
+    await expect(decide(pending)).rejects.toBe(exit);
+    expect(printedJson()).toMatchObject({ status: 'refused', error: expect.stringContaining('not in the current reuse proposal') });
+    expect(await admissionOf(pending)).toEqual(pendingAdmission);
+    expect(await admissionOf(first)).toEqual(firstAdmission);
+    expect(await admissionOf(second)).toEqual(secondAdmission);
+    expect(loadLedger(stateDir).tree.principles[existing.id]).toEqual(retired);
   });
 
   it('T-P5b: --decide create releases the park with the same audit and creates the Principle', async () => {

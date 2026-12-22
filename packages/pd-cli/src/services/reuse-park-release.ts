@@ -121,6 +121,7 @@ export type RecordOwnerDecisionOutcome =
   | { status: 'recorded'; decision: OwnerDecisionRecord; resumed: boolean; supersededPrevious?: string }
   /** Re-run after the SAME decision already completed — report, do not re-execute. */
   | { status: 'already_applied'; decision: OwnerDecisionRecord }
+  | { status: 'invalid_selection'; reason: string; nextAction: string }
   | { status: 'failed'; reason: string; nextAction: string };
 
 /** The ledger probes that prove whether a pending intent already executed. */
@@ -146,7 +147,7 @@ export interface OwnerDecisionCoordination {
 /**
  * Phase A — persist (or idempotently resume) the Owner decision INTENT. The
  * park is NOT cleared. Callers must have verified the Owner identity and
- * validated the reuse selection (INV-R08) BEFORE this call.
+ * supply the reuse selection validation (INV-R08) before any new intent.
  */
 async function recordOwnerDecisionIntentSection(args: {
   stateManager: RuntimeStateManager;
@@ -158,6 +159,7 @@ async function recordOwnerDecisionIntentSection(args: {
   identitySource: string;
   rawRecommendationKind: string | null;
   selectedPrincipleId?: string;
+  validateReuseSelection?: () => Promise<{ reason: string; nextAction: string } | null>;
 }): Promise<RecordOwnerDecisionOutcome> {
   const { stateManager, executionProbe, candidateId, decide, reason, ownerId, identitySource } = args;
 
@@ -189,6 +191,11 @@ async function recordOwnerDecisionIntentSection(args: {
   const appliedSame = appliedOwnerDecision(document);
   if (appliedSame !== null && appliedSame.decisionId === intent.decisionId) {
     return { status: 'already_applied', decision: appliedSame };
+  }
+
+  if (decide === 'reuse' && args.validateReuseSelection !== undefined) {
+    const invalid = await args.validateReuseSelection();
+    if (invalid !== null) return { status: 'invalid_selection', ...invalid };
   }
 
   // A DIFFERENT pending intent may only be superseded when it provably never
@@ -227,7 +234,7 @@ async function recordOwnerDecisionIntentSection(args: {
 /**
  * Phase A — persist (or idempotently resume) the Owner decision INTENT. The
  * park is NOT cleared. Callers must have verified the Owner identity and
- * validated the reuse selection (INV-R08) BEFORE this call.
+ * supply the reuse selection validation (INV-R08) before any new intent.
  *
  * P1-1: the read → probe → persist sequence inside the section runs under
  * the SAME candidate coordination lock as Phase B — a concurrent differing
@@ -245,6 +252,7 @@ export async function recordOwnerDecisionIntent(args: {
   identitySource: string;
   rawRecommendationKind: string | null;
   selectedPrincipleId?: string;
+  validateReuseSelection?: () => Promise<{ reason: string; nextAction: string } | null>;
 }): Promise<RecordOwnerDecisionOutcome> {
   if (args.coordination?.withCandidateCoordination !== undefined) {
     return args.coordination.withCandidateCoordination(args.candidateId, () => recordOwnerDecisionIntentSection(args));
