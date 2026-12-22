@@ -981,7 +981,7 @@ export class SqliteDecisionLedgerStore {
       const activeShadowRows = db.prepare(`
         SELECT activation_id FROM activations
         WHERE action = 'code_tool_hook_shadow_activate' AND deactivated_at IS NULL
-      `).all() as Array<{ activation_id?: unknown }>;
+      `).all() as { activation_id?: unknown }[];
       const protectedIds = activeShadowRows
         .map((row) => row.activation_id)
         .filter((id): id is string => typeof id === 'string' && id.length > 0);
