@@ -474,6 +474,9 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
       // Fresh capture + turn counter per attempt (EP-05 loop-state freshness).
       const outputCapture: L2OutputCapture = { output: null };
       let turnCount = 0;
+      const attemptState: { hardStop: { stopReason: 'error' | 'aborted'; errorMessage?: string } | null } = { hardStop: null };
+      let didFinalizationNudge = false;
+      let pendingFinalizationNudge = false;
 
       const toolContext: PdL2ToolContext = {
         artifactReader: this.deps.artifactReader,
@@ -524,14 +527,40 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
         // matter here: it ALSO fires on error/aborted turns (0.85 never called
         // the hook there), so guard those first — before turnCount increments —
         // to keep the 0.85 turn accounting and the hard-exit behavior intact.
+        prepareNextTurn: () => {
+          if (!pendingFinalizationNudge) return undefined;
+          pendingFinalizationNudge = false;
+          return {
+            messages: [
+              {
+                role: 'user' as const,
+                content: 'You ended the previous turn without calling submit_output. Using the tool results already gathered above, call submit_output now with your complete DreamerOutputV1 object.',
+                timestamp: Date.now(),
+              },
+            ],
+          };
+        },
         finishTurn: (turn) => {
           if (turn.message.stopReason === 'error' || turn.message.stopReason === 'aborted') {
+            attemptState.hardStop = {
+              stopReason: turn.message.stopReason,
+              errorMessage: turn.message.errorMessage,
+            };
             return undefined;
           }
           turnCount += 1;
-          return outputCapture.output !== null || turnCount >= maxTurns
-            ? { action: 'end' }
-            : undefined;
+          if (outputCapture.output !== null || turnCount >= maxTurns) {
+            return { action: 'end' };
+          }
+          // In-place finalization nudge: if the model tried to stop without calling
+          // any tool (and without submitting output), request one more turn while
+          // keeping prior tool results instead of discarding the entire loop.
+          if (turn.toolResults.length === 0 && !didFinalizationNudge) {
+            didFinalizationNudge = true;
+            pendingFinalizationNudge = true;
+            return { action: 'continue' };
+          }
+          return undefined;
         },
       };
 
@@ -541,7 +570,25 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
           prompts,
           agentContext,
           loopConfig,
-          async (event: AgentEvent) => { void event; },
+          async (event: AgentEvent) => {
+            if (event.type === 'tool_execution_end') {
+              this.eventEmitter.emitTelemetry({
+                eventType: 'dreamer_l2_turn',
+                traceId: taskId,
+                timestamp: new Date().toISOString(),
+                sessionId: 'l2-adapter',
+                agentId: 'dreamer-l2',
+                payload: {
+                  runId,
+                  phase: 'tool_execution_end',
+                  toolName: event.toolName,
+                  isError: event.isError,
+                  durationMs: event.durationMs,
+                  turn: turnCount,
+                },
+              });
+            }
+          },
           abortController.signal,
           // v0.3 §6.2: thread the research fetch override (if any) through
           // every turn; when unset this resolves to the same PRI-683
@@ -558,6 +605,16 @@ export class L2AgentLoopAdapter implements PDRuntimeAdapter {
       // Extract output: primary = submit_output capture; secondary = last text-bearing assistant message.
       if (outputCapture.output !== null) {
         return { status: 'ok', output: outputCapture.output, usedTextFallback: false };
+      }
+      // Surface hard provider errors / aborts instead of misclassifying them as empty responses and retrying.
+      if (attemptState.hardStop !== null) {
+        const { stopReason, errorMessage } = attemptState.hardStop;
+        const detail = errorMessage?.trim();
+        return {
+          status: 'error',
+          reason: detail ? `L2 turn ended with ${stopReason}: ${detail}` : `L2 turn ended with ${stopReason}`,
+          timedOut: stopReason === 'aborted' || abortController.signal.aborted,
+        };
       }
       const fallbackText = extractLastAssistantText(transcript);
       const extracted = fallbackText ? extractJsonObject(fallbackText) : null;

@@ -158,9 +158,10 @@ export function buildDreamerL2Tools(ctx: PdL2ToolContext): AgentTool[] {
         ctx.onToolExecution?.({ toolName: 'read_principles', ok: false, error });
         return {
           // Graceful degradation WITH a reason (Runtime Contract R9): surface the error
-          // to the model rather than silently returning empty data.
+          // to the model with isError=true (Pi 1.2 AgentTool contract) rather than silently returning empty data.
           content: [{ type: 'text', text: !showCore ? 'read_principles failed: active principles unavailable.' : `read_principles failed: ${error}. Proceed using only the core axioms you already know.` }],
           details: undefined,
+          isError: true,
         };
       }
     },
@@ -183,6 +184,7 @@ export function buildDreamerL2Tools(ctx: PdL2ToolContext): AgentTool[] {
         return {
           content: [{ type: 'text', text: `read_artifact failed: ${error}.` }],
           details: undefined,
+          isError: true,
         };
       }
     },

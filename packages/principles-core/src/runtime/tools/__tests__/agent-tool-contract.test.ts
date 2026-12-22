@@ -99,6 +99,7 @@ describe('PRI-419 read_principles tool', () => {
     const text = resultText(result);
     expect(text).toContain('read_principles failed');
     expect(text).toContain('ledger locked');
+    expect(result.isError).toBe(true);
   });
 });
 
