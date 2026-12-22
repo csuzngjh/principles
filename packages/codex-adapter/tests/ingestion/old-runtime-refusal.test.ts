@@ -8,9 +8,10 @@ import path from 'node:path';
 vi.mock('@principles/host-runtime', async (importOriginal) => ({
   ...await importOriginal<typeof import('@principles/host-runtime')>(),
   runCodexTranscriptIngestion: undefined,
+  GOVERNANCE_ADMISSION_DEGRADATION_WARNING: undefined,
 }));
 
-import { ingestCodexConversation } from '../../src/ingestion/ingestion.js';
+import { ingestCodexConversation, catchUpCodexIngestion } from '../../src/index.js';
 import { listGovernanceObservations, readGovernanceCheckpoint } from '@principles/host-runtime';
 import { writeGrantedCodexConsent } from '../helpers/consent.js';
 import { initializeCodexRuntimeBaseline } from '../helpers/runtime-baseline.js';
@@ -57,7 +58,10 @@ function stopPayload(): Record<string, unknown> {
 
 describe('Codex transcript ingestion with an older host-runtime', () => {
   it('refuses before decoding, writing observations, or advancing the checkpoint', () => {
-    const result = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
+    expect(typeof catchUpCodexIngestion).toBe('function');
+    const read = vi.fn(() => { throw new Error('legacy runtime must not read transcript bytes'); });
+    const result = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome }, port: { read } });
+    expect(read).not.toHaveBeenCalled();
     expect(result).toMatchObject({ status: 'degraded', reason: 'codex_ingestion_runtime_requires_update' });
     expect(readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: ROLLOUT_UUID })).toBeNull();
     expect(listGovernanceObservations({ workspaceDir })).toMatchObject({ ok: true, observations: [] });
