@@ -1,6 +1,6 @@
 import type { ActivationStatusRecord, CanActivateResult, PIArtifactSnapshot } from './activation-types.js';
 import type { OwnerPromotionRequest, PromotionEvidenceSnapshot, PromotionReadinessResult } from './rulecode-owner-decision-service.js';
-import { evaluateRuleCodePromotionReadiness, projectPromotionReadinessCriteria, type PromotionReadinessCheck } from './promotion-readiness-evaluator.js';
+import { evaluateRuleCodePromotionReadiness, projectPromotionReadinessCriteria, REQUIRED_PROMOTION_CHECK_IDS, type PromotionReadinessCheck } from './promotion-readiness-evaluator.js';
 
 export interface PromotionReadinessReaderDeps {
   listCodeToolHookActivations(): Promise<ActivationStatusRecord[]>;
@@ -47,7 +47,10 @@ export class PromotionReadinessReader {
       { checkId: 'golden_trace', status: gate.ok ? 'passed' : 'failed', ...(!gate.ok ? { reasonCode: gate.reason } : {}) },
       ...await this.deps.collectHostChecks(artifact),
     );
-    const evidenceSnapshot = this.deps.buildEvidenceSnapshot(checks, artifact, evaluationId);
+    // Seal in the same canonical order that readiness presents. Keep every
+    // duplicate in the signed input and let the evaluator reject it as before.
+    const canonicalChecks = REQUIRED_PROMOTION_CHECK_IDS.flatMap(checkId => checks.filter(check => check.checkId === checkId));
+    const evidenceSnapshot = this.deps.buildEvidenceSnapshot(canonicalChecks, artifact, evaluationId);
     const evaluated = evaluateRuleCodePromotionReadiness({ evaluationId, artifactId: artifact.artifactId, artifactDigest, evidenceSnapshot, checks });
     let requiresPolicyEnforcement: boolean;
     try {
@@ -57,7 +60,11 @@ export class PromotionReadinessReader {
     } catch {
       requiresPolicyEnforcement = false;
     }
-    return { ...evaluated, requiresPolicyEnforcement };
+    // A persisted decision must carry the exact checks sealed by the builder,
+    // not a later display projection. Non-promotable results retain their
+    // evaluator diagnostics, including the shadow-health override.
+    const canPersist = evaluated.status === 'ready' || evaluated.status === 'evidence_insufficient';
+    return { ...evaluated, evidenceSnapshot: canPersist ? evidenceSnapshot : evaluated.evidenceSnapshot, requiresPolicyEnforcement };
   }
 
   private blocked(evaluationId: string, request: ReadinessRequest, checks: PromotionReadinessCheck[]): PromotionReadinessResult {
