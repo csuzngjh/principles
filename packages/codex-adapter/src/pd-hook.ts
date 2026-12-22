@@ -394,10 +394,11 @@ function recordRuleHostEvaluations(stateDir: string, sessionId: string | undefin
 // Bounded governance-observation ingestion (Codex Governance Closure Slice
 // A) followed by the Slice B signal-admission pass (SPEC §12/§13): detection
 // → canonical pain → evidence promotion → one pending Diagnostician task.
-// Runs only when BOTH host.codex and codex_conversation_ingestion are
-// enabled — the flag gate below happens BEFORE any transcript path
-// validation or filesystem I/O, so flag-off means the transcript boundary
-// receives zero calls (SPEC §10 hard privacy invariant). Admission covers
+// Runs only when host.codex is enabled and Codex conversation-ingestion
+// consent is granted — the gate check below happens BEFORE any transcript
+// path validation or filesystem I/O, so non-granted consent means the
+// transcript boundary receives zero calls (SPEC §10 hard privacy invariant).
+// Admission covers
 // Owner corrections only: tool-call facts stay technical trajectory and never
 // become a behavioral-deviation Pain by themselves (Phase A).
 async function runConversationIngestion(args: { rawPayload: unknown; kind: HostEventKind; workspaceDir: string; env: EnvMap; suppressCorrectionCandidate?: boolean }): Promise<string[]> {
@@ -1105,7 +1106,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     // restores the SAME task via the Core CAS recovery. P1-1: the tool name
     // arrives in Codex's MCP namespace (`mcp__pd_recall__pd_submit_pain`) and
     // is gated by the exact codec parser — a bare or foreign-server name
-    // never enters. Independent of codex_conversation_ingestion (no
+    // never enters. Independent of Codex conversation-ingestion consent (no
     // transcript read; ids only), gated by the Workspace-level
     // host_identity_minimal_metadata authorization. Fail-open: a fallback
     // failure never changes the host decision.

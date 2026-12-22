@@ -4,7 +4,7 @@
  * ONE Workspace-scoped worker cycle with exactly three background
  * responsibilities (the Owner-approved MVP exception — NOT a general daemon):
  *
- *   1. catch up transcript lag   (gated by codex_conversation_ingestion)
+ *   1. catch up transcript lag   (gated by host.codex + conversation-ingestion consent)
  *   2. run the Slice B idempotent reconciliation pass
  *   3. lease + run one Diagnostician task, then ONE bounded downstream
  *      consumer cycle through the SHARED host-neutral executor

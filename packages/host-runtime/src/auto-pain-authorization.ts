@@ -9,8 +9,8 @@
  *     automatic_pain_submission: {category: quiet, enabled: true}
  *
  * It is deliberately distinct from every neighboring switch:
- *   - `signal_collector`            = signal DETECTION capability (LLM
- *                                   classifier for ambiguous cues);
+ *   - built-in signal DETECTION     = LLM classifier for ambiguous cues
+ *                                   (graduated: no runtime switch);
  *   - `internalization_auto_consumer` = task EXECUTION scheduler;
  *   - trusted `origin.source`       = provenance integrity.
  *

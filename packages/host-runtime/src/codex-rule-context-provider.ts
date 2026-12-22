@@ -72,7 +72,7 @@ export interface CodexRuleContextProviderOptions {
   workspaceDir: string;
   /** Native Codex project cwd; history rows must have this exact stored scope. */
   projectDir: string;
-  /** Whether ingested trajectory reads are enabled (e.g. `codex_conversation_ingestion`). */
+  /** Whether ingested trajectory reads are enabled (host.codex + granted conversation-ingestion consent). */
   enabled: boolean;
   /** Timestamp captured immediately after decoding this PreToolUse event. */
   cutoffAt: Date;

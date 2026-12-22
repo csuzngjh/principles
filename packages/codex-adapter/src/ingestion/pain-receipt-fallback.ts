@@ -20,9 +20,9 @@
  * enters this path.
  *
  * Authorization: the Workspace-level `host_identity_minimal_metadata` quiet
- * flag — deliberately INDEPENDENT of `codex_conversation_ingestion` (full
- * conversation ingestion may stay off; this path reads no transcript and
- * persists ids only).
+ * flag — deliberately INDEPENDENT of Codex conversation-ingestion consent
+ * (full conversation ingestion may stay unconsented; this path reads no
+ * transcript and persists ids only).
  *
  * No recovery is EVER attempted from free text, ordinary EventLog
  * `tool_call` rows, or look-alike strings (SPEC TD §1.3).

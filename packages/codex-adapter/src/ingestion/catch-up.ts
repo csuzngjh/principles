@@ -10,10 +10,11 @@
  * incremental delta from the checkpoint, and feed any admission candidates
  * through the same Slice B admission/continuation pass the hook runs.
  *
- * Gated by `codex_conversation_ingestion`: flag-off performs ZERO transcript
- * filesystem I/O — no checkpoint-to-path resolution, no sessions-tree lookup,
- * no reads (SPEC §10 hard privacy invariant; the port spy test covers the
- * lookup path too).
+ * Gated by `host.codex` and the Codex conversation-ingestion consent ledger:
+ * a non-granted or unreadable consent performs ZERO transcript filesystem
+ * I/O — no checkpoint-to-path resolution, no sessions-tree lookup, no reads
+ * (SPEC §10 hard privacy invariant; the port spy test covers the lookup path
+ * too).
  */
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import {
