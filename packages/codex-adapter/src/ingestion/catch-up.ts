@@ -18,6 +18,7 @@
  */
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import {
+  GOVERNANCE_ADMISSION_DEGRADATION_WARNING,
   deferGovernanceCheckpoint,
   loadPdConfigForPlugin,
   listGovernanceCheckpoints,
@@ -28,7 +29,6 @@ import { resolveCodexHome } from './codex-home.js';
 import { locateCodexTranscriptByRolloutIdentity } from './transcript-locate.js';
 import { ingestCodexTranscriptFromPath, type CodexIngestionOutcome } from './ingestion.js';
 import type { TranscriptPort } from './transcript-decoder.js';
-import { runGovernanceAdmission } from './admission.js';
 
 export interface CodexCatchUpOptions {
   readonly workspaceDir: string;
@@ -42,7 +42,7 @@ export interface CodexCatchUpOptions {
 export interface CodexCatchUpRolloutResult {
   readonly rolloutIdentity: string;
   readonly outcome: CodexIngestionOutcome;
-  /** Admission degradations from this rollout's candidates (bounded by runGovernanceAdmission). */
+  /** Admission degradations from this rollout's candidates (Stage 1 runs in the ingestion transaction). */
   readonly admissionDegradations: readonly { reason: string; nextAction: string }[];
 }
 
@@ -60,6 +60,26 @@ export type CodexCatchUpResult =
 
 const DEFAULT_MAX_ROLLOUTS = 8;
 
+const ADMISSION_DEGRADATION_NEXT_ACTION = 'Inspect the PD workspace governance admission state; observations and checkpoint are committed and retry is safe.';
+
+/**
+ * Admission degradations now ride the ingestion transaction as prefixed
+ * warnings. Surface them in the report shape the CLI and worker already read
+ * instead of dropping them when the outcome itself is `ok`.
+ */
+export function admissionDegradationsFromWarnings(
+  warnings: readonly string[],
+): readonly { reason: string; nextAction: string }[] {
+  const degradations: { reason: string; nextAction: string }[] = [];
+  for (const warning of warnings) {
+    if (!warning.startsWith(GOVERNANCE_ADMISSION_DEGRADATION_WARNING)) continue;
+    if (degradations.length >= 4) break;
+    const reason = warning.slice(GOVERNANCE_ADMISSION_DEGRADATION_WARNING.length).slice(0, 300);
+    if (reason.length === 0) continue;
+    degradations.push({ reason, nextAction: ADMISSION_DEGRADATION_NEXT_ACTION });
+  }
+  return degradations;
+}
 /**
  * Perform one bounded catch-up pass. `remainingLagRollouts` is derived from
  * each processed rollout's reported lag plus the checkpoints left unprocessed
@@ -138,18 +158,13 @@ export async function catchUpCodexIngestion(options: CodexCatchUpOptions): Promi
       now: options.now,
       port: options.port,
     });
-    let admissionDegradations: { reason: string; nextAction: string }[] = [];
-    if (outcome.status === 'ok' && outcome.admissionCandidates.length > 0) {
-      const admission = await runGovernanceAdmission({ workspaceDir, candidates: outcome.admissionCandidates });
-      admissionDegradations = [...admission.degradations];
-    }
     if (outcome.status !== 'ok' || outcome.lagBytes > 0) {
       remainingLagRollouts.push(checkpoint.rolloutIdentity);
     }
     rollouts.push({
       rolloutIdentity: checkpoint.rolloutIdentity,
       outcome: outcome.status === 'degraded' ? deferFailure(checkpoint.rolloutIdentity, outcome) : outcome,
-      admissionDegradations,
+      admissionDegradations: admissionDegradationsFromWarnings(outcome.warnings),
     });
   }
   const unexaminedRollouts = unprocessed.map((leftover) => leftover.rolloutIdentity);

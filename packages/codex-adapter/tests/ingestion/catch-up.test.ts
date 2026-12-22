@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ingestCodexConversation, catchUpCodexIngestion, setCodexTranscriptPortForTest } from '../../src/index.js';
+import { admissionDegradationsFromWarnings } from '../../src/ingestion/catch-up.js';
 import { listGovernanceCheckpoints, listGovernanceTurnTexts, readGovernanceCheckpoint } from '@principles/host-runtime';
 import { locateCodexTranscriptByRolloutIdentity } from '../../src/ingestion/transcript-locate.js';
 import { writeCodexConsent, writeGrantedCodexConsent } from '../helpers/consent.js';
@@ -104,6 +105,18 @@ describe('locateCodexTranscriptByRolloutIdentity', () => {
 });
 
 describe('catchUpCodexIngestion', () => {
+  it('surfaces admission degradations that ride the ingestion warnings', () => {
+    expect(admissionDegradationsFromWarnings([
+      'transcript_incomplete_tail',
+      'admission_degradation:CUE_DETECTION_NOT_RECORDED',
+      'admission_degradation:',
+      'admission_degradation:correction_cue_projection_failed',
+    ])).toEqual([
+      { reason: 'CUE_DETECTION_NOT_RECORDED', nextAction: expect.any(String) },
+      { reason: 'correction_cue_projection_failed', nextAction: expect.any(String) },
+    ]);
+  });
+
   it('performs ZERO transcript I/O when consent is revoked — even with a checkpoint present and the sessions root removed', async () => {
     // Seed a checkpoint through the hook path first (consent granted).
     const seeded = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });

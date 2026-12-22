@@ -9,7 +9,7 @@ import { createStepRegistry, defineFeature } from '../../../tests/bdd/support/vi
 import { resolveFeaturePath } from '../../../tests/bdd/support/repo-root.js';
 import { runHookExecutable, type HookRunResult } from './helpers/pd-hook-runner.js';
 import { initializeCodexRuntimeBaseline } from './helpers/runtime-baseline.js';
-import { runStage2CorrectionCycle, reconcileGovernanceContinuation } from '@principles/host-runtime';
+import { admitGovernanceSignals, readGovernanceCheckpoint, listGovernanceObservations, runStage2CorrectionCycle, reconcileGovernanceContinuation } from '@principles/host-runtime';
 
 /**
  * Slice B production-path tests (PRI-623): the BUILT pd-hook executable with
@@ -130,6 +130,85 @@ afterEach(() => {
 });
 
 describe('pd-hook Slice B admission (production executable, ingestion flag on)', () => {
+  function prepareTranscriptCorrection(ws: SliceBWorkspace): readonly string[] {
+    // Same provider envelope and identity as the checked-in Stop fixture; no
+    // live UserPromptSubmit has already evaluated the synthetic correction.
+    const records = fs.readFileSync(ws.transcriptPath, 'utf8').trimEnd().split('\n');
+    const oldTime = Date.parse('2026-08-28T14:03:23.909Z');
+    const newTime = Date.now() - 60_000;
+    return records.map((line, i) => line
+      .replace(/"timestamp":"([^"]+)"/u, (raw, ts: string) => Number.isFinite(Date.parse(ts))
+        ? `"timestamp":"${new Date(Date.parse(ts) + newTime - oldTime).toISOString()}"` : raw)
+      .replace(i === 4 || i === 5 ? /Use the shell tool[^"]*/u : /^(?!)$/u,
+        '你理解错了，请保留原来的接口，只修改测试数据。'));
+  }
+
+  function readCorrectionDecisions(ws: SliceBWorkspace): { decision: string; diagnostician_task_id: string | null }[] {
+    const db = trajectoryOf(ws.root);
+    try {
+      // The entire transaction may be absent, including its first marker DDL.
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'governance_signal_admissions'").get() === undefined) return [];
+      const rows: unknown[] = db.prepare('SELECT decision, diagnostician_task_id FROM governance_signal_admissions WHERE logical_observation_key = ?')
+        .all(`codex|${ROLLOUT_UUID}|${TURN_1}|user`);
+      return rows.map(row => {
+        if (row === null || typeof row !== 'object') throw new Error('invalid fixture marker');
+        const decision: unknown = Reflect.get(row, 'decision');
+        const diagnostician_task_id: unknown = Reflect.get(row, 'diagnostician_task_id');
+        if (typeof decision !== 'string' || (diagnostician_task_id !== null && typeof diagnostician_task_id !== 'string')) {
+          throw new Error('invalid fixture marker fields');
+        }
+        return { decision, diagnostician_task_id };
+      });
+    } finally { db.close(); }
+  }
+
+  it.each(['clean', 'malformed after valid correction'] as const)(
+    'commits a transcript-only correction before a later Stop (%s)',
+    async shape => {
+      const ws = sliceBWorkspace();
+      const valid = prepareTranscriptCorrection(ws);
+      const text = (lines: readonly string[]) => lines.join('\n') + '\n';
+      const withTail = [...valid.slice(0, 9), '{"broken":', ...valid.slice(9)];
+      fs.writeFileSync(ws.transcriptPath, text(shape === 'clean' ? valid : withTail));
+      const stop = await invokeHook(ws, stopPayload(ws));
+      expect(stop.status).toBe(0);
+      if (shape !== 'clean') expect(stop.stderr).toContain('transcript_record_malformed');
+      expect(readCorrectionDecisions(ws)).toEqual([{ decision: 'pending_llm_review', diagnostician_task_id: null }]);
+      if (shape !== 'clean') fs.writeFileSync(ws.transcriptPath, text(valid));
+      expect((await invokeHook(ws, stopPayload(ws))).status).toBe(0);
+      await settlePendingCorrections(ws);
+      expect(readCorrectionDecisions(ws)).toEqual([{ decision: 'admitted', diagnostician_task_id: expect.any(String) }]);
+      expect((await invokeHook(ws, stopPayload(ws))).status).toBe(0);
+      await settlePendingCorrections(ws);
+      expect(readCorrectionDecisions(ws)).toEqual([{ decision: 'admitted', diagnostician_task_id: expect.any(String) }]);
+    },
+  );
+
+  it('holds the transcript checkpoint if the existing correction marker cannot be written', async () => {
+    const ws = sliceBWorkspace();
+    fs.writeFileSync(ws.transcriptPath, prepareTranscriptCorrection(ws).join('\n') + '\n');
+    expect(admitGovernanceSignals({ workspaceDir: ws.root, candidates: [] }).ok).toBe(true);
+    const fixtureDb = new Database(path.join(ws.root, '.state', 'trajectory.db'));
+    try {
+      fixtureDb.exec(`CREATE TRIGGER fixture_fail_admission BEFORE INSERT ON governance_signal_admissions
+        BEGIN SELECT RAISE(ABORT, 'fixture: simulated marker write failure'); END`);
+    } finally { fixtureDb.close(); }
+    const interrupted = await invokeHook(ws, stopPayload(ws));
+    expect(interrupted.status).toBe(0);
+    expect(interrupted.stderr).toContain('governance_write_failed');
+    expect(readGovernanceCheckpoint({ workspaceDir: ws.root, hostKind: 'codex', rolloutIdentity: ROLLOUT_UUID })).toBeNull();
+    expect(listGovernanceObservations({ workspaceDir: ws.root })).toMatchObject({ ok: true, observations: [] });
+    expect(readCorrectionDecisions(ws)).toEqual([]);
+
+    const repairedFixture = new Database(path.join(ws.root, '.state', 'trajectory.db'));
+    try { repairedFixture.exec('DROP TRIGGER fixture_fail_admission'); }
+    finally { repairedFixture.close(); }
+    expect((await invokeHook(ws, stopPayload(ws))).status).toBe(0);
+    expect(readCorrectionDecisions(ws)).toEqual([{ decision: 'pending_llm_review', diagnostician_task_id: null }]);
+    await settlePendingCorrections(ws);
+    expect(readCorrectionDecisions(ws)).toEqual([{ decision: 'admitted', diagnostician_task_id: expect.any(String) }]);
+  });
+
   it('ordinary conversation → observations only, zero pain / zero task / zero quota', async () => {
     const ws = sliceBWorkspace();
     const result = await invokeHook(ws, userPromptPayload(ws, '帮我解释一下这个函数'));

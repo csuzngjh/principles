@@ -57,7 +57,7 @@ import {
   deriveProductionCorrectionPainIdentity,
   hasProductionPainSchema,
 } from './production-pain-evidence.js';
-import type { ObservationDatabaseFactory } from './governance-observation-store.js';
+import type { GovernanceObservationInput, ObservationDatabaseFactory, ingestGovernanceObservations } from './governance-observation-store.js';
 import {
   applyCueVerdictToRecordedDetection,
   recordCueFeedback,
@@ -73,6 +73,7 @@ import {
   own,
   rowField,
   openAdmissionStore,
+  ensureGovernanceAdmissionSchema,
   readGovernanceAdmissionCounts,
   type Degradation,
   type GovernanceSignalKind,
@@ -886,6 +887,7 @@ function applyStage2Verdict(args: {
 
 interface AdmitCorrectionArgs {
   db: Database.Database;
+  afterCommit?: (work: () => void) => void;
   candidate: GovernanceCorrectionCandidate;
   workspaceDir: string;
   now: Date;
@@ -900,7 +902,7 @@ interface AdmitCorrectionArgs {
   onDegradation?: (code: string, message: string) => void;
 }
 
-function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStore, presetDetection, onDegradation }: AdmitCorrectionArgs): GovernanceAdmissionOutcome {
+function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStore, presetDetection, onDegradation, afterCommit }: AdmitCorrectionArgs): GovernanceAdmissionOutcome {
   // SPEC-CODEX-PAIN-CLOSURE-001 CR-07: an EXPLICIT Owner statement
   // (`PD记录痛苦：<text>` in the current Codex message) does not pass through
   // keyword detection at all — the explicit request IS the signal. Ordinary
@@ -1069,7 +1071,9 @@ function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStor
       throw error;
     }
     if (detection !== undefined) {
-      recordCueDetectionAtPending({ workspaceDir, candidate, detection, nowIso, ...(onDegradation ? { onDegradation } : {}) });
+      const recordCue = () => recordCueDetectionAtPending({ workspaceDir, candidate, detection, nowIso, ...(onDegradation ? { onDegradation } : {}) });
+      if (afterCommit === undefined) recordCue();
+      else afterCommit(recordCue);
     }
     return { disposition: 'pending_llm_review', kind: 'user_correction', logicalObservationKey: candidate.logicalObservationKey, duplicate: false };
   }
@@ -1127,6 +1131,7 @@ function admitCorrection({ db, candidate, workspaceDir, now, nowIso, keywordStor
 
 interface AdmitOneArgs {
   db: Database.Database;
+  afterCommit?: (work: () => void) => void;
   candidate: GovernanceSignalCandidate;
   workspaceDir: string;
   now: Date;
@@ -1137,7 +1142,7 @@ interface AdmitOneArgs {
   presetDetection?: CorrectionDetectionResult;
 }
 
-function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDegradation, trustedWorkbuddyLive, presetDetection }: AdmitOneArgs): GovernanceAdmissionOutcome {
+function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDegradation, trustedWorkbuddyLive, presetDetection, afterCommit }: AdmitOneArgs): GovernanceAdmissionOutcome {
   if (candidate.hostKind !== 'codex' && !(candidate.hostKind === 'workbuddy' && candidate.kind === 'user_correction' && (candidate.explicitOwnerStatement === true || trustedWorkbuddyLive === true))) {
     return { ok: false, reason: 'unsupported_host_kind', nextAction: 'governance signal admission accepts Codex observations or explicit WorkBuddy Owner statements' };
   }
@@ -1170,7 +1175,7 @@ function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDe
   }
 
   try {
-    return admitCorrection({ db, candidate, workspaceDir, now, nowIso, ...(keywordStore ? { keywordStore } : {}), ...(presetDetection ? { presetDetection } : {}), ...(onDegradation ? { onDegradation } : {}) });
+    return admitCorrection({ db, candidate, workspaceDir, now, nowIso, ...(keywordStore ? { keywordStore } : {}), ...(presetDetection ? { presetDetection } : {}), ...(onDegradation ? { onDegradation } : {}), ...(afterCommit ? { afterCommit } : {}) });
   } catch (error) {
     // RateLimitedSignal never reaches here — admitCorrection converts it to a
     // rate_limited outcome internally. A store-level failure (e.g. the loser
@@ -1181,6 +1186,44 @@ function admitOne({ db, candidate, workspaceDir, now, nowIso, keywordStore, onDe
     if (converged !== null) return converged;
     throw error;
   }
+}
+
+/** Prepare the shared lexicon outside the trajectory writer; publishing it can write cue identities. */
+export function prepareCodexTranscriptCorrectionAssessment(input: {
+  readonly workspaceDir: string;
+  readonly observations: readonly GovernanceObservationInput[];
+  readonly now: Date;
+}): Parameters<typeof ingestGovernanceObservations>[1] {
+  const { workspaceDir, now } = input;
+  const candidates = input.observations.filter(item => item.hostKind === 'codex' && item.source === 'transcript'
+    && item.kind === 'user_turn' && item.completeness === 'complete' && item.visibleText !== undefined);
+  if (candidates.length === 0) return undefined;
+  const keywordStore = resolveSharedCorrectionKeywordStoreForDetection(workspaceDir);
+  const nowIso = now.toISOString();
+  // Stage 1 reuses the existing marker in the observation/checkpoint transaction.
+  // Cue feedback and runtime work are not part of that write transaction.
+  return ({ db, afterCommit, onDegradation }) => {
+    if (!db.inTransaction) throw new Error('codex_correction_assessment_requires_open_transaction');
+    if (!hasProductionPainSchema(db)) throw new Error('trajectory_schema_invalid_for_correction_assessment');
+    ensureGovernanceAdmissionSchema(db);
+    const retained = db.prepare(`SELECT 1 FROM governance_observations
+      WHERE logical_key = ? AND host_kind = 'codex' AND rollout_identity = ? AND root_session_id = ? AND host_turn_id = ?
+        AND transcript_record_key = ? AND kind = 'user_turn' AND completeness = 'complete'
+        AND retention_class IN ('operational', 'promoted') AND visible_text IS NOT NULL`);
+    for (const item of candidates) {
+      if (item.visibleText === undefined || item.transcriptRecordKey === undefined
+        || !retained.get(item.logicalObservationKey, item.rolloutIdentity, item.rootSessionId, item.hostTurnId, item.transcriptRecordKey)) continue;
+      const outcome = admitOne({
+        db, workspaceDir, now, nowIso, keywordStore, afterCommit, onDegradation,
+        candidate: {
+          hostKind: 'codex', kind: 'user_correction', logicalObservationKey: item.logicalObservationKey,
+          rolloutIdentity: item.rolloutIdentity, rootSessionId: item.rootSessionId, hostTurnId: item.hostTurnId,
+          text: item.visibleText, observedAt: item.observedAt,
+        },
+      });
+      if (!('disposition' in outcome)) throw new Error(outcome.reason);
+    }
+  };
 }
 
 // ─── Admission entrypoint ───────────────────────────────────────────────────

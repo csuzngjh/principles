@@ -18,7 +18,6 @@ import {
   ensureGovernanceContinuation,
   type GovernanceSignalCandidate,
 } from '@principles/host-runtime';
-import type { GovernanceObservationInput } from '@principles/host-runtime';
 import type { PayloadFields } from './ingestion-fields.js';
 
 export interface GovernanceAdmissionDegradation {
@@ -48,32 +47,6 @@ export function buildLiveCorrectionCandidate(args: {
     text: fields.prompt,
     observedAt: new Date().toISOString(),
   };
-}
-
-/**
- * Decoded transcript observations → candidates. Only user turns produce
- * candidates: tool-call observations remain technical trajectory (recorded by
- * the workflow's own writers), never a behavioral-deviation Pain by themselves.
- * The logical keys are the decoded ones, so a replay of an already-admitted
- * live event is an observation-level no-op (SPEC §10).
- */
-export function buildTranscriptCandidates(observations: readonly GovernanceObservationInput[]): readonly GovernanceSignalCandidate[] {
-  const candidates: GovernanceSignalCandidate[] = [];
-  for (const observation of observations) {
-    if (observation.kind !== 'user_turn') continue;
-    if (observation.visibleText === undefined) continue;
-    candidates.push({
-      kind: 'user_correction',
-      hostKind: 'codex',
-      logicalObservationKey: observation.logicalObservationKey,
-      rolloutIdentity: observation.rolloutIdentity,
-      rootSessionId: observation.rootSessionId,
-      hostTurnId: observation.hostTurnId,
-      text: observation.visibleText,
-      observedAt: observation.observedAt,
-    });
-  }
-  return candidates;
 }
 
 /**
