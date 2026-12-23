@@ -466,6 +466,7 @@ export class ApprovalsGroupedConsoleModel {
                 approvalArtifactId: artifact.artifactId,
                 getArtifactById: (id) => artifactStore.getArtifactById(id),
                 listPromptActivations: () => new SqliteActivationStateStore(conn).listPromptActivations(),
+                listReplacementSupersedeActivationIds: () => new SqliteActivationStateStore(conn).listPromptReplacementSupersedeActivationIds(),
               });
               const current = parseContent(artifact.contentJson);
               const newStatement = readStatement(current);
