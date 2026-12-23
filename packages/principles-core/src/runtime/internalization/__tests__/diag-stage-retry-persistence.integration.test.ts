@@ -121,7 +121,17 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
       });
 
       const eventEmitter = { emitTelemetry: vi.fn() } as Pick<StoreEventEmitter, 'emitTelemetry'>;
-      const options = { owner: OWNER, runtimeKind: RUNTIME_KIND, pollIntervalMs: 10, timeoutMs: 1000 };
+      // MIN_REPAIR_BUDGET_MS coupling: the adapter fires ONE in-run
+      // structured-output repair request for an invalid reply only when the
+      // run deadline leaves >= MIN_REPAIR_BUDGET_MS (1000 ms,
+      // pi-ai-runtime-adapter.ts). At timeoutMs === 1000 the mocked transport
+      // is instantaneous, so `runDeadlineAt - Date.now()` was 1000 or 999
+      // depending on whether the wall clock ticked once — a same-millisecond
+      // race that nondeterministically added provider call #4 INSIDE the
+      // failing run and reshuffled the call-order script below. 900 ms is
+      // strictly below the threshold, so the repair path is unreachable in
+      // every mode. Do not raise these values back to >= 1000.
+      const options = { owner: OWNER, runtimeKind: RUNTIME_KIND, pollIntervalMs: 10, timeoutMs: 900 };
         const rootCauseRunner = new DiagRootCauseRunner(
           { stateManager, runtimeAdapter, eventEmitter, artifactStore: stateManager.piArtifactStore, validator: new DefaultDiagRootCauseValidator(), contextAssembler },
           options,
@@ -134,7 +144,11 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
           { stateManager, runtimeAdapter, eventEmitter, artifactStore: stateManager.piArtifactStore, committer, trustedPrincipleSource: ledgerAdapter },
           options,
         );
-        const splitRunner = new SplitDiagnosticianRunner({ rootCauseRunner, distillerRunner, routerRunner, stateManager, committer, ...(cold ? { leaseTtlMs: 250, heartbeatIntervalMs: 50 } : {}), ...(budget ? { perStageTimeoutMs: 1000, parentBudgetMs: 3000, monotonicClock: () => performance.now() + clockOffset } : {}) });
+        // perStageTimeoutMs: 900 — same MIN_REPAIR_BUDGET_MS rule as `options`
+        // above: the budget mode must stop after the first invalid Stage C
+        // reply with exactly three provider calls, never after an extra
+        // nondeterministic in-run repair request.
+        const splitRunner = new SplitDiagnosticianRunner({ rootCauseRunner, distillerRunner, routerRunner, stateManager, committer, ...(cold ? { leaseTtlMs: 250, heartbeatIntervalMs: 50 } : {}), ...(budget ? { perStageTimeoutMs: 900, parentBudgetMs: 3000, monotonicClock: () => performance.now() + clockOffset } : {}) });
         const intakeService = new CandidateIntakeService({ stateManager, ledgerAdapter });
         return new PainSignalBridge({ stateManager, runner: splitRunner, intakeService, ledgerAdapter, autoIntakeEnabled: true, workspaceDir: tmpDir, isAutoPainSubmissionAuthorized: () => true });
     };
@@ -180,7 +194,17 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
       const written = await writeRetryWait(...args);
       if (args[0] === ROUTER_TASK_ID && typeof written.leaseExpiresAt === 'string') {
         retryDueAt = Date.parse(written.leaseExpiresAt);
-        if (budget) clockOffset = 2900 - (performance.now() - stagedClockStart);
+        // Budget arithmetic (deterministic, not timing luck): the child's
+        // durable retry-after is backoff(attempt 2) = 1300 ms, while an
+        // implementation that RECOMPUTES backoff from the policy uses
+        // backoff(attempt 1) = 650 ms (jitter 0). Shifting the monotonic clock
+        // so ~1000 ms of parent budget remain puts the remaining budget
+        // BETWEEN the two values: honoring the persisted deadline cannot fit
+        // the wait and must stop (failed, one run, zero further calls), while
+        // a policy-recomputing implementation sleeps only 650 ms and starts a
+        // second stage run. That gap is what makes the budget case a real
+        // witness against the pre-fix runner.
+        if (budget) clockOffset = 2000 - (performance.now() - stagedClockStart);
       }
       return written;
     });
@@ -222,6 +246,15 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
         const recoveredParent = await manager.getTask(PARENT_TASK_ID);
         expect(recoveredParent?.status).toBe('retry_wait');
         movePast(recoveredParent?.leaseExpiresAt);
+        // The ordering "parent resumable BEFORE the child's durable retry-after"
+        // is constructed, not hoped for from heartbeat timing: the sweep wrote
+        // the parent's retry_wait deadline as backoff(attempt 2) = 1300 ms past
+        // an expired lease (TTL 250 ms), while the child's retry-after above was
+        // rewritten by the SECOND failing Stage C attempt as backoff(attempt 3)
+        // = 2600 ms — an arithmetic gap of ~1000 ms. If a product or fixture
+        // change breaks that ordering, fail HERE with both persisted deadlines
+        // instead of later with a mysterious negative wait.
+        expect(Date.now()).toBeLessThan(retryDueAt);
 
         const beforeRetryMs = retryDueAt - Date.now() - 1;
         expect(beforeRetryMs).toBeGreaterThan(0);
@@ -238,8 +271,14 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
           const resumedWork = reopenedBridge.executePendingDiagnosis({ taskId: PARENT_TASK_ID });
           await Promise.race([routerRead, resumedWork]);
           await vi.advanceTimersByTimeAsync(beforeRetryMs);
+          // The meaningful invariant is "no third stage EXECUTION started
+          // before the durable deadline": still exactly the two failed Stage C
+          // runs (one per failing attempt), the child still cooling, and no
+          // extra provider traffic. Provider-call counts alone cannot express
+          // this — the run rows are the persisted witness.
           expect(providerCalls).toBe(4);
           expect((await readTask(ROUTER_TASK_ID))?.status).toBe('retry_wait');
+          expect((await manager.getRunsByTask(ROUTER_TASK_ID)).length).toBe(2);
           await vi.advanceTimersByTimeAsync(50);
           resumed = await resumedWork;
         } finally {
