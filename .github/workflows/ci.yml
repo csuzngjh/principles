@@ -604,35 +604,45 @@ jobs:
   test-create-principles-disciple-darwin-scan:
     name: Test create-principles-disciple (macOS worker scan)
     needs: impact
-    if: ${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.installer) && vars.SKIP_MACOS_GATE != 'true' }}
+    if: ${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.installer) }}
     # Use macos-latest (macOS 26) instead of pinned macos-15 to avoid capacity
     # stalls; macos-14 was retired 2026-11-02. Set repo var MACOS_RUNNER to
-    # switch pools (e.g. macos-15 or a self-hosted label) without a PR.
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    # switch pools (e.g. macos-15 or a self-hosted label) without a PR, or
+    # SKIP_MACOS_GATE=true to waive the macOS queue cleanly on ubuntu-24.04.
+    runs-on: ${{ vars.SKIP_MACOS_GATE == 'true' && 'ubuntu-24.04' || vars.MACOS_RUNNER || 'macos-latest' }}
     timeout-minutes: 15
     steps:
+      - name: Note waived macOS worker scan
+        if: ${{ vars.SKIP_MACOS_GATE == 'true' }}
+        run: echo "::warning::macOS worker scan waived (SKIP_MACOS_GATE=true)."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        if: ${{ vars.SKIP_MACOS_GATE != 'true' }}
         with:
           persist-credentials: false
 
       - name: Setup Node.js
+        if: ${{ vars.SKIP_MACOS_GATE != 'true' }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Restore node_modules
+        if: ${{ vars.SKIP_MACOS_GATE != 'true' }}
         uses: ./.github/actions/restore-node-modules
         with:
           node-version: '22'
 
       - name: Rebuild native modules (better-sqlite3)
+        if: ${{ vars.SKIP_MACOS_GATE != 'true' }}
         run: npm rebuild better-sqlite3
 
       - name: Build install-layout
+        if: ${{ vars.SKIP_MACOS_GATE != 'true' }}
         run: npm run build --workspace=@principles/install-layout
 
       - name: Run real Darwin worker scan tests
+        if: ${{ vars.SKIP_MACOS_GATE != 'true' }}
         working-directory: packages/create-principles-disciple
         run: npx vitest run --config vitest.config.ts tests/service-host-provisioning.test.ts
 
