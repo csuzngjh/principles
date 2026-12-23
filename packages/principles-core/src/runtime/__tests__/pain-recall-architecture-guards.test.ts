@@ -35,6 +35,20 @@
  * (asserted below): consumers only ever receive a `dispose()` closure bound
  * to the one staging root they created.
  *
+ * PRI-1295 (SPEC-PD-PIPELINE-SPINE-001 v0.14 §6 Phase 5) widened the G-1
+ * PRODUCTION whitelist by exactly one entry, deliberately and on the record:
+ *   - `runtime/principle-effectiveness-read-model.ts` consumes ONLY the
+ *     WAL-safe staged snapshot primitive (`stageWalSnapshot`) and the shared
+ *     `SourceAvailability` type; it never calls `recallPains`, so the recall
+ *     read model still has exactly ONE facade consumer
+ *     (pain-recall-capability.ts). Duplicating the snapshot primitive inside
+ *     the Phase 5 read model was the rejected alternative: it would fork the
+ *     strict read-only contract this module's fault-injection tests pin.
+ *     Moving the primitive down to the store boundary — so that neither read
+ *     model references this one and this entry can shrink away — is the
+ *     recorded follow-up; it moves ~150 guarded lines and stays out of the
+ *     Phase 5 PR (minimal change surface).
+ *
  * G-3 — pd-cli reference face: zero capability-subpath references in pd-cli,
  *        the read-model subpath referenced only by the command shell, and
  *        zero remnants of the old service path.
@@ -167,7 +181,9 @@ export function evaluateReferenceRule(entries: readonly { relPath: string; sourc
     if (refs.length === 0) continue;
     const domain = classifyFile(relPath);
     if (domain === 'production') {
-      if (relPath !== 'runtime/pain-recall-capability.ts') {
+      // Exact names, no pattern: the recall facade, plus (PRI-1295) the Phase 5
+      // effectiveness read model for the snapshot primitive only (file header).
+      if (relPath !== 'runtime/pain-recall-capability.ts' && relPath !== 'runtime/principle-effectiveness-read-model.ts') {
         violations.push(`production file not authorized to reference the read model: ${relPath} (${refs.length} ref)`);
       }
     } else if (domain === 'test') {
@@ -213,14 +229,18 @@ describe('G-1: Read Model reference whitelist (domain-partitioned scan)', () => 
     expect(domainCounts.production).toBeGreaterThan(0);
   });
 
-  it('production domain: only pain-recall-capability.ts references the read model', () => {
+  it('production domain: only the recall facade and the PRI-1295 effectiveness read model reference the read model', () => {
     const productionRefs = allEntries.filter(
       (e) => classifyFile(e.relPath) === 'production' && readModelReferencesIn(e.source).length > 0,
     );
     expect(
       productionRefs.map((e) => e.relPath),
       `unexpected production read-model referencers: ${productionRefs.map((e) => e.relPath).join(', ')}`,
-    ).toEqual(['runtime/pain-recall-capability.ts']);
+    ).toEqual([
+      'runtime/pain-recall-capability.ts',
+      // PRI-1295: snapshot-primitive reuse only (see the file header).
+      'runtime/principle-effectiveness-read-model.ts',
+    ]);
   });
 
   it('test domain: only the four authorized test files reference the read model (guard file included in the scan)', () => {
@@ -284,6 +304,21 @@ describe('G-1: Read Model reference whitelist (domain-partitioned scan)', () => 
     expect(evaluateReferenceRule([
       { relPath: 'runtime/pain-recall-capability.ts', source: fixture(FIX_RM_REL, 'named') },
     ])).toEqual([]);
+  });
+
+  it('rule evaluator: the PRI-1295 effectiveness read model reference passes, and the addition is exact (self-test 1b)', () => {
+    expect(evaluateReferenceRule([
+      { relPath: 'runtime/principle-effectiveness-read-model.ts', source: fixture(FIX_RM_REL, 'named') },
+    ])).toEqual([]);
+    // Exact file name only — a sibling that merely shares the prefix or adds
+    // a suffix is still unauthorized (no accidental pattern widening).
+    for (const relPath of [
+      'runtime/principle-effectiveness-read-model.extra.ts',
+      'runtime/store/principle-effectiveness-read-model.ts',
+      'runtime/principle-effectiveness-read-model-v2.ts',
+    ]) {
+      expect(evaluateReferenceRule([{ relPath, source: fixture(FIX_RM_REL, 'named') }]), relPath).toHaveLength(1);
+    }
   });
 
   it('rule evaluator: authorized test references pass (self-test 2)', () => {

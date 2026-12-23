@@ -17,6 +17,8 @@ const REQUIRED_SOURCE_FILES = [
   // migrated from pd-cli services + the od-a-v1 capability facade.
   'pain-recall-read-model.ts',
   'pain-recall-capability.ts',
+  // PRI-1295 (SPEC-PD-PIPELINE-SPINE-001 §6 Phase 5): per-principle effectiveness read model.
+  'principle-effectiveness-read-model.ts',
   'pain-signal-bridge.ts',
   'pain-signal-runtime-factory.ts',
   'pain-signal-observability.ts',
@@ -195,6 +197,8 @@ const REQUIRED_TEST_FILES = [
   'pruning-read-model.test.ts',
   // PRI-28
   'operator-health-read-model.test.ts',
+  // PRI-1295 (SPEC-PD-PIPELINE-SPINE-001 §6 Phase 5): per-principle effectiveness read model.
+  'principle-effectiveness-read-model.test.ts',
   'candidate-audit.test.ts',
   // PRI-56 (lifecycle-read-model.test.ts is at internalization/lifecycle-read-model.test.ts, not in __tests__/)
   // Skipping — test file lives at ../internalization/ not __tests__/internalization/

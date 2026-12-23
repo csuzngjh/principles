@@ -44,6 +44,7 @@ import type { Command } from 'commander';
 import { SqliteConnection } from '@principles/core';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
+import { registerPrinciplesEffectivenessCommand } from './principles-effectiveness.js';
 
 const EVENT_TYPE = 'runtime_v2_prompt_activations_injected';
 const DEFAULT_DAYS = 14;
@@ -658,14 +659,15 @@ export async function handlePrinciplesStats(opts: PrinciplesStatsOptions): Promi
 }
 
 /**
- * Register the `principles` command group with `stats` subcommand on a
- * Commander program. Used by both production CLI (src/program.ts) and
- * parser-level tests (cli-7-test-wiring).
+ * Register the `principles` command group with its `stats` and
+ * `effectiveness` subcommands on a Commander program. Used by both production
+ * CLI (src/program.ts) and parser-level tests (cli-7-test-wiring). The group
+ * stays owned here; PRI-1295's effectiveness subcommand is attached to it.
  */
 export function registerPrinciplesCommand(program: Command): Command {
   const principlesCmd = program
     .command('principles')
-    .description('Owner-facing principle observability (injection stats, PRI-562 Phase 0)');
+    .description('Owner-facing principle observability (injection stats, effectiveness evidence)');
 
   principlesCmd
     .command('stats')
@@ -680,6 +682,8 @@ export function registerPrinciplesCommand(program: Command): Command {
         days: opts.days,
       });
     });
+
+  registerPrinciplesEffectivenessCommand(principlesCmd);
 
   return principlesCmd;
 }

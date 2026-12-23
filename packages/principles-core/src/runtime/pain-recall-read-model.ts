@@ -63,6 +63,8 @@ import * as path from 'path';
 import { readLedgerFileState } from '../principle-tree-ledger.js';
 import { openTrajectoryDbReadonly } from '../trajectory-store.js';
 import { RuntimeStateManager } from './store/runtime-state-manager.js';
+import { planReadonlyOpen } from './store/sqlite-open.js';
+import { DIAGNOSIS_TASK_PREFIX, canonicalPainIdFromTaskRef } from './pain-task-ref.js';
 import { painRecallSnapshotTestHooks, type SnapshotStatsLike } from './pain-recall-snapshot-hooks.js';
 import {
   denyAllSourceMaterialAuthorization,
@@ -279,23 +281,6 @@ function safeParseRecord(json: string): Record<string, unknown> | null {
   }
 }
 
-const DIAGNOSIS_TASK_PREFIX = 'diagnosis_';
-
-/**
- * `tasks.input_ref` of a split-pipeline sub-run is the diagnosis task id
- * (`diagnosis_<painId>`), not the canonical pain id: split-diagnostician-runner
- * names the router task `diag_router-diagnosis_<painId>` and every sub-task's
- * input_ref points at its parent diagnosis task. Strip exactly ONE
- * `diagnosis_` prefix; ambiguous remainders stay unchanged (same rule as the
- * canonical retry pain id derivation in evidence-chain-contract.ts).
- */
-function canonicalPainIdFromTaskRef(ref: string): string {
-  if (!ref.startsWith(DIAGNOSIS_TASK_PREFIX)) return ref;
-  const remainder = ref.slice(DIAGNOSIS_TASK_PREFIX.length);
-  if (remainder.length === 0 || remainder.startsWith(DIAGNOSIS_TASK_PREFIX)) return ref;
-  return remainder;
-}
-
 /**
  * True when state.db still holds the diagnosed pain even though trajectory.db
  * has no pain_events row. Unbound CLI registrations deliberately skip the
@@ -319,8 +304,9 @@ async function stateDbHoldsPainDiagnosis(manager: RuntimeStateManager, painId: s
 }
 
 // ── WAL-aware readonly open planning (strict read-only contract) ────────────
-
-type ReadonlyOpenPlan = 'direct' | 'stage' | 'unverifiable';
+// The open plan itself (planReadonlyOpen) is owned by the canonical store
+// boundary (store/sqlite-open.ts) so every workspace read model decides
+// "direct vs staged" by the same header rule.
 
 // The fault-injection seam itself (painRecallSnapshotTestHooks) lives in the
 // internal pain-recall-snapshot-hooks.ts module — see its header there.
@@ -396,37 +382,6 @@ function classifyWalSidecar(walFingerprint: FileFingerprint): WalSidecarState {
     case 'unverifiable': return 'unverifiable';
     case 'present': return walFingerprint.size === 0 ? 'quiet' : 'active';
   }
-}
-
-/**
- * Decide how a database may be opened without violating the strict read-only
- * contract. Classification is a plain 100-byte file-header read — no SQLite
- * involvement, no side effects. Any WAL-mode header routes to 'stage': a
- * readonly open of a WAL database can create or rewrite workspace sidecars
- * (missing `-shm`, quiet `-wal`, WAL-index recovery), so the workspace
- * original is never opened directly. A file whose header cannot be read is
- * 'unverifiable' (fail closed); a non-SQLite file is 'direct' so the real
- * open fails exactly as before.
- */
-function planReadonlyOpen(dbPath: string): ReadonlyOpenPlan {
-  let header: Buffer;
-  try {
-    const fd = fs.openSync(dbPath, 'r');
-    try {
-      header = Buffer.alloc(100);
-      if (fs.readSync(fd, header, 0, 100, 0) < 100) return 'unverifiable';
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return 'unverifiable';
-  }
-  if (header.subarray(0, 16).toString('latin1') !== 'SQLite format 3\u0000') {
-    return 'direct'; // not a SQLite file: let the real open fail exactly as before
-  }
-  // Header bytes 18/19 (file format write/read version): 2 = WAL, 1 = rollback journal.
-  const walMode = header[18] === 2 || header[19] === 2;
-  return walMode ? 'stage' : 'direct';
 }
 
 function removeStagingRoot(root: string): void {
