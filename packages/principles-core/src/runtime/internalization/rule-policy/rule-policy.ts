@@ -646,6 +646,23 @@ class Reader extends Sink {
 
 const POLICY_KEYS = ['version', 'principleId', 'appliesTo', 'trigger', 'obligation', 'suggestedEnforcement', 'extraExemptPrefixes', 'messages', 'tests'];
 
+/**
+ * The evaluation-point rule alone, host-independent: the message an illegal
+ * (start, appliesTo) pair gets, or null. The definition validator and
+ * `checkPolicyEnforcementCompatibility` share it, so a start the definition
+ * refuses can never be approved for the same policy.
+ */
+function policyEnforcementStartViolation(start: EnforcementStart, appliesTo: readonly PolicyActionKind[]): string | null {
+  const turnEnd = appliesTo.includes('turn_end');
+  if (turnEnd && (start === 'remind' || start === 'block')) {
+    return 'must be "observe" or "pushback" when appliesTo includes "turn_end"';
+  }
+  if (start === 'pushback' && (!turnEnd || appliesTo.some((kind) => kind !== 'turn_end'))) {
+    return '"pushback" is only valid when appliesTo is exactly ["turn_end"]';
+  }
+  return null;
+}
+
 /** Validate an untrusted value as a RulePolicyV2. On success `policy` is a fresh copy built from validated parts. */
 export function validateRulePolicyV2(value: unknown): PolicyValidationResult {
   const reader = new Reader();
@@ -664,13 +681,8 @@ export function validateRulePolicyV2(value: unknown): PolicyValidationResult {
     versionOk && principleId !== null && appliesTo !== null && trigger !== null && obligation !== null &&
     suggestedEnforcement !== null && extraExemptPrefixes !== null && messages !== null && tests !== null;
   if (appliesTo !== null && suggestedEnforcement !== null) {
-    const turnEnd = appliesTo.includes('turn_end');
-    if (turnEnd && (suggestedEnforcement.start === 'remind' || suggestedEnforcement.start === 'block')) {
-      reader.add('suggestedEnforcement.start', 'must be "observe" or "pushback" when appliesTo includes "turn_end"');
-    }
-    if (suggestedEnforcement.start === 'pushback' && (!turnEnd || appliesTo.some((kind) => kind !== 'turn_end'))) {
-      reader.add('suggestedEnforcement.start', '"pushback" is only valid when appliesTo is exactly ["turn_end"]');
-    }
+    const violation = policyEnforcementStartViolation(suggestedEnforcement.start, appliesTo);
+    if (violation !== null) reader.add('suggestedEnforcement.start', violation);
   }
   if (!complete || reader.errors.length > 0) {
     if (reader.errors.length === 0) reader.add('$', 'policy is incomplete');
@@ -696,6 +708,131 @@ export function validatePolicyEnforcement(value: unknown): PolicyEnforcementVali
     return { ok: false, errors: reader.finish() };
   }
   return { ok: true, enforcement };
+}
+
+// ─── Public: enforcement × evaluation point × host capability ─────────────────
+
+/** Where a policy is judged. `mixed` combines `turn_end` with a tool kind; no production gate can judge both families, so such a policy is never activated. */
+export type PolicyEvaluationPoint = 'tool_call' | 'turn_end' | 'mixed';
+
+/** The delivery channels an enforcement start can depend on. A caller that cannot prove a channel passes `false`; absence is never optimistic. */
+export interface PolicyEnforcementHost {
+  readonly hasAdvisoryChannel: boolean;
+  readonly hasTurnEndPushback: boolean;
+}
+
+export type PolicyEnforcementIncompatibility =
+  /** The start has no execution branch at this evaluation point (block or remind after the turn has ended). */
+  | 'incompatible_enforcement'
+  /** The start needs a delivery channel the host has not proven. */
+  | 'host_capability_unavailable'
+  /** The policy mixes evaluation points and cannot be activated at all. */
+  | 'policy_kind_not_evaluable';
+
+export type PolicyEnforcementCompatibility =
+  | { readonly ok: true }
+  | {
+      readonly ok: false;
+      readonly reason: PolicyEnforcementIncompatibility;
+      /** The one field the Owner changes to resolve this. */
+      readonly field: 'enforcement.start';
+      readonly message: string;
+      /** Starts the Owner may choose instead, in `ENFORCEMENT_STARTS` order. Empty for a policy that cannot be activated. */
+      readonly allowedStarts: readonly EnforcementStart[];
+    };
+
+export function policyEvaluationPointOf(appliesTo: readonly PolicyActionKind[]): PolicyEvaluationPoint {
+  if (!appliesTo.includes('turn_end')) return 'tool_call';
+  return appliesTo.length === 1 ? 'turn_end' : 'mixed';
+}
+
+/** Which incompatibility (if any) a start has, without the Owner-facing message. */
+function enforcementIncompatibility(start: EnforcementStart, appliesTo: readonly PolicyActionKind[], host: PolicyEnforcementHost | undefined): PolicyEnforcementIncompatibility | null {
+  if (policyEvaluationPointOf(appliesTo) === 'mixed') return 'policy_kind_not_evaluable';
+  if (policyEnforcementStartViolation(start, appliesTo) !== null) return 'incompatible_enforcement';
+  // Past the rule above, `pushback` is only ever judged at exact turn_end and `remind` only at a tool call.
+  if (host === undefined) return null;
+  if (start === 'pushback') return host.hasTurnEndPushback ? null : 'host_capability_unavailable';
+  if (start === 'remind') return host.hasAdvisoryChannel ? null : 'host_capability_unavailable';
+  return null;
+}
+
+/**
+ * One judgement of "can this start act where this policy is judged": the
+ * definition validator, every Owner decision entry and the runtime share it
+ * (SPEC-PD-RULE-POLICY-IMPACT-001 R1), so what can be chosen, saved and
+ * executed cannot drift apart. Without `host` only the evaluation point is
+ * judged; a caller that knows the host must pass its proven capabilities.
+ */
+export function checkPolicyEnforcementCompatibility(
+  start: EnforcementStart,
+  appliesTo: readonly PolicyActionKind[],
+  host?: PolicyEnforcementHost,
+): PolicyEnforcementCompatibility {
+  const reason = enforcementIncompatibility(start, appliesTo, host);
+  if (reason === null) return { ok: true };
+  if (reason === 'policy_kind_not_evaluable') {
+    return {
+      ok: false, reason, field: 'enforcement.start',
+      message: 'appliesTo mixes "turn_end" with a tool action kind; the rule cannot be activated',
+      allowedStarts: [],
+    };
+  }
+  return {
+    ok: false, reason, field: 'enforcement.start',
+    message: reason === 'incompatible_enforcement'
+      ? (policyEnforcementStartViolation(start, appliesTo) ?? 'this start cannot act at the policy\'s evaluation point')
+      : (start === 'pushback' ? 'this host has no turn-end pushback delivery' : 'this host has no advisory channel'),
+    allowedStarts: ENFORCEMENT_STARTS.filter((candidate) => enforcementIncompatibility(candidate, appliesTo, host) === null),
+  };
+}
+
+/** Why an Owner enforcement was refused before any decision row is written. */
+export interface PolicyEnforcementRefusal {
+  /** `enforcement_invalid` for a malformed value; otherwise the incompatibility. */
+  readonly reason: 'enforcement_invalid' | PolicyEnforcementIncompatibility;
+  /** Field errors of a malformed value; empty for an incompatibility. */
+  readonly errors: readonly PolicyValidationError[];
+  /** Starts the Owner may choose instead. Empty for a malformed value or a policy that cannot be activated. */
+  readonly allowedStarts: readonly EnforcementStart[];
+  /** The refusal on one line, safe to show to the Owner. */
+  readonly message: string;
+}
+
+export type PolicyEnforcementForValidationResult =
+  | { readonly ok: true; readonly enforcement: PolicyEnforcement }
+  | { readonly ok: false; readonly refusal: PolicyEnforcementRefusal };
+
+/**
+ * Validate an Owner enforcement against the policy it will be bound to: the
+ * shape rules of `validatePolicyEnforcement`, then the same evaluation-point
+ * and capability judgement the runtime applies. Every Owner decision entry
+ * goes through this. The shape-only reader stays for stored rows, which the
+ * runtime must still be able to read before it can refuse to act on them.
+ */
+export function validatePolicyEnforcementFor(
+  value: unknown,
+  policy: Pick<RulePolicyV2, 'appliesTo'>,
+  host: PolicyEnforcementHost | undefined,
+): PolicyEnforcementForValidationResult {
+  const validated = validatePolicyEnforcement(value);
+  if (!validated.ok) {
+    return {
+      ok: false,
+      refusal: {
+        reason: 'enforcement_invalid',
+        errors: validated.errors,
+        allowedStarts: [],
+        message: `The Owner enforcement decision is invalid: ${validated.errors.map((error) => `${error.path}: ${error.message}`).join('; ')}`,
+      },
+    };
+  }
+  const compatibility = checkPolicyEnforcementCompatibility(validated.enforcement.start, policy.appliesTo, host);
+  if (compatibility.ok) return { ok: true, enforcement: validated.enforcement };
+  return {
+    ok: false,
+    refusal: { reason: compatibility.reason, errors: [], allowedStarts: compatibility.allowedStarts, message: compatibility.message },
+  };
 }
 
 // ─── Public: pure helpers over a valid policy ─────────────────────────────────

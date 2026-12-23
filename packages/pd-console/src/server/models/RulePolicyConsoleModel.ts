@@ -30,6 +30,7 @@ import {
   readPolicyReplayTrajectoryRows,
   reconstructPolicySourceCaseFromRows,
   resolveWorkspaceHostToolSemantics,
+  declaredPolicyEnforcementHost,
 } from '@principles/host-runtime';
 import {
   SqliteDecisionLedgerStore,
@@ -47,10 +48,13 @@ import {
   validateRulePolicyArtifactContent,
   validatePolicyEnforcement,
   validateRulePolicyV2,
+  policyEnforcementConstraintOf,
   type PolicyEnforcement,
+  type PolicyEnforcementHost,
   type RuleActivityDecisionInput,
   type RuleActivityDigest,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { policyEnforcementOptionsOf, type PolicyEnforcementOptions } from './policy-enforcement-options.js';
 import { authorizeGovernanceAction } from 'principles-disciple/governance-audit';
 import { computeFlagsFromLoadResult, getPrinciplesOutputLanguage, loadPdConfig, updateWorkspaceStrictness } from '../config/pd-config-store.js';
 
@@ -86,6 +90,8 @@ export interface RulePolicyVersionView {
   readonly ownerApproved: boolean;
   readonly activeMode: string | null;
   readonly activationId: string | null;
+  /** Levels the server accepts for this version (challenger approval and rollback pick from it). Absent when the artifact carries no readable policy. */
+  readonly enforcementOptions?: PolicyEnforcementOptions;
 }
 
 export interface RulePolicyLineageView {
@@ -143,7 +149,10 @@ export interface RulePolicySessionView {
   readonly hostSessionId: string;
   readonly lastAt: string;
   readonly decisionCount: number;
+  /** Ledger rows whose conclusion is `block`. A verdict, never proof that the host stopped the call. */
   readonly blockedCount: number;
+  /** Of those, the ones judged after the turn had already ended, where nothing can be intercepted. */
+  readonly turnEndBlockVerdicts: number;
   readonly declarations: readonly RulePolicyDeclarationView[];
 }
 
@@ -214,7 +223,7 @@ function errorText(error: unknown): string {
 
 export type MutationResult =
   | { ok: true; [key: string]: unknown }
-  | { ok: false; statusCode: number; reason: string; nextAction: string };
+  | { ok: false; statusCode: number; reason: string; nextAction: string; details?: Record<string, unknown> };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -222,6 +231,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function fail(statusCode: number, reason: string, nextAction: string): MutationResult {
   return { ok: false, statusCode, reason, nextAction };
+}
+
+type PromotionRefusal = Extract<OwnerPromotionResult, { ok: false }>;
+
+/** A refused promotion as the route needs it: the structured reason, and for a refused level which field, why, and what is offered instead. */
+function promotionRefusal(result: PromotionRefusal): MutationResult {
+  const refusal = fail(409, result.reasonCode, result.nextAction);
+  const { enforcement } = result;
+  return enforcement === undefined ? refusal : { ...refusal, details: { field: enforcement.field, reason: enforcement.reason, allowedStarts: enforcement.allowedStarts } };
 }
 
 function validEnforcement(value: unknown): { ok: true; enforcement: PolicyEnforcement } | { ok: false } {
@@ -305,7 +323,7 @@ export class RulePolicyConsoleModel {
     }
   }
 
-  private static versionsFor(connection: SqliteConnection, lineageId: string): readonly RulePolicyVersionView[] {
+  private static versionsFor(connection: SqliteConnection, lineageId: string, workspaceHost: PolicyEnforcementHost | null): readonly RulePolicyVersionView[] {
     const rows: unknown = connection.getDb().prepare(`
       SELECT artifact_id, validation_status, content_json, created_at FROM pi_artifacts
       WHERE json_extract(content_json, '$.ruleLineageId') = ?
@@ -318,14 +336,16 @@ export class RulePolicyConsoleModel {
     `).all();
     const approved = new Set(Array.isArray(approvedRows) ? approvedRows.filter(isRecord).map((row) => String(row.artifact_id)) : []);
     return rows.filter(isRecord).map((row) => {
+      let content: unknown = null;
       let versionSequence: number | null;
       try {
-        const content: unknown = JSON.parse(String(row.content_json));
+        content = JSON.parse(String(row.content_json));
         const sequence = isRecord(content) && isRecord(content.meta) ? content.meta.versionSequence : null;
         versionSequence = typeof sequence === 'number' && Number.isSafeInteger(sequence) ? sequence : null;
       } catch { versionSequence = null; }
       const artifactId = String(row.artifact_id);
       const activation = active.find((policy) => policy.artifactId === artifactId);
+      const constraint = policyEnforcementConstraintOf(content);
       return {
         artifactId,
         versionSequence,
@@ -334,6 +354,7 @@ export class RulePolicyConsoleModel {
         ownerApproved: approved.has(artifactId),
         activeMode: activation?.mode ?? null,
         activationId: activation?.activationId ?? null,
+        ...(constraint === undefined || constraint === null ? {} : { enforcementOptions: policyEnforcementOptionsOf({ ...constraint, host: workspaceHost ?? constraint.host }) }),
       };
     });
   }
@@ -359,6 +380,7 @@ export class RulePolicyConsoleModel {
     try {
       const { active, faults } = loadActivePolicies(connection);
       for (const fault of faults) unavailable.push({ area: 'policies', reason: fault.reason, nextAction: fault.nextAction });
+      const workspaceHost = declaredPolicyEnforcementHost(this.workspaceDir);
       const lineages = active.filter((policy) => policy.mode === 'live').map((policy) => ({
         ruleLineageId: policy.ruleLineageId,
         ruleId: policy.ruleId,
@@ -367,7 +389,7 @@ export class RulePolicyConsoleModel {
         mode: policy.mode,
         enforcement: policy.enforcement,
         metrics: RulePolicyConsoleModel.metricsFor(connection, policy.ruleLineageId, policy.ruleId),
-        versions: RulePolicyConsoleModel.versionsFor(connection, policy.ruleLineageId),
+        versions: RulePolicyConsoleModel.versionsFor(connection, policy.ruleLineageId, workspaceHost),
       }));
       const decisionRows: unknown = connection.getDb().prepare(`
         SELECT * FROM policy_decisions WHERE mode='live' ORDER BY decided_at DESC LIMIT 30
@@ -388,6 +410,9 @@ export class RulePolicyConsoleModel {
         SELECT host_kind, project_workspace_path, host_session_id,
           COUNT(*) AS decision_count,
           SUM(CASE WHEN conclusion='block' THEN 1 ELSE 0 END) AS blocked_count,
+          -- A text match on purpose: one row with a corrupt trace must not take the whole
+          -- overview down, and a JSON function would. The quoted token is one whole note.
+          SUM(CASE WHEN conclusion='block' AND trace_json LIKE '%"evaluation_point:turn_end"%' THEN 1 ELSE 0 END) AS turn_end_block_count,
           MAX(decided_at) AS last_at
         FROM policy_decisions GROUP BY host_kind, project_workspace_path, host_session_id
         ORDER BY last_at DESC LIMIT 10
@@ -434,6 +459,7 @@ export class RulePolicyConsoleModel {
           hostKind: String(row.host_kind), projectWorkspacePath: String(row.project_workspace_path), hostSessionId: String(row.host_session_id),
           lastAt: String(row.last_at), decisionCount: typeof row.decision_count === 'number' ? row.decision_count : 0,
           blockedCount: typeof row.blocked_count === 'number' ? row.blocked_count : 0,
+          turnEndBlockVerdicts: typeof row.turn_end_block_count === 'number' ? row.turn_end_block_count : 0,
           declarations,
         };
       }) : [];
@@ -707,7 +733,7 @@ export class RulePolicyConsoleModel {
           confirmed: true,
           dryRun: false,
         }, actor);
-        if (!result.ok) return fail(409, result.reasonCode, result.nextAction); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
+        if (!result.ok) return promotionRefusal(result); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
 
       } finally { await close(); }
     } catch { return fail(500, 'challenger_approve_failed', 'No partial promotion should be assumed. Refresh challenger status before retrying.'); }
@@ -773,7 +799,7 @@ export class RulePolicyConsoleModel {
           confirmed: true,
           dryRun: false,
         }, actor);
-        if (!result.ok) return fail(409, result.reasonCode, result.nextAction); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
+        if (!result.ok) return promotionRefusal(result); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
 
       } finally { await close(); }
     } catch { return fail(500, 'rollback_failed', 'No partial rollback should be assumed. Refresh the version chain before retrying.'); }

@@ -109,7 +109,7 @@ import type {
   ApprovalCompletionResult,
 } from '@principles/core/runtime';
 import type { PIArtifactRecord, ActivationStatusRecord, PromotionEvidenceSnapshot, PromotionReadinessResult } from '@principles/core/runtime';
-import { evaluateRuleActivation, resolvePromotionHostLiveness } from '@principles/host-runtime';
+import { declaredPolicyEnforcementHost, evaluateRuleActivation, resolvePromotionHostLiveness } from '@principles/host-runtime';
 import { probeCliRecoveryReachability } from './recovery-reachability-probe.js';
 import { authorizeGovernanceAction, writeGovernanceAction } from 'principles-disciple/governance-audit';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
@@ -790,6 +790,8 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
             });
           },
           newEvaluationId: () => `readiness-${randomUUID()}`,
+          // The Owner's level is judged against the channels this workspace has proven.
+          policyEnforcementHost: () => declaredPolicyEnforcementHost(workspaceDir),
         });
         return reader.evaluate(request);
       },

@@ -68,7 +68,7 @@ function limitations(host: RulePolicyCardHost, locale: PdLocale, usesTurnEnd: bo
 
 
 /** Host capabilities carried by the generation artifact contract. Absent means not proven, never optimistic. */
-export function rulePolicyCardHostFromArtifact(content: RulePolicyArtifactContent): RulePolicyCardHost {
+export function rulePolicyCardHostFromArtifact(content: Pick<RulePolicyArtifactContent, 'inputContract'>): RulePolicyCardHost {
   const input = isRecordValue(content.inputContract) ? content.inputContract : {};
   const caps = isRecordValue(input.hostCapabilities) ? input.hostCapabilities : {};
   const exempt = Array.isArray(caps.exemptPrefixes) ? caps.exemptPrefixes.filter((item): item is string => typeof item === 'string') : [];

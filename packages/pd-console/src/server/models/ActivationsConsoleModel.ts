@@ -25,7 +25,8 @@ import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { isRulePolicyArtifactContent, validatePolicyEnforcement, type PolicyEnforcement } from '@principles/core/runtime/internalization/rule-policy-gate';
 import type { ActivationStatusRecord, PIArtifactRecord, PIArtifactSnapshot, PromotionReadinessResult, PromotionEvidenceSnapshot, ActivationControlState, ActivationDecisionRecord, GlobalRuleCodePause, OwnerPromotionActor, OwnerPromotionResult } from '@principles/core/runtime';
 import type { RecoveryCapabilityEvidence, RecoveryReachabilityEvidence } from '@principles/core/runtime';
-import { createWorkspaceSourceRuleGovernance, resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, evaluateRuleActivation, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
+import { createWorkspaceSourceRuleGovernance, resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, evaluateRuleActivation, declaredPolicyEnforcementHost, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
+import { assertOwnerEnforcementActs, policyEnforcementOptionsOf, type PolicyEnforcementOptions } from './policy-enforcement-options.js';
 import { PROMPT_BUDGET_HOST_KINDS } from '@principles/core/runtime';
 import { loadPdConfig, computeFlagsFromLoadResult } from '../config/pd-config-store.js';
 import { errorMessage } from '../utils/response.js';
@@ -171,6 +172,14 @@ export interface ActivationsResponse {
   globalPause?: GlobalPauseControl;
 }
 
+/** What an Owner mutation of one rule acts on, all read from the same connection. */
+interface MutableRuleCode {
+  readonly store: SqliteActivationSafetyStore;
+  readonly activation: ActivationStatusRecord;
+  readonly artifactDigest: string;
+  readonly artifact: PIArtifactSnapshot;
+}
+
 export interface RuleCodeOwnerReview {
   activation: ActivationStatusRecord;
   artifact: { artifactId: string; digest: string; sourceTaskId: string; lineageArtifactIds: string[]; content: Record<string, unknown> | null };
@@ -182,6 +191,12 @@ export interface RuleCodeOwnerReview {
   runtimeCapability: { hostRuntimeVersion: string; shadowEvidence: boolean };
   liveMetrics: RuleCodeTelemetryMetrics;
   behaviorDrift: { approvedBlockRate: number | null; liveBlockRate: number | null; delta: number | null };
+  /**
+   * SPEC-PD-RULE-POLICY-IMPACT-001 R1: what the Owner may choose for this rule
+   * and why the rest is not offered. Absent when the artifact carries no
+   * readable policy; the page then offers nothing and says so.
+   */
+  policyEnforcementOptions?: PolicyEnforcementOptions;
 }
 
 interface RuleCodeTelemetryWindow {
@@ -972,6 +987,8 @@ export class ActivationsConsoleModel {
           });
         },
         newEvaluationId: () => `readiness-${randomUUID()}`,
+        // The Owner's level is judged against the channels this workspace has proven.
+        policyEnforcementHost: () => declaredPolicyEnforcementHost(this.workspaceDir),
       });
       let approvedBlockRate: number | null = null;
       let promotion: ActivationDecisionRecord | undefined;
@@ -997,10 +1014,12 @@ export class ActivationsConsoleModel {
       const liveBlockRate = live24.eligible !== null && live24.eligible > 0 && live24.blocked !== null
         ? live24.blocked / live24.eligible
         : null;
+      const readiness = await reader.evaluate({ activationId, expectedArtifactId: artifact.artifactId, expectedArtifactDigest: digest });
       return {
         activation,
         artifact: { artifactId: artifact.artifactId, digest, sourceTaskId: artifact.sourceTaskId, lineageArtifactIds: [...artifact.lineageArtifactIds], content },
-        readiness: await reader.evaluate({ activationId, expectedArtifactId: artifact.artifactId, expectedArtifactDigest: digest }),
+        readiness,
+        policyEnforcementOptions: policyEnforcementOptionsOf(readiness.policyEnforcement),
         controlState: await safetyStore.getControlState(activationId),
         decisions,
         globalPause: await safetyStore.getActiveGlobalPause(),
@@ -1021,9 +1040,11 @@ export class ActivationsConsoleModel {
 
   async continueObserving(activationId: string, input: OwnerMutationInput): Promise<{ decisionId: string }> {
     this.requireOwnerDecisionFeature();
-    return this.withMutableRuleCode(activationId, async (store, activation, artifactDigest) => {
-      // Absent enforcement is inherited from the latest approval by the store;
-      // a supplied one must be valid before any row is written.
+    return this.withMutableRuleCode(activationId, async ({ store, activation, artifactDigest }) => {
+      // Absent enforcement is inherited from the latest approval by the store; a supplied one must
+      // be valid. Whether it may be written is the store's judgement, inside its transaction: it
+      // keeps the approved level, so a supplied value is either that level (accepted, exactly as
+      // inheriting it would be) or a change to it (refused as needing a new approval).
       const enforcement = parseOwnerEnforcement(input, 'Continue observing');
       return store.recordOwnerDecision({
         ...makeActivationDecision({ activation, artifactDigest, decision: 'continue_observing', input }),
@@ -1034,7 +1055,7 @@ export class ActivationsConsoleModel {
 
   async deactivateRuleCode(activationId: string, decision: 'reject_after_shadow' | 'emergency_deactivate', input: OwnerMutationInput): Promise<{ activationId: string; decisionId: string; deactivatedAt: string }> {
     if (decision === 'reject_after_shadow') this.requireOwnerDecisionFeature();
-    return this.withMutableRuleCode(activationId, async (store, activation, artifactDigest) =>
+    return this.withMutableRuleCode(activationId, async ({ store, activation, artifactDigest }) =>
       authorizeGovernanceAction(
         path.join(this.workspaceDir, '.pd'),
         {
@@ -1053,13 +1074,15 @@ export class ActivationsConsoleModel {
 
   async recoverRuleCodeToShadow(activationId: string, expectedControlVersion: number, input: OwnerMutationInput): Promise<{ sourceActivationId: string; shadowActivationId: string; decisionId: string }> {
     this.requireOwnerDecisionFeature();
-    return this.withMutableRuleCode(activationId, async (store, activation, artifactDigest) => {
+    return this.withMutableRuleCode(activationId, async ({ store, activation, artifactDigest, artifact }) => {
       // An Owner-selected enforcement must reach the recovery decision: the
       // route already accepts it, and silently dropping it made the recovered
       // shadow inherit a configuration the Owner did not choose (and left the
       // audit row unable to show the choice). Invalid values are refused here
-      // rather than being written and failing later on read.
+      // rather than being written and failing later on read — and so is a level
+      // that cannot act on this rule (e.g. block after a turn has ended).
       const enforcement = parseOwnerEnforcement(input, 'Recovery');
+      assertOwnerEnforcementActs({ enforcement: input.enforcement, operationLabel: 'Recovery' }, artifact.contentJson, declaredPolicyEnforcementHost(this.workspaceDir));
       return store.recoverToShadow({
         ...makeActivationDecision({ activation, artifactDigest, decision: 'continue_observing', input }),
         decision: 'recover_to_shadow',
@@ -1181,7 +1204,7 @@ export class ActivationsConsoleModel {
     return new SqliteActivationSafetyStore(conn, machineSourceDecisionAuthority);
   }
 
-  private async withMutableRuleCode<T>(activationId: string, action: (store: SqliteActivationSafetyStore, activation: ActivationStatusRecord, artifactDigest: string) => Promise<T>): Promise<T> {
+  private async withMutableRuleCode<T>(activationId: string, action: (rule: MutableRuleCode) => Promise<T>): Promise<T> {
     const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: false });
     try {
       const activationStore = new SqliteActivationStateStore(conn);
@@ -1193,7 +1216,7 @@ export class ActivationsConsoleModel {
       const artifact = await artifactStore.getArtifactById(activation.artifactId);
       if (!artifact) throw new Error(`Artifact not found for activation: ${activation.artifactId}`);
       const artifactDigest = `sha256:${createHash('sha256').update(JSON.stringify(artifact), 'utf8').digest('hex')}`;
-      return await action(this.createSourceBoundSafetyStore(conn), activation, artifactDigest);
+      return await action({ store: this.createSourceBoundSafetyStore(conn), activation, artifactDigest, artifact });
     } finally { try { conn.close(); } catch { /* best effort */ } }
   }
 

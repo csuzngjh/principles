@@ -91,7 +91,7 @@ const ROW_WRITER_CALLER_ALLOWLIST: Readonly<Record<string, string>> = {
  * cited file or title no longer exists, so the table cannot rot into prose.
  */
 const WRITER_BEHAVIOR_TESTS: readonly { writer: string; file: string; title: string }[] = [
-  { writer: 'W1a recordOwnerDecision (explicit + inherited)', file: 'principles-core/src/runtime/activation/__tests__/continue-observing-enforcement.contract.test.ts', title: 'inherits the latest explicit enforcement' },
+  { writer: 'W1a recordOwnerDecision (explicit + inherited)', file: 'principles-core/src/runtime/activation/__tests__/continue-observing-enforcement.contract.test.ts', title: 'inherits the latest Owner enforcement' },
   { writer: 'W1b insertShadowOwnerBindingRow (real dispatcher approval)', file: 'principles-core/src/runtime/activation/__tests__/activation-decision-writer-enforcement.test.ts', title: 'writes the digest-binding row with the artifact suggestedEnforcement' },
   { writer: 'W1c recoverToShadow new shadow row', file: 'principles-core/src/runtime/activation/__tests__/activation-decision-writer-enforcement.test.ts', title: 'W2 + W1c: recoverToShadow writes a valid enforcement on BOTH rows' },
   { writer: 'W2 recoverToShadow source row', file: 'principles-core/src/runtime/activation/__tests__/activation-decision-writer-enforcement.test.ts', title: 'W2 + W1c: recoverToShadow writes a valid enforcement on BOTH rows' },
@@ -390,6 +390,47 @@ describe('Owner-decision writers: every selector-visible row carries enforcement
     }
     const mapped = WRITER_BEHAVIOR_TESTS.map((entry) => entry.writer.split(' ')[0]);
     for (const writer of ['W1a', 'W1b', 'W1c', 'W2', 'W3', 'W4']) expect(mapped).toContain(writer);
+  });
+
+  /**
+   * SPEC-PD-RULE-POLICY-IMPACT-001 R1 (D02): a start the definition validator refuses was
+   * accepted by every Owner decision entry, and the live rule then "blocked" after each turn
+   * had ended. Every store entry that binds a chosen enforcement now runs the execution-point
+   * check before its INSERT. The shadow binding is not listed: its enforcement is the
+   * artifact's own suggestion, which the definition validator already judged.
+   */
+  const STORE_SOURCE = 'principles-core/src/runtime/activation/sqlite-activation-safety-store.ts';
+  const ENFORCEMENT_BINDING_TESTS: readonly { writer: string; title: string }[] = [
+    { writer: 'recordOwnerDecision', title: 'refuses an explicit block when nothing is approved yet' },
+    { writer: 'recoverToShadow', title: 'refuses to re-bind an inherited block onto a fresh observation, writes nothing' },
+    { writer: 'commitPromotion', title: 'refuses %s for a turn_end policy, offers observe and pushback, writes nothing' },
+    { writer: 'startPolicyChallenger', title: 'refuses a trial that could never act' },
+  ];
+
+  /** Text from a method's signature to the next member of the class. */
+  function methodBody(text: string, method: string): string {
+    const start = text.indexOf(`async ${method}(`);
+    if (start < 0) throw new Error(`${STORE_SOURCE} has no async method ${method}`);
+    const rest = text.slice(start);
+    const nextMember = rest.slice(1).search(/\n {2}(?:async |private |protected |readonly |\/\*\*)/);
+    return nextMember < 0 ? rest : rest.slice(0, nextMember + 1);
+  }
+
+  it('every store entry that binds a chosen enforcement runs the execution-point check, and a behavior test proves the refusal', () => {
+    const store = listProductionSources().find((file) => file.rel === STORE_SOURCE);
+    if (!store) throw new Error(`${STORE_SOURCE} is missing`);
+    const bindingTests = path.join(REPO_ROOT, 'packages/principles-core/src/runtime/activation/__tests__/policy-enforcement-binding.test.ts');
+    expect(fs.existsSync(bindingTests), 'policy-enforcement-binding.test.ts is missing').toBe(true);
+    const titles = fs.readFileSync(bindingTests, 'utf8');
+    for (const entry of ENFORCEMENT_BINDING_TESTS) {
+      const body = methodBody(store.text, entry.writer);
+      const check = body.indexOf('assertEnforcementExecutable(');
+      const insert = body.search(/INSERT INTO activation_decisions|insertOwnerActivationDecisionRow\(/);
+      expect(check, `${entry.writer} must call assertEnforcementExecutable`).toBeGreaterThanOrEqual(0);
+      expect(insert, `${entry.writer} writes its decision row through the shared writer or its own INSERT`).toBeGreaterThanOrEqual(0);
+      expect(check, `${entry.writer}: the check must precede the decision row write`).toBeLessThan(insert);
+      expect(titles.includes(entry.title), `${entry.writer}: no behavior test titled "${entry.title}"`).toBe(true);
+    }
   });
 
   describe('the guard itself (synthetic statements)', () => {

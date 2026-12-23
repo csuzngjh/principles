@@ -102,7 +102,9 @@ function parseEnforcement(opts: { enforcementStart?: string; escalateAfterRemind
   const escalateRaw = nonEmpty(opts.escalateAfterReminders);
   const quotaRaw = nonEmpty(opts.waiverQuota);
   if (start === null || escalateRaw === null || quotaRaw === null) return { ok: false, reason: 'enforcement_explicit_choice_required' };
-  if (!['observe', 'remind', 'block'].includes(start)) return { ok: false, reason: 'enforcement_start_invalid' };
+  // pushback is a legal Owner choice for an exact turn_end policy; the promotion service
+  // judges every level against the artifact and the workspace's proven host channels.
+  if (!['observe', 'remind', 'block', 'pushback'].includes(start)) return { ok: false, reason: 'enforcement_start_invalid' };
   const quota = Number.parseInt(quotaRaw, 10);
   const escalate = escalateRaw === 'never' ? null : Number.parseInt(escalateRaw, 10);
   const candidate = { start, escalateAfterReminders: escalate, waiverQuota: quota };
@@ -144,7 +146,7 @@ async function promotionService(input: {
 
 function promotionOutput(result: OwnerPromotionResult, json: boolean): void {
   if (!result.ok) {
-    emit(json, { status: 'refused', reason: result.reasonCode, nextAction: result.nextAction, failedChecks: result.failedChecks, criteria: result.criteria }, true);
+    emit(json, { status: 'refused', reason: result.reasonCode, nextAction: result.nextAction, failedChecks: result.failedChecks, criteria: result.criteria, ...(result.enforcement === undefined ? {} : { enforcement: result.enforcement }) }, true);
     return;
   }
   emit(json, {

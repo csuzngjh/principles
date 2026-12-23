@@ -2431,6 +2431,60 @@
       ],
       "whyNotInternal": "It is the return contract of summarizeRuleActivity and the digest field of the Console activity response; the Console must name the exact shape core produces so the HTTP payload and its parsers cannot drift from the summarizer.",
       "alternativeConsidered": "Redeclaring the digest shape in pd-console was rejected as a second source of truth; inferring it with ReturnType was rejected because the response contract should name the type explicitly."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "checkPolicyEnforcementCompatibility",
+      "kind": "value",
+      "addedIn": "SPEC-RULE-POLICY-IMPACT-W1",
+      "expiresAt": "2027-12-23",
+      "consumers": [
+        "packages/host-runtime/src/turn-end-policy.ts",
+        "packages/pd-console/src/server/models/policy-enforcement-options.ts"
+      ],
+      "whyNotInternal": "It is the one judgement of whether an enforcement start can act at a policy evaluation point on a host; the turn-end hook and the Console options must reach the same verdict as the Owner decision writers or they would offer and record levels the store refuses.",
+      "alternativeConsidered": "Re-deriving the rule from appliesTo in each consumer was rejected as a second source of truth; a host-runtime wrapper was rejected because the Console would then import host-runtime for a pure core rule."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "policyEnforcementConstraintOf",
+      "kind": "value",
+      "addedIn": "SPEC-RULE-POLICY-IMPACT-W1",
+      "expiresAt": "2027-12-23",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-challenger.ts",
+        "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts",
+        "packages/pd-console/src/server/models/policy-enforcement-options.ts"
+      ],
+      "whyNotInternal": "It reads the evaluation point and sealed host capability out of a policy artifact with the leniency the readiness and activity readers need; without it each reader would re-validate the artifact with a stricter or looser reader and disagree about what a rule is.",
+      "alternativeConsidered": "Calling validateRulePolicyArtifactContent in each reader was rejected because existing stored artifacts fail that strict reader while still carrying a readable rulePolicy."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyEnforcementHost",
+      "kind": "type",
+      "addedIn": "SPEC-RULE-POLICY-IMPACT-W1",
+      "expiresAt": "2027-12-23",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-enforcement-host.ts",
+        "packages/pd-console/src/server/models/policy-enforcement-options.ts",
+        "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts"
+      ],
+      "whyNotInternal": "It is the capability contract the compatibility check takes; host-runtime builds it from workspace declarations and the Console passes it, so both must name the exact two-channel shape core judges against.",
+      "alternativeConsidered": "Passing two booleans separately was rejected because the host resolver returns this value as one object and a structural copy in each package could drift."
+    },
+    {
+      "entry": "./runtime/internalization/rule-policy-gate",
+      "symbol": "PolicyEnforcementConstraint",
+      "kind": "type",
+      "addedIn": "SPEC-RULE-POLICY-IMPACT-W1",
+      "expiresAt": "2027-12-23",
+      "consumers": [
+        "packages/host-runtime/src/rule-policy-challenger.ts",
+        "packages/pd-console/src/server/models/policy-enforcement-options.ts"
+      ],
+      "whyNotInternal": "It is the return contract of policyEnforcementConstraintOf and the value the challenger evaluators return on the readiness result; the Console derives the offered levels from it and must name the exact shape.",
+      "alternativeConsidered": "Inferring it with ReturnType was rejected because the readiness result field is declared explicitly in host-runtime and the Console option builder annotates its parameter."
     }
   ],
   "removals": [

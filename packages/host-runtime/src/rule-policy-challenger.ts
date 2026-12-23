@@ -22,8 +22,9 @@ import {
   type ChallengerTrialStatus,
   type PolicyChallengerComparison,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
-import { validateRulePolicyArtifactContent, validatePolicyEnforcement, policyKindNotEvaluableOf, type PolicyEnforcement } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { validateRulePolicyArtifactContent, validatePolicyEnforcement, policyKindNotEvaluableOf, policyEnforcementConstraintOf, type PolicyEnforcement, type PolicyEnforcementConstraint } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { effectiveChallengerSourceStatus, loadActivePolicies, type ActivePolicy } from './rule-policy-active.js';
+import { policyEnforcementHostFor } from './rule-policy-enforcement-host.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function text(value: unknown): string | null { return typeof value === 'string' && value.trim().length > 0 ? value : null; }
@@ -213,6 +214,19 @@ function artifactSnapshot(row: Record<string, unknown>) {
   });
 }
 
+/**
+ * What an Owner's enforcement is judged against for this artifact in this
+ * workspace: its evaluation point and the delivery channels proven here (the
+ * artifact's sealed snapshot only while no host has declared itself). Absent
+ * when the artifact carries no readable policy.
+ */
+function enforcementConstraintOf(content: unknown, workspaceDir: string): PolicyEnforcementConstraint | undefined {
+  const sealed = policyEnforcementConstraintOf(content);
+  if (sealed === null) return undefined;
+  const host = policyEnforcementHostFor(workspaceDir, sealed.host);
+  return host.ok ? { ...sealed, host: host.host } : sealed;
+}
+
 function readinessResult(input: {
   readonly request: OwnerPromotionRequest;
   readonly evaluationId: string;
@@ -220,6 +234,7 @@ function readinessResult(input: {
   readonly artifact?: ReturnType<typeof artifactSnapshot>;
   readonly ownerIdentity?: OwnerPromotionActor;
   readonly hostRuntimeVersion: string;
+  readonly policyEnforcement?: PolicyEnforcementConstraint;
 }): PromotionReadinessResult {
   const failedChecks: PromotionFailedCheck[] = input.checks.filter((item) => item.status === 'failed')
     .map((item) => ({ checkId: item.checkId, reasonCode: item.reasonCode ?? 'hard_check_failed' }));
@@ -246,6 +261,7 @@ function readinessResult(input: {
       status: item.status,
       ...(item.reasonCode === undefined ? {} : { reasonCode: item.reasonCode }),
     })),
+    ...(input.policyEnforcement === undefined ? {} : { policyEnforcement: input.policyEnforcement }),
   };
 }
 
@@ -320,7 +336,7 @@ export async function evaluatePolicyChallengerPromotionReadiness(
     } else {
       pushCheck(checks, 'challenger_trial_complete', false, 'challenger_trial_incomplete');
     }
-    return readinessResult({ request, evaluationId, checks, artifact: snapshot, ownerIdentity: input.ownerIdentity, hostRuntimeVersion: 'rule-policy-challenger-trial-v1' });
+    return readinessResult({ request, evaluationId, checks, artifact: snapshot, ownerIdentity: input.ownerIdentity, hostRuntimeVersion: 'rule-policy-challenger-trial-v1', policyEnforcement: enforcementConstraintOf(content, input.workspaceDir) });
   } finally { connection.close(); }
 }
 
@@ -390,6 +406,6 @@ export async function evaluatePolicyRollbackPromotionReadiness(
       pushCheck(checks, 'rollback_activation_identity', false, 'policy_artifact_invalid');
     }
     pushCheck(checks, 'rollback_seeded_control_version', request.expectedControlVersion === 1, 'rollback_control_version_must_be_one');
-    return readinessResult({ request, evaluationId, checks, artifact: snapshot, ownerIdentity: input.ownerIdentity, hostRuntimeVersion: 'rule-policy-rollback-v1' });
+    return readinessResult({ request, evaluationId, checks, artifact: snapshot, ownerIdentity: input.ownerIdentity, hostRuntimeVersion: 'rule-policy-rollback-v1', policyEnforcement: enforcementConstraintOf(targetContent, input.workspaceDir) });
   } finally { connection.close(); }
 }
