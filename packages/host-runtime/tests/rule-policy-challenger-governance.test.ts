@@ -19,7 +19,8 @@ import {
 } from '../src/rule-policy-challenger.js';
 import { loadActivePolicies } from '../src/rule-policy-active.js';
 import { createPolicyRefinerEvidenceProvider } from '../src/rule-policy-refiner-evidence.js';
-import { createWorkspace, handWrittenPolicy, removeWorkspace, seedPolicy, type Workspace } from './helpers/rule-policy-gate-fixture.js';
+import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
+import { createWorkspace, handWrittenPolicy, removeWorkspace, seedPolicy, writeEvent, type Workspace } from './helpers/rule-policy-gate-fixture.js';
 
 const workspaces: Workspace[] = [];
 afterEach(() => { for (const workspace of workspaces.splice(0)) removeWorkspace(workspace); });
@@ -237,6 +238,48 @@ describe('RulePolicy challenger governance', () => {
     expect((await syncPolicyChallengerCandidates(w.gov)).started).toHaveLength(0);
     expect(w.connection.getDb().prepare('SELECT deactivated_at FROM activations WHERE activation_id=?').pluck().get(first.activationId)).toBe(null);
     expect(readPolicyChallengerStatuses(unrelated.gov)[0]?.sourceStatus).toBe('current');
+  });
+
+  it('the gate says why it stops sampling a challenger whose source is not current, and stays quiet while it is current', async () => {
+    const workspace = createWorkspace();
+    workspaces.push(workspace);
+    const ids = await seedLiveAndCandidate(workspace);
+    expect((await syncPolicyChallengerCandidates(workspace.gov)).started).toEqual([ids.candidateArtifactId]);
+    const [trial] = readPolicyChallengerStatuses(workspace.gov);
+    if (!trial) throw new Error('missing trial');
+    const gate = createProductionRuleHostGate({
+      hostKind: 'codex',
+      projectDir: workspace.project,
+      rulePolicy: { pdBinary: { trusted: ['/opt/pd-test/bin/pd'], source: 'path_lookup' } },
+    });
+    const challengerRows = () => workspace.connection.getDb()
+      .prepare("SELECT COUNT(*) AS n FROM policy_decisions WHERE artifact_id=? AND mode='challenger'").pluck().get(ids.candidateArtifactId);
+
+    // Current baseline: the trial samples through the gate with no source warning.
+    const current = await gate(writeEvent(workspace, 'src/current-baseline.ts'));
+    expect(current.warnings?.join('\n') ?? '').not.toContain('challenger_source_not_current');
+    expect(challengerRows()).toBeGreaterThan(0);
+
+    // Safety-isolate the live baseline through the real store: the trial must stop
+    // sampling, observably (rc-9), while the enforcement outcome stays a skip.
+    const live = workspace.connection.getDb().prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(ids.liveArtifactId);
+    if (!live) throw new Error('The live fixture was not written');
+    const safety = new SqliteActivationSafetyStore(workspace.connection);
+    await safety.safetyIsolate({
+      decisionId: 'fixture-isolate-live-gate-warning',
+      subject: { kind:'activation', activationId:'act-seed-live', artifactId: ids.liveArtifactId, artifactDigest: computeArtifactDigest(mapPiArtifactRow(live as PiArtifactRow)) },
+      decision:'safety_isolate', principal:{kind:'system_safety',policyVersion:'rulecode-circuit-v1'}, authentication:{method:'system'},
+      reasonCode:'circuit_tripped', note:null, evidenceSnapshotId:null, decidedAt:new Date().toISOString(),
+    }, 1);
+    expect(safety.readPolicyChallengerSourceStatus(trial.activationId)).toBe('unavailable');
+    const beforeIsolation = challengerRows();
+    const isolated = await gate(writeEvent(workspace, 'src/isolated-baseline.ts'));
+    expect(isolated.decision).toBe('allow');
+    expect(isolated.warnings?.join('\n')).toContain('challenger_source_not_current');
+    expect(isolated.warnings?.join('\n')).toContain(`activation=${trial.activationId}`);
+    expect(isolated.warnings?.join('\n')).toContain('source=unavailable');
+    expect(JSON.stringify(isolated.metadata?.evaluationFaults)).toContain('challenger_source_not_current');
+    expect(challengerRows()).toBe(beforeIsolation);
   });
 
   // PRI-1342: communicate is in the schema vocabulary but no RuleHost input can carry it. A

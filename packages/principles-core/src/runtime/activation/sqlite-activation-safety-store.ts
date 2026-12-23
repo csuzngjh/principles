@@ -868,12 +868,16 @@ export class SqliteActivationSafetyStore {
               if (trial.activationId === boundSubject.activationId || trial.trialDigest === null
                 || trial.identity.sourceArtifactId !== oldArtifact.artifactId || !samePolicyLineage(previousPolicy, trial.identity)
                 || readChallengerSource(db, trial.identity, trial.startSequence) !== 'retired') continue;
+              // System-initiated lifecycle row, same attribution as the trial's
+              // start: the Owner decided to promote a replacement, not to end
+              // this trial. The link to the Owner decision stays in decision_id
+              // and the note.
               db.prepare(`
                 INSERT INTO activation_decisions (decision_id, subject_kind, activation_id, artifact_id, artifact_digest,
-                  decision, principal_kind, owner_id, authentication_method, credential_id, reason_code, note, decided_at)
-                VALUES (?, 'activation', ?, ?, ?, 'supersede', 'configured_owner', ?, ?, ?, 'challenger_source_superseded', ?, ?)
+                  decision, principal_kind, owner_id, policy_version, authentication_method, credential_id, reason_code, note, decided_at)
+                VALUES (?, 'activation', ?, ?, ?, 'supersede', 'system_safety', NULL, 'rule-policy-challenger-trial-v1', 'system', NULL, 'challenger_source_superseded', ?, ?)
               `).run(`${decision.decisionId}:end-challenger:${trial.activationId}`, trial.activationId, trial.artifactId,
-                trial.trialDigest, boundPrincipal.ownerId, boundAuthentication.method, boundAuthentication.credentialId,
+                trial.trialDigest,
                 `Trial baseline retired by Owner decision ${decision.decisionId}.`, decision.decidedAt);
               db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`)
                 .run(decision.decidedAt, trial.activationId);

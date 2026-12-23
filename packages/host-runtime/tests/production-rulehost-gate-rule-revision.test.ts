@@ -30,7 +30,10 @@ const hour=3600_000;
 const enforcement={start:'remind' as const,escalateAfterReminders:1,waiverQuota:0};
 const externalChecks=REQUIRED_PROMOTION_CHECK_IDS.filter(id=>!['activation_eligibility','lineage_binding','production_compile_load','golden_trace'].includes(id));
 
-it.each(['ordinary promotion', 'temporary isolation'] as const)('binds challenger observations to the current live baseline: %s',async(mode)=>{
+// The two scenarios share setup but diverge completely after the baseline is
+// armed (the isolation branch returns before the promotion path), so they are
+// distinct tests over one scenario body — the titles say what each one proves.
+const revisionScenario = async (mode: 'ordinary promotion' | 'temporary isolation')=>{
   vi.stubGlobal('fetch',vi.fn(()=>{throw new Error('no external calls');}));
   at(0);
   const w=createWorkspace();
@@ -258,11 +261,15 @@ it.each(['ordinary promotion', 'temporary isolation'] as const)('binds challenge
       {checkId:'activation_eligibility',reasonCode:'active_shadow_activation_required'});
 
 
-    const retiredAudit = () => conn.getDb().prepare(`SELECT decision_id,decision,reason_code,note,owner_id
+    // The retirement row is a system lifecycle record (same attribution as the
+    // trial's start), not an Owner decision; the Owner promotion stays linked
+    // through decision_id and the note.
+    const retiredAudit = () => conn.getDb().prepare(`SELECT decision_id,decision,reason_code,note,principal_kind,owner_id,policy_version,authentication_method
       FROM activation_decisions WHERE artifact_id=? AND reason_code='challenger_source_superseded'`).get(v1Challenger);
     const v2Root = conn.getDb().prepare("SELECT decision_id FROM activation_decisions WHERE activation_id=? AND decision='promote_live'")
       .pluck().get(revised.activationId);
-    expect(retiredAudit()).toMatchObject({decision:'supersede', reason_code:'challenger_source_superseded', owner_id:OWNER.ownerId,
+    expect(retiredAudit()).toMatchObject({decision:'supersede', reason_code:'challenger_source_superseded', principal_kind:'system_safety',
+      owner_id:null, policy_version:'rule-policy-challenger-trial-v1', authentication_method:'system',
       decision_id:`${v2Root}:end-challenger:${v1Trial.activationId}`, note:`Trial baseline retired by Owner decision ${v2Root}.`});
     conn.close();
     conn=new SqliteConnection({workspaceDir:w.gov,bootstrapIfMissing:false});
@@ -312,8 +319,6 @@ it.each(['ordinary promotion', 'temporary isolation'] as const)('binds challenge
     expect(db.prepare("SELECT COUNT(*) FROM activations WHERE artifact_id=?").pluck().get(v1Challenger)).toBe(1);
     expect(db.prepare("SELECT COUNT(*) FROM activation_decisions WHERE artifact_id=? AND decision='reject_after_shadow'").pluck().get(v1Challenger)).toBe(0);
     expect(db.prepare("SELECT COUNT(*) FROM policy_decisions WHERE artifact_id=? AND mode='challenger'").pluck().get(candidate2)).toBeGreaterThan(0);
-    console.log('challenger-source-proof',JSON.stringify({mode,baseline:'retired-in-v2-transaction',
-      beforeV2Use,afterV2Use,competing,active:activeChallenger.map(x=>x.artifactId),ownerRejects:0}));
     const promotions=db.prepare(`SELECT d.decision,d.artifact_id,d.artifact_digest,d.owner_id,d.decided_at,
       s.artifact_digest AS snapshot_artifact_digest,s.shadow_summary FROM activation_decisions d
       LEFT JOIN activation_evidence_snapshots s ON d.evidence_snapshot_id=s.snapshot_id
@@ -352,9 +357,6 @@ it.each(['ordinary promotion', 'temporary isolation'] as const)('binds challenge
     expect(finalRows.length).toBeGreaterThanOrEqual(4);
     expect(finalRows.every(row=>row.artifact_id===revised.artifact.artifactId&&row.activation_id===revised.activationId&&row.rule_lineage_id===LINEAGE)).toBe(true);
     expect(finalRows.filter(row=>row.conclusion==='remind')).toEqual([expect.objectContaining({tool_call_id:'after-new-reminder',host_kind:'codex',advisory_delivered:1})]);
-    console.log('verified lifecycle',JSON.stringify({oldArtifact:original.artifact.artifactId,currentArtifact:revised.artifact.artifactId,
-      oldDecisionCount:historical.length,newDecisionKinds:finalRows.map(row=>[row.host_kind,row.conclusion,row.advisory_delivered]),
-      promotionDecisions:promotions.map(row=>Reflect.get(row as object,'decision')),sameSession:SESSION}));
     expect(globalThis.fetch).not.toHaveBeenCalled();
   }finally{
     if(conn!==w.connection)conn.close();
@@ -362,4 +364,8 @@ it.each(['ordinary promotion', 'temporary isolation'] as const)('binds challenge
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
-},45_000);
+};
+it('binds challenger observations to the current live baseline and retires the trial when an Owner promotion replaces it',
+  async () => { await revisionScenario('ordinary promotion'); },45_000);
+it('pauses challenger sampling while the baseline is safety-isolated and resumes without retiring the trial',
+  async () => { await revisionScenario('temporary isolation'); },45_000);

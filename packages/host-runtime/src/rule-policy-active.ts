@@ -260,10 +260,26 @@ export function loadActivePolicies(connection: SqliteConnection): ActivePolicyLo
   return { active, faults };
 }
 
+/**
+ * Why a challenger cannot sample, for the gate's skip warning (rc-9): the same
+ * judgement as `effectiveChallengerSourceStatus` (anything non-'current' never
+ * samples), but a genuine store read failure keeps its own reason text instead
+ * of collapsing into the data-state 'unavailable'. Returns null for a current
+ * source. Never throws.
+ */
+export function challengerSourceSkipReason(safety: SqliteActivationSafetyStore, activationId: string): string | null {
+  if (typeof safety.readPolicyChallengerSourceStatus !== 'function') return 'unavailable: Core cannot certify challenger sources';
+  try {
+    const status = safety.readPolicyChallengerSourceStatus(activationId);
+    return status === 'current' ? null : status;
+  } catch (error: unknown) {
+    return `unavailable: source read failed (${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
 /** Older mixed Core packages cannot certify a challenger, but must not affect live rules. */
 export function effectiveChallengerSourceStatus(safety: SqliteActivationSafetyStore, activationId: string):
   'current' | 'retired' | 'unavailable' {
-  if (typeof safety.readPolicyChallengerSourceStatus !== 'function') return 'unavailable';
-  try { return safety.readPolicyChallengerSourceStatus(activationId); }
-  catch { return 'unavailable'; }
+  const reason = challengerSourceSkipReason(safety, activationId);
+  return reason === null ? 'current' : reason === 'retired' ? 'retired' : 'unavailable';
 }
