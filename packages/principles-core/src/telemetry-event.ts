@@ -165,7 +165,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('artificer_task_failed'),
   Type.Literal('artificer_implementation_plan_generated'),
   Type.Literal('artificer_cancel_run_failed'),
-  Type.Literal('artificer_mark_succeeded_failed'),
   Type.Literal('artificer_update_output_failed'),
   Type.Literal('artificer_raw_output_snapshot_failed'),
   Type.Literal('artificer_dependency_not_succeeded'),

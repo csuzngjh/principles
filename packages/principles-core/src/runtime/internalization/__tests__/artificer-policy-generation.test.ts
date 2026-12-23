@@ -1,3 +1,4 @@
+import { installArtificerPublicationDouble } from '../../__tests__/fixtures/artificer-publication-double.js';
 import { describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -274,6 +275,7 @@ async function makeRunner(outputs: readonly unknown[]) {
     onFetchOutput: (runId) => ({ runId, payload: payloads.get(runId) }),
   });
   const manager = stateManager();
+  installArtificerPublicationDouble(manager, artifactStore);
   const factRequests = {
     recordFactRequest: vi.fn((input: { observe: string; why: string; possibleSource: string; principleId: string }) => Promise.resolve({
       requestId: 'fr_test',

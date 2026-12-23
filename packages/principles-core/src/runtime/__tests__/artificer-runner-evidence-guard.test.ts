@@ -28,6 +28,7 @@
  * permissive (`shouldRetry: () => true`) on purpose: with the pre-fix code the
  * missing-pack path WAS retried, so these tests fail on the old behavior.
  */
+import { installArtificerPublicationDouble } from './fixtures/artificer-publication-double.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ArtificerRunner } from '../internalization/artificer-runner.js';
 import type { ArtificerRunnerDeps } from '../internalization/artificer-runner.js';
@@ -235,6 +236,7 @@ async function createHarness(depsOverrides: Partial<ArtificerRunnerDeps> = {}): 
   } as unknown as StoreEventEmitter;
 
   const artifactStore: PIArtifactStore = new MemoryPIArtifactStore();
+  installArtificerPublicationDouble(stateManager, artifactStore);
   await artifactStore.upsertArtifact(makeScribeArtifact());
   await artifactStore.upsertArtifact({
     artifactId: 'pi-art-philosopher-runner-001',
