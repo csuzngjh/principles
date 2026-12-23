@@ -2067,7 +2067,7 @@
           "block": "拦截",
           "pushback": "要求补做"
         },
-        "remindHosts": "工具调用前的提醒可提交到 Codex 上下文。OpenClaw 和 WorkBuddy 仅观察，不发送提醒，也不累计升级次数。实际行动需另行验证。",
+        "remindHosts": "工具调用前的提醒只有 Codex 能送达；OpenClaw 和 WorkBuddy 不能选这一档。提醒送达后智能体是否照做，需另行验证。",
         "escalateNever": "永不升级",
         "escalateCount": "提醒送达 {{count}} 次后升级",
         "quotaCount": "{{count}} 次",

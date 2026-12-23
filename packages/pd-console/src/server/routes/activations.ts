@@ -179,12 +179,11 @@ export async function handleActivationsRoute(
       const refusal = policyEnforcementRefusalOf(err);
       if (refusal !== null) {
         // A well-formed level that cannot act on this rule (or would change the approved one):
-        // the field, the reason and the levels offered instead travel with the 409.
+        // the field, the reason and the levels offered instead travel with the 409, in the same
+        // `enforcement` object a refused promotion returns.
         const enforcementOperation: PolicyEnforcementOperation = operation === 'continue-observing' ? 'continue_observing' : operation === 'recover-to-shadow' ? 'recover' : 'approve';
         sendError(res, 409, refusal.code, message, {
-          field: 'enforcement.start',
-          reason: refusal.detail.reason,
-          allowedStarts: refusal.detail.allowedStarts,
+          enforcement: { field: 'enforcement.start', reason: refusal.detail.reason, allowedStarts: refusal.detail.allowedStarts },
           nextAction: policyEnforcementNextAction(enforcementOperation, refusal),
         });
       } else if (operation === 'recover-to-shadow' && message === 'machine_source_rule_evidence_not_current') {

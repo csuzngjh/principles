@@ -2067,7 +2067,7 @@
           "block": "Block",
           "pushback": "Ask for a follow-up"
         },
-        "remindHosts": "Codex can receive a pre-tool reminder in context. OpenClaw and WorkBuddy only observe and accumulate no reminder escalations. Verify subsequent actions separately.",
+        "remindHosts": "Only Codex can deliver a reminder before a tool call; OpenClaw and WorkBuddy cannot choose this level. Whether the agent then follows the reminder is verified separately.",
         "escalateNever": "never escalate",
         "escalateCount": "escalate after {{count}}",
         "quotaCount": "{{count}}",

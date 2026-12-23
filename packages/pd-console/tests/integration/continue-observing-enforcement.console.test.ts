@@ -245,9 +245,8 @@ describe('continue-observing keeps a RulePolicy shadow evaluable (task 1.2, Cons
     const { status, json } = await postRoute({ idempotencyKey: 'continue-route-explicit-change', reasonCode: 'collect_more_evidence', enforcement: EXPLICIT });
     expect(status, JSON.stringify(json)).toBe(409);
     expect(json.error).toBe('policy_enforcement_change_requires_reapproval');
-    expect(json.field).toBe('enforcement.start');
-    expect(json.reason).toBe('approved_level_change');
-    expect(json.allowedStarts).toEqual(['observe']);
+    // The same `enforcement` object a refused promotion returns.
+    expect(json.enforcement).toEqual({ field: 'enforcement.start', reason: 'approved_level_change', allowedStarts: ['observe'] });
     expect(String(json.nextAction)).toMatch(/approved level \(observe\)/);
     const { verdict, rows } = await readState();
     expect(rows).toHaveLength(1);
