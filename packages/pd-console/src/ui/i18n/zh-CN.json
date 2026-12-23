@@ -4065,7 +4065,8 @@
       "declarationRaw": "原始登记",
       "impact": {
         "turnEndUnexecutable": "{{count}} 次在回复结束后判定需要拦截。回复已经发出，当前设置拦不下，也没有发起补做。",
-        "turnEnd": "回复结束后检查：过去 7 天已要求补做 {{requested}} 次，另有 {{undelivered}} 次没能发出。智能体随后有没有补做、下次会不会主动做到，目前没有结论。",
+        "turnEnd": "回复结束后检查：过去 7 天已要求补做 {{requested}} 次。智能体随后有没有补做、下次会不会主动做到，目前没有结论。",
+        "turnEndUndelivered": "回复结束后检查：过去 7 天已要求补做 {{requested}} 次，另有 {{undelivered}} 次没能发出。智能体随后有没有补做、下次会不会主动做到，目前没有结论。",
         "turnEndShadow": "回复结束后检查：观察期内有 {{count}} 次本会要求补做，都没有打扰智能体。",
         "toolCall": "工具调用前检查：过去 7 天有 {{count}} 次判定应拦截，是否真的拦下未确认。",
         "toolCallShadow": "工具调用前检查：观察期内有 {{count}} 次本会请求拦截，都没有打扰智能体。",

@@ -719,9 +719,11 @@ export function impactSentence(entry: UiRuleActivityEntry): ImpactSentence | nul
     return { key: `${IMPACT}.restricted.${reason}`, params: {} };
   }
   if (impact.unit === 'turn') {
-    return entry.mode === 'shadow'
-      ? { key: `${IMPACT}.turnEndShadow`, params: { count: counts.pushback_would_send } }
-      : { key: `${IMPACT}.turnEnd`, params: { requested: counts.pushback_requested, undelivered: counts.pushback_undelivered } };
+    if (entry.mode === 'shadow') return { key: `${IMPACT}.turnEndShadow`, params: { count: counts.pushback_would_send } };
+    // Only a rule with a request that has no recorded send says so; the others do not add "and 0 more".
+    return counts.pushback_undelivered > 0
+      ? { key: `${IMPACT}.turnEndUndelivered`, params: { requested: counts.pushback_requested, undelivered: counts.pushback_undelivered } }
+      : { key: `${IMPACT}.turnEnd`, params: { requested: counts.pushback_requested } };
   }
   return entry.mode === 'shadow'
     ? { key: `${IMPACT}.toolCallShadow`, params: { count: counts.blocked } }

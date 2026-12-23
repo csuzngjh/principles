@@ -499,6 +499,7 @@ describe('impact: what the verdicts prove', () => {
       ['a shadow rule whose level cannot act (it does not act by design)', entry({ mode: 'shadow', impact: { evaluationPoint: 'turn_end', restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] } } }), 'pages.rulePolicy.impact.turnEndShadow'],
       ['a live rule judged after the turn', entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, impact: { evaluationPoint: 'turn_end' } }), 'pages.rulePolicy.impact.turnEnd'],
       ['a shadow rule judged after the turn', entry({ mode: 'shadow', enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, impact: { evaluationPoint: 'turn_end' } }), 'pages.rulePolicy.impact.turnEndShadow'],
+      ['a live rule judged after the turn, with a request that has no recorded send', entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, counts: { pushback_undelivered: 1 }, impact: { evaluationPoint: 'turn_end' } }), 'pages.rulePolicy.impact.turnEndUndelivered'],
       ['a live tool-call rule', entry(), 'pages.rulePolicy.impact.toolCall'],
       ['a shadow tool-call rule', entry({ mode: 'shadow' }), 'pages.rulePolicy.impact.toolCallShadow'],
     ];
@@ -510,7 +511,15 @@ describe('impact: what the verdicts prove', () => {
 
     it('counts follow-up requests and block verdicts, never stopped actions', () => {
       const live = entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, counts: { pushback_requested: 2, pushback_undelivered: 1, followed: 3 }, impact: { evaluationPoint: 'turn_end' } });
-      expect(impactSentence(live)).toEqual({ key: 'pages.rulePolicy.impact.turnEnd', params: { requested: 2, undelivered: 1 } });
+      expect(impactSentence(live)).toEqual({ key: 'pages.rulePolicy.impact.turnEndUndelivered', params: { requested: 2, undelivered: 1 } });
+      // Every request has a recorded send: the sentence does not add "and 0 more were not sent".
+      const sent = entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, counts: { pushback_requested: 4 }, impact: { evaluationPoint: 'turn_end' } });
+      const sentence = impactSentence(sent);
+      if (sentence === null) throw new Error('expected a sentence');
+      expect(sentence).toEqual({ key: 'pages.rulePolicy.impact.turnEnd', params: { requested: 4 } });
+      const zhText = translate(zhCN);
+      expect(zhText(sentence.key, { ...sentence.params })).not.toMatch(/没能发出|没有发出/);
+      expect(zhText('pages.rulePolicy.impact.turnEndUndelivered', { requested: 4, undelivered: 1 })).toContain('另有 1 次没能发出');
       expect(impactSentence(entry({ checked: 5, counts: { blocked: 4 } }))).toEqual({ key: 'pages.rulePolicy.impact.toolCall', params: { count: 4 } });
       // The split names block verdicts, non-triggers and undecidable verdicts and nothing else. A rule
       // that also asked for follow-ups or was already satisfied has more kinds of verdict, so the

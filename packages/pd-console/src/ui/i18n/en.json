@@ -4065,7 +4065,8 @@
       "declarationRaw": "Raw declaration",
       "impact": {
         "turnEndUnexecutable": "{{count}} verdict(s) after the reply ended called for a block. The reply was already out: the current level cannot stop it, and no follow-up was requested.",
-        "turnEnd": "Checked after the reply: in the past 7 days PD asked for a follow-up {{requested}} time(s); {{undelivered}} more request(s) were not sent. Whether the agent then did it, or will do it unprompted next time, is not known yet.",
+        "turnEnd": "Checked after the reply: in the past 7 days PD asked for a follow-up {{requested}} time(s). Whether the agent then did it, or will do it unprompted next time, is not known yet.",
+        "turnEndUndelivered": "Checked after the reply: in the past 7 days PD asked for a follow-up {{requested}} time(s); {{undelivered}} more request(s) were not sent. Whether the agent then did it, or will do it unprompted next time, is not known yet.",
         "turnEndShadow": "Checked after the reply: {{count}} time(s) in the trial a follow-up would have been requested; the agent was not disturbed.",
         "toolCall": "Checked before tool calls: {{count}} block verdict(s) in the past 7 days; whether the host stopped them is not confirmed.",
         "toolCallShadow": "Checked before tool calls: {{count}} time(s) in the trial a block would have been requested; the agent was not disturbed.",
