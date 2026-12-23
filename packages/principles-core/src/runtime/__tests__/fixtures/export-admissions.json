@@ -2440,6 +2440,7 @@
       "expiresAt": "2027-12-23",
       "consumers": [
         "packages/host-runtime/src/turn-end-policy.ts",
+        "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts",
         "packages/pd-console/src/server/models/policy-enforcement-options.ts"
       ],
       "whyNotInternal": "It is the one judgement of whether an enforcement start can act at a policy evaluation point on a host; the turn-end hook and the Console options must reach the same verdict as the Owner decision writers or they would offer and record levels the store refuses.",
@@ -2481,6 +2482,7 @@
       "expiresAt": "2027-12-23",
       "consumers": [
         "packages/host-runtime/src/rule-policy-challenger.ts",
+        "packages/pd-console/src/server/models/RulePolicyConsoleModel.ts",
         "packages/pd-console/src/server/models/policy-enforcement-options.ts"
       ],
       "whyNotInternal": "It is the return contract of policyEnforcementConstraintOf and the value the challenger evaluators return on the readiness result; the Console derives the offered levels from it and must name the exact shape.",

@@ -25,7 +25,7 @@ import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { isRulePolicyArtifactContent, validatePolicyEnforcement, type PolicyEnforcement } from '@principles/core/runtime/internalization/rule-policy-gate';
 import type { ActivationStatusRecord, PIArtifactRecord, PIArtifactSnapshot, PromotionReadinessResult, PromotionEvidenceSnapshot, ActivationControlState, ActivationDecisionRecord, GlobalRuleCodePause, OwnerPromotionActor, OwnerPromotionResult } from '@principles/core/runtime';
 import type { RecoveryCapabilityEvidence, RecoveryReachabilityEvidence } from '@principles/core/runtime';
-import { createWorkspaceSourceRuleGovernance, resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, evaluateRuleActivation, declaredPolicyEnforcementHost, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
+import { createWorkspaceSourceRuleGovernance, resolvePromotionHostLiveness, resolveWorkspaceHostToolSemantics, readPromptActivationInjectionStatuses, operatorDeclaredBudgetResolution, runtimeBudgetObservationToResolution, selectConsoleRuntimeBudgetFacts, productionRouteRotationState, RUNTIME_BUDGET_OBSERVATION_STALE_REASON, RUNTIME_EVENT_LOG_CANDIDATE_DIRS, collectRuleCodeEventEntries, readDegradedEnforcement, evaluateRuleActivation, declaredPolicyEnforcementHost, loadActivePolicies, type PromptInjectionTargetHost, type DegradedEnforcementReading } from '@principles/host-runtime';
 import { assertOwnerEnforcementActs, policyEnforcementOptionsOf, type PolicyEnforcementOptions } from './policy-enforcement-options.js';
 import { PROMPT_BUDGET_HOST_KINDS } from '@principles/core/runtime';
 import { loadPdConfig, computeFlagsFromLoadResult } from '../config/pd-config-store.js';
@@ -197,6 +197,12 @@ export interface RuleCodeOwnerReview {
    * readable policy; the page then offers nothing and says so.
    */
   policyEnforcementOptions?: PolicyEnforcementOptions;
+  /**
+   * The level the gate loads for this rule right now (the same loader the gate
+   * uses); null when the rule is not running or no level is recorded. Shown
+   * next to the choices so the Owner sees what is in effect and whether it can act.
+   */
+  policyEnforcement: PolicyEnforcement | null;
 }
 
 interface RuleCodeTelemetryWindow {
@@ -1020,6 +1026,7 @@ export class ActivationsConsoleModel {
         artifact: { artifactId: artifact.artifactId, digest, sourceTaskId: artifact.sourceTaskId, lineageArtifactIds: [...artifact.lineageArtifactIds], content },
         readiness,
         policyEnforcementOptions: policyEnforcementOptionsOf(readiness.policyEnforcement),
+        policyEnforcement: loadActivePolicies(conn).active.find((policy) => policy.activationId === activationId)?.enforcement ?? null,
         controlState: await safetyStore.getControlState(activationId),
         decisions,
         globalPause: await safetyStore.getActiveGlobalPause(),

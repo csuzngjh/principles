@@ -40,19 +40,14 @@ vi.mock('react-i18next', async () => {
 });
 
 import { RuleOverview } from '../../src/ui/pages/activation/RuleOverview.js';
+import { impactOf, withCounts, type UiOutcomeCounts, type UiRuleActivityImpact } from '../helpers/rule-activity-fixture.js';
 
 // ─── Fixtures: the raw JSON shape the activity endpoint returns ─────────────
 
-type Counts = Record<
-  'followed' | 'reminded' | 'reminder_undelivered' | 'blocked' | 'recorded_only' | 'waived' | 'undecidable',
-  number
->;
+type Counts = UiOutcomeCounts;
 
 function counts(partial: Partial<Counts> = {}): Counts {
-  return {
-    followed: 0, reminded: 0, reminder_undelivered: 0, blocked: 0, recorded_only: 0, waived: 0, undecidable: 0,
-    ...partial,
-  };
+  return withCounts(partial);
 }
 
 interface MomentInput {
@@ -66,13 +61,14 @@ interface MomentInput {
 interface EntryOptions {
   id: string;
   mode?: 'live' | 'shadow';
-  start?: 'observe' | 'remind' | 'block';
+  start?: 'observe' | 'remind' | 'block' | 'pushback';
   escalateAfterReminders?: number | null;
   waiverQuota?: number;
   running?: Record<string, unknown>;
   checked?: number;
   counts?: Partial<Counts>;
   moments?: MomentInput[];
+  impact?: Partial<UiRuleActivityImpact>;
   activity?: Record<string, unknown>;
 }
 
@@ -108,12 +104,13 @@ function entry(options: EntryOptions): Record<string, unknown> {
         latestAt: null,
         moments: (options.moments ?? []).map(moment),
       },
+      impact: impactOf({ counts: counts(options.counts), configuredStart: options.start ?? 'remind', ...options.impact }),
     },
   };
 }
 
 function summary(entries: unknown[], unavailable: unknown[] = []): Record<string, unknown> {
-  return { generatedAt: '2026-12-21T08:00:00.000Z', windowDays: 7, entries, unavailable };
+  return { generatedAt: '2026-12-21T08:00:00.000Z', windowDays: 7, windowSince: '2026-12-14T08:00:00.000Z', entries, hosts: [], unavailable };
 }
 
 const ok = (data: unknown) => ({ success: true, data });
@@ -182,7 +179,7 @@ describe('Rule_Overview 4.2: card content', () => {
     expect(root.textContent).toContain('执行方式');
     expect(root.textContent).toContain('先提醒智能体；提醒送达 2 次后加严；每个会话最多允许申辩 1 次。');
     expect(outcome('a').textContent).toBe(
-      '过去 7 天，检查了智能体 9 次操作，智能体表示已先做到要求 4 次，提醒 2 次，拦下 1 次。',
+      '过去 7 天，检查了智能体 9 次操作，智能体表示已先做到要求 4 次，提醒 2 次，1 次判定应拦截（是否拦下未确认）。',
     );
   });
 
@@ -255,7 +252,7 @@ describe('Rule_Overview 4.3: live badges', () => {
   const cases: ['observe' | 'remind' | 'block', string, string][] = [
     ['observe', '运行中 · 只记录', 'live_observe'],
     ['remind', '运行中 · 会提醒', 'live_remind'],
-    ['block', '运行中 · 会拦下', 'live_block'],
+    ['block', '运行中 · 会请求拦截', 'live_block'],
   ];
 
   it.each(cases)('a live %s rule shows "%s" with kind %s', async (start, label, kind) => {
@@ -854,5 +851,96 @@ describe('Rule_Overview 6.3: theme tokens only', () => {
     // Vitest runs with the package directory as cwd; a file: URL is not usable under jsdom.
     const source = readFileSync(resolvePath(process.cwd(), 'src/ui/pages/activation/RuleOverview.tsx'), 'utf8');
     expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgb\(/);
+  });
+});
+
+// ─── SPEC-PD-RULE-POLICY-IMPACT-001 R2: what the verdicts prove ──────────────
+
+/** The installed anomaly (D01): approved at block, judged after the turn. 146 verdicts: 59 that could not act, 55 not triggered, 32 undecidable. */
+const D01_COUNTS: Partial<Counts> = { unexecutable: 59, not_triggered: 55, undecidable: 32 };
+const d01 = (id: string): Record<string, unknown> => entry({
+  id, start: 'block', checked: 146, counts: D01_COUNTS,
+  impact: { evaluationPoint: 'turn_end', hosts: ['openclaw'], restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe', 'pushback'] } },
+});
+
+describe('Rule_Overview: what the verdicts prove', () => {
+  it('D01: a rule approved at block but judged after the turn is shown as unable to act, with 59 verdicts that could not and never 59 blocks', async () => {
+    serve(ok(summary([d01('d01')])));
+    await renderOverview();
+
+    const notice = screen.getByTestId('rule-overview-restricted-act-d01');
+    expect(notice.getAttribute('role')).toBe('status');
+    expect(notice.textContent).toContain('需要重新选择执行方式');
+    expect(notice.textContent).toContain('你批准的是：拦截');
+    expect(notice.textContent).toContain('59 次在回复结束后判定需要拦截。回复已经发出，当前设置拦不下，也没有发起补做。');
+    expect(notice.textContent).toContain('规则仍在检查和记录，但没有对智能体做任何事。');
+    expect(within(notice).getByTestId('rule-overview-review-act-d01').textContent).toBe('检查执行方式');
+    expect(within(notice).getByTestId('rule-overview-review-act-d01').getAttribute('href')).toBe('/activation?activationId=act-d01');
+    expect(screen.queryByTestId('rule-overview-impact-act-d01')).toBeNull();
+
+    expect(badge('d01').textContent).toBe('运行中 · 执行方式受限');
+    expect(badge('d01').getAttribute('data-badge-kind')).toBe('live_restricted');
+    expect(screen.getByTestId('rule-overview-check-point-act-d01').textContent).toBe('检查时点 回复结束后检查');
+    expect(screen.getByTestId('rule-overview-distribution-act-d01').textContent).toBe('146 次回合检查：59 次判定需要处理，55 次未触发，32 次无法判断。');
+    expect(screen.getByTestId('rule-overview-behavior-act-d01').textContent).toBe('智能体之后的行为是否改变，目前没有测量。');
+    expect(outcome('d01').textContent).toBe('过去 7 天，检查了智能体 146 次操作，59 次判决无法执行（回复已经发出），未触发 55 次，没能判断 32 次。');
+    expect(textOutsideDetails(card('d01'))).not.toMatch(/被拦下|拦下了|代码修改前/);
+  });
+
+  it('says the same in English', async () => {
+    await i18nHolder.instance!.changeLanguage('en');
+    serve(ok(summary([d01('d01')])));
+    await renderOverview();
+
+    const notice = screen.getByTestId('rule-overview-restricted-act-d01').textContent ?? '';
+    expect(notice).toContain('The enforcement level needs to be chosen again');
+    expect(notice).toContain('You approved: Block');
+    expect(notice).toContain('59 verdict(s) after the reply ended called for a block.');
+    expect(badge('d01').textContent).toBe('Running · level restricted');
+    expect(screen.getByTestId('rule-overview-distribution-act-d01').textContent).toBe('146 turn check(s): 59 called for action, 55 not triggered, 32 undecidable.');
+    expect(screen.getByTestId('rule-overview-behavior-act-d01').textContent).toBe('Whether the agent’s later behaviour changed is not measured yet.');
+  });
+
+  it('a rule that acts states where it is checked and what its verdicts prove, and never that the agent changed', async () => {
+    serve(ok(summary([entry({ id: 'a', checked: 5, counts: { followed: 3, reminded: 1, blocked: 1 } })])));
+    await renderOverview();
+
+    expect(screen.getByTestId('rule-overview-impact-act-a').textContent).toBe('工具调用前检查：过去 7 天有 1 次判定应拦截，是否真的拦下未确认。');
+    expect(screen.getByTestId('rule-overview-check-point-act-a').textContent).toBe('检查时点 工具调用前检查');
+    expect(screen.queryByTestId('rule-overview-restricted-act-a')).toBeNull();
+    expect(badge('a').getAttribute('data-badge-kind')).toBe('live_remind');
+    expect(screen.getByTestId('rule-overview-behavior-act-a').textContent).toBe('智能体之后的行为是否改变，目前没有测量。');
+    expect(textOutsideDetails(card('a'))).not.toMatch(/被拦下|拦下了/);
+  });
+
+  it('a shadow rule keeps its plain sentence even when its level could not act', async () => {
+    serve(ok(summary([entry({ id: 's', mode: 'shadow', start: 'pushback', counts: { pushback_would_send: 2 }, impact: { evaluationPoint: 'turn_end' } })])));
+    await renderOverview();
+    expect(screen.queryByTestId('rule-overview-restricted-act-s')).toBeNull();
+    expect(screen.getByTestId('rule-overview-impact-act-s').textContent).toBe('回复结束后检查：观察期内有 2 次本会要求补做，都没有打扰智能体。');
+    expect(badge('s').getAttribute('data-badge-kind')).toBe('shadow');
+  });
+
+  it('a rule with no verdicts states where it is checked, and shows no split', async () => {
+    serve(ok(summary([entry({ id: 'a' })])));
+    await renderOverview();
+    expect(screen.getByTestId('rule-overview-check-point-act-a').textContent).toBe('检查时点 工具调用前检查');
+    expect(screen.queryByTestId('rule-overview-distribution-act-a')).toBeNull();
+    expect(screen.queryByTestId('rule-overview-behavior-act-a')).toBeNull();
+  });
+
+  it('states when the data was read and since when it counts', async () => {
+    serve(ok(summary([entry({ id: 'a' })])));
+    await renderOverview();
+    expect(screen.getByTestId('rule-overview-data-time').textContent).toBe(
+      `数据取于 ${momentTime('2026-12-21T08:00:00.000Z', 'zh-CN')}，统计 ${momentTime('2026-12-14T08:00:00.000Z', 'zh-CN')} 以来的情况。`,
+    );
+  });
+
+  it('says the list is incomplete when a rule could not be read', async () => {
+    serve(ok(summary([entry({ id: 'a' }), entry({ id: 'b', mode: 'trial' })])));
+    await renderOverview();
+    expect(screen.queryByTestId('rule-overview-card-act-b')).toBeNull();
+    expect(screen.getByTestId('rule-overview-unreadable').textContent).toBe('有规则的活动读不出来，这个列表不完整。');
   });
 });

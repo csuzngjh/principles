@@ -1,4 +1,4 @@
-export type PolicyEnforcementStart = 'observe' | 'remind' | 'block';
+export type PolicyEnforcementStart = 'observe' | 'remind' | 'block' | 'pushback';
 
 export type PolicyEnforcementChoice = {
   start: PolicyEnforcementStart;
@@ -21,7 +21,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isPolicyEnforcementStart(value: unknown): value is PolicyEnforcementStart {
-  return value === 'observe' || value === 'remind' || value === 'block';
+  return value === 'observe' || value === 'remind' || value === 'block' || value === 'pushback';
 }
 
 function isEscalationCount(value: unknown): value is number {

@@ -332,11 +332,18 @@ function okActivity(entry: RuleActivityEntry): Extract<RuleActivityEntry['activi
 }
 
 function digestCounts(counts: Readonly<Record<Outcome, number>>): Record<string, number> {
+  // Seeded rows carry no notes and every observe row triggered, so the five categories that read
+  // the expression result and the trace notes (SPEC-PD-RULE-POLICY-IMPACT-001 R2) stay at zero.
   return {
     followed: counts.satisfied,
+    not_triggered: 0,
     reminded: counts.remind,
     reminder_undelivered: counts.remind_undelivered,
     blocked: counts.block,
+    unexecutable: 0,
+    pushback_requested: 0,
+    pushback_undelivered: 0,
+    pushback_would_send: 0,
     recorded_only: counts.observe,
     waived: counts.waived,
     undecidable: counts.unknown,

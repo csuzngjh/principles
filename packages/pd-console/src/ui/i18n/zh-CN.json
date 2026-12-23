@@ -267,11 +267,16 @@
       "workbench": "完整工作台 ›",
       "rules": {
         "partial": "部分规则的状态或活动暂时读不到，以上只统计可读取的规则。",
-        "glance": "过去 7 天，{{rules}} 条规则检查了智能体 {{checked}} 次操作：{{followed}} 次智能体表示已先做到要求，{{reminded}} 次被提醒，{{blocked}} 次被拦下。",
+        "glance": "过去 7 天，{{rules}} 条规则检查了智能体 {{checked}} 次操作：{{followed}} 次智能体表示已先做到要求，{{reminded}} 次被提醒，{{blocked}} 次判定应拦截（是否真的拦下未确认）。",
         "allZero": "{{rules}} 条规则在运行，过去 7 天还没遇到需要检查的操作。",
         "notRunning": "有 {{count}} 条规则没在运行。",
         "unavailable": "规则状态暂时读不到。",
-        "link": "看看这些规则 ›"
+        "link": "看看这些规则 ›",
+        "restricted": "{{count}} 条规则的执行方式无法按批准的方式生效。",
+        "restrictedOthers": "另有 {{count}} 条规则同样无法按批准的方式生效。",
+        "reviewEnforcement": "检查执行方式",
+        "viewVerdicts": "查看这 {{count}} 次判断",
+        "unreadableItems": "有规则的活动读不出来，上面没有算进去。"
       },
       "finished": {
         "title": "今天的 {{count}} 条都看过了。",
@@ -371,7 +376,7 @@
       },
       "channel": {
         "prompt": "回复检查",
-        "code": "代码修改前检查",
+        "code": "自动检查",
         "archive": "归档",
         "unknown": "工作检查"
       },
@@ -1962,8 +1967,8 @@
       "checkDetails": "查看每项检查",
       "evidenceDetails": "查看证据数据",
       "actions": {
-        "codeShadow": "代码修改前 · 影子运行",
-        "codeLive": "代码修改前 · 已生效",
+        "codeShadow": "自动检查 · 影子运行",
+        "codeLive": "自动检查 · 已生效",
         "promptLive": "回复检查 · 已生效",
         "promptShadow": "回复检查 · 影子运行",
         "archive": "归档",
@@ -2059,7 +2064,8 @@
         "start": {
           "observe": "只观察",
           "remind": "提醒",
-          "block": "拦截"
+          "block": "拦截",
+          "pushback": "要求补做"
         },
         "remindHosts": "工具调用前的提醒可提交到 Codex 上下文。OpenClaw 和 WorkBuddy 仅观察，不发送提醒，也不累计升级次数。实际行动需另行验证。",
         "escalateNever": "永不升级",
@@ -2067,7 +2073,23 @@
         "quotaCount": "{{count}} 次",
         "incomplete": "确认前请选择起始力度、相关时的升级行为以及申辩额度。",
         "applySuggestion": "采用建议",
-        "suggestionApplied": "已采用建议"
+        "suggestionApplied": "已采用建议",
+        "point": {
+          "tool_call": "这条规则在工具调用发生前检查，可以在操作执行之前处理。",
+          "turn_end": "这条规则在一次回复结束后才检查，无法撤回已经发出的回复。",
+          "mixed": "这条规则同时覆盖回复结束后和工具调用前的检查，目前不能上线。",
+          "unknown": "读不出这条规则在哪个时点检查。"
+        },
+        "unavailable": {
+          "incompatible_enforcement": "在规则判定的时点无法生效",
+          "host_capability_unavailable": "当前宿主没有所需通道",
+          "policy_kind_not_evaluable": "规则混合了两种检查时点",
+          "unknown": "当前不可选"
+        },
+        "configuredLabel": "当前生效的执行方式",
+        "restartTitle": "换一种执行方式，重新开始观察",
+        "restartHint": "这条规则当前的执行方式无法生效，现在只检查和记录。选一种新的执行方式再重新开始观察：重新观察期间规则仍只记录，不对智能体动作；旧记录保留，新观察从零计。",
+        "restartButton": "按所选执行方式重新开始观察"
       },
       "emergencyDeactivate": "紧急停用",
       "recoverToShadow": "恢复到影子观察",
@@ -3563,9 +3585,9 @@
         "cohort": "窗口内新建任务 · 成功 / 总数 / 失败 / 待复核 / 重试 / 有等待记录 · 平均等待 / 平均完成用时（毫秒）",
         "inventory": "当前待消费候选 / 待审批 · 窗内运行 / 标签",
         "queue": "阶段 · 状态 · 任务数 · 尝试数 · 最早创建 · 最近更新",
-        "legend": "宿主 · 规则 · 生效编号 · 模式 · 判决数 / 命中 / 未知 / 工具提醒送达 / 拦截判决 / 豁免 / 回合提醒已接收 / 回合处理成功",
+        "legend": "宿主 · 规则 · 生效编号 · 模式 · 判决数 / 命中 / 未知 / 工具提醒送达 / 拦截判决 / 豁免 / 回合提醒已接收 / 回合处理成功 / 回合结束后的判决 / 无法执行的判决 · 判决时点",
         "empty": "窗口内无可查判决，需核实入口和适用机会。",
-        "limit": "拦截判决无法证明宿主实际拒绝。行为改变仍需核对原生回执和独立后续任务。"
+        "limit": "拦截判决无法证明宿主实际拒绝；回合结束后的判决拦不下已经发出的回复，也无法执行的判决没有对智能体做任何事。行为改变仍需核对原生回执和独立后续任务。"
       },
       "behaviorEvidence": {
         "title": "复核行为样本",
@@ -3802,10 +3824,12 @@
         "badge": {
           "liveObserve": "运行中 · 只记录",
           "liveRemind": "运行中 · 会提醒",
-          "liveBlock": "运行中 · 会拦下",
+          "liveBlock": "运行中 · 会请求拦截",
           "shadow": "观察期 · 不打扰智能体",
           "notRunning": "没在运行",
-          "unknown": "状态未知"
+          "unknown": "状态未知",
+          "livePushback": "运行中 · 会要求补做",
+          "liveRestricted": "运行中 · 执行方式受限"
         },
         "enforcementLabel": "执行方式",
         "reasonLabel": "原因",
@@ -3840,10 +3864,15 @@
             "followed": "智能体表示已先做到要求 {{count}} 次",
             "reminded": "提醒 {{count}} 次",
             "remindedWithUndelivered": "提醒 {{count}} 次（其中 {{undelivered}} 次没送达）",
-            "blocked": "拦下 {{count}} 次",
+            "blocked": "{{count}} 次判定应拦截（是否拦下未确认）",
             "recordedOnly": "只记录 {{count}} 次",
             "waived": "智能体申辩后放行 {{count}} 次",
-            "undecidable": "没能判断 {{count}} 次"
+            "undecidable": "没能判断 {{count}} 次",
+            "unexecutable": "{{count}} 次判决无法执行（回复已经发出）",
+            "notTriggered": "未触发 {{count}} 次",
+            "pushbackRequested": "已请求补做 {{count}} 次",
+            "pushbackUndelivered": "{{count}} 次补做请求没能发出",
+            "pushbackWouldSend": "本会请求补做 {{count}} 次"
           },
           "shadow": {
             "line": "过去 7 天，本会提醒 {{reminded}} 次、本会拦下 {{blocked}} 次，都只记录，没有打扰智能体。",
@@ -3869,10 +3898,15 @@
               "followed": "智能体表示已先做到要求",
               "reminded": "提醒了智能体",
               "reminder_undelivered": "本想提醒，但提醒没送达",
-              "blocked": "拦下了这次操作",
+              "blocked": "判定应拦截，是否拦下未确认",
               "recorded_only": "只记录，没有提醒",
               "waived": "智能体申辩后放行",
-              "undecidable": "没能判断"
+              "undecidable": "没能判断",
+              "not_triggered": "规则没有触发",
+              "unexecutable": "判定需要处理，但当前执行方式无法动作",
+              "pushback_would_send": "本会要求下一轮补做",
+              "pushback_requested": "已要求智能体在下一轮补做",
+              "pushback_undelivered": "想要求补做，但没能发出"
             },
             "shadow": {
               "followed": "智能体表示已先做到要求",
@@ -3881,14 +3915,21 @@
               "blocked": "本会拦下，没有打扰智能体",
               "recorded_only": "只记录",
               "waived": "智能体申辩后放行",
-              "undecidable": "没能判断"
+              "undecidable": "没能判断",
+              "not_triggered": "规则没有触发",
+              "unexecutable": "判定需要处理，但当前执行方式无法动作",
+              "pushback_would_send": "本会要求下一轮补做",
+              "pushback_requested": "本会要求下一轮补做，没有打扰智能体",
+              "pushback_undelivered": "本会要求下一轮补做，没有打扰智能体"
             }
           }
         },
         "technical": {
           "summary": "技术信息",
           "ruleId": "规则 ID：{{id}}"
-        }
+        },
+        "unreadableItems": "有规则的活动读不出来，这个列表不完整。",
+        "dataTime": "数据取于 {{time}}，统计 {{since}} 以来的情况。"
       },
       "conclusion": {
         "unknown": "没能判断",
@@ -3906,8 +3947,9 @@
       "enforcementSentence": {
         "start": {
           "observe": "只记录，不提醒也不拦下",
-          "remind": "先提醒智能体",
-          "block": "直接拦下"
+          "remind": "发现不符时先提醒智能体",
+          "block": "发现不符时请求拦截",
+          "pushback": "回复结束后要求智能体在下一轮补做"
         },
         "escalation": {
           "never": "不会自动加严",
@@ -4020,7 +4062,36 @@
       "crossCheckTitle": "证据核对",
       "crossCheckUnavailable": "核对不可用或没有可核对内容；这不是 0 分。",
       "auditReason": "抽查理由",
-      "declarationRaw": "原始登记"
+      "declarationRaw": "原始登记",
+      "impact": {
+        "turnEndUnexecutable": "{{count}} 次在回复结束后判定需要拦截。回复已经发出，当前设置拦不下，也没有发起补做。",
+        "turnEnd": "回复结束后检查：过去 7 天已要求补做 {{requested}} 次，另有 {{undelivered}} 次没能发出。智能体随后有没有补做、下次会不会主动做到，目前没有结论。",
+        "turnEndShadow": "回复结束后检查：观察期内有 {{count}} 次本会要求补做，都没有打扰智能体。",
+        "toolCall": "工具调用前检查：过去 7 天有 {{count}} 次判定应拦截，是否真的拦下未确认。",
+        "toolCallShadow": "工具调用前检查：观察期内有 {{count}} 次本会请求拦截，都没有打扰智能体。",
+        "restricted": {
+          "incompatible_enforcement": "这条规则的执行方式在它判定的时点无法生效。",
+          "host_capability_unavailable": "当前宿主没有这条规则的执行方式所需的通道。",
+          "policy_kind_not_evaluable": "这条规则同时覆盖回复结束后和工具调用前的检查，目前没有能执行的执行方式。",
+          "unknown": "这条规则的执行方式无法生效。"
+        },
+        "restrictedTitle": "需要重新选择执行方式",
+        "stillRecording": "规则仍在检查和记录，但没有对智能体做任何事。",
+        "approvedLevel": "你批准的是：{{level}}",
+        "checkPoint": {
+          "turn_end": "回复结束后检查",
+          "tool_call": "工具调用前检查",
+          "mixed": "回复结束后和工具调用前都检查",
+          "unknown": "检查时点未知"
+        },
+        "behaviorUnknown": "智能体之后的行为是否改变，目前没有测量。",
+        "checkPointLabel": "检查时点",
+        "distribution": {
+          "call": "{{evaluated}} 次工具调用检查：{{decisions}} 次判定需要处理，{{notTriggered}} 次未触发，{{undecidable}} 次无法判断。",
+          "turn": "{{evaluated}} 次回合检查：{{decisions}} 次判定需要处理，{{notTriggered}} 次未触发，{{undecidable}} 次无法判断。",
+          "unknown": "{{evaluated}} 次检查：{{decisions}} 次判定需要处理，{{notTriggered}} 次未触发，{{undecidable}} 次无法判断。"
+        }
+      }
     }
   },
   "components": {

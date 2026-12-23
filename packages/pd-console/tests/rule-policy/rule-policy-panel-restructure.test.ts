@@ -219,8 +219,9 @@ describe('Requirement 5.4: enforcement picker uses plain words and keeps machine
     const escalate = screen.getByTestId('challenger-enforcement-chal-1-escalate');
     const quota = screen.getByTestId('challenger-enforcement-chal-1-quota');
 
-    expect(optionValues(start)).toEqual(['observe', 'remind', 'block']);
-    expect(optionTexts(start)).toEqual(['只观察', '提醒', '拦截']);
+    // Without a judgement from the server every level is listed, including the fourth (pushback).
+    expect(optionValues(start)).toEqual(['observe', 'remind', 'block', 'pushback']);
+    expect(optionTexts(start)).toEqual(['只观察', '提醒', '拦截', '要求补做']);
 
     expect(optionValues(escalate)).toEqual(['never', '1', '2', '3', '4', '5']);
     const escalateTexts = optionTexts(escalate);
@@ -230,7 +231,7 @@ describe('Requirement 5.4: enforcement picker uses plain words and keeps machine
     expect(optionValues(quota)).toEqual(['0', '1', '2', '3']);
     expect(optionTexts(quota)).toEqual(['0 次', '1 次', '2 次', '3 次']);
 
-    const raw = new Set(['observe', 'remind', 'block', 'never', '0', '1', '2', '3', '4', '5']);
+    const raw = new Set(['observe', 'remind', 'block', 'pushback', 'never', '0', '1', '2', '3', '4', '5']);
     for (const text of [...optionTexts(start), ...escalateTexts, ...optionTexts(quota)]) expect(raw.has(text)).toBe(false);
   });
 
@@ -239,8 +240,8 @@ describe('Requirement 5.4: enforcement picker uses plain words and keeps machine
     vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ challengers: [challenger('chal-1')] }) });
     renderPanel();
     const start = await screen.findByTestId('challenger-enforcement-chal-1-start');
-    expect(optionTexts(start)).toEqual(['Observe only', 'Remind', 'Block']);
-    expect(optionValues(start)).toEqual(['observe', 'remind', 'block']);
+    expect(optionTexts(start)).toEqual(['Observe only', 'Remind', 'Block', 'Ask for a follow-up']);
+    expect(optionValues(start)).toEqual(['observe', 'remind', 'block', 'pushback']);
     expect(optionTexts(screen.getByTestId('challenger-enforcement-chal-1-escalate'))[0]).toBe('never escalate');
   });
 });
@@ -254,8 +255,8 @@ describe('Requirement 5.5: enforcement reads as a sentence', () => {
     renderPanel();
     const card = await screen.findByTestId('challenger-chal-1');
     const text = card.textContent ?? '';
-    expect(text).toContain('当前生效执行力度：直接拦下；每个会话最多允许申辩 1 次。');
-    expect(text).toContain('建议执行力度：先提醒智能体；提醒送达 2 次后加严；不允许智能体申辩。');
+    expect(text).toContain('当前生效执行力度：发现不符时请求拦截；每个会话最多允许申辩 1 次。');
+    expect(text).toContain('建议执行力度：发现不符时先提醒智能体；提醒送达 2 次后加严；不允许智能体申辩。');
     expect(text).not.toMatch(/quota/i);
     expect(text).not.toMatch(/\b(observe|remind|block),/);
     expect(text).not.toMatch(/\bnever\b/);
@@ -304,5 +305,126 @@ describe('Requirement 5.7: subtitle is plain language', () => {
     const rendered = screen.getByText(subtitle);
     expect(rendered.textContent).toBe(subtitle);
     expect(rendered.textContent).not.toMatch(/\b(challenger|shadow|live)\b/i);
+  });
+});
+
+// ─── SPEC-PD-RULE-POLICY-IMPACT-001 R1: the levels the server refuses cannot be approved ───
+
+/** The server's judgement for a rule judged before a tool call on a host with no reminder channel. */
+const TOOL_CALL_WITHOUT_REMIND = {
+  evaluationPoint: 'tool_call', allowedStarts: ['observe', 'block'],
+  unavailable: [{ start: 'remind', reason: 'host_capability_unavailable' }, { start: 'pushback', reason: 'incompatible_enforcement' }],
+};
+/** The server's judgement for a rule judged after the turn on a host that can ask for a follow-up turn. */
+const TURN_END_WITH_PUSHBACK = {
+  evaluationPoint: 'turn_end', allowedStarts: ['observe', 'pushback'],
+  unavailable: [{ start: 'remind', reason: 'incompatible_enforcement' }, { start: 'block', reason: 'incompatible_enforcement' }],
+};
+
+function startOptions(select: HTMLElement): Array<[string, boolean, string]> {
+  return Array.from(select.querySelectorAll('option')).map((option) => {
+    const element = option as HTMLOptionElement;
+    return [element.value, element.disabled, element.textContent ?? ''];
+  });
+}
+
+describe('SPEC-PD-RULE-POLICY-IMPACT-001 R1: a level the server refuses is visible with its reason, and cannot be approved', () => {
+  it('lists every level, refuses the ones the server refuses with its reason, and states where the rule is checked', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ challengers: [challenger('chal-1', {
+      enforcement: observeOnly, enforcementOptions: TOOL_CALL_WITHOUT_REMIND,
+    })] }) });
+    renderPanel();
+    const start = await screen.findByTestId('challenger-enforcement-chal-1-start');
+    expect(startOptions(start)).toEqual([
+      ['observe', false, '只观察'],
+      ['remind', true, '提醒 · 当前宿主没有所需通道'],
+      ['block', false, '拦截'],
+      ['pushback', true, '要求补做 · 在规则判定的时点无法生效'],
+    ]);
+    expect(screen.getByTestId('challenger-enforcement-chal-1-start-point').textContent).toBe('这条规则在工具调用发生前检查，可以在操作执行之前处理。');
+    expect(screen.getByTestId('challenger-enforcement-chal-1-start-unoffered').textContent).toBe('提醒: 当前宿主没有所需通道要求补做: 在规则判定的时点无法生效');
+  });
+
+  it('keeps approve unavailable while the selected level is one the server refuses, even with a note', async () => {
+    // The challenger runs at remind; the rule's check point makes that level unusable.
+    const atRemind = { start: 'remind', escalateAfterReminders: 2, waiverQuota: 0 };
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ challengers: [challenger('chal-1', { enforcement: atRemind, enforcementOptions: TOOL_CALL_WITHOUT_REMIND })] }) });
+    renderPanel();
+    const card = await screen.findByTestId('challenger-chal-1');
+    fireEvent.change(card.querySelector('input')!, { target: { value: 'Owner reviewed the comparison' } });
+    expect(screen.getByTestId('approve-chal-1').hasAttribute('disabled')).toBe(true);
+    expect(screen.getByTestId('reject-chal-1').hasAttribute('disabled')).toBe(false);
+    expect(vi.mocked(mutateRulePolicy)).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId('challenger-enforcement-chal-1-start'), { target: { value: 'block' } });
+    expect(screen.getByTestId('approve-chal-1').hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByTestId('approve-chal-1'));
+    await waitFor(() => expect(vi.mocked(mutateRulePolicy)).toHaveBeenCalledWith('/challenger/chal-1/approve', {
+      note: 'Owner reviewed the comparison', enforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: 0 },
+    }));
+  });
+
+  it('rollback to a version whose rule is judged after the turn needs a level that rule can act on', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({
+      lineages: [{
+        ruleLineageId: 'lin-1', ruleId: 'rule-a', artifactId: 'art-current',
+        enforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: 0 }, metrics: { status: 'ok' }, versions: [
+          { artifactId: 'art-old', versionSequence: 1, ownerApproved: true, activeMode: null, enforcementOptions: TURN_END_WITH_PUSHBACK },
+          { artifactId: 'art-current', versionSequence: 2, ownerApproved: true, activeMode: 'live' },
+        ],
+      }],
+    }) });
+    renderPanel();
+    const card = await screen.findByTestId('lineage-lin-1');
+    fireEvent.change(screen.getByTestId('rollback-version-lin-1'), { target: { value: 'art-old' } });
+    fireEvent.change(card.querySelector('input')!, { target: { value: 'Owner wants version 1 restored' } });
+    // The live level (block) is selected by default; the target's rule cannot act on it.
+    expect(screen.getByTestId('rollback-lin-1').hasAttribute('disabled')).toBe(true);
+    // The level picker of a lineage is keyed by the lineage's current artifact.
+    expect(screen.getByTestId('rollback-art-current-start-point').textContent).toBe('这条规则在一次回复结束后才检查，无法撤回已经发出的回复。');
+
+    fireEvent.change(screen.getByTestId('rollback-art-current-start'), { target: { value: 'pushback' } });
+    expect(screen.getByTestId('rollback-lin-1').hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByTestId('rollback-lin-1'));
+    await waitFor(() => expect(vi.mocked(mutateRulePolicy)).toHaveBeenCalledWith('/rollback', {
+      targetArtifactId: 'art-old', currentArtifactId: 'art-current', note: 'Owner wants version 1 restored',
+      enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 },
+    }));
+  });
+
+  it('without a judgement from the server every level stays selectable and no check point is stated', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ challengers: [challenger('chal-1')] }) });
+    renderPanel();
+    const start = await screen.findByTestId('challenger-enforcement-chal-1-start');
+    expect(startOptions(start).map(([value, disabled]) => [value, disabled])).toEqual([['observe', false], ['remind', false], ['block', false], ['pushback', false]]);
+    expect(screen.queryByTestId('challenger-enforcement-chal-1-start-point')).toBeNull();
+    expect(screen.queryByTestId('challenger-enforcement-chal-1-start-unoffered')).toBeNull();
+  });
+
+  it('a judgement the page cannot read is not treated as a restriction', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ challengers: [challenger('chal-1', {
+      enforcementOptions: { evaluationPoint: 'tool_call', allowedStarts: ['observe'], unavailable: [] },
+    })] }) });
+    renderPanel();
+    const start = await screen.findByTestId('challenger-enforcement-chal-1-start');
+    // Half a list (a level neither offered nor refused) is not a judgement: every level stays open and the server still refuses what it must.
+    expect(startOptions(start).map(([value, disabled]) => [value, disabled])).toEqual([['observe', false], ['remind', false], ['block', false], ['pushback', false]]);
+    expect(screen.queryByTestId('challenger-enforcement-chal-1-start-point')).toBeNull();
+  });
+
+  it('says the reasons in English too', async () => {
+    await i18n.changeLanguage('en');
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ challengers: [challenger('chal-1', {
+      enforcement: observeOnly, enforcementOptions: TURN_END_WITH_PUSHBACK,
+    })] }) });
+    renderPanel();
+    const start = await screen.findByTestId('challenger-enforcement-chal-1-start');
+    expect(startOptions(start)).toEqual([
+      ['observe', false, 'Observe only'],
+      ['remind', true, 'Remind · cannot act at the point where the rule is judged'],
+      ['block', true, 'Block · cannot act at the point where the rule is judged'],
+      ['pushback', false, 'Ask for a follow-up'],
+    ]);
+    expect(screen.getByTestId('challenger-enforcement-chal-1-start-point').textContent).toBe('This rule is checked after a reply has ended. A reply that was already sent cannot be taken back.');
   });
 });
