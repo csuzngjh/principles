@@ -1,5 +1,50 @@
 # @principles/pd-cli
 
+## 5.1.0
+
+### Minor Changes
+
+- cc8e0f5: Retire 12 legacy `gone` feature-flag tombstones and graduate 11 validated capabilities to built-in features without runtime feature flags (`correction_observer`, `signal_collector`, `internalization_auto_consumer`, `feedback_channel`, `codex_conversation_ingestion`, `intent_engineering`, `pain_diagnosis_persistence`, `principle_receipt_self_report`, `l2_dreamer`, `diagnostician_async_cli`, and `anonymous_product_telemetry`), preserving all consent, agent-enablement, runtime-profile, and environment eligibility guardrails. The now-unused public predicate `isIntentAnchoringEnabled` is removed from `@principles/core/runtime` together with the `intent_engineering` retirement.
+
+### Patch Changes
+
+- 7e95112: Enable `owner_brief_generation` and `host.workbuddy` feature flags by default while keeping both quiet and explicitly disableable via `.pd/config.yaml`.
+  
+  Aligns the installer's read-only `pd setup status` governance projection with the runtime's effective-flag resolution: an absent or malformed `host.workbuddy` key now falls to the registry default (ON), so status no longer reports OFF (or an enable hint) for a config the runtime already treats as ON; an explicit `enabled: false` opt-out is still reported as OFF. `pd health --host workbuddy` relabels the now-unreachable `DEFAULT_OFF` state (the state string itself is unchanged for JSON-contract stability). `@principles/pd-console` also changed in this PR, but it is a private package and therefore not changesets-managed.
+- 7dbc2fc: Return the original receipt for an already completed Owner reuse decision, even after its principle is retired. New and pending reuse decisions still require an eligible current proposal.
+- fbae4d4: Keep every Owner-approved prompt revision bound to the version it replaces, whichever producer created the approval target: a replacement now refuses with `prompt_replacement_reviewed_base_changed` when the live version was itself put in place by a replacement and the approved artifact's lineage does not reference it. Retrying an older decision can therefore no longer retire a newer explicitly approved version. Sibling replacements over a plain (never-replaced) live base keep their established same-principle contract, and a failed record commit now reports the persisted guard reason instead of an opaque failure.
+- Updated dependencies [62b4674]
+- Updated dependencies [57e0295]
+- Updated dependencies [6285b07]
+- Updated dependencies [7b6363e]
+- Updated dependencies [a6f08be]
+- Updated dependencies [7e95112]
+- Updated dependencies [1938fe0]
+- Updated dependencies [0348d80]
+- Updated dependencies [cc8e0f5]
+- Updated dependencies [4104f74]
+- Updated dependencies [06f929e]
+- Updated dependencies [0485ae0]
+- Updated dependencies [bf25e7a]
+- Updated dependencies [dba229b]
+- Updated dependencies [2716eee]
+- Updated dependencies [f347293]
+- Updated dependencies [f450050]
+- Updated dependencies [590594c]
+- Updated dependencies [42c445f]
+- Updated dependencies [fbae4d4]
+- Updated dependencies [f80b2ef]
+- Updated dependencies [2fea609]
+- Updated dependencies [5e147de]
+- Updated dependencies [81208c3]
+- Updated dependencies [30f8c49]
+- Updated dependencies [4ae009c]
+  - @principles/core@14.4.0
+  - @principles/host-runtime@6.5.0
+  - @principles/codex-adapter@0.18.0
+  - @principles/workbuddy-adapter@0.12.0
+  - principles-disciple@8.3.0
+
 ## 5.0.10
 
 ### Patch Changes

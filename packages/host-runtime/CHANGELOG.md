@@ -1,5 +1,48 @@
 # @principles/host-runtime
 
+## 6.5.0
+
+### Minor Changes
+
+- cc8e0f5: Retire 12 legacy `gone` feature-flag tombstones and graduate 11 validated capabilities to built-in features without runtime feature flags (`correction_observer`, `signal_collector`, `internalization_auto_consumer`, `feedback_channel`, `codex_conversation_ingestion`, `intent_engineering`, `pain_diagnosis_persistence`, `principle_receipt_self_report`, `l2_dreamer`, `diagnostician_async_cli`, and `anonymous_product_telemetry`), preserving all consent, agent-enablement, runtime-profile, and environment eligibility guardrails. The now-unused public predicate `isIntentAnchoringEnabled` is removed from `@principles/core/runtime` together with the `intent_engineering` retirement.
+- bf25e7a: With OpenClaw adaptive activation enabled, a full rotation can exchange one low-risk Owner directive when both decisions pass. Explicit replacement lists remain restrictive. Close scores preserve the original prompt, and oversized requests retain complete candidate plans within the existing budget. A failed approval lookup keeps the automatic grant off and says so; a lost low-risk approval is its own refusal reason, and the delivery outcome names whether the displaced directive was explicitly listed or automatically granted.
+  
+  On an explicit continuation, OpenClaw can resend one previously validated user task to the same decision service within five minutes. The task is kept only in memory for that session.
+- 2716eee: Keep the corrected reply available to OpenClaw root-cause diagnosis: the context assembler now reads the plugin-table correction identity (session, turn index, referenced reply id) through an optional reader method and pins only the target reply plus its earlier history, instead of substituting another window. Promotion behavior is unchanged.
+- f347293: Batch confirmation now pauses without charging candidates when the Stage-2 classifier is unavailable, and records the outage reason. The shared classifier also recognizes connection failures when the provider SDK hides the socket error in `details.providerEvidence` or reports a generic "Connection error."
+
+### Patch Changes
+
+- 62b4674: Preserve the automatic pain source without incorrectly attributing every signal to after_tool_call in new and repaired diagnoses.
+- 7b6363e: Keep valid Codex transcript corrections eligible for review when a later record is malformed or the process exits, by recording the existing admission checkpoint with the observations.
+- a6f08be: Enable host Adaptive Activation feature flags (`host.openclaw.adaptive_activation`, `host.codex.adaptive_activation`, `host.workbuddy.adaptive_activation`) by default and make Adaptive Activation work out of the box with zero-config credential auto-discovery, multi-provider catalog presets, inline API key setup, OpenClaw Console support, project-context toggle, and human-readable awakened principle summaries.
+- 4104f74: Pain Inbox feedback for OpenClaw now strips only the attachment envelopes the host actually emits (`[media attached: …]` / `[media attached: N files]` / `[media attached i/N: …]`, leading or trailing), instead of two envelope shapes that do not exist in OpenClaw. Batch confirmation recovers the real Owner turn text before classifying a legacy queue row, and a candidate whose feedback text cannot be recovered is never classified or rejected as a false positive: it is retried a bounded number of times and then abandoned with a visible reason. Console inbox items distinguish an explicitly referenced AI reply from an inferred (related) reply.
+- 06f929e: Retention cleanup no longer deletes the decisions of a still-active shadow activation, which used to leave a rule stuck at `policy_shadow_aggregate_only` and unable to be promoted; the purge result and the trajectory-retention report now state how many expired decisions were kept for that reason. The Activation page offers Restart observation for a shadow whose evidence window can no longer be evaluated; it closes that activation and opens a fresh, digest-bound one, and is accepted only on a shadow activation. Shadow promotion thresholds are lowered to 5 samples / 1 match / 1 neutral control / 4h. Unavailable shadow evidence and pruned history states get plain-language copy.
+- f80b2ef: Keep waiver reasons available to the rule refiner without treating a nearby tool decision as the action being appealed. A prior eligible decision is context only; unrelated and undelivered observations are not attached.
+- 81208c3: Resume the durable candidate processing left by already-successful diagnoses on OpenClaw and WorkBuddy, using the same bounded continuation as Codex. No new diagnosis run is needed, and each candidate keeps its own saved retry deadline.
+- 30f8c49: End RulePolicy challenger trials when their live baseline is replaced, without requiring another Owner decision or losing trial history.
+- Updated dependencies [62b4674]
+- Updated dependencies [57e0295]
+- Updated dependencies [a6f08be]
+- Updated dependencies [7e95112]
+- Updated dependencies [1938fe0]
+- Updated dependencies [0348d80]
+- Updated dependencies [cc8e0f5]
+- Updated dependencies [4104f74]
+- Updated dependencies [06f929e]
+- Updated dependencies [0485ae0]
+- Updated dependencies [dba229b]
+- Updated dependencies [2716eee]
+- Updated dependencies [42c445f]
+- Updated dependencies [fbae4d4]
+- Updated dependencies [f80b2ef]
+- Updated dependencies [2fea609]
+- Updated dependencies [5e147de]
+- Updated dependencies [81208c3]
+- Updated dependencies [30f8c49]
+- Updated dependencies [4ae009c]
+  - @principles/core@14.4.0
+
 ## 6.4.2
 
 ### Patch Changes
