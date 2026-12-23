@@ -12,8 +12,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as yaml from 'js-yaml';
 import { handleConfigRoute } from '../../../src/server/routes/config.js';
-import { getDefaultPdConfig } from '@principles/core/runtime';
-import { ADAPTIVE_ACTIVATION_SERVICE_PRESET } from '../../../src/server/config/pd-config-store.js';
+import { getDefaultPdConfig, pdProviderCatalog } from '@principles/core/runtime';
+import { resolveAdaptiveSelectionModel } from '@principles/host-runtime';
+import { ADAPTIVE_ACTIVATION_SERVICE_PRESET, loadPdConfig } from '../../../src/server/config/pd-config-store.js';
 
 function createMockRequest(
   method: string,
@@ -371,5 +372,89 @@ describe('GET/PATCH /api/config/adaptive-activation?host=workbuddy', () => {
     const wb = okData<HostView>(await call('GET', workspaceA, undefined, '/api/config/adaptive-activation?host=workbuddy'));
     expect(wb.host.kind).toBe('workbuddy');
     expect(wb.host.enabled).toBe(false);
+  });
+});
+
+describe('ordinary adaptive off/on with local discovery', () => {
+  const KEY = 'OPENROUTER_API_KEY';
+  const SYNTHETIC = 'fixture-only-no-real-key';
+  const codexFlag = 'host.codex.adaptive_activation';
+  const cfg = () => {
+    const result = loadPdConfig(workspaceA);
+    if (!result.ok) throw new Error('fixture config invalid: ' + result.errors.map((error) => error.path + ':' + error.reason).join(';'));
+    return result.effective.config;
+  };
+  type View = {
+    codex: { enabled: boolean; serviceConfigured: boolean };
+    autoDiscovered?: { apiKeyEnv: string } | null;
+  };
+
+  beforeEach(() => {
+    vi.stubEnv('PD_EXPERIMENT_ROOT', path.join(tmpDir, 'credential-sandbox'));
+    for (const entry of pdProviderCatalog.listClassifiers()) {
+      const envName = pdProviderCatalog.classifierDefaultApiKeyEnv(entry.provider);
+      if (envName) vi.stubEnv(envName, undefined);
+    }
+    fs.writeFileSync(path.join(workspaceA, '.pd', 'config.yaml'), yaml.dump(getDefaultPdConfig()));
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('restores the default-on already-discovered provider after a disable without saving a new provider', async () => {
+    vi.stubEnv(KEY, SYNTHETIC);
+    const noCalls = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Must not use network'));
+    const beforeConfig = cfg();
+    expect(beforeConfig.adaptiveActivation).toBeUndefined();
+    expect(resolveAdaptiveSelectionModel(beforeConfig, process.env, codexFlag)).toMatchObject({
+      ok: true, model: { apiKeyEnv: KEY },
+    });
+    const initial = okData<View>(await call('GET', workspaceA));
+    expect(initial).toMatchObject({ codex: { enabled: true, serviceConfigured: false }, autoDiscovered: { apiKeyEnv: KEY } });
+    expect(JSON.stringify(initial)).not.toContain(SYNTHETIC);
+
+    const disable = await call('PATCH', workspaceA, JSON.stringify({ enabled: false }));
+    expect(disable.statusCode).toBe(200);
+    expect(resolveAdaptiveSelectionModel(cfg(), process.env, codexFlag)).toMatchObject({
+      ok: false, readiness: 'disabled',
+    });
+    expect(okData<View>(await call('GET', workspaceA))).toMatchObject({
+      codex: { enabled: false, serviceConfigured: false }, autoDiscovered: { apiKeyEnv: KEY },
+    });
+
+    const enable = await call('PATCH', workspaceA, JSON.stringify({ enabled: true }));
+    const afterConfig = cfg();
+    expect(afterConfig.adaptiveActivation).toBeUndefined();
+    for (const key of ['host.openclaw.adaptive_activation', 'host.workbuddy.adaptive_activation']) {
+      expect(afterConfig.features[key]).toEqual(beforeConfig.features[key]);
+    }
+    expect(noCalls).not.toHaveBeenCalled();
+    // Behavioral contract under test: the ordinary switch toggles only the same
+    // host, it should not require pinning a provider that the runtime just discovered.
+    const response = bodyOf<{ success: boolean; error?: string }>(enable);
+    expect({ status: enable.statusCode, success: response.success, code: response.error }).toEqual({
+      status: 200, success: true, code: undefined,
+    });
+    expect(resolveAdaptiveSelectionModel(afterConfig, process.env, codexFlag)).toMatchObject({
+      ok: true, model: { apiKeyEnv: KEY },
+    });
+  });
+
+  it('preserves normal readiness failure when no service or credential is available', async () => {
+    expect(resolveAdaptiveSelectionModel(cfg(), process.env, codexFlag)).toMatchObject({
+      ok: false, readiness: 'needs_setup',
+    });
+    expect((await call('PATCH', workspaceA, JSON.stringify({ enabled: false }))).statusCode).toBe(200);
+    const missing = await call('PATCH', workspaceA, JSON.stringify({ enabled: true }));
+    expect(missing.statusCode).toBe(400);
+    expect(errBody(missing).error).toBe('adaptive_activation_not_configured');
+  });
+
+  it('preserves an ordinary saved preset off/on without another service write', async () => {
+    vi.stubEnv(KEY, SYNTHETIC);
+    expect((await call('PATCH', workspaceA, JSON.stringify({ service: ADAPTIVE_ACTIVATION_SERVICE_PRESET.id }))).statusCode).toBe(200);
+    expect((await call('PATCH', workspaceA, JSON.stringify({ enabled: false }))).statusCode).toBe(200);
+    expect((await call('PATCH', workspaceA, JSON.stringify({ enabled: true }))).statusCode).toBe(200);
+    expect(cfg().adaptiveActivation?.apiKeyEnv).toBe(KEY);
   });
 });
