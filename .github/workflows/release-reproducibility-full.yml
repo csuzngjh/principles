@@ -14,6 +14,11 @@ on:
         required: false
         type: string
         default: ''
+      skip_macos_gate:
+        description: 'When true, waive the macOS reproducibility leg (runs a lightweight notice on ubuntu-24.04 instead of queueing for macOS).'
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       ref:
@@ -21,6 +26,11 @@ on:
         required: false
         type: string
         default: ''
+      skip_macos_gate:
+        description: 'When true, waive the macOS reproducibility leg (runs a lightweight notice on ubuntu-24.04 instead of queueing for macOS).'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,7 +55,7 @@ jobs:
     # macos-latest targets macOS 26 (macos-14 retired 2026-11-02). Repo var
     # MACOS_RUNNER lets operators switch macOS pools (e.g. macos-15 or a
     # self-hosted runner label) immediately during hosted capacity outages.
-    runs-on: ${{ matrix.runner == 'macos-latest' && (vars.MACOS_RUNNER || 'macos-latest') || matrix.runner }}
+    runs-on: ${{ matrix.runner == 'macos-latest' && ((inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true') && 'ubuntu-24.04' || vars.MACOS_RUNNER || 'macos-latest') || matrix.runner }}
     # 60 min: macOS-Intel needs well beyond 30 min for npm ci + all workspace
     # builds + the double-build byte comparison + the smoke install (measured
     # 24.2 min in run 43142413526). Multiple matrix jobs were historically
@@ -57,16 +67,26 @@ jobs:
     env:
       SOURCE_DATE_EPOCH: '1700000000'
     steps:
+      - name: Note waived macOS reproducibility gate
+        if: ${{ matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true') }}
+        run: |
+          echo "::warning::macOS reproducibility leg waived (skip_macos_gate / SKIP_MACOS_GATE). Ubuntu x64, Ubuntu ARM64, and Windows gates still ran."
+          echo "### macOS Reproducibility Gate Waived" >> "$GITHUB_STEP_SUMMARY"
+          echo "Skipped because skip_macos_gate (or repo variable SKIP_MACOS_GATE=true) was enabled to avoid hosted macOS runner capacity outages." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        if: ${{ !(matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true')) }}
         with:
           persist-credentials: false
           ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        if: ${{ !(matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true')) }}
         with:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+        if: ${{ !(matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true')) }}
       - name: Build every release component from the clean checkout
+        if: ${{ !(matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true')) }}
         run: |
           npm run build
           npm run build:production --workspace=principles-disciple
@@ -77,6 +97,7 @@ jobs:
           npm run build --workspace=@principles/pd-mcp-server
           npm run build --workspace=create-principles-disciple
       - name: Build the real production asset twice and compare bytes
+        if: ${{ !(matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true')) }}
         shell: bash
         run: |
           # PRI-874: the asset carries its EMBEDDED product identity (SPEC
@@ -100,6 +121,7 @@ jobs:
           PUBLICATION_ONE: ${{ runner.temp }}/pd-publication-one
           PUBLICATION_TWO: ${{ runner.temp }}/pd-publication-two
       - name: Install and probe the published archive without npm
+        if: ${{ !(matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true')) }}
         run: npm test --workspace=create-principles-disciple -- --run tests/release-asset-smoke.test.ts
         env:
           PD_RELEASE_SMOKE_PUBLICATION: ${{ runner.temp }}/pd-publication-two
@@ -109,6 +131,7 @@ jobs:
       # Windows apply-full measures 17-23 min and cannot share the smoke job's
       # 60 min budget.
       - name: N-1 to N real upgrade gate (Console /apply-full, linux)
+        if: ${{ !(matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true')) }}
         if: matrix.runner == 'ubuntu-24.04' && matrix.node == '22.22.2'
         run: npm test --workspace=create-principles-disciple -- --run tests/release-upgrade-gate.test.ts
         env:
@@ -121,6 +144,7 @@ jobs:
       # same double-build-verified asset. Linux leg here; the authoritative
       # Windows reparse semantics run in the upgrade-gate-windows job.
       - name: Junction lifecycle gate (linux)
+        if: ${{ !(matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true')) }}
         if: matrix.runner == 'ubuntu-24.04' && matrix.node == '22.22.2'
         run: npm test --workspace=create-principles-disciple -- --run tests/release-junction-lifecycle.test.ts
         env:
