@@ -139,6 +139,12 @@ describe('R2 Pain Inbox: confidence gate, unified listing, W3 CAS & W4 source_re
     // Ordinary in-body mentions are Owner content and stay intact.
     expect(openClawFeedback('Mention [media attached: a.jpg] here')).toBe('Mention [media attached: a.jpg] here');
     expect(openClawFeedback('See [media attached: a.jpg] below\n[media attached: /tmp/b.jpg]')).toBe('See [media attached: a.jpg] below');
+    // Owner text after the closing bracket on the SAME line is not a
+    // standalone envelope line: nothing on that line is removed.
+    expect(openClawFeedback('请保留\n[media attached: /tmp/a.jpg] 这里不对 [请修正]')).toBe('请保留\n[media attached: /tmp/a.jpg] 这里不对 [请修正]');
+    // A path that itself contains `]` does not read as a closed envelope; the
+    // line is kept rather than risk deleting what follows it.
+    expect(openClawFeedback('这个不对\n[media attached: /tmp/a]b.jpg] 补充说明')).toBe('这个不对\n[media attached: /tmp/a]b.jpg] 补充说明');
     // An excerpt truncated mid-envelope carries no recoverable Owner body.
     expect(openClawFeedback('[media attached: ' + 'x'.repeat(400))).toBe('');
     // The REAL Telegram reply-quote block (inbound-meta.current-message.ts:28)

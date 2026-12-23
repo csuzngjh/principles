@@ -218,6 +218,12 @@ function isGsaAdmissionRow(value: unknown): value is GsaAdmissionRow {
     && isNullableString(own(value, 'diagnostician_task_id'));
 }
 
+// A standalone, closed attachment-envelope line. The match must end at the
+// FIRST closing bracket, so a line that continues with Owner text (or a path
+// that itself contains `]`) does not match and is kept rather than risk
+// deleting what the Owner wrote.
+const TRAILING_ENVELOPE_LINE = /^\[media attached(?:\s+\d+\/\d+)?\s*:[^\]\n]*\]\s*$/i;
+
 // Strip only standalone host attachment envelopes; keep ordinary in-body
 // mentions intact. Verified against OpenClaw 2026.12.17 (dist) and source
 // 2026.12.14 — the ONLY emitted forms are:
@@ -246,12 +252,18 @@ export function openClawFeedback(text: string): string {
     body = body.slice(end + 1).trimStart();
   }
   // Trailing note lines (gateway/embedded runner append them after the
-  // prompt). Each stripped line must be a standalone, CLOSED envelope line so
-  // an in-body mention or a truncated tail is never eaten.
-  while (/\n\[media attached(?:\s+\d+\/\d+)?\s*:[^\n]*\]\s*$/i.test(body)) {
-    body = body.replace(/\n\[media attached(?:\s+\d+\/\d+)?\s*:[^\n]*\]\s*$/i, '').trimEnd();
+  // prompt). A line is removed only when it is a WHOLE closed envelope
+  // followed by nothing but whitespace: Owner text after the closing bracket
+  // on the same line, an in-body mention and a truncated tail all stay. The
+  // tail is consumed line by line once, so a long message is not re-scanned
+  // for every stripped line.
+  const lines = body.split('\n');
+  while (lines.length > 1) {
+    const last = lines.at(-1) ?? '';
+    if (last.trim() === '' || TRAILING_ENVELOPE_LINE.test(last)) lines.pop();
+    else break;
   }
-  return body.trim();
+  return lines.join('\n').trim();
 }
 
 function inboxFeedback(db: Database.Database, row: OpenClawInboxRow, authorized: boolean): string {

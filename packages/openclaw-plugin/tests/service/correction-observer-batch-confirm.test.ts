@@ -375,10 +375,12 @@ describe('batchConfirmPendingSignals (PRI-788 G2)', () => {
     expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledWith('sq_y', 'confirmed', 'ok');
   });
 
-  // F2: an unrecoverable excerpt is neither a candidate failure nor an
-  // outage — the row stays pending WITHOUT consuming attempts, the skip is
-  // logged, and the REST of the batch keeps processing.
-  it('unrecoverable empty feedback keeps the row pending and processes remaining items', async () => {
+  // F2: an unrecoverable excerpt is neither an outage nor an authorization
+  // problem, so the REST of the batch keeps processing — but it is charged
+  // like every other failed attempt: a row that never advances would sit at
+  // the head of the `attempts ASC` queue for its whole TTL and starve newer
+  // candidates (the invariant the throwing test below also pins).
+  it('unrecoverable empty feedback is charged one attempt and the remaining items still process', async () => {
     mockConfirmPendingSignal
       .mockResolvedValueOnce({ disposition: 'failed', detail: 'feedback_text_unrecoverable', emptyFeedback: true })
       .mockResolvedValueOnce({ disposition: 'confirmed', detail: 'ok' });
@@ -388,14 +390,31 @@ describe('batchConfirmPendingSignals (PRI-788 G2)', () => {
 
     expect(resolved).toBe(1);
     expect(mockConfirmPendingSignal).toHaveBeenCalledTimes(2);
-    expect(trajectory.bumpSignalConfirmationAttempt).not.toHaveBeenCalled();
-    // Only the NEXT item settles; the unrecoverable row gets no terminal write.
+    expect(trajectory.bumpSignalConfirmationAttempt).toHaveBeenCalledTimes(1);
+    expect(trajectory.bumpSignalConfirmationAttempt).toHaveBeenCalledWith('sq_empty');
+    // While attempts remain the unrecoverable row gets no terminal write; only
+    // the NEXT item settles.
     expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledTimes(1);
     expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledWith('sq_next', 'confirmed', 'ok');
     expect(SystemLogger.log).toHaveBeenCalledWith(
       wctx.workspaceDir,
       'SIGNAL_CONFIRMATION_FEEDBACK_UNRECOVERABLE',
       expect.stringContaining('sq_empty'),
+    );
+  });
+
+  it('an unrecoverable excerpt is abandoned WITH its reason once attempts are exhausted (it never blocks the queue forever)', async () => {
+    mockConfirmPendingSignal
+      .mockResolvedValueOnce({ disposition: 'failed', detail: 'feedback_text_unrecoverable', emptyFeedback: true });
+    const { wctx, trajectory } = makeWctx([makePendingRow({ id: 'sq_empty', attempts: 4 })]);
+    (trajectory.bumpSignalConfirmationAttempt as ReturnType<typeof vi.fn>).mockReturnValue(5); // 4+1=5 → 上限
+
+    const resolved = await batchConfirmPendingSignals(wctx, console);
+
+    expect(resolved).toBe(1);
+    expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledTimes(1);
+    expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledWith(
+      'sq_empty', 'abandoned', expect.stringContaining('feedback_text_unrecoverable'),
     );
   });
 

@@ -251,15 +251,21 @@ export async function batchConfirmPendingSignals(
             if (result.disposition === 'failed') {
                 if (result.emptyFeedback === true) {
                     // Unrecoverable excerpt (legacy row truncated inside an
-                    // attachment envelope, no matching turn left): not a
-                    // candidate failure and not an outage — keep the row
-                    // pending and retryable without charging attempts, and
-                    // keep processing the rest of the batch (rc-9 observable).
+                    // attachment envelope, no matching turn left). Not an
+                    // outage and not an authorization problem, so the REST of
+                    // the batch keeps processing — but the row is charged like
+                    // any other failed attempt: a row that never advances would
+                    // sit at the head of the `attempts ASC` queue for its whole
+                    // TTL and starve newer candidates, which is exactly what
+                    // recordFailedAttempt exists to prevent. The bounded
+                    // retries also cover a transient turn-read failure; after
+                    // the last attempt the row is abandoned WITH this reason.
                     SystemLogger.log(
                         wctx.workspaceDir,
                         'SIGNAL_CONFIRMATION_FEEDBACK_UNRECOVERABLE',
-                        `${item.id}: ${result.detail}; row stays pending`,
+                        `${item.id}: ${result.detail}; attempt charged`,
                     );
+                    recordFailedAttempt(item.id, result.detail);
                     continue;
                 }
                 if (result.authDenied === true) {

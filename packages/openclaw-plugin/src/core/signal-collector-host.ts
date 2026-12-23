@@ -1059,8 +1059,9 @@ export class SignalCollectorHost {
     // verdict plus false-positive keyword feedback. Recover the real Owner
     // turn the same way the Pain Inbox recovery path does (same rowid, text
     // must still start with the stored excerpt), and when no Owner text is
-    // recoverable keep the row pending and retryable — no classifier call, no
-    // terminal state, no keyword feedback (rc-9: the skip stays observable).
+    // recoverable make no classifier call, no terminal state and no keyword
+    // feedback for this attempt — the caller is told why (rc-9) and decides
+    // how the row is retried or retired.
     let recoverableFeedback = item.excerpt;
     try {
       const storedTurn = this.wctx.trajectory?.getCorrectionTurnByRowid?.(item.userTurnRowid);
@@ -1071,7 +1072,7 @@ export class SignalCollectorHost {
     const feedback = openClawFeedback(recoverableFeedback);
     if (!feedback) {
       SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_FEEDBACK_UNRECOVERABLE',
-        `${item.id ?? item.occurrenceId}: excerpt carries no recoverable Owner text; row stays pending without a classifier call or verdict`);
+        `${item.id ?? item.occurrenceId}: excerpt carries no recoverable Owner text; no classifier call or verdict for this attempt`);
       return { disposition: 'failed', detail: 'feedback_text_unrecoverable', emptyFeedback: true };
     }
     // AUDIT-P2-02: 批量确认的补跑同样是一次真实的 Stage2 分类调用（花钱），

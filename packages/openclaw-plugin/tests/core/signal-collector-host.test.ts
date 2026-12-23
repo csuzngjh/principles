@@ -1180,11 +1180,13 @@ describe('PRI-788 G2: confirmPendingSignal', () => {
   // excerpt) and classify THAT text — not classify an empty string.
   it('recovers the real Owner turn text before classifying a legacy unclosed-envelope excerpt', async () => {
     const wctx = makeWctx();
-    const envelopeTail = 'x'.repeat(500);
-    const fullTurn = `[media attached: /tmp/pic.jpg]\n${envelopeTail}不会数\n这个不对`;
-    // What the legacy writer persisted: the RAW message's first 400 chars —
-    // cut mid-envelope, so the closing `]` never made it into the excerpt.
+    // The envelope line alone is longer than the legacy 400-char excerpt, so
+    // the stored excerpt is cut INSIDE it and never reaches a closing bracket:
+    // openClawFeedback(excerpt) is '' — the state this path exists for.
+    const fullTurn = `[media attached: /tmp/${'x'.repeat(500)}.jpg]\n这个不对`;
+    // What the legacy writer persisted: the RAW message's first 400 chars.
     const legacyExcerpt = fullTurn.slice(0, 400);
+    expect(legacyExcerpt).not.toContain(']');
     const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
     trajectory.getCorrectionTurnByRowid = vi.fn().mockReturnValue({
       turnIndex: 3, text: fullTurn, referencesAssistantTurnId: null, occurredAt: '2026-12-01T00:00:00Z',
@@ -1203,10 +1205,10 @@ describe('PRI-788 G2: confirmPendingSignal', () => {
       classifier,
     );
 
-    // Classified on the RECOVERED Owner text, never on the envelope prefix.
-    expect(classifier).toHaveBeenCalledWith(expect.stringContaining('这个不对'), undefined, expect.any(Function));
-    const prompted = String(classifier.mock.calls[0]?.[0]);
-    expect(prompted).not.toContain('media attached');
+    // Classified on exactly the RECOVERED Owner text: recovering before the
+    // empty-feedback check is what makes this call happen at all (the stored
+    // excerpt alone yields ''), and nothing of the envelope reaches the model.
+    expect(classifier).toHaveBeenCalledWith('这个不对', undefined, expect.any(Function));
     expect(result.disposition).toBe('rejected');
   });
 
