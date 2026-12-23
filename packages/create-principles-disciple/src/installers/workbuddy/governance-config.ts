@@ -26,6 +26,43 @@ import { applyFeatureFlagLineEdit, WORKBUDDY_FLAG_CATEGORY } from './yaml-featur
 export type FlagOverrideResult = { ok: true; configPath: string; enabled: boolean } | { ok: false; reason: string; nextAction: string };
 
 /**
+ * Pinned mirror of the @principles/core flag-registry default
+ * (DEFAULT_FEATURE_FLAGS) for `host.workbuddy` — the flag whose absent-key
+ * resolution the read-only `status` projection reports. The runtime import
+ * cannot exist: the packaged installer ships self-contained and
+ * @principles/core is NOT in its dependencies (PRI-669 gate, see
+ * codex-host-installer.ts). workbuddy-flag-default-parity.test.ts fails when
+ * this mirror drifts from the core registry, so a future default flip in core
+ * cannot leave the projection stale (review finding F1, 2026-12-23: it still
+ * assumed "absent = OFF" after host.workbuddy went default-on).
+ *
+ * `workbuddy_live_keyword_pain` is deliberately NOT mirrored here: its
+ * registry default is ON (2026-12-02), but this installer OWNS that flag and
+ * writes `enabled: false` unconditionally (2026-11-05 Owner decision —
+ * WorkBuddy has no persisted observation writer, so the summary must never
+ * claim automatic keyword Pain as a live capability). `keywordPainEnabled`
+ * below therefore stays explicit-true-only: an absent key is pre-normalization
+ * residue the next install run materializes as false.
+ */
+export const WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS: Readonly<{
+  'host.workbuddy': boolean;
+}> = {
+  'host.workbuddy': true,
+};
+
+/**
+ * The explicit boolean an override entry holds — undefined when the entry is
+ * absent, not a mapping, or its `enabled` is not a boolean. This mirrors the
+ * production resolver (computeEffectiveFlags): only a real boolean wins;
+ * every other shape keeps the registry default.
+ */
+function explicitFlagEnabled(entry: unknown): boolean | undefined {
+  if (!isRecord(entry)) return undefined;
+  const {enabled} = entry;
+  return typeof enabled === 'boolean' ? enabled : undefined;
+}
+
+/**
  * Enable/disable `features.host.workbuddy.enabled` in the GOVERNANCE
  * workspace's .pd/config.yaml with a line-targeted edit (comments and unknown
  * keys preserved), creating a loader-valid config from the installer template
@@ -102,16 +139,22 @@ export function ensureWorkbuddyGovernanceEnabled(
   const oldKeyword = raw.features.workbuddy_live_keyword_pain;
   const hostExplicitOff = isRecord(oldHost) && oldHost.enabled === false;
   const keywordExplicitOff = isRecord(oldKeyword) && oldKeyword.enabled === false;
-  // Read-only mode (`status`): report the gates the config ACTUALLY holds and
-  // never write. A flag that is absent is OFF (the registry default), never the
-  // install-time projection — guessing ON would misreport a config that does
-  // not set the gate. The install path keeps its migration below.
+  // Read-only mode (`status`): never write, and resolve the host gate the way
+  // the RUNTIME resolves it — an explicit boolean wins, and an absent/malformed
+  // key falls to the registry default (computeEffectiveFlags resolves defaults
+  // at READ time, so an upgraded install whose config lacks the key is ON
+  // since the 2026-12-22 default flip). hostExplicitOff stays an EXPLICIT
+  // `enabled: false` only. The keyword gate keeps its explicit-true-only
+  // projection: this installer owns that flag and always materializes
+  // enabled:false (2026-11-05 Owner decision, see
+  // WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS above).
   if (!persist) {
     return {
       ok: true, configPath,
-      enabled: isRecord(oldHost) && oldHost.enabled === true,
+      enabled: explicitFlagEnabled(oldHost) ?? WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS['host.workbuddy'],
       hostExplicitOff, keywordExplicitOff,
-      keywordPainEnabled: isRecord(oldKeyword) && oldKeyword.enabled === true, changed: false,
+      keywordPainEnabled: explicitFlagEnabled(oldKeyword) === true,
+      changed: false,
     };
   }
   const alreadyCorrect = isRecord(oldHost) && oldHost.enabled === !hostExplicitOff && oldHost.category === WORKBUDDY_FLAG_CATEGORY
@@ -316,7 +359,7 @@ export function setWorkbuddyGovernanceFlag(governanceDir: string, enabled: boole
   return setWorkbuddyFeatureFlag(governanceDir, { flagId: 'host.workbuddy', enabled, category: WORKBUDDY_FLAG_CATEGORY });
 }
 
-/** Read the explicit host.workbuddy override state (null = no explicit override → registry default OFF). */
+/** Read the explicit host.workbuddy override state (null = no explicit override → the registry default applies; default ON since 2026-12-22, see WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS). */
 export function readWorkbuddyGovernanceFlagOverride(governanceDir: string): boolean | null {
   const configPath = path.join(governanceDir, '.pd', 'config.yaml');
   if (!existsSync(configPath)) return null;
