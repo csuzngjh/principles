@@ -816,10 +816,16 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(store.getTurnEndPushbackSend('pd-pushback:nobody')).toBeNull();
     });
 
-    it('bounds the stored detail', () => {
+    it('bounds the stored detail by code points, never through a surrogate pair', () => {
       store.reserveTurnEndPushback(reservation(), NOW);
       store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: 'x'.repeat(500) }, NOW);
       expect(store.getTurnEndPushbackSend(KEY)?.detail).toHaveLength(200);
+      // 150 reasons written with a four-unit emoji are 150 code points: none is cut.
+      const reason = '😀'.repeat(150);
+      store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: reason }, NOW);
+      expect(store.getTurnEndPushbackSend(KEY)?.detail).toBe(reason);
+      store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: '😀'.repeat(201) }, NOW);
+      expect(Array.from(store.getTurnEndPushbackSend(KEY)?.detail ?? '')).toHaveLength(200);
     });
 
     it('purges reservations with the decisions of their day', () => {

@@ -1266,7 +1266,8 @@ export class SqliteDecisionLedgerStore {
     if (!isPushbackSendOutcome(outcome.status)) {
       throw invalid('A reported pushback outcome is accepted, failed or settled.', 'Record the outcome the host reported.');
     }
-    const detail = typeof outcome.detail === 'string' && outcome.detail.length > 0 ? outcome.detail.slice(0, PUSHBACK_DETAIL_MAX_CHARS) : null;
+    // By code points, never UTF-16 units: a reason may carry text that a cut surrogate pair would corrupt.
+    const detail = typeof outcome.detail === 'string' && outcome.detail.length > 0 ? Array.from(outcome.detail).slice(0, PUSHBACK_DETAIL_MAX_CHARS).join('') : null;
     const at = checkClock(now);
     return this.write(() => {
       const {changes} = this.connection.getDb()
