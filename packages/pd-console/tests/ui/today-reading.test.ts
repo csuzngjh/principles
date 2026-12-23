@@ -446,6 +446,8 @@ describe('Today session tracking on /workbench for non-prompt channels', () => {
     }));
     api.fetchOwnerDecisionView.mockResolvedValue(ok({
       principleId: 'principle-archive-1',
+      incidentSummary: { status: 'known', value: [{ text: 'Archived rule context' }] },
+      nonApplicabilityOrUnknown: { status: 'known', value: [{ text: 'None' }] },
       decisionSubjects: [],
       availableActions: [],
     }));
