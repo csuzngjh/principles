@@ -40,9 +40,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
         node: ['22.22.2']
-    runs-on: ${{ matrix.runner }}
+    # macos-latest targets macOS 26 (macos-14 retired 2026-11-02). Repo var
+    # MACOS_RUNNER lets operators switch macOS pools (e.g. macos-15 or a
+    # self-hosted runner label) immediately during hosted capacity outages.
+    runs-on: ${{ matrix.runner == 'macos-latest' && (vars.MACOS_RUNNER || 'macos-latest') || matrix.runner }}
     # 60 min: macOS-Intel needs well beyond 30 min for npm ci + all workspace
     # builds + the double-build byte comparison + the smoke install (measured
     # 24.2 min in run 43142413526). Multiple matrix jobs were historically

@@ -605,7 +605,10 @@ jobs:
     name: Test create-principles-disciple (macOS worker scan)
     needs: impact
     if: ${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.installer) }}
-    runs-on: macos-15
+    # Use macos-latest (macOS 26) instead of pinned macos-15 to avoid capacity
+    # stalls; macos-14 was retired 2026-11-02. Set repo var MACOS_RUNNER to
+    # switch pools (e.g. macos-15 or a self-hosted label) without a PR.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
