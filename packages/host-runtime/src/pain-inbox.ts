@@ -74,6 +74,8 @@ export interface PainInboxItem {
   readonly status: PainInboxStatus;
   readonly excerpt: string;
   readonly assistantContext?: string;
+  /** How the referenced reply was chosen: Owner back-reference ('explicit') or inferred latest turn ('inferred'). */
+  readonly assistantContextKind?: 'explicit' | 'inferred';
   readonly reasoning?: string;
   readonly confidence: number | null;
   readonly reason: string | null;
@@ -216,18 +218,40 @@ function isGsaAdmissionRow(value: unknown): value is GsaAdmissionRow {
     && isNullableString(own(value, 'diagnostician_task_id'));
 }
 
-// Strip only leading host envelopes. Keep ordinary in-body mentions intact.
+// Strip only standalone host attachment envelopes; keep ordinary in-body
+// mentions intact. Verified against OpenClaw 2026.12.17 (dist) and source
+// 2026.12.14 — the ONLY emitted forms are:
+//   [media attached: <path>]                     (workspace-attachments.ts:114,
+//                                                 chat-attachments.ts:164/386/541)
+//   [media attached: N files]                    (auto-reply/media-note.ts:161)
+//   [media attached i/N: <path> …]               (auto-reply/media-note.ts:44)
+// The auto-reply path PREPENDS the note to the body
+// (get-reply-run-context.ts:683), the embedded runner APPENDS it to the
+// prompt (embedded-agent-runner/run/backend.ts:54), the gateway appends a
+// single trailing line (chat-attachments.ts). The earlier
+// `[Replying to A]…[/Replying]` and "To send an image back…" shapes do not
+// exist in OpenClaw and were removed (dead branches that only created false
+// confidence). The Telegram reply-quote block
+// (`Current message:\n[Replying to: "<quote>"]\n#<id>: <body>`) is carried in
+// the conversation-data fragment channel, and no evidence shows it reaches
+// the hook `prompt` field PD reads — see PR follow-ups.
 export function openClawFeedback(text: string): string {
   let body = text.trimStart();
-  const hasMedia = /^\[media attached/i.test(body);
+  // Leading note lines (auto-reply prepends them before the Owner body). An
+  // unclosed envelope prefix means the excerpt was truncated mid-envelope and
+  // no Owner body was captured — report empty rather than classify host noise.
   while (/^\[media attached(?:\s+\d+\/\d+)?\s*:/i.test(body)) {
     const end = body.indexOf(']');
     if (end < 0) return '';
     body = body.slice(end + 1).trimStart();
   }
-  if (hasMedia) body = body.replace(/^To send an image back, prefer the message tool[^\n]*(?:\n|$)/i, '').trimStart();
-  // A quoted reply is context, never evidence of what the Owner said.
-  return body.replace(/^\[Replying to [^\n]*\]\s*[\s\S]*?\[\/Replying\]\s*/i, '').trim();
+  // Trailing note lines (gateway/embedded runner append them after the
+  // prompt). Each stripped line must be a standalone, CLOSED envelope line so
+  // an in-body mention or a truncated tail is never eaten.
+  while (/\n\[media attached(?:\s+\d+\/\d+)?\s*:[^\n]*\]\s*$/i.test(body)) {
+    body = body.replace(/\n\[media attached(?:\s+\d+\/\d+)?\s*:[^\n]*\]\s*$/i, '').trimEnd();
+  }
+  return body.trim();
 }
 
 function inboxFeedback(db: Database.Database, row: OpenClawInboxRow, authorized: boolean): string {
@@ -239,8 +263,13 @@ function inboxFeedback(db: Database.Database, row: OpenClawInboxRow, authorized:
   return openClawFeedback(typeof body === 'string' && body.startsWith(row.excerpt) ? body : row.excerpt);
 }
 
-function inboxContext(raw: unknown) {
-  const empty = { confidence: null };
+function inboxContext(raw: unknown): {
+  confidence: number | null;
+  assistantContext?: string;
+  assistantContextKind?: 'explicit' | 'inferred';
+  reasoning?: string;
+} {
+  const empty: { confidence: number | null; assistantContext?: string; assistantContextKind?: 'explicit' | 'inferred'; reasoning?: string } = { confidence: null };
   if (typeof raw !== 'string') return empty;
   let snapshot: unknown;
   try { snapshot = JSON.parse(raw); } catch { return empty; }
@@ -249,11 +278,18 @@ function inboxContext(raw: unknown) {
   const anchor: unknown = Array.isArray(turns)
     ? turns.find((v: unknown) => isRecord(v) && own(v, 'referenced') === true) : null;
   const summary = isRecord(anchor) ? own(anchor, 'summary') : null;
+  // F5: distinguish an Owner-referenced turn (back-reference words + executed
+  // tool evidence) from an inferred latest-turn anchor. Snapshots written
+  // before the kind was recorded carry no anchorReason — they stay on the
+  // weaker "inferred" label instead of claiming a reference that cannot be
+  // proven (rc-9: never present uncertainty as fact).
+  const anchorReason = isRecord(anchor) ? own(anchor, 'anchorReason') : null;
   const reason = isRecord(verdict) ? own(verdict, 'reason') : null;
   const score = isRecord(verdict) ? own(verdict, 'confidence') : null;
   return {
     confidence: typeof score === 'number' && score >= 0 && score <= 1 ? score : null,
     assistantContext: typeof summary === 'string' ? Array.from(summary).slice(0, 300).join('') : undefined,
+    assistantContextKind: anchorReason === 'back_reference_tool_evidence' ? 'explicit' : 'inferred',
     reasoning: typeof reason === 'string' ? Array.from(reason).slice(0, 300).join('') : undefined,
   };
 }

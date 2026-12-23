@@ -9,6 +9,7 @@ export {
   type PayloadResolveResult,
   type ClassifierPayloadPath,
   type Stage2ConversationContext,
+  type Stage2AnchorReason,
 } from './llm-stage.js';
 export { collectSync, mapLlmResultToOutput, buildEvidence } from './signal-collector.js';
 export {

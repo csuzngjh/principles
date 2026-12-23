@@ -11,6 +11,7 @@ import { SystemLogger } from '../core/system-logger.js';
 import { getPluginEntry } from '../core/config-health.js';
 import { createSignalLlmClassifierFromConfig } from '../core/signal-collector-host.js';
 import { getSignalCollectorHost } from '../hooks/prompt.js';
+import { hasBackReference } from '../core/correction-anchor.js';
 import type { Stage2ConversationContext } from '@principles/core/runtime';
 import { reportSignalHealthWriteError, updateSignalHealth } from '../core/signal-health.js';
 import { describeExperimentWorkspaceViolation } from '../core/experiment-workspace-guard.js';
@@ -150,6 +151,14 @@ export async function batchConfirmPendingSignals(
             // later assistant replies are never pulled into this decision.
             if ((item.assistantTurnCountKnown !== true || item.priorAssistantTurnCount === null)
                 && typeof trajectory.getAssistantTurnContextBeforeUserTurn === 'function') {
+                // F5: the anchor kind is re-derivable from the SAME message the
+                // anchor was resolved from — `hasBackReference` is deterministic
+                // on the text, and a non-null anchor id means the detection-time
+                // resolution returned latest_turn (no back-reference) or
+                // back_reference_tool_evidence (back-reference words present).
+                const anchorReason = item.referencesAssistantTurnId !== null && hasBackReference(item.excerpt)
+                    ? 'back_reference_tool_evidence' as const
+                    : 'latest_turn' as const;
                 try {
                     const before = trajectory.getAssistantTurnContextBeforeUserTurn(
                         item.sessionId,
@@ -165,9 +174,16 @@ export async function batchConfirmPendingSignals(
                         const recent = before.recentTurns.map((turn) => ({
                             summary: boundedContextSummary(turn.sanitizedText),
                             referenced: item.referencesAssistantTurnId !== null && turn.id === item.referencesAssistantTurnId,
+                            ...(item.referencesAssistantTurnId !== null && turn.id === item.referencesAssistantTurnId
+                                ? { anchorReason }
+                                : {}),
                         }));
                         if (before.anchorTurn !== null && !before.recentTurns.some((turn) => turn.id === before.anchorTurn?.id)) {
-                            recent.unshift({ summary: boundedContextSummary(before.anchorTurn.sanitizedText), referenced: true });
+                            recent.unshift({
+                                summary: boundedContextSummary(before.anchorTurn.sanitizedText),
+                                referenced: true,
+                                ...(item.referencesAssistantTurnId !== null ? { anchorReason } : {}),
+                            });
                         }
                         const snapshotCapturedAt = new Date().toISOString();
                         contextSnapshot = {
@@ -233,6 +249,19 @@ export async function batchConfirmPendingSignals(
                 classifier,
             );
             if (result.disposition === 'failed') {
+                if (result.emptyFeedback === true) {
+                    // Unrecoverable excerpt (legacy row truncated inside an
+                    // attachment envelope, no matching turn left): not a
+                    // candidate failure and not an outage — keep the row
+                    // pending and retryable without charging attempts, and
+                    // keep processing the rest of the batch (rc-9 observable).
+                    SystemLogger.log(
+                        wctx.workspaceDir,
+                        'SIGNAL_CONFIRMATION_FEEDBACK_UNRECOVERABLE',
+                        `${item.id}: ${result.detail}; row stays pending`,
+                    );
+                    continue;
+                }
                 if (result.authDenied === true) {
                     // Authorization denial / in-flight revocation must produce
                     // zero DB writes: do not bump attempts or abandon pending

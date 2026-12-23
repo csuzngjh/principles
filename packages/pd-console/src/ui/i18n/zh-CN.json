@@ -3625,6 +3625,7 @@
     },
     "painInbox": {
       "assistantContext": "相关 AI 回复",
+      "relatedAssistantContext": "相关 AI 回复（推断）",
       "missingFeedback": "未能提取反馈正文",
       "modelReason": "模型判断依据",
       "filterByReminder": "按提醒状态筛选",

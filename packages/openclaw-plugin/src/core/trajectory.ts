@@ -223,6 +223,8 @@ function summarizeForDiff(text: string): string {
 interface Stage2AssistantTurnSummary {
   readonly summary: string;
   readonly referenced: boolean;
+  /** F5: how the referenced entry was anchored; presentation-only, never a classifier input. */
+  readonly anchorReason?: 'latest_turn' | 'back_reference_tool_evidence';
 }
 
 /**
@@ -241,7 +243,14 @@ function parseRecentAssistantTurns(raw: unknown): readonly Stage2AssistantTurnSu
       if (typeof entry !== 'object' || entry === null) return [];
       const record = entry as Record<string, unknown>;
       if (typeof record.summary !== 'string') return [];
-      return [{ summary: record.summary, referenced: record.referenced === true }];
+      const anchorReason = record.anchorReason === 'latest_turn' || record.anchorReason === 'back_reference_tool_evidence'
+        ? record.anchorReason
+        : undefined;
+      return [{
+        summary: record.summary,
+        referenced: record.referenced === true,
+        ...(anchorReason !== undefined ? { anchorReason } : {}),
+      }];
     });
   } catch {
     return [];
@@ -1335,7 +1344,7 @@ export class TrajectoryDatabase {
     id: string,
     input: {
       priorAssistantTurnCount: number;
-      recentAssistantTurns: readonly { summary: string; referenced: boolean }[];
+      recentAssistantTurns: readonly { summary: string; referenced: boolean; anchorReason?: 'latest_turn' | 'back_reference_tool_evidence' }[];
       snapshotCapturedAt: string;
       referencesAssistantTurnId?: number | null;
     },

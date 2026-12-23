@@ -26,6 +26,7 @@ import {
   type SignalCollectorConfig,
   type SignalCollectorOutput,
   type Stage2ConversationContext,
+  type Stage2AnchorReason,
 } from '@principles/core/runtime';
 import { isConversationCaptureAuthorized } from './conversation-capture-auth.js';
 import {
@@ -388,6 +389,14 @@ export class SignalCollectorHost {
     trigger: string,
     options?: {
       referencesAssistantTurnId?: number | null;
+      /**
+       * F5: how the anchor above was resolved — Owner back-reference words +
+       * executed-tool evidence (`back_reference_tool_evidence`) or an inferred
+       * latest turn (`latest_turn`). Recorded on the referenced snapshot entry
+       * so the Pain Inbox can label explicit vs inferred references.
+       * Presentation-only: Stage-2 classification inputs are unchanged.
+       */
+      anchorReason?: Stage2AnchorReason;
       turnIndex?: number;
       idempotencyKey?: string;
       /**
@@ -519,6 +528,7 @@ export class SignalCollectorHost {
         ? this.buildStage2Context(
             sessionId,
             options?.referencesAssistantTurnId,
+            options?.anchorReason,
           )
         : { priorAssistantTurnCount: null, recentAssistantTurns: [], snapshotCapturedAt: new Date().toISOString() };
       const pending: PendingSignal = {
@@ -1028,7 +1038,7 @@ export class SignalCollectorHost {
       pluginEntry?: unknown;
     },
     classifier: SignalLlmClassifier,
-  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed' | 'inbox_candidate'; detail: string; terminalCommitted?: boolean; authDenied?: boolean; unavailable?: SignalClassifierOutage }> {
+  ): Promise<{ disposition: 'confirmed' | 'rejected' | 'failed' | 'inbox_candidate'; detail: string; terminalCommitted?: boolean; authDenied?: boolean; unavailable?: SignalClassifierOutage; emptyFeedback?: boolean }> {
     // B-class authorization (SPEC §9.6) and live capture consent: batch
     // confirmation is the same automatic-submission path — no LLM call while
     // unauthorized; the item stays pending without consuming retry attempts
@@ -1036,6 +1046,27 @@ export class SignalCollectorHost {
     const preAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
     if (!preAwaitAuth.authorized) {
       return { disposition: 'failed', detail: preAwaitAuth.reason, authDenied: true };
+    }
+    // Legacy queue rows store the RAW 400-char message prefix. When truncation
+    // cut an attachment envelope in half, openClawFeedback(excerpt) yields ''
+    // and a blind classifier call turned host noise into a terminal `rejected`
+    // verdict plus false-positive keyword feedback. Recover the real Owner
+    // turn the same way the Pain Inbox recovery path does (same rowid, text
+    // must still start with the stored excerpt), and when no Owner text is
+    // recoverable keep the row pending and retryable — no classifier call, no
+    // terminal state, no keyword feedback (rc-9: the skip stays observable).
+    let recoverableFeedback = item.excerpt;
+    try {
+      const storedTurn = this.wctx.trajectory?.getCorrectionTurnByRowid?.(item.userTurnRowid);
+      if (storedTurn && storedTurn.text.startsWith(item.excerpt)) recoverableFeedback = storedTurn.text;
+    } catch {
+      // Recovery is best-effort; the excerpt remains the fallback.
+    }
+    const feedback = openClawFeedback(recoverableFeedback);
+    if (!feedback) {
+      SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_CONFIRMATION_FEEDBACK_UNRECOVERABLE',
+        `${item.id ?? item.occurrenceId}: excerpt carries no recoverable Owner text; row stays pending without a classifier call or verdict`);
+      return { disposition: 'failed', detail: 'feedback_text_unrecoverable', emptyFeedback: true };
     }
     // AUDIT-P2-02: 批量确认的补跑同样是一次真实的 Stage2 分类调用（花钱），
     // 与 realtime 路径共用 stage2Invocations 计数。
@@ -1046,7 +1077,7 @@ export class SignalCollectorHost {
       // §6.3: pass the enqueue-time snapshot. Legacy rows (no snapshot) omit it,
       // so the prompt keeps saying "facts unavailable" instead of implying
       // prior assistant behavior — the pre-snapshot behaviour, unchanged.
-      llmResult = await classifier(openClawFeedback(item.excerpt), item.contextSnapshot, (reason) => { unavailable = reason; });
+      llmResult = await classifier(feedback, item.contextSnapshot, (reason) => { unavailable = reason; });
     } catch (e) {
       const postAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
       if (!postAwaitAuth.authorized) {
@@ -1095,7 +1126,7 @@ export class SignalCollectorHost {
     if (gate.verdict === 'pending_low_confidence') {
       return { disposition: 'failed', detail: `low_confidence (${String(gate.confidence)})` };
     }
-    const confirmed = mapLlmResultToOutput(llmResult, openClawFeedback(item.excerpt), item.sessionId, this.config, new Date().toISOString());
+    const confirmed = mapLlmResultToOutput(llmResult, feedback, item.sessionId, this.config, new Date().toISOString());
     // PRI-2053 归因边界：恢复侧没有 Stage1 快照，只能使用入队时已验证的词集。
     // 旧格式队列项无法恢复当时的类别 → 保守降级为空集：不把推测类别当作事实，
     // 但消息级纠正事实照常保留（llm: 判词 + routeStrong）。
@@ -1268,6 +1299,7 @@ export class SignalCollectorHost {
   private buildStage2Context(
     sessionId: string,
     referencesAssistantTurnId?: number | null,
+    anchorReason?: Stage2AnchorReason,
   ): Stage2ConversationContext {
     const trajectory = this.wctx.trajectory;
     if (!trajectory) {
@@ -1302,12 +1334,22 @@ export class SignalCollectorHost {
       }
       const bounded = (text: string): string =>
         text.replace(/\s+/g, ' ').trim().slice(0, STAGE2_CONTEXT_TURN_MAX_CHARS);
+      // F5: the referenced entry carries HOW it was anchored so the Pain Inbox
+      // can tell an Owner back-reference from an inferred latest turn. The
+      // Stage-2 prompt never reads this field — classification inputs unchanged.
       const recent = context.recentTurns.map((turn) => ({
         summary: bounded(turn.sanitizedText),
         referenced: anchorId !== undefined && turn.id === anchorId,
+        ...(anchorId !== undefined && turn.id === anchorId && anchorReason !== undefined
+          ? { anchorReason }
+          : {}),
       }));
       if (context.anchorTurn) {
-        recent.unshift({ summary: bounded(context.anchorTurn.sanitizedText), referenced: true });
+        recent.unshift({
+          summary: bounded(context.anchorTurn.sanitizedText),
+          referenced: true,
+          ...(anchorId !== undefined && anchorReason !== undefined ? { anchorReason } : {}),
+        });
       }
       return {
         priorAssistantTurnCount: context.priorTurnCount,

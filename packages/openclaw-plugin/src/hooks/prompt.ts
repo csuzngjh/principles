@@ -11,6 +11,7 @@ import { describeExperimentWorkspaceViolation } from '../core/experiment-workspa
 // Principle Context source consumed (after explicit authorization) by the
 // shared Adaptive selector, never by the host prompt.
 import { resolveTotalInjectionBudgetChars } from '@principles/core/runtime';
+import type { Stage2AnchorReason } from '@principles/core/runtime';
 // PRI-1137: the plugin-local injection route (activation list reader + budget
 // trimmer + adaptive intervention) is retired; the shared runtime is the only
 // ordinary Runtime principle authority.
@@ -22,7 +23,7 @@ import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
 // the only ordinary Runtime principle authority (main's resolution, kept).
 import type { ActivePrinciplePromptResult } from '@principles/host-runtime';
 import { buildSituationGuidanceInjection, CorrectionCueLearner, isAutomaticPainSubmissionAuthorized, loadPdConfigForPlugin, resolveHostIntentLang, applyCueVerdictToRecordedDetection, CORRECTION_CUE_DOMAIN_ID, CORRECTION_CUE_TARGET_ID, recordCueFeedback } from '@principles/host-runtime';
-import { hasBackReference, resolveCorrectionAnchor } from '../core/correction-anchor.js';
+import { hasBackReference, resolveCorrectionAnchor, type CorrectionAnchorResult } from '../core/correction-anchor.js';
 import { SystemLogger } from '../core/system-logger.js';
 import { safeReadIntentDoc, resetIntentDocCacheForTest } from '../core/intent-doc-reader.js';
 import { buildIntentFrictionBlock } from '@principles/core/runtime';
@@ -71,13 +72,28 @@ function hasMessageRole(message: unknown, role: string): boolean {
   return Object.getOwnPropertyDescriptor(message, 'role')?.value === role;
 }
 
+/**
+ * F5: only a RESOLVED anchor may carry a snapshot kind. Map the full
+ * CorrectionAnchorReason vocabulary onto the two snapshot kinds — a non-null
+ * turnId is exactly 'latest_turn' (no back-reference) or
+ * 'back_reference_tool_evidence' (back-reference words + tool evidence);
+ * unresolved/no-turn anchors carry no kind at all.
+ */
+function snapshotAnchorReason(
+  reason: CorrectionAnchorResult['reason'],
+  turnId: number | null,
+): Stage2AnchorReason | undefined {
+  if (turnId === null) return undefined;
+  return reason === 'back_reference_tool_evidence' ? 'back_reference_tool_evidence' : 'latest_turn';
+}
+
 function resolveSessionCorrectionAnchor(input: {
   wctx: WorkspaceContext;
   sessionId: string;
   messages: readonly unknown[];
   userMessage: string;
-}): number | null {
-  if (!input.messages.some((message) => hasMessageRole(message, 'assistant'))) return null;
+}): { turnId: number | null; reason: CorrectionAnchorResult['reason'] } {
+  if (!input.messages.some((message) => hasMessageRole(message, 'assistant'))) return { turnId: null, reason: 'no_assistant_turn' };
   const turns = input.wctx.trajectory?.listAssistantTurns?.(input.sessionId) ?? [];
   const correctionThrough = hasBackReference(input.userMessage)
     ? turns.reduce<string | undefined>((latest, turn) =>
@@ -98,7 +114,9 @@ function resolveSessionCorrectionAnchor(input: {
       nextAction: 'Ask the Owner which earlier answer the correction refers to; do not treat the latest turn as the target.',
     }));
   }
-  return anchor.turnId;
+  // F5: the reason travels with the turn id so the Stage-2 snapshot can record
+  // whether the referenced reply was Owner-anchored or inferred.
+  return { turnId: anchor.turnId, reason: anchor.reason };
 }
 
 function resolveOriginalUserMessageForTargetEvidence(
@@ -528,13 +546,16 @@ export function prepareOpenClawPromptRound(
     logger?.warn?.(`[PD:Prompt] runId missing; signal collection cannot be deduplicated: sessionId=${sessionId.substring(0, 20)}`);
   }
   let referencesAssistantTurnId: number | null = null;
+  let correctionAnchorReason: Stage2AnchorReason | undefined;
   try {
-    referencesAssistantTurnId = resolveSessionCorrectionAnchor({
+    const anchor = resolveSessionCorrectionAnchor({
       wctx,
       sessionId,
       messages: event.messages,
       userMessage: currentUserMessage ?? '',
     });
+    referencesAssistantTurnId = anchor.turnId;
+    correctionAnchorReason = snapshotAnchorReason(anchor.reason, anchor.turnId);
   } catch (error) {
     logger?.warn?.(`[PD:Prompt] pre-selection assistant-turn anchor unavailable: ${String(error)}`);
   }
@@ -543,6 +564,7 @@ export function prepareOpenClawPromptRound(
       currentUserMessage, sessionId, trigger ?? 'api',
       {
         referencesAssistantTurnId,
+        ...(correctionAnchorReason !== undefined ? { anchorReason: correctionAnchorReason } : {}),
         turnIndex: nextUserTurnIndex(wctx, sessionId, event.messages),
         captureAuthorized: captureAuth.authorized,
         ...(captureAuth.authorized ? {} : { captureDenyReason: captureAuth.reason }),
@@ -651,18 +673,21 @@ export async function handleBeforePromptBuild(
   // model-visible user input in event.prompt; event.messages contains prepared
   // history and must only be used for lineage and turn indexing.
   let correctionReferencesAssistantTurnId: number | null = null;
+  let correctionAnchorReason: Stage2AnchorReason | undefined;
   if (!detectSyncAlreadyRan) {
     try {
       if (sessionId) {
         wctx.trajectory?.recordSession?.({ sessionId });
       }
       if (sessionId && isUserInteraction && !roundPrepared) {
-        correctionReferencesAssistantTurnId = resolveSessionCorrectionAnchor({
+        const anchor = resolveSessionCorrectionAnchor({
           wctx,
           sessionId,
           messages: event.messages,
           userMessage: event.prompt ?? '',
         });
+        correctionReferencesAssistantTurnId = anchor.turnId;
+        correctionAnchorReason = snapshotAnchorReason(anchor.reason, anchor.turnId);
       }
     } catch (trajectoryErr) {
       // PRI-647 observability: record the trajectory side-channel failure as a
@@ -751,6 +776,7 @@ export async function handleBeforePromptBuild(
         currentUserMessage, sessionId, trigger ?? 'api',
         {
           referencesAssistantTurnId: correctionReferencesAssistantTurnId,
+          ...(correctionAnchorReason !== undefined ? { anchorReason: correctionAnchorReason } : {}),
           turnIndex: nextUserTurnIndex(wctx, sessionId, event.messages),
           captureAuthorized: captureAuth.authorized,
           ...(captureAuth.authorized ? {} : { captureDenyReason: captureAuth.reason }),

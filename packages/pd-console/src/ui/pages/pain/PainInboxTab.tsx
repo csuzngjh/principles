@@ -480,7 +480,11 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
 
                 {item.assistantContext && (
                   <p className="text-xs text-ink-3 leading-relaxed">
-                    <strong>{t('pages.painInbox.assistantContext')}</strong> {item.assistantContext}
+                    <strong>
+                      {item.assistantContextKind === 'explicit'
+                        ? t('pages.painInbox.assistantContext')
+                        : t('pages.painInbox.relatedAssistantContext')}
+                    </strong> {item.assistantContext}
                   </p>
                 )}
                 <p className="text-sm text-ink leading-relaxed">
