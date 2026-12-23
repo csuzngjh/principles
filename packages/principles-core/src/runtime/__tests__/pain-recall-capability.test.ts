@@ -51,16 +51,40 @@ function unwrapData(envelope: PainRecallCapabilityResult): PainRecallCapabilityD
   return envelope.data;
 }
 
-// ── Frozen od-a-v1 whitelist (independent copy — NOT imported from the module
+// ── Frozen od-a-v2 whitelist (independent copy — NOT imported from the module
 //    under test, so silent widening in production breaks this test) ─────────
 
 const FROZEN_ALLOWED_PATHS: ReadonlySet<string> = new Set([
   'schemaVersion', 'capability', 'status', 'disclosureProfile',
   'data.principle.requestedId', 'data.principle.identityStatus',
+  'data.principleContract',
+  'data.principleContract.title',
+  'data.principleContract.statement',
+  'data.principleContract.rationale',
+  'data.principleContract.applicability[]',
+  'data.principleContract.antiPatterns[]',
+  'data.principleContract.intentContract',
+  'data.principleContract.intentContract.ownerIntent',
+  'data.principleContract.intentContract.targetBehavior',
+  'data.principleContract.intentContract.forbiddenBehavior',
+  'data.principleContract.intentContract.validationExpectation',
+  'data.principleContract.ownerRequirementGaps[]',
   'data.query.limit', 'data.query.contextUsedForRanking', 'data.query.truncated',
   'data.results[].association.type', 'data.results[].association.confidence',
   'data.results[].availability.painEvent', 'data.results[].availability.diagnoses',
   'data.results[].availability.correctionEvidence',
+  'data.results[].incident.occurredAt',
+  'data.results[].incident.source',
+  'data.results[].incident.host',
+  'data.results[].incident.painReason',
+  'data.results[].incident.painText',
+  'data.results[].incident.diagnoses[].category',
+  'data.results[].incident.diagnoses[].rootCause',
+  'data.results[].incident.diagnoses[].isOriginalOwnerStatement',
+  'data.results[].incident.ownerCorrection',
+  'data.results[].incident.ownerCorrection.text',
+  'data.results[].incident.ownerCorrection.classification',
+  'data.results[].incident.ownerCorrection.occurredAt',
   'data.summary.returned', 'data.summary.availableCandidates', 'data.summary.truncated',
   'data.sources.ledger', 'data.sources.trajectoryDb', 'data.sources.stateDb',
   'data.unresolvedAssociations[].reason',
@@ -70,7 +94,7 @@ const FROZEN_ALLOWED_PATHS: ReadonlySet<string> = new Set([
   'nextAction', 'nextAction.code', 'nextAction.message',
 ]);
 
-/** DENY leaf/segment paths that must NEVER resolve in any envelope (§8.1). */
+/** DENY leaf/segment paths that must NEVER resolve in any od-a-v2 envelope. */
 const FROZEN_DENY_PATHS: readonly string[] = [
   'data.principle.canonicalId',
   'data.principle.text',
@@ -81,23 +105,17 @@ const FROZEN_DENY_PATHS: readonly string[] = [
   'data.results[].association.evidenceRefs[].taskId',
   'data.results[].association.evidenceRefs[].decidedAt',
   'data.results[].association.evidenceRefs[].decisionId',
-  'data.results[].pain.reason',
-  'data.results[].pain.text',
+  'data.results[].pain',
   'data.results[].pain.rawStatement',
-  'data.results[].pain.occurredAt',
-  'data.results[].pain.source',
-  'data.results[].pain.host',
   'data.results[].pain.score',
   'data.results[].pain.severity',
   'data.results[].diagnoses',
-  'data.results[].diagnoses[].diagnosisId',
-  'data.results[].diagnoses[].taskId',
-  'data.results[].diagnoses[].category',
-  'data.results[].diagnoses[].rootCause',
-  'data.results[].diagnoses[].supportingEvidence',
+  'data.results[].incident.diagnoses[].diagnosisId',
+  'data.results[].incident.diagnoses[].taskId',
+  'data.results[].incident.diagnoses[].supportingEvidence',
   'data.results[].correctionEvidence',
-  'data.results[].correctionEvidence.text',
-  'data.results[].correctionEvidence.sessionId',
+  'data.results[].incident.ownerCorrection.sessionId',
+  'data.results[].incident.ownerCorrection.channel',
   'data.results[].lineage',
   'data.results[].lineage[].from',
   'data.results[].lineage[].to',
@@ -107,14 +125,20 @@ const FROZEN_DENY_PATHS: readonly string[] = [
   'data.unresolvedAssociations[].candidateId',
 ];
 
-/** Unique sentinel values planted into every sensitive read-model field. */
+/** Unique sentinel values planted into raw internal/sealed fields that must NEVER leak in od-a-v2. */
+const SEALED_INTERNAL_SENTINELS: readonly string[] = [
+  'G3SENT-PRINCIPLE-TEXT',
+  'G3SENT-CORRECTION-SESSION',
+  'G3SENT-DECIDED-AT',
+];
+
+/** Unique sentinel values planted into incident fields (disclosed on ok path, NEVER leaked on error/withheld paths). */
 const SENSITIVE_SENTINELS: readonly string[] = [
+  ...SEALED_INTERNAL_SENTINELS,
   'G3SENT-PAIN-REASON',
   'G3SENT-PAIN-TEXT',
   'G3SENT-DIAG-ROOTCAUSE',
   'G3SENT-CORRECTION-TEXT',
-  'G3SENT-CORRECTION-SESSION',
-  'G3SENT-DECIDED-AT',
 ];
 
 /** Deep key-path walk, identical normalization to the production collector.
@@ -410,16 +434,15 @@ describe('recallPrinciplePainsCapability: ALLOW set and parity', () => {
     }
   });
 
-  it('field-tree snapshot pins the od-a-v1 profile shape (value-independent)', async () => {
+  it('field-tree snapshot pins the od-a-v2 profile shape (value-independent)', async () => {
     const ws = await makeSentinelWorkspace();
     const envelope = await recallPrinciplePainsCapability({ workspaceDir: ws, principleId: P1, limit: 10 });
     const paths = [...envelopeLeafPaths(envelope)].sort();
-    // The frozen expected field tree — updating this line REQUIRES a new
-    // profile version + Owner decision (v0.5 §7.4).
     expect(paths).toEqual([
       'capability',
       'data.principle.identityStatus',
       'data.principle.requestedId',
+      'data.principleContract',
       'data.query.contextUsedForRanking',
       'data.query.limit',
       'data.query.truncated',
@@ -428,6 +451,18 @@ describe('recallPrinciplePainsCapability: ALLOW set and parity', () => {
       'data.results[].availability.correctionEvidence',
       'data.results[].availability.diagnoses',
       'data.results[].availability.painEvent',
+      'data.results[].incident.diagnoses[].category',
+      'data.results[].incident.diagnoses[].isOriginalOwnerStatement',
+      'data.results[].incident.diagnoses[].rootCause',
+      'data.results[].incident.host',
+      'data.results[].incident.occurredAt',
+      'data.results[].incident.ownerCorrection',
+      'data.results[].incident.ownerCorrection.classification',
+      'data.results[].incident.ownerCorrection.occurredAt',
+      'data.results[].incident.ownerCorrection.text',
+      'data.results[].incident.painReason',
+      'data.results[].incident.painText',
+      'data.results[].incident.source',
       'data.sources.ledger',
       'data.sources.stateDb',
       'data.sources.trajectoryDb',
@@ -437,9 +472,6 @@ describe('recallPrinciplePainsCapability: ALLOW set and parity', () => {
       'data.unresolvedAssociations[].reason',
       'disclosureProfile',
       'error',
-      // W6/W7/F6: `warnings[]` and `nextAction` are now POPULATED for an
-      // unresolved recall. Both leaves were already in the frozen od-a-v1
-      // whitelist (see FROZEN_ALLOWED_PATHS); no new path was introduced.
       'nextAction.code',
       'nextAction.message',
       'provenance.sources[].name',
@@ -450,14 +482,161 @@ describe('recallPrinciplePainsCapability: ALLOW set and parity', () => {
       'warnings[].code',
       'warnings[].message',
     ]);
+    expect(envelope.disclosureProfile).toBe('od-a-v2');
     expect(envelope.disclosureProfile).toBe(OD_A_DISCLOSURE_PROFILE);
+  });
+
+  it('od-a-v2 returns bounded Scribe principleContract and supports context ranking', async () => {
+    const ws = await makeSentinelWorkspace();
+    const db = new Database(path.join(ws, '.pd', 'state.db'));
+    db.pragma('foreign_keys = OFF');
+    db.prepare(`
+      INSERT INTO pi_artifacts
+        (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+      VALUES ('art-p1-contract', 'principle', 'task-p1', ?, NULL, '[]', 'validated', ?, '2026-10-02T00:00:00.000Z', '2026-10-02T00:00:00.000Z')
+    `).run(
+      P1,
+      JSON.stringify({
+        principleDraft: {
+          title: 'Verify before editing',
+          statement: 'Always verify the failing test before changing code.',
+          rationale: 'Prevents blind speculative edits.',
+          applicability: ['Bug fixes', 'Refactoring production paths'],
+          antiPatterns: ['Skipping baseline reproduction'],
+        },
+        intentContract: {
+          ownerIntent: 'Ensure changes target verified root causes.',
+          targetBehavior: 'Reproduce and inspect the failure first.',
+          forbiddenBehavior: 'Guessing a fix without checking evidence.',
+          evidenceSource: 'pain-reuse-001',
+          validationExpectation: 'Agent quotes failure evidence before editing.',
+        },
+        ownerRequirementGaps: ['Clarify whether docs-only edits are exempt.'],
+      }),
+    );
+    db.close();
+
+    const envelope = await recallPrinciplePainsCapability({
+      workspaceDir: ws,
+      principleId: P1,
+      context: 'agent skipped verification',
+      limit: 10,
+    });
+    expect(envelope.status).toBe('ok');
+    const data = unwrapData(envelope);
+    expect(data.query.contextUsedForRanking).toBe(true);
+    expect(data.principleContract).toEqual({
+      title: 'Verify before editing',
+      statement: 'Always verify the failing test before changing code.',
+      rationale: 'Prevents blind speculative edits.',
+      applicability: ['Bug fixes', 'Refactoring production paths'],
+      antiPatterns: ['Skipping baseline reproduction'],
+      intentContract: {
+        ownerIntent: 'Ensure changes target verified root causes.',
+        targetBehavior: 'Reproduce and inspect the failure first.',
+        forbiddenBehavior: 'Guessing a fix without checking evidence.',
+        validationExpectation: 'Agent quotes failure evidence before editing.',
+      },
+      ownerRequirementGaps: ['Clarify whether docs-only edits are exempt.'],
+    });
+    // Context matched PAIN_LINEAGE ("agent skipped verification"), ranking it ahead of PAIN_REUSE.
+    expect(data.results[0]?.incident.painReason).toBe('agent skipped verification');
+  });
+
+  it('od-a-v2 respects sourceMaterialAuthorization consent gating on governed host rows', async () => {
+    const ws = await makeWorkspace({
+      principles: [{ id: P1, reuseEvidence: [{ painId: PAIN_REUSE, candidateId: CAND_B }] }],
+      pains: [],
+    });
+    const db = new Database(path.join(ws, '.state', 'trajectory.db'));
+    db.prepare(`INSERT INTO pain_events
+      (session_id, source, score, reason, severity, origin, confidence, text, canonical_pain_id, runtime_task_id, host_kind, created_at)
+      VALUES ('s1', 'tool_failure', 80, 'codex governed reason', 'moderate', 'system_infer', NULL, 'codex governed transcript excerpt', ?, ?, 'codex', '2026-10-01T10:00:00.000Z')`)
+      .run(PAIN_REUSE, `diagnosis_${PAIN_REUSE}`);
+    db.close();
+
+    // Default (no port) fails closed: governed codex text/reason withheld.
+    const denied = await recallPrinciplePainsCapability({ workspaceDir: ws, principleId: P1 });
+    expect(unwrapData(denied).results[0]?.incident.painReason).toBeNull();
+    expect(unwrapData(denied).results[0]?.incident.painText).toBeNull();
+
+    // Granted authorization discloses bounded incident context.
+    const granted = await recallPrinciplePainsCapability({
+      workspaceDir: ws,
+      principleId: P1,
+      sourceMaterialAuthorization: {
+        isHostSourceMaterialAuthorized: () => ({ authorized: true }),
+      },
+    });
+    expect(unwrapData(granted).results[0]?.incident.painReason).toBe('codex governed reason');
+    expect(unwrapData(granted).results[0]?.incident.painText).toBe('codex governed transcript excerpt');
+  });
+
+  it('od-a-v2 maximal-fields boundary (limit=10 + full contract + 10 maximal incidents) stays under 32 KiB and preserves surrogate pairs', async () => {
+    const reuseEvidence = Array.from({ length: 10 }, (_, i) => ({
+      painId: `pain-max-${String(i + 1).padStart(2, '0')}`,
+      candidateId: `cand-max-${i}`,
+    }));
+    const pains = Array.from({ length: 10 }, (_, i) => ({
+      canonical: `pain-max-${String(i + 1).padStart(2, '0')}`,
+      reason: `🚨${'原因'.repeat(400)}`,
+      text: `📌${'事故现场上下文'.repeat(400)}`,
+      created: `2026-10-01T10:00:${String(i).padStart(2, '0')}.000Z`,
+    }));
+    const tasks = pains.map((p) => ({
+      taskId: `diagnosis_${p.canonical}`,
+      inputRef: p.canonical,
+      diagnosticJson: JSON.stringify({
+        painId: p.canonical,
+        correctionEvidence: {
+          text: `✅${'用户纠正原文'.repeat(400)}`,
+          classification: 'owner_statement',
+          channel: 'cli_owner_statement',
+        },
+      }),
+    }));
+    const diagnoses = pains.flatMap((p) =>
+      [1, 2, 3, 4].map((n) => ({
+        painId: p.canonical,
+        taskId: `diagnosis_${p.canonical}`,
+        diagnosisId: `diag-${n}`,
+        rootCause: `根因分析${n}：${'细节'.repeat(400)}`,
+      })),
+    );
+    const ws = await makeWorkspace({
+      principles: [{ id: P1, reuseEvidence }],
+      pains,
+      tasks,
+      diagnoses,
+    });
+    const envelope = await recallPrinciplePainsCapability({
+      workspaceDir: ws,
+      principleId: P1,
+      limit: 10,
+      sourceMaterialAuthorization: { isHostSourceMaterialAuthorized: () => ({ authorized: true }) },
+    });
+    expect(envelope.status).toBe('ok');
+    const data = unwrapData(envelope);
+    expect(data.results).toHaveLength(10);
+    const serialized = JSON.stringify(envelope);
+    // Must never contain replacement character U+FFFD from split surrogate pairs
+    expect(serialized).not.toContain('\uFFFD');
+    // ERR-134 boundary proof: even at limit=10 with 100% 3-byte CJK maximal
+    // fields, the envelope stays strictly inside the 32 KiB MCP transport budget.
+    expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThan(32 * 1024);
+    for (const entry of data.results) {
+      expect(entry.incident.diagnoses.length).toBeLessThanOrEqual(2);
+      expect(Array.from(entry.incident.painReason ?? '').length).toBeLessThanOrEqual(120);
+      expect(Array.from(entry.incident.painText ?? '').length).toBeLessThanOrEqual(160);
+      expect(Array.from(entry.incident.ownerCorrection?.text ?? '').length).toBeLessThanOrEqual(160);
+    }
   });
 });
 
 // ── DENY: keys and sentinel values never appear (§11 B-2/3) ──────────────────
 
 describe('recallPrinciplePainsCapability: OD-A DENY enforcement', () => {
-  it('no DENY key path resolves and no planted sentinel value leaks (ok path)', async () => {
+  it('no DENY key path resolves and no sealed internal sentinel leaks (ok path)', async () => {
     const ws = await makeSentinelWorkspace();
     const envelope = await recallPrinciplePainsCapability({ workspaceDir: ws, principleId: P1, limit: 10 });
 
@@ -466,10 +645,14 @@ describe('recallPrinciplePainsCapability: OD-A DENY enforcement', () => {
       expect(paths.has(deny), `DENY path resolved: ${deny}`).toBe(false);
     }
     const serialized = JSON.stringify(envelope);
-    for (const sentinel of SENSITIVE_SENTINELS) {
-      expect(serialized.includes(sentinel), `sentinel leaked: ${sentinel}`).toBe(false);
+    for (const sentinel of SEALED_INTERNAL_SENTINELS) {
+      expect(serialized.includes(sentinel), `sealed internal sentinel leaked: ${sentinel}`).toBe(false);
     }
-    // statusDetail never surfaces as a data field (frozen §8.1 detail 1).
+    // Bounded incident fields ARE disclosed on ok path in od-a-v2.
+    expect(serialized.includes('G3SENT-PAIN-REASON')).toBe(true);
+    expect(serialized.includes('G3SENT-DIAG-ROOTCAUSE')).toBe(true);
+    expect(serialized.includes('G3SENT-CORRECTION-TEXT')).toBe(true);
+    // statusDetail / internal ids never surface as data fields.
     expect(serialized.includes('statusDetail')).toBe(false);
     expect(serialized.includes('canonicalId')).toBe(false);
     expect(serialized.includes('painId')).toBe(false);
@@ -659,9 +842,11 @@ describe('recallPrinciplePainsCapability: input validation (fail closed)', () =>
   });
 
   it('unknown properties are rejected', async () => {
-    await expectInvalid({ workspaceDir: WS, principleId: 'p', context: 'no such parameter' });
     await expectInvalid({ workspaceDir: WS, principleId: 'p', painId: 'no such parameter' });
     await expectInvalid({ workspaceDir: WS, principleId: 'p', host: 'codex', session: 's-1' });
+    await expectInvalid({ workspaceDir: WS, principleId: 'p', context: '   ' });
+    await expectInvalid({ workspaceDir: WS, principleId: 'p', context: 'x'.repeat(501) });
+    await expectInvalid({ workspaceDir: WS, principleId: 'p', sourceMaterialAuthorization: {} });
   });
 
   it('workspaceDir must be a non-empty string', async () => {

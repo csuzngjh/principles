@@ -25,6 +25,15 @@ import type { ActivatedPrinciple } from './prompt-activation-reader-contract.js'
 
 export const DEFAULT_TIERED_RELEVANCE_THRESHOLD = 0.7;
 
+/**
+ * Scale-aware passthrough ceiling: when usable relevance scores are available,
+ * under-budget pass-through only bypasses threshold filtering for small corpora
+ * (≤ 15 fit-eligible principles). Once a corpus grows beyond this scale, budget
+ * acts purely as a ceiling — irrelevant directives are withheld even if they
+ * would physically fit inside the character budget.
+ */
+const DEFAULT_PASSTHROUGH_MAX_ITEMS = 15;
+
 export type TieredSelectionMode =
   | 'under_budget_passthrough'
   | 'scored_tiered'
@@ -64,6 +73,11 @@ export interface SelectPromptDirectivesByTierInput {
   readonly relevanceScores?: ReadonlyMap<string, number>;
   /** Minimum score required in `'scored_tiered'` mode (default 0.7). */
   readonly relevanceThreshold?: number;
+  /**
+   * Maximum fit-eligible candidate count that may still use
+   * `'under_budget_passthrough'` when usable relevance scores exist (default 15).
+   */
+  readonly passthroughMaxItems?: number;
 }
 
 export interface SelectPromptDirectivesByTierResult {
@@ -99,6 +113,12 @@ export function selectPromptDirectivesByTier(
   const threshold = isValidScore(input.relevanceThreshold)
     ? input.relevanceThreshold
     : DEFAULT_TIERED_RELEVANCE_THRESHOLD;
+  const passthroughMaxItems =
+    typeof input.passthroughMaxItems === 'number'
+    && Number.isInteger(input.passthroughMaxItems)
+    && input.passthroughMaxItems >= 0
+      ? input.passthroughMaxItems
+      : DEFAULT_PASSTHROUGH_MAX_ITEMS;
 
   const isAlwaysOn = (p: ActivatedPrinciple): boolean =>
     alwaysOnPrincipleIds !== undefined && alwaysOnPrincipleIds.has(p.principleId);
@@ -140,9 +160,16 @@ export function selectPromptDirectivesByTier(
     }
   }
 
-  // Invariant 1: Under-budget pass-through. If every fit-eligible candidate
-  // fits simultaneously within `budgetChars`, keep them all (Always-On first,
-  // then situational in baseline order) with zero score-based drops.
+  // Determine whether usable relevance scores are present for Tier 2 before
+  // checking pass-through: for larger corpora (> passthroughMaxItems) with
+  // usable relevance scores, budget is a ceiling, NOT a fill target.
+  const hasUsableScores =
+    relevanceScores !== undefined &&
+    situationalCandidates.some((item) => isValidScore(relevanceScores.get(item.principle.activationId)));
+
+  // Invariant 1 (scale-aware): Under-budget pass-through. If every fit-eligible
+  // candidate fits simultaneously within `budgetChars`, keep them all ONLY when
+  // either no usable scores exist yet or the corpus is small (≤ passthroughMaxItems).
   const allEligibleCost =
     alwaysOnCandidates.reduce((sum, item) => sum + item.cost, 0) +
     situationalCandidates.reduce((sum, item) => sum + item.cost, 0);
@@ -158,7 +185,7 @@ export function selectPromptDirectivesByTier(
       truncated: false,
     };
   }
-  if (baseChars + allEligibleCost <= budgetChars) {
+  if (baseChars + allEligibleCost <= budgetChars && (!hasUsableScores || totalEligibleCount <= passthroughMaxItems)) {
     const included = [
       ...alwaysOnCandidates.map((item) => item.principle),
       ...situationalCandidates.map((item) => item.principle),
@@ -174,7 +201,7 @@ export function selectPromptDirectivesByTier(
     };
   }
 
-  // Over-budget path: pack Tier 1 (Always-On) first.
+  // Tiered packing path: pack Tier 1 (Always-On) first.
   const included: ActivatedPrinciple[] = [];
   const alwaysOnIncludedIds: string[] = [];
   let runningChars = baseChars;
@@ -196,11 +223,6 @@ export function selectPromptDirectivesByTier(
       });
     }
   }
-
-  // Determine whether usable relevance scores are present for Tier 2.
-  const hasUsableScores =
-    relevanceScores !== undefined &&
-    situationalCandidates.some((item) => isValidScore(relevanceScores.get(item.principle.activationId)));
 
   if (!hasUsableScores) {
     // Explicit fallback_scan over baseline order (e.g. fair_rotation_v1 / FIFO).

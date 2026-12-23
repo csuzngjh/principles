@@ -24,30 +24,27 @@ function fakeCatalog(entries: { provider: string; modelId: string; contextWindow
   };
 }
 
-describe('promptBudgetCharsForContextWindow (SPEC §4.2 formula, v0.3 bounds)', () => {
-  it('maps the reference table exactly (32K/64K clamp UP to the measured floor)', () => {
-    // Raw formula values: 32K→1000 — below the measured usable floor (1250),
-    // so it clamps UP. Below the floor the shared route injects ZERO
-    // principles (audited defect).
-    expect(promptBudgetCharsForContextWindow(32_000)).toBe(1250);
-    expect(promptBudgetCharsForContextWindow(64_000)).toBe(2000);
-    expect(promptBudgetCharsForContextWindow(128_000)).toBe(4000);
-    expect(promptBudgetCharsForContextWindow(256_000)).toBe(8000);
-    // 1M maps to floor(4000 × 1_000_000 / 128_000) = 31250 — the 32000 cap
-    // is an upper bound, not a value the formula must reach.
-    expect(promptBudgetCharsForContextWindow(1_000_000)).toBe(31250);
-    // The cap is reached only at ≥ 1.024M tokens.
-    expect(promptBudgetCharsForContextWindow(1_024_000)).toBe(32000);
-    expect(promptBudgetCharsForContextWindow(2_000_000)).toBe(32000);
+describe('promptBudgetCharsForContextWindow (SPEC §4.2 formula, v3 bounds)', () => {
+  it('maps the reference table exactly (10000 @ 200K, floor 1250, cognitive ceiling 16000)', () => {
+    expect(promptBudgetCharsForContextWindow(16_384)).toBe(1250);
+    expect(promptBudgetCharsForContextWindow(32_000)).toBe(1600);
+    expect(promptBudgetCharsForContextWindow(64_000)).toBe(3200);
+    expect(promptBudgetCharsForContextWindow(128_000)).toBe(6400);
+    expect(promptBudgetCharsForContextWindow(200_000)).toBe(10_000);
+    expect(promptBudgetCharsForContextWindow(256_000)).toBe(12_800);
+    // Cognitive attention ceiling reached at >= 320K tokens (decoupled from 1M window).
+    expect(promptBudgetCharsForContextWindow(320_000)).toBe(16_000);
+    expect(promptBudgetCharsForContextWindow(1_000_000)).toBe(16_000);
+    expect(promptBudgetCharsForContextWindow(2_000_000)).toBe(16_000);
   });
 
-  it('floors below the minimum tier and never exceeds the hard ceiling', () => {
-    // 16K would scale to 512 chars — clamped up to the 1250 floor.
+  it('floors below the minimum tier and never exceeds the cognitive ceiling', () => {
+    // 16K scales to 819 chars — clamped up to the 1250 floor.
     expect(promptBudgetCharsForContextWindow(16_384)).toBe(PROMPT_BUDGET_MIN_CHARS);
-    // A plausibly-large window would scale far beyond 32000 — clamped down.
+    // A plausibly-large window scales far beyond 16000 — clamped down.
     expect(promptBudgetCharsForContextWindow(10_000_000)).toBe(PROMPT_BUDGET_MAX_CHARS);
-    // Non-integer scaling floors down: 200K → 6250.
-    expect(promptBudgetCharsForContextWindow(200_000)).toBe(6250);
+    // Non-integer scaling floors down: 262144 → floor(10000 * 262144 / 200000) = 13107.
+    expect(promptBudgetCharsForContextWindow(262_144)).toBe(13_107);
   });
 
   it('returns the legacy fallback for invalid windows instead of a fake tier', () => {
@@ -71,15 +68,15 @@ describe('isValidContextWindowTokens (rc-1/rc-2 runtime validation)', () => {
   });
 });
 
-describe('classifySingleItemBudgetTier (SPEC §6.3, v0.3 bounds)', () => {
-  it('classifies against the supported [1250, 32000] budget range', () => {
+describe('classifySingleItemBudgetTier (SPEC §6.3, v3 bounds)', () => {
+  it('classifies against the supported [1250, 16000] budget range', () => {
     expect(classifySingleItemBudgetTier(0)).toBe('fits_all_tiers');
     expect(classifySingleItemBudgetTier(1249)).toBe('fits_all_tiers');
     expect(classifySingleItemBudgetTier(1250)).toBe('fits_all_tiers');
     expect(classifySingleItemBudgetTier(1251)).toBe('model_dependent');
     expect(classifySingleItemBudgetTier(2000)).toBe('model_dependent');
-    expect(classifySingleItemBudgetTier(32000)).toBe('model_dependent');
-    expect(classifySingleItemBudgetTier(32001)).toBe('exceeds_max_tier');
+    expect(classifySingleItemBudgetTier(16_000)).toBe('model_dependent');
+    expect(classifySingleItemBudgetTier(16_001)).toBe('exceeds_max_tier');
   });
 });
 
@@ -96,11 +93,11 @@ describe('resolvePromptBudget priority chain (SPEC §4.3 v0.3)', () => {
   it('resolves the legacy fallback with a bounded reason code when no facts exist', () => {
     const result = resolvePromptBudget();
     expect(result).toMatchObject({
-      budgetChars: 4000,
+      budgetChars: 10_000,
       capacitySource: 'legacy_fallback',
       capacityStatus: 'unknown',
       contextWindowTokens: null,
-      policyVersion: 'model_aware',
+      policyVersion: 'model_aware_v3',
     });
     expect(result.fallbackReason).toBe('host_capacity_absent');
   });
@@ -112,7 +109,7 @@ describe('resolvePromptBudget priority chain (SPEC §4.3 v0.3)', () => {
       catalog,
     });
     expect(result).toMatchObject({
-      budgetChars: 8000,
+      budgetChars: 12_800,
       capacitySource: 'host_effective_window',
       capacityStatus: 'confirmed',
       contextWindowTokens: 256_000,
@@ -137,7 +134,7 @@ describe('resolvePromptBudget priority chain (SPEC §4.3 v0.3)', () => {
       catalog,
     });
     expect(result.capacitySource).toBe('pi_catalog_exact');
-    expect(result.budgetChars).toBe(6250);
+    expect(result.budgetChars).toBe(10_000);
   });
 
   it('unknown/absent host source values are untrusted; the code survives a catalog rescue', () => {
@@ -176,7 +173,7 @@ describe('resolvePromptBudget priority chain (SPEC §4.3 v0.3)', () => {
       catalog,
     });
     expect(result).toMatchObject({
-      budgetChars: 31250,
+      budgetChars: 16_000,
       capacitySource: 'pi_catalog_exact',
       capacityStatus: 'confirmed',
       contextWindowTokens: 1_000_000,
@@ -192,15 +189,18 @@ describe('resolvePromptBudget priority chain (SPEC §4.3 v0.3)', () => {
     expect(result.fallbackReason).toBe('catalog_no_exact_match');
   });
 
-  it('provider-less conflicting names still fall back — never pick a provider by guess', () => {
+  it('v3: provider-less multi-provider model id resolves conservatively to the minimum valid catalog window', () => {
     const result = resolvePromptBudget({
       modelIdentity: { modelId: 'model-x' },
       catalog,
     });
-    expect(result.capacitySource).toBe('legacy_fallback');
-    expect(result.capacityStatus).toBe('unknown');
-    expect(result.fallbackReason).toBe('catalog_ambiguous_model_id');
-    expect(result.budgetChars).toBe(4000);
+    expect(result).toMatchObject({
+      capacitySource: 'pi_catalog_model_id',
+      capacityStatus: 'confirmed',
+      contextWindowTokens: 64_000,
+      budgetChars: 3200,
+    });
+    expect(result.fallbackReason).toBeUndefined();
   });
 
   it('v0.3: a provider-less UNANIMOUS name derives the window (weakest catalog tier)', () => {
@@ -236,7 +236,7 @@ describe('resolvePromptBudget priority chain (SPEC §4.3 v0.3)', () => {
     const result = resolvePromptBudget({ modelIdentity: { providerId: 'p1', modelId: 'model-y' } });
     expect(result.capacitySource).toBe('legacy_fallback');
     expect(result.fallbackReason).toBe('catalog_unavailable');
-    expect(result.budgetChars).toBe(4000);
+    expect(result.budgetChars).toBe(10_000);
   });
 
   it('invalid catalog metadata degrades rather than poisoning the budget', () => {
@@ -249,8 +249,6 @@ describe('resolvePromptBudget priority chain (SPEC §4.3 v0.3)', () => {
   });
 
   // PRI-1066 P2: the same-name scan must not let ENTRY ORDER pick the reason.
-  // "[valid, invalid]" used to report `catalog_ambiguous_model_id` while
-  // "[invalid, valid]" reported `catalog_metadata_invalid`.
   it('provider-less: an invalid entry is a metadata defect regardless of its position', () => {
     const validFirst = fakeCatalog([
       { provider: 'p1', modelId: 'dup-bad', contextWindowTokens: 200_000 },
@@ -264,7 +262,7 @@ describe('resolvePromptBudget priority chain (SPEC §4.3 v0.3)', () => {
       const result = resolvePromptBudget({ modelIdentity: { modelId: 'dup-bad' }, catalog: ordering });
       expect(result.capacitySource).toBe('legacy_fallback');
       expect(result.fallbackReason).toBe('catalog_metadata_invalid');
-      expect(result.budgetChars).toBe(4000);
+      expect(result.budgetChars).toBe(10_000);
     }
   });
 
@@ -300,14 +298,14 @@ describe('getPromptModelCatalog against the installed pi-ai catalog', () => {
     const exact = catalog.exact('anthropic', 'claude-opus-4-5');
     expect(exact).toBeDefined();
     expect(exact?.contextWindowTokens).toBe(200_000);
-    // 200K → floor(4000 × 200000 / 128000) = 6250, under the 32000 ceiling.
+    // 200K → 10000 (policy reference window).
     const resolved = resolvePromptBudget({
       modelIdentity: { providerId: 'anthropic', modelId: 'claude-opus-4-5' },
       catalog,
     });
     expect(resolved).toMatchObject({
       capacitySource: 'pi_catalog_exact',
-      budgetChars: 6250,
+      budgetChars: 10_000,
       contextWindowTokens: 200_000,
     });
   });
@@ -321,18 +319,23 @@ describe('getPromptModelCatalog against the installed pi-ai catalog', () => {
     }
   });
 
-  it('a real conflicting cross-provider id (gpt-5.1) falls back with the ambiguity code', () => {
+  it('v3: a real multi-provider id (gpt-5.1) resolves conservatively to min(contextWindowTokens)', () => {
+    const catalog = getPromptModelCatalog();
+    const minWindow = Math.min(...catalog.byModelId('gpt-5.1').map((e) => e.contextWindowTokens));
     const resolved = resolvePromptBudget({
       modelIdentity: { modelId: 'gpt-5.1' },
-      catalog: getPromptModelCatalog(),
+      catalog,
     });
-    expect(resolved.capacitySource).toBe('legacy_fallback');
-    expect(resolved.fallbackReason).toBe('catalog_ambiguous_model_id');
-    expect(resolved.budgetChars).toBe(4000);
+    expect(resolved).toMatchObject({
+      capacitySource: 'pi_catalog_model_id',
+      capacityStatus: 'confirmed',
+      contextWindowTokens: minWindow,
+      budgetChars: promptBudgetCharsForContextWindow(minWindow),
+    });
+    expect(resolved.fallbackReason).toBeUndefined();
   });
 
-  it('v0.3: a real provider-less unanimous id derives its window', () => {
-    // claude-opus-5: five providers, all 1M — exactly one catalog answer.
+  it('v3: a real provider-less unanimous 1M id caps at the 16000 cognitive ceiling', () => {
     const resolved = resolvePromptBudget({
       modelIdentity: { modelId: 'claude-opus-5' },
       catalog: getPromptModelCatalog(),
@@ -341,7 +344,7 @@ describe('getPromptModelCatalog against the installed pi-ai catalog', () => {
       capacitySource: 'pi_catalog_model_id',
       capacityStatus: 'confirmed',
       contextWindowTokens: 1_000_000,
-      budgetChars: 31250,
+      budgetChars: 16_000,
     });
   });
 
@@ -352,7 +355,7 @@ describe('getPromptModelCatalog against the installed pi-ai catalog', () => {
     });
     expect(resolved.capacitySource).toBe('legacy_fallback');
     expect(resolved.fallbackReason).toBe('catalog_no_exact_match');
-    expect(resolved.budgetChars).toBe(4000);
+    expect(resolved.budgetChars).toBe(10_000);
   });
 });
 
@@ -364,11 +367,11 @@ describe('resolvePromptBudget tier 0: operator_declared (PRI-1020)', () => {
       modelIdentity: { providerId: 'p1', modelId: 'model-y' },
     });
     expect(result).toMatchObject({
-      budgetChars: 8192,
+      budgetChars: 13_107,
       capacitySource: 'operator_declared',
       capacityStatus: 'confirmed',
       contextWindowTokens: 262_144,
-      policyVersion: 'model_aware',
+      policyVersion: 'model_aware_v3',
     });
     expect(result.fallbackReason).toBeUndefined();
   });
@@ -376,16 +379,16 @@ describe('resolvePromptBudget tier 0: operator_declared (PRI-1020)', () => {
   it('resolves confirmed from the declaration alone (no host facts, no catalog)', () => {
     const result = resolvePromptBudget({ operatorDeclared: { contextWindowTokens: 1_000_000 } });
     expect(result).toMatchObject({
-      budgetChars: 31_250,
+      budgetChars: 16_000,
       capacitySource: 'operator_declared',
       capacityStatus: 'confirmed',
       contextWindowTokens: 1_000_000,
     });
   });
 
-  it('clamps at the policy ceiling (1M+ windows cap at 32000 chars)', () => {
+  it('clamps at the cognitive ceiling (320K+ windows cap at 16000 chars)', () => {
     const result = resolvePromptBudget({ operatorDeclared: { contextWindowTokens: 10_000_000 } });
-    expect(result.budgetChars).toBe(32_000);
+    expect(result.budgetChars).toBe(16_000);
     expect(result.capacitySource).toBe('operator_declared');
   });
 
@@ -393,7 +396,7 @@ describe('resolvePromptBudget tier 0: operator_declared (PRI-1020)', () => {
     for (const bad of [500, 200_000.5, 200_000_000, '262144', null]) {
       const result = resolvePromptBudget({ operatorDeclared: { contextWindowTokens: bad } });
       expect(result.capacitySource, `declared=${String(bad)}`).toBe('legacy_fallback');
-      expect(result.budgetChars).toBe(4000);
+      expect(result.budgetChars).toBe(10_000);
       expect(result.fallbackReason).toBe('host_capacity_absent');
     }
   });
@@ -404,32 +407,29 @@ describe('resolvePromptBudget tier 0: operator_declared (PRI-1020)', () => {
       hostCapacity: { contextTokenBudget: 256_000, contextWindowSource: 'modelsConfig' },
     });
     expect(result.capacitySource).toBe('host_effective_window');
-    expect(result.budgetChars).toBe(8000);
+    expect(result.budgetChars).toBe(12_800);
   });
 });
 
 describe('resolveTotalInjectionBudgetChars (PRI-1065 total-ceiling reconciliation)', () => {
   it('folds the fixed background allowance onto the reference budget', () => {
-    // v2 (PRI-1066): 128K → principle budget 4000 + 7000 background = 11000.
-    expect(resolveTotalInjectionBudgetChars(promptBudgetCharsForContextWindow(128_000))).toBe(11_000);
-    expect(resolveTotalInjectionBudgetChars(PROMPT_BUDGET_FALLBACK_CHARS)).toBe(11_000);
+    // v3: 200K → principle budget 10000 + 7000 background = 17000.
+    expect(resolveTotalInjectionBudgetChars(promptBudgetCharsForContextWindow(200_000))).toBe(17_000);
+    expect(resolveTotalInjectionBudgetChars(PROMPT_BUDGET_FALLBACK_CHARS)).toBe(17_000);
   });
 
   it('grows the ceiling with the model window instead of pinning it', () => {
     expect(resolveTotalInjectionBudgetChars(PROMPT_BUDGET_MIN_CHARS)).toBe(8250);
-    expect(resolveTotalInjectionBudgetChars(promptBudgetCharsForContextWindow(1_000_000))).toBe(38_250);
-    expect(resolveTotalInjectionBudgetChars(PROMPT_BUDGET_MAX_CHARS)).toBe(39_000);
+    expect(resolveTotalInjectionBudgetChars(promptBudgetCharsForContextWindow(1_000_000))).toBe(23_000);
+    expect(resolveTotalInjectionBudgetChars(PROMPT_BUDGET_MAX_CHARS)).toBe(23_000);
   });
 
-  it('composes with the resolver: a 1M window leaves room for background blocks', () => {
-    // Under the old ceiling (9000) the 1M case left 3135 chars for
-    // background even though the model had 15625 chars of principle budget;
-    // the reconciled ceiling leaves 38250-5865=32385.
+  it('composes with the resolver: a 1M window leaves ample room for background blocks', () => {
     const resolution = resolvePromptBudget({ operatorDeclared: { contextWindowTokens: 1_000_000 } });
     const total = resolveTotalInjectionBudgetChars(resolution.budgetChars);
-    expect(resolution.budgetChars).toBe(31_250);
-    expect(total).toBe(38_250);
-    expect(total - (720 + 5145)).toBeGreaterThan(20_000);
+    expect(resolution.budgetChars).toBe(16_000);
+    expect(total).toBe(23_000);
+    expect(total - (720 + 5145)).toBeGreaterThan(15_000);
   });
 
   it('is monotonic: a larger principle budget never lowers the total ceiling', () => {
@@ -457,7 +457,7 @@ describe('resolvePromptBudget host-budget + unanimous-catalog corroboration', ()
       catalog,
     });
     expect(result).toMatchObject({
-      budgetChars: 31_250,
+      budgetChars: 16_000,
       capacitySource: 'pi_catalog_model_id',
       capacityStatus: 'confirmed',
       contextWindowTokens: 1_000_000,
@@ -472,7 +472,7 @@ describe('resolvePromptBudget host-budget + unanimous-catalog corroboration', ()
     });
     expect(result.capacitySource).toBe('legacy_fallback');
     expect(result.fallbackReason).toBe('host_capacity_source_untrusted');
-    expect(result.budgetChars).toBe(4000);
+    expect(result.budgetChars).toBe(10_000);
   });
 
   it('stays on legacy_fallback when contextWindowSource is explicitly "default" rather than omitted', () => {
@@ -483,7 +483,7 @@ describe('resolvePromptBudget host-budget + unanimous-catalog corroboration', ()
     });
     expect(result.capacitySource).toBe('legacy_fallback');
     expect(result.fallbackReason).toBe('host_capacity_source_untrusted');
-    expect(result.budgetChars).toBe(4000);
+    expect(result.budgetChars).toBe(10_000);
   });
 
   it('stays on legacy_fallback when catalog entries for modelId disagree', () => {
@@ -504,7 +504,7 @@ describe('resolvePromptBudget host-budget + unanimous-catalog corroboration', ()
       catalog,
     });
     expect(result).toMatchObject({
-      budgetChars: 8000,
+      budgetChars: 12_800,
       capacitySource: 'operator_declared',
       capacityStatus: 'confirmed',
       contextWindowTokens: 256_000,

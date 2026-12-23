@@ -93,11 +93,11 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
     expect(report.note).toContain('UNKNOWN');
   });
 
-  it('a trusted 256K host-window event yields the 8000-char observation with full provenance', () => {
+  it('a trusted 256K host-window event yields the 12800-char observation with full provenance', () => {
     const dir = workspaceWith({
       hostKind: 'openclaw',
       eventId: 'evt-1',
-      budget: 8000,
+      budget: 12_800,
       budgetCapacitySource: 'host_effective_window',
       budgetCapacityStatus: 'confirmed',
       budgetContextWindowTokens: 256_000,
@@ -109,7 +109,7 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
     expect(observation).toMatchObject({
       workspaceDir: dir,
       hostKind: 'openclaw',
-      budgetChars: 8000,
+      budgetChars: 12_800,
       capacitySource: 'host_effective_window',
       capacityStatus: 'confirmed',
       contextWindowTokens: 256_000,
@@ -122,7 +122,7 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
   it('a fallback event keeps its bounded reason (the runtime itself fell back — traceable)', () => {
     const dir = workspaceWith({
       hostKind: 'codex',
-      budget: 4000,
+      budget: 10_000,
       budgetCapacitySource: 'legacy_fallback',
       budgetCapacityStatus: 'unknown',
       budgetFallbackReason: 'host_capacity_absent',
@@ -130,7 +130,7 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
     });
     const [observation] = readRuntimePromptBudgetObservations({ workspaceDir: dir }).observations;
     expect(observation).toMatchObject({
-      budgetChars: 4000,
+      budgetChars: 10_000,
       capacitySource: 'legacy_fallback',
       capacityStatus: 'unknown',
       fallbackReason: 'host_capacity_absent',
@@ -141,32 +141,32 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
   it('the latest event per host wins (older observations never mask newer facts)', () => {
     const dir = tempWorkspace();
     writeEvents(dir, '.state/logs', '2026-10-20', [
-      injectedEvent({ ts: '2026-10-20T04:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 1250, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 32_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ ts: '2026-10-20T04:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 1600, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 32_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     writeEvents(dir, '.state/logs', '2026-10-21', [
-      injectedEvent({ ts: '2026-10-21T04:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ ts: '2026-10-21T04:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const [observation] = readRuntimePromptBudgetObservations({ workspaceDir: dir }).observations;
-    expect(observation?.budgetChars).toBe(8000);
+    expect(observation?.budgetChars).toBe(12_800);
     expect(observation?.observedAt).toBe('2026-10-21T04:00:00.000Z');
   });
 
   it('observations are host-bucketed: OpenClaw’s window is never Codex’s fact', () => {
     const dir = tempWorkspace();
     writeEvents(dir, '.state/logs', '2026-10-21', [
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 4000, budgetCapacitySource: 'legacy_fallback', budgetCapacityStatus: 'unknown', budgetFallbackReason: 'model_identity_absent', budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 10_000, budgetCapacitySource: 'legacy_fallback', budgetCapacityStatus: 'unknown', budgetFallbackReason: 'model_identity_absent', budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const byHost = new Map(readRuntimePromptBudgetObservations({ workspaceDir: dir }).observations.map((o) => [o.hostKind, o]));
-    expect(byHost.get('openclaw')?.budgetChars).toBe(8000);
-    expect(byHost.get('codex')?.budgetChars).toBe(4000);
+    expect(byHost.get('openclaw')?.budgetChars).toBe(12_800);
+    expect(byHost.get('codex')?.budgetChars).toBe(10_000);
     expect(byHost.get('codex')?.fallbackReason).toBe('model_identity_absent');
   });
 
   it('events bound to another workspace are not this workspace’s fact', () => {
     const dir = tempWorkspace();
     writeEvents(dir, '.state/logs', '2026-10-21', [
-      injectedEvent({ data: { ...baseData(), workspaceDir: '/some/other/workspace', hostKind: 'openclaw', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: '/some/other/workspace', hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir });
     expect(report.observations).toEqual([]);
@@ -176,11 +176,11 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
   it('workspace binding tolerates separator/trailing-slash variance (path.resolve, like the console CLI)', () => {
     const dir = tempWorkspace();
     writeEvents(dir, '.state/logs', '2026-10-21', [
-      injectedEvent({ data: { ...baseData(), workspaceDir: `${dir}${path.sep}`, hostKind: 'openclaw', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: `${dir}${path.sep}`, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir });
     expect(report.observations).toHaveLength(1);
-    expect(report.observations[0]?.budgetChars).toBe(8000);
+    expect(report.observations[0]?.budgetChars).toBe(12_800);
   });
 
   it('pre-policy events (no provenance fields) are skipped and counted, never reinterpreted', () => {
@@ -204,10 +204,7 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
     expect(report.foreignPolicyEventsSkipped).toBe(1);
   });
 
-  it('PR-6 policy id stays readable if PR-6 is reverted (PR #2367 CodeRabbit #2)', () => {
-    // Expand stage must accept the id PR-6 will WRITE, not only the id the
-    // current writer emits. Otherwise a PR-6 revert strands events written
-    // under `model_aware` and the console falls back to a stale budget.
+  it('v3 cutover: historical pre-v3 model_aware events are cleanly skipped as foreignPolicyEventsSkipped', () => {
     const dir = workspaceWith({
       hostKind: 'openclaw',
       budget: 8000,
@@ -217,18 +214,11 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
       budgetPolicyVersion: 'model_aware',
     });
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir });
-    expect(report.foreignPolicyEventsSkipped).toBe(0);
-    expect(report.observations).toHaveLength(1);
-    expect(report.observations[0].budgetChars).toBe(8000);
-    // The event is accepted and folded into the CURRENT formula observation:
-    // PR-6 renames the id without changing the budget formula.
-    expect(report.observations[0].policyVersion).toBe(PROMPT_BUDGET_POLICY_VERSION);
+    expect(report.foreignPolicyEventsSkipped).toBe(1);
+    expect(report.observations).toEqual([]);
   });
 
-  it('PRI-1139 cutover: historical model_aware_v2 events stay readable after the write side flipped', () => {
-    // Every event written before the PRI-1139 cutover carries the generational
-    // id. Dropping it from the whitelist would strand ALL pre-cutover history
-    // and the console would fall back to a stale budget on day one.
+  it('v3 cutover: historical pre-v3 model_aware_v2 events are cleanly skipped as foreignPolicyEventsSkipped', () => {
     const dir = workspaceWith({
       hostKind: 'openclaw',
       budget: 8000,
@@ -238,10 +228,8 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
       budgetPolicyVersion: 'model_aware_v2',
     });
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir });
-    expect(report.foreignPolicyEventsSkipped).toBe(0);
-    expect(report.observations).toHaveLength(1);
-    expect(report.observations[0].budgetChars).toBe(8000);
-    expect(report.observations[0].policyVersion).toBe(PROMPT_BUDGET_POLICY_VERSION);
+    expect(report.foreignPolicyEventsSkipped).toBe(1);
+    expect(report.observations).toEqual([]);
   });
 
   it('provenance without a policy version is pre-policy, not "current by default"', () => {
@@ -306,27 +294,27 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
   it('a future timestamp beyond clock skew is dropped and does not shadow a valid older observation', () => {
     const dir = tempWorkspace();
     writeEvents(dir, '.state/logs', '2026-10-21', [
-      injectedEvent({ ts: '2026-10-21T04:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
-      injectedEvent({ ts: '2099-01-01T00:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 1250, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 32_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ ts: '2026-10-21T04:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ ts: '2099-01-01T00:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 1600, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 32_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir, now: new Date('2026-10-21T12:00:00.000Z') });
     expect(report.observations).toHaveLength(1);
     expect(report.observations[0]?.observedAt).toBe('2026-10-21T04:00:00.000Z');
-    expect(report.observations[0]?.budgetChars).toBe(8000);
+    expect(report.observations[0]?.budgetChars).toBe(12_800);
     expect(report.legacyEventsSkipped).toBe(1);
   });
 
   it('the min and max clamp boundaries are accepted exactly as the shared formula computes them', () => {
     const dir = tempWorkspace();
     writeEvents(dir, '.state/logs', '2026-10-21', [
-      // 32K → floor(4000*32000/128000)=1000 → clamped to the 1250 floor.
-      injectedEvent({ ts: '2026-10-21T01:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 1250, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 32_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
-      // 1M → 31250, below the 32000 ceiling.
-      injectedEvent({ ts: '2026-10-21T02:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 31_250, budgetCapacitySource: 'pi_catalog_exact', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 1_000_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      // 16K → floor(10000*16384/200000)=819 → clamped to the 1250 floor.
+      injectedEvent({ ts: '2026-10-21T01:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 1250, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 16_384, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      // 1M → clamped to the 16000 cognitive ceiling.
+      injectedEvent({ ts: '2026-10-21T02:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 16_000, budgetCapacitySource: 'pi_catalog_exact', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 1_000_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const byHost = new Map(readRuntimePromptBudgetObservations({ workspaceDir: dir, now: new Date('2026-10-21T12:00:00.000Z') }).observations.map((o) => [o.hostKind, o]));
     expect(byHost.get('openclaw')?.budgetChars).toBe(1250);
-    expect(byHost.get('codex')?.budgetChars).toBe(31_250);
+    expect(byHost.get('codex')?.budgetChars).toBe(16_000);
   });
 
   it('on Windows the workspace binding is case-insensitive, like the OS path semantics', () => {
@@ -336,7 +324,7 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
     // Only meaningful when the temp path actually contains letters to flip.
     if (upper === dir) return;
     writeEvents(dir, '.state/logs', '2026-10-21', [
-      injectedEvent({ data: { ...baseData(), workspaceDir: upper, hostKind: 'openclaw', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: upper, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir });
     expect(report.observations).toHaveLength(1);
@@ -346,15 +334,15 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
     const dir = tempWorkspace();
     writeEvents(dir, '.state/logs', '2026-10-21', [
       // unknown capacity source
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 4000, budgetCapacitySource: 'bogus_source', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'bogus_source', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
       // unknown fallback reason
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 2000, budgetCapacitySource: 'legacy_fallback', budgetCapacityStatus: 'unknown', budgetFallbackReason: 'not_a_reason', budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 10_000, budgetCapacitySource: 'legacy_fallback', budgetCapacityStatus: 'unknown', budgetFallbackReason: 'not_a_reason', budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
       // non-integer budget
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 4000.5, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 12_800.5, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
       // implausible window
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 4000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 7, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 7, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
       // unknown host bucket
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'gemini', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'gemini', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir });
     expect(report.observations).toEqual([]);
@@ -364,15 +352,15 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
   it('PRI-1020: an operator_declared observation is a confirmed fact (declared window + exact formula budget)', () => {
     const dir = tempWorkspace();
     writeEvents(dir, '.pd/logs', '2026-10-21', [
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 8192, budgetCapacitySource: 'operator_declared', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 262_144, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 13_107, budgetCapacitySource: 'operator_declared', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 262_144, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir });
     expect(report.observations).toHaveLength(1);
-    expect(report.observations[0]?.budgetChars).toBe(8192);
+    expect(report.observations[0]?.budgetChars).toBe(13_107);
     expect(report.observations[0]?.capacitySource).toBe('operator_declared');
     const resolution = runtimeBudgetObservationToResolution(report.observations[0]!);
     expect(resolution).toMatchObject({
-      budgetChars: 8192,
+      budgetChars: 13_107,
       capacitySource: 'operator_declared',
       capacityStatus: 'confirmed',
       contextWindowTokens: 262_144,
@@ -385,9 +373,9 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
       // declared source but the budget is NOT what the formula derives
       injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 2000, budgetCapacitySource: 'operator_declared', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 262_144, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
       // declared source claiming unknown status (unknown belongs to legacy_fallback only)
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 8192, budgetCapacitySource: 'operator_declared', budgetCapacityStatus: 'unknown', budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 13_107, budgetCapacitySource: 'operator_declared', budgetCapacityStatus: 'unknown', budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
       // declared source carrying a fallback reason (confirmed sources never do)
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 8192, budgetCapacitySource: 'operator_declared', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 262_144, budgetFallbackReason: 'host_capacity_absent', budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 13_107, budgetCapacitySource: 'operator_declared', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 262_144, budgetFallbackReason: 'host_capacity_absent', budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir });
     expect(report.observations).toEqual([]);
@@ -399,7 +387,7 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
     fs.mkdirSync(path.join(dir, '.state', 'logs'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.state', 'logs', 'events_2026-10-21.jsonl'), [
       '{not json',
-      JSON.stringify(injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } })),
+      JSON.stringify(injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } })),
     ].join('\n') + '\n', 'utf8');
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir });
     expect(report.parseFailures).toBe(1);
@@ -410,17 +398,17 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
     const dir = tempWorkspace();
     // Legacy convention: .state/logs (v1 EventLog writer).
     writeEvents(dir, '.state/logs', '2026-10-21', [
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     // Newer convention: .pd/logs.
     writeEvents(dir, '.pd/logs', '2026-10-21', [
-      injectedEvent({ ts: '2026-10-21T05:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 6250, budgetCapacitySource: 'pi_catalog_exact', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 200_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ ts: '2026-10-21T05:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 10_000, budgetCapacitySource: 'pi_catalog_exact', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 200_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir });
     expect(RUNTIME_EVENT_LOG_CANDIDATE_DIRS).toEqual(['.pd/logs', '.state/logs']);
     // Latest across both directories wins.
     expect(report.observations).toHaveLength(1);
-    expect(report.observations[0]?.budgetChars).toBe(6250);
+    expect(report.observations[0]?.budgetChars).toBe(10_000);
     expect(report.filesRead.length).toBe(2);
   });
 
@@ -442,22 +430,19 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
     });
     // Both conventions carry 9 daily files — more than the cap.
     for (const date of dates) {
-      writeEvents(dir, '.pd/logs', date, [event('codex', `${date}T04:00:00.000Z`, 8000, 256_000)]);
-      writeEvents(dir, '.state/logs', date, [event('openclaw', `${date}T05:00:00.000Z`, 6250, 200_000)]);
+      writeEvents(dir, '.pd/logs', date, [event('codex', `${date}T04:00:00.000Z`, 12_800, 256_000)]);
+      writeEvents(dir, '.state/logs', date, [event('openclaw', `${date}T05:00:00.000Z`, 10_000, 200_000)]);
     }
     // A workbuddy observation that exists ONLY in the oldest file of the first
     // directory: beyond the per-directory cap, so it must be dropped.
-    writeEvents(dir, '.pd/logs', '2026-10-01', [event('workbuddy', '2026-10-01T04:30:00.000Z', 8000, 256_000)]);
+    writeEvents(dir, '.pd/logs', '2026-10-01', [event('workbuddy', '2026-10-01T04:30:00.000Z', 12_800, 256_000)]);
 
     const report = readRuntimePromptBudgetObservations({ workspaceDir: dir, now: new Date('2026-10-09T12:00:00.000Z') });
     const expectedTotal = RUNTIME_BUDGET_OBSERVATION_MAX_FILES * RUNTIME_EVENT_LOG_CANDIDATE_DIRS.length;
-    // The real worst-case read is cap × directories (14 today), NOT 7 overall —
-    // a global cap would let the first directory consume the whole budget and
-    // silently drop the second directory's live host observation.
     expect(report.filesRead).toHaveLength(expectedTotal);
     const hosts = report.observations.map((observation) => observation.hostKind).sort();
     expect(hosts).toEqual(['codex', 'openclaw']);
-    expect(report.observations.find((observation) => observation.hostKind === 'openclaw')?.budgetChars).toBe(6250);
+    expect(report.observations.find((observation) => observation.hostKind === 'openclaw')?.budgetChars).toBe(10_000);
   });
 
   it('an in-logs symlink cannot redirect the read outside the workspace log root', () => {
@@ -500,7 +485,7 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
         ...baseData(),
         workspaceDir: dir,
         hostKind: 'openclaw',
-        budget: 8000,
+        budget: 12_800,
         budgetCapacitySource: 'host_effective_window',
         budgetCapacityStatus: 'confirmed',
         budgetContextWindowTokens: 256_000,
@@ -513,7 +498,7 @@ describe('PRI-1017: readRuntimePromptBudgetObservations', () => {
     expect(report.parseFailures).toBe(0);
     expect(report.lines).toBeLessThan(fillerCount);
     expect(report.observations).toHaveLength(1);
-    expect(report.observations[0]).toMatchObject({ hostKind: 'openclaw', budgetChars: 8000 });
+    expect(report.observations[0]).toMatchObject({ hostKind: 'openclaw', budgetChars: 12_800 });
   });
 
   it('an observation only present in the skipped prefix is NOT resurrected — absence stays UNKNOWN', () => {
@@ -589,17 +574,17 @@ describe('PRI-1017: selectConsoleRuntimeBudgetFacts', () => {
   it('selected/stale/per-host split for a target host', () => {
     const dir = tempWorkspace();
     writeEvents(dir, '.state/logs', '2026-10-21', [
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
-      injectedEvent({ ts: '2026-10-18T04:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 4000, budgetCapacitySource: 'legacy_fallback', budgetCapacityStatus: 'unknown', budgetFallbackReason: 'host_capacity_absent', budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ ts: '2026-10-18T04:00:00.000Z', data: { ...baseData(), workspaceDir: dir, hostKind: 'codex', budget: 10_000, budgetCapacitySource: 'legacy_fallback', budgetCapacityStatus: 'unknown', budgetFallbackReason: 'host_capacity_absent', budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const openclawFacts = selectConsoleRuntimeBudgetFacts({ workspaceDir: dir, targetHost: 'openclaw', now });
-    expect(openclawFacts.selected?.budgetChars).toBe(8000);
+    expect(openclawFacts.selected?.budgetChars).toBe(12_800);
     expect(openclawFacts.stale).toBeUndefined();
     expect([...openclawFacts.perHost.keys()]).toEqual(['openclaw']);
 
     const codexFacts = selectConsoleRuntimeBudgetFacts({ workspaceDir: dir, targetHost: 'codex', now });
     expect(codexFacts.selected).toBeUndefined();
-    expect(codexFacts.stale?.budgetChars).toBe(4000);
+    expect(codexFacts.stale?.budgetChars).toBe(10_000);
     // A stale codex observation is NOT a per-host budget basis either.
     expect(codexFacts.perHost.has('codex')).toBe(false);
   });
@@ -607,7 +592,7 @@ describe('PRI-1017: selectConsoleRuntimeBudgetFacts', () => {
   it('no target host → per-host bases only; never a single selected fact', () => {
     const dir = tempWorkspace();
     writeEvents(dir, '.state/logs', '2026-10-21', [
-      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 8000, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
+      injectedEvent({ data: { ...baseData(), workspaceDir: dir, hostKind: 'openclaw', budget: 12_800, budgetCapacitySource: 'host_effective_window', budgetCapacityStatus: 'confirmed', budgetContextWindowTokens: 256_000, budgetPolicyVersion: PROMPT_BUDGET_POLICY_VERSION } }),
     ]);
     const facts = selectConsoleRuntimeBudgetFacts({ workspaceDir: dir, now });
     expect(facts.selected).toBeUndefined();

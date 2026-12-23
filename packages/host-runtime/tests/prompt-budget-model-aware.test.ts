@@ -116,35 +116,36 @@ const FIXED_FALLBACK: PromptBudgetResolution = resolvePromptBudget();
 const WINDOW_256K: PromptBudgetResolution = resolvePromptBudget({
   hostCapacity: { contextTokenBudget: 256_000, contextWindowSource: 'model' },
 });
+const WINDOW_16K: PromptBudgetResolution = resolvePromptBudget({
+  hostCapacity: { contextTokenBudget: 16_384, contextWindowSource: 'model' },
+});
 const WINDOW_32K: PromptBudgetResolution = resolvePromptBudget({
   hostCapacity: { contextTokenBudget: 32_000, contextWindowSource: 'model' },
 });
 
 describe('resolution sanity at this boundary', () => {
-  it('the reference tiers resolve as the SPEC table states (v0.3: 32K/64K clamp up to the measured floor)', () => {
-    expect(WINDOW_256K.budgetChars).toBe(8000);
-    expect(WINDOW_32K.budgetChars).toBe(PROMPT_BUDGET_MIN_CHARS);
+  it('the reference tiers resolve as the v3 policy table states (10000 @ 200K, floor 1250, ceiling 16000)', () => {
+    expect(WINDOW_256K.budgetChars).toBe(12_800);
+    expect(WINDOW_16K.budgetChars).toBe(PROMPT_BUDGET_MIN_CHARS);
+    expect(WINDOW_32K.budgetChars).toBe(1600);
     expect(FIXED_FALLBACK.budgetChars).toBe(PROMPT_BUDGET_FALLBACK_CHARS);
     expect(FIXED_FALLBACK.capacitySource).toBe('legacy_fallback');
-    // 64K raw = 2000 — above the measured floor.
-    expect(promptBudgetCharsForContextWindow(64_000)).toBe(2000);
-    // 1M → 31250 (cap is an upper bound, not a target).
-    expect(promptBudgetCharsForContextWindow(1_000_000)).toBe(31250);
+    expect(promptBudgetCharsForContextWindow(64_000)).toBe(3200);
+    expect(promptBudgetCharsForContextWindow(1_000_000)).toBe(16_000);
   });
 });
 
-describe('THE 32K zero-injection regression (Owner fix round)', () => {
-  // Real production serializers measured the shared route's full directive
-  // render of a minimum viable principle at 849 chars (self-report OFF) and
-  // 1204 chars (ON); the old 500 floor injected ZERO. The floor is now the
-  // measured 1250 — this test pins the fix on the real builder path.
+describe('THE low-window zero-injection regression (Owner fix round)', () => {
+  // The floor is the measured 1250 — verify that a clamped-to-floor window
+  // (16K → 1250) still injects >=1 short principle on the shared route with
+  // both self-report OFF and ON, and never exceeds the budget.
   const SHORT_TEXT = 'Before committing, re-read the changed lines and verify every caller still compiles.';
 
   for (const selfReport of [false, true]) {
-    it(`a 32K-window model injects >=1 short principle on the shared route (selfReport=${selfReport})`, async () => {
+    it(`a floor-clamped 16K-window model injects >=1 short principle on the shared route (selfReport=${selfReport})`, async () => {
       const dir = tempWorkspace({ declare: ['codex'], selfReport });
       await seedActivation(dir, 'min-viable', SHORT_TEXT);
-      const result = await buildActivePrinciplePromptContext({ workspaceDir: dir, promptBudget: WINDOW_32K });
+      const result = await buildActivePrinciplePromptContext({ workspaceDir: dir, promptBudget: WINDOW_16K });
       expect(result.budget).toBe(PROMPT_BUDGET_MIN_CHARS);
       expect(result.principleIds).toContain('min-viable');
       expect(result.additionalContext.length).toBeGreaterThan(0);
@@ -157,29 +158,29 @@ describe('THE 32K zero-injection regression (Owner fix round)', () => {
     for (let i = 0; i < 10; i += 1) {
       await seedActivation(dir, `s-${String(i).padStart(2, '0')}`, `principle ${i} ${'x'.repeat(60)}`);
     }
-    const result = await buildActivePrinciplePromptContext({ workspaceDir: dir, promptBudget: WINDOW_32K });
+    const result = await buildActivePrinciplePromptContext({ workspaceDir: dir, promptBudget: WINDOW_16K });
     expect(result.additionalContext.length).toBeLessThanOrEqual(PROMPT_BUDGET_MIN_CHARS);
   });
 });
 
 describe('AC-07: one resolution flows through injection, projection, precheck, status', () => {
-  it('shared route: an 8000-char budget (256K window) injects strictly more than the fixed 4000', async () => {
+  it('shared route: a 12800-char budget (256K window) injects strictly more than the fixed 10000', async () => {
     const dir = tempWorkspace({ declare: ['codex'] });
-    for (let i = 0; i < 60; i += 1) {
-      await seedActivation(dir, `p-${String(i).padStart(2, '0')}`, `principle text ${i} ${'x'.repeat(40)}`);
+    for (let i = 0; i < 100; i += 1) {
+      await seedActivation(dir, `p-${String(i).padStart(3, '0')}`, `principle text ${i} ${'x'.repeat(60)}`);
     }
     const fixed = await buildActivePrinciplePromptContext({ workspaceDir: dir });
     const wide = await buildActivePrinciplePromptContext({ workspaceDir: dir, promptBudget: WINDOW_256K });
-    expect(fixed.budget).toBe(4000);
+    expect(fixed.budget).toBe(10_000);
     expect(fixed.budgetCapacitySource).toBe('legacy_fallback');
     expect(fixed.budgetCapacityStatus).toBe('unknown');
-    expect(wide.budget).toBe(8000);
+    expect(wide.budget).toBe(12_800);
     expect(wide.budgetCapacitySource).toBe('host_effective_window');
     expect(wide.budgetCapacityStatus).toBe('confirmed');
     expect(wide.budgetContextWindowTokens).toBe(256_000);
     expect(wide.principleIds.length).toBeGreaterThan(fixed.principleIds.length);
-    expect(wide.additionalContext.length).toBeLessThanOrEqual(8000);
-    expect(fixed.additionalContext.length).toBeLessThanOrEqual(4000);
+    expect(wide.additionalContext.length).toBeLessThanOrEqual(12_800);
+    expect(fixed.additionalContext.length).toBeLessThanOrEqual(10_000);
   });
 
   it('projection runs the SAME resolution on both routes and reports its provenance', async () => {
@@ -188,21 +189,21 @@ describe('AC-07: one resolution flows through injection, projection, precheck, s
       await seedActivation(dir, `q-${String(i).padStart(2, '0')}`, `principle text ${i} ${'y'.repeat(40)}`);
     }
     const legacyDefault = await buildLivePromptInjectionProjection({ workspaceDir: dir, targetHost: 'openclaw' });
-    expect(legacyDefault.budget).toBe(4000);
+    expect(legacyDefault.budget).toBe(10_000);
     expect(legacyDefault.budgetCapacitySource).toBe('legacy_fallback');
     expect(legacyDefault.budgetCapacityStatus).toBe('unknown');
 
     const legacyWide = await buildLivePromptInjectionProjection({ workspaceDir: dir, targetHost: 'openclaw', promptBudget: WINDOW_256K });
-    expect(legacyWide.budget).toBe(8000);
+    expect(legacyWide.budget).toBe(12_800);
     expect(legacyWide.budgetCapacitySource).toBe('host_effective_window');
-    expect(legacyWide.usedChars).toBeLessThanOrEqual(8000);
+    expect(legacyWide.usedChars).toBeLessThanOrEqual(12_800);
     if (legacyWide.truncated || legacyDefault.truncated) {
       expect(legacyWide.injectedPrincipleIds.length).toBeGreaterThanOrEqual(legacyDefault.injectedPrincipleIds.length);
     }
 
     const sharedWide = await buildLivePromptInjectionProjection({ workspaceDir: dir, targetHost: 'codex', promptBudget: WINDOW_256K });
     expect(sharedWide.route).toBe('shared_render');
-    expect(sharedWide.budget).toBe(8000);
+    expect(sharedWide.budget).toBe(12_800);
     expect(sharedWide.budgetCapacitySource).toBe('host_effective_window');
   });
 
@@ -272,20 +273,20 @@ describe('AC-07: one resolution flows through injection, projection, precheck, s
   });
 
   it('single-item fit respects an explicit budget and defaults to the fixed fallback', () => {
-    const principle = { principleId: 'p', text: 'x'.repeat(5000), artifactId: 'a', activationId: 'act' };
+    const principle = { principleId: 'p', text: 'x'.repeat(11_000), artifactId: 'a', activationId: 'act' };
     const fallback = computePromptSingleItemFit({ principle, selfReportEnabled: false });
-    expect(fallback.costChars).toBeGreaterThan(4000);
+    expect(fallback.costChars).toBeGreaterThan(10_000);
     expect(fallback.fits).toBe(false);
-    const wide = computePromptSingleItemFit({ principle, selfReportEnabled: false, budget: 8000 });
+    const wide = computePromptSingleItemFit({ principle, selfReportEnabled: false, budget: 14_000 });
     expect(wide.fits).toBe(true);
     expect(wide.costChars).toBe(fallback.costChars);
   });
 
-  it('activation statuses: mid-band misses are model_dependent; only >32000 is oversized (AC-08)', async () => {
+  it('activation statuses: mid-band misses are model_dependent; only >16000 is oversized (AC-08)', async () => {
     const dir = tempWorkspace({ declare: ['codex'] });
     await seedActivation(dir, 'fits', 'tiny rule');
-    await seedActivation(dir, 'mid', 'm'.repeat(4500));
-    await seedActivation(dir, 'huge', 'h'.repeat(33_000));
+    await seedActivation(dir, 'mid', 'm'.repeat(11_000));
+    await seedActivation(dir, 'huge', 'h'.repeat(17_000));
     const report = await readPromptActivationInjectionStatuses({ workspaceDir: dir, targetHost: 'codex' });
     expect(report.route.status).toBe('confirmed');
     const byId = new Map(report.statuses.map((s) => [s.principleId, s]));
@@ -293,12 +294,12 @@ describe('AC-07: one resolution flows through injection, projection, precheck, s
     const mid = byId.get('mid');
     const huge = byId.get('huge');
     expect(fits?.status).toBe('injectable');
-    expect(fits?.budget).toBe(4000);
-    // 'mid' does not fit the fixed 4000 projection budget but is within the
-    // supported range — model-dependent, NOT oversized, NOT permanent refusal.
+    expect(fits?.budget).toBe(10_000);
+    // 'mid' does not fit the fixed 10000 projection budget but is within the
+    // supported [1250, 16000] range — model-dependent, NOT permanently oversized.
     expect(mid?.status).toBe('model_dependent');
     expect(mid?.reason).toContain('model_dependent_capacity');
-    // 'huge' exceeds even the maximum supported budget — permanently oversized.
+    // 'huge' exceeds even the maximum supported budget (16000) — permanently oversized.
     expect(huge?.status).toBe('oversized');
     expect(huge?.reason).toContain('single_item_exceeds_budget');
     expect(classifySingleItemBudgetTier(huge?.costChars ?? 0)).toBe('exceeds_max_tier');
@@ -341,12 +342,12 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
     expect(result.decision).toBe('modify');
     expect(injected.length).toBe(1);
     const event = injected[0];
-    expect(event.budget).toBe(8000);
+    expect(event.budget).toBe(12_800);
     expect(event.budgetCapacitySource).toBe('host_effective_window');
     expect(event.budgetCapacityStatus).toBe('confirmed');
     expect(event.budgetContextWindowTokens).toBe(256_000);
-    expect(event.budgetPolicyVersion).toBe('model_aware');
-    expect(event.injectedCharCount).toBeLessThanOrEqual(8000);
+    expect(event.budgetPolicyVersion).toBe('model_aware_v3');
+    expect(event.injectedCharCount).toBeLessThanOrEqual(12_800);
     // The recorded event validates against the TypeBox wire schema.
     expect(Value.Check(RuntimePromptActivationsInjectedEventDataSchema, event)).toBe(true);
   });
@@ -359,19 +360,18 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
     await seedActivation(dir, 'od-1', 'declared principle');
     const { events, injected } = captureEmitter();
     const runtime = createProductionHostRuntime({ hostKind: 'codex', events });
-    // The host ALSO reports a trusted window, but the per-host declaration
-    // wins: 400000 tokens → 6250 chars.
+    // The per-host declaration wins: 400000 tokens → clamped to 16000 cognitive ceiling.
     await runtime.dispatch(promptEvent(dir, {
       contextTokenBudget: 256_000,
       contextWindowSource: 'model',
       modelId: 'claude-opus-4-5',
     }));
     const event = injected[0];
-    expect(event.budget).toBe(12_500);
+    expect(event.budget).toBe(16_000);
     expect(event.budgetCapacitySource).toBe('operator_declared');
     expect(event.budgetCapacityStatus).toBe('confirmed');
     expect(event.budgetContextWindowTokens).toBe(400_000);
-    expect(event.budgetPolicyVersion).toBe('model_aware');
+    expect(event.budgetPolicyVersion).toBe('model_aware_v3');
     expect(Value.Check(RuntimePromptActivationsInjectedEventDataSchema, event)).toBe(true);
   });
 
@@ -385,7 +385,7 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
     const runtime = createProductionHostRuntime({ hostKind: 'workbuddy', events });
     await runtime.dispatch(promptEvent(dir));
     const event = injected[0];
-    expect(event.budget).toBe(8192);
+    expect(event.budget).toBe(13_107);
     expect(event.budgetCapacitySource).toBe('operator_declared');
     expect(event.budgetCapacityStatus).toBe('confirmed');
     expect(event.budgetContextWindowTokens).toBe(262_144);
@@ -402,13 +402,10 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
       modelId: 'no-such-model-in-catalog',
     }));
     const event = injected[0];
-    expect(event.budget).toBe(4000);
+    expect(event.budget).toBe(10_000);
     expect(event.budgetCapacitySource).toBe('legacy_fallback');
     expect(event.budgetCapacityStatus).toBe('unknown');
     expect(event.budgetContextWindowTokens).toBeUndefined();
-    // SPEC §7 v0.3: the SPECIFIC bounded reason rides the event — the
-    // untrusted 'default' source is the primary failure (the unknown model
-    // name could not rescue it, but that is secondary detail).
     expect(event.budgetFallbackReason).toBe('host_capacity_source_untrusted');
   });
 
@@ -420,34 +417,34 @@ describe('AC-02/AC-04/AC-06: the shared production path resolves from modelConte
     await runtime.dispatch(promptEvent(dir));
     const event = injected[0];
     expect(event.hostKind).toBe('workbuddy');
-    expect(event.budget).toBe(4000);
+    expect(event.budget).toBe(10_000);
     expect(event.budgetCapacitySource).toBe('legacy_fallback');
     expect(event.budgetCapacityStatus).toBe('unknown');
     expect(event.budgetFallbackReason).toBe('host_capacity_absent');
   });
 
-  it('model identity alone resolves via the installed catalog (exact match, then unanimous name-only)', async () => {
+  it('model identity alone resolves via the installed catalog (exact match, conservative min, and fallback)', async () => {
     const dir = tempWorkspace({ declare: ['codex'] });
     await seedActivation(dir, 'mi-1', 'model identity principle');
     const { events, injected } = captureEmitter();
     const runtime = createProductionHostRuntime({ hostKind: 'codex', events });
-    // exact provider+model → catalog metadata (not maxTokens, not a guess)
+    // exact provider+model → catalog metadata (200K → 10000)
     await runtime.dispatch(promptEvent(dir, { modelProviderId: 'anthropic', modelId: 'claude-opus-4-5' }));
-    expect(injected[0]?.budget).toBe(6250); // 200000-token window
+    expect(injected[0]?.budget).toBe(10_000);
     expect(injected[0]?.budgetCapacitySource).toBe('pi_catalog_exact');
-    // conflicting bare model id → honest fallback with the bounded reason code
+    // multi-provider bare model id → conservative min (128K → 6400)
     await runtime.dispatch(promptEvent(dir, { modelId: 'gpt-5.1' }));
-    expect(injected[1]?.budget).toBe(4000);
-    expect(injected[1]?.budgetCapacitySource).toBe('legacy_fallback');
-    expect(injected[1]?.budgetFallbackReason).toBe('catalog_ambiguous_model_id');
+    expect(injected[1]?.budget).toBe(6400);
+    expect(injected[1]?.budgetCapacitySource).toBe('pi_catalog_model_id');
+    expect(injected[1]?.budgetCapacityStatus).toBe('confirmed');
     // custom provider id never inherits another provider capacity (AC-05)
     await runtime.dispatch(promptEvent(dir, { modelProviderId: 'my-private-proxy', modelId: 'claude-opus-4-5' }));
-    expect(injected[2]?.budget).toBe(4000);
+    expect(injected[2]?.budget).toBe(10_000);
     expect(injected[2]?.budgetCapacitySource).toBe('legacy_fallback');
     expect(injected[2]?.budgetFallbackReason).toBe('catalog_no_exact_match');
-    // v0.3: a provider-less UNANIMOUS name derives its window (weaker tier).
+    // unanimous 1M name caps at 16000 cognitive ceiling
     await runtime.dispatch(promptEvent(dir, { modelId: 'claude-opus-5' }));
-    expect(injected[3]?.budget).toBe(31250); // 1000000-token window
+    expect(injected[3]?.budget).toBe(16_000);
     expect(injected[3]?.budgetCapacitySource).toBe('pi_catalog_model_id');
     expect(injected[3]?.budgetCapacityStatus).toBe('confirmed');
   });

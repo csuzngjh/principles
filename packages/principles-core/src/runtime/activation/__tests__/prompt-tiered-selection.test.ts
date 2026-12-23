@@ -247,4 +247,38 @@ describe('selectPromptDirectivesByTier', () => {
     expect(result.truncated).toBe(true);
     expect(result.totalChars).toBe(1600);
   });
+
+  it('enforces scored_tiered threshold filtering on larger corpora (>15) even when all items fit in budget', () => {
+    const candidates = Array.from({ length: 18 }, (_, i) => makePrinciple(`p${i + 1}`));
+    const costs = new Map(candidates.map((p) => [p.activationId, 200]));
+    const scores = new Map(candidates.map((p, i) => [p.activationId, i === 5 || i === 12 ? 0.92 : 0.15]));
+    // 1000 + 18 * 200 = 4600 <= 16000 budget, yet corpus exceeds 15 items and scores exist.
+    const result = selectPromptDirectivesByTier({
+      candidates,
+      budgetChars: 16_000,
+      baseChars,
+      blockCharsByActivationId: costs,
+      alwaysOnPrincipleIds: new Set(['p1']),
+      relevanceScores: scores,
+    });
+    expect(result.mode).toBe('scored_tiered');
+    expect(result.included.map((p) => p.principleId)).toEqual(['p1', 'p6', 'p13']);
+    expect(result.truncated).toBe(false);
+    expect(result.withheld).toHaveLength(15);
+    expect(result.withheld.every((w) => w.reason === 'below_relevance_threshold')).toBe(true);
+  });
+
+  it('keeps under_budget_passthrough on larger corpora when no usable relevance scores exist yet (cold start)', () => {
+    const candidates = Array.from({ length: 18 }, (_, i) => makePrinciple(`p${i + 1}`));
+    const costs = new Map(candidates.map((p) => [p.activationId, 200]));
+    const result = selectPromptDirectivesByTier({
+      candidates,
+      budgetChars: 16_000,
+      baseChars,
+      blockCharsByActivationId: costs,
+    });
+    expect(result.mode).toBe('under_budget_passthrough');
+    expect(result.included).toHaveLength(18);
+    expect(result.withheld).toEqual([]);
+  });
 });

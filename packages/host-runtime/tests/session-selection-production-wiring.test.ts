@@ -189,8 +189,8 @@ describe('createProductionHostRuntime session-level async Decisions wiring (Phas
       },
     });
 
-    // Turn 1: 64K window → 2000-char budget (8 principles ~2600 chars → over budget).
-    await runtime.dispatch(makePromptEvent('turn-1', '请帮我处理 Trigger scenario 7 相关的变更检查', 64_000));
+    // Turn 1: 40K window → 2000-char budget (8 principles ~2600 chars → over budget).
+    await runtime.dispatch(makePromptEvent('turn-1', '请帮我处理 Trigger scenario 7 相关的变更检查', 40_000));
     expect(observedPrompts).toHaveLength(1);
     const turn1 = observedPrompts[0]!;
     expect(turn1.tieredSelection?.mode).toBe('fallback_scan');
@@ -202,7 +202,7 @@ describe('createProductionHostRuntime session-level async Decisions wiring (Phas
     expect(fetchCalls).toHaveLength(1);
 
     // Turn 2: short continuation ("继续") — zero new Decisions calls, uses cached scores.
-    await runtime.dispatch(makePromptEvent('turn-2', '继续', 64_000));
+    await runtime.dispatch(makePromptEvent('turn-2', '继续', 40_000));
     expect(observedPrompts).toHaveLength(2);
     const turn2 = observedPrompts[1]!;
     expect(turn2.tieredSelection?.mode).toBe('scored_tiered');
@@ -212,7 +212,7 @@ describe('createProductionHostRuntime session-level async Decisions wiring (Phas
     expect(turn2.principleIds).toEqual([alwaysOnPid, targetPid]);
     expect(fetchCalls).toHaveLength(1);
 
-    // Turn 3: under-budget (1M window → 31250 chars) — zero drops, zero Decisions calls.
+    // Turn 3: under-budget small corpus (8 <= 15, 1M window → 16000 chars) — zero drops, zero Decisions calls.
     await runtime.dispatch(makePromptEvent('turn-3', '换一个全新的主题测试预算充足时的直通行为', 1_000_000));
     expect(observedPrompts).toHaveLength(3);
     const turn3 = observedPrompts[2]!;
@@ -220,6 +220,72 @@ describe('createProductionHostRuntime session-level async Decisions wiring (Phas
     expect(turn3.tieredSelection?.refreshScheduled).toBe(false);
     expect(turn3.principleIds).toHaveLength(8);
     expect(fetchCalls).toHaveLength(1);
+  });
+
+  it('scale-aware corpus (>15 items): schedules background refresh even under a 16K budget and filters on turn 2', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivations(workspaceDir, 18);
+    const alwaysOnPid = pids[0]!;
+    const targetPid = pids[15]!; // #16
+
+    const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { state: string };
+      const parsedState = JSON.parse(body.state) as { candidates: { ref: string; text: string }[] };
+      const answers: Record<string, { type: 'noul'; noul: number }> = {
+        [ADAPTIVE_DECISION_INSUFFICIENT_QUESTION]: { type: 'noul', noul: 0.05 },
+      };
+      for (const c of parsedState.candidates) {
+        answers[candidateQuestionId(c.ref)] = {
+          type: 'noul',
+          noul: c.text.includes('Trigger scenario 16') ? 0.95 : 0.1,
+        };
+      }
+      return new Response(
+        JSON.stringify({ model: TEST_MODEL.model, provider: TEST_MODEL.provider, answers }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'codex',
+      sessionSelection: {
+        coordinator,
+        model: TEST_MODEL,
+        alwaysOnPrincipleIds: new Set([alwaysOnPid]),
+        fetchImpl,
+      },
+      beforePromptBuild: captureInto(observed),
+    });
+
+    const makeLargeBudgetEvent = (turnId: string, promptContent: string): HostEvent => ({
+      kind: 'before_prompt_build',
+      source: 'codex:before_prompt_build',
+      rawPayload: {},
+      context: {
+        workspaceDir,
+        sessionId: 'sess-scale-18',
+        turnId,
+        promptContent,
+        modelContext: { contextTokenBudget: 1_000_000, contextWindowSource: 'model' },
+      },
+    });
+
+    // Turn 1: all 18 principles fit in 16000 chars, so cold start passes through,
+    // yet background refresh IS scheduled because corpus > 15 (17 situational
+    // directives batched into 2 Decisions requests).
+    await runtime.dispatch(makeLargeBudgetEvent('turn-1', '请处理 Trigger scenario 16 相关任务'));
+    expect(observed[0]!.tieredSelection?.mode).toBe('under_budget_passthrough');
+    expect(observed[0]!.tieredSelection?.refreshScheduled).toBe(true);
+    await coordinator.flush(workspaceDir, 'sess-scale-18');
+    expect(fetchImpl.mock.calls.length).toBeGreaterThanOrEqual(1);
+
+    // Turn 2: cached scores are active; corpus > 15 enforces scored_tiered filtering
+    // even though all 18 would physically fit inside the 16000-char budget.
+    await runtime.dispatch(makeLargeBudgetEvent('turn-2', '继续'));
+    expect(observed[1]!.tieredSelection?.mode).toBe('scored_tiered');
+    expect(observed[1]!.principleIds).toEqual([alwaysOnPid, targetPid]);
   });
 });
 
@@ -233,7 +299,9 @@ function promptEvent(workspaceDir: string, sessionId: string, promptContent: str
       sessionId,
       turnId: 'turn-1',
       promptContent,
-      modelContext: { contextTokenBudget: 64_000, contextWindowSource: 'model' },
+      // 40K window resolves to 2000 chars under v3 policy (10000 @ 200K),
+      // exercising over-budget overflow on an 8-directive fixture.
+      modelContext: { contextTokenBudget: 40_000, contextWindowSource: 'model' },
     },
   };
 }
@@ -459,7 +527,7 @@ describe('PR #3108 review fixes 1 + 2 — receipt and rotation fields describe t
         sessionId: 'sess-2',
         workspaceDir,
         turnId: 'turn-1',
-        modelContext: { contextTokenBudget: 64_000, contextWindowSource: 'model' },
+        modelContext: { contextTokenBudget: 40_000, contextWindowSource: 'model' },
       },
     } as unknown as HostEvent);
     expect(emitted).toHaveLength(1);
@@ -561,19 +629,20 @@ describe('PR #3108 review fix 7 — a refresh wave scores only what a score can 
 
 describe('PR #3108 review fix 8 — without the sessionSelection opt-in every injected byte is unchanged', () => {
   /**
-   * sha256(additionalContext) + '|' + activationIds, updated after Batch 2 graduated
-   * `principle_receipt_self_report` (adding the 355-char 📌 self-report footer unconditionally).
+   * sha256(additionalContext) + '|' + activationIds, updated for Three-Mode
+   * Epistemic Protocol header + compact `when="..."` attribute (all 9 selected
+   * activation-id tuples stay identical).
    */
   const EXPECTED_BYTES: Record<string, string> = {
-    fifo_default_budget: '198af11cc156b74a80c7ab0c25aa2699f10315a96a3958a5a4365162375dd92e|act-1,act-2,act-3,act-4,act-5,act-6,act-7,act-8',
-    fifo: 'e9563932936b965573fdb73dea62c08a2776c0cd4113e527e3c7061dd9716de7|act-1,act-2,act-3,act-4',
-    rotation_0: '8150b4e3b067b30390e49233b50f4872fb550511c46929d33c987d05f1a88045|act-1,act-2,act-3,act-4,act-6',
-    rotation_3: '3f630e0815ee69db2c87ae104ebdb9cc09cb3e42ca47d80fb7ade2de608388a9|act-4,act-5,act-6',
-    rotation_7: '1b2600354de9f5a1a2942a91b6b7b2c6ecb9db25da35bcf90a6810712627ee8e|act-8,act-1,act-2,act-3,act-4',
-    adaptive_target_present: 'e9563932936b965573fdb73dea62c08a2776c0cd4113e527e3c7061dd9716de7|act-1,act-2,act-3,act-4',
-    adaptive_prioritized: 'e1e8b28e9f78922bc3834ea5453966db9c94b97bc2d605d88a12ec4d6262398b|act-5,act-1,act-2',
-    adaptive_target_changed: '34f5cff185ffa0229a78bb5e44ba0e06294986a87cf4f601d0341eccf9c07d27|act-2,act-3,act-4',
-    rotation_3_adaptive_target_changed: '3f630e0815ee69db2c87ae104ebdb9cc09cb3e42ca47d80fb7ade2de608388a9|act-4,act-5,act-6',
+    fifo_default_budget: 'c5f99982796b2dc565e41255d5d91a141490b1504f518b5098c074ceb00b6ae2|act-1,act-2,act-3,act-4,act-5,act-6,act-7,act-8',
+    fifo: '488d53b88ae056b6925f10d54051cc978383ecbca10d16ed47eb01e8799815ac|act-1,act-2,act-3,act-4',
+    rotation_0: 'a76ff9c2ec8892385e55c134f3b94946aaf21ac15958c2e8db7b563bbb1121bb|act-1,act-2,act-3,act-4,act-6',
+    rotation_3: '8736197c77f741f899beae777ff889a63b13d2496070d2813cefc1618935405a|act-4,act-5,act-6',
+    rotation_7: 'df010eb5f1b41048ba60f49bb6afc9304f62e093d6144b91a1769dfc141b9a31|act-8,act-1,act-2,act-3,act-4',
+    adaptive_target_present: '488d53b88ae056b6925f10d54051cc978383ecbca10d16ed47eb01e8799815ac|act-1,act-2,act-3,act-4',
+    adaptive_prioritized: 'a4328180a10b67c078dc05eb8410b65d9dddaec43ad3ab68d8640c27ac72d80a|act-5,act-1,act-2',
+    adaptive_target_changed: '9b815e762f060da9f567e0b8bd2d6ac74c5ad7d0aa0b8ed52fb6778d55f15cac|act-2,act-3,act-4',
+    rotation_3_adaptive_target_changed: '8736197c77f741f899beae777ff889a63b13d2496070d2813cefc1618935405a|act-4,act-5,act-6',
   };
   const TIGHT_BUDGET = { ...resolvePromptBudget(), budgetChars: 2000 };
   const SEEDS: readonly ActivationSeed[] = [

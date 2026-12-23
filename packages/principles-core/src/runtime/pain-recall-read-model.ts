@@ -173,8 +173,31 @@ export interface PainRecallQuery {
  * an authorization check is the R2 gap. The gate only REDACTS the response —
  * durable cleanup of the persisted copies is the R3 sweep's job.
  */
+export interface PrincipleIntentContractView {
+  ownerIntent: string;
+  targetBehavior: string;
+  forbiddenBehavior: string;
+  validationExpectation: string;
+}
+
+export interface PrincipleContractView {
+  title: string | null;
+  statement: string | null;
+  rationale: string | null;
+  applicability: readonly string[];
+  antiPatterns: readonly string[];
+  intentContract: PrincipleIntentContractView | null;
+  ownerRequirementGaps: readonly string[];
+}
+
 export interface PainRecallOptions {
   readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
+  /**
+   * Opt-in Scribe contract lookup (`pi_artifacts` / `activations`) for
+   * OD-A v2 capability disclosure. Default `false` so `pd-cli`'s frozen
+   * `pd.pain-recall.v1` JSON output stays byte-identical.
+   */
+  readonly includePrincipleContract?: boolean;
 }
 
 export interface UnresolvedAssociation {
@@ -194,6 +217,8 @@ export interface PainRecallResult {
     identityStatus: 'resolved' | 'not_found' | 'ambiguous';
     text?: string;
   };
+  /** Present only when `options.includePrincipleContract` is true. */
+  principleContract?: PrincipleContractView | null;
   query: { limit: number; painId?: string; contextUsedForRanking: boolean; truncated: boolean };
   results: PainRecallEntry[];
   summary: { returned: number; availableCandidates: number; truncated: boolean };
@@ -274,6 +299,126 @@ function safeParseRecord(json: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(json);
     return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractTrimmedStrings(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed.length > 0) out.push(trimmed);
+    } else if (isRecord(item)) {
+      const text = ownString(item, 'description') ?? ownString(item, 'gap') ?? ownString(item, 'summary');
+      if (text !== null && text.trim().length > 0) out.push(text.trim());
+    }
+  }
+  return out;
+}
+
+/**
+ * Strictly read-only lookup of the Scribe-authored principle contract
+ * (`principleDraft` + `intentContract` + `ownerRequirementGaps`) on the
+ * already-staged read-only `state.db` connection. Never throws; returns null
+ * when no validated principle artifact exists or cannot be parsed.
+ */
+function readPrincipleContract(manager: RuntimeStateManager, canonicalId: string): PrincipleContractView | null {
+  try {
+    const db = manager.connection.getDb();
+    let row: unknown = null;
+    try {
+      row = db.prepare(`
+        SELECT a.content_json
+        FROM activations act
+        JOIN pi_artifacts a ON a.artifact_id = act.artifact_id
+        WHERE act.channel = 'prompt'
+          AND act.action = 'prompt_activate'
+          AND act.deactivated_at IS NULL
+          AND a.artifact_kind = 'principle'
+          AND a.validation_status = 'validated'
+          AND (a.source_principle_id = ? OR act.target_ref = ?)
+        ORDER BY act.activated_at DESC
+        LIMIT 1
+      `).get(canonicalId, `ledger://${canonicalId}`);
+    } catch {
+      row = null;
+    }
+    if (!isRecord(row) || ownString(row, 'content_json') === null) {
+      row = db.prepare(`
+        SELECT content_json
+        FROM pi_artifacts
+        WHERE artifact_kind = 'principle'
+          AND validation_status = 'validated'
+          AND source_principle_id = ?
+        ORDER BY updated_at DESC, created_at DESC
+        LIMIT 1
+      `).get(canonicalId);
+    }
+    if (!isRecord(row)) return null;
+    const rawContent = ownString(row, 'content_json');
+    if (rawContent === null) return null;
+    const parsed = safeParseRecord(rawContent);
+    if (parsed === null) return null;
+
+    const draft = isRecord(parsed.principleDraft) ? parsed.principleDraft : null;
+    const title = draft !== null ? ownString(draft, 'title') : null;
+    const statement = (draft !== null ? ownString(draft, 'statement') : null) ?? ownString(parsed, 'text');
+    const rationale = draft !== null ? ownString(draft, 'rationale') : null;
+    const applicability = draft !== null ? extractTrimmedStrings(draft.applicability) : [];
+    const antiPatterns = draft !== null ? extractTrimmedStrings(draft.antiPatterns) : [];
+
+    const rawIntent = isRecord(parsed.intentContract)
+      ? parsed.intentContract
+      : (draft !== null && isRecord(draft.intentContract) ? draft.intentContract : null);
+    let intentContract: PrincipleIntentContractView | null = null;
+    if (rawIntent !== null) {
+      const ownerIntent = ownString(rawIntent, 'ownerIntent');
+      const targetBehavior = ownString(rawIntent, 'targetBehavior');
+      const forbiddenBehavior = ownString(rawIntent, 'forbiddenBehavior');
+      const validationExpectation = ownString(rawIntent, 'validationExpectation');
+      if (
+        ownerIntent !== null
+        && targetBehavior !== null
+        && forbiddenBehavior !== null
+        && validationExpectation !== null
+      ) {
+        intentContract = {
+          ownerIntent,
+          targetBehavior,
+          forbiddenBehavior,
+          validationExpectation,
+        };
+      }
+    }
+
+    const ownerRequirementGaps = extractTrimmedStrings(
+      parsed.ownerRequirementGaps ?? (draft !== null ? draft.ownerRequirementGaps : undefined),
+    );
+
+    if (
+      title === null
+      && statement === null
+      && rationale === null
+      && applicability.length === 0
+      && antiPatterns.length === 0
+      && intentContract === null
+      && ownerRequirementGaps.length === 0
+    ) {
+      return null;
+    }
+
+    return {
+      title,
+      statement,
+      rationale,
+      applicability,
+      antiPatterns,
+      intentContract,
+      ownerRequirementGaps,
+    };
   } catch {
     return null;
   }
@@ -1014,6 +1159,10 @@ export async function recallPains(workspaceDir: string, query: PainRecallQuery, 
         status = degraded ? 'partial' : 'ok';
       }
 
+      const principleContract = options?.includePrincipleContract === true
+        ? (manager === null ? null : readPrincipleContract(manager, canonicalId))
+        : undefined;
+
       return {
         schemaVersion: PAIN_RECALL_SCHEMA_VERSION,
         status,
@@ -1023,6 +1172,7 @@ export async function recallPains(workspaceDir: string, query: PainRecallQuery, 
           identityStatus: 'resolved',
           ...(principleText !== null ? { text: principleText } : {}),
         },
+        ...(principleContract !== undefined ? { principleContract } : {}),
         query: {
           limit: query.limit,
           ...(query.painId !== undefined ? { painId: query.painId } : {}),

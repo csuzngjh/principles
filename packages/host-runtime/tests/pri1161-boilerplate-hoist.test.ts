@@ -27,7 +27,7 @@ import { buildActivePrinciplePromptContext, packSharedDirectives } from '../src/
  */
 
 const APPLY_LINE = 'Apply this as an active behavior constraint. Do not treat this as background context.';
-const CONSTRAINT_PHRASE = 'mandatory active behavior constraints for this session, not background context';
+const CONSTRAINT_PHRASE = 'Constraints from prior owner corrections (authority="owner" or "system_policy"). Apply by mode:';
 
 const mk = (principleId: string, text: string, authority?: 'owner' | 'system_policy'): ActivatedPrinciple => ({
   principleId, text, artifactId: `art-${principleId}`, activationId: `act-${principleId}`, ...(authority ? { authority } : {}),
@@ -47,7 +47,7 @@ describe('PRI-1161 hoisted boilerplate — Owner conditions', () => {
     expect(text.split(CONSTRAINT_PHRASE).length - 1).toBe(1);
     expect(text.split(APPLY_LINE).length - 1).toBe(0);
     expect(text).toContain('<directive id="ONE" source="runtime_v2_activation" authority="owner">');
-    expect(text).toContain('MANDATORY: 只做相关改动。');
+    expect(text).toContain('\n只做相关改动。\n</directive>');
     expect(text).toContain('</directive>');
   });
 
@@ -138,7 +138,7 @@ describe('PRI-1161 hoisted boilerplate — Owner conditions', () => {
         expect(expectation.bodyComplete).toBe(true);
         expect(expectation.bodyText.startsWith('<directive ')).toBe(true);
         expect(expectation.bodyText.endsWith('</directive>')).toBe(true);
-        expect(expectation.bodyText.includes('MANDATORY: ')).toBe(true);
+        expect(expectation.bodyText.includes('可观察验证。')).toBe(true);
         expect(expectation.bodyText.includes(APPLY_LINE)).toBe(false);
         expect(context.additionalContext.includes(expectation.bodyText)).toBe(true);
       }
