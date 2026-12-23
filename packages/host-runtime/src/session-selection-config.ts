@@ -26,6 +26,7 @@ export interface ResolvedConfigSessionSelection {
   readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
   readonly relevanceThreshold?: number;
   readonly passthroughMaxItems?: number;
+  readonly requestTimeoutMs?: number;
 }
 
 function resolveDefaultLocalLlmEndpoint(): string {
@@ -121,6 +122,7 @@ export function resolveSessionSelectionFromConfig(
   return {
     coordinator,
     model,
+    ...(cfg?.requestTimeoutMs !== undefined ? { requestTimeoutMs: cfg.requestTimeoutMs } : {}),
     ...(cfg?.alwaysOnPrincipleIds && cfg.alwaysOnPrincipleIds.length > 0
       ? { alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds) }
       : {}),

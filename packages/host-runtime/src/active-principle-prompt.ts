@@ -142,6 +142,7 @@ export interface SessionSelectionOptions {
   readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
   readonly relevanceThreshold?: number;
   readonly passthroughMaxItems?: number;
+  readonly requestTimeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -794,6 +795,7 @@ export async function buildActivePrinciplePromptContext(input: {
           candidates: principles,
           scoringCandidates,
           model: ss.model,
+          ...(ss.requestTimeoutMs !== undefined ? { requestTimeoutMs: ss.requestTimeoutMs } : {}),
           ...(ss.fetchImpl !== undefined ? { fetchImpl: ss.fetchImpl } : {}),
         });
         refreshScheduled = scheduled.scheduled;

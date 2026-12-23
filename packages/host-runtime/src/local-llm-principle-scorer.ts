@@ -286,9 +286,9 @@ export async function scoreCandidatesWithLocalLlm(
       input.signal?.addEventListener('abort', onOuterAbort, { once: true });
       const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
 
-      let response: Response;
+      let bodyText: string;
       try {
-        response = await fetchImpl(input.model.endpoint, {
+        const response = await fetchImpl(input.model.endpoint, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -297,9 +297,13 @@ export async function scoreCandidatesWithLocalLlm(
           body: batch.bodyJson,
           signal: controller.signal,
         });
+        if (!response.ok) {
+          batchesFailed += 1;
+          failureCodes.push('TRANSPORT_HTTP_ERROR');
+          continue;
+        }
+        bodyText = await response.text();
       } catch {
-        clearTimeout(timer);
-        input.signal?.removeEventListener('abort', onOuterAbort);
         if (aborted()) {
           cancelled = true;
           batchesFailed += 1;
@@ -314,30 +318,15 @@ export async function scoreCandidatesWithLocalLlm(
               : 'TRANSPORT_FAILED',
         );
         continue;
+      } finally {
+        clearTimeout(timer);
+        input.signal?.removeEventListener('abort', onOuterAbort);
       }
-
-      clearTimeout(timer);
-      input.signal?.removeEventListener('abort', onOuterAbort);
 
       if (aborted()) {
         cancelled = true;
         batchesFailed += 1;
         break;
-      }
-
-      if (!response.ok) {
-        batchesFailed += 1;
-        failureCodes.push('TRANSPORT_HTTP_ERROR');
-        continue;
-      }
-
-      let bodyText: string;
-      try {
-        bodyText = await response.text();
-      } catch {
-        batchesFailed += 1;
-        failureCodes.push('TRANSPORT_FAILED');
-        continue;
       }
       if (Buffer.byteLength(bodyText, 'utf8') > ADAPTIVE_SELECTION_LIMITS.maxResponseBytes) {
         batchesFailed += 1;

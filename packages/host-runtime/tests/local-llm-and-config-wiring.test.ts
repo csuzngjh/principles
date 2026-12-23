@@ -128,6 +128,45 @@ describe('scoreCandidatesWithLocalLlm (pure local OpenAI-compatible / Ollama sco
     expect(outcome.scores.get('act-0001')).toBe(0.12);
   });
 
+  it.each([
+    { request: 120, wave: 500, bodyDelay: 240, code: 'SELECTION_EXPIRED' },
+    { request: 500, wave: 120, bodyDelay: 240, code: 'TURN_DEADLINE_EXCEEDED' },
+    { request: 500, wave: 500, bodyDelay: 240, code: undefined },
+  ])('keeps the shorter deadline through the response body: %o', async ({ request, wave, bodyDelay, code }) => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl: typeof fetch = async (_url, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const timer = setTimeout(() => {
+              controller.enqueue(new TextEncoder().encode(JSON.stringify({
+                message: { content: JSON.stringify({ insufficient_context: false, scores: { c1: 0.8 } }) },
+              })));
+              controller.close();
+            }, bodyDelay);
+            init?.signal?.addEventListener('abort', () => {
+              clearTimeout(timer);
+              controller.error(new Error('aborted'));
+            }, { once: true });
+          },
+        });
+        return new Response(stream);
+      };
+      const pending = scoreCandidatesWithLocalLlm({
+        candidates: makePrinciples(1), currentInstruction: 'normal fixture',
+        model: LOCAL_MODEL, fetchImpl, requestTimeoutMs: request, outerDeadlineAt: Date.now() + wave,
+      });
+      await vi.advanceTimersByTimeAsync(bodyDelay);
+      const outcome = await pending;
+      expect(outcome.status).toBe(code ? 'degraded' : 'ok');
+      if (code) expect(outcome.failureCodes).toContain(code);
+      else expect(outcome.scores.get('act-0001')).toBe(0.8);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('rejects out-of-range scores and isolates partial HTTP failures honestly (EP-03 / rc-9)', async () => {
     const principles = makePrinciples(14); // 2 batches (12 + 2)
     const invalid = makeMockLocalLlmFetch(() => 0.5, { invalidScoreOnCall: 0 });
@@ -297,6 +336,7 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
       ...defaultCfg,
       sessionSelection: {
         model: 'qwen2.5:3b',
+        requestTimeoutMs: 650,
         alwaysOnPrincipleIds: [principles[0]!.principleId],
       },
     };
@@ -316,7 +356,12 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
       },
     });
 
+    const planned = resolveSessionSelectionFromConfig(workspaceDir, enabledCfg);
+    expect(planned?.requestTimeoutMs).toBe(650);
+    if (!planned) throw new Error('The configured session selector should be enabled.');
+    const scheduled = vi.spyOn(planned.coordinator, 'scheduleBackgroundRefresh');
     await runtime.dispatch(makeEvent('turn-1', '检查 Database task #2 的迁移锁'));
+    expect(scheduled).toHaveBeenCalledWith(expect.objectContaining({ requestTimeoutMs: 650 }));
     expect(observed[0]?.tieredSelection?.cacheLookup).toBe('cold_start');
     expect(observed[0]?.tieredSelection?.refreshScheduled).toBe(true);
 
