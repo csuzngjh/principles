@@ -2,6 +2,7 @@
  * TaskStore — in-memory test double using a Map.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isRetryWaitBackoffElapsed } from '../../internalization/internalization-task-guards.js';
 import type { TaskRecord } from '../../task-status.js';
 import type { TaskStore, TaskStoreFilter, TaskStoreUpdatePatch } from './task-store.js';
 import { assertStatusTransitionLegal, type TaskTransitionAuthority, type TransitionWriteOptions } from './task-status-transitions.js';
@@ -154,6 +155,10 @@ export class MemoryTaskStore implements TaskStore {
       results = results.filter((t) => statuses.has(t.status));
     }
     if (filter?.taskKind) results = results.filter((t) => t.taskKind === filter.taskKind);
+    const retryCheckMs = filter?.retryWaitBackoffElapsedAtMs;
+    if (retryCheckMs !== undefined) {
+      results = results.filter((t) => isRetryWaitBackoffElapsed(t.status, t.leaseExpiresAt, retryCheckMs));
+    }
     // PRI-1274 (B1 / P1-3): parity with SqliteTaskStore's admission-disposition
     // gating — applied BEFORE the sort/limit cut, exactly like the SQL WHERE
     // clause sits before ORDER BY/LIMIT. Unparseable JSON means "no state".

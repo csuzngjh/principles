@@ -17,6 +17,8 @@ export interface TaskStoreFilter {
   taskKind?: string;
   /** Filter tasks whose lease_expires_at is before this ISO timestamp. */
   leaseExpiresAtBefore?: string;
+  /** Exclude future retry_wait deadlines before ORDER BY/LIMIT using the shared retry guard. */
+  retryWaitBackoffElapsedAtMs?: number;
   limit?: number;
   offset?: number;
   /**
