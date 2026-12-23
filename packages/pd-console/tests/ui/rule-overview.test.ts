@@ -897,6 +897,7 @@ describe('Rule_Overview: what the verdicts prove', () => {
     expect(notice).toContain('You approved: Block');
     expect(notice).toContain('59 verdict(s) after the reply ended called for a block.');
     expect(badge('d01').textContent).toBe('Running · level restricted');
+    expect(screen.getByTestId('rule-overview-check-point-act-d01').textContent).toBe('Checked After the reply');
     expect(screen.getByTestId('rule-overview-distribution-act-d01').textContent).toBe('146 turn check(s): 59 called for action, 55 not triggered, 32 undecidable.');
     expect(screen.getByTestId('rule-overview-behavior-act-d01').textContent).toBe('Whether the agent’s later behaviour changed is not measured yet.');
   });

@@ -4079,10 +4079,10 @@
         "stillRecording": "The rule still checks and records, but does nothing to the agent.",
         "approvedLevel": "You approved: {{level}}",
         "checkPoint": {
-          "turn_end": "Checked after the reply",
-          "tool_call": "Checked before tool calls",
-          "mixed": "Checked after the reply and before tool calls",
-          "unknown": "Check point unknown"
+          "turn_end": "After the reply",
+          "tool_call": "Before tool calls",
+          "mixed": "After the reply and before tool calls",
+          "unknown": "at an unknown point"
         },
         "behaviorUnknown": "Whether the agent’s later behaviour changed is not measured yet.",
         "checkPointLabel": "Checked",
