@@ -559,7 +559,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
     // injection event can carry the Adaptive fact the Console reads. Absent
     // (flag off / Native) stays absent — no fabricated record.
     let adaptiveTurnFact: AdaptiveTurnFact | null = null;
-    const adaptive = event.kind === 'before_prompt_build' && flags['host.workbuddy.adaptive_activation']?.enabled === true
+    const adaptive = event.kind === 'before_prompt_build' && flags['host.workbuddy.adaptive_activation']?.enabled === true && config.effective.config.adaptiveActivation !== undefined
       ? createAdaptivePriorityProviderForConfig(config.effective.config, resolution.workspaceDir, {
           flag: 'host.workbuddy.adaptive_activation',
           env: _env,

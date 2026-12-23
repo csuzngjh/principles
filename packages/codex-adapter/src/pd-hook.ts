@@ -546,7 +546,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
   // keeps the historical behavior. Background mode never builds the sync
   // provider, so this turn cannot be scored twice.
   const adaptiveTiming = config.effective.config.adaptiveActivation?.timing === 'background' ? 'background' as const : 'sync' as const;
-  const backgroundSelectionEnabled = flags['host.codex.adaptive_activation']?.enabled === true && adaptiveTiming === 'background';
+  const backgroundSelectionEnabled = flags['host.codex.adaptive_activation']?.enabled === true && config.effective.config.adaptiveActivation !== undefined && adaptiveTiming === 'background';
 
   if (event.kind === 'turn_complete') {
     const closeWarnings = observeForwardTurnClose({
@@ -709,7 +709,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     const adaptiveDiagnostics: string[] = [];
     let adaptivePriorityProvider: AdaptivePriorityProvider | undefined;
     let adaptiveTurnFact: AdaptiveTurnFact | null = null;
-    if (event.kind === 'before_prompt_build' && flags['host.codex.adaptive_activation']?.enabled === true && adaptiveTiming === 'sync') {
+    if (event.kind === 'before_prompt_build' && flags['host.codex.adaptive_activation']?.enabled === true && config.effective.config.adaptiveActivation !== undefined && adaptiveTiming === 'sync') {
       const adaptive = createAdaptivePriorityProviderForConfig(
         config.effective.config,
         resolution.workspaceDir,
