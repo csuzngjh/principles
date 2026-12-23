@@ -14,6 +14,7 @@ import { assertStatusTransitionLegal, isStatusTransitionLegal, legalTransitionSq
 import type { FailedTaskSummary, FailedTaskFilter, FailedTaskDetail } from './task-types.js';
 import type { RunRecord } from '../run/run-store.js';
 import { SqliteRunStore } from '../run/sqlite-run-store.js';
+import { isRetryWaitBackoffElapsed } from '../../internalization/internalization-task-guards.js';
 import { parseSeedSourcePainId } from '../../internalization/pitask-metadata.js';
 import {
   appendLatePainReceiptObservation,
@@ -84,6 +85,15 @@ function enqueueSqliteWriteUnit<T>(unit: () => Promise<T>): Promise<T> {
 
 interface SqliteWriteTransactionContext {
   active: boolean;
+}
+
+const retryGuardConnections = new WeakSet<ReturnType<SqliteConnection['getDb']>>();
+
+function ensureRetryWaitGuard(db: ReturnType<SqliteConnection['getDb']>): void {
+  if (retryGuardConnections.has(db)) return;
+  db.function('pd_retry_wait_backoff_elapsed', { deterministic: true }, (deadline: unknown, nowMs: number) =>
+    isRetryWaitBackoffElapsed('retry_wait', typeof deadline === 'string' ? deadline : null, nowMs) ? 1 : 0);
+  retryGuardConnections.add(db);
 }
 
 export class SqliteTaskStore implements TaskStore {
@@ -430,6 +440,13 @@ export class SqliteTaskStore implements TaskStore {
     if (filter?.leaseExpiresAtBefore) {
       conditions.push('lease_expires_at IS NOT NULL AND lease_expires_at < ?');
       values.push(filter.leaseExpiresAtBefore);
+    }
+    if (filter?.retryWaitBackoffElapsedAtMs !== undefined) {
+      // Same parser and inclusive boundary as lease acquisition (including
+      // legacy missing/unparseable deadlines), before taking the bounded page.
+      ensureRetryWaitGuard(db);
+      conditions.push("(status <> 'retry_wait' OR pd_retry_wait_backoff_elapsed(lease_expires_at, ?) = 1)");
+      values.push(filter.retryWaitBackoffElapsedAtMs);
     }
     if (filter?.afterCursor) {
       // Exclusive tuple cursor under the deterministic (updated_at, task_id)

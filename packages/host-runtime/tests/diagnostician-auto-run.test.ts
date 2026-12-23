@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createRuntimeStateHandle, getDefaultPdConfig, SqliteConnection } from '@principles/core/runtime';
+import { createRuntimeStateHandle, getDefaultPdConfig, pickDiagnosticianCandidate, SqliteConnection } from '@principles/core/runtime';
 import { runPendingDiagnosticianOnce, DIAGNOSTICIAN_AUTO_RUN_FLAG } from '../src/diagnostician-auto-run.js';
 
 const dirs: string[] = [];
@@ -123,5 +123,76 @@ describe('runPendingDiagnosticianOnce — three preconditions', () => {
     } finally {
       await readBack.close();
     }
+  });
+});
+
+describe('automatic diagnosis retry page', () => {
+  async function seedRetryPage(limit: number, dueFirst = false): Promise<{
+    root: string;
+    dueTaskId: string;
+    oldestFutureTaskId: string;
+    futureDeadline: string;
+  }> {
+    const root = workspace();
+    const now = Date.now();
+    const futureDeadline = new Date(now + 60_000).toISOString();
+    const elapsedDeadline = new Date(now - 60_000).toISOString();
+    const dueIndex = dueFirst ? 0 : limit;
+    const dueTaskId = `diagnosis_retry_${dueIndex}`;
+    const oldestFutureTaskId = `diagnosis_retry_${dueFirst ? 1 : 0}`;
+    const writer = await createRuntimeStateHandle({ workspaceDir: root, readonly: false });
+    try {
+      for (let index = 0; index <= limit; index += 1) {
+        const taskId = `diagnosis_retry_${index}`;
+        await writer.stateManager.createTask({
+          taskId, taskKind: 'diagnostician', inputRef: `retry_${index}`,
+          status: 'retry_wait', attemptCount: 1, maxAttempts: 3,
+          leaseExpiresAt: index === dueIndex ? elapsedDeadline : futureDeadline,
+          diagnosticJson: JSON.stringify({
+            sourcePainId: `retry_${index}`, source: 'manual', provenance: 'host_context_bound',
+            reasonSummary: 'Synthetic owner-reported retry', severity: 'moderate', evidence: [],
+          }),
+        });
+        await writer.stateManager.updateTask(taskId, { updatedAt: new Date(now - 120_000 + index).toISOString() });
+      }
+    } finally {
+      await writer.close();
+    }
+    return { root, dueTaskId, oldestFutureTaskId, futureDeadline };
+  }
+
+  it.each([1, 5])('serves the one due retry beyond a full page (%s), not the future retries', async (limit) => {
+    const { root, dueTaskId, oldestFutureTaskId, futureDeadline } = await seedRetryPage(limit);
+    const reopened = await createRuntimeStateHandle({ workspaceDir: root, readonly: false });
+    try {
+      expect(await reopened.stateManager.getTask(oldestFutureTaskId)).toMatchObject({
+        status: 'retry_wait', leaseExpiresAt: futureDeadline, attemptCount: 1,
+      });
+      expect.soft(await pickDiagnosticianCandidate(reopened.stateManager, limit, new Date().toISOString()))
+        .toMatchObject({ taskId: dueTaskId });
+    } finally {
+      await reopened.close();
+    }
+    // No provider or model is configured. The selected ID is returned even
+    // when execution stops at configuration before starting the model.
+    const result = await runPendingDiagnosticianOnce({
+      workspaceDir: root, ...(limit === 1 ? {} : { limit }), getEnvVar: () => undefined,
+    });
+    expect(result).toMatchObject({ served: false, taskId: dueTaskId, reason: 'execution_failed' });
+    const final = await createRuntimeStateHandle({ workspaceDir: root, readonly: true });
+    try {
+      expect(await final.stateManager.getTask(oldestFutureTaskId)).toMatchObject({
+        status: 'retry_wait', leaseExpiresAt: futureDeadline, attemptCount: 1,
+      });
+    } finally {
+      await final.close();
+    }
+  });
+
+  it.each([1, 5])('keeps dispatching the due retry already first (%s)', async (limit) => {
+    const { root, dueTaskId } = await seedRetryPage(limit, true);
+    expect(await runPendingDiagnosticianOnce({
+      workspaceDir: root, ...(limit === 1 ? {} : { limit }), getEnvVar: () => undefined,
+    })).toMatchObject({ served: false, taskId: dueTaskId, reason: 'execution_failed' });
   });
 });

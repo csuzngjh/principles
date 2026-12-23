@@ -48,14 +48,16 @@ export async function pickDiagnosticianCandidate(
   // target evidence; only the explicit waiting state is worker-reconciled.
   // Legacy ready rows stay immutable, but must not head-block later work.
   // Scan at most one additional page per class, resuming on later cycles.
+  const nowMs = Date.now();
   async function eligible(status: 'pending' | 'retry_wait'): Promise<TaskRecord | undefined> {
     const page = (afterCursor?: { updatedAt: string; taskId: string }) => stateManager.listTasks({
       taskKind: 'diagnostician', status, orderBy: 'updated_at_asc', limit,
       ...(afterCursor ? { afterCursor } : {}),
+      ...(status === 'retry_wait' ? { retryWaitBackoffElapsedAtMs: nowMs } : {}),
       excludeRecoveryStates: ['waiting_for_receipt', 'waiting_for_target_evidence', 'blocked_by_source_material_consent'],
     });
     const blocked = (task: TaskRecord) => missingBehaviorProof(task, stateManager.workspaceDir);
-    const usable = (task: TaskRecord) => (status === 'pending' || isRetryWaitBackoffElapsed(task.status, task.leaseExpiresAt)) && !blocked(task);
+    const usable = (task: TaskRecord) => isRetryWaitBackoffElapsed(task.status, task.leaseExpiresAt, nowMs) && !blocked(task);
     const first = await page();
     const match = first.find(usable);
     const end = first.at(-1);

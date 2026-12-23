@@ -85,6 +85,25 @@ describe('SqliteTaskStore', () => {
     });
   });
 
+  it('bounds retry pages after checking the exact deadline, including legacy deadlines', async () => {
+    const nowMs = Date.parse('2026-01-02T12:00:00.042Z');
+    for (const [taskId, leaseExpiresAt] of [
+      ['a-future', new Date(nowMs + 1).toISOString()],
+      ['b-exactly-due', '2026-01-02T13:00:00.042+01:00'],
+      ['c-missing', null],
+      ['d-unparseable', 'legacy-unknown'],
+    ] as const) {
+      await store.createTask(makeTaskInput({ taskId, status: 'retry_wait', leaseExpiresAt }));
+    }
+
+    const filter = { status: 'retry_wait', orderBy: 'updated_at_asc', limit: 1 } as const;
+    expect((await store.listTasks(filter)).map(({ taskId }) => taskId)).toEqual(['a-future']);
+    expect((await store.listTasks({ ...filter, retryWaitBackoffElapsedAtMs: nowMs })).map(({ taskId }) => taskId))
+      .toEqual(['b-exactly-due']);
+    expect((await store.listTasks({ ...filter, limit: 5, retryWaitBackoffElapsedAtMs: nowMs })).map(({ taskId }) => taskId))
+      .toEqual(['b-exactly-due', 'c-missing', 'd-unparseable']);
+  });
+
   describe('updateTask', () => {
     it('updates task fields', async () => {
       await store.createTask(makeTaskInput({ taskId: 'test-task-update' }));
