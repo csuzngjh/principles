@@ -80,7 +80,10 @@ const revisionScenario = async (mode: 'ordinary promotion' | 'temporary isolatio
       await store.upsertArtifact({artifactId,artifactKind:'rule',sourceTaskId:'formation-evaluator-'+version,sourcePrincipleId:PRINCIPLE,
         sourceRuleId:ruleId(version),lineageArtifactIds:version===1?[dreamerArtifactId]:[dreamerArtifactId,'artifact-'+ruleId(1)],
         validationStatus:'validated',contentJson:JSON.stringify({ruleId:ruleId(version),ruleLineageId:LINEAGE,rulePolicy:policy,
-          meta:{ruleId:ruleId(version),ruleLineageId:LINEAGE,versionSequence:version},sourceTrace:{dreamerArtifactId},factCatalogVersion:1,actRegistryVersion:1,inputContract:{},generationReport:{
+          meta:{ruleId:ruleId(version),ruleLineageId:LINEAGE,versionSequence:version},sourceTrace:{dreamerArtifactId},factCatalogVersion:1,actRegistryVersion:1,
+          // The generator seals the host it wrote this rule for; promotion refuses a reminder
+          // level for a host that cannot deliver one, and this rule is promoted for Codex.
+          inputContract:{hostCapabilities:{hasAdvisoryChannel:true}},generationReport:{
       rounds: 1,
       strictness: 'medium',
       triggerBudget: 0.25,
@@ -185,7 +188,8 @@ const revisionScenario = async (mode: 'ordinary promotion' | 'temporary isolatio
     const v1=readinessAndService(original);
     const ready1=await v1.reader.evaluate(v1.input);
     expect(ready1.status,JSON.stringify(ready1)).toBe('ready');
-    expect(await v1.service.promote(v1.input,actor)).toMatchObject({ok:true,decision:'promoted'});
+    const promoted1=await v1.service.promote(v1.input,actor);
+    expect(promoted1,JSON.stringify(promoted1)).toMatchObject({ok:true,decision:'promoted'});
     const v1Challenger=await addValidChallenger(original,3);
     expect((await syncPolicyChallengerCandidates(w.gov,iso())).started).toEqual([v1Challenger]);
     const [v1Trial] = readPolicyChallengerStatuses(w.gov,iso());
