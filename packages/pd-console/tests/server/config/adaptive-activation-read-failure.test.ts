@@ -16,6 +16,7 @@ vi.mock('@principles/host-runtime', () => ({
   readPromptActivationCandidates: vi.fn(async () => {
     throw new Error('EACCES: permission denied, open C:/secret/state.db');
   }),
+  resolveAdaptiveSelectionModel: () => ({ ok: false, readiness: 'needs_setup', reason: 'unconfigured', nextAction: '' }),
   readAdaptiveInjectionRecords: vi.fn(() => ({ filesRead: [], lines: 0, parseFailures: 0, records: [] })),
 }));
 
