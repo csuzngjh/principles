@@ -115,9 +115,16 @@ async function executeOwnerDecision(deps: {
     failCli('--reason is required with --decide (the decision record must state why the Owner resolved this candidate)', 'Re-run with --reason "..." (non-empty).');
     return;
   }
-  if (opts.decide === 'reuse' && (typeof opts.principleId !== 'string' || opts.principleId.trim() === '')) {
-    failCli('--principle-id is required with --decide reuse', 'Re-run with --principle-id <id from the review proposal>.');
-    return;
+  let reusePrincipleId: string | undefined;
+  if (opts.decide === 'reuse') {
+    if (typeof opts.principleId !== 'string' || opts.principleId.trim() === '') {
+      failCli('--principle-id is required with --decide reuse', 'Re-run with --principle-id <id from the review proposal>.');
+      return;
+    }
+    // Binding the guarded selection gives the Phase A call a directly
+    // narrowed `string` (the service's discriminated args union requires a
+    // non-optional selection for a reuse decision).
+    reusePrincipleId = opts.principleId;
   }
 
   // Owner identity: env > ~/.pd/owner.json > none (ADR-0022 resolver).
@@ -153,7 +160,7 @@ async function executeOwnerDecision(deps: {
 
   // ── Phase A — record the decision INTENT (park NOT cleared) ──
   const rawKind = typeof decisionCandidate?.rawRecommendationKind === 'string' ? decisionCandidate.rawRecommendationKind : null;
-  const phaseA = await recordOwnerDecisionIntent({
+  const intentArgs = {
     stateManager,
     executionProbe: ledgerAdapter,
     // P1-1: Phase A serializes on the SAME candidate coordination lock as
@@ -161,13 +168,17 @@ async function executeOwnerDecision(deps: {
     // interleave with another process's verify → write.
     coordination: ledgerAdapter,
     candidateId: opts.candidateId,
-    decide: opts.decide,
     reason: opts.reason,
     ownerId: identity.ownerId,
     identitySource: identity.source,
     rawRecommendationKind: rawKind,
-    ...(opts.decide === 'reuse' ? { selectedPrincipleId: opts.principleId, validateReuseSelection } : {}),
-  });
+  };
+  // The service's discriminated args union makes the INV-R08 validator
+  // un-omittable for reuse at the type level: a reuse call cannot compile
+  // without it (and the service refuses one stripped out at runtime).
+  const phaseA = reusePrincipleId !== undefined
+    ? await recordOwnerDecisionIntent({ ...intentArgs, decide: 'reuse', selectedPrincipleId: reusePrincipleId, validateReuseSelection })
+    : await recordOwnerDecisionIntent({ ...intentArgs, decide: 'create' });
   if (phaseA.status === 'invalid_selection') {
     failCli(phaseA.reason, phaseA.nextAction);
     return;

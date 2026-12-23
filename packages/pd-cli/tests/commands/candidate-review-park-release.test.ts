@@ -360,6 +360,104 @@ describe('Phase 7.2 B2 — persisted reuse park: automatic replay + Owner releas
     expect(loadLedger(stateDir).tree.principles[existing.id]).toEqual(retired);
   });
 
+  it('a DIFFERENT Owner cannot claim a completed reuse receipt — refused, nothing written', async () => {
+    const stateDir = join(workspaceDir, '.state');
+    const existing = makePrinciple();
+    addPrincipleToLedger(stateDir, existing);
+    const candidateId = await seedPrincipleCandidate();
+    await parkCandidate(candidateId);
+
+    await handleCandidateReview({
+      candidateId, workspace: workspaceDir, decide: 'reuse', principleId: existing.id,
+      reason: 'Owner confirms prior recurrence', json: true,
+    });
+    expect(exitSpy).not.toHaveBeenCalled();
+    const appliedAdmission = await admissionOf(candidateId);
+    expect(appliedAdmission?.ownerDecisions?.[0]).toMatchObject({
+      decision: 'reuse', ownerId: 'owner-1', executionStatus: 'applied',
+    });
+
+    // The fix makes the exact historical receipt reachable for the ORIGINAL
+    // Owner even after the principle left the current shortlist. The
+    // decisionId binds the Owner identity, so a different identity hashes a
+    // DIFFERENT decisionId and the already_applied branch must stay closed
+    // for them — they get the ordinary INV-R08 refusal, not the receipt.
+    updatePrinciple(stateDir, existing.id, { status: 'archived' });
+    const ledgerDuring = loadLedger(stateDir).tree.principles[existing.id];
+    mockResolveOwnerIdentity.mockReturnValue({ ownerId: 'owner-2', credentialId: 'cred-2', source: 'env' });
+    const exit = new Error('synthetic CLI exit');
+    exitSpy.mockImplementation(() => { throw exit; });
+
+    consoleLogSpy.mockClear();
+    await expect(handleCandidateReview({
+      candidateId, workspace: workspaceDir, decide: 'reuse', principleId: existing.id,
+      reason: 'Owner confirms prior recurrence', json: true,
+    })).rejects.toBe(exit);
+    // Structured refusal with nextAction (cli-1/cli-6), exit stops (cli-2).
+    expect(printedJson()).toMatchObject({
+      status: 'refused',
+      decision: 'reuse',
+      error: expect.stringContaining('not in the current reuse proposal'),
+      nextAction: expect.stringContaining('pd candidate review'),
+    });
+    expect(exitSpy).toHaveBeenCalledWith(1);
+
+    // No additional writes: admission document and ledger are unchanged.
+    expect(await admissionOf(candidateId)).toEqual(appliedAdmission);
+    expect(loadLedger(stateDir).tree.principles[existing.id]).toEqual(ledgerDuring);
+    expect(candidateStatus(candidateId)).toBe('consumed');
+  });
+
+  it('a mismatched verdict on a completed reuse is refused — the applied receipt stays governing', async () => {
+    const stateDir = join(workspaceDir, '.state');
+    const existing = makePrinciple();
+    addPrincipleToLedger(stateDir, existing);
+    const candidateId = await seedPrincipleCandidate();
+    await parkCandidate(candidateId);
+
+    await handleCandidateReview({
+      candidateId, workspace: workspaceDir, decide: 'reuse', principleId: existing.id,
+      reason: 'Owner confirms prior recurrence', json: true,
+    });
+    expect(exitSpy).not.toHaveBeenCalled();
+    const appliedAdmission = await admissionOf(candidateId);
+    const appliedId = appliedAdmission?.ownerDecisions?.[0]?.decisionId;
+    expect(appliedAdmission?.ownerDecisions?.[0]).toMatchObject({ decision: 'reuse', executionStatus: 'applied' });
+    const ledgerDuring = loadLedger(stateDir).tree.principles[existing.id];
+
+    // A DIFFERENT verdict hashes a different decisionId — it can never match
+    // the applied receipt. Phase A records the (durable, recoverable) intent,
+    // then Phase B refuses it against the applied governing decision.
+    const exit = new Error('synthetic CLI exit');
+    exitSpy.mockImplementation(() => { throw exit; });
+    consoleLogSpy.mockClear();
+    await expect(handleCandidateReview({
+      candidateId, workspace: workspaceDir, decide: 'create',
+      reason: 'Owner confirms prior recurrence', json: true,
+    })).rejects.toBe(exit);
+    expect(printedJson()).toMatchObject({
+      status: 'refused',
+      decision: 'create',
+      error: expect.stringContaining('owner_decision_conflicts_applied'),
+      nextAction: expect.stringContaining('different verdict already governs'),
+    });
+    expect(exitSpy).toHaveBeenCalledWith(1);
+
+    // The applied reuse receipt is untouched and stays the governing verdict;
+    // the refused intent is the ONLY additional record (no release audit, no
+    // ledger write, no processing change, no second release record).
+    const after = await admissionOf(candidateId);
+    const decisions = after?.ownerDecisions ?? [];
+    expect(decisions).toHaveLength(2);
+    expect(decisions[0]).toMatchObject({ decisionId: appliedId, decision: 'reuse', executionStatus: 'applied' });
+    expect(decisions[1]).toMatchObject({ decision: 'create', ownerId: 'owner-1', executionStatus: 'pending' });
+    expect(after?.evaluations.filter((e) => e.policyVersion === REUSE_PARK_RELEASE_POLICY_VERSION)).toHaveLength(1);
+    expect(after?.processing?.state).toBe('complete');
+    expect(candidateStatus(candidateId)).toBe('consumed');
+    expect(Object.keys(loadLedger(stateDir).tree.principles)).toHaveLength(1);
+    expect(loadLedger(stateDir).tree.principles[existing.id]).toEqual(ledgerDuring);
+  });
+
   it('T-P5b: --decide create releases the park with the same audit and creates the Principle', async () => {
     const candidateId = await seedPrincipleCandidate();
     await parkCandidate(candidateId);
@@ -522,6 +620,28 @@ describe('Phase 7.2 P1-01 — Owner decision intent / completion service contrac
     });
     const outcome = await recordOwnerDecisionIntent({ ...baseArgs, stateManager: manager as unknown as RuntimeStateManager });
     expect(outcome.status).toBe('failed');
+    expect(manager.recordOwnerDecision).not.toHaveBeenCalled();
+  });
+
+  it('a reuse decision stripped of its validator at runtime fails loud — INV-R08 cannot be silently skipped', async () => {
+    const { recordOwnerDecisionIntent } = await import('../../src/services/reuse-park-release.js');
+    const manager = stubManager(null, { recordOwnerDecision: vi.fn() });
+    // The exported args union makes omitting validateReuseSelection for a
+    // reuse decision a compile error; this call simulates a caller that
+    // bypasses the type layer (plain JavaScript / an `as` cast) to prove the
+    // service entry guard still refuses (rc-3 fail loud, never a silent skip
+    // of the current-proposal check).
+    const bypassed = {
+      ...baseArgs,
+      decide: 'reuse',
+      selectedPrincipleId: 'p-1',
+      stateManager: manager as unknown as RuntimeStateManager,
+    };
+    const outcome = await recordOwnerDecisionIntent(
+      bypassed as unknown as Parameters<typeof recordOwnerDecisionIntent>[0],
+    );
+    expect(outcome).toMatchObject({ status: 'failed' });
+    expect('reason' in outcome && outcome.reason).toContain('validateReuseSelection');
     expect(manager.recordOwnerDecision).not.toHaveBeenCalled();
   });
 
