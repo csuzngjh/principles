@@ -237,6 +237,10 @@ describe('P1-3 — pd candidate internalize under concurrency (real lock, real S
       ...OWNER,
       rawRecommendationKind: 'principle',
       selectedPrincipleId: EXISTING_PRINCIPLE_ID,
+      // INV-R08 union contract: the CLI command's shortlist validator is out
+      // of scope for this concurrency fixture — a pass-through keeps the
+      // recorded path exactly as before.
+      validateReuseSelection: async () => null,
     });
     if (intent.status !== 'recorded') throw new Error(`intent not recorded: ${JSON.stringify(intent)}`);
     const decision = intent.decision;

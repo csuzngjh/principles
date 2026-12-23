@@ -75,18 +75,28 @@ describe('P1 review round 3 — coordination serialization + reuse-vs-derived-en
   }
 
   function cliPhaseA(decide: 'reuse' | 'create', selectedPrincipleId?: string) {
-    return recordOwnerDecisionIntent({
+    const baseArgs = {
       stateManager,
       executionProbe: adapter,
       coordination: adapter,
       candidateId,
-      decide,
       reason: `p1r3 ${decide}`,
       ownerId: 'owner-p1r3',
       identitySource: 'env',
       rawRecommendationKind: 'principle',
-      ...(decide === 'reuse' ? { selectedPrincipleId } : {}),
-    });
+    };
+    // INV-R08: the service's args union requires a reuse-selection validator;
+    // the CLI command's shortlist check is out of scope for these core-level
+    // coordination tests, so a pass-through validator keeps their recorded
+    // path exactly as before (it is invoked only for new intents).
+    return decide === 'reuse'
+      ? recordOwnerDecisionIntent({
+        ...baseArgs,
+        decide: 'reuse',
+        selectedPrincipleId: selectedPrincipleId ?? '',
+        validateReuseSelection: async () => null,
+      })
+      : recordOwnerDecisionIntent({ ...baseArgs, decide: 'create' });
   }
 
   function executionService(): CandidateIntakeService {
