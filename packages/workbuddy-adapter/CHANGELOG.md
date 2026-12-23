@@ -1,5 +1,41 @@
 # @principles/workbuddy-adapter
 
+## 0.12.0
+
+### Minor Changes
+
+- cc8e0f5: Retire 12 legacy `gone` feature-flag tombstones and graduate 11 validated capabilities to built-in features without runtime feature flags (`correction_observer`, `signal_collector`, `internalization_auto_consumer`, `feedback_channel`, `codex_conversation_ingestion`, `intent_engineering`, `pain_diagnosis_persistence`, `principle_receipt_self_report`, `l2_dreamer`, `diagnostician_async_cli`, and `anonymous_product_telemetry`), preserving all consent, agent-enablement, runtime-profile, and environment eligibility guardrails. The now-unused public predicate `isIntentAnchoringEnabled` is removed from `@principles/core/runtime` together with the `intent_engineering` retirement.
+
+### Patch Changes
+
+- a6f08be: Enable host Adaptive Activation feature flags (`host.openclaw.adaptive_activation`, `host.codex.adaptive_activation`, `host.workbuddy.adaptive_activation`) by default and make Adaptive Activation work out of the box with zero-config credential auto-discovery, multi-provider catalog presets, inline API key setup, OpenClaw Console support, project-context toggle, and human-readable awakened principle summaries.
+- 81208c3: Resume the durable candidate processing left by already-successful diagnoses on OpenClaw and WorkBuddy, using the same bounded continuation as Codex. No new diagnosis run is needed, and each candidate keeps its own saved retry deadline.
+- Updated dependencies [62b4674]
+- Updated dependencies [57e0295]
+- Updated dependencies [7b6363e]
+- Updated dependencies [a6f08be]
+- Updated dependencies [7e95112]
+- Updated dependencies [1938fe0]
+- Updated dependencies [0348d80]
+- Updated dependencies [cc8e0f5]
+- Updated dependencies [4104f74]
+- Updated dependencies [06f929e]
+- Updated dependencies [0485ae0]
+- Updated dependencies [bf25e7a]
+- Updated dependencies [dba229b]
+- Updated dependencies [2716eee]
+- Updated dependencies [f347293]
+- Updated dependencies [42c445f]
+- Updated dependencies [fbae4d4]
+- Updated dependencies [f80b2ef]
+- Updated dependencies [2fea609]
+- Updated dependencies [5e147de]
+- Updated dependencies [81208c3]
+- Updated dependencies [30f8c49]
+- Updated dependencies [4ae009c]
+  - @principles/core@14.4.0
+  - @principles/host-runtime@6.5.0
+
 ## 0.11.13
 
 ### Patch Changes

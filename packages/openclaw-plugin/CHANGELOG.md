@@ -1,5 +1,22 @@
 # principles-disciple
 
+## 8.3.0
+
+### Minor Changes
+
+- cc8e0f5: Retire 12 legacy `gone` feature-flag tombstones and graduate 11 validated capabilities to built-in features without runtime feature flags (`correction_observer`, `signal_collector`, `internalization_auto_consumer`, `feedback_channel`, `codex_conversation_ingestion`, `intent_engineering`, `pain_diagnosis_persistence`, `principle_receipt_self_report`, `l2_dreamer`, `diagnostician_async_cli`, and `anonymous_product_telemetry`), preserving all consent, agent-enablement, runtime-profile, and environment eligibility guardrails. The now-unused public predicate `isIntentAnchoringEnabled` is removed from `@principles/core/runtime` together with the `intent_engineering` retirement.
+- bf25e7a: With OpenClaw adaptive activation enabled, a full rotation can exchange one low-risk Owner directive when both decisions pass. Explicit replacement lists remain restrictive. Close scores preserve the original prompt, and oversized requests retain complete candidate plans within the existing budget. A failed approval lookup keeps the automatic grant off and says so; a lost low-risk approval is its own refusal reason, and the delivery outcome names whether the displaced directive was explicitly listed or automatically granted.
+  
+  On an explicit continuation, OpenClaw can resend one previously validated user task to the same decision service within five minutes. The task is kept only in memory for that session.
+- f347293: Batch confirmation now pauses without charging candidates when the Stage-2 classifier is unavailable, and records the outage reason. The shared classifier also recognizes connection failures when the provider SDK hides the socket error in `details.providerEvidence` or reports a generic "Connection error."
+
+### Patch Changes
+
+- a6f08be: Enable host Adaptive Activation feature flags (`host.openclaw.adaptive_activation`, `host.codex.adaptive_activation`, `host.workbuddy.adaptive_activation`) by default and make Adaptive Activation work out of the box with zero-config credential auto-discovery, multi-provider catalog presets, inline API key setup, OpenClaw Console support, project-context toggle, and human-readable awakened principle summaries.
+- 4104f74: Pain Inbox feedback for OpenClaw now strips only the attachment envelopes the host actually emits (`[media attached: …]` / `[media attached: N files]` / `[media attached i/N: …]`, leading or trailing), instead of two envelope shapes that do not exist in OpenClaw. Batch confirmation recovers the real Owner turn text before classifying a legacy queue row, and a candidate whose feedback text cannot be recovered is never classified or rejected as a false positive: it is retried a bounded number of times and then abandoned with a visible reason. Console inbox items distinguish an explicitly referenced AI reply from an inferred (related) reply.
+- dba229b: Attribute OpenClaw self-reports to the exact prompt submission for their native run. A delayed callback after a principle revision can no longer borrow the newer prompt's activation. The lookup plans through the unique receipt index (single session, not the principle's full history) and no longer matches submissions past their 7-day raw-source retention. On hosts without a native run id, or on a mixed install whose core lacks the new reader, capture skips with a stable, once-per-process observability event instead of failing silently.
+- 81208c3: Resume the durable candidate processing left by already-successful diagnoses on OpenClaw and WorkBuddy, using the same bounded continuation as Codex. No new diagnosis run is needed, and each candidate keeps its own saved retry deadline.
+
 ## 8.2.4
 
 ### Patch Changes
