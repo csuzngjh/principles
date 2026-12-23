@@ -42,6 +42,19 @@ describe('owner_brief_generation flag registration', () => {
     expect(entry.retirementCriteria).toMatch(/Owner/);
   });
 
+  it('census records the 2026-12-22 default-on decision as TAKEN, never as a pending graduation criterion (review F2)', () => {
+    const entry = QUIET_FLAG_LIFECYCLE[FLAG_ID];
+    expect(entry).toBeDefined();
+    if (entry === undefined) throw new Error('census entry missing');
+    // The evidence text carries the directive date and the ON default...
+    expect(entry.evidence).toContain('2026-12-22');
+    expect(entry.evidence).toMatch(/Default: ON per Owner directive/);
+    // ...and the graduation criteria must not still demand a default-on
+    // decision the Owner already made (that would contradict the registry).
+    expect(entry.graduationCriteria).not.toMatch(/decides default-on/i);
+    expect(entry.graduationCriteria).not.toMatch(/decide default-on/i);
+  });
+
   it('is ON under pure defaults (Owner directive 2026-12-22)', () => {
     const flags = computeFeatureFlagsFromConfig(computeEffectivePdConfig(null));
     expect(isFeatureEnabled(flags, FLAG_ID)).toBe(true);

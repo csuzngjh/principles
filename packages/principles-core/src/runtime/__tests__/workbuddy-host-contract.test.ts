@@ -185,6 +185,18 @@ describe('WorkBuddy host contract — feature flag (OD-03)', () => {
     expect(entry.retirementCriteria.length).toBeGreaterThan(0);
   });
 
+  it('census records the 2026-12-22 default-on decision as TAKEN, not as pending graduation criteria (review F2)', () => {
+    const entry = QUIET_FLAG_LIFECYCLE['host.workbuddy'];
+    expect(entry).toBeDefined();
+    if (entry === undefined) throw new Error('census entry missing');
+    // The evidence text carries the directive date...
+    expect(entry.evidence).toContain('2026-12-22');
+    // ...and the graduation criteria must not still demand a default-on
+    // decision the Owner already made (that would contradict the registry).
+    expect(entry.graduationCriteria).not.toMatch(/explicit Owner default-on decision/i);
+    expect(entry.graduationCriteria).toMatch(/2026-12-22/);
+  });
+
   it('defaults on under pure defaults (Owner directive 2026-12-22)', () => {
     const effective = computeEffectivePdConfig(null);
     const flags = computeFeatureFlagsFromConfig(effective);

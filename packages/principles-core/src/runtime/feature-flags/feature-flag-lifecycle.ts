@@ -175,7 +175,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     consumers: ['workbuddy-adapter plugin hook entry (pd-hook wrapper)', 'workbuddy-adapter workspace/worker entrypoints'],
     evidence: 'WorkBuddy host adapter (SPEC workbuddy-host-adapter v0.3.0 OD-03, Owner startup authorization 2026-10-12); flipped default-on per Owner directive (2026-12-22) to align with default-on WorkBuddy keyword pain and conversation ingestion while preserving explicit enabled=false opt-out and v3 consent fail-closed gating.',
     decided: '2026-10-12',
-    graduationCriteria: 'Real-host governance loop E2E green on the installed path (injection/gate/evidence/approval/withdrawal) + regression of OpenClaw/Codex + explicit Owner default-on decision',
+    graduationCriteria: 'Real-host governance loop E2E green on the installed path under the default-on posture (injection/gate/evidence/approval/withdrawal) + regression of OpenClaw/Codex + Owner graduation decision (the default-on decision itself was TAKEN per Owner directive 2026-12-22 and is recorded in evidence — it is no longer a pending criterion)',
     retirementCriteria: 'WorkBuddy host descoped, or graduated to core (mirrors host.codex contract after default-on decision)',
   },
   'host.workbuddy.adaptive_activation': {
@@ -207,7 +207,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
     consumers: ['host-runtime/internalization-consumer-cycle and pd-console approval reader'],
     evidence: 'Owner-brief generation (2026-12-17). Purpose: gate the stage that asks a model to restate each pending approval subject in plain language. Default: ON per Owner directive (2026-12-22) — brief tasks seed and lease with deterministic templated fallback on failure. Rollback: set enabled: false in .pd/config.yaml (or toggle off in Console settings); existing owner_brief artifacts stay inert and the approval flow is unchanged. Why a flag: the stage makes extra model calls and cost per pending subject, so independent runtime disablement is a real risk control (AGENTS §16). Owner confirmed 2026-12-17 that a templated brief is an acceptable fallback when generation or validation fails.',
     decided: '2026-12-17',
-    graduationCriteria: 'A trial run shows the generated-brief pass rate and cost; the Owner sets the acceptance threshold after the trial and decides default-on in writing',
+    graduationCriteria: 'Default-on was decided per Owner directive (2026-12-22, recorded in evidence) without a prior trial; graduation (flag removal) still requires post-default observation of the generated-brief pass rate and cost, and an explicit written Owner decision that the brief stage is permanent',
     retirementCriteria: 'After the generated-brief pass rate reaches the Owner-approved threshold and the Owner agrees in writing, remove the templated fallback branch; retire the flag if the brief stage is descoped',
   },
 };
