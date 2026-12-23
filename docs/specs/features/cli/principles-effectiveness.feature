@@ -62,6 +62,15 @@ Feature: CLI principles effectiveness 原则有效性只读报告命令
     And 退出码为 1
 
   @cli-6 @principles-effectiveness
+  Scenario: 原则编号是对象继承来的名字（如 __proto__）时不是账本里的原则：退出码为 1
+    Given 一个原则已激活但没有任何行为证据的临时工作区
+    When operator 执行 "pd principles effectiveness --principle-id <继承来的名字> --json"
+    Then stdout 是严格的单一 JSON 对象
+    And 该 JSON 对象的 status 字段为 "principle_not_found"
+    And 该 JSON 对象包含 nextAction 字段
+    And 退出码为 1
+
+  @cli-6 @principles-effectiveness
   Scenario: 缺少轨迹库时如实降级：status 为 degraded、说明下一步、退出码为 0
     Given 一个原则已激活且缺少轨迹库的临时工作区
     When operator 执行 "pd principles effectiveness --principle-id <已激活原则> --json"

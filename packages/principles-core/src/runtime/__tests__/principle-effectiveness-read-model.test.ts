@@ -28,6 +28,8 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase } from '../trajectory-schema.js';
+import { missingBehaviorProof } from '../behavior-target-provenance.js';
+import { DIAGNOSIS_HELD_RECOVERY_STATES } from '../pain-admission-disposition.js';
 import { SqliteConnection } from '../store/sqlite-connection.js';
 import { SqliteInterventionEvidenceStore } from '../store/sqlite-intervention-evidence-store.js';
 import { normalizeInterventionEvidenceBatch } from '../intervention-evidence-normalizer.js';
@@ -586,6 +588,15 @@ describe('readPrincipleEffectiveness', () => {
       expect(report.missingEvidence).toEqual(['principle_not_found']);
     });
 
+    it('an inherited object key such as __proto__ is never read as a ledger entry (rc-5)', async () => {
+      const ws = makeWorkspace();
+      for (const key of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+        const report = await readPrincipleEffectiveness(ws.dir, key);
+        expect(report.status).toBe('principle_not_found');
+        expect(report.sources.stateDb).toBe('not_checked');
+      }
+    });
+
     it('a missing or unreadable ledger is a source failure, never an empty answer', async () => {
       const noLedger = makeWorkspace({ ledger: false });
       expect((await readPrincipleEffectiveness(noLedger.dir, P1)).status).toBe('source_missing');
@@ -678,11 +689,11 @@ describe('readPrincipleEffectiveness', () => {
 
   describe('intervention evidence is read across every audit page', () => {
     /** The normalizer accepts at most 64 observations per batch. */
-    function seedMany(ws: Workspace, observations: readonly InterventionObservationInput[]): void {
+    function seedMany(ws: Workspace, observations: readonly InterventionObservationInput[], recordedAt?: string): void {
       const later = new Date(Date.parse(OCCURRED_AT) + 60 * 1000).toISOString();
       for (let offset = 0; offset < observations.length; offset += 64) {
         // Alternate the record time so pages split on recorded_at as well as on the evidence-id tie-break.
-        ws.seedEvidence([...observations.slice(offset, offset + 64)], undefined, offset % 128 === 0 ? OCCURRED_AT : later);
+        ws.seedEvidence([...observations.slice(offset, offset + 64)], undefined, recordedAt ?? (offset % 128 === 0 ? OCCURRED_AT : later));
       }
     }
 
@@ -718,6 +729,145 @@ describe('readPrincipleEffectiveness', () => {
       expect(counted).toBeLessThan(total);
       expect(report.missingEvidence).toContain('intervention_evidence_truncated');
       expect(report.warnings.join(' ')).toContain('lower bounds');
+    });
+
+    it('the read bound is per tallied kind: two kinds that are both large are each read completely', async () => {
+      const ws = makeWorkspace();
+      ws.seed((db) => seedActivation(db), 'delete');
+      // 14 pages each: 26 follow-up reads in total, more than one shared budget of 25 would allow.
+      seedMany(ws, Array.from({ length: 2800 }, (_, index) => deliveryObservation(`sess-both-d-${String(index)}`)));
+      seedMany(ws, Array.from({ length: 2800 }, (_, index) => selfReportObservation(`sess-both-a-${String(index)}`)));
+
+      const report = await readPrincipleEffectiveness(ws.dir, P1);
+      expect(report.status).toBe('ok');
+      expect(report.delivery.evidence).toMatchObject({ complete: true, records: 2800 });
+      expect(report.behaviorEvidence.interventionLedger).toMatchObject({ complete: true, agentClaimed: 2800 });
+      expect(report.missingEvidence).not.toContain('intervention_evidence_truncated');
+    });
+
+    it('unresolved references are collected from every page, not only from the first', async () => {
+      const ws = makeWorkspace();
+      ws.seed((db) => seedActivation(db), 'delete');
+      const later = new Date(Date.parse(OCCURRED_AT) + 60 * 1000).toISOString();
+      seedMany(ws, Array.from({ length: 205 }, (_, index) => selfReportObservation(`sess-linked-${String(index)}`)), later);
+      // The oldest application cites a behavior episode that was never recorded. It lands on page 2.
+      const orphan = selfReportObservation('sess-orphan');
+      ws.seedEvidence([{ ...orphan, episodeKey: 'openclaw|episode|sess-orphan|call-orphan' }], undefined, OCCURRED_AT);
+
+      const report = await readPrincipleEffectiveness(ws.dir, P1);
+      expect(report.behaviorEvidence.interventionLedger).toMatchObject({
+        complete: true, agentClaimed: 206, pendingAssociation: 1, unresolvedReferences: 1,
+      });
+    });
+  });
+
+  describe('incomplete Pain candidates', () => {
+    /**
+     * The dispositions that hold a diagnosis task for evidence — the same
+     * gate the worker picker, the manual entry point and the runner apply.
+     */
+    const heldForEvidenceStates = [
+      'waiting_for_receipt', 'waiting_for_target_evidence', 'blocked_by_source_material_consent',
+    ] as const;
+
+    /** The disposition block as the writers persist it inside the diagnosis task's diagnostic_json. */
+    function disposition(state: string): { recovery: { schemaVersion: number; state: string; reasonCode: string } } {
+      return { recovery: { schemaVersion: 1, state, reasonCode: 'fixture' } };
+    }
+
+    /**
+     * An agent-assisted report whose behavior target the pipeline could not
+     * verify and that carries no independent Owner statement — what the
+     * pipeline holds for lack of behavior proof.
+     */
+    function unverifiedReport(workspaceDir: string, painId: string, state: string): Record<string, unknown> {
+      return {
+        ...establishedAnchor(P1), source: 'mcp_agent_assisted', sourcePainId: painId, hostKind: 'codex', workspaceDir,
+        reasonSummary: 'fixture', ...disposition(state),
+      };
+    }
+
+    /** What the pipeline's own gate says about a fixture, checked through the production predicate. */
+    function pipelineHoldsForProof(workspaceDir: string, painId: string, diagnostic: Record<string, unknown>): boolean {
+      return missingBehaviorProof({ taskId: `diagnosis_${painId}`, inputRef: painId, diagnosticJson: JSON.stringify(diagnostic) }, workspaceDir);
+    }
+
+    it.each(heldForEvidenceStates)('a same-anchor Pain held for evidence (%s) is an incomplete candidate, never an observed deviation', async (state) => {
+      // The list under test is the pipeline's own gate, not a second copy of it.
+      expect(DIAGNOSIS_HELD_RECOVERY_STATES).toContain(state);
+      const ws = makeWorkspace();
+      const diagnostic = { ...establishedAnchor(P1), sourcePainId: 'pain-waiting', ...disposition(state) };
+      ws.seed((db) => {
+        seedActivation(db);
+        insertDiagnosisTask(db, 'pain-waiting', { createdAt: PAIN_AFTER_ACTIVATION, diagnostic });
+      }, 'delete');
+      ws.seedTrajectory((db) => insertPainEvent(db, 'pain-waiting', { createdAt: PAIN_AFTER_ACTIVATION }), 'delete');
+
+      const report = await readPrincipleEffectiveness(ws.dir, P1);
+      expect(report.status).toBe('ok');
+      // AGENTS.md §1: a Pain kept as an incomplete candidate is never counted as a complete event.
+      expect(report.verdict).toBe('insufficient_evidence');
+      expect(report.sameAnchorPainRecurrence.count).toBe(0);
+      expect(report.sameAnchorPainRecurrence.scan.incompleteCandidates).toBe(1);
+      expect(report.missingEvidence).toContain('same_anchor_pain_incomplete_candidates');
+    });
+
+    it.each(['ready_for_diagnosis', 'blocked_by_consent', 'ambiguous_receipt'])(
+      'a same-anchor agent-assisted report without behavior proof is an incomplete candidate whatever its %s disposition says',
+      async (state) => {
+        const ws = makeWorkspace();
+        const painId = 'pain-unverified';
+        const diagnostic = unverifiedReport(ws.dir, painId, state);
+        expect(pipelineHoldsForProof(ws.dir, painId, diagnostic)).toBe(true);
+        ws.seed((db) => {
+          seedActivation(db);
+          insertDiagnosisTask(db, painId, { createdAt: PAIN_AFTER_ACTIVATION, diagnostic, inputRef: painId });
+        }, 'delete');
+
+        const report = await readPrincipleEffectiveness(ws.dir, P1);
+        expect(report.verdict).toBe('insufficient_evidence');
+        expect(report.sameAnchorPainRecurrence.count).toBe(0);
+        expect(report.sameAnchorPainRecurrence.scan.incompleteCandidates).toBe(1);
+        expect(report.missingEvidence).toContain('same_anchor_pain_incomplete_candidates');
+      },
+    );
+
+    it('an independent Owner statement the pipeline diagnoses on its own is a complete Pain, even in the blocked_by_consent disposition', async () => {
+      const ws = makeWorkspace();
+      const painId = 'pain-owner-statement';
+      const diagnostic = {
+        ...unverifiedReport(ws.dir, painId, 'blocked_by_consent'),
+        provenance: 'agent_reported_owner_approved', evidence: [],
+        painIngress: { origin: { kind: 'owner_manual', channel: 'mcp_agent_assisted' } },
+      };
+      expect(pipelineHoldsForProof(ws.dir, painId, diagnostic)).toBe(false);
+      ws.seed((db) => {
+        seedActivation(db);
+        insertDiagnosisTask(db, painId, { createdAt: PAIN_AFTER_ACTIVATION, diagnostic, inputRef: painId });
+      }, 'delete');
+
+      const report = await readPrincipleEffectiveness(ws.dir, P1);
+      expect(report.sameAnchorPainRecurrence.count).toBe(1);
+      expect(report.sameAnchorPainRecurrence.scan.incompleteCandidates).toBe(0);
+      expect(report.verdict).toBe('observed_deviation');
+      expect(report.missingEvidence).not.toContain('same_anchor_pain_incomplete_candidates');
+    });
+
+    it('a ready, or disposition-less, same-anchor Pain is still an observed recurrence and the incomplete ones are counted apart', async () => {
+      const ws = makeWorkspace();
+      ws.seed((db) => {
+        seedActivation(db);
+        insertDiagnosisTask(db, 'pain-ready', { createdAt: PAIN_AFTER_ACTIVATION, diagnostic: { ...establishedAnchor(P1), sourcePainId: 'pain-ready', ...disposition('ready_for_diagnosis') } });
+        insertDiagnosisTask(db, 'pain-legacy', { createdAt: PAIN_AFTER_ACTIVATION, diagnostic: { ...establishedAnchor(P1), sourcePainId: 'pain-legacy' } });
+        insertDiagnosisTask(db, 'pain-waiting', { createdAt: PAIN_AFTER_ACTIVATION, diagnostic: { ...establishedAnchor(P1), sourcePainId: 'pain-waiting', ...disposition('waiting_for_target_evidence') } });
+      }, 'delete');
+
+      const report = await readPrincipleEffectiveness(ws.dir, P1);
+      expect(report.sameAnchorPainRecurrence.count).toBe(2);
+      expect(report.sameAnchorPainRecurrence.scan.incompleteCandidates).toBe(1);
+      expect(report.sameAnchorPainRecurrence.scan.tasksScanned).toBe(3);
+      expect(report.verdict).toBe('observed_deviation');
+      expect(report.missingEvidence).toContain('same_anchor_pain_incomplete_candidates');
     });
   });
 });

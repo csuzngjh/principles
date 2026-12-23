@@ -160,6 +160,8 @@ registry.given('一个原则已激活且缺少轨迹库的临时工作区', () =
 const PRINCIPLE_PLACEHOLDERS: Readonly<Record<string, string>> = {
   '已激活原则': P1,
   '未知原则': P_UNKNOWN,
+  // Every object inherits this key: it must never read as a ledger entry (rc-5).
+  '继承来的名字': '__proto__',
 };
 
 registry.when(/operator 执行 "pd principles effectiveness(?: --principle-id <([^>]+)>)?( --json)?"/, async (_ctx, principleArg, jsonFlag) => {

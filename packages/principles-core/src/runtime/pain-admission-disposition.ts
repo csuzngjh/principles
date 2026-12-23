@@ -40,6 +40,18 @@ export type PainRecoveryState =
 
 export const PAIN_RECOVERY_DISPOSITION_SCHEMA_VERSION = 1 as const;
 
+/**
+ * The dispositions that hold a diagnosis task out of diagnosis because its
+ * evidence is not admissible yet (waiting) or cannot be obtained (blocked):
+ * the diagnosis candidate picker's store gate. A task in one of these states
+ * is an incomplete candidate, never a complete event.
+ */
+export const DIAGNOSIS_HELD_RECOVERY_STATES: readonly PainRecoveryState[] = [
+  'waiting_for_receipt',
+  'waiting_for_target_evidence',
+  'blocked_by_source_material_consent',
+];
+
 type BehaviorIdentityRefusalReason =
   | 'host_context_conflict' | 'host_context_invalid'
   | 'target_turn_identity_conflict' | 'target_turn_identity_invalid';

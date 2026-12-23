@@ -64,7 +64,7 @@ function reportWithStatus(status: PrincipleEffectivenessReport['status']): Princ
       excludedBeforeActivation: 0, anchorRefs: [],
       scan: {
         tasksScanned: 0, truncated: false, unparseableDiagnosticJson: 0, anchorNotRecorded: 0,
-        anchorMalformed: 0, otherAnchor: 0, invalidTimestamp: 0, timeSource: 'not_evaluated',
+        anchorMalformed: 0, otherAnchor: 0, invalidTimestamp: 0, incompleteCandidates: 0, timeSource: 'not_evaluated',
       },
     },
     verdict: 'insufficient_evidence',

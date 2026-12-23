@@ -25,6 +25,12 @@
  *     `adherenceRate` / `valueScore` are never consulted;
  *   - an empty section is "not observed within the retained window", never
  *     "never happened";
+ *   - a same-anchor Pain the pipeline holds out of diagnosis is an incomplete
+ *     candidate (AGENTS.md §1): counted apart and never described as an
+ *     observed recurrence. "Held" is the pipeline's own rule, not a second
+ *     one — a recovery disposition that waits for or is blocked from its
+ *     evidence (`DIAGNOSIS_HELD_RECOVERY_STATES`), or a behavior target with
+ *     no proof and no independent Owner statement (`missingBehaviorProof`);
  *   - evidence insufficiency stays `insufficient_evidence` with the missing
  *     reasons listed (rc-9). No score, rate or ranking is computed.
  *
@@ -63,7 +69,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { readLedgerFileState } from '../principle-tree-ledger.js';
 import { openTrajectoryDbReadonly } from '../trajectory-store.js';
+import { missingBehaviorProof } from './behavior-target-provenance.js';
 import { parsePainAnchor } from './context-payload.js';
+import { DIAGNOSIS_HELD_RECOVERY_STATES } from './pain-admission-disposition.js';
 import { stageWalSnapshot, type SourceAvailability } from './pain-recall-read-model.js';
 import { DIAGNOSIS_TASK_PREFIX, canonicalPainIdFromTaskRef } from './pain-task-ref.js';
 import { RECEIPT_RETENTION_POLICY_DAYS } from './receipt-coverage.js';
@@ -101,8 +109,9 @@ const RECURRENCE_ITEM_LIMIT = 50;
 /** The store clamps audit pages to [1, 200]; the ceiling keeps the page count low. */
 const INTERVENTION_AUDIT_PAGE_LIMIT = 200;
 /**
- * Safety bound on follow-up audit reads (the first read is not counted): a
- * cursor walk that never ends must not hang a read-only command.
+ * Safety bound on follow-up audit reads per tallied kind (the first read is
+ * not counted): a cursor walk that never ends must not hang a read-only
+ * command, and one large kind must not cut the other kind's walk short.
  */
 const INTERVENTION_AUDIT_PAGE_BUDGET = Math.ceil(PRINCIPLE_EFFECTIVENESS_AUDIT_RECORD_LIMIT / INTERVENTION_AUDIT_PAGE_LIMIT);
 const PAIN_ID_CHUNK = 400;
@@ -207,6 +216,7 @@ export interface PrincipleEffectivenessReport {
       readonly autoCorrectApplied: number;
       readonly agentClaimed: number;
       readonly pendingAssociation: number;
+      /** Distinct (record, field, missing key) references among the tallied records, across every page read. */
       readonly unresolvedReferences: number;
     };
     /** At least one runtime-verified record in either lane (the lanes overlap — never summed). */
@@ -232,11 +242,18 @@ export interface PrincipleEffectivenessReport {
       readonly anchorMalformed: number;
       readonly otherAnchor: number;
       readonly invalidTimestamp: number;
+      /**
+       * Same-anchor diagnosis tasks the pipeline holds out of diagnosis: a
+       * recovery disposition still waiting for or blocked from evidence, or
+       * a behavior target with no proof and no independent Owner statement.
+       * Never counted in `count` (AGENTS.md §1).
+       */
+      readonly incompleteCandidates: number;
       readonly timeSource: 'not_evaluated' | 'none' | RecurrenceTimeSource | 'mixed';
     };
   };
   readonly verdict: PrincipleEffectivenessVerdict;
-  /** Closed reason codes explaining an `insufficient_evidence` verdict or a degraded status. */
+  /** Closed reason codes naming the evidence this report could not use: an `insufficient_evidence` verdict, a degraded status, or candidates left out of a count. */
   readonly missingEvidence: readonly string[];
   readonly retention: {
     readonly receiptWindowDays: number;
@@ -254,6 +271,7 @@ export const PRINCIPLE_EFFECTIVENESS_SEMANTICS: readonly string[] = [
   'task completion, successful tool calls and the absence of problems are never read as adherence',
   'an empty section means "not observed within the retained window", never "never happened"',
   'a same-anchor Pain after activation is an observed recurrence signal, not proof that the principle failed',
+  'a same-anchor Pain that the pipeline holds for evidence (a waiting or blocked recovery disposition, or no behavior proof) is an incomplete candidate: counted apart (scan.incompleteCandidates), never as an observed recurrence',
   'trajectory gate_blocks rows carry no principle key and are not attributed here; the attributable record of a gate block is the receipt / intervention application row written in the same deny path',
   'receipt rows keyed only by a rule id are not attributed to a principle here',
   'diagnosis tasks without a structured anchor are counted as anchor_not_recorded (unknown), never as "no anchor"',
@@ -332,7 +350,7 @@ function noEvidence(): Pick<PrincipleEffectivenessReport, 'activations' | 'deliv
       excludedBeforeActivation: 0, anchorRefs: [],
       scan: {
         tasksScanned: 0, truncated: false, unparseableDiagnosticJson: 0, anchorNotRecorded: 0,
-        anchorMalformed: 0, otherAnchor: 0, invalidTimestamp: 0, timeSource: 'not_evaluated',
+        anchorMalformed: 0, otherAnchor: 0, invalidTimestamp: 0, incompleteCandidates: 0, timeSource: 'not_evaluated',
       },
     },
   };
@@ -549,29 +567,47 @@ function readInterventionEvidence(store: SqliteInterventionEvidenceStore, princi
     pending.push({ kind, after: page.nextCursor });
   };
 
+  // The store reports unresolved references per read and only for the rows
+  // that read returned, so they are collected across the walk and keyed by
+  // record + field. Only references owned by tallied records are counted: a
+  // follow-up read repeats page 1 of the other kinds.
+  const unresolvedSeen = new Set<string>();
+  const collectUnresolved = (relations: InterventionAuditRelations): void => {
+    for (const reference of relations.unresolvedReferences) {
+      if (!seen.delivery.has(reference.evidenceId) && !seen.application.has(reference.evidenceId)) continue;
+      unresolvedSeen.add(`${reference.evidenceId}\u0000${reference.field}\u0000${reference.missingKey}`);
+    }
+  };
+
   walk(first.relations, null);
-  lane.unresolvedReferences = first.relations.unresolvedReferences.length;
+  collectUnresolved(first.relations);
   queue(first.relations, 'delivery');
   queue(first.relations, 'application');
 
-  for (let reads = 0; pending.length > 0; reads += 1) {
+  // The read bound applies to each tallied kind on its own.
+  const followUpReads: Record<TalliedAuditKind, number> = { delivery: 0, application: 0 };
+  while (pending.length > 0) {
     const next = pending.shift();
     if (next === undefined) break;
-    if (reads >= INTERVENTION_AUDIT_PAGE_BUDGET) {
+    if (followUpReads[next.kind] >= INTERVENTION_AUDIT_PAGE_BUDGET) {
+      // That kind's remaining pages are dropped; the other kind keeps walking.
       incompleteReason = 'audit_read_bound_exceeded';
-      break;
+      continue;
     }
+    followUpReads[next.kind] += 1;
     const page = store.readAuditRelations(selector, { ...pageOptions, cursor: { kind: next.kind, after: next.after } });
     if (!page.available) {
       incompleteReason = page.reason;
       break;
     }
     walk(page.relations, next.kind);
+    collectUnresolved(page.relations);
     queue(page.relations, next.kind);
   }
 
   lane.complete = pending.length === 0 && incompleteReason === undefined;
   lane.incompleteReason = incompleteReason;
+  lane.unresolvedReferences = unresolvedSeen.size;
   lane.maxConfirmation = maxRank >= 0 ? DELIVERY_CONFIRMATIONS[maxRank] ?? null : null;
   return lane;
 }
@@ -593,9 +629,11 @@ interface AnchorScan {
   anchorNotRecorded: number;
   anchorMalformed: number;
   otherAnchor: number;
+  /** Same-anchor tasks the pipeline holds out of diagnosis (never in `matches`). */
+  incompleteCandidates: number;
 }
 
-function scanAnchoredTasks(db: StateDb, principleId: string): AnchorScan {
+function scanAnchoredTasks(db: StateDb, principleId: string, workspaceDir: string): AnchorScan {
   const rows: unknown[] = db.prepare(`
     SELECT task_id, created_at, input_ref, diagnostic_json
     FROM tasks
@@ -605,7 +643,7 @@ function scanAnchoredTasks(db: StateDb, principleId: string): AnchorScan {
   `).all(DIAGNOSIS_TASK_PREFIX.length, DIAGNOSIS_TASK_PREFIX, PRINCIPLE_EFFECTIVENESS_SCAN_LIMIT + 1);
   const scan: AnchorScan = {
     matches: [], scanned: 0, truncated: rows.length > PRINCIPLE_EFFECTIVENESS_SCAN_LIMIT,
-    unparseable: 0, anchorNotRecorded: 0, anchorMalformed: 0, otherAnchor: 0,
+    unparseable: 0, anchorNotRecorded: 0, anchorMalformed: 0, otherAnchor: 0, incompleteCandidates: 0,
   };
   const seen = new Set<string>();
   const bounded = rows.slice(0, PRINCIPLE_EFFECTIVENESS_SCAN_LIMIT);
@@ -652,7 +690,24 @@ function scanAnchoredTasks(db: StateDb, principleId: string): AnchorScan {
       scan.otherAnchor += 1;
       continue;
     }
+    // A same-anchor Pain is an observed recurrence only when the pipeline
+    // treats it as a complete event — the two gates the diagnosis candidate
+    // picker and the manual entry point apply: a recovery disposition that
+    // holds the task for evidence, or a behavior target with no proof and no
+    // independent Owner statement. A held task is an incomplete candidate,
+    // counted apart and never described as an observed deviation (AGENTS.md §1).
+    // The proof check is scoped exactly as the pipeline scopes it — the
+    // stored workspace path must equal the one this report is opened with.
+    const recovery: unknown = parsed.recovery;
+    const recoveryState = isRecord(recovery) ? ownString(recovery, 'state') : null;
     const inputRef = ownString(row, 'input_ref');
+    const diagnosticJson = typeof row.diagnostic_json === 'string' ? row.diagnostic_json : undefined;
+    const heldForEvidence = recoveryState !== null && DIAGNOSIS_HELD_RECOVERY_STATES.some((state) => state === recoveryState);
+    if (heldForEvidence
+      || missingBehaviorProof({ taskId, inputRef: inputRef ?? undefined, diagnosticJson }, workspaceDir)) {
+      scan.incompleteCandidates += 1;
+      continue;
+    }
     const painId = ownString(parsed, 'sourcePainId')
       ?? (inputRef === null ? null : canonicalPainIdFromTaskRef(inputRef))
       ?? canonicalPainIdFromTaskRef(taskId);
@@ -726,6 +781,7 @@ function assembleReport(input: {
     warnings.push(`intervention evidence was not read completely (${intervention.incompleteReason ?? 'unknown'}); ledger counts are lower bounds`);
   }
   if (anchorScan.anchorNotRecorded > 0) missingEvidence.push('anchors_not_recorded_on_history');
+  if (anchorScan.incompleteCandidates > 0) missingEvidence.push('same_anchor_pain_incomplete_candidates');
   if (intervention.pendingAssociation > 0) missingEvidence.push('pending_association_records');
 
   // Recurrence window: every same-anchor Pain at or after the first activation.
@@ -852,6 +908,7 @@ function assembleReport(input: {
         anchorMalformed: anchorScan.anchorMalformed,
         otherAnchor: anchorScan.otherAnchor,
         invalidTimestamp,
+        incompleteCandidates: anchorScan.incompleteCandidates,
         timeSource: scanTimeSource,
       },
     },
@@ -889,8 +946,10 @@ export async function readPrincipleEffectiveness(workspaceDir: string, principle
       missingEvidence: ['ledger_unavailable'],
     });
   }
-  const principleEntry: unknown = ledgerState.ledger.tree.principles[principleId];
-  if (!isRecord(principleEntry)) {
+  // rc-5: only an own ledger key is an entry. `__proto__`, `constructor` and
+  // the other inherited keys must never read as an existing principle.
+  const ledgerPrinciples = ledgerState.ledger.tree.principles;
+  if (!Object.hasOwn(ledgerPrinciples, principleId) || !isRecord(ledgerPrinciples[principleId])) {
     return earlyReport({
       principleId,
       status: 'principle_not_found',
@@ -963,7 +1022,7 @@ export async function readPrincipleEffectiveness(workspaceDir: string, principle
       activations = readActivations(db, principleId);
       receipts = readReceipts(db, principleId);
       intervention = readInterventionEvidence(new SqliteInterventionEvidenceStore(stateManager.connection), principleId);
-      anchorScan = scanAnchoredTasks(db, principleId);
+      anchorScan = scanAnchoredTasks(db, principleId, workspaceDir);
     } catch (err: unknown) {
       return earlyReport({
         principleId,

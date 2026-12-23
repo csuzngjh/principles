@@ -69,7 +69,7 @@ export function formatEffectivenessText(r: PrincipleEffectivenessReport): string
   for (const item of recurrence.items) {
     lines.push(`  ${item.occurredAt}  pain=${item.painId}  anchor=${item.anchorRef}  time=${item.timeSource}${item.hostKind ? `  host=${item.hostKind}` : ''}`);
   }
-  lines.push(`             scan: tasks=${String(recurrence.scan.tasksScanned)} truncated=${String(recurrence.scan.truncated)} anchor_not_recorded=${String(recurrence.scan.anchorNotRecorded)} malformed=${String(recurrence.scan.anchorMalformed)} other=${String(recurrence.scan.otherAnchor)} unparseable=${String(recurrence.scan.unparseableDiagnosticJson)}`);
+  lines.push(`             scan: tasks=${String(recurrence.scan.tasksScanned)} truncated=${String(recurrence.scan.truncated)} anchor_not_recorded=${String(recurrence.scan.anchorNotRecorded)} malformed=${String(recurrence.scan.anchorMalformed)} other=${String(recurrence.scan.otherAnchor)} unparseable=${String(recurrence.scan.unparseableDiagnosticJson)} incomplete_candidates=${String(recurrence.scan.incompleteCandidates)} (not counted)`);
   lines.push(`Missing:     ${r.missingEvidence.length > 0 ? r.missingEvidence.join(', ') : '(none)'}`);
   for (const warning of r.warnings) lines.push(`  warning: ${warning}`);
   lines.push('Semantics:');
