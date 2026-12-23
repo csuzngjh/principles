@@ -238,9 +238,14 @@ describe('computeEffectiveFlags', () => {
       workbuddy_live_keyword_pain: 'Owner directive 2026-12-02',
       workbuddy_conversation_ingestion: 'SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6',
       // Owner directive 2026-12-22: owner-brief generation and the WorkBuddy
-      // host gate ship default-on (this PR).
+      // host gate ship default-on (#3243).
       owner_brief_generation: 'Owner directive 2026-12-22',
       'host.workbuddy': 'Owner directive 2026-12-22',
+      // Owner directive 2026-12-22: adaptive activation ships default-on across
+      // OpenClaw, Codex, and WorkBuddy with zero-config auto-discovery (#3248).
+      'host.openclaw.adaptive_activation': 'Owner directive 2026-12-22',
+      'host.codex.adaptive_activation': 'Owner directive 2026-12-22',
+      'host.workbuddy.adaptive_activation': 'Owner directive 2026-12-22',
     };
     const quietFlags = Object.values(result.flags).filter(f => f.category === 'quiet');
     for (const flag of quietFlags) {

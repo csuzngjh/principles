@@ -70,6 +70,9 @@ let workspaceB: string;
 function writeConfig(workspace: string, mutate?: (config: ReturnType<typeof getDefaultPdConfig>) => void): void {
   fs.mkdirSync(path.join(workspace, '.pd'), { recursive: true });
   const config = getDefaultPdConfig();
+  config.features['host.codex.adaptive_activation'].enabled = false;
+  config.features['host.openclaw.adaptive_activation'].enabled = false;
+  config.features['host.workbuddy.adaptive_activation'].enabled = false;
   mutate?.(config);
   fs.writeFileSync(path.join(workspace, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
 }

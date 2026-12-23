@@ -520,6 +520,7 @@ export interface RunAdaptiveSelectionOptions {
   readonly previousUserTask?: string;
   readonly workspaceDir: string;
   readonly currentPrompt: string;
+  readonly priorMessages?: readonly {readonly text: string; readonly source?: string}[];
   readonly candidates: readonly ActivatedPrinciple[];
   readonly replacementByActivationId?: ReadonlyMap<string, ActivatedPrinciple> | undefined;
   /**
@@ -563,7 +564,11 @@ export async function runAdaptiveSelection(
 
   const built = buildBoundedSelectionInput({
     currentInput: options.currentPrompt,
-    ...(options.previousUserTask ? {priorMessages: [{text: options.previousUserTask, source: 'previous_user_task'}]} : {}),
+    ...(options.priorMessages !== undefined
+      ? {priorMessages: options.priorMessages}
+      : options.previousUserTask
+        ? {priorMessages: [{text: options.previousUserTask, source: 'previous_user_task'}]}
+        : {}),
     candidates: options.candidates,
     replacementByActivationId: options.replacementByActivationId,
     ...(options.principleContext !== undefined ? {principleContext: options.principleContext} : {}),

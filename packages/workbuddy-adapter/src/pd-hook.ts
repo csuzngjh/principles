@@ -582,7 +582,7 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
           },
         })
       : undefined;
-    if (adaptive && !adaptive.ok) {
+    if (adaptive && !adaptive.ok && config.effective.config.adaptiveActivation !== undefined) {
       // `sends: 0` is a fact, not an assumption: no request can leave when the
       // effective configuration cannot build a model (Codex precedent).
       adaptiveTurnFact = {

@@ -546,7 +546,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
   // keeps the historical behavior. Background mode never builds the sync
   // provider, so this turn cannot be scored twice.
   const adaptiveTiming = config.effective.config.adaptiveActivation?.timing === 'background' ? 'background' as const : 'sync' as const;
-  const backgroundSelectionEnabled = flags['host.codex.adaptive_activation']?.enabled === true && adaptiveTiming === 'background';
+  const backgroundSelectionEnabled = flags['host.codex.adaptive_activation']?.enabled === true && config.effective.config.adaptiveActivation !== undefined && adaptiveTiming === 'background';
 
   if (event.kind === 'turn_complete') {
     const closeWarnings = observeForwardTurnClose({
@@ -734,8 +734,8 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
       );
       if (adaptive.ok) {
         adaptivePriorityProvider = adaptive.provider;
-      } else {
-        // rc-9: an enabled-but-unusable switch is observable, never silent.
+      } else if (config.effective.config.adaptiveActivation !== undefined) {
+        // rc-9: an explicitly configured but unusable service is observable, never silent.
         // `sends: 0` is a fact, not an assumption: no request can leave when
         // the effective configuration cannot build a model.
         adaptiveTurnFact = {

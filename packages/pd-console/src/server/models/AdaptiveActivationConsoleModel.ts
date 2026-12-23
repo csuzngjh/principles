@@ -18,6 +18,7 @@ import path from 'node:path';
 import {
   readAdaptiveInjectionRecords,
   readPromptActivationCandidates,
+  resolveAdaptiveSelectionModel,
   type AdaptiveInjectionRecord,
   type PromptActivationCandidates,
 } from '@principles/host-runtime';
@@ -139,6 +140,7 @@ export interface AdaptiveActivationView {
   lastRound: {
     runId: string | null;
     appendedActivationId: string | null;
+    appendedPrincipleText?: string | null;
     activationIds: string[];
     independentRequestSent: boolean;
     /** Match keys this record was selected by — workspace + host + same turn. */
@@ -149,6 +151,27 @@ export interface AdaptiveActivationView {
    * nothing — always branch on this status, never on the record's absence.
    */
   evidence: AdaptiveEvidenceView;
+  /** Whether project Principle Context is authorized to accompany Decisions requests. */
+  sendPrincipleContext?: boolean;
+  /**
+   * Non-null when no explicit adaptiveActivation section is saved yet, but a
+   * local/env credential already unlocks zero-config auto-discovery.
+   */
+  autoDiscovered?: {
+    endpoint: string;
+    model: string;
+    apiKeyEnv: string;
+  } | null;
+  /** Available Decisions classifier presets from the builtin catalog. */
+  availablePresets?: {
+    id: string;
+    label: string;
+    catalogProvider: string | null;
+    model: string;
+    endpoint: string;
+    apiKeyEnv: string;
+    credentialReady: boolean;
+  }[];
 }
 
 const UNKNOWN_EVIDENCE: AdaptiveEvidenceView = {
@@ -295,6 +318,67 @@ export class AdaptiveActivationConsoleModel {
       if (kind !== this.hostKind && flags[flag]?.enabled === true) otherHostAaEnabled.push(kind);
     }
 
+    // Zero-config auto-discovery preview: check if a saved credential already
+    // unlocks Adaptive Activation even before the user clicks Save.
+    let autoDiscovered: AdaptiveActivationView['autoDiscovered'] = null;
+    if (!serviceConfigured && section === undefined) {
+      const probeConfig = {
+        ...config,
+        features: {
+          ...config.features,
+          [hostFlag]: { category: 'quiet' as const, enabled: true },
+        },
+      };
+      const probed = resolveAdaptiveSelectionModel(probeConfig, process.env, hostFlag as 'host.codex.adaptive_activation' | 'host.workbuddy.adaptive_activation' | 'host.openclaw.adaptive_activation');
+      if (probed.ok) {
+        autoDiscovered = {
+          endpoint: probed.model.endpoint,
+          model: probed.model.model,
+          apiKeyEnv: probed.model.apiKeyEnv,
+        };
+      }
+    }
+
+    // Build deduplicated list of available classifier presets (default preset first).
+    const availablePresets: NonNullable<AdaptiveActivationView['availablePresets']> = [
+      {
+        id: ADAPTIVE_ACTIVATION_SERVICE_PRESET.id,
+        label: ADAPTIVE_ACTIVATION_SERVICE_PRESET.label,
+        catalogProvider: null,
+        model: ADAPTIVE_ACTIVATION_SERVICE_PRESET.model,
+        endpoint: ADAPTIVE_ACTIVATION_SERVICE_PRESET.endpoint,
+        apiKeyEnv: ADAPTIVE_ACTIVATION_SERVICE_PRESET.apiKeyEnv,
+        credentialReady: pdProviderCredentials.resolve(ADAPTIVE_ACTIVATION_SERVICE_PRESET.apiKeyEnv).value !== null,
+      },
+    ];
+    const seenPresetKey = new Set<string>([`openrouter:${ADAPTIVE_ACTIVATION_SERVICE_PRESET.model}`]);
+    for (const entry of pdProviderCatalog.listClassifiers()) {
+      const key = `${entry.provider}:${entry.id}`;
+      if (seenPresetKey.has(key)) continue;
+      const defaultEnv = pdProviderCatalog.classifierDefaultApiKeyEnv(entry.provider);
+      if (!defaultEnv) continue;
+      seenPresetKey.add(key);
+      availablePresets.push({
+        id: `catalog:${entry.provider}:${entry.id}`,
+        label: `${entry.name} (${entry.provider})`,
+        catalogProvider: entry.provider,
+        model: entry.id,
+        endpoint: entry.endpoint,
+        apiKeyEnv: defaultEnv,
+        credentialReady: pdProviderCredentials.resolve(defaultEnv).value !== null,
+      });
+    }
+
+    const appendedPrinciple = lastRecord?.appendedActivationId
+      ? candidates.principles.find((p) => p.activationId === lastRecord.appendedActivationId)
+      : undefined;
+    const appendedPrincipleText = appendedPrinciple?.text
+      ? (() => {
+          const clean = appendedPrinciple.text.replace(/\s+/gu, ' ').trim();
+          return clean.length <= 140 ? clean : `${clean.slice(0, 139)}…`;
+        })()
+      : null;
+
     return {
       workspaceDir: this.workspaceDir,
       host: {
@@ -334,11 +418,15 @@ export class AdaptiveActivationConsoleModel {
       lastRound: lastRecord === null ? null : {
         runId: lastRecord.runId,
         appendedActivationId: lastRecord.appendedActivationId,
+        ...(appendedPrincipleText !== null ? { appendedPrincipleText } : {}),
         activationIds: [...lastRecord.activationIds],
         independentRequestSent: lastRecord.scored,
         matchedBy: ['workspace', 'host', 'turn'] as const,
       },
       evidence,
+      sendPrincipleContext: section?.sendPrincipleContext === true,
+      autoDiscovered,
+      availablePresets,
     };
   }
 }

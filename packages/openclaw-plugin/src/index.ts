@@ -206,7 +206,7 @@ export async function resolveOpenClawNativeGap(
     },
   });
   if (!adaptive.ok) {
-    if (adaptive.readiness !== 'disabled') api.logger.warn(`[PD:AA] ${adaptive.reason}`);
+    if (adaptive.readiness !== 'disabled' && config.effective.config.adaptiveActivation !== undefined) api.logger.warn(`[PD:AA] ${adaptive.reason}`);
     return undefined;
   }
   return adaptive.provider({

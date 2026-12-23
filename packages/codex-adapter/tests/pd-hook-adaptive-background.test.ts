@@ -166,7 +166,7 @@ async function fixture(options: FixtureOptions): Promise<string> {
   }
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
-  if (options.adaptive) config.features['host.codex.adaptive_activation'].enabled = true;
+  config.features['host.codex.adaptive_activation'].enabled = Boolean(options.adaptive);
   config.adaptiveActivation = {
     endpoint: options.endpoint ?? DECISION_ENDPOINT,
     model: DECISION_MODEL,

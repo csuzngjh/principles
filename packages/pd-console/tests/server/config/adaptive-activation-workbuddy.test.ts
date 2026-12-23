@@ -37,6 +37,9 @@ function makeWorkspace(label: string): string {
 function writeConfig(root: string, mutate?: (config: ReturnType<typeof getDefaultPdConfig>) => void): void {
   const config = getDefaultPdConfig();
   config.features['host.workbuddy'].enabled = true;
+  config.features['host.codex.adaptive_activation'].enabled = false;
+  config.features['host.openclaw.adaptive_activation'].enabled = false;
+  config.features['host.workbuddy.adaptive_activation'].enabled = false;
   mutate?.(config);
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
 }
@@ -166,6 +169,11 @@ describe('updateAdaptiveActivationSettings — host-scoped WorkBuddy switch', ()
     const workspace = makeWorkspace('shared-lock');
     writeConfig(workspace, (config) => {
       config.features['host.codex.adaptive_activation'].enabled = true;
+      config.adaptiveActivation = {
+        endpoint: 'https://existing.test/decisions',
+        model: 'existing-model',
+        apiKeyEnv: 'EXISTING_KEY',
+      };
     });
     // Codex owns the shared service config: the WorkBuddy entry cannot rewrite it.
     const refused = updateAdaptiveActivationSettings(workspace, {

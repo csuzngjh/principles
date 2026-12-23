@@ -1120,15 +1120,16 @@ const ADAPTIVE_ACTIVATION_FLAG_NAMES: ReadonlySet<string> = new Set([
  * `codex` remains the default so the original card, its API contract and the
  * parallel PRI-1196 Codex work stay untouched.
  */
-export type AdaptiveActivationHost = 'codex' | 'workbuddy';
+export type AdaptiveActivationHost = 'codex' | 'workbuddy' | 'openclaw';
 
 export const ADAPTIVE_ACTIVATION_HOST_FLAGS: Readonly<Record<AdaptiveActivationHost, string>> = {
   codex: 'host.codex.adaptive_activation',
   workbuddy: 'host.workbuddy.adaptive_activation',
+  openclaw: 'host.openclaw.adaptive_activation',
 };
 
 export function isAdaptiveActivationHost(value: unknown): value is AdaptiveActivationHost {
-  return value === 'codex' || value === 'workbuddy';
+  return value === 'codex' || value === 'workbuddy' || value === 'openclaw';
 }
 
 /**
@@ -1149,7 +1150,7 @@ export const ADAPTIVE_ACTIVATION_SERVICE_PRESET = {
 
 export type AdaptiveServicePresetId = typeof ADAPTIVE_ACTIVATION_SERVICE_PRESET.id;
 
-const ADAPTIVE_ACTIVATION_UPDATE_KEYS: ReadonlySet<string> = new Set(['enabled', 'service', 'host', 'timing']);
+const ADAPTIVE_ACTIVATION_UPDATE_KEYS: ReadonlySet<string> = new Set(['enabled', 'service', 'host', 'timing', 'catalogProvider', 'model', 'sendPrincipleContext']);
 
 export interface AdaptiveActivationUpdateResultOk {
   ok: true;
@@ -1305,21 +1306,28 @@ export function updateAdaptiveActivationSettings(
   }
   const requestedHost = payload.host;
   if (requestedHost !== undefined && !isAdaptiveActivationHost(requestedHost)) {
-    return { ok: false, statusCode: 400, error: 'unknown_host', message: `Unknown Adaptive host '${String(requestedHost)}'. Supported hosts: codex, workbuddy` };
+    return { ok: false, statusCode: 400, error: 'unknown_host', message: `Unknown Adaptive host '${String(requestedHost)}'. Supported hosts: codex, workbuddy, openclaw` };
   }
   const host: AdaptiveActivationHost = isAdaptiveActivationHost(requestedHost) ? requestedHost : 'codex';
   const hostFlag = ADAPTIVE_ACTIVATION_HOST_FLAGS[host];
   const hasEnabled = Object.hasOwn(payload, 'enabled');
   const hasService = Object.hasOwn(payload, 'service');
+  const hasCatalogProvider = Object.hasOwn(payload, 'catalogProvider');
+  const hasModel = Object.hasOwn(payload, 'model');
+  const hasCatalogService = hasCatalogProvider || hasModel;
   const hasTiming = Object.hasOwn(payload, 'timing');
+  const hasSendPrincipleContext = Object.hasOwn(payload, 'sendPrincipleContext');
   if (hasTiming && host !== 'codex') {
     return {ok: false, statusCode: 400, error: 'adaptive_timing_unsupported_host', message: 'Selection timing is configurable only for Codex.'};
   }
-  if (!hasEnabled && !hasService && !hasTiming) {
-    return { ok: false, statusCode: 400, error: 'bad_request', message: 'Nothing to update: send enabled, service and/or timing' };
+  if (!hasEnabled && !hasService && !hasCatalogService && !hasTiming && !hasSendPrincipleContext) {
+    return { ok: false, statusCode: 400, error: 'bad_request', message: 'Nothing to update: send enabled, service, catalogProvider+model, timing and/or sendPrincipleContext' };
   }
   if (hasEnabled && typeof payload.enabled !== 'boolean') {
     return { ok: false, statusCode: 400, error: 'bad_request', message: `enabled must be a boolean. Got: ${typeof payload.enabled}` };
+  }
+  if (hasSendPrincipleContext && typeof payload.sendPrincipleContext !== 'boolean') {
+    return { ok: false, statusCode: 400, error: 'bad_request', message: `sendPrincipleContext must be a boolean. Got: ${typeof payload.sendPrincipleContext}` };
   }
   if (hasTiming && payload.timing !== 'sync' && payload.timing !== 'background') {
     return {
@@ -1330,15 +1338,50 @@ export function updateAdaptiveActivationSettings(
       nextAction: "Send { timing: 'sync' } (decide before the first request) or { timing: 'background' } (send Native first, append later in the turn)",
     };
   }
+  if (hasService && hasCatalogService) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'bad_request',
+      message: 'Send either service preset id OR catalogProvider + model, not both.',
+    };
+  }
   if (hasService && payload.service !== ADAPTIVE_ACTIVATION_SERVICE_PRESET.id) {
     return {
       ok: false,
       statusCode: 400,
       error: 'unknown_service',
-      message: `Unknown service '${String(payload.service)}'. The first version supports only '${ADAPTIVE_ACTIVATION_SERVICE_PRESET.id}'.`,
-      nextAction: 'Send { service: "decisions-openrouter-respan" }',
+      message: `Unknown service '${String(payload.service)}'. Supported preset: '${ADAPTIVE_ACTIVATION_SERVICE_PRESET.id}', or pass { catalogProvider, model }.`,
+      nextAction: 'Send { service: "decisions-openrouter-respan" } or { catalogProvider, model }',
     };
   }
+  let catalogProviderValue: string | undefined;
+  let catalogModelValue: string | undefined;
+  if (hasCatalogService) {
+    if (typeof payload.catalogProvider !== 'string' || !payload.catalogProvider.trim()
+      || typeof payload.model !== 'string' || !payload.model.trim()) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'bad_request',
+        message: 'Both catalogProvider and model must be non-empty strings.',
+      };
+    }
+    catalogProviderValue = payload.catalogProvider.trim();
+    catalogModelValue = payload.model.trim();
+    const hit = pdProviderCatalog.findClassifier(catalogProviderValue, catalogModelValue);
+    if (!hit) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'unknown_service',
+        message: `Classifier model '${catalogProviderValue}/${catalogModelValue}' is not in the supported catalog.`,
+      };
+    }
+    catalogProviderValue = hit.provider;
+    catalogModelValue = hit.id;
+  }
+  const hasAnyServiceWrite = hasService || hasCatalogService;
   const enableRequested = hasEnabled && payload.enabled === true;
 
   const rawRead = readRawConfigForUpdate(workspaceDir);
@@ -1353,14 +1396,14 @@ export function updateAdaptiveActivationSettings(
 
   const currentSection = config.adaptiveActivation;
   const replaceableIds = currentSection?.replaceableActivationIds ?? [];
-  if (replaceableIds.length > 0 && (hasService || enableRequested)) {
+  if (replaceableIds.length > 0 && (hasAnyServiceWrite || enableRequested)) {
     // Replacement mode is an existing Owner decision: preserve it untouched and
     // offer the disable path rather than silently changing its semantics.
     return {
       ok: false,
       statusCode: 409,
       error: 'append_only_conflict',
-      message: `This workspace configures adaptiveActivation.replaceableActivationIds (${replaceableIds.join(', ')}), which runs REPLACEMENT mode. The Console entry ships append-only and will not ${hasService ? 'rewrite the shared service configuration' : 'enable this mode'}.`,
+      message: `This workspace configures adaptiveActivation.replaceableActivationIds (${replaceableIds.join(', ')}), which runs REPLACEMENT mode. The Console entry ships append-only and will not ${hasAnyServiceWrite ? 'rewrite the shared service configuration' : 'enable this mode'}.`,
       nextAction: 'Keep the existing configuration unchanged (disable is still allowed), or remove adaptiveActivation.replaceableActivationIds in .pd/config.yaml to switch to append-only.',
     };
   }
@@ -1369,7 +1412,7 @@ export function updateAdaptiveActivationSettings(
   // be blocked by its own flag, but must still be blocked by Codex/OpenClaw.
   const otherHostAaEnabled = (['host.codex.adaptive_activation', 'host.openclaw.adaptive_activation', 'host.workbuddy.adaptive_activation'] as const)
     .filter((name) => name !== hostFlag && config.features[name]?.enabled === true);
-  if (hasService && otherHostAaEnabled.length > 0) {
+  if (hasAnyServiceWrite && isConfiguredSection(currentSection) && otherHostAaEnabled.length > 0) {
     return {
       ok: false,
       statusCode: 409,
@@ -1385,7 +1428,12 @@ export function updateAdaptiveActivationSettings(
         model: ADAPTIVE_ACTIVATION_SERVICE_PRESET.model,
         apiKeyEnv: ADAPTIVE_ACTIVATION_SERVICE_PRESET.apiKeyEnv,
       }
-    : currentSection;
+    : hasCatalogService && catalogProviderValue && catalogModelValue
+      ? {
+          catalogProvider: catalogProviderValue,
+          model: catalogModelValue,
+        }
+      : currentSection;
   if (enableRequested && !isConfiguredSection(effectiveSection)) {
     return {
       ok: false,
@@ -1450,12 +1498,41 @@ export function updateAdaptiveActivationSettings(
       responseModels: [...ADAPTIVE_ACTIVATION_SERVICE_PRESET.responseModels],
     };
   }
+  if (hasCatalogService && catalogProviderValue && catalogModelValue) {
+    const existingSectionRaw = Object.hasOwn(rawConfig, 'adaptiveActivation') && isRecord(rawConfig.adaptiveActivation)
+      ? rawConfig.adaptiveActivation
+      : {};
+    const catalogBase = Object.fromEntries(
+      Object.entries(existingSectionRaw).filter(([key]) =>
+        key !== 'endpoint' && key !== 'provider' && key !== 'responseModels' && key !== 'apiKeyEnv'),
+    );
+    rawConfig.adaptiveActivation = {
+      ...catalogBase,
+      catalogProvider: catalogProviderValue,
+      model: catalogModelValue,
+    };
+  }
   if (hasTiming) {
     // Merge into whatever section the service write (if any) just produced.
     const existingSectionRaw = Object.hasOwn(rawConfig, 'adaptiveActivation') && isRecord(rawConfig.adaptiveActivation)
       ? rawConfig.adaptiveActivation
       : {};
     rawConfig.adaptiveActivation = {...existingSectionRaw, timing: payload.timing};
+  }
+  if (hasSendPrincipleContext) {
+    if (!isConfiguredSection(effectiveSection)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'adaptive_activation_not_configured',
+        message: 'Cannot save sendPrincipleContext: no complete adaptiveActivation section is configured in this workspace.',
+        nextAction: `Save a Decisions service preset first, then toggle project context.`,
+      };
+    }
+    const existingSectionRaw = Object.hasOwn(rawConfig, 'adaptiveActivation') && isRecord(rawConfig.adaptiveActivation)
+      ? rawConfig.adaptiveActivation
+      : {};
+    rawConfig.adaptiveActivation = {...existingSectionRaw, sendPrincipleContext: payload.sendPrincipleContext === true};
   }
 
   const validation = validatePdConfig(rawConfig);

@@ -204,6 +204,20 @@ describe('configuration faults stay distinguishable from transport failure', () 
     }
   });
 
+  it('auto-discovers a builtin classifier model out of the box when adaptiveActivation is omitted and a key is present', () => {
+    const discovered = resolveAdaptiveSelectionModel(
+      configWith(),
+      { OPENROUTER_API_KEY: 'sk-or-auto-discovered' },
+    );
+    expect(discovered.ok).toBe(true);
+    if (discovered.ok) {
+      expect(discovered.model.apiKeyEnv).toBe('OPENROUTER_API_KEY');
+      expect(discovered.model.model).toBe('respan/span-01-lite:free');
+      expect(discovered.model.endpoint).toMatch(/^https:\/\//);
+    }
+  });
+
+
   const credentialIsolationEnv = (): Record<string, string | undefined> => ({
     // Isolate the ~/.pd/credentials.yaml fallback (PRI-1213) so the catalog
     // resolution below is driven only by the env record passed in.
