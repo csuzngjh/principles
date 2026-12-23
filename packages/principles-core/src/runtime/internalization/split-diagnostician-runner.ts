@@ -40,6 +40,7 @@ import type { RetryPolicy } from '../store/lifecycle/retry-policy.js';
 import { DefaultDiagnosticianValidator } from '../runner/default-validator.js';
 import { PDRuntimeError } from '../error-categories.js';
 import { createPITaskDiagnosticJson } from './pitask-metadata.js';
+import { isRetryWaitBackoffElapsed } from './internalization-task-guards.js';
 import { resolveExecutionTiming, type ExecutionTiming } from '../config/execution-timing.js';
 import { LeaseHeartbeat } from '../store/lifecycle/lease-heartbeat.js';
 import { leaseFenceOf, type LeaseFence } from '../store/lifecycle/lease-fence.js';
@@ -699,9 +700,9 @@ export class SplitDiagnosticianRunner {
   }
 
   /**
-   * Ensure a sub-task exists. If it already exists in `retry_wait` status,
-   * transition it to `pending` WITHOUT resetting attemptCount (ERR-067 fix:
-   * previously attemptCount was reset to 0, losing retry progress).
+   * Ensure a sub-task exists. A cooling retry_wait is kept as-is, so a parent
+   * that was restarted does not discard the child's persisted retry-after.
+   * An elapsed retry_wait may return to pending without resetting attempts.
    *
    * If it exists in `failed` status, also transition to `pending` without
    * resetting attemptCount — the retry policy will check shouldRetry().
@@ -737,7 +738,7 @@ export class SplitDiagnosticianRunner {
     // The retry policy (shouldRetry) uses attemptCount to decide whether
     // to retry. Resetting it would cause infinite retries.
     // P1-2 fix: check shouldRetry() before transitioning failed → pending.
-    if (existing.status === 'retry_wait') {
+    if (existing.status === 'retry_wait' && isRetryWaitBackoffElapsed(existing.status, existing.leaseExpiresAt)) {
       await this.stateManager.updateTask(taskId, {
         status: 'pending',
         lastError: null,
@@ -771,7 +772,7 @@ export class SplitDiagnosticianRunner {
    * Run a stage's runner with retry support (ERR-067 fix).
    *
    * When the sub-runner returns `retried`, this method:
-   * 1. Waits for the backoff period calculated by the retry policy
+   * 1. Waits for the durable retry-after written by the retry policy
    * 2. Re-runs the sub-runner
    * 3. Repeats until the result is `succeeded` or `failed`
    *
@@ -789,17 +790,30 @@ export class SplitDiagnosticianRunner {
     let attempt = 0;
 
     while (true) {
-      attempt++;
-      // SPEC §5.1: never start a stage (or a retry) with no parent budget left.
-      if (isParentBudgetExhausted(deadline, this.monotonicClock)) {
+      // Re-read the child's durable wait before either a hot retry or a cold
+      // resume. Re-running the policy here would draw new jitter and use a
+      // different attempt index from the state manager that wrote the wait.
+      const current = await this.stateManager.getTask(taskId);
+      const retryAfterMs = current?.status === 'retry_wait'
+        ? Date.parse(current.leaseExpiresAt ?? '') - Date.now()
+        : 0;
+      const remainingMs = this.remainingParentBudgetMs(deadline);
+      if (remainingMs <= 0) {
         return {
           status: 'failed',
           taskId,
           errorCategory: 'timeout',
-          failureReason: `Stage ${stageLabel}: parent execution budget exhausted before attempt ${attempt}`,
+          failureReason: `Stage ${stageLabel}: parent execution budget exhausted before attempt ${attempt + 1}`,
           attemptCount: 0,
         };
       }
+      // The same legacy missing/invalid date behavior as the shared retry
+      // guard: these dates do not impose a wait. Never extend the parent budget.
+      if (retryAfterMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(retryAfterMs, remainingMs)));
+        continue;
+      }
+      attempt++;
       const result = await runFn(taskId, deadline);
 
       if (result.status === 'succeeded' || result.status === 'failed') {
@@ -832,15 +846,7 @@ export class SplitDiagnosticianRunner {
           };
         }
 
-        // Calculate backoff from task state
-        const backoffMs = task
-          ? this.retryPolicy.calculateBackoff(task.attemptCount)
-          : 30_000; // fallback: 30s
-
-        // SPEC §5.1: backoff may never exceed the remaining parent budget, and
-        // a retry that would start after the deadline is not attempted at all.
-        const remainingMs = this.remainingParentBudgetMs(deadline);
-        if (remainingMs <= 0) {
+        if (this.remainingParentBudgetMs(deadline) <= 0) {
           return {
             status: 'failed',
             taskId: result.taskId,
@@ -849,10 +855,7 @@ export class SplitDiagnosticianRunner {
             attemptCount: result.attemptCount,
           };
         }
-        await new Promise((resolve) => setTimeout(resolve, Math.min(backoffMs, remainingMs)));
-
-        // Re-run the stage — the sub-runner will acquire the lease on the
-        // retry_wait task and attempt execution again
+        // The next loop observes the retry-after already stored by the stage.
         continue;
       }
 
