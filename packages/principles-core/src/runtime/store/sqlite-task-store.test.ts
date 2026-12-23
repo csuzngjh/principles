@@ -90,7 +90,7 @@ describe('SqliteTaskStore', () => {
     for (const [taskId, leaseExpiresAt] of [
       ['a-future', new Date(nowMs + 1).toISOString()],
       ['b-exactly-due', '2026-01-02T13:00:00.042+01:00'],
-      ['c-missing', null],
+      ['c-missing', undefined],
       ['d-unparseable', 'legacy-unknown'],
     ] as const) {
       await store.createTask(makeTaskInput({ taskId, status: 'retry_wait', leaseExpiresAt }));
