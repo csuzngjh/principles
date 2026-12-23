@@ -12,11 +12,11 @@
  * Never throws: ledger failures degrade to false + caller-side warn (rc-9) —
  * the hook decision (block/allow/inject) is NEVER affected by ledger writes.
  */
-import { SqliteConnection, RECEIPT_RETENTION_POLICY_DAYS, safeStringifyPreview } from '@principles/core/runtime';
+import { SqliteConnection, SqliteInterventionEvidenceStore, RECEIPT_RETENTION_POLICY_DAYS, safeStringifyPreview } from '@principles/core/runtime';
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { getInjectedPrincipleIds, getInjectedActivationIds } from './session-tracker.js';
 import { recordSelfReportEvidence } from './intervention-evidence-recorder.js';
+import { SystemLogger } from './system-logger.js';
 import { isRecord, normalizeWorkspaceKey } from '../utils/io.js';
 
 export type PrincipleApplicationLevel = 'effect' | 'presence';
@@ -47,6 +47,19 @@ const RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 const connections = new Map<string, SqliteConnection>();
 const lastRetentionSweepAtByWorkspace = new Map<string, number>();
+
+/**
+ * PRI-755 run-scoped receipts (2026-12-23 review R1b/R4): the two fail-closed
+ * capture skips below would otherwise be log-only. Each emits its stable
+ * reason token ONCE PER PROCESS through SystemLogger — the plugin's existing
+ * event-log channel — so a host that never provides a native run id (or runs
+ * this plugin against an older published core) leaves a durable, greppable
+ * trace instead of silently producing zero self-report rows.
+ */
+const SELF_REPORT_NATIVE_RUN_MISSING = 'self_report_native_run_missing';
+const SELF_REPORT_RECEIPT_READER_UNAVAILABLE = 'self_report_prompt_receipt_reader_unavailable';
+let loggedNativeRunMissingOnce = false;
+let loggedReceiptReaderUnavailableOnce = false;
 
 function getConnection(workspaceDir: string): SqliteConnection {
   const key = normalizeWorkspaceKey(workspaceDir);
@@ -187,48 +200,31 @@ export function recordSelfReportFromText(
   workspaceDir: string,
   text: unknown,
   sessionId: string | undefined,
-  logger?: { warn?: (message: string) => void; info?: (message: string) => void },
+  options: {
+    runId?: string;
+    logger?: { warn?: (message: string) => void; info?: (message: string) => void };
+  } = {},
 ): number {
+  const { runId, logger } = options;
   if (typeof text !== 'string' || text.length === 0) return 0;
 
-  // PRI-755: a self-report row is evidence only if the reported id was actually
-  // injected into this session's prompt context (tracked per turn by
-  // session-tracker at prompt build, PRI-534). An untracked session cannot
-  // prove membership — markers are skipped with a structured warn (rc-9),
-  // never written on faith. This bounds the ledger to verified claims: a
-  // hallucinated, echoed, or legacy-block principle id never becomes history.
-  // Scan FIRST: text without any marker must not produce membership warnings.
   const matches = [...text.matchAll(SELF_REPORT_MARKER)];
   if (matches.length === 0) return 0;
-
-  const injectedIds = sessionId ? getInjectedPrincipleIds(sessionId, workspaceDir) : undefined;
-  if (!injectedIds) {
-    logger?.warn?.(
-      `[PD:ReceiptLedger] self_report capture skipped: no tracked injection set for session ${safeLogField(sessionId)} — marker not verifiable (PRI-755)`,
-    );
+  if (!sessionId || !runId) {
+    logger?.warn?.(`[PD:ReceiptLedger] ${SELF_REPORT_NATIVE_RUN_MISSING}: callback carries no native session/run identity; marker not verifiable (PRI-755); next: nothing to repair — the host must provide runId on llm_output`);
+    // R1b: once per process, on the plugin's durable event log, not only the
+    // transient logger — capture stopping for a run-less host must be findable.
+    if (!loggedNativeRunMissingOnce) {
+      loggedNativeRunMissingOnce = true;
+      SystemLogger.log(workspaceDir, SELF_REPORT_NATIVE_RUN_MISSING, 'self-report capture paused: callback has no native run id; markers are not verifiable without their own run');
+    }
     return 0;
   }
-  const injected = new Set(injectedIds);
-  // PRI-899: the activation that carried this principle into the prompt. The
-  // pairing array is index-aligned with `injectedIds` (same arrays the presence
-  // writer consumed), so the reported principle resolves to its own activation.
-  // Absence (undefined/[]) records the row unlinked — never a guess.
-  const injectedActivationIds = sessionId ? getInjectedActivationIds(sessionId, workspaceDir) : undefined;
 
   let written = 0;
   for (const match of matches) {
     const principleId = (match[1] ?? '').trim();
     if (principleId.length === 0) continue;
-    if (!injected.has(principleId)) {
-      logger?.warn?.(
-        `[PD:ReceiptLedger] self_report skipped: principle ${safeLogField(principleId)} was not injected into session ${safeLogField(sessionId)} — unverified claim not recorded (PRI-755)`,
-      );
-      continue;
-    }
-    const pairedActivationId = injectedActivationIds?.[injectedIds.indexOf(principleId)];
-    const activationId = typeof pairedActivationId === 'string' && pairedActivationId.length > 0
-      ? pairedActivationId
-      : null;
     // F13 (2026-11-29 review): the persisted value is a FACT-ONLY fingerprint
     // — sha256 + byte length of the reported claim, never the verbatim text.
     // The previous 200-char verbatim slice was reversible original text and
@@ -239,13 +235,37 @@ export function recordSelfReportFromText(
       ? `sha256:${createHash('sha256').update(reported).digest('hex')}(${Buffer.byteLength(reported, 'utf8')}B)`
       : '';
     try {
-      const db = getConnection(workspaceDir).getDb();
+      const connection = getConnection(workspaceDir);
+      const evidenceStore = new SqliteInterventionEvidenceStore(connection);
+      // R4 (2026-12-23 review): mixed-install protection, same pattern as the
+      // PR #3234/#3236 capability guards. The plugin's `^14.3.0` range admits
+      // an older published core whose SqliteInterventionEvidenceStore lacks
+      // this new method; calling it would throw a TypeError inside the catch
+      // below and mask the real cause as a generic write failure. Skipping is
+      // an install-layout protection (new plugin + older core in one `^`
+      // range), NOT a legacy-data fallback — and it must never fall back to
+      // the session-snapshot attribution this PR replaced.
+      if (typeof evidenceStore.readOpenClawPromptDelivery !== 'function') {
+        logger?.warn?.(`[PD:ReceiptLedger] ${SELF_REPORT_RECEIPT_READER_UNAVAILABLE}: installed @principles/core lacks readOpenClawPromptDelivery; self-report capture paused; next: upgrade @principles/core to a version with run-scoped prompt receipts`);
+        if (!loggedReceiptReaderUnavailableOnce) {
+          loggedReceiptReaderUnavailableOnce = true;
+          SystemLogger.log(workspaceDir, SELF_REPORT_RECEIPT_READER_UNAVAILABLE, 'self-report capture paused: core is missing readOpenClawPromptDelivery (mixed install); upgrade @principles/core');
+        }
+        continue;
+      }
+      const delivery = evidenceStore.readOpenClawPromptDelivery({ sessionId, runId, principleId });
+      if (!delivery) {
+        logger?.warn?.(`[PD:ReceiptLedger] self_report skipped: principle ${safeLogField(principleId)} has no unique prompt delivery in this run; marker not verifiable (PRI-755)`);
+        continue;
+      }
+      const { activationRef, contentRef } = delivery;
+      const db = connection.getDb();
       sweepRetention(workspaceDir, db);
       const result = db.prepare(`
         INSERT OR IGNORE INTO principle_applications
           (principle_id, activation_id, channel, level, kind, session_id, digest, created_at)
         VALUES (?, ?, 'prompt', 'effect', 'self_reported', ?, ?, ?)
-      `).run(principleId, activationId, sessionId ?? null, digest, new Date().toISOString());
+      `).run(principleId, activationRef.activationId, sessionId, digest, new Date().toISOString());
       const changes = typeof result === 'object' && result !== null
         ? ((result as { changes?: number }).changes ?? 0)
         : 0;
@@ -265,7 +285,11 @@ export function recordSelfReportFromText(
             workspaceDir,
             sessionId,
             principleId,
+            // Only this insertion is known to come from the current native run.
+            // A later callback can repair an old mirror from its source row,
+            // but must never attach content refs to that historical claim.
             ...(source.activation_id !== null ? { activationId: source.activation_id } : {}),
+            ...(changes > 0 ? { deliveryRefs: { activationRef, contentRef } } : {}),
             claimText: source.digest,
             occurredAt: source.created_at,
             logger,
@@ -384,4 +408,7 @@ export function clearPrincipleApplicationLedgerCache(): void {
   }
   connections.clear();
   lastRetentionSweepAtByWorkspace.clear();
+  // Reset the once-per-process skip markers so each test observes them fresh.
+  loggedNativeRunMissingOnce = false;
+  loggedReceiptReaderUnavailableOnce = false;
 }

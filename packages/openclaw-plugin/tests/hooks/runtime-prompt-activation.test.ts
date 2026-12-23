@@ -1290,7 +1290,11 @@ describe('Controlled admission — real local/shared entries', () => {
 
     const sessionTracker = await import('../../src/core/session-tracker.js');
     expect(sessionTracker.getInjectedPrincipleIds(replaySessionId)).toEqual(baseline.principleIds);
-    expect(sessionTracker.getInjectedActivationIds(replaySessionId)).toEqual(baseline.activationIds);
+    // R6: the pairing reader is retired (attribution reads persisted
+    // deliveries now) — the pairing the writer stored stays assertable via
+    // listSessions (getSession is mocked for GFI in this file).
+    const replaySession = sessionTracker.listSessions(tempWorkspaceDir).find(s => s.sessionId === replaySessionId);
+    expect(replaySession?.injectedActivationIds).toEqual(baseline.activationIds);
 
     const presenceRows = sqliteConn.getDb().prepare(`
       SELECT principle_id, activation_id FROM principle_applications

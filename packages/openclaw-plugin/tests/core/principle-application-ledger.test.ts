@@ -3,12 +3,12 @@
  * the BDD scenarios do not pin down — id pairing alignment and digest bounds
  * are call-site obligations; these tests document the writer-side contract.
  *
- * PRI-755: self-report capture validates the reported id against the session's
- * tracked prompt-injection set (session-tracker) — the mission's soundness
+ * PRI-755: self-report capture validates the reported id against the native run's
+ * persisted prompt-delivery receipt — the mission's soundness
  * guarantee: every recorded self_reported row's principle id was actually
  * injected into that session.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -20,8 +20,8 @@ import {
   recordSelfReportFromText,
   clearPrincipleApplicationLedgerCache,
 } from '../../src/core/principle-application-ledger.js';
-import { setInjectedPrincipleIds, clearSession } from '../../src/core/session-tracker.js';
-import { primeOpenclawTestDatabases } from '../test-utils.js';
+import { SystemLogger } from '../../src/core/system-logger.js';
+import { primeOpenclawTestDatabases, seedOpenClawPromptDelivery } from '../test-utils.js';
 
 describe('alignActivationIds (review fix: injected-subset pairing)', () => {
   const principles = [
@@ -45,11 +45,16 @@ describe('alignActivationIds (review fix: injected-subset pairing)', () => {
   });
 });
 
-describe('recordSelfReportFromText — PRI-755 injection-set validation', () => {
+describe('recordSelfReportFromText — PRI-755 native prompt delivery validation', () => {
   let workspaceDir = '';
   let readerConn: SqliteConnection | undefined;
   const warnings: string[] = [];
   const logger = { warn: (m: string) => warnings.push(m) };
+  const receiptOptions = { runId: 'native-run', logger };
+  const deliver = (sessionId: string, activationId = 'act-fixture', artifactId = 'art-fixture', runId = 'native-run'): void => {
+    seedOpenClawPromptDelivery({ workspaceDir, sessionId, runId, principleId: 'T-01', activationId, artifactId });
+  };
+
 
   const enableFlag = (): void => {
     const cfg = getDefaultPdConfig() as unknown as {
@@ -110,19 +115,16 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
     readerConn?.close();
     readerConn = undefined;
     clearPrincipleApplicationLedgerCache();
-    clearSession('sess-valid');
-    clearSession('sess-partial');
-    clearSession('sess-none');
     fs.rmSync(workspaceDir, { recursive: true, force: true });
   });
 
   it('Case 1: reported id in the tracked injection set → recorded', () => {
-    setInjectedPrincipleIds('sess-valid', ['T-01', 'T-02']);
+    deliver('sess-valid');
     const written = recordSelfReportFromText(
       workspaceDir,
       '📌 应用了你的原则「T-01」：先读调用方再动手',
       'sess-valid',
-      logger,
+      receiptOptions,
     );
     expect(written).toBe(1);
     expect(countSelfReports()).toBe(1);
@@ -130,16 +132,16 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
   });
 
   it('Case 2: reported id not in the tracked injection set → skipped with warn', () => {
-    setInjectedPrincipleIds('sess-partial', ['T-01']);
+    deliver('sess-partial');
     const written = recordSelfReportFromText(
       workspaceDir,
       '📌 应用了你的原则「T-06」：自称用了没注入的原则',
       'sess-partial',
-      logger,
+      receiptOptions,
     );
     expect(written).toBe(0);
     expect(countSelfReports()).toBe(0);
-    expect(warnings.some((m) => m.includes('T-06') && m.includes('not injected'))).toBe(true);
+    expect(warnings.some((m) => m.includes('T-06') && m.includes('no unique prompt delivery'))).toBe(true);
   });
 
   it('Case 3: session without a tracked injection set → not recorded', () => {
@@ -147,17 +149,17 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       workspaceDir,
       '📌 应用了你的原则「T-01」：会话从未注入',
       'sess-none',
-      logger,
+      receiptOptions,
     );
     expect(written).toBe(0);
     expect(countSelfReports()).toBe(0);
-    expect(warnings.some((m) => m.includes('no tracked injection set'))).toBe(true);
+    expect(warnings.some((m) => m.includes('no unique prompt delivery'))).toBe(true);
   });
 
   it('duplicate report (same session × principle) → still exactly one row', () => {
-    setInjectedPrincipleIds('sess-valid', ['T-01']);
-    recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「T-01」：第一次', 'sess-valid', logger);
-    recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「T-01」：第二次', 'sess-valid', logger);
+    deliver('sess-valid');
+    recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「T-01」：第一次', 'sess-valid', receiptOptions);
+    recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「T-01」：第二次', 'sess-valid', receiptOptions);
     expect(countSelfReports()).toBe(1);
   });
 
@@ -191,19 +193,24 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       faultDb.getDb().exec(`
         CREATE TRIGGER fail_first_normalized_mirror
         BEFORE INSERT ON intervention_evidence_records
+        WHEN NEW.record_kind = 'application'
         BEGIN SELECT RAISE(ABORT, 'injected first-mirror failure'); END;
       `);
       faultDb.close();
-      setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-original']);
+      deliver(sessionId, 'act-original', 'art-original');
+      // A second run submitted the same activation before the first claim.
+      // Its identical callback after a mirror failure cannot prove the first
+      // claim's content provenance, even though id, digest and time all match.
+      deliver(sessionId, 'act-original', 'art-original', 'nearby-native-run');
       recordSelfReportFromText(
         workspaceDir,
         '📌 应用了你的原则「T-01」：原始持久化声明',
         sessionId,
-        logger,
+        receiptOptions,
       );
       expect(countSelfReports()).toBe(1);
       const countNormalizedRows = (): number => (readerConn!.getDb()
-        .prepare('SELECT COUNT(*) AS n FROM intervention_evidence_records')
+        .prepare("SELECT COUNT(*) AS n FROM intervention_evidence_records WHERE record_kind = 'application'")
         .get() as { n: number }).n;
       expect(countNormalizedRows()).toBe(0);
       expect(warnings).toEqual(expect.arrayContaining([expect.stringContaining('injected first-mirror failure')]));
@@ -213,12 +220,19 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       clearFaultDb.getDb().prepare('UPDATE activations SET deactivated_at = ? WHERE activation_id = ?')
         .run('2026-10-02T00:00:00.000Z', 'act-original');
       clearFaultDb.close();
-      setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-current']);
+      recordSelfReportFromText(
+        workspaceDir,
+        '📌 应用了你的原则「T-01」：原始持久化声明',
+        sessionId,
+        { runId: 'nearby-native-run', logger },
+      );
+      expect(countNormalizedRows()).toBe(1);
+      deliver(sessionId, 'act-current', 'art-current', 'second-native-run');
       recordSelfReportFromText(
         workspaceDir,
         '📌 应用了你的原则「T-01」：重放时的新声明',
         sessionId,
-        logger,
+        { runId: 'second-native-run', logger },
       );
 
       const source = readerConn!.getDb().prepare(`
@@ -262,7 +276,7 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
         expect(audit.relations.unresolvedReferences).toHaveLength(0);
       }
     } finally {
-      clearSession(sessionId);
+      clearPrincipleApplicationLedgerCache();
     }
   });
 
@@ -287,32 +301,23 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
 
     const sessionId = 'sess-self-report-missing-activation';
     try {
-      const faultDb = new SqliteConnection(workspaceDir);
-      faultDb.getDb().exec(`
-        CREATE TRIGGER fail_missing_activation_mirror
-        BEFORE INSERT ON intervention_evidence_records
-        BEGIN SELECT RAISE(ABORT, 'injected missing-activation mirror failure'); END;
-      `);
-      faultDb.close();
-      setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-original-missing']);
-      recordSelfReportFromText(
-        workspaceDir,
-        '📌 应用了你的原则「T-01」：原始声明缺少activation行',
-        sessionId,
-        logger,
-      );
-      const clearFaultDb = new SqliteConnection(workspaceDir);
-      clearFaultDb.getDb().exec('DROP TRIGGER fail_missing_activation_mirror');
-      clearFaultDb.close();
+      // Historical source row from a pre-run-bound writer. A missing early
+      // activation must stay partial and cannot be upgraded from a later run.
+      const legacyDb = new SqliteConnection(workspaceDir);
+      legacyDb.getDb().prepare(`INSERT INTO principle_applications
+        (principle_id, activation_id, channel, level, kind, session_id, digest, created_at)
+        VALUES ('T-01', 'act-original-missing', 'prompt', 'effect', 'self_reported', ?, ?, ?)`)
+        .run(sessionId, `sha256:${'a'.repeat(64)}(10B)`, new Date().toISOString());
+      legacyDb.close();
 
       // Replay sees a different current injection, but must use the durable
       // source activation id instead of silently attributing today's one.
-      setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-current']);
+      deliver(sessionId, 'act-current', 'art-current', 'second-native-run');
       recordSelfReportFromText(
         workspaceDir,
         '📌 应用了你的原则「T-01」：重放时的声明',
         sessionId,
-        logger,
+        { runId: 'second-native-run', logger },
       );
 
       const source = readerConn!.getDb().prepare(`
@@ -350,7 +355,7 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
         });
       }
     } finally {
-      clearSession(sessionId);
+      clearPrincipleApplicationLedgerCache();
     }
   });
 
@@ -375,8 +380,8 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
 
     const sessionId = 'sess-self-report-stable-mirror';
     try {
-      setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-stable']);
-      recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「T-01」：持久声明', sessionId, logger);
+      deliver(sessionId, 'act-stable', 'art-stable');
+      recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「T-01」：持久声明', sessionId, receiptOptions);
       const before = readerConn!.getDb().prepare(`
         SELECT source_kind, activation_id, activation_ref_json, record_digest FROM intervention_evidence_records
         WHERE source_kind = 'openclaw_application_ledger' AND source_locator = ? AND observation_key = ?
@@ -392,8 +397,8 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       deactivate.getDb().prepare('UPDATE activations SET deactivated_at = ? WHERE activation_id = ?')
         .run('2026-10-02T00:00:00.000Z', 'act-stable');
       deactivate.close();
-      setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-stable']);
-      recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「T-01」：持久声明', sessionId, logger);
+      deliver(sessionId, 'act-stable', 'art-stable');
+      recordSelfReportFromText(workspaceDir, '📌 应用了你的原则「T-01」：持久声明', sessionId, receiptOptions);
 
       const after = readerConn!.getDb().prepare(`
         SELECT source_kind, activation_id, activation_ref_json, record_digest FROM intervention_evidence_records
@@ -405,7 +410,7 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       expect(after).toEqual(before);
       expect(warnings.some((message) => message.includes('source_conflict'))).toBe(false);
     } finally {
-      clearSession(sessionId);
+      clearPrincipleApplicationLedgerCache();
     }
   });
 
@@ -432,11 +437,12 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       faultDb.getDb().exec(`
         CREATE TRIGGER fail_legacy_mirror
         BEFORE INSERT ON intervention_evidence_records
+        WHEN NEW.record_kind = 'application'
         BEGIN SELECT RAISE(ABORT, 'skip normalized mirror during seed'); END;
       `);
       faultDb.close();
-      setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-legacy']);
-      recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, logger);
+      deliver(sessionId, 'act-legacy', 'art-legacy');
+      recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, receiptOptions);
       const clearFaultDb = new SqliteConnection(workspaceDir);
       clearFaultDb.getDb().exec('DROP TRIGGER fail_legacy_mirror');
       clearFaultDb.close();
@@ -451,7 +457,7 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
         // sha256 fingerprint), which is what the replay compares against.
         claimText: source.digest,
       });
-      recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, logger);
+      recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, receiptOptions);
 
       const rows = readerConn!.getDb().prepare(`SELECT source_kind, evidence_id FROM intervention_evidence_records
         WHERE source_locator = ? AND observation_key = ?`).all(
@@ -462,7 +468,7 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       expect(rows[0]?.source_kind).toBe('openclaw_plugin_event_log');
       expect(warnings).toHaveLength(0);
     } finally {
-      clearSession(sessionId);
+      clearPrincipleApplicationLedgerCache();
     }
   });
 
@@ -489,11 +495,12 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       faultDb.getDb().exec(`
         CREATE TRIGGER fail_conflict_mirror
         BEFORE INSERT ON intervention_evidence_records
+        WHEN NEW.record_kind = 'application'
         BEGIN SELECT RAISE(ABORT, 'skip normalized mirror during seed'); END;
       `);
       faultDb.close();
-      setInjectedPrincipleIds(sessionId, ['T-01'], undefined, ['act-conflict']);
-      recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, logger);
+      deliver(sessionId, 'act-conflict', 'art-conflict');
+      recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, receiptOptions);
       const clearFaultDb = new SqliteConnection(workspaceDir);
       clearFaultDb.getDb().exec('DROP TRIGGER fail_conflict_mirror');
       clearFaultDb.close();
@@ -508,7 +515,7 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
         occurredAt: source.created_at, claimText: 'conflicting mirror claim',
       });
 
-      recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, logger);
+      recordSelfReportFromText(workspaceDir, `📌 应用了你的原则「T-01」：${claimText}`, sessionId, receiptOptions);
       const rows = readerConn!.getDb().prepare(`SELECT source_kind FROM intervention_evidence_records
         WHERE source_locator = ? AND observation_key = ?`).all(
         `openclaw-application-ledger:${sessionId}`,
@@ -519,17 +526,17 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       ]);
       expect(warnings.some((message) => message.includes('conflicting or malformed'))).toBe(true);
     } finally {
-      clearSession(sessionId);
+      clearPrincipleApplicationLedgerCache();
     }
   });
 
   it('no marker line → zero writes, no warnings (no-footer regression)', () => {
-    setInjectedPrincipleIds('sess-valid', ['T-01']);
+    deliver('sess-valid');
     const written = recordSelfReportFromText(
       workspaceDir,
       '普通回复，没有 📌 标记行',
       'sess-valid',
-      logger,
+      receiptOptions,
     );
     expect(written).toBe(0);
     expect(countSelfReports()).toBe(0);
@@ -541,35 +548,34 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       workspaceDir,
       '普通回复，没有 📌 标记行，会话也从未注入',
       'sess-none',
-      logger,
+      receiptOptions,
     );
     expect(written).toBe(0);
     expect(warnings).toHaveLength(0);
   });
 
   it('empty injection round overwrites the stale set → later marker skipped (staleness regression, review P1)', () => {
-    setInjectedPrincipleIds('sess-valid', ['T-01']);
-    // Next prompt build injects nothing — the current round is known-empty.
-    setInjectedPrincipleIds('sess-valid', []);
+    deliver('sess-valid');
+    // Current run has no receipt for any principle.
     const written = recordSelfReportFromText(
       workspaceDir,
       '📌 应用了你的原则「T-01」：上一轮用过',
       'sess-valid',
-      logger,
+      { runId: 'later-empty-run', logger },
     );
     expect(written).toBe(0);
     expect(countSelfReports()).toBe(0);
-    expect(warnings.some((m) => m.includes('T-01') && m.includes('not injected'))).toBe(true);
+    expect(warnings.some((m) => m.includes('T-01') && m.includes('no unique prompt delivery'))).toBe(true);
   });
 
   it('control characters in an untrusted marker id cannot forge log lines (rc-8 regression, review P1)', () => {
-    setInjectedPrincipleIds('sess-valid', ['T-01']);
+    deliver('sess-valid');
     const injected = 'T-01\n[PD:GATE] forged log line';
     const written = recordSelfReportFromText(
       workspaceDir,
       `📌 应用了你的原则「${injected}」：尝试日志注入`,
       'sess-valid',
-      logger,
+      receiptOptions,
     );
     expect(written).toBe(0);
     expect(warnings.length).toBeGreaterThan(0);
@@ -578,5 +584,78 @@ describe('recordSelfReportFromText — PRI-755 injection-set validation', () => 
       expect(line).not.toContain('\n');
       expect(line).toContain('\\n');
     }
+  });
+
+  it('a callback with no native run id skips with the stable reason and one SystemLogger event (R1b)', () => {
+    const systemLog = vi.spyOn(SystemLogger, 'log').mockImplementation(() => {});
+    try {
+      deliver('sess-valid');
+
+      const first = recordSelfReportFromText(
+        workspaceDir,
+        '📌 应用了你的原则「T-01」：没有运行标识',
+        'sess-valid',
+        { logger }, // no runId — e.g. a host that never provides the native run
+      );
+      expect(first).toBe(0);
+      expect(countSelfReports()).toBe(0);
+      expect(warnings.some((m) => m.includes('self_report_native_run_missing'))).toBe(true);
+
+      const second = recordSelfReportFromText(
+        workspaceDir,
+        '📌 应用了你的原则「T-01」：仍然没有运行标识',
+        'sess-valid',
+        { logger },
+      );
+      expect(second).toBe(0);
+
+      const reasonEvents = systemLog.mock.calls.filter(([, eventType]) => eventType === 'self_report_native_run_missing');
+      expect(reasonEvents).toHaveLength(1);
+      expect(String(reasonEvents[0]?.[0])).toBe(workspaceDir);
+    } finally {
+      systemLog.mockRestore();
+    }
+  });
+
+  it('an older core without readOpenClawPromptDelivery skips with the stable reason and one SystemLogger event, never the old attribution (R4)', () => {
+    const systemLog = vi.spyOn(SystemLogger, 'log').mockImplementation(() => {});
+    const storeProto = SqliteInterventionEvidenceStore.prototype as unknown as Record<string, unknown>;
+    const original = storeProto.readOpenClawPromptDelivery;
+    // Simulate the mixed install: new plugin + an older published core whose
+    // store class lacks the run-scoped reader (same `^` semver range).
+    delete storeProto.readOpenClawPromptDelivery;
+    try {
+      deliver('sess-valid');
+      const written = recordSelfReportFromText(
+        workspaceDir,
+        '📌 应用了你的原则「T-01」：旧 core 下无法归属',
+        'sess-valid',
+        receiptOptions,
+      );
+      expect(written).toBe(0);
+      expect(countSelfReports()).toBe(0);
+      expect(warnings.some((m) => m.includes('self_report_prompt_receipt_reader_unavailable'))).toBe(true);
+      expect(warnings.some((m) => m.includes('write failed'))).toBe(false);
+
+      recordSelfReportFromText(
+        workspaceDir,
+        '📌 应用了你的原则「T-01」：第二次旧 core',
+        'sess-valid',
+        receiptOptions,
+      );
+      const reasonEvents = systemLog.mock.calls.filter(([, eventType]) => eventType === 'self_report_prompt_receipt_reader_unavailable');
+      expect(reasonEvents).toHaveLength(1);
+    } finally {
+      storeProto.readOpenClawPromptDelivery = original;
+      systemLog.mockRestore();
+    }
+    // Restored capability: the same capture now records again (1 row; session×principle dedup keeps it at 1).
+    const restored = recordSelfReportFromText(
+      workspaceDir,
+      '📌 应用了你的原则「T-01」：能力恢复后写入',
+      'sess-valid',
+      receiptOptions,
+    );
+    expect(restored).toBe(1);
   });
 });

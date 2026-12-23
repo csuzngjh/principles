@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as os from 'os';
 import Database from 'better-sqlite3';
 import { applyTrajectorySchemaBase, SqliteConnection } from '@principles/core/runtime';
+import { recordPromptDeliveryEvidence } from '../src/core/intervention-evidence-recorder.js';
 import { WorkspaceContext } from '../src/core/workspace-context.js';
 
 /** Test-only initialized-workspace fixture: production plugin paths stay fail-closed. */
@@ -17,6 +18,35 @@ export function primeOpenclawTestDatabases(workspaceDir: string): void {
     } finally {
         trajectory.close();
     }
+}
+
+/** Seed a valid prompt activation fixture, then write delivery through the actual recorder. */
+export function seedOpenClawPromptDelivery(input: {
+    workspaceDir: string;
+    sessionId: string;
+    runId: string;
+    principleId: string;
+    activationId: string;
+    artifactId: string;
+}): void {
+    const { workspaceDir, sessionId, runId, principleId, activationId, artifactId } = input;
+    const connection = new SqliteConnection(workspaceDir);
+    try {
+        const db = connection.getDb();
+        const now = new Date().toISOString();
+        db.prepare(`INSERT OR IGNORE INTO pi_artifacts
+            (artifact_id, artifact_kind, source_task_id, source_principle_id, validation_status, content_json, created_at, updated_at)
+            VALUES (?, 'principle', ?, ?, 'validated', ?, ?, ?)`)
+            .run(artifactId, `fixture-${artifactId}`, principleId, JSON.stringify({ principleId, text: 'Fixture prompt principle' }), now, now);
+        db.prepare(`INSERT INTO activations
+            (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at)
+            SELECT ?, ?, ?, 'prompt', 'prompt_activate', ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM activations WHERE activation_id = ?)`)
+            .run(activationId, `fixture-${activationId}`, artifactId, principleId, now, activationId);
+    } finally {
+        connection.close();
+    }
+    recordPromptDeliveryEvidence({ workspaceDir, sessionId, runId, injected: [{ principleId, activationId, artifactId }] });
 }
 
 /**
