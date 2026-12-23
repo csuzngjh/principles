@@ -14,6 +14,12 @@ The accepted consequence is that a shadow activation which is never promoted, re
 
 The purge records the actual deleted count and oldest/newest deleted judgment time per rule version, mode and session in `policy_decision_retention`, in the same SQLite transaction as the deletion. This compact record contains no tool data or text. It does not replace a decision or change the retention cutoff. An intact recent window can still be used after pruning only outside the window, even within a long-lived session. If the recorded deletion bounds overlap a window, or counts indicate an untracked gap, the denominator remains unavailable. The bounds intentionally do not reconstruct individual events across multiple sweeps. Standalone decision or counter writes cannot prove a complete one-to-one history after a purge.
 
+## `policy_pushback_sends`
+
+`policy_pushback_sends` is the lifecycle record of the pushbacks the turn-end hook sends. A turn takes its row (`reserved`) before anything is sent; the sender then records `accepted`, `failed` or `settled`, and `pending_verification` marks a row whose sender went away without reporting. The row is what holds the session's five-per-day cap and the one-pushback-per-turn rule across processes, and it is the only trace of a send whose `policy_decisions` row was never written.
+
+The table is not part of the schema baseline: a workspace that predates it gets the table the first time one of its turns reserves a slot. `purgeDecisionsOlderThan` purges it in the same transaction and under the same seven-day floor — a row whose `created_at` is older than the cutoff goes with the decisions of that day. Until then a row counts against its day's cap whatever its status, except `failed`. The cap is per UTC day, so a row older than a day limits nothing and is kept only as evidence.
+
 ## `policy_session_counters`
 
 `policy_session_counters` is not independently time-purged in this batch. It contains only small per-rule/per-session monotonic counters (`rule_id`, host session identity, and integer counts) needed for escalation correctness. Deleting a live counter early would silently reset escalation state. Its upper bound is operational rather than time-based: one row per `(rule, host session)` pair. Sessions are finite host lifetimes, and rows contain no message text, paths, facts, or reasons. A correct cleanup rule needs lifecycle-aware evidence that the rule/session pair can no longer affect enforcement; that policy belongs to the later lifecycle work and must not be approximated by age alone.

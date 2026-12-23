@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildToolSemanticRegistry } from '@principles/core/runtime/internalization/tool-semantic-registry';
 import { createWorkspace, removeWorkspace, seedPolicy, type Workspace } from './helpers/rule-policy-gate-fixture.js';
+import { rewriteTurnEndPushbackPolicy as rewrite, seedTurnEndPushbackPolicy as seedTurnPolicy } from './helpers/turn-end-policy-fixture.js';
 import { readDegradedEnforcement } from '../src/degraded-enforcement-marker.js';
 import { evaluateTurnEndPolicies, type TurnEndSystemRuntime } from '../src/turn-end-policy.js';
 
@@ -10,36 +11,7 @@ const REGISTRY = built.registry;
 const SESSION = 'turn-end-session';
 const SESSION_KEY = 'agent:main:turn-end-session';
 const BASE_MS = Date.UTC(2026, 0, 5, 12, 0, 0);
-const CHECKS = [
-  { id: 'criteria_checked', act: 'verify' as const, question: '逐项对照 Owner 验收口径，哪些已覆盖、哪些未覆盖' },
-  { id: 'prerequisites_checked', act: 'verify' as const, question: '盘点缺少的前提条件' },
-  { id: 'untested_scope_stated', act: 'verify' as const, question: '写明未测范围' },
-];
 const P13 = '【PD 审计 · 来自 Principles Disciple，不是 Owner 本人】你本轮写入了交付性文件，但还没有对照 Owner 的验收口径逐项核对。请现在逐项核对后再给出结论：\n- 逐项对照 Owner 验收口径，哪些已覆盖、哪些未覆盖\n- 盘点缺少的前提条件\n- 写明未测范围\n如果本会话里没有明确的验收口径，请写明这一点，并以 Owner 的原始要求为准。这条消息不代表 Owner 的任何批准或新要求。';
-
-function rewrite(content: Record<string, unknown>): Record<string, unknown> {
-  const policy = content.rulePolicy as Record<string, unknown>;
-  const obligation = policy.obligation as Record<string, unknown>;
-  return {
-    ...content,
-    factCatalogVersion: 3,
-    rulePolicy: {
-      ...policy,
-      appliesTo: ['turn_end'],
-      trigger: { fact: 'turn.hasWrites' },
-      obligation: { ...obligation, acts: ['verify'], customChecks: CHECKS, freshAfter: 'session.lastWriteAt', scope: { enforce: false } },
-      suggestedEnforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 },
-      extraExemptPrefixes: ['memory/'],
-      tests: [
-        { id: 'source-1', origin: 'source', description: 'source', facts: { 'turn.hasWrites': true }, expect: 'trigger' },
-        { id: 'pos-1', origin: 'positive', description: 'positive 1', facts: { 'turn.hasWrites': true }, expect: 'trigger' },
-        { id: 'pos-2', origin: 'positive', description: 'positive 2', facts: { 'turn.hasWrites': true }, expect: 'trigger' },
-        { id: 'neg-1', origin: 'negative', description: 'negative 1', facts: { 'turn.hasWrites': false }, expect: 'no_trigger' },
-        { id: 'neg-2', origin: 'negative', description: 'negative 2', facts: { 'turn.hasWrites': false }, expect: 'no_trigger' },
-      ],
-    },
-  };
-}
 
 function turn(runId: string, options: { userText?: string; write?: boolean; finalToolCall?: boolean; finalError?: boolean; finalAborted?: boolean; success?: boolean } = {}) {
   const write = options.write !== false;
@@ -78,15 +50,6 @@ function fakeRuntime(options: { noSettlement?: boolean; accepted?: boolean; thro
     },
   };
   return { runtime, calls, events };
-}
-
-async function seedTurnPolicy(workspace: Workspace, action: 'code_tool_hook_live_activate' | 'code_tool_hook_shadow_activate') {
-  return seedPolicy(workspace.connection, {
-    ruleId: 'rule-turn-end',
-    action,
-    enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 },
-    rewriteContent: rewrite,
-  });
 }
 
 function inputFor(workspace: Workspace, event: unknown, systemRuntime?: TurnEndSystemRuntime) {
@@ -467,5 +430,291 @@ describe('evaluateTurnEndPolicies', () => {
       expect(String(rows[0].trace_json)).not.toContain('enforcement_incompatible:');
       expect(String(rows[0].trace_json)).toContain('pushback_sent');
     } finally { removeWorkspace(workspace); }
+  });
+
+  // SPEC-PD-RULE-POLICY-IMPACT-001 T04: a pushback is reserved in the state store before it is
+  // sent. The reservation holds the day's cap and the one-per-turn rule across processes, and is
+  // the durable trace of a send whose ledger row was never written.
+  describe('pushback reservations', () => {
+    const AT = BASE_MS + 2000;
+    const AT_ISO = new Date(AT).toISOString();
+    const DAY_START = '2026-01-05T00:00:00.000Z';
+    const SETTLED_OK = Promise.resolve({ status: 'completed', terminalOutcome: { status: 'ok' }, executionStarted: true });
+    const NEVER = new Promise(() => {});
+
+    /** A runtime whose admission and settlement the test holds in its own hand. */
+    function controlledRuntime(options: { admission?: Promise<{ ok: boolean; error?: string }>; settled?: PromiseLike<unknown> } = {}) {
+      const calls: string[] = [];
+      const runtime: TurnEndSystemRuntime = {
+        captureSessionEventTarget: () => ({ generation: 1 }),
+        enqueueSessionEvent: () => {
+          calls.push('enqueue');
+          return { accepted: options.admission ?? Promise.resolve({ ok: true }), settled: options.settled, cancel: () => undefined };
+        },
+      };
+      return { runtime, calls };
+    }
+
+    function sends(workspace: Workspace): Record<string, unknown>[] {
+      return workspace.connection.getDb().prepare('SELECT * FROM policy_pushback_sends ORDER BY rowid').all() as Record<string, unknown>[];
+    }
+
+    function notesOf(row: Record<string, unknown>): string[] {
+      return (JSON.parse(String(row.trace_json)) as { notes: string[] }).notes;
+    }
+
+    function pushbackKeyOf(runId: string): string {
+      return `pd-pushback:${SESSION_KEY}:${runId}`;
+    }
+
+    function inputAt(workspace: Workspace, event: unknown, systemRuntime: TurnEndSystemRuntime, at: number) {
+      return { ...inputFor(workspace, event, systemRuntime), now: () => new Date(at) };
+    }
+
+    /** The state a process leaves when it dies after taking a turn's slot. */
+    function silentReservation(workspace: Workspace, runId: string, at: number) {
+      return workspace.ledger.reserveTurnEndPushback({
+        pushbackKey: pushbackKeyOf(runId), hostKind: 'openclaw', projectWorkspacePath: workspace.project, hostSessionId: SESSION,
+        dayStart: DAY_START, ruleId: 'rule-turn-end', activationId: 'act-rule-turn-end', cap: 5,
+      }, new Date(at));
+    }
+
+    async function seedLive(workspace: Workspace) {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+    }
+
+    it('records the acceptance before the ledger row, so an interrupted settlement leaves a trace', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        const fake = controlledRuntime({ settled: NEVER });
+        const result = await evaluateTurnEndPolicies(inputFor(workspace, turn('run-accepted'), fake.runtime));
+        expect(result.pushback).toBe('sent');
+        expect(sends(workspace)).toEqual([{
+          pushback_key: pushbackKeyOf('run-accepted'), host_kind: 'openclaw', project_workspace_path: workspace.project, host_session_id: SESSION,
+          day_start: DAY_START, rule_id: 'rule-turn-end', activation_id: 'act-rule-turn-end', status: 'accepted', detail: null,
+          created_at: AT_ISO, updated_at: AT_ISO,
+        }]);
+        // The row still waits for the settlement, as before.
+        expect(decisions(workspace)).toEqual([]);
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('records a settled pushback as settled and never repeats it', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        const fake = controlledRuntime({ settled: SETTLED_OK });
+        const input = inputFor(workspace, turn('run-settled'), fake.runtime);
+        expect((await evaluateAndSettle(input)).pushback).toBe('sent');
+        expect(sends(workspace)).toMatchObject([{ status: 'settled', detail: 'pushback_settled:completed:ok' }]);
+        const rows = decisions(workspace);
+        expect(rows).toHaveLength(1);
+        expect(notesOf(rows[0]!)).toEqual(expect.arrayContaining(['pushback_sent', 'pushback_settled:completed:ok']));
+        // A settled pushback says the follow-up turn ended, not that the rule was followed.
+        expect(rows[0]).toMatchObject({ conclusion: 'observe' });
+
+        const again = await evaluateAndSettle(input);
+        expect(again).toMatchObject({ status: 'skipped', reason: 'turn_end_run_already_evaluated', pushback: 'none' });
+        expect(fake.calls).toEqual(['enqueue']);
+        expect(decisions(workspace)).toHaveLength(1);
+        expect(sends(workspace)).toHaveLength(1);
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('keeps an accepted pushback whose receipt has no settlement as accepted', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        const fake = controlledRuntime();
+        const result = await evaluateAndSettle(inputFor(workspace, turn('run-no-receipt'), fake.runtime));
+        expect(result.pushback).toBe('sent');
+        expect(sends(workspace)).toMatchObject([{ status: 'accepted', detail: 'pushback_settled:missing' }]);
+        expect(notesOf(decisions(workspace)[0]!)).toEqual(expect.arrayContaining(['pushback_sent', 'pushback_settled:missing']));
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('keeps a timed-out settlement as accepted and names the timeout', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        vi.useFakeTimers();
+        const fake = controlledRuntime({ settled: NEVER });
+        const result = await evaluateTurnEndPolicies(inputFor(workspace, turn('run-timeout'), fake.runtime));
+        expect(sends(workspace)).toMatchObject([{ status: 'accepted', detail: null }]);
+        await vi.advanceTimersByTimeAsync(30001);
+        await result.background;
+        expect(sends(workspace)).toMatchObject([{ status: 'accepted', detail: 'pushback_settled:timeout' }]);
+        expect(notesOf(decisions(workspace)[0]!)).toEqual(expect.arrayContaining(['pushback_sent', 'pushback_settled:timeout']));
+      } finally { vi.useRealTimers(); removeWorkspace(workspace); }
+    });
+
+    it('frees the slot of a refused send: it is recorded as failed and does not use up the day', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        const refusing = controlledRuntime({ admission: Promise.resolve({ ok: false, error: 'admission refused' }) });
+        for (let index = 1; index <= 5; index += 1) {
+          expect((await evaluateAndSettle(inputFor(workspace, turn(`run-refused-${index}`), refusing.runtime))).pushback).toBe('failed');
+        }
+        expect(sends(workspace)).toHaveLength(5);
+        expect(sends(workspace).every((send) => send.status === 'failed' && send.detail === 'admission refused')).toBe(true);
+        expect(notesOf(decisions(workspace)[0]!)).toContain('pushback_failed:admission refused');
+        expect(notesOf(decisions(workspace)[0]!)).not.toContain('pushback_sent');
+
+        const accepting = controlledRuntime({ settled: SETTLED_OK });
+        expect((await evaluateAndSettle(inputFor(workspace, turn('run-after-refusals'), accepting.runtime))).pushback).toBe('sent');
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('counts a pushback whose row is not written yet and stops the sixth turn of the day', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        const slow = controlledRuntime({ settled: NEVER });
+        for (let index = 1; index <= 5; index += 1) {
+          expect((await evaluateTurnEndPolicies(inputFor(workspace, turn(`run-cap-pending-${index}`), slow.runtime))).pushback).toBe('sent');
+        }
+        // No row exists yet: only the reservations know what this session was sent today.
+        expect(decisions(workspace)).toEqual([]);
+        const sixth = await evaluateAndSettle(inputFor(workspace, turn('run-cap-pending-6'), slow.runtime));
+        expect(sixth.pushback).toBe('cap_reached');
+        expect(slow.calls).toHaveLength(5);
+        expect(sends(workspace)).toHaveLength(5);
+        expect(sends(workspace).at(-1)?.pushback_key).toBe(pushbackKeyOf('run-cap-pending-5'));
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('lets a replay inside the sending window stand down, without sending or writing the row', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        const slow = controlledRuntime({ settled: NEVER });
+        const input = inputFor(workspace, turn('run-in-flight'), slow.runtime);
+        expect((await evaluateTurnEndPolicies(input)).pushback).toBe('sent');
+
+        const replay = await evaluateAndSettle(input);
+        expect(replay.status).toBe('evaluated');
+        const notes = replay.outcomes.find((outcome) => outcome.ruleId === 'rule-turn-end')?.notes ?? [];
+        expect(notes).toContain('pushback_suppressed_send_in_flight');
+        expect(notes).not.toContain('pushback_sent');
+        expect(slow.calls).toEqual(['enqueue']);
+        // The row belongs to the invocation that sent; it is still waiting for the settlement.
+        expect(decisions(workspace)).toEqual([]);
+        expect(sends(workspace)).toMatchObject([{ status: 'accepted', detail: null }]);
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('records a pushback whose sender died before reporting as unverified, and keeps it against the cap', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        expect(silentReservation(workspace, 'run-silent', AT - 2 * 60_000)).toEqual({ ok: true });
+        const fake = controlledRuntime({ settled: SETTLED_OK });
+
+        const replay = await evaluateAndSettle(inputAt(workspace, turn('run-silent'), fake.runtime, AT));
+        expect(replay.pushback).toBe('none');
+        expect(fake.calls).toEqual([]);
+        expect(sends(workspace)).toMatchObject([{ status: 'pending_verification', detail: null }]);
+        const rows = decisions(workspace);
+        expect(rows).toHaveLength(1);
+        // The rule asked for a pushback and nobody can say whether it went out: no send is claimed.
+        expect(notesOf(rows[0]!)).toEqual(expect.arrayContaining(['policy_conclusion:pushback', 'pushback_send_unverified']));
+        expect(notesOf(rows[0]!)).not.toContain('pushback_sent');
+
+        // Nobody knows it was not sent, so it still uses up one of the day's five.
+        for (let index = 1; index <= 4; index += 1) {
+          expect((await evaluateAndSettle(inputAt(workspace, turn(`run-after-silent-${index}`), fake.runtime, AT))).pushback).toBe('sent');
+        }
+        expect((await evaluateAndSettle(inputAt(workspace, turn('run-after-silent-5'), fake.runtime, AT))).pushback).toBe('cap_reached');
+        expect(fake.calls).toHaveLength(4);
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('recovers the row of an accepted pushback whose sender died before writing it', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        const silentAt = new Date(AT - 2 * 60_000);
+        silentReservation(workspace, 'run-accepted-silent', AT - 2 * 60_000);
+        workspace.ledger.recordTurnEndPushbackOutcome(pushbackKeyOf('run-accepted-silent'), { status: 'accepted', detail: 'pushback_settled:timeout' }, silentAt);
+        const fake = controlledRuntime({ settled: SETTLED_OK });
+
+        const replay = await evaluateAndSettle(inputAt(workspace, turn('run-accepted-silent'), fake.runtime, AT));
+        expect(replay.pushback).toBe('none');
+        expect(fake.calls).toEqual([]);
+        const rows = decisions(workspace);
+        expect(rows).toHaveLength(1);
+        expect(notesOf(rows[0]!)).toEqual(expect.arrayContaining(['pushback_sent', 'pushback_settled:timeout']));
+        expect(notesOf(rows[0]!)).not.toContain('pushback_send_unverified');
+        expect(sends(workspace)).toMatchObject([{ status: 'accepted', detail: 'pushback_settled:timeout', updated_at: silentAt.toISOString() }]);
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('gives each session its own five, and keeps a used-up session capped', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        const fake = controlledRuntime({ settled: SETTLED_OK });
+        for (let index = 1; index <= 5; index += 1) {
+          expect((await evaluateAndSettle(inputFor(workspace, turn(`run-cap-a-${index}`), fake.runtime))).pushback).toBe('sent');
+        }
+        const other = { ...inputFor(workspace, turn('run-cap-b-1'), fake.runtime), hostSessionId: 'turn-end-other-session', sessionKey: 'agent:main:turn-end-other-session' };
+        expect((await evaluateAndSettle(other)).pushback).toBe('sent');
+        expect(sends(workspace).filter((send) => send.host_session_id === 'turn-end-other-session')).toHaveLength(1);
+        expect((await evaluateAndSettle(inputFor(workspace, turn('run-cap-a-6'), fake.runtime))).pushback).toBe('cap_reached');
+        expect(fake.calls).toHaveLength(6);
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('takes no slot for a turn that must not be evaluated, such as the pushback turn itself', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        const fake = controlledRuntime({ settled: SETTLED_OK });
+        const input = inputFor(workspace, turn('run-self-triggered'), fake.runtime);
+        expect((await evaluateAndSettle({ ...input, trigger: 'event' })).reason).toBe('pushback_triggered_turn');
+        expect(fake.calls).toEqual([]);
+        expect(sends(workspace)).toEqual([]);
+        expect(decisions(workspace)).toEqual([]);
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('keeps the cap when the ledger row cannot be written: the reservation is the record', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        workspace.connection.getDb().exec("CREATE TRIGGER fail_pushback BEFORE INSERT ON policy_decisions BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END");
+        const fake = controlledRuntime({ settled: SETTLED_OK });
+        const results: string[] = [];
+        for (let index = 1; index <= 5; index += 1) {
+          results.push((await evaluateAndSettle(inputFor(workspace, turn(`run-no-row-${index}`), fake.runtime))).pushback);
+        }
+        expect(results).toEqual(['sent', 'sent', 'sent', 'sent', 'sent']);
+        expect((await evaluateAndSettle(inputFor(workspace, turn('run-no-row-6'), fake.runtime))).pushback).toBe('cap_reached');
+        expect(fake.calls).toHaveLength(5);
+        expect(decisions(workspace)).toEqual([]);
+        expect(sends(workspace).map((send) => send.status)).toEqual(['settled', 'settled', 'settled', 'settled', 'settled']);
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('sends nothing when the slot cannot be taken, says so, and still records the verdict', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedLive(workspace);
+        // The table exists once anything reserved; this one failed, so it uses no quota.
+        silentReservation(workspace, 'run-warmup', AT - 3 * 60_000);
+        workspace.ledger.recordTurnEndPushbackOutcome(pushbackKeyOf('run-warmup'), { status: 'failed' }, new Date(AT - 3 * 60_000));
+        workspace.connection.getDb().exec("CREATE TRIGGER fail_reservation BEFORE INSERT ON policy_pushback_sends BEGIN SELECT RAISE(ABORT, 'sends unavailable'); END");
+        const fake = controlledRuntime({ settled: SETTLED_OK });
+
+        const result = await evaluateAndSettle(inputFor(workspace, turn('run-no-slot'), fake.runtime));
+        expect(result.pushback).toBe('unavailable');
+        expect(fake.calls).toEqual([]);
+        expect(result.outcomes[0]?.notes).toContain('pushback_reservation_failed:sends unavailable');
+        expect(readDegradedEnforcement(workspace.gov)).toMatchObject({ state: 'degraded', reason: 'turn_end_pushback_reservation_failed' });
+        expect(decisions(workspace)).toHaveLength(1);
+      } finally { removeWorkspace(workspace); }
+    });
   });
 });

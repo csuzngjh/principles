@@ -6,6 +6,11 @@
  * must never wait for the pushed turn's settlement (`settled`). Settlement is
  * observed on the returned background promise so the immutable ledger row can
  * contain the final delivery evidence without blocking agent end.
+ *
+ * A pushback is reserved in the state store before it is sent. The reservation
+ * is what holds the day's cap and the one-pushback-per-turn rule, so they hold
+ * across processes; nothing is counted in memory. From the reservation on, a
+ * crash leaves a durable trace of the pushback instead of losing it.
  */
 import { SqliteActivationSafetyStore, SqliteConnection, type GovernanceHostKind } from '@principles/core/runtime';
 import {
@@ -168,22 +173,35 @@ function countRows(value: unknown): number {
   return isRecord(value) && typeof value.n === 'number' && Number.isSafeInteger(value.n) ? value.n : 0;
 }
 
-function scopedKey(parts: readonly string[]): string {
-  return parts.join('\u0000');
-}
+type PushbackSend = NonNullable<ReturnType<SqliteDecisionLedgerStore['getTurnEndPushbackSend']>>;
+type PushbackOutcome = Parameters<SqliteDecisionLedgerStore['recordTurnEndPushbackOutcome']>[1];
 
-/** Process-local guards for the settlement window before the immutable row exists. */
-const pendingRunKeys = new Set<string>();
-const pendingCapCounts = new Map<string, number>();
+/**
+ * How long a pushback reservation belongs to the invocation that took it. It covers the
+ * admission wait and the settlement wait, after which that invocation writes the ledger
+ * row itself. A replay inside this window leaves the slot alone; one after it concludes
+ * that the sender is gone and records what the reservation alone can prove.
+ */
+const PUSHBACK_SEND_IN_FLIGHT_MS = 60_000;
 
-function addPendingCap(key: string): void {
-  pendingCapCounts.set(key, (pendingCapCounts.get(key) ?? 0) + 1);
-}
-
-function removePendingCap(key: string): void {
-  const next = (pendingCapCounts.get(key) ?? 0) - 1;
-  if (next <= 0) pendingCapCounts.delete(key);
-  else pendingCapCounts.set(key, next);
+/** Runs one ledger step on a short-lived writable connection. A failure is returned, never thrown. */
+function withLedger<T>(
+  workspaceDir: string,
+  body: (ledger: SqliteDecisionLedgerStore) => T,
+): { readonly ok: true; readonly value: T } | { readonly ok: false; readonly reason: string } {
+  let connection: SqliteConnection | null = null;
+  try {
+    connection = new SqliteConnection({ workspaceDir, readonly: false, bootstrapIfMissing: false });
+    return { ok: true, value: body(new SqliteDecisionLedgerStore(connection)) };
+  } catch (error: unknown) {
+    return { ok: false, reason: bounded(error) };
+  } finally {
+    try {
+      connection?.close();
+    } catch {
+      // Ledger close failure cannot affect the already-finished agent turn.
+    }
+  }
 }
 
 function writeOutcome(workspaceDir: string, input: {
@@ -197,41 +215,93 @@ function writeOutcome(workspaceDir: string, input: {
   readonly notes: readonly string[];
   readonly now: Date;
 }): string | null {
-  let connection: SqliteConnection | null = null;
-  try {
-    connection = new SqliteConnection({ workspaceDir, readonly: false, bootstrapIfMissing: false });
-    const ledger = new SqliteDecisionLedgerStore(connection);
-    ledger.recordApplicable({
-      ruleId: input.active.ruleId,
-      ruleLineageId: input.active.ruleLineageId,
-      artifactId: input.active.artifactId,
-      activationId: input.active.activationId,
-      mode: input.active.mode,
-      hostKind: input.hostKind,
-      projectWorkspacePath: input.projectRoot,
-      hostSessionId: input.hostSessionId,
-      toolCallId: input.toolCallId,
-      exprResult: input.evaluation.exprResult,
-      conclusion: storedConclusion(input.evaluation.conclusion),
-      missing: { acts: [...input.evaluation.missing.acts], customChecks: [...input.evaluation.missing.customChecks] },
-      trace: {
-        ...input.evaluation.trace,
-        notes: [...input.evaluation.trace.notes, ...input.notes],
-      },
-      facts: factsSnapshot(input.active, input.facts),
-      advisoryDelivered: false,
-    }, input.now);
-    return null;
-  } catch (error: unknown) {
-    recordDegradedEnforcement(workspaceDir, 'turn_end_policy_ledger_write_failed');
-    return bounded(error);
-  } finally {
-    try {
-      connection?.close();
-    } catch {
-      // Ledger close failure cannot affect the already-finished agent turn.
-    }
+  const written = withLedger(workspaceDir, (ledger) => ledger.recordApplicable({
+    ruleId: input.active.ruleId,
+    ruleLineageId: input.active.ruleLineageId,
+    artifactId: input.active.artifactId,
+    activationId: input.active.activationId,
+    mode: input.active.mode,
+    hostKind: input.hostKind,
+    projectWorkspacePath: input.projectRoot,
+    hostSessionId: input.hostSessionId,
+    toolCallId: input.toolCallId,
+    exprResult: input.evaluation.exprResult,
+    conclusion: storedConclusion(input.evaluation.conclusion),
+    missing: { acts: [...input.evaluation.missing.acts], customChecks: [...input.evaluation.missing.customChecks] },
+    trace: {
+      ...input.evaluation.trace,
+      notes: [...input.evaluation.trace.notes, ...input.notes],
+    },
+    facts: factsSnapshot(input.active, input.facts),
+    advisoryDelivered: false,
+  }, input.now));
+  if (written.ok) return null;
+  recordDegradedEnforcement(workspaceDir, 'turn_end_policy_ledger_write_failed');
+  return written.reason;
+}
+
+/** The turn's slot and the clock its records are written under. */
+interface PushbackSlotContext {
+  readonly workspaceDir: string;
+  readonly pushbackKey: string;
+  readonly now: Date;
+}
+
+type PushbackSlot =
+  | { readonly kind: 'reserved' }
+  | { readonly kind: 'cap_reached' }
+  | { readonly kind: 'taken'; readonly existing: PushbackSend }
+  | { readonly kind: 'unavailable'; readonly reason: string };
+
+/** Take the turn's pushback slot, or say why none was taken. Never throws. */
+function takePushbackSlot(
+  context: PushbackSlotContext,
+  reservation: Omit<Parameters<SqliteDecisionLedgerStore['reserveTurnEndPushback']>[0], 'pushbackKey'>,
+): PushbackSlot {
+  const taken = withLedger(context.workspaceDir, (ledger) => ledger.reserveTurnEndPushback({ ...reservation, pushbackKey: context.pushbackKey }, context.now));
+  if (!taken.ok) return { kind: 'unavailable', reason: taken.reason };
+  if (taken.value.ok) return { kind: 'reserved' };
+  if (taken.value.reason === 'cap_reached') return { kind: 'cap_reached' };
+  return { kind: 'taken', existing: taken.value.existing };
+}
+
+/** Returns the reason when the outcome could not be recorded; the reservation then still counts. */
+function recordPushbackOutcome(
+  context: PushbackSlotContext,
+  outcome: { readonly status: PushbackOutcome['status']; readonly detail?: string | null },
+): string | null {
+  const recorded = withLedger(context.workspaceDir, (ledger) => ledger.recordTurnEndPushbackOutcome(context.pushbackKey, outcome, context.now));
+  if (!recorded.ok) return recorded.reason;
+  return recorded.value ? null : 'reservation_missing';
+}
+
+function flagPushbackUnverified(context: PushbackSlotContext): string | null {
+  const reservedBefore = new Date(context.now.getTime() - PUSHBACK_SEND_IN_FLIGHT_MS).toISOString();
+  const flagged = withLedger(context.workspaceDir, (ledger) => ledger.flagTurnEndPushbackUnverified(context.pushbackKey, reservedBefore, context.now));
+  return flagged.ok ? null : flagged.reason;
+}
+
+/**
+ * A replay found this turn's slot already taken. It never sends again. It records what the
+ * reservation proves and says which notes the ledger row gets, or that the row is not the
+ * replay's to write.
+ */
+function recoverTakenPushbackSlot(context: PushbackSlotContext, existing: PushbackSend): { readonly notes: readonly string[]; readonly writeRow: boolean } {
+  const lastUpdate = Date.parse(existing.updatedAt);
+  if (Number.isFinite(lastUpdate) && lastUpdate > context.now.getTime() - PUSHBACK_SEND_IN_FLIGHT_MS) {
+    // Its sender is still sending or still waiting to write the row, and owns both.
+    return { notes: ['pushback_suppressed_send_in_flight'], writeRow: false };
   }
+  if (existing.status === 'reserved' || existing.status === 'pending_verification') {
+    // Its sender never reported. Whether the pushback went out is unknown, so the row
+    // must not claim a send, and the slot is kept so nothing sends a second one.
+    const failure = existing.status === 'reserved' ? flagPushbackUnverified(context) : null;
+    const notes = ['pushback_send_unverified'];
+    if (failure !== null) notes.push(`pushback_unverified_record_failed:${failure}`);
+    return { notes, writeRow: true };
+  }
+  // Accepted or settled, and the row is still missing: write it from what the sender recorded.
+  return { notes: ['pushback_sent', ...(existing.detail === null ? [] : [existing.detail])], writeRow: true };
 }
 
 function settledNote(settled: unknown): string {
@@ -246,16 +316,26 @@ function settledNote(settled: unknown): string {
 
 // A host may accept without ever settling. Close the in-flight slot while
 // retaining the accepted send as a single, explicitly unverified outcome.
-async function settlementNote(receipt: TurnEndEnqueueReceipt): Promise<string> {
+interface SettlementRead {
+  /** `settled` when the host reported how the pushed turn ended; else the send is only known as accepted. */
+  readonly status: 'settled' | 'accepted';
+  readonly note: string;
+}
+
+async function settlementRead(receipt: TurnEndEnqueueReceipt): Promise<SettlementRead> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const unsettled = (note: string): SettlementRead => ({ status: 'accepted', note });
   try {
     return await Promise.race([
       Promise.resolve(receipt.settled).then(
-        value => settledNote(value),
-        (error: unknown) => `pushback_settled:failed:${bounded(error)}`.slice(0, MAX_REASON),
+        (value): SettlementRead => {
+          const note = settledNote(value);
+          return { status: note === 'pushback_settled:unparseable' ? 'accepted' : 'settled', note };
+        },
+        (error: unknown): SettlementRead => unsettled(`pushback_settled:failed:${bounded(error)}`.slice(0, MAX_REASON)),
       ),
-      new Promise<string>(resolve => {
-        timer = setTimeout(() => resolve('pushback_settled:timeout'), 30000);
+      new Promise<SettlementRead>((resolve) => {
+        timer = setTimeout(() => resolve(unsettled('pushback_settled:timeout')), 30000);
         timer.unref();
       }),
     ]);
@@ -343,8 +423,6 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
 
     const {runId} = input.event;
     const toolCallId = `turn_end:${runId}`;
-    const key = scopedKey([input.workspaceDir, hostKind, projectRoot, input.hostSessionId, runId]);
-    if (pendingRunKeys.has(key)) return skipped('turn_end_run_already_evaluated', warnings);
     const duplicate: unknown = connection.getDb().prepare(`
       SELECT COUNT(*) AS n FROM policy_decisions
       WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND tool_call_id = ?
@@ -364,7 +442,6 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
 
     let pushback: TurnEndPolicyRun['pushback'] = 'none';
     let sendAttempted = false;
-    let sent = false;
 
     for (const active of candidates) {
       const exemptions = effectiveExemptPrefixes(active.policy, {
@@ -406,68 +483,85 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
         },
       });
 
+      const pushbackKey = `pd-pushback:${input.sessionKey}:${runId}`;
       const notes = [
         'evaluation_point:turn_end',
         `policy_reason:${evaluation.reason}`,
-        `pushback_key:pd-pushback:${input.sessionKey}:${runId}`,
+        `pushback_key:${pushbackKey}`,
         'pushback_sender:principles-disciple',
         ...(incompatible ? [`enforcement_incompatible:${configuredStart}`, 'effective_action:none'] : []),
       ];
       if (evaluation.conclusion === 'pushback') notes.push('policy_conclusion:pushback');
       if (evaluation.conclusion === 'not_triggered') notes.push('policy_conclusion:not_triggered');
 
-      let acceptedKey: string | undefined;
-      let deferLedgerForSettlement = false;
+      // False when this invocation leaves the ledger row to the sender of the pushback.
+      let rowBelongsToSender = false;
       if (evaluation.conclusion === 'pushback') {
         if (active.mode !== 'live') {
           notes.push('pushback_shadow_would_send');
           if (pushback === 'none') pushback = 'would_send';
-        } else if (sendAttempted || sent) {
+        } else if (sendAttempted) {
           notes.push('pushback_suppressed_already_sent_this_turn');
         } else {
-          const dayStart = dayStartIso(now);
-          const pendingKey = scopedKey([input.workspaceDir, hostKind, projectRoot, input.hostSessionId, dayStart]);
-          const count: unknown = connection.getDb().prepare(`
-            SELECT COUNT(*) AS n FROM policy_decisions
-            WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND mode = 'live'
-              AND decided_at >= ? AND EXISTS (SELECT 1 FROM json_each(trace_json, '$.notes') WHERE value = 'pushback_sent')
-          `).get(hostKind, projectRoot, input.hostSessionId, dayStart);
-          const used = countRows(count) + (pendingCapCounts.get(pendingKey) ?? 0);
-          if (used >= DAILY_PUSHBACK_CAP) {
-            notes.push('pushback_cap_reached');
-            if (pushback === 'none') pushback = 'cap_reached';
+          const system = input.systemRuntime;
+          if (system?.captureSessionEventTarget === undefined || system.enqueueSessionEvent === undefined) {
+            notes.push('pushback_unavailable');
+            if (pushback === 'none') pushback = 'unavailable';
           } else {
-            const system = input.systemRuntime;
-            if (system?.captureSessionEventTarget === undefined || system.enqueueSessionEvent === undefined) {
-              notes.push('pushback_unavailable');
-              if (pushback === 'none') pushback = 'unavailable';
+            // One attempt per turn, whatever it ends as; a second rule in the same turn never sends.
+            sendAttempted = true;
+            const slotContext: PushbackSlotContext = { workspaceDir: input.workspaceDir, pushbackKey, now };
+            const slot = takePushbackSlot(slotContext, {
+              hostKind,
+              projectWorkspacePath: projectRoot,
+              hostSessionId: input.hostSessionId,
+              dayStart: dayStartIso(now),
+              ruleId: active.ruleId,
+              activationId: active.activationId,
+              cap: DAILY_PUSHBACK_CAP,
+            });
+            if (slot.kind === 'unavailable') {
+              // Without a slot the cap cannot be upheld, so nothing is sent.
+              notes.push(`pushback_reservation_failed:${slot.reason}`);
+              recordDegradedEnforcement(input.workspaceDir, 'turn_end_pushback_reservation_failed');
+              pushback = 'unavailable';
+            } else if (slot.kind === 'cap_reached') {
+              notes.push('pushback_cap_reached');
+              if (pushback === 'none') pushback = 'cap_reached';
+            } else if (slot.kind === 'taken') {
+              const recovered = recoverTakenPushbackSlot(slotContext, slot.existing);
+              notes.push(...recovered.notes);
+              // The replay writes the row only when the sender that took the slot is gone.
+              rowBelongsToSender = !recovered.writeRow;
             } else {
-              sendAttempted = true;
-              pendingRunKeys.add(key);
-              addPendingCap(pendingKey);
               try {
                 const expectedTarget = await system.captureSessionEventTarget(input.agentId, input.sessionKey);
                 const text = renderTurnEndPushbackMessage({ policy: active.policy, locale: input.locale ?? 'zh-CN' });
                 const receipt = system.enqueueSessionEvent(text, { agentId: input.agentId, sessionKey: input.sessionKey, expectedTarget });
                 const accepted = await Promise.resolve(receipt.accepted ?? { ok: false, error: 'accepted_receipt_missing' });
                 if (accepted.ok !== true) {
-                  notes.push(`pushback_failed:${bounded(accepted.error ?? 'accepted_not_ok')}`);
-                  if (pushback === 'none') pushback = 'failed';
-                  removePendingCap(pendingKey);
-                  pendingRunKeys.delete(key);
+                  const reason = bounded(accepted.error ?? 'accepted_not_ok');
+                  notes.push(`pushback_failed:${reason}`);
+                  pushback = 'failed';
+                  recordPushbackOutcome(slotContext, { status: 'failed', detail: reason });
                 } else {
-                  sent = true;
                   pushback = 'sent';
                   notes.push('pushback_sent');
-                  acceptedKey = pendingKey;
+                  // Recorded before the ledger row: a crash from here on leaves a trace that the send was accepted.
+                  const unrecorded = recordPushbackOutcome(slotContext, { status: 'accepted' });
+                  if (unrecorded !== null) warnings.push(`pushback_outcome_record_failed:${active.ruleId}:${unrecorded}`);
                   if (receipt.settled === undefined) {
                     notes.push('pushback_settled:missing');
-                    pendingRunKeys.delete(key);
+                    recordPushbackOutcome(slotContext, { status: 'accepted', detail: 'pushback_settled:missing' });
                   } else {
-                    deferLedgerForSettlement = true;
+                    rowBelongsToSender = true;
                     backgroundTasks.push((async () => {
-                      const settleNote = await settlementNote(receipt);
-                      if (settleNote === 'pushback_settled:timeout') warnings.push(settleNote);
+                      const read = await settlementRead(receipt);
+                      if (read.note === 'pushback_settled:timeout') warnings.push(read.note);
+                      // The reservation keeps the slot whatever happens below, so a failed write
+                      // never frees quota that was really used.
+                      const settlementUnrecorded = recordPushbackOutcome(slotContext, { status: read.status, detail: read.note });
+                      if (settlementUnrecorded !== null) warnings.push(`pushback_outcome_record_failed:${active.ruleId}:${settlementUnrecorded}`);
                       const failure = writeOutcome(input.workspaceDir, {
                         active,
                         evaluation,
@@ -476,23 +570,18 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
                         hostSessionId: input.hostSessionId,
                         toolCallId,
                         facts,
-                        notes: [...notes, settleNote],
+                        notes: [...notes, read.note],
                         now,
                       });
                       if (failure !== null) warnings.push(`policy_ledger_write_failed:${active.ruleId}:${failure}`);
-                      else removePendingCap(pendingKey);
-                      // Keep a ledger-write failure conservative for the in-process cap, but do
-                      // not pin the run forever: the next hook invocation must be able to record
-                      // the failure again instead of disappearing silently.
-                      pendingRunKeys.delete(key);
                     })());
                   }
                 }
               } catch (error: unknown) {
-                notes.push(`pushback_failed:${bounded(error)}`);
-                if (pushback === 'none') pushback = 'failed';
-                removePendingCap(pendingKey);
-                pendingRunKeys.delete(key);
+                const reason = bounded(error);
+                notes.push(`pushback_failed:${reason}`);
+                pushback = 'failed';
+                recordPushbackOutcome(slotContext, { status: 'failed', detail: reason });
               }
             }
           }
@@ -508,7 +597,7 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
         notes,
       });
 
-      if (!deferLedgerForSettlement) {
+      if (!rowBelongsToSender) {
         const failure = writeOutcome(input.workspaceDir, {
           active,
           evaluation,
@@ -521,7 +610,6 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
           now,
         });
         if (failure !== null) warnings.push(`policy_ledger_write_failed:${active.ruleId}:${failure}`);
-        else if (acceptedKey !== undefined) removePendingCap(acceptedKey);
       }
     }
 
