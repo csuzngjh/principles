@@ -58,7 +58,7 @@ import { DiagRootCauseRunner } from '../internalization/diag-rootcause-runner.js
 import { DefaultDiagRootCauseValidator } from '../diagnostician/diag-rootcause-output.js';
 import { SqliteContextAssembler } from '../store/context/sqlite-context-assembler.js';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from './fixtures/fenced-state-manager.js';
 
 const tempDirs: string[] = [];
 
@@ -803,6 +803,7 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
       markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
       getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
     });
+    installPIArtifactCommitMock(dreamerState, artifactStore);
     const dreamerAdapter = makeAdapterCapturing(captured, (id) => makeDreamerOutput(id));
     const dreamerRes = await new DreamerRunner(
       { stateManager: dreamerState, runtimeAdapter: dreamerAdapter, eventEmitter: makeEventEmitter(), validator: new DefaultDreamerValidator(), artifactStore, sourceMaterialAuthorization: auth },

@@ -22,7 +22,7 @@ import { DreamerRunner } from '../internalization/dreamer-runner.js';
 import { computeArtifactContentHash } from '../internalization/owner-review.js';
 import { createMinimalPITaskRecord } from '../internalization/peer-runner-contracts.js';
 import { MemoryPIArtifactStore } from '../internalization/pi-artifact-store.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from './fixtures/fenced-state-manager.js';
 
 const TASK_ID = 'task-dreamer-862';
 const RUN_ID = 'run-dreamer-862';
@@ -140,9 +140,11 @@ function createHarness(opts: {
   };
 
   const artifactStore = new MemoryPIArtifactStore();
+  const manager = fenced(stateManager);
+  installPIArtifactCommitMock(manager, artifactStore);
   const runner = new DreamerRunner(
     {
-      stateManager: fenced(stateManager),
+      stateManager: manager,
       runtimeAdapter: runtimeAdapter,
       eventEmitter: eventEmitter,
       validator,
