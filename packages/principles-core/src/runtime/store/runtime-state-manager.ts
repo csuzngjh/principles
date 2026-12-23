@@ -875,10 +875,9 @@ export class RuntimeStateManager {
    * and admission_json-NULL consumed rows are excluded — they are saved
    * explainable states, not work.
    */
-  async listDiagnosisPostProcessingBacklog(options: { limit: number; nowIso?: string }): Promise<{
-    eligible: { candidateId: string; taskId: string; status: string; createdAt: string; processingState: string | null }[];
-    corrupt: { candidateId: string; taskId: string; status: string; createdAt: string }[];
-  }> {
+  async listDiagnosisPostProcessingBacklog(
+    options: Parameters<CandidateStore['listDiagnosisPostProcessingBacklog']>[0],
+  ): Promise<ReturnType<CandidateStore['listDiagnosisPostProcessingBacklog']>> {
     this.assertInitialized();
     // Store-owned query (PRI-47): the manager delegates; no inline SQL here.
     return this._candidateStore.listDiagnosisPostProcessingBacklog(options);
