@@ -42,7 +42,7 @@ import {
 import {
   setInjectedPrincipleIds,
   getInjectedPrincipleIds,
-  getInjectedActivationIds,
+  getSession,
   clearSession,
   seedSessionForTest,
 } from '../../src/core/session-tracker.js';
@@ -393,7 +393,7 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
     expect(joinedActivationCount()).toBe(0);
   });
 
-  it('the tracked activation pairing is index-aligned, tri-state, and never handed out by reference', () => {
+  it('stores the injection pairing index-aligned and tri-state (R6: state contract via getSession; attribution itself now reads persisted deliveries)', () => {
     const sessionId = 'sess-pri899-pairing';
     const pairedPrincipleId = 'principle-a';
     seedSession(sessionId);
@@ -406,19 +406,13 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
       [SELF_REPORT_ACTIVATION_ID, ''],
     );
 
-    const ids = getInjectedPrincipleIds(sessionId);
-    const pairing = getInjectedActivationIds(sessionId);
-    expect(ids).toEqual([pairedPrincipleId, 'principle-b']);
-    // Same index order, so a consumer can resolve a reported principle to its
-    // own activation — and an empty entry stays empty rather than shifting.
-    expect(pairing).toEqual([SELF_REPORT_ACTIVATION_ID, '']);
-
-    // Callers get copies: mutating what they were handed must not corrupt the
-    // session's recorded pairing.
-    (ids as string[]).reverse();
-    (pairing as string[]).push('act-injected-by-caller');
-    expect(getInjectedPrincipleIds(sessionId)).toEqual([pairedPrincipleId, 'principle-b']);
-    expect(getInjectedActivationIds(sessionId)).toEqual([SELF_REPORT_ACTIVATION_ID, '']);
+    // Same index order, so any consumer of the stored state can resolve a
+    // reported principle to its own activation — and an empty entry stays
+    // empty rather than shifting. (The production reader of this pairing was
+    // retired with the run-scoped receipt change; the writer contract is what
+    // remains, asserted on the stored state itself.)
+    expect(getSession(sessionId, workspaceDir)?.injectedPrincipleIds).toEqual([pairedPrincipleId, 'principle-b']);
+    expect(getSession(sessionId, workspaceDir)?.injectedActivationIds).toEqual([SELF_REPORT_ACTIVATION_ID, '']);
 
     recordPromptDeliveryEvidence({
       workspaceDir, sessionId, runId: 'native-run',
@@ -434,11 +428,11 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
     expect(effectRow('self_reported')?.activation_id).toBe(SELF_REPORT_ACTIVATION_ID);
     expect(joinedActivationCount()).toBe(1);
 
-    // Known session with a known, empty pairing ⇒ [] (NOT undefined): an
-    // unknown session is the only thing that may report undefined.
+    // A pairing-free injection stores a KNOWN-EMPTY pairing (never stale),
+    // and an unknown session stays unknown.
     setInjectedPrincipleIds(sessionId, [pairedPrincipleId], workspaceDir);
-    expect(getInjectedActivationIds(sessionId)).toEqual([]);
-    expect(getInjectedActivationIds('sess-never-seen')).toBeUndefined();
+    expect(getSession(sessionId, workspaceDir)?.injectedActivationIds).toEqual([]);
+    expect(getSession('sess-never-seen', workspaceDir)?.injectedActivationIds).toBeUndefined();
   });
 });
 

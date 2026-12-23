@@ -356,19 +356,11 @@ export function getInjectedPrincipleIds(sessionId: string, workspaceDir?: string
     return state?.injectedPrincipleIds ? [...state.injectedPrincipleIds] : undefined;
 }
 
-/**
- * PRI-899: the activation id paired with each entry of the injected set, in
- * the SAME index order. Tri-state, mirroring getInjectedPrincipleIds:
- *   - undefined → the injection set is UNKNOWN for this session;
- *   - []        → the set is known but carries no activation pairing (legacy
- *                 caller, or the injection carried no activation id);
- *   - [a, b]    → index-aligned with getInjectedPrincipleIds(sessionId).
- * A consumer must never treat "no pairing" as "some other activation".
- */
-export function getInjectedActivationIds(sessionId: string, workspaceDir?: string): readonly string[] | undefined {
-    const state = getSession(sessionId, workspaceDir);
-    return state?.injectedActivationIds ? [...state.injectedActivationIds] : undefined;
-}
+// PRI-899 reader retired (2026-12-23 review R6): run-scoped self-report
+// attribution now reads the persisted prompt-delivery receipt from state.db
+// instead of this session's pairing snapshot, and no production caller reads
+// injectedActivationIds anymore. The WRITER stays — prompt-evidence-commit
+// records the pairing at prompt build, and tests assert it through getSession.
 
 export function getSession(sessionId: string, workspaceDir?: string): SessionState | undefined {
     if (workspaceDir && workspaceDir.trim().length > 0) {

@@ -4,7 +4,7 @@ Feature: Principle Receipt — 软原则自述行 (PRI-532, PRI-755 校验)
   捕获该标记并写入 self_reported 履历（每原则×会话去重）。
   诚实边界：自述是 agent 自述（probabilistic），标记文本按不可信数据处理；
   捕获侧在同工作区、同会话、同一个宿主运行中查找该原则唯一的 prompt 提交回执；
-  未注入、缺少宿主运行标识或在同次运行出现多个版本时，不写新自述，只发告警；
+  未注入、缺少宿主运行标识、已超过原始证据保留期的提交回执或在同次运行出现多个版本时，不写新自述，只发告警；
   过时的 principle_receipt_self_report=false 配置不会关闭该内置能力。
 
   Scenario: 渲染原则指令块——默认包含自述要求
@@ -30,9 +30,9 @@ Feature: Principle Receipt — 软原则自述行 (PRI-532, PRI-755 校验)
     Then principle_applications 没有新增任何 self_reported 行
     And 捕获侧发出未验证告警
 
-  Scenario: 空注入轮后自报上一轮的原则——不写履历、发告警
+  Scenario: 迟到回调自报的是另一次运行注入的原则——本次运行无该原则的提交回执，不写履历、发告警
     Given 会话 sess-stale 已注入原则 princ-A
-    And 会话 sess-stale 当前轮注入集合为空
+    And princ-A 的提交回执属于 sess-stale 的另一次宿主运行
     When assistant 回复包含「📌 应用了你的原则「princ-A」：上一轮用过」（会话 sess-stale）
     Then principle_applications 没有新增任何 self_reported 行
     And 捕获侧发出未验证告警

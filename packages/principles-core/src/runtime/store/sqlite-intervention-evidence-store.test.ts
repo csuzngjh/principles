@@ -19,7 +19,7 @@ import { SqliteConnection } from './sqlite-connection.js';
 import { SqliteInterventionEvidenceStore } from './sqlite-intervention-evidence-store.js';
 import { interventionEvidenceSourcePolicy } from '../receipt-coverage.js';
 import { normalizeInterventionEvidenceBatch } from '../intervention-evidence-normalizer.js';
-import type { InterventionEvidenceBatchInput } from '../types/intervention-evidence-contract.js';
+import type { InterventionEvidenceBatchInput, InterventionObservationInput } from '../types/intervention-evidence-contract.js';
 
 /**
  * The default batch must stay FRESH regardless of the wall clock.
@@ -853,5 +853,210 @@ describe('SqliteConnection busyTimeoutMs', () => {
 
     const migrated = new SqliteConnection(oldWs);
     expect(() => migrated.getDb()).toThrow(/baseline is incompatible/);
+  });
+});
+
+describe('readOpenClawPromptDelivery', () => {
+  const tmpRoot = path.join(os.tmpdir(), `pd-iev-delivery-${process.pid}-${Date.now()}`);
+  let workspaceDir: string;
+  let conn: SqliteConnection;
+  let store: SqliteInterventionEvidenceStore;
+
+  beforeEach(() => {
+    workspaceDir = path.join(tmpRoot, `ws-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    fs.mkdirSync(workspaceDir, { recursive: true });
+    conn = new SqliteConnection(workspaceDir);
+    store = new SqliteInterventionEvidenceStore(conn);
+  });
+
+  afterEach(() => {
+    conn.close();
+  });
+
+  afterAll(() => {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* best effort */ }
+  });
+
+  const PROD_SELECT = (principleColumn: string): string => `
+      SELECT r.* FROM intervention_evidence_records r
+      WHERE r.source_kind = 'openclaw_plugin_event_log' AND r.source_locator = ?
+        AND r.record_kind = 'delivery' AND ${principleColumn} = ?
+        AND instr(r.observation_key, ?) = 1
+        AND r.scope_id = (SELECT scope_id FROM intervention_evidence_scope LIMIT 1)
+        AND json_extract(r.native_refs_json, '$.hostKind') = 'openclaw'
+        AND json_extract(r.native_refs_json, '$.sessionId') = ?
+        AND json_extract(r.native_refs_json, '$.runId') = ?
+      LIMIT 2`;
+
+  function openClawDeliveryBatch(input: {
+    sessionId: string; runId: string; principleId: string; activationId: string; artifactId: string;
+    recordedAt?: string; occurredAt?: string;
+  }): InterventionEvidenceBatchInput {
+    const recordedAt = input.recordedAt ?? FRESH_RECORDED_AT;
+    const occurredAt = input.occurredAt ?? FRESH_OCCURRED_AT;
+    const digestSuffix = input.activationId.replace(/[^0-9a-f]/g, '').padEnd(64, '0').slice(0, 64);
+    return {
+      evidenceScopeId: 'scope-ws-1',
+      sourceKind: 'openclaw_plugin_event_log',
+      adapterVersion: 'openclaw-plugin@test',
+      recordedAt,
+      observations: [
+        {
+          observationKey: `openclaw|delivery|agent_context|${input.sessionId}|${input.runId}|${input.activationId}`,
+          sourceLocator: `openclaw-plugin-event-log:${input.sessionId}`,
+          kind: 'delivery',
+          occurredAt,
+          nativeRefs: { hostKind: 'openclaw', sessionId: input.sessionId, runId: input.runId },
+          principleId: input.principleId,
+          contentRef: {
+            principleId: input.principleId, artifactId: input.artifactId,
+            payloadDigest: `sha256:${digestSuffix}`, resolution: 'resolved',
+          },
+          activationRef: {
+            activationId: input.activationId, artifactId: input.artifactId, channel: 'prompt',
+            activatedAt: occurredAt, sourceSnapshotDigest: `sha256:${digestSuffix.split('').reverse().join('')}`,
+          },
+          payload: { targetKind: 'agent_context', confirmation: 'submitted', outcome: 'attempted' },
+        },
+      ],
+    };
+  }
+
+  /** Bulk filler for the SAME principle in OTHER sessions (weight for the plan check). */
+  function seedOtherSessionFiller(target: SqliteInterventionEvidenceStore, count: number): void {
+    for (let start = 0; start < count; start += 50) {
+      const chunk: InterventionObservationInput[] = [];
+      for (let i = start; i < Math.min(start + 50, count); i++) {
+        const sessionId = `sess-filler-${i}`;
+        const activationId = `act-filler-${i}`;
+        chunk.push({
+          observationKey: `openclaw|delivery|agent_context|${sessionId}|run-filler|${activationId}`,
+          sourceLocator: `openclaw-plugin-event-log:${sessionId}`,
+          kind: 'delivery' as const,
+          occurredAt: FRESH_OCCURRED_AT,
+          nativeRefs: { hostKind: 'openclaw' as const, sessionId, runId: 'run-filler' },
+          principleId: 'T-01',
+          contentRef: { principleId: 'T-01', artifactId: 'art-filler', payloadDigest: `sha256:${'c'.repeat(64)}`, resolution: 'resolved' as const },
+          activationRef: {
+            activationId, artifactId: 'art-filler', channel: 'prompt' as const,
+            activatedAt: FRESH_OCCURRED_AT, sourceSnapshotDigest: `sha256:${'d'.repeat(64)}`,
+          },
+          payload: { targetKind: 'agent_context', confirmation: 'submitted', outcome: 'attempted' },
+        });
+      }
+      const result = target.appendObservationBatch(normalized(deliveryBatch({ observations: chunk })));
+      expect(result.ok, result.reason).toBe(true);
+    }
+  }
+
+  it('the store’s production lookup plans through the UNIQUE receipt index, not idx_ier_principle_time (R2)', () => {
+    seedOtherSessionFiller(store, 120);
+    store.appendObservationBatch(normalized(openClawDeliveryBatch({
+      sessionId: 'sess-1', runId: 'run-1', principleId: 'T-01', activationId: 'act-1', artifactId: 'art-1',
+    })));
+
+    // Capture the exact SQL the store prepares on its production read path,
+    // then EXPLAIN QUERY PLAN that captured statement. No source scanning.
+    const db = conn.getDb();
+    const realPrepare = db.prepare.bind(db);
+    const preparedSql: string[] = [];
+    const recorderDb = db as typeof db & { prepare: unknown };
+    recorderDb.prepare = (sql: string) => {
+      preparedSql.push(sql);
+      return realPrepare(sql);
+    };
+    try {
+      expect(store.readOpenClawPromptDelivery({ sessionId: 'sess-1', runId: 'run-1', principleId: 'T-01' })).not.toBeNull();
+      const lookupSql = preparedSql.find((sql) => sql.includes('intervention_evidence_records r'));
+      expect(lookupSql, 'store must prepare its lookup on this path').toBeDefined();
+      if (!lookupSql) throw new Error('store lookup SQL was not captured');
+      // Same bindings the production path used (source_locator, principle, prefix, session, run).
+      const plan = realPrepare(`EXPLAIN QUERY PLAN ${lookupSql}`)
+        .all('openclaw-plugin-event-log:sess-1', 'T-01', 'openclaw|delivery|agent_context|sess-1|run-1|', 'sess-1', 'run-1') as { detail: string }[];
+      const planText = plan.map((p) => p.detail).join(' | ');
+      // The lookup must not scan every retained row of the principle across all
+      // sessions (rows are never deleted — that scan grows forever). _2 is the
+      // UNIQUE (source_kind, source_locator, observation_key) index; _1 belongs
+      // to the evidence_id TEXT PRIMARY KEY.
+      expect(planText).not.toContain('idx_ier_principle_time');
+      expect(planText).toContain('sqlite_autoindex_intervention_evidence_records_2');
+    } finally {
+      recorderDb.prepare = realPrepare;
+    }
+  });
+
+  it('masking the principle column keeps WHERE semantics identical (equality check vs bare column)', () => {
+    seedOtherSessionFiller(store, 120);
+    store.appendObservationBatch(normalized(openClawDeliveryBatch({
+      sessionId: 'sess-1', runId: 'run-1', principleId: 'T-01', activationId: 'act-1', artifactId: 'art-1',
+    })));
+
+    const params = ['openclaw-plugin-event-log:sess-1', 'T-01', 'openclaw|delivery|agent_context|sess-1|run-1|', 'sess-1', 'run-1'];
+    const oldRows = conn.getDb().prepare(PROD_SELECT('r.principle_id')).all(...params) as { evidence_id: string }[];
+    const newRows = conn.getDb().prepare(PROD_SELECT('+r.principle_id')).all(...params) as { evidence_id: string }[];
+    expect(newRows.map((r) => r.evidence_id)).toEqual(oldRows.map((r) => r.evidence_id));
+    expect(oldRows).toHaveLength(1);
+    // Documents the planner choice the masking replaces: the bare column picks
+    // the principle×time index. If the planner ever changes, this assertion is
+    // the tripwire to re-evaluate the mask.
+    const oldPlan = conn.getDb().prepare(`EXPLAIN QUERY PLAN ${PROD_SELECT('r.principle_id')}`)
+      .all(...params) as { detail: string }[];
+    expect(oldPlan.map((p) => p.detail).join(' | ')).toContain('idx_ier_principle_time');
+
+    const delivery = store.readOpenClawPromptDelivery({ sessionId: 'sess-1', runId: 'run-1', principleId: 'T-01' });
+    expect(delivery).not.toBeNull();
+    expect(delivery?.activationRef).toMatchObject({ activationId: 'act-1', artifactId: 'art-1', channel: 'prompt' });
+    expect(delivery?.contentRef).toMatchObject({ artifactId: 'art-1', resolution: 'resolved' });
+  });
+
+  it('masked principle_id returns the SAME result as the bare column (equality check)', () => {
+    seedOtherSessionFiller(store, 120);
+    store.appendObservationBatch(normalized(openClawDeliveryBatch({
+      sessionId: 'sess-1', runId: 'run-1', principleId: 'T-01', activationId: 'act-1', artifactId: 'art-1',
+    })));
+
+    const params = ['openclaw-plugin-event-log:sess-1', 'T-01', 'openclaw|delivery|agent_context|sess-1|run-1|', 'sess-1', 'run-1'];
+    const oldRows = conn.getDb().prepare(PROD_SELECT('r.principle_id')).all(...params) as { evidence_id: string }[];
+    const newRows = conn.getDb().prepare(PROD_SELECT('+r.principle_id')).all(...params) as { evidence_id: string }[];
+    expect(newRows.map((r) => r.evidence_id)).toEqual(oldRows.map((r) => r.evidence_id));
+    expect(oldRows).toHaveLength(1);
+
+    const delivery = store.readOpenClawPromptDelivery({ sessionId: 'sess-1', runId: 'run-1', principleId: 'T-01' });
+    expect(delivery).not.toBeNull();
+    expect(delivery?.activationRef).toMatchObject({ activationId: 'act-1', artifactId: 'art-1', channel: 'prompt' });
+    expect(delivery?.contentRef).toMatchObject({ artifactId: 'art-1', resolution: 'resolved' });
+  });
+
+  it('a delivery past its short-source retention is not a receipt (NEW-2); a fresh one still is', () => {
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    store.appendObservationBatch(normalized(openClawDeliveryBatch({
+      sessionId: 'sess-old', runId: 'run-old', principleId: 'T-01', activationId: 'act-old', artifactId: 'art-old',
+      recordedAt: eightDaysAgo, occurredAt: eightDaysAgo,
+    })));
+    store.appendObservationBatch(normalized(openClawDeliveryBatch({
+      sessionId: 'sess-fresh', runId: 'run-fresh', principleId: 'T-01', activationId: 'act-fresh', artifactId: 'art-fresh',
+    })));
+
+    // 8-day-old row: still present and still a submitted delivery, but its
+    // 7-day raw-source window is over — the reader must report not-found.
+    const stored = conn.getDb().prepare(
+      "SELECT COUNT(*) AS n FROM intervention_evidence_records WHERE source_locator = 'openclaw-plugin-event-log:sess-old'",
+    ).get() as { n: number };
+    expect(stored.n).toBe(1);
+    expect(store.readOpenClawPromptDelivery({ sessionId: 'sess-old', runId: 'run-old', principleId: 'T-01' })).toBeNull();
+
+    // Positive control: the same query for a fresh run still resolves.
+    const delivery = store.readOpenClawPromptDelivery({ sessionId: 'sess-fresh', runId: 'run-fresh', principleId: 'T-01' });
+    expect(delivery?.activationRef).toMatchObject({ activationId: 'act-fresh' });
+  });
+
+  it('ambiguous deliveries (two activations for one principle in one run) return null', () => {
+    store.appendObservationBatch(normalized(openClawDeliveryBatch({
+      sessionId: 'sess-amb', runId: 'run-1', principleId: 'T-01', activationId: 'act-a', artifactId: 'art-a',
+    })));
+    store.appendObservationBatch(normalized(openClawDeliveryBatch({
+      sessionId: 'sess-amb', runId: 'run-1', principleId: 'T-01', activationId: 'act-b', artifactId: 'art-b',
+    })));
+    expect(store.readOpenClawPromptDelivery({ sessionId: 'sess-amb', runId: 'run-1', principleId: 'T-01' })).toBeNull();
   });
 });

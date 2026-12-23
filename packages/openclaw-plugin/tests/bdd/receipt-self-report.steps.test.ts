@@ -65,8 +65,20 @@ registry.given(/会话 (sess-[\w-]+) 已注入原则 (princ-[\w-]+)/, (_m: strin
   });
 });
 
-registry.given(/会话 (sess-[\w-]+) 当前轮注入集合为空/, () => {
-  // The later run is known by the callback, with no matching delivery.
+registry.given(/princ-A 的提交回执属于 (sess-[\w-]+) 的另一次宿主运行/, (_m: string, sessionId: string) => {
+  // The callback below reports under 'later-empty-run'; the ONLY persisted
+  // delivery for this session belongs to the fixture run. Verifying that
+  // fixture state is the point of the scenario: a receipt from ANOTHER run
+  // must not be borrowed as proof for this callback.
+  const row = readerConn!.getDb().prepare(`
+    SELECT COUNT(*) AS n,
+           SUM(CASE WHEN json_extract(native_refs_json, '$.runId') = ? THEN 1 ELSE 0 END) AS forCallbackRun
+    FROM intervention_evidence_records
+    WHERE principle_id = 'princ-A' AND record_kind = 'delivery'
+      AND json_extract(native_refs_json, '$.sessionId') = ?
+  `).get('later-empty-run', sessionId) as { n: number; forCallbackRun: number | null };
+  expect(row.n).toBe(1);
+  expect(row.forCallbackRun ?? 0).toBe(0);
 });
 
 registry.when(/渲染原则指令块/, () => {
@@ -123,8 +135,8 @@ registry.when(/assistant 回复包含「📌 应用了你的原则「princ-A」�
 });
 
 registry.when(/assistant 回复包含「📌 应用了你的原则「princ-A」：上一轮用过」（会话 sess-stale）/, () => {
-  // PRI-755 review fix: the tracked set was emptied by the current round —
-  // the previous round's princ-A is stale and must not be recorded.
+  // PRI-755 review fix: this late callback belongs to a run that received no
+  // princ-A delivery — the earlier run's receipt must not be borrowed.
   const written = recordSelfReportFromText(
     workspaceDir,
     '📌 应用了你的原则「princ-A」：上一轮用过',

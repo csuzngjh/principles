@@ -8,7 +8,7 @@
  * guarantee: every recorded self_reported row's principle id was actually
  * injected into that session.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -20,6 +20,7 @@ import {
   recordSelfReportFromText,
   clearPrincipleApplicationLedgerCache,
 } from '../../src/core/principle-application-ledger.js';
+import { SystemLogger } from '../../src/core/system-logger.js';
 import { primeOpenclawTestDatabases, seedOpenClawPromptDelivery } from '../test-utils.js';
 
 describe('alignActivationIds (review fix: injected-subset pairing)', () => {
@@ -583,5 +584,78 @@ describe('recordSelfReportFromText — PRI-755 native prompt delivery validation
       expect(line).not.toContain('\n');
       expect(line).toContain('\\n');
     }
+  });
+
+  it('a callback with no native run id skips with the stable reason and one SystemLogger event (R1b)', () => {
+    const systemLog = vi.spyOn(SystemLogger, 'log').mockImplementation(() => {});
+    try {
+      deliver('sess-valid');
+
+      const first = recordSelfReportFromText(
+        workspaceDir,
+        '📌 应用了你的原则「T-01」：没有运行标识',
+        'sess-valid',
+        { logger }, // no runId — e.g. a host that never provides the native run
+      );
+      expect(first).toBe(0);
+      expect(countSelfReports()).toBe(0);
+      expect(warnings.some((m) => m.includes('self_report_native_run_missing'))).toBe(true);
+
+      const second = recordSelfReportFromText(
+        workspaceDir,
+        '📌 应用了你的原则「T-01」：仍然没有运行标识',
+        'sess-valid',
+        { logger },
+      );
+      expect(second).toBe(0);
+
+      const reasonEvents = systemLog.mock.calls.filter(([, eventType]) => eventType === 'self_report_native_run_missing');
+      expect(reasonEvents).toHaveLength(1);
+      expect(String(reasonEvents[0]?.[0])).toBe(workspaceDir);
+    } finally {
+      systemLog.mockRestore();
+    }
+  });
+
+  it('an older core without readOpenClawPromptDelivery skips with the stable reason and one SystemLogger event, never the old attribution (R4)', () => {
+    const systemLog = vi.spyOn(SystemLogger, 'log').mockImplementation(() => {});
+    const storeProto = SqliteInterventionEvidenceStore.prototype as unknown as Record<string, unknown>;
+    const original = storeProto.readOpenClawPromptDelivery;
+    // Simulate the mixed install: new plugin + an older published core whose
+    // store class lacks the run-scoped reader (same `^` semver range).
+    delete storeProto.readOpenClawPromptDelivery;
+    try {
+      deliver('sess-valid');
+      const written = recordSelfReportFromText(
+        workspaceDir,
+        '📌 应用了你的原则「T-01」：旧 core 下无法归属',
+        'sess-valid',
+        receiptOptions,
+      );
+      expect(written).toBe(0);
+      expect(countSelfReports()).toBe(0);
+      expect(warnings.some((m) => m.includes('self_report_prompt_receipt_reader_unavailable'))).toBe(true);
+      expect(warnings.some((m) => m.includes('write failed'))).toBe(false);
+
+      recordSelfReportFromText(
+        workspaceDir,
+        '📌 应用了你的原则「T-01」：第二次旧 core',
+        'sess-valid',
+        receiptOptions,
+      );
+      const reasonEvents = systemLog.mock.calls.filter(([, eventType]) => eventType === 'self_report_prompt_receipt_reader_unavailable');
+      expect(reasonEvents).toHaveLength(1);
+    } finally {
+      storeProto.readOpenClawPromptDelivery = original;
+      systemLog.mockRestore();
+    }
+    // Restored capability: the same capture now records again (1 row; session×principle dedup keeps it at 1).
+    const restored = recordSelfReportFromText(
+      workspaceDir,
+      '📌 应用了你的原则「T-01」：能力恢复后写入',
+      'sess-valid',
+      receiptOptions,
+    );
+    expect(restored).toBe(1);
   });
 });

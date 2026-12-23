@@ -16,6 +16,7 @@ import { SqliteConnection, SqliteInterventionEvidenceStore, RECEIPT_RETENTION_PO
 import type Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { recordSelfReportEvidence } from './intervention-evidence-recorder.js';
+import { SystemLogger } from './system-logger.js';
 import { isRecord, normalizeWorkspaceKey } from '../utils/io.js';
 
 export type PrincipleApplicationLevel = 'effect' | 'presence';
@@ -46,6 +47,19 @@ const RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
 const connections = new Map<string, SqliteConnection>();
 const lastRetentionSweepAtByWorkspace = new Map<string, number>();
+
+/**
+ * PRI-755 run-scoped receipts (2026-12-23 review R1b/R4): the two fail-closed
+ * capture skips below would otherwise be log-only. Each emits its stable
+ * reason token ONCE PER PROCESS through SystemLogger — the plugin's existing
+ * event-log channel — so a host that never provides a native run id (or runs
+ * this plugin against an older published core) leaves a durable, greppable
+ * trace instead of silently producing zero self-report rows.
+ */
+const SELF_REPORT_NATIVE_RUN_MISSING = 'self_report_native_run_missing';
+const SELF_REPORT_RECEIPT_READER_UNAVAILABLE = 'self_report_prompt_receipt_reader_unavailable';
+let loggedNativeRunMissingOnce = false;
+let loggedReceiptReaderUnavailableOnce = false;
 
 function getConnection(workspaceDir: string): SqliteConnection {
   const key = normalizeWorkspaceKey(workspaceDir);
@@ -197,7 +211,13 @@ export function recordSelfReportFromText(
   const matches = [...text.matchAll(SELF_REPORT_MARKER)];
   if (matches.length === 0) return 0;
   if (!sessionId || !runId) {
-    logger?.warn?.('[PD:ReceiptLedger] self_report capture skipped: no native session/run identity; marker not verifiable (PRI-755)');
+    logger?.warn?.(`[PD:ReceiptLedger] ${SELF_REPORT_NATIVE_RUN_MISSING}: callback carries no native session/run identity; marker not verifiable (PRI-755); next: nothing to repair — the host must provide runId on llm_output`);
+    // R1b: once per process, on the plugin's durable event log, not only the
+    // transient logger — capture stopping for a run-less host must be findable.
+    if (!loggedNativeRunMissingOnce) {
+      loggedNativeRunMissingOnce = true;
+      SystemLogger.log(workspaceDir, SELF_REPORT_NATIVE_RUN_MISSING, 'self-report capture paused: callback has no native run id; markers are not verifiable without their own run');
+    }
     return 0;
   }
 
@@ -216,7 +236,24 @@ export function recordSelfReportFromText(
       : '';
     try {
       const connection = getConnection(workspaceDir);
-      const delivery = new SqliteInterventionEvidenceStore(connection).readOpenClawPromptDelivery({ sessionId, runId, principleId });
+      const evidenceStore = new SqliteInterventionEvidenceStore(connection);
+      // R4 (2026-12-23 review): mixed-install protection, same pattern as the
+      // PR #3234/#3236 capability guards. The plugin's `^14.3.0` range admits
+      // an older published core whose SqliteInterventionEvidenceStore lacks
+      // this new method; calling it would throw a TypeError inside the catch
+      // below and mask the real cause as a generic write failure. Skipping is
+      // an install-layout protection (new plugin + older core in one `^`
+      // range), NOT a legacy-data fallback — and it must never fall back to
+      // the session-snapshot attribution this PR replaced.
+      if (typeof evidenceStore.readOpenClawPromptDelivery !== 'function') {
+        logger?.warn?.(`[PD:ReceiptLedger] ${SELF_REPORT_RECEIPT_READER_UNAVAILABLE}: installed @principles/core lacks readOpenClawPromptDelivery; self-report capture paused; next: upgrade @principles/core to a version with run-scoped prompt receipts`);
+        if (!loggedReceiptReaderUnavailableOnce) {
+          loggedReceiptReaderUnavailableOnce = true;
+          SystemLogger.log(workspaceDir, SELF_REPORT_RECEIPT_READER_UNAVAILABLE, 'self-report capture paused: core is missing readOpenClawPromptDelivery (mixed install); upgrade @principles/core');
+        }
+        continue;
+      }
+      const delivery = evidenceStore.readOpenClawPromptDelivery({ sessionId, runId, principleId });
       if (!delivery) {
         logger?.warn?.(`[PD:ReceiptLedger] self_report skipped: principle ${safeLogField(principleId)} has no unique prompt delivery in this run; marker not verifiable (PRI-755)`);
         continue;
@@ -371,4 +408,7 @@ export function clearPrincipleApplicationLedgerCache(): void {
   }
   connections.clear();
   lastRetentionSweepAtByWorkspace.clear();
+  // Reset the once-per-process skip markers so each test observes them fresh.
+  loggedNativeRunMissingOnce = false;
+  loggedReceiptReaderUnavailableOnce = false;
 }
