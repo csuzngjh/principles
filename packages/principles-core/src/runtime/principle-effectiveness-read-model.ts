@@ -274,6 +274,14 @@ function parseIso(value: unknown): number | null {
   return typeof value === 'string' && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null;
 }
 
+const ERROR_DETAIL_MAX_LENGTH = 160;
+
+/** Bounded single-line preview of an unknown error for an operator-facing next action (rc-8). */
+function errorDetail(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  return text.replace(/\s+/gu, ' ').slice(0, ERROR_DETAIL_MAX_LENGTH);
+}
+
 function parseDiagnosticJson(raw: unknown): Record<string, unknown> | 'unparseable' {
   if (typeof raw !== 'string' || raw.length === 0) return {};
   try {
@@ -951,13 +959,12 @@ export async function readPrincipleEffectiveness(workspaceDir: string, principle
       intervention = readInterventionEvidence(new SqliteInterventionEvidenceStore(stateManager.connection), principleId);
       anchorScan = scanAnchoredTasks(db, principleId);
     } catch (err: unknown) {
-      const detail = err instanceof Error ? err.message : String(err);
       return earlyReport({
         principleId,
         status: 'source_unreadable',
         sources: { ledger, stateDb: 'unreadable', trajectoryDb: 'not_checked' },
         reason: 'state_db_query_failed',
-        nextAction: `state.db could not be queried (${detail}); it may predate the current schema. Check pd health --json. This command never repairs or mutates state.`,
+        nextAction: `state.db could not be queried (${errorDetail(err)}); it may predate the current schema. Check pd health --json. This command never repairs or mutates state.`,
         missingEvidence: ['state_db_unavailable'],
       });
     }

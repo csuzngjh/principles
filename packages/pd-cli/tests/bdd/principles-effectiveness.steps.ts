@@ -164,25 +164,26 @@ const PRINCIPLE_PLACEHOLDERS: Readonly<Record<string, string>> = {
 
 registry.when(/operator 执行 "pd principles effectiveness(?: --principle-id <([^>]+)>)?( --json)?"/, async (_ctx, principleArg, jsonFlag) => {
   if (!state.ws) throw new Error('No fixture workspace; a Given step is missing');
+  const placeholder = typeof principleArg === 'string' ? principleArg : undefined;
   // rc-3: an unknown placeholder fails loud instead of silently reporting another principle.
-  const principleId = principleArg !== undefined && Object.hasOwn(PRINCIPLE_PLACEHOLDERS, principleArg)
-    ? PRINCIPLE_PLACEHOLDERS[principleArg]
+  const principleId = placeholder !== undefined && Object.hasOwn(PRINCIPLE_PLACEHOLDERS, placeholder)
+    ? PRINCIPLE_PLACEHOLDERS[placeholder]
     : undefined;
-  if (principleArg !== undefined && principleId === undefined) {
-    throw new Error(`Unknown principle placeholder: ${principleArg}`);
+  if (placeholder !== undefined && principleId === undefined) {
+    throw new Error(`Unknown principle placeholder: ${placeholder}`);
   }
   // Snapshot immediately before the command so the comparison covers exactly the command's own effect.
   state.before = snapshotTree(state.ws);
 
   const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   const errSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-  const originalExitCode = process.exitCode;
+  const originalExitCode: typeof process.exitCode = process.exitCode;
   process.exitCode = undefined;
   try {
-    await handlePrinciplesEffectiveness({ principleId, workspace: state.ws, json: !!jsonFlag });
+    await handlePrinciplesEffectiveness({ principleId, workspace: state.ws, json: typeof jsonFlag === 'string' });
   } finally {
-    stdoutText = logSpy.mock.calls.map((c) => String(c[0])).join('');
-    stderrText = errSpy.mock.calls.map((c) => String(c[0])).join('');
+    stdoutText = logSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
+    stderrText = errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
     logSpy.mockRestore();
     errSpy.mockRestore();
     lastExitCode = process.exitCode;
@@ -233,11 +234,14 @@ registry.then('stderr 是包含 reason 与 nextAction 的单一 JSON 对象', ()
 });
 
 registry.then(/^该 JSON 对象的 (\S+) 字段为 "([^"]*)"$/, (_ctx, field, value) => {
-  expect(getParsed()[field]).toBe(value);
+  expect(typeof field).toBe('string');
+  expect(typeof value).toBe('string');
+  expect(getParsed()[String(field)]).toBe(value);
 });
 
 registry.then(/^该 JSON 对象包含 (\S+) 证据组$/, (_ctx, field) => {
-  const section = getParsed()[field];
+  expect(typeof field).toBe('string');
+  const section = getParsed()[String(field)];
   expect(typeof section).toBe('object');
   expect(section).not.toBeNull();
 });
@@ -249,7 +253,8 @@ registry.then('该 JSON 对象包含 nextAction 字段', () => {
 });
 
 registry.then(/^该 JSON 对象的 (\S+) 字段包含 "([^"]+)"$/, (_ctx, field, value) => {
-  const list = getParsed()[field];
+  expect(typeof field).toBe('string');
+  const list = getParsed()[String(field)];
   expect(Array.isArray(list)).toBe(true);
   expect(list).toContain(value);
 });

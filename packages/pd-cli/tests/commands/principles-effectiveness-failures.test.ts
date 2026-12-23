@@ -77,7 +77,7 @@ function reportWithStatus(status: PrincipleEffectivenessReport['status']): Princ
 describe('pd principles effectiveness — failure envelopes and exit-code mapping', () => {
   let stdoutSpy: ReturnType<typeof vi.spyOn>;
   let stderrWriteSpy: ReturnType<typeof vi.spyOn>;
-  let originalExitCode: number | undefined;
+  let originalExitCode: typeof process.exitCode;
 
   beforeEach(() => {
     stdoutSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -95,11 +95,11 @@ describe('pd principles effectiveness — failure envelopes and exit-code mappin
   });
 
   function stdoutText(): string {
-    return stdoutSpy.mock.calls.map((c) => String(c[0])).join('');
+    return stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
   }
 
   function stderrText(): string {
-    return stderrWriteSpy.mock.calls.map((c) => String(c[0])).join('');
+    return stderrWriteSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
   }
 
   describe('exit-code mapping (cli-2-exit-stops)', () => {
@@ -166,6 +166,17 @@ describe('pd principles effectiveness — failure envelopes and exit-code mappin
 
     expect(process.exitCode).toBe(1);
     expect((JSON.parse(stderrText()) as Record<string, unknown>).message).toContain('just a string');
+  });
+
+  it('a third-party error message is rendered as a bounded preview, never verbatim at full length (rc-8 / ERR-198)', async () => {
+    mockReadPrincipleEffectiveness.mockRejectedValue(new Error(`disk on fire\n${'x'.repeat(5000)}`));
+
+    await handlePrinciplesEffectiveness({ principleId: P1, workspace: 'X:\\ws', json: true });
+
+    const error = JSON.parse(stderrText()) as Record<string, unknown>;
+    const message = error.message as string;
+    expect(message.startsWith('principle effectiveness read failed: disk on fire')).toBe(true);
+    expect(message.length).toBeLessThanOrEqual('principle effectiveness read failed: '.length + 160);
   });
 
   it('passes the resolved workspace and the trimmed principle id to the read model, and nothing else', async () => {

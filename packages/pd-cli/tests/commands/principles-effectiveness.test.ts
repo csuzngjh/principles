@@ -102,7 +102,7 @@ function parseJson(text: string): Record<string, unknown> {
 describe('pd principles effectiveness — handler contract (real read model)', () => {
   let stdoutSpy: ReturnType<typeof vi.spyOn>;
   let stderrWriteSpy: ReturnType<typeof vi.spyOn>;
-  let originalExitCode: number | undefined;
+  let originalExitCode: typeof process.exitCode;
 
   beforeEach(() => {
     stdoutSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -125,11 +125,11 @@ describe('pd principles effectiveness — handler contract (real read model)', (
   });
 
   function stdoutText(): string {
-    return stdoutSpy.mock.calls.map((c) => String(c[0])).join('');
+    return stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
   }
 
   function stderrText(): string {
-    return stderrWriteSpy.mock.calls.map((c) => String(c[0])).join('');
+    return stderrWriteSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
   }
 
   it('--json prints exactly one JSON object and exits 0 for an activated principle without behavior evidence (cli-1)', async () => {

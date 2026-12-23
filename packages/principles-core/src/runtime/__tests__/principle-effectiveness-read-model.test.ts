@@ -189,6 +189,12 @@ function makeWorkspace(options: {
   };
 }
 
+/**
+ * Fixture shortcut: writes the activation rows the readers join directly
+ * (pi_artifacts + activations). It is NOT evidence that the approval →
+ * activation path works (ERR-228) — that path has its own tests; only the
+ * read model is under test here.
+ */
 function seedActivation(db: Database.Database, principleId: string = P1): void {
   db.prepare(`
     INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id,

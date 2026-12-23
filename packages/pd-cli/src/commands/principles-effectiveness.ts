@@ -102,10 +102,11 @@ export async function handlePrinciplesEffectiveness(opts: PrinciplesEffectivenes
   } catch (err: unknown) {
     // resolveWorkspaceDir throws when no workspace can be determined; surface
     // it through the standard envelope instead of letting a raw exception
-    // escape --json mode.
+    // escape --json mode. The cause text is bounded (rc-8), same as the
+    // sibling setup commands.
     fail({
       reason: 'workspace_unresolved',
-      message: `workspace resolution failed: ${err instanceof Error ? err.message : String(err)}`,
+      message: `workspace resolution failed: ${err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160)}`,
       nextAction: 'Pass -w <path>, set PD_WORKSPACE_DIR, or add workspace.default to .pd/config.yaml.',
       json,
     });
@@ -118,8 +119,8 @@ export async function handlePrinciplesEffectiveness(opts: PrinciplesEffectivenes
   } catch (err: unknown) {
     fail({
       reason: 'read_failed',
-      message: `principle effectiveness read failed: ${err instanceof Error ? err.message : String(err)}`,
-      nextAction: 'Check the workspace state (pd health --json) and retry; this command never mutates state.',
+      message: `principle effectiveness read failed: ${err instanceof Error ? err.message.slice(0, 160) : String(err).slice(0, 160)}`,
+      nextAction: 'Check the workspace state (pd health --json) and retry; this command never mutates PD state.',
       json,
     });
     return; // cli-2-exit-stops
