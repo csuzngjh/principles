@@ -84,6 +84,11 @@ on:
         required: false
         type: boolean
         default: false
+      skip_macos_gate:
+        description: 'Emergency release bypass: waive the hosted macOS reproducibility leg when GitHub macOS runners are out of capacity (Ubuntu x64/ARM64 + Windows gates still run).'
+        required: false
+        type: boolean
+        default: false
   schedule:
     # Daily 04:00 UTC = Beijing 12:00 — reconciliation window (PRI-986: the
     # weekly window left a Monday cohort unpublished until Friday).
@@ -202,6 +207,7 @@ jobs:
       # HEAD at execution time — later main changes must never leak into a
       # release.
       ref: ${{ needs.resolve-cohort.outputs.cohort_sha }}
+      skip_macos_gate: ${{ inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true' }}
     permissions:
       contents: read
 
