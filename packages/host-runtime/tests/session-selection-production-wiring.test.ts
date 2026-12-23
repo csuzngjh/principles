@@ -698,3 +698,98 @@ describe('PR #3108 review fix 8 — without the sessionSelection opt-in every in
     }
   });
 });
+
+describe('Step 2 production wiring — cross-process SQLite session cache + KV-Cache canonical order', () => {
+  it('survives across separate host-runtime processes and emits canonical principleId order', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivations(workspaceDir, 18);
+    const alwaysOnPid = pids[0]!;
+    const targetHighPid = pids[15]!; // #16 (000000000016)
+    const targetHigherPid = pids[6]!; // #7 (000000000007)
+
+    let fetchCount = 0;
+    const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+      fetchCount += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as { state: string };
+      const parsedState = JSON.parse(body.state) as { candidates: { ref: string; text: string }[] };
+      const answers: Record<string, { type: 'noul'; noul: number }> = {
+        [ADAPTIVE_DECISION_INSUFFICIENT_QUESTION]: { type: 'noul', noul: 0.05 },
+      };
+      for (const c of parsedState.candidates) {
+        // #16 has a higher score (0.96) than #7 (0.85), yet canonical order must emit #7 before #16.
+        answers[candidateQuestionId(c.ref)] = {
+          type: 'noul',
+          noul: c.text.includes('Trigger scenario 16')
+            ? 0.96
+            : c.text.includes('Trigger scenario 7')
+              ? 0.85
+              : 0.1,
+        };
+      }
+      return new Response(
+        JSON.stringify({ model: TEST_MODEL.model, provider: TEST_MODEL.provider, answers }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const makeEvent = (turnId: string, promptContent: string): HostEvent => ({
+      kind: 'before_prompt_build',
+      source: 'codex:before_prompt_build',
+      rawPayload: {},
+      context: {
+        workspaceDir,
+        sessionId: 'sess-cross-proc-1',
+        turnId,
+        promptContent,
+        modelContext: { contextTokenBudget: 1_000_000, contextWindowSource: 'model' },
+      },
+    });
+
+    // Process 1: cold start, schedules background scoring, persists to SQLite.
+    const coordinator1 = new SessionPrincipleSelectionCoordinator({ persistentCache: true });
+    const observed1: ActivePrinciplePromptResult[] = [];
+    const runtime1 = createProductionHostRuntime({
+      hostKind: 'codex',
+      sessionSelection: {
+        coordinator: coordinator1,
+        model: TEST_MODEL,
+        alwaysOnPrincipleIds: new Set([alwaysOnPid]),
+        fetchImpl,
+      },
+      async beforePromptBuild(event, prompt) {
+        observed1.push(prompt);
+        return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    await runtime1.dispatch(makeEvent('turn-1', '检查 Trigger scenario 7 和 Trigger scenario 16 的约束'));
+    expect(observed1[0]?.tieredSelection?.cacheLookup).toBe('cold_start');
+    await coordinator1.flush(workspaceDir, 'sess-cross-proc-1');
+    const callsAfterTurn1 = fetchCount;
+    expect(callsAfterTurn1).toBeGreaterThan(0);
+
+    // Process 2: brand new coordinator & runtime instance (simulating Codex/WorkBuddy subprocess).
+    const coordinator2 = new SessionPrincipleSelectionCoordinator({ persistentCache: true });
+    const observed2: ActivePrinciplePromptResult[] = [];
+    const runtime2 = createProductionHostRuntime({
+      hostKind: 'codex',
+      sessionSelection: {
+        coordinator: coordinator2,
+        model: TEST_MODEL,
+        alwaysOnPrincipleIds: new Set([alwaysOnPid]),
+        fetchImpl,
+      },
+      async beforePromptBuild(event, prompt) {
+        observed2.push(prompt);
+        return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    await runtime2.dispatch(makeEvent('turn-2', '继续'));
+    const turn2 = observed2[0]!;
+    expect(turn2.tieredSelection?.mode).toBe('scored_tiered');
+    expect(turn2.tieredSelection?.cacheLookup).toBe('hit_ok');
+    expect(turn2.tieredSelection?.refreshScheduled).toBe(false);
+    // Always-On (#1) first, then canonical principleId ASC (#7 before #16) despite #16 having higher score.
+    expect(turn2.principleIds).toEqual([alwaysOnPid, targetHigherPid, targetHighPid]);
+    expect(fetchCount).toBe(callsAfterTurn1);
+  });
+});
