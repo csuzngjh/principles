@@ -32,6 +32,7 @@ Feature: CLI principles effectiveness 原则有效性只读报告命令
     And 该 JSON 对象包含 sameAnchorPainRecurrence 证据组
     And 该 JSON 对象的 missingEvidence 字段包含 "no_behavior_evidence"
     And 该 JSON 对象的 semantics 字段说明拦截记录不等于原则有效
+    And 该 JSON 对象的 semantics 字段说明送达记录数与会话数口径不同
     And 该 JSON 对象不包含原则正文
     And 该 JSON 对象不包含任何分数或排名字段
 

@@ -265,6 +265,12 @@ registry.then('该 JSON 对象的 semantics 字段说明拦截记录不等于原
   expect((semantics as string[]).some((note) => note.includes('do not prove the principle is effective'))).toBe(true);
 });
 
+registry.then('该 JSON 对象的 semantics 字段说明送达记录数与会话数口径不同', () => {
+  const semantics = getParsed().semantics;
+  expect(Array.isArray(semantics)).toBe(true);
+  expect((semantics as string[]).some((note) => note.includes('different units, never compared'))).toBe(true);
+});
+
 registry.then('该 JSON 对象不包含原则正文', () => {
   expect(stdoutText).not.toContain(PRINCIPLE_TEXT);
   expect(stdoutText).not.toContain(PRINCIPLE_TRIGGER);

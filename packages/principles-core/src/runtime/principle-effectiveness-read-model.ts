@@ -182,6 +182,11 @@ export interface PrincipleEffectivenessReport {
       readonly incompleteReason?: string;
       /** False when records remain unread: every count in this section is then a lower bound. */
       readonly complete: boolean;
+      /**
+       * Delivery observations in the intervention evidence ledger — one per
+       * (session, run/turn, activation) record. A different unit from
+       * sessionsWithPresence (sessions); the two are never compared.
+       */
       readonly records: number;
       readonly byHost: Readonly<Record<string, number>>;
       /** Strongest delivery confirmation recorded; null when there is no delivery record. */
@@ -243,6 +248,7 @@ export interface PrincipleEffectivenessReport {
 
 export const PRINCIPLE_EFFECTIVENESS_SEMANTICS: readonly string[] = [
   'presence counts are session x principle rows: the principle was returned to the calling context; never that it was read, understood or followed',
+  'delivery.evidence.records counts per-run delivery records (session x run/turn x activation); sessionsWithPresence counts sessions — different units, never compared',
   'agent_claimed (self-report) is the agent\'s own claim and is never upgraded to runtime-verified evidence',
   'runtime_verified records prove a governance action executed (a block or correction returned to the host); they do not prove the principle is effective',
   'task completion, successful tool calls and the absence of problems are never read as adherence',

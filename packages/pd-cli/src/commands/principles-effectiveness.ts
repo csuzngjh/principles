@@ -58,7 +58,7 @@ export function formatEffectivenessText(r: PrincipleEffectivenessReport): string
     ? ` (first ${r.activations.firstActivatedAt}, active=${String(r.activations.anyCurrentlyActive)})`
     : ''}`);
   lines.push(`Delivery:    sessions=${String(r.delivery.sessionsWithPresence)} (subagent=${String(r.delivery.subagentSessionsWithPresence)}, without-session=${String(r.delivery.presenceRowsWithoutSession)})`);
-  lines.push(`             intervention delivery records=${String(r.delivery.evidence.records)} complete=${String(r.delivery.evidence.complete)} maxConfirmation=${r.delivery.evidence.maxConfirmation ?? '-'}`);
+  lines.push(`             delivery records (one per session x run x activation)=${String(r.delivery.evidence.records)} complete=${String(r.delivery.evidence.complete)} maxConfirmation=${r.delivery.evidence.maxConfirmation ?? '-'}`);
   const behavior = r.behaviorEvidence;
   lines.push(`Behavior:    runtime-verified observed=${String(behavior.runtimeVerifiedObserved)} (receipt blocked=${String(behavior.receiptLedger.ruleBlocked)}, corrected=${String(behavior.receiptLedger.autoCorrectApplied)}; ledger runtime_verified=${String(behavior.interventionLedger.runtimeVerified)})`);
   lines.push(`             agent-claimed observed=${String(behavior.agentClaimedObserved)} (receipt=${String(behavior.receiptLedger.selfReported)}, ledger=${String(behavior.interventionLedger.agentClaimed)}) - never independent evidence`);
