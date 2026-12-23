@@ -731,6 +731,29 @@ describe('readPrincipleEffectiveness', () => {
       expect(report.warnings.join(' ')).toContain('lower bounds');
     });
 
+    // Two ~5000-record fixtures through the production ingress: needs more than the default 5s.
+    it('the per-kind record cap is exact: a kind at the cap is complete, one record more degrades', async () => {
+      const exact = makeWorkspace();
+      exact.seed((db) => seedActivation(db), 'delete');
+      seedMany(exact, Array.from({ length: PRINCIPLE_EFFECTIVENESS_AUDIT_RECORD_LIMIT }, (_, index) => deliveryObservation(`sess-cap-${String(index)}`)));
+
+      const exactReport = await readPrincipleEffectiveness(exact.dir, P1);
+      expect(exactReport.status).toBe('ok');
+      expect(exactReport.delivery.evidence).toMatchObject({ complete: true, records: PRINCIPLE_EFFECTIVENESS_AUDIT_RECORD_LIMIT });
+      expect(exactReport.missingEvidence).not.toContain('intervention_evidence_truncated');
+
+      const over = makeWorkspace();
+      over.seed((db) => seedActivation(db), 'delete');
+      seedMany(over, Array.from({ length: PRINCIPLE_EFFECTIVENESS_AUDIT_RECORD_LIMIT + 1 }, (_, index) => deliveryObservation(`sess-cap-${String(index)}`)));
+
+      const overReport = await readPrincipleEffectiveness(over.dir, P1);
+      expect(overReport.status).toBe('degraded');
+      expect(overReport.delivery.evidence).toMatchObject({
+        complete: false, records: PRINCIPLE_EFFECTIVENESS_AUDIT_RECORD_LIMIT, incompleteReason: 'audit_read_bound_exceeded',
+      });
+      expect(overReport.missingEvidence).toContain('intervention_evidence_truncated');
+    }, 30000);
+
     it('the read bound is per tallied kind: two kinds that are both large are each read completely', async () => {
       const ws = makeWorkspace();
       ws.seed((db) => seedActivation(db), 'delete');

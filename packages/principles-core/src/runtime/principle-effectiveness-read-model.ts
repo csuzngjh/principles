@@ -111,7 +111,9 @@ const INTERVENTION_AUDIT_PAGE_LIMIT = 200;
 /**
  * Safety bound on follow-up audit reads per tallied kind (the first read is
  * not counted): a cursor walk that never ends must not hang a read-only
- * command, and one large kind must not cut the other kind's walk short.
+ * command, and one large kind must not cut the other kind's walk short. The
+ * documented per-kind RECORD cap is enforced separately, on the tallied
+ * count, so the cap holds whatever page size the store returns.
  */
 const INTERVENTION_AUDIT_PAGE_BUDGET = Math.ceil(PRINCIPLE_EFFECTIVENESS_AUDIT_RECORD_LIMIT / INTERVENTION_AUDIT_PAGE_LIMIT);
 const PAIN_ID_CHUNK = 400;
@@ -584,11 +586,20 @@ function readInterventionEvidence(store: SqliteInterventionEvidenceStore, princi
   queue(first.relations, 'delivery');
   queue(first.relations, 'application');
 
-  // The read bound applies to each tallied kind on its own.
+  // The read bound applies to each tallied kind on its own. The record cap
+  // (the documented limit, exact: a kind at the cap is complete, one record
+  // more degrades) is checked on the tallied count; the page budget below is
+  // only the hang safety.
   const followUpReads: Record<TalliedAuditKind, number> = { delivery: 0, application: 0 };
   while (pending.length > 0) {
     const next = pending.shift();
     if (next === undefined) break;
+    if (seen[next.kind].size >= PRINCIPLE_EFFECTIVENESS_AUDIT_RECORD_LIMIT) {
+      // That kind reached its record cap; its remaining pages are dropped and
+      // every count in that lane stays a lower bound. The other kind keeps walking.
+      incompleteReason = 'audit_read_bound_exceeded';
+      continue;
+    }
     if (followUpReads[next.kind] >= INTERVENTION_AUDIT_PAGE_BUDGET) {
       // That kind's remaining pages are dropped; the other kind keeps walking.
       incompleteReason = 'audit_read_bound_exceeded';
