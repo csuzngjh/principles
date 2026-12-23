@@ -53,8 +53,9 @@ export function matchesOwnerPromptRevisionBase(candidate: ArtifactLineageIdentit
 
 export function reversesPromptRevision(candidate: ArtifactLineageIdentity, current: ArtifactLineageIdentity): boolean {
   // A proven descendant cannot be replaced by replaying its own ancestor.
-  return ownerPromptRevisionBaseId(current) !== undefined
-    && candidate.sourcePrincipleId !== undefined && candidate.sourcePrincipleId === current.sourcePrincipleId
+  // Anchor-independent: this holds for ANY live artifact whose own lineage
+  // descends from the candidate, not only builder-built Owner revisions.
+  return candidate.sourcePrincipleId !== undefined && candidate.sourcePrincipleId === current.sourcePrincipleId
     && current.lineageArtifactIds.includes(candidate.artifactId)
     && !candidate.lineageArtifactIds.includes(current.artifactId);
 }
@@ -69,6 +70,13 @@ export async function detectPromptReplacementTarget(input: {
   approvalArtifactId: string;
   getArtifactById: (artifactId: string) => Promise<PIArtifactSnapshot | null>;
   listPromptActivations: () => Promise<ActivationStatusRecord[]>;
+  /**
+   * Activation ids that a `prompt_revision_replacement` supersede decision
+   * created (the durable record that the live version displaced an earlier
+   * one). Optional: without it the replacement-era rule below cannot fire and
+   * the decision is left to the transaction guard in the SQLite store.
+   */
+  listReplacementSupersedeActivationIds?: () => Promise<string[]>;
   includeHistoricalTargets?: boolean;
 }): Promise<PromptReplacementDetection> {
   const approvalArtifact = await input.getArtifactById(input.approvalArtifactId);
@@ -81,6 +89,9 @@ export async function detectPromptReplacementTarget(input: {
   }
   const matches: PromptReplacementTarget[] = [];
   const activations = await input.listPromptActivations();
+  const replacementEras = input.listReplacementSupersedeActivationIds
+    ? new Set(await input.listReplacementSupersedeActivationIds())
+    : null;
   const boundBaseId = ownerPromptRevisionBaseId(approvalArtifact);
   const boundBase = boundBaseId === undefined ? null : await input.getArtifactById(boundBaseId);
   const alreadyLive = activations.some(row => row.artifactId === approvalArtifact.artifactId && row.deactivatedAt === null);
@@ -96,8 +107,18 @@ export async function detectPromptReplacementTarget(input: {
         && approvalArtifact.sourcePrincipleId !== artifact.sourcePrincipleId) {
         return { ok: false, error: 'prompt_replacement_source_principle_mismatch', nextAction: 'review the artifact lineage and source principle before approval' };
       }
+      // Anchor-independent reviewed-base check: when the live sibling ITSELF
+      // arrived by replacing an earlier version (its supersede decision is
+      // the durable record), an approval that does not reference THIS live
+      // artifact was reviewed against a superseded era — the same
+      // `prompt_replacement_reviewed_base_changed` refusal the builder
+      // binding produces for Owner revisions. Siblings over a plain
+      // (never-replaced) live base keep the established same-principle
+      // replacement contract.
       changesReviewedBase ||= reversesPromptRevision(approvalArtifact, artifact)
-        || (boundBaseId !== undefined && boundBaseId !== artifact.artifactId);
+        || (boundBaseId !== undefined && boundBaseId !== artifact.artifactId)
+        || (replacementEras?.has(activation.activationId) === true
+          && !approvalArtifact.lineageArtifactIds.includes(activation.artifactId));
       matches.push({ supersededActivationId: activation.activationId, supersededArtifactId: activation.artifactId });
     }
   }

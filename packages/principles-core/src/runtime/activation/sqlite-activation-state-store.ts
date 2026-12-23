@@ -29,6 +29,11 @@ function readStringField(row: Record<string, unknown>, key: string): string | nu
   return typeof val === 'string' && val.length > 0 ? val : null;
 }
 
+/** Escape SQLite LIKE metacharacters so a persisted id matches literally. */
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
 function validateChannel(value: unknown): ActivationStatusRecord['channel'] | null {
   if (typeof value !== 'string') return null;
   const valid = ['prompt', 'defer_archive', 'code_tool_hook'] as const;
@@ -222,6 +227,30 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     return commit.immediate();
   }
 
+  /**
+   * Replacement-era facts: activation ids that a `prompt_revision_replacement`
+   * supersede decision CREATED (the beneficiary of the replacement). The
+   * decision row's activation_id/artifact_id columns name the SUPERSEDED
+   * activation; the beneficiary is carried in this store's own decision key
+   * (`supersede-prompt:<newActivationId>:<oldActivationId>` — the same format
+   * replaceActivationAtomically writes and looks up). Replacement detection
+   * uses these as the durable record that the live prompt version displaced
+   * an earlier one (rc-6: one authority — the immutable decision rows).
+   */
+  async listPromptReplacementSupersedeActivationIds(): Promise<string[]> {
+    const rows: unknown = this.connection.getDb().prepare(
+      `SELECT decision_id FROM activation_decisions WHERE decision = 'supersede' AND reason_code = 'prompt_revision_replacement'`,
+    ).all();
+    if (!Array.isArray(rows)) return [];
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (!isRecord(row) || typeof row.decision_id !== 'string' || !row.decision_id.startsWith('supersede-prompt:')) continue;
+      const beneficiary = row.decision_id.slice('supersede-prompt:'.length).split(':').at(0);
+      if (beneficiary !== undefined && beneficiary.length > 0) ids.push(beneficiary);
+    }
+    return ids;
+  }
+
   async listPromptActivations(includeDeactivated = false): Promise<ActivationStatusRecord[]> {
     const db = this.connection.getDb();
     // PRI-904 SPEC §5.1: activation_id tie-break keeps the base order a total,
@@ -409,9 +438,24 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
       if (oldIdentity === null || newIdentity === null || !isArtifactRevisionOf(newIdentity, oldIdentity)) {
         throw new Error(`${cfg.errorPrefix}: artifacts have no verified revision relationship`);
       }
-      if (cfg.channel === 'prompt' && (reversesPromptRevision(newIdentity, oldIdentity)
-        || (ownerPromptRevisionBaseId(newIdentity) !== undefined && !matchesOwnerPromptRevisionBase(newIdentity, oldIdentity)))) {
-        throw new Error(PROMPT_REPLACEMENT_BASE_CHANGED);
+      if (cfg.channel === 'prompt') {
+        // Anchor-independent reviewed-base guard: when the target version
+        // itself arrived by replacing an earlier one (the store-owned
+        // decision key names the beneficiary activation), a candidate that
+        // does not reference THIS target was reviewed against a superseded
+        // era — replaying it must not retire the newer explicitly approved
+        // version. Siblings over a plain (never-replaced) live base keep the
+        // established same-principle replacement contract; the builder
+        // binding below stays the stricter contract for Owner revisions.
+        const targetCreatedByReplacement = db.prepare(
+          `SELECT 1 FROM activation_decisions WHERE decision = 'supersede' AND reason_code = 'prompt_revision_replacement'
+           AND decision_id LIKE ? ESCAPE '\\' LIMIT 1`,
+        ).get(`supersede-prompt:${escapeLikePattern(old.activationId)}:%`) !== undefined;
+        if (reversesPromptRevision(newIdentity, oldIdentity)
+          || (targetCreatedByReplacement && !newIdentity.lineageArtifactIds.includes(oldIdentity.artifactId))
+          || (ownerPromptRevisionBaseId(newIdentity) !== undefined && !matchesOwnerPromptRevisionBase(newIdentity, oldIdentity))) {
+          throw new Error(PROMPT_REPLACEMENT_BASE_CHANGED);
+        }
       }
       const digest = `sha256:${createHash('sha256').update(JSON.stringify({ artifact_id: old.artifactId, content_json: oldArtifact.content_json }), 'utf8').digest('hex')}`;
       const newRaw = db.prepare('SELECT * FROM activations WHERE idempotency_key = ?').get(newRecord.idempotencyKey);

@@ -353,6 +353,7 @@ export class ApprovalsConsoleModel {
           approvalArtifactId: existing.artifactId,
           getArtifactById: async (id) => piArtifactStore.getArtifactById(id),
           listPromptActivations: async () => new SqliteActivationStateStore(connection).listPromptActivations(),
+          listReplacementSupersedeActivationIds: async () => new SqliteActivationStateStore(connection).listPromptReplacementSupersedeActivationIds(),
         });
         if (!detection.ok) {
           return {

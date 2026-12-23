@@ -90,6 +90,29 @@ async function putV1() {
     }),
   });
 }
+async function putUnanchored(artifactId: string, taskId: string, statement: string, lineage: string[]) {
+  // A scribe-shaped prompt artifact: `pi-art-<taskId>` identity WITHOUT the
+  // `-ownerrev-<uuid>` task suffix, so it is NOT bound by the revision
+  // builder — its only reviewed-base proof is its own lineage references.
+  const now = new Date().toISOString();
+  await new SqlitePIArtifactStore(sql).upsertArtifact({
+    artifactId, artifactKind: 'principle', sourceTaskId: taskId, sourcePrincipleId: id, lineageArtifactIds: lineage,
+    validationStatus: 'validated', createdAt: now, updatedAt: now, contentJson: JSON.stringify({
+      taskId, sourcePhilosopherArtifactId: 'pi-art-phil-audit',
+      principleDraft: {
+        title: 'Read requirements', statement, rationale: 'Shared requirements must be confirmed.',
+        applicability: ['shared files'], antiPatterns: ['assuming requirements'], confidence: 0.9,
+      },
+      intentContract: {
+        ownerIntent: 'confirm intended changes', targetBehavior: 'read the requirements before editing',
+        forbiddenBehavior: 'editing shared files without reading requirements',
+        evidenceSource: 'synthetic-request', validationExpectation: 'look for the requirements before an edit',
+      },
+      sourceTrace: { philosopherArtifactId: 'pi-art-phil-audit' }, risks: [], generatedAt: now,
+    }),
+  });
+  return artifactId;
+}
 async function revise(oldId: string, newStatement: string) {
   const store = new SqlitePIArtifactStore(sql);
   const oldArtifact = await store.getArtifactById(oldId);
@@ -238,7 +261,9 @@ describe('ordinary prompt approval after a durable owner decision and storage in
         const stopped = snapshot();
         expect(stopped.live).toEqual([]);
         cold();
-        expect(await approve(a1, '--retry-activation')).toMatchObject({ ok: false, activationReason: 'activation_record_failed' });
+        const revived = await approve(a1, '--retry-activation');
+        expect(revived).toMatchObject({ ok: false, activationReason: 'activation_record_failed' });
+        expect(revived.activationNextAction).toContain('cause=prompt_replacement_reviewed_base_changed');
         expect(snapshot()).toEqual(stopped);
         expect((await buildActivePrinciplePromptContext({ workspaceDir: workspace })).artifactIds).toEqual([]);
       }
@@ -256,5 +281,100 @@ describe('ordinary prompt approval after a durable owner decision and storage in
     expect(repeat).toMatchObject({ ok: true, decision: 'already_activated', activationId: retry.activationId });
     expect(snapshot()).toEqual(data);
     expect(await render(v2, TEXT.v2)).toEqual(stable);
+  });
+});
+
+describe('unanchored prompt approvals prove the version they replace', () => {
+  it('still replaces the lineage-proven live predecessor when it is the reviewed base', async () => {
+    await putV1();
+    const a1 = await enqueue(v1);
+    const first = await approve(a1);
+    expect(first).toMatchObject({ ok: true, decision: 'activated' });
+    expect(await render(v1, TEXT.v1)).toMatchObject({ activationId: first.activationId });
+
+    vi.setSystemTime(BEFORE + 1000);
+    const u2 = await putUnanchored('pi-art-scribe-u2', 'scribe-u2', TEXT.v2, [v1]);
+    const a2 = await enqueue(u2);
+    const result = await approve(a2, '--confirm-intent');
+    expect(result).toMatchObject({ ok: true, decision: 'activated' });
+    const data = snapshot();
+    expect(data.live).toEqual([{ artifact_id: u2, activation_id: result.activationId }]);
+    expect(data.supersedes).toEqual([expect.objectContaining({ artifact_id: v1, owner_id: OWNER })]);
+    expect(await render(u2, TEXT.v2)).toMatchObject({ activationId: result.activationId });
+    cold();
+
+    const repeat = await approve(a2, '--retry-activation');
+    expect(repeat).toMatchObject({ ok: true, decision: 'already_activated', activationId: result.activationId });
+    expect(snapshot()).toEqual(data);
+    expect(await render(u2, TEXT.v2)).toMatchObject({ activationId: result.activationId });
+  });
+
+  it('refuses a stale sibling retry instead of replacing the newer explicitly approved version', async () => {
+    await putV1();
+    const a1 = await enqueue(v1);
+    const first = await approve(a1);
+    expect(first).toMatchObject({ ok: true, decision: 'activated' });
+
+    vi.setSystemTime(BEFORE + 1000);
+    const u2 = await putUnanchored('pi-art-scribe-u2', 'scribe-u2', TEXT.v2, [v1]);
+    const a2 = await enqueue(u2);
+    expect(await approve(a2, '--retry-activation')).toMatchObject({ ok: false, reason: 'revision_intent_review_required' });
+    sql.getDb().exec("CREATE TRIGGER audit_abort_supersede BEFORE INSERT ON activation_decisions WHEN NEW.decision = 'supersede' BEGIN SELECT RAISE(ABORT,'synthetic transient storage interruption'); END");
+    const interrupted = await approve(a2, '--confirm-intent');
+    expect(interrupted).toMatchObject({ ok: false, activationReason: 'prompt_replacement_failed' });
+    const fault = snapshot();
+    expect(fault.live).toEqual([{ artifact_id: v1, activation_id: first.activationId }]);
+    expect(fault.supersedes).toHaveLength(0);
+    sql.getDb().exec('DROP TRIGGER audit_abort_supersede');
+    cold();
+
+    vi.setSystemTime(BEFORE + 2000);
+    const u3 = await putUnanchored('pi-art-scribe-u3', 'scribe-u3', TEXT.v3, [v1]);
+    const a3 = await enqueue(u3);
+    const later = await approve(a3, '--confirm-intent');
+    expect(later).toMatchObject({ ok: true, decision: 'activated' });
+    expect(await render(u3, TEXT.v3)).toMatchObject({ activationId: later.activationId });
+    const stable = snapshot();
+    cold();
+
+    vi.setSystemTime(BEFORE + 3000);
+    const retry = await approve(a2, '--retry-activation');
+    expect(retry).toMatchObject({ ok: false, reason: 'prompt_replacement_refused: prompt_replacement_reviewed_base_changed' });
+    expect(snapshot()).toEqual(stable);
+    cold();
+    expect(await approve(a2, '--retry-activation')).toEqual(retry);
+    expect(snapshot()).toEqual(stable);
+
+    // The same stale pair is refused at the transaction boundary: replaying
+    // the sibling receipt must not retire the newer live version.
+    const state = new SqliteActivationStateStore(sql);
+    const currentU2 = await new SqlitePIArtifactStore(sql).getArtifactById(u2);
+    if (currentU2 === null) throw new Error('missing stale approved revision');
+    const now = new Date().toISOString();
+    const writerPlan = await new PromptWriter().activate({
+      artifactId: u2, channel: 'prompt', principleId: id, idempotencyKey: `${u2}::prompt`, now,
+    }, currentU2);
+    await expect(state.replacePromptActivation({
+      newRecord: { ...writerPlan, artifactId: u2, channel: 'prompt', idempotencyKey: `${u2}::prompt`,
+        activatedAt: now, deactivatedAt: null },
+      supersededActivationId: later.activationId, supersededArtifactId: u3,
+      decidedBy: OWNER, decidedAt: now, reasonCode: 'prompt_revision_replacement', note: 'stale sibling replay',
+    })).rejects.toThrow('prompt_replacement_reviewed_base_changed');
+    expect(snapshot()).toEqual(stable);
+
+    // The shared completion service carries the structured cause (rc-9) and
+    // preserves the newer live version.
+    const approvalStore = new SqliteApprovalQueueStore(sql);
+    const dispatcher = new ActivationDispatcher(new SqlitePIArtifactStore(sql), state, {
+      approvalQueueStore: approvalStore, writers: [new PromptWriter()],
+    });
+    const completion = await new ApprovalCompletionService(approvalStore, dispatcher, state).completeApproval({
+      approvalId: a2, actor: { kind: 'human', userId: OWNER }, now: new Date().toISOString(),
+      supersedeActivationId: later.activationId, supersededArtifactId: u3,
+    });
+    expect(completion).toMatchObject({ ok: true, decision: { decision: 'refused', reason: 'prompt_replacement_failed' } });
+    if (!completion.ok || completion.decision.decision !== 'refused') throw new Error('expected a structured refusal');
+    expect(completion.decision.nextAction).toContain('cause=prompt_replacement_reviewed_base_changed');
+    expect(snapshot()).toEqual(stable);
   });
 });

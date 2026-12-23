@@ -266,10 +266,12 @@ export class ActivationDispatcher {
       }
       if (existingResult.decision.decision === 'already_activated' && input.channel === 'prompt'
         && input.supersedeActivationId === undefined && artifact.lineageArtifactIds.length > 0) {
+        const replacementEras = this.stateReadModel.listPromptReplacementSupersedeActivationIds?.bind(this.stateReadModel);
         const detection = await detectPromptReplacementTarget({
           approvalArtifactId: artifact.artifactId,
           getArtifactById: (id) => this.artifactReadModel.getArtifactById(id),
           listPromptActivations: () => this.stateReadModel.listPromptActivations(true),
+          ...(replacementEras !== undefined ? { listReplacementSupersedeActivationIds: replacementEras } : {}),
           includeHistoricalTargets: true,
         });
         if (!detection.ok) return { decision: 'refused', channel: input.channel, reason: detection.error, nextAction: detection.nextAction };
@@ -369,10 +371,12 @@ export class ActivationDispatcher {
       const refusal = await this.verifyApprovedDispatch(input);
       if (refusal !== null) return refusal;
       if (input.channel === 'prompt' && ownerPromptRevisionBaseId(artifact) !== undefined) {
+        const replacementEras = this.stateReadModel.listPromptReplacementSupersedeActivationIds?.bind(this.stateReadModel);
         const detection = await detectPromptReplacementTarget({
           approvalArtifactId: artifact.artifactId,
           getArtifactById: (id) => this.artifactReadModel.getArtifactById(id),
           listPromptActivations: () => this.stateReadModel.listPromptActivations(),
+          ...(replacementEras !== undefined ? { listReplacementSupersedeActivationIds: replacementEras } : {}),
         });
         if (!detection.ok) {
           return { decision: 'refused', channel: input.channel, reason: detection.error, nextAction: detection.nextAction };
@@ -613,8 +617,12 @@ export class ActivationDispatcher {
       } else {
         await this.stateReadModel.recordActivation(activationRecord);
       }
-    } catch {
-      return { decision: 'refused', reason: 'activation_record_failed', channel: input.channel };
+    } catch (recordError) {
+      // rc-9: carry WHY the record was refused (e.g. the store's structured
+      // prompt-replacement guard reason) instead of an opaque failure — the
+      // same cause contract as the replacement path above.
+      const cause = recordError instanceof Error ? recordError.message.slice(0, 300) : String(recordError).slice(0, 300);
+      return { decision: 'refused', reason: 'activation_record_failed', channel: input.channel, nextAction: `inspect activations and the persisted guard reason, then retry completion; cause=${cause}` };
     }
 
     return {
