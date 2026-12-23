@@ -165,15 +165,36 @@ describe('buildActivePrinciplePromptContext adaptive single-target packing', () 
       finally { db.close(); }
       return targetFor('TARGET');
     }});
-    expect(riskChanged.adaptivePacking?.reason).toBe('replacement_changed');
+    // F3 remediation: a risk upgrade is its own refusal reason, distinct from
+    // content drift, so the Owner can tell why the swap did not happen.
+    expect(riskChanged.adaptivePacking?.reason).toBe('replacement_low_risk_changed');
+    // Risk is still high here: no eligible outgoing remains at all.
     const protectedResult = await buildActivePrinciplePromptContext({...input, async selectNativeGap(candidates) {
       expect(candidates).toEqual([]);
       return targetFor('TARGET');
     }});
     expect(protectedResult.additionalContext).toBe(native.additionalContext);
-    const db = new SqliteConnection(workspaceDir);
-    try { db.getDb().prepare("UPDATE approvals SET risk_level = 'low' WHERE artifact_id = 'artifact-OUT'").run(); }
-    finally { db.close(); }
+    // Restore the low-risk approval so the ONLY degraded fact in the next call
+    // is content drift — the two refusal reasons must stay distinguishable.
+    const restoreRisk = new SqliteConnection(workspaceDir);
+    try { restoreRisk.getDb().prepare("UPDATE approvals SET risk_level = 'low' WHERE artifact_id = 'artifact-OUT'").run(); }
+    finally { restoreRisk.close(); }
+    const contentChanged = await buildActivePrinciplePromptContext({...input, async selectNativeGap() {
+      const db = new SqliteConnection(workspaceDir);
+      try {
+        db.getDb().prepare("UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = 'artifact-OUT'")
+          .run(JSON.stringify({ principleId: 'OUT', text: `${'o'.repeat(210)} changed` }));
+      } finally { db.close(); }
+      return targetFor('TARGET');
+    }});
+    expect(contentChanged.adaptivePacking?.reason).toBe('replacement_changed');
+    // Undo the drift so the final case runs against the pristine fixture again
+    // (it compares byte-for-byte against the original Native baseline).
+    const restoreContent = new SqliteConnection(workspaceDir);
+    try {
+      restoreContent.getDb().prepare("UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = 'artifact-OUT'")
+        .run(JSON.stringify({ principleId: 'OUT', text: 'o'.repeat(210) }));
+    } finally { restoreContent.close(); }
     const revoked = await buildActivePrinciplePromptContext({...input, async selectNativeGap() {
       writeAdaptiveConfig(workspaceDir, ['activation-OTHER']);
       return targetFor('TARGET');

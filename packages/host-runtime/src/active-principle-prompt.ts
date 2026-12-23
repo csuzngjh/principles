@@ -241,11 +241,19 @@ export async function readPromptActivationCandidates(input: {
     // Batch-load approval authorities (1 chunked query instead of N queries),
     // with the same per-artifact fallback on query error.
     let authoritiesById: ReturnType<typeof readPromptActivationAuthorities> | null = null;
+    let authorityBatchFailed = false;
     if (input.includeAuthority === true && activationArtifactIds.length > 0) {
       try {
         authoritiesById = readPromptActivationAuthorities(connection, activationArtifactIds, 'prompt');
       } catch {
         authoritiesById = null;
+        authorityBatchFailed = true;
+      }
+      if (authorityBatchFailed) {
+        // rc-9 / F3 remediation: the fallback still annotates authority, but the
+        // rotation-swap grant is positive batch evidence only — say so instead of
+        // leaving the swap silently unavailable.
+        warnings.push('prompt_activation_authority_batch_unavailable: rotation_swap_evidence_unavailable; nextAction=check_approvals_table');
       }
     }
 
@@ -950,7 +958,7 @@ export async function buildActivePrinciplePromptContext(input: {
   });
   if (baselineHasTarget) {
     const stillValid = await revalidateAdaptivePrinciple(input.workspaceDir, authorizedTarget, signal);
-    if (!stillValid) return withoutTarget('target_changed');
+    if (stillValid !== 'valid') return withoutTarget('target_changed');
     return { ...nativeResult, adaptivePacking: prepared('target_present') };
   }
 
@@ -995,17 +1003,20 @@ export async function buildActivePrinciplePromptContext(input: {
     };
   }
 
-  const [stillValid, outgoingValid] = await Promise.all([
+  const [stillValid, outgoingOutcome] = await Promise.all([
     revalidateAdaptivePrinciple(input.workspaceDir, authorizedTarget, signal),
     outgoing ? revalidateAdaptivePrinciple(input.workspaceDir, {
       ...outgoing, requireLowRisk: replacementPermission === 'openclaw_rotation',
-    }, signal) : true,
+    }, signal) : Promise.resolve('valid' as const),
   ]);
   if (gapPriority && (signal.aborted || (deadlineAt !== undefined && Date.now() >= deadlineAt))) {
     return { ...nativeResult, adaptivePacking: report('unavailable', 'deadline') };
   }
-  if (!stillValid) return { ...nativeResult, adaptivePacking: report('unavailable', 'target_changed') };
-  if (!outgoingValid) return withoutTarget('replacement_changed');
+  if (stillValid !== 'valid') return { ...nativeResult, adaptivePacking: report('unavailable', 'target_changed') };
+  // A risk upgrade on the outgoing directive is its own refusal reason, never
+  // folded into the content-drift reason (rc-9; F3 remediation).
+  if (outgoingOutcome === 'low_risk_unqualified') return withoutTarget('replacement_low_risk_changed');
+  if (outgoingOutcome !== 'valid') return withoutTarget('replacement_changed');
   if (outgoing) {
     const config = loadPdConfigForPlugin(input.workspaceDir);
     if (!replacementPermission || adaptiveReplacementPermission(config, selectionPolicy, outgoing.activationId) !== replacementPermission) {

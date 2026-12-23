@@ -144,6 +144,12 @@ export interface AdaptiveSelectionDiagnostics {
     scores: Readonly<Record<string, number>>;
   } | null;
   sentCandidates?: number;
+  /**
+   * Whole tail candidate plans (`cN` refs) dropped to fit the serialized
+   * request bound before the single send (F4 remediation). Bounded: at most
+   * maxCandidates - 1 entries of the bounded ref form, never candidate text.
+   */
+  droppedCandidateRefs?: string[];
   failures: AdaptiveFailureCode[];
   /**
    * S3 marker (SPEC v1.1 sect 5.3): the context was read and normalized but the
@@ -602,6 +608,10 @@ export async function runAdaptiveSelection(
   });
 
   selector.report().diagnostics.sentCandidates = count;
+  const droppedCandidateRefs = built.input.entries.slice(count).map((entry) => entry.ref);
+  if (droppedCandidateRefs.length > 0) {
+    selector.report().diagnostics.droppedCandidateRefs = droppedCandidateRefs;
+  }
   if (contextDropped) {
     // S3 marker on the diagnostics the report will carry (bounded code only).
     selector.report().diagnostics.contextDropped = 'principle_context_dropped:budget';
@@ -661,7 +671,7 @@ export async function runAdaptiveSelection(
   );
   const stillValid = await revalidateAdaptivePrinciple(options.workspaceDir, target, signal);
   const stale = outerDeadlineReached(now, options.outerDeadlineAt, options.signal);
-  if (!stillValid || stale) {
+  if (stillValid !== 'valid' || stale) {
     diagnostics.stage = 'done';
     if (stale && !diagnostics.failures.includes('TURN_DEADLINE_EXCEEDED')) {
       diagnostics.failures.push('TURN_DEADLINE_EXCEEDED');

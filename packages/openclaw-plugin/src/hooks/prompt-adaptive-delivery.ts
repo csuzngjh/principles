@@ -15,6 +15,7 @@ import {
   adaptiveReplacementPermission,
   revalidateAdaptivePrinciple,
   type ActivePrinciplePromptResult,
+  type AdaptivePackingReport,
 } from '@principles/host-runtime';
 import {
   isPrincipleIdentityMapping,
@@ -371,17 +372,21 @@ export async function finalizeAdaptiveDelivery(input: FinalizeAdaptiveDeliveryIn
       restore(adaptiveSafeFallback, 'deadline');
     } else {
       const signal = AbortSignal.timeout(Math.max(1, Math.min(input.adaptiveDeadlineAt - Date.now(), 15000)));
-      const [valid, outgoingValid] = await Promise.all([
+      const [valid, outgoingOutcome] = await Promise.all([
         revalidateAdaptivePrinciple(input.workspaceDir, adaptiveExpectedTarget, signal),
         input.adaptiveDisplaced ? revalidateAdaptivePrinciple(input.workspaceDir, {
           ...input.adaptiveDisplaced,
           requireLowRisk: sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission === 'openclaw_rotation',
-        }, signal) : true,
+        }, signal) : Promise.resolve('valid' as const),
       ]);
       const replacementConfig = input.adaptiveDisplaced ? loadPdConfigForPlugin(input.workspaceDir) : undefined;
-      if (!valid || Date.now() >= input.adaptiveDeadlineAt) {
+      if (valid !== 'valid' || Date.now() >= input.adaptiveDeadlineAt) {
         restore(adaptiveSafeFallback, signal.aborted || Date.now() >= input.adaptiveDeadlineAt ? 'deadline' : 'target_changed');
-      } else if (!outgoingValid) {
+      } else if (outgoingOutcome === 'low_risk_unqualified') {
+        // A risk upgrade on the outgoing directive is its own restore reason,
+        // never folded into content drift (rc-9; F3 remediation).
+        restore(adaptiveSafeFallback, 'replacement_low_risk_changed');
+      } else if (outgoingOutcome !== 'valid') {
         restore(adaptiveSafeFallback, 'replacement_changed');
       } else if (input.adaptiveDisplaced && (!replacementConfig || !sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission
         || adaptiveReplacementPermission(replacementConfig, sharedActivePrinciplePrompt.selectionPolicy,
@@ -412,6 +417,14 @@ export interface CloseAdaptiveDeliveryJournalInput {
   adaptiveOutcome?: AdaptiveInterventionResult;
   adaptiveAdmissionId?: string;
   adaptiveOperatorAdmission?: AdaptiveOperatorAdmission;
+  /**
+   * F1 remediation (PR #3242 review): the authority under which an outgoing
+   * directive was displaced (`listed` = explicit Owner list,
+   * `openclaw_rotation` = the guarded automatic rotation grant). Written on the
+   * terminal receipt so an applied swap is Owner-visible governance evidence,
+   * not an in-memory-only fact.
+   */
+  replacementPermission?: AdaptivePackingReport['replacementPermission'];
   adaptiveJournalContext: AdaptiveJournalContext;
   recordAdaptive: (record: AdaptiveDeliveryRecord) => void;
 }
@@ -423,6 +436,7 @@ export function closeAdaptiveDeliveryJournal(input: CloseAdaptiveDeliveryJournal
     adaptiveOutcome,
     adaptiveAdmissionId,
     adaptiveOperatorAdmission,
+    replacementPermission,
     adaptiveJournalContext,
     recordAdaptive,
   } = input;
@@ -434,6 +448,7 @@ export function closeAdaptiveDeliveryJournal(input: CloseAdaptiveDeliveryJournal
     payload: selected ? 'prepared' : 'none', selection: selected ? 'selected' : notApplicable ? 'none_applicable' : adaptiveOutcome ? 'unavailable' : 'skipped',
     submission: 'unknown', reason: adaptiveOutcome?.reason ?? 'native_entry_preserved',
     addedTarget: adaptiveOutcome?.addedTarget ?? false,
+    ...(replacementPermission ? { replacementPermission } : {}),
     ...(adaptiveAdmissionId ? { nativeAdmissionId: adaptiveAdmissionId } : {}),
     ...(adaptiveOperatorAdmission ? { operatorAdmission: adaptiveOperatorAdmission } : {}),
     ...(adaptiveOutcome?.targetBodySha256 ? { targetBodySha256: adaptiveOutcome.targetBodySha256 } : {}),
