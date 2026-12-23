@@ -21,7 +21,7 @@ import { MemoryPIArtifactStore } from '../internalization/pi-artifact-store.js';
 import { createMinimalPITaskRecord } from '../internalization/peer-runner-contracts.js';
 import { buildDreamerSeedFromCandidate } from '../internalization/intake-to-internalization-bridge.js';
 import { RuntimeStateManager } from '../store/runtime-state-manager.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from './fixtures/fenced-state-manager.js';
 
 const tempDirs: string[] = [];
 
@@ -452,13 +452,15 @@ describe('DreamerRunner Step 1 focusedRecommendation (unit + SQLite integration)
       }),
     } as unknown as StoreEventEmitter;
 
+    const artifactStore = new MemoryPIArtifactStore();
+    installPIArtifactCommitMock(stateManager, artifactStore);
     const runner = new DreamerRunner(
       {
         stateManager,
         runtimeAdapter: makeMockAdapter(capturedInputs, (id) => makeValidDreamerOutput(id, 'Fallback behavior')),
         eventEmitter,
         validator: new DefaultDreamerValidator(),
-        artifactStore: new MemoryPIArtifactStore(),
+        artifactStore,
       },
       {
         owner: 'test-owner',

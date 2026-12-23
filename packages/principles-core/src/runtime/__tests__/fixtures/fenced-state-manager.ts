@@ -15,6 +15,7 @@
 import { vi } from 'vitest';
 import type { TaskRecord } from '../../task-status.js';
 import type { RuntimeStateManager } from '../../store/runtime-state-manager.js';
+import type { PIArtifactStore } from '../../internalization/pi-artifact.js';
 import type { LeaseFence } from '../../store/lifecycle/lease-fence.js';
 
 export interface FencedLeaseMockOptions {
@@ -119,6 +120,19 @@ export function installDiagnosticianCommitMock(
       ? await markSucceeded(input.fence.taskId, resultRef, input.fence, input.runId)
       : ({ taskId: input.fence.taskId, status: 'succeeded', resultRef } as TaskRecord);
     return { commit, task, resultRef };
+  });
+}
+
+/** Keep the unit double's artifact sink and task assertions wired to the
+ * atomic production entry point. Real rollback is tested against SQLite. */
+export function installPIArtifactCommitMock(
+  manager: RuntimeStateManager,
+  artifactStore: Pick<PIArtifactStore, 'upsertArtifact'>,
+): void {
+  manager.commitPIArtifactAndFinalize = vi.fn(async (input) => {
+    const artifact = await artifactStore.upsertArtifact(input.artifact);
+    const task = await manager.markTaskSucceeded(input.fence.taskId, input.resultRef, input.fence, input.runId);
+    return { artifact, task, resultRef: input.resultRef };
   });
 }
 
