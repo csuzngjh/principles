@@ -29,6 +29,7 @@ import {
 } from '@principles/core/runtime';
 import { isConversationCaptureAuthorized } from './conversation-capture-auth.js';
 import {
+  openClawFeedback,
   GOVERNANCE_STRONG_PAIN_SCORE,
   GOVERNANCE_STRONG_RATE_LIMIT_PER_HOUR,
   SignalRateLimiter,
@@ -184,7 +185,7 @@ interface ProcessedSignalRun {
   /** Unqueued batch confirmation candidate waiting for a retry to persist userTurnRowid. */
   deferredBatchQueue?: {
     reason: string;
-    options?: { allowKeywordless?: boolean };
+    options?: { allowKeywordless?: boolean; verdict?: { confidence: number; reason: string } };
   };
   /** Positive LLM confirmation that finished before userTurnRowid was persisted on retry. */
   deferredConfirmedWriteBack?: {
@@ -429,13 +430,14 @@ export class SignalCollectorHost {
     const idempotencyKey = options?.idempotencyKey;
     const { userMessageDigest, cachedRun, shortCircuit } = this.lookupOrConflictRun(idempotencyKey, userMessage);
     if (shortCircuit) return shortCircuit;
-    const output = cachedRun?.output ?? (isMachineGeneratedUserTurn(userMessage)
+    const feedback = openClawFeedback(userMessage);
+    const output = cachedRun?.output ?? (!feedback || isMachineGeneratedUserTurn(userMessage)
       // Machine-composed pseudo-user turns are persisted but never scanned:
       // they cannot be Owner corrections, and letting them hit Stage1/the
       // discovery budget crowds out real Owner speech (incident 2026-12-15).
       ? zeroSignalOutput(new Date().toISOString())
       : collectSync(
-        userMessage, sessionId, this.storeProvider(), this.config, new Date().toISOString(),
+        feedback, sessionId, this.storeProvider(), this.config, new Date().toISOString(),
       ));
     const occurrenceId = cachedRun?.occurrenceId ?? this.resolveOccurrenceId(sessionId, userMessage, options);
     const runState: ProcessedSignalRun | undefined = cachedRun ?? (idempotencyKey
@@ -474,7 +476,7 @@ export class SignalCollectorHost {
               runState.deferredBatchQueue = undefined;
               const queued = this.queueUnconfirmedForBatch(runState.pendingSignal, deferred.reason, deferred.options);
               if (deferred.reason === 'inbox_candidate' && queued.confirmationId) {
-                this.wctx.trajectory?.markSignalConfirmationInboxCandidate?.(queued.confirmationId);
+                this.wctx.trajectory?.markSignalConfirmationInboxCandidate?.(queued.confirmationId, deferred.options?.verdict);
               }
             }
             if (runState.deferredConfirmedWriteBack) {
@@ -522,7 +524,7 @@ export class SignalCollectorHost {
       const pending: PendingSignal = {
         output,
         sessionId,
-        text: userMessage,
+        text: feedback,
         occurrenceId,
         traceId: createTraceId(),
         userTurnRowid,
@@ -680,9 +682,9 @@ export class SignalCollectorHost {
         if (gate.verdict === 'inbox_candidate') {
           SystemLogger.log(this.wctx.workspaceDir, 'SIGNAL_INBOX_CANDIDATE',
             `confidence=${String(gate.confidence)} routed to Pain Inbox (OpenClaw inline Stage-2)`);
-          const queued = this.queueUnconfirmedForBatch(pending, 'inbox_candidate', { allowKeywordless: true });
+          const queued = this.queueUnconfirmedForBatch(pending, 'inbox_candidate', { allowKeywordless: true, verdict: llmResult });
           if (queued.confirmationId) {
-            this.wctx.trajectory.markSignalConfirmationInboxCandidate(queued.confirmationId);
+            this.wctx.trajectory.markSignalConfirmationInboxCandidate(queued.confirmationId, llmResult);
           }
           return;
         }
@@ -834,7 +836,7 @@ export class SignalCollectorHost {
   private queueUnconfirmedForBatch(
     pending: PendingSignal,
     reason: string,
-    options: { allowKeywordless?: boolean } = {},
+    options: { allowKeywordless?: boolean; verdict?: { confidence: number; reason: string } } = {},
   ): { queued: boolean; confirmationId?: string } {
     // B-class authorization (SPEC §9.6): an unauthorized workspace never
     // persists a Pain-routing candidate. Re-checked here because a deferred
@@ -901,7 +903,7 @@ export class SignalCollectorHost {
         sessionId: pending.sessionId,
         userTurnRowid: pending.userTurnRowid,
         occurrenceId: pending.occurrenceId,
-        excerpt: pending.text.slice(0, 400),
+        excerpt: Array.from(pending.text).slice(0, 400).join(''),
         terms: correctionTerms,
         suggestedType,
         createdAt: capturedAt,
@@ -1044,7 +1046,7 @@ export class SignalCollectorHost {
       // §6.3: pass the enqueue-time snapshot. Legacy rows (no snapshot) omit it,
       // so the prompt keeps saying "facts unavailable" instead of implying
       // prior assistant behavior — the pre-snapshot behaviour, unchanged.
-      llmResult = await classifier(item.excerpt, item.contextSnapshot, (reason) => { unavailable = reason; });
+      llmResult = await classifier(openClawFeedback(item.excerpt), item.contextSnapshot, (reason) => { unavailable = reason; });
     } catch (e) {
       const postAwaitAuth = this.checkLiveAuthorization(item.pluginEntry);
       if (!postAwaitAuth.authorized) {
@@ -1082,7 +1084,7 @@ export class SignalCollectorHost {
     const gate = evaluateStage2ConfidenceGate(llmResult, undefined, gateContext);
     if (gate.verdict === 'inbox_candidate') {
       const committed = item.id !== undefined
-        ? this.wctx.trajectory.markSignalConfirmationInboxCandidate(item.id)
+        ? this.wctx.trajectory.markSignalConfirmationInboxCandidate(item.id, llmResult)
         : false;
       return {
         disposition: 'inbox_candidate',
@@ -1093,7 +1095,7 @@ export class SignalCollectorHost {
     if (gate.verdict === 'pending_low_confidence') {
       return { disposition: 'failed', detail: `low_confidence (${String(gate.confidence)})` };
     }
-    const confirmed = mapLlmResultToOutput(llmResult, item.excerpt, item.sessionId, this.config, new Date().toISOString());
+    const confirmed = mapLlmResultToOutput(llmResult, openClawFeedback(item.excerpt), item.sessionId, this.config, new Date().toISOString());
     // PRI-2053 归因边界：恢复侧没有 Stage1 快照，只能使用入队时已验证的词集。
     // 旧格式队列项无法恢复当时的类别 → 保守降级为空集：不把推测类别当作事实，
     // 但消息级纠正事实照常保留（llm: 判词 + routeStrong）。
@@ -1149,7 +1151,7 @@ export class SignalCollectorHost {
       } catch {
         storedTurn = undefined;
       }
-      this.routeStrong(confirmed, item.sessionId, storedTurn?.text ?? item.excerpt, item.occurrenceId, {
+      this.routeStrong(confirmed, item.sessionId, openClawFeedback(storedTurn?.text ?? item.excerpt), item.occurrenceId, {
         turnIndex: storedTurn?.turnIndex ?? turnIndexFromOccurrence,
         referencesAssistantTurnId: storedTurn?.referencesAssistantTurnId ?? undefined,
         occurredAt: storedTurn?.occurredAt,

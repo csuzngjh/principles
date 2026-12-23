@@ -234,8 +234,10 @@ function parseRecentAssistantTurns(raw: unknown): readonly Stage2AssistantTurnSu
   if (raw === null || raw === undefined) return [];
   try {
     const parsed: unknown = JSON.parse(String(raw));
-    if (!Array.isArray(parsed)) return [];
-    return parsed.flatMap((entry): Stage2AssistantTurnSummary[] => {
+    const turns: unknown = parsed && typeof parsed === 'object' && 'turns' in parsed && Object.hasOwn(parsed, 'turns')
+      ? parsed.turns : parsed;
+    if (!Array.isArray(turns)) return [];
+    return turns.flatMap((entry): Stage2AssistantTurnSummary[] => {
       if (typeof entry !== 'object' || entry === null) return [];
       const record = entry as Record<string, unknown>;
       if (typeof record.summary !== 'string') return [];
@@ -1480,15 +1482,22 @@ export class TrajectoryDatabase {
    * SPEC-PD-PAIN-DETECTION-UPGRADE-001 R2: CAS 分流至 Pain Inbox（保留 status='pending'
    * 以兼容现有 CHECK 约束，通过 resolution='inbox_candidate' 隔离）。
    */
-  markSignalConfirmationInboxCandidate(id: string): boolean {
+  markSignalConfirmationInboxCandidate(id: string, verdict?: { confidence: number; reason: string }): boolean {
+    // Keep verdict and captured turns in the same revocable snapshot. The
+    // pending guard prevents a late classifier from replacing a prior verdict.
+    const decision = verdict && Number.isFinite(verdict.confidence) && typeof verdict.reason === 'string'
+      ? JSON.stringify({ confidence: verdict.confidence, reason: Array.from(verdict.reason).slice(0, 300).join('') }) : null;
     const result = this.withWrite(() =>
       this.db.prepare(`
         UPDATE signal_confirmations
-        SET resolution = 'inbox_candidate'
+        SET resolution = 'inbox_candidate',
+            recent_assistant_turns_json = CASE WHEN ? IS NULL THEN recent_assistant_turns_json
+              ELSE json_object('turns', json(CASE WHEN json_valid(recent_assistant_turns_json)
+                THEN recent_assistant_turns_json ELSE '[]' END), 'verdict', json(?)) END
         WHERE id = ?
           AND status = 'pending'
           AND (resolution IS NULL OR resolution = '')
-      `).run(id),
+      `).run(decision, decision, id),
     );
     return Number(result.changes) > 0;
   }

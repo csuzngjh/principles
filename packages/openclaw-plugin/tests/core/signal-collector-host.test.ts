@@ -978,12 +978,13 @@ describe('PRI-788 G2: LLM 不可用时候选持久化入队', () => {
       }),
     });
 
-    host.detectSync('这个不对', 'sess-g2-inbox', 'user', { captureAuthorized: true, turnIndex: 9 });
+    host.detectSync('[media attached: ' + 'x'.repeat(550) + ']\n' + '这个不对', 'sess-g2-inbox', 'user', { captureAuthorized: true, turnIndex: 9 });
     await flushAsync();
 
     expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledWith(expect.objectContaining({ excerpt: expect.not.stringContaining('media attached') }));
     expect(wctx.trajectory.markSignalConfirmationInboxCandidate).toHaveBeenCalledTimes(1);
-    expect(wctx.trajectory.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith('sq_test_confirm');
+    expect(wctx.trajectory.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith('sq_test_confirm', expect.objectContaining({ confidence: 0.5, reason: 'possible correction' }));
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 

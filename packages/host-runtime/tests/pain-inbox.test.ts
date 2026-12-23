@@ -19,6 +19,7 @@ import {
   dismissPainInboxCandidate,
   expireStalePainInboxItems,
   listPainInboxItems,
+  openClawFeedback,
   snoozePainInboxCandidate,
   unsnoozePainInboxCandidate,
 } from '../src/pain-inbox.js';
@@ -116,6 +117,42 @@ describe('R2 Pain Inbox: confidence gate, unified listing, W3 CAS & W4 source_re
       reason: 'normal question',
     });
     expect(none.verdict).toBe('none');
+  });
+
+  it('separates leading attachment instructions and quoted material from feedback', () => {
+    expect(openClawFeedback('[media attached: a.jpg]\nTo send an image back, prefer the message tool.\n[Replying to A]\nquoted\n[/Replying]\nTry again')).toBe('Try again');
+    expect(openClawFeedback('Mention [media attached: a.jpg] here')).toBe('Mention [media attached: a.jpg] here');
+  });
+
+  it('recovers only matching OpenClaw feedback before truncation and keeps the verdict separate', async () => {
+    const ws = makeWorkspace();
+    const now = new Date('2026-12-02T12:00:00Z');
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    const prefix = '[media attached: ' + 'x'.repeat(550) + ']\n';
+    for (const id of [1, 2]) {
+      db.prepare('INSERT INTO user_turns (id,session_id,turn_index,raw_text,created_at) VALUES (?,?,?,?,?)')
+        .run(id, id === 1 ? 's' : 'other', id, prefix + (id === 1 ? 'Please correct this' : 'PRIVATE'), now.toISOString());
+      db.prepare(`INSERT INTO signal_confirmations (id,session_id,user_turn_rowid,occurrence_id,excerpt,terms_json,suggested_type,status,resolution,created_at,recent_assistant_turns_json)
+        VALUES (?, 's', ?, ?, ?, '[]','correction','pending','inbox_candidate',?,?)`)
+        .run(String(id), id, 'occ' + id, prefix.slice(0,400), now.toISOString(),
+          JSON.stringify({ turns: [{ summary: 'Previous answer', referenced: true }], verdict: { confidence: 0.61, reason: 'Explicit correction' } }));
+    }
+    db.close();
+    expect(JSON.stringify(listPainInboxItems({ workspaceDir: ws, now }))).not.toMatch(/Please correct this|Previous answer|Explicit correction/);
+    recordConversationIngestionConsent(ws, 'openclaw', { decision: 'granted', decidedVia: 'install_default', disclosureVersion: 'g2b-2026-11-12' });
+    const result = listPainInboxItems({ workspaceDir: ws, now });
+    expect(result.items.find(i => i.id === 'oc:1')).toMatchObject({
+      excerpt: 'Please correct this', confidence: 0.61, reasoning: 'Explicit correction', assistantContext: 'Previous answer',
+    });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE');
+    expect(JSON.stringify(result)).not.toContain('[media attached');
+    const approved = await admitOwnerApprovedInboxCandidate({ workspaceDir: ws, itemId: 'oc:1', now });
+    expect(approved.ok).toBe(true);
+    const check = new Database(resolveTrajectoryDbPath(ws));
+    const payload = check.prepare('SELECT task_payload_json FROM governance_signal_admissions').get();
+    check.close();
+    expect(JSON.stringify(payload)).toContain('Please correct this');
+    expect(JSON.stringify(payload)).not.toContain('[media attached');
   });
 
   it('lists unified GSA + OpenClaw inbox items and bridges OpenClaw approval onto a GSA marker (W3)', async () => {

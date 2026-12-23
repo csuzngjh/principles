@@ -478,13 +478,18 @@ export function PainInboxTab({ onViewEvidence }: PainInboxTabProps) {
                   </span>
                 </div>
 
+                {item.assistantContext && (
+                  <p className="text-xs text-ink-3 leading-relaxed">
+                    <strong>{t('pages.painInbox.assistantContext')}</strong> {item.assistantContext}
+                  </p>
+                )}
                 <p className="text-sm text-ink leading-relaxed">
-                  {item.excerpt}
+                  {item.excerpt || t('pages.painInbox.missingFeedback')}
                 </p>
 
                 {item.reasoning && (
                   <p className="text-xs text-ink-3 leading-relaxed">
-                    {item.reasoning}
+                    <strong>{t('pages.painInbox.modelReason')}</strong> {item.reasoning}
                   </p>
                 )}
 
