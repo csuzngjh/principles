@@ -433,16 +433,12 @@ describe('T02: what an Owner may choose is judged per host and check point, and 
     },
   );
 
-  it('the host that declared itself in the workspace decides, not the capabilities the artifact sealed', async () => {
+  // One review per test: a review takes about 1.5 s, and three in one test ran into the 5 s limit on CI.
+  it.each(HOSTS)('%s: the host that declared itself in the workspace decides, not the capabilities the artifact sealed', async (host) => {
     // Every artifact above was sealed with neither channel. Codex has proven a reminder channel here,
     // so remind is offered on codex and on no other host.
-    const starts = async (host: HostKind) => {
-      const options = partOf(await review(host, `matrix-${host}-tool_call`), 'policyEnforcementOptions', 'owner review');
-      return options.allowedStarts;
-    };
-    expect(await starts('codex')).toEqual(['observe', 'remind', 'block']);
-    expect(await starts('openclaw')).toEqual(['observe', 'block']);
-    expect(await starts('workbuddy')).toEqual(['observe', 'block']);
+    const options = partOf(await review(host, `matrix-${host}-tool_call`), 'policyEnforcementOptions', 'owner review');
+    expect(options.allowedStarts).toEqual(host === 'codex' ? ['observe', 'remind', 'block'] : ['observe', 'block']);
   });
 });
 
