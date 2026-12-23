@@ -701,8 +701,9 @@ export class RulePolicyConsoleModel {
     // A `block` verdict, or a triggered verdict whose configured block the runtime could not act on.
     const blockDecisions = inWindow.filter((row, index) => row.conclusion === 'block'
       || (row.exprResult === 'true' && (noteLists[index] ?? []).includes('enforcement_incompatible:block'))).length;
+    // An attempt whose outcome nobody recorded is still an attempt: its slot was taken.
     const pushbackAttempts = inWindow.filter((row, index) => row.mode === 'live'
-      && (noteLists[index] ?? []).some((note) => note === 'pushback_sent' || note.startsWith('pushback_failed:'))).length;
+      && (noteLists[index] ?? []).some((note) => note === 'pushback_sent' || note === 'pushback_send_unverified' || note.startsWith('pushback_failed:'))).length;
     return {
       hosts: [...new Set(inWindow.map((row) => row.hostKind))].sort(),
       evaluationPoint: point,

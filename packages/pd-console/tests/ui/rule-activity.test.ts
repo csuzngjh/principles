@@ -519,7 +519,7 @@ describe('impact: what the verdicts prove', () => {
       expect(sentence).toEqual({ key: 'pages.rulePolicy.impact.turnEnd', params: { requested: 4 } });
       const zhText = translate(zhCN);
       expect(zhText(sentence.key, { ...sentence.params })).not.toMatch(/没能发出|没有发出/);
-      expect(zhText('pages.rulePolicy.impact.turnEndUndelivered', { requested: 4, undelivered: 1 })).toContain('另有 1 次没能发出');
+      expect(zhText('pages.rulePolicy.impact.turnEndUndelivered', { requested: 4, undelivered: 1 })).toBe('回复结束后检查：过去 7 天已要求补做 4 次，另有 1 次没有发出的记录。智能体随后有没有补做、下次会不会主动做到，目前没有结论。');
       expect(impactSentence(entry({ checked: 5, counts: { blocked: 4 } }))).toEqual({ key: 'pages.rulePolicy.impact.toolCall', params: { count: 4 } });
       // The split names block verdicts, non-triggers and undecidable verdicts and nothing else. A rule
       // that also asked for follow-ups or was already satisfied has more kinds of verdict, so the
