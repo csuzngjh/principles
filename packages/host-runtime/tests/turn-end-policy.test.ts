@@ -132,6 +132,20 @@ describe('evaluateTurnEndPolicies', () => {
     } finally { removeWorkspace(workspace); }
   });
 
+  it('does not record or deliver a challenger whose turn-end baseline is unavailable', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedPolicy(workspace.connection, { ruleId:'rule-turn-end', action:'code_tool_hook_challenger_activate',
+        enforcement:{start:'pushback',escalateAfterReminders:null,waiverQuota:0},rewriteContent:rewrite });
+      const fake = fakeRuntime();
+      const result = await evaluateAndSettle(inputFor(workspace, turn('run-unbound-challenger'), fake.runtime));
+      expect(result).toMatchObject({ status:'skipped', pushback:'none' });
+      expect(fake.calls).toEqual([]);
+      expect(decisions(workspace)).toEqual([]);
+      expect(counter(workspace,'challenger')).toBe(0);
+    } finally { removeWorkspace(workspace); }
+  });
+
   it('shadow records the pushback it would have sent, but never captures or enqueues', async () => {
     const workspace = createWorkspace();
     try {

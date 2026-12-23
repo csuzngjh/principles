@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { addPrincipleToLedger } from '@principles/core/principle-tree-ledger';
@@ -10,6 +10,9 @@ import {
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { MOCK_ROUTER_OUTPUTS } from '../../principles-core/src/runtime/adapter/split-pipeline-fixtures.js';
 import { makeWorkspaceLedgerIdentityDeps } from '../../principles-core/src/runtime/activation/ledger-identity.js';
+import {
+  evaluatePolicyChallengerPromotionReadiness, readPolicyChallengerStatuses, syncPolicyChallengerCandidates
+} from '../src/rule-policy-challenger.js';
 import { createProductionRuleHostGate } from '../src/production-rulehost-gate.js';
 import { rulePolicyHostCapabilities } from '../src/rule-policy-host-defaults.js';
 import { bashEvent, createWorkspace, handWrittenPolicy, removeWorkspace, SESSION, writeEvent } from './helpers/rule-policy-gate-fixture.js';
@@ -27,7 +30,10 @@ const hour=3600_000;
 const enforcement={start:'remind' as const,escalateAfterReminders:1,waiverQuota:0};
 const externalChecks=REQUIRED_PROMOTION_CHECK_IDS.filter(id=>!['activation_eligibility','lineage_binding','production_compile_load','golden_trace'].includes(id));
 
-it('actual Owner decisions, same-session two distinct revisions, cold reopen, only current live identity and counter',async()=>{
+// The two scenarios share setup but diverge completely after the baseline is
+// armed (the isolation branch returns before the promotion path), so they are
+// distinct tests over one scenario body — the titles say what each one proves.
+const revisionScenario = async (mode: 'ordinary promotion' | 'temporary isolation')=>{
   vi.stubGlobal('fetch',vi.fn(()=>{throw new Error('no external calls');}));
   at(0);
   const w=createWorkspace();
@@ -148,6 +154,17 @@ it('actual Owner decisions, same-session two distinct revisions, cold reopen, on
         evaluateReadiness:request=>reader.evaluate(request),commitPromotion:value=>safety.commitPromotion(value),newDecisionId:()=>randomUUID(),now:iso});
       return {input,service,reader,digest};
     };
+    const addValidChallenger = async (source: Awaited<ReturnType<typeof approveIntoShadow>>, versionSequence:number) => {
+      const refArtId='art-challenger-audit-'+versionSequence;
+      const content=JSON.parse(source.artifact.contentJson);
+      const refRuleId='policy_'+createHash('sha256').update(`${PRINCIPLE}:${versionSequence}`).digest('hex').slice(0,16);
+      const store=new SqlitePIArtifactStore(conn);
+      await store.upsertArtifact({artifactId:refArtId,artifactKind:'principle',sourceTaskId:'local-refiner-fixture-'+versionSequence,sourcePrincipleId:PRINCIPLE,sourceRuleId:refRuleId,
+        lineageArtifactIds:[source.artifact.artifactId],validationStatus:'pending',contentJson:JSON.stringify({...content,ruleId:refRuleId,
+          meta:{...content.meta,ruleId:refRuleId,versionSequence},inputContract:{...content.inputContract,refinementOfArtifactId:source.artifact.artifactId,suggestedEnforcement:enforcement}}),
+        createdAt:iso(),updatedAt:iso()});
+      return refArtId;
+    };
     const reminder=async(gate:ReturnType<typeof makeGate>,event:ReturnType<typeof writeEvent>,row:Awaited<ReturnType<typeof approveIntoShadow>>)=>{
       const result=await gate(event);
       expect(result.decision,JSON.stringify(result)).toBe('allow');
@@ -169,9 +186,52 @@ it('actual Owner decisions, same-session two distinct revisions, cold reopen, on
     const ready1=await v1.reader.evaluate(v1.input);
     expect(ready1.status,JSON.stringify(ready1)).toBe('ready');
     expect(await v1.service.promote(v1.input,actor)).toMatchObject({ok:true,decision:'promoted'});
+    const v1Challenger=await addValidChallenger(original,3);
+    expect((await syncPolicyChallengerCandidates(w.gov,iso())).started).toEqual([v1Challenger]);
+    const [v1Trial] = readPolicyChallengerStatuses(w.gov,iso());
+    if(!v1Trial) throw new Error('Expected the V1 challenger trial');
+    expect(v1Trial.currentLive?.artifactId).toBe(original.artifact.artifactId);
     await reminder(gateBefore,writeEvent(w,'fixture/live-v1.txt',SESSION,'v1-live-reminder'),original);
     const v1Blocked=await gateBefore(writeEvent(w,'fixture/live-v1-next.txt',SESSION,'v1-live-escalated'));
     expect(v1Blocked.decision,JSON.stringify(v1Blocked)).toBe('deny');
+    if(mode==='temporary isolation'){
+      const safety=new SqliteActivationSafetyStore(conn);
+      const [challenger]=readPolicyChallengerStatuses(w.gov,iso());
+      if(!challenger)throw new Error('Expected an active trial on the live baseline');
+      const challengeCount=()=>conn.getDb().prepare("SELECT COUNT(*) FROM policy_decisions WHERE artifact_id=? AND mode='challenger'")
+        .pluck().get(challenger.artifactId);
+      const beforePause=challengeCount();
+      const subject={kind:'activation' as const,activationId:original.activationId,artifactId:original.artifact.artifactId,artifactDigest:v1.digest};
+      const isolation=await safety.safetyIsolate({decisionId:'fixture-authoritative-safety-isolate-v1',subject,decision:'safety_isolate',
+        principal:{kind:'system_safety',policyVersion:'rulecode-circuit-v1'},authentication:{method:'system'},
+        reasonCode:'circuit_tripped',note:null,evidenceSnapshotId:null,decidedAt:iso()},2);
+      expect(safety.readPolicyChallengerSourceStatus(challenger.activationId)).toBe('unavailable');
+      await gateBefore(writeEvent(w,'fixture/during-isolation.txt',SESSION,'isolated-ordinary-write'));
+      expect(challengeCount()).toBe(beforePause);
+      at(4*hour+30_000);
+      const restored=await safety.recoverToShadow({decisionId:'fixture-owner-restore-v1-shadow',subject,decision:'recover_to_shadow',
+        principal:actor.principal,authentication:{method:'local_owner_session',credentialId:OWNER.credentialId},operator:actor.operator,reasonCode:'owner_recovers_rule',
+        note:'Inspect the same previously approved policy in shadow before resuming.',evidenceSnapshotId:null,decidedAt:iso()},
+      {expectedControlVersion:isolation.version,newActivationId:'restored-baseline-shadow',idempotencyKey:'fixture-recover-v1'});
+      const restoredRule={...original,activationId:restored.shadowActivationId};
+      expect(safety.readPolicyChallengerSourceStatus(challenger.activationId)).toBe('unavailable');
+      for(let i=0;i<4;i++)await gateBefore(writeEvent(w,'fixture/recover-shadow-'+i+'.txt',SESSION,'recover-shadow-'+i));
+      await gateBefore(bashEvent(w,'git status','recover-shadow-neutral'));
+      expect(shadowEvidence(restoredRule)).toMatchObject({observed:5,matched:4,neutralControl:1});
+      expect(challengeCount()).toBe(beforePause);
+      at(8*hour+45_000);
+      const recovered=readinessAndService(restoredRule);
+      const request={...recovered.input,idempotencyKey:'fixture-repromote-the-same-baseline'};
+      expect((await recovered.reader.evaluate(request)).status).toBe('ready');
+      expect(await recovered.service.promote(request,actor)).toMatchObject({ok:true,decision:'promoted'});
+      expect(safety.readPolicyChallengerSourceStatus(challenger.activationId)).toBe('current');
+      await gateBefore(writeEvent(w,'fixture/after-recover.txt',SESSION,'after-isolation-policy-write'));
+      expect(challengeCount()).toBe(Number(beforePause)+1);
+      expect(conn.getDb().prepare("SELECT COUNT(*) FROM activation_decisions WHERE artifact_id=? AND decision='supersede'")
+        .pluck().get(challenger.artifactId)).toBe(0);
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+      return;
+    }
     const oldLedgerBefore=()=>conn.getDb().prepare("SELECT * FROM policy_decisions WHERE artifact_id=? ORDER BY decision_id").all(original.artifact.artifactId);
     // V2 review is a new authorized shadow under the same principle (separate
     // formation task). The old live activation is not downgraded by approval.
@@ -201,9 +261,38 @@ it('actual Owner decisions, same-session two distinct revisions, cold reopen, on
       {checkId:'activation_eligibility',reasonCode:'active_shadow_activation_required'});
 
 
+    // The retirement row is a system lifecycle record (same attribution as the
+    // trial's start), not an Owner decision; the Owner promotion stays linked
+    // through decision_id and the note.
+    const retiredAudit = () => conn.getDb().prepare(`SELECT decision_id,decision,reason_code,note,principal_kind,owner_id,policy_version,authentication_method
+      FROM activation_decisions WHERE artifact_id=? AND reason_code='challenger_source_superseded'`).get(v1Challenger);
+    const v2Root = conn.getDb().prepare("SELECT decision_id FROM activation_decisions WHERE activation_id=? AND decision='promote_live'")
+      .pluck().get(revised.activationId);
+    expect(retiredAudit()).toMatchObject({decision:'supersede', reason_code:'challenger_source_superseded', principal_kind:'system_safety',
+      owner_id:null, policy_version:'rule-policy-challenger-trial-v1', authentication_method:'system',
+      decision_id:`${v2Root}:end-challenger:${v1Trial.activationId}`, note:`Trial baseline retired by Owner decision ${v2Root}.`});
     conn.close();
     conn=new SqliteConnection({workspaceDir:w.gov,bootstrapIfMissing:false});
     conn.getDb();
+    expect(readPolicyChallengerStatuses(w.gov,iso()).find(x=>x.artifactId===v1Challenger)).toBeUndefined();
+    const readiness=await evaluatePolicyChallengerPromotionReadiness({workspaceDir:w.gov,ownerIdentity:actor},{
+      activationId:v1Trial.activationId,expectedArtifactId:v1Trial.artifactId,expectedArtifactDigest:v1Trial.artifactDigest,
+      expectedControlVersion:v1Trial.controlVersion,idempotencyKey:'inactive-baseline-dry-read',reasonCode:'challenger_trial_completed',
+      note:'Observe the native readiness contract only.',confirmed:false,dryRun:true,
+    });
+    expect(readiness.failedChecks.map(row=>row.reasonCode)).toContain('source_not_current_live');
+    const candidate2=await addValidChallenger(revised,4);
+    at(8*hour+41_000);
+    const candidate3=await addValidChallenger(revised,5);
+    const competing=await Promise.all([syncPolicyChallengerCandidates(w.gov,iso()),syncPolicyChallengerCandidates(w.gov,iso())]);
+    expect(competing.flatMap(row=>row.started)).toEqual([candidate2]);
+    expect(competing.flatMap(row=>row.skipped)).toContainEqual({artifactId:candidate3,reason:'challenger_already_active'});
+    expect((await syncPolicyChallengerCandidates(w.gov,iso())).started).toHaveLength(0);
+    const activeChallenger=readPolicyChallengerStatuses(w.gov,iso()).filter(x=>x.sourceStatus==='current');
+    expect(activeChallenger.map(x=>[x.artifactId,x.currentLive?.artifactId])).toEqual([[candidate2,revised.artifact.artifactId]]);
+    const oldSampleCount=()=>conn.getDb().prepare("SELECT COUNT(*) FROM policy_decisions WHERE artifact_id=? AND mode='challenger'").pluck().get(v1Challenger);
+    const beforeV2Use=oldSampleCount();
+    expect(beforeV2Use).toBe(8);
     const coldGate=makeGate('codex');
     const oldOnly=await coldGate(writeEvent(w,'fixture/after-replace-old-only.txt',SESSION,'after-old-only'));
     expect(oldOnly.decision,JSON.stringify(oldOnly)).toBe('allow');
@@ -223,11 +312,17 @@ it('actual Owner decisions, same-session two distinct revisions, cold reopen, on
     expect(newEscalated.decision,JSON.stringify(newEscalated)).toBe('deny');
     expect(newEscalated.reason).toContain(revised.label);
     expect(oldLedgerBefore()).toEqual(historical);
+    const afterV2Use=oldSampleCount();
+    expect(afterV2Use).toBe(beforeV2Use);
     const db=conn.getDb();
+    expect(db.prepare("SELECT COUNT(*) FROM activations WHERE artifact_id=?").pluck().get(candidate2)).toBe(1);
+    expect(db.prepare("SELECT COUNT(*) FROM activations WHERE artifact_id=?").pluck().get(v1Challenger)).toBe(1);
+    expect(db.prepare("SELECT COUNT(*) FROM activation_decisions WHERE artifact_id=? AND decision='reject_after_shadow'").pluck().get(v1Challenger)).toBe(0);
+    expect(db.prepare("SELECT COUNT(*) FROM policy_decisions WHERE artifact_id=? AND mode='challenger'").pluck().get(candidate2)).toBeGreaterThan(0);
     const promotions=db.prepare(`SELECT d.decision,d.artifact_id,d.artifact_digest,d.owner_id,d.decided_at,
       s.artifact_digest AS snapshot_artifact_digest,s.shadow_summary FROM activation_decisions d
       LEFT JOIN activation_evidence_snapshots s ON d.evidence_snapshot_id=s.snapshot_id
-      WHERE d.decision IN ('promote_live','supersede') ORDER BY d.decided_at,d.decision`).all();
+      WHERE d.decision IN ('promote_live','supersede') AND d.reason_code<>'challenger_source_superseded' ORDER BY d.decided_at,d.decision`).all();
     expect(promotions).toEqual([
       expect.objectContaining({decision:'promote_live',artifact_id:original.artifact.artifactId,artifact_digest:v1.digest,snapshot_artifact_digest:v1.digest,owner_id:OWNER.ownerId}),
       expect.objectContaining({decision:'promote_live',artifact_id:revised.artifact.artifactId,artifact_digest:v2.digest,snapshot_artifact_digest:v2.digest,owner_id:OWNER.ownerId}),
@@ -258,13 +353,10 @@ it('actual Owner decisions, same-session two distinct revisions, cold reopen, on
       expect.soft(fromStoredOrder, 'the stored checks must reproduce the Owner promotion snapshot').toBe(persisted.snapshot_digest);
     }
     const finalRows=db.prepare(`SELECT tool_call_id,artifact_id,activation_id,rule_lineage_id,host_kind,conclusion,advisory_delivered
-      FROM policy_decisions WHERE tool_call_id LIKE 'after-%' ORDER BY tool_call_id`).all() as {tool_call_id:string;artifact_id:string;activation_id:string;rule_lineage_id:string;host_kind:string;conclusion:string;advisory_delivered:number}[];
+      FROM policy_decisions WHERE mode='live' AND tool_call_id LIKE 'after-%' ORDER BY tool_call_id`).all() as {tool_call_id:string;artifact_id:string;activation_id:string;rule_lineage_id:string;host_kind:string;conclusion:string;advisory_delivered:number}[];
     expect(finalRows.length).toBeGreaterThanOrEqual(4);
     expect(finalRows.every(row=>row.artifact_id===revised.artifact.artifactId&&row.activation_id===revised.activationId&&row.rule_lineage_id===LINEAGE)).toBe(true);
     expect(finalRows.filter(row=>row.conclusion==='remind')).toEqual([expect.objectContaining({tool_call_id:'after-new-reminder',host_kind:'codex',advisory_delivered:1})]);
-    console.log('verified lifecycle',JSON.stringify({oldArtifact:original.artifact.artifactId,currentArtifact:revised.artifact.artifactId,
-      oldDecisionCount:historical.length,newDecisionKinds:finalRows.map(row=>[row.host_kind,row.conclusion,row.advisory_delivered]),
-      promotionDecisions:promotions.map(row=>Reflect.get(row as object,'decision')),sameSession:SESSION}));
     expect(globalThis.fetch).not.toHaveBeenCalled();
   }finally{
     if(conn!==w.connection)conn.close();
@@ -272,4 +364,8 @@ it('actual Owner decisions, same-session two distinct revisions, cold reopen, on
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
-},45_000);
+};
+it('binds challenger observations to the current live baseline and retires the trial when an Owner promotion replaces it',
+  async () => { await revisionScenario('ordinary promotion'); },45_000);
+it('pauses challenger sampling while the baseline is safety-isolated and resumes without retiring the trial',
+  async () => { await revisionScenario('temporary isolation'); },45_000);

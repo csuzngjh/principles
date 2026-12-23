@@ -23,7 +23,7 @@ import {
   type PolicyChallengerComparison,
 } from '@principles/core/runtime/internalization/rule-policy-modes';
 import { validateRulePolicyArtifactContent, validatePolicyEnforcement, policyKindNotEvaluableOf, type PolicyEnforcement } from '@principles/core/runtime/internalization/rule-policy-gate';
-import { loadActivePolicies, type ActivePolicy } from './rule-policy-active.js';
+import { effectiveChallengerSourceStatus, loadActivePolicies, type ActivePolicy } from './rule-policy-active.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value); }
 function text(value: unknown): string | null { return typeof value === 'string' && value.trim().length > 0 ? value : null; }
@@ -53,7 +53,10 @@ export async function syncPolicyChallengerCandidates(workspaceDir: string, now =
     if (!Array.isArray(rows)) throw new Error('policy_challenger_candidate_rows_invalid');
     const started: string[] = [];
     const skipped: { artifactId: string; reason: string }[] = [];
-    const challengerLineages = new Set(active.filter((policy) => policy.mode === 'challenger').map((policy) => policy.ruleLineageId));
+    const safety = new SqliteActivationSafetyStore(connection);
+    const challengerLineages = new Set(active
+      .filter(policy => policy.mode === 'challenger' && effectiveChallengerSourceStatus(safety, policy.activationId) !== 'retired')
+      .map(policy => policy.ruleLineageId));
     for (const row of rows) {
       if (!isRecord(row) || typeof row.artifact_id !== 'string' || typeof row.content_json !== 'string') continue;
       const artifactId = row.artifact_id;
@@ -70,14 +73,20 @@ export async function syncPolicyChallengerCandidates(workspaceDir: string, now =
       const lifecycle: unknown = connection.getDb().prepare(`SELECT COUNT(*) AS n FROM activations WHERE artifact_id = ? AND channel = 'code_tool_hook'`).get(artifactId);
       if (isRecord(lifecycle) && lifecycle.n !== 0) { skipped.push({ artifactId, reason: 'activation_lifecycle_exists' }); continue; }
       const identity = policyActivationIdentity(validated.content.ruleId, artifactId);
-      await new SqliteActivationSafetyStore(connection).startPolicyChallenger({
-        ...identity,
-        artifactId,
-        artifactDigest: artifactDigest(row),
-        enforcement: source.enforcement,
-        activatedAt: now,
-        note: `RulePolicy challenger trial for ${source.artifactId}`,
-      });
+      try {
+        await safety.startPolicyChallenger({
+          ...identity,
+          artifactId,
+          artifactDigest: artifactDigest(row),
+          enforcement: source.enforcement,
+          activatedAt: now,
+          note: `RulePolicy challenger trial for ${source.artifactId}`,
+        });
+      } catch (error) {
+        if (!(error instanceof Error) || (error.message !== 'source_not_current_live' && error.message !== 'challenger_already_active')) throw error;
+        skipped.push({ artifactId, reason: error.message });
+        continue;
+      }
       challengerLineages.add(source.ruleLineageId);
       started.push(artifactId);
     }
@@ -94,6 +103,7 @@ export interface PolicyChallengerStatus {
   readonly activatedAt: string;
   readonly enforcement: PolicyEnforcement;
   readonly suggestedEnforcement: PolicyEnforcement | null;
+  readonly sourceStatus: 'current' | 'retired' | 'unavailable';
   readonly currentLive: { readonly activationId: string; readonly artifactId: string; readonly enforcement: PolicyEnforcement } | null;
   /** The Refiner's change summary carried by the candidate artifact input contract. */
   readonly changeSummary: string | null;
@@ -133,6 +143,7 @@ export function readPolicyChallengerStatuses(workspaceDir: string, now = new Dat
   try {
     const { active } = loadActivePolicies(connection);
     const ledger = new SqliteDecisionLedgerStore(connection);
+    const safety = new SqliteActivationSafetyStore(connection);
     const statuses: PolicyChallengerStatus[] = [];
     for (const row of readActiveChallengers(connection)) {
       const policy = active.find((item) => item.activationId === row.activationId && item.mode === 'challenger');
@@ -152,7 +163,9 @@ export function readPolicyChallengerStatuses(workspaceDir: string, now = new Dat
       if (!validated.ok) continue;
       const contract = isRecord(validated.content.inputContract) ? validated.content.inputContract : {};
       const sourceArtifactId = text(contract.refinementOfArtifactId);
-      const currentLive = sourceArtifactId === null ? undefined : active.find((item) => item.mode === 'live' && item.artifactId === sourceArtifactId);
+      const sourceStatus = effectiveChallengerSourceStatus(safety, policy.activationId);
+      const currentLive = sourceArtifactId === null || sourceStatus !== 'current' ? undefined
+        : active.find(item => item.mode === 'live' && item.artifactId === sourceArtifactId && item.ruleLineageId === policy.ruleLineageId);
       const suggested = validatePolicyEnforcement(contract.suggestedEnforcement);
       statuses.push({
         activationId: row.activationId,
@@ -163,6 +176,7 @@ export function readPolicyChallengerStatuses(workspaceDir: string, now = new Dat
         activatedAt: row.activatedAt,
         enforcement: policy.enforcement,
         suggestedEnforcement: suggested.ok ? suggested.enforcement : null,
+        sourceStatus,
         currentLive: currentLive === undefined ? null : { activationId: currentLive.activationId, artifactId: currentLive.artifactId, enforcement: currentLive.enforcement },
         changeSummary: text(contract.changeSummary),
         ruleDiff: currentLive === undefined ? null : describePolicyChallengerRuleDiff(currentLive.policy, validated.content.rulePolicy, 'en'),
@@ -292,7 +306,8 @@ export async function evaluatePolicyChallengerPromotionReadiness(
     const live = sourceArtifactId === null || challenger === undefined
       ? undefined
       : active.find((policy) => policy.mode === 'live' && policy.artifactId === sourceArtifactId && policy.ruleLineageId === challenger.ruleLineageId);
-    pushCheck(checks, 'current_live_binding', live !== undefined, 'source_not_current_live');
+    pushCheck(checks, 'current_live_binding', live !== undefined && challenger !== undefined
+      && effectiveChallengerSourceStatus(new SqliteActivationSafetyStore(connection), challenger.activationId) === 'current', 'source_not_current_live');
     if (challenger !== undefined) {
       const activatedRow: unknown = connection.getDb().prepare('SELECT activated_at FROM activations WHERE activation_id = ? AND deactivated_at IS NULL').get(request.activationId);
       const activatedAt = isRecord(activatedRow) && typeof activatedRow.activated_at === 'string' ? activatedRow.activated_at : input.now ?? new Date().toISOString();

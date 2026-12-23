@@ -4,6 +4,7 @@ import {
   estimateLineChanges,
   mergeDecisions,
   SqliteConnection,
+  SqliteActivationSafetyStore,
   UNAVAILABLE_RULE_CONTEXT,
   validateRuleContextV2,
   verifyPiArtifactRowDigest,
@@ -29,6 +30,7 @@ import {
   type RulePolicyGateOptions,
 } from './production-policy-gate.js';
 import {
+  challengerSourceSkipReason,
   isPolicyArtifactContent,
   parseActivePolicy,
   policyModeOfAction,
@@ -358,6 +360,7 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
           );
         }
       }
+      const challengerSafety = new SqliteActivationSafetyStore(connection);
       const rows: unknown = connection.getDb().prepare(`
         SELECT a.activation_id, a.artifact_id, a.target_ref, a.action,
                c.enforcement, c.isolation_decision_id,
@@ -540,6 +543,23 @@ export function createProductionRuleHostGate(options: ProductionRuleHostGateOpti
                 addWarning(warnings, `${parsedPolicy.fault.reason} (activation=${activationId})`, parsedPolicy.fault.nextAction);
                 addFault(evaluationFaults, 'skipped', faultSource, parsedPolicy.fault.reason, parsedPolicy.fault.nextAction);
                 continue;
+              }
+              // A challenger is research against one exact live baseline;
+              // unknown or retired sources cannot create new observations.
+              // The skip stays observable (rc-9): one bounded warning per call
+              // names the reason (retired baseline / uncertifiable source /
+              // store read failure) without changing the skip itself.
+              if (activationMode === 'challenger') {
+                const sourceReason = challengerSourceSkipReason(challengerSafety, activationId);
+                if (sourceReason !== null) {
+                  const reason = `challenger_source_not_current: activation=${activationId} source=${sourceReason}`;
+                  const nextAction = sourceReason === 'retired'
+                    ? 'the trial baseline was replaced by an Owner promotion; the trial no longer samples; live rules are unaffected'
+                    : 'inspect the challenger source binding and the live baseline; the trial does not sample; live rules are unaffected';
+                  addWarning(warnings, reason, nextAction);
+                  addFault(evaluationFaults, 'skipped', faultSource, reason, nextAction);
+                  continue;
+                }
               }
               policyCandidates.push(parsedPolicy.active);
               continue;
