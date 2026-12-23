@@ -2310,7 +2310,6 @@ export type {
   Stage2GateResult,
   Stage2Thresholds,
   Stage2ConversationContext,
-  Stage2AnchorReason,
 } from './signal-collector/index.js';
 
 // Intervention Evidence — PD v2 Phase 1 Evidence Foundation (ADR-0027).

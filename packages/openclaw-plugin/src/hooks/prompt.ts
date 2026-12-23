@@ -11,11 +11,10 @@ import { describeExperimentWorkspaceViolation } from '../core/experiment-workspa
 // Principle Context source consumed (after explicit authorization) by the
 // shared Adaptive selector, never by the host prompt.
 import { resolveTotalInjectionBudgetChars } from '@principles/core/runtime';
-import type { Stage2AnchorReason } from '@principles/core/runtime';
 // PRI-1137: the plugin-local injection route (activation list reader + budget
 // trimmer + adaptive intervention) is retired; the shared runtime is the only
 // ordinary Runtime principle authority.
-import type { ActivatedPrinciple, AdaptiveInterventionResult, PromptSelectionPolicy } from '@principles/core/runtime';
+import type { ActivatedPrinciple, AdaptiveInterventionResult, PromptSelectionPolicy, Stage2ConversationContext } from '@principles/core/runtime';
 import type { ControlledAdmissionClaim } from './controlled-admission.js';
 import { nextSessionTurnOrdinal } from '@principles/core/trajectory-store';
 import { truncateInjectionToBudget } from '@principles/core/prompt-builder';
@@ -71,6 +70,13 @@ function hasMessageRole(message: unknown, role: string): boolean {
   }
   return Object.getOwnPropertyDescriptor(message, 'role')?.value === role;
 }
+
+/**
+ * `anchorReason` of a referenced snapshot entry (core `Stage2AssistantTurnSummary`),
+ * derived from the already-exported `Stage2ConversationContext` — core's public
+ * export surface is a frozen baseline, so no new core export is added for it.
+ */
+type Stage2AnchorReason = NonNullable<Stage2ConversationContext['recentAssistantTurns'][number]['anchorReason']>;
 
 /**
  * F5: only a RESOLVED anchor may carry a snapshot kind. Map the full

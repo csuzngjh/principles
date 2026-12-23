@@ -26,7 +26,6 @@ import {
   type SignalCollectorConfig,
   type SignalCollectorOutput,
   type Stage2ConversationContext,
-  type Stage2AnchorReason,
 } from '@principles/core/runtime';
 import { isConversationCaptureAuthorized } from './conversation-capture-auth.js';
 import {
@@ -49,6 +48,13 @@ import { updateSignalHealth } from './signal-health.js';
 import type { PluginLogger } from '../openclaw-sdk.js';
 import type { WorkspaceContext } from './workspace-context.js';
 import type { TrajectoryUserTurnInput } from '@principles/core/trajectory-types';
+
+/**
+ * `anchorReason` of a referenced snapshot entry (core `Stage2AssistantTurnSummary`).
+ * Derived from the already-exported `Stage2ConversationContext` rather than a
+ * new core export: core's public export surface is a frozen baseline.
+ */
+type Stage2AnchorReason = NonNullable<Stage2ConversationContext['recentAssistantTurns'][number]['anchorReason']>;
 
 // ── 默认配置 / 内置 seed 词库 ─────────────────────────────────────────────────
 //
