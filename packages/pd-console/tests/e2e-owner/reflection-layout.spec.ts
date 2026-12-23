@@ -18,6 +18,11 @@ for (const [width, height] of [[390, 844], [1440, 900], [3840, 2160]] as const) 
         correctionEvidence: { text: quote, ownerManual: true },
       }] } },
     }));
+    // Keep the classic reflection wording panel visible for typography/layout checks
+    // (owner_brief_generation is default-on and otherwise replaces judgment-wording with OwnerBrief).
+    await page.route('**/api/approvals/*/brief', route => route.fulfill({
+      json: { success: true, data: { status: 'off' } },
+    }));
     await page.goto('/#/reflection');
     const incident = page.getByTestId('reflection-incident');
     await expect(incident).toContainText(quote);

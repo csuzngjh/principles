@@ -718,13 +718,13 @@ describe('writeHostJsonFileProtected — backup + atomic replace discipline', ()
 // ─── enable / disable (OD-03 explicit opt-in) ────────────────────────────────
 
 describe('WorkBuddyHostInstaller — explicit governance enable/disable', () => {
-  it('fresh install explicitly enables host while registry remains OFF for existing users', async () => {
+  it('fresh install explicitly enables host and registry defaults ON', async () => {
     const created = lab();
     await created.installer.install(installCtx(created));
 
-    // No explicit override → registry default (quiet, false) via computeEffectiveFlags.
+    // No explicit override → registry default (quiet, true) via computeEffectiveFlags.
     const effective = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, 'memory://installed-config');
-    expect(effective.flags['host.workbuddy']!.enabled).toBe(false);
+    expect(effective.flags['host.workbuddy']!.enabled).toBe(true);
     expect(created.installer.detectDetails().flagOverride).toBe(true);
   });
 
@@ -1288,6 +1288,82 @@ describe('ensureWorkbuddyGovernanceEnabled (PRI-1064)', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // Read-only mode (persist:false) — the `pd setup status` projection. It must
+  // resolve the gates the way the RUNTIME resolves them (explicit boolean wins,
+  // absent/malformed falls to the registry default), never via a stale
+  // "absent = OFF" memory (review finding F1, 2026-12-23).
+  describe('read-only status projection (persist:false)', () => {
+    it('resolves an ABSENT host key to the registry default (ON since 2026-12-22) and never claims an explicit opt-out', () => {
+      const { dir, configPath } = seedGovernance('features: {}\n');
+      try {
+        const before = fs.readFileSync(configPath, 'utf8');
+        const result = ensureWorkbuddyGovernanceEnabled(dir, { persist: false });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.enabled).toBe(true);
+        expect(result.hostExplicitOff).toBe(false);
+        expect(result.keywordPainEnabled).toBe(false);
+        expect(result.changed).toBe(false);
+        // Read-only: the config must stay byte-identical.
+        expect(fs.readFileSync(configPath, 'utf8')).toBe(before);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('resolves an EXPLICIT host opt-out to OFF with hostExplicitOff=true (still honored after the default flip)', () => {
+      const { dir } = seedGovernance('features:\n  host.workbuddy:\n    enabled: false\n    category: quiet\n');
+      try {
+        const result = ensureWorkbuddyGovernanceEnabled(dir, { persist: false });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.enabled).toBe(false);
+        expect(result.hostExplicitOff).toBe(true);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('resolves an EXPLICIT host enable to ON with hostExplicitOff=false', () => {
+      const { dir } = seedGovernance('features:\n  host.workbuddy:\n    enabled: true\n    category: quiet\n');
+      try {
+        const result = ensureWorkbuddyGovernanceEnabled(dir, { persist: false });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.enabled).toBe(true);
+        expect(result.hostExplicitOff).toBe(false);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('resolves a MALFORMED host entry (enabled not a boolean) to the registry default, like computeEffectiveFlags', () => {
+      const { dir } = seedGovernance('features:\n  host.workbuddy:\n    enabled: "true"\n');
+      try {
+        const result = ensureWorkbuddyGovernanceEnabled(dir, { persist: false });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.enabled).toBe(true);
+        expect(result.hostExplicitOff).toBe(false);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('resolves the keyword gate: explicit true stays ON, absent/malformed falls to its registry default (OFF)', () => {
+      const { dir } = seedGovernance('features:\n  workbuddy_live_keyword_pain:\n    enabled: true\n    category: quiet\n');
+      try {
+        const result = ensureWorkbuddyGovernanceEnabled(dir, { persist: false });
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.keywordPainEnabled).toBe(true);
+        expect(result.keywordExplicitOff).toBe(false);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });
 

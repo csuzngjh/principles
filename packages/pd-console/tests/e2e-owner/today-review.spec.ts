@@ -48,6 +48,22 @@ async function installRevision(page: Page, request: APIRequestContext, options: 
   };
   // Today's archive, the eight-day-old seeded prompt, then yesterday's tool.
   const groups = options.mixed ? [archive, revision, last] : [revision];
+  if (options.mixed) {
+    // Keep synthetic archive/tool queue cards on ReviewCard instead of redirecting to /workbench
+    // under default-on owner_brief_generation.
+    await page.route('**/api/config/summary', async route => {
+      const response = await route.fetch();
+      const body = await response.json() as {
+        data?: { features?: Array<{ id: string; enabled: boolean }> };
+      };
+      if (body.data?.features) {
+        body.data.features = body.data.features.map(f =>
+          f.id === 'owner_brief_generation' ? { ...f, enabled: false } : f,
+        );
+      }
+      await route.fulfill({ response, json: body });
+    });
+  }
   let recorded = false;
   const accepted = { success: true, data: { ...approval.data, status: 'approved' } };
   await page.route('**/api/approvals/grouped*', route => route.fulfill({
@@ -395,6 +411,10 @@ test('Today keeps human evidence with identifiers and submits only the reviewed 
     body.data.incidentSummary = { status: 'known', value: [{ text: summary, claimClass: 'pd_interpretation', evidenceRefs: [] }], evidenceRefs: [], reasons: [] };
     await route.fulfill({ json: body });
   });
+  // Keep the non-brief judgment-evidence panel visible so the mocked owner-decision-view summary renders directly.
+  await page.route('**/api/approvals/*/brief', route => route.fulfill({
+    json: { success: true, data: { status: 'off' } },
+  }));
   await page.goto('/#/focus');
   await page.getByTestId('today-start').click();
   await expect(page.getByTestId('judgment-evidence')).toContainText('test_region', { timeout: 4000 });

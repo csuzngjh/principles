@@ -146,15 +146,35 @@ describe('status — WorkBuddy plugin state is read, not inferred', () => {
     expect(lines.join('\n')).not.toContain('INSTALLED / ENABLED');
   });
 
-  it('reports an unset governance flag as OFF, never the install-time ON projection', () => {
+  it('resolves an unset governance flag through the runtime default (ON since 2026-12-22), without any enable hint or opt-out claim', () => {
     writeRegistry(true);
     writeSettings(true);
     writeRaw(configPath(), 'version: 1\nfeatures: {}\n');
 
     const lines = statusLines();
 
-    expect(lines).toContain('  WorkBuddy governance ............. OFF');
+    // The runtime resolves defaults at READ time (computeEffectiveFlags), so a
+    // config that lacks the key is ON after the 2026-12-22 default flip — the
+    // status projection must agree with the runtime, not with a stale
+    // "absent = OFF" registry memory (review finding F1, 2026-12-23).
+    expect(lines).toContain('  WorkBuddy governance ............. ON');
     expect(lines).toContain('  Automatic keyword Pain ........... OFF');
+    expect(lines.join('\n')).not.toContain('explicit opt-out');
+    // An effectively-ON gate must not render the "to enable:" enable hint.
+    expect(lines.join('\n')).not.toContain('to enable:');
+  });
+
+  it('resolves a malformed governance entry to the runtime default, never to OFF (computeEffectiveFlags keeps the default)', () => {
+    writeRegistry(true);
+    writeSettings(true);
+    writeRaw(configPath(), 'version: 1\nfeatures:\n  host.workbuddy: "yes"\n');
+
+    const lines = statusLines();
+
+    // The production resolver treats a non-mapping override as malformed and
+    // keeps the registry default (ON) with a warning — the projection must not
+    // turn that into a false OFF claim.
+    expect(lines).toContain('  WorkBuddy governance ............. ON');
     expect(lines.join('\n')).not.toContain('explicit opt-out');
   });
 

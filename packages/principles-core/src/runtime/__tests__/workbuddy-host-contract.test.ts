@@ -168,11 +168,11 @@ describe('WorkBuddy host contract — intervention evidence', () => {
 });
 
 describe('WorkBuddy host contract — feature flag (OD-03)', () => {
-  it('registers host.workbuddy as quiet, default off in the flag SSoT', () => {
+  it('registers host.workbuddy as quiet, default on in the flag SSoT', () => {
     const flag = DEFAULT_FEATURE_FLAGS.find((entry) => entry.id === 'host.workbuddy');
     expect(flag).toBeDefined();
-    expect(flag).toMatchObject({ category: 'quiet', enabled: false });
-    expect(flag?.description).toContain('Default OFF');
+    expect(flag).toMatchObject({ category: 'quiet', enabled: true });
+    expect(flag?.description).toContain('Default ON');
   });
 
   it('has a complete KEEP_QUIET lifecycle census entry', () => {
@@ -185,18 +185,30 @@ describe('WorkBuddy host contract — feature flag (OD-03)', () => {
     expect(entry.retirementCriteria.length).toBeGreaterThan(0);
   });
 
-  it('stays off under pure defaults (sparse config never implicitly enables it)', () => {
-    const effective = computeEffectivePdConfig(null);
-    const flags = computeFeatureFlagsFromConfig(effective);
-    expect(isFeatureEnabled(flags, 'host.workbuddy')).toBe(false);
+  it('census records the 2026-12-22 default-on decision as TAKEN, not as pending graduation criteria (review F2)', () => {
+    const entry = QUIET_FLAG_LIFECYCLE['host.workbuddy'];
+    expect(entry).toBeDefined();
+    if (entry === undefined) throw new Error('census entry missing');
+    // The evidence text carries the directive date...
+    expect(entry.evidence).toContain('2026-12-22');
+    // ...and the graduation criteria must not still demand a default-on
+    // decision the Owner already made (that would contradict the registry).
+    expect(entry.graduationCriteria).not.toMatch(/explicit Owner default-on decision/i);
+    expect(entry.graduationCriteria).toMatch(/2026-12-22/);
   });
 
-  it('turns on only via an explicit user override, independently of host.codex', () => {
+  it('defaults on under pure defaults (Owner directive 2026-12-22)', () => {
+    const effective = computeEffectivePdConfig(null);
+    const flags = computeFeatureFlagsFromConfig(effective);
+    expect(isFeatureEnabled(flags, 'host.workbuddy')).toBe(true);
+  });
+
+  it('can be explicitly disabled via user override independently of host.codex', () => {
     const configPath = '/workspace/.pd/config.yaml';
     const base = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(base.flags['host.workbuddy']?.enabled).toBe(false);
-    const enabled = computeEffectiveFlags({ 'host.workbuddy': { enabled: true } }, DEFAULT_FEATURE_FLAGS, configPath);
-    expect(enabled.flags['host.workbuddy']?.enabled).toBe(true);
-    expect(enabled.flags['host.codex']?.enabled).toBe(true);
+    expect(base.flags['host.workbuddy']?.enabled).toBe(true);
+    const disabled = computeEffectiveFlags({ 'host.workbuddy': { enabled: false } }, DEFAULT_FEATURE_FLAGS, configPath);
+    expect(disabled.flags['host.workbuddy']?.enabled).toBe(false);
+    expect(disabled.flags['host.codex']?.enabled).toBe(true);
   });
 });
