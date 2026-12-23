@@ -512,11 +512,15 @@ describe('impact: what the verdicts prove', () => {
       const live = entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, counts: { pushback_requested: 2, pushback_undelivered: 1, followed: 3 }, impact: { evaluationPoint: 'turn_end' } });
       expect(impactSentence(live)).toEqual({ key: 'pages.rulePolicy.impact.turnEnd', params: { requested: 2, undelivered: 1 } });
       expect(impactSentence(entry({ checked: 5, counts: { blocked: 4 } }))).toEqual({ key: 'pages.rulePolicy.impact.toolCall', params: { count: 4 } });
-      expect(distributionRef(live.activity.status === 'ok' ? live.activity.impact : impactOf())).toMatchObject({
-        key: 'pages.rulePolicy.impact.distribution.turn',
-        params: { evaluated: 6, decisions: 0, notTriggered: 0, undecidable: 0 },
-      });
+      // The split names block verdicts, non-triggers and undecidable verdicts and nothing else. A rule
+      // that also asked for follow-ups or was already satisfied has more kinds of verdict, so the
+      // sentence would not add up (6 checks, three zeros): it is withheld, not shown short.
+      expect(distributionRef(live.activity.status === 'ok' ? live.activity.impact : impactOf())).toBeNull();
       expect(distributionRef({ ...impactOf(), unit: 'unknown' }).key).toBe('pages.rulePolicy.impact.distribution.unknown');
+      expect(distributionRef({ ...impactOf(), unit: 'call', evaluated: 9, blockDecisions: 4, notTriggered: 3, undecidable: 2 })).toEqual({
+        key: 'pages.rulePolicy.impact.distribution.call',
+        params: { evaluated: 9, decisions: 4, notTriggered: 3, undecidable: 2 },
+      });
     });
 
     const translate = (locale: unknown) => (key: string, params: Record<string, string | number> = {}): string => {
@@ -532,6 +536,7 @@ describe('impact: what the verdicts prove', () => {
         if (sentence === null || impact === null) throw new Error('expected a sentence');
         for (const locale of [zhCN, en]) {
           for (const ref of [sentence, distributionRef(impact)]) {
+            if (ref === null) continue;
             const text = translate(locale)(ref.key, { ...ref.params });
             expect(text, ref.key).not.toMatch(/\{\{|\bundefined\b/);
           }

@@ -728,8 +728,14 @@ export function impactSentence(entry: UiRuleActivityEntry): ImpactSentence | nul
     : { key: `${IMPACT}.toolCall`, params: { count: counts.blocked } };
 }
 
-/** How the verdicts split. What one verdict is about is named only when it is known. */
-export function distributionRef(impact: UiRuleActivityImpact): I18nRef {
+/**
+ * How the verdicts split, when these three numbers are the whole split: a rule whose verdicts are
+ * block verdicts, non-triggers and undecidable ones. A rule that also reminded, asked for a
+ * follow-up or was already satisfied has more kinds of verdict than this sentence names, and the
+ * outcome line lists every one of them; there the sentence would not add up, so it is withheld.
+ */
+export function distributionRef(impact: UiRuleActivityImpact): I18nRef | null {
+  if (impact.blockDecisions + impact.notTriggered + impact.undecidable !== impact.evaluated) return null;
   return {
     key: `${IMPACT}.distribution.${impact.unit}`,
     params: {

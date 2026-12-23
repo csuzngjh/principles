@@ -909,8 +909,16 @@ describe('Rule_Overview: what the verdicts prove', () => {
     expect(screen.getByTestId('rule-overview-check-point-act-a').textContent).toBe('检查时点 工具调用前检查');
     expect(screen.queryByTestId('rule-overview-restricted-act-a')).toBeNull();
     expect(badge('a').getAttribute('data-badge-kind')).toBe('live_remind');
+    // Followed and reminded verdicts are kinds the split sentence does not name: withheld, not shown short.
+    expect(screen.queryByTestId('rule-overview-distribution-act-a')).toBeNull();
     expect(screen.getByTestId('rule-overview-behavior-act-a').textContent).toBe('智能体之后的行为是否改变，目前没有测量。');
     expect(textOutsideDetails(card('a'))).not.toMatch(/被拦下|拦下了/);
+  });
+
+  it('states the split when its three numbers are the whole of it', async () => {
+    serve(ok(summary([entry({ id: 'b', checked: 9, counts: { blocked: 4, not_triggered: 3, undecidable: 2 } })])));
+    await renderOverview();
+    expect(screen.getByTestId('rule-overview-distribution-act-b').textContent).toBe('9 次工具调用检查：4 次判定需要处理，3 次未触发，2 次无法判断。');
   });
 
   it('a shadow rule keeps its plain sentence even when its level could not act', async () => {

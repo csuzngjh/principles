@@ -150,13 +150,14 @@ function Moments({ entry, t, language }: { entry: UiRuleActivityEntry; t: Transl
  * What this rule's verdicts prove, in the server's judgement. A live rule whose approved
  * level cannot act gets a notice first: the approved level, why it does nothing, and where
  * to change it. A shadow rule does not act by design, so it keeps its plain sentence.
- * Every rule then states where it is checked and how its verdicts split; none of it says
- * the agent changed.
+ * Every rule then states where it is checked, and how its verdicts split when the three
+ * numbers are the whole split; none of it says the agent changed.
  */
 function ImpactBlock({ entry, t }: { entry: UiRuleActivityEntry; t: TranslateFn }) {
   if (entry.activity.status !== "ok") return null;
   const { impact } = entry.activity;
   const sentence = impactSentence(entry);
+  const distribution = distributionRef(impact);
   const restricted = entry.mode === "live" && impact.restriction !== null;
   return (
     <>
@@ -182,9 +183,11 @@ function ImpactBlock({ entry, t }: { entry: UiRuleActivityEntry; t: TranslateFn 
       </LabeledLine>
       {impact.evaluated > 0 && (
         <>
-          <p className="mt-1 text-caption text-ink-2 tabular-nums" data-testid={`rule-overview-distribution-${entry.activationId}`}>
-            {translateRef(distributionRef(impact), t)}
-          </p>
+          {distribution !== null && (
+            <p className="mt-1 text-caption text-ink-2 tabular-nums" data-testid={`rule-overview-distribution-${entry.activationId}`}>
+              {translateRef(distribution, t)}
+            </p>
+          )}
           {/* Counts are counts of verdicts; none of them says what the agent did afterwards. */}
           <p className="mt-1 text-caption text-ink-3" data-testid={`rule-overview-behavior-${entry.activationId}`}>{t(`${IMPACT}.behaviorUnknown`)}</p>
         </>
