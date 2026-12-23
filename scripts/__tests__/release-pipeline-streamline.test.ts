@@ -233,8 +233,10 @@ describe('release pipeline streamline workflows', () => {
     };
     const jobs = doc.jobs ?? {};
     const runners = jobs['native-release-matrix']?.strategy?.matrix?.runner;
-    expect(runners).toEqual(['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15']);
+    expect(runners).toEqual(['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-latest']);
     expect(runners).not.toContain('macos-15-intel');
+    expect(jobs['native-release-matrix']?.['runs-on']).toContain('vars.MACOS_RUNNER');
+    expect(jobs['native-release-matrix']?.['runs-on']).toContain('skip_macos_gate');
     expect(jobs['windows-asset']?.['runs-on']).toBe('windows-2025');
 
     const upgradeSteps = jobs['upgrade-gate-windows']?.steps ?? [];
