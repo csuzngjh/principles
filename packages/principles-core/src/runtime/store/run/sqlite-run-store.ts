@@ -8,6 +8,7 @@ import { Value } from '@sinclair/typebox/value';
 import { RuntimeKindSchema, RunRecordSchema, type RunRecord, type RunExecutionStatus } from '../../runtime-protocol.js';
 import { PDRuntimeError } from '../../error-categories.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
+import { assertLeaseFenceInTransaction, type LeaseFence } from '../lifecycle/lease-fence.js';
 import type { DegradedRunInfo, RunStore, TolerantRunListResult } from './run-store.js';
 
 /**
@@ -154,6 +155,7 @@ export class SqliteRunStore implements RunStore {
   async updateRun(
     runId: string,
     patch: Partial<Pick<RunRecord, 'endedAt' | 'reason' | 'outputRef' | 'inputPayload' | 'outputPayload' | 'errorCategory' | 'executionStatus'>>,
+    fence?: LeaseFence,
   ): Promise<RunRecord> {
     const db = this.connection.getDb();
     const now = new Date().toISOString();
@@ -191,9 +193,34 @@ export class SqliteRunStore implements RunStore {
 
     values.push(runId);
 
-    const result = db
+    const update = () => db
       .prepare(`UPDATE runs SET ${sets.join(', ')} WHERE run_id = ?`)
       .run(...values);
+    const result = fence === undefined ? update() : db.transaction(() => {
+      // Capture is a distinct, observable step before Stage C can publish.
+      // Take the same write lock as the expiry sweep and validate this run's
+      // acquisition, not just a previously read owner name.
+      try {
+        assertLeaseFenceInTransaction(db, fence, new Date().toISOString());
+      } catch (error) {
+        if (error instanceof PDRuntimeError && error.category === 'lease_conflict') {
+          // This is not a model validation diagnostic. Do not send a stale
+          // attempt through the runner's failure-details write path.
+          throw new PDRuntimeError('lease_conflict', error.message);
+        }
+        throw error;
+      }
+      const currentRun = db.prepare(`
+        SELECT 1 FROM task_lease_run_bindings AS binding
+        JOIN runs AS run ON run.run_id = binding.run_id AND run.task_id = binding.task_id
+        WHERE binding.task_id = ? AND binding.lease_generation = ?
+          AND binding.lease_owner = ? AND binding.run_id = ?
+      `).get(fence.taskId, fence.leaseGeneration, fence.owner, runId);
+      if (currentRun === undefined) {
+        throw new PDRuntimeError('lease_conflict', `Run ${runId} does not belong to the current lease of task ${fence.taskId}`);
+      }
+      return update();
+    }).immediate();
 
     if (result.changes === 0) {
       throw new PDRuntimeError('storage_unavailable', `Run not found: ${runId}`);
