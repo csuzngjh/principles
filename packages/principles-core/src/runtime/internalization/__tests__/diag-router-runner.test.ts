@@ -269,6 +269,11 @@ describe('DiagRouterRunner V-slice', () => {
 
     const result = await h.runner.run(ROUTER_TASK_ID);
     expect(result.status).toBe('succeeded');
+    expect(h.deps._stateManager.updateRunOutput).toHaveBeenCalledWith(
+      ROUTER_RUN_ID, expect.any(String), expect.objectContaining({
+        taskId: ROUTER_TASK_ID, owner: expect.any(String), leaseGeneration: 1,
+      }),
+    );
     expect(callOrder.indexOf('updateRunOutput')).toBeLessThan(callOrder.indexOf('commit'));
   });
 });
