@@ -80,30 +80,33 @@ export function resolveSessionSelectionFromConfig(
   config: PdConfig,
 ): ResolvedConfigSessionSelection | undefined {
   const cfg = config.sessionSelection;
-  if (!cfg || cfg.enabled !== true) return undefined;
+  // Default ON: only an explicit `enabled: false` disables session selection.
+  if (cfg?.enabled === false) return undefined;
 
-  const backend = cfg.backend ?? 'decisions';
-  const modelId = cfg.model?.trim();
+  const envModel = process.env.PD_SESSION_SELECTION_MODEL?.trim();
+  const modelId = cfg?.model?.trim() || envModel;
   if (!modelId) return undefined;
 
-  const endpoint = cfg.endpoint?.trim()
+  const apiKeyEnv = cfg?.apiKeyEnv?.trim() ?? '';
+  const backend = cfg?.backend ?? (apiKeyEnv.length > 0 ? 'decisions' : 'local_llm');
+
+  const endpoint = cfg?.endpoint?.trim()
     || (backend === 'local_llm' ? resolveDefaultLocalLlmEndpoint() : undefined);
   if (!endpoint) return undefined;
 
-  const apiKeyEnv = cfg.apiKeyEnv?.trim() ?? '';
   if (backend === 'decisions' && apiKeyEnv.length === 0) return undefined;
 
-  const persistentCache = cfg.persistentCache ?? true;
+  const persistentCache = cfg?.persistentCache ?? true;
   const poolKey = hash(JSON.stringify([
     workspaceDir,
     backend,
     persistentCache,
-    cfg.backgroundWaveTimeoutMs ?? null,
+    cfg?.backgroundWaveTimeoutMs ?? null,
   ]));
   const coordinator = getOrCreateCoordinator(poolKey, {
     backend,
     persistentCache,
-    ...(cfg.backgroundWaveTimeoutMs !== undefined
+    ...(cfg?.backgroundWaveTimeoutMs !== undefined
       ? { backgroundWaveTimeoutMs: cfg.backgroundWaveTimeoutMs }
       : {}),
   });
@@ -112,16 +115,16 @@ export function resolveSessionSelectionFromConfig(
     endpoint,
     model: modelId,
     apiKeyEnv,
-    ...(cfg.provider ? { provider: cfg.provider } : {}),
+    ...(cfg?.provider ? { provider: cfg.provider } : {}),
   };
 
   return {
     coordinator,
     model,
-    ...(cfg.alwaysOnPrincipleIds && cfg.alwaysOnPrincipleIds.length > 0
+    ...(cfg?.alwaysOnPrincipleIds && cfg.alwaysOnPrincipleIds.length > 0
       ? { alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds) }
       : {}),
-    ...(cfg.relevanceThreshold !== undefined ? { relevanceThreshold: cfg.relevanceThreshold } : {}),
-    ...(cfg.passthroughMaxItems !== undefined ? { passthroughMaxItems: cfg.passthroughMaxItems } : {}),
+    ...(cfg?.relevanceThreshold !== undefined ? { relevanceThreshold: cfg.relevanceThreshold } : {}),
+    ...(cfg?.passthroughMaxItems !== undefined ? { passthroughMaxItems: cfg.passthroughMaxItems } : {}),
   };
 }

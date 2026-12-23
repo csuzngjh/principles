@@ -254,10 +254,18 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
       conn.close();
     }
 
-    // 1. Default config (sessionSelection absent) → ordinary Native packing (tieredSelection undefined).
+    // 1. Default config has sessionSelection.enabled=true & persistentCache=true,
+    //    and stays on ordinary Native packing when no scoring model is configured.
     const defaultCfg = getDefaultPdConfig();
+    expect(defaultCfg.sessionSelection).toEqual({ enabled: true, persistentCache: true });
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(defaultCfg), 'utf8');
     expect(resolveSessionSelectionFromConfig(workspaceDir, defaultCfg)).toBeUndefined();
+
+    // Explicit `enabled: false` disables even when a model is configured.
+    expect(resolveSessionSelectionFromConfig(workspaceDir, {
+      ...defaultCfg,
+      sessionSelection: { enabled: false, model: 'qwen2.5:3b' },
+    })).toBeUndefined();
 
     const makeEvent = (turnId: string, promptContent: string): HostEvent => ({
       kind: 'before_prompt_build',
@@ -283,16 +291,13 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     await nativeRuntime.dispatch(makeEvent('turn-0', '检查 Database task #2 的迁移锁'));
     expect(nativeObserved[0]?.tieredSelection).toBeUndefined();
 
-    // 2. Enable sessionSelection with local_llm in .pd/config.yaml — zero code changes in host adapter!
+    // 2. Setting ONLY `model` in .pd/config.yaml activates local_llm + persistentCache by default
+    //    (no need to specify `enabled: true` or `backend`) — zero code changes in host adapter!
     const enabledCfg = {
       ...defaultCfg,
       sessionSelection: {
-        enabled: true,
-        backend: 'local_llm' as const,
-        endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
         model: 'qwen2.5:3b',
         alwaysOnPrincipleIds: [principles[0]!.principleId],
-        persistentCache: true,
       },
     };
     fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(enabledCfg), 'utf8');
