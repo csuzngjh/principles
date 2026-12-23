@@ -131,7 +131,6 @@ jobs:
       # Windows apply-full measures 17-23 min and cannot share the smoke job's
       # 60 min budget.
       - name: N-1 to N real upgrade gate (Console /apply-full, linux)
-        if: ${{ !(matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true')) }}
         if: matrix.runner == 'ubuntu-24.04' && matrix.node == '22.22.2'
         run: npm test --workspace=create-principles-disciple -- --run tests/release-upgrade-gate.test.ts
         env:
@@ -144,7 +143,6 @@ jobs:
       # same double-build-verified asset. Linux leg here; the authoritative
       # Windows reparse semantics run in the upgrade-gate-windows job.
       - name: Junction lifecycle gate (linux)
-        if: ${{ !(matrix.runner == 'macos-latest' && (inputs.skip_macos_gate == true || vars.SKIP_MACOS_GATE == 'true')) }}
         if: matrix.runner == 'ubuntu-24.04' && matrix.node == '22.22.2'
         run: npm test --workspace=create-principles-disciple -- --run tests/release-junction-lifecycle.test.ts
         env:

@@ -604,7 +604,7 @@ jobs:
   test-create-principles-disciple-darwin-scan:
     name: Test create-principles-disciple (macOS worker scan)
     needs: impact
-    if: ${{ !cancelled() && vars.SKIP_MACOS_GATE != 'true' && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.installer) }}
+    if: ${{ !cancelled() && (needs.impact.result != 'success' || fromJSON(needs.impact.outputs.impact).scopes.installer) && vars.SKIP_MACOS_GATE != 'true' }}
     # Use macos-latest (macOS 26) instead of pinned macos-15 to avoid capacity
     # stalls; macos-14 was retired 2026-11-02. Set repo var MACOS_RUNNER to
     # switch pools (e.g. macos-15 or a self-hosted label) without a PR.
