@@ -508,6 +508,94 @@
         "consentUnreadable": "Check the workspace .pd directory's read permissions, then refresh this page."
       }
     },
+    "principleUsage": {
+      "title": "Principle usage and collection breakpoints",
+      "description": "Per-host view of injections, self-reports, and verifiable behavior over the last 7 days. Internal-session traffic is listed separately and excluded from totals.",
+      "degraded": "Some data is unavailable; figures may be incomplete",
+      "note": {
+        "injectionIsNotBehaviorChange": "Injection means a principle entered the context — not that behavior changed. A self-report is a model claim, not runtime verification."
+      },
+      "state": {
+        "observed": "Observed",
+        "not_found": "Not found",
+        "not_collected": "Not collected",
+        "unreadable": "Unreadable",
+        "absent": "Not initialized"
+      },
+      "authorization": {
+        "granted": "Authorized",
+        "blocked": "Not authorized",
+        "consentDecision": {
+          "granted": "Granted",
+          "revoked": "Revoked",
+          "not_present": "Not set",
+          "unreadable": "Unreadable"
+        }
+      },
+      "traffic": {
+        "title": "Traffic (7 days)",
+        "nonInternal": "Other sessions",
+        "internal": "Internal sessions",
+        "probe": "Probe sessions",
+        "unknown": "Unclassifiable",
+        "summary": "{{events}} injections · {{sessions}} sessions"
+      },
+      "sections": {
+        "lastUserTurn": "Last user turn",
+        "lastReply": "Last reply",
+        "checkpoints": "Checkpoints",
+        "confirmationFailures": "Confirmation failures",
+        "pain": "Pain",
+        "approvals": "Approvals",
+        "injections": "Injections",
+        "selfReports": "Self-reports",
+        "verifiableBehavior": "Verifiable behavior"
+      },
+      "trafficClass": {
+        "internal": "internal session",
+        "probe": "probe session",
+        "non_internal": "other session",
+        "unknown": "unclassifiable"
+      },
+      "injections": {
+        "coverage": {
+          "ledger": "Ledger (7 days)",
+          "event_log": "Event log (7 days)"
+        },
+        "truncated": "Event log was truncated; figures are lower bounds"
+      },
+      "verifiableBehavior": {
+        "summary": "Runtime-verified {{runtimeVerified}} · episodes {{episodes}} · effects {{effects}} · outcomes {{outcomes}}",
+        "unprovenOpportunities": "{{count}} opportunities with unproven identity"
+      },
+      "confirmationFailures": {
+        "summary": "{{total}} abandoned",
+        "byReason": {
+          "classifier_unavailable": "Classifier unavailable",
+          "ttl_expired": "Confirmation expired",
+          "source_revoked": "Source revoked",
+          "attempts_exhausted": "Retries exhausted",
+          "other": "Other reason"
+        }
+      },
+      "approvals": {
+        "summary": "{{pending}} pending · {{decided}} decided (workspace-wide)"
+      },
+      "checkpoints": {
+        "summary": "{{count}} checkpoints"
+      },
+      "breakpoints": {
+        "title": "Collection breakpoints",
+        "checkpoint_not_wired": "Checkpoint ingestion is not wired for this host",
+        "confirmation_failures": "Abandoned confirmations recorded",
+        "observation_identity_unproven": "Observation opportunities have unproven identity",
+        "internal_delivery_evidence_gap": "Internal sessions have injection records but no delivery evidence"
+      },
+      "reason": "Reason code",
+      "nextAction": "Next action",
+      "unreachable": "Principle-usage data is temporarily unavailable. Please try again later.",
+      "loading": "Loading…"
+    },
     "focus": {
       "loadingHint": "Reading what needs your attention, the evidence, and the governance state. This usually takes a few seconds.",
       "workbench": {

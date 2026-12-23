@@ -55,6 +55,7 @@ import { handleUpdateTransactionRoute } from './routes/update-transaction.js';
 import { handleConfigRoute } from './routes/config.js';
 import { handlePainInboxRoute } from './routes/pain-inbox.js';
 import { handleIngestionFlowStatusRoute } from './routes/ingestion-flow-status.js';
+import { handlePrincipleUsageRoute } from './routes/principle-usage.js';
 import { sendJson, sendNotFound, sendError } from './utils/response.js';
 import { activeReleaseRecordPath, getInstallLayoutPathsFromPdHome } from '@principles/install-layout';
 import {
@@ -636,6 +637,15 @@ export function handleRequest(services: AppServices): (req: http.IncomingMessage
       if (routePath === '/api/ingestion/flow-status') {
         asyncHandler(
           () => Promise.resolve(handleIngestionFlowStatusRoute(req, res, { workspaceDir: services.workspaceDir })),
+          REQUEST_TIMEOUT_MS,
+        )(req, res);
+        return;
+      }
+
+      // PRI-1371 (Pain B2): per-host principle usage + collection breakpoints
+      if (routePath === '/api/ingestion/principle-usage') {
+        asyncHandler(
+          () => Promise.resolve(handlePrincipleUsageRoute(req, res, { workspaceDir: services.workspaceDir })),
           REQUEST_TIMEOUT_MS,
         )(req, res);
         return;
