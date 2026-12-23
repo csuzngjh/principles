@@ -240,6 +240,7 @@ export function computeEffectivePdConfig(userConfig: PdConfig | null | undefined
     ...(userConfig.profile ? { profile: userConfig.profile } : {}),
     ...(userConfig.contextInjection ? { contextInjection: userConfig.contextInjection } : {}),
     ...(userConfig.idleAudit ? { idleAudit: userConfig.idleAudit } : {}),
+    ...(userConfig.sessionSelection ? { sessionSelection: userConfig.sessionSelection } : {}),
   };
 
   return {

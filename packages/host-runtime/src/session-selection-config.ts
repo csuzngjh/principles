@@ -1,0 +1,127 @@
+/**
+ * Config-driven production resolver for opt-in session-level principle
+ * selection across all three hosts (OpenClaw, Codex, WorkBuddy).
+ *
+ * Reads `config.sessionSelection` from `.pd/config.yaml`:
+ *   - Absent or `enabled !== true` → returns `undefined` (ordinary Native path).
+ *   - `enabled === true` → returns a workspace-scoped coordinator (backed by
+ *     SQLite cross-process cache by default) + model config for either
+ *     `'local_llm'` (Ollama / OpenAI-compatible) or `'decisions'`.
+ *
+ * Uses a bounded `Map<string, SessionPrincipleSelectionCoordinator>` keyed by
+ * `(workspaceDir, configSignature)` so long-lived hosts (OpenClaw) reuse L1 RAM
+ * while short-lived subprocess hosts (Codex, WorkBuddy) hydrate from L2 SQLite.
+ */
+import type { PdConfig } from '@principles/core/runtime';
+import { hash, type AdaptiveSelectionModel } from './adaptive-selection.js';
+import { DEFAULT_LOCAL_LLM_ENDPOINT } from './local-llm-principle-scorer.js';
+import { SessionPrincipleSelectionCoordinator } from './session-async-principle-selection.js';
+
+const MAX_COORDINATORS = 32;
+const coordinatorPool = new Map<string, SessionPrincipleSelectionCoordinator>();
+
+export interface ResolvedConfigSessionSelection {
+  readonly coordinator: SessionPrincipleSelectionCoordinator;
+  readonly model: AdaptiveSelectionModel;
+  readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
+  readonly relevanceThreshold?: number;
+  readonly passthroughMaxItems?: number;
+}
+
+function resolveDefaultLocalLlmEndpoint(): string {
+  const ollamaHost = process.env.OLLAMA_HOST?.trim();
+  if (!ollamaHost) return DEFAULT_LOCAL_LLM_ENDPOINT;
+  const normalized = /^https?:\/\//iu.test(ollamaHost) ? ollamaHost : `http://${ollamaHost}`;
+  return `${normalized.replace(/\/+$/u, '')}/v1/chat/completions`;
+}
+
+function getOrCreateCoordinator(
+  key: string,
+  options: {
+    readonly backend: 'decisions' | 'local_llm';
+    readonly persistentCache: boolean;
+    readonly backgroundWaveTimeoutMs?: number;
+  },
+): SessionPrincipleSelectionCoordinator {
+  const existing = coordinatorPool.get(key);
+  if (existing) {
+    coordinatorPool.delete(key);
+    coordinatorPool.set(key, existing);
+    return existing;
+  }
+  const coordinator = new SessionPrincipleSelectionCoordinator({
+    persistentCache: options.persistentCache,
+    scorerBackend: options.backend,
+    ...(options.backgroundWaveTimeoutMs !== undefined
+      ? { backgroundWaveTimeoutMs: options.backgroundWaveTimeoutMs }
+      : {}),
+  });
+  coordinatorPool.set(key, coordinator);
+  while (coordinatorPool.size > MAX_COORDINATORS) {
+    const oldest = coordinatorPool.keys().next().value;
+    if (typeof oldest !== 'string') break;
+    const evicted = coordinatorPool.get(oldest);
+    coordinatorPool.delete(oldest);
+    evicted?.abortAll();
+  }
+  return coordinator;
+}
+
+/** Test-only cleanup helper to abort and clear pooled coordinators. */
+export function resetConfigSessionSelectionCoordinators(): void {
+  for (const coordinator of coordinatorPool.values()) {
+    coordinator.abortAll();
+  }
+  coordinatorPool.clear();
+}
+
+export function resolveSessionSelectionFromConfig(
+  workspaceDir: string,
+  config: PdConfig,
+): ResolvedConfigSessionSelection | undefined {
+  const cfg = config.sessionSelection;
+  if (!cfg || cfg.enabled !== true) return undefined;
+
+  const backend = cfg.backend ?? 'decisions';
+  const modelId = cfg.model?.trim();
+  if (!modelId) return undefined;
+
+  const endpoint = cfg.endpoint?.trim()
+    || (backend === 'local_llm' ? resolveDefaultLocalLlmEndpoint() : undefined);
+  if (!endpoint) return undefined;
+
+  const apiKeyEnv = cfg.apiKeyEnv?.trim() ?? '';
+  if (backend === 'decisions' && apiKeyEnv.length === 0) return undefined;
+
+  const persistentCache = cfg.persistentCache ?? true;
+  const poolKey = hash(JSON.stringify([
+    workspaceDir,
+    backend,
+    persistentCache,
+    cfg.backgroundWaveTimeoutMs ?? null,
+  ]));
+  const coordinator = getOrCreateCoordinator(poolKey, {
+    backend,
+    persistentCache,
+    ...(cfg.backgroundWaveTimeoutMs !== undefined
+      ? { backgroundWaveTimeoutMs: cfg.backgroundWaveTimeoutMs }
+      : {}),
+  });
+
+  const model: AdaptiveSelectionModel = {
+    endpoint,
+    model: modelId,
+    apiKeyEnv,
+    ...(cfg.provider ? { provider: cfg.provider } : {}),
+  };
+
+  return {
+    coordinator,
+    model,
+    ...(cfg.alwaysOnPrincipleIds && cfg.alwaysOnPrincipleIds.length > 0
+      ? { alwaysOnPrincipleIds: new Set(cfg.alwaysOnPrincipleIds) }
+      : {}),
+    ...(cfg.relevanceThreshold !== undefined ? { relevanceThreshold: cfg.relevanceThreshold } : {}),
+    ...(cfg.passthroughMaxItems !== undefined ? { passthroughMaxItems: cfg.passthroughMaxItems } : {}),
+  };
+}

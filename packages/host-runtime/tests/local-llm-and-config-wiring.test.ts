@@ -1,0 +1,330 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import * as yaml from 'js-yaml';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  SqliteActivationStateStore,
+  SqliteConnection,
+  getDefaultPdConfig,
+  validatePdConfig,
+  type ActivatedPrinciple,
+} from '@principles/core/runtime';
+import type { HostEvent } from '@principles/core/host';
+import {
+  createProductionHostRuntime,
+  resetConfigSessionSelectionCoordinators,
+  resolveSessionSelectionFromConfig,
+  scoreCandidatesHierarchically,
+  scoreCandidatesWithLocalLlm,
+  type ActivePrinciplePromptResult,
+} from '../src/index.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makePrinciples(count: number): ActivatedPrinciple[] {
+  const domains = ['Git', 'Database', 'Security', 'Frontend', 'Testing', 'Release', 'Billing', 'Auth', 'API', 'CLI'];
+  return Array.from({ length: count }, (_, i) => {
+    const domain = domains[i % domains.length]!;
+    const idx = i + 1;
+    const padded = String(idx).padStart(4, '0');
+    return {
+      principleId: `11111111-1111-4111-8111-${String(idx).padStart(12, '0')}`,
+      identityKind: 'ledger_uuid',
+      title: `${domain} Rule ${idx}`,
+      text: `When working on ${domain} task #${idx}, verify invariant ${idx} before applying changes.`,
+      applicability: [`[${domain}] Scenario ${idx}`],
+      artifactId: `art-${padded}`,
+      activationId: `act-${padded}`,
+      artifactContentSha256: `sha-${padded}`,
+      authority: 'owner',
+    };
+  });
+}
+
+function makeMockLocalLlmFetch(
+  scoreFn: (candidateText: string, callIndex: number) => number,
+  options?: {
+    httpErrorOnCall?: number;
+    insufficientOnCall?: number;
+    wrapThinkFence?: boolean;
+    ollamaNativeShape?: boolean;
+    invalidScoreOnCall?: number;
+  },
+): { fetchImpl: typeof fetch; callCount: () => number } {
+  let calls = 0;
+  const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+    const idx = calls;
+    calls += 1;
+    if (options?.httpErrorOnCall === idx) {
+      return new Response('server busy', { status: 500 });
+    }
+    const req = JSON.parse(String(init?.body ?? '{}')) as {
+      messages: { role: string; content: string }[];
+    };
+    const userPayload = JSON.parse(req.messages[1]?.content ?? '{}') as {
+      candidates: { ref: string; text: string }[];
+    };
+    const scores: Record<string, number> = {};
+    for (const c of userPayload.candidates) {
+      scores[c.ref] = options?.invalidScoreOnCall === idx ? 1.5 : scoreFn(c.text, idx);
+    }
+    const rawJson = JSON.stringify({
+      insufficient_context: options?.insufficientOnCall === idx,
+      scores,
+    });
+    const content = options?.wrapThinkFence
+      ? `<think>evaluating candidates</think>\n\`\`\`json\n${rawJson}\n\`\`\``
+      : rawJson;
+    const body = options?.ollamaNativeShape
+      ? { message: { role: 'assistant', content } }
+      : { choices: [{ message: { role: 'assistant', content } }] };
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+  return { fetchImpl, callCount: () => calls };
+}
+
+afterEach(() => {
+  resetConfigSessionSelectionCoordinators();
+  vi.restoreAllMocks();
+  for (const dir of tempDirs.splice(0)) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Windows handle drain */ }
+  }
+});
+
+describe('scoreCandidatesWithLocalLlm (pure local OpenAI-compatible / Ollama scorer)', () => {
+  const LOCAL_MODEL = {
+    endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
+    model: 'qwen2.5:3b',
+    apiKeyEnv: '',
+  };
+
+  it('scores candidates with <think> + json fences and supports Ollama native response shape', async () => {
+    const principles = makePrinciples(6);
+    const { fetchImpl } = makeMockLocalLlmFetch(
+      (text) => (text.includes('Database task #2') ? 0.94 : 0.12),
+      { wrapThinkFence: true, ollamaNativeShape: true },
+    );
+
+    const outcome = await scoreCandidatesWithLocalLlm({
+      candidates: principles,
+      currentInstruction: '检查 Database task #2 的迁移锁',
+      model: LOCAL_MODEL,
+      fetchImpl,
+    });
+
+    expect(outcome.status).toBe('ok');
+    expect(outcome.reason).toBe('scored_local_llm');
+    expect(outcome.scores.get('act-0002')).toBe(0.94);
+    expect(outcome.scores.get('act-0001')).toBe(0.12);
+  });
+
+  it('rejects out-of-range scores and isolates partial HTTP failures honestly (EP-03 / rc-9)', async () => {
+    const principles = makePrinciples(14); // 2 batches (12 + 2)
+    const invalid = makeMockLocalLlmFetch(() => 0.5, { invalidScoreOnCall: 0 });
+    const badRes = await scoreCandidatesWithLocalLlm({
+      candidates: principles.slice(0, 4),
+      currentInstruction: '检查构建配置',
+      model: LOCAL_MODEL,
+      fetchImpl: invalid.fetchImpl,
+    });
+    expect(badRes.status).toBe('degraded');
+    expect(badRes.failureCodes).toContain('DECISION_SCORE_INVALID');
+
+    const partial = makeMockLocalLlmFetch(() => 0.8, { httpErrorOnCall: 1 });
+    const partialRes = await scoreCandidatesWithLocalLlm({
+      candidates: principles,
+      currentInstruction: '检查构建配置',
+      model: LOCAL_MODEL,
+      fetchImpl: partial.fetchImpl,
+      maxConcurrency: 1,
+    });
+    expect(partialRes.status).toBe('partial');
+    expect(partialRes.failureCodes).toContain('TRANSPORT_HTTP_ERROR');
+    expect(partialRes.scores.size).toBe(12);
+  });
+
+  it('powers 500-principle 2-stage hierarchical routing in <= 6 local LLM calls (vs 42 flat)', async () => {
+    const corpus500 = makePrinciples(500);
+    const { fetchImpl, callCount } = makeMockLocalLlmFetch((text) => {
+      if (text.startsWith('Domain "Database')) return 0.91;
+      if (text.startsWith('Domain "')) return 0.1;
+      if (text.includes('Database task #42,')) return 0.96;
+      return 0.1;
+    });
+
+    const outcome = await scoreCandidatesHierarchically({
+      candidates: corpus500,
+      currentInstruction: '检查 Database task #42 数据库迁移约束',
+      model: LOCAL_MODEL,
+      fetchImpl,
+      maxConcurrency: 4,
+      scoreFlat: scoreCandidatesWithLocalLlm,
+    });
+
+    expect(outcome.status).toBe('ok');
+    expect(outcome.routing?.mode).toBe('hierarchical');
+    expect(callCount()).toBeLessThanOrEqual(6);
+    expect(outcome.scores.get('act-0042')).toBe(0.96);
+    expect(outcome.scores.get('act-0001')).toBe(0);
+  });
+});
+
+describe('sessionSelection .pd/config.yaml validation and production host wiring', () => {
+  it('validates sessionSelection config and rejects unknown keys or out-of-range values', () => {
+    const base = getDefaultPdConfig();
+    const valid = validatePdConfig({
+      ...base,
+      sessionSelection: {
+        enabled: true,
+        backend: 'local_llm',
+        model: 'qwen2.5:3b',
+        relevanceThreshold: 0.72,
+        passthroughMaxItems: 15,
+        persistentCache: true,
+      },
+    });
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.value.sessionSelection?.backend).toBe('local_llm');
+      expect(valid.value.sessionSelection?.model).toBe('qwen2.5:3b');
+    }
+
+    const unknownKey = validatePdConfig({
+      ...base,
+      sessionSelection: { enabled: true, ghostKey: 123 },
+    });
+    expect(unknownKey.ok).toBe(false);
+
+    const badThreshold = validatePdConfig({
+      ...base,
+      sessionSelection: { enabled: true, relevanceThreshold: 1.5 },
+    });
+    expect(badThreshold.ok).toBe(false);
+  });
+
+  it('resolves opt-in local_llm config automatically in createProductionHostRuntime and stays off when disabled', async () => {
+    const workspaceDir = makeTempDir('pd-step3-config-wiring-');
+    fs.mkdirSync(path.join(workspaceDir, '.pd'), { recursive: true });
+
+    // Seed 18 activations (> 15 passthrough ceiling).
+    const conn = new SqliteConnection({ workspaceDir, bootstrapIfMissing: true });
+    const principles = makePrinciples(18);
+    try {
+      const db = conn.getDb();
+      const store = new SqliteActivationStateStore(conn);
+      const insertArtifact = db.prepare(`
+        INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, source_rule_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+        VALUES (?, 'principle', ?, ?, NULL, '[]', 'validated', ?, ?, ?)
+      `);
+      for (let i = 0; i < principles.length; i += 1) {
+        const p = principles[i]!;
+        const at = new Date(Date.UTC(2026, 11, 20, 0, i, 0)).toISOString();
+        insertArtifact.run(
+          p.artifactId,
+          `task-${i + 1}`,
+          p.principleId,
+          JSON.stringify({
+            principleDraft: { title: p.title, statement: p.text, applicability: p.applicability },
+          }),
+          at,
+          at,
+        );
+        await store.recordActivation({
+          activationId: p.activationId,
+          idempotencyKey: `${p.artifactId}::prompt`,
+          artifactId: p.artifactId,
+          channel: 'prompt',
+          action: 'prompt_activate',
+          targetRef: `ledger://${p.principleId}`,
+          activatedAt: at,
+          deactivatedAt: null,
+        });
+      }
+    } finally {
+      conn.close();
+    }
+
+    // 1. Default config (sessionSelection absent) → ordinary Native packing (tieredSelection undefined).
+    const defaultCfg = getDefaultPdConfig();
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(defaultCfg), 'utf8');
+    expect(resolveSessionSelectionFromConfig(workspaceDir, defaultCfg)).toBeUndefined();
+
+    const makeEvent = (turnId: string, promptContent: string): HostEvent => ({
+      kind: 'before_prompt_build',
+      source: 'codex:before_prompt_build',
+      rawPayload: {},
+      context: {
+        workspaceDir,
+        sessionId: 'sess-cfg-1',
+        turnId,
+        promptContent,
+        modelContext: { contextTokenBudget: 1_000_000, contextWindowSource: 'model' },
+      },
+    });
+
+    const nativeObserved: ActivePrinciplePromptResult[] = [];
+    const nativeRuntime = createProductionHostRuntime({
+      hostKind: 'codex',
+      async beforePromptBuild(event, prompt) {
+        nativeObserved.push(prompt);
+        return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    await nativeRuntime.dispatch(makeEvent('turn-0', '检查 Database task #2 的迁移锁'));
+    expect(nativeObserved[0]?.tieredSelection).toBeUndefined();
+
+    // 2. Enable sessionSelection with local_llm in .pd/config.yaml — zero code changes in host adapter!
+    const enabledCfg = {
+      ...defaultCfg,
+      sessionSelection: {
+        enabled: true,
+        backend: 'local_llm' as const,
+        endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
+        model: 'qwen2.5:3b',
+        alwaysOnPrincipleIds: [principles[0]!.principleId],
+        persistentCache: true,
+      },
+    };
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(enabledCfg), 'utf8');
+
+    const { fetchImpl } = makeMockLocalLlmFetch((text) =>
+      text.includes('Database task #2,') ? 0.95 : 0.1,
+    );
+    vi.stubGlobal('fetch', fetchImpl);
+
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'codex',
+      async beforePromptBuild(event, prompt) {
+        observed.push(prompt);
+        return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
+      },
+    });
+
+    await runtime.dispatch(makeEvent('turn-1', '检查 Database task #2 的迁移锁'));
+    expect(observed[0]?.tieredSelection?.cacheLookup).toBe('cold_start');
+    expect(observed[0]?.tieredSelection?.refreshScheduled).toBe(true);
+
+    const resolved = resolveSessionSelectionFromConfig(workspaceDir, enabledCfg);
+    expect(resolved).toBeDefined();
+    await resolved?.coordinator.flush(workspaceDir, 'sess-cfg-1');
+
+    // Simulate a fresh subprocess (clear in-memory pool, keep SQLite cache on disk!).
+    resetConfigSessionSelectionCoordinators();
+
+    await runtime.dispatch(makeEvent('turn-2', '继续'));
+    expect(observed[1]?.tieredSelection?.mode).toBe('scored_tiered');
+    expect(observed[1]?.tieredSelection?.cacheLookup).toBe('hit_ok');
+    expect(observed[1]?.principleIds).toEqual([principles[0]!.principleId, principles[1]!.principleId]);
+  });
+});

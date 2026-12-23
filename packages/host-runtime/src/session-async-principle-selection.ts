@@ -82,6 +82,7 @@ import {
   type HierarchicalRoutingMetrics,
   type HierarchicalRoutingOptions,
 } from './hierarchical-principle-routing.js';
+import { scoreCandidatesWithLocalLlm } from './local-llm-principle-scorer.js';
 import {
   createSqliteSessionSelectionCacheStore,
   type SessionSelectionCacheStore,
@@ -671,6 +672,12 @@ export interface SessionCoordinatorOptions {
   readonly persistentCache?: SessionSelectionCacheStore | boolean;
   /** Optional 2-stage hierarchical routing parameters for large (500–1000+) principle corpora. */
   readonly routing?: HierarchicalRoutingOptions;
+  /**
+   * Scoring backend: `'decisions'` (cloud Decisions API, default) or `'local_llm'`
+   * (pure local OpenAI-compatible / Ollama small LLM). Both share the exact same
+   * 2-stage hierarchical routing and SQLite session cache.
+   */
+  readonly scorerBackend?: 'decisions' | 'local_llm';
   readonly onDiagnostic?: (diagnostic: SessionSelectionDiagnostic) => void;
 }
 
@@ -729,6 +736,7 @@ export class SessionPrincipleSelectionCoordinator {
   private readonly partialRetryMs: number;
   private readonly cacheStore?: SessionSelectionCacheStore;
   private readonly routing?: HierarchicalRoutingOptions;
+  private readonly scorerBackend: 'decisions' | 'local_llm';
   private readonly onDiagnostic?: (diagnostic: SessionSelectionDiagnostic) => void;
 
   constructor(options: SessionCoordinatorOptions = {}) {
@@ -747,6 +755,7 @@ export class SessionPrincipleSelectionCoordinator {
         ? options.persistentCache
         : undefined;
     this.routing = options.routing;
+    this.scorerBackend = options.scorerBackend ?? 'decisions';
     this.onDiagnostic = options.onDiagnostic;
   }
 
@@ -986,7 +995,7 @@ export class SessionPrincipleSelectionCoordinator {
         requestTimeoutMs: input.requestTimeoutMs,
         maxConcurrency: this.maxConcurrency,
         routing: this.routing,
-        scoreFlat: scoreCandidatesInBatches,
+        scoreFlat: this.scorerBackend === 'local_llm' ? scoreCandidatesWithLocalLlm : scoreCandidatesInBatches,
       })))
       .then((outcome) => {
         const finishedAt = this.now();
