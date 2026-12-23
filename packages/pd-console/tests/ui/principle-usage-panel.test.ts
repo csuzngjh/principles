@@ -79,6 +79,21 @@ describe("validatePrincipleUsageView", () => {
     delete (missing.hosts as Record<string, Record<string, unknown>>).openclaw.sections.pain;
     expect(validatePrincipleUsageView(missing)).toBeNull();
   });
+
+  it("rejects malformed report metadata and nonnumeric checkpoint values", () => {
+    const view = syntheticView();
+    expect(validatePrincipleUsageView({ ...view, generatedAt: undefined })).toBeNull();
+
+    const { codex } = view.hosts;
+    const checkpoints = {
+      ...codex.sections.checkpoints,
+      value: { count: "1", lastUpdatedAt: null },
+    };
+    expect(validatePrincipleUsageView({
+      ...view,
+      hosts: { ...view.hosts, codex: { ...codex, sections: { ...codex.sections, checkpoints } } },
+    })).toBeNull();
+  });
 });
 
 describe("fetchPrincipleUsage", () => {

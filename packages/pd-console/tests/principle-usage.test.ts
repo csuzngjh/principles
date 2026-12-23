@@ -299,18 +299,48 @@ describe('computePrincipleUsage (PRI-1371)', () => {
     expect(JSON.stringify(view)).not.toContain('score');
   });
 
+  it('counts only checkpoints updated during the reporting window for each host', () => {
+    const workspaceDir = createWorkspace();
+    const db = createTrajectoryDb(workspaceDir);
+    const insert = db.prepare(
+      `INSERT INTO governance_transcript_checkpoints (host_kind, rollout_identity, updated_at) VALUES (?, ?, ?)`,
+    );
+    try {
+      insert.run('codex', 'old-codex', STALE);
+      insert.run('workbuddy', 'recent-workbuddy', RECENT);
+      expect(computePrincipleUsage(workspaceDir, NOW).hosts.codex.sections.checkpoints.state).toBe('not_found');
+      insert.run('codex', 'recent-codex', RECENT);
+    } finally {
+      db.close();
+    }
+
+    const { hosts } = computePrincipleUsage(workspaceDir, NOW);
+    expect(hosts.codex.sections.checkpoints).toMatchObject({
+      state: 'observed',
+      value: { count: 1, lastUpdatedAt: RECENT },
+    });
+    expect(hosts.workbuddy.sections.checkpoints).toMatchObject({
+      state: 'observed',
+      value: { count: 1, lastUpdatedAt: RECENT },
+    });
+  });
+
   it('6. event-log truncation: codex injections read as a lower bound, degraded', () => {
     const workspaceDir = createWorkspace();
     const logsDir = path.join(workspaceDir, '.state', 'logs');
     fs.mkdirSync(logsDir, { recursive: true });
-    const event = JSON.stringify({
+    const event = (activationId: string) => JSON.stringify({
       type: 'runtime_v2_prompt_activations_injected',
       ts: RECENT,
-      data: { hostKind: 'codex', sessionId: 'rollout-9', activationIds: ['act-1'], workspaceDir },
+      data: { hostKind: 'codex', sessionId: 'rollout-9', activationIds: [activationId], workspaceDir },
     });
+    // Cross the 4 MiB tail boundary using valid, unrelated records. The first
+    // same-window injection must be omitted while the final one still counts.
+    const padding = JSON.stringify({ type: 'fixture_padding', data: 'x'.repeat(256 * 1024) });
+    const paddingLines = Array.from({ length: 17 }, () => padding);
     fs.writeFileSync(
       path.join(logsDir, 'events_2026-12-22.jsonl'),
-      `${'pad\n'.repeat(4 * 1024 * 1024)}\n${event}\n`,
+      [event('act-before-tail'), ...paddingLines, event('act-1'), ''].join('\n'),
       'utf8',
     );
 

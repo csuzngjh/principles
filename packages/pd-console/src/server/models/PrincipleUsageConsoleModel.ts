@@ -454,8 +454,8 @@ function readTrajectoryDb(workspaceDir: string, sinceIso: string): TrajectoryDbR
       for (const host of HOSTS) {
         const [row] = readRows(
           db,
-          `SELECT COUNT(*) AS n, MAX(updated_at) AS last_updated FROM governance_transcript_checkpoints WHERE host_kind = ?`,
-          [host],
+          `SELECT COUNT(*) AS n, MAX(updated_at) AS last_updated FROM governance_transcript_checkpoints WHERE host_kind = ? AND updated_at >= ?`,
+          [host, sinceIso],
         );
         if (isRecord(row) && typeof row.n === 'number') {
           read.checkpointsByHost[host] = {
@@ -588,55 +588,52 @@ export function computePrincipleUsage(
 
   const hosts = {} as Record<PrincipleUsageHostKind, HostUsageBlock>;
 
-  type MutableSections = { -readonly [K in keyof HostUsageSections]: HostUsageSections[K] };
   for (const host of HOSTS) {
     const breakpoints: Breakpoint[] = [];
-    const sections: MutableSections = {
-      lastUserTurn: lastTurnSection(host, false),
-      lastReply: lastTurnSection(host, true),
-      checkpoints: null as unknown as SectionFact<{ count: number; lastUpdatedAt: string | null }>,
-      confirmationFailures: null as unknown as SectionFact<{ total: number; byReason: { reasonCode: string; count: number }[] }>,
-      pain: null as unknown as SectionFact<{ count: number }>,
-      approvals: null as unknown as SectionFact<{ pending: number; decided: number; scope: 'workspace' }>,
-      injections: null as unknown as SectionFact<InjectionsFact>,
-      selfReports: null as unknown as SectionFact<{ count: number }>,
-      verifiableBehavior: null as unknown as SectionFact<VerifiableBehaviorFact>,
-    };
+    const lastUserTurn = lastTurnSection(host, false);
+    const lastReply = lastTurnSection(host, true);
+    let checkpoints: HostUsageSections['checkpoints'];
+    let confirmationFailures: HostUsageSections['confirmationFailures'];
+    let pain: HostUsageSections['pain'];
+    let approvals: HostUsageSections['approvals'];
+    let injections: HostUsageSections['injections'];
+    let selfReports: HostUsageSections['selfReports'];
+    let verifiableBehavior: HostUsageSections['verifiableBehavior'];
 
     // Checkpoints: openclaw ingestion is not wired (no checkpoint writer);
     // an empty table for openclaw is not_collected, never "no lag".
     if (trajectoryUnavailable()) {
-      sections.checkpoints = unobserved<CheckpointFact>('unreadable', 'trajectory_db:governance_transcript_checkpoints', { reasonCode: 'trajectory_db_unreadable', nextActionCode: 'retry_or_check_trajectory_store' });
+      checkpoints = unobserved<CheckpointFact>('unreadable', 'trajectory_db:governance_transcript_checkpoints', { reasonCode: 'trajectory_db_unreadable', nextActionCode: 'retry_or_check_trajectory_store' });
     } else if (trajectoryDb.status === 'absent' || !trajectoryDb.tablesPresent.has('governance_transcript_checkpoints')) {
-      sections.checkpoints = host === 'openclaw'
+      checkpoints = host === 'openclaw'
         ? unobserved<CheckpointFact>('not_collected', 'trajectory_db:governance_transcript_checkpoints', { reasonCode: 'checkpoint_not_wired', nextActionCode: 'see_ingestion_health' })
         : unobserved<CheckpointFact>('absent', 'trajectory_db:governance_transcript_checkpoints', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
     } else {
       const cp = trajectoryDb.checkpointsByHost[host];
       if (cp === undefined || cp.count === 0) {
-        sections.checkpoints = host === 'openclaw'
+        checkpoints = host === 'openclaw'
           ? unobserved<CheckpointFact>('not_collected', 'trajectory_db:governance_transcript_checkpoints', { reasonCode: 'checkpoint_not_wired', nextActionCode: 'see_ingestion_health' })
           : unobserved<CheckpointFact>('not_found', 'trajectory_db:governance_transcript_checkpoints');
       } else {
-        sections.checkpoints = fact('observed', { count: cp.count, lastUpdatedAt: cp.lastUpdatedAt }, 'trajectory_db:governance_transcript_checkpoints');
+        checkpoints = fact('observed', { count: cp.count, lastUpdatedAt: cp.lastUpdatedAt }, 'trajectory_db:governance_transcript_checkpoints');
       }
     }
-    if (sections.checkpoints.state === 'not_collected') {
+    if (checkpoints.state === 'not_collected') {
       breakpoints.push({ id: `${host}:checkpoint_not_wired`, hostKind: host, state: 'not_collected', reasonCode: 'checkpoint_not_wired', nextActionCode: 'see_ingestion_health' });
     }
 
     // Confirmation failures (abandoned), reason-normalized, raw text never returned.
     const cfTable = host === 'openclaw' ? 'signal_confirmations' : 'governance_signal_admissions';
     if (trajectoryUnavailable()) {
-      sections.confirmationFailures = unobserved<ConfirmationFailureFact>('unreadable', `trajectory_db:${cfTable}`, { reasonCode: 'trajectory_db_unreadable', nextActionCode: 'retry_or_check_trajectory_store' });
+      confirmationFailures = unobserved<ConfirmationFailureFact>('unreadable', `trajectory_db:${cfTable}`, { reasonCode: 'trajectory_db_unreadable', nextActionCode: 'retry_or_check_trajectory_store' });
     } else if (trajectoryDb.status === 'absent' || !trajectoryDb.tablesPresent.has(cfTable)) {
-      sections.confirmationFailures = unobserved<ConfirmationFailureFact>('absent', `trajectory_db:${cfTable}`, { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
+      confirmationFailures = unobserved<ConfirmationFailureFact>('absent', `trajectory_db:${cfTable}`, { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
     } else {
       const summary = trajectoryDb.confirmationFailuresByHost[host];
       if (summary === undefined || summary.total === 0) {
-        sections.confirmationFailures = fact('not_found', { total: 0, byReason: [] }, `trajectory_db:${cfTable}`);
+        confirmationFailures = fact('not_found', { total: 0, byReason: [] }, `trajectory_db:${cfTable}`);
       } else {
-        sections.confirmationFailures = fact('observed', summary, `trajectory_db:${cfTable}`);
+        confirmationFailures = fact('observed', summary, `trajectory_db:${cfTable}`);
         const [dominant] = summary.byReason;
         breakpoints.push({
           id: `${host}:confirmation_failures`,
@@ -650,23 +647,23 @@ export function computePrincipleUsage(
 
     // Pain.
     if (trajectoryUnavailable()) {
-      sections.pain = unobserved<PainFact>('unreadable', 'trajectory_db:pain_events', { reasonCode: 'trajectory_db_unreadable', nextActionCode: 'retry_or_check_trajectory_store' });
+      pain = unobserved<PainFact>('unreadable', 'trajectory_db:pain_events', { reasonCode: 'trajectory_db_unreadable', nextActionCode: 'retry_or_check_trajectory_store' });
     } else if (trajectoryDb.status === 'absent' || !trajectoryDb.tablesPresent.has('pain_events')) {
-      sections.pain = unobserved<PainFact>('absent', 'trajectory_db:pain_events', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
+      pain = unobserved<PainFact>('absent', 'trajectory_db:pain_events', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
     } else {
       const count = trajectoryDb.painCountByHost[host] ?? 0;
-      sections.pain = count > 0
+      pain = count > 0
         ? fact('observed', { count }, 'trajectory_db:pain_events')
         : fact('not_found', { count: 0 }, 'trajectory_db:pain_events');
     }
 
     // Approvals: workspace-scoped (no host column); identical on every card.
     if (stateDb.status === 'unreadable') {
-      sections.approvals = unobserved<ApprovalsFact>('unreadable', 'state_db:approvals', { reasonCode: 'state_db_unreadable', nextActionCode: 'retry_or_check_state_store' });
+      approvals = unobserved<ApprovalsFact>('unreadable', 'state_db:approvals', { reasonCode: 'state_db_unreadable', nextActionCode: 'retry_or_check_state_store' });
     } else if (stateDb.status === 'absent' || !stateDb.approvalsTablePresent || stateDb.approvals === null) {
-      sections.approvals = unobserved<ApprovalsFact>('absent', 'state_db:approvals', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
+      approvals = unobserved<ApprovalsFact>('absent', 'state_db:approvals', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
     } else {
-      sections.approvals = (stateDb.approvals.pending + stateDb.approvals.decided > 0)
+      approvals = (stateDb.approvals.pending + stateDb.approvals.decided > 0)
         ? fact('observed', { ...stateDb.approvals, scope: 'workspace' }, 'state_db:approvals')
         : fact('not_found', { ...stateDb.approvals, scope: 'workspace' }, 'state_db:approvals');
     }
@@ -675,24 +672,24 @@ export function computePrincipleUsage(
     // only); codex/workbuddy only from the bounded 7-day event log.
     if (host === 'openclaw') {
       if (stateDb.status === 'unreadable') {
-        sections.injections = unobserved<InjectionsFact>('unreadable', 'state_db:principle_applications', { reasonCode: 'state_db_unreadable', nextActionCode: 'retry_or_check_state_store' });
+        injections = unobserved<InjectionsFact>('unreadable', 'state_db:principle_applications', { reasonCode: 'state_db_unreadable', nextActionCode: 'retry_or_check_state_store' });
       } else if (stateDb.status === 'absent') {
-        sections.injections = unobserved<InjectionsFact>('absent', 'state_db:principle_applications', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
+        injections = unobserved<InjectionsFact>('absent', 'state_db:principle_applications', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
       } else {
         const count = stateDb.openclawTraffic.nonInternal.events;
-        sections.injections = fact(
+        injections = fact(
           count > 0 ? 'observed' : 'not_found',
           { count, windowDays: PRINCIPLE_USAGE_WINDOW_DAYS, coverage: 'ledger' },
           'state_db:principle_applications',
         );
       }
     } else if (events.status === 'unreadable') {
-      sections.injections = unobserved<InjectionsFact>('unreadable', 'event_logs', { reasonCode: 'event_log_unreadable', nextActionCode: 'retry_or_check_event_logs' });
+      injections = unobserved<InjectionsFact>('unreadable', 'event_logs', { reasonCode: 'event_log_unreadable', nextActionCode: 'retry_or_check_event_logs' });
     } else if (events.status === 'absent') {
-      sections.injections = unobserved<InjectionsFact>('not_collected', 'event_logs', { reasonCode: 'no_event_log', nextActionCode: 'check_host_ingestion' });
+      injections = unobserved<InjectionsFact>('not_collected', 'event_logs', { reasonCode: 'no_event_log', nextActionCode: 'check_host_ingestion' });
     } else {
       const count = events.stats.activationCountByHost[host];
-      sections.injections = fact(
+      injections = fact(
         count > 0 ? 'observed' : 'not_found',
         { count, windowDays: PRINCIPLE_USAGE_WINDOW_DAYS, coverage: 'event_log', ...(events.stats.truncated ? { truncated: true } : {}) },
         'event_logs',
@@ -704,24 +701,24 @@ export function computePrincipleUsage(
     // so the section is not_collected with the capability-declaration reason.
     if (host === 'openclaw') {
       if (stateDb.status === 'unreadable') {
-        sections.selfReports = unobserved<{ count: number }>('unreadable', 'state_db:principle_applications', { reasonCode: 'state_db_unreadable', nextActionCode: 'retry_or_check_state_store' });
+        selfReports = unobserved<{ count: number }>('unreadable', 'state_db:principle_applications', { reasonCode: 'state_db_unreadable', nextActionCode: 'retry_or_check_state_store' });
       } else if (stateDb.status === 'absent') {
-        sections.selfReports = unobserved<{ count: number }>('absent', 'state_db:principle_applications', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
+        selfReports = unobserved<{ count: number }>('absent', 'state_db:principle_applications', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
       } else {
-        sections.selfReports = stateDb.openclawSelfReportCount > 0
+        selfReports = stateDb.openclawSelfReportCount > 0
           ? fact('observed', { count: stateDb.openclawSelfReportCount }, 'state_db:principle_applications')
           : fact('not_found', { count: 0 }, 'state_db:principle_applications');
       }
     } else if (stateDb.status === 'unreadable') {
-      sections.selfReports = unobserved<{ count: number }>('unreadable', 'state_db:intervention_capability_declarations', { reasonCode: 'state_db_unreadable', nextActionCode: 'retry_or_check_state_store' });
+      selfReports = unobserved<{ count: number }>('unreadable', 'state_db:intervention_capability_declarations', { reasonCode: 'state_db_unreadable', nextActionCode: 'retry_or_check_state_store' });
     } else {
       const capabilityStatus = stateDb.capabilityStatusByHost.get(host);
       if (capabilityStatus === 'unsupported') {
-        sections.selfReports = unobserved<{ count: number }>('not_collected', 'state_db:intervention_capability_declarations', { reasonCode: 'host_capability_unsupported', nextActionCode: 'none_host_does_not_produce' });
+        selfReports = unobserved<{ count: number }>('not_collected', 'state_db:intervention_capability_declarations', { reasonCode: 'host_capability_unsupported', nextActionCode: 'none_host_does_not_produce' });
       } else if (capabilityStatus === undefined) {
-        sections.selfReports = unobserved<{ count: number }>('not_collected', 'state_db:intervention_capability_declarations', { reasonCode: 'no_capability_declaration', nextActionCode: 'run_host_once_to_declare_capabilities' });
+        selfReports = unobserved<{ count: number }>('not_collected', 'state_db:intervention_capability_declarations', { reasonCode: 'no_capability_declaration', nextActionCode: 'run_host_once_to_declare_capabilities' });
       } else {
-        sections.selfReports = unobserved<{ count: number }>('not_collected', 'state_db:intervention_capability_declarations', { reasonCode: 'host_does_not_write_ledger', nextActionCode: 'none_host_does_not_produce' });
+        selfReports = unobserved<{ count: number }>('not_collected', 'state_db:intervention_capability_declarations', { reasonCode: 'host_does_not_write_ledger', nextActionCode: 'none_host_does_not_produce' });
       }
     }
 
@@ -735,13 +732,13 @@ export function computePrincipleUsage(
       opportunitiesUnproven: opportunities?.unproven ?? 0,
     };
     if (stateDb.status === 'unreadable') {
-      sections.verifiableBehavior = unobserved<VerifiableBehaviorFact>('unreadable', 'state_db:intervention_evidence_records', { reasonCode: 'state_db_unreadable', nextActionCode: 'retry_or_check_state_store' });
+      verifiableBehavior = unobserved<VerifiableBehaviorFact>('unreadable', 'state_db:intervention_evidence_records', { reasonCode: 'state_db_unreadable', nextActionCode: 'retry_or_check_state_store' });
     } else if (stateDb.status === 'absent' || !stateDb.evidenceTablePresent) {
-      sections.verifiableBehavior = unobserved<VerifiableBehaviorFact>('absent', 'state_db:intervention_evidence_records', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
+      verifiableBehavior = unobserved<VerifiableBehaviorFact>('absent', 'state_db:intervention_evidence_records', { reasonCode: 'table_absent', nextActionCode: 'initialize_workspace' });
     } else if (verifiable.runtimeVerified + verifiable.episodes + verifiable.effects + verifiable.outcomes + verifiable.opportunities === 0) {
-      sections.verifiableBehavior = fact('not_found', verifiable, 'state_db:intervention_evidence_records');
+      verifiableBehavior = fact('not_found', verifiable, 'state_db:intervention_evidence_records');
     } else {
-      sections.verifiableBehavior = fact('observed', verifiable, 'state_db:intervention_evidence_records');
+      verifiableBehavior = fact('observed', verifiable, 'state_db:intervention_evidence_records');
     }
     if (verifiable.opportunitiesUnproven > 0) {
       breakpoints.push({
@@ -752,7 +749,7 @@ export function computePrincipleUsage(
         nextActionCode: 'see_ingestion_health',
       });
     }
-    if (host === 'openclaw' && stateDb.openclawTraffic.internal.events > 0 && sections.injections.state !== 'unreadable') {
+    if (host === 'openclaw' && stateDb.openclawTraffic.internal.events > 0 && injections.state !== 'unreadable') {
       // Internal sessions produce presence rows but zero delivery evidence
       // (observationKey > 256 rejected whole-batch upstream, F8).
       breakpoints.push({
@@ -771,7 +768,7 @@ export function computePrincipleUsage(
       authorization: authorizations.get(host) ?? { consentDecision: 'unreadable', state: 'blocked', reasonCode: 'consent_unreadable' },
       hostEnabled: null,
       traffic,
-      sections: sections,
+      sections: { lastUserTurn, lastReply, checkpoints, confirmationFailures, pain, approvals, injections, selfReports, verifiableBehavior },
       breakpoints,
     };
   }
