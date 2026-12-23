@@ -3624,6 +3624,10 @@
       }
     },
     "painInbox": {
+      "assistantContext": "Referenced AI reply",
+      "relatedAssistantContext": "Related AI reply (inferred)",
+      "missingFeedback": "Feedback text unavailable",
+      "modelReason": "Model assessment",
       "filterByReminder": "Filter by reminder status",
       "pendingView": "To Review",
       "snoozedView": "Snoozed ({{count}})",

@@ -73,6 +73,10 @@ export interface PainInboxItem {
   readonly signalKind: string;
   readonly status: PainInboxStatus;
   readonly excerpt: string;
+  readonly assistantContext?: string;
+  /** How the referenced reply was chosen: Owner back-reference ('explicit') or inferred latest turn ('inferred'). */
+  readonly assistantContextKind?: 'explicit' | 'inferred';
+  readonly reasoning?: string;
   readonly confidence: number | null;
   readonly reason: string | null;
   readonly createdAt: string;
@@ -214,7 +218,97 @@ function isGsaAdmissionRow(value: unknown): value is GsaAdmissionRow {
     && isNullableString(own(value, 'diagnostician_task_id'));
 }
 
+// A standalone, closed attachment-envelope line. The match must end at the
+// FIRST closing bracket, so a line that continues with Owner text (or a path
+// that itself contains `]`) does not match and is kept rather than risk
+// deleting what the Owner wrote.
+const TRAILING_ENVELOPE_LINE = /^\[media attached(?:\s+\d+\/\d+)?\s*:[^\]\n]*\]\s*$/i;
+
+// Strip only standalone host attachment envelopes; keep ordinary in-body
+// mentions intact. Verified against OpenClaw 2026.12.17 (dist) and source
+// 2026.12.14 — the ONLY emitted forms are:
+//   [media attached: <path>]                     (workspace-attachments.ts:114,
+//                                                 chat-attachments.ts:164/386/541)
+//   [media attached: N files]                    (auto-reply/media-note.ts:161)
+//   [media attached i/N: <path> …]               (auto-reply/media-note.ts:44)
+// The auto-reply path PREPENDS the note to the body
+// (get-reply-run-context.ts:683), the embedded runner APPENDS it to the
+// prompt (embedded-agent-runner/run/backend.ts:54), the gateway appends a
+// single trailing line (chat-attachments.ts). The earlier
+// `[Replying to A]…[/Replying]` and "To send an image back…" shapes do not
+// exist in OpenClaw and were removed (dead branches that only created false
+// confidence). The Telegram reply-quote block
+// (`Current message:\n[Replying to: "<quote>"]\n#<id>: <body>`) is carried in
+// the conversation-data fragment channel, and no evidence shows it reaches
+// the hook `prompt` field PD reads — see PR follow-ups.
+export function openClawFeedback(text: string): string {
+  let body = text.trimStart();
+  // Leading note lines (auto-reply prepends them before the Owner body). An
+  // unclosed envelope prefix means the excerpt was truncated mid-envelope and
+  // no Owner body was captured — report empty rather than classify host noise.
+  while (/^\[media attached(?:\s+\d+\/\d+)?\s*:/i.test(body)) {
+    const end = body.indexOf(']');
+    if (end < 0) return '';
+    body = body.slice(end + 1).trimStart();
+  }
+  // Trailing note lines (gateway/embedded runner append them after the
+  // prompt). A line is removed only when it is a WHOLE closed envelope
+  // followed by nothing but whitespace: Owner text after the closing bracket
+  // on the same line, an in-body mention and a truncated tail all stay. The
+  // tail is consumed line by line once, so a long message is not re-scanned
+  // for every stripped line.
+  const lines = body.split('\n');
+  while (lines.length > 1) {
+    const last = lines.at(-1) ?? '';
+    if (last.trim() === '' || TRAILING_ENVELOPE_LINE.test(last)) lines.pop();
+    else break;
+  }
+  return lines.join('\n').trim();
+}
+
+function inboxFeedback(db: Database.Database, row: OpenClawInboxRow, authorized: boolean): string {
+  if (!authorized || !/^\s*\[media attached/i.test(row.excerpt)) return openClawFeedback(row.excerpt);
+  const turn: unknown = db.prepare(
+    'SELECT substr(raw_text,1,32768) AS body FROM user_turns WHERE id = ? AND session_id = ?'
+  ).get(row.user_turn_rowid, row.session_id);
+  const body = isRecord(turn) ? own(turn, 'body') : null;
+  return openClawFeedback(typeof body === 'string' && body.startsWith(row.excerpt) ? body : row.excerpt);
+}
+
+function inboxContext(raw: unknown): {
+  confidence: number | null;
+  assistantContext?: string;
+  assistantContextKind?: 'explicit' | 'inferred';
+  reasoning?: string;
+} {
+  const empty: { confidence: number | null; assistantContext?: string; assistantContextKind?: 'explicit' | 'inferred'; reasoning?: string } = { confidence: null };
+  if (typeof raw !== 'string') return empty;
+  let snapshot: unknown;
+  try { snapshot = JSON.parse(raw); } catch { return empty; }
+  const turns = isRecord(snapshot) ? own(snapshot, 'turns') : snapshot;
+  const verdict = isRecord(snapshot) ? own(snapshot, 'verdict') : null;
+  const anchor: unknown = Array.isArray(turns)
+    ? turns.find((v: unknown) => isRecord(v) && own(v, 'referenced') === true) : null;
+  const summary = isRecord(anchor) ? own(anchor, 'summary') : null;
+  // F5: distinguish an Owner-referenced turn (back-reference words + executed
+  // tool evidence) from an inferred latest-turn anchor. Snapshots written
+  // before the kind was recorded carry no anchorReason — they stay on the
+  // weaker "inferred" label instead of claiming a reference that cannot be
+  // proven (rc-9: never present uncertainty as fact).
+  const anchorReason = isRecord(anchor) ? own(anchor, 'anchorReason') : null;
+  const reason = isRecord(verdict) ? own(verdict, 'reason') : null;
+  const score = isRecord(verdict) ? own(verdict, 'confidence') : null;
+  return {
+    confidence: typeof score === 'number' && score >= 0 && score <= 1 ? score : null,
+    assistantContext: typeof summary === 'string' ? Array.from(summary).slice(0, 300).join('') : undefined,
+    assistantContextKind: anchorReason === 'back_reference_tool_evidence' ? 'explicit' : 'inferred',
+    reasoning: typeof reason === 'string' ? Array.from(reason).slice(0, 300).join('') : undefined,
+  };
+}
+
 interface OpenClawInboxRow extends Partial<InboxSnooze> {
+  readonly user_turn_rowid: number;
+  readonly recent_assistant_turns_json?: unknown;
   readonly id: string;
   readonly session_id: string;
   readonly excerpt: string;
@@ -223,7 +317,7 @@ interface OpenClawInboxRow extends Partial<InboxSnooze> {
 }
 
 function isOpenClawInboxRow(value: unknown): value is OpenClawInboxRow {
-  if (!isRecord(value)) return false;
+  if (!isRecord(value) || !Number.isSafeInteger(own(value, 'user_turn_rowid'))) return false;
   return typeof own(value, 'id') === 'string'
     && typeof own(value, 'session_id') === 'string'
     && typeof own(value, 'excerpt') === 'string'
@@ -282,7 +376,7 @@ function parseJsonSafe(raw: string | null): Record<string, unknown> | null {
 }
 
 function firstEvidenceEntry(sourceRef: string, note: string): PainIngressReport['evidence'] {
-  const entry: IngressEvidenceEntry = { kind: 'behavior_trace', sourceRef, note: note.slice(0, 500) };
+  const entry: IngressEvidenceEntry = { kind: 'behavior_trace', sourceRef, note: Array.from(note).slice(0, 500).join('') };
   return { status: 'available', entries: [entry] };
 }
 
@@ -834,9 +928,10 @@ export function listPainInboxItems(input: {
       isHostAuthorized('openclaw') &&
       tableExists(db, 'signal_confirmations')
     ) {
+      const authorized = readSourceMaterialAuthorization({ workspaceDir: input.workspaceDir, hostKind: 'openclaw' }).status === 'authorized';
       const rows = db
         .prepare(
-          `SELECT id, session_id, excerpt, resolution, i.created_at${projectSnooze}
+          `SELECT id, session_id, user_turn_rowid, recent_assistant_turns_json, excerpt, resolution, i.created_at${projectSnooze}
            FROM signal_confirmations i ${joinSnoozes("'oc:' || i.id")}
            WHERE status = 'pending'
              AND resolution IN ('inbox_candidate', 'inbox_approving')
@@ -854,8 +949,8 @@ export function listPainInboxItems(input: {
           sessionId: row.session_id,
           signalKind: 'mid_confidence_correction',
           status: row.resolution === 'inbox_approving' ? 'inbox_approving' : 'inbox_candidate',
-          excerpt: (row.excerpt ?? '').slice(0, 300),
-          confidence: null,
+          excerpt: Array.from(inboxFeedback(db, row, authorized)).slice(0, 300).join(''),
+          ...(authorized ? inboxContext(row.recent_assistant_turns_json) : { confidence: null }),
           reason: row.resolution,
           createdAt: row.created_at,
           expiresAt: computeExpiresAt(row.created_at, nowMs, row.review_until),
@@ -1178,7 +1273,7 @@ export async function admitOwnerApprovedInboxCandidate(
     const confirmationId = parsedId.rawKey;
     const rawOcRow: unknown = db
       .prepare(
-        `SELECT id, session_id, excerpt, status, resolution, created_at
+        `SELECT id, session_id, user_turn_rowid, excerpt, status, resolution, created_at
          FROM signal_confirmations
          WHERE id = ?
          LIMIT 1`,
@@ -1295,7 +1390,8 @@ export async function admitOwnerApprovedInboxCandidate(
 
     const painId = deriveInboxCanonicalPainId('openclaw', confirmationId);
     const reason = `owner_approved_inbox:${(input.ownerNote ?? 'mid_confidence_correction').slice(0, 180)}`;
-    const ocPayload = { signalKind: 'mid_confidence_correction', excerpt: ocRow.excerpt ?? '' };
+    const feedback = Array.from(inboxFeedback(db, ocRow, ocAuth.status === 'authorized')).slice(0, 500).join('');
+    const ocPayload = { signalKind: 'mid_confidence_correction', excerpt: feedback };
     const ingress = evaluateInboxCanonicalAdmission({
       db,
       hostKind: 'openclaw',
@@ -1307,7 +1403,7 @@ export async function admitOwnerApprovedInboxCandidate(
       reason,
       payload: ocPayload,
       openclawConfirmationId: confirmationId,
-      openclawExcerpt: ocRow.excerpt ?? '',
+      openclawExcerpt: feedback,
     });
     if (!ingress.ok) {
       return {
@@ -1322,7 +1418,7 @@ export async function admitOwnerApprovedInboxCandidate(
 
     const claimPayload = {
       signalKind: 'mid_confidence_correction',
-      excerpt: (ocRow.excerpt ?? '').slice(0, 500),
+      excerpt: feedback,
       ownerApproval: { claimToken, claimedAt: nowIso, confirmationId },
     };
 
@@ -1367,7 +1463,7 @@ export async function admitOwnerApprovedInboxCandidate(
       reason: canonical.reason,
       score: canonical.score ?? 75,
       hostKind: 'openclaw',
-      excerpt: (ocRow.excerpt ?? '').slice(0, 500),
+      excerpt: feedback,
       evidence: canonical.evidence.map((entry) => ({ sourceRef: entry.sourceRef, note: entry.note })),
       painIngress: canonical.painIngress,
       origin: { kind: 'automatic_hook', source: 'openclaw:pain_inbox' },

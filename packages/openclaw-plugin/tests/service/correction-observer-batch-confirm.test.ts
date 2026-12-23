@@ -131,6 +131,68 @@ describe('batchConfirmPendingSignals (PRI-788 G2)', () => {
     });
   });
 
+  // F5: when the backfill reconstructs the snapshot around an explicit anchor
+  // (queue row carries referencesAssistantTurnId), the referenced entry gets
+  // the anchor kind re-derived from the SAME message the detection-time
+  // resolver used — back-reference words → explicit, otherwise inferred.
+  it('backfill marks the anchored entry explicit when the excerpt has a back-reference word', async () => {
+    const row = {
+      ...makePendingRow(),
+      excerpt: '刚才那步不对',
+      referencesAssistantTurnId: 9,
+    };
+    const { wctx, trajectory } = makeWctx([row]);
+    const getBefore = vi.fn(() => ({
+      priorTurnCount: 2,
+      recentTurns: [
+        { id: 5, sanitizedText: 'older answer' },
+        { id: 9, sanitizedText: 'the executed turn' },
+      ],
+      anchorTurn: null,
+    }));
+    const updateContext = vi.fn(() => true);
+    Object.assign(trajectory, {
+      getAssistantTurnContextBeforeUserTurn: getBefore,
+      updateSignalConfirmationContext: updateContext,
+    });
+    mockConfirmPendingSignal.mockResolvedValue({ disposition: 'rejected', detail: 'none' });
+
+    await batchConfirmPendingSignals(wctx, console);
+
+    expect(updateContext).toHaveBeenCalledWith('sq_abc123', expect.objectContaining({
+      recentAssistantTurns: [
+        { summary: 'older answer', referenced: false },
+        { summary: 'the executed turn', referenced: true, anchorReason: 'back_reference_tool_evidence' },
+      ],
+    }));
+  });
+
+  it('backfill without back-reference words marks the anchored entry inferred', async () => {
+    const row = {
+      ...makePendingRow(),
+      excerpt: '这个不对',
+      referencesAssistantTurnId: 9,
+    };
+    const { wctx, trajectory } = makeWctx([row]);
+    const getBefore = vi.fn(() => ({
+      priorTurnCount: 1,
+      recentTurns: [],
+      anchorTurn: { id: 9, sanitizedText: 'the latest turn' },
+    }));
+    const updateContext = vi.fn(() => true);
+    Object.assign(trajectory, {
+      getAssistantTurnContextBeforeUserTurn: getBefore,
+      updateSignalConfirmationContext: updateContext,
+    });
+    mockConfirmPendingSignal.mockResolvedValue({ disposition: 'rejected', detail: 'none' });
+
+    await batchConfirmPendingSignals(wctx, console);
+
+    expect(updateContext).toHaveBeenCalledWith('sq_abc123', expect.objectContaining({
+      recentAssistantTurns: [{ summary: 'the latest turn', referenced: true, anchorReason: 'latest_turn' }],
+    }));
+  });
+
   it('legacy rows are passed as UNKNOWN, never as zero prior turns', async () => {
     const { wctx } = makeWctx([makePendingRow()]);
     mockConfirmPendingSignal.mockResolvedValue({ disposition: 'rejected', detail: 'none' });
@@ -311,6 +373,49 @@ describe('batchConfirmPendingSignals (PRI-788 G2)', () => {
 
     expect(resolved).toBe(1);
     expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledWith('sq_y', 'confirmed', 'ok');
+  });
+
+  // F2: an unrecoverable excerpt is neither an outage nor an authorization
+  // problem, so the REST of the batch keeps processing — but it is charged
+  // like every other failed attempt: a row that never advances would sit at
+  // the head of the `attempts ASC` queue for its whole TTL and starve newer
+  // candidates (the invariant the throwing test below also pins).
+  it('unrecoverable empty feedback is charged one attempt and the remaining items still process', async () => {
+    mockConfirmPendingSignal
+      .mockResolvedValueOnce({ disposition: 'failed', detail: 'feedback_text_unrecoverable', emptyFeedback: true })
+      .mockResolvedValueOnce({ disposition: 'confirmed', detail: 'ok' });
+    const { wctx, trajectory } = makeWctx([makePendingRow({ id: 'sq_empty', attempts: 3 }), makePendingRow({ id: 'sq_next' })]);
+
+    const resolved = await batchConfirmPendingSignals(wctx, console);
+
+    expect(resolved).toBe(1);
+    expect(mockConfirmPendingSignal).toHaveBeenCalledTimes(2);
+    expect(trajectory.bumpSignalConfirmationAttempt).toHaveBeenCalledTimes(1);
+    expect(trajectory.bumpSignalConfirmationAttempt).toHaveBeenCalledWith('sq_empty');
+    // While attempts remain the unrecoverable row gets no terminal write; only
+    // the NEXT item settles.
+    expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledTimes(1);
+    expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledWith('sq_next', 'confirmed', 'ok');
+    expect(SystemLogger.log).toHaveBeenCalledWith(
+      wctx.workspaceDir,
+      'SIGNAL_CONFIRMATION_FEEDBACK_UNRECOVERABLE',
+      expect.stringContaining('sq_empty'),
+    );
+  });
+
+  it('an unrecoverable excerpt is abandoned WITH its reason once attempts are exhausted (it never blocks the queue forever)', async () => {
+    mockConfirmPendingSignal
+      .mockResolvedValueOnce({ disposition: 'failed', detail: 'feedback_text_unrecoverable', emptyFeedback: true });
+    const { wctx, trajectory } = makeWctx([makePendingRow({ id: 'sq_empty', attempts: 4 })]);
+    (trajectory.bumpSignalConfirmationAttempt as ReturnType<typeof vi.fn>).mockReturnValue(5); // 4+1=5 → 上限
+
+    const resolved = await batchConfirmPendingSignals(wctx, console);
+
+    expect(resolved).toBe(1);
+    expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledTimes(1);
+    expect(trajectory.markSignalConfirmationResult).toHaveBeenCalledWith(
+      'sq_empty', 'abandoned', expect.stringContaining('feedback_text_unrecoverable'),
+    );
   });
 
   it('单条抛异常也累加 attempts，达上限转 abandoned（确定性异常不再永久 pending）', async () => {

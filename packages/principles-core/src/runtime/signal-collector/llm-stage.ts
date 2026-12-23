@@ -12,6 +12,13 @@ export interface Stage2AssistantTurnSummary {
   readonly summary: string;
   /** 用户这条消息是否回指该回合（由宿主的 correction anchor 解析）。 */
   readonly referenced: boolean;
+  /**
+   * 回指方式（仅 referenced 条目携带；Stage-2 判定输入不读取它，仅供展示区分）。
+   * `back_reference_tool_evidence` = 消息带明确回指词且轨迹证据可对应；
+   * `latest_turn` = 无回指词，anchor 是推断出的最近回合。旧快照可能缺失。
+   * 联合类型内联在此、不另设导出别名：core 公开导出面是冻结基线。
+   */
+  readonly anchorReason?: 'latest_turn' | 'back_reference_tool_evidence';
 }
 
 /**
