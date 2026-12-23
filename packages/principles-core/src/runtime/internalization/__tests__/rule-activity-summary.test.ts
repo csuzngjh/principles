@@ -205,6 +205,15 @@ describe('summarizeRuleActivity with ledger expression results and trace notes',
     expect(digest.counts).toMatchObject({ pushback_requested: 1, pushback_undelivered: 3, pushback_would_send: 1, recorded_only: 0 });
   });
 
+  it('a pushback nobody can confirm was sent is undelivered and is never counted as a request', () => {
+    const digest = summarize([
+      // What the turn-end hook writes when the sender of a reserved pushback died before reporting.
+      turnEnd({ conclusion: 'observe', exprResult: 'true', notes: [TURN_END, 'policy_conclusion:pushback', 'pushback_send_unverified'] }),
+      turnEnd({ conclusion: 'observe', exprResult: 'true', notes: [TURN_END, 'policy_conclusion:pushback', 'pushback_send_unverified', 'pushback_unverified_record_failed:storage_unavailable'] }),
+    ]);
+    expect(digest.counts).toMatchObject({ pushback_undelivered: 2, pushback_requested: 0, recorded_only: 0 });
+  });
+
   it('an observe verdict is not triggered when the expression was false, and stays recorded only without an expression result', () => {
     const digest = summarize([
       row({ conclusion: 'observe', exprResult: 'false' }),

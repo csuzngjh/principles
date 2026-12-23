@@ -752,6 +752,128 @@ function accountForPurgedDecisions(db: Database, cutoff: string): void {
   `).run(cutoff);
 }
 
+// ─── Turn-end pushback sends (SPEC-PD-RULE-POLICY-IMPACT-001 R3) ─────────────
+//
+// A decision row is immutable and is written only once its outcome is known, so it
+// cannot stand for a pushback between "about to send" and "settled". This lifecycle
+// table does: a row exists from the moment a slot is reserved, so the day's cap and
+// the per-turn deduplication hold across processes, and a process that dies after
+// sending leaves a row that says the outcome still has to be verified.
+
+/**
+ * Where a pushback stands. `reserved`: its sender has not reported yet.
+ * `pending_verification`: the sender never reported and is gone, so whether the pushback
+ * went out is unknown. `failed` is the only state that does not count against the cap.
+ */
+export type PushbackSendStatus = 'reserved' | 'accepted' | 'failed' | 'settled' | 'pending_verification';
+
+/** What the sender reports about a pushback it took a slot for; `reserved` and `pending_verification` are not reported, only observed. */
+export type PushbackSendOutcome = 'accepted' | 'failed' | 'settled';
+
+export interface PushbackSendRecord {
+  readonly pushbackKey: string;
+  readonly status: PushbackSendStatus;
+  /** Settlement note for an accepted or settled send, the failure reason for a failed one; else null. */
+  readonly detail: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface TurnEndPushbackReservationInput {
+  /** One per turn; a replay of the same turn carries the same key and is refused. */
+  readonly pushbackKey: string;
+  readonly hostKind: ModeHostKind;
+  readonly projectWorkspacePath: string;
+  readonly hostSessionId: string;
+  /** ISO start of the day the cap counts over. */
+  readonly dayStart: string;
+  readonly ruleId: string;
+  readonly activationId: string;
+  /** Pushbacks this session may receive in that day. */
+  readonly cap: number;
+}
+
+export type TurnEndPushbackReservation =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: 'cap_reached' }
+  | { readonly ok: false; readonly reason: 'already_reserved'; readonly existing: PushbackSendRecord };
+
+const PUSHBACK_SEND_DDL = `
+CREATE TABLE IF NOT EXISTS policy_pushback_sends (
+  pushback_key TEXT PRIMARY KEY,
+  host_kind TEXT NOT NULL,
+  project_workspace_path TEXT NOT NULL,
+  host_session_id TEXT NOT NULL,
+  day_start TEXT NOT NULL,
+  rule_id TEXT NOT NULL,
+  activation_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('reserved','accepted','failed','settled','pending_verification')),
+  detail TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS policy_pushback_sends_cap_idx
+  ON policy_pushback_sends (host_kind, project_workspace_path, host_session_id, day_start, status);
+`;
+
+/** Forward-readable extension of the state schema. The reservation store creates it when a turn first needs it. */
+export function ensurePolicyPushbackSendsSchema(connection: SqliteConnection): void {
+  connection.getDb().exec(PUSHBACK_SEND_DDL);
+}
+
+const PUSHBACK_KEY_MAX_CHARS = 300;
+const PUSHBACK_DETAIL_MAX_CHARS = 200;
+const DELETE_CHARACTER_CODE = 0x7f;
+
+function hasControlCharacters(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (code <= 0x1f || code === DELETE_CHARACTER_CODE) return true;
+  }
+  return false;
+}
+
+function checkPushbackKey(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > PUSHBACK_KEY_MAX_CHARS || hasControlCharacters(value)) {
+    throw invalid('pushbackKey must be a non-empty string of at most 300 characters without control characters.', 'Pass the key the turn-end hook derives from the session and the turn.');
+  }
+  return value;
+}
+
+function checkPushbackCap(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw invalid('cap must be a positive integer.', 'Pass the daily pushback cap the policy configures.');
+  }
+  return value;
+}
+
+function isPushbackSendOutcome(value: string): value is PushbackSendOutcome {
+  return value === 'accepted' || value === 'failed' || value === 'settled';
+}
+
+function isPushbackSendStatus(value: string): value is PushbackSendStatus {
+  return value === 'reserved' || isPushbackSendOutcome(value) || value === 'pending_verification';
+}
+
+function parsePushbackSendRow(row: unknown): PushbackSendRecord {
+  if (!isPlainRecord(row) || typeof row.pushback_key !== 'string' || typeof row.status !== 'string' || !isPushbackSendStatus(row.status)
+    || typeof row.created_at !== 'string' || !isIsoTimestamp(row.created_at) || typeof row.updated_at !== 'string' || !isIsoTimestamp(row.updated_at)) {
+    throw invalid('Stored pushback send record is damaged.', 'Inspect policy_pushback_sends for this workspace.');
+  }
+  return {
+    pushbackKey: row.pushback_key,
+    status: row.status,
+    detail: typeof row.detail === 'string' ? row.detail : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function readPushbackSend(db: Database, pushbackKey: string): PushbackSendRecord | null {
+  const row: unknown = db.prepare('SELECT pushback_key, status, detail, created_at, updated_at FROM policy_pushback_sends WHERE pushback_key = ?').get(pushbackKey);
+  return row === undefined ? null : parsePushbackSendRow(row);
+}
+
 /** Append-only decision history, session counters, labels and label cases over the existing state.db connection. */
 export class SqliteDecisionLedgerStore {
   constructor(private readonly connection: SqliteConnection) {}
@@ -1082,6 +1204,8 @@ export class SqliteDecisionLedgerStore {
         )
       `).get(before);
       accountForPurgedDecisions(db, before);
+      // A send's lifecycle is bookkeeping for the verdicts of its day: it goes with them.
+      db.prepare('DELETE FROM policy_pushback_sends WHERE created_at < ?').run(before);
       const purged = db.prepare(`
         DELETE FROM policy_decisions AS d WHERE d.decided_at < ? AND NOT EXISTS (
           SELECT 1 FROM activations a WHERE a.activation_id = d.activation_id
@@ -1090,6 +1214,88 @@ export class SqliteDecisionLedgerStore {
       `).run(before).changes;
       return { purged, retainedForActiveShadow: { activations: readCount(protectedIds, 'n'), decisions: readCount(retained, 'n') } };
     });
+  }
+
+  /**
+   * Take the turn's pushback slot, or say why none was taken: this turn already holds one,
+   * or the session has used its cap for the day. The check and the insert share one
+   * immediate transaction, so two processes cannot both take the last slot.
+   * A reservation whose send failed does not count against the cap and may be taken again.
+   */
+  reserveTurnEndPushback(input: TurnEndPushbackReservationInput, now: Date): TurnEndPushbackReservation {
+    const pushbackKey = checkPushbackKey(input.pushbackKey);
+    const session = checkSession(input.projectWorkspacePath, input.hostSessionId);
+    if (!isHostKind(input.hostKind)) throw invalid('hostKind must be openclaw, codex or workbuddy.', 'Pass the host that owns the session id.');
+    const {hostKind} = input;
+    if (!isNonEmptyString(input.ruleId) || !isNonEmptyString(input.activationId) || typeof input.dayStart !== 'string' || !isIsoTimestamp(input.dayStart)) {
+      throw invalid('A pushback reservation needs a rule id, an activation id and the ISO start of the day.', 'Pass the values the turn-end hook evaluated with.');
+    }
+    const cap = checkPushbackCap(input.cap);
+    const at = checkClock(now);
+    return this.write(() => {
+      // Ensured here because initSchema runs for a new database only: a workspace that
+      // predates this table gets it the first time one of its turns asks for a slot.
+      ensurePolicyPushbackSendsSchema(this.connection);
+      const db = this.connection.getDb();
+      const existing = readPushbackSend(db, pushbackKey);
+      if (existing !== null && existing.status !== 'failed') return { ok: false, reason: 'already_reserved', existing };
+      const used: unknown = db.prepare(`
+        SELECT COUNT(*) AS n FROM policy_pushback_sends
+        WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND day_start = ? AND status <> 'failed'
+      `).get(hostKind, session.projectWorkspacePath, session.hostSessionId, input.dayStart);
+      if (readCount(used, 'n') >= cap) return { ok: false, reason: 'cap_reached' };
+      db.prepare(`
+        INSERT INTO policy_pushback_sends (
+          pushback_key, host_kind, project_workspace_path, host_session_id, day_start, rule_id, activation_id, status, detail, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', NULL, ?, ?)
+        ON CONFLICT(pushback_key) DO UPDATE SET
+          status = 'reserved', detail = NULL, day_start = excluded.day_start,
+          rule_id = excluded.rule_id, activation_id = excluded.activation_id, updated_at = excluded.updated_at
+      `).run(pushbackKey, hostKind, session.projectWorkspacePath, session.hostSessionId, input.dayStart, input.ruleId, input.activationId, at, at);
+      return { ok: true };
+    });
+  }
+
+  /**
+   * Record how the sender's pushback ended. False when no reservation holds that key.
+   * Only the sender reports an outcome; whoever finds a slot still `reserved` afterwards
+   * can only flag it (`flagTurnEndPushbackUnverified`).
+   */
+  recordTurnEndPushbackOutcome(pushbackKey: string, outcome: { readonly status: PushbackSendOutcome; readonly detail?: string | null }, now: Date): boolean {
+    const key = checkPushbackKey(pushbackKey);
+    if (!isPushbackSendOutcome(outcome.status)) {
+      throw invalid('A reported pushback outcome is accepted, failed or settled.', 'Record the outcome the host reported.');
+    }
+    const detail = typeof outcome.detail === 'string' && outcome.detail.length > 0 ? outcome.detail.slice(0, PUSHBACK_DETAIL_MAX_CHARS) : null;
+    const at = checkClock(now);
+    return this.write(() => {
+      const {changes} = this.connection.getDb()
+        .prepare('UPDATE policy_pushback_sends SET status = ?, detail = ?, updated_at = ? WHERE pushback_key = ?')
+        .run(outcome.status, detail, at, key);
+      return changes > 0;
+    });
+  }
+
+  /**
+   * Mark a reservation `pending_verification` when its sender is gone: it is still `reserved`
+   * and was last updated before `reservedBefore`. A sender that reports in the meantime
+   * overwrites this with what it observed. False when the slot was not in that state.
+   */
+  flagTurnEndPushbackUnverified(pushbackKey: string, reservedBefore: string, now: Date): boolean {
+    const key = checkPushbackKey(pushbackKey);
+    if (!isIsoTimestamp(reservedBefore)) throw invalid('reservedBefore must be an ISO timestamp.', 'Pass the instant before which a silent reservation counts as abandoned.');
+    const at = checkClock(now);
+    return this.write(() => {
+      const {changes} = this.connection.getDb()
+        .prepare("UPDATE policy_pushback_sends SET status = 'pending_verification', updated_at = ? WHERE pushback_key = ? AND status = 'reserved' AND updated_at < ?")
+        .run(at, key, reservedBefore);
+      return changes > 0;
+    });
+  }
+
+  /** The reservation a pushback key holds, or null when it holds none. */
+  getTurnEndPushbackSend(pushbackKey: string): PushbackSendRecord | null {
+    return readPushbackSend(this.connection.getDb(), checkPushbackKey(pushbackKey));
   }
 
   addLabel(input: AddLabelInput, now: Date): PolicyLabelRecord {

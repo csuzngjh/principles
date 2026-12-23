@@ -11,6 +11,7 @@ import {
   SqliteDecisionLedgerStore,
   type AddLabelInput,
   type RecordDecisionInput,
+  type TurnEndPushbackReservationInput,
 } from './sqlite-decision-ledger-store.js';
 
 const NOW = new Date('2026-12-05T10:00:00.000Z');
@@ -703,6 +704,153 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(storeError(() => store.addLabelCase({ ...base, facts: { 'action.tool': 'word '.repeat(1000) } }, NOW)).message).toContain('4096');
       expect(storeError(() => store.addLabelCase({ ...base, facts: { 'action.tool': 'AKIAABCDEFGHIJKLMNOP' } }, NOW)).code).toBe('sanitization_invalid');
       expect(countRows('policy_label_cases')).toBe(0);
+    });
+  });
+
+  describe('turn-end pushback reservations', () => {
+    const KEY = 'pd-pushback:agent:main:session-1:run-1';
+    const DAY = '2026-12-05T00:00:00.000Z';
+    const MINUTE = 60 * 1000;
+
+    function reservation(overrides: Partial<TurnEndPushbackReservationInput> = {}): TurnEndPushbackReservationInput {
+      return {
+        pushbackKey: KEY,
+        hostKind: 'openclaw',
+        projectWorkspacePath: projectDir,
+        hostSessionId: 'session-1',
+        dayStart: DAY,
+        ruleId: 'policy_rule1',
+        activationId: 'activation-1',
+        cap: 5,
+        ...overrides,
+      };
+    }
+
+    function reserveKeys(count: number, now = NOW): void {
+      for (let index = 1; index <= count; index += 1) {
+        expect(store.reserveTurnEndPushback(reservation({ pushbackKey: `pd-pushback:run-${index}` }), now)).toEqual({ ok: true });
+      }
+    }
+
+    it('takes the slot of a turn once and refuses it again with the record that holds it', () => {
+      expect(store.reserveTurnEndPushback(reservation(), NOW)).toEqual({ ok: true });
+      const reserved = { pushbackKey: KEY, status: 'reserved', detail: null, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
+      expect(store.reserveTurnEndPushback(reservation(), new Date(NOW.getTime() + 1000))).toEqual({ ok: false, reason: 'already_reserved', existing: reserved });
+      expect(store.getTurnEndPushbackSend(KEY)).toEqual(reserved);
+      expect(countRows('policy_pushback_sends')).toBe(1);
+    });
+
+    it('counts the cap per session, workspace and day, and writes nothing for a refused turn', () => {
+      reserveKeys(5);
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-6' }), NOW)).toEqual({ ok: false, reason: 'cap_reached' });
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-6', hostSessionId: 'session-2' }), NOW)).toEqual({ ok: true });
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-7', dayStart: '2026-12-06T00:00:00.000Z' }), NOW)).toEqual({ ok: true });
+      expect(countRows('policy_pushback_sends')).toBe(7);
+    });
+
+    it('frees the slot of a failed send: it counts for nothing and the same turn may take it again', () => {
+      reserveKeys(5);
+      for (let index = 1; index <= 5; index += 1) {
+        expect(store.recordTurnEndPushbackOutcome(`pd-pushback:run-${index}`, { status: 'failed', detail: `refused ${index}` }, NOW)).toBe(true);
+      }
+      expect(store.getTurnEndPushbackSend('pd-pushback:run-3')).toMatchObject({ status: 'failed', detail: 'refused 3' });
+      // The day is free again, and a turn whose send failed may take a new slot.
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-6' }), NOW)).toEqual({ ok: true });
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-3' }), NOW)).toEqual({ ok: true });
+      expect(store.getTurnEndPushbackSend('pd-pushback:run-3')).toMatchObject({ status: 'reserved', detail: null });
+    });
+
+    it('keeps accepted, settled and unverified reservations against the cap', () => {
+      store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-1' }), NOW);
+      store.recordTurnEndPushbackOutcome('pd-pushback:run-1', { status: 'accepted' }, NOW);
+      store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-2' }), NOW);
+      store.recordTurnEndPushbackOutcome('pd-pushback:run-2', { status: 'settled', detail: 'pushback_settled:completed:ok' }, NOW);
+      store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-3' }), NOW);
+      store.flagTurnEndPushbackUnverified('pd-pushback:run-3', new Date(NOW.getTime() + MINUTE).toISOString(), new Date(NOW.getTime() + 2 * MINUTE));
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-4' }), NOW)).toEqual({ ok: true });
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-5' }), NOW)).toEqual({ ok: true });
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:run-6' }), NOW)).toEqual({ ok: false, reason: 'cap_reached' });
+      expect(store.getTurnEndPushbackSend('pd-pushback:run-1')).toMatchObject({ status: 'accepted', detail: null });
+      expect(store.getTurnEndPushbackSend('pd-pushback:run-2')).toMatchObject({ status: 'settled', detail: 'pushback_settled:completed:ok' });
+      expect(store.getTurnEndPushbackSend('pd-pushback:run-3')).toMatchObject({ status: 'pending_verification' });
+    });
+
+    it('flags only a reservation that is still reserved and older than the given instant', () => {
+      const later = new Date(NOW.getTime() + 2 * MINUTE);
+      const reservedBefore = new Date(NOW.getTime() + MINUTE).toISOString();
+      store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:silent' }), NOW);
+      store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:fresh' }), later);
+
+      expect(store.flagTurnEndPushbackUnverified('pd-pushback:fresh', reservedBefore, later)).toBe(false);
+      expect(store.flagTurnEndPushbackUnverified('pd-pushback:missing', reservedBefore, later)).toBe(false);
+      expect(store.flagTurnEndPushbackUnverified('pd-pushback:silent', reservedBefore, later)).toBe(true);
+      expect(store.flagTurnEndPushbackUnverified('pd-pushback:silent', reservedBefore, later)).toBe(false);
+      expect(store.getTurnEndPushbackSend('pd-pushback:fresh')?.status).toBe('reserved');
+      expect(store.getTurnEndPushbackSend('pd-pushback:silent')?.status).toBe('pending_verification');
+      // A turn with an unverified pushback is still refused.
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:silent' }), later)).toMatchObject({ ok: false, reason: 'already_reserved' });
+
+      // The sender reporting late overwrites the flag with what it observed.
+      expect(store.recordTurnEndPushbackOutcome('pd-pushback:silent', { status: 'accepted', detail: 'pushback_settled:timeout' }, later)).toBe(true);
+      expect(store.getTurnEndPushbackSend('pd-pushback:silent')).toMatchObject({ status: 'accepted', detail: 'pushback_settled:timeout', updatedAt: later.toISOString() });
+    });
+
+    it('refuses malformed reservations and outcomes without writing anything', () => {
+      expect(storeError(() => store.reserveTurnEndPushback(reservation({ pushbackKey: '' }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.reserveTurnEndPushback(reservation({ pushbackKey: 'k'.repeat(301) }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.reserveTurnEndPushback(reservation({ pushbackKey: 'a\u0000b' }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.reserveTurnEndPushback(reservation({ cap: 0 }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.reserveTurnEndPushback(reservation({ cap: 1.5 }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.reserveTurnEndPushback(reservation({ hostKind: 'nope' as never }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.reserveTurnEndPushback(reservation({ dayStart: 'yesterday' }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.reserveTurnEndPushback(reservation({ ruleId: '' }), NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.reserveTurnEndPushback(reservation({ hostSessionId: '' }), NOW)).code).toBe('session_id_invalid');
+      expect(storeError(() => store.recordTurnEndPushbackOutcome(KEY, { status: 'reserved' as never }, NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.recordTurnEndPushbackOutcome(KEY, { status: 'maybe' as never }, NOW)).code).toBe('invalid_input');
+      expect(storeError(() => store.flagTurnEndPushbackUnverified(KEY, 'soon', NOW)).code).toBe('invalid_input');
+      expect(countRows('policy_pushback_sends')).toBe(0);
+    });
+
+    it('reports an outcome for a turn that holds no reservation as not recorded', () => {
+      expect(store.recordTurnEndPushbackOutcome('pd-pushback:nobody', { status: 'accepted' }, NOW)).toBe(false);
+      expect(store.getTurnEndPushbackSend('pd-pushback:nobody')).toBeNull();
+    });
+
+    it('bounds the stored detail', () => {
+      store.reserveTurnEndPushback(reservation(), NOW);
+      store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: 'x'.repeat(500) }, NOW);
+      expect(store.getTurnEndPushbackSend(KEY)?.detail).toHaveLength(200);
+    });
+
+    it('purges reservations with the decisions of their day', () => {
+      const now = Date.now();
+      store.recordDecision(decisionInput(), new Date(now - 30 * DAY_MS));
+      store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:old' }), new Date(now - 30 * DAY_MS));
+      store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:recent' }), new Date(now - 2 * DAY_MS));
+      expect(store.purgeDecisionsOlderThan(new Date(now - 8 * DAY_MS)).purged).toBe(1);
+      expect(countRows('policy_decisions')).toBe(0);
+      expect(countRows('policy_pushback_sends')).toBe(1);
+      expect(store.getTurnEndPushbackSend('pd-pushback:old')).toBeNull();
+      expect(store.getTurnEndPushbackSend('pd-pushback:recent')).not.toBeNull();
+    });
+
+    it('is created by the first turn that needs a slot in a workspace that predates it, and is not required to read one', () => {
+      store.reserveTurnEndPushback(reservation(), NOW);
+      connection.getDb().exec('DROP TABLE policy_pushback_sends');
+      connection.close();
+
+      // The turn-end hook starts on a read-only connection: the late table must not block it.
+      const readOnly = new SqliteConnection({ workspaceDir, readonly: true, bootstrapIfMissing: false });
+      try {
+        expect(readOnly.getDb().prepare("SELECT name FROM sqlite_master WHERE name = 'policy_pushback_sends'").get()).toBeUndefined();
+      } finally { readOnly.close(); }
+
+      // Opening does not create it (initSchema runs for a new database only); reserving does.
+      connection = new SqliteConnection(workspaceDir);
+      store = new SqliteDecisionLedgerStore(connection);
+      expect(connection.getDb().prepare("SELECT name FROM sqlite_master WHERE name = 'policy_pushback_sends'").get()).toBeUndefined();
+      expect(store.reserveTurnEndPushback(reservation(), NOW)).toEqual({ ok: true });
+      expect(countRows('policy_pushback_sends')).toBe(1);
     });
   });
 
