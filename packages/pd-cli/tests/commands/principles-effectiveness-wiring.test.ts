@@ -189,7 +189,13 @@ describe('pd principles effectiveness — parser-level (program.parseAsync)', ()
       expect(process.exitCode).toBe(1);
       expect(logSpy).not.toHaveBeenCalled();
       const stderr = errSpy.mock.calls.map((c) => String(c[0])).join('');
-      const error = JSON.parse(stderr) as Record<string, unknown>;
+      // rc-1/rc-2: narrow the captured envelope through runtime guards before touching fields.
+      const parsed: unknown = JSON.parse(stderr);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`Expected a JSON error envelope on stderr but got: ${typeof parsed}`);
+      }
+      const error: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(parsed)) error[key] = value;
       expect(error).toEqual({
         ok: false,
         reason: 'principle_id_required',

@@ -102,6 +102,16 @@ describe('pd principles effectiveness — failure envelopes and exit-code mappin
     return stderrWriteSpy.mock.calls.map((c: unknown[]) => String(c[0])).join('');
   }
 
+  /** rc-1/rc-2: the failure envelope is parsed output — narrow it through runtime guards, never a bare cast. */
+  function stderrJson(): Record<string, unknown> {
+    const parsed: unknown = JSON.parse(stderrText());
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Expected a JSON error envelope on stderr but got: ${typeof parsed}`);
+    }
+    // runtime-contract-exempt: ERR-001 narrowed from unknown via typeof + Array.isArray check above (test-only helper on captured stderr)
+    return parsed as Record<string, unknown>;
+  }
+
   describe('exit-code mapping (cli-2-exit-stops)', () => {
     it.each([
       ['ok', undefined],
@@ -132,7 +142,7 @@ describe('pd principles effectiveness — failure envelopes and exit-code mappin
     expect(mockReadPrincipleEffectiveness).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
     expect(stdoutText()).toBe('');
-    const error = JSON.parse(stderrText()) as Record<string, unknown>;
+    const error = stderrJson();
     expect(error).toEqual({
       ok: false,
       reason: 'workspace_unresolved',
@@ -150,7 +160,7 @@ describe('pd principles effectiveness — failure envelopes and exit-code mappin
 
     expect(process.exitCode).toBe(1);
     expect(stdoutText()).toBe('');
-    const error = JSON.parse(stderrText()) as Record<string, unknown>;
+    const error = stderrJson();
     expect(error).toEqual({
       ok: false,
       reason: 'read_failed',
@@ -165,7 +175,7 @@ describe('pd principles effectiveness — failure envelopes and exit-code mappin
     await handlePrinciplesEffectiveness({ principleId: P1, workspace: 'X:\\ws', json: true });
 
     expect(process.exitCode).toBe(1);
-    expect((JSON.parse(stderrText()) as Record<string, unknown>).message).toContain('just a string');
+    expect(stderrJson().message).toContain('just a string');
   });
 
   it('a third-party error message is rendered as a bounded preview, never verbatim at full length (rc-8 / ERR-198)', async () => {
@@ -173,7 +183,7 @@ describe('pd principles effectiveness — failure envelopes and exit-code mappin
 
     await handlePrinciplesEffectiveness({ principleId: P1, workspace: 'X:\\ws', json: true });
 
-    const error = JSON.parse(stderrText()) as Record<string, unknown>;
+    const error = stderrJson();
     const message = error.message as string;
     expect(message.startsWith('principle effectiveness read failed: disk on fire')).toBe(true);
     expect(message.length).toBeLessThanOrEqual('principle effectiveness read failed: '.length + 160);

@@ -193,14 +193,18 @@ registry.when(/operator 执行 "pd principles effectiveness(?: --principle-id <(
 
 // ── Then ─────────────────────────────────────────────────────────────────────
 
-function getParsed(): Record<string, unknown> {
+function parseJsonObject(text: string, source: string): Record<string, unknown> {
   // rc-1/rc-2: narrow from unknown via runtime guards before touching fields.
-  const parsed: unknown = JSON.parse(stdoutText);
+  const parsed: unknown = JSON.parse(text);
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`Expected JSON object in stdout but got: ${typeof parsed}`);
+    throw new Error(`Expected JSON object on ${source} but got: ${typeof parsed}`);
   }
-  // runtime-contract-exempt: ERR-001 narrowed from unknown via typeof + Array.isArray check above (test-only helper on trusted stdout JSON)
+  // runtime-contract-exempt: ERR-001 narrowed from unknown via typeof + Array.isArray check above (test-only helper on captured command output)
   return parsed as Record<string, unknown>;
+}
+
+function getParsed(): Record<string, unknown> {
+  return parseJsonObject(stdoutText, 'stdout');
 }
 
 registry.then('stdout 是严格的单一 JSON 对象', () => {
@@ -229,7 +233,7 @@ registry.then('stdout 为空', () => {
 registry.then('stderr 是包含 reason 与 nextAction 的单一 JSON 对象', () => {
   expect(stderrText.trim().startsWith('{')).toBe(true);
   expect(stderrText.trim().endsWith('}')).toBe(true);
-  const error = JSON.parse(stderrText) as Record<string, unknown>;
+  const error = parseJsonObject(stderrText, 'stderr');
   expect(error).toEqual({ ok: false, reason: expect.any(String), message: expect.any(String), nextAction: expect.any(String) });
 });
 
@@ -284,13 +288,14 @@ registry.then('该 JSON 对象不包含任何分数或排名字段', () => {
       return;
     }
     if (typeof value === 'object' && value !== null) {
-      for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      for (const [key, child] of Object.entries(value)) {
         if (/score|rate|ranking/iu.test(key)) offending.push(trail === '' ? key : `${trail}.${key}`);
         walk(child, trail === '' ? key : `${trail}.${key}`);
       }
     }
   };
-  walk(JSON.parse(stdoutText) as unknown, '');
+  const parsed: unknown = JSON.parse(stdoutText);
+  walk(parsed, '');
   expect(offending).toEqual([]);
 });
 
