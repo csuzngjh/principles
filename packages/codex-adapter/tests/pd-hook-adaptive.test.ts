@@ -47,8 +47,8 @@ const API_KEY_ENV = 'PD_TEST_ADAPTIVE_KEY';
 const DECISION_ENDPOINT = 'https://decisions.test/alpha/decisions';
 const DECISION_MODEL = 'respan/span-01-lite:free';
 const DECISION_PROVIDER = 'Respan';
-/** chars = tokens / 32, so tokens = chars * 32. */
-const CHARS_PER_TOKEN = 32;
+/** chars = tokens / 20 (model_aware_v3), so tokens = chars * 20. */
+const CHARS_PER_TOKEN = 20;
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });

@@ -179,7 +179,7 @@ describe('PRI-904 trimToBudget — continue-on-non-fit (T7 / AT-08)', () => {
 
 describe('PRI-904 trimToBudget — oversized semantics (T8 / AT-07)', () => {
   it('an entry larger than the whole principle budget is skipped, observable, and does not set truncated', () => {
-    const oversized = { principleId: 'HUGE', text: 'H'.repeat(5000), artifactId: 'a1', activationId: 'act_huge' };
+    const oversized = { principleId: 'HUGE', text: 'H'.repeat(RUNTIME_PRINCIPLE_BUDGET + 1000), artifactId: 'a1', activationId: 'act_huge' };
     const normal = { principleId: 'OK', text: 'ok text', artifactId: 'a2', activationId: 'act_ok' };
     const result = trimToBudget([oversized, normal], RUNTIME_PRINCIPLE_BUDGET, escapeXml, 0);
 
@@ -192,7 +192,7 @@ describe('PRI-904 trimToBudget — oversized semantics (T8 / AT-07)', () => {
 
   it('a single oversized entry alone injects nothing and does not loop', () => {
     const result = trimToBudget(
-      [{ principleId: 'ONLY', text: 'O'.repeat(9999), artifactId: 'a', activationId: 'act_only' }],
+      [{ principleId: 'ONLY', text: 'O'.repeat(RUNTIME_PRINCIPLE_BUDGET + 1000), artifactId: 'a', activationId: 'act_only' }],
       RUNTIME_PRINCIPLE_BUDGET,
       escapeXml,
       3,

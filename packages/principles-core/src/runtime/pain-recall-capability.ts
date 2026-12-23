@@ -45,7 +45,6 @@ import {
   type ItemAvailability,
   type PainRecallResult,
   type PainRecallStatus,
-  type PrincipleContractView,
   type SourceAvailability,
 } from './pain-recall-read-model.js';
 import type { SourceMaterialAuthorizationPort } from './source-material-authorization.js';
@@ -86,14 +85,14 @@ export interface PainRecallCapabilityQuery {
   readonly truncated: boolean;
 }
 
-export interface PainRecallCapabilityIntentContract {
+interface PainRecallCapabilityIntentContract {
   readonly ownerIntent: string;
   readonly targetBehavior: string;
   readonly forbiddenBehavior: string;
   readonly validationExpectation: string;
 }
 
-export interface PainRecallCapabilityPrincipleContract {
+interface PainRecallCapabilityPrincipleContract {
   readonly title: string | null;
   readonly statement: string | null;
   readonly rationale: string | null;
@@ -103,19 +102,19 @@ export interface PainRecallCapabilityPrincipleContract {
   readonly ownerRequirementGaps: readonly string[];
 }
 
-export interface PainRecallCapabilityIncidentDiagnosis {
+interface PainRecallCapabilityIncidentDiagnosis {
   readonly category: string;
   readonly rootCause: string;
   readonly isOriginalOwnerStatement: false;
 }
 
-export interface PainRecallCapabilityOwnerCorrection {
+interface PainRecallCapabilityOwnerCorrection {
   readonly text: string;
   readonly classification: string | null;
   readonly occurredAt: string | null;
 }
 
-export interface PainRecallCapabilityIncident {
+interface PainRecallCapabilityIncident {
   readonly occurredAt: string | null;
   readonly source: string | null;
   readonly host: string;
@@ -369,7 +368,7 @@ function capStringList(items: readonly string[], maxItems: number, maxItemChars:
 }
 
 function projectPrincipleContract(
-  contract: PrincipleContractView | null | undefined,
+  contract: PainRecallResult['principleContract'],
 ): PainRecallCapabilityPrincipleContract | null {
   if (!contract) return null;
   const intent = contract.intentContract === null

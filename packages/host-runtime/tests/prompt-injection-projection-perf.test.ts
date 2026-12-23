@@ -48,7 +48,7 @@ async function seedCandidates(workspaceDir: string, count: number): Promise<void
       const artifactId = `art-${principleId}`;
       // Mix realistic sizes; every 16th entry is oversized for the whole budget
       // so the packing decision exercises both branches at scale.
-      const size = i % 16 === 15 ? 4200 : 120 + (i % 7) * 40;
+      const size = i % 16 === 15 ? 10_500 : 120 + (i % 7) * 40;
       const text = `${principleId} `.padEnd(20, 'x') + '正文'.repeat(Math.ceil(size / 2));
       const at = new Date(base + i * 1000).toISOString();
       insertArtifact.run(artifactId, 'principle', `task-${principleId}`, principleId, null, '[]', 'validated', JSON.stringify({ principleId, text }), at, at);

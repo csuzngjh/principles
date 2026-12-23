@@ -173,14 +173,14 @@ export interface PainRecallQuery {
  * an authorization check is the R2 gap. The gate only REDACTS the response —
  * durable cleanup of the persisted copies is the R3 sweep's job.
  */
-export interface PrincipleIntentContractView {
+interface PrincipleIntentContractView {
   ownerIntent: string;
   targetBehavior: string;
   forbiddenBehavior: string;
   validationExpectation: string;
 }
 
-export interface PrincipleContractView {
+interface PrincipleContractView {
   title: string | null;
   statement: string | null;
   rationale: string | null;

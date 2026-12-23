@@ -111,7 +111,7 @@ describe('three MVP paths through the real production runtime', () => {
     const config = getDefaultPdConfig();
     config.features['host.workbuddy'].enabled = true;
     config.features['host.workbuddy.adaptive_activation'].enabled = true;
-    config.promptBudget = {hosts: {workbuddy: chars * 32}};
+    config.promptBudget = {hosts: {workbuddy: chars * 20}};
     config.adaptiveActivation = {endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture-model', apiKeyEnv: 'PD_WB_ADAPTIVE_TEST',
       ...(plan === 'replace' ? {replaceableActivationIds: ['act-WB_BIG']} : {}),
     };
