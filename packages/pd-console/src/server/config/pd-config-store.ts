@@ -1369,7 +1369,7 @@ export function updateAdaptiveActivationSettings(
   // be blocked by its own flag, but must still be blocked by Codex/OpenClaw.
   const otherHostAaEnabled = (['host.codex.adaptive_activation', 'host.openclaw.adaptive_activation', 'host.workbuddy.adaptive_activation'] as const)
     .filter((name) => name !== hostFlag && config.features[name]?.enabled === true);
-  if (hasService && otherHostAaEnabled.length > 0) {
+  if (hasService && isConfiguredSection(currentSection) && otherHostAaEnabled.length > 0) {
     return {
       ok: false,
       statusCode: 409,

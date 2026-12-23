@@ -181,7 +181,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   'host.workbuddy.adaptive_activation': {
     decision: 'KEEP_QUIET',
     consumers: ['workbuddy-adapter/src/pd-hook.ts'],
-    evidence: 'PRI-1105: WorkBuddy UserPromptSubmit uses the shared Native-gap selector only with a native generation_id.',
+    evidence: 'PRI-1105: WorkBuddy UserPromptSubmit uses the shared Native-gap selector only with a native generation_id. Default ON per Owner directive (2026-12-23); explicit enabled=false disables scoring.',
     decided: '2026-11-12',
     graduationCriteria: 'An approved native-host delivery and real scoring trial supports enabling this host.',
     retirementCriteria: 'Retire the flag if this host path is dropped or graduates.',
@@ -189,7 +189,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   'host.openclaw.adaptive_activation': {
     decision: 'KEEP_QUIET',
     consumers: ['openclaw-plugin/src/index.ts'],
-    evidence: 'PRI-1105: OpenClaw selection requires a current message with admission identity and preserves the existing fixed mapping.',
+    evidence: 'PRI-1105: OpenClaw selection requires a current message with admission identity and preserves the existing fixed mapping. Default ON per Owner directive (2026-12-23); explicit enabled=false disables scoring.',
     decided: '2026-11-12',
     graduationCriteria: 'An approved native-host delivery and real scoring trial supports enabling this host.',
     retirementCriteria: 'Retire the flag if this host path is dropped or graduates.',
@@ -197,7 +197,7 @@ export const QUIET_FLAG_LIFECYCLE: Readonly<Record<string, QuietFlagLifecycleEnt
   'host.codex.adaptive_activation': {
     decision: 'KEEP_QUIET',
     consumers: ['codex-adapter/src/pd-hook.ts', 'host-runtime/src/adaptive-priority-provider.ts'],
-    evidence: 'PRI-1170 (parent PRI-1105): independent quiet flag for the Codex UserPromptSubmit Adaptive Activation. Default OFF and independent of host.codex — flag-off is byte-identical Native output with ZERO selection requests (proven through the real hook entry in packages/codex-adapter/tests/pd-hook-adaptive.test.ts). PRI-1122 live batch: rollback passed; selection value undetermined.',
+    evidence: 'PRI-1170 (parent PRI-1105): independent quiet flag for the Codex UserPromptSubmit Adaptive Activation. Default ON per Owner directive (2026-12-23) and independent of host.codex — explicit enabled=false remains byte-identical Native output with ZERO selection requests (proven through the real hook entry in packages/codex-adapter/tests/pd-hook-adaptive.test.ts).',
     decided: '2026-11-10',
     graduationCriteria: 'An approved small-batch run card shows the frozen protocol completes inside 10 s with the right assembly outcome, then an explicit Owner default-on decision',
     retirementCriteria: 'Adaptive Activation descoped for Codex, or graduated into the host.codex contract (flag collapses into the existing host flag)',

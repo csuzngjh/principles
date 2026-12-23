@@ -34,6 +34,9 @@ function makeWorkspace(label: string): string {
 
 function writeConfig(root: string, mutate?: (config: ReturnType<typeof getDefaultPdConfig>) => void): void {
   const config = getDefaultPdConfig();
+  config.features['host.codex.adaptive_activation'].enabled = false;
+  config.features['host.openclaw.adaptive_activation'].enabled = false;
+  config.features['host.workbuddy.adaptive_activation'].enabled = false;
   mutate?.(config);
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
 }
@@ -255,14 +258,30 @@ describe('updateAdaptiveActivationSettings', () => {
     expect(updateAdaptiveActivationSettings(workspace, { timing: 'sync' }).ok).toBe(true);
   });
 
-  it('does not rewrite the shared service while another host has Adaptive enabled', () => {
+  it('does not rewrite an already-configured shared service while another host has Adaptive enabled', () => {
     const workspace = makeWorkspace('shared');
     writeConfig(workspace, (config) => {
       config.features['host.openclaw.adaptive_activation'].enabled = true;
+      config.adaptiveActivation = {
+        endpoint: 'https://existing.test/decisions',
+        model: 'existing-model',
+        apiKeyEnv: 'EXISTING_KEY',
+      };
     });
     const result = updateAdaptiveActivationSettings(workspace, { service: ADAPTIVE_ACTIVATION_SERVICE_PRESET.id });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toBe('shared_service_config_locked');
+  });
+
+  it('allows initial shared service setup on a fresh workspace with default-on adaptive flags', () => {
+    const workspace = makeWorkspace('fresh-default-on');
+    const config = getDefaultPdConfig();
+    expect(config.features['host.codex.adaptive_activation']?.enabled).toBe(true);
+    expect(config.features['host.openclaw.adaptive_activation']?.enabled).toBe(true);
+    expect(config.features['host.workbuddy.adaptive_activation']?.enabled).toBe(true);
+    fs.writeFileSync(path.join(workspace, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
+    const result = updateAdaptiveActivationSettings(workspace, { service: ADAPTIVE_ACTIVATION_SERVICE_PRESET.id });
+    expect(result.ok).toBe(true);
   });
   it('never invents a config file for a workspace that has none', () => {
     const workspace = makeWorkspace('no-config');

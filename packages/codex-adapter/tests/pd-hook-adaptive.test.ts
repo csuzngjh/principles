@@ -112,7 +112,7 @@ async function fixture(options: FixtureOptions): Promise<string> {
 
   const config = getDefaultPdConfig();
   config.features['host.codex'].enabled = true;
-  if (options.adaptive) config.features['host.codex.adaptive_activation'].enabled = true;
+  config.features['host.codex.adaptive_activation'].enabled = Boolean(options.adaptive);
   // PRI-1182: the Adaptive path reads its OWN endpoint + model + key reference.
   config.adaptiveActivation = {
     endpoint: DECISION_ENDPOINT,
