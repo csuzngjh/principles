@@ -108,7 +108,6 @@ export const TelemetryEventType = Type.Union([
   Type.Literal('dreamer_candidate_generated'),
   Type.Literal('dreamer_cancel_run_failed'),
   Type.Literal('dreamer_output_extraction_failed'),
-  Type.Literal('dreamer_mark_succeeded_failed'),
   Type.Literal('dreamer_update_output_failed'),
   Type.Literal('dreamer_raw_output_snapshot_failed'),
   Type.Literal('dreamer_context_partial'),
