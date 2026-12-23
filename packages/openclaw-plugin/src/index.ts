@@ -195,7 +195,7 @@ export async function resolveOpenClawNativeGap(
     onDiagnostic: (line) => api.logger.info(`[PD:AA] Native gap ${line.status}:${line.reason} sends=${line.sends} principleContext=${line.principleContext ?? 'not_reached'}`),
   });
   if (!adaptive.ok) {
-    if (adaptive.readiness !== 'disabled') api.logger.warn(`[PD:AA] ${adaptive.reason}`);
+    if (adaptive.readiness !== 'disabled' && config.effective.config.adaptiveActivation !== undefined) api.logger.warn(`[PD:AA] ${adaptive.reason}`);
     return undefined;
   }
   return adaptive.provider({

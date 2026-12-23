@@ -55,7 +55,7 @@ export interface AdaptiveInjectionRecordData {
   activationIds: string[];
 }
 
-export type AdaptiveActivationHostData = 'codex' | 'workbuddy';
+export type AdaptiveActivationHostData = 'codex' | 'workbuddy' | 'openclaw';
 
 export interface AdaptiveActivationViewData {
   workspaceDir: string;
@@ -96,11 +96,27 @@ export interface AdaptiveActivationViewData {
   lastRound?: {
     runId: string | null;
     appendedActivationId: string | null;
+    appendedPrincipleText?: string | null;
     activationIds: string[];
     independentRequestSent: boolean;
     matchedBy: readonly ['workspace', 'host', 'turn'];
   } | null;
   evidence: AdaptiveEvidenceData;
+  sendPrincipleContext?: boolean;
+  autoDiscovered?: {
+    endpoint: string;
+    model: string;
+    apiKeyEnv: string;
+  } | null;
+  availablePresets?: {
+    id: string;
+    label: string;
+    catalogProvider: string | null;
+    model: string;
+    endpoint: string;
+    apiKeyEnv: string;
+    credentialReady: boolean;
+  }[];
 }
 
 function isNullableString(v: unknown): v is string | null {
@@ -190,7 +206,7 @@ export function validateAdaptiveActivationView(v: unknown): AdaptiveActivationVi
   if (Object.hasOwn(v, 'host') && v.host !== null && v.host !== undefined) {
     if (!isObject(v.host)) return null;
     const h = v.host;
-    if ((h.kind !== 'codex' && h.kind !== 'workbuddy') || !isString(h.flag)
+    if ((h.kind !== 'codex' && h.kind !== 'workbuddy' && h.kind !== 'openclaw') || !isString(h.flag)
       || !isBoolean(h.enabled) || !isBoolean(h.serviceConfigured) || !isBoolean(h.saved)) return null;
     if (h.integrationEnabled !== undefined && !isBoolean(h.integrationEnabled)) return null;
     host = {
@@ -232,6 +248,60 @@ export function validateAdaptiveActivationView(v: unknown): AdaptiveActivationVi
       || r.independentRequestSent !== lastRecord.scored
       || r.activationIds.length !== lastRecord.activationIds.length
       || r.activationIds.some((id, index) => id !== lastRecord.activationIds[index])) return null;
+    if (Object.hasOwn(r, 'appendedPrincipleText') && r.appendedPrincipleText !== undefined && !isNullableString(r.appendedPrincipleText)) return null;
+    if (typeof r.appendedPrincipleText === 'string' && lastRound !== null) {
+      lastRound = { ...lastRound, appendedPrincipleText: r.appendedPrincipleText };
+    }
+  }
+
+  let sendPrincipleContext: boolean | undefined;
+  if (Object.hasOwn(v, 'sendPrincipleContext') && v.sendPrincipleContext !== undefined) {
+    if (!isBoolean(v.sendPrincipleContext)) return null;
+    ({ sendPrincipleContext } = v);
+  }
+
+  let autoDiscovered: AdaptiveActivationViewData['autoDiscovered'];
+  if (Object.hasOwn(v, 'autoDiscovered') && v.autoDiscovered !== undefined) {
+    if (v.autoDiscovered === null) {
+      autoDiscovered = null;
+    } else if (isObject(v.autoDiscovered)
+      && isString(v.autoDiscovered.endpoint)
+      && isString(v.autoDiscovered.model)
+      && isString(v.autoDiscovered.apiKeyEnv)) {
+      autoDiscovered = {
+        endpoint: v.autoDiscovered.endpoint,
+        model: v.autoDiscovered.model,
+        apiKeyEnv: v.autoDiscovered.apiKeyEnv,
+      };
+    } else {
+      return null;
+    }
+  }
+
+  let availablePresets: AdaptiveActivationViewData['availablePresets'];
+  if (Object.hasOwn(v, 'availablePresets') && v.availablePresets !== undefined) {
+    if (!Array.isArray(v.availablePresets)) return null;
+    const parsedPresets: NonNullable<AdaptiveActivationViewData['availablePresets']> = [];
+    for (const item of v.availablePresets) {
+      if (!isObject(item)
+        || !isString(item.id)
+        || !isString(item.label)
+        || !isNullableString(item.catalogProvider)
+        || !isString(item.model)
+        || !isString(item.endpoint)
+        || !isString(item.apiKeyEnv)
+        || !isBoolean(item.credentialReady)) return null;
+      parsedPresets.push({
+        id: item.id,
+        label: item.label,
+        catalogProvider: item.catalogProvider,
+        model: item.model,
+        endpoint: item.endpoint,
+        apiKeyEnv: item.apiKeyEnv,
+        credentialReady: item.credentialReady,
+      });
+    }
+    availablePresets = parsedPresets;
   }
 
   return {
@@ -264,5 +334,8 @@ export function validateAdaptiveActivationView(v: unknown): AdaptiveActivationVi
       parseFailures: evidence.parseFailures,
       logFilesRead: evidence.logFilesRead,
     },
+    ...(sendPrincipleContext !== undefined ? { sendPrincipleContext } : {}),
+    ...(autoDiscovered !== undefined ? { autoDiscovered } : {}),
+    ...(availablePresets !== undefined ? { availablePresets } : {}),
   };
 }

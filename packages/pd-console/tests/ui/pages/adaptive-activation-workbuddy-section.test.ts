@@ -15,10 +15,12 @@ import type { AdaptiveActivationViewData } from '../../../src/ui/utils/validator
 
 const fetchAdaptiveActivation = vi.fn();
 const updateAdaptiveActivation = vi.fn();
+const saveProviderCredential = vi.fn();
 
 vi.mock('../../../src/ui/api.js', () => ({
   fetchAdaptiveActivation: (...args: unknown[]) => fetchAdaptiveActivation(...args),
   updateAdaptiveActivation: (...args: unknown[]) => updateAdaptiveActivation(...args),
+  saveProviderCredential: (...args: unknown[]) => saveProviderCredential(...args),
 }));
 
 vi.mock('sonner', () => ({

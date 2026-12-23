@@ -59,6 +59,41 @@ export type AdaptiveModelResolution =
       readonly nextAction: string;
     };
 
+/**
+ * Zero-config auto-discovery: when `.pd/config.yaml` omits `adaptiveActivation`,
+ * check whether the user already has a saved credential (env or
+ * `~/.pd/credentials.yaml`) for any builtin Decisions classifier provider.
+ * Prefers OpenRouter `respan/span-01-lite:free` first, then falls back to the
+ * first catalog classifier whose default credential is present. Purely local
+ * (zero network I/O) and fail-closed when no credential exists.
+ */
+function autoDiscoverAdaptiveSelectionModel(
+  env: Record<string, string | undefined>,
+): AdaptiveSelectionModel | null {
+  const classifiers = pdProviderCatalog.listClassifiers();
+  if (classifiers.length === 0) return null;
+
+  const preferred = classifiers.find(
+    (entry) => entry.provider === 'openrouter' && entry.id === 'respan/span-01-lite:free',
+  );
+  const ordered = preferred
+    ? [preferred, ...classifiers.filter((entry) => entry !== preferred)]
+    : classifiers;
+
+  for (const entry of ordered) {
+    const apiKeyEnv = pdProviderCatalog.classifierDefaultApiKeyEnv(entry.provider);
+    if (!apiKeyEnv) continue;
+    if (pdProviderCredentials.resolve(apiKeyEnv, { env }).value !== null) {
+      return {
+        endpoint: entry.endpoint,
+        model: entry.id,
+        apiKeyEnv,
+      };
+    }
+  }
+  return null;
+}
+
 export function resolveAdaptiveSelectionModel(
   config: PdConfig,
   env: Record<string, string | undefined>,
@@ -78,6 +113,10 @@ export function resolveAdaptiveSelectionModel(
   // Decisions protocol is a single scoring endpoint, not a chat completion.
   const section = config.adaptiveActivation;
   if (!section) {
+    const discovered = autoDiscoverAdaptiveSelectionModel(env);
+    if (discovered !== null) {
+      return { ok: true, model: discovered };
+    }
     return {
       ok: false,
       readiness: 'needs_setup',

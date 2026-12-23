@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { cn } from "../../../lib/utils.js";
 import { SectionTitle } from "../../components/layout/section-title.js";
-import { fetchAdaptiveActivation, updateAdaptiveActivation } from "../../api.js";
+import { fetchAdaptiveActivation, saveProviderCredential, updateAdaptiveActivation } from "../../api.js";
 import type { AdaptiveActivationViewData, AdaptiveActivationHostData, AdaptiveInjectionRecordData } from "../../utils/validators.js";
 
 /**
@@ -52,6 +52,9 @@ export function AdaptiveActivationSection() {
   const [view, setView] = useState<AdaptiveActivationViewData | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
+  const [keyInput, setKeyInput] = useState<string>("");
+  const [savingKey, setSavingKey] = useState(false);
   // The ONE host this card is scoped to. Default keeps the original Codex card
   // (and its transport contract) intact; switching re-reads that host's state.
   const [host, setHost] = useState<AdaptiveActivationHostData>("codex");
@@ -86,7 +89,14 @@ export function AdaptiveActivationSection() {
   }, [host, pending]);
 
   const mutate = useCallback(
-    async (payload: { enabled?: boolean; service?: "decisions-openrouter-respan"; timing?: "sync" | "background" }) => {
+    async (payload: {
+      enabled?: boolean;
+      service?: "decisions-openrouter-respan";
+      catalogProvider?: string;
+      model?: string;
+      timing?: "sync" | "background";
+      sendPrincipleContext?: boolean;
+    }) => {
       // Defensive: never issue a write from a stale/partially loaded view.
       if (loading || pending || view === null) return;
       setPending(true);
@@ -105,6 +115,24 @@ export function AdaptiveActivationSection() {
       toast.success(t("pages.settings.adaptiveActivation.saveOk"));
     },
     [t, host, loading, pending, view],
+  );
+
+  const handleSaveKey = useCallback(
+    async (envName: string) => {
+      const trimmed = keyInput.trim();
+      if (!trimmed || savingKey) return;
+      setSavingKey(true);
+      const result = await saveProviderCredential(envName, trimmed);
+      setSavingKey(false);
+      if (!result.success) {
+        toast.error(result.error ?? t("pages.settings.adaptiveActivation.keySaveFailed"));
+        return;
+      }
+      setKeyInput("");
+      toast.success(t("pages.settings.adaptiveActivation.keySaved"));
+      await load();
+    },
+    [keyInput, savingKey, t, load],
   );
 
   const a11y = (key: string) => t(`pages.settings.adaptiveActivation.${key}`);
@@ -177,6 +205,17 @@ export function AdaptiveActivationSection() {
           : "reasonZero";
 
   const lastKind = lastRecord === null ? null : classifyLastResult(lastRecord);
+  const sharedServiceLocked = active.serviceConfigured && view.otherHostAaEnabled.length > 0;
+  const presets = view.availablePresets ?? [];
+  const activePreset = presets.find((p) => p.id === selectedPresetId)
+    ?? presets.find((p) => p.credentialReady)
+    ?? presets[0];
+  const displayEndpoint = active.serviceConfigured ? service.endpoint : (activePreset?.endpoint ?? service.endpoint);
+  const displayModel = active.serviceConfigured ? service.model : (activePreset?.model ?? service.model);
+  const displayApiKeyEnv = active.serviceConfigured ? service.apiKeyEnv : (activePreset?.apiKeyEnv ?? service.apiKeyEnv);
+  const displayCredentialReady = active.serviceConfigured
+    ? service.credentialSeenInConsoleProcess
+    : (activePreset?.credentialReady ?? service.credentialSeenInConsoleProcess);
 
   return (
     <section className="mb-8" aria-labelledby="section-adaptive-activation" data-testid="adaptive-activation-section">
@@ -200,7 +239,7 @@ export function AdaptiveActivationSection() {
           <span className="font-mono text-[11px] tracking-[0.14em] text-ink-4 uppercase">
             {a11y("hostLabel")}
           </span>
-          {(["codex", "workbuddy"] as const).map((kind) => (
+          {(["codex", "workbuddy", "openclaw"] as const).map((kind) => (
             <button
               key={kind}
               type="button"
@@ -213,7 +252,11 @@ export function AdaptiveActivationSection() {
                 host === kind ? "bg-gov text-paper" : "border border-line text-ink-3 hover:bg-line/40",
               )}
             >
-              {kind === "codex" ? a11y("hostCodex") : a11y("hostWorkbuddy")}
+              {kind === "codex"
+                ? a11y("hostCodex")
+                : kind === "workbuddy"
+                  ? a11y("hostWorkbuddy")
+                  : a11y("hostOpenclaw")}
             </button>
           ))}
           <span className="font-mono text-[11px] text-ink-4 break-all" data-testid="adaptive-host-flag">
@@ -421,23 +464,88 @@ export function AdaptiveActivationSection() {
           )}
         </div>
 
-        {/* Decision service — fixed preset, workspace-scoped, credentials by env name. */}
+        {/* Project context toggle (sendPrincipleContext). */}
+        {active.serviceConfigured && (
+          <div className="flex items-center justify-between gap-4 border border-line rounded-[4px] p-4 mb-4" data-testid="adaptive-context">
+            <div className="min-w-0">
+              <label htmlFor="adaptive-context-toggle" className="block text-sm font-medium text-ink">
+                {a11y("contextLabel")}
+              </label>
+              <p className="text-ink-3 text-body leading-relaxed mt-1">{a11y("contextHint")}</p>
+            </div>
+            <button
+              id="adaptive-context-toggle"
+              type="button"
+              role="checkbox"
+              aria-checked={view.sendPrincipleContext === true}
+              aria-label={a11y("contextLabel")}
+              data-testid="adaptive-context-toggle"
+              disabled={pending || loading}
+              onClick={() => void mutate({ sendPrincipleContext: !(view.sendPrincipleContext === true) })}
+              className={cn(
+                "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2 disabled:opacity-50 disabled:cursor-not-allowed",
+                view.sendPrincipleContext === true ? "bg-gov" : "bg-line",
+              )}
+            >
+              <span
+                className={cn(
+                  "inline-block h-4 w-4 transform rounded-full bg-paper transition-transform",
+                  view.sendPrincipleContext === true ? "translate-x-6" : "translate-x-1",
+                )}
+              />
+            </button>
+          </div>
+        )}
+
+        {/* Decision service — auto-discovered or catalog preset, workspace-scoped, inline key setup. */}
         <div className="border border-line rounded-[4px] p-4 mb-4" data-testid="adaptive-service">
           <div className="font-mono text-[11px] tracking-[0.14em] text-ink-4 uppercase mb-2">
             {a11y("serviceTitle")}
           </div>
           <p className="text-ink-3 text-body leading-relaxed mb-3">{a11y("serviceBody")}</p>
+          {!active.serviceConfigured && view.autoDiscovered && (
+            <div className="rounded-[4px] bg-green/15 border border-green/40 p-3 mb-3 text-[12px]" data-testid="adaptive-auto-discovered">
+              <div className="font-medium text-ink mb-1">{a11y("autoDiscoveredTitle")}</div>
+              <p className="text-ink-3 leading-relaxed">
+                {t("pages.settings.adaptiveActivation.autoDiscoveredBody", {
+                  env: view.autoDiscovered.apiKeyEnv,
+                  model: view.autoDiscovered.model,
+                })}
+              </p>
+            </div>
+          )}
+          {!active.serviceConfigured && presets.length > 1 && (
+            <div className="mb-3">
+              <label htmlFor="adaptive-preset-select" className="block text-[12px] text-ink-4 mb-1">
+                {a11y("presetLabel")}
+              </label>
+              <select
+                id="adaptive-preset-select"
+                data-testid="adaptive-preset-select"
+                value={activePreset?.id ?? ""}
+                disabled={pending || loading || replacementMode}
+                onChange={(e) => setSelectedPresetId(e.target.value)}
+                className="w-full rounded-[4px] border border-line bg-paper px-2.5 py-1.5 text-[12px] text-ink"
+              >
+                {presets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label} — {preset.credentialReady ? a11y("presetReady") : a11y("presetNeedsKey")}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-[12px] mb-3">
             <dt className="text-ink-4">{a11y("serviceEndpoint")}</dt>
-            <dd className="font-mono text-ink-2 break-all">{service.endpoint}</dd>
+            <dd className="font-mono text-ink-2 break-all">{displayEndpoint}</dd>
             <dt className="text-ink-4">{a11y("serviceModel")}</dt>
-            <dd className="font-mono text-ink-2 break-all">{service.model}</dd>
+            <dd className="font-mono text-ink-2 break-all">{displayModel}</dd>
             <dt className="text-ink-4">{a11y("serviceProvider")}</dt>
-            <dd className="font-mono text-ink-2">{service.provider ?? "—"}</dd>
+            <dd className="font-mono text-ink-2">{service.provider ?? activePreset?.catalogProvider ?? "—"}</dd>
             <dt className="text-ink-4">{a11y("serviceKeyEnv")}</dt>
-            <dd className="font-mono text-ink-2">{service.apiKeyEnv}</dd>
+            <dd className="font-mono text-ink-2">{displayApiKeyEnv}</dd>
           </dl>
-          {view.otherHostAaEnabled.length > 0 && (
+          {sharedServiceLocked && (
             <p className="text-ink-3 text-[12px] leading-relaxed mb-3" data-testid="adaptive-shared-lock">
               {a11y("serviceSharedLock")}
             </p>
@@ -447,18 +555,50 @@ export function AdaptiveActivationSection() {
           ) : (
             <button
               type="button"
-              disabled={pending || loading || replacementMode || view.otherHostAaEnabled.length > 0}
-              onClick={() => void mutate({ service: "decisions-openrouter-respan" })}
+              disabled={pending || loading || replacementMode}
+              onClick={() => {
+                if (activePreset && activePreset.catalogProvider !== null) {
+                  void mutate({ catalogProvider: activePreset.catalogProvider, model: activePreset.model });
+                } else {
+                  void mutate({ service: "decisions-openrouter-respan" });
+                }
+              }}
               className="inline-flex items-center rounded-[4px] border border-line px-3 py-1.5 text-[12px] text-ink hover:bg-line/40 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {a11y("serviceSave")}
             </button>
           )}
           <p className="text-ink-4 text-[11px] mt-2">
-            {service.credentialSeenInConsoleProcess
+            {displayCredentialReady
               ? a11y("credentialSeen")
               : a11y("credentialNotSeen")}
           </p>
+          {!displayCredentialReady && (
+            <div className="mt-3 pt-3 border-t border-line/60" data-testid="adaptive-inline-key-form">
+              <label htmlFor="adaptive-inline-key-input" className="block text-[11px] text-ink-3 mb-1.5">
+                {a11y("keyInputLabel")}
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="adaptive-inline-key-input"
+                  type="password"
+                  value={keyInput}
+                  onChange={(e) => setKeyInput(e.target.value)}
+                  placeholder={t("pages.settings.adaptiveActivation.keyInputPlaceholder", { env: displayApiKeyEnv })}
+                  disabled={savingKey || pending}
+                  className="flex-1 min-w-[200px] rounded-[4px] border border-line bg-paper px-2.5 py-1.5 font-mono text-[12px] text-ink"
+                />
+                <button
+                  type="button"
+                  disabled={savingKey || pending || keyInput.trim().length === 0}
+                  onClick={() => void handleSaveKey(displayApiKeyEnv)}
+                  className="inline-flex items-center rounded-[4px] bg-gov px-3 py-1.5 text-[12px] text-paper disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {a11y("keySave")}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* What actually leaves the process — and when. */}
@@ -504,6 +644,14 @@ export function AdaptiveActivationSection() {
                   ? t("pages.settings.adaptiveActivation.lastAssemblyAppended", { id: lastRound.appendedActivationId })
                   : a11y("lastAssemblyNative")}
               </dd>
+              {lastRound?.appendedPrincipleText && (
+                <>
+                  <dt className="text-ink-4">{a11y("lastPrincipleText")}</dt>
+                  <dd className="text-ink text-[12px] leading-relaxed" data-testid="adaptive-last-principle-text">
+                    {lastRound.appendedPrincipleText}
+                  </dd>
+                </>
+              )}
               <dt className="text-ink-4">{a11y("lastOrder")}</dt>
               <dd className="font-mono text-ink-3 break-all" data-testid="adaptive-last-order">
                 {(lastRound?.activationIds ?? []).join(" → ") || "—"}

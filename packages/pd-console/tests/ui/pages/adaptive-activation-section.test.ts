@@ -13,10 +13,12 @@ import type { AdaptiveActivationViewData } from '../../../src/ui/utils/validator
 
 const fetchAdaptiveActivation = vi.fn();
 const updateAdaptiveActivation = vi.fn();
+const saveProviderCredential = vi.fn();
 
 vi.mock('../../../src/ui/api.js', () => ({
   fetchAdaptiveActivation: (...args: unknown[]) => fetchAdaptiveActivation(...args),
   updateAdaptiveActivation: (...args: unknown[]) => updateAdaptiveActivation(...args),
+  saveProviderCredential: (...args: unknown[]) => saveProviderCredential(...args),
 }));
 
 vi.mock('sonner', () => ({
@@ -243,15 +245,43 @@ describe('AdaptiveActivationSection priority branches and actions', () => {
     await waitFor(() => expect(screen.getByTestId('adaptive-saved').textContent).toBe('savedLabel'));
   });
 
-  it('shows the shared-service lock and disables the service save', async () => {
+  it('allows initial service setup when other hosts are default-on, and shows shared-service lock once configured', async () => {
     fetchAdaptiveActivation.mockResolvedValue({
       success: true,
       data: makeView({ otherHostAaEnabled: ['openclaw'] }),
     });
     renderSection();
+    const saveBtn = (await screen.findByText('serviceSave')) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+    expect(screen.queryByTestId('adaptive-shared-lock')).toBeNull();
+  });
+
+  it('shows the shared-service lock when service is already configured and another host is enabled', async () => {
+    fetchAdaptiveActivation.mockResolvedValue({
+      success: true,
+      data: makeView({
+        codex: { enabled: true, serviceConfigured: true, saved: true, timing: 'sync' },
+        otherHostAaEnabled: ['openclaw'],
+      }),
+    });
+    renderSection();
     expect(await screen.findByTestId('adaptive-shared-lock')).toBeTruthy();
-    // The entry must not be able to rewrite the shared service config.
-    expect((screen.getByText('serviceSave') as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('renders auto-discovered ready banner and OpenClaw host tab', async () => {
+    fetchAdaptiveActivation.mockResolvedValue({
+      success: true,
+      data: makeView({
+        autoDiscovered: {
+          endpoint: 'https://openrouter.ai/api/v1/systemone',
+          model: 'respan/span-01-lite:free',
+          apiKeyEnv: 'OPENROUTER_API_KEY',
+        },
+      }),
+    });
+    renderSection();
+    expect(await screen.findByTestId('adaptive-auto-discovered')).toBeTruthy();
+    expect(screen.getByTestId('adaptive-host-openclaw')).toBeTruthy();
   });
 
   it('surfaces a save failure with its next action', async () => {

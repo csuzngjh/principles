@@ -512,6 +512,7 @@ export function createDecisionSelector(options: DecisionSelectorOptions): Decisi
 export interface RunAdaptiveSelectionOptions {
   readonly workspaceDir: string;
   readonly currentPrompt: string;
+  readonly priorMessages?: readonly {readonly text: string; readonly source?: string}[];
   readonly candidates: readonly ActivatedPrinciple[];
   readonly replacementByActivationId?: ReadonlyMap<string, ActivatedPrinciple> | undefined;
   /**
@@ -555,6 +556,7 @@ export async function runAdaptiveSelection(
 
   const built = buildBoundedSelectionInput({
     currentInput: options.currentPrompt,
+    ...(options.priorMessages !== undefined ? {priorMessages: options.priorMessages} : {}),
     candidates: options.candidates,
     replacementByActivationId: options.replacementByActivationId,
     ...(options.principleContext !== undefined ? {principleContext: options.principleContext} : {}),

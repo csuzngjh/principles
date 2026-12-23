@@ -625,6 +625,10 @@ async function fetchAdaptiveActivation(host?: AdaptiveActivationHostData): Promi
 async function updateAdaptiveActivation(payload: {
   enabled?: boolean;
   service?: 'decisions-openrouter-respan';
+  catalogProvider?: string;
+  model?: string;
+  timing?: 'sync' | 'background';
+  sendPrincipleContext?: boolean;
   host?: AdaptiveActivationHostData;
 }): Promise<ApiResponse<AdaptiveActivationViewData>> {
   return request<AdaptiveActivationViewData>(
