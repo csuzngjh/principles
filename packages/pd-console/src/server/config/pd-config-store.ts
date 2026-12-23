@@ -42,6 +42,7 @@ import type {
   PiAiOutputPathStrategy,
 } from '@principles/core/runtime';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
+import { resolveAdaptiveSelectionModel, type AdaptiveActivationFlag } from '@principles/host-runtime';
 import { errorMessage } from '../utils/response.js';
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -1122,7 +1123,7 @@ const ADAPTIVE_ACTIVATION_FLAG_NAMES: ReadonlySet<string> = new Set([
  */
 export type AdaptiveActivationHost = 'codex' | 'workbuddy' | 'openclaw';
 
-export const ADAPTIVE_ACTIVATION_HOST_FLAGS: Readonly<Record<AdaptiveActivationHost, string>> = {
+export const ADAPTIVE_ACTIVATION_HOST_FLAGS: Readonly<Record<AdaptiveActivationHost, AdaptiveActivationFlag>> = {
   codex: 'host.codex.adaptive_activation',
   workbuddy: 'host.workbuddy.adaptive_activation',
   openclaw: 'host.openclaw.adaptive_activation',
@@ -1280,7 +1281,8 @@ function readRawConfigForUpdate(
  *   Adaptive enabled;
  * - `host` selects ONE existing switch; enabling never touches a second one.
  *   Omitting it keeps the original Codex behaviour (PRI-1196 compatible).
- * - enable requires a complete section — it is never "enabled but unusable".
+ * - enable accepts a saved section or the runtime's existing local
+ *   auto-discovery; timing and context writes keep their section requirements.
  */
 function workbuddyIntegrationDisabled(): AdaptiveActivationUpdateResultErr {
   return {
@@ -1435,13 +1437,23 @@ export function updateAdaptiveActivationSettings(
         }
       : currentSection;
   if (enableRequested && !isConfiguredSection(effectiveSection)) {
-    return {
-      ok: false,
-      statusCode: 400,
-      error: 'adaptive_activation_not_configured',
-      message: 'Cannot enable Adaptive Activation: no complete adaptiveActivation section (endpoint, model, apiKeyEnv — or catalogProvider, model) is configured in this workspace.',
-      nextAction: `Save the '${ADAPTIVE_ACTIVATION_SERVICE_PRESET.id}' service preset first, or add adaptiveActivation: {endpoint, model, apiKeyEnv} (or {catalogProvider, model}) to .pd/config.yaml.`,
-    };
+    // Re-enable a default-on workspace the same way its runtime discovered
+    // the service before it was disabled. Probe only the selected host's
+    // post-toggle configuration, never pin a service or send a request.
+    const discovered = effectiveSection === undefined && !hasTiming && !hasSendPrincipleContext
+      && resolveAdaptiveSelectionModel({
+        ...config,
+        features: { ...config.features, [hostFlag]: { category: 'quiet', enabled: true } },
+      }, process.env, hostFlag).ok;
+    if (!discovered) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'adaptive_activation_not_configured',
+        message: 'Cannot enable Adaptive Activation: no complete adaptiveActivation section (endpoint, model, apiKeyEnv — or catalogProvider, model) is configured in this workspace.',
+        nextAction: `Save the '${ADAPTIVE_ACTIVATION_SERVICE_PRESET.id}' service preset first, or add adaptiveActivation: {endpoint, model, apiKeyEnv} (or {catalogProvider, model}) to .pd/config.yaml.`,
+      };
+    }
   }
   // PRI-1196: selection timing belongs to the SAME section as the service.
   // Writing it without a usable service would create an invalid section, and
