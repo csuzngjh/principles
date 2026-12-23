@@ -591,7 +591,7 @@ describe('Adaptive activation — actual local prompt entry', () => {
     // Packing revalidate already consumed its call inside sharedPrepared; the
     // hook-final revalidate is the next call → force it to fail
     // → restore('target_changed') with the Native baseline.
-    const spy = vi.spyOn(hostRuntime, 'revalidateAdaptivePrinciple').mockResolvedValue(false);
+    const spy = vi.spyOn(hostRuntime, 'revalidateAdaptivePrinciple').mockResolvedValue('invalid');
     try {
       const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
       const result = await handleBeforePromptBuild(admitted(), configured(target), packed);
@@ -785,15 +785,15 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
 
   const sentinelEvent = () => ({ ...makeMinimalEvent(), currentUserMessage: '[PD-AA:delivery-review:v1]\nReview delivery', currentUserMessageId: 'host-admission-1' }) as unknown as Parameters<typeof import('../../src/hooks/prompt.js').handleBeforePromptBuild>[0];
 
-  it.each(['append', 'replace'] as const)('only scores the Native gap for a host-admitted OpenClaw user message (%s)', async (plan) => {
+  it.each(['append', 'replace', 'rotation'] as const)('only scores the Native gap for a host-admitted OpenClaw user message (%s)', async (plan) => {
     for (const [id, text] of [
-      ['GAP1-SCOPE', plan === 'replace' ? 'OC_NATIVE_SCOPE'.repeat(45) : 'OC_NATIVE_SCOPE'],
-      ['GAP2-BIG', plan === 'replace' ? 'OC_DRAFT_ONLY'.repeat(5) : 'Oversized context '.repeat(240)],
+      ['GAP1-SCOPE', plan !== 'append' ? 'OC_NATIVE_SCOPE'.repeat(45) : 'OC_NATIVE_SCOPE'],
+      ['GAP2-BIG', plan !== 'append' ? 'OC_DRAFT_ONLY'.repeat(5) : 'Oversized context '.repeat(240)],
       ['GAP3-TARGET', 'OC_GAP_DELIVERY'],
     ] as const) {
       insertValidatedPrincipleArtifact({artifactId: `art-${id}`, principleId: id, text});
       await insertPromptActivation({artifactId: `art-${id}`, principleId: id});
-      if (plan === 'replace') await approve(`art-${id}`);
+      if (plan !== 'append') await approve(`art-${id}`);
     }
     const { renderPrinciplesToDirectives } = await import('@principles/core/runtime');
     const { escapeXml } = await import('@principles/core/prompt-builder');
@@ -806,7 +806,7 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
       }).length;
     };
     const chars = Math.max(charsWithout('GAP2-BIG'),
-      plan === 'replace' ? charsWithout('GAP3-TARGET') : 0) + 10;
+      plan !== 'append' ? charsWithout('GAP3-TARGET') : 0) + 10;
     const config = getDefaultPdConfig();
     config.features['host.openclaw.adaptive_activation'].enabled = true;
     config.promptBudget = {hosts: {openclaw: chars * 32}};
@@ -819,17 +819,18 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
     const { createOpenClawHostRuntime } = await import('../../src/host-runtime/openclaw-host-runtime.js');
     const ctx = makeCtx();
     const runtime = createOpenClawHostRuntime({
+      ...(plan === 'rotation' ? {roundKeyProvider: () => 3} : {}),
       adaptiveGapProvider: (...args) => resolveOpenClawNativeGap(...args, ctx.api),
       beforePromptBuild: (event, _context, prompt) => handleBeforePromptBuild(event, ctx, prompt),
     });
     const fetchFixture = vi.fn(async (_url, init) => {
       const body = JSON.parse(String(init?.body));
       const state = JSON.parse(body.state);
-      expect(state.currentInstruction).toBe('Please verify delivery');
+      expect(['Please verify delivery', '继续', '确认']).toContain(state.currentInstruction);
       expect(state.candidates.some((candidate: {text: string}) => candidate.text.includes('OC_NATIVE_SCOPE'))).toBe(false);
       const target = state.candidates.find((candidate: {text: string}) => candidate.text.includes('OC_GAP_DELIVERY'));
       expect(target).toBeDefined();
-      expect(target.replaces).toBe(plan === 'replace' ? 'OC_DRAFT_ONLY'.repeat(5) : undefined);
+      expect(target.replaces).toBe(plan !== 'append' ? 'OC_DRAFT_ONLY'.repeat(5) : undefined);
       // A replaceable candidate answers two conditions (value + safety); an
       // append candidate answers one. Both must clear the line to be selected.
       const targetId = `candidate_${target.ref}`;
@@ -847,7 +848,7 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
       expect(fetchFixture).not.toHaveBeenCalled();
       expect(native?.prependSystemContext).not.toContain('OC_GAP_DELIVERY');
       expect(native?.prependSystemContext).toContain('OC_NATIVE_SCOPE');
-      if (plan === 'replace') expect(native?.prependSystemContext).toContain('OC_DRAFT_ONLY');
+      if (plan !== 'append') expect(native?.prependSystemContext).toContain('OC_DRAFT_ONLY');
       const admitted = await runtime.dispatchBeforePromptBuild({
         ...makeMinimalEvent(), currentUserMessage: 'Please verify delivery', currentUserMessageId: 'host-admission-gap',
       }, ctx);
@@ -855,6 +856,120 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
       expect(admitted?.prependSystemContext).toContain('OC_GAP_DELIVERY');
       expect(admitted?.prependSystemContext).toContain('OC_NATIVE_SCOPE');
       expect(admitted?.prependSystemContext).not.toContain('OC_DRAFT_ONLY');
+      if (plan !== 'append') {
+        // F1 remediation: the outcome line names the displacement authority —
+        // 'openclaw_rotation' for the guarded automatic grant, 'listed' for an
+        // explicit Owner list — so an applied swap is Owner-visible evidence.
+        expect(ctx.api?.logger?.info).toHaveBeenCalledWith(expect.stringContaining(
+          `"replacementPermission":"${plan === 'replace' ? 'listed' : 'openclaw_rotation'}"`,
+        ));
+      }
+      if (plan === 'rotation') {
+        const follow = async (message: string, id: string, session = ctx.sessionId) => {
+          const before = fetchFixture.mock.calls.length;
+          await runtime.dispatchBeforePromptBuild({
+            ...makeMinimalEvent(), currentUserMessage: message, currentUserMessageId: id,
+          }, {...ctx, sessionId: session});
+          expect(fetchFixture).toHaveBeenCalledTimes(before + 1);
+          const body = JSON.parse(String(fetchFixture.mock.calls[before]?.[1]?.body));
+          const state = JSON.parse(body.state);
+          expect(state.currentInstruction).toBe(message);
+          return state.priorMessages;
+        };
+        expect(await follow('继续', 'foreign', 'another-session')).toEqual([]);
+        expect(await follow('继续', 'same-session')).toEqual([
+          {text: 'Please verify delivery', source: 'previous_user_task', index: 0},
+        ]);
+        expect(await follow('确认', 'not-continuation')).toEqual([]);
+        expect(await follow('继续', 'after-confirmation')).toEqual([]);
+        await follow('Please verify delivery', 'restart');
+        config.adaptiveActivation.endpoint = 'https://other.test/alpha/decisions';
+        fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+        expect(await follow('继续', 'changed-service')).toEqual([]);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('restores an automatic rotation swap whose outgoing directive lost its low-risk approval, under its own reason', async () => {
+    // F3 remediation red→green on the real dispatch chain: the hook-final
+    // recheck of an 'openclaw_rotation' swap must distinguish a risk upgrade
+    // (replacement_low_risk_changed) from content drift (replacement_changed).
+    // The pre-fix path reported 'replacement_changed' for both.
+    for (const [id, text] of [
+      ['GAP1-SCOPE', 'OC_NATIVE_SCOPE'.repeat(45)],
+      ['GAP2-BIG', 'OC_DRAFT_ONLY'.repeat(5)],
+      ['GAP3-TARGET', 'OC_GAP_DELIVERY'],
+    ] as const) {
+      insertValidatedPrincipleArtifact({artifactId: `art-${id}`, principleId: id, text});
+      await insertPromptActivation({artifactId: `art-${id}`, principleId: id});
+      await approve(`art-${id}`);
+    }
+    const { renderPrinciplesToDirectives } = await import('@principles/core/runtime');
+    const { escapeXml } = await import('@principles/core/prompt-builder');
+    const { readPromptActivationCandidates } = await import('@principles/host-runtime');
+    const snapshot = await readPromptActivationCandidates({workspaceDir: tempWorkspaceDir, includeAuthority: true});
+    const charsWithout = (id: string) => {
+      const wanted = snapshot.principles.filter(({principleId}) => principleId !== id);
+      return renderPrinciplesToDirectives(wanted, new Set(wanted.map((p) => p.principleId)), {
+        escapeFn: escapeXml, selfReportInstruction: snapshot.selfReportEnabled,
+      }).length;
+    };
+    const chars = Math.max(charsWithout('GAP2-BIG'), charsWithout('GAP3-TARGET')) + 10;
+    const config = getDefaultPdConfig();
+    config.features['host.openclaw.adaptive_activation'].enabled = true;
+    config.promptBudget = {hosts: {openclaw: chars * 32}};
+    config.adaptiveActivation = {endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture-model', apiKeyEnv: 'PD_OC_ADAPTIVE_TEST'};
+    fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+    const { resolveOpenClawNativeGap } = await import('../../src/index.js');
+    const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
+    const { createOpenClawHostRuntime } = await import('../../src/host-runtime/openclaw-host-runtime.js');
+    const ctx = makeCtx();
+    const runtime = createOpenClawHostRuntime({
+      roundKeyProvider: () => 3,
+      adaptiveGapProvider: (...args) => resolveOpenClawNativeGap(...args, ctx.api),
+      beforePromptBuild: (event, _context, prompt) => {
+        // Packing-time revalidation already ran inside the shared assembly;
+        // raise the outgoing approval's risk NOW so the hook-final recheck of
+        // the same dispatch sees the upgrade.
+        const db = new SqliteConnection(tempWorkspaceDir);
+        try { db.getDb().prepare("UPDATE approvals SET risk_level = 'high' WHERE artifact_id = 'art-GAP2-BIG'").run(); }
+        finally { db.close(); }
+        return handleBeforePromptBuild(event, ctx, prompt);
+      },
+    });
+    const fetchFixture = vi.fn(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const state = JSON.parse(body.state);
+      expect(state.currentInstruction).toBe('Please verify delivery');
+      const target = state.candidates.find((candidate: {text: string}) => candidate.text.includes('OC_GAP_DELIVERY'));
+      expect(target).toBeDefined();
+      const targetId = `candidate_${target.ref}`;
+      return Response.json({model: 'fixture-model', answers: Object.fromEntries(
+        Object.keys(body.questions).map((key) => [key, {
+          type: 'noul',
+          noul: key === targetId || key === `${targetId}_value` || key === `${targetId}_safety` ? 0.97 : 0.01,
+        }])
+      )});
+    });
+    vi.stubEnv('PD_OC_ADAPTIVE_TEST', 'fake');
+    vi.stubGlobal('fetch', fetchFixture);
+    try {
+      const admitted = await runtime.dispatchBeforePromptBuild({
+        ...makeMinimalEvent(), currentUserMessage: 'Please verify delivery', currentUserMessageId: 'host-admission-risk',
+      }, ctx);
+      expect(fetchFixture).toHaveBeenCalledTimes(1);
+      // The swap rolled back: Native baseline preserved with the outgoing kept.
+      expect(admitted?.prependSystemContext).not.toContain('OC_GAP_DELIVERY');
+      expect(admitted?.prependSystemContext).toContain('OC_NATIVE_SCOPE');
+      expect(admitted?.prependSystemContext).toContain('OC_DRAFT_ONLY');
+      // The restore carries the DISTINCT risk-upgrade reason, next to the
+      // displacement authority (F1) on the same outcome line.
+      expect(ctx.api?.logger?.info).toHaveBeenCalledWith(expect.stringContaining('"reason":"replacement_low_risk_changed"'));
+      expect(ctx.api?.logger?.info).toHaveBeenCalledWith(expect.stringContaining('"replacementPermission":"openclaw_rotation"'));
+      expect(ctx.api?.logger?.info).toHaveBeenCalledWith(expect.stringContaining('"addedTarget":false'));
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();

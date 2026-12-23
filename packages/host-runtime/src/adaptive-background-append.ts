@@ -181,7 +181,7 @@ export async function runAdaptiveBackgroundSelection(
   }
 
   const revalidationBudgetMs = Math.max(1, Math.min(1500, input.deadlineAt - (input.now?.() ?? Date.now())));
-  if (!await revalidateAdaptivePrinciple(input.workspaceDir, selected, AbortSignal.timeout(revalidationBudgetMs))) {
+  if (await revalidateAdaptivePrinciple(input.workspaceDir, selected, AbortSignal.timeout(revalidationBudgetMs)) !== 'valid') {
     return {status: 'unavailable', reason: 'target_changed', diagnostic};
   }
   const revisionFingerprint = fingerprintAdaptiveAppendRevision(selected);
@@ -236,7 +236,7 @@ export async function renderAcceptedAdaptiveAppend(input: {
     || read.principles.filter((candidate) => candidate.principleId === principle.principleId).length !== 1) {
     return {ok: false, reason: 'target_changed'};
   }
-  if (!await revalidateAdaptivePrinciple(input.workspaceDir, principle, input.signal)) {
+  if (await revalidateAdaptivePrinciple(input.workspaceDir, principle, input.signal) !== 'valid') {
     return {ok: false, reason: 'target_changed'};
   }
   const directive = renderAppendDirective(principle);

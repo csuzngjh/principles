@@ -3,6 +3,7 @@ import type { SqliteConnection } from '@principles/core/runtime';
 export interface PromptActivationAuthority {
   authority?: 'owner' | 'system_policy';
   approvedBy?: string;
+  lowRisk?: true;
 }
 
 /** Read the existing approval row without changing how activation is granted. */
@@ -45,7 +46,7 @@ export function readPromptActivationAuthorities(
     const chunk = uniqueIds.slice(offset, offset + CHUNK_SIZE);
     const placeholders = chunk.map(() => '?').join(',');
     const rows: unknown[] = db.prepare(`
-      SELECT artifact_id, decided_by FROM approvals
+      SELECT artifact_id, decided_by, risk_level FROM approvals
       WHERE channel = ? AND status = 'approved' AND artifact_id IN (${placeholders})
       ORDER BY decided_at DESC
     `).all(channel, ...chunk);
@@ -56,6 +57,7 @@ export function readPromptActivationAuthorities(
       const decidedBy = Object.hasOwn(row, 'decided_by') ? (row as Record<string, unknown>).decided_by : undefined;
       result.set(artifactId, {
         authority: 'owner',
+        ...(Object.getOwnPropertyDescriptor(row, 'risk_level')?.value === 'low' ? {lowRisk: true} : {}),
         approvedBy: typeof decidedBy === 'string' && decidedBy.length > 0 ? decidedBy : undefined,
       });
     }

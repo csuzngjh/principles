@@ -1045,6 +1045,10 @@ export async function handleBeforePromptBuild(
       hookInvocationId: adaptiveInvocationId, sessionId, nativeAdmissionId: adaptiveAdmissionId,
       operatorAdmissionId: adaptiveOperatorAdmission?.admissionId, claimId: adaptiveOperatorAdmission?.claimId,
       reason: adaptiveOutcome.reason, addedTarget: adaptiveOutcome.addedTarget,
+      // F1 remediation: name the displacement authority ('listed' /
+      // 'openclaw_rotation') on the same outcome line, so an applied automatic
+      // rotation swap is Owner-visible even where no invocation journal exists.
+      replacementPermission: sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission,
       payload: adaptiveOutcome.targetBodySha256 ? 'prepared' : 'none',
       targetBodySha256: adaptiveOutcome.targetBodySha256, submission: 'unknown',
     })}`);
@@ -1055,6 +1059,11 @@ export async function handleBeforePromptBuild(
     adaptiveOutcome,
     adaptiveAdmissionId,
     adaptiveOperatorAdmission,
+    // F1 remediation: the terminal receipt names the authority an applied
+    // displacement ran under ('listed' / 'openclaw_rotation'), so an automatic
+    // rotation swap is Owner-visible governance evidence. Survives a restore:
+    // the fallback keeps the original packing report.
+    replacementPermission: sharedActivePrinciplePrompt?.adaptivePacking?.replacementPermission,
     adaptiveJournalContext,
     recordAdaptive,
   });

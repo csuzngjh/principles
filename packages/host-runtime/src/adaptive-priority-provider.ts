@@ -172,6 +172,8 @@ export function resolveAdaptiveSelectionModel(
 }
 
 export interface AdaptiveSelectionDiagnosticLine {
+  readonly offeredCandidates?: number;
+  readonly sentCandidates?: number;
   readonly status: string;
   readonly reason: string;
   readonly stage: string;
@@ -226,6 +228,8 @@ export interface AdaptiveSelectionDiagnosticLine {
 }
 
 export interface CreateAdaptivePriorityProviderOptions {
+  /** Only the admitted OpenClaw path supplies a same-service continuation. */
+  readonly previousUserTask?: string;
   readonly workspaceDir: string;
   readonly model: AdaptiveSelectionModel;
   readonly requestTimeoutMs?: number;
@@ -298,6 +302,7 @@ export function createAdaptivePriorityProvider(
     });
     if (skip.skip || (candidates.length === 0 && excludedByBudget)) {
       options.onDiagnostic?.({
+        offeredCandidates: candidates.length, sentCandidates: 0,
         status: 'skipped',
         reason: skip.skip ? skip.reason : 'no_appendable_gap',
         stage: 'gate',
@@ -360,6 +365,7 @@ export function createAdaptivePriorityProvider(
     const outcome = await runAdaptiveSelection({
       workspaceDir: turnWorkspaceDir,
       currentPrompt: prompt,
+      ...(options.previousUserTask ? {previousUserTask: options.previousUserTask} : {}),
       candidates,
       replacementByActivationId,
       model: options.model,
@@ -388,6 +394,8 @@ export function createAdaptivePriorityProvider(
             : principleContext !== undefined && outcome.sends > 0 ? 'sent' : undefined;
 
     options.onDiagnostic?.({
+      offeredCandidates: candidates.length,
+      sentCandidates: outcome.sends ? outcome.diagnostics.sentCandidates ?? 0 : 0,
       status: outcome.status,
       reason: outcome.reason,
       stage: outcome.diagnostics.stage,
@@ -460,6 +468,8 @@ export function createAdaptivePriorityProviderForConfig(
   const provider = createAdaptivePriorityProvider({
     workspaceDir,
     model: resolved.model,
+    ...(options.flag === 'host.openclaw.adaptive_activation' && options.previousUserTask
+      ? {previousUserTask: options.previousUserTask} : {}),
     sendPrincipleContext,
     ...(options.requestTimeoutMs !== undefined ? {requestTimeoutMs: options.requestTimeoutMs} : {}),
     ...(options.outerDeadlineAt !== undefined ? {outerDeadlineAt: options.outerDeadlineAt} : {}),
