@@ -657,7 +657,7 @@ export { listObservedDesignGateSessions } from './workspace-behavior-evidence.js
 export { readDesignGateSpecSnapshot, describeCodexRuleContextFact } from './design-gate-facts.js';
 export { createCodexArtificerTrustedFactsPort } from './codex-artificer-trusted-facts.js';
 
-export { revalidateAdaptivePrinciple, createAdaptivePrincipleRevalidator, type AdaptivePrincipleReader } from './adaptive-principle-revalidation.js';
+export { revalidateAdaptivePrinciple, createAdaptivePrincipleRevalidator, type AdaptivePrincipleReader, type AdaptiveRevalidationOutcome } from './adaptive-principle-revalidation.js';
 
 export * from './adaptive-journal-reconciliation.js';
 

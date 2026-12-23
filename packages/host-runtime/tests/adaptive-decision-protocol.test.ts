@@ -207,11 +207,18 @@ describe('adjudicateDecision', () => {
     });
   });
 
+  it('abstains on a near tie rather than acting on score noise', () => {
+    expect(adjudicateDecision(scores(0.901, 0.900, 0.1), candidates)).toMatchObject({
+      status: 'uncertain', ref: null, reason: 'candidate_near_tie',
+    });
+  });
+
   it('uses the frozen criteria version, not a per-call tuning knob', () => {
     expect(ADAPTIVE_DECISION_CRITERIA).toEqual({
-      version: 'v4-20261116',
+      version: 'v5-20261222',
       selectThreshold: 0.7,
       insufficientThreshold: 0.6,
+      minimumLead: 0.02,
     });
   });
 });
@@ -230,6 +237,7 @@ describe('two-judgment replacement questions', () => {
       candidateSafetyQuestionId('c1'),
       ADAPTIVE_DECISION_INSUFFICIENT_QUESTION,
     ]);
+    expect(built.body.questions[candidateValueQuestionId('c1')]?.instructions).toContain('不要推测未提供的执行进度');
     const value = built.body.questions[candidateValueQuestionId('c1')].instructions;
     const safety = built.body.questions[candidateSafetyQuestionId('c1')].instructions;
     expect(value).toContain('直接帮助');

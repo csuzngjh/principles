@@ -184,6 +184,10 @@ export function assessWorkbuddyHostFacts(options: {
           // own state, never folded into a generic OFF.
           governance = { state: 'EXPLICITLY_DISABLED', configPath: governanceConfigPath };
         } else {
+          // Defensive only: with the registry default ON (2026-12-22), the
+          // effective flag is OFF exactly when the Owner wrote enabled=false,
+          // which the explicitOff branch above already caught. The state string
+          // stays in the JSON contract for output stability (review F3).
           governance = { state: 'DEFAULT_OFF', configPath: governanceConfigPath };
         }
       }
@@ -209,7 +213,9 @@ export function assessWorkbuddyHostFacts(options: {
 const LABELS: Record<WorkbuddyGovernanceState, string> = {
   ENABLED: 'ENABLED',
   EXPLICITLY_DISABLED: 'EXPLICITLY_DISABLED (your explicit opt-out was preserved)',
-  DEFAULT_OFF: 'DEFAULT_OFF (registry default — the config does not set the flag)',
+  // The registry default is ON (2026-12-22), so "registry default" no longer
+  // means OFF; the state string itself is kept for JSON-contract stability.
+  DEFAULT_OFF: 'DEFAULT_OFF (resolved OFF without an explicit opt-out — unreachable while the registry default is ON)',
   UNKNOWN: 'UNKNOWN (config unreadable)',
 };
 

@@ -24,6 +24,7 @@
  * Both directions are pinned — a decision with no attributable activation must
  * still write an UNLINKED receipt rather than invent lineage.
  */
+import { recordPromptDeliveryEvidence } from '../../src/core/intervention-evidence-recorder.js';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,7 +42,7 @@ import {
 import {
   setInjectedPrincipleIds,
   getInjectedPrincipleIds,
-  getInjectedActivationIds,
+  getSession,
   clearSession,
   seedSessionForTest,
 } from '../../src/core/session-tracker.js';
@@ -365,7 +366,11 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
       [SELF_REPORT_ACTIVATION_ID, ''],
     );
 
-    const written = recordSelfReportFromText(workspaceDir, SELF_REPORT_TEXT, sessionId);
+    recordPromptDeliveryEvidence({
+      workspaceDir, sessionId, runId: 'native-run',
+      injected: [{ principleId: SELF_REPORT_PRINCIPLE_ID, activationId: SELF_REPORT_ACTIVATION_ID, artifactId: `art-${SELF_REPORT_ACTIVATION_ID}` }],
+    });
+    const written = recordSelfReportFromText(workspaceDir, SELF_REPORT_TEXT, sessionId, { runId: 'native-run' });
 
     expect(written).toBe(1);
     const row = effectRow('self_reported');
@@ -374,21 +379,21 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
     expect(joinedActivationCount()).toBe(1);
   });
 
-  it('legacy caller without a pairing array still records the receipt (unlinked, unchanged)', () => {
+  it('a legacy caller without a native run does not create a self-report', () => {
     const sessionId = 'sess-pri899-legacy';
     seedSession(sessionId);
     insertActivation(SELF_REPORT_ACTIVATION_ID, SELF_REPORT_PRINCIPLE_ID, 'prompt');
-    // 3-arg call — the pre-PRI-899 signature used by older callers.
+    // A session-only snapshot is not authority for this callback.
     setInjectedPrincipleIds(sessionId, [SELF_REPORT_PRINCIPLE_ID], workspaceDir);
 
     const written = recordSelfReportFromText(workspaceDir, SELF_REPORT_TEXT, sessionId);
 
-    expect(written).toBe(1);
-    expect(effectRow('self_reported')?.activation_id).toBeNull();
+    expect(written).toBe(0);
+    expect(effectRow('self_reported')).toBeUndefined();
     expect(joinedActivationCount()).toBe(0);
   });
 
-  it('the tracked activation pairing is index-aligned, tri-state, and never handed out by reference', () => {
+  it('stores the injection pairing index-aligned and tri-state (R6: state contract via getSession; attribution itself now reads persisted deliveries)', () => {
     const sessionId = 'sess-pri899-pairing';
     const pairedPrincipleId = 'principle-a';
     seedSession(sessionId);
@@ -401,34 +406,33 @@ describe('PRI-899 — code_tool_hook effect receipts carry the winning activatio
       [SELF_REPORT_ACTIVATION_ID, ''],
     );
 
-    const ids = getInjectedPrincipleIds(sessionId);
-    const pairing = getInjectedActivationIds(sessionId);
-    expect(ids).toEqual([pairedPrincipleId, 'principle-b']);
-    // Same index order, so a consumer can resolve a reported principle to its
-    // own activation — and an empty entry stays empty rather than shifting.
-    expect(pairing).toEqual([SELF_REPORT_ACTIVATION_ID, '']);
+    // Same index order, so any consumer of the stored state can resolve a
+    // reported principle to its own activation — and an empty entry stays
+    // empty rather than shifting. (The production reader of this pairing was
+    // retired with the run-scoped receipt change; the writer contract is what
+    // remains, asserted on the stored state itself.)
+    expect(getSession(sessionId, workspaceDir)?.injectedPrincipleIds).toEqual([pairedPrincipleId, 'principle-b']);
+    expect(getSession(sessionId, workspaceDir)?.injectedActivationIds).toEqual([SELF_REPORT_ACTIVATION_ID, '']);
 
-    // Callers get copies: mutating what they were handed must not corrupt the
-    // session's recorded pairing.
-    (ids as string[]).reverse();
-    (pairing as string[]).push('act-injected-by-caller');
-    expect(getInjectedPrincipleIds(sessionId)).toEqual([pairedPrincipleId, 'principle-b']);
-    expect(getInjectedActivationIds(sessionId)).toEqual([SELF_REPORT_ACTIVATION_ID, '']);
-
+    recordPromptDeliveryEvidence({
+      workspaceDir, sessionId, runId: 'native-run',
+      injected: [{ principleId: pairedPrincipleId, activationId: SELF_REPORT_ACTIVATION_ID, artifactId: `art-${SELF_REPORT_ACTIVATION_ID}` }],
+    });
     const written = recordSelfReportFromText(
       workspaceDir,
       `📌 应用了你的原则「${pairedPrincipleId}」：先取证再下结论`,
       sessionId,
+      { runId: 'native-run' },
     );
     expect(written).toBe(1);
     expect(effectRow('self_reported')?.activation_id).toBe(SELF_REPORT_ACTIVATION_ID);
     expect(joinedActivationCount()).toBe(1);
 
-    // Known session with a known, empty pairing ⇒ [] (NOT undefined): an
-    // unknown session is the only thing that may report undefined.
+    // A pairing-free injection stores a KNOWN-EMPTY pairing (never stale),
+    // and an unknown session stays unknown.
     setInjectedPrincipleIds(sessionId, [pairedPrincipleId], workspaceDir);
-    expect(getInjectedActivationIds(sessionId)).toEqual([]);
-    expect(getInjectedActivationIds('sess-never-seen')).toBeUndefined();
+    expect(getSession(sessionId, workspaceDir)?.injectedActivationIds).toEqual([]);
+    expect(getSession('sess-never-seen', workspaceDir)?.injectedActivationIds).toBeUndefined();
   });
 });
 

@@ -22,7 +22,6 @@ import {
   trackBlock,
   setInjectedPrincipleIds,
   getInjectedPrincipleIds,
-  getInjectedActivationIds,
   getSession,
   listSessions,
   clearSession,
@@ -286,15 +285,18 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
               // Workspace B must NOT see workspace A's session before writing its own
               expect(getSession(sid, wsB)).toBeUndefined();
               expect(getInjectedPrincipleIds(sid, wsB)).toBeUndefined();
-              expect(getInjectedActivationIds(sid, wsB)).toBeUndefined();
               expect(listSessions(wsB).some((s) => s.sessionId === sid)).toBe(false);
 
-              // Writing to workspace B must not overwrite workspace A
+              // Writing to workspace B must not overwrite workspace A.
+              // (R6: the pairing reader getInjectedActivationIds is retired —
+              // run-scoped receipts read persisted deliveries now — so the
+              // pairing-isolation half of this invariant asserts the stored
+              // state the writer produced, through the same getSession view.)
               setInjectedPrincipleIds(sid, principlesB, wsB, principlesB.map((p) => `act-b-${p}`));
               expect(getInjectedPrincipleIds(sid, wsA)).toEqual(principlesA);
-              expect(getInjectedActivationIds(sid, wsA)).toEqual(principlesA.map((p) => `act-a-${p}`));
+              expect(getSession(sid, wsA)?.injectedActivationIds).toEqual(principlesA.map((p) => `act-a-${p}`));
               expect(getInjectedPrincipleIds(sid, wsB)).toEqual(principlesB);
-              expect(getInjectedActivationIds(sid, wsB)).toEqual(principlesB.map((p) => `act-b-${p}`));
+              expect(getSession(sid, wsB)?.injectedActivationIds).toEqual(principlesB.map((p) => `act-b-${p}`));
               expect(getSession(sid, wsA)?.blockedAttempts).toBe(1);
               expect(getSession(sid, wsB)?.blockedAttempts).toBe(0);
             } finally {
@@ -470,27 +472,29 @@ describe('Batch 1 Property Invariants — Core Workspace, Disposal, Memory, Isol
               aIds.reverse();
 
               const gotP = getInjectedPrincipleIds(sid, wsDir);
-              const gotA = getInjectedActivationIds(sid, wsDir);
               expect(gotP).toEqual(expectedP);
-              expect(gotA).toEqual(expectedA);
 
               // Mutate returned arrays
               (gotP as string[]).push('MUTATED-OUT-P');
-              (gotA as string[]).push('MUTATED-OUT-A');
 
-              // Mutate listSessions snapshot
+              // Mutate listSessions snapshot — both arrays must be cloned
+              // TOGETHER (PRI-899) even though the pairing reader itself is
+              // retired (R6): listSessions is still a production surface.
               const listed = listSessions(wsDir).find((s) => s.sessionId === sid);
               expect(listed?.injectedPrincipleIds).toEqual(expectedP);
               expect(listed?.injectedActivationIds).toEqual(expectedA);
               listed?.injectedPrincipleIds?.push('MUTATED-LIST-P');
               listed?.injectedActivationIds?.push('MUTATED-LIST-A');
 
-              // Authoritative stored state remains intact and index-aligned
+              // Authoritative stored state remains intact and index-aligned.
+              // (R6: the pairing copy-reader is retired — run-scoped receipts
+              // read persisted deliveries — so the stored state is asserted
+              // through getSession, the same live view production has.)
               const afterP = getInjectedPrincipleIds(sid, wsDir);
-              const afterA = getInjectedActivationIds(sid, wsDir);
+              const afterState = getSession(sid, wsDir);
               expect(afterP).toEqual(expectedP);
-              expect(afterA).toEqual(expectedA);
-              expect(afterP?.length).toBe(afterA?.length);
+              expect(afterState?.injectedActivationIds).toEqual(expectedA);
+              expect(afterState?.injectedPrincipleIds?.length).toBe(afterState?.injectedActivationIds?.length);
             } finally {
               clearSession(sid);
             }

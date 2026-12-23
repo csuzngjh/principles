@@ -70,10 +70,10 @@ export function handleLlmOutput(
     const text = event.assistantTexts.join('\n');
 
     // PRI-532: capture agent self-report 📌 lines into the receipt ledger
-    // (flag-gated inside the helper; never throws; 60s flag cache; persists a
-    // sha256 fingerprint only — F13 — never verbatim text).
+    // Require exact persisted prompt submission for this native run; retain
+    // only the bounded claim fingerprint, never verbatim text (F13).
     try {
-        recordSelfReportFromText(workspaceDir ?? '', text, ctx.sessionId, (ctx as { logger?: { warn?: (m: string) => void } }).logger);
+        recordSelfReportFromText(ctx.workspaceDir, text, ctx.sessionId, { runId: event.runId, logger: ctx.logger });
     } catch {
         // capture must never affect the trajectory/observability path (rc-9 is
         // handled per-row inside the helper; this guard is for the scan itself)

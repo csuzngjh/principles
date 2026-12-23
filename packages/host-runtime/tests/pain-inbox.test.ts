@@ -19,6 +19,7 @@ import {
   dismissPainInboxCandidate,
   expireStalePainInboxItems,
   listPainInboxItems,
+  openClawFeedback,
   snoozePainInboxCandidate,
   unsnoozePainInboxCandidate,
 } from '../src/pain-inbox.js';
@@ -116,6 +117,126 @@ describe('R2 Pain Inbox: confidence gate, unified listing, W3 CAS & W4 source_re
       reason: 'normal question',
     });
     expect(none.verdict).toBe('none');
+  });
+
+  // F3: fixtures are the EXACT envelope strings OpenClaw 2026.12.17 emits —
+  // leading auto-reply media notes (get-reply-run-context.ts:683 prepends
+  // [mediaNote, body]), numbered multi-file notes (media-note.ts:44,161), the
+  // trailing gateway line (chat-attachments.ts:164), and the embedded-runner
+  // appendix (backend.ts:54 `${prompt}\n\n${attachmentNote}`). The retired
+  // `[Replying to A]…[/Replying]` and "To send an image back…" shapes do not
+  // exist in OpenClaw and are no longer recognized here.
+  it('strips only real OpenClaw attachment envelopes from feedback', () => {
+    // Leading single-file note (auto-reply prepends the media note).
+    expect(openClawFeedback('[media attached: /home/u/Pictures/a.jpg (image/jpeg)]\n这个不对')).toBe('这个不对');
+    // Multi-file note: header + numbered lines, then the Owner body.
+    expect(openClawFeedback('[media attached: 2 files]\n[media attached 1/2: /tmp/a.png (image/png)]\n[media attached 2/2: /tmp/b.png (image/png)]\n不对，这里改错了')).toBe('不对，这里改错了');
+    // Trailing note line (gateway/embedded runner append after the prompt).
+    expect(openClawFeedback('这个不对\n[media attached: /tmp/a.jpg]')).toBe('这个不对');
+    expect(openClawFeedback('这个不对\n\n[media attached: /tmp/a.jpg (image/jpeg)]')).toBe('这个不对');
+    // Trailing multi-line note strips every standalone envelope line.
+    expect(openClawFeedback('这个不对\n[media attached: 2 files]\n[media attached 1/2: /tmp/a.png]\n[media attached 2/2: /tmp/b.png]')).toBe('这个不对');
+    // Ordinary in-body mentions are Owner content and stay intact.
+    expect(openClawFeedback('Mention [media attached: a.jpg] here')).toBe('Mention [media attached: a.jpg] here');
+    expect(openClawFeedback('See [media attached: a.jpg] below\n[media attached: /tmp/b.jpg]')).toBe('See [media attached: a.jpg] below');
+    // Owner text after the closing bracket on the SAME line is not a
+    // standalone envelope line: nothing on that line is removed.
+    expect(openClawFeedback('请保留\n[media attached: /tmp/a.jpg] 这里不对 [请修正]')).toBe('请保留\n[media attached: /tmp/a.jpg] 这里不对 [请修正]');
+    // A path that itself contains `]` does not read as a closed envelope; the
+    // line is kept rather than risk deleting what follows it.
+    expect(openClawFeedback('这个不对\n[media attached: /tmp/a]b.jpg] 补充说明')).toBe('这个不对\n[media attached: /tmp/a]b.jpg] 补充说明');
+    // An excerpt truncated mid-envelope carries no recoverable Owner body.
+    expect(openClawFeedback('[media attached: ' + 'x'.repeat(400))).toBe('');
+    // The REAL Telegram reply-quote block (inbound-meta.current-message.ts:28)
+    // is carried in the conversation-data channel and is NOT this function's
+    // contract; the string stays untouched until proven to reach PD's text.
+    expect(openClawFeedback('Current message:\n[Replying to: "hello"]\n#12: 这个不对')).toBe('Current message:\n[Replying to: "hello"]\n#12: 这个不对');
+    // Already-clean feedback passes through unchanged.
+    expect(openClawFeedback('这个不对')).toBe('这个不对');
+  });
+
+  it('recovers only matching OpenClaw feedback before truncation and keeps the verdict separate', async () => {
+    const ws = makeWorkspace();
+    const now = new Date('2026-12-02T12:00:00Z');
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    const prefix = '[media attached: ' + 'x'.repeat(550) + ']\n';
+    for (const id of [1, 2]) {
+      db.prepare('INSERT INTO user_turns (id,session_id,turn_index,raw_text,created_at) VALUES (?,?,?,?,?)')
+        .run(id, id === 1 ? 's' : 'other', id, prefix + (id === 1 ? 'Please correct this' : 'PRIVATE'), now.toISOString());
+      db.prepare(`INSERT INTO signal_confirmations (id,session_id,user_turn_rowid,occurrence_id,excerpt,terms_json,suggested_type,status,resolution,created_at,recent_assistant_turns_json)
+        VALUES (?, 's', ?, ?, ?, '[]','correction','pending','inbox_candidate',?,?)`)
+        .run(String(id), id, 'occ' + id, prefix.slice(0,400), now.toISOString(),
+          JSON.stringify({ turns: [{ summary: 'Previous answer', referenced: true }], verdict: { confidence: 0.61, reason: 'Explicit correction' } }));
+    }
+    db.close();
+    expect(JSON.stringify(listPainInboxItems({ workspaceDir: ws, now }))).not.toMatch(/Please correct this|Previous answer|Explicit correction/);
+    recordConversationIngestionConsent(ws, 'openclaw', { decision: 'granted', decidedVia: 'install_default', disclosureVersion: 'g2b-2026-11-12' });
+    const result = listPainInboxItems({ workspaceDir: ws, now });
+    expect(result.items.find(i => i.id === 'oc:1')).toMatchObject({
+      excerpt: 'Please correct this', confidence: 0.61, reasoning: 'Explicit correction', assistantContext: 'Previous answer',
+      // Snapshot written before the anchor kind was recorded → the weaker,
+      // honest "inferred" label instead of claiming a reference that cannot
+      // be proven (F5).
+      assistantContextKind: 'inferred',
+    });
+    expect(JSON.stringify(result)).not.toContain('PRIVATE');
+    expect(JSON.stringify(result)).not.toContain('[media attached');
+    const approved = await admitOwnerApprovedInboxCandidate({ workspaceDir: ws, itemId: 'oc:1', now });
+    expect(approved.ok).toBe(true);
+    const check = new Database(resolveTrajectoryDbPath(ws));
+    const payload = check.prepare('SELECT task_payload_json FROM governance_signal_admissions').get();
+    check.close();
+    expect(JSON.stringify(payload)).toContain('Please correct this');
+    expect(JSON.stringify(payload)).not.toContain('[media attached');
+  });
+
+  it('labels an explicitly anchored referenced reply as explicit (F5)', async () => {
+    const ws = makeWorkspace();
+    const now = new Date('2026-12-02T12:00:00Z');
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    recordConversationIngestionConsent(ws, 'openclaw', { decision: 'granted', decidedVia: 'install_default', disclosureVersion: 'g2b-2026-11-12' });
+    db.prepare(`INSERT INTO signal_confirmations (id,session_id,user_turn_rowid,occurrence_id,excerpt,terms_json,suggested_type,status,resolution,created_at,recent_assistant_turns_json)
+      VALUES ('sq-kind', 's', 1, 'occ-kind', '刚才那步不对', '[]','correction','pending','inbox_candidate',?,?)`)
+      .run(now.toISOString(),
+        JSON.stringify({
+          turns: [
+            { summary: 'Older turn', referenced: false },
+            { summary: 'The turn the Owner pointed back at', referenced: true, anchorReason: 'back_reference_tool_evidence' },
+          ],
+          verdict: { confidence: 0.6, reason: 'Explicit correction' },
+        }));
+    db.close();
+    const result = listPainInboxItems({ workspaceDir: ws, now });
+    expect(result.items.find(i => i.id === 'oc:sq-kind')).toMatchObject({
+      excerpt: '刚才那步不对',
+      assistantContext: 'The turn the Owner pointed back at',
+      assistantContextKind: 'explicit',
+    });
+  });
+
+  it('returns an already-clean stored excerpt as-is in the list and the admission payload (F6)', async () => {
+    const ws = makeWorkspace();
+    const now = new Date('2026-12-02T12:00:00Z');
+    const db = new Database(resolveTrajectoryDbPath(ws));
+    recordConversationIngestionConsent(ws, 'openclaw', { decision: 'granted', decidedVia: 'install_default', disclosureVersion: 'g2b-2026-11-12' });
+    // New-style queue rows store the ALREADY CLEANED feedback (the realtime
+    // writer excerpts pending.text, not the raw message). The recovery path
+    // must leave such an excerpt untouched — cleaning it again must be a
+    // no-op, not a mutation.
+    db.prepare('INSERT INTO user_turns (id,session_id,turn_index,raw_text,created_at) VALUES (1,\'s\',1,\'这个不对\',?)')
+      .run(now.toISOString());
+    db.prepare(`INSERT INTO signal_confirmations (id,session_id,user_turn_rowid,occurrence_id,excerpt,terms_json,suggested_type,status,resolution,created_at)
+      VALUES ('sq-clean', 's', 1, 'occ-clean', '这个不对', '[]','correction','pending','inbox_candidate',?)`)
+      .run(now.toISOString());
+    db.close();
+    const result = listPainInboxItems({ workspaceDir: ws, now });
+    expect(result.items.find(i => i.id === 'oc:sq-clean')).toMatchObject({ excerpt: '这个不对' });
+    const approved = await admitOwnerApprovedInboxCandidate({ workspaceDir: ws, itemId: 'oc:sq-clean', now });
+    expect(approved.ok).toBe(true);
+    const check = new Database(resolveTrajectoryDbPath(ws));
+    const payload: unknown = check.prepare('SELECT task_payload_json FROM governance_signal_admissions').get();
+    check.close();
+    expect(JSON.stringify(payload)).toContain('这个不对');
   });
 
   it('lists unified GSA + OpenClaw inbox items and bridges OpenClaw approval onto a GSA marker (W3)', async () => {

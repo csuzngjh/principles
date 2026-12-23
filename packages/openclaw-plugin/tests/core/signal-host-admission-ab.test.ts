@@ -394,7 +394,7 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     await settle();
     expect(painCalls()).toBe(0);
     expect(a.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
-    expect(a.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith(555);
+    expect(a.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith(555, expect.objectContaining({ confidence: 0.5, reason: 'scripted: unsure' }));
 
     // B column: the SAME low-confidence outcome for a legacy high-precision word.
     const b = makeHost(FROZEN_B, lowConfidenceCorrection());
@@ -403,7 +403,7 @@ describe('2C · OpenClaw host on the frozen lexicon', () => {
     await settle();
     expect(painCalls()).toBe(0);
     expect(b.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
-    expect(b.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith(555);
+    expect(b.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith(555, expect.objectContaining({ confidence: 0.5, reason: 'scripted: unsure' }));
     expect(b.enqueueSignalConfirmation).toHaveBeenCalledWith(expect.objectContaining({
       terms: ['这是错的'],
       suggestedType: 'correction',

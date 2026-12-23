@@ -204,6 +204,10 @@ describe('SqliteActivationStateStore', () => {
       mockDb.prepare.mockImplementation((sql: string) => {
         if (sql.includes('SELECT 1 FROM pi_artifacts')) return { get: artifactExists };
         if (sql.includes('SELECT content_json FROM pi_artifacts')) return { get: artifactContent };
+        if (sql.includes('SELECT source_task_id, source_principle_id, lineage_artifact_ids FROM pi_artifacts')) {
+          return { get: vi.fn().mockReturnValue({ source_task_id: 'scribe-original', source_principle_id: 'p-001', lineage_artifact_ids: '[]' }) };
+        }
+        if (sql.includes('FROM activation_decisions WHERE activation_id = (')) return { get: vi.fn().mockReturnValue(undefined) };
         if (sql.includes('FROM sqlite_master')) return { get: vi.fn().mockReturnValue({ exists: 1 }) };
         if (sql.includes('FROM source_rule_review_receipts')) return { get: receiptLookup };
         if (sql.includes('SELECT activation_id, deactivated_at FROM activations')) return { get: activationLookup };

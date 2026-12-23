@@ -472,3 +472,78 @@ describe('legacy text alias and single executed statement', () => {
     } finally { connection.close(); }
   });
 });
+
+describe('unanchored prompt replacements prove the reviewed predecessor', () => {
+  it('refuses a stale sibling replay inside the replacement transaction and preserves the newer live version', async () => {
+    const dir = tempWorkspace();
+    const connection = new SqliteConnection({ workspaceDir: dir });
+    try {
+      const p = randomUUID();
+      seedArtifact(connection, { artifactId: 'art-u1', taskId: 'task-u1', statement: 'u1', sourcePrincipleId: p });
+      seedArtifact(connection, { artifactId: 'art-u2', taskId: 'task-u2', statement: 'u2', sourcePrincipleId: p, lineage: ['art-u1'] });
+      seedArtifact(connection, { artifactId: 'art-u3', taskId: 'task-u3', statement: 'u3', sourcePrincipleId: p, lineage: ['art-u1'] });
+      const store = new SqliteActivationStateStore(connection);
+      await seedLiveActivation(store, 'act-u1', 'art-u1');
+      // The newer sibling legitimately replaces the shared base first.
+      expect((await store.replacePromptActivation({
+        newRecord: { activationId: 'act-u3', idempotencyKey: 'art-u3::prompt', artifactId: 'art-u3', channel: 'prompt', action: 'prompt_activate', targetRef: 'ledger://u3', activatedAt: '2026-10-08T02:00:00.000Z', deactivatedAt: null },
+        supersededActivationId: 'act-u1', supersededArtifactId: 'art-u1',
+        decidedBy: 'Alice', decidedAt: '2026-10-08T02:00:00.000Z', reasonCode: 'prompt_revision_replacement', note: 'newer sibling approved',
+      })).status).toBe('replaced');
+      // Replaying the stale sibling's receipt must not retire the newer version.
+      await expect(store.replacePromptActivation({
+        newRecord: { activationId: 'act-u2', idempotencyKey: 'art-u2::prompt', artifactId: 'art-u2', channel: 'prompt', action: 'prompt_activate', targetRef: 'ledger://u2', activatedAt: '2026-10-08T03:00:00.000Z', deactivatedAt: null },
+        supersededActivationId: 'act-u3', supersededArtifactId: 'art-u3',
+        decidedBy: 'Alice', decidedAt: '2026-10-08T03:00:00.000Z', reasonCode: 'prompt_revision_replacement', note: 'stale sibling replay',
+      })).rejects.toThrow('prompt_replacement_reviewed_base_changed');
+      expect((await store.getActivationStatus('art-u3::prompt'))?.deactivatedAt).toBeNull();
+      expect(await store.getActivationStatus('art-u2::prompt')).toBeNull();
+      expect(connection.getDb().prepare("SELECT COUNT(*) AS n FROM activation_decisions WHERE decision = 'supersede'").all()).toEqual([{ n: 1 }]);
+    } finally { connection.close(); }
+  });
+
+  it('detects the lineage-proven live predecessor, then refuses the stale sibling after the base changed', async () => {
+    const dir = tempWorkspace();
+    const connection = new SqliteConnection({ workspaceDir: dir });
+    try {
+      const p = randomUUID();
+      const artifactStore = new SqlitePIArtifactStore(connection);
+      const stateStore = new SqliteActivationStateStore(connection);
+      seedArtifact(connection, { artifactId: 'art-u1', taskId: 'task-u1', statement: 'u1', sourcePrincipleId: p });
+      seedArtifact(connection, { artifactId: 'art-u2', taskId: 'task-u2', statement: 'u2', sourcePrincipleId: p, lineage: ['art-u1'] });
+      seedArtifact(connection, { artifactId: 'art-u3', taskId: 'task-u3', statement: 'u3', sourcePrincipleId: p, lineage: ['art-u1'] });
+      await seedLiveActivation(stateStore, 'act-u1', 'art-u1');
+      const getArtifactById = async (id: string) => {
+        const r = await artifactStore.getArtifactById(id);
+        return r ? await snapshotOf(artifactStore, id) : null;
+      };
+      // Control: while the reviewed base is live (a plain activation, no
+      // replacement era), replacement is detected.
+      const proven = await detectPromptReplacementTarget({
+        approvalArtifactId: 'art-u2',
+        getArtifactById,
+        listPromptActivations: () => stateStore.listPromptActivations(),
+        listReplacementSupersedeActivationIds: () => stateStore.listPromptReplacementSupersedeActivationIds(),
+      });
+      expect(proven).toMatchObject({ ok: true, target: { supersededActivationId: 'act-u1', supersededArtifactId: 'art-u1' } });
+
+      // The Owner approves the sibling u3 instead, which replaces u1 through
+      // the real replacement transaction (the durable supersede decision is
+      // what marks the new era); the stale u2 approval no longer proves the
+      // live version it would replace.
+      expect((await stateStore.replacePromptActivation({
+        newRecord: { activationId: 'act-u3', idempotencyKey: 'art-u3::prompt', artifactId: 'art-u3', channel: 'prompt', action: 'prompt_activate', targetRef: 'ledger://u3', activatedAt: '2026-10-07T09:00:00.000Z', deactivatedAt: null },
+        supersededActivationId: 'act-u1', supersededArtifactId: 'art-u1',
+        decidedBy: 'Alice', decidedAt: '2026-10-07T09:00:00.000Z', reasonCode: 'prompt_revision_replacement', note: 'newer sibling approved',
+      })).status).toBe('replaced');
+      const stale = await detectPromptReplacementTarget({
+        approvalArtifactId: 'art-u2',
+        getArtifactById,
+        listPromptActivations: () => stateStore.listPromptActivations(),
+        listReplacementSupersedeActivationIds: () => stateStore.listPromptReplacementSupersedeActivationIds(),
+      });
+      expect(stale.ok).toBe(false);
+      if (!stale.ok) expect(stale.error).toBe('prompt_replacement_reviewed_base_changed');
+    } finally { connection.close(); }
+  });
+});

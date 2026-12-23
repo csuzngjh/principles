@@ -69,6 +69,18 @@ async function installMocks(page: Page): Promise<void> {
     }
     await route.fulfill({ response, json });
   });
+  // Keep the in-place ReviewCard session flow under test even when
+  // owner_brief_generation defaults ON (which redirects /review/:id to /workbench).
+  await page.route('**/api/config/summary', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (Array.isArray(json?.data?.features)) {
+      for (const f of json.data.features) {
+        if (f && f.id === 'owner_brief_generation') f.enabled = false;
+      }
+    }
+    await route.fulfill({ response, json });
+  });
   // Hermetic queue: no owner decisions, two approval cards in a fixed order.
   await page.route('**/api/governance/owner-decisions', (route) => route.fulfill({
     status: 200,

@@ -978,13 +978,59 @@ describe('PRI-788 G2: LLM 不可用时候选持久化入队', () => {
       }),
     });
 
-    host.detectSync('这个不对', 'sess-g2-inbox', 'user', { captureAuthorized: true, turnIndex: 9 });
+    host.detectSync('[media attached: ' + 'x'.repeat(550) + ']\n' + '这个不对', 'sess-g2-inbox', 'user', { captureAuthorized: true, turnIndex: 9 });
     await flushAsync();
 
     expect(wctx.trajectory.enqueueSignalConfirmation).toHaveBeenCalledTimes(1);
+    // F4: the excerpt must be EXACTLY the cleaned Owner text — a loose
+    // not-containing assertion also accepts an empty or wrong excerpt.
+    const enqueueArg = wctx.trajectory.enqueueSignalConfirmation.mock.calls[0][0] as { excerpt: string };
+    expect(enqueueArg).toMatchObject({ excerpt: '这个不对' });
+    expect(enqueueArg.excerpt).not.toContain('media attached');
     expect(wctx.trajectory.markSignalConfirmationInboxCandidate).toHaveBeenCalledTimes(1);
-    expect(wctx.trajectory.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith('sq_test_confirm');
+    expect(wctx.trajectory.markSignalConfirmationInboxCandidate).toHaveBeenCalledWith('sq_test_confirm', expect.objectContaining({ confidence: 0.5, reason: 'possible correction' }));
     expect(emitPainDetectedEvent).not.toHaveBeenCalled();
+  });
+
+  // F5: the referenced snapshot entry records HOW the anchor was resolved so
+  // the Pain Inbox can label explicit back-references differently from
+  // inferred latest-turn anchors. Presentation-only: the classifier prompt is
+  // built from summary/referenced only.
+  it('records the anchor reason on the referenced snapshot entry', async () => {
+    const wctx = makeWctxForQueue();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    trajectory.getAssistantTurnContext = vi.fn().mockReturnValue({
+      priorTurnCount: 2,
+      recentTurns: [
+        { id: 4, sanitizedText: 'older answer' },
+        { id: 7, sanitizedText: 'the turn the Owner pointed back at' },
+      ],
+      anchorTurn: null,
+    });
+    const host = makeHost(wctx, {
+      keywordStore: testStore,
+      config: testConfig,
+      isAutoPainAuthorized: () => true,
+      llmClassifier: async () => ({ is_feedback: true, type: 'correction', confidence: 0.5, reason: 'possible correction' }),
+    });
+
+    host.detectSync('刚才那步不对', 'sess-g2-anchor', 'user', {
+      captureAuthorized: true,
+      turnIndex: 3,
+      referencesAssistantTurnId: 7,
+      anchorReason: 'back_reference_tool_evidence',
+    });
+    await flushAsync();
+
+    const arg = wctx.trajectory.enqueueSignalConfirmation.mock.calls[0]?.[0] as {
+      recentAssistantTurns: { summary: string; referenced: boolean; anchorReason?: string }[];
+    };
+    const referenced = arg.recentAssistantTurns.find((t) => t.referenced === true);
+    expect(referenced).toMatchObject({
+      summary: 'the turn the Owner pointed back at',
+      anchorReason: 'back_reference_tool_evidence',
+    });
+    expect(arg.recentAssistantTurns.filter((t) => t.referenced !== true).every((t) => t.anchorReason === undefined)).toBe(true);
   });
 
   it('zero keyword match without an LLM verdict → no enqueue, and the drop is logged (not claimed as queued)', async () => {
@@ -1126,6 +1172,76 @@ describe('PRI-788 G2: confirmPendingSignal', () => {
 
     expect(classifier).toHaveBeenCalledWith('这个不对', contextSnapshot, expect.any(Function));
     expect(result.disposition).toBe('confirmed');
+  });
+
+  // F2 (a): a legacy queue row whose excerpt was truncated INSIDE an
+  // attachment envelope yields '' from openClawFeedback. The batch path must
+  // recover the real Owner turn (same rowid, text still starts with the stored
+  // excerpt) and classify THAT text — not classify an empty string.
+  it('recovers the real Owner turn text before classifying a legacy unclosed-envelope excerpt', async () => {
+    const wctx = makeWctx();
+    // The envelope line alone is longer than the legacy 400-char excerpt, so
+    // the stored excerpt is cut INSIDE it and never reaches a closing bracket:
+    // openClawFeedback(excerpt) is '' — the state this path exists for.
+    const fullTurn = `[media attached: /tmp/${'x'.repeat(500)}.jpg]\n这个不对`;
+    // What the legacy writer persisted: the RAW message's first 400 chars.
+    const legacyExcerpt = fullTurn.slice(0, 400);
+    expect(legacyExcerpt).not.toContain(']');
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    trajectory.getCorrectionTurnByRowid = vi.fn().mockReturnValue({
+      turnIndex: 3, text: fullTurn, referencesAssistantTurnId: null, occurredAt: '2026-12-01T00:00:00Z',
+    });
+    trajectory.confirmSignalAndMarkTurn = vi.fn().mockReturnValue({ signalCommitted: true, turnUpdated: true });
+    const recorder = vi.fn();
+    const host = makeHost(wctx, {
+      keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder,
+    });
+    const classifier = vi.fn(async () => ({
+      is_feedback: false, type: 'none', confidence: 1, reason: '普通聊天',
+    }));
+
+    const result = await host.confirmPendingSignal(
+      { id: 'sq_rec', sessionId: 'sess-c', userTurnRowid: 55, occurrenceId: 'occ-55', excerpt: legacyExcerpt, terms: ['不对'], termsVerified: true },
+      classifier,
+    );
+
+    // Classified on exactly the RECOVERED Owner text: recovering before the
+    // empty-feedback check is what makes this call happen at all (the stored
+    // excerpt alone yields ''), and nothing of the envelope reaches the model.
+    expect(classifier).toHaveBeenCalledWith('这个不对', undefined, expect.any(Function));
+    expect(result.disposition).toBe('rejected');
+  });
+
+  // F2 (b): with NO recoverable Owner text the batch path must NOT call the
+  // classifier at all, must NOT write a terminal state, and must NOT feed the
+  // keyword store — the row stays pending and retryable (rc-9: observable skip).
+  it('unrecoverable empty feedback → classifier skipped, no terminal write, no keyword feedback', async () => {
+    const wctx = makeWctx();
+    const trajectory = wctx.trajectory as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    trajectory.getCorrectionTurnByRowid = vi.fn().mockReturnValue(undefined);
+    trajectory.confirmSignalAndMarkTurn = vi.fn();
+    const recorder = vi.fn();
+    const host = makeHost(wctx, {
+      keywordStore: testStore, config: testConfig, cueFeedbackRecorder: recorder,
+    });
+    const classifier = vi.fn(async () => ({
+      is_feedback: false, type: 'none', confidence: 1, reason: '普通聊天',
+    }));
+
+    const result = await host.confirmPendingSignal(
+      { id: 'sq_empty', sessionId: 'sess-c', userTurnRowid: 55, occurrenceId: 'occ-55', excerpt: '[media attached: ' + 'x'.repeat(390), terms: ['不对'], termsVerified: true },
+      classifier,
+    );
+
+    expect(classifier).not.toHaveBeenCalled();
+    // Distinguishable, NON-terminal: like authDenied/unavailable the row stays
+    // pending, but the observer can tell the difference and keep processing.
+    expect(result.disposition).toBe('failed');
+    expect(result.emptyFeedback).toBe(true);
+    expect(result.terminalCommitted).toBeUndefined();
+    expect(trajectory.confirmSignalAndMarkTurn).not.toHaveBeenCalled();
+    expect(recorder).not.toHaveBeenCalled();
+    expect(emitPainDetectedEvent).not.toHaveBeenCalled();
   });
 });
 

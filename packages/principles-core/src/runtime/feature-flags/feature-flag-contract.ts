@@ -226,7 +226,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // owner_brief tasks and the Console projection.
   // flag-off must stay byte-identical to the pre-brief behavior. Roll back = leave
   // it off (or set enabled: false in .pd/config.yaml).
-  { id: 'owner_brief_generation', category: 'quiet', enabled: false, since: '2026-12-17', description: 'Owner-brief generation stage: model calls that restate a pending approval subject in plain language, with a deterministic templated fallback. Default off; flag-off = no brief task is seeded or leased, and the approval flow is unchanged.' },
+  { id: 'owner_brief_generation', category: 'quiet', enabled: true, since: '2026-12-17', description: 'Owner-brief generation stage: model calls that restate a pending approval subject in plain language, with a deterministic templated fallback. Default ON per Owner directive (2026-12-22); explicit enabled=false disables brief task seeding and leasing while leaving the approval flow unchanged.' },
 
   // MVP-Quiet — opt-in or opt-out via config; enabled value varies per flag
   // Only flags with real consumption paths are registered (PRI-239 constraint)
@@ -263,7 +263,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlagDefinition[] = [
   // opts in explicitly. Flag-off = the WorkBuddy hook entry emits neutral JSON
   // + exit 0 with an observable skip record (rc-9), no dispatch, no
   // transcript access. Enable via .pd/config.yaml: host.workbuddy: { enabled: true }.
-  { id: 'host.workbuddy', category: 'quiet', enabled: false, since: '2026-10-12', description: 'WorkBuddy host adapter (ADR-0020 third host, SPEC workbuddy-host-adapter v0.3.0 OD-03). Default OFF; explicit user opt-in required. Flag-off = neutral JSON + exit 0 + observable skip, no dispatch, no transcript reads.' },
+  { id: 'host.workbuddy', category: 'quiet', enabled: true, since: '2026-10-12', description: 'WorkBuddy host adapter (ADR-0020 third host, SPEC workbuddy-host-adapter v0.3.0 OD-03). Default ON per Owner directive (2026-12-22); explicit enabled=false emits neutral JSON + exit 0 + observable skip, no dispatch, no transcript reads.' },
   // L3 — automatic diagnosis in OpenClaw (SPEC-PD-AGENT-PAIN-INGRESS-001 §8.4 /
   // TECHNICAL-DESIGN §8.4). Gates ONE half of the degradation ladder: the
   // OpenClaw background internalization consumer runs at most one diagnostician

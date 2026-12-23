@@ -194,12 +194,12 @@ describe('assessWorkbuddyHostFacts — four independent facts (real fixtures)', 
     });
   });
 
-  it('C5.15 loader-valid config WITHOUT the flag key → DEFAULT_OFF, never a fabricated opt-out', () => {
+  it('C5.15 loader-valid config WITHOUT the flag key → ENABLED (default-on), never a fabricated opt-out', () => {
     withHome((home) => {
       // Loader-valid governance config that never mentions host.workbuddy.
       writeGovernanceConfigWithoutHostFlag(home);
       const facts = assessWorkbuddyHostFacts({ homeDir: home, configDirOverride: path.join(home, '.workbuddy') });
-      expect(facts.governance.state).toBe('DEFAULT_OFF');
+      expect(facts.governance.state).toBe('ENABLED');
     });
   });
 

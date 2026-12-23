@@ -65,11 +65,11 @@ describe('revalidateAdaptivePrinciple', () => {
       .resolves.toBe(false);
   });
 
-  it('rejects an already aborted signal and returns false if timeout aborts during the read', async () => {
+  it('rejects an already aborted signal and returns invalid if timeout aborts during the read', async () => {
     const alreadyAborted = new AbortController();
     alreadyAborted.abort();
     await expect(revalidateAdaptivePrinciple('workspace', expected, alreadyAborted.signal))
-      .resolves.toBe(false);
+      .resolves.toBe('invalid');
 
     const duringRead = new AbortController();
     let finishRead!: (result: PromptActivationCandidates) => void;
@@ -82,7 +82,7 @@ describe('revalidateAdaptivePrinciple', () => {
 
   it('uses the real readPromptActivationCandidates reader by default', async () => {
     await expect(revalidateAdaptivePrinciple('missing-workspace', expected, new AbortController().signal))
-      .resolves.toBe(false);
+      .resolves.toBe('invalid');
   });
 });
 

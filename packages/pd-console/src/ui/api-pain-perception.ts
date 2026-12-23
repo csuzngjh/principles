@@ -104,6 +104,9 @@ export interface PainInboxItemData {
   readonly hostKind: PainInboxHostKind;
   readonly signalKind: string;
   readonly excerpt: string;
+  readonly assistantContext?: string;
+  /** 'explicit' = Owner back-reference; 'inferred' = derived latest-turn anchor (or unprovable legacy snapshot). */
+  readonly assistantContextKind?: 'explicit' | 'inferred';
   readonly reasoning: string | null;
   readonly confidence: number | null;
   readonly emotionTone: string | null;
@@ -360,6 +363,10 @@ function parsePainInboxItem(raw: unknown): PainInboxItemData | null {
     hostKind: raw.hostKind,
     signalKind: raw.signalKind,
     excerpt: raw.excerpt,
+    assistantContext: typeof raw.assistantContext === 'string' ? raw.assistantContext : undefined,
+    assistantContextKind: raw.assistantContextKind === 'explicit' || raw.assistantContextKind === 'inferred'
+      ? raw.assistantContextKind
+      : undefined,
     reasoning: typeof raw.reasoning === 'string' ? raw.reasoning : null,
     confidence: typeof raw.confidence === 'number' ? raw.confidence : null,
     emotionTone: typeof raw.emotionTone === 'string' ? raw.emotionTone : null,

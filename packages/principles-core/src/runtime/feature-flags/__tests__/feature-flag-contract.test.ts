@@ -218,28 +218,48 @@ describe('computeEffectiveFlags', () => {
 
   it('default-off quiet flags are disabled when no config', () => {
     const result = computeEffectiveFlags({}, DEFAULT_FEATURE_FLAGS, '/test/.pd/feature-flags.yaml');
-    const quietFlags = Object.values(result.flags).filter(f => f.category === 'quiet');
-    for (const flag of quietFlags) {
+    // The quiet flags that deliberately ship default-on, each with its
+    // authorizing decision. Cross-checked below: every entry must exist in the
+    // registry as a quiet flag whose default really is ON, so a stale list
+    // entry cannot silently excuse a default-off regression.
+    const DEFAULT_ON_QUIET_FLAGS: Readonly<Record<string, string>> = {
       // SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §8.4 / v0.5 changelog: L3
       // automatic diagnosis ships default-on (there was no automatic
       // diagnosis before it); flag-off leaves tasks pending for L2.
-      if (flag.id === 'openclaw_diagnostician_consumer') continue;
+      openclaw_diagnostician_consumer: 'SPEC-PD-AGENT-PAIN-INGRESS-001 v0.8 §8.4',
       // SPEC-PD-ZERO-CONFIG-LEARNING-001 (Owner directive 2026-12-07):
       // identity metadata defaults on — the off-by-default second gate caused
       // silent evidence-chain degradation in production; explicit workspace
       // override enabled=false remains honored.
-      if (flag.id === 'host_identity_minimal_metadata') continue;
+      host_identity_minimal_metadata: 'Owner directive 2026-12-07',
       // SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6 (Owner directive 2026-12-02):
-      // remaining default-on quiet pain perception flags (rollback = explicit config override).
-      if (
-        flag.id === 'automatic_pain_submission' ||
-        flag.id === 'workbuddy_live_keyword_pain' ||
-        flag.id === 'workbuddy_conversation_ingestion' ||
-        flag.id === 'host.workbuddy.adaptive_activation' ||
-        flag.id === 'host.openclaw.adaptive_activation' ||
-        flag.id === 'host.codex.adaptive_activation'
-      ) continue;
-      expect(flag.enabled, `quiet flag ${flag.id} should default off`).toBe(false);
+      // default-on quiet pain perception flags (rollback = explicit config override).
+      automatic_pain_submission: 'Owner directive 2026-12-02',
+      workbuddy_live_keyword_pain: 'Owner directive 2026-12-02',
+      workbuddy_conversation_ingestion: 'SPEC-PD-PAIN-DETECTION-UPGRADE-001 v0.6',
+      // Owner directive 2026-12-22: owner-brief generation and the WorkBuddy
+      // host gate ship default-on (#3243).
+      owner_brief_generation: 'Owner directive 2026-12-22',
+      'host.workbuddy': 'Owner directive 2026-12-22',
+      // Owner directive 2026-12-22: adaptive activation ships default-on across
+      // OpenClaw, Codex, and WorkBuddy with zero-config auto-discovery (#3248).
+      'host.openclaw.adaptive_activation': 'Owner directive 2026-12-22',
+      'host.codex.adaptive_activation': 'Owner directive 2026-12-22',
+      'host.workbuddy.adaptive_activation': 'Owner directive 2026-12-22',
+    };
+    const quietFlags = Object.values(result.flags).filter(f => f.category === 'quiet');
+    for (const flag of quietFlags) {
+      const expectedOn = Object.hasOwn(DEFAULT_ON_QUIET_FLAGS, flag.id);
+      // Cross-check: a listed flag must really be quiet + default-on in the
+      // registry (guards the list itself against rot).
+      if (expectedOn) {
+        const registered = DEFAULT_FEATURE_FLAGS.find(f => f.id === flag.id);
+        expect(registered, `listed default-on quiet flag ${flag.id} must exist in the registry`).toBeDefined();
+        expect(registered?.category, `listed default-on quiet flag ${flag.id} must stay quiet`).toBe('quiet');
+        expect(registered?.enabled, `listed default-on quiet flag ${flag.id} must really default on`).toBe(true);
+        continue;
+      }
+      expect(flag.enabled, `quiet flag ${flag.id} should default off (add it to DEFAULT_ON_QUIET_FLAGS with its authorizing decision if it flipped)`).toBe(false);
     }
   });
 

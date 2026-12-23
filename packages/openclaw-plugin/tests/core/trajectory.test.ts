@@ -1237,6 +1237,26 @@ describe('TrajectoryDatabase.signal_confirmations (PRI-788 G2)', () => {
     db.dispose();
   });
 
+  it('commits the first inbox verdict together with the referenced assistant turn', () => {
+    const db = makeDb();
+    const id = db.enqueueSignalConfirmation({
+      sessionId: 's', userTurnRowid: 305, occurrenceId: 'occ-305', excerpt: 'Correct this',
+      terms: [], suggestedType: 'correction', createdAt: '2026-09-14T00:00:00Z',
+      recentAssistantTurns: [{ summary: 'Prior reply', referenced: true }],
+    });
+    const verdict = { reason: 'possible correction', confidence: 0.61 };
+    expect(db.markSignalConfirmationInboxCandidate(id, verdict)).toBe(true);
+    expect(db.markSignalConfirmationInboxCandidate(id, { ...verdict, reason: 'late' })).toBe(false);
+    db.dispose();
+    const inspect = new Database(path.join(workspaceDir!, '.state', 'trajectory.db'), { readonly: true });
+    try {
+      const row = inspect.prepare('SELECT recent_assistant_turns_json FROM signal_confirmations WHERE id = ?').pluck().get(id);
+      expect(JSON.parse(String(row))).toEqual({ turns: [{ summary: 'Prior reply', referenced: true }], verdict });
+    } finally {
+      inspect.close();
+    }
+  });
+
   it('a malformed recent-assistant-turns snapshot degrades to empty instead of fabricating context', () => {
     const db = makeDb();
     enqueue(db, 's1', 304, '2026-09-14T00:00:00Z');

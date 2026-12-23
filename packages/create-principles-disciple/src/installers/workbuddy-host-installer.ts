@@ -129,6 +129,7 @@ export {
 } from './workbuddy/payload-and-manifest.js';
 export type { WorkbuddyPluginPayload } from './workbuddy/payload-and-manifest.js';
 export {
+  WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS,
   ensureWorkbuddyGovernanceEnabled,
   readWorkbuddyPluginState,
   readWorkbuddyHostState,

@@ -121,6 +121,7 @@ export type RecordOwnerDecisionOutcome =
   | { status: 'recorded'; decision: OwnerDecisionRecord; resumed: boolean; supersededPrevious?: string }
   /** Re-run after the SAME decision already completed — report, do not re-execute. */
   | { status: 'already_applied'; decision: OwnerDecisionRecord }
+  | { status: 'invalid_selection'; reason: string; nextAction: string }
   | { status: 'failed'; reason: string; nextAction: string };
 
 /** The ledger probes that prove whether a pending intent already executed. */
@@ -146,7 +147,7 @@ export interface OwnerDecisionCoordination {
 /**
  * Phase A — persist (or idempotently resume) the Owner decision INTENT. The
  * park is NOT cleared. Callers must have verified the Owner identity and
- * validated the reuse selection (INV-R08) BEFORE this call.
+ * supply the reuse selection validation (INV-R08) before any new intent.
  */
 async function recordOwnerDecisionIntentSection(args: {
   stateManager: RuntimeStateManager;
@@ -158,8 +159,25 @@ async function recordOwnerDecisionIntentSection(args: {
   identitySource: string;
   rawRecommendationKind: string | null;
   selectedPrincipleId?: string;
+  validateReuseSelection?: () => Promise<{ reason: string; nextAction: string } | null>;
 }): Promise<RecordOwnerDecisionOutcome> {
   const { stateManager, executionProbe, candidateId, decide, reason, ownerId, identitySource } = args;
+
+  // INV-R08 fail-loud at the service entry (rc-3): a reuse decision without a
+  // selection validator is a CALLER contract violation — refuse instead of
+  // silently skipping the current-proposal check. The exported
+  // `recordOwnerDecisionIntent` signature already makes the validator
+  // un-omittable for reuse at compile time (discriminated union); this runtime
+  // guard keeps the invariant for JavaScript callers and `as`-cast bypasses
+  // (rc-2). The validator is INVOKED only when a new/pending intent would be
+  // recorded — the exact completed receipt short-circuits before it below.
+  if (decide === 'reuse' && args.validateReuseSelection === undefined) {
+    return {
+      status: 'failed',
+      reason: 'reuse decision invoked without validateReuseSelection (INV-R08); the current-proposal check cannot be enforced, so the intent was NOT recorded',
+      nextAction: 'supply the reuse-proposal shortlist validator (validateReuseSelection) when recording a reuse decision',
+    };
+  }
 
   const admission = await stateManager.getAdmissionDocument(candidateId);
   // An UNREADABLE admission document can never prove the decision state —
@@ -189,6 +207,11 @@ async function recordOwnerDecisionIntentSection(args: {
   const appliedSame = appliedOwnerDecision(document);
   if (appliedSame !== null && appliedSame.decisionId === intent.decisionId) {
     return { status: 'already_applied', decision: appliedSame };
+  }
+
+  if (decide === 'reuse' && args.validateReuseSelection !== undefined) {
+    const invalid = await args.validateReuseSelection();
+    if (invalid !== null) return { status: 'invalid_selection', ...invalid };
   }
 
   // A DIFFERENT pending intent may only be superseded when it provably never
@@ -224,28 +247,53 @@ async function recordOwnerDecisionIntentSection(args: {
   };
 }
 
+/** Caller inputs shared by both verdicts. */
+type OwnerDecisionIntentArgsBase = {
+  stateManager: RuntimeStateManager;
+  executionProbe: OwnerDecisionExecutionProbe;
+  coordination?: OwnerDecisionCoordination;
+  candidateId: string;
+  reason: string;
+  ownerId: string;
+  identitySource: string;
+  rawRecommendationKind: string | null;
+};
+
+/**
+ * INV-R08 at the type level: a reuse decision REQUIRES its selection
+ * validator — a caller cannot compile while omitting it, so the
+ * current-proposal check can no longer be forgotten for the paths that need
+ * it. The validator is still INVOKED only when a new/pending intent would be
+ * recorded: the exact completed receipt (`already_applied`) short-circuits
+ * before the check, which is precisely the completed-reuse-receipt fix.
+ */
+type ReuseDecisionIntentArgs = OwnerDecisionIntentArgsBase & {
+  decide: 'reuse';
+  selectedPrincipleId: string;
+  validateReuseSelection: () => Promise<{ reason: string; nextAction: string } | null>;
+};
+
+type CreateDecisionIntentArgs = OwnerDecisionIntentArgsBase & {
+  decide: 'create';
+  selectedPrincipleId?: string;
+  validateReuseSelection?: undefined;
+};
+
 /**
  * Phase A — persist (or idempotently resume) the Owner decision INTENT. The
- * park is NOT cleared. Callers must have verified the Owner identity and
- * validated the reuse selection (INV-R08) BEFORE this call.
+ * park is NOT cleared. Callers must have verified the Owner identity; a
+ * `decide: 'reuse'` call REQUIRES `validateReuseSelection` (INV-R08 — see
+ * {@link ReuseDecisionIntentArgs}); a runtime call that bypasses the type
+ * (JavaScript / `as` cast) is refused loudly by the service entry guard.
  *
  * P1-1: the read → probe → persist sequence inside the section runs under
  * the SAME candidate coordination lock as Phase B — a concurrent differing
  * verdict can never interleave between another process's verify and write.
  * Adapters without the capability (test doubles) run the section directly.
  */
-export async function recordOwnerDecisionIntent(args: {
-  stateManager: RuntimeStateManager;
-  executionProbe: OwnerDecisionExecutionProbe;
-  coordination?: OwnerDecisionCoordination;
-  candidateId: string;
-  decide: 'reuse' | 'create';
-  reason: string;
-  ownerId: string;
-  identitySource: string;
-  rawRecommendationKind: string | null;
-  selectedPrincipleId?: string;
-}): Promise<RecordOwnerDecisionOutcome> {
+export async function recordOwnerDecisionIntent(
+  args: ReuseDecisionIntentArgs | CreateDecisionIntentArgs,
+): Promise<RecordOwnerDecisionOutcome> {
   if (args.coordination?.withCandidateCoordination !== undefined) {
     return args.coordination.withCandidateCoordination(args.candidateId, () => recordOwnerDecisionIntentSection(args));
   }

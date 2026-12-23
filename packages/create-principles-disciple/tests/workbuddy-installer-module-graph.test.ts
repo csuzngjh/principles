@@ -47,6 +47,7 @@ const EXPECTED_PUBLIC_EXPORTS = [
   ['findWorkbuddyPluginPayload', 'value'],
   ['mergeWorkbuddyIntoInstallManifest', 'value'],
   ['FlagOverrideResult', 'type'],
+  ['WORKBUDDY_GOVERNANCE_FLAG_DEFAULTS', 'value'],
   ['ensureWorkbuddyGovernanceEnabled', 'value'],
   ['readWorkbuddyPluginState', 'value'],
   ['readWorkbuddyHostState', 'value'],
@@ -412,7 +413,7 @@ describe('WorkBuddy installer module graph', () => {
     expect(() => publicExportsFromShell('export const WORKBUDDY_PLUGIN_NAME = () => { cleanup(); }, EXTRA_EXPORT = 2;\n')).toThrow('multi-declarator exports');
   });
 
-  it('preserves the original 30-symbol public export surface of workbuddy-host-installer.ts', () => {
+  it('preserves the original 31-symbol public export surface of workbuddy-host-installer.ts', () => {
     const actual = publicExportsFromShell(fs.readFileSync(INSTALLER_FILE, 'utf8'));
     expect(actual).toEqual(EXPECTED_PUBLIC_EXPORTS);
   });

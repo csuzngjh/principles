@@ -132,6 +132,77 @@ afterEach(() => {
 });
 
 describe('buildActivePrinciplePromptContext adaptive single-target packing', () => {
+  it('scores one ordinary Owner swap under full fair rotation and rechecks permission', async () => {
+    const workspaceDir = tempWorkspace();
+    const config = getDefaultPdConfig();
+    config.features['host.openclaw.adaptive_activation'] = {enabled: true, category: 'quiet', source: 'owner'};
+    config.adaptiveActivation = {endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture', apiKeyEnv: 'TEST_KEY'};
+    fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), yaml.dump(config));
+    await seedPrinciples(workspaceDir, [
+      {principleId: 'OUT', text: 'o'.repeat(210), approved: true},
+      {principleId: 'REQUIRED', text: 'r'.repeat(210), approved: true},
+      {principleId: 'POLICY', text: 's'.repeat(210)},
+      {principleId: 'TARGET', text: 't'.repeat(150), approved: true},
+    ]);
+    const {principles, selfReportEnabled} = await readPromptActivationCandidates({workspaceDir, includeAuthority: true});
+    const input = {workspaceDir, roundKey: 4, mandatoryPrincipleIds: ['REQUIRED'],
+      promptBudget: exactBudget(principles.slice(0, 3), selfReportEnabled)};
+    const native = await buildActivePrinciplePromptContext(input);
+    const scored = await buildActivePrinciplePromptContext({...input,
+      async selectNativeGap(candidates, {replacementByActivationId}) {
+        expect(candidates.map(p => p.principleId)).toEqual(['TARGET']);
+        expect(replacementByActivationId.get('activation-TARGET')?.principleId).toBe('OUT');
+        return targetFor('TARGET');
+      },
+    });
+    expect(scored.principleIds).toEqual(['REQUIRED', 'POLICY', 'TARGET']);
+    expect(scored.additionalContext.length).toBeLessThanOrEqual(input.promptBudget.budgetChars);
+    const abstain = await buildActivePrinciplePromptContext({...input, selectNativeGap: async () => undefined});
+    expect(abstain.additionalContext).toBe(native.additionalContext);
+    const riskChanged = await buildActivePrinciplePromptContext({...input, async selectNativeGap() {
+      const db = new SqliteConnection(workspaceDir);
+      try { db.getDb().prepare("UPDATE approvals SET risk_level = 'high' WHERE artifact_id = 'artifact-OUT'").run(); }
+      finally { db.close(); }
+      return targetFor('TARGET');
+    }});
+    // F3 remediation: a risk upgrade is its own refusal reason, distinct from
+    // content drift, so the Owner can tell why the swap did not happen.
+    expect(riskChanged.adaptivePacking?.reason).toBe('replacement_low_risk_changed');
+    // Risk is still high here: no eligible outgoing remains at all.
+    const protectedResult = await buildActivePrinciplePromptContext({...input, async selectNativeGap(candidates) {
+      expect(candidates).toEqual([]);
+      return targetFor('TARGET');
+    }});
+    expect(protectedResult.additionalContext).toBe(native.additionalContext);
+    // Restore the low-risk approval so the ONLY degraded fact in the next call
+    // is content drift — the two refusal reasons must stay distinguishable.
+    const restoreRisk = new SqliteConnection(workspaceDir);
+    try { restoreRisk.getDb().prepare("UPDATE approvals SET risk_level = 'low' WHERE artifact_id = 'artifact-OUT'").run(); }
+    finally { restoreRisk.close(); }
+    const contentChanged = await buildActivePrinciplePromptContext({...input, async selectNativeGap() {
+      const db = new SqliteConnection(workspaceDir);
+      try {
+        db.getDb().prepare("UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = 'artifact-OUT'")
+          .run(JSON.stringify({ principleId: 'OUT', text: `${'o'.repeat(210)} changed` }));
+      } finally { db.close(); }
+      return targetFor('TARGET');
+    }});
+    expect(contentChanged.adaptivePacking?.reason).toBe('replacement_changed');
+    // Undo the drift so the final case runs against the pristine fixture again
+    // (it compares byte-for-byte against the original Native baseline).
+    const restoreContent = new SqliteConnection(workspaceDir);
+    try {
+      restoreContent.getDb().prepare("UPDATE pi_artifacts SET content_json = ? WHERE artifact_id = 'artifact-OUT'")
+        .run(JSON.stringify({ principleId: 'OUT', text: 'o'.repeat(210) }));
+    } finally { restoreContent.close(); }
+    const revoked = await buildActivePrinciplePromptContext({...input, async selectNativeGap() {
+      writeAdaptiveConfig(workspaceDir, ['activation-OTHER']);
+      return targetFor('TARGET');
+    }});
+    expect(revoked.adaptivePacking?.reason).toBe('replacement_permission_changed');
+    expect(revoked.additionalContext).toBe(native.additionalContext);
+  });
+
   it('never offers an explicitly listed mandatory activation as a replacement', async () => {
     const workspaceDir = tempWorkspace();
     const config = getDefaultPdConfig();

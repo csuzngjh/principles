@@ -8,6 +8,7 @@ import type { SqliteConnection } from '../store/sqlite-connection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { assertChannelActionLegal } from './activation-transitions.js';
 import { isArtifactRevisionOf, type ArtifactLineageIdentity } from './activation-types.js';
+import { matchesOwnerPromptRevisionBase, ownerPromptRevisionBaseId, PROMPT_REPLACEMENT_BASE_CHANGED, reversesPromptRevision } from './prompt-replacement.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -26,6 +27,11 @@ function readStringField(row: Record<string, unknown>, key: string): string | nu
   if (!Object.hasOwn(row, key)) return null;
   const val = row[key];
   return typeof val === 'string' && val.length > 0 ? val : null;
+}
+
+/** Escape SQLite LIKE metacharacters so a persisted id matches literally. */
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
 function validateChannel(value: unknown): ActivationStatusRecord['channel'] | null {
@@ -122,6 +128,18 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
       if (this.isMachineSource(record.artifactId, db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId))) {
         throw new Error('machine_source_rule_requires_verified_shadow_decision');
       }
+      if (record.channel === 'prompt') {
+        const artifact: unknown = db.prepare('SELECT source_task_id, source_principle_id, lineage_artifact_ids FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId);
+        const identity = readArtifactIdentity(artifact, record.artifactId);
+        const retired = db.prepare(
+          `SELECT 1 FROM activation_decisions WHERE activation_id = (
+            SELECT activation_id FROM activations WHERE idempotency_key = ? AND channel = 'prompt'
+          ) AND artifact_id = ? AND decision = 'supersede' AND reason_code = 'prompt_revision_replacement'`,
+        ).get(record.idempotencyKey, record.artifactId);
+        if (retired !== undefined || (identity !== null && ownerPromptRevisionBaseId(identity) !== undefined)) {
+          throw new Error(PROMPT_REPLACEMENT_BASE_CHANGED);
+        }
+      }
       this.assertActivationReplaceable(record.idempotencyKey);
       db.prepare(`
         INSERT OR REPLACE INTO activations
@@ -207,6 +225,30 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
       return proof;
     }
     return commit.immediate();
+  }
+
+  /**
+   * Replacement-era facts: activation ids that a `prompt_revision_replacement`
+   * supersede decision CREATED (the beneficiary of the replacement). The
+   * decision row's activation_id/artifact_id columns name the SUPERSEDED
+   * activation; the beneficiary is carried in this store's own decision key
+   * (`supersede-prompt:<newActivationId>:<oldActivationId>` — the same format
+   * replaceActivationAtomically writes and looks up). Replacement detection
+   * uses these as the durable record that the live prompt version displaced
+   * an earlier one (rc-6: one authority — the immutable decision rows).
+   */
+  async listPromptReplacementSupersedeActivationIds(): Promise<string[]> {
+    const rows: unknown = this.connection.getDb().prepare(
+      `SELECT decision_id FROM activation_decisions WHERE decision = 'supersede' AND reason_code = 'prompt_revision_replacement'`,
+    ).all();
+    if (!Array.isArray(rows)) return [];
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (!isRecord(row) || typeof row.decision_id !== 'string' || !row.decision_id.startsWith('supersede-prompt:')) continue;
+      const beneficiary = row.decision_id.slice('supersede-prompt:'.length).split(':').at(0);
+      if (beneficiary !== undefined && beneficiary.length > 0) ids.push(beneficiary);
+    }
+    return ids;
   }
 
   async listPromptActivations(includeDeactivated = false): Promise<ActivationStatusRecord[]> {
@@ -395,6 +437,25 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
       const newIdentity = readArtifactIdentity(newArtifact, newRecord.artifactId);
       if (oldIdentity === null || newIdentity === null || !isArtifactRevisionOf(newIdentity, oldIdentity)) {
         throw new Error(`${cfg.errorPrefix}: artifacts have no verified revision relationship`);
+      }
+      if (cfg.channel === 'prompt') {
+        // Anchor-independent reviewed-base guard: when the target version
+        // itself arrived by replacing an earlier one (the store-owned
+        // decision key names the beneficiary activation), a candidate that
+        // does not reference THIS target was reviewed against a superseded
+        // era — replaying it must not retire the newer explicitly approved
+        // version. Siblings over a plain (never-replaced) live base keep the
+        // established same-principle replacement contract; the builder
+        // binding below stays the stricter contract for Owner revisions.
+        const targetCreatedByReplacement = db.prepare(
+          `SELECT 1 FROM activation_decisions WHERE decision = 'supersede' AND reason_code = 'prompt_revision_replacement'
+           AND decision_id LIKE ? ESCAPE '\\' LIMIT 1`,
+        ).get(`supersede-prompt:${escapeLikePattern(old.activationId)}:%`) !== undefined;
+        if (reversesPromptRevision(newIdentity, oldIdentity)
+          || (targetCreatedByReplacement && !newIdentity.lineageArtifactIds.includes(oldIdentity.artifactId))
+          || (ownerPromptRevisionBaseId(newIdentity) !== undefined && !matchesOwnerPromptRevisionBase(newIdentity, oldIdentity))) {
+          throw new Error(PROMPT_REPLACEMENT_BASE_CHANGED);
+        }
       }
       const digest = `sha256:${createHash('sha256').update(JSON.stringify({ artifact_id: old.artifactId, content_json: oldArtifact.content_json }), 'utf8').digest('hex')}`;
       const newRaw = db.prepare('SELECT * FROM activations WHERE idempotency_key = ?').get(newRecord.idempotencyKey);

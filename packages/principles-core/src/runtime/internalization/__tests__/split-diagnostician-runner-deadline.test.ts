@@ -357,8 +357,15 @@ describe('SPEC §5.1: SplitDiagnosticianRunner parent deadline', () => {
       const REMAINING_AT_FAILURE_MS = 300;
       const pipeline = buildPipeline(store.stateManager, {
         clock: clock.now,
-        stageA: (taskId) => {
-          // 300 ms of budget left — far less than the configured 30 s backoff.
+        stageA: async (taskId) => {
+          // A real retry carries the state manager's stored retry-after.
+          const owner = 'split-test-stage-a-owner';
+          const lease = await store.stateManager.acquireLeaseDetailed({ taskId, owner, runtimeKind: 'pi-ai' });
+          const fence = { taskId, owner, leaseGeneration: lease.leaseGeneration };
+          const waiting = await store.stateManager.markTaskRetryWait(taskId, 'output_invalid', 'schema invalid', fence, lease.runId);
+          expect(waiting.status).toBe('retry_wait');
+          expect(Date.parse(waiting.leaseExpiresAt ?? '') - Date.now()).toBeGreaterThan(REMAINING_AT_FAILURE_MS);
+          // 300 ms of budget left — far less than the stored backoff.
           clock.set(PARENT_BUDGET_MS - REMAINING_AT_FAILURE_MS);
           // The scheduler may only wait up to the remaining budget; make the
           // clock cross the deadline long before any full backoff could end.
@@ -388,7 +395,7 @@ describe('SPEC §5.1: SplitDiagnosticianRunner parent deadline', () => {
       // The loop re-checks the SAME deadline after the capped sleep.
       expect(result.failureReason).toContain('before attempt 2');
       expect(pipeline.rootCauseRunner.runWithDeadline).toHaveBeenCalledTimes(1);
-      // A full 30 s backoff would never fit; the wait is bounded by the budget.
+      // The stored backoff would never fit; the wait is bounded by the budget.
       expect(elapsedMs).toBeLessThan(1_000);
     } finally {
       store.close();

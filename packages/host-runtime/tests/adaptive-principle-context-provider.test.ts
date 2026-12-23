@@ -470,3 +470,23 @@ describe('Principle Context S-state diagnostic (SPEC v1.1 sect 5.4.1, consumer-f
     expect(JSON.stringify(backgroundDiagnostic)).not.toContain(CONTEXT_TEXT);
   });
 });
+
+it('fits complete swap plans in one request and keeps answers bound to the sent subset', async () => {
+  const captured: CapturedRequest[] = [];
+  const lines: AdaptiveSelectionDiagnosticLine[] = [];
+  const resolution = createAdaptivePriorityProviderForConfig(makeConfig(false), 'workspace', {
+    env: {DECISION_KEY: 'k'}, fetchImpl: makeCaptureFetch(captured), onDiagnostic: line => lines.push(line),
+  });
+  if (!resolution.ok) throw new Error('expected ready');
+  const candidates = Array.from({length: 12}, (_, i) => makeCandidate(i + 1, 570));
+  await resolution.provider(makeEvent('x'.repeat(5900)), candidates, {excludedByBudget: false,
+    replacementByActivationId: new Map(candidates.map(p => [p.activationId, makeCandidate(99, 570)]))});
+  expect(captured).toHaveLength(1);
+  const request = captured[0]!;
+  const count = Object.keys(request.questions).length;
+  expect(count).toBeGreaterThan(1);
+  expect(count).toBeLessThan(25);
+  expect(request.state.currentInstruction).toBe('x'.repeat(5900));
+  expect(JSON.stringify({state: JSON.stringify(request.state), questions: request.questions}).length).toBeLessThanOrEqual(20000);
+  expect(lines[0]).toMatchObject({sends: 1, offeredCandidates: 12, sentCandidates: (count - 1) / 2});
+});

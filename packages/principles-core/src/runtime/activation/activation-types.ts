@@ -168,6 +168,14 @@ export interface ActivationStateReadModel {
    */
   replacePromptActivation?(input: PromptReplacementCommit): Promise<PromptReplacementOutcome>;
   /**
+   * Replacement-era facts (optional seam): activation ids that a
+   * `prompt_revision_replacement` supersede decision created — the durable
+   * record that the live prompt version displaced an earlier one. Absent on
+   * stores without the capability; replacement detection then leaves the
+   * reviewed-base decision to the transaction guard.
+   */
+  listPromptReplacementSupersedeActivationIds?(): Promise<string[]>;
+  /**
    * SPEC-RULECODE-APPROVED-REVISION-001 §B (optional seam — real variation:
    * RuleCode version replacement): commit the revised artifact's activation,
    * deactivate the superseded shadow, and append the immutable supersede

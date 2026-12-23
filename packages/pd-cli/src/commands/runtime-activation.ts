@@ -1646,6 +1646,7 @@ export async function handleActivationApprove(
           return rec ? toSnapshot(rec) : null;
         },
         listPromptActivations: async () => new SqliteActivationStateStore(sqliteConn).listPromptActivations(),
+        listReplacementSupersedeActivationIds: async () => new SqliteActivationStateStore(sqliteConn).listPromptReplacementSupersedeActivationIds(),
       });
       if (!detection.ok) {
         const result: ApproveResult = {
