@@ -180,6 +180,7 @@ export function AdaptiveActivationSection() {
   const lastRound = view.lastRound ?? (lastRecord === null ? null : {
     runId: lastRecord.runId,
     appendedActivationId: lastRecord.appendedActivationId,
+    appendedPrincipleText: null as string | null,
     activationIds: lastRecord.activationIds,
     independentRequestSent: lastRecord.scored,
   });
