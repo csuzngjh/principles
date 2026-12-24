@@ -367,6 +367,7 @@ export async function scoreCandidatesHierarchically(
   qualifyingCards.sort((a, b) => (b.score !== a.score ? b.score - a.score : (a.card.domainId < b.card.domainId ? -1 : 1)));
 
   const selectedCards: PrincipleDomainCard[] = [];
+  const prunedTailMembers: ActivatedPrinciple[] = [];
   const fineCandidates: ActivatedPrinciple[] = [];
   for (const entry of qualifyingCards) {
     if (selectedCards.length >= maxSelectedDomains) {
@@ -383,6 +384,7 @@ export async function scoreCandidatesHierarchically(
       fineCandidates.push(...entry.card.members);
     } else {
       fineCandidates.push(...entry.card.members.slice(0, remainingCapacity));
+      prunedTailMembers.push(...entry.card.members.slice(remainingCapacity));
     }
   }
 
@@ -395,6 +397,10 @@ export async function scoreCandidatesHierarchically(
       mergedScores.set(member.activationId, 0);
       coarsePrunedCount += 1;
     }
+  }
+  for (const member of prunedTailMembers) {
+    mergedScores.set(member.activationId, 0);
+    coarsePrunedCount += 1;
   }
 
   if (fineCandidates.length === 0) {
