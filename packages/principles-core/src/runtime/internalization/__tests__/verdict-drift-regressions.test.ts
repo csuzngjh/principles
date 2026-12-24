@@ -32,6 +32,8 @@ import { ActivationDispatcher } from '../../activation/activation-dispatcher.js'
 import { SqliteActivationStateStore } from '../../activation/sqlite-activation-state-store.js';
 import { SqliteApprovalQueueStore } from '../../activation/sqlite-approval-store.js';
 import { RuleHostWriter } from '../../activation/writers/rule-host-writer.js';
+import { collectOwnerDecisionFacts, deriveOwnerDecisionCapability } from '../owner-review.js';
+import { applyOwnerResolution, factStoreFromStateManager } from '../owner-resolution-service.js';
 import { hydratePITaskRecord, createPITaskDiagnosticJson, mergePITaskMetadata } from '../pitask-metadata.js';
 import type { RolloutRevisionPayload } from '../pitask-metadata.js';
 import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
@@ -724,6 +726,257 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     } finally {
       conn.close();
     }
+  });
+
+  async function setRuleChannel(taskId: string): Promise<void> {
+    const pi = await readMeta(taskId);
+    if (!pi) throw new Error('rule read regression: task metadata missing');
+    await stateManager.updateTaskDiagnosticJson(taskId, createPITaskDiagnosticJson(
+      mergePITaskMetadata(pi, { channel: 'code_tool_hook' }),
+    ));
+  }
+
+  async function seedRuleReadIntent(output: unknown): Promise<string> {
+    await seedLineage();
+    await seedArtificerV2Artifact();
+    const runId = await craftEvaluatorCrashState('approved', output);
+    const now = new Date().toISOString();
+    await stateManager.piArtifactStore.upsertArtifact({
+      artifactId: `pi-art-${EVAL_ID}-${runId}`, artifactKind: 'principle', sourceTaskId: EVAL_ID,
+      lineageArtifactIds: [ARTIFICER_ART, SCRIBE_ART], validationStatus: 'pending',
+      contentJson: JSON.stringify(output), createdAt: now, updatedAt: now,
+    });
+    await setRuleChannel(EVAL_ID);
+    return runId;
+  }
+
+  /** A real closed SQLite handle only for the injected read. Other reads,
+   * including legitimate rule lineage reads during the effect, stay real. */
+  function makeSourceReadFaultStore(failInitialList = false) {
+    const connection = new SqliteConnection(workspaceDir);
+    const disconnected = new SqliteConnection(workspaceDir);
+    disconnected.getDb().close();
+    const store = new SqlitePIArtifactStore(connection);
+    const disconnectedStore = new SqlitePIArtifactStore(disconnected);
+    const get = store.getArtifactById.bind(store);
+    const list = store.listBySourceTaskId.bind(store);
+    const validate = store.updateValidationStatus.bind(store);
+    let effectsStarted = false;
+    const observed = { redundantReads: 0, initialReadFaults: 0 };
+    store.getArtifactById = async (artifactId) => {
+      // In this lineage the first approved effect validates SCRIBE_ART.
+      // The old redundant assembly-input read happened before that effect;
+      // later genuine lineage reads must remain available.
+      if (artifactId === ARTIFICER_ART && !effectsStarted) {
+        observed.redundantReads += 1;
+        return disconnectedStore.getArtifactById(artifactId);
+      }
+      return get(artifactId);
+    };
+    store.listBySourceTaskId = async (taskId) => {
+      if (taskId === ARTIFICER_ID && failInitialList && observed.initialReadFaults === 0) {
+        observed.initialReadFaults += 1;
+        return disconnectedStore.listBySourceTaskId(taskId);
+      }
+      return list(taskId);
+    };
+    store.updateValidationStatus = async (artifactId, status) => {
+      if (artifactId === SCRIBE_ART && status === 'validated') effectsStarted = true;
+      return validate(artifactId, status);
+    };
+    return {
+      store, observed,
+      close: () => { disconnected.close(); connection.close(); },
+    };
+  }
+
+  function makeSourceReadRunner(spy: { llmCalls: number }, store: SqlitePIArtifactStore, output: unknown = evaluatorOutput('approved')): EvaluatorRunner {
+    return new EvaluatorRunner({
+      stateManager, runtimeAdapter: driftAdapter(output, spy),
+      eventEmitter: storeEmitter, artifactStore: store, validator: new DefaultEvaluatorValidator(),
+    }, { owner: 'drift', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
+  }
+
+  async function assertReadRecoveredRuleApproval(runId: string): Promise<void> {
+    const ruleId = `pi-rule-${EVAL_ID}-${runId}`;
+    expect(await listRules()).toEqual([{ artifactId: ruleId, validationStatus: 'validated' }]);
+    await setRuleChannel(ROLLOUT_ID);
+    const rolloutRunId = await craftRolloutCrashState('approve_rollout');
+    const evaluatorArtifactId = `pi-art-${EVAL_ID}-${runId}`;
+    await stateManager.updateRunOutput(rolloutRunId, JSON.stringify({
+      ...rolloutOutput('approve_rollout'),
+      sourceEvaluatorArtifactId: evaluatorArtifactId,
+      sourceTrace: { evaluatorArtifactId },
+    }));
+    const conn = new SqliteConnection(workspaceDir);
+    try {
+      const approvals = new SqliteApprovalQueueStore(conn);
+      const activationState = new SqliteActivationStateStore(conn);
+      const dispatcher = new ActivationDispatcher(
+        stateManager.piArtifactStore, activationState,
+        { writers: [new RuleHostWriter()], approvalQueueStore: approvals },
+      );
+      const spy = { llmCalls: 0 };
+      const rollout = new RolloutReviewerRunner({
+        stateManager, runtimeAdapter: driftAdapter(rolloutOutput('reject'), spy),
+        eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore,
+        validator: new DefaultRolloutReviewerValidator(),
+        dispatchActivation: async (input) => {
+          expect(input).toMatchObject({ artifactId: ruleId, channel: 'code_tool_hook' });
+          const outcome = await dispatcher.dispatch({
+            artifactId: input.artifactId, channel: 'code_tool_hook',
+            rolloutDecision: 'auto_activate', actor: { kind: 'system', source: 'rollout_reviewer' },
+            now: new Date().toISOString(), confirm: true,
+            ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
+          });
+          return { decision: outcome.decision };
+        },
+      }, { owner: 'drift', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
+      expect((await rollout.run(ROLLOUT_ID)).status).toBe('succeeded');
+      expect(spy.llmCalls).toBe(0);
+      expect((await stateManager.getTask(ROLLOUT_ID))?.status).toBe('succeeded');
+      expect(await approvals.listPending()).toEqual([
+        expect.objectContaining({ artifactId: ruleId, channel: 'code_tool_hook', status: 'pending' }),
+      ]);
+      expect(await activationState.listAllActivations()).toEqual([]);
+    } finally { conn.close(); }
+  }
+
+  it.each(['v1', 'historical-v2'] as const)('pending rule intent (%s) reuses matched source despite unavailable redundant read', async (variant) => {
+    const runId = await seedRuleReadIntent(variant === 'v1' ? evaluatorOutput('approved') : evaluatorV2Output());
+    const fault = makeSourceReadFaultStore();
+    try {
+      const spy = { llmCalls: 0 };
+      const result = await makeSourceReadRunner(spy, fault.store).run(EVAL_ID);
+      expect(result).toMatchObject({ status: 'succeeded', runId });
+      expect(spy.llmCalls).toBe(0);
+      expect(fault.observed.redundantReads).toBe(0);
+      expect((await readMeta(EVAL_ID))?.completionIntent).toMatchObject({ sourceRunId: runId, status: 'applied' });
+      await assertReadRecoveredRuleApproval(runId);
+    } finally { fault.close(); }
+  });
+
+  it('an actual failure of the initial Artificer list still retries the original intent', async () => {
+    const runId = await seedRuleReadIntent(evaluatorOutput('approved'));
+    const fault = makeSourceReadFaultStore(true);
+    try {
+      const spy = { llmCalls: 0 };
+      expect(await makeSourceReadRunner(spy, fault.store).run(EVAL_ID)).toMatchObject({
+        status: 'retried', errorCategory: 'execution_failed',
+      });
+      expect(fault.observed.initialReadFaults).toBe(1);
+      expect((await stateManager.getTask(EVAL_ID))?.status).toBe('retry_wait');
+      expect((await readMeta(EVAL_ID))?.completionIntent).toMatchObject({ sourceRunId: runId, status: 'pending' });
+      expect(await listRules()).toEqual([]);
+      expect(await makeSourceReadRunner(spy, fault.store).run(EVAL_ID)).toMatchObject({ status: 'succeeded', runId });
+      expect(spy.llmCalls).toBe(0);
+      expect(fault.observed.redundantReads).toBe(0);
+      expect(await listRules()).toEqual([{ artifactId: `pi-rule-${EVAL_ID}-${runId}`, validationStatus: 'validated' }]);
+    } finally { fault.close(); }
+  });
+
+  it('actually missing current Artificer artifact remains invalid, not an applied intent', async () => {
+    await seedLineage();
+    const runId = await craftEvaluatorCrashState('approved', evaluatorOutput('approved'));
+    await setRuleChannel(EVAL_ID);
+    const conn = new SqliteConnection(workspaceDir);
+    try {
+      const spy = { llmCalls: 0 };
+      expect(await makeSourceReadRunner(spy, new SqlitePIArtifactStore(conn)).run(EVAL_ID)).toMatchObject({
+        status: 'failed', errorCategory: 'input_invalid',
+        failureReason: expect.stringContaining('current artificer artifact missing'),
+      });
+      expect((await readMeta(EVAL_ID))?.completionIntent).toMatchObject({ sourceRunId: runId, status: 'pending' });
+      expect(spy.llmCalls).toBe(0);
+      expect(await listRules()).toEqual([]);
+    } finally { conn.close(); }
+  });
+
+  it('a genuinely different current input still gets a fresh verdict', async () => {
+    const staleRunId = await seedRuleReadIntent({
+      ...evaluatorOutput('approved'), sourceArtificerArtifactId: 'superseded-artificer',
+      sourceTrace: { artificerArtifactId: 'superseded-artificer', scribeArtifactId: SCRIBE_ART },
+    });
+    const conn = new SqliteConnection(workspaceDir);
+    try {
+      const spy = { llmCalls: 0 };
+      const result = await makeSourceReadRunner(spy, new SqlitePIArtifactStore(conn)).run(EVAL_ID);
+      expect(result.status).toBe('succeeded');
+      expect(spy.llmCalls).toBe(1);
+      const intent = (await readMeta(EVAL_ID))?.completionIntent;
+      expect(intent?.status).toBe('applied');
+      expect(intent?.sourceRunId).not.toBe(staleRunId);
+      expect(await listRules()).toEqual([{ artifactId: `pi-rule-${EVAL_ID}-${intent?.sourceRunId}`, validationStatus: 'validated' }]);
+    } finally { conn.close(); }
+  });
+
+  it('historical V2 Owner accept_current reuses the matched source and queues the recovered rule', async () => {
+    await seedLineage();
+    await seedArtificerV2Artifact();
+    await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
+    await setRuleChannel(EVAL_ID);
+    const lease = await stateManager.acquireLeaseDetailed({ taskId: EVAL_ID, owner: 'drift', runtimeKind: 'test-double' });
+    const runId = lease.runId;
+    const artifactId = `pi-art-${EVAL_ID}-${runId}`;
+    const original = evaluatorOutput('needs_revision');
+    // Supported durable historical output: the previous replay passed. The
+    // current raw machine judgment remains needs_revision after Owner accept.
+    const output = {
+      ...original,
+      evaluation: { ...original.evaluation, mismatchFindings: ['[principle_pain_mismatch] synthetic formation evidence'] },
+      adversarialResult: { passed: true, failedCases: [] },
+    };
+    await stateManager.updateRunOutput(runId, JSON.stringify(output));
+    const now = new Date().toISOString();
+    await stateManager.piArtifactStore.upsertArtifact({
+      artifactId, artifactKind: 'principle', sourceTaskId: EVAL_ID,
+      lineageArtifactIds: [ARTIFICER_ART, SCRIBE_ART], validationStatus: 'pending',
+      contentJson: JSON.stringify(output), createdAt: now, updatedAt: now,
+    });
+    const pi = await readMeta(EVAL_ID);
+    if (!pi) throw new Error('rule read regression: evaluator metadata missing');
+    await stateManager.markTaskNeedsHumanReview({
+      taskId: EVAL_ID, runId,
+      fence: { taskId: EVAL_ID, owner: 'drift', leaseGeneration: lease.leaseGeneration },
+      diagnosticJson: createPITaskDiagnosticJson(mergePITaskMetadata(pi, {
+        runnerDecision: 'needs_revision',
+        completionIntent: {
+          decision: 'needs_revision', sourceRunId: runId, revisionEpoch: 0, status: 'pending',
+          selectedEffect: 'needs_human_review', effectReasonCode: 'principle_pain_mismatch',
+        },
+        humanReviewContext: {
+          reasonCode: 'principle_pain_mismatch', sourceRunId: runId, sourceArtifactId: artifactId,
+          revisionEpoch: 0, createdAt: now,
+        },
+      })),
+    });
+    const facts = await collectOwnerDecisionFacts(factStoreFromStateManager(stateManager), EVAL_ID);
+    if (!facts?.decisionArtifact) throw new Error('rule read regression: Owner facts missing');
+    const capability = deriveOwnerDecisionCapability(facts);
+    expect(capability.allowedActions).toContain('accept_current');
+    if (!capability.reviewKey) throw new Error('rule read regression: Owner review key missing');
+    // Real supported internal resolution service; this fixture is not a
+    // Console evidence-review test.
+    expect(await applyOwnerResolution({ stateManager }, {
+      taskId: EVAL_ID, identity: { ownerId: 'fixture-owner' },
+      request: {
+        action: 'accept_current', reviewKey: capability.reviewKey, expectedRevisionEpoch: 0,
+        expectedSourceRunId: runId, expectedSourceArtifactId: artifactId,
+        expectedSourceArtifactHash: facts.decisionArtifact.contentHash,
+      },
+    })).toMatchObject({ status: 'resolved', effectiveDecision: 'approved', runnerWillApply: true });
+    const fault = makeSourceReadFaultStore();
+    try {
+      const spy = { llmCalls: 0 };
+      expect(await makeSourceReadRunner(spy, fault.store).run(EVAL_ID)).toMatchObject({ status: 'succeeded', runId });
+      expect(spy.llmCalls).toBe(0);
+      expect(fault.observed.redundantReads).toBe(0);
+      const applied = await readMeta(EVAL_ID);
+      expect(applied?.runnerDecision).toBe('needs_revision');
+      expect(applied?.ownerResolutions?.[0]).toMatchObject({ status: 'applied', effectiveDecision: 'approved', sourceRunId: runId });
+      expect(applied?.completionIntent).toMatchObject({ sourceRunId: runId, status: 'applied' });
+      await assertReadRecoveredRuleApproval(runId);
+    } finally { fault.close(); }
   });
 
   it('T8-reverse (approved V2 真实 fixture) intent 持久化前 crash: 无任何治理副作用落库', async () => {

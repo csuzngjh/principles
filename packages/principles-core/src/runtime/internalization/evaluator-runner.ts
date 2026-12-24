@@ -356,18 +356,18 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
    * A completion intent is recovery authority only for the input artifact it
    * actually evaluated. If an upstream revision advanced before the terminal
    * write completed, the incomplete evaluation must not be finalized as a
-   * verdict for the new artifact; returning false lets the normal execution
+   * verdict for the new artifact; returning null lets the normal execution
    * path build fresh context and overwrite the nonterminal intent.
    */
-  private async completionIntentMatchesCurrentInput(
+  private async readMatchingCompletionIntentInput(
     taskId: string,
     intent: RunnerCompletionIntent,
-  ): Promise<boolean> {
+  ): Promise<Awaited<ReturnType<EvaluatorRunner['resolveCurrentArtificerInput']>> | null> {
     const task = await this.stateManager.getTask(taskId);
     if (!task) throw new PDRuntimeError('storage_unavailable', `task ${taskId} missing during completion-intent input validation`);
     const currentInput = await this.resolveCurrentArtificerInput(task);
     const output = await this.recoverIntentOutput(taskId, intent.sourceRunId, intent.decision);
-    return output.sourceArtificerArtifactId === currentInput.artifactId;
+    return output.sourceArtificerArtifactId === currentInput.artifactId ? currentInput : null;
   }
 
   private async ownerResolutionMatchesCurrentInput(
@@ -1181,7 +1181,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       if (piTask && intent && intent.status === 'applied'
         && intent.revisionEpoch === (piTask.revisionCount ?? 0)
         && leasedTask.status !== 'needs_human_review') {
-        if (!await this.completionIntentMatchesCurrentInput(taskId, intent)) {
+        if (!await this.readMatchingCompletionIntentInput(taskId, intent)) {
           this.emitEvent('completion_intent_stale_input', taskId, {
             sourceRunId: intent.sourceRunId,
             nextAction: 'discard_incomplete_intent_and_evaluate_current_input',
@@ -1200,7 +1200,8 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       });
       return null;
     }
-    if (!await this.completionIntentMatchesCurrentInput(taskId, intent)) {
+    const currentInput = await this.readMatchingCompletionIntentInput(taskId, intent);
+    if (!currentInput) {
       this.emitEvent('completion_intent_stale_input', taskId, {
         sourceRunId: intent.sourceRunId,
         nextAction: 'discard_incomplete_intent_and_evaluate_current_input',
@@ -1259,19 +1260,10 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
     const output = await this.recoverIntentOutput(taskId, intent.sourceRunId, intent.decision);
     const artifactId = `pi-art-${taskId}-${intent.sourceRunId}`;
     const contextHash = `resume-${intent.sourceRunId}`;
-    // P0-B: rule assembly 输入由 durable lineage 重建 (fresh 路径来自内存
-    // context;resume 不得依赖瞬时内存) — store 按 output 的
-    // sourceArtificerArtifactId 取 artificer contentJson。
-    const assemblySourceId = output.sourceArtificerArtifactId ?? null;
-    let artificerContent: string | null = null;
-    if (assemblySourceId) {
-      try {
-        const rec = await this.artifactStore.getArtifactById(assemblySourceId);
-        artificerContent = rec?.contentJson ?? null;
-      } catch {
-        artificerContent = null; // assembly 将结构化降级 (rule_assembly_failed)
-      }
-    }
+    // The already matched Artificer snapshot is the required assembly input.
+    // A redundant by-id read could fail after identity validation and turn a
+    // valid RulePolicy into a missing input while the intent is marked applied.
+    const assemblySourceId = currentInput.artifactId;
     const effectResult = await this.applyEvaluatorDecisionEffects({
       taskId,
       runId: intent.sourceRunId,
@@ -1280,7 +1272,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       artifactId,
       contextHash,
       sourceArtificerArtifactId: assemblySourceId,
-      ruleAssemblyInput: { artificerArtifact: artificerContent, sourceArtificerArtifactId: assemblySourceId },
+      ruleAssemblyInput: { artificerArtifact: currentInput.contentJson, sourceArtificerArtifactId: assemblySourceId },
       ...(intent.transitionOverrideReason === 'owner_golden_trace_provenance_missing'
         ? { transitionDecisionOverride: 'needs_revision' as const }
         : {}),
@@ -1422,17 +1414,8 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
 
     const artifactId = resolution.sourceArtifactId;
     const contextHash = `owner-override-${resolution.resolutionId}`;
-    // rule assembly 输入由 durable lineage 重建 (与 intent resume 相同)
-    const assemblySourceId = output.sourceArtificerArtifactId ?? null;
-    let artificerContent: string | null = null;
-    if (assemblySourceId) {
-      try {
-        const rec = await this.artifactStore.getArtifactById(assemblySourceId);
-        artificerContent = rec?.contentJson ?? null;
-      } catch {
-        artificerContent = null;
-      }
-    }
+    // Reuse the current Artificer snapshot already matched to this resolution.
+    const assemblySourceId = currentInput.artifactId;
     const effectResult = await this.applyEvaluatorDecisionEffects({
       taskId,
       runId: resolution.sourceRunId,
@@ -1441,7 +1424,7 @@ export class EvaluatorRunner extends BasePeerRunner<EvaluatorContext, EvaluatorO
       artifactId,
       contextHash,
       sourceArtificerArtifactId: assemblySourceId,
-      ruleAssemblyInput: { artificerArtifact: artificerContent, sourceArtificerArtifactId: assemblySourceId },
+      ruleAssemblyInput: { artificerArtifact: currentInput.contentJson, sourceArtificerArtifactId: assemblySourceId },
       decisionOverride: overrideDecision === 'approved' ? 'approved' : 'rejected',
     });
     if (effectResult.kind === 'human_review') {
