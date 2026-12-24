@@ -141,6 +141,8 @@ export interface SessionSelectionOptions {
   readonly model?: AdaptiveSelectionModel;
   readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
   readonly relevanceThreshold?: number;
+  readonly passthroughMaxItems?: number;
+  readonly requestTimeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -752,11 +754,23 @@ export async function buildActivePrinciplePromptContext(input: {
       ...(ss.alwaysOnPrincipleIds !== undefined ? { alwaysOnPrincipleIds: ss.alwaysOnPrincipleIds } : {}),
       ...(lookup.hit ? { relevanceScores: lookup.scores } : {}),
       ...(ss.relevanceThreshold !== undefined ? { relevanceThreshold: ss.relevanceThreshold } : {}),
+      ...(ss.passthroughMaxItems !== undefined ? { passthroughMaxItems: ss.passthroughMaxItems } : {}),
     });
+
+    const passthroughMaxItems =
+      typeof ss.passthroughMaxItems === 'number'
+      && Number.isInteger(ss.passthroughMaxItems)
+      && ss.passthroughMaxItems >= 0
+        ? ss.passthroughMaxItems
+        : 15;
+    const neverScoredCount = tieredPlan.withheld.filter(
+      (entry) => entry.reason === 'oversized' || entry.reason === 'cost_unavailable',
+    ).length;
+    const fitEligibleCount = Math.max(0, principles.length - neverScoredCount);
 
     let refreshScheduled = false;
     let refreshReason = 'under_budget_passthrough';
-    if (tieredPlan.mode !== 'under_budget_passthrough') {
+    if (tieredPlan.mode !== 'under_budget_passthrough' || fitEligibleCount > passthroughMaxItems) {
       if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
         // Only what a score can change leaves the machine. An Always-On principle is packed by
         // tier and never reads a score; an oversized / unmeasured directive can never be
@@ -781,6 +795,7 @@ export async function buildActivePrinciplePromptContext(input: {
           candidates: principles,
           scoringCandidates,
           model: ss.model,
+          ...(ss.requestTimeoutMs !== undefined ? { requestTimeoutMs: ss.requestTimeoutMs } : {}),
           ...(ss.fetchImpl !== undefined ? { fetchImpl: ss.fetchImpl } : {}),
         });
         refreshScheduled = scheduled.scheduled;

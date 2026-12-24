@@ -52,10 +52,11 @@ import { SERVER_NAME, SERVER_VERSION } from './version.js';
 export const TOOL_NAME = 'pd_recall_principle_pains' as const;
 
 export const TOOL_DESCRIPTION =
-  'Recall a principle\'s verifiably-associated historical pain experience (availability-level disclosure only, OD-A v1). Read-only.';
+  'Recall a principle\'s intent contract and verifiably-associated historical incident context (consent-gated, bounded disclosure, OD-A v2). Call this read-only tool when a directive\'s scope is unclear or conflicts with the current task.';
 
-/** §4.2 input contract: `principleId` (1..200, required) and `limit`
- * (1..10, default 3); every other property is rejected at the protocol
+/** §4.2 input contract: `principleId` (1..200, required), `limit` (1..10,
+ * default 3), and optional `context` (1..500 chars to rank recalled incidents
+ * by relevance); every other property is rejected at the protocol
  * input-validation stage (`additionalProperties: false`) before the
  * capability is called. No path, SQL, host/session/turn/pain id, or
  * ordering parameters exist. The capability re-validates field-by-field
@@ -65,6 +66,7 @@ export const toolInputJsonSchema = {
   properties: {
     principleId: { type: 'string', minLength: 1, maxLength: 200, description: 'Principle identifier to recall pains for.' },
     limit: { type: 'integer', minimum: 1, maximum: 10, default: 3, description: 'Maximum number of pain entries to return (1..10, default 3).' },
+    context: { type: 'string', minLength: 1, maxLength: 500, description: 'Optional current-task summary (1..500 chars) to rank recalled historical incidents by relevance.' },
   },
   required: ['principleId'],
   additionalProperties: false,
@@ -80,6 +82,7 @@ export const toolProtocolSchema = fromJsonSchema(toolInputJsonSchema);
 export const toolInputSchema = z.strictObject({
   principleId: z.string().min(1).max(200),
   limit: z.number().int().min(1).max(10).optional().default(3),
+  context: z.string().trim().min(1).max(500).optional(),
 });
 
 export type ToolInput = z.infer<typeof toolInputSchema>;
@@ -262,6 +265,7 @@ export type CapabilityCall = (input: {
   readonly workspaceDir: string;
   readonly principleId: string;
   readonly limit: number;
+  readonly context?: string;
 }) => Promise<PainRecallCapabilityResult>;
 
 export interface PdMcpServerOptions {
@@ -442,6 +446,7 @@ export function createPdMcpServer(options: PdMcpServerOptions): PdMcpServerHandl
               workspaceDir,
               principleId: parsed.principleId,
               limit: parsed.limit,
+              ...(parsed.context !== undefined ? { context: parsed.context } : {}),
             });
             const assembled = assembleResult(envelope);
             if (assembled.ok) {

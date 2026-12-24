@@ -1,6 +1,8 @@
 import type { ActivationDecisionRecord } from './activation-control-types.js';
-import { validatePolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
+import { checkPolicyEnforcementCompatibility, ENFORCEMENT_STARTS, validatePolicyEnforcement, type EnforcementStart } from '../internalization/rule-policy/rule-policy.js';
+import type { PolicyEnforcementConstraint } from '../internalization/rule-policy/policy-artifact.js';
 import type { ChallengerTrialStatus } from '../internalization/rule-policy/policy-challenger.js';
+import { PolicyEnforcementRefusedError } from './policy-enforcement-binding.js';
 
 export interface PromotionEvidenceSnapshot {
   snapshotId: string;
@@ -72,6 +74,13 @@ export interface PromotionReadinessResult {
   /** True when the bound artifact carries a RulePolicyV2 payload and therefore requires Owner-chosen policy enforcement. */
   requiresPolicyEnforcement?: boolean;
   /**
+   * Where that policy is judged and which delivery channels its host has
+   * proven. The Owner's enforcement is checked against it before anything is
+   * written. Optional like `criteria`: an evaluator that cannot read the
+   * artifact leaves it out, and the durable store still judges the evaluation point.
+   */
+  policyEnforcement?: PolicyEnforcementConstraint;
+  /**
    * Explainable projection of the same evaluation (5B). Optional while 5C has
    * not promoted it to a required field, so existing callers that construct a
    * result by hand keep compiling.
@@ -119,10 +128,17 @@ export interface PromotionCommitInput {
   readonly rollbackActivation?: PromotionRollbackActivationBinding;
 }
 
+/** What the Owner must change when an enforcement was refused: the field, why, and the levels offered instead. */
+export interface PolicyEnforcementRefusalView {
+  readonly field: 'enforcement.start';
+  readonly reason: string;
+  readonly allowedStarts: readonly EnforcementStart[];
+}
+
 export type OwnerPromotionResult =
   | { ok: true; decision: 'promoted'; activationId: string; decisionId: string; promotedAt: string }
   | { ok: true; decision: 'would_promote'; activationId: string; readinessEvaluationId: string; evidenceSnapshotDigest: string; criteria?: PromotionReadinessCriterion[] }
-  | { ok: false; reasonCode: string; summary: string; failedChecks: PromotionFailedCheck[]; nextAction: string; criteria?: PromotionReadinessCriterion[] };
+  | { ok: false; reasonCode: string; summary: string; failedChecks: PromotionFailedCheck[]; nextAction: string; criteria?: PromotionReadinessCriterion[]; enforcement?: PolicyEnforcementRefusalView };
 
 export interface RuleCodeOwnerDecisionServiceDeps {
   ownerLiveDecisionEnabled(): boolean;
@@ -133,8 +149,13 @@ export interface RuleCodeOwnerDecisionServiceDeps {
   now(): string;
 }
 
-function refused(input: { reasonCode: string; summary: string; nextAction: string; failedChecks?: PromotionFailedCheck[]; criteria?: PromotionReadinessCriterion[] }): OwnerPromotionResult {
+function refused(input: { reasonCode: string; summary: string; nextAction: string; failedChecks?: PromotionFailedCheck[]; criteria?: PromotionReadinessCriterion[]; enforcement?: PolicyEnforcementRefusalView }): OwnerPromotionResult {
   return { ok: false, ...input, failedChecks: input.failedChecks ?? [] };
+}
+
+function offeredStarts(constraint: PolicyEnforcementConstraint | undefined): string {
+  if (constraint === undefined) return 'observe, remind, block or pushback';
+  return ENFORCEMENT_STARTS.filter((start) => checkPolicyEnforcementCompatibility(start, constraint.appliesTo, constraint.host).ok).join(', ');
 }
 
 export class RuleCodeOwnerDecisionService {
@@ -170,7 +191,7 @@ export class RuleCodeOwnerDecisionService {
         return refused({
           reasonCode: 'policy_enforcement_invalid',
           summary: `The Owner enforcement decision is invalid: ${validated.errors.map(error => `${error.path}: ${error.message}`).join('; ')}`,
-          nextAction: 'Choose observe, remind or block with a valid escalation count and waiver quota, then retry promotion.',
+          nextAction: 'Choose a start level with a valid escalation count and waiver quota, then retry promotion.',
         });
       }
       ({ enforcement } = validated);
@@ -189,8 +210,8 @@ export class RuleCodeOwnerDecisionService {
     if (readiness.requiresPolicyEnforcement === true && enforcement === undefined) {
       return refused({
         reasonCode: 'policy_enforcement_required',
-        summary: 'This RulePolicy promotion requires the Owner to choose observe, remind or block enforcement.',
-        nextAction: 'Review the suggested enforcement, explicitly choose the start level, escalation count and waiver quota, then retry promotion.',
+        summary: 'This RulePolicy promotion requires the Owner to choose an enforcement level.',
+        nextAction: `Review the suggested enforcement, then choose among ${offeredStarts(readiness.policyEnforcement)} and retry promotion.`,
       });
     }
     if (readiness.requiresPolicyEnforcement === false && enforcement !== undefined) {
@@ -203,6 +224,22 @@ export class RuleCodeOwnerDecisionService {
     if (readiness.artifactId !== request.expectedArtifactId || readiness.artifactDigest !== request.expectedArtifactDigest
       || readiness.evidenceSnapshot.artifactDigest !== readiness.artifactDigest) {
       return refused({ reasonCode: 'promotion_snapshot_stale', summary: 'The activation artifact changed during review.', nextAction: 'Refresh the Owner review and evaluate the current artifact version.' });
+    }
+    // Judged here, before a dry run can report success and before the store's own
+    // evaluation-point check: the chosen level must be able to act where this policy
+    // is judged, on the host the workspace has proven (SPEC-PD-RULE-POLICY-IMPACT-001 R1).
+    if (enforcement !== undefined && readiness.policyEnforcement !== undefined) {
+      const compatibility = checkPolicyEnforcementCompatibility(enforcement.start, readiness.policyEnforcement.appliesTo, readiness.policyEnforcement.host);
+      if (!compatibility.ok) {
+        return refused({
+          reasonCode: 'policy_enforcement_incompatible',
+          summary: `The chosen enforcement cannot act on this rule: ${compatibility.message} (${compatibility.reason}).`,
+          nextAction: compatibility.allowedStarts.length === 0
+            ? 'This rule cannot run at either evaluation point; revise it instead of promoting it.'
+            : `Choose one of the offered levels (${compatibility.allowedStarts.join(', ')}), then retry promotion.`,
+          enforcement: { field: compatibility.field, reason: compatibility.reason, allowedStarts: compatibility.allowedStarts },
+        });
+      }
     }
     if (readiness.status === 'evidence_insufficient') {
       const allowedOverrideReasons = new Set(['rare_behavior', 'controlled_rollout', 'owner_accepts_limited_evidence']);
@@ -251,6 +288,14 @@ export class RuleCodeOwnerDecisionService {
       });
       return { ok: true, decision: 'promoted', ...committed };
     } catch (error) {
+      if (error instanceof PolicyEnforcementRefusedError) {
+        return refused({
+          reasonCode: error.code,
+          summary: `The chosen enforcement cannot act on this rule: ${error.detail.message}`,
+          nextAction: `Choose one of the offered levels (${error.detail.allowedStarts.join(', ')}), then retry promotion.`,
+          enforcement: { field: 'enforcement.start', reason: error.detail.reason, allowedStarts: error.detail.allowedStarts },
+        });
+      }
       return refused({
         reasonCode: 'promotion_commit_failed',
         summary: `Failed to record the promotion decision in the durable safety store: ${error instanceof Error ? error.message : String(error)}`,

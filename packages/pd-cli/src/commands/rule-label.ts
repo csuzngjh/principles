@@ -118,6 +118,10 @@ function validateArgs(opts: RuleLabelOptions): { ok: true; args: ValidatedArgs }
     return { ok: false, reason: 'target_missing', nextAction: 'Pass --decision <id>, or --session <id> with --artifact-id (and --tool-call <n> for missed).' };
   }
 
+  // Block feedback names a real decision, never an entire session.
+  if (label === 'correct_block' || label === 'false_positive') {
+    return { ok: false, reason: 'block_label_needs_decision', nextAction: 'Pass --decision <id> for a live tool-call block verdict.' };
+  }
   // session target: the rule context always comes from --artifact-id
   if (artifactId === null) {
     return { ok: false, reason: 'artifact_missing', nextAction: 'A session label names the rule it belongs to: pass --artifact-id <id>.' };
@@ -191,6 +195,11 @@ export async function handleRuleLabel(opts: RuleLabelOptions): Promise<void> {
           reason: 'decision_not_found',
           nextAction: 'Label a decision that is still listed (decisions are purged with the retention window); use pd rule replay or the Console to find one.',
         });
+        return;
+      }
+      if ((args.label === 'correct_block' || args.label === 'false_positive')
+        && !SqliteDecisionLedgerStore.isBlockLabelEligible(decision)) {
+        refuse(json, { reason: 'decision_not_block_verdict', nextAction: 'Choose a live tool-call block verdict for this feedback.' });
         return;
       }
       ({ ruleLineageId } = decision);

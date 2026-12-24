@@ -248,9 +248,9 @@ function appendRawInjectionEvent(ts: string, data: Record<string, unknown>): voi
         principleIds: [],
         injectedCount: 0,
         injectedCharCount: 0,
-        budget: 4000,
+        budget: 10_000,
         hostKind: 'openclaw',
-        budgetPolicyVersion: 'model_aware_v2',
+        budgetPolicyVersion: 'model_aware_v3',
         ...data,
       },
     }) + '\n',
@@ -785,13 +785,11 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
     deactivateActivePromptActivations();
     clearRuntimeBudgetLogs();
     ensureDefaultConfig();
-    // Saturate the 4000c budget: on the list route an entry costs ~232c
-    // (~983c on the shared render route), so 24 fillers exceed the cap on
-    // both routes well before the 25th arrives.
-    const fillerText = 'F'.repeat(220);
+    // Saturate the 10000c baseline budget: 30 fillers × ~360c > 10000c.
+    const fillerText = 'F'.repeat(320);
     const db = sqliteConn.getDb();
     const base = Date.now();
-    for (let i = 0; i < 24; i += 1) {
+    for (let i = 0; i < 32; i += 1) {
       const artifactId = `art-budget-filler-${i}-${base}`;
       const principleId = newPrincipleId();
       seedLedgerPrinciple(principleId, fillerText);
@@ -868,8 +866,8 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
     });
     expect(saved.ok).toBe(true);
     try {
-      await seedActivePromptFillers('multirot', 40, 220);
-      const warning = await approveFreshPromptPrinciple('multirot', 'N'.repeat(220));
+      await seedActivePromptFillers('multirot', 40, 320);
+      const warning = await approveFreshPromptPrinciple('multirot', 'N'.repeat(320));
       expect(warning).withContext('saturated multi-host workspace must surface a warning').toBeDefined();
       expect(warning).toContain('injection_budget_rotation_unknown');
       expect(warning).toContain('binds no single host');
@@ -889,52 +887,50 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
   // runtime budget observation. These tests drive the real approve route (real
   // SQLite + real EventLog) across all four budget bases.
 
-  it('approve warning runs under the observed 256K → 8000 budget and names its basis + observation time', async () => {
+  it('approve warning runs under the observed 256K → 12800 budget and names its basis + observation time', async () => {
     deactivateActivePromptActivations();
     clearRuntimeBudgetLogs();
     ensureDefaultConfig();
-    await seedActivePromptFillers('obs4000', 40, 220);
+    await seedActivePromptFillers('obs12800', 45, 320);
     await dispatchRuntimeInjection({ contextTokenBudget: 256_000, contextWindowSource: 'model', modelId: 'claude-sonnet-4-5' });
 
-    const warning = await approveFreshPromptPrinciple('obs4000', 'N'.repeat(220));
+    const warning = await approveFreshPromptPrinciple('obs12800', 'N'.repeat(320));
     expect(warning).withContext('observed-budget exclusion must surface a warning').toBeDefined();
-    // The forecast ran under the OBSERVED budget, not the console fallback.
-    expect(warning).toContain('(8000c');
+    expect(warning).toContain('(12800c');
     expect(warning).toContain('budget basis=runtime_observation (openclaw, observed at ');
     expect(warning).toContain('injection_budget_queued');
     clearRuntimeBudgetLogs();
   });
 
-  it('approve warning runs under a usable runtime FALLBACK observation (4000) and carries the runtime reason', async () => {
+  it('approve warning runs under a usable runtime FALLBACK observation (10000) and carries the runtime reason', async () => {
     deactivateActivePromptActivations();
     clearRuntimeBudgetLogs();
     ensureDefaultConfig();
-    await seedActivePromptFillers('obsfallback', 20, 220);
-    // No model context: the runtime itself honestly resolves the fixed fallback.
+    await seedActivePromptFillers('obsfallback', 35, 320);
     await dispatchRuntimeInjection();
 
-    const warning = await approveFreshPromptPrinciple('obsfallback', 'N'.repeat(220));
+    const warning = await approveFreshPromptPrinciple('obsfallback', 'N'.repeat(320));
     expect(warning).toBeDefined();
-    expect(warning).toContain('(4000c');
+    expect(warning).toContain('(10000c');
     expect(warning).toContain('budget basis=runtime_observation_fallback (openclaw, runtime reason=host_capacity_absent, observed at ');
     clearRuntimeBudgetLogs();
   });
 
-  it('a stale observation is never presented as current: approve warning falls back to 4000 and says so', async () => {
+  it('a stale observation is never presented as current: approve warning falls back to 10000 and says so', async () => {
     deactivateActivePromptActivations();
     clearRuntimeBudgetLogs();
     ensureDefaultConfig();
-    await seedActivePromptFillers('obsstale', 20, 220);
+    await seedActivePromptFillers('obsstale', 35, 320);
     appendRawInjectionEvent(new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(), {
-      budget: 8000,
+      budget: 12_800,
       budgetCapacitySource: 'host_effective_window',
       budgetCapacityStatus: 'confirmed',
       budgetContextWindowTokens: 256_000,
     });
 
-    const warning = await approveFreshPromptPrinciple('obsstale', 'N'.repeat(220));
+    const warning = await approveFreshPromptPrinciple('obsstale', 'N'.repeat(320));
     expect(warning).toBeDefined();
-    expect(warning).toContain('(4000c');
+    expect(warning).toContain('(10000c');
     expect(warning).toContain('budget basis=fixed_fallback (the runtime budget observation for openclaw is stale');
     clearRuntimeBudgetLogs();
   });
@@ -943,11 +939,11 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
     deactivateActivePromptActivations();
     clearRuntimeBudgetLogs();
     ensureDefaultConfig();
-    await seedActivePromptFillers('obsnone', 20, 220);
+    await seedActivePromptFillers('obsnone', 35, 320);
 
-    const warning = await approveFreshPromptPrinciple('obsnone', 'N'.repeat(220));
+    const warning = await approveFreshPromptPrinciple('obsnone', 'N'.repeat(320));
     expect(warning).toBeDefined();
-    expect(warning).toContain('(4000c');
+    expect(warning).toContain('(10000c');
     expect(warning).toContain('budget basis=fixed_fallback (no runtime budget observation for openclaw)');
   });
 
@@ -991,7 +987,7 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
       // codex: a usable observation that is itself the runtime's honest fallback.
       appendRawInjectionEvent(new Date().toISOString(), {
         hostKind: 'codex',
-        budget: 4000,
+        budget: 10_000,
         budgetCapacitySource: 'legacy_fallback',
         budgetCapacityStatus: 'unknown',
         budgetFallbackReason: 'host_capacity_absent',
@@ -999,7 +995,7 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
       // workbuddy: only a 48h-old observation exists, so it must not be used.
       appendRawInjectionEvent(new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString(), {
         hostKind: 'workbuddy',
-        budget: 8000,
+        budget: 12_800,
         budgetCapacitySource: 'host_effective_window',
         budgetCapacityStatus: 'confirmed',
         budgetContextWindowTokens: 256_000,
@@ -1013,8 +1009,6 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
       expect(promptInjection!['route']).toBe('shared_render');
       const perHost = promptInjection!['perHost'];
       expect(Array.isArray(perHost)).toBe(true);
-      // One route, many hosts: every per-host entry must report the same
-      // shared route while keeping its own budget basis.
       for (const entry of (perHost as unknown[]).filter(isRecord)) {
         expect(entry['route']).toBe('shared_render');
       }
@@ -1022,24 +1016,19 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
         .filter(isRecord)
         .map((entry) => [getStringField(entry, 'hostKind') ?? '', entry]));
 
-      // Observed: the host's own number plus the time it was observed.
       const openclaw = byHost.get('openclaw');
-      expect(openclaw?.['budget']).toBe(8000);
+      expect(openclaw?.['budget']).toBe(12_800);
       expect(typeof openclaw?.['budgetObservedAt']).toBe('string');
       expect(openclaw?.['budgetFallbackReason']).toBeUndefined();
 
-      // Runtime fallback: a fact the runtime really recorded, labelled as a
-      // fallback and traceable to the runtime's own reason.
       const codex = byHost.get('codex');
-      expect(codex?.['budget']).toBe(4000);
+      expect(codex?.['budget']).toBe(10_000);
       expect(codex?.['budgetCapacitySource']).toBe('legacy_fallback');
       expect(codex?.['budgetFallbackReason']).toBe('host_capacity_absent');
       expect(typeof codex?.['budgetObservedAt']).toBe('string');
 
-      // Stale-only: the console fallback, the stale reason, and NO timestamp —
-      // the old observation is never presented as the current budget.
       const workbuddy = byHost.get('workbuddy');
-      expect(workbuddy?.['budget']).toBe(4000);
+      expect(workbuddy?.['budget']).toBe(10_000);
       expect(workbuddy?.['budgetFallbackReason']).toBe('runtime_budget_observation_stale');
       expect(workbuddy?.['budgetObservedAt']).toBeUndefined();
     } finally {
@@ -1123,17 +1112,16 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
   // WorkBuddy have no round authority and report the same queue honestly.
   it('approve reports a queued (fair rotation) explanation when the OpenClaw production route rotates', async () => {
     {
-      // Saturate the shared renderer: a few very long principles blow the
-      // 4000c cap well before the new one is considered.
+      // Saturate the shared renderer: 4 long principles exceed the 10000c cap.
       const db = sqliteConn.getDb();
       const base = Date.now();
-      for (let i = 0; i < 3; i += 1) {
+      for (let i = 0; i < 4; i += 1) {
         const fillerArtifact = `art-starve-filler-${i}-${base}`;
         const fillerPrinciple = newPrincipleId();
-        seedLedgerPrinciple(fillerPrinciple, 'F'.repeat(900));
+        seedLedgerPrinciple(fillerPrinciple, 'F'.repeat(2500));
         await seedPrincipleArtifact(fillerArtifact, {
           sourcePrincipleId: fillerPrinciple,
-          contentJson: { principleId: fillerPrinciple, text: 'F'.repeat(900) },
+          contentJson: { principleId: fillerPrinciple, text: 'F'.repeat(2500) },
         });
         db.prepare(
           `INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, promoted_at, deactivated_at)
@@ -1502,7 +1490,7 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
     // leaving less than the new entry's cost, so the new entry is deliverable ALONE
     // yet does not fit next to the filler.
     const fillerPrinciple = newPrincipleId();
-    const fillerLen = Math.max(0, 4000 - 1077 - fillerPrinciple.length - 26 - 40);
+    const fillerLen = Math.max(0, 10_000 - 987 - fillerPrinciple.length - 26 - 40);
     seedLedgerPrinciple(fillerPrinciple, 'F'.repeat(fillerLen));
     const fillerArtifact = `art-window-filler-${base}`;
     await seedPrincipleArtifact(fillerArtifact, {

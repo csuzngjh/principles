@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ActivationsConsoleModel } from '../models/ActivationsConsoleModel.js';
 import { ApprovalsConsoleModel } from '../models/ApprovalsConsoleModel.js';
+import { policyEnforcementNextAction, policyEnforcementRefusalOf, type PolicyEnforcementOperation } from '../models/policy-enforcement-options.js';
 import { sendSuccess, sendError, sendNotFound, errorMessage } from '../utils/response.js';
 import type { OwnerPromotionActor } from '@principles/core/runtime';
 import { validateApprovedRuleRevisionRequest } from '../../shared/approved-rule-revision-contract.js';
@@ -170,15 +171,25 @@ export async function handleActivationsRoute(
         // Console HTTP entry — the readiness evaluation it triggers carries
         // the route-served signal for owner_review_access.
         const result = await model.promoteRuleCode(activationId, { artifactId: body.artifactId, artifactDigest: body.artifactDigest, controlVersion: body.controlVersion, confirmed: body.confirmed }, { ...input, routeContext: { servedThroughAuthenticatedConsoleRoute: true } });
-        if (!result.ok) { sendError(res, 409, result.reasonCode, result.summary, { failedChecks: result.failedChecks, nextAction: result.nextAction }); return; }
+        if (!result.ok) { sendError(res, 409, result.reasonCode, result.summary, { failedChecks: result.failedChecks, nextAction: result.nextAction, ...(result.enforcement === undefined ? {} : { enforcement: result.enforcement }) }); return; }
         sendSuccess(res, result);
       }
     } catch (err: unknown) {
       const message = errorMessage(err);
-      if (operation === 'recover-to-shadow' && message === 'machine_source_rule_evidence_not_current') {
+      const refusal = policyEnforcementRefusalOf(err);
+      if (refusal !== null) {
+        // A well-formed level that cannot act on this rule (or would change the approved one):
+        // the field, the reason and the levels offered instead travel with the 409, in the same
+        // `enforcement` object a refused promotion returns.
+        const enforcementOperation: PolicyEnforcementOperation = operation === 'continue-observing' ? 'continue_observing' : operation === 'recover-to-shadow' ? 'recover' : 'approve';
+        sendError(res, 409, refusal.code, message, {
+          enforcement: { field: 'enforcement.start', reason: refusal.detail.reason, allowedStarts: refusal.detail.allowedStarts },
+          nextAction: policyEnforcementNextAction(enforcementOperation, refusal),
+        });
+      } else if (operation === 'recover-to-shadow' && message === 'machine_source_rule_evidence_not_current') {
         sendError(res, 409, message, 'Current source evidence could not be verified. The rule stays isolated.', { nextAction: 'Wait for PD to verify current evidence before resuming observation.' });
       } else if (message.startsWith('enforcement_unavailable')) {
-        sendError(res, 409, 'enforcement_unavailable', message, { nextAction: 'This rule has no recorded enforcement to keep. Choose an enforcement (observe, remind or block) in the request and retry; no decision was recorded.' });
+        sendError(res, 409, 'enforcement_unavailable', message, { nextAction: 'This rule has no recorded enforcement to keep. Choose one of the levels offered in the review and retry; no decision was recorded.' });
       } else if (message.startsWith('idempotency_conflict')) {
         sendError(res, 409, 'idempotency_conflict', message, { nextAction: 'Retry the decision with a new idempotency key; no decision was recorded.' });
       } else if (message.endsWith('requires a valid policy enforcement')) {

@@ -140,7 +140,7 @@ describe('truncateInjectionToBudget', () => {
     const ps = '<system>identity</system>';
     const pc = 'directive';
     // Must exceed the fallback total.
-    const projContent = 'exact-content-here'.repeat(800); // ~14400 chars
+    const projContent = 'exact-content-here'.repeat(Math.ceil((BUDGET + 500) / 'exact-content-here'.length));
     const ac = withProjectContext(projContent);
     const result = truncateInjectionToBudget(ps, pc, ac, {
       blocks: { projectContextContent: projContent },

@@ -79,8 +79,17 @@ test.describe('RuleCode Owner live-decision safety journey', () => {
       data: { activation: { activationId: 'act-rule-shadow-e2e' }, globalPause: { status: 'paused' } },
     });
 
+    // The card can be visible without its lazy owner-review panel intersecting
+    // the viewport. Scroll to the observed panel, not just the card header.
+    const liveReview = liveCard.getByTestId('owner-review-act-rule-live-e2e');
+    const liveReviewLoading = liveCard.getByText(/Loading safety evidence|正在加载安全证据/);
+    await liveReview.or(liveReviewLoading).scrollIntoViewIfNeeded();
+    await expect(liveReview).toBeVisible({ timeout: 12_000 });
+    const emergencyButton = liveReview.getByRole('button', { name: /Emergency deactivate|紧急停用/ });
+    await expect(emergencyButton).toBeEnabled();
+
     const emergencyResponse = page.waitForResponse(response => response.url().endsWith('/act-rule-live-e2e/emergency-deactivate'));
-    await liveCard.getByRole('button', { name: /Emergency deactivate|紧急停用/ }).click();
+    await emergencyButton.click();
     expect((await emergencyResponse).status()).toBe(200);
 
     const activationResponse = await request.get('/api/activations');

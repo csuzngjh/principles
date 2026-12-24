@@ -44,7 +44,9 @@ import {
 } from '@principles/core/runtime/internalization/rule-policy-gate';
 import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 import {
+  confirmPolicyAdvisoryDelivered,
   createProductionRuleHostGate,
+  liveAdvisoryRuleIdsOf,
   loadActivePolicies,
   readPolicyChallengerStatuses,
   runInternalizationConsumerCycle,
@@ -92,7 +94,7 @@ const RULE_SHADOW = 'rule-chain-shadow';
 const ARTIFACT_SHADOW = 'art-chain-shadow';
 const ACTIVATION_SHADOW = 'act-chain-shadow';
 const SHADOW_LEAK_PROBE = 'SHADOW-MUST-NOT-LEAK';
-const ENFORCEMENT = { start: 'remind' as const, escalateAfterReminders: null, waiverQuota: 1 };
+const ENFORCEMENT = { start: 'remind' as const, escalateAfterReminders: 1, waiverQuota: 1 };
 
 interface ChainWorkspace {
   readonly gov: string;
@@ -415,26 +417,33 @@ describe('task 31 — RulePolicy self-improvement chain with a stub model', () =
       await seedLiveV1(workspace);
       const gate = makeGate(workspace);
 
-      // ── Step 0: the live rule judges two edit_file writes (reminder both times) ──
-      const fpEvents = [
-        writeCall(workspace, { tool: 'edit_file', session: 'fp-session-a' }),
-        writeCall(workspace, { tool: 'edit_file', session: 'fp-session-b' }),
-      ];
-      for (const event of fpEvents) {
-        const result = await gate(event);
+      // ── Step 0: two delivered reminders escalate to real edit_file blocks ──
+      // Only the blocks can be labeled "拦错了"; the reminders remain ordinary evidence.
+      for (const session of ['fp-session-a', 'fp-session-b']) {
+        const result = await gate(writeCall(workspace, { tool: 'edit_file', session }));
         expect(result.decision).toBe('allow');
         expect(advisoryOf(result)).toContain('Verify before editing');
         // The shadow is armed on the same events; its label must never surface in live advisories.
         expect(advisoryOf(result) ?? '').not.toContain(SHADOW_LEAK_PROBE);
+        const ruleIds = liveAdvisoryRuleIdsOf(result);
+        expect(ruleIds).toContain(RULE_V1);
+        const receipt = confirmPolicyAdvisoryDelivered({
+          workspaceDir: workspace.gov, projectWorkspacePath: workspace.project, hostKind: 'codex',
+          hostSessionId: session, toolCallId: `chain-call-${callSequence}`, ruleIds,
+        });
+        expect(receipt.ok).toBe(true);
+        const blocked = await gate(writeCall(workspace, { tool: 'edit_file', session }));
+        expect(blocked.decision).toBe('deny');
       }
-      const liveDecisions = rows(
+      const judgments = rows(
         workspace,
         `SELECT decision_id, rule_id, mode, conclusion, facts_json FROM policy_decisions WHERE rule_id = ? AND mode = 'live' ORDER BY rowid`,
         RULE_V1,
       );
+      expect(judgments.map((row) => row.conclusion)).toEqual(['remind', 'block', 'remind', 'block']);
+      const liveDecisions = judgments.filter((row) => row.conclusion === 'block');
       expect(liveDecisions).toHaveLength(2);
       for (const row of liveDecisions) {
-        expect(row.conclusion).toBe('remind');
         expect(JSON.parse(String(row.facts_json))).toMatchObject({ 'action.tool': 'edit_file' });
       }
       // Vacuous-isolation guard: the shadow really was evaluated on the same events —
@@ -444,7 +453,7 @@ describe('task 31 — RulePolicy self-improvement chain with a stub model', () =
         `SELECT decision_id FROM policy_decisions WHERE rule_id = ? AND mode = 'shadow'`,
         RULE_SHADOW,
       );
-      expect(shadowRows.length).toBeGreaterThanOrEqual(2);
+      expect(shadowRows.length).toBeGreaterThanOrEqual(4);
 
       // ── Step 1: the Owner labels both decisions "拦错了" through real CLI parses ──
       for (const row of liveDecisions) {
@@ -527,7 +536,7 @@ describe('task 31 — RulePolicy self-improvement chain with a stub model', () =
       expect(rows(workspace, `SELECT activation_id FROM activations WHERE artifact_id = ?`, candidateArtifactId)).toEqual([]);
 
       // ── Step 4a: live verdict and reminder text BEFORE the challenger exists ──
-      const baselineEvent = writeCall(workspace, { tool: 'write_file', session: 'fp-session-a' });
+      const baselineEvent = writeCall(workspace, { tool: 'write_file', session: 'comparison-session' });
       const baseline = await gate(baselineEvent);
       expect(baseline.decision).toBe('allow');
       const baselineAdvisory = advisoryOf(baseline);
@@ -553,13 +562,13 @@ describe('task 31 — RulePolicy self-improvement chain with a stub model', () =
 
       // ── Step 4c: during the trial the SAME event yields the SAME live verdict and
       // reminder text; the challenger only records its own ledger rows ──
-      const duringEvent = writeCall(workspace, { tool: 'write_file', session: 'fp-session-a' });
+      const duringEvent = writeCall(workspace, { tool: 'write_file', session: 'comparison-session' });
       const during = await gate(duringEvent);
       expect(during.decision).toBe('allow');
       expect(advisoryOf(during)).toBe(baselineAdvisory);
       const modeRows = rows(
         workspace,
-        `SELECT DISTINCT mode FROM policy_decisions WHERE host_session_id = 'fp-session-a'`,
+        `SELECT DISTINCT mode FROM policy_decisions WHERE host_session_id = 'comparison-session'`,
       ).map((row) => row.mode);
       expect(modeRows).toContain('live');
       expect(modeRows).toContain('challenger');
@@ -577,7 +586,7 @@ describe('task 31 — RulePolicy self-improvement chain with a stub model', () =
         '--confirm',
         '--note', 'trying to approve before the trial completes',
         '--enforcement-start', 'remind',
-        '--escalate-after-reminders', 'never',
+        '--escalate-after-reminders', '1',
         '--waiver-quota', '1',
         '--workspace', workspace.gov,
       ]);
@@ -602,7 +611,7 @@ describe('task 31 — RulePolicy self-improvement chain with a stub model', () =
         '--activation-id', completed.activationId,
         '--note', 'missing confirm flag',
         '--enforcement-start', 'remind',
-        '--escalate-after-reminders', 'never',
+        '--escalate-after-reminders', '1',
         '--waiver-quota', '1',
         '--workspace', workspace.gov,
       ]);
@@ -618,7 +627,7 @@ describe('task 31 — RulePolicy self-improvement chain with a stub model', () =
         '--confirm',
         '--note', 'no owner credential present',
         '--enforcement-start', 'remind',
-        '--escalate-after-reminders', 'never',
+        '--escalate-after-reminders', '1',
         '--waiver-quota', '1',
         '--workspace', workspace.gov,
       ]);
@@ -640,7 +649,7 @@ describe('task 31 — RulePolicy self-improvement chain with a stub model', () =
         '--confirm',
         '--note', 'The narrowed trigger passed the trial with fewer false blocks.',
         '--enforcement-start', 'remind',
-        '--escalate-after-reminders', 'never',
+        '--escalate-after-reminders', '1',
         '--waiver-quota', '1',
         '--workspace', workspace.gov,
       ]);
@@ -666,7 +675,7 @@ describe('task 31 — RulePolicy self-improvement chain with a stub model', () =
         '--confirm',
         '--note', 'Rollback after owner review of the replacement.',
         '--enforcement-start', 'remind',
-        '--escalate-after-reminders', 'never',
+        '--escalate-after-reminders', '1',
         '--waiver-quota', '1',
         '--workspace', workspace.gov,
       ]);

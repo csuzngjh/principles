@@ -512,12 +512,11 @@ describe('PR #3108 review fix 3 — a failed refresh wave backs off instead of r
   });
 });
 
-function cachedAt(anchorTokens: readonly string[], nowMs = 5_000): SessionSelectionCacheEntry {
+function cachedAt(anchorInstructionDigest = 'fixture-digest', nowMs = 5_000): SessionSelectionCacheEntry {
   return {
     sessionKey: '/ws::sess',
     corpusFingerprint: 'fp',
-    anchorTokens: new Set(anchorTokens),
-    anchorInstructionDigest: 'fixture-digest',
+    anchorInstructionDigest,
     attemptedIds: new Set<string>(),
     anchorTurnId: 'anchor',
     scores: new Map(),
@@ -529,13 +528,13 @@ function cachedAt(anchorTokens: readonly string[], nowMs = 5_000): SessionSelect
 
 function decide(
   currentInstruction: string,
-  cached: SessionSelectionCacheEntry | undefined = cachedAt(['anchor']),
+  cached: SessionSelectionCacheEntry | undefined = cachedAt(),
   nowMs = 5_000,
 ): ReturnType<typeof shouldRefreshSessionSelection> {
   return shouldRefreshSessionSelection({ currentInstruction, corpusFingerprint: 'fp', cached, nowMs });
 }
 
-/** Primes the cache through the production path, so `anchorTokens` come from the production tokenizer. */
+/** Primes the cache through the production path, so `anchorInstructionDigest` comes from the production path. */
 async function primeSessionCache(
   coordinator: SessionPrincipleSelectionCoordinator,
   fetchImpl: typeof fetch,
@@ -545,7 +544,7 @@ async function primeSessionCache(
   await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
 }
 
-describe('PR #3108 review fix 5 — short-continuation length is script-aware and topic tokens cover more scripts', () => {
+describe('PR #3108 review fix 5 — short-continuation length is script-aware and zero-keyword digest covers all scripts', () => {
   it.each([
     // weighted length = 2 per CJK character, 1 per other character; short iff < minTopicShiftPromptChars (12).
     ['six CJK characters (12) is a topic prompt', '执行部署脚本', 'topic_shift'],
@@ -573,53 +572,37 @@ describe('PR #3108 review fix 5 — short-continuation length is script-aware an
   });
 
   it.each([
-    ['Japanese written in kana only', 'データベースのバックアップをとりのこしておいてください', 'データベースのバックアップをよろしくおねがいします'],
-    ['Russian', 'Исправь ошибку в модуле авторизации пользователя', 'Добавь тесты для модуля авторизации пользователя'],
-  ])('same-topic follow-ups in %s reuse the cache instead of judging a topic shift on an empty token set', async (_label, anchor, next) => {
+    ['Japanese written in kana only', 'データベースのバックアップをとりのこしておいてください'],
+    ['Russian', 'Исправь ошибку в модуле авторизации пользователя'],
+    ['Arabic', 'صمم واجهة المستخدم لتطبيق المبيعات الجديد'],
+  ])('identical substantive instruction in %s reuses the cache without keywords or tokenizers', async (_label, anchor) => {
     const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
     const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
     await primeSessionCache(coordinator, fetchImpl, anchor);
 
-    expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: next })).toEqual({ scheduled: false, reason: 'same_topic_cached' });
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: anchor })).toEqual({ scheduled: false, reason: 'same_topic_cached' });
     expect(calls()).toBe(1);
   });
 
-  it('a real topic change in Russian still refreshes', async () => {
+  it('a real topic change in Russian or Arabic triggers async refresh', async () => {
     const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
     const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
     await primeSessionCache(coordinator, fetchImpl, 'Исправь ошибку в модуле авторизации пользователя');
 
     expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: 'Напиши квартальный отчёт для руководства продукта' })).toEqual({ scheduled: true, reason: 'topic_shift' });
     await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
-    expect(calls()).toBe(2);
+    expect(scheduleReviewRefresh(coordinator, fetchImpl, { currentInstruction: 'صمم واجهة المستخدم لتطبيق المبيعات الجديد' })).toEqual({ scheduled: true, reason: 'topic_shift' });
+    await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
+    expect(calls()).toBe(3);
   });
 
-  it.each([
-    ['Arabic', 'صمم واجهة المستخدم لتطبيق المبيعات الجديد'],
-    ['emoji only', '🚨'.repeat(13)],
-  ])('a %s prompt has no comparable tokens and is therefore not judged a topic shift', (_label, prompt) => {
-    expect(decide(prompt)).toEqual({ refresh: false, reason: 'topic_uncomparable' });
-  });
-
-  it('an anchor with no comparable tokens does not freeze its scores: the first comparable prompt re-scores', () => {
-    // A prompt that is substantial under BOTH length rules, so only the empty-anchor branch decides.
-    expect(decide('修复登录页面的样式问题并补充相应的单元测试用例', cachedAt([]))).toEqual({ refresh: true, reason: 'topic_shift' });
-    // …while two prompts that are BOTH incomparable cannot be judged either way.
-    expect(decide('صمم واجهة المستخدم لتطبيق المبيعات الجديد', cachedAt([]))).toEqual({ refresh: false, reason: 'topic_uncomparable' });
+  it('emoji-only input is treated structurally as short_continuation and never refreshes', () => {
+    expect(decide('🚨'.repeat(13))).toEqual({ refresh: false, reason: 'short_continuation' });
   });
 
   it.each(['！', '！！！？？？', '。。。', '——……', '、。・', '¿¡?', '…'])('punctuation-only input %j never triggers a refresh', (prompt) => {
     const decision = decide(prompt);
     expect(decision.refresh).toBe(false);
-  });
-
-  it('bigrams never cross a space, and Cyrillic words are whole tokens', () => {
-    // "重构支付 模块锁": the space is a boundary, so 付模 is NOT a token of this prompt.
-    // (The previous tokenizer formed 付模 across the space: 1/6 = 0.17 ≥ threshold → "same topic".)
-    expect(decide('重构支付 模块锁', cachedAt(['付模']))).toEqual({ refresh: true, reason: 'topic_shift' });
-    expect(decide('重构支付模块锁', cachedAt(['付模']))).toEqual({ refresh: false, reason: 'same_topic_cached' });
-    // A shared Cyrillic word is a same-topic signal (previously: empty token set → 0 → topic shift).
-    expect(decide('модуль авторизации', cachedAt(['авторизации', 'модуля']))).toEqual({ refresh: false, reason: 'same_topic_cached' });
   });
 });
 
@@ -1632,18 +1615,17 @@ describe('CodeRabbit third round on #3107 (2026-12-18)', () => {
     expect(calls.length).toBe(afterNoWave + 2);
   });
 
-  it('does not merge scores across instructions that only reorder their tokens', async () => {
+  it('does not merge scores across instructions that only reorder their words', async () => {
     const coordinator = new SessionPrincipleSelectionCoordinator({ now: () => 1_700_000_000_000 });
-    const { fetchImpl, calls } = makeScriptedDecisionsFetch(() => 'ok');
+    const { fetchImpl } = makeScriptedDecisionsFetch(() => 'ok');
     // Wave 1 anchors 'move billing data to archive' and scores {act-1, act-2}.
     expect(scheduleFor(coordinator, 'turn-1', 'move billing data to archive', fetchImpl, REVIEW_PRINCIPLES.slice(0, 2))).toEqual({ scheduled: true, reason: 'cold_start' });
     await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
-    // A reorder of the same tokens is a DIFFERENT task: its coverage wave must not inherit the
-    // first task's scores for directives it did not re-score.
-    expect(scheduleFor(coordinator, 'turn-2', 'move archive data to billing', fetchImpl, REVIEW_PRINCIPLES.slice(0, 1).concat(REVIEW_PRINCIPLES.slice(2, 3)))).toEqual({ scheduled: true, reason: 'coverage_gap' });
+    // A reorder of the same words is a DIFFERENT task (different digest → topic_shift):
+    // its wave must not inherit the first task's scores for directives it did not re-score.
+    expect(scheduleFor(coordinator, 'turn-2', 'move archive data to billing', fetchImpl, REVIEW_PRINCIPLES.slice(0, 1).concat(REVIEW_PRINCIPLES.slice(2, 3)))).toEqual({ scheduled: true, reason: 'topic_shift' });
     await coordinator.flush(REVIEW_WS, REVIEW_SESSION);
     const after = lookupFor(coordinator);
-    // Old behavior: the unordered token sets match, so act-2's score survived the replacement.
     expect(after.hit && [...after.scores.keys()].sort()).toEqual(['act-1', 'act-3']);
   });
 

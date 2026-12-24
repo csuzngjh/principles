@@ -1,6 +1,8 @@
 import type { ActivationStatusRecord, CanActivateResult, PIArtifactSnapshot } from './activation-types.js';
 import type { OwnerPromotionRequest, PromotionEvidenceSnapshot, PromotionReadinessResult } from './rulecode-owner-decision-service.js';
 import { evaluateRuleCodePromotionReadiness, projectPromotionReadinessCriteria, REQUIRED_PROMOTION_CHECK_IDS, type PromotionReadinessCheck } from './promotion-readiness-evaluator.js';
+import { policyEnforcementConstraintOf, type PolicyEnforcementConstraint } from '../internalization/rule-policy/policy-artifact.js';
+import type { PolicyEnforcementHost } from '../internalization/rule-policy/rule-policy.js';
 
 export interface PromotionReadinessReaderDeps {
   listCodeToolHookActivations(): Promise<ActivationStatusRecord[]>;
@@ -10,6 +12,12 @@ export interface PromotionReadinessReaderDeps {
   collectHostChecks(artifact: PIArtifactSnapshot): Promise<PromotionReadinessCheck[]>;
   buildEvidenceSnapshot(checks: PromotionReadinessCheck[], artifact?: PIArtifactSnapshot, evaluationId?: string): PromotionEvidenceSnapshot;
   newEvaluationId(): string;
+  /**
+   * The delivery channels the workspace's hosts have proven right now. When it
+   * answers null (no host has declared itself yet) or is not wired, the
+   * artifact's own sealed snapshot decides what the Owner may choose.
+   */
+  policyEnforcementHost?(): PolicyEnforcementHost | null;
 }
 
 type ReadinessRequest = Pick<OwnerPromotionRequest, 'activationId' | 'expectedArtifactId' | 'expectedArtifactDigest'>;
@@ -53,10 +61,16 @@ export class PromotionReadinessReader {
     const evidenceSnapshot = this.deps.buildEvidenceSnapshot(canonicalChecks, artifact, evaluationId);
     const evaluated = evaluateRuleCodePromotionReadiness({ evaluationId, artifactId: artifact.artifactId, artifactDigest, evidenceSnapshot, checks });
     let requiresPolicyEnforcement: boolean;
+    let policyEnforcement: PolicyEnforcementConstraint | undefined;
     try {
       const content: unknown = JSON.parse(artifact.contentJson);
       requiresPolicyEnforcement = content !== null && typeof content === 'object' && !Array.isArray(content)
         && Object.hasOwn(content, 'rulePolicy');
+      // The workspace's proven channels win over the snapshot the generator sealed;
+      // the snapshot only stands in when no host has declared itself yet.
+      const constraint = policyEnforcementConstraintOf(content);
+      const workspaceHost = this.deps.policyEnforcementHost?.();
+      policyEnforcement = constraint === null ? undefined : (workspaceHost ? { ...constraint, host: workspaceHost } : constraint);
     } catch {
       requiresPolicyEnforcement = false;
     }
@@ -64,7 +78,12 @@ export class PromotionReadinessReader {
     // not a later display projection. Non-promotable results retain their
     // evaluator diagnostics, including the shadow-health override.
     const canPersist = evaluated.status === 'ready' || evaluated.status === 'evidence_insufficient';
-    return { ...evaluated, evidenceSnapshot: canPersist ? evidenceSnapshot : evaluated.evidenceSnapshot, requiresPolicyEnforcement };
+    return {
+      ...evaluated,
+      evidenceSnapshot: canPersist ? evidenceSnapshot : evaluated.evidenceSnapshot,
+      requiresPolicyEnforcement,
+      ...(policyEnforcement === undefined ? {} : { policyEnforcement }),
+    };
   }
 
   private blocked(evaluationId: string, request: ReadinessRequest, checks: PromotionReadinessCheck[]): PromotionReadinessResult {

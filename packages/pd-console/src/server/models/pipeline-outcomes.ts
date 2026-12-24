@@ -1,4 +1,5 @@
 import type { SqliteConnection } from '@principles/core/runtime';
+import { SqliteDecisionLedgerStore } from '@principles/core/runtime/internalization/rule-policy-modes';
 
 function record(row: unknown): row is Record<string, unknown> {
   return typeof row === 'object' && row !== null && !Array.isArray(row);
@@ -69,6 +70,15 @@ export function readPipelineOutcomes(connection: SqliteConnection, since: string
       if (!record(row)) throw new Error('invalid_artifact_row');
       return { kind: key(row.artifact_kind), status: key(row.validation_status), source: row.task_kind === null ? 'unresolved' : key(row.task_kind), count: count(row.n) };
     });
+    const linkedReceipts = SqliteDecisionLedgerStore.hasLinkedPushbackReceipts(connection);
+    const legacyAccepted = "EXISTS (SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='pushback_sent')";
+    const legacySettled = `${legacyAccepted} AND EXISTS (SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='pushback_settled:completed:ok')`;
+    const accepted = linkedReceipts
+      ? `CASE WHEN s.decision_id IS NULL THEN ${legacyAccepted} ELSE s.status IN ('accepted', 'settled') END`
+      : legacyAccepted;
+    const settled = linkedReceipts
+      ? `CASE WHEN s.decision_id IS NULL THEN ${legacySettled} ELSE s.status='settled' AND s.detail='pushback_settled:completed:ok' END`
+      : legacySettled;
     const decisions = db.prepare(`
       SELECT d.host_kind, d.activation_id, d.artifact_id, d.mode, a.activated_at, d.rule_id,
         COUNT(*) AS n, MAX(d.decided_at) AS last_seen,
@@ -76,16 +86,22 @@ export function readPipelineOutcomes(connection: SqliteConnection, since: string
         COUNT(*) FILTER (WHERE d.expr_result='unknown') AS uncertain,
         COUNT(*) FILTER (WHERE d.conclusion='block') AS blocks,
         COUNT(*) FILTER (WHERE d.conclusion='waived') AS waived,
-        COUNT(*) FILTER (WHERE d.mode='live' AND EXISTS (
-          SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='pushback_sent'
-        )) AS accepted,
-        COUNT(*) FILTER (WHERE d.mode='live' AND EXISTS (
-          SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='pushback_sent'
-        ) AND EXISTS (
-          SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='pushback_settled:completed:ok'
-        )) AS settled,
-        COUNT(*) FILTER (WHERE d.mode='live' AND d.conclusion='remind' AND d.advisory_delivered=1) AS delivered
-      FROM policy_decisions d LEFT JOIN activations a ON a.activation_id=d.activation_id
+        COUNT(*) FILTER (WHERE d.mode='live' AND (${accepted})) AS accepted,
+        COUNT(*) FILTER (WHERE d.mode='live' AND (${settled})) AS settled,
+        COUNT(*) FILTER (WHERE d.mode='live' AND d.conclusion='remind' AND d.advisory_delivered=1) AS delivered,
+        COUNT(*) FILTER (WHERE EXISTS (
+          SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='evaluation_point:turn_end'
+        )) AS turn_end_rows,
+        COUNT(*) FILTER (WHERE (
+          d.conclusion IN ('block','remind') AND EXISTS (
+            SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='evaluation_point:turn_end'
+          )) OR (
+          d.conclusion='observe' AND d.expr_result='true' AND EXISTS (
+            SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value LIKE 'enforcement_incompatible:%'
+          ))) AS unexecutable
+      FROM policy_decisions d
+        ${linkedReceipts ? 'LEFT JOIN policy_pushback_sends s ON s.decision_id=d.decision_id' : ''}
+        LEFT JOIN activations a ON a.activation_id=d.activation_id
         AND a.artifact_id=d.artifact_id AND d.decided_at >= a.activated_at
         AND (a.deactivated_at IS NULL OR d.decided_at < a.deactivated_at)
       WHERE d.decided_at BETWEEN ? AND ?
@@ -93,11 +109,17 @@ export function readPipelineOutcomes(connection: SqliteConnection, since: string
       ORDER BY last_seen DESC, d.activation_id, d.host_kind, d.mode
     `).all(since, until).map((row: unknown) => {
       if (!record(row)) throw new Error('invalid_decision_row');
+      const observations = count(row.n);
+      const turnEnd = count(row.turn_end_rows);
       return { host: key(row.host_kind), activation: key(row.activation_id), artifact: key(row.artifact_id),
         rule: key(row.rule_id), mode: key(row.mode), since: row.activated_at === null ? null : key(row.activated_at),
-        observations: count(row.n), triggered: count(row.triggered), unknown: count(row.uncertain),
+        observations, triggered: count(row.triggered), unknown: count(row.uncertain),
         accepted: count(row.accepted), settled: count(row.settled),
-        blockVerdicts: count(row.blocks), waived: count(row.waived), delivered: count(row.delivered), lastSeen: key(row.last_seen) };
+        // A `block` verdict is not proof of a stopped call; `blockVerdicts` keeps saying "verdict".
+        blockVerdicts: count(row.blocks), waived: count(row.waived), delivered: count(row.delivered),
+        // Verdicts reached after the turn had ended (or whose level could not act): nothing was intercepted.
+        evaluationPoint: turnEnd === observations ? 'turn_end' : turnEnd === 0 ? 'tool_call' : 'mixed',
+        turnEndVerdicts: turnEnd, unexecutable: count(row.unexecutable), lastSeen: key(row.last_seen) };
     });
     const inventory: unknown = db.prepare(`
       SELECT (SELECT COUNT(*) FROM principle_candidates WHERE status='pending') AS candidates,

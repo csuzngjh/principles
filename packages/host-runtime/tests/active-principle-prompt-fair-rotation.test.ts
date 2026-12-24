@@ -105,13 +105,10 @@ describe('buildActivePrinciplePromptContext — PRI-904 fair rotation (shared ro
 
   it('rotates the scan start and continues past non-fitting entries under a round key', async () => {
     const workspaceDir = tempWorkspace();
-    // Directive blocks are ~350c each under the 2000c budget → roughly 5 fit.
-    // PRI-1161: each block is 86 chars cheaper than the pre-hoist renderer;
-    // the text length is scaled up by the same 86 so the tuned boundary
-    // (which entries fit at 2000c) is preserved exactly.
+    // Scale entries so roughly 5 of 8 fit inside RUNTIME_PRINCIPLE_BUDGET (10000).
     const entries = Array.from({ length: 8 }, (_, i) => ({
       principleId: `SH_R${i}`,
-      text: 'r'.repeat(386),
+      text: 'r'.repeat(1500),
     }));
     await seedPromptActivations(workspaceDir, entries);
 
@@ -151,7 +148,7 @@ describe('buildActivePrinciplePromptContext — PRI-904 fair rotation (shared ro
     const workspaceDir = tempWorkspace();
     await seedPromptActivations(workspaceDir, [
       { principleId: 'SH_OK1', text: 'ok one' },
-      { principleId: 'SH_HUGE', text: 'h'.repeat(4000) },
+      { principleId: 'SH_HUGE', text: 'h'.repeat(RUNTIME_PRINCIPLE_BUDGET) },
       { principleId: 'SH_OK2', text: 'ok two' },
     ]);
     const result = await buildActivePrinciplePromptContext({ workspaceDir, roundKey: 0 });

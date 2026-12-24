@@ -34,8 +34,8 @@ import { primeOpenclawTestDatabases } from '../test-utils.js';
 
 const SESSION_ID = 'sess-pair-pri537';
 const SEED_COUNT = 5;
-// Long enough that only ~2 of 5 entries fit the 2000-char budget.
-const PRINCIPLE_TEXT = 'P'.repeat(900);
+// Long enough that only ~3 of 5 entries fit the v3 10000-char baseline budget.
+const PRINCIPLE_TEXT = 'P'.repeat(2600);
 
 let tempWorkspaceDir: string;
 let sqliteConn: SqliteConnection;

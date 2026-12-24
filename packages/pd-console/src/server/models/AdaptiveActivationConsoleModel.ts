@@ -329,7 +329,7 @@ export class AdaptiveActivationConsoleModel {
           [hostFlag]: { category: 'quiet' as const, enabled: true },
         },
       };
-      const probed = resolveAdaptiveSelectionModel(probeConfig, process.env, hostFlag as 'host.codex.adaptive_activation' | 'host.workbuddy.adaptive_activation' | 'host.openclaw.adaptive_activation');
+      const probed = resolveAdaptiveSelectionModel(probeConfig, process.env, hostFlag);
       if (probed.ok) {
         autoDiscovered = {
           endpoint: probed.model.endpoint,

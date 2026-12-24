@@ -19,31 +19,15 @@ import {
 } from './prompt-injection-projection.js';
 
 /**
- * PRI-1104 Stage 0 (expand) / PRI-1139 (PR-6 cutover): accepted budget policy
- * provenance versions.
+ * Accepted budget policy provenance versions for the current formula.
  *
- * Injection events written to the JSONL event log carry `budgetPolicyVersion`
- * as a durable wire literal. PR-6 renamed the CURRENT policy id from
- * `model_aware_v2` to a version-neutral `model_aware`; without this read-side
- * allowance, every historical event would suddenly be classified as
- * "computed under a different policy" and silently skipped (and a revert of
- * PR-6 would strand events written with the new id).
- *
- * These are FROZEN WIRE LITERALS, not a second policy definition: they exist
- * only so events remain readable across the PR-6 rename AND its revert. The
- * pre-cutover id `model_aware_v2` is listed explicitly (PR #2367 CodeRabbit
- * #2): if PR-6 is reverted, a reader accepting only the then-current
- * `model_aware` would silently skip every historical observation and the
- * console would fall back to a stale budget.
- *
- * Since the PRI-1139 cutover the writer emits `model_aware`; both spellings
- * denote the SAME formula, so an accepted event of either id is valid
- * evidence about the current budget math.
+ * Clean-Slate v3 recalibration (2026-12) changed the formula (10000 @ 200K,
+ * max 16000), so historical `model_aware` / `model_aware_v2` events represent
+ * a different budget formula and are cleanly counted in
+ * `foreignPolicyEventsSkipped` rather than reinterpreted.
  */
 const ACCEPTED_BUDGET_POLICY_VERSIONS: ReadonlySet<string> = new Set<string>([
   PROMPT_BUDGET_POLICY_VERSION,
-  'model_aware_v2',
-  'model_aware',
 ]);
 
 /** Narrow an untrusted event field to an accepted policy provenance id. */

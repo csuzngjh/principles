@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
   isRecord,
   filterPromptActivations,
+  measureSharedDirectiveBlockChars,
   resolvePrincipleFromArtifact,
+  sharedDirectiveBaseChars,
   trimToBudget,
   renderPrinciplesToDirectives,
   RUNTIME_PRINCIPLE_BUDGET,
@@ -503,18 +505,53 @@ describe('prompt-activation-reader-contract', () => {
   });
 
   describe('renderPrinciplesToDirectives', () => {
-    it('renders directive XML for injected principles', () => {
+    it('renders directive XML with Three-Mode Epistemic Protocol for injected principles', () => {
       const principles = [
         { principleId: 'P-001', text: 'Always use typeof', artifactId: 'a1', activationId: 'act1' },
         { principleId: 'P-002', text: 'Never use as', artifactId: 'a2', activationId: 'act2' },
       ];
       const injectedIds = new Set(['P-001', 'P-002']);
       const result = renderPrinciplesToDirectives(principles, injectedIds);
-      expect(result).toContain('<directive id="P-001"');
-      expect(result).toContain('MANDATORY: Always use typeof');
-      expect(result).toContain('<directive id="P-002"');
-      expect(result).toContain('MANDATORY: Never use as');
+      expect(result).toContain('<directive id="P-001" source="runtime_v2_activation">\nAlways use typeof\n</directive>');
+      expect(result).toContain('<directive id="P-002" source="runtime_v2_activation">\nNever use as\n</directive>');
       expect(result).toContain('ACTIVE BEHAVIOR DIRECTIVES');
+      expect(result).toContain('pd_recall_principle_pains(principleId, context)');
+      expect(result).not.toContain('MANDATORY:');
+    });
+
+    it('emits compact when="..." attribute while preserving exact additive measurement', () => {
+      const escapeXml = (s: string) =>
+        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const principles = [
+        {
+          principleId: '11111111-1111-4111-8111-111111111111',
+          text: 'Confirm before irreversible deletions.',
+          artifactId: 'a1',
+          activationId: 'act1',
+          authority: 'owner' as const,
+          applicability: ['  Deleting <files> or "dirs"  \n  in workspace  '],
+        },
+        {
+          principleId: 'Legacy Title',
+          text: 'Check logs first.',
+          artifactId: 'a2',
+          activationId: 'act2',
+          applicability: ['A'.repeat(120)],
+        },
+      ];
+      const rendered = renderPrinciplesToDirectives(
+        principles,
+        new Set(principles.map((p) => p.principleId)),
+        { escapeFn: escapeXml, selfReportInstruction: true },
+      );
+      expect(rendered).toContain('id="11111111-1111-4111-8111-111111111111" source="runtime_v2_activation" authority="owner" when="Deleting &lt;files&gt; or &quot;dirs&quot; in workspace">');
+      expect(rendered).toContain('id="Legacy Title" source="runtime_v2_activation" when="' + 'A'.repeat(79) + '…">');
+      const expectedChars = sharedDirectiveBaseChars({ escapeFn: escapeXml, selfReportInstruction: true })
+        + principles.reduce(
+          (sum, p) => sum + measureSharedDirectiveBlockChars(p, { escapeFn: escapeXml, selfReportInstruction: true }),
+          0,
+        );
+      expect(rendered.length).toBe(expectedChars);
     });
 
     it('returns empty string when no principles injected', () => {

@@ -97,8 +97,8 @@ describe('OpenClawHostRuntime — an unbound session never keys the session sele
     const workspaceDir = makeTempWorkspace();
     await seedEightActivations(workspaceDir);
 
-    // The host's model facts resolve the budget to 2000 chars (64K window), so 8 directives overflow.
-    const hostContext = { workspaceDir, contextTokenBudget: 64_000, contextWindowSource: 'model' as const };
+    // The host's model facts resolve the budget to 2000 chars (40K window under model_aware_v3), so 8 directives overflow.
+    const hostContext = { workspaceDir, contextTokenBudget: 40_000, contextWindowSource: 'model' as const };
 
     const baselinePrompts: ActivePrinciplePromptResult[] = [];
     await createOpenClawHostRuntime({

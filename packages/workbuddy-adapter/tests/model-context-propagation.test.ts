@@ -60,27 +60,35 @@ describe('WorkBuddy decoder carries optional model identity (soft, non-blocking)
     expect(event.context.modelContext?.modelId).toBe('claude-sonnet-4-5');
   });
 
-  it('an unresolvable id resolves the legacy fixed budget — no fabricated dynamic support (AC-04)', () => {
-    // gpt-5.1 is catalog-ambiguous (400000 vs cloudflare-ai-gateway 128000), so a
-    // WorkBuddy workspace sending it must fall back honestly.
+  it('v3 derivation: multi-provider ids use conservative min, unknown ids fall back honestly (AC-04)', () => {
+    // gpt-5.1 exists across multiple providers (min 128000) — conservative min
+    // avoids legacy fallback while never over-allocating.
     const event = decodeWorkbuddyInput(userPromptPayload({ model: 'gpt-5.1' }));
+    const catalog = getPromptModelCatalog();
+    const minWindow = Math.min(...catalog.byModelId('gpt-5.1').map((e) => e.contextWindowTokens));
     const resolution = resolvePromptBudget({
       modelIdentity: { modelId: event.context.modelContext?.modelId },
-      catalog: getPromptModelCatalog(),
+      catalog,
     });
-    expect(resolution.budgetChars).toBe(4000);
-    expect(resolution.capacitySource).toBe('legacy_fallback');
-    expect(resolution.capacityStatus).toBe('unknown');
-    expect(resolution.fallbackReason).toBe('catalog_ambiguous_model_id');
+    expect(resolution.capacitySource).toBe('pi_catalog_model_id');
+    expect(resolution.capacityStatus).toBe('confirmed');
+    expect(resolution.contextWindowTokens).toBe(minWindow);
+    expect(resolution.budgetChars).toBe(promptBudgetCharsForContextWindow(minWindow));
 
-    // v0.3 derivation: a catalog-unanimous id (claude-opus-5, all providers
-    // 1000000 tokens in pi-ai 1.11.0) now derives a real window even though the
-    // WorkBuddy contract exposes no provider identity. The source label records
-    // that the basis is name-only, so the Owner can still override with a
-    // tier-0 declaration.
+    // Truly unknown model id still degrades honestly to fallback (10000).
+    const unknown = resolvePromptBudget({
+      modelIdentity: { modelId: 'no-such-workbuddy-model' },
+      catalog,
+    });
+    expect(unknown.budgetChars).toBe(10_000);
+    expect(unknown.capacitySource).toBe('legacy_fallback');
+    expect(unknown.capacityStatus).toBe('unknown');
+    expect(unknown.fallbackReason).toBe('catalog_no_match_for_model_id');
+
+    // Unanimous 1M id caps at the 16000 cognitive ceiling.
     const unanimous = resolvePromptBudget({
       modelIdentity: { modelId: 'claude-opus-5' },
-      catalog: getPromptModelCatalog(),
+      catalog,
     });
     expect(unanimous.capacitySource).toBe('pi_catalog_model_id');
     expect(unanimous.capacityStatus).toBe('confirmed');

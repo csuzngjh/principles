@@ -140,9 +140,15 @@ export interface CandidateStore {
    * SPEC §9.1: the diagnosis post-processing backlog (router-candidate aware,
    * orphan-inclusive). See SqliteCandidateStore for the resolution contract.
    */
-  listDiagnosisPostProcessingBacklog(options: { limit: number; nowIso?: string }): {
+  listDiagnosisPostProcessingBacklog(options: {
+    limit: number;
+    nowIso?: string;
+    /** Exclude paused automatic rows from worker budget; return at most this many for diagnostics. */
+    pausedAutomaticLimit?: number;
+  }): {
     eligible: { candidateId: string; taskId: string; status: string; createdAt: string; processingState: string | null }[];
     corrupt: { candidateId: string; taskId: string; status: string; createdAt: string }[];
+    pausedAutomatic?: { candidateId: string; createdAt: string }[];
   };
 
 }

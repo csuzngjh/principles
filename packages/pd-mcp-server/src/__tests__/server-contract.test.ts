@@ -20,10 +20,11 @@ function envelope(status: PainRecallCapabilityResult['status'], error?: { code: 
   return {
     schemaVersion: 'pd.capability.v1',
     capability: 'pd_recall_principle_pains',
-    disclosureProfile: 'od-a-v1',
+    disclosureProfile: 'od-a-v2',
     status,
     data: status === 'unavailable' || status === 'invalid_input' ? null : {
       principle: { requestedId: 'p-1', identityStatus: 'resolved' },
+      principleContract: null,
       query: { limit: 3, contextUsedForRanking: false, truncated: false },
       results: [],
       summary: { returned: 0, availableCandidates: 0, truncated: false },
@@ -39,11 +40,11 @@ function envelope(status: PainRecallCapabilityResult['status'], error?: { code: 
 
 interface Harness {
   client: Client;
-  calls: { workspaceDir: string; principleId: string; limit: number }[];
+  calls: { workspaceDir: string; principleId: string; limit: number; context?: string }[];
   server: McpServer;
 }
 
-async function makeHarness(capabilityImpl?: (input: { principleId: string; limit: number; workspaceDir: string }) => Promise<PainRecallCapabilityResult>): Promise<Harness> {
+async function makeHarness(capabilityImpl?: (input: { principleId: string; limit: number; workspaceDir: string; context?: string }) => Promise<PainRecallCapabilityResult>): Promise<Harness> {
   const calls: Harness['calls'] = [];
   const handle = createPdMcpServer({
     workspaceDir: 'C:\\pd-test-workspace',
@@ -89,7 +90,7 @@ describe('tool discovery (tools/list)', () => {
     await h.client.close();
   });
 
-  it('declares the strict input schema (principleId required, limit bounded integer)', async () => {
+  it('declares the strict input schema (principleId required, limit bounded integer, optional context)', async () => {
     const h = await makeHarness();
     const tools = await h.client.listTools();
     const tool = soleTool(tools) as { inputSchema?: unknown };
@@ -101,6 +102,9 @@ describe('tool discovery (tools/list)', () => {
     expect(props.limit?.type).toBe('integer');
     expect(props.limit?.minimum).toBe(1);
     expect(props.limit?.maximum).toBe(10);
+    expect(props.context?.type).toBe('string');
+    expect(props.context?.minLength).toBe(1);
+    expect(props.context?.maxLength).toBe(500);
     expect(schema.additionalProperties).toBe(false);
     await h.client.close();
   });
@@ -182,14 +186,22 @@ describe('input contract (§4.2) — protocol-level validation', () => {
     await h.client.close();
   });
 
-  it('applies limit default 3 and passes validated input to the capability', async () => {
+  it('applies limit default 3 and passes validated input (including optional context) to the capability', async () => {
     const h = await makeHarness();
     await h.client.callTool({ name: TOOL_NAME, arguments: { principleId: 'p-1' } });
-    await h.client.callTool({ name: TOOL_NAME, arguments: { principleId: 'p-1', limit: 10 } });
+    await h.client.callTool({ name: TOOL_NAME, arguments: { principleId: 'p-1', limit: 10, context: 'git force push check' } });
     expect(h.calls).toEqual([
       { workspaceDir: 'C:\\pd-test-workspace', principleId: 'p-1', limit: 3 },
-      { workspaceDir: 'C:\\pd-test-workspace', principleId: 'p-1', limit: 10 },
+      { workspaceDir: 'C:\\pd-test-workspace', principleId: 'p-1', limit: 10, context: 'git force push check' },
     ]);
+    await h.client.close();
+  });
+
+  it('rejects empty or oversized context without calling the capability', async () => {
+    const h = await makeHarness();
+    await h.client.callTool({ name: TOOL_NAME, arguments: { principleId: 'p-1', context: '' } });
+    await h.client.callTool({ name: TOOL_NAME, arguments: { principleId: 'p-1', context: 'x'.repeat(501) } });
+    expect(h.calls).toHaveLength(0);
     await h.client.close();
   });
 });

@@ -9,6 +9,8 @@ import path from 'node:path';
 import {
   createRuntimeStateHandle, getDefaultPdConfig, PrincipleTreeLedgerAdapter, SqliteConnection,
 } from '@principles/core/runtime';
+import { evaluatePainIngress } from '../../principles-core/src/runtime/pain-ingress.js';
+import { buildDiagnosticJson } from '../../principles-core/src/runtime/pain-signal-ingress-helpers.js';
 import { SqliteDiagnosticianCommitter } from '../../principles-core/src/runtime/store/commit/diagnostician-committer.js';
 import { runOpenClawWorkspaceWorkerCycle } from '../../openclaw-plugin/src/openclaw-worker.js';
 import { runWorkbuddyWorkspaceWorkerCycle } from '../../workbuddy-adapter/src/worker/workspace-worker.js';
@@ -19,6 +21,12 @@ const PAIN = 'pain_router_interrupted';
 const PARENT = 'diagnosis_' + PAIN;
 const ROUTER = 'diag_router-' + PARENT;
 const RUN = 'fixture-router-run';
+const additionalIds = (suffix: string) => {
+  const painId = `${PAIN}-${suffix}`;
+  const parent = `diagnosis_${painId}`;
+  return { painId, parent, router: `diag_router-${parent}`, run: `${RUN}-${suffix}` };
+};
+const baseIds = { painId: PAIN, parent: PARENT, router: ROUTER, run: RUN };
 const output = {
   schemaVersion: 'diagnostician-output-v2', valid: true, diagnosisId: 'diag-router-real',
   summary: 'router summary', rootCause: 'router root cause', violatedPrinciples: [],
@@ -64,41 +72,75 @@ async function seed(host: Host, options: { siblings?: boolean; automatic?: boole
   }
   config.internalAgents.agents.diagnostician = { enabled: true, runtimeProfile: 'pd.default' };
   fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
-  const diagnosisOutput = { ...output, violatedPrinciples: [], evidence: [...output.evidence], recommendations: [
-    ...output.recommendations,
+  await commitInterruptedDiagnosis(workspaceDir, baseIds, options);
+  return { workspaceDir, isolatedHome, fetch, config };
+}
+
+async function commitInterruptedDiagnosis(
+  workspaceDir: string,
+  ids: typeof baseIds,
+  options: { siblings?: boolean; automatic?: boolean; canonical?: 'valid' | 'contradictory'; additionalCount?: number } = {},
+): Promise<void> {
+  const { painId, parent, router, run } = ids;
+  const diagnosisOutput = { ...output, diagnosisId: `diag-${run}`, violatedPrinciples: [], evidence: [...output.evidence], recommendations: [
+    ...(run === RUN ? output.recommendations : [{
+      kind: 'principle' as const, description: 'Measure the door frame before ordering the replacement',
+      abstractedPrinciple: 'Measure the door frame before ordering the replacement', recommendationRef: 'principle-new',
+    }]),
     ...(options.siblings === true ? [{ kind: 'principle' as const, description: 'Ask before publishing a draft announcement',
       abstractedPrinciple: 'Ask before publishing a draft announcement', recommendationRef: 'principle-2' }] : []),
+    ...Array.from({ length: options.additionalCount ?? 0 }, (_, i) => ({
+      kind: 'principle' as const,
+      description: `Verify measurement ${i} before ordering the replacement part`,
+      abstractedPrinciple: `Verify measurement ${i} before ordering the replacement part`,
+      recommendationRef: `additional-principle-${i}`,
+    })),
   ] };
   const handle = await createRuntimeStateHandle({ workspaceDir, bootstrapIfMissing: false });
   try {
     const state = handle.stateManager;
-    await state.createTask({ taskId: PARENT, taskKind: 'diagnostician', inputRef: PAIN, status: 'succeeded', attemptCount: 1, maxAttempts: 3,
-      diagnosticJson: JSON.stringify({
-        sourcePainId: PAIN, reasonSummary: 'synthetic manual pain', source: options.automatic === true ? 'hook' : 'manual', severity: 'moderate',
-        sessionIdHint: null, agentIdHint: null, provenance: options.automatic === true ? 'automatic_hook' : 'owner_reported_no_host_trace', provenanceReason: 'synthetic test',
-        evidence: [{ sourceRef: 'trace-1', note: 'original evidence' }], workspaceDir: null,
-      }) });
-    await state.createTask({ taskId: ROUTER, taskKind: 'diag_router', inputRef: PARENT, status: 'succeeded', attemptCount: 1, maxAttempts: 3 });
+    let diagnosticJson = JSON.stringify({
+      sourcePainId: painId, reasonSummary: 'synthetic pain', source: options.automatic === true ? 'hook' : 'manual', severity: 'moderate',
+      sessionIdHint: null, agentIdHint: null, provenance: options.automatic === true ? 'automatic_hook' : 'owner_reported_no_host_trace', provenanceReason: 'synthetic test',
+      evidence: [{ sourceRef: 'trace-1', note: 'original evidence' }], workspaceDir: null,
+    });
+    if (options.canonical !== undefined) {
+      const decision = evaluatePainIngress({
+        identity: { kind: 'host_observation', observationId: painId },
+        painType: 'user_frustration', source: 'user_correction', reason: 'Synthetic correction', score: 70,
+        origin: { kind: 'automatic_hook', source: 'workbuddy:user_prompt_submit' },
+        correlation: { status: 'bound', hostKind: 'workbuddy', sessionId: 'fixture-session' },
+        evidence: { status: 'available', entries: [{ kind: 'behavior_trace', sourceRef: 'trace-1', note: 'original evidence' }] },
+      });
+      if (decision.action !== 'submit') throw new Error('expected a valid host report');
+      diagnosticJson = buildDiagnosticJson({
+        ...decision.legacy,
+        // A persisted disagreement still follows the old diagnostic path.
+        ...(options.canonical === 'contradictory' ? { evidence: [] } : {}),
+      }, workspaceDir);
+    }
+    await state.createTask({ taskId: parent, taskKind: 'diagnostician', inputRef: painId,
+      status: 'succeeded', attemptCount: 1, maxAttempts: 3, diagnosticJson });
+    await state.createTask({ taskId: router, taskKind: 'diag_router', inputRef: parent, status: 'succeeded', attemptCount: 1, maxAttempts: 3 });
     const now = new Date().toISOString();
-    await state.runStore.createRun({ runId: RUN, taskId: ROUTER, runtimeKind: 'pi-ai', attemptNumber: 1, executionStatus: 'succeeded',
+    await state.runStore.createRun({ runId: run, taskId: router, runtimeKind: 'pi-ai', attemptNumber: 1, executionStatus: 'succeeded',
       startedAt: now, endedAt: now, outputPayload: JSON.stringify(diagnosisOutput) });
     const connection = new SqliteConnection(workspaceDir);
     try {
       const commit = await new SqliteDiagnosticianCommitter(connection).commit({
-        runId: RUN, taskId: ROUTER, idempotencyKey: 'fixture-router-commit',
+        runId: run, taskId: router, idempotencyKey: `commit-${run}`,
         output: diagnosisOutput,
       });
       expect(commit.candidateCount).toBe(diagnosisOutput.recommendations.length);
     } finally { connection.close(); }
   } finally { await handle.close(); }
-  return { workspaceDir, isolatedHome, fetch };
 }
 
-async function read(workspaceDir: string) {
+async function read(workspaceDir: string, { parent, router } = baseIds) {
   const handle = await createRuntimeStateHandle({ workspaceDir, readonly: true, bootstrapIfMissing: false });
   try {
     const state = handle.stateManager;
-    const candidates = await state.getCandidatesByTaskId(PARENT);
+    const candidates = await state.getCandidatesByTaskId(parent);
     const [candidate] = candidates;
     if (candidates.length !== 1 || candidate === undefined) throw new Error('expected one fixture candidate');
     const admission = await state.getAdmissionDocument(candidate.candidateId);
@@ -110,7 +152,7 @@ async function read(workspaceDir: string) {
       processing: admission.document?.processing ?? null,
       ledgerId: ledger.existsForCandidate(candidate.candidateId)?.id ?? null,
       dreamers: (await state.listTasks({ taskKind: 'dreamer' })).map(row => row.taskId),
-      diagnosisRuns: [...await state.getRunsByTask(PARENT), ...await state.getRunsByTask(ROUTER)].map(run => run.runId),
+      diagnosisRuns: [...await state.getRunsByTask(parent), ...await state.getRunsByTask(router)].map(run => run.runId),
       backlog: (await state.listDiagnosisPostProcessingBacklog({ limit: 10 })).eligible.map(row => row.candidateId),
     };
   } finally { await handle.close(); }
@@ -255,5 +297,109 @@ it('keeps the existing automatic pain authority when workers alternate in the sa
     });
     expect(await read(fixture.workspaceDir)).toEqual(original);
   }
+  expect(fixture.fetch).not.toHaveBeenCalled();
+});
+
+it.each(['openclaw', 'workbuddy', 'codex'] as const)(
+  '%s continues an eligible Owner diagnosis behind two paused automatic diagnoses across cycles',
+  async (host) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const fixture = await seed(host, { automatic: true });
+    const { workspaceDir } = fixture;
+    const secondIds = additionalIds('second-auto');
+    const ownerIds = additionalIds('owner');
+    vi.setSystemTime(Date.now() + 1_000);
+    await commitInterruptedDiagnosis(workspaceDir, secondIds, { canonical: 'valid' });
+    vi.setSystemTime(Date.now() + 1_000);
+    await commitInterruptedDiagnosis(workspaceDir, ownerIds);
+    const first = await read(workspaceDir);
+    const second = await read(workspaceDir, secondIds);
+    const owner = await read(workspaceDir, ownerIds);
+    expect(owner).toMatchObject({ status: 'pending', ledgerId: null, dreamers: [],
+      diagnosisRuns: [ownerIds.run], backlog: [first.id, second.id, owner.id] });
+
+    const expectedPaused = [first.id, second.id].map((candidateId) => ({ candidateId, reason: 'auto_pain_unauthorized' }));
+    const result = await cycle(host, fixture);
+    expect(result.mode).toBe('ready');
+    expect(result.report?.postProcessing).toMatchObject({
+      resumedTaskIds: [ownerIds.parent], processedCount: 1, remainingCount: 0, blocked: expectedPaused,
+    });
+    const completed = await read(workspaceDir, ownerIds);
+    expect(completed).toMatchObject({ status: 'consumed', processing: { state: 'complete' },
+      ledgerId: expect.any(String), dreamers: [expect.any(String)], diagnosisRuns: [ownerIds.run] });
+    vi.setSystemTime(Date.now() + 65_000);
+    expect((await cycle(host, fixture)).report?.postProcessing).toMatchObject({
+      resumedTaskIds: [], processedCount: 0, remainingCount: 0, blocked: expectedPaused,
+    });
+    expect(await read(workspaceDir, ownerIds)).toEqual(completed);
+    for (const [actual, original] of [[await read(workspaceDir), first], [await read(workspaceDir, secondIds), second]]) {
+      expect(actual).toMatchObject({ id: original.id, status: 'pending', processing: null,
+        ledgerId: null, diagnosisRuns: original.diagnosisRuns });
+    }
+    expect(fixture.fetch).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps a fully paused queue untouched, then resumes the original entries after authorization returns', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const fixture = await seed('workbuddy', { automatic: true });
+  const { workspaceDir } = fixture;
+  const secondIds = additionalIds('second-auto');
+  vi.setSystemTime(Date.now() + 1_000);
+  await commitInterruptedDiagnosis(workspaceDir, secondIds, { automatic: true });
+  const first = await read(workspaceDir);
+  const second = await read(workspaceDir, secondIds);
+  const paused = [first.id, second.id].map((candidateId) => ({ candidateId, reason: 'auto_pain_unauthorized' }));
+  expect((await cycle('workbuddy', fixture)).report?.postProcessing).toMatchObject({
+    resumedTaskIds: [], processedCount: 0, remainingCount: 0, blocked: paused,
+  });
+  expect(await read(workspaceDir)).toEqual(first);
+  expect(await read(workspaceDir, secondIds)).toEqual(second);
+
+  fixture.config.features.automatic_pain_submission = { category: 'quiet', enabled: true };
+  fs.writeFileSync(path.join(workspaceDir, '.pd', 'config.yaml'), JSON.stringify(fixture.config));
+  expect((await cycle('workbuddy', fixture)).report?.postProcessing).toMatchObject({
+    resumedTaskIds: [PARENT, secondIds.parent], processedCount: 2, remainingCount: 0,
+  });
+  const resumedFirst = await read(workspaceDir);
+  const resumedSecond = await read(workspaceDir, secondIds);
+  expect(resumedFirst).toMatchObject({ id: first.id, diagnosisRuns: first.diagnosisRuns,
+    processing: { state: 'complete' }, status: 'consumed', ledgerId: expect.any(String), backlog: [] });
+  expect(resumedSecond).toMatchObject({ id: second.id, diagnosisRuns: second.diagnosisRuns,
+    processing: { state: 'complete' }, status: 'consumed', ledgerId: expect.any(String), backlog: [] });
+  expect(resumedFirst.dreamers).toHaveLength(2);
+  expect((await cycle('workbuddy', fixture)).report?.postProcessing?.processedCount).toBe(0);
+  expect(await read(workspaceDir)).toEqual(resumedFirst);
+  expect(await read(workspaceDir, secondIds)).toEqual(resumedSecond);
+  expect(fixture.fetch).not.toHaveBeenCalled();
+});
+
+it('filters before the report page and preserves the existing invalid-claim diagnostic path', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const fixture = await seed('workbuddy', { automatic: true });
+  const { workspaceDir } = fixture;
+  const historical = additionalIds('large-paused');
+  const invalid = additionalIds('invalid');
+  const owner = additionalIds('owner');
+  vi.setSystemTime(Date.now() + 1_000);
+  await commitInterruptedDiagnosis(workspaceDir, historical, { canonical: 'valid', additionalCount: 200 });
+  vi.setSystemTime(Date.now() + 1_000);
+  await commitInterruptedDiagnosis(workspaceDir, invalid, { canonical: 'contradictory' });
+  vi.setSystemTime(Date.now() + 1_000);
+  await commitInterruptedDiagnosis(workspaceDir, owner);
+  const invalidBefore = await read(workspaceDir, invalid);
+  const result = await cycle('workbuddy', fixture);
+  expect(result.report?.postProcessing).toMatchObject({ processedCount: 2, remainingCount: 0, resumedTaskIds: [owner.parent] });
+  expect(result.report?.postProcessing?.blocked).toContainEqual({
+    candidateId: invalidBefore.id, reason: 'ingress_payload_mismatch:evidence_count',
+  });
+  expect(await read(workspaceDir, invalid)).toMatchObject({
+    id: invalidBefore.id, status: 'pending', ledgerId: null,
+    processing: { state: 'exhausted' }, diagnosisRuns: [invalid.run],
+  });
+  expect(await read(workspaceDir, owner)).toMatchObject({
+    status: 'consumed', processing: { state: 'complete' }, ledgerId: expect.any(String),
+    dreamers: [expect.any(String)], diagnosisRuns: [owner.run],
+  });
   expect(fixture.fetch).not.toHaveBeenCalled();
 });

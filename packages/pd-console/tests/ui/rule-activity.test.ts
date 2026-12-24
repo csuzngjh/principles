@@ -1,33 +1,38 @@
 import { describe, expect, it } from 'vitest';
+import { ZERO_COUNTS, impactOf } from '../helpers/rule-activity-fixture.js';
 import en from '../../src/ui/i18n/en.json';
 import zhCN from '../../src/ui/i18n/zh-CN.json';
 import {
   badgeKind,
   badgeLabelKey,
+  distributionRef,
   enforcementSentenceKey,
   glanceKind,
   glanceTotals,
+  hasUnreadableItems,
+  impactSentence,
   momentView,
   notRunningReasonRef,
   outcomeLineParts,
   parseRuleActivitySummary,
   renderEnforcementSentence,
+  restrictedEntries,
   type BadgeKind,
   type I18nRef,
   type UiEnforcement,
   type UiOutcomeCategory,
   type UiOutcomeCounts,
   type UiRuleActivityEntry,
+  type UiRuleActivityImpact,
   type UiRuleActivityMoment,
   type UiRuleActivitySummary,
   type UiUnavailableItem,
 } from '../../src/ui/pages/activation/rule-activity.js';
 
-const ZERO: UiOutcomeCounts = {
-  followed: 0, reminded: 0, reminder_undelivered: 0, blocked: 0, recorded_only: 0, waived: 0, undecidable: 0,
-};
+const ZERO = ZERO_COUNTS;
 const CATEGORIES: readonly UiOutcomeCategory[] = [
-  'followed', 'reminded', 'reminder_undelivered', 'blocked', 'recorded_only', 'waived', 'undecidable',
+  'followed', 'not_triggered', 'recorded_only', 'reminded', 'reminder_undelivered', 'blocked',
+  'unexecutable', 'pushback_requested', 'pushback_undelivered', 'pushback_would_send', 'waived', 'undecidable',
 ];
 
 function resolveKey(locale: unknown, key: string): unknown {
@@ -47,8 +52,12 @@ function expectKeyInBothLocales(key: string): void {
   }
 }
 
-function entry(overrides: Partial<UiRuleActivityEntry> & { counts?: Partial<UiOutcomeCounts>; checked?: number } = {}): UiRuleActivityEntry {
-  const { counts, checked, ...rest } = overrides;
+type ImpactOverrides = Parameters<typeof impactOf>[0];
+
+function entry(overrides: Partial<UiRuleActivityEntry> & { counts?: Partial<UiOutcomeCounts>; checked?: number; impact?: ImpactOverrides } = {}): UiRuleActivityEntry {
+  const { counts, checked, impact, ...rest } = overrides;
+  const enforcement = rest.enforcement ?? { start: 'remind' as const, escalateAfterReminders: null, waiverQuota: 1 };
+  const totals = { ...ZERO, ...counts };
   return {
     activationId: 'act-1',
     ruleId: 'rule-1',
@@ -56,15 +65,18 @@ function entry(overrides: Partial<UiRuleActivityEntry> & { counts?: Partial<UiOu
     mode: 'live',
     title: 'Read before editing',
     summary: 'Read the file first.',
-    enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 },
+    enforcement,
     runningState: { state: 'running' },
-    activity: { status: 'ok', checkedCount: checked ?? 0, counts: { ...ZERO, ...counts }, latestAt: null, moments: [] },
+    activity: {
+      status: 'ok', checkedCount: checked ?? 0, counts: totals, latestAt: null, moments: [],
+      impact: impactOf({ counts: totals, configuredStart: enforcement.start, ...impact }),
+    },
     ...rest,
   };
 }
 
 function summary(entries: UiRuleActivityEntry[], unavailable: UiUnavailableItem[] = []): UiRuleActivitySummary {
-  return { generatedAt: '2026-12-21T00:00:00.000Z', windowDays: 7, entries, unavailable };
+  return { generatedAt: '2026-12-21T00:00:00.000Z', windowDays: 7, windowSince: null, entries, hosts: [], unavailable };
 }
 
 function rawEntry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -81,10 +93,11 @@ function rawEntry(overrides: Record<string, unknown> = {}): Record<string, unkno
       status: 'ok',
       checkedCount: 5,
       digest: {
-        counts: { followed: 3, reminded: 1, reminder_undelivered: 1, blocked: 0, recorded_only: 0, waived: 0, undecidable: 0 },
+        counts: { ...ZERO, followed: 3, reminded: 1, reminder_undelivered: 1 },
         latestAt: '2026-12-20T10:00:00.000Z',
         moments: [{ decidedAt: '2026-12-20T10:00:00.000Z', category: 'reminded', actionLabel: 'edit', targetName: 'a.ts', missingSteps: [{ name: 'Read', recognized: true }] }],
       },
+      impact: impactOf({ counts: { ...ZERO, followed: 3, reminded: 1, reminder_undelivered: 1 } }),
     },
     ...overrides,
   };
@@ -104,7 +117,7 @@ describe('parseRuleActivitySummary', () => {
     expect(first?.activity.status === 'ok' ? first.activity.moments[0]?.targetName : null).toBe('a.ts');
   });
 
-  it('drops malformed entries, moments and unavailable items individually and keeps the good ones', () => {
+  it('keeps the readable entries and moments, and reports each unreadable entry or item instead of dropping it', () => {
     const goodMoment = { decidedAt: '2026-12-20T10:00:00.000Z', category: 'blocked', actionLabel: null, targetName: null, missingSteps: [] };
     const parsed = parseRuleActivitySummary(rawSummary({
       entries: [
@@ -124,6 +137,7 @@ describe('parseRuleActivitySummary', () => {
               latestAt: null,
               moments: [goodMoment, { ...goodMoment, category: 'exploded' }, { ...goodMoment, missingSteps: [{ name: 1, recognized: true }] }, 7],
             },
+            impact: impactOf(),
           },
         }),
       ],
@@ -137,9 +151,19 @@ describe('parseRuleActivitySummary', () => {
     expect(parsed?.entries.map((e) => e.activationId)).toEqual(['good', 'moments']);
     const moments = parsed?.entries[1]?.activity;
     expect(moments?.status === 'ok' ? moments.moments : []).toHaveLength(1);
+    // SPEC-PD-RULE-POLICY-IMPACT-001 R2: four unreadable entries and three unreadable items become one
+    // visible line, so the Owner is never shown a short list as if it were complete.
     expect(parsed?.unavailable).toEqual([
       { area: 'policies', reason: 'enforcement_missing', nextAction: 'fix', activationId: 'act-9', notRunning: true },
+      { area: 'rule activity', reason: 'malformed_rule_activity_entry', nextAction: '', malformed: true },
     ]);
+    expect(parsed === null ? false : hasUnreadableItems(parsed)).toBe(true);
+  });
+
+  it('a fully readable summary carries no unreadable line', () => {
+    const parsed = parseRuleActivitySummary(rawSummary());
+    expect(parsed?.unavailable).toEqual([]);
+    expect(parsed === null ? true : hasUnreadableItems(parsed)).toBe(false);
   });
 
   it('rejects an inconsistent enforcement (escalation count on a non-remind start)', () => {
@@ -165,7 +189,7 @@ describe('parseRuleActivitySummary', () => {
   it('turns counts with a missing category into unavailable activity, never zeros', () => {
     const counts = { followed: 3, reminded: 1, reminder_undelivered: 0, blocked: 0, recorded_only: 0, waived: 0 };
     const parsed = parseRuleActivitySummary(rawSummary({
-      entries: [rawEntry({ activity: { status: 'ok', checkedCount: 4, digest: { counts, latestAt: null, moments: [] } } })],
+      entries: [rawEntry({ activity: { status: 'ok', checkedCount: 4, digest: { counts, latestAt: null, moments: [] }, impact: impactOf() } })],
     }));
     expect(parsed?.entries[0]?.activity).toEqual({ status: 'unavailable', reason: 'malformed_activity' });
   });
@@ -178,7 +202,7 @@ describe('parseRuleActivitySummary', () => {
   ])('treats a %s as unavailable activity', (_name, patch) => {
     const counts = { ...ZERO, ...patch };
     const parsed = parseRuleActivitySummary(rawSummary({
-      entries: [rawEntry({ activity: { status: 'ok', checkedCount: 4, digest: { counts, latestAt: null, moments: [] } } })],
+      entries: [rawEntry({ activity: { status: 'ok', checkedCount: 4, digest: { counts, latestAt: null, moments: [] }, impact: impactOf() } })],
     }));
     expect(parsed?.entries[0]?.activity.status).toBe('unavailable');
   });
@@ -195,7 +219,7 @@ describe('parseRuleActivitySummary', () => {
       '{"__proto__":{"entries":[1]},"constructor":{"x":1},"generatedAt":"2026-12-21T00:00:00.000Z","windowDays":7,"entries":[],"unavailable":[]}',
     );
     expect(parseRuleActivitySummary(hostile)).toEqual({
-      generatedAt: '2026-12-21T00:00:00.000Z', windowDays: 7, entries: [], unavailable: [],
+      generatedAt: '2026-12-21T00:00:00.000Z', windowDays: 7, windowSince: null, entries: [], hosts: [], unavailable: [],
     });
 
     // Required fields supplied only through the prototype chain must not count.
@@ -204,7 +228,7 @@ describe('parseRuleActivitySummary', () => {
     const parsed = parseRuleActivitySummary(rawSummary({
       entries: [
         inheritedEntry,
-        rawEntry({ activity: { status: 'ok', checkedCount: 1, digest: { counts: inheritedCounts, latestAt: null, moments: [] } } }),
+        rawEntry({ activity: { status: 'ok', checkedCount: 1, digest: { counts: inheritedCounts, latestAt: null, moments: [] }, impact: impactOf() } }),
       ],
     }));
     expect(parsed?.entries).toHaveLength(1);
@@ -239,8 +263,12 @@ describe('glanceTotals', () => {
       followed: 7, // live 6 + shadow 1; not_running (1) and unknown (2) are not added
       reminded: 2, // live delivered only; live undelivered and shadow are not added
       blocked: 1, // live only
+      unexecutable: 0,
+      pushbackRequested: 0,
+      pushbackUndelivered: 0,
       wouldRemind: 1 + 2, // shadow reminded + reminder_undelivered
       wouldBlock: 0,
+      restrictedRuleCount: 0,
       notRunning: 2, // one not_running entry + one notRunning item
       unknownCount: 1,
       allUnreadable: false,
@@ -259,6 +287,16 @@ describe('glanceTotals', () => {
       wouldRemind: 2,
       wouldBlock: 2,
     });
+  });
+
+  it('verdicts that could not act and follow-up requests are summed for live running rules only; such a rule is counted as restricted', () => {
+    const atTurnEnd = { evaluationPoint: 'turn_end' as const };
+    const totals = glanceTotals(summary([
+      entry({ activationId: 'live', checked: 9, counts: { unexecutable: 3, pushback_requested: 2, pushback_undelivered: 1, followed: 3 }, impact: { ...atTurnEnd, restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] } } }),
+      entry({ activationId: 'shadow', mode: 'shadow', checked: 4, counts: { unexecutable: 2, pushback_would_send: 1, followed: 1 }, impact: { ...atTurnEnd, restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] } } }),
+      entry({ activationId: 'stopped', runningState: { state: 'not_running', reason: 'activation_artifact_missing' }, checked: 5, counts: { unexecutable: 5 }, impact: { ...atTurnEnd, restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] } } }),
+    ]));
+    expect(totals).toMatchObject({ runningRuleCount: 2, unexecutable: 3, pushbackRequested: 2, pushbackUndelivered: 1, blocked: 0, restrictedRuleCount: 1 });
   });
 
   it('a not_running or unknown entry with readable earlier counts adds nothing to any sum', () => {
@@ -365,9 +403,262 @@ describe('glanceKind', () => {
   });
 });
 
+// SPEC-PD-RULE-POLICY-IMPACT-001 R2: what a verdict proves is the server's judgement. The page
+// reads it, refuses what contradicts itself, and never turns a verdict into a stopped action.
+describe('impact: what the verdicts prove', () => {
+  /** The installed anomaly (D01): a rule judged after the turn, approved at `block`. 146 verdicts in 7 days. */
+  const D01_COUNTS: Partial<UiOutcomeCounts> = { unexecutable: 59, not_triggered: 55, undecidable: 32 };
+  const BLOCK_AT_TURN_END: UiEnforcement = { start: 'block', escalateAfterReminders: null, waiverQuota: 0 };
+  const d01 = entry({ enforcement: BLOCK_AT_TURN_END, checked: 146, counts: D01_COUNTS, impact: { evaluationPoint: 'turn_end', restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe', 'pushback'] } } });
+
+  it('a rule judged before a tool call: a block is a verdict, and whether the host stopped it is not recorded', () => {
+    const parsed = parseRuleActivitySummary(rawSummary());
+    const impact = parsed?.entries[0]?.activity;
+    if (impact?.status !== 'ok') throw new Error('expected readable activity');
+    // The server omits each field where it does not apply; null is how the page holds "not applicable".
+    expect(impact.impact).toMatchObject({
+      evaluationPoint: 'tool_call', unit: 'call', configuredStart: 'remind', effectiveAction: 'remind',
+      restriction: null, nextAction: null, behaviorChange: 'unknown', confirmedBlocks: null, hostBlockConfirmation: 'unavailable',
+    });
+  });
+
+  it('D01: a rule approved at block but judged after the turn reports verdicts that could not act, never blocks', () => {
+    // The wire shape the route returns for the anomaly.
+    const wire = rawEntry({
+      enforcement: BLOCK_AT_TURN_END,
+      activity: {
+        status: 'ok',
+        checkedCount: 146,
+        digest: { counts: { ...ZERO, ...D01_COUNTS }, latestAt: null, moments: [] },
+        impact: {
+          hosts: ['openclaw'], evaluationPoint: 'turn_end', configuredStart: 'block', effectiveAction: null,
+          restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe', 'pushback'] },
+          unit: 'turn', evaluated: 146, notTriggered: 55, undecidable: 32, blockDecisions: 59, confirmedBlocks: 0,
+          pushbackAttempts: 0, behaviorChange: 'unknown', nextAction: 'review_enforcement',
+        },
+      },
+    });
+    const parsed = parseRuleActivitySummary(rawSummary({ entries: [wire] }));
+    const activity = parsed?.entries[0]?.activity;
+    if (activity?.status !== 'ok') throw new Error('expected readable activity');
+    expect(activity.counts).toEqual({ ...ZERO, ...D01_COUNTS });
+    expect(activity.impact).toMatchObject({
+      evaluationPoint: 'turn_end', unit: 'turn', configuredStart: 'block', effectiveAction: null,
+      restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe', 'pushback'] },
+      blockDecisions: 59, confirmedBlocks: 0, hostBlockConfirmation: null, pushbackAttempts: 0, behaviorChange: 'unknown', nextAction: 'review_enforcement',
+    });
+
+    // 59 + 55 + 32 = 146, and none of the 59 is a block.
+    expect(activity.counts.blocked).toBe(0);
+    expect(impactSentence(parsed!.entries[0]!)).toEqual({ key: 'pages.rulePolicy.impact.turnEndUnexecutable', params: { count: 59 } });
+    expect(distributionRef(activity.impact)).toEqual({
+      key: 'pages.rulePolicy.impact.distribution.turn',
+      params: { evaluated: 146, decisions: 59, notTriggered: 55, undecidable: 32 },
+    });
+    expect(badgeKind(parsed!.entries[0]!)).toBe('live_restricted');
+  });
+
+  it('D01: the anomaly comes first on Today, as something that cannot act, not as 59 blocks', () => {
+    const anomaly: UiRuleActivityEntry = { ...d01, activationId: 'anomaly' };
+    const others = summary([
+      entry({ activationId: 'healthy', checked: 4, counts: { followed: 3, reminded: 1 } }),
+      anomaly,
+    ]);
+    expect(glanceKind(others)).toBe('attention');
+    expect(glanceTotals(others)).toMatchObject({ restrictedRuleCount: 1, runningRuleCount: 2, blocked: 0, unexecutable: 59, checked: 150 });
+    expect(restrictedEntries(others).map((restricted) => restricted.activationId)).toEqual(['anomaly']);
+    // A rule that is restricted but checked nothing still comes first.
+    expect(glanceKind(summary([entry({ impact: { restriction: { reason: 'host_capability_unavailable', allowedStarts: ['observe', 'block'] } } })]))).toBe('attention');
+    // A shadow rule does not act by design: its level is not a protection gap and it does not take Today over.
+    const shadowRestricted = entry({ mode: 'shadow', impact: { restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] } } });
+    expect(glanceKind(summary([entry({ checked: 2, counts: { followed: 2 } }), shadowRestricted]))).toBe('normal');
+    expect(glanceTotals(summary([shadowRestricted]))).toMatchObject({ restrictedRuleCount: 0, runningRuleCount: 1 });
+  });
+
+  it('restrictedEntries: running live rules only, readable verdicts only, newest activity first', () => {
+    const restricted = { reason: 'incompatible_enforcement', allowedStarts: ['observe'] };
+    const list = restrictedEntries(summary([
+      entry({ activationId: 'older', impact: { restriction: restricted }, activity: { status: 'ok', checkedCount: 0, counts: ZERO, latestAt: '2026-12-19T00:00:00.000Z', moments: [], impact: impactOf({ restriction: restricted }) } }),
+      entry({ activationId: 'newer', impact: { restriction: restricted }, activity: { status: 'ok', checkedCount: 0, counts: ZERO, latestAt: '2026-12-20T00:00:00.000Z', moments: [], impact: impactOf({ restriction: restricted }) } }),
+      entry({ activationId: 'shadow', mode: 'shadow', impact: { restriction: restricted } }),
+      entry({ activationId: 'stopped', runningState: { state: 'not_running', reason: 'r' }, impact: { restriction: restricted } }),
+      entry({ activationId: 'unreadable', activity: { status: 'unavailable', reason: 'x' } }),
+      entry({ activationId: 'fine' }),
+    ]));
+    expect(list.map((item) => item.activationId)).toEqual(['newer', 'older']);
+  });
+
+  describe('impactSentence', () => {
+    const RESTRICTED_TOOL_CALL = { evaluationPoint: 'tool_call' as const, restriction: { reason: 'host_capability_unavailable', allowedStarts: ['observe', 'block'] } };
+    const cases: Array<[string, UiRuleActivityEntry, string]> = [
+      ['a rule judged after the turn and approved at block, with verdicts', d01, 'pages.rulePolicy.impact.turnEndUnexecutable'],
+      ['a rule judged after the turn and approved at remind', entry({ enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 }, impact: { evaluationPoint: 'turn_end', restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] } } }), 'pages.rulePolicy.impact.restricted.incompatible_enforcement'],
+      ['a tool-call rule on a host with no reminder channel', entry({ impact: RESTRICTED_TOOL_CALL }), 'pages.rulePolicy.impact.restricted.host_capability_unavailable'],
+      ['a rule mixing two check points', entry({ impact: { evaluationPoint: 'mixed', unit: 'unknown', restriction: { reason: 'policy_kind_not_evaluable', allowedStarts: [] } } }), 'pages.rulePolicy.impact.restricted.policy_kind_not_evaluable'],
+      ['a reason the page has no sentence for', entry({ impact: { restriction: { reason: 'policy_artifact_unreadable', allowedStarts: [] } } }), 'pages.rulePolicy.impact.restricted.unknown'],
+      ['a shadow rule whose level cannot act (it does not act by design)', entry({ mode: 'shadow', impact: { evaluationPoint: 'turn_end', restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] } } }), 'pages.rulePolicy.impact.turnEndShadow'],
+      ['a live rule judged after the turn', entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, impact: { evaluationPoint: 'turn_end' } }), 'pages.rulePolicy.impact.turnEnd'],
+      ['a shadow rule judged after the turn', entry({ mode: 'shadow', enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, impact: { evaluationPoint: 'turn_end' } }), 'pages.rulePolicy.impact.turnEndShadow'],
+      ['a live rule judged after the turn, with a request that has no recorded send', entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, counts: { pushback_undelivered: 1 }, impact: { evaluationPoint: 'turn_end' } }), 'pages.rulePolicy.impact.turnEndUndelivered'],
+      ['a live tool-call rule', entry(), 'pages.rulePolicy.impact.toolCall'],
+      ['a shadow tool-call rule', entry({ mode: 'shadow' }), 'pages.rulePolicy.impact.toolCallShadow'],
+    ];
+
+    it.each(cases)('picks the sentence for %s', (_name, item, key) => {
+      expect(impactSentence(item)?.key).toBe(key);
+      expect(impactSentence(entry({ activity: { status: 'unavailable', reason: 'x' } }))).toBeNull();
+    });
+
+    it('counts follow-up requests and block verdicts, never stopped actions', () => {
+      const live = entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, counts: { pushback_requested: 2, pushback_undelivered: 1, followed: 3 }, impact: { evaluationPoint: 'turn_end' } });
+      expect(impactSentence(live)).toEqual({ key: 'pages.rulePolicy.impact.turnEndUndelivered', params: { requested: 2, undelivered: 1 } });
+      // Every request has a recorded send: the sentence does not add "and 0 more were not sent".
+      const sent = entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, counts: { pushback_requested: 4 }, impact: { evaluationPoint: 'turn_end' } });
+      const sentence = impactSentence(sent);
+      if (sentence === null) throw new Error('expected a sentence');
+      expect(sentence).toEqual({ key: 'pages.rulePolicy.impact.turnEnd', params: { requested: 4 } });
+      const zhText = translate(zhCN);
+      expect(zhText(sentence.key, { ...sentence.params })).not.toMatch(/没能发出|没有发出/);
+      expect(zhText('pages.rulePolicy.impact.turnEndUndelivered', { requested: 4, undelivered: 1 })).toBe('回复结束后检查：过去 7 天已要求补做 4 次，另有 1 次没有发出的记录。智能体随后有没有补做、下次会不会主动做到，目前没有结论。');
+      expect(impactSentence(entry({ checked: 5, counts: { blocked: 4 } }))).toEqual({ key: 'pages.rulePolicy.impact.toolCall', params: { count: 4 } });
+      // The split names block verdicts, non-triggers and undecidable verdicts and nothing else. A rule
+      // that also asked for follow-ups or was already satisfied has more kinds of verdict, so the
+      // sentence would not add up (6 checks, three zeros): it is withheld, not shown short.
+      expect(distributionRef(live.activity.status === 'ok' ? live.activity.impact : impactOf())).toBeNull();
+      expect(distributionRef({ ...impactOf(), unit: 'unknown' }).key).toBe('pages.rulePolicy.impact.distribution.unknown');
+      expect(distributionRef({ ...impactOf(), unit: 'call', evaluated: 9, blockDecisions: 4, notTriggered: 3, undecidable: 2 })).toEqual({
+        key: 'pages.rulePolicy.impact.distribution.call',
+        params: { evaluated: 9, decisions: 4, notTriggered: 3, undecidable: 2 },
+      });
+    });
+
+    const translate = (locale: unknown) => (key: string, params: Record<string, string | number> = {}): string => {
+      const template = resolveKey(locale, key);
+      if (typeof template !== 'string') throw new Error(`missing ${key}`);
+      return template.replace(/\{\{(\w+)\}\}/g, (_m, name: string) => String(params[name]));
+    };
+
+    it('every sentence and the split resolve in both locales, with no empty placeholder and no raw key', () => {
+      for (const [, item] of cases) {
+        const sentence = impactSentence(item);
+        const impact = item.activity.status === 'ok' ? item.activity.impact : null;
+        if (sentence === null || impact === null) throw new Error('expected a sentence');
+        for (const locale of [zhCN, en]) {
+          for (const ref of [sentence, distributionRef(impact)]) {
+            if (ref === null) continue;
+            const text = translate(locale)(ref.key, { ...ref.params });
+            expect(text, ref.key).not.toMatch(/\{\{|\bundefined\b/);
+          }
+        }
+      }
+      for (const unit of ['call', 'turn', 'unknown']) expectKeyInBothLocales(`pages.rulePolicy.impact.distribution.${unit}`);
+    });
+
+    it('the zh-CN sentences never say a verdict was stopped, or that the agent changed', () => {
+      const zh = translate(zhCN);
+      for (const [, item] of cases) {
+        const sentence = impactSentence(item);
+        if (sentence === null) continue;
+        const text = zh(sentence.key, { ...sentence.params });
+        // A verdict "calls for" a block; whether one happened is stated as unknown, or not at all.
+        expect(text).not.toMatch(/被拦下|拦下了|已拦截|拦截了\d|成功拦截/);
+      }
+      const live = entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 }, counts: { pushback_requested: 2 }, impact: { evaluationPoint: 'turn_end' } });
+      const sentence = impactSentence(live);
+      if (sentence === null) throw new Error('expected a sentence');
+      expect(zh(sentence.key, { ...sentence.params })).toContain('目前没有结论');
+      expect(zh('pages.rulePolicy.impact.turnEndUnexecutable', { count: 59 })).toBe('59 次在回复结束后判定需要拦截。回复已经发出，当前设置拦不下，也没有发起补做。');
+    });
+  });
+
+  describe('parseImpact refuses what contradicts itself', () => {
+    const wireImpact = (overrides: Record<string, unknown>): Record<string, unknown> => ({ ...impactOf(), ...overrides });
+
+    it.each([
+      ['an action other than the configured level while unrestricted', { effectiveAction: 'block' }],
+      ['an action while restricted', { restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] }, nextAction: 'review_enforcement', effectiveAction: 'observe' }],
+      ['no action while unrestricted', { effectiveAction: null }],
+      ['a next action without a restriction', { nextAction: 'review_enforcement' }],
+      ['a restriction without a next action', { restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] }, effectiveAction: null }],
+      ['a measured behaviour change', { behaviorChange: 'improved' }],
+      ['a confirmed block count', { confirmedBlocks: 3 }],
+      ['a host block confirmation', { hostBlockConfirmation: 'confirmed' }],
+      ['a negative count', { evaluated: -1 }],
+      ['a missing count', { blockDecisions: undefined }],
+      ['an unknown evaluation point', { evaluationPoint: 'sometimes' }],
+      ['an unknown unit', { unit: 'parsecs' }],
+      ['a restriction reason made of prose', { restriction: { reason: 'the host cannot remind here', allowedStarts: ['observe'] }, nextAction: 'review_enforcement', effectiveAction: null }],
+      ['a restriction reason shaped like a path', { restriction: { reason: 'c:/users/owner/workspace', allowedStarts: ['observe'] }, nextAction: 'review_enforcement', effectiveAction: null }],
+      ['an allowed level written twice', { restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe', 'observe'] }, nextAction: 'review_enforcement', effectiveAction: null }],
+      ['an unknown allowed level', { restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe', 'block_hard'] }, nextAction: 'review_enforcement', effectiveAction: null }],
+      ['a host name that is not a machine name', { hosts: ['D:\\Code\\principles'] }],
+      ['a next action the page does not know', { restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] }, nextAction: 'delete_rule', effectiveAction: null }],
+      ['no impact at all', undefined],
+    ])('%s makes the rule unreadable, never a number', (_name, overrides) => {
+      const impact = overrides === undefined ? undefined : wireImpact(overrides);
+      // The digest agrees with the impact's count of verdicts (none), so the override is the only defect.
+      const parsed = parseRuleActivitySummary(rawSummary({ entries: [rawEntry({ activity: { status: 'ok', checkedCount: 0, digest: { counts: { ...ZERO }, latestAt: null, moments: [] }, impact } })] }));
+      // As with unreadable counts: the rule stays listed, its activity reads as unavailable, and no count survives.
+      expect(parsed?.entries).toHaveLength(1);
+      expect(parsed?.entries[0]?.activity).toEqual({ status: 'unavailable', reason: 'malformed_activity' });
+      expect(parsed?.unavailable).toEqual([]);
+      expect(parsed === null ? 'unreadable' : glanceKind(parsed)).toBe('unreadable');
+    });
+
+    it('an impact that disagrees with its digest is not a reading of that rule', () => {
+      const parsed = parseRuleActivitySummary(rawSummary({
+        entries: [rawEntry({ activity: { status: 'ok', checkedCount: 5, digest: { counts: { ...ZERO, followed: 5 }, latestAt: null, moments: [] }, impact: impactOf({ counts: { ...ZERO, followed: 4 } }) } })],
+      }));
+      expect(parsed?.entries[0]?.activity).toEqual({ status: 'unavailable', reason: 'malformed_activity' });
+      expect(parsed?.unavailable).toEqual([]);
+    });
+
+    it('accepts null where the server omits a field that does not apply', () => {
+      const counts = { ...ZERO, followed: 5 };
+      const parsed = parseRuleActivitySummary(rawSummary({
+        entries: [rawEntry({ activity: { status: 'ok', checkedCount: 5, digest: { counts, latestAt: null, moments: [] }, impact: wireImpact({ ...impactOf({ counts }), confirmedBlocks: null, hostBlockConfirmation: null }) } })],
+      }));
+      const activity = parsed?.entries[0]?.activity;
+      expect(activity?.status).toBe('ok');
+      expect(activity?.status === 'ok' ? activity.impact.confirmedBlocks : 'x').toBeNull();
+      expect(activity?.status === 'ok' ? activity.impact.hostBlockConfirmation : 'x').toBeNull();
+    });
+  });
+
+  describe('the rest of the response', () => {
+    it('the fourth level (pushback) is read, and an escalation count on it is refused', () => {
+      const pushback = parseRuleActivitySummary(rawSummary({ entries: [rawEntry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 } })] }));
+      expect(pushback?.entries[0]?.enforcement).toEqual({ start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 });
+      expect(parseRuleActivitySummary(rawSummary({ entries: [rawEntry({ enforcement: { start: 'pushback', escalateAfterReminders: 2, waiverQuota: 0 } })] }))?.entries).toEqual([]);
+      expect(badgeKind(entry({ enforcement: { start: 'pushback', escalateAfterReminders: null, waiverQuota: 0 } }))).toBe('live_pushback');
+    });
+
+    it.each([
+      ['absent', undefined, null],
+      ['null', null, null],
+      ['an ISO string', '2026-12-14T08:00:00.000Z', '2026-12-14T08:00:00.000Z'],
+      ['a number', 7, 'unreadable'],
+      ['an empty string', '', 'unreadable'],
+    ])('windowSince %s', (_name, value, expected) => {
+      const raw = rawSummary();
+      if (value === undefined) delete raw.windowSince; else raw.windowSince = value;
+      const parsed = parseRuleActivitySummary(raw);
+      expect(parsed === null ? 'unreadable' : parsed.windowSince, _name).toBe(expected);
+    });
+
+    it('carries the per-host summary, and refuses the whole response when one host row is not readable', () => {
+      const hosts = [{ hostKind: 'openclaw', ruleCount: 3, restrictedCount: 1 }, { hostKind: 'codex', ruleCount: 1, restrictedCount: 0 }];
+      expect(parseRuleActivitySummary(rawSummary({ hosts }))?.hosts).toEqual(hosts);
+      expect(parseRuleActivitySummary(rawSummary({ hosts: 'openclaw' }))).toBeNull();
+      expect(parseRuleActivitySummary(rawSummary({ hosts: [{ hostKind: 'openclaw', ruleCount: 1, restrictedCount: 2 }] }))).toBeNull();
+      expect(parseRuleActivitySummary(rawSummary({ hosts: [{ hostKind: 'C:\\', ruleCount: 1, restrictedCount: 0 }] }))).toBeNull();
+    });
+  });
+});
+
 describe('badgeKind', () => {
-  const starts: UiEnforcement['start'][] = ['observe', 'remind', 'block'];
-  const mapping: Record<UiEnforcement['start'], BadgeKind> = { observe: 'live_observe', remind: 'live_remind', block: 'live_block' };
+  const starts: UiEnforcement['start'][] = ['observe', 'remind', 'block', 'pushback'];
+  const mapping: Record<UiEnforcement['start'], BadgeKind> = { observe: 'live_observe', remind: 'live_remind', block: 'live_block', pushback: 'live_pushback' };
 
   it.each(starts)('maps a running live rule with start %s', (start) => {
     const enforcement: UiEnforcement = { start, escalateAfterReminders: null, waiverQuota: 0 };
@@ -377,6 +668,14 @@ describe('badgeKind', () => {
   it.each(starts)('maps a running shadow rule with start %s to shadow', (start) => {
     const enforcement: UiEnforcement = { start, escalateAfterReminders: null, waiverQuota: 0 };
     expect(badgeKind(entry({ mode: 'shadow', enforcement }))).toBe('shadow');
+  });
+
+  it.each(starts)('a level that cannot act is never badged as what it was approved as (start %s)', (start) => {
+    const enforcement: UiEnforcement = { start, escalateAfterReminders: null, waiverQuota: 0 };
+    const restricted = entry({ enforcement, impact: { restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] } } });
+    expect(badgeKind(restricted)).toBe('live_restricted');
+    // A shadow rule is not running as a protection at all, so it keeps the shadow badge.
+    expect(badgeKind({ ...restricted, mode: 'shadow' })).toBe('shadow');
   });
 
   it.each(starts.flatMap((start) => (['live', 'shadow'] as const).map((mode) => [start, mode] as const)))(
@@ -391,8 +690,14 @@ describe('badgeKind', () => {
   );
 
   it('has a label key in both locales for every badge kind', () => {
-    const kinds: BadgeKind[] = ['live_observe', 'live_remind', 'live_block', 'shadow', 'not_running', 'unknown'];
+    const kinds: BadgeKind[] = ['live_observe', 'live_remind', 'live_block', 'live_pushback', 'live_restricted', 'shadow', 'not_running', 'unknown'];
     for (const kind of kinds) expectKeyInBothLocales(badgeLabelKey(kind));
+  });
+
+  it('no badge claims a block happens', () => {
+    const zh = String(resolveKey(zhCN, badgeLabelKey('live_block')));
+    expect(zh).not.toMatch(/会拦下/);
+    expect(zh).toBe('运行中 · 会请求拦截');
   });
 });
 
@@ -508,6 +813,34 @@ describe('outcomeLineParts', () => {
     expect(parts).toMatchObject({ kind: 'sentence', message: { key: 'pages.rulePolicy.overview.outcome.shadow.none' } });
   });
 
+  it('live: says what could not act before what was only a verdict, and never calls it a block', () => {
+    const parts = outcomeLineParts(entry({
+      checked: 146,
+      counts: { unexecutable: 59, not_triggered: 55, undecidable: 32 },
+      impact: { evaluationPoint: 'turn_end', restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe'] } },
+    }));
+    if (parts.kind !== 'joined') throw new Error('expected joined');
+    expect(parts.parts.map((ref) => ref.key)).toEqual([
+      'pages.rulePolicy.overview.outcome.checked',
+      'pages.rulePolicy.overview.outcome.live.unexecutable',
+      'pages.rulePolicy.overview.outcome.live.notTriggered',
+      'pages.rulePolicy.overview.outcome.live.undecidable',
+    ]);
+    expect(parts.numbers).toMatchObject({ unexecutable: 59, blocked: 0, notTriggered: 55, undecidable: 32 });
+  });
+
+  it('live: follow-up requests that were sent and that were not are separate parts, in that order after block verdicts', () => {
+    const parts = outcomeLineParts(entry({ checked: 9, counts: { blocked: 1, pushback_requested: 2, pushback_undelivered: 1, followed: 5 } }));
+    if (parts.kind !== 'joined') throw new Error('expected joined');
+    expect(parts.parts.map((ref) => [ref.key, ref.params])).toEqual([
+      ['pages.rulePolicy.overview.outcome.checked', { count: 9 }],
+      ['pages.rulePolicy.overview.outcome.live.followed', { count: 5 }],
+      ['pages.rulePolicy.overview.outcome.live.blocked', { count: 1 }],
+      ['pages.rulePolicy.overview.outcome.live.pushbackRequested', { count: 2 }],
+      ['pages.rulePolicy.overview.outcome.live.pushbackUndelivered', { count: 1 }],
+    ]);
+  });
+
   it('every returned key exists in both locales', () => {
     const variants = [
       entry({ activity: { status: 'unavailable', reason: 'x' } }),
@@ -517,6 +850,8 @@ describe('outcomeLineParts', () => {
       entry({ checked: 20, counts: { followed: 1, reminded: 1, blocked: 1, recorded_only: 1, waived: 1, undecidable: 1 } }),
       entry({ mode: 'shadow', checked: 20, counts: { followed: 1, reminded: 1, reminder_undelivered: 1, blocked: 1, recorded_only: 1, waived: 1, undecidable: 1 } }),
       entry({ mode: 'shadow', checked: 20, counts: { followed: 1 } }),
+      entry({ checked: 30, counts: { unexecutable: 2, pushback_requested: 3, pushback_undelivered: 4, not_triggered: 5 } }),
+      entry({ mode: 'shadow', checked: 30, counts: { unexecutable: 2, pushback_would_send: 3, not_triggered: 5 } }),
     ];
     for (const variant of variants) for (const key of allKeys(outcomeLineParts(variant))) expectKeyInBothLocales(key);
   });

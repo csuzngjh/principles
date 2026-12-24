@@ -2,17 +2,17 @@ import type { ActivationStatusRecord } from './activation-types.js';
 import { createHash } from 'node:crypto';
 
 /**
- * Reference principle budget for a 128K-token window (UTF-16 code units).
+ * Reference principle budget for a 200K-token window (UTF-16 code units).
  *
  * This is the SAME anchor as `PROMPT_BUDGET_BASE_CHARS` (prompt-budget-policy):
- * the historical fixed budget and the current fallback for hosts with no
- * capacity fact. v2 recalibration (PRI-1066) raised it 2000 → 4000 because
- * Owner-visible capacity ran out after a few activations; it is a policy
- * anchor, not a measured optimum. Events computed under the previous value
- * carry the old `policyVersion` and are skipped (and counted) by the reader
- * instead of being silently reinterpreted.
+ * the reference-window budget and the fallback for hosts with no capacity fact.
+ * v3 recalibration (2026-12) raised it 4000 (@128K) → 10000 (@200K) and capped
+ * the single-turn cognitive ceiling at 16000 so modern 200K–1M hosts are neither
+ * starved at 4000 nor stuffed with 31K chars of blind directives. Events computed
+ * under previous policy versions carry the old `policyVersion` and are skipped
+ * (and counted) by the reader instead of being silently reinterpreted.
  */
-export const RUNTIME_PRINCIPLE_BUDGET = 4000;
+export const RUNTIME_PRINCIPLE_BUDGET = 10_000;
 
 export interface ActivatedPrinciple {
   principleId: string;
@@ -419,6 +419,23 @@ interface RenderDirectivesOptions {
 // `measureSharedDirectiveBlockChars` / `sharedDirectiveBaseChars` derive from
 // them, so a renderer edit cannot silently fork the measurement.
 
+const MAX_DIRECTIVE_WHEN_CHARS = 80;
+
+function formatDirectiveWhenAttr(
+  applicability: readonly string[] | undefined,
+  escapeFn: (s: string) => string,
+): string {
+  if (!applicability || applicability.length === 0) return '';
+  const first = applicability.find((entry) => typeof entry === 'string' && entry.trim().length > 0);
+  if (!first) return '';
+  const collapsed = first.trim().replace(/\s+/g, ' ');
+  const codePoints = Array.from(collapsed);
+  const bounded = codePoints.length <= MAX_DIRECTIVE_WHEN_CHARS
+    ? collapsed
+    : `${codePoints.slice(0, MAX_DIRECTIVE_WHEN_CHARS - 1).join('').trimEnd()}…`;
+  return ` when="${escapeFn(bounded)}"`;
+}
+
 function sharedDirectiveHeaderLines(): string[] {
   return [
     '',
@@ -427,32 +444,31 @@ function sharedDirectiveHeaderLines(): string[] {
     // authority 属性 (owner=审批队列批准, system_policy=策略自动激活)。
     '## 【ACTIVE BEHAVIOR DIRECTIVES】',
     '',
-    'Active behavior directives are operating constraints learned from prior owner corrections. Each directive carries its authorization: authority="owner" (approved in the owner approval queue) or authority="system_policy" (auto-activated by low-risk policy).',
-    // PRI-1161 (Owner-approved card v0.1): the per-block "Apply this as an
-    // active behavior constraint..." line was hoisted HERE, stated once in the
-    // shared position, instead of repeating verbatim inside every directive
-    // block (86 chars × N blocks; 85-char sentence + one newline).
-    // Same instruction, one copy.
-    'These directives are mandatory active behavior constraints for this session, not background context, unless they conflict with safety, security, or higher-priority system policy.',
-    'For ambiguous coding or file-changing tasks, follow these directives before using mutating tools.',
+    'Constraints from prior owner corrections (authority="owner" or "system_policy"). Apply by mode:',
+    '1. Clear match: follow directly (before mutating tools when relevant).',
+    '2. Unclear scope: do not guess—if `pd_recall_principle_pains(principleId, context)` is available (for UUID ids), call it to read its intent and incident history.',
+    '3. Conflict with current owner instruction: follow current instruction if reversible; if irreversible/high-risk, surface the directive and ask.',
     '',
   ];
 }
 
 function sharedDirectiveBlockLines(
-  p: { principleId: string; text: string; authority?: 'owner' | 'system_policy' },
+  p: {
+    principleId: string;
+    text: string;
+    authority?: 'owner' | 'system_policy';
+    applicability?: readonly string[];
+  },
   escapeFn: (s: string) => string,
 ): string[] {
   // authority 已知才标注; 未知(旧数据/查询失败)宁缺毋假 (INV-05)
   const authorityAttr = p.authority === 'owner' || p.authority === 'system_policy'
     ? ` authority="${p.authority}"`
     : '';
-  // PRI-1161: the per-block boilerplate line was hoisted to the shared header
-  // (stated once); per-principle fields (id, authority, escaped text) and the
-  // `<directive>` boundaries forensics slices on are unchanged.
+  const whenAttr = formatDirectiveWhenAttr(p.applicability, escapeFn);
   return [
-    `<directive id="${escapeFn(p.principleId)}" source="runtime_v2_activation"${authorityAttr}>`,
-    `MANDATORY: ${escapeFn(p.text)}`,
+    `<directive id="${escapeFn(p.principleId)}" source="runtime_v2_activation"${authorityAttr}${whenAttr}>`,
+    escapeFn(p.text),
     '</directive>',
     '',
   ];
@@ -481,7 +497,12 @@ function sharedDirectiveNoteLines(): string[] {
  * to re-rendering the candidate prefix (locked by property tests).
  */
 export function measureSharedDirectiveBlockChars(
-  principle: { principleId: string; text: string; authority?: 'owner' | 'system_policy' },
+  principle: {
+    principleId: string;
+    text: string;
+    authority?: 'owner' | 'system_policy';
+    applicability?: readonly string[];
+  },
   options?: RenderDirectivesOptions,
 ): number {
   const escapeFn = options?.escapeFn ?? ((s) => s);
@@ -506,7 +527,15 @@ export function sharedDirectiveBaseChars(options?: RenderDirectivesOptions): num
 }
 
 export function renderPrinciplesToDirectives(
-  principles: { principleId: string; text: string; artifactId: string; activationId: string; authority?: 'owner' | 'system_policy'; approvedBy?: string }[],
+  principles: {
+    principleId: string;
+    text: string;
+    artifactId: string;
+    activationId: string;
+    authority?: 'owner' | 'system_policy';
+    approvedBy?: string;
+    applicability?: readonly string[];
+  }[],
   injectedIds: Set<string>,
   options?: RenderDirectivesOptions,
 ): string {

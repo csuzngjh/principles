@@ -151,10 +151,10 @@ describe('shared production active-principle prompt kernel', () => {
         VALUES (?, 'principle', ?, ?, NULL, '[]', 'validated', ?, ?, ?)
       `);
       insert.run('art-priority-filler', 'task-priority-filler', 'P_PRIORITY_FILLER', JSON.stringify({
-        principleId: 'P_PRIORITY_FILLER', text: 'f'.repeat(2200),
+        principleId: 'P_PRIORITY_FILLER', text: 'f'.repeat(5500),
       }), now, now);
       insert.run('art-priority-target', 'task-priority-target', 'P_PRIORITY_TARGET', JSON.stringify({
-        principleId: 'P_PRIORITY_TARGET', text: 't'.repeat(2200),
+        principleId: 'P_PRIORITY_TARGET', text: 't'.repeat(5500),
       }), now, now);
       const store = new SqliteActivationStateStore(connection);
       await store.recordActivation({
@@ -280,7 +280,7 @@ describe('shared production active-principle prompt kernel', () => {
       for (let index = 0; index < 10; index += 1) {
         const artifactId = `art-bounded-${index}`;
         const principleId = `P_BOUNDED_${index}`;
-        artifactInsert.run(artifactId, 'principle', `task-bounded-${index}`, principleId, null, '[]', 'validated', JSON.stringify({ principleId, text: `${index}-${'&'.repeat(100)}` }), now, now);
+        artifactInsert.run(artifactId, 'principle', `task-bounded-${index}`, principleId, null, '[]', 'validated', JSON.stringify({ principleId, text: `${index}-${'&'.repeat(300)}` }), now, now);
         await store.recordActivation({ activationId: `act-bounded-${index}`, idempotencyKey: `${artifactId}::prompt`, artifactId, channel: 'prompt', action: 'prompt_activate', targetRef: `ledger://${principleId}`, activatedAt: now, deactivatedAt: null });
       }
       expect(await store.deactivateActivation('act-bounded-0', now)).toBe(true);

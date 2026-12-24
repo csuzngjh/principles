@@ -10,7 +10,7 @@ import type { DreamerValidator } from '../internalization/dreamer-output.js';
 import { InternalizationOrchestrator } from '../internalization/internalization-orchestrator.js';
 import { DreamerRunner } from '../internalization/dreamer-runner.js';
 import { MemoryPIArtifactStore } from '../internalization/pi-artifact-store.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from './fixtures/fenced-state-manager.js';
 
 const TASK_ID = 'dreamer-ready-001';
 const RUN_ID = 'run-dreamer-001';
@@ -194,12 +194,14 @@ describe('PRI-381: Consumer product-path — full cycle integration', () => {
       }),
     );
 
+    const artifactStore = new MemoryPIArtifactStore();
+    installPIArtifactCommitMock(stateManager, artifactStore);
     const runner = new DreamerRunner(
       {
         stateManager,
         runtimeAdapter: adapter,
         eventEmitter: createMockEventEmitter(),
-        artifactStore: new MemoryPIArtifactStore(),
+        artifactStore,
         validator: createValidator(),
       },
       { owner: OWNER, runtimeKind: RUNTIME_KIND },

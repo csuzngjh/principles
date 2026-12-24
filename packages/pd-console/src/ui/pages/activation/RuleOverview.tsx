@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { fetchRuleActivitySummary } from "../../api.js";
 import { Button } from "../../components/ui/button.js";
@@ -7,6 +7,8 @@ import { SectionTitle } from "../../components/layout/section-title.js";
 import {
   badgeKind,
   badgeLabelKey,
+  distributionRef,
+  impactSentence,
   momentView,
   notRunningReasonRef,
   outcomeLineParts,
@@ -21,18 +23,25 @@ import {
 } from "./rule-activity.js";
 
 const OVERVIEW = "pages.rulePolicy.overview";
+const IMPACT = "pages.rulePolicy.impact";
+/** The level's short name, as the picker lists it. */
+const LEVEL_LABEL = "pages.activation.policyEnforcement.start";
 const ANCHOR_ID = "rule-overview";
+
+const translateRef = (ref: I18nRef, t: TranslateFn): string => t(ref.key, { ...ref.params });
 
 type OverviewState =
   | { status: "loading" }
   | { status: "error"; reason: string }
   | { status: "ready"; summary: UiRuleActivitySummary };
 
-/** Theme-token classes only. Not-running and unknown must never look like running. */
+/** Theme-token classes only. Not-running, unknown and restricted must never look like a running protection. */
 const BADGE_CLASS: Readonly<Record<BadgeKind, string>> = {
   live_observe: "border-gov/30 bg-gov/5 text-gov",
   live_remind: "border-gov/30 bg-gov/5 text-gov",
   live_block: "border-gov/30 bg-gov/5 text-gov",
+  live_pushback: "border-gov/30 bg-gov/5 text-gov",
+  live_restricted: "border-amber/40 bg-amber/10 text-amber",
   shadow: "border-line bg-surface text-ink-2",
   not_running: "border-amber/40 bg-amber/10 text-amber",
   unknown: "border-danger/40 bg-danger/10 text-danger",
@@ -42,6 +51,8 @@ const BADGE_DOT_CLASS: Readonly<Record<BadgeKind, string>> = {
   live_observe: "bg-gov",
   live_remind: "bg-gov",
   live_block: "bg-gov",
+  live_pushback: "bg-gov",
+  live_restricted: "bg-amber",
   shadow: "bg-ink-3",
   not_running: "bg-amber",
   unknown: "bg-danger",
@@ -65,7 +76,7 @@ function Badge({ kind, entryId, t }: { kind: BadgeKind; entryId: string; t: Tran
       data-badge-kind={kind}
     >
       <span className={`h-1.5 w-1.5 rounded-full ${BADGE_DOT_CLASS[kind]}`} aria-hidden="true" />
-      {t(badgeLabelKey(kind))}
+            {t(badgeLabelKey(kind))}
     </span>
   );
 }
@@ -82,23 +93,22 @@ function LabeledLine({ label, children, testId }: { label: string; children: str
 
 function OutcomeLine({ entry, t }: { entry: UiRuleActivityEntry; t: TranslateFn }) {
   const parts = outcomeLineParts(entry);
-  const translateRef = (ref: I18nRef) => t(ref.key, { ...ref.params });
   if (parts.kind === "unavailable") {
     return (
       <p className="mt-3 rounded-[6px] border-l-2 border-amber bg-surface/60 px-3 py-2 text-caption text-amber" data-testid={`rule-overview-outcome-${entry.activationId}`}>
-        {translateRef(parts.message)}
+        {translateRef(parts.message, t)}
       </p>
     );
   }
   if (parts.kind === "sentence") {
     return (
       <div className="mt-3 rounded-[6px] bg-surface/60 px-3.5 py-2.5 text-caption text-ink-2 tabular-nums" data-testid={`rule-overview-outcome-${entry.activationId}`}>
-        <p>{translateRef(parts.message)}</p>
-        {parts.extras.map((extra) => <p key={extra.key} className="mt-0.5 text-ink-3">{translateRef(extra)}</p>)}
+        <p>{translateRef(parts.message, t)}</p>
+        {parts.extras.map((extra) => <p key={extra.key} className="mt-0.5 text-ink-3">{translateRef(extra, t)}</p>)}
       </div>
     );
   }
-  const joined = parts.parts.map(translateRef).join(t(parts.separatorKey));
+  const joined = parts.parts.map((ref) => translateRef(ref, t)).join(t(parts.separatorKey));
   return (
     <p className="mt-3 rounded-[6px] bg-surface/60 px-3.5 py-2.5 text-caption font-medium text-ink tabular-nums" data-testid={`rule-overview-outcome-${entry.activationId}`}>
       {t(parts.line.key, { parts: joined })}
@@ -136,6 +146,56 @@ function Moments({ entry, t, language }: { entry: UiRuleActivityEntry; t: Transl
   );
 }
 
+/**
+ * What this rule's verdicts prove, in the server's judgement. A live rule whose approved
+ * level cannot act gets a notice first: the approved level, why it does nothing, and where
+ * to change it. A shadow rule does not act by design, so it keeps its plain sentence.
+ * Every rule then states where it is checked, and how its verdicts split when the three
+ * numbers are the whole split; none of it says the agent changed.
+ */
+function ImpactBlock({ entry, t }: { entry: UiRuleActivityEntry; t: TranslateFn }) {
+  if (entry.activity.status !== "ok") return null;
+  const { impact } = entry.activity;
+  const sentence = impactSentence(entry);
+  const distribution = distributionRef(impact);
+  const restricted = entry.mode === "live" && impact.restriction !== null;
+  return (
+    <>
+      {restricted ? (
+        <div className="mt-3 rounded-[6px] border-l-2 border-amber bg-amber/5 px-3.5 py-2.5 text-caption" role="status" data-testid={`rule-overview-restricted-${entry.activationId}`}>
+          <p className="font-medium text-ink">{t(`${IMPACT}.restrictedTitle`)}</p>
+          <p className="mt-0.5 text-ink-2">{t(`${IMPACT}.approvedLevel`, { level: t(`${LEVEL_LABEL}.${impact.configuredStart}`) })}</p>
+          {sentence !== null && <p className="mt-0.5 text-ink-2">{translateRef(sentence, t)}</p>}
+          <p className="mt-0.5 text-ink-3">{t(`${IMPACT}.stillRecording`)}</p>
+          <Link
+            to={`/activation?activationId=${encodeURIComponent(entry.activationId)}`}
+            className="mt-1 inline-block text-gov underline underline-offset-4"
+            data-testid={`rule-overview-review-${entry.activationId}`}
+          >
+            {t("pages.today.rules.reviewEnforcement")}
+          </Link>
+        </div>
+      ) : sentence !== null && (
+        <p className="mt-2 text-caption text-ink-2" data-testid={`rule-overview-impact-${entry.activationId}`}>{translateRef(sentence, t)}</p>
+      )}
+      <LabeledLine label={t(`${IMPACT}.checkPointLabel`)} testId={`rule-overview-check-point-${entry.activationId}`}>
+        {t(`${IMPACT}.checkPoint.${impact.evaluationPoint}`)}
+      </LabeledLine>
+      {impact.evaluated > 0 && (
+        <>
+          {distribution !== null && (
+            <p className="mt-1 text-caption text-ink-2 tabular-nums" data-testid={`rule-overview-distribution-${entry.activationId}`}>
+              {translateRef(distribution, t)}
+            </p>
+          )}
+          {/* Counts are counts of verdicts; none of them says what the agent did afterwards. */}
+          <p className="mt-1 text-caption text-ink-3" data-testid={`rule-overview-behavior-${entry.activationId}`}>{t(`${IMPACT}.behaviorUnknown`)}</p>
+        </>
+      )}
+    </>
+  );
+}
+
 function EntryCard({ entry, t, language }: { entry: UiRuleActivityEntry; t: TranslateFn; language: string }) {
   const kind = badgeKind(entry);
   const running = entry.runningState;
@@ -148,6 +208,7 @@ function EntryCard({ entry, t, language }: { entry: UiRuleActivityEntry; t: Tran
       </div>
       <p className="mt-1 text-body text-ink-2">{entry.summary}</p>
       <LabeledLine label={t(`${OVERVIEW}.enforcementLabel`)}>{renderEnforcementSentence(entry.enforcement, t)}</LabeledLine>
+      <ImpactBlock entry={entry} t={t} />
       <OutcomeLine entry={entry} t={t} />
       {running.state !== "running" && (
         <div className="mt-2 text-caption" role="status" data-testid={`rule-overview-attention-${entry.activationId}`}>
@@ -251,11 +312,19 @@ export function RuleOverview() {
       return <p className="mt-2 text-body text-ink-2" data-testid="rule-overview-empty">{t(`${OVERVIEW}.empty`)}</p>;
     }
     const notRunningItems = unavailable.filter((item) => item.notRunning === true);
-    const quietItems = unavailable.filter((item) => item.notRunning !== true);
+    const quietItems = unavailable.filter((item) => item.notRunning !== true && item.malformed !== true);
+    const hasUnreadable = unavailable.some((item) => item.malformed === true);
+    const language = i18n.language;
     return (
       <>
+        <p className="mb-3 text-caption text-ink-3" data-testid="rule-overview-data-time">
+          {t(`${OVERVIEW}.dataTime`, {
+            time: formatMomentTime(state.summary.generatedAt, language),
+            since: state.summary.windowSince === null ? "—" : formatMomentTime(state.summary.windowSince, language),
+          })}
+        </p>
         <div className="space-y-3">
-          {entries.map((entry) => <EntryCard key={entry.activationId} entry={entry} t={t} language={i18n.language} />)}
+          {entries.map((entry) => <EntryCard key={entry.activationId} entry={entry} t={t} language={language} />)}
           {notRunningItems.map((item, index) => {
             const id = item.activationId ?? `item-${index}`;
             return <NotRunningItemCard key={id} item={item} id={id} t={t} />;
@@ -267,6 +336,9 @@ export function RuleOverview() {
               <li key={`${item.area}-${index}`}>{t("pages.rulePolicy.areaUnavailable", { area: item.area, reason: item.reason })}</li>
             ))}
           </ul>
+        )}
+        {hasUnreadable && (
+          <p className="mt-3 text-caption text-amber" role="status" data-testid="rule-overview-unreadable">{t(`${OVERVIEW}.unreadableItems`)}</p>
         )}
       </>
     );

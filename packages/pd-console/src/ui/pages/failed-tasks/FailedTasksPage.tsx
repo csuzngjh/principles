@@ -347,9 +347,11 @@ function readOutcomes(value: unknown): PipelineMetricsView["outcomes"] {
   const lines: string[] = [];
   for (const row of value.decisions) {
     if (!isObject(row) || typeof row.host !== "string" || typeof row.rule !== "string" || typeof row.mode !== "string" || typeof row.activation !== "string") return null;
-    const fields = ["observations", "triggered", "unknown", "delivered", "blockVerdicts", "waived", "accepted", "settled"].map(key => readNumber(row, key));
+    const fields = ["observations", "triggered", "unknown", "delivered", "blockVerdicts", "waived", "accepted", "settled", "turnEndVerdicts", "unexecutable"].map(key => readNumber(row, key));
     if (fields.includes(null)) return null;
-    lines.push([row.host, row.rule, row.activation, row.mode, fields.join(" / ")].join(" · "));
+    const evaluationPoint = Object.hasOwn(row, "evaluationPoint") ? row.evaluationPoint : undefined;
+    if (evaluationPoint !== "tool_call" && evaluationPoint !== "turn_end" && evaluationPoint !== "mixed") return null;
+    lines.push([row.host, row.rule, row.activation, row.mode, fields.join(" / "), evaluationPoint].join(" · "));
   }
   return { pendingCandidates, pendingApprovals, runs, labels, reviewed, cohort, queue, lines };
 }

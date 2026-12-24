@@ -87,13 +87,36 @@ describe('recordOwnerDecision continue_observing enforcement (task 1.2, store le
     connection.close();
   });
 
-  it('b. writes an explicit valid enforcement instead of the inherited one (pinned behavior)', async () => {
+  // SPEC-PD-RULE-POLICY-IMPACT-001 R1 changed this contract on purpose: a continuation keeps the
+  // approved level. Before, an explicit value on continue_observing silently replaced it, so a
+  // "keep watching" click could turn observe into block without a promotion decision.
+  it('b. writes an explicit valid enforcement while no level is approved yet', async () => {
     const { connection, store } = seedShadow();
     await activateShadow(connection);
-    approveInitially(connection, OBSERVE);
     await store.recordOwnerDecision(continueObserving('observe-2', BLOCK), 'observe-key-2');
     const row = rowsFor(connection).find((r) => r.decision_id === 'observe-2');
     expect(JSON.parse(String(row?.enforcement_json))).toEqual(BLOCK);
+    connection.close();
+  });
+
+  it('b2. refuses an explicit enforcement that differs from the approved one and writes nothing', async () => {
+    const { connection, store } = seedShadow();
+    await activateShadow(connection);
+    approveInitially(connection, OBSERVE);
+    await expect(store.recordOwnerDecision(continueObserving('observe-2b', BLOCK), 'observe-key-2b'))
+      .rejects.toThrow(/^policy_enforcement_change_requires_reapproval/);
+    expect(rowsFor(connection)).toHaveLength(1);
+    expect(connection.getDb().inTransaction).toBe(false);
+    connection.close();
+  });
+
+  it('b3. accepts the approved value when the request repeats it', async () => {
+    const { connection, store } = seedShadow();
+    await activateShadow(connection);
+    approveInitially(connection, OBSERVE);
+    await store.recordOwnerDecision(continueObserving('observe-2c', OBSERVE), 'observe-key-2c');
+    const row = rowsFor(connection).find((r) => r.decision_id === 'observe-2c');
+    expect(JSON.parse(String(row?.enforcement_json))).toEqual(OBSERVE);
     connection.close();
   });
 
