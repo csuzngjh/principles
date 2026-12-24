@@ -92,6 +92,7 @@ const MIN_WHY_NOT_INTERNAL = 40;
 const MIN_ALTERNATIVE_CONSIDERED = 20;
 const TEST_PATH_RE = /(^|\/)(tests|__tests__)(\/|$)/;
 const PRI_RE = /^PRI-\d+$/;
+const ADMISSION_REF_RE = /^(?:PRI-\d+|SPEC-[A-Z0-9][A-Z0-9-]*)$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ADMISSIONS_SCHEMA_VERSION = 2;
 
@@ -345,7 +346,7 @@ function admissionProblems(record, repoRoot, today) {
   if (!isNonEmptyString(record.entry)) problems.push('`entry` must be a subpath string (e.g. "./runtime")');
   if (!isNonEmptyString(record.symbol)) problems.push('`symbol` must be the exported name');
   if (!KIND_VALUES.has(record.kind)) problems.push('`kind` must be one of "value" | "type" | "subpath"');
-  if (!PRI_RE.test(record.addedIn ?? '')) problems.push('`addedIn` must match PRI-<number> (e.g. "PRI-1234")');
+  if (!ADMISSION_REF_RE.test(record.addedIn ?? '')) problems.push('`addedIn` must match PRI-<number> or SPEC-<id> (e.g. "PRI-1234" or "SPEC-RULE-POLICY-IMPACT-W1")');
 
   if (!DATE_RE.test(record.expiresAt ?? '')) {
     problems.push('`expiresAt` must be a YYYY-MM-DD date. Every admission expires: an export that '
