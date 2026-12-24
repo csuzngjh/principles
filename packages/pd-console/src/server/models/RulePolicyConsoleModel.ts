@@ -81,6 +81,7 @@ export interface RulePolicyDecisionView {
   readonly decidedAt: string;
   readonly conclusion: string;
   readonly exprResult: string;
+  readonly blockLabelEligible: boolean;
   readonly labels: readonly { label: string; note: string | null; createdAt: string }[];
 }
 
@@ -434,7 +435,11 @@ export class RulePolicyConsoleModel {
       artifactId: String(row.artifact_id), mode: String(row.mode), hostKind: String(row.host_kind),
       projectWorkspacePath: String(row.project_workspace_path), hostSessionId: String(row.host_session_id),
       toolCallId: String(row.tool_call_id), decidedAt: String(row.decided_at), conclusion: String(row.conclusion),
-      exprResult: String(row.expr_result), labels,
+      exprResult: String(row.expr_result),
+      blockLabelEligible: SqliteDecisionLedgerStore.isBlockLabelEligible({
+        mode: row.mode, conclusion: row.conclusion, toolCallId: row.tool_call_id, trace: row.trace_json,
+      }),
+      labels,
     };
   }
 
@@ -807,6 +812,9 @@ export class RulePolicyConsoleModel {
       const decision = ledger.getDecision(input.decisionId);
       if (decision === null) return fail(404, 'decision_not_found', 'Label a decision still present in the 7-day decision ledger.');
       if (decision.mode !== 'live') return fail(409, 'decision_not_live', 'Only live judgments can be labeled as correct or mistaken blocks; challenger observations are comparison evidence, not live behavior.');
+      if (!SqliteDecisionLedgerStore.isBlockLabelEligible(decision)) {
+        return fail(409, 'decision_not_block_verdict', 'Choose a live tool-call block verdict for this feedback.');
+      }
       const now = new Date();
       const spec = buildPolicyLabelCase({ label: input.label, facts: decision.facts, target: { kind: 'decision', decisionId: decision.decisionId } });
       if (spec === null) return fail(400, 'label_case_invalid', 'The decision facts cannot form a permanent label case.');

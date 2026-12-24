@@ -14,6 +14,7 @@
  *
  * Validates: Requirements 4.3, 4.4.
  */
+import { installArtificerPublicationDouble } from './fixtures/artificer-publication-double.js';
 import { describe, it, expect, vi } from 'vitest';
 import { ArtificerRunner } from '../internalization/artificer-runner.js';
 import type { ArtificerRunnerDeps } from '../internalization/artificer-runner.js';
@@ -197,6 +198,7 @@ async function createHarness(modelInfo: { contextWindowTokens: number; maxOutput
   } as unknown as PDRuntimeAdapter;
   const eventEmitter = { emitTelemetry: vi.fn() } as unknown as StoreEventEmitter;
   const artifactStore = new MemoryPIArtifactStore();
+  installArtificerPublicationDouble(stateManager, artifactStore);
   await artifactStore.upsertArtifact(SCRIBE_ARTIFACT);
   await artifactStore.upsertArtifact({
     artifactId: 'pi-art-philosopher-runner-001',

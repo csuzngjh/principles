@@ -598,7 +598,7 @@ export class DiagRouterRunner extends BasePeerRunner<DiagRouterContext, Diagnost
   ): Promise<PeerRunnerResult<DiagnosticianOutputV2>> {
     // 1. Store output before commit
     try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output));
+      await this.stateManager.updateRunOutput(runId, JSON.stringify(output), this.requireLeaseFence());
     } catch (updateErr) {
       this.emitEvent('update_output_failed', taskId, {
         runId,

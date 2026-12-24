@@ -6,7 +6,7 @@
  * localized plain words are asserted instead of raw keys. Only the network edge is mocked.
  */
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RulePolicyGovernancePanel, useRulePolicyOverview } from '../../src/ui/pages/activation/RulePolicyGovernancePanel.js';
@@ -272,8 +272,27 @@ describe('Requirement 5.6: recent judgments show localized mode and conclusion',
       judgment('d-shadow-remind', 'shadow', 'remind'),
     ] }) });
     renderPanel();
-    expect((await screen.findByTestId('judgment-summary-d-live-block')).textContent).toBe('正式运行 · 拦下');
+    expect((await screen.findByTestId('judgment-summary-d-live-block')).textContent).toBe('正式运行 · 判定应拦截');
     expect(screen.getByTestId('judgment-summary-d-shadow-remind').textContent).toBe('观察期 · 提醒');
+  });
+
+  it('shows block feedback only for a server-confirmed eligible verdict and keeps pain links', async () => {
+    vi.mocked(fetchRulePolicyOverview).mockResolvedValue({ success: true, data: overview({ recentJudgments: [
+      { ...judgment('eligible', 'live', 'block'), blockLabelEligible: true },
+      { ...judgment('observe', 'live', 'observe'), blockLabelEligible: false },
+      { ...judgment('turn-block', 'live', 'block'), blockLabelEligible: false },
+      judgment('old-dto', 'live', 'block'),
+    ] }) });
+    renderPanel();
+    const eligible = within(await screen.findByTestId('judgment-eligible'));
+    expect(eligible.getByRole('button', { name: '拦对了' })).toBeTruthy();
+    expect(eligible.getByRole('button', { name: '拦错了' })).toBeTruthy();
+    for (const id of ['observe', 'turn-block', 'old-dto']) {
+      const other = within(screen.getByTestId(`judgment-${id}`));
+      expect(other.queryByRole('button', { name: '拦对了' })).toBeNull();
+      expect(other.queryByRole('button', { name: '拦错了' })).toBeNull();
+      expect(other.getByRole('link')).toBeTruthy();
+    }
   });
 
   it('falls back to the raw value for an unknown mode or conclusion without crashing', async () => {

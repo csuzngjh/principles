@@ -24,6 +24,7 @@ import { TechnicalDetails, TechnicalRow } from "../../components/ui/technical-de
 import { RefreshCw, CircleCheck, CircleAlert, CircleDashed } from "lucide-react";
 import { fetchIngestionHealth } from "../../api.js";
 import { PainFlowStatusPanel } from "./PainFlowStatusPanel.js";
+import { PrincipleUsagePanel } from "./PrincipleUsagePanel.js";
 import { formatDate } from "../../utils/format-date.js";
 import type {
   IngestionHealthResultData,
@@ -355,6 +356,9 @@ export function IngestionStatusPage() {
       </div>
       <div className="my-4">
         <PainFlowStatusPanel showFlowSummary />
+      </div>
+      <div className="my-4">
+        <PrincipleUsagePanel />
       </div>
       {loading && result === null ? (
         <PageLoading cardCount={3} label={t('common.loading')} />

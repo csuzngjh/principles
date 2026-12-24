@@ -440,10 +440,14 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
     contextHash: string,
     _context: DreamerContext,
   ): Promise<PeerRunnerResult<DreamerOutput>> {
-    // Store output before marking succeeded
+    const fence = this.requireLeaseFence();
+    // Keep the validated Run capture for diagnostics, but only for this live acquisition.
     try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(output));
+      await this.stateManager.updateRunOutput(runId, JSON.stringify(output), fence);
     } catch (updateErr) {
+      if (updateErr instanceof PDRuntimeError && updateErr.category === 'lease_conflict') {
+        return this.staleDreamerResult(task, runId, 'output capture');
+      }
       this.emitEvent('update_output_failed', taskId, {
         runId,
         errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
@@ -494,18 +498,27 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
         nextAction: 'identity_is_stamped_from_the_ledger_by_the_chain_not_asserted',
       });
     }
+    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
     try {
-      await this.artifactStore.upsertArtifact({
-        artifactId,
-        artifactKind: 'principle',
-        sourceTaskId: taskId,
-        lineageArtifactIds,
-        validationStatus: 'pending',
-        contentJson: JSON.stringify(output),
-        createdAt: now,
-        updatedAt: now,
+      await this.stateManager.commitPIArtifactAndFinalize({
+        fence,
+        runId,
+        resultRef,
+        artifact: {
+          artifactId,
+          artifactKind: 'principle',
+          sourceTaskId: taskId,
+          lineageArtifactIds,
+          validationStatus: 'pending',
+          contentJson: JSON.stringify(output),
+          createdAt: now,
+          updatedAt: now,
+        },
       });
     } catch (artifactErr) {
+      if (artifactErr instanceof PDRuntimeError && artifactErr.category === 'lease_conflict') {
+        return this.staleDreamerResult(task, runId, 'artifact commit');
+      }
       this.emitEvent('artifact_write_failed', taskId, {
         runId,
         errorMessage: artifactErr instanceof Error ? artifactErr.message : String(artifactErr),
@@ -514,21 +527,8 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
         taskId,
         task,
         errorCategory: 'artifact_commit_failed',
-        failureReason: `PIArtifact write failed: ${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
+        failureReason: `PIArtifact atomic commit failed: ${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
       });
-    }
-
-    // Mark task succeeded
-    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
-    try {
-      await this.markSucceededFenced(taskId, resultRef);
-    } catch (stateErr) {
-      this.emitEvent('mark_succeeded_failed', taskId, {
-        taskId,
-        runId,
-        errorMessage: stateErr instanceof Error ? stateErr.message : String(stateErr),
-      });
-      throw stateErr;
     }
 
     this.emitEvent('task_succeeded', taskId, {
@@ -545,6 +545,18 @@ export class DreamerRunner extends BasePeerRunner<DreamerContext, DreamerOutput>
       resultRef,
       contextHash,
       output,
+      attemptCount: task.attemptCount,
+    };
+  }
+
+  private staleDreamerResult(task: TaskRecord, runId: string, phase: string): PeerRunnerResult<DreamerOutput> {
+    this.emitStaleCommitRejected(task.taskId, phase);
+    return {
+      status: 'failed',
+      taskId: task.taskId,
+      runId,
+      errorCategory: 'lease_conflict',
+      failureReason: `Lease lost during Dreamer ${phase}; stale writes were rejected`,
       attemptCount: task.attemptCount,
     };
   }

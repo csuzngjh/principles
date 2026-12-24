@@ -528,7 +528,7 @@ describe('drill 8: product (cohort) vs tools checkout separation', () => {
     // TS2307 (run 38675317722) — the same omission class as PRI-979, one
     // seam later. The mirror must cover the publishable set too.
     const meta = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release-metadata.yml'), 'utf8');
-    const buildStep = /- name: Build release payload components\n\s+run: \|\n([\s\S]*?)\n\s+- name:/.exec(meta)?.[1];
+    const buildStep = /- name: Build release payload components\n(?:\s+if: [^\n]+\n)?\s+run: \|\n([\s\S]*?)\n\s+- name:/.exec(meta)?.[1];
     expect(buildStep, 'release-metadata.yml must define the payload build step').toBeTruthy();
     for (const pkg of publishable) {
       const built =

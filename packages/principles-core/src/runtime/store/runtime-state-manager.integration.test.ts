@@ -7,12 +7,13 @@
  *   - markTaskFailed updates latest run to failed with errorCategory
  *   - recovery uses correct task.attemptCount for maxAttempts enforcement
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { RuntimeStateManager } from './runtime-state-manager.js';
 import type { TaskRecord } from '../task-status.js';
+import { storeEmitter } from './event-emitter.js';
 
 function makeTaskInput(taskId: string, overrides: Partial<Omit<TaskRecord, 'createdAt' | 'updatedAt'>> = {}): Omit<TaskRecord, 'createdAt' | 'updatedAt'> {
   return {
@@ -106,6 +107,56 @@ describe('RuntimeStateManager task/run truth alignment', () => {
     if (!task) return;
     expect(task.status).toBe('succeeded');
     expect(task.resultRef).toBe('output-ref-abc');
+  });
+
+  it('captures output only for the current fenced run and preserves the swept run and telemetry', async () => {
+    const taskId = 'task-fenced-output-capture';
+    const owner = 'same-worker-role';
+    const telemetry = vi.spyOn(storeEmitter, 'emitTelemetry');
+    let cold: RuntimeStateManager | undefined;
+    try {
+      await mgr.createTask(makeTaskInput(taskId));
+      const first = await mgr.acquireLeaseDetailed({ taskId, owner, runtimeKind: 'openclaw' });
+      const original = { taskId, owner, leaseGeneration: first.leaseGeneration };
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(Date.parse(first.task.leaseExpiresAt ?? '') + 1);
+      cold = new RuntimeStateManager({ workspaceDir: mgr.workspaceDir, retryPolicyConfig: {
+        baseDelayMs: 20, maxDelayMs: 100, jitterFactor: 0,
+      } });
+      await cold.initialize();
+      expect(await cold.runRecoverySweep()).toEqual({ recovered: 1, errors: [] });
+      const abandoned = await cold.runStore.getRun(first.runId);
+      expect(abandoned).toMatchObject({ executionStatus: 'failed', reason: 'lease_expired' });
+      vi.setSystemTime(Date.parse((await cold.getTask(taskId))?.leaseExpiresAt ?? '') + 1);
+      const second = await cold.acquireLeaseDetailed({ taskId, owner, runtimeKind: 'openclaw' });
+      const current = { taskId, owner, leaseGeneration: second.leaseGeneration };
+      telemetry.mockClear();
+
+      await expect(mgr.updateRunOutput(first.runId, '{"late":true}', original))
+        .rejects.toMatchObject({ category: 'lease_conflict', details: undefined });
+      await expect(cold.updateRunOutput(first.runId, '{"wrongRun":true}', current))
+        .rejects.toMatchObject({ category: 'lease_conflict' });
+      expect(await cold.runStore.getRun(first.runId)).toEqual(abandoned);
+      expect(telemetry).not.toHaveBeenCalled();
+
+      const outputPayload = '{"winner":true}';
+      expect(await cold.updateRunOutput(second.runId, outputPayload, current)).toMatchObject({
+        outputPayload, executionStatus: 'succeeded', reason: 'output_captured',
+      });
+      expect((await cold.getTask(taskId))?.status).toBe('leased');
+      expect(telemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        eventType: 'run_completed', payload: expect.objectContaining({ runId: second.runId }),
+      }));
+      await cold.markTaskSucceeded(taskId, 'commit://successful-capture', current, second.runId);
+      expect(await cold.runStore.getRun(second.runId)).toMatchObject({
+        outputPayload, executionStatus: 'succeeded', reason: 'task_completed',
+      });
+      expect(await cold.runStore.getRun(first.runId)).toEqual(abandoned);
+    } finally {
+      vi.useRealTimers();
+      telemetry.mockRestore();
+      await cold?.close();
+    }
   });
 
   // ── markTaskFailed updates run to terminal state ─────────────────────────────

@@ -114,7 +114,7 @@ export function workspaceIdentityForComparison(workspaceDir: string): string {
 export class RuntimeStateManager {
   private _connection!: SqliteConnection;
   private _taskStore!: SqliteTaskStore;
-  private _runStore!: RunStore;
+  private _runStore!: SqliteRunStore;
   private _commitStore!: CommitStore;
   private _candidateStore!: CandidateStore;
   private _artifactStore!: ArtifactStore;
@@ -640,16 +640,19 @@ export class RuntimeStateManager {
    * Write output payload to a run record.
    * Per D-04: DiagnosticianOutputV2 JSON serialized into RunRecord.outputPayload.
    */
-  async updateRunOutput(runId: string, outputPayload: string): Promise<RunRecord> {
+  async updateRunOutput(runId: string, outputPayload: string, fence?: LeaseFence): Promise<RunRecord> {
     this.assertInitialized();
     const now = new Date().toISOString();
 
-    const updated = await this._runStore.updateRun(runId, {
+    const output = {
       outputPayload,
-      executionStatus: 'succeeded',
+      executionStatus: 'succeeded' as const,
       endedAt: now,
       reason: 'output_captured',
-    });
+    };
+    const updated = fence === undefined
+      ? await this._runStore.updateRun(runId, output)
+      : await this._runStore.updateRun(runId, output, fence);
 
     this.emitter.emitTelemetry({
       eventType: 'run_completed',
@@ -872,10 +875,9 @@ export class RuntimeStateManager {
    * and admission_json-NULL consumed rows are excluded — they are saved
    * explainable states, not work.
    */
-  async listDiagnosisPostProcessingBacklog(options: { limit: number; nowIso?: string }): Promise<{
-    eligible: { candidateId: string; taskId: string; status: string; createdAt: string; processingState: string | null }[];
-    corrupt: { candidateId: string; taskId: string; status: string; createdAt: string }[];
-  }> {
+  async listDiagnosisPostProcessingBacklog(
+    options: Parameters<CandidateStore['listDiagnosisPostProcessingBacklog']>[0],
+  ): Promise<ReturnType<CandidateStore['listDiagnosisPostProcessingBacklog']>> {
     this.assertInitialized();
     // Store-owned query (PRI-47): the manager delegates; no inline SQL here.
     return this._candidateStore.listDiagnosisPostProcessingBacklog(options);

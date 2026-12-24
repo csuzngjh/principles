@@ -1,3 +1,5 @@
+import { missingBehaviorProof } from '../../behavior-target-provenance.js';
+import { validatePersistedIngressFacts } from '../../pain-signal-ingress-helpers.js';
 import type { SqliteConnection } from '../sqlite-connection.js';
 import type { CandidateRecord, CandidateStore } from './candidate-store.js';
 import { resolveRecommendationKind, validateRecommendationKind } from './recommendation-kind-resolver.js';
@@ -49,6 +51,23 @@ function mapRow(r: CandidateRow): CandidateRecord {
     status: r.status as CandidateRecord['status'],
     createdAt: r.created_at,
   };
+}
+
+const postProcessingGuardConnections = new WeakSet<ReturnType<SqliteConnection['getDb']>>();
+
+function ensurePostProcessingGuard(db: ReturnType<SqliteConnection['getDb']>, workspaceDir: string): void {
+  if (postProcessingGuardConnections.has(db)) return;
+  db.function('pd_diagnosis_is_pausable_automatic_hook', { deterministic: true }, (
+    payload: string | null, taskId: string, inputRef: string | null,
+  ) => {
+    const diagnosticJson = payload ?? undefined;
+    const ingress = validatePersistedIngressFacts(diagnosticJson);
+    // Keep invalid inputs and unverified targets on the bridge's existing
+    // diagnostic path rather than hiding them under an authorization pause.
+    return ingress.errorCode === null && ingress.provenance === 'automatic_hook'
+      && !missingBehaviorProof({ taskId, inputRef: inputRef ?? undefined, diagnosticJson }, workspaceDir) ? 1 : 0;
+  });
+  postProcessingGuardConnections.add(db);
 }
 
 export class SqliteCandidateStore implements CandidateStore {
@@ -124,11 +143,11 @@ export class SqliteCandidateStore implements CandidateStore {
    * diagnostician task (the resume entry reads the original pain input from
    * the parent and the router output from the subtask run).
    */
-  listDiagnosisPostProcessingBacklog(options: { limit: number; nowIso?: string }): {
-    eligible: { candidateId: string; taskId: string; status: string; createdAt: string; processingState: string | null }[];
-    corrupt: { candidateId: string; taskId: string; status: string; createdAt: string }[];
-  } {
+  listDiagnosisPostProcessingBacklog(
+    options: Parameters<CandidateStore['listDiagnosisPostProcessingBacklog']>[0],
+  ): ReturnType<CandidateStore['listDiagnosisPostProcessingBacklog']> {
     const db = this.connection.getDb();
+    ensurePostProcessingGuard(db, this.connection.workspaceDir);
     const nowIso = options.nowIso ?? new Date().toISOString();
     // SPEC review round-4 P1: json_extract throws on malformed admission_json
     // and would fail the WHOLE backlog scan. json_valid() filters without
@@ -136,7 +155,7 @@ export class SqliteCandidateStore implements CandidateStore {
     // rows are surfaced SEPARATELY as a candidate-level queryable blocker —
     // never deleted, never treated as unrecorded, and never eligible for
     // governance writes (the shared write gate independently refuses them).
-    const eligible = db.prepare(`
+    const due = db.prepare(`
       SELECT pc.candidate_id AS candidateId,
              COALESCE(parent.task_id, ct.task_id) AS taskId,
              pc.status AS status,
@@ -160,9 +179,20 @@ export class SqliteCandidateStore implements CandidateStore {
             )
           )
         )
+        AND CASE WHEN @automatic IS NULL THEN 1 ELSE
+          pd_diagnosis_is_pausable_automatic_hook(
+            CASE WHEN parent.task_id IS NULL THEN ct.diagnostic_json ELSE parent.diagnostic_json END,
+            COALESCE(parent.task_id, ct.task_id),
+            CASE WHEN parent.task_id IS NULL THEN ct.input_ref ELSE parent.input_ref END
+          ) = @automatic
+        END
       ORDER BY pc.created_at ASC
-      LIMIT ?
-    `).all(nowIso, options.limit) as { candidateId: string; taskId: string; status: string; createdAt: string; processingState: string | null }[];
+      LIMIT @limit
+    `);
+    const eligible = due.all(nowIso, {
+      automatic: options.pausedAutomaticLimit === undefined ? null : 0,
+      limit: options.limit,
+    }) as ReturnType<CandidateStore['listDiagnosisPostProcessingBacklog']>['eligible'];
     const corrupt = db.prepare(`
       SELECT pc.candidate_id AS candidateId,
              COALESCE(parent.task_id, ct.task_id) AS taskId,
@@ -178,7 +208,19 @@ export class SqliteCandidateStore implements CandidateStore {
       ORDER BY pc.created_at ASC
     
     `).all() as { candidateId: string; taskId: string; status: string; createdAt: string }[];
-    return { eligible, corrupt };
+    // This is a scheduling filter, never authorization to process a row.
+    // The bridge checks current permission again immediately before resume.
+    if (options.pausedAutomaticLimit === undefined) return { eligible, corrupt };
+    const paused = due.all(nowIso, {
+      automatic: 1, limit: options.pausedAutomaticLimit,
+    }) as {
+      candidateId: string;
+      createdAt: string;
+    }[];
+    return {
+      eligible, corrupt,
+      pausedAutomatic: paused.map(({ candidateId, createdAt }) => ({ candidateId, createdAt })),
+    };
   }
 
   async getAdmissionDocument(candidateId: string): Promise<
