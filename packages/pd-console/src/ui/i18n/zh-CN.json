@@ -508,6 +508,94 @@
         "consentUnreadable": "检查工作区 .pd 目录的读取权限，然后刷新本页。"
       }
     },
+    "principleUsage": {
+      "title": "原则使用与采集断点",
+      "description": "按宿主查看最近 7 天内的注入、自报与可验证行为。内部会话流量单独列出，不计入合计。",
+      "degraded": "部分数据不可用，数字可能不完整",
+      "note": {
+        "injectionIsNotBehaviorChange": "注入 = 原则进了上下文，不等于行为改变；自报是模型声明，不等于运行时验证。"
+      },
+      "state": {
+        "observed": "已观察",
+        "not_found": "未发现",
+        "not_collected": "未采集",
+        "unreadable": "不可读",
+        "absent": "未初始化"
+      },
+      "authorization": {
+        "granted": "已授权",
+        "blocked": "未授权",
+        "consentDecision": {
+          "granted": "已授权",
+          "revoked": "已撤销",
+          "not_present": "未设置",
+          "unreadable": "不可读"
+        }
+      },
+      "traffic": {
+        "title": "流量（7 天）",
+        "nonInternal": "其余会话",
+        "internal": "内部会话",
+        "probe": "探针会话",
+        "unknown": "无法判定",
+        "summary": "{{events}} 次注入 · {{sessions}} 个会话"
+      },
+      "sections": {
+        "lastUserTurn": "最后用户轮次",
+        "lastReply": "最后回复",
+        "checkpoints": "检查点",
+        "confirmationFailures": "确认失败",
+        "pain": "Pain",
+        "approvals": "审批",
+        "injections": "注入",
+        "selfReports": "自报",
+        "verifiableBehavior": "可验证行为"
+      },
+      "trafficClass": {
+        "internal": "内部会话",
+        "probe": "探针会话",
+        "non_internal": "其余会话",
+        "unknown": "无法判定"
+      },
+      "injections": {
+        "coverage": {
+          "ledger": "台账（7 天）",
+          "event_log": "事件日志（7 天）"
+        },
+        "truncated": "事件日志已截断，数字为下界"
+      },
+      "verifiableBehavior": {
+        "summary": "运行时验证 {{runtimeVerified}} · 行为片段 {{episodes}} · 效果 {{effects}} · 结局 {{outcomes}}",
+        "unprovenOpportunities": "身份未证实的机会 {{count}} 条"
+      },
+      "confirmationFailures": {
+        "summary": "{{total}} 条放弃",
+        "byReason": {
+          "classifier_unavailable": "分类服务不可用",
+          "ttl_expired": "确认超时",
+          "source_revoked": "来源已撤销",
+          "attempts_exhausted": "重试耗尽",
+          "other": "其他原因"
+        }
+      },
+      "approvals": {
+        "summary": "待处理 {{pending}} · 已决定 {{decided}}（工作区级）"
+      },
+      "checkpoints": {
+        "summary": "{{count}} 个检查点"
+      },
+      "breakpoints": {
+        "title": "采集断点",
+        "checkpoint_not_wired": "该宿主的检查点尚未接入",
+        "confirmation_failures": "有确认放弃记录",
+        "observation_identity_unproven": "观察机会的身份尚未证实",
+        "internal_delivery_evidence_gap": "内部会话有注入记录但无交付证据"
+      },
+      "reason": "原因代码",
+      "nextAction": "下一步",
+      "unreachable": "暂时无法读取原则使用数据，请稍后重试。",
+      "loading": "正在读取…"
+    },
     "focus": {
       "loadingHint": "正在读取需要您处理的事项、证据与治理状态，通常几秒内完成。",
       "workbench": {
