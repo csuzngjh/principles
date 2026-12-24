@@ -58,6 +58,7 @@ vi.mock('react-i18next', async () => {
 
 import { TodayPage } from '../../src/ui/pages/today/TodayPage.js';
 import { localDateKey, writeReviewSession } from '../../src/ui/pages/review/review-session.js';
+import { impactOf, withCounts } from '../helpers/rule-activity-fixture.js';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -142,10 +143,11 @@ const goodSummary = {
         status: 'ok',
         checkedCount: 4,
         digest: {
-          counts: { followed: 2, reminded: 1, reminder_undelivered: 0, blocked: 1, recorded_only: 0, waived: 0, undecidable: 0 },
+          counts: { ...withCounts({ followed: 2, reminded: 1, blocked: 1 }) },
           latestAt: null,
           moments: [],
         },
+        impact: impactOf({ counts: { ...withCounts({ followed: 2, reminded: 1, blocked: 1 }) } }),
       },
     }],
   },
@@ -241,7 +243,7 @@ describe('Today states do not depend on the Rule_Glance request (3.7)', () => {
 
     expect(presentStates()).toEqual([STATE_TESTID[state]]);
     expect(screen.getByTestId('rule-glance-sentence').textContent).toBe(
-      '过去 7 天，1 条规则检查了智能体 4 次操作：2 次智能体表示已先做到要求，1 次被提醒，1 次被拦下。',
+      '过去 7 天，1 条规则检查了智能体 4 次操作：2 次智能体表示已先做到要求，1 次被提醒，1 次判定应拦截（是否真的拦下未确认）。',
     );
     expect(screen.getByTestId('rule-glance-link').getAttribute('href')).toBe('/activation#rule-overview');
   });
@@ -283,11 +285,16 @@ describe('Today states do not depend on the Rule_Glance request (3.7)', () => {
     const sample = goodSummary.data.entries[0]!;
     const entries = [];
     if (checked !== null) entries.push({
-      ...sample, activity: { ...sample.activity, checkedCount: checked, digest: {
-        ...sample.activity.digest, counts: checked === 0
-          ? { followed: 0, reminded: 0, reminder_undelivered: 0, blocked: 0, recorded_only: 0, waived: 0, undecidable: 0 }
-          : sample.activity.digest.counts,
-      } },
+      ...sample,
+      activity: {
+        ...sample.activity,
+        checkedCount: checked,
+        digest: {
+          ...sample.activity.digest,
+          counts: checked === 0 ? withCounts() : sample.activity.digest.counts,
+        },
+        impact: checked === 0 ? impactOf() : sample.activity.impact,
+      },
     });
     const second = { ...sample, activationId: 'act-2', ruleId: 'rule-2' };
     if (other === 'unknown') entries.push({ ...second, runningState: { state: 'unknown', reason: 'fixture' } });

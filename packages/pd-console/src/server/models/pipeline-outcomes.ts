@@ -84,7 +84,17 @@ export function readPipelineOutcomes(connection: SqliteConnection, since: string
         ) AND EXISTS (
           SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='pushback_settled:completed:ok'
         )) AS settled,
-        COUNT(*) FILTER (WHERE d.mode='live' AND d.conclusion='remind' AND d.advisory_delivered=1) AS delivered
+        COUNT(*) FILTER (WHERE d.mode='live' AND d.conclusion='remind' AND d.advisory_delivered=1) AS delivered,
+        COUNT(*) FILTER (WHERE EXISTS (
+          SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='evaluation_point:turn_end'
+        )) AS turn_end_rows,
+        COUNT(*) FILTER (WHERE (
+          d.conclusion IN ('block','remind') AND EXISTS (
+            SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='evaluation_point:turn_end'
+          )) OR (
+          d.conclusion='observe' AND d.expr_result='true' AND EXISTS (
+            SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value LIKE 'enforcement_incompatible:%'
+          ))) AS unexecutable
       FROM policy_decisions d LEFT JOIN activations a ON a.activation_id=d.activation_id
         AND a.artifact_id=d.artifact_id AND d.decided_at >= a.activated_at
         AND (a.deactivated_at IS NULL OR d.decided_at < a.deactivated_at)
@@ -93,11 +103,17 @@ export function readPipelineOutcomes(connection: SqliteConnection, since: string
       ORDER BY last_seen DESC, d.activation_id, d.host_kind, d.mode
     `).all(since, until).map((row: unknown) => {
       if (!record(row)) throw new Error('invalid_decision_row');
+      const observations = count(row.n);
+      const turnEnd = count(row.turn_end_rows);
       return { host: key(row.host_kind), activation: key(row.activation_id), artifact: key(row.artifact_id),
         rule: key(row.rule_id), mode: key(row.mode), since: row.activated_at === null ? null : key(row.activated_at),
-        observations: count(row.n), triggered: count(row.triggered), unknown: count(row.uncertain),
+        observations, triggered: count(row.triggered), unknown: count(row.uncertain),
         accepted: count(row.accepted), settled: count(row.settled),
-        blockVerdicts: count(row.blocks), waived: count(row.waived), delivered: count(row.delivered), lastSeen: key(row.last_seen) };
+        // A `block` verdict is not proof of a stopped call; `blockVerdicts` keeps saying "verdict".
+        blockVerdicts: count(row.blocks), waived: count(row.waived), delivered: count(row.delivered),
+        // Verdicts reached after the turn had ended (or whose level could not act): nothing was intercepted.
+        evaluationPoint: turnEnd === observations ? 'turn_end' : turnEnd === 0 ? 'tool_call' : 'mixed',
+        turnEndVerdicts: turnEnd, unexecutable: count(row.unexecutable), lastSeen: key(row.last_seen) };
     });
     const inventory: unknown = db.prepare(`
       SELECT (SELECT COUNT(*) FROM principle_candidates WHERE status='pending') AS candidates,

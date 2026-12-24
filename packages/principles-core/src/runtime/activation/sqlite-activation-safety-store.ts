@@ -9,6 +9,8 @@ import type { PromotionCommitInput } from './rulecode-owner-decision-service.js'
 import { createHash } from 'node:crypto';
 import { insertOwnerActivationDecisionRow, selectInheritableEnforcementJson } from './owner-activation-decision-row.js';
 import { assertActivationDecisionAuthorized } from './activation-transitions.js';
+import { assertEnforcementExecutable, PolicyEnforcementRefusedError, readArtifactEnforcementConstraint } from './policy-enforcement-binding.js';
+import type { PolicyEnforcement } from '../internalization/rule-policy/rule-policy.js';
 
 type Authentication = ActivationDecisionRecord['authentication'];
 type CredentialAuthentication = Extract<Authentication, { credentialId: string }>;
@@ -385,6 +387,9 @@ export class SqliteActivationSafetyStore {
       const artifact: unknown = db.prepare('SELECT COUNT(*) AS count FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
       if (!isRecord(artifact) || artifact.count !== 1) throw new Error(`Challenger artifact is missing: ${input.artifactId}`);
       const candidate: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(input.artifactId);
+      // A trial samples with the level it will enforce; one that cannot act at the artifact's
+      // evaluation point would measure nothing and read as evidence.
+      assertEnforcementExecutable(input.enforcement, readArtifactEnforcementConstraint(db, input.artifactId));
       const scope = isPiArtifactRow(candidate) ? readPolicyIdentity(candidate.content_json) : null;
       // Refiner-produced trials always carry this exact source. Keep the
       // historical low-level untyped transition readable without giving it
@@ -497,19 +502,39 @@ export class SqliteActivationSafetyStore {
       const subject: unknown = db.prepare(`SELECT COUNT(*) AS count FROM activations WHERE activation_id = ? AND artifact_id = ? AND channel = 'code_tool_hook' AND action = 'code_tool_hook_shadow_activate' AND deactivated_at IS NULL`)
         .get(decision.subject.activationId, decision.subject.artifactId);
       if (!isRecord(subject) || subject.count !== 1) throw new Error(`Continue observing requires exactly one active shadow activation: ${decision.subject.activationId}`);
-      // Enforcement precedence, in this transaction: explicit (validated) > inherited > refuse.
-      let enforcementJson: string;
+      // Enforcement precedence, in this transaction: an explicit value must be the already-approved one > inherited > refuse.
+      // Continuing an observation never changes the approved level: the new row would become the value every later reader
+      // (gate, evaluability, promotion) selects as the Owner's choice. Changing the level goes through recovery or promotion.
+      let selected: PolicyEnforcement;
+      const inheritable = selectInheritableEnforcementJson(db, decision.subject.activationId);
+      const constraint = readArtifactEnforcementConstraint(db, decision.subject.artifactId);
       if (decision.enforcement !== undefined) {
         const validated = validatePolicyEnforcement(decision.enforcement);
         if (!validated.ok) throw new Error('recordOwnerDecision requires a valid policy enforcement');
-        enforcementJson = JSON.stringify(validated.enforcement);
+        if (inheritable !== null) {
+          const approved = parseStoredEnforcement(inheritable);
+          // The approved level is judged before the supplied one: when it cannot act at this
+          // evaluation point, "send the approved value" would be a dead end, so the Owner is told
+          // the real problem — the rule — instead of being sent back to change their input.
+          assertEnforcementExecutable(approved, constraint);
+          if (approved.start !== validated.enforcement.start || approved.escalateAfterReminders !== validated.enforcement.escalateAfterReminders
+            || approved.waiverQuota !== validated.enforcement.waiverQuota) {
+            throw new PolicyEnforcementRefusedError('policy_enforcement_change_requires_reapproval', {
+              reason: 'approved_level_change',
+              allowedStarts: [approved.start],
+              message: `continue_observing keeps the approved enforcement (${approved.start}); send that value or omit the enforcement`,
+            });
+          }
+        }
+        selected = validated.enforcement;
       } else {
-        const inheritable = selectInheritableEnforcementJson(db, decision.subject.activationId);
         if (inheritable === null) {
           throw new Error(`enforcement_unavailable: activation ${decision.subject.activationId} has no Owner enforcement to keep; specify an enforcement in the request, or inspect this activation's approval record`);
         }
-        enforcementJson = JSON.stringify(parseStoredEnforcement(inheritable));
+        selected = parseStoredEnforcement(inheritable);
       }
+      assertEnforcementExecutable(selected, constraint);
+      const enforcementJson = JSON.stringify(selected);
       insertOwnerActivationDecisionRow(db, {
         decisionId: decision.decisionId,
         idempotencyKey,
@@ -551,6 +576,7 @@ export class SqliteActivationSafetyStore {
     if (decision.enforcement !== undefined) {
       const validatedEnforcement = validatePolicyEnforcement(decision.enforcement);
       if (!validatedEnforcement.ok) throw new Error('recoverToShadow requires a valid policy enforcement');
+      assertEnforcementExecutable(validatedEnforcement.enforcement, readArtifactEnforcementConstraint(db, subject.artifactId));
       explicitEnforcementJson = JSON.stringify(validatedEnforcement.enforcement);
     }
     const commit = db.transaction(() => {
@@ -599,6 +625,9 @@ export class SqliteActivationSafetyStore {
       const boundEnforcementJson = inheritedEnforcementJson === null
         ? JSON.stringify(DEFAULT_RECOVERY_ENFORCEMENT)
         : JSON.stringify(parseStoredEnforcement(inheritedEnforcementJson));
+      // An inherited level that can no longer act at this evaluation point must not be
+      // re-bound onto a fresh observation: the Owner restarts with an explicit choice instead.
+      assertEnforcementExecutable(parseStoredEnforcement(boundEnforcementJson), readArtifactEnforcementConstraint(db, subject.artifactId));
       db.prepare(`INSERT INTO activation_decisions (decision_id, idempotency_key, subject_kind, activation_id, artifact_id, artifact_digest, enforcement_json, decision, principal_kind, owner_id, authentication_method, credential_id, operator_kind, operator_id, reason_code, note, evidence_snapshot_id, decided_at) VALUES (?, ?, 'activation', ?, ?, ?, ?, 'recover_to_shadow', 'configured_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(decision.decisionId, input.idempotencyKey, subject.activationId, subject.artifactId, subject.artifactDigest, boundEnforcementJson, principal.ownerId, authentication.method, authentication.credentialId, decision.operator?.kind ?? null, decision.operator?.operatorId ?? null, decision.reasonCode, decision.note, decision.evidenceSnapshotId, decision.decidedAt);
       db.prepare(`UPDATE activations SET deactivated_at = ? WHERE activation_id = ? AND deactivated_at IS NULL`)
@@ -822,6 +851,11 @@ export class SqliteActivationSafetyStore {
       } catch { isRulePolicy = false; }
       if (isRulePolicy && decision.enforcement === undefined) throw new Error('RulePolicy promotion requires the Owner enforcement decision');
       if (!isRulePolicy && decision.enforcement !== undefined) throw new Error('Owner policy enforcement was supplied for a non-RulePolicy artifact');
+      // The last word on "can this start act where this policy is judged": Console promotion,
+      // challenger approval and rollback all commit through here.
+      if (isRulePolicy && decision.enforcement !== undefined) {
+        assertEnforcementExecutable(decision.enforcement, readArtifactEnforcementConstraint(db, boundSubject.artifactId));
+      }
 
       db.prepare(`
         INSERT INTO activation_evidence_snapshots

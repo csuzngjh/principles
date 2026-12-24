@@ -756,6 +756,27 @@ function accountForPurgedDecisions(db: Database, cutoff: string): void {
 export class SqliteDecisionLedgerStore {
   constructor(private readonly connection: SqliteConnection) {}
 
+  /** A feedback label judges a live tool-call block verdict, not an achieved intervention. */
+  static isBlockLabelEligible(input: {
+    readonly mode: unknown;
+    readonly conclusion: unknown;
+    readonly toolCallId: unknown;
+    readonly trace: unknown;
+  }): boolean {
+    if (input.mode !== 'live' || input.conclusion !== 'block'
+      || !isNonEmptyString(input.toolCallId)
+      || input.toolCallId.startsWith('turn_end:')) return false;
+    try {
+      const trace = typeof input.trace === 'string' ? readTraceJson(input.trace, 'block label decision') : input.trace;
+      return isPlainRecord(trace) && Array.isArray(trace.notes)
+        && trace.notes.every((note) => typeof note === 'string')
+        && !trace.notes.includes('evaluation_point:turn_end');
+    } catch {
+      // A malformed historical trace remains readable as a verdict, not a label target.
+      return false;
+    }
+  }
+
   /** Records one verdict. Returns the stored row, read back through the same validation as every later reader. */
   recordDecision(input: RecordDecisionInput, now: Date): PolicyDecisionRecord {
     return this.persistDecision(input, now, false).record;

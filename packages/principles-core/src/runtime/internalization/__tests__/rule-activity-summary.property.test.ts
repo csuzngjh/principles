@@ -30,12 +30,30 @@ const DAY_MS = 86_400_000;
 
 const CATEGORIES: readonly RuleOutcomeCategory[] = [
   'followed',
+  'not_triggered',
+  'recorded_only',
   'reminded',
   'reminder_undelivered',
   'blocked',
-  'recorded_only',
+  'unexecutable',
+  'pushback_requested',
+  'pushback_undelivered',
+  'pushback_would_send',
   'waived',
   'undecidable',
+];
+
+// Trace notes the turn-end hook writes; the oracle reads them the way the ledger stores them.
+const TURN_END_NOTES: readonly string[] = [
+  'evaluation_point:turn_end',
+  'policy_conclusion:pushback',
+  'policy_conclusion:not_triggered',
+  'pushback_sent',
+  'pushback_shadow_would_send',
+  'pushback_unavailable',
+  'pushback_cap_reached',
+  'enforcement_incompatible:block',
+  'effective_action:none',
 ];
 const KNOWN_ACT_IDS: readonly string[] = Object.keys(COGNITIVE_ACTS);
 const KNOWN_KINDS: readonly string[] = ['read', 'search', 'write', 'execute', 'agent', 'communicate', 'other'];
@@ -48,12 +66,23 @@ const MOMENT_KEYS = ['actionLabel', 'category', 'decidedAt', 'missingSteps', 'ta
 const SIMPLE_CATEGORY = new Map<string, RuleOutcomeCategory>([
   ['satisfied', 'followed'],
   ['block', 'blocked'],
-  ['observe', 'recorded_only'],
   ['waived', 'waived'],
 ]);
 
-function expectedCategory(conclusion: string, delivered: boolean): RuleOutcomeCategory {
-  if (conclusion === 'remind') return delivered ? 'reminded' : 'reminder_undelivered';
+/** A plain lookup written here, over the same ledger fields the summarizer reads. */
+function expectedCategory(row: RuleActivityDecisionInput): RuleOutcomeCategory {
+  const notes: readonly string[] = Array.isArray(row.notes) ? row.notes.filter((note): note is string => typeof note === 'string') : [];
+  const { conclusion } = row;
+  const has = (note: string): boolean => notes.includes(note);
+  if (has('evaluation_point:turn_end') && (conclusion === 'block' || conclusion === 'remind')) return 'unexecutable';
+  if (conclusion === 'observe') {
+    if (notes.some((note) => note.startsWith('enforcement_incompatible:')) && row.exprResult === 'true') return 'unexecutable';
+    if (has('pushback_shadow_would_send')) return 'pushback_would_send';
+    if (has('pushback_sent')) return 'pushback_requested';
+    if (has('policy_conclusion:pushback')) return 'pushback_undelivered';
+    return row.exprResult === 'false' ? 'not_triggered' : 'recorded_only';
+  }
+  if (conclusion === 'remind') return row.advisoryDelivered ? 'reminded' : 'reminder_undelivered';
   return SIMPLE_CATEGORY.get(conclusion) ?? 'undecidable';
 }
 
@@ -157,6 +186,18 @@ const unknownActIdArb = fc.oneof(
 );
 const missingActsArb = fc.array(fc.oneof(fc.constantFrom(...KNOWN_ACT_IDS), unknownActIdArb), { maxLength: 6 });
 
+// The two optional ledger fields: usually present and well-formed, sometimes absent or garbage.
+const exprResultArb: fc.Arbitrary<unknown> = fc.oneof(
+  { weight: 6, arbitrary: fc.constantFrom('true', 'false', 'unknown') },
+  fc.string({ maxLength: 8 }),
+  fc.constant(null),
+);
+const notesArb: fc.Arbitrary<unknown> = fc.oneof(
+  { weight: 6, arbitrary: fc.array(fc.constantFrom(...TURN_END_NOTES, 'policy_reason:obligation_unmet', ''), { maxLength: 6 }) },
+  fc.oneof(fc.string({ maxLength: 8 }), fc.constant(null), fc.constant({ notes: ['pushback_sent'] })),
+);
+const withOptional = <T extends object>(value: T, extra: Record<string, unknown>): T => ({ ...value, ...extra });
+
 const ABSENT = Symbol('absent');
 
 const kindValueArb: fc.Arbitrary<unknown> = fc.oneof(
@@ -234,10 +275,19 @@ function rowArb(w: Win, kinds: TimeKinds): fc.Arbitrary<GenRow> {
       advisoryDelivered: fc.boolean(),
       missingActs: missingActsArb,
       facts: factsArb,
+      exprResult: fc.option(exprResultArb, { nil: ABSENT }),
+      notes: fc.option(notesArb, { nil: ABSENT }),
     })
-    .map(({ time, conclusion, advisoryDelivered, missingActs, facts }): GenRow => ({
+    .map(({ time, conclusion, advisoryDelivered, missingActs, facts, exprResult, notes }): GenRow => ({
       ms: time.ms,
-      input: { decidedAt: time.text, conclusion, advisoryDelivered, missingActs, facts },
+      // The summarizer treats a non-array or non-string value as absent; the oracle is written the same way.
+      input: withOptional(
+        { decidedAt: time.text, conclusion, advisoryDelivered, missingActs, facts },
+        {
+          ...(typeof exprResult === 'string' ? { exprResult } : {}),
+          ...(Array.isArray(notes) ? { notes: notes.filter((note): note is string => typeof note === 'string') } : {}),
+        },
+      ),
     }));
 }
 
@@ -278,14 +328,14 @@ describe('summarizeRuleActivity properties', () => {
       fc.property(windowRowsArb('any'), ({ w, rows, locale }) => {
         for (const row of rows.filter((r) => isInWindow(r, w))) {
           const single = run([row], w, locale).counts;
-          const expected = expectedCategory(row.input.conclusion, row.input.advisoryDelivered);
+          const expected = expectedCategory(row.input);
           for (const category of CATEGORIES) {
             expect(single[category]).toBe(category === expected ? 1 : 0);
           }
         }
         const tally = Object.fromEntries(CATEGORIES.map((c) => [c, 0]));
         for (const row of rows.filter((r) => isInWindow(r, w))) {
-          const category = expectedCategory(row.input.conclusion, row.input.advisoryDelivered);
+          const category = expectedCategory(row.input);
           tally[category] = (tally[category] ?? 0) + 1;
         }
         expect(run(rows, w, locale).counts).toEqual(tally);
@@ -355,7 +405,7 @@ describe('summarizeRuleActivity properties', () => {
             inWindow.some(
               (r) =>
                 r.input.decidedAt === moment.decidedAt &&
-                expectedCategory(r.input.conclusion, r.input.advisoryDelivered) === moment.category,
+                expectedCategory(r.input) === moment.category,
             ),
           ).toBe(true);
         }

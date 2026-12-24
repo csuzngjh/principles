@@ -82,7 +82,7 @@ function policyContent(lineage: string): Record<string, unknown> {
 
 const LINEAGE = 'artifact-label-1';
 
-async function seedWorkspace(opts: { readonly withDecision?: boolean; readonly withTrajectory?: boolean; readonly withForeignRow?: boolean }): Promise<{ workspace: string; project: string; decisionId?: string }> {
+async function seedWorkspace(opts: { readonly withDecision?: boolean; readonly withTrajectory?: boolean; readonly withForeignRow?: boolean; readonly decisionOverrides?: Partial<Parameters<SqliteDecisionLedgerStore['recordDecision']>[0]> }): Promise<{ workspace: string; project: string; decisionId?: string }> {
   const workspace = tempdir('pd-rule-label-gov-');
   const project = tempdir('pd-rule-label-project-');
   let seededDecisionId: string | undefined;
@@ -127,6 +127,7 @@ async function seedWorkspace(opts: { readonly withDecision?: boolean; readonly w
         trace: { conditions: [], unknownFacts: [], notes: [] },
         facts: { 'session.writeTargets': 3 },
         advisoryDelivered: false,
+        ...opts.decisionOverrides,
       }, new Date());
       seededDecisionId = recorded.decisionId;
     }
@@ -248,6 +249,49 @@ describe('pd rule label', () => {
     const cases = readRows(workspace, 'policy_label_cases');
     expect(cases).toHaveLength(1);
     expect(cases[0]).toMatchObject({ expect: 'no_trigger' });
+  });
+
+  const invalidBlockFeedbackDecisions: Array<Partial<Parameters<SqliteDecisionLedgerStore['recordDecision']>[0]>> = [
+    { conclusion: 'observe', exprResult: 'false' },
+    { conclusion: 'satisfied' },
+    { conclusion: 'waived' },
+    { conclusion: 'remind' },
+    { conclusion: 'unknown', exprResult: 'unknown' },
+    { conclusion: 'observe', trace: { conditions: [], unknownFacts: [], notes: ['evaluation_point:turn_end', 'policy_conclusion:pushback', 'pushback_sent'] } },
+    { conclusion: 'block', toolCallId: 'turn_end:fixture' },
+    { conclusion: 'block', mode: 'shadow' },
+  ];
+
+  it.each(invalidBlockFeedbackDecisions)('refuses block feedback on an ineligible decision %# without cases', async (variant) => {
+    const { workspace, decisionId } = await seedWorkspace({ withDecision: true, decisionOverrides: variant });
+    for (const label of ['correct_block', 'false_positive'] as const) {
+      const run = await runCommand(['rule', 'label', '--decision', mustString(decisionId), '--label', label, '--workspace', workspace, '--json']);
+      expect(run.exitCode).toBe(1);
+      expect(parseSingleJson(run.stdout)).toMatchObject({ status: 'refused', reason: 'decision_not_block_verdict' });
+    }
+    expect(readRows(workspace, 'policy_labels')).toHaveLength(0);
+    expect(readRows(workspace, 'policy_label_cases')).toHaveLength(0);
+  });
+
+  it('preserves legacy tool-call block feedback even when the trigger result was false', async () => {
+    const { workspace, decisionId } = await seedWorkspace({
+      withDecision: true, decisionOverrides: { exprResult: 'false', trace: { conditions: [], unknownFacts: [], notes: ['policy_reason:scope_drift'] } },
+    });
+    const run = await runCommand(['rule', 'label', '--decision', mustString(decisionId), '--label', 'false_positive', '--workspace', workspace, '--json']);
+    expect(run.exitCode).toBe(0);
+    expect(parseSingleJson(run.stdout)).toMatchObject({ status: 'ok', expect: 'no_trigger' });
+    expect(readRows(workspace, 'policy_label_cases')).toHaveLength(1);
+  });
+
+  it('requires a concrete decision for both block feedback labels, not a session', async () => {
+    const { workspace } = await seedWorkspace({});
+    for (const label of ['correct_block', 'false_positive'] as const) {
+      const run = await runCommand(['rule', 'label', '--session', 's1', '--artifact-id', LINEAGE, '--label', label, '--workspace', workspace, '--json']);
+      expect(run.exitCode).toBe(1);
+      expect(parseSingleJson(run.stdout)).toMatchObject({ status: 'refused', reason: 'block_label_needs_decision' });
+    }
+    expect(readRows(workspace, 'policy_labels')).toHaveLength(0);
+    expect(readRows(workspace, 'policy_label_cases')).toHaveLength(0);
   });
 
   it('registration-only labels write no case', async () => {

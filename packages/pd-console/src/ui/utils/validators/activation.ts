@@ -285,6 +285,30 @@ export interface RuleCodeOwnerReviewData {
   runtimeCapability: { hostRuntimeVersion: string; shadowEvidence: boolean };
   liveMetrics: { last24Hours: RuleCodeTelemetryWindowData; last7Days: RuleCodeTelemetryWindowData; representativeSamples: { toolName: string; decision: string; pathCategory: string }[] };
   behaviorDrift: { approvedBlockRate: number | null; liveBlockRate: number | null; delta: number | null };
+  /**
+   * SPEC-PD-RULE-POLICY-IMPACT-001 R1. `policyEnforcement` is the level the gate
+   * loads for this rule (null when none is). `policyEnforcementOptions` is what
+   * the server accepts, passed through unparsed: the page parses it with
+   * `parsePolicyEnforcementOptions`, so an unreadable judgement is never a default.
+   */
+  policyEnforcement: RuleCodePolicyEnforcementData | null;
+  policyEnforcementOptions?: unknown;
+}
+
+export interface RuleCodePolicyEnforcementData {
+  start: 'observe' | 'remind' | 'block' | 'pushback';
+  escalateAfterReminders: number | null;
+  waiverQuota: number;
+}
+
+/** The same shape rule-policy-gate validates, read without importing a page module. */
+function validatePolicyEnforcementValue(v: unknown): RuleCodePolicyEnforcementData | null {
+  if (!isObject(v)) return null;
+  if (v.start !== 'observe' && v.start !== 'remind' && v.start !== 'block' && v.start !== 'pushback') return null;
+  if (!isNumber(v.waiverQuota) || !Number.isInteger(v.waiverQuota) || v.waiverQuota < 0 || v.waiverQuota > 3) return null;
+  if (v.escalateAfterReminders !== null && (!isNumber(v.escalateAfterReminders) || !Number.isInteger(v.escalateAfterReminders) || v.escalateAfterReminders < 1 || v.escalateAfterReminders > 5)) return null;
+  if (v.start !== 'remind' && v.escalateAfterReminders !== null) return null;
+  return { start: v.start, escalateAfterReminders: v.escalateAfterReminders, waiverQuota: v.waiverQuota };
 }
 
 interface RuleCodeOwnerDecisionData {
@@ -445,6 +469,14 @@ export function validateRuleCodeOwnerReview(v: unknown): RuleCodeOwnerReviewData
       ? readiness.criteria.map(validatePromotionCriterion)
       : null;
   if (criteria === null || (criteria !== undefined && criteria.some(item => item === null))) return null;
+  // SPEC-PD-RULE-POLICY-IMPACT-001 R1: an older server sends neither field; a server that sends
+  // the level must send a whole one, and the options must at least be an object.
+  if (v.policyEnforcementOptions !== undefined && !isObject(v.policyEnforcementOptions)) return null;
+  let policyEnforcement: RuleCodePolicyEnforcementData | null = null;
+  if (v.policyEnforcement !== undefined && v.policyEnforcement !== null) {
+    policyEnforcement = validatePolicyEnforcementValue(v.policyEnforcement);
+    if (policyEnforcement === null) return null;
+  }
   return {
     activation: { activationId: activation.activationId, artifactId: activation.artifactId, action: activation.action },
     artifact: { artifactId: artifact.artifactId, digest: artifact.digest, content: artifact.content },
@@ -457,6 +489,8 @@ export function validateRuleCodeOwnerReview(v: unknown): RuleCodeOwnerReviewData
       liveBlockRate: typeof behaviorDrift.liveBlockRate === 'number' ? behaviorDrift.liveBlockRate : null,
       delta: typeof behaviorDrift.delta === 'number' ? behaviorDrift.delta : null,
     },
+    policyEnforcement,
+    ...(v.policyEnforcementOptions === undefined ? {} : { policyEnforcementOptions: v.policyEnforcementOptions }),
   };
 }
 

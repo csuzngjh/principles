@@ -35,19 +35,15 @@ vi.mock('react-i18next', async () => {
 });
 
 import { RuleGlance } from '../../src/ui/pages/today/RuleGlance.js';
+import { impactOf, withCounts, type UiOutcomeCounts, type UiRuleActivityImpact } from '../helpers/rule-activity-fixture.js';
+import type { UiEnforcementStart } from '../../src/ui/pages/activation/rule-activity.js';
 
 // ─── Fixtures: the raw JSON shape the activity endpoint returns ─────────────
 
-type Counts = Record<
-  'followed' | 'reminded' | 'reminder_undelivered' | 'blocked' | 'recorded_only' | 'waived' | 'undecidable',
-  number
->;
+type Counts = UiOutcomeCounts;
 
 function counts(partial: Partial<Counts> = {}): Counts {
-  return {
-    followed: 0, reminded: 0, reminder_undelivered: 0, blocked: 0, recorded_only: 0, waived: 0, undecidable: 0,
-    ...partial,
-  };
+  return withCounts(partial);
 }
 
 interface EntryOptions {
@@ -56,6 +52,9 @@ interface EntryOptions {
   running?: Record<string, unknown>;
   checked?: number;
   counts?: Partial<Counts>;
+  enforcement?: { start: UiEnforcementStart; escalateAfterReminders: number | null; waiverQuota: number };
+  latestAt?: string;
+  impact?: Partial<UiRuleActivityImpact>;
   activity?: Record<string, unknown>;
 }
 
@@ -67,18 +66,19 @@ function entry(options: EntryOptions): Record<string, unknown> {
     mode: options.mode ?? 'live',
     title: `规则 ${options.id}`,
     summary: `摘要 ${options.id}`,
-    enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
+    enforcement: options.enforcement ?? { start: 'remind', escalateAfterReminders: null, waiverQuota: 0 },
     runningState: options.running ?? { state: 'running' },
     activity: options.activity ?? {
       status: 'ok',
       checkedCount: options.checked ?? 0,
-      digest: { counts: counts(options.counts), latestAt: null, moments: [] },
+      digest: { counts: counts(options.counts), latestAt: options.latestAt ?? null, moments: [] },
+      impact: impactOf({ counts: counts(options.counts), configuredStart: options.enforcement?.start ?? 'remind', ...options.impact }),
     },
   };
 }
 
 function summary(entries: unknown[], unavailable: unknown[] = []): Record<string, unknown> {
-  return { generatedAt: '2026-12-21T08:00:00.000Z', windowDays: 7, entries, unavailable };
+  return { generatedAt: '2026-12-21T08:00:00.000Z', windowDays: 7, windowSince: '2026-12-14T08:00:00.000Z', entries, hosts: [], unavailable };
 }
 
 const ok = (data: unknown) => ({ success: true, data });
@@ -128,7 +128,7 @@ describe('Rule_Glance 3.1: one sentence with the totals', () => {
     await renderGlance();
 
     expect(sentence()).toBe(
-      '过去 7 天，2 条规则检查了智能体 17 次操作：5 次智能体表示已先做到要求，3 次被提醒，2 次被拦下。',
+      '过去 7 天，2 条规则检查了智能体 17 次操作：5 次智能体表示已先做到要求，3 次被提醒，2 次判定应拦截（是否真的拦下未确认）。',
     );
     expect(screen.queryByTestId('rule-glance-not-running')).toBeNull();
   });
@@ -140,7 +140,7 @@ describe('Rule_Glance 3.1: one sentence with the totals', () => {
     await renderGlance();
 
     expect(sentence()).toBe(
-      '过去 7 天，1 条规则检查了智能体 6 次操作：2 次智能体表示已先做到要求，0 次被提醒，0 次被拦下。',
+      '过去 7 天，1 条规则检查了智能体 6 次操作：2 次智能体表示已先做到要求，0 次被提醒，0 次判定应拦截（是否真的拦下未确认）。',
     );
   });
 
@@ -161,7 +161,7 @@ describe('Rule_Glance 3.1: one sentence with the totals', () => {
     await renderGlance();
 
     expect(sentence()).toBe(
-      '过去 7 天，2 条规则检查了智能体 7 次操作：3 次智能体表示已先做到要求，2 次被提醒，2 次被拦下。',
+      '过去 7 天，2 条规则检查了智能体 7 次操作：3 次智能体表示已先做到要求，2 次被提醒，2 次判定应拦截（是否真的拦下未确认）。',
     );
   });
 });
@@ -233,7 +233,7 @@ describe('Rule_Glance 3.4: how many rules are not running', () => {
     expect(screen.getByTestId('rule-glance-not-running').textContent).toBe('有 1 条规则没在运行。');
     // The not-running rule checked nothing, so it is not one of "N 条规则".
     expect(sentence()).toBe(
-      '过去 7 天，1 条规则检查了智能体 2 次操作：2 次智能体表示已先做到要求，0 次被提醒，0 次被拦下。',
+      '过去 7 天，1 条规则检查了智能体 2 次操作：2 次智能体表示已先做到要求，0 次被提醒，0 次判定应拦截（是否真的拦下未确认）。',
     );
   });
 
@@ -478,5 +478,83 @@ describe('Rule_Glance: a broken api function never crashes the page', () => {
     });
 
     expect(screen.queryByTestId('rule-glance')).toBeNull();
+  });
+});
+
+// ─── SPEC-PD-RULE-POLICY-IMPACT-001 §6.1: a rule that cannot act comes first ───
+
+/** The installed anomaly (D01): approved at block, judged after the turn. 146 verdicts: 59 that could not act, 55 not triggered, 32 undecidable. */
+const D01_COUNTS: Partial<Counts> = { unexecutable: 59, not_triggered: 55, undecidable: 32 };
+const D01_IMPACT: Partial<UiRuleActivityImpact> = {
+  evaluationPoint: 'turn_end', hosts: ['openclaw'], restriction: { reason: 'incompatible_enforcement', allowedStarts: ['observe', 'pushback'] },
+};
+const d01 = (id: string, options: EntryOptions = {}): Record<string, unknown> => entry({
+  id, checked: 146, counts: D01_COUNTS, impact: D01_IMPACT,
+  enforcement: { start: 'block', escalateAfterReminders: null, waiverQuota: 0 }, ...options,
+});
+
+describe('Rule_Glance: a rule that cannot act comes first', () => {
+  it('states the rule that cannot act and its verdicts above the counts, with the way to change it', async () => {
+    serve(ok(summary([entry({ id: 'healthy', checked: 4, counts: { followed: 3, reminded: 1 } }), d01('d01')])));
+    await renderGlance();
+
+    expect(screen.getByTestId('rule-glance-restricted').textContent).toContain('1 条规则的执行方式无法按批准的方式生效。');
+    expect(screen.getByTestId('rule-glance-restricted-rule').textContent).toBe(
+      '规则 d01　59 次在回复结束后判定需要拦截。回复已经发出，当前设置拦不下，也没有发起补做。',
+    );
+    expect(screen.getByTestId('rule-glance-review-enforcement').getAttribute('href')).toBe('/activation?activationId=act-d01');
+    expect(screen.getByTestId('rule-glance-review-enforcement').textContent).toBe('检查执行方式');
+    expect(screen.getByTestId('rule-glance-view-verdicts').textContent).toBe('查看这 59 次判断');
+    expect(screen.getByTestId('rule-glance-view-verdicts').getAttribute('href')).toBe('/activation#rule-overview');
+    expect(screen.queryByTestId('rule-glance-restricted-others')).toBeNull();
+    // 59 + 55 + 32 = 146 for the anomaly, plus the healthy rule's 4: none of the 59 is a block.
+    expect(sentence()).toBe(
+      '过去 7 天，2 条规则检查了智能体 150 次操作：3 次智能体表示已先做到要求，1 次被提醒，0 次判定应拦截（是否真的拦下未确认）。',
+    );
+    const glance = screen.getByTestId('rule-glance');
+    expect(glance.firstElementChild).toBe(screen.getByTestId('rule-glance-restricted'));
+    expect(glance.textContent).not.toMatch(/被拦下|拦下了|代码修改前/);
+  });
+
+  it('names the rule with the newest verdicts and counts the rest', async () => {
+    serve(ok(summary([
+      d01('older', { latestAt: '2026-12-19T10:00:00.000Z' }),
+      d01('newer', { latestAt: '2026-12-20T10:00:00.000Z' }),
+    ])));
+    await renderGlance();
+
+    // The whole block opens with the count of rules that cannot act.
+    expect(screen.getByTestId('rule-glance-restricted').textContent).toMatch(/^2 条规则的执行方式无法按批准的方式生效。/);
+    expect(screen.getByTestId('rule-glance-restricted-rule').textContent).toContain('规则 newer');
+    expect(screen.getByTestId('rule-glance-restricted-others').textContent).toBe('另有 1 条规则同样无法按批准的方式生效。');
+    expect(screen.getByTestId('rule-glance-review-enforcement').getAttribute('href')).toBe('/activation?activationId=act-newer');
+  });
+
+  it('still says nothing was checked when the rule that cannot act has no verdicts, and offers none to open', async () => {
+    serve(ok(summary([entry({
+      id: 'quiet',
+      impact: { evaluationPoint: 'tool_call', hosts: ['openclaw'], restriction: { reason: 'host_capability_unavailable', allowedStarts: ['observe', 'block'] } },
+    })])));
+    await renderGlance();
+
+    expect(screen.getByTestId('rule-glance-restricted-rule').textContent).toBe('规则 quiet　当前宿主没有这条规则的执行方式所需的通道。');
+    expect(sentence()).toBe('1 条规则在运行，过去 7 天还没遇到需要检查的操作。');
+    expect(screen.queryByTestId('rule-glance-view-verdicts')).toBeNull();
+    expect(screen.getByTestId('rule-glance-review-enforcement').getAttribute('href')).toBe('/activation?activationId=act-quiet');
+  });
+
+  it('does not take Today over for a shadow rule: it does not act by design', async () => {
+    serve(ok(summary([entry({ id: 'shadow', mode: 'shadow', impact: D01_IMPACT }), entry({ id: 'live', checked: 2, counts: { followed: 2 } })])));
+    await renderGlance();
+    expect(screen.queryByTestId('rule-glance-restricted')).toBeNull();
+    expect(sentence()).toBe('过去 7 天，2 条规则检查了智能体 2 次操作：2 次智能体表示已先做到要求，0 次被提醒，0 次判定应拦截（是否真的拦下未确认）。');
+  });
+
+  it('says that some activity could not be read, instead of showing a shorter list as complete', async () => {
+    serve(ok(summary([entry({ id: 'good', checked: 2, counts: { followed: 2 } }), entry({ id: 'bad', enforcement: { start: 'sometimes' } })])));
+    await renderGlance();
+    expect(screen.getByTestId('rule-glance-unreadable-items').textContent).toBe('有规则的活动读不出来，上面没有算进去。');
+    expect(sentence()).toBe('过去 7 天，1 条规则检查了智能体 2 次操作：2 次智能体表示已先做到要求，0 次被提醒，0 次判定应拦截（是否真的拦下未确认）。');
+    expect(screen.queryByTestId('rule-glance-partial')).toBeNull();
   });
 });

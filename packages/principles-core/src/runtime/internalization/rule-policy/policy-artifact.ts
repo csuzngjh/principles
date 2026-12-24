@@ -1,7 +1,16 @@
 /** Shared RulePolicy artifact envelope contract (Requirement 15.6; design.md §16.5). */
 import { COGNITIVE_ACT_REGISTRY_VERSION } from './cognitive-acts.js';
 import { FACT_CATALOG_VERSION } from './fact-catalog.js';
-import { validateRulePolicyV2, validatePolicyEnforcement, type RulePolicyV2 } from './rule-policy.js';
+import {
+  policyEvaluationPointOf,
+  validateRulePolicyV2,
+  validatePolicyEnforcement,
+  type PolicyActionKind,
+  type PolicyEnforcementHost,
+  type PolicyEvaluationPoint,
+  type RulePolicyV2,
+} from './rule-policy.js';
+import { rulePolicyCardHostFromArtifact } from './rule-policy-card.js';
 import type { PolicyTestReport } from './policy-testing.js';
 import type { ReplayReport } from './policy-replay.js';
 import type { CandidateIdentityReceipt } from '../../types/rule-candidate-binding.js';
@@ -193,4 +202,32 @@ export function validateRulePolicyArtifactContent(value: unknown):
 /** Type guard used by pipeline stages that must choose code vs policy without executing either. */
 export function isRulePolicyArtifactContent(value: unknown): boolean {
   return rec(value) && rec(value.rulePolicy) && value.rulePolicy.version === 2;
+}
+
+/** What an Owner enforcement for one artifact must be compatible with: where the policy is judged, and the delivery channels the generator sealed for its host. */
+export interface PolicyEnforcementConstraint {
+  readonly appliesTo: readonly PolicyActionKind[];
+  readonly evaluationPoint: PolicyEvaluationPoint;
+  /** The artifact's own snapshot. A caller that can see the workspace's current hosts offers them instead and keeps this as the fallback. */
+  readonly host: PolicyEnforcementHost;
+}
+
+/**
+ * Read the enforcement constraint of a durable artifact from its `rulePolicy`
+ * and sealed `inputContract`. Returns null when the artifact carries no
+ * readable RulePolicyV2: the production gate refuses such an artifact as well
+ * (`policy_artifact_invalid`), so a caller has nothing to judge and must not
+ * assume a permissive host.
+ */
+export function policyEnforcementConstraintOf(content: unknown): PolicyEnforcementConstraint | null {
+  if (!rec(content) || !rec(content.rulePolicy)) return null;
+  const policy = validateRulePolicyV2(content.rulePolicy);
+  if (!policy.ok) return null;
+  const { appliesTo } = policy.policy;
+  const sealed = rulePolicyCardHostFromArtifact({ inputContract: content.inputContract });
+  return {
+    appliesTo,
+    evaluationPoint: policyEvaluationPointOf(appliesTo),
+    host: { hasAdvisoryChannel: sealed.hasAdvisoryChannel, hasTurnEndPushback: sealed.hasTurnEndPushback === true },
+  };
 }

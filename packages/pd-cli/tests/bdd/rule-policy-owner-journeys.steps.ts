@@ -392,18 +392,32 @@ then('本会话内已申辩规则的写调用仍被放行', async () => {
 
 given('两次 false_positive 标注已写入账本', async () => {
   if (!world) throw new Error('world missing');
-  // Two live edit_file decisions, then Owner labels both through the real CLI parse.
+  // "拦错了" applies to real blocks, not the preceding reminders. Use the same
+  // delivery-confirmed escalation as scenario 1, with two independent sessions.
   for (const session of ['bdd-fp-a', 'bdd-fp-b']) {
+    const reminderId = `bdd-fp-reminder-${session}`;
     const event: HostEvent = {
       kind: 'before_tool_call',
-      context: { workspaceDir: world.gov, sessionId: session, toolName: 'edit_file', toolCallId: `bdd-fp-${session}` },
+      context: { workspaceDir: world.gov, sessionId: session, toolName: 'edit_file', toolCallId: reminderId },
       rawPayload: { toolInput: { toolName: 'edit_file', params: { path: path.join(world.project, 'src/a.ts'), content: 'x' } } },
       source: 'test',
     };
-    await world.gate(event);
+    const reminder = await world.gate(event);
+    expect(reminder.decision).toBe('allow');
+    const ruleIds = liveAdvisoryRuleIdsOf(reminder);
+    expect(ruleIds).toContain(world.ruleId);
+    const receipt = confirmPolicyAdvisoryDelivered({
+      workspaceDir: world.gov, projectWorkspacePath: world.project, hostKind: 'codex',
+      hostSessionId: session, toolCallId: reminderId, ruleIds,
+    });
+    expect(receipt.ok).toBe(true);
+    const blocked = await world.gate({
+      ...event, context: { ...event.context, toolCallId: `bdd-fp-block-${session}` },
+    });
+    expect(blocked.decision).toBe('deny');
   }
   const decisions = world.connection.getDb().prepare(
-    `SELECT decision_id FROM policy_decisions WHERE rule_id = ? AND mode = 'live' ORDER BY rowid`,
+    `SELECT decision_id FROM policy_decisions WHERE rule_id = ? AND mode = 'live' AND conclusion = 'block' ORDER BY rowid`,
   ).all(world.ruleId);
   for (const row of decisions) {
     if (typeof row !== 'object' || row === null || !('decision_id' in row) || typeof row.decision_id !== 'string') {

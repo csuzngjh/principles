@@ -30,6 +30,7 @@ import {
   readPolicyReplayTrajectoryRows,
   reconstructPolicySourceCaseFromRows,
   resolveWorkspaceHostToolSemantics,
+  declaredPolicyEnforcementHost,
 } from '@principles/host-runtime';
 import {
   SqliteDecisionLedgerStore,
@@ -47,10 +48,15 @@ import {
   validateRulePolicyArtifactContent,
   validatePolicyEnforcement,
   validateRulePolicyV2,
+  checkPolicyEnforcementCompatibility,
+  policyEnforcementConstraintOf,
   type PolicyEnforcement,
+  type PolicyEnforcementConstraint,
+  type PolicyEnforcementHost,
   type RuleActivityDecisionInput,
   type RuleActivityDigest,
 } from '@principles/core/runtime/internalization/rule-policy-gate';
+import { policyEnforcementOptionsOf, type PolicyEnforcementOptions } from './policy-enforcement-options.js';
 import { authorizeGovernanceAction } from 'principles-disciple/governance-audit';
 import { computeFlagsFromLoadResult, getPrinciplesOutputLanguage, loadPdConfig, updateWorkspaceStrictness } from '../config/pd-config-store.js';
 
@@ -75,6 +81,7 @@ export interface RulePolicyDecisionView {
   readonly decidedAt: string;
   readonly conclusion: string;
   readonly exprResult: string;
+  readonly blockLabelEligible: boolean;
   readonly labels: readonly { label: string; note: string | null; createdAt: string }[];
 }
 
@@ -86,6 +93,8 @@ export interface RulePolicyVersionView {
   readonly ownerApproved: boolean;
   readonly activeMode: string | null;
   readonly activationId: string | null;
+  /** Levels the server accepts for this version (challenger approval and rollback pick from it). Absent when the artifact carries no readable policy. */
+  readonly enforcementOptions?: PolicyEnforcementOptions;
 }
 
 export interface RulePolicyLineageView {
@@ -143,7 +152,10 @@ export interface RulePolicySessionView {
   readonly hostSessionId: string;
   readonly lastAt: string;
   readonly decisionCount: number;
+  /** Ledger rows whose conclusion is `block`. A verdict, never proof that the host stopped the call. */
   readonly blockedCount: number;
+  /** Of those, the ones judged after the turn had already ended, where nothing can be intercepted. */
+  readonly turnEndBlockVerdicts: number;
   readonly declarations: readonly RulePolicyDeclarationView[];
 }
 
@@ -163,6 +175,39 @@ const ACTIVITY_WINDOW_DAYS = 7;
 const MAX_REASON_CHARS = 300;
 const ACTIVATION_PAGE_NEXT_ACTION = 'Open the activation page, inspect this rule artifact, and repair or re-propose the rule.';
 
+/**
+ * What a rule's verdicts can prove about its effect (SPEC-PD-RULE-POLICY-IMPACT-001 R2, §9).
+ * Every number is a count of verdicts or of recorded sends. None of them is a count of what the
+ * agent did afterwards: PD has no measurement for that yet, hence `behaviorChange`.
+ */
+export interface RuleActivityImpact {
+  /** Host kinds the window's verdicts came from; several when the rule ran on more than one host. */
+  readonly hosts: readonly string[];
+  readonly evaluationPoint: 'tool_call' | 'turn_end' | 'mixed' | 'unknown';
+  readonly configuredStart: PolicyEnforcement['start'];
+  /** What the configured level does to the agent. null: nothing — it cannot act where this rule is judged. */
+  readonly effectiveAction: PolicyEnforcement['start'] | null;
+  /** Why the configured level does not act as configured; null when it does. */
+  readonly restriction: { readonly reason: string; readonly message: string; readonly allowedStarts: readonly PolicyEnforcement['start'][] } | null;
+  /** What one verdict is about: a tool call, a turn, or unknown. */
+  readonly unit: 'call' | 'turn' | 'unknown';
+  /** Verdicts in the window, one per physical call or turn. */
+  readonly evaluated: number;
+  readonly notTriggered: number;
+  readonly undecidable: number;
+  /** Verdicts that concluded the call or turn should be blocked. A verdict; not proof that anything was stopped. */
+  readonly blockDecisions: number;
+  /** Turn-end rules only: 0, because the reply is already out when the verdict is reached. */
+  readonly confirmedBlocks?: 0;
+  /** Tool-call rules only: no producer records whether the host stopped the call, so the number is unknown. */
+  readonly hostBlockConfirmation?: 'unavailable';
+  /** Live requests for a follow-up turn that PD tried to send (sent, or the send failed). */
+  readonly pushbackAttempts: number;
+  readonly behaviorChange: 'unknown';
+  /** `review_enforcement` while the configured level cannot act as configured. */
+  readonly nextAction: 'review_enforcement' | null;
+}
+
 export interface RuleActivityEntry {
   readonly activationId: string;
   readonly ruleId: string;
@@ -176,7 +221,7 @@ export interface RuleActivityEntry {
     | { readonly state: 'not_running'; readonly reason: string }
     | { readonly state: 'unknown'; readonly reason: string };
   readonly activity:
-    | { readonly status: 'ok'; readonly checkedCount: number; readonly digest: RuleActivityDigest }
+    | { readonly status: 'ok'; readonly checkedCount: number; readonly digest: RuleActivityDigest; readonly impact: RuleActivityImpact }
     | { readonly status: 'unavailable'; readonly reason: string };
 }
 
@@ -194,10 +239,29 @@ export interface RuleActivityUnavailableItem {
   readonly notRunning?: boolean;
 }
 
+/** Verdicts grouped by the host they came from. A host absent here has no verdict in this workspace's window; that is not "no rules". */
+export interface RuleActivityHostSummary {
+  readonly hostKind: string;
+  /** Entries whose window holds verdicts from this host. */
+  readonly ruleCount: number;
+  /** Of those, the live ones whose configured level cannot act as configured. A shadow rule does not act by design. */
+  readonly restrictedCount: number;
+}
+
+/** How much of the rule set the entries cover. `missingRules` are the ones listed in `unavailable`. */
+export interface RuleActivityCoverage {
+  readonly shownRules: number;
+  readonly missingRules: number;
+}
+
 export interface RuleActivitySummary {
   readonly generatedAt: string;
   readonly windowDays: typeof ACTIVITY_WINDOW_DAYS;
+  /** Start of the window; a verdict is counted when it happened, at or after this time. */
+  readonly windowSince: string;
   readonly entries: readonly RuleActivityEntry[];
+  readonly hosts: readonly RuleActivityHostSummary[];
+  readonly coverage: RuleActivityCoverage;
   readonly unavailable: readonly RuleActivityUnavailableItem[];
 }
 
@@ -214,7 +278,7 @@ function errorText(error: unknown): string {
 
 export type MutationResult =
   | { ok: true; [key: string]: unknown }
-  | { ok: false; statusCode: number; reason: string; nextAction: string };
+  | { ok: false; statusCode: number; reason: string; nextAction: string; details?: Record<string, unknown> };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -222,6 +286,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function fail(statusCode: number, reason: string, nextAction: string): MutationResult {
   return { ok: false, statusCode, reason, nextAction };
+}
+
+type PromotionRefusal = Extract<OwnerPromotionResult, { ok: false }>;
+
+/** A refused promotion as the route needs it: the structured reason, and for a refused level which field, why, and what is offered instead. */
+function promotionRefusal(result: PromotionRefusal): MutationResult {
+  const refusal = fail(409, result.reasonCode, result.nextAction);
+  const { enforcement } = result;
+  return enforcement === undefined ? refusal : { ...refusal, details: { field: enforcement.field, reason: enforcement.reason, allowedStarts: enforcement.allowedStarts } };
 }
 
 function validEnforcement(value: unknown): { ok: true; enforcement: PolicyEnforcement } | { ok: false } {
@@ -305,7 +378,7 @@ export class RulePolicyConsoleModel {
     }
   }
 
-  private static versionsFor(connection: SqliteConnection, lineageId: string): readonly RulePolicyVersionView[] {
+  private static versionsFor(connection: SqliteConnection, lineageId: string, workspaceHost: PolicyEnforcementHost | null): readonly RulePolicyVersionView[] {
     const rows: unknown = connection.getDb().prepare(`
       SELECT artifact_id, validation_status, content_json, created_at FROM pi_artifacts
       WHERE json_extract(content_json, '$.ruleLineageId') = ?
@@ -326,6 +399,7 @@ export class RulePolicyConsoleModel {
       } catch { versionSequence = null; }
       const artifactId = String(row.artifact_id);
       const activation = active.find((policy) => policy.artifactId === artifactId);
+      const enforcementOptions = RulePolicyConsoleModel.artifactEnforcementOptions(connection, artifactId, workspaceHost);
       return {
         artifactId,
         versionSequence,
@@ -334,8 +408,25 @@ export class RulePolicyConsoleModel {
         ownerApproved: approved.has(artifactId),
         activeMode: activation?.mode ?? null,
         activationId: activation?.activationId ?? null,
+        ...(enforcementOptions === undefined ? {} : { enforcementOptions }),
       };
     });
+  }
+
+  /**
+   * What the server accepts for one artifact: its evaluation point and the levels that can act
+   * there on this workspace's proven channels. Undefined when the artifact carries no readable
+   * policy or cannot be read; the page then offers nothing in its place.
+   */
+  private static artifactEnforcementOptions(connection: SqliteConnection, artifactId: string, workspaceHost: PolicyEnforcementHost | null): PolicyEnforcementOptions | undefined {
+    try {
+      const row: unknown = connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(artifactId);
+      const content: unknown = isRecord(row) && typeof row.content_json === 'string' ? JSON.parse(row.content_json) : null;
+      const constraint = policyEnforcementConstraintOf(content);
+      return constraint === null ? undefined : policyEnforcementOptionsOf({ ...constraint, host: workspaceHost ?? constraint.host });
+    } catch {
+      return undefined;
+    }
   }
 
   private static decisionView(row: Record<string, unknown>, labels: readonly { label: string; note: string | null; createdAt: string }[]): RulePolicyDecisionView {
@@ -344,7 +435,11 @@ export class RulePolicyConsoleModel {
       artifactId: String(row.artifact_id), mode: String(row.mode), hostKind: String(row.host_kind),
       projectWorkspacePath: String(row.project_workspace_path), hostSessionId: String(row.host_session_id),
       toolCallId: String(row.tool_call_id), decidedAt: String(row.decided_at), conclusion: String(row.conclusion),
-      exprResult: String(row.expr_result), labels,
+      exprResult: String(row.expr_result),
+      blockLabelEligible: SqliteDecisionLedgerStore.isBlockLabelEligible({
+        mode: row.mode, conclusion: row.conclusion, toolCallId: row.tool_call_id, trace: row.trace_json,
+      }),
+      labels,
     };
   }
 
@@ -359,6 +454,7 @@ export class RulePolicyConsoleModel {
     try {
       const { active, faults } = loadActivePolicies(connection);
       for (const fault of faults) unavailable.push({ area: 'policies', reason: fault.reason, nextAction: fault.nextAction });
+      const workspaceHost = declaredPolicyEnforcementHost(this.workspaceDir);
       const lineages = active.filter((policy) => policy.mode === 'live').map((policy) => ({
         ruleLineageId: policy.ruleLineageId,
         ruleId: policy.ruleId,
@@ -367,7 +463,7 @@ export class RulePolicyConsoleModel {
         mode: policy.mode,
         enforcement: policy.enforcement,
         metrics: RulePolicyConsoleModel.metricsFor(connection, policy.ruleLineageId, policy.ruleId),
-        versions: RulePolicyConsoleModel.versionsFor(connection, policy.ruleLineageId),
+        versions: RulePolicyConsoleModel.versionsFor(connection, policy.ruleLineageId, workspaceHost),
       }));
       const decisionRows: unknown = connection.getDb().prepare(`
         SELECT * FROM policy_decisions WHERE mode='live' ORDER BY decided_at DESC LIMIT 30
@@ -388,6 +484,9 @@ export class RulePolicyConsoleModel {
         SELECT host_kind, project_workspace_path, host_session_id,
           COUNT(*) AS decision_count,
           SUM(CASE WHEN conclusion='block' THEN 1 ELSE 0 END) AS blocked_count,
+          -- A text match on purpose: one row with a corrupt trace must not take the whole
+          -- overview down, and a JSON function would. The quoted token is one whole note.
+          SUM(CASE WHEN conclusion='block' AND trace_json LIKE '%"evaluation_point:turn_end"%' THEN 1 ELSE 0 END) AS turn_end_block_count,
           MAX(decided_at) AS last_at
         FROM policy_decisions GROUP BY host_kind, project_workspace_path, host_session_id
         ORDER BY last_at DESC LIMIT 10
@@ -434,6 +533,7 @@ export class RulePolicyConsoleModel {
           hostKind: String(row.host_kind), projectWorkspacePath: String(row.project_workspace_path), hostSessionId: String(row.host_session_id),
           lastAt: String(row.last_at), decisionCount: typeof row.decision_count === 'number' ? row.decision_count : 0,
           blockedCount: typeof row.blocked_count === 'number' ? row.blocked_count : 0,
+          turnEndBlockVerdicts: typeof row.turn_end_block_count === 'number' ? row.turn_end_block_count : 0,
           declarations,
         };
       }) : [];
@@ -454,8 +554,14 @@ export class RulePolicyConsoleModel {
         unavailable.push({ area: 'fact requests', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect fact request storage; rule evidence remains available.' });
       }
       let challengers: readonly unknown[] = [];
-      try { challengers = readPolicyChallengerStatuses(this.workspaceDir); }
-      catch (error: unknown) { unavailable.push({ area: 'challengers', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect challenger activation state; live rules remain available.' }); }
+      try {
+        // Each challenger carries what the server would accept on approval, read from its own artifact.
+        challengers = readPolicyChallengerStatuses(this.workspaceDir).map((status: unknown) => {
+          if (!isRecord(status) || typeof status.artifactId !== 'string') return status;
+          const enforcementOptions = RulePolicyConsoleModel.artifactEnforcementOptions(connection, status.artifactId, workspaceHost);
+          return enforcementOptions === undefined ? status : { ...status, enforcementOptions };
+        });
+      } catch (error: unknown) { unavailable.push({ area: 'challengers', reason: error instanceof Error ? error.message : String(error), nextAction: 'Inspect challenger activation state; live rules remain available.' }); }
       return { generatedAt: new Date().toISOString(), strictness, lineages, challengers, recentJudgments, sessions, factRequests, unavailable };
     } finally { connection.close(); }
   }
@@ -465,7 +571,7 @@ export class RulePolicyConsoleModel {
     connection: SqliteConnection,
     policy: ReturnType<typeof loadActivePolicies>['active'][number],
     locale: 'zh-CN' | 'en',
-  ): { ok: true; title: string; summary: string } | { ok: false; reason: string } {
+  ): { ok: true; title: string; summary: string; constraint: PolicyEnforcementConstraint | null } | { ok: false; reason: string } {
     let row: unknown;
     try {
       row = connection.getDb().prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id = ?').get(policy.artifactId);
@@ -486,7 +592,7 @@ export class RulePolicyConsoleModel {
       return { ok: false, reason: boundedText(`policy_artifact_invalid: ${validated.errors.slice(0, 3).join('; ')}`) };
     }
     const card = renderRulePolicyCard(validated.content.rulePolicy, policy.enforcement, rulePolicyCardHostFromArtifact(validated.content), locale);
-    return { ok: true, title: card.title, summary: card.summary };
+    return { ok: true, title: card.title, summary: card.summary, constraint: policyEnforcementConstraintOf(validated.content) };
   }
 
   /**
@@ -516,9 +622,15 @@ export class RulePolicyConsoleModel {
   private static activityFor(
     connection: SqliteConnection,
     policy: ReturnType<typeof loadActivePolicies>['active'][number],
-    options: { readonly mode: 'live' | 'shadow'; readonly locale: 'zh-CN' | 'en'; readonly now: Date },
+    options: {
+      readonly mode: 'live' | 'shadow';
+      readonly locale: 'zh-CN' | 'en';
+      readonly now: Date;
+      readonly constraint: PolicyEnforcementConstraint | null;
+      readonly workspaceHost: PolicyEnforcementHost | null;
+    },
   ): RuleActivityEntry['activity'] {
-    const { mode, locale, now } = options;
+    const { mode, locale, now, constraint, workspaceHost } = options;
     try {
       const since = new Date(now.getTime() - ACTIVITY_WINDOW_DAYS * 24 * 60 * 60 * 1000);
       const ledger = new SqliteDecisionLedgerStore(connection);
@@ -532,25 +644,118 @@ export class RulePolicyConsoleModel {
         advisoryDelivered: row.advisoryDelivered,
         missingActs: row.missing.acts,
         facts: row.facts,
+        exprResult: row.exprResult,
+        notes: row.trace.notes,
       }));
-      return { status: 'ok', checkedCount, digest: summarizeRuleActivity({ decisions, since, now, locale }) };
+      const digest = summarizeRuleActivity({ decisions, since, now, locale });
+      return {
+        status: 'ok',
+        checkedCount,
+        digest,
+        impact: RulePolicyConsoleModel.impactFor(policy, rows, { since, now, constraint, workspaceHost, digest }),
+      };
     } catch (error: unknown) {
       return { status: 'unavailable', reason: errorText(error) };
     }
   }
 
   /**
+   * Why the configured level cannot act as configured, judged by the same check that refuses an
+   * Owner decision (the workspace's proven channels first, the artifact's snapshot otherwise).
+   * An unreadable rule leaves the evaluation point unknown, which is never reported as "fine".
+   */
+  private static restrictionOf(
+    configuredStart: PolicyEnforcement['start'],
+    constraint: PolicyEnforcementConstraint | null,
+    workspaceHost: PolicyEnforcementHost | null,
+  ): RuleActivityImpact['restriction'] {
+    if (constraint === null) {
+      return { reason: 'policy_artifact_unreadable', message: 'The rule artifact carries no readable policy, so where this rule is judged is unknown.', allowedStarts: [] };
+    }
+    const result = checkPolicyEnforcementCompatibility(configuredStart, constraint.appliesTo, workspaceHost ?? constraint.host);
+    return result.ok ? null : { reason: result.reason, message: result.message, allowedStarts: result.allowedStarts };
+  }
+
+  /** What the rule's verdicts prove about its effect. Only rows inside the same window as the digest are counted. */
+  private static impactFor(
+    policy: ReturnType<typeof loadActivePolicies>['active'][number],
+    rows: ReturnType<SqliteDecisionLedgerStore['listDecisionsForRuleVersionInWindow']>,
+    options: {
+      readonly digest: RuleActivityDigest;
+      readonly since: Date;
+      readonly now: Date;
+      readonly constraint: PolicyEnforcementConstraint | null;
+      readonly workspaceHost: PolicyEnforcementHost | null;
+    },
+  ): RuleActivityImpact {
+    const sinceMs = options.since.getTime();
+    const nowMs = options.now.getTime();
+    const inWindow = rows.filter((row) => {
+      const time = Date.parse(row.decidedAt);
+      return !Number.isNaN(time) && time >= sinceMs && time <= nowMs;
+    });
+    const noteLists = inWindow.map((row) => row.trace.notes);
+    const turnEndRows = noteLists.filter((notes) => notes.includes('evaluation_point:turn_end')).length;
+    const point = options.constraint?.evaluationPoint ?? 'unknown';
+    // What one verdict is about is read from the rows; the rule's evaluation point stands in only while there are none.
+    const unit: RuleActivityImpact['unit'] = inWindow.length === 0
+      ? (point === 'turn_end' ? 'turn' : point === 'tool_call' ? 'call' : 'unknown')
+      : turnEndRows === inWindow.length ? 'turn' : turnEndRows === 0 ? 'call' : 'unknown';
+    const configuredStart = policy.enforcement.start;
+    const restriction = RulePolicyConsoleModel.restrictionOf(configuredStart, options.constraint, options.workspaceHost);
+    // A `block` verdict, or a triggered verdict whose configured block the runtime could not act on.
+    const blockDecisions = inWindow.filter((row, index) => row.conclusion === 'block'
+      || (row.conclusion === 'observe' && row.exprResult === 'true' && (noteLists[index] ?? []).includes('enforcement_incompatible:block'))).length;
+    const pushbackAttempts = inWindow.filter((row, index) => row.mode === 'live'
+      && (noteLists[index] ?? []).some((note) => note === 'pushback_sent' || note.startsWith('pushback_failed:'))).length;
+    return {
+      hosts: [...new Set(inWindow.map((row) => row.hostKind))].sort(),
+      evaluationPoint: point,
+      configuredStart,
+      effectiveAction: restriction === null ? configuredStart : null,
+      restriction,
+      unit,
+      evaluated: inWindow.length,
+      notTriggered: options.digest.counts.not_triggered,
+      undecidable: options.digest.counts.undecidable,
+      blockDecisions,
+      ...(unit === 'turn' ? { confirmedBlocks: 0 as const } : {}),
+      ...(unit === 'call' ? { hostBlockConfirmation: 'unavailable' as const } : {}),
+      pushbackAttempts,
+      behaviorChange: 'unknown',
+      nextAction: restriction === null ? null : 'review_enforcement',
+    };
+  }
+
+  /** Per host, over the entries whose verdicts could be read. */
+  private static hostSummaries(entries: readonly RuleActivityEntry[]): readonly RuleActivityHostSummary[] {
+    const byHost = new Map<string, { hostKind: string; ruleCount: number; restrictedCount: number }>();
+    for (const entry of entries) {
+      if (entry.activity.status !== 'ok') continue;
+      for (const hostKind of entry.activity.impact.hosts) {
+        const summary = byHost.get(hostKind) ?? { hostKind, ruleCount: 0, restrictedCount: 0 };
+        summary.ruleCount += 1;
+        if (entry.mode === 'live' && entry.activity.impact.restriction !== null) summary.restrictedCount += 1;
+        byHost.set(hostKind, summary);
+      }
+    }
+    return [...byHost.values()].sort((left, right) => left.hostKind.localeCompare(right.hostKind));
+  }
+
+  /**
    * Read-only per-rule activity for the Owner: live and shadow rules (challengers
-   * excluded) with plain-language card text, whether the rule is running, and the
-   * last 7 days of decisions. Never writes. An unreadable ledger is reported as
-   * `unavailable`, never as zero counts.
+   * excluded) with plain-language card text, whether the rule is running, what its
+   * verdicts prove about its effect, and the last 7 days of decisions. Never writes.
+   * An unreadable ledger is reported as `unavailable`, never as zero counts.
    */
   getActivitySummary(): RuleActivitySummary {
     const now = new Date();
+    const generatedAt = now.toISOString();
+    const windowSince = new Date(now.getTime() - ACTIVITY_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
     const unavailable: RuleActivityUnavailableItem[] = [];
     if (!fs.existsSync(path.join(this.workspaceDir, '.pd', 'state.db'))) {
       unavailable.push({ area: 'policy activations', reason: 'state.db missing', nextAction: 'Initialize or repair this PD workspace before interpreting rule-policy evidence.' });
-      return { generatedAt: now.toISOString(), windowDays: ACTIVITY_WINDOW_DAYS, entries: [], unavailable };
+      return { generatedAt, windowDays: ACTIVITY_WINDOW_DAYS, windowSince, entries: [], hosts: [], coverage: { shownRules: 0, missingRules: 0 }, unavailable };
     }
     const language = getPrinciplesOutputLanguage(this.workspaceDir);
     const locale = language.ok ? language.outputLanguage : 'zh-CN';
@@ -563,6 +768,7 @@ export class RulePolicyConsoleModel {
           ? { ...item, activationId: fault.activationId, notRunning: true }
           : item);
       }
+      const workspaceHost = declaredPolicyEnforcementHost(this.workspaceDir);
       const entries: RuleActivityEntry[] = [];
       for (const policy of active) {
         if (policy.mode !== 'live' && policy.mode !== 'shadow') continue;
@@ -580,10 +786,18 @@ export class RulePolicyConsoleModel {
           summary: card.summary,
           enforcement: policy.enforcement,
           runningState: RulePolicyConsoleModel.runningStateFor(connection, policy.activationId, policy.artifactId),
-          activity: RulePolicyConsoleModel.activityFor(connection, policy, { mode: policy.mode, locale, now }),
+          activity: RulePolicyConsoleModel.activityFor(connection, policy, { mode: policy.mode, locale, now, constraint: card.constraint, workspaceHost }),
         });
       }
-      return { generatedAt: now.toISOString(), windowDays: ACTIVITY_WINDOW_DAYS, entries, unavailable };
+      return {
+        generatedAt,
+        windowDays: ACTIVITY_WINDOW_DAYS,
+        windowSince,
+        entries,
+        hosts: RulePolicyConsoleModel.hostSummaries(entries),
+        coverage: { shownRules: entries.length, missingRules: unavailable.length },
+        unavailable,
+      };
     } finally { connection.close(); }
   }
 
@@ -597,6 +811,9 @@ export class RulePolicyConsoleModel {
       const decision = ledger.getDecision(input.decisionId);
       if (decision === null) return fail(404, 'decision_not_found', 'Label a decision still present in the 7-day decision ledger.');
       if (decision.mode !== 'live') return fail(409, 'decision_not_live', 'Only live judgments can be labeled as correct or mistaken blocks; challenger observations are comparison evidence, not live behavior.');
+      if (!SqliteDecisionLedgerStore.isBlockLabelEligible(decision)) {
+        return fail(409, 'decision_not_block_verdict', 'Choose a live tool-call block verdict for this feedback.');
+      }
       const now = new Date();
       const spec = buildPolicyLabelCase({ label: input.label, facts: decision.facts, target: { kind: 'decision', decisionId: decision.decisionId } });
       if (spec === null) return fail(400, 'label_case_invalid', 'The decision facts cannot form a permanent label case.');
@@ -707,7 +924,7 @@ export class RulePolicyConsoleModel {
           confirmed: true,
           dryRun: false,
         }, actor);
-        if (!result.ok) return fail(409, result.reasonCode, result.nextAction); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
+        if (!result.ok) return promotionRefusal(result); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
 
       } finally { await close(); }
     } catch { return fail(500, 'challenger_approve_failed', 'No partial promotion should be assumed. Refresh challenger status before retrying.'); }
@@ -773,7 +990,7 @@ export class RulePolicyConsoleModel {
           confirmed: true,
           dryRun: false,
         }, actor);
-        if (!result.ok) return fail(409, result.reasonCode, result.nextAction); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
+        if (!result.ok) return promotionRefusal(result); if (result.decision !== 'promoted') return fail(500, 'promotion_not_committed', 'The confirmed Owner decision did not commit; inspect activation history before retrying.'); return { ok: true, decisionId: result.decisionId, promotedAt: result.promotedAt }
 
       } finally { await close(); }
     } catch { return fail(500, 'rollback_failed', 'No partial rollback should be assumed. Refresh the version chain before retrying.'); }

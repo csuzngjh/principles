@@ -109,7 +109,7 @@ import type {
   ApprovalCompletionResult,
 } from '@principles/core/runtime';
 import type { PIArtifactRecord, ActivationStatusRecord, PromotionEvidenceSnapshot, PromotionReadinessResult } from '@principles/core/runtime';
-import { evaluateRuleActivation, resolvePromotionHostLiveness } from '@principles/host-runtime';
+import { declaredPolicyEnforcementHost, evaluateRuleActivation, resolvePromotionHostLiveness } from '@principles/host-runtime';
 import { probeCliRecoveryReachability } from './recovery-reachability-probe.js';
 import { authorizeGovernanceAction, writeGovernanceAction } from 'principles-disciple/governance-audit';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
@@ -123,6 +123,11 @@ import { isRulePolicyArtifactContent } from '@principles/core/runtime/internaliz
  */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** The four levels an Owner may name for a rule. */
+function isEnforcementStart(value: unknown): value is 'observe' | 'remind' | 'block' | 'pushback' {
+  return value === 'observe' || value === 'remind' || value === 'block' || value === 'pushback';
 }
 
 function unavailableShadowSummary(unavailableReason?: string): PromotionEvidenceSnapshot['shadowSummary'] {
@@ -714,11 +719,12 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
           if (isRulePolicyArtifactContent(content)) {
             const policy = isRecord(content) && isRecord(content.rulePolicy) ? content.rulePolicy : null;
             const suggestion = policy && isRecord(policy.suggestedEnforcement) ? policy.suggestedEnforcement.start : undefined;
-            const suggested = suggestion === 'remind' || suggestion === 'observe' || suggestion === 'block' ? suggestion : 'unknown';
-            const choice = opts.enforcementStart;
-            const selected = choice === 'remind' || choice === 'block' || choice === 'observe' ? choice : 'unset';
+            const suggested = isEnforcementStart(suggestion) ? suggestion : 'unknown';
+            const selected = isEnforcementStart(opts.enforcementStart) ? opts.enforcementStart : 'unset';
+            // SPEC-PD-RULE-POLICY-IMPACT-001 R1: a level the host has no channel for is no longer approved
+            // and degraded to observe; the Console states which levels this rule can act with.
             refuse('console_promotion_required', '请在 Console 激活页完成上线', {
-              summary: `策略建议 ${suggested}，本次输入 ${selected}。以 Console 确认为准。工具前 remind 在 Codex 可提交至上下文，在 OpenClaw 和 WorkBuddy 仅 observe，不累计升级。`,
+              summary: `策略建议 ${suggested}，本次输入 ${selected}。以 Console 确认为准。工具前的提醒只有 Codex 能送达；OpenClaw 和 WorkBuddy 不能选提醒档。`,
             });
             return;
           }
@@ -790,6 +796,8 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
             });
           },
           newEvaluationId: () => `readiness-${randomUUID()}`,
+          // The Owner's level is judged against the channels this workspace has proven.
+          policyEnforcementHost: () => declaredPolicyEnforcementHost(workspaceDir),
         });
         return reader.evaluate(request);
       },
@@ -1942,7 +1950,7 @@ export function registerRuntimeActivationPromoteCommand(parent: Command): Comman
     .option('--artifact-id <id>', 'Expected artifact ID from Owner review')
     .option('--artifact-digest <digest>', 'Expected artifact digest from Owner review')
     .option('--control-version <n>', 'Expected activation control version', (value) => Number.parseInt(value, 10))
-    .option('--enforcement-start <level>', 'RulePolicy Owner enforcement start: observe, remind or block')
+    .option('--enforcement-start <level>', 'RulePolicy Owner enforcement start: observe, remind, block or pushback (pushback only for a rule checked after the turn)')
     .option('--escalate-after-reminders <n|never>', 'RulePolicy reminder count before block, or never')
     .option('--waiver-quota <n>', 'RulePolicy waiver quota for the session (0-3)', (value) => Number.parseInt(value, 10))
     .option('--idempotency-key <key>', 'Idempotency key for the Owner decision')

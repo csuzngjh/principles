@@ -162,6 +162,32 @@ describe('pd rule challenger commands', () => {
     expect(countRows(dir, 'activation_decisions')).toBe(0);
   });
 
+  // SPEC-PD-RULE-POLICY-IMPACT-001 R1 (D02): the fourth level used to be refused by the CLI parser,
+  // so the one rule kind that can act after the turn could not be approved from the command line.
+  it('the real parser accepts pushback as a level, names it in the help, and still refuses an unknown level as invalid', async () => {
+    const dir = workspace();
+    const approve = (level: string) => runCommand(['rule', 'challenger', 'approve', '--activation-id', 'act-x', '--confirm', '--note', 'reviewed',
+      '--enforcement-start', level, '--escalate-after-reminders', 'never', '--waiver-quota', '0', '--workspace', dir, '--json']);
+
+    const pushback = await approve('pushback');
+    // Past the level check: the refusal is about the missing challenger, and it is still exactly one JSON object.
+    const parsed = parseSingleJson(pushback.stdout);
+    expect(parsed).toMatchObject({ status: 'refused' });
+    expect(parsed.reason).not.toBe('enforcement_start_invalid');
+    expect(parseSingleJson((await approve('block_hard')).stdout)).toMatchObject({ status: 'refused', reason: 'enforcement_start_invalid' });
+    expect(countRows(dir, 'activation_decisions')).toBe(0);
+
+    const program = new Command();
+    registerRuleCommand(program);
+    const command = (parent: Command, name: string) => parent.commands.find((item) => item.name() === name);
+    const rule = command(program, 'rule');
+    const challenger = rule === undefined ? undefined : command(rule, 'challenger');
+    for (const target of [challenger === undefined ? undefined : command(challenger, 'approve'), rule === undefined ? undefined : command(rule, 'rollback')]) {
+      const help = target?.helpInformation() ?? '';
+      expect(help).toMatch(/--enforcement-start <mode>.*observe\|remind\|block\|pushback/);
+    }
+  });
+
   it('reject requires Owner authentication and writes no decision', async () => {
     process.env[ENV_OWNER] = '';
     process.env[ENV_CRED] = '';
