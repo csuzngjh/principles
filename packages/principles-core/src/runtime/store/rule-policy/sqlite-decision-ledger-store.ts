@@ -537,6 +537,29 @@ const DECISION_COLUMNS = [
   'missing_json', 'trace_json', 'facts_json', 'advisory_delivered',
 ] as const;
 
+/** Receipt notes are a read projection; the original decision JSON is never rewritten. */
+function traceWithPushbackReceipt(
+  trace: StoredPolicyTrace,
+  receipt: { readonly status: unknown; readonly detail: unknown },
+  projectRoot: string,
+): StoredPolicyTrace {
+  const { status, detail } = receipt;
+  if (status === undefined || status === null) return trace; // old, note-only verdicts
+  if (status !== 'reserved' && status !== 'pending_verification' && status !== 'failed'
+    && status !== 'accepted' && status !== 'settled') throw corrupt('unknown pushback receipt status', 'decision receipt');
+  // Receipt details previously flowed through the trace sanitizer before display.
+  // Keep that same boundary when projecting the independent receipt.
+  const sanitized = typeof detail === 'string' && findUnredactableSecret(detail, 'receipt.detail', 0) === null
+    ? sanitizeValue(detail, 'receipt.detail', projectRoot) : null;
+  const cleanDetail = typeof sanitized === 'string' ? sanitized : null;
+  const notes = status === 'reserved' || status === 'pending_verification'
+    ? ['pushback_send_unverified']
+    : status === 'failed'
+      ? [`pushback_failed:${cleanDetail ?? 'unknown'}`]
+      : ['pushback_sent', ...(cleanDetail === null ? [] : [cleanDetail])];
+  return { ...trace, notes: [...trace.notes, ...notes] };
+}
+
 function parseDecisionRow(value: unknown): PolicyDecisionRecord {
   if (!isPlainRecord(value)) throw corrupt('row is not an object', 'a decision row');
   const where = `decision ${typeof value.decision_id === 'string' ? value.decision_id : '?'}`;
@@ -577,27 +600,12 @@ function parseDecisionRow(value: unknown): PolicyDecisionRecord {
     exprResult,
     conclusion,
     missing: readMissingJson(value.missing_json, where),
-    trace: traceWithPushbackReceipt(readTraceJson(value.trace_json, where), value.pushback_receipt_status, value.pushback_receipt_detail, value.project_workspace_path),
+    trace: traceWithPushbackReceipt(readTraceJson(value.trace_json, where), {
+      status: value.pushback_receipt_status, detail: value.pushback_receipt_detail,
+    }, value.project_workspace_path),
     facts: readFactsObject(value.facts_json, where),
     advisoryDelivered: value.advisory_delivered === 1,
   };
-}
-
-/** Receipt notes are a read projection; the original decision JSON is never rewritten. */
-function traceWithPushbackReceipt(trace: StoredPolicyTrace, status: unknown, detail: unknown, projectRoot: string): StoredPolicyTrace {
-  if (status === undefined || status === null) return trace; // old, note-only verdicts
-  if (typeof status !== 'string' || !isPushbackSendStatus(status)) throw corrupt('unknown pushback receipt status', 'decision receipt');
-  // Receipt details previously flowed through the trace sanitizer before display.
-  // Keep that same boundary when projecting the independent receipt.
-  const sanitized = typeof detail === 'string' && findUnredactableSecret(detail, 'receipt.detail', 0) === null
-    ? sanitizeValue(detail, 'receipt.detail', projectRoot) : null;
-  const cleanDetail = typeof sanitized === 'string' ? sanitized : null;
-  const notes = status === 'reserved' || status === 'pending_verification'
-    ? ['pushback_send_unverified']
-    : status === 'failed'
-      ? [`pushback_failed:${cleanDetail ?? 'unknown'}`]
-      : ['pushback_sent', ...(cleanDetail === null ? [] : [cleanDetail])];
-  return { ...trace, notes: [...trace.notes, ...notes] };
 }
 
 function parseLabelRow(value: unknown): PolicyLabelRecord {
@@ -832,16 +840,16 @@ CREATE INDEX IF NOT EXISTS policy_pushback_sends_cap_idx
   ON policy_pushback_sends (host_kind, project_workspace_path, host_session_id, day_start, status);
 `;
 
+function hasLinkedPushbackReceipts(db: Database): boolean {
+  return db.prepare("SELECT 1 FROM pragma_table_info('policy_pushback_sends') WHERE name='decision_id'").get() !== undefined;
+}
+
 /** Forward-readable extension of the state schema. The reservation store creates it when a turn first needs it. */
 export function ensurePolicyPushbackSendsSchema(connection: SqliteConnection): void {
   const db = connection.getDb();
   db.exec(PUSHBACK_SEND_DDL);
   if (!hasLinkedPushbackReceipts(db)) db.exec('ALTER TABLE policy_pushback_sends ADD COLUMN decision_id TEXT');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS policy_pushback_sends_decision_idx ON policy_pushback_sends(decision_id) WHERE decision_id IS NOT NULL');
-}
-
-function hasLinkedPushbackReceipts(db: Database): boolean {
-  return db.prepare("SELECT 1 FROM pragma_table_info('policy_pushback_sends') WHERE name='decision_id'").get() !== undefined;
 }
 
 const PUSHBACK_KEY_MAX_CHARS = 300;
@@ -1286,15 +1294,18 @@ export class SqliteDecisionLedgerStore {
    * to reconstruct the original evaluation with today's rules or facts.
    */
   recordTurnEndEvaluations(
-    decisions: readonly RecordDecisionInput[],
-    pushbackKey: string,
-    selected: { readonly index: number; readonly reservation: TurnEndPushbackReservationInput } | null,
+    input: {
+      readonly decisions: readonly RecordDecisionInput[];
+      readonly pushbackKey: string;
+      readonly selected: { readonly index: number; readonly reservation: TurnEndPushbackReservationInput } | null;
+    },
     now: Date,
   ):
     | { readonly kind: 'duplicate' }
     | { readonly kind: 'legacy_reservation'; readonly existing: PushbackSendRecord }
     | { readonly kind: 'recorded'; readonly slot: 'none' | 'reserved' | 'cap_reached' | 'unavailable'; readonly note: string | null } {
-    const first = decisions[0];
+    const { decisions, pushbackKey, selected } = input;
+    const [first] = decisions;
     if (first === undefined || !first.toolCallId.startsWith('turn_end:')) {
       throw invalid('Expected turn-end decisions.', 'Pass the complete original evaluations of one turn.');
     }
@@ -1333,7 +1344,7 @@ export class SqliteDecisionLedgerStore {
       let note: string | null = null;
       if (selected !== null) {
         const decision = decisions[selected.index];
-        const reservation = selected.reservation;
+        const { reservation } = selected;
         if (decision === undefined || decision.mode !== 'live' || reservation.pushbackKey !== key
           || reservation.ruleId !== decision.ruleId || reservation.activationId !== decision.activationId
           || reservation.hostKind !== first.hostKind || reservation.projectWorkspacePath !== first.projectWorkspacePath
@@ -1438,8 +1449,8 @@ export class SqliteDecisionLedgerStore {
     const detail = typeof outcome.detail === 'string' && outcome.detail.length > 0 ? Array.from(outcome.detail).slice(0, PUSHBACK_DETAIL_MAX_CHARS).join('') : null;
     const at = checkClock(now);
     const guardSql = outcome.status === 'failed'
-      ? "UPDATE policy_pushback_sends SET status = ?, detail = ?, updated_at = ? WHERE pushback_key = ? AND status IN ('reserved', 'pending_verification')"
-      : "UPDATE policy_pushback_sends SET status = ?, detail = ?, updated_at = ? WHERE pushback_key = ? AND status <> 'settled'";
+      ? "UPDATE policy_pushback_sends SET status = ?, detail = ?, updated_at = ? WHERE pushback_key = ? AND status IN ('reserved', 'pending_verification', 'failed')"
+      : "UPDATE policy_pushback_sends SET status = ?, detail = ?, updated_at = ? WHERE pushback_key = ? AND status IN ('reserved', 'pending_verification', 'accepted')";
     return this.write(() => {
       const {changes} = this.connection.getDb()
         .prepare(guardSql)

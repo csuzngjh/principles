@@ -470,11 +470,13 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
 
     const slotContext: PushbackSlotContext = { workspaceDir: input.workspaceDir, pushbackKey, now };
     const written = withLedger(input.workspaceDir, (ledger) => ledger.recordTurnEndEvaluations(
-      decisions, pushbackKey, selected === null ? null : {
-        index: selected.index,
-        reservation: {
-          pushbackKey, hostKind, projectWorkspacePath: projectRoot, hostSessionId: input.hostSessionId,
-          dayStart: dayStartIso(now), ruleId: selected.active.ruleId, activationId: selected.active.activationId, cap: DAILY_PUSHBACK_CAP,
+      {
+        decisions, pushbackKey, selected: selected === null ? null : {
+          index: selected.index,
+          reservation: {
+            pushbackKey, hostKind, projectWorkspacePath: projectRoot, hostSessionId: input.hostSessionId,
+            dayStart: dayStartIso(now), ruleId: selected.active.ruleId, activationId: selected.active.activationId, cap: DAILY_PUSHBACK_CAP,
+          },
         },
       }, now,
     ));

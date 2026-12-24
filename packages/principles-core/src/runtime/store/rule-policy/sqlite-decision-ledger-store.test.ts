@@ -749,14 +749,14 @@ describe('SqliteDecisionLedgerStore', () => {
     it('retains both original evaluations through a silent reserved receipt, and later receipts only affect the sender projection', () => {
       const decisions = turnJudgments();
       const selected = { index: 0, reservation: reservation() };
-      expect(store.recordTurnEndEvaluations(decisions, KEY, selected, NOW)).toMatchObject({ kind: 'recorded', slot: 'reserved' });
+      expect(store.recordTurnEndEvaluations({ decisions, pushbackKey: KEY, selected }, NOW)).toMatchObject({ kind: 'recorded', slot: 'reserved' });
       const original = connection.getDb().prepare('SELECT decision_id, rule_id, trace_json FROM policy_decisions ORDER BY rule_id').all();
       expect(original).toHaveLength(2);
       const later = new Date(NOW.getTime() + 2 * MINUTE);
       const reopened = new SqliteConnection(workspaceDir);
       try {
         const replay = new SqliteDecisionLedgerStore(reopened);
-        expect(replay.recordTurnEndEvaluations(decisions, KEY, selected, later)).toEqual({ kind: 'duplicate' });
+        expect(replay.recordTurnEndEvaluations({ decisions, pushbackKey: KEY, selected }, later)).toEqual({ kind: 'duplicate' });
         expect(replay.flagTurnEndPushbackUnverified(KEY, new Date(NOW.getTime() + MINUTE).toISOString(), later)).toBe(true);
         expect(replay.listDecisionsForRuleVersionInWindow('policy_rule1', 'live', NOW)[0]?.trace.notes).toContain('pushback_send_unverified');
         expect(replay.listDecisionsForRuleVersionInWindow('observer', 'live', NOW)[0]?.trace.notes).not.toContain('pushback_send_unverified');
@@ -776,7 +776,7 @@ describe('SqliteDecisionLedgerStore', () => {
       const observer = decisions[1];
       if (observer === undefined) throw new Error('missing fixture');
       store.recordApplicable(observer, NOW);
-      expect(store.recordTurnEndEvaluations(decisions, KEY, { index: 0, reservation: reservation() }, NOW))
+      expect(store.recordTurnEndEvaluations({ decisions, pushbackKey: KEY, selected: { index: 0, reservation: reservation() } }, NOW))
         .toMatchObject({ kind: 'legacy_reservation', existing: { status: 'accepted' } });
       expect(countRows('policy_decisions')).toBe(1);
       expect(countRows('policy_pushback_sends')).toBe(1);
@@ -917,14 +917,17 @@ describe('SqliteDecisionLedgerStore', () => {
 
     it('bounds the stored detail by code points, never through a surrogate pair', () => {
       store.reserveTurnEndPushback(reservation(), NOW);
-      store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: 'x'.repeat(500) }, NOW);
+      expect(store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: 'x'.repeat(500) }, NOW)).toBe(true);
       expect(store.getTurnEndPushbackSend(KEY)?.detail).toHaveLength(200);
-      // 150 reasons written with a four-unit emoji are 150 code points: none is cut.
+      // 150 emoji are 150 code points: none is cut.
       const reason = '😀'.repeat(150);
-      store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: reason }, NOW);
+      expect(store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: reason }, NOW)).toBe(true);
       expect(store.getTurnEndPushbackSend(KEY)?.detail).toBe(reason);
-      store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: '😀'.repeat(201) }, NOW);
+      expect(store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: '😀'.repeat(201) }, NOW)).toBe(true);
       expect(Array.from(store.getTurnEndPushbackSend(KEY)?.detail ?? '')).toHaveLength(200);
+      expect(store.recordTurnEndPushbackOutcome(KEY, { status: 'accepted', detail: 'late_accepted' }, NOW)).toBe(false);
+      expect(store.recordTurnEndPushbackOutcome(KEY, { status: 'settled', detail: 'late_settled' }, NOW)).toBe(false);
+      expect(store.getTurnEndPushbackSend(KEY)).toMatchObject({ status: 'failed', detail: '😀'.repeat(200) });
     });
 
     it('purges reservations with the decisions of their day', () => {
@@ -972,10 +975,12 @@ describe('SqliteDecisionLedgerStore', () => {
 
     it('does not overwrite a settled pushback reservation back to accepted or failed', () => {
       expect(store.reserveTurnEndPushback(reservation(), NOW)).toEqual({ ok: true });
-      expect(store.recordTurnEndPushbackOutcome('pd-pushback:run-1', { status: 'settled', detail: 'pushback_settled:ok' }, NOW)).toBe(true);
-      expect(store.recordTurnEndPushbackOutcome('pd-pushback:run-1', { status: 'accepted', detail: 'late_accepted' }, NOW)).toBe(false);
-      expect(store.recordTurnEndPushbackOutcome('pd-pushback:run-1', { status: 'failed', detail: 'late_failed' }, NOW)).toBe(false);
-      expect(store.getTurnEndPushbackSend('pd-pushback:run-1')?.status).toBe('settled');
+      expect(store.recordTurnEndPushbackOutcome('pd-pushback:run-1', { status: 'settled', detail: 'wrong_key' }, NOW)).toBe(false);
+      expect(store.getTurnEndPushbackSend('pd-pushback:run-1')).toBeNull();
+      expect(store.recordTurnEndPushbackOutcome(KEY, { status: 'settled', detail: 'pushback_settled:ok' }, NOW)).toBe(true);
+      expect(store.recordTurnEndPushbackOutcome(KEY, { status: 'accepted', detail: 'late_accepted' }, NOW)).toBe(false);
+      expect(store.recordTurnEndPushbackOutcome(KEY, { status: 'failed', detail: 'late_failed' }, NOW)).toBe(false);
+      expect(store.getTurnEndPushbackSend(KEY)).toMatchObject({ status: 'settled', detail: 'pushback_settled:ok' });
     });
   });
 

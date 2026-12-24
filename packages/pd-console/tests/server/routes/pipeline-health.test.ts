@@ -102,9 +102,11 @@ describe('handlePipelineHealthRoute', () => {
           trace: { conditions: [], unknownFacts: [], notes: ['evaluation_point:turn_end', 'pushback_key:' + key] },
           facts: {}, advisoryDelivered: false,
         }));
-        expect(ledger.recordTurnEndEvaluations(decisions, key, {
-          index: 0, reservation: { pushbackKey: key, hostKind: 'openclaw', projectWorkspacePath: workspaceDir,
-            hostSessionId: 's', dayStart, ruleId: 'sender', activationId: 'act-sender', cap: 5 },
+        expect(ledger.recordTurnEndEvaluations({
+          decisions, pushbackKey: key, selected: {
+            index: 0, reservation: { pushbackKey: key, hostKind: 'openclaw', projectWorkspacePath: workspaceDir,
+              hostSessionId: 's', dayStart, ruleId: 'sender', activationId: 'act-sender', cap: 5 },
+          },
         }, now)).toMatchObject({ kind: 'recorded', slot: 'reserved' });
         if (status !== 'reserved') {
           expect(ledger.recordTurnEndPushbackOutcome(key, {
