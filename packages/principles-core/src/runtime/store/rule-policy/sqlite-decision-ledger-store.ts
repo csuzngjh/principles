@@ -1205,6 +1205,8 @@ export class SqliteDecisionLedgerStore {
       `).get(before);
       accountForPurgedDecisions(db, before);
       // A send's lifecycle is bookkeeping for the verdicts of its day: it goes with them.
+      // Pre-existing workspaces may run retention purge before any turn-end pushback is reserved.
+      ensurePolicyPushbackSendsSchema(this.connection);
       db.prepare('DELETE FROM policy_pushback_sends WHERE created_at < ?').run(before);
       const purged = db.prepare(`
         DELETE FROM policy_decisions AS d WHERE d.decided_at < ? AND NOT EXISTS (
@@ -1271,7 +1273,7 @@ export class SqliteDecisionLedgerStore {
     const at = checkClock(now);
     return this.write(() => {
       const {changes} = this.connection.getDb()
-        .prepare('UPDATE policy_pushback_sends SET status = ?, detail = ?, updated_at = ? WHERE pushback_key = ?')
+        .prepare("UPDATE policy_pushback_sends SET status = ?, detail = ?, updated_at = ? WHERE pushback_key = ? AND status <> 'settled'")
         .run(outcome.status, detail, at, key);
       return changes > 0;
     });

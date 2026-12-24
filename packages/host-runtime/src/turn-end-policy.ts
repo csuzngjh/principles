@@ -352,7 +352,8 @@ function skipped(reason: string, warnings: readonly string[] = []): TurnEndPolic
 export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInput): Promise<TurnEndPolicyRun> {
   const warnings: string[] = [];
   const outcomes: TurnEndPolicyOutcome[] = [];
-  const now = input.now?.() ?? new Date();
+  const clockNow = (): Date => input.now?.() ?? new Date();
+  const now = clockNow();
   const hostKind = input.hostKind ?? 'openclaw';
   const projectRoot = input.projectRoot ?? input.workspaceDir;
   const backgroundTasks: Promise<void>[] = [];
@@ -543,16 +544,16 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
                   const reason = bounded(accepted.error ?? 'accepted_not_ok');
                   notes.push(`pushback_failed:${reason}`);
                   pushback = 'failed';
-                  recordPushbackOutcome(slotContext, { status: 'failed', detail: reason });
+                  recordPushbackOutcome({ ...slotContext, now: clockNow() }, { status: 'failed', detail: reason });
                 } else {
                   pushback = 'sent';
                   notes.push('pushback_sent');
                   // Recorded before the ledger row: a crash from here on leaves a trace that the send was accepted.
-                  const unrecorded = recordPushbackOutcome(slotContext, { status: 'accepted' });
+                  const unrecorded = recordPushbackOutcome({ ...slotContext, now: clockNow() }, { status: 'accepted' });
                   if (unrecorded !== null) warnings.push(`pushback_outcome_record_failed:${active.ruleId}:${unrecorded}`);
                   if (receipt.settled === undefined) {
                     notes.push('pushback_settled:missing');
-                    recordPushbackOutcome(slotContext, { status: 'accepted', detail: 'pushback_settled:missing' });
+                    recordPushbackOutcome({ ...slotContext, now: clockNow() }, { status: 'accepted', detail: 'pushback_settled:missing' });
                   } else {
                     rowBelongsToSender = true;
                     backgroundTasks.push((async () => {
@@ -560,7 +561,7 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
                       if (read.note === 'pushback_settled:timeout') warnings.push(read.note);
                       // The reservation keeps the slot whatever happens below, so a failed write
                       // never frees quota that was really used.
-                      const settlementUnrecorded = recordPushbackOutcome(slotContext, { status: read.status, detail: read.note });
+                      const settlementUnrecorded = recordPushbackOutcome({ ...slotContext, now: clockNow() }, { status: read.status, detail: read.note });
                       if (settlementUnrecorded !== null) warnings.push(`pushback_outcome_record_failed:${active.ruleId}:${settlementUnrecorded}`);
                       const failure = writeOutcome(input.workspaceDir, {
                         active,
@@ -581,7 +582,7 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
                 const reason = bounded(error);
                 notes.push(`pushback_failed:${reason}`);
                 pushback = 'failed';
-                recordPushbackOutcome(slotContext, { status: 'failed', detail: reason });
+                recordPushbackOutcome({ ...slotContext, now: clockNow() }, { status: 'failed', detail: reason });
               }
             }
           }

@@ -858,6 +858,26 @@ describe('SqliteDecisionLedgerStore', () => {
       expect(store.reserveTurnEndPushback(reservation(), NOW)).toEqual({ ok: true });
       expect(countRows('policy_pushback_sends')).toBe(1);
     });
+
+    it('purges decisions without throwing on a pre-existing workspace that lacks policy_pushback_sends', () => {
+      store.recordDecision(decisionInput(), new Date('2026-01-01T00:00:00.000Z'));
+      connection.getDb().exec('DROP TABLE policy_pushback_sends');
+      connection.close();
+
+      connection = new SqliteConnection(workspaceDir);
+      store = new SqliteDecisionLedgerStore(connection);
+      expect(connection.getDb().prepare("SELECT name FROM sqlite_master WHERE name = 'policy_pushback_sends'").get()).toBeUndefined();
+      const result = store.purgeDecisionsOlderThan(new Date('2026-06-01T00:00:00.000Z'));
+      expect(result.purged).toBe(1);
+    });
+
+    it('does not overwrite a settled pushback reservation back to accepted or failed', () => {
+      expect(store.reserveTurnEndPushback(reservation(), NOW)).toEqual({ ok: true });
+      expect(store.recordTurnEndPushbackOutcome('pd-pushback:run-1', { status: 'settled', detail: 'pushback_settled:ok' }, NOW)).toBe(true);
+      expect(store.recordTurnEndPushbackOutcome('pd-pushback:run-1', { status: 'accepted', detail: 'late_accepted' }, NOW)).toBe(false);
+      expect(store.recordTurnEndPushbackOutcome('pd-pushback:run-1', { status: 'failed', detail: 'late_failed' }, NOW)).toBe(false);
+      expect(store.getTurnEndPushbackSend('pd-pushback:run-1')?.status).toBe('settled');
+    });
   });
 
   describe('schema baseline', () => {
