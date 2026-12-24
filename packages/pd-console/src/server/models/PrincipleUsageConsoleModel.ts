@@ -181,7 +181,7 @@ function readEventInjectionStats(workspaceDir: string, sinceIso: string): { stat
   const activations = new Map<PrincipleUsageHostKind, Set<string>>();
   const sessionsByHostClass = new Map<string, Set<string>>();
   const eventCounts = new Map<string, number>();
-  let truncated = false;
+  let truncated = candidates.length > EVENT_LOG_MAX_FILES;
   try {
     for (const { filePath } of candidates.slice(0, EVENT_LOG_MAX_FILES)) {
       const { text, truncated: fileTruncated } = readTail(filePath, EVENT_LOG_MAX_TAIL_BYTES);
@@ -211,9 +211,11 @@ function readEventInjectionStats(workspaceDir: string, sinceIso: string): { stat
           sessionsByHostClass.set(key, sessionSet);
           sessionSet.add(sessionId);
         }
-        const activationSet = activations.get(hostKind) ?? new Set<string>();
-        activations.set(hostKind, activationSet);
-        for (const id of activationIds) activationSet.add(id);
+        if (bucketKey(trafficClass) === 'nonInternal') {
+          const activationSet = activations.get(hostKind) ?? new Set<string>();
+          activations.set(hostKind, activationSet);
+          for (const id of activationIds) activationSet.add(id);
+        }
       }
     }
   } catch {

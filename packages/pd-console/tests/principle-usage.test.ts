@@ -353,6 +353,33 @@ describe('computePrincipleUsage (PRI-1371)', () => {
     expect(view.degradationReason).toContain('event_log_read_truncated');
   });
 
+  it('6b. event-log file cap and probe exclusion: >7 files marks truncated and probe activations are excluded from non-internal count', () => {
+    const workspaceDir = createWorkspace();
+    const logsDir = path.join(workspaceDir, '.state', 'logs');
+    fs.mkdirSync(logsDir, { recursive: true });
+    for (let i = 1; i <= 8; i++) {
+      const line = JSON.stringify({
+        type: 'runtime_v2_prompt_activations_injected',
+        ts: RECENT,
+        data: {
+          hostKind: 'codex',
+          sessionId: i === 1 ? 'pd-smoke-probe-1' : `rollout-${i}`,
+          activationIds: [`act-${i}`],
+          workspaceDir,
+        },
+      });
+      fs.writeFileSync(path.join(logsDir, `events_2026-12-${String(10 + i).padStart(2, '0')}.jsonl`), `${line}\n`, 'utf8');
+    }
+
+    const view = computePrincipleUsage(workspaceDir, NOW);
+    expect(view.hosts.codex.sections.injections).toMatchObject({
+      state: 'observed',
+      value: { coverage: 'event_log', truncated: true },
+    });
+    expect(view.degraded).toBe(true);
+    expect(view.degradationReason).toContain('event_log_read_truncated');
+  });
+
   it('7. no capability declaration: self-report is not_collected with the declaration reason', () => {
     const workspaceDir = createWorkspace();
     const db = createStateDb(workspaceDir);

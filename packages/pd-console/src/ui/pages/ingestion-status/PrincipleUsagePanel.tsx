@@ -83,7 +83,7 @@ function HostCard({ host, block }: { host: PrincipleUsageHostKind; block: HostUs
     }
   }
   if (block.authorization.reasonCode !== undefined) {
-    technical.push({ label: t("pages.principleUsage.authorization.granted"), value: block.authorization.reasonCode });
+    technical.push({ label: t(block.authorization.state === "authorized" ? "pages.principleUsage.authorization.granted" : "pages.principleUsage.authorization.blocked"), value: block.authorization.reasonCode });
   }
 
   const turnSummary = (fact: SectionFact<{ at: string; trafficClass: string }>) =>
