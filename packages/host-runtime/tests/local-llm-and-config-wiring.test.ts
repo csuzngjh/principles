@@ -379,7 +379,7 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
   });
 
   it('rejects non-http(s) sessionSelection.endpoint URLs and normalizes OLLAMA_HOST origin', () => {
-    const defaultCfg = createDefaultPdConfig();
+    const defaultCfg = getDefaultPdConfig();
     const invalidValidation = validatePdConfig({
       ...defaultCfg,
       sessionSelection: {

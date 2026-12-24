@@ -529,9 +529,10 @@ export interface PdConfig {
   /** R5 Idle Turn Audit tuning — optional; absent fields use host-runtime defaults. */
   idleAudit?: IdleAuditConfig;
   /**
-   * Opt-in session-level async principle selection (two-stage hierarchical
-   * routing + cross-process SQLite cache + Decisions or local small-LLM backend).
-   * Absent or `enabled !== true` preserves ordinary Native prompt packing.
+   * Session-level async principle selection (two-stage hierarchical routing +
+   * cross-process SQLite cache + Decisions or local small-LLM backend).
+   * Default ON whenever `model` (or `PD_SESSION_SELECTION_MODEL`) is configured;
+   * set `enabled: false` or leave `model` unset to preserve ordinary Native packing.
    */
   sessionSelection?: {
     enabled?: boolean;

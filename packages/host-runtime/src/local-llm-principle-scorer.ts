@@ -186,6 +186,46 @@ function buildLocalLlmBatches(input: {
  * Scores candidate principles (or Stage 1 Domain Cards) via a local OpenAI-compatible
  * or Ollama small LLM endpoint with bounded concurrency and strict JSON validation.
  */
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<{ readonly ok: true; readonly text: string } | { readonly ok: false }> {
+  const rawLength = response.headers?.get?.('content-length');
+  if (typeof rawLength === 'string') {
+    const declaredBytes = Number(rawLength.trim());
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      await response.body?.cancel?.().catch(() => undefined);
+      return { ok: false };
+    }
+  }
+  const { body } = response;
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            return { ok: false };
+          }
+          chunks.push(value);
+        }
+      }
+      return { ok: true, text: Buffer.concat(chunks, totalBytes).toString('utf8') };
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  const text = await response.text();
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) return { ok: false };
+  return { ok: true, text };
+}
+
 export async function scoreCandidatesWithLocalLlm(
   input: ScoreCandidatesInBatchesInput,
 ): Promise<BatchScoringOutcome> {
@@ -303,11 +343,18 @@ export async function scoreCandidatesWithLocalLlm(
           signal: controller.signal,
         });
         if (!response.ok) {
+          await response.body?.cancel?.().catch(() => undefined);
           batchesFailed += 1;
           failureCodes.push('TRANSPORT_HTTP_ERROR');
           continue;
         }
-        bodyText = await response.text();
+        const boundedBody = await readBoundedResponseText(response, ADAPTIVE_SELECTION_LIMITS.maxResponseBytes);
+        if (!boundedBody.ok) {
+          batchesFailed += 1;
+          failureCodes.push('SELECTION_OUTPUT_INVALID');
+          continue;
+        }
+        bodyText = boundedBody.text;
       } catch {
         if (aborted()) {
           cancelled = true;
