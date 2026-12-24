@@ -66,7 +66,7 @@ const DIRECTIVE_HEADER =
   '\n## 【ACTIVE BEHAVIOR DIRECTIVES】\n\n'
   + 'Constraints from prior owner corrections (authority="owner" or "system_policy"). Apply by mode:\n'
   + '1. Clear match: follow directly (before mutating tools when relevant).\n'
-  + '2. Unclear scope: do not guess—call `pd_recall_principle_pains(principleId, context)` (for UUID ids) to read its intent and incident history.\n'
+  + '2. Unclear scope: do not guess—if `pd_recall_principle_pains(principleId, context)` is available (for UUID ids), call it to read its intent and incident history.\n'
   + '3. Conflict with current owner instruction: follow current instruction if reversible; if irreversible/high-risk, surface the directive and ask.\n\n';
 const DIRECTIVE_NOTE = 'Note: These directives do not override safety, security, or core system policy.';
 const SELF_REPORT_BLOCK =
