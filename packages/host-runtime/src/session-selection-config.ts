@@ -2,11 +2,12 @@
  * Config-driven production resolver for opt-in session-level principle
  * selection across all three hosts (OpenClaw, Codex, WorkBuddy).
  *
- * Reads `config.sessionSelection` from `.pd/config.yaml`:
- *   - Absent or `enabled !== true` → returns `undefined` (ordinary Native path).
- *   - `enabled === true` → returns a workspace-scoped coordinator (backed by
- *     SQLite cross-process cache by default) + model config for either
- *     `'local_llm'` (Ollama / OpenAI-compatible) or `'decisions'`.
+ * Reads `config.sessionSelection` from `.pd/config.yaml` (and optional
+ * `PD_SESSION_SELECTION_MODEL` env fallback):
+ *   - Explicit `enabled: false` or no configured `model` → returns `undefined` (ordinary Native path).
+ *   - Default ON when a `model` is configured (unless `enabled: false`) → returns a
+ *     workspace-scoped coordinator (backed by SQLite cross-process cache by default) +
+ *     model config for either `'local_llm'` (Ollama / OpenAI-compatible) or `'decisions'`.
  *
  * Uses a bounded `Map<string, SessionPrincipleSelectionCoordinator>` keyed by
  * `(workspaceDir, configSignature)` so long-lived hosts (OpenClaw) reuse L1 RAM
@@ -29,11 +30,27 @@ export interface ResolvedConfigSessionSelection {
   readonly requestTimeoutMs?: number;
 }
 
+function parseHttpEndpoint(raw: string): string | undefined {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveDefaultLocalLlmEndpoint(): string {
   const ollamaHost = process.env.OLLAMA_HOST?.trim();
   if (!ollamaHost) return DEFAULT_LOCAL_LLM_ENDPOINT;
   const normalized = /^https?:\/\//iu.test(ollamaHost) ? ollamaHost : `http://${ollamaHost}`;
-  return `${normalized.replace(/\/+$/u, '')}/v1/chat/completions`;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return DEFAULT_LOCAL_LLM_ENDPOINT;
+    return new URL('/v1/chat/completions', parsed.origin).toString();
+  } catch {
+    return DEFAULT_LOCAL_LLM_ENDPOINT;
+  }
 }
 
 function getOrCreateCoordinator(
@@ -91,8 +108,10 @@ export function resolveSessionSelectionFromConfig(
   const apiKeyEnv = cfg?.apiKeyEnv?.trim() ?? '';
   const backend = cfg?.backend ?? (apiKeyEnv.length > 0 ? 'decisions' : 'local_llm');
 
-  const endpoint = cfg?.endpoint?.trim()
-    || (backend === 'local_llm' ? resolveDefaultLocalLlmEndpoint() : undefined);
+  const rawEndpoint = cfg?.endpoint?.trim();
+  const endpoint = rawEndpoint
+    ? parseHttpEndpoint(rawEndpoint)
+    : (backend === 'local_llm' ? resolveDefaultLocalLlmEndpoint() : undefined);
   if (!endpoint) return undefined;
 
   if (backend === 'decisions' && apiKeyEnv.length === 0) return undefined;

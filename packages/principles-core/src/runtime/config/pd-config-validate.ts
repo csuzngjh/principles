@@ -1392,6 +1392,20 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
         if (val === undefined) continue;
         if (typeof val !== 'string' || val.trim().length === 0) {
           errors.push(err(`sessionSelection.${strField}`, `${strField} must be a non-empty string, got ${safePreview(val)}`, `Set sessionSelection.${strField} to a non-empty string, or remove it`));
+        } else if (strField === 'endpoint') {
+          const trimmed = val.trim();
+          let validHttpUrl: boolean;
+          try {
+            const parsed = new URL(trimmed);
+            validHttpUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+          } catch {
+            validHttpUrl = false;
+          }
+          if (!validHttpUrl) {
+            errors.push(err('sessionSelection.endpoint', `endpoint must be a valid http:// or https:// URL, got ${safePreview(val)}`, 'Set sessionSelection.endpoint to a valid http:// or https:// URL, or remove it'));
+          } else {
+            next.endpoint = trimmed;
+          }
         } else {
           next[strField] = val.trim();
         }

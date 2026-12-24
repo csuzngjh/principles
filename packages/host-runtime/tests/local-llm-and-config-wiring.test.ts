@@ -377,4 +377,40 @@ describe('sessionSelection .pd/config.yaml validation and production host wiring
     expect(observed[1]?.tieredSelection?.cacheLookup).toBe('hit_ok');
     expect(observed[1]?.principleIds).toEqual([principles[0]!.principleId, principles[1]!.principleId]);
   });
+
+  it('rejects non-http(s) sessionSelection.endpoint URLs and normalizes OLLAMA_HOST origin', () => {
+    const defaultCfg = createDefaultPdConfig();
+    const invalidValidation = validatePdConfig({
+      ...defaultCfg,
+      sessionSelection: {
+        model: 'qwen2.5:3b',
+        endpoint: 'file:///etc/passwd',
+      },
+    });
+    expect(invalidValidation.ok).toBe(false);
+
+    const resolvedInvalid = resolveSessionSelectionFromConfig(workspaceDir, {
+      ...defaultCfg,
+      sessionSelection: {
+        model: 'qwen2.5:3b',
+        endpoint: 'file:///etc/passwd',
+      },
+    });
+    expect(resolvedInvalid).toBeUndefined();
+
+    const prevOllama = process.env.OLLAMA_HOST;
+    process.env.OLLAMA_HOST = 'http://127.0.0.1:11434/custom/path';
+    try {
+      const resolved = resolveSessionSelectionFromConfig(workspaceDir, {
+        ...defaultCfg,
+        sessionSelection: {
+          model: 'qwen2.5:3b',
+        },
+      });
+      expect(resolved?.model.endpoint).toBe('http://127.0.0.1:11434/v1/chat/completions');
+    } finally {
+      if (prevOllama === undefined) delete process.env.OLLAMA_HOST;
+      else process.env.OLLAMA_HOST = prevOllama;
+    }
+  });
 });
