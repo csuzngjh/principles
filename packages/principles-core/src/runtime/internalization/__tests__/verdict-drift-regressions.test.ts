@@ -28,6 +28,10 @@ import type { PDRuntimeAdapter } from '../../runtime-protocol.js';
 import { SqliteConnection } from '../../store/sqlite-connection.js';
 import { SqlitePIArtifactStore } from '../../store/artifact/sqlite-pi-artifact-store.js';
 import { storeEmitter } from '../../store/event-emitter.js';
+import { ActivationDispatcher } from '../../activation/activation-dispatcher.js';
+import { SqliteActivationStateStore } from '../../activation/sqlite-activation-state-store.js';
+import { SqliteApprovalQueueStore } from '../../activation/sqlite-approval-store.js';
+import { RuleHostWriter } from '../../activation/writers/rule-host-writer.js';
 import { hydratePITaskRecord, createPITaskDiagnosticJson, mergePITaskMetadata } from '../pitask-metadata.js';
 import type { RolloutRevisionPayload } from '../pitask-metadata.js';
 import { validPolicyArtifact } from './policy-artifact-test-fixture.js';
@@ -598,6 +602,128 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     const pi = await readMeta(EVAL_ID);
     expect(pi?.runnerDecision).toBe('approved');
     expect(pi?.completionIntent?.status).toBe('applied');
+  });
+
+  it.each(['fresh', 'pending-intent'] as const)('rule-only SQLite write failure (%s) retries the same intent through rollout approval', async (start) => {
+    await seedLineage();
+    await seedArtificerV2Artifact();
+    if (start === 'pending-intent') {
+      const sourceRunId = await craftEvaluatorCrashState('approved', evaluatorV2Output());
+      // Fresh completion persists the evaluator artifact before its intent.
+      const now = new Date().toISOString();
+      await stateManager.piArtifactStore.upsertArtifact({
+        artifactId: `pi-art-${EVAL_ID}-${sourceRunId}`, artifactKind: 'principle', sourceTaskId: EVAL_ID,
+        lineageArtifactIds: [ARTIFICER_ART, SCRIBE_ART], validationStatus: 'pending',
+        contentJson: JSON.stringify(evaluatorV2Output()), createdAt: now, updatedAt: now,
+      });
+    } else {
+      await stateManager.updateTask(EVAL_ID, { status: 'pending', attemptCount: 0 }, { transitionAuthority: 'revision_reopen' });
+    }
+
+    const evaluatorMeta = await readMeta(EVAL_ID);
+    if (!evaluatorMeta) throw new Error('rule write regression: evaluator metadata missing');
+    await stateManager.updateTaskDiagnosticJson(EVAL_ID, createPITaskDiagnosticJson(
+      mergePITaskMetadata(evaluatorMeta, {
+        channel: 'code_tool_hook',
+        ...(start === 'fresh' ? { runnerDecision: undefined, completionIntent: undefined } : {}),
+      }),
+    ));
+
+    const conn = new SqliteConnection(workspaceDir);
+    try {
+      const db = conn.getDb();
+      const approvals = new SqliteApprovalQueueStore(conn);
+      // A genuine SQLite write error on ONLY the final rule artifact. The
+      // evaluation output, intent and bearer validation must still persist.
+      db.exec(`
+        CREATE TRIGGER injected_rule_commit_failure BEFORE INSERT ON pi_artifacts
+        WHEN NEW.artifact_kind = 'rule' AND NEW.source_task_id = 'evaluator-d1-prompt'
+        BEGIN SELECT RAISE(ABORT, 'injected rule artifact write failure'); END
+      `);
+      const spy = { llmCalls: 0 };
+      const createRunner = () => new EvaluatorRunner({
+        stateManager, runtimeAdapter: driftAdapter(evaluatorV2Output(), spy),
+        eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore,
+        validator: new DefaultEvaluatorValidator(),
+        isRepairLoopEnabled: () => true,
+        seedArtificerRepairTask: async () => { throw new Error('approved rule must not seed repair'); },
+      }, { owner: 'drift', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
+
+      const failed = await createRunner().run(EVAL_ID);
+      expect(failed).toMatchObject({
+        status: 'retried', errorCategory: 'artifact_commit_failed',
+        failureReason: expect.stringContaining('injected rule artifact write failure'),
+      });
+      expect((await stateManager.getTask(EVAL_ID))?.status).toBe('retry_wait');
+      const pending = (await readMeta(EVAL_ID))?.completionIntent;
+      expect(pending).toMatchObject({ decision: 'approved', status: 'pending' });
+      if (!pending) throw new Error('rule write regression: intent missing');
+      const evaluatorArtifactId = `pi-art-${EVAL_ID}-${pending.sourceRunId}`;
+      const expectedRuleId = `pi-rule-${EVAL_ID}-${pending.sourceRunId}`;
+      expect(await stateManager.piArtifactStore.getArtifactById(evaluatorArtifactId)).not.toBeNull();
+      expect((await stateManager.piArtifactStore.getArtifactById(SCRIBE_ART))?.validationStatus).toBe('validated');
+      const llmCalls = start === 'fresh' ? 1 : 0;
+      expect(spy.llmCalls).toBe(llmCalls);
+      expect(await listRules()).toEqual([]);
+      expect(await approvals.listPending()).toEqual([]);
+      expect((await stateManager.getTask(ROLLOUT_ID))?.status).toBe('pending');
+
+      db.exec('DROP TRIGGER injected_rule_commit_failure');
+      const recovered = await createRunner().run(EVAL_ID);
+      expect(recovered).toMatchObject({ status: 'succeeded', runId: pending.sourceRunId });
+      expect(spy.llmCalls).toBe(llmCalls); // same durable verdict, no new LLM call
+      expect((await readMeta(EVAL_ID))?.completionIntent).toMatchObject({
+        ...pending, status: 'applied',
+      });
+      expect((await stateManager.getTask(EVAL_ID))?.status).toBe('succeeded');
+      expect(await listRules()).toEqual([{ artifactId: expectedRuleId, validationStatus: 'validated' }]);
+
+      // Use the real rule writer, dispatcher and SQLite approval queue, not
+      // a fabricated dispatch success. A rollout recommendation queues one
+      // Owner approval for exactly the recovered rule, never activates it.
+      const rolloutMeta = await readMeta(ROLLOUT_ID);
+      if (!rolloutMeta) throw new Error('rule write regression: rollout metadata missing');
+      await stateManager.updateTaskDiagnosticJson(ROLLOUT_ID, createPITaskDiagnosticJson(
+        mergePITaskMetadata(rolloutMeta, { channel: 'code_tool_hook' }),
+      ));
+      const rolloutRunId = await craftRolloutCrashState('approve_rollout');
+      await stateManager.updateRunOutput(rolloutRunId, JSON.stringify({
+        ...rolloutOutput('approve_rollout'),
+        sourceEvaluatorArtifactId: evaluatorArtifactId,
+        sourceTrace: { evaluatorArtifactId },
+      }));
+      const dispatcher = new ActivationDispatcher(
+        stateManager.piArtifactStore, new SqliteActivationStateStore(conn),
+        { writers: [new RuleHostWriter()], approvalQueueStore: approvals },
+      );
+      const rolloutSpy = { llmCalls: 0 };
+      const rollout = new RolloutReviewerRunner({
+        stateManager, runtimeAdapter: driftAdapter(rolloutOutput('reject'), rolloutSpy),
+        eventEmitter: storeEmitter, artifactStore: stateManager.piArtifactStore,
+        validator: new DefaultRolloutReviewerValidator(),
+        dispatchActivation: async (input) => {
+          expect(input.artifactId).toBe(expectedRuleId);
+          expect(input.channel).toBe('code_tool_hook');
+          const outcome = await dispatcher.dispatch({
+            artifactId: input.artifactId, channel: 'code_tool_hook',
+            rolloutDecision: 'auto_activate', actor: { kind: 'system', source: 'rollout_reviewer' },
+            now: new Date().toISOString(), confirm: true,
+            ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
+          });
+          expect(outcome.decision).toBe('queued_for_approval');
+          return { decision: outcome.decision };
+        },
+      }, { owner: 'drift', runtimeKind: 'test-double', pollIntervalMs: 5, timeoutMs: 5_000 });
+      expect((await rollout.run(ROLLOUT_ID)).status).toBe('succeeded');
+      expect(rolloutSpy.llmCalls).toBe(0);
+      expect((await stateManager.getTask(ROLLOUT_ID))?.status).toBe('succeeded');
+      expect(await approvals.listPending()).toEqual([
+        expect.objectContaining({ artifactId: expectedRuleId, channel: 'code_tool_hook', status: 'pending' }),
+      ]);
+      expect(await new SqliteActivationStateStore(conn).listAllActivations()).toEqual([]);
+    } finally {
+      conn.close();
+    }
   });
 
   it('T8-reverse (approved V2 真实 fixture) intent 持久化前 crash: 无任何治理副作用落库', async () => {

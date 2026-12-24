@@ -6,6 +6,7 @@
  * Strictly acyclic: depends only on evaluator-runner-types.ts and narrow store
  * / telemetry callbacks — never on EvaluatorRunner.
  */
+import { PDRuntimeError } from '../error-categories.js';
 import { verifyArtifactCandidateIdentity } from './candidate-identity.js';
 import type { CandidateIdentityReceipt } from '../types/rule-candidate-binding.js';
 import type { EvaluatorOutputV1, EvaluatorOutputV2 } from './evaluator-output.js';
@@ -216,12 +217,16 @@ export async function assembleEvaluatorRuleArtifact(
       });
       return ruleArtifactId;
     } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
       ports.emitEvent('rule_assembly_failed', taskId, {
         runId,
-        reason: `policy_rule_artifact_write_failed: ${error instanceof Error ? error.message : String(error)}`,
-        nextAction: 'verify the artifact store write path; the policy was revalidated before assembly',
+        reason: `policy_rule_artifact_write_failed: ${message}`,
+        nextAction: 'task_will_retry; resume the durable completion intent with the same rule artifact id',
       });
-      return null;
+      // The validated rule is a required completion effect. Keep the intent
+      // pending on write failure; artifact_commit_failed is retryable, like
+      // the evaluator's own artifact write (storage_unavailable is permanent).
+      throw new PDRuntimeError('artifact_commit_failed', `Policy rule artifact write failed: ${message}`);
     }
   };
 
