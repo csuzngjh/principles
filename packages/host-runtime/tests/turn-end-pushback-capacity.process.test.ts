@@ -89,10 +89,11 @@ describe('turn-end pushback day cap across processes', () => {
       expect(verdicts.map((verdict) => verdict.pushback).sort()).toEqual(['cap_reached', 'cap_reached', 'cap_reached', 'sent', 'sent', 'sent', 'sent', 'sent']);
 
       const db = workspace.connection.getDb();
-      // A ledger whose rows equal the grants.
-      const rows = db.prepare('SELECT trace_json FROM policy_decisions').all() as { trace_json: string }[];
-      const sentRows = rows.filter((row) => (JSON.parse(row.trace_json) as { notes: string[] }).notes.includes('pushback_sent'));
+      // The immutable original judgments and their exactly linked receipts agree with the grants.
+      const rows = db.prepare('SELECT decision_id, trace_json FROM policy_decisions').all() as { decision_id: string; trace_json: string }[];
+      const sentRows = rows.filter((row) => workspace.ledger.getDecision(row.decision_id)?.trace.notes.includes('pushback_sent'));
       expect(rows).toHaveLength(CONTENDERS);
+      expect(rows.every((row) => !(JSON.parse(row.trace_json) as { notes: string[] }).notes.includes('pushback_sent'))).toBe(true);
       expect(sentRows).toHaveLength(CAP);
       const reservations = db.prepare('SELECT status, detail FROM policy_pushback_sends').all() as { status: string; detail: string | null }[];
       expect(reservations).toHaveLength(CAP);

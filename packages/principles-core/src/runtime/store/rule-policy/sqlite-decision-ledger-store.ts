@@ -577,10 +577,27 @@ function parseDecisionRow(value: unknown): PolicyDecisionRecord {
     exprResult,
     conclusion,
     missing: readMissingJson(value.missing_json, where),
-    trace: readTraceJson(value.trace_json, where),
+    trace: traceWithPushbackReceipt(readTraceJson(value.trace_json, where), value.pushback_receipt_status, value.pushback_receipt_detail, value.project_workspace_path),
     facts: readFactsObject(value.facts_json, where),
     advisoryDelivered: value.advisory_delivered === 1,
   };
+}
+
+/** Receipt notes are a read projection; the original decision JSON is never rewritten. */
+function traceWithPushbackReceipt(trace: StoredPolicyTrace, status: unknown, detail: unknown, projectRoot: string): StoredPolicyTrace {
+  if (status === undefined || status === null) return trace; // old, note-only verdicts
+  if (typeof status !== 'string' || !isPushbackSendStatus(status)) throw corrupt('unknown pushback receipt status', 'decision receipt');
+  // Receipt details previously flowed through the trace sanitizer before display.
+  // Keep that same boundary when projecting the independent receipt.
+  const sanitized = typeof detail === 'string' && findUnredactableSecret(detail, 'receipt.detail', 0) === null
+    ? sanitizeValue(detail, 'receipt.detail', projectRoot) : null;
+  const cleanDetail = typeof sanitized === 'string' ? sanitized : null;
+  const notes = status === 'reserved' || status === 'pending_verification'
+    ? ['pushback_send_unverified']
+    : status === 'failed'
+      ? [`pushback_failed:${cleanDetail ?? 'unknown'}`]
+      : ['pushback_sent', ...(cleanDetail === null ? [] : [cleanDetail])];
+  return { ...trace, notes: [...trace.notes, ...notes] };
 }
 
 function parseLabelRow(value: unknown): PolicyLabelRecord {
@@ -754,11 +771,9 @@ function accountForPurgedDecisions(db: Database, cutoff: string): void {
 
 // ─── Turn-end pushback sends (SPEC-PD-RULE-POLICY-IMPACT-001 R3) ─────────────
 //
-// A decision row is immutable and is written only once its outcome is known, so it
-// cannot stand for a pushback between "about to send" and "settled". This lifecycle
-// table does: a row exists from the moment a slot is reserved, so the day's cap and
-// the per-turn deduplication hold across processes, and a process that dies after
-// sending leaves a row that says the outcome still has to be verified.
+// Original evaluations are immutable; the outcome of an external send is not.
+// Persist the entire turn and its optional send slot before any dispatch. This
+// table links the selected evaluation to its independently evolving receipt.
 
 /**
  * Where a pushback stands. `reserved`: its sender has not reported yet.
@@ -807,6 +822,7 @@ CREATE TABLE IF NOT EXISTS policy_pushback_sends (
   day_start TEXT NOT NULL,
   rule_id TEXT NOT NULL,
   activation_id TEXT NOT NULL,
+  decision_id TEXT,
   status TEXT NOT NULL CHECK (status IN ('reserved','accepted','failed','settled','pending_verification')),
   detail TEXT,
   created_at TEXT NOT NULL,
@@ -818,7 +834,14 @@ CREATE INDEX IF NOT EXISTS policy_pushback_sends_cap_idx
 
 /** Forward-readable extension of the state schema. The reservation store creates it when a turn first needs it. */
 export function ensurePolicyPushbackSendsSchema(connection: SqliteConnection): void {
-  connection.getDb().exec(PUSHBACK_SEND_DDL);
+  const db = connection.getDb();
+  db.exec(PUSHBACK_SEND_DDL);
+  if (!hasLinkedPushbackReceipts(db)) db.exec('ALTER TABLE policy_pushback_sends ADD COLUMN decision_id TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS policy_pushback_sends_decision_idx ON policy_pushback_sends(decision_id) WHERE decision_id IS NOT NULL');
+}
+
+function hasLinkedPushbackReceipts(db: Database): boolean {
+  return db.prepare("SELECT 1 FROM pragma_table_info('policy_pushback_sends') WHERE name='decision_id'").get() !== undefined;
 }
 
 const PUSHBACK_KEY_MAX_CHARS = 300;
@@ -1077,9 +1100,20 @@ export class SqliteDecisionLedgerStore {
     });
   }
 
+  /** A read-only capability check also works on workspaces with the pre-receipt schema. */
+  static hasLinkedPushbackReceipts(connection: SqliteConnection): boolean {
+    return hasLinkedPushbackReceipts(connection.getDb());
+  }
+
+  private decisionReadSource(): string {
+    return hasLinkedPushbackReceipts(this.connection.getDb())
+      ? 'SELECT d.*, s.status AS pushback_receipt_status, s.detail AS pushback_receipt_detail FROM policy_decisions d LEFT JOIN policy_pushback_sends s ON s.decision_id = d.decision_id'
+      : 'SELECT d.* FROM policy_decisions d';
+  }
+
   getDecision(decisionId: string): PolicyDecisionRecord | null {
     const id = checkId(decisionId, 'decisionId');
-    const row: unknown = this.connection.getDb().prepare('SELECT * FROM policy_decisions WHERE decision_id = ?').get(id);
+    const row: unknown = this.connection.getDb().prepare(`${this.decisionReadSource()} WHERE d.decision_id = ?`).get(id);
     return row === undefined ? null : parseDecisionRow(row);
   }
 
@@ -1088,8 +1122,8 @@ export class SqliteDecisionLedgerStore {
     const lineage = checkId(ruleLineageId, 'ruleLineageId');
     const from = checkClock(since);
     const rows: unknown[] = this.connection.getDb().prepare(`
-      SELECT * FROM policy_decisions WHERE rule_lineage_id = ? AND decided_at >= ?
-      ORDER BY decided_at DESC, rowid DESC LIMIT ?
+      ${this.decisionReadSource()} WHERE d.rule_lineage_id = ? AND d.decided_at >= ?
+      ORDER BY d.decided_at DESC, d.rowid DESC LIMIT ?
     `).all(lineage, from, checkLimit(limit));
     return rows.map(parseDecisionRow);
   }
@@ -1103,9 +1137,9 @@ export class SqliteDecisionLedgerStore {
     const lineage = checkId(ruleLineageId, 'ruleLineageId');
     const from = checkClock(since);
     const rows: unknown[] = this.connection.getDb().prepare(`
-      SELECT * FROM policy_decisions
-      WHERE rule_lineage_id = ? AND decided_at >= ?
-      ORDER BY decided_at DESC, rowid DESC
+      ${this.decisionReadSource()}
+      WHERE d.rule_lineage_id = ? AND d.decided_at >= ?
+      ORDER BY d.decided_at DESC, d.rowid DESC
     `).all(lineage, from);
     return rows.map(parseDecisionRow);
   }
@@ -1123,9 +1157,9 @@ export class SqliteDecisionLedgerStore {
     if (!isOneOf(MODES, mode)) throw invalid(`mode must be one of ${MODES.join(', ')}.`, 'Pass the rule mode.');
     const from = checkClock(since);
     const rows: unknown[] = this.connection.getDb().prepare(`
-      SELECT * FROM policy_decisions
-      WHERE rule_id = ? AND mode = ? AND decided_at >= ?
-      ORDER BY decided_at DESC, rowid DESC
+      ${this.decisionReadSource()}
+      WHERE d.rule_id = ? AND d.mode = ? AND d.decided_at >= ?
+      ORDER BY d.decided_at DESC, d.rowid DESC
     `).all(rule, mode, from);
     return rows.map(parseDecisionRow);
   }
@@ -1134,8 +1168,8 @@ export class SqliteDecisionLedgerStore {
   listDecisionsForSession(projectWorkspacePath: string, hostSessionId: string, limit: number): PolicyDecisionRecord[] {
     const key = checkSession(projectWorkspacePath, hostSessionId);
     const rows: unknown[] = this.connection.getDb().prepare(`
-      SELECT * FROM policy_decisions WHERE project_workspace_path = ? AND host_session_id = ?
-      ORDER BY decided_at DESC, rowid DESC LIMIT ?
+      ${this.decisionReadSource()} WHERE d.project_workspace_path = ? AND d.host_session_id = ?
+      ORDER BY d.decided_at DESC, d.rowid DESC LIMIT ?
     `).all(key.projectWorkspacePath, key.hostSessionId, checkLimit(limit));
     return rows.map(parseDecisionRow);
   }
@@ -1228,14 +1262,107 @@ export class SqliteDecisionLedgerStore {
       // A send's lifecycle is bookkeeping for the verdicts of its day: it goes with them.
       // Pre-existing workspaces may run retention purge before any turn-end pushback is reserved.
       ensurePolicyPushbackSendsSchema(this.connection);
-      db.prepare('DELETE FROM policy_pushback_sends WHERE created_at < ?').run(before);
       const purged = db.prepare(`
         DELETE FROM policy_decisions AS d WHERE d.decided_at < ? AND NOT EXISTS (
           SELECT 1 FROM activations a WHERE a.activation_id = d.activation_id
             AND a.action = 'code_tool_hook_shadow_activate' AND a.deactivated_at IS NULL
         )
       `).run(before).changes;
+      // Linked receipts remain alongside any judgment the existing purge retained.
+      db.prepare(`
+        DELETE FROM policy_pushback_sends WHERE created_at < ?
+          AND (decision_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM policy_decisions d WHERE d.decision_id = policy_pushback_sends.decision_id
+          ))
+      `).run(before);
       return { purged, retainedForActiveShadow: { activations: readCount(protectedIds, 'n'), decisions: readCount(retained, 'n') } };
+    });
+  }
+
+  /**
+   * Atomically persist the complete original turn and, at most, one send reservation.
+   * No host I/O occurs here. A second process sees the completed turn under this
+   * transaction, not a partial prefix. A legacy orphan reservation is never used
+   * to reconstruct the original evaluation with today's rules or facts.
+   */
+  recordTurnEndEvaluations(
+    decisions: readonly RecordDecisionInput[],
+    pushbackKey: string,
+    selected: { readonly index: number; readonly reservation: TurnEndPushbackReservationInput } | null,
+    now: Date,
+  ):
+    | { readonly kind: 'duplicate' }
+    | { readonly kind: 'legacy_reservation'; readonly existing: PushbackSendRecord }
+    | { readonly kind: 'recorded'; readonly slot: 'none' | 'reserved' | 'cap_reached' | 'unavailable'; readonly note: string | null } {
+    const first = decisions[0];
+    if (first === undefined || !first.toolCallId.startsWith('turn_end:')) {
+      throw invalid('Expected turn-end decisions.', 'Pass the complete original evaluations of one turn.');
+    }
+    const session = checkSession(first.projectWorkspacePath, first.hostSessionId);
+    if (decisions.some((decision) => decision.hostKind !== first.hostKind || decision.toolCallId !== first.toolCallId
+      || decision.projectWorkspacePath !== first.projectWorkspacePath || decision.hostSessionId !== first.hostSessionId)) {
+      throw invalid('Turn-end decisions must share one physical turn.', 'Pass the evaluations of the same host turn.');
+    }
+    // Observe-only turns did not previously require a bounded reservation key.
+    // The reservation writer validates this key when a send is actually selected.
+    const key = pushbackKey;
+    return this.write(() => {
+      const db = this.connection.getDb();
+      const duplicate = db.prepare(`
+        SELECT 1 FROM policy_decisions WHERE host_kind = ? AND project_workspace_path = ?
+          AND host_session_id = ? AND tool_call_id = ? LIMIT 1
+      `).get(first.hostKind, session.projectWorkspacePath, session.hostSessionId, first.toolCallId) !== undefined;
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='policy_pushback_sends'").get() !== undefined) {
+        const existing = readPushbackSend(db, key);
+        if (existing !== null) {
+          // A pre-atomic run may have an actual receipt and a *different* rule's
+          // verdict. Do not use that other verdict to hide the missing sender.
+          const senderExists = db.prepare(`
+            SELECT 1 FROM policy_pushback_sends s JOIN policy_decisions d
+              ON d.rule_id = s.rule_id AND d.activation_id = s.activation_id AND d.mode = 'live'
+              AND d.host_kind = s.host_kind AND d.project_workspace_path = s.project_workspace_path
+              AND d.host_session_id = s.host_session_id
+            WHERE s.pushback_key = ? AND d.tool_call_id = ? LIMIT 1
+          `).get(key, first.toolCallId) !== undefined;
+          if (!senderExists) return { kind: 'legacy_reservation', existing };
+          return { kind: 'duplicate' };
+        }
+      }
+      if (duplicate) return { kind: 'duplicate' };
+      let slot: 'none' | 'reserved' | 'cap_reached' | 'unavailable' = 'none';
+      let note: string | null = null;
+      if (selected !== null) {
+        const decision = decisions[selected.index];
+        const reservation = selected.reservation;
+        if (decision === undefined || decision.mode !== 'live' || reservation.pushbackKey !== key
+          || reservation.ruleId !== decision.ruleId || reservation.activationId !== decision.activationId
+          || reservation.hostKind !== first.hostKind || reservation.projectWorkspacePath !== first.projectWorkspacePath
+          || reservation.hostSessionId !== first.hostSessionId) {
+          throw invalid('Reservation does not match the selected evaluation.', 'Use the original selected live rule.');
+        }
+        try {
+          const result = this.reserveTurnEndPushback(reservation, now);
+          if (result.ok) slot = 'reserved';
+          else if (result.reason === 'cap_reached') { slot = 'cap_reached'; note = 'pushback_cap_reached'; }
+          else return { kind: 'legacy_reservation', existing: result.existing };
+        } catch (error: unknown) {
+          slot = 'unavailable';
+          const reason = error instanceof Error ? error.message : String(error);
+          note = `pushback_reservation_failed:${reason.replace(/\s+/g, ' ').trim().slice(0, 300)}`;
+        }
+      }
+      for (const [index, decision] of decisions.entries()) {
+        const stored = this.recordApplicable(index === selected?.index && note !== null
+          ? { ...decision, trace: { ...decision.trace, notes: [...decision.trace.notes, note] } }
+          : decision, now);
+        if (!stored.inserted) throw invalid('Turn-end evaluation already exists.', 'Inspect the physical turn identity.');
+        if (slot === 'reserved' && index === selected?.index) {
+          const linked = db.prepare('UPDATE policy_pushback_sends SET decision_id = ? WHERE pushback_key = ? AND decision_id IS NULL')
+            .run(stored.record.decisionId, key);
+          if (linked.changes !== 1) throw invalid('Pushback reservation link failed.', 'Retry the turn before any external send.');
+        }
+      }
+      return { kind: 'recorded', slot, note };
     });
   }
 
@@ -1261,7 +1388,9 @@ export class SqliteDecisionLedgerStore {
       ensurePolicyPushbackSendsSchema(this.connection);
       const db = this.connection.getDb();
       const existing = readPushbackSend(db, pushbackKey);
-      if (existing !== null && existing.status !== 'failed') return { ok: false, reason: 'already_reserved', existing };
+      if (existing !== null && (existing.status !== 'failed' || db.prepare(
+        'SELECT 1 FROM policy_pushback_sends WHERE pushback_key = ? AND decision_id IS NOT NULL',
+      ).get(pushbackKey) !== undefined)) return { ok: false, reason: 'already_reserved', existing };
       const used: unknown = db.prepare(`
         SELECT COUNT(*) AS n FROM policy_pushback_sends
         WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND day_start = ? AND status <> 'failed'

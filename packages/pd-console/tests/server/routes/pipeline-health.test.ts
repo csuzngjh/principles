@@ -85,6 +85,51 @@ describe('handlePipelineHealthRoute', () => {
     } });
   });
 
+  it('counts only the linked sender receipt, preserves old note-only evidence, and does not claim unknown delivery', async () => {
+    const connection = new SqliteConnection({ workspaceDir });
+    connection.getDb();
+    try {
+      const ledger = new SqliteDecisionLedgerStore(connection);
+      const now = new Date();
+      const dayStart = now.toISOString().slice(0, 10) + 'T00:00:00.000Z';
+      for (const status of ['reserved', 'accepted', 'settled', 'failed'] as const) {
+        const key = 'pd-pushback:linked-' + status;
+        const decisions = ['sender', 'observer'].map((id) => ({
+          ruleId: id, ruleLineageId: 'lineage-' + id, artifactId: 'art-' + id, activationId: 'act-' + id,
+          mode: 'live' as const, hostKind: 'openclaw' as const, projectWorkspacePath: workspaceDir,
+          hostSessionId: 's', toolCallId: 'turn_end:' + status,
+          exprResult: 'true' as const, conclusion: 'observe' as const, missing: { acts: [], customChecks: [] },
+          trace: { conditions: [], unknownFacts: [], notes: ['evaluation_point:turn_end', 'pushback_key:' + key] },
+          facts: {}, advisoryDelivered: false,
+        }));
+        expect(ledger.recordTurnEndEvaluations(decisions, key, {
+          index: 0, reservation: { pushbackKey: key, hostKind: 'openclaw', projectWorkspacePath: workspaceDir,
+            hostSessionId: 's', dayStart, ruleId: 'sender', activationId: 'act-sender', cap: 5 },
+        }, now)).toMatchObject({ kind: 'recorded', slot: 'reserved' });
+        if (status !== 'reserved') {
+          expect(ledger.recordTurnEndPushbackOutcome(key, {
+            status, detail: status === 'settled' ? 'pushback_settled:completed:ok' : null,
+          }, now)).toBe(true);
+        }
+      }
+      ledger.recordApplicable({
+        ruleId: 'sender', ruleLineageId: 'lineage-sender', artifactId: 'art-sender', activationId: 'act-sender',
+        mode: 'live', hostKind: 'openclaw', projectWorkspacePath: workspaceDir, hostSessionId: 's', toolCallId: 'turn_end:legacy',
+        exprResult: 'true', conclusion: 'observe', missing: { acts: [], customChecks: [] },
+        trace: { conditions: [], unknownFacts: [], notes: ['evaluation_point:turn_end', 'pushback_sent', 'pushback_settled:completed:ok'] },
+        facts: {}, advisoryDelivered: false,
+      }, now);
+    } finally { connection.close(); }
+    const res = createMockResponse();
+    await handlePipelineHealthRoute(createMockRequest('GET', '/api/pipeline-health'), res, { workspaceDir });
+    expect(body<unknown>(res)).toMatchObject({ outcomes: {
+      decisions: expect.arrayContaining([
+        expect.objectContaining({ rule: 'sender', observations: 5, accepted: 3, settled: 2 }),
+        expect.objectContaining({ rule: 'observer', observations: 4, accepted: 0, settled: 0 }),
+      ]), hostOutcome: 'INCONCLUSIVE',
+    } });
+  });
+
   it('rejects non-GET requests', async () => {
     const res = createMockResponse();
     await handlePipelineHealthRoute(createMockRequest('POST', '/api/pipeline-health'), res, { workspaceDir });

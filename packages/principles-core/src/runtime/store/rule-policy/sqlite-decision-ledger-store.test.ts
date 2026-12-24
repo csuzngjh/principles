@@ -738,6 +738,51 @@ describe('SqliteDecisionLedgerStore', () => {
       store.recordApplicable({ ...input, toolCallId: `turn_end:${input.toolCallId}` }, at);
     }
 
+    function turnJudgments(toolCallId = 'turn_end:run-1'): RecordDecisionInput[] {
+      const sender = decisionInput({
+        hostKind: 'openclaw', toolCallId, conclusion: 'observe', advisoryDelivered: false,
+        trace: { ...EMPTY_TRACE, notes: ['evaluation_point:turn_end', 'pushback_key:' + KEY] },
+      });
+      return [sender, { ...sender, ruleId: 'observer', ruleLineageId: 'observer-lineage', artifactId: 'observer-art', activationId: 'observer-act' }];
+    }
+
+    it('retains both original evaluations through a silent reserved receipt, and later receipts only affect the sender projection', () => {
+      const decisions = turnJudgments();
+      const selected = { index: 0, reservation: reservation() };
+      expect(store.recordTurnEndEvaluations(decisions, KEY, selected, NOW)).toMatchObject({ kind: 'recorded', slot: 'reserved' });
+      const original = connection.getDb().prepare('SELECT decision_id, rule_id, trace_json FROM policy_decisions ORDER BY rule_id').all();
+      expect(original).toHaveLength(2);
+      const later = new Date(NOW.getTime() + 2 * MINUTE);
+      const reopened = new SqliteConnection(workspaceDir);
+      try {
+        const replay = new SqliteDecisionLedgerStore(reopened);
+        expect(replay.recordTurnEndEvaluations(decisions, KEY, selected, later)).toEqual({ kind: 'duplicate' });
+        expect(replay.flagTurnEndPushbackUnverified(KEY, new Date(NOW.getTime() + MINUTE).toISOString(), later)).toBe(true);
+        expect(replay.listDecisionsForRuleVersionInWindow('policy_rule1', 'live', NOW)[0]?.trace.notes).toContain('pushback_send_unverified');
+        expect(replay.listDecisionsForRuleVersionInWindow('observer', 'live', NOW)[0]?.trace.notes).not.toContain('pushback_send_unverified');
+        expect(replay.recordTurnEndPushbackOutcome(KEY, { status: 'settled', detail: 'pushback_settled:completed:ok' }, later)).toBe(true);
+        expect(replay.listDecisionsForRuleVersionInWindow('policy_rule1', 'live', NOW)[0]?.trace.notes).toEqual(expect.arrayContaining(['pushback_sent', 'pushback_settled:completed:ok']));
+        expect(replay.listDecisionsForRuleVersionInWindow('observer', 'live', NOW)[0]?.trace.notes).not.toContain('pushback_sent');
+      } finally { reopened.close(); }
+      expect(connection.getDb().prepare('SELECT decision_id, rule_id, trace_json FROM policy_decisions ORDER BY rule_id').all()).toEqual(original);
+      expect(countRows('policy_pushback_sends')).toBe(1);
+      expect(selectOne('SELECT SUM(applicable_count) AS n FROM policy_session_counters').n).toBe(2);
+    });
+
+    it('recognizes a legacy accepted receipt with only another rule verdict and refuses to fabricate its missing sender', () => {
+      const decisions = turnJudgments();
+      expect(store.reserveTurnEndPushback(reservation(), NOW)).toEqual({ ok: true });
+      expect(store.recordTurnEndPushbackOutcome(KEY, { status: 'accepted' }, NOW)).toBe(true);
+      const observer = decisions[1];
+      if (observer === undefined) throw new Error('missing fixture');
+      store.recordApplicable(observer, NOW);
+      expect(store.recordTurnEndEvaluations(decisions, KEY, { index: 0, reservation: reservation() }, NOW))
+        .toMatchObject({ kind: 'legacy_reservation', existing: { status: 'accepted' } });
+      expect(countRows('policy_decisions')).toBe(1);
+      expect(countRows('policy_pushback_sends')).toBe(1);
+      expect(selectOne('SELECT SUM(applicable_count) AS n FROM policy_session_counters').n).toBe(1);
+    });
+
     it('keeps the five same-day legacy sends against the cap on upgrade', () => {
       for (let i = 0; i < 5; i++) recordLegacySent(`pd-pushback:legacy-${i}`);
       expect(store.reserveTurnEndPushback(reservation(), NOW)).toEqual({ ok: false, reason: 'cap_reached' });

@@ -16,9 +16,9 @@ The purge records the actual deleted count and oldest/newest deleted judgment ti
 
 ## `policy_pushback_sends`
 
-`policy_pushback_sends` is the lifecycle record of the pushbacks the turn-end hook sends. A turn takes its row (`reserved`) before anything is sent; the sender then records `accepted`, `failed` or `settled`, and `pending_verification` marks a row whose sender went away without reporting. The row is what holds the session's five-per-day cap and the one-pushback-per-turn rule across processes, and it is the only trace of a send whose `policy_decisions` row was never written.
+`policy_pushback_sends` is the lifecycle record of the pushbacks the turn-end hook sends. Before anything is sent, the whole original turn's immutable judgments and their counters commit atomically with its selected row (`reserved`), linked by `decision_id`. The sender then records `accepted`, `failed` or `settled`, and `pending_verification` marks a row whose sender went away without reporting. The row holds the session's five-per-day cap and the one-pushback-per-turn rule across processes. Older interrupted reservations without the original judgment remain receipt evidence only; current rule evaluations cannot reconstruct what was lost.
 
-The table is not part of the schema baseline: a workspace that predates it gets the table the first time one of its turns reserves a slot. `purgeDecisionsOlderThan` purges it in the same transaction and under the same seven-day floor — a row whose `created_at` is older than the cutoff goes with the decisions of that day. Until then a row counts against its day's cap whatever its status, except `failed`. The cap is per UTC day, so a row older than a day limits nothing and is kept only as evidence.
+The table is not part of the schema baseline: a workspace that predates it gets the table the first time one of its turns reserves a slot. `purgeDecisionsOlderThan` purges it in the same transaction and under the same seven-day floor — an unlinked legacy row whose `created_at` is older than the cutoff is eligible; linked receipts are purged with their original judgment, not independently. Until then a row counts against its day's cap whatever its status, except `failed`. The cap is per UTC day, so a row older than a day limits nothing and is kept only as evidence.
 
 ## `policy_session_counters`
 
