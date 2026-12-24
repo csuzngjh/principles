@@ -335,6 +335,7 @@ export async function scoreCandidatesHierarchically(
   if (stage1.status === 'degraded' || stage1.status === 'insufficient_context') {
     return {
       ...stage1,
+      scores: new Map<string, number>(),
       routing: {
         mode: 'hierarchical',
         domainCount: cards.length,
