@@ -195,7 +195,7 @@ function readEventInjectionStats(workspaceDir: string, sinceIso: string): { stat
         if (!isRecord(parsed.data)) continue;
         const {hostKind} = parsed.data;
         if (hostKind !== 'openclaw' && hostKind !== 'codex' && hostKind !== 'workbuddy') continue;
-        const sessionId = typeof parsed.data.sessionId === 'string' ? parsed.data.sessionId : '';
+        const sessionId = typeof parsed.data.sessionId === 'string' ? parsed.data.sessionId : (typeof parsed.sessionId === 'string' ? parsed.sessionId : '');
         const {activationIds} = parsed.data;
         if (!Array.isArray(activationIds) || !activationIds.every((id) => typeof id === 'string')) continue;
         const trafficClass = classifySessionTraffic(hostKind, sessionId);
