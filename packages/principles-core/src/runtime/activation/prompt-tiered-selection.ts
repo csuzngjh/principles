@@ -252,7 +252,7 @@ export function selectPromptDirectivesByTier(
   }
 
   // Scored mode: threshold filter first (budget is ceiling, not fill target),
-  // then deterministic descending score order.
+  // then deterministic descending score order for budget admission.
   const qualified: { principle: ActivatedPrinciple; cost: number; index: number; score: number }[] = [];
   for (const item of situationalCandidates) {
     const rawScore = relevanceScores.get(item.principle.activationId);
@@ -280,9 +280,10 @@ export function selectPromptDirectivesByTier(
 
   qualified.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
 
+  const admittedSituational: ActivatedPrinciple[] = [];
   for (const item of qualified) {
     if (runningChars + item.cost <= budgetChars) {
-      included.push(item.principle);
+      admittedSituational.push(item.principle);
       runningChars += item.cost;
     } else {
       truncated = true;
@@ -295,6 +296,19 @@ export function selectPromptDirectivesByTier(
       });
     }
   }
+
+  // KV Cache prefix stability: after score-based admission, emit admitted
+  // Tier 1 (Always-On) and Tier 2 (Situational) blocks in canonical
+  // `principleId ASC, activationId ASC` order so minor score jitter across
+  // turns never shuffles the prompt prefix when the admitted set is unchanged.
+  const compareCanonical = (a: ActivatedPrinciple, b: ActivatedPrinciple): number => {
+    if (a.principleId !== b.principleId) return a.principleId < b.principleId ? -1 : 1;
+    if (a.activationId !== b.activationId) return a.activationId < b.activationId ? -1 : 1;
+    return 0;
+  };
+  included.sort(compareCanonical);
+  admittedSituational.sort(compareCanonical);
+  included.push(...admittedSituational);
 
   return {
     mode: 'scored_tiered',

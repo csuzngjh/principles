@@ -217,7 +217,7 @@ describe('selectPromptDirectivesByTier', () => {
     ]);
   });
 
-  it('orders qualified situational candidates by descending score with deterministic tie-breaking', () => {
+  it('admits qualified situational candidates by descending score with tie-breaking, then emits canonical order for KV Cache stability', () => {
     const p1 = makePrinciple('p1');
     const p2 = makePrinciple('p2');
     const p3 = makePrinciple('p3');
@@ -242,8 +242,9 @@ describe('selectPromptDirectivesByTier', () => {
       ]),
     });
     expect(result.mode).toBe('scored_tiered');
-    // p2 (0.95) first, then p1 (0.8, earlier index than p3).
-    expect(result.included.map((p) => p.principleId)).toEqual(['p2', 'p1']);
+    // Admitted: p2 (0.95) and p1 (0.8, earlier index than p3).
+    // Emitted in canonical principleId ASC order ['p1', 'p2'] so score jitter never busts KV cache.
+    expect(result.included.map((p) => p.principleId)).toEqual(['p1', 'p2']);
     expect(result.truncated).toBe(true);
     expect(result.totalChars).toBe(1600);
   });
@@ -262,10 +263,46 @@ describe('selectPromptDirectivesByTier', () => {
       relevanceScores: scores,
     });
     expect(result.mode).toBe('scored_tiered');
-    expect(result.included.map((p) => p.principleId)).toEqual(['p1', 'p6', 'p13']);
+    // Canonical principleId ASC order within Tier 2 ('p13' < 'p6') for KV Cache stability.
+    expect(result.included.map((p) => p.principleId)).toEqual(['p1', 'p13', 'p6']);
     expect(result.truncated).toBe(false);
     expect(result.withheld).toHaveLength(15);
     expect(result.withheld.every((w) => w.reason === 'below_relevance_threshold')).toBe(true);
+  });
+
+  it('preserves identical canonical directive order across turns when scores jitter (KV Cache stability)', () => {
+    const p1 = makePrinciple('p1');
+    const p2 = makePrinciple('p2');
+    const p3 = makePrinciple('p3');
+    const costs = new Map([
+      [p1.activationId, 300],
+      [p2.activationId, 300],
+      [p3.activationId, 300],
+    ]);
+    const turnA = selectPromptDirectivesByTier({
+      candidates: [p3, p1, p2],
+      budgetChars: 1650,
+      baseChars,
+      blockCharsByActivationId: costs,
+      relevanceScores: new Map([
+        [p1.activationId, 0.85],
+        [p2.activationId, 0.91],
+        [p3.activationId, 0.2],
+      ]),
+    });
+    const turnB = selectPromptDirectivesByTier({
+      candidates: [p3, p1, p2],
+      budgetChars: 1650,
+      baseChars,
+      blockCharsByActivationId: costs,
+      relevanceScores: new Map([
+        [p1.activationId, 0.93],
+        [p2.activationId, 0.82],
+        [p3.activationId, 0.2],
+      ]),
+    });
+    expect(turnA.included.map((p) => p.principleId)).toEqual(['p1', 'p2']);
+    expect(turnB.included.map((p) => p.principleId)).toEqual(['p1', 'p2']);
   });
 
   it('keeps under_budget_passthrough on larger corpora when no usable relevance scores exist yet (cold start)', () => {
