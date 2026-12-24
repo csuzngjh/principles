@@ -5,6 +5,10 @@
  * or changes the review queue. While loading it renders nothing. Any failure
  * (rejection, `success: false`, a body that does not parse) is shown as one
  * calm "can't read right now" sentence with no numbers.
+ *
+ * A rule whose approved level cannot act comes before every count
+ * (SPEC-PD-RULE-POLICY-IMPACT-001 §6.1): a protection that is not running
+ * matters more than how many times the other rules checked something.
  */
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -13,7 +17,13 @@ import { fetchRuleActivitySummary } from '../../api.js';
 import {
   glanceKind,
   glanceTotals,
+  hasUnreadableItems,
+  impactSentence,
   parseRuleActivitySummary,
+  restrictedEntries,
+  type I18nRef,
+  type TranslateFn,
+  type UiRuleActivityEntry,
   type UiRuleActivitySummary,
 } from '../activation/rule-activity.js';
 
@@ -34,6 +44,16 @@ async function readSummary(): Promise<UiRuleActivitySummary | null> {
   }
 }
 
+function translateRef(ref: I18nRef, t: TranslateFn): string {
+  return t(ref.key, { ...ref.params });
+}
+
+/** The verdicts the Owner can open for a rule that cannot act: the ones that called for action, else every verdict. */
+function verdictCountOf(entry: UiRuleActivityEntry): number {
+  if (entry.activity.status !== 'ok') return 0;
+  const { impact } = entry.activity;
+  return impact.blockDecisions > 0 ? impact.blockDecisions : impact.evaluated;
+}
 export function RuleGlance() {
   const { t } = useTranslation();
   const [state, setState] = useState<GlanceState>({ status: 'loading' });
@@ -52,10 +72,15 @@ export function RuleGlance() {
   const kind = glanceKind(summary);
   const totals = summary === null ? null : glanceTotals(summary);
   const notRunning = totals?.notRunning ?? 0;
-  const partial = summary !== null && (kind === 'normal' || kind === 'allZero')
+  const restricted = summary === null ? [] : restrictedEntries(summary);
+  const [firstRestricted, ...otherRestricted] = restricted;
+  const firstSentence = firstRestricted === undefined ? null : impactSentence(firstRestricted);
+  // The verdicts the Owner can open for a rule that cannot act: the ones that called for action, else every verdict.
+  const firstVerdicts = firstRestricted === undefined ? 0 : verdictCountOf(firstRestricted);
+  const partial = summary !== null && (kind === 'normal' || kind === 'allZero' || kind === 'attention')
     && (summary.entries.some(entry => entry.runningState.state === 'unknown'
       || (entry.runningState.state === 'running' && entry.activity.status === 'unavailable'))
-      || summary.unavailable.some(item => item.notRunning !== true));
+      || summary.unavailable.some(item => item.notRunning !== true && item.malformed !== true));
 
   // `hidden` with every rule not running keeps the not-running sentence and the link.
   if (kind === 'hidden' && notRunning === 0) return null;
@@ -64,7 +89,7 @@ export function RuleGlance() {
     sentence = null;
   } else if (kind === 'unreadable' || totals === null) {
     sentence = t('pages.today.rules.unavailable');
-  } else if (kind === 'allZero') {
+  } else if (kind === 'allZero' || (kind === 'attention' && totals.checked === 0)) {
     sentence = t('pages.today.rules.allZero', { rules: totals.runningRuleCount });
   } else {
     sentence = t('pages.today.rules.glance', {
@@ -78,8 +103,42 @@ export function RuleGlance() {
 
   return (
     <div className="mt-4 space-y-1 text-body leading-relaxed text-ink-3" data-testid="rule-glance">
+      {kind === 'attention' && totals !== null && (
+        <div className="space-y-1" data-testid="rule-glance-restricted">
+          <p className="text-ink-2">{t('pages.today.rules.restricted', { count: totals.restrictedRuleCount })}</p>
+          {firstRestricted !== undefined && firstSentence !== null && (
+            <p className="text-ink" data-testid="rule-glance-restricted-rule">
+              <strong className="font-medium">{firstRestricted.title}</strong>
+              {'　'}
+              {translateRef(firstSentence, t)}
+            </p>
+          )}
+          {otherRestricted.length > 0 && (
+            <p data-testid="rule-glance-restricted-others">{t('pages.today.rules.restrictedOthers', { count: otherRestricted.length })}</p>
+          )}
+          <p className="space-x-4">
+            {firstRestricted !== undefined && (
+              <Link
+                to={`/activation?activationId=${encodeURIComponent(firstRestricted.activationId)}`}
+                className="inline-block text-gov underline underline-offset-4"
+                data-testid="rule-glance-review-enforcement"
+              >
+                {t('pages.today.rules.reviewEnforcement')}
+              </Link>
+            )}
+            {firstRestricted !== undefined && firstVerdicts > 0 && (
+              <Link to={RULE_OVERVIEW_PATH} className="inline-block text-gov underline underline-offset-4" data-testid="rule-glance-view-verdicts">
+                {t('pages.today.rules.viewVerdicts', { count: firstVerdicts })}
+              </Link>
+            )}
+          </p>
+        </div>
+      )}
       {sentence !== null && <p data-testid="rule-glance-sentence">{sentence}</p>}
       {partial && <p data-testid="rule-glance-partial">{t('pages.today.rules.partial')}</p>}
+      {summary !== null && hasUnreadableItems(summary) && (
+        <p data-testid="rule-glance-unreadable-items">{t('pages.today.rules.unreadableItems')}</p>
+      )}
       {notRunning > 0 && (
         <p data-testid="rule-glance-not-running">{t('pages.today.rules.notRunning', { count: notRunning })}</p>
       )}

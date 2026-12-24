@@ -178,8 +178,32 @@ describe('continue-observing keeps a RulePolicy shadow evaluable (task 1.2, Cons
     }
   }
 
-  it('model: an explicit valid enforcement is carried by the new row and the rule stays evaluable', async () => {
-    await modelContinue(EXPLICIT, 'continue-explicit-1');
+  // SPEC-PD-RULE-POLICY-IMPACT-001 R1 narrowed what an explicit enforcement may do here: it no
+  // longer replaces the approved level (that is an approval, and goes through recovery or
+  // promotion). It is either the approved level — written, exactly as inheriting it would be —
+  // or refused with no row. A level is still supplied when nothing is approved yet.
+  it('model: an explicit enforcement that repeats the approved one is carried by the new row and the rule stays evaluable', async () => {
+    await modelContinue(OBSERVE, 'continue-explicit-1');
+    const { verdict, rows } = await readState();
+    expect(rows).toHaveLength(2);
+    expect(JSON.parse(String(rows[1]?.enforcement_json))).toEqual(OBSERVE);
+    expect(verdict).toEqual({ evaluable: true });
+  });
+
+  it('model: an explicit enforcement that differs from the approved one is refused and writes no row', async () => {
+    await expect(modelContinue(EXPLICIT, 'continue-explicit-change')).rejects.toMatchObject({
+      code: 'policy_enforcement_change_requires_reapproval',
+      detail: { reason: 'approved_level_change', allowedStarts: ['observe'] },
+    });
+    const { verdict, rows } = await readState();
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(String(rows[0]?.enforcement_json))).toEqual(OBSERVE);
+    expect(verdict).toEqual({ evaluable: true });
+  });
+
+  it('model: with no level approved yet, an explicit valid enforcement is written and the rule becomes evaluable', async () => {
+    await reseedWithoutEnforcement();
+    await modelContinue(EXPLICIT, 'continue-explicit-first');
     const { verdict, rows } = await readState();
     expect(rows).toHaveLength(2);
     expect(JSON.parse(String(rows[1]?.enforcement_json))).toEqual(EXPLICIT);
@@ -209,11 +233,24 @@ describe('continue-observing keeps a RulePolicy shadow evaluable (task 1.2, Cons
     expect(rows[0]?.enforcement_json).toBeNull();
   });
 
-  it('route: a body with an explicit enforcement succeeds and is persisted', async () => {
-    const { status, json } = await postRoute({ idempotencyKey: 'continue-route-explicit', reasonCode: 'collect_more_evidence', enforcement: EXPLICIT });
+  it('route: a body repeating the approved enforcement succeeds and is persisted', async () => {
+    const { status, json } = await postRoute({ idempotencyKey: 'continue-route-explicit', reasonCode: 'collect_more_evidence', enforcement: OBSERVE });
     expect(status, JSON.stringify(json)).toBe(200);
     const { verdict, rows } = await readState();
-    expect(JSON.parse(String(rows[1]?.enforcement_json))).toEqual(EXPLICIT);
+    expect(JSON.parse(String(rows[1]?.enforcement_json))).toEqual(OBSERVE);
+    expect(verdict).toEqual({ evaluable: true });
+  });
+
+  it('route: a body changing the approved enforcement is a 409 that names the field and the level to send, and writes nothing', async () => {
+    const { status, json } = await postRoute({ idempotencyKey: 'continue-route-explicit-change', reasonCode: 'collect_more_evidence', enforcement: EXPLICIT });
+    expect(status, JSON.stringify(json)).toBe(409);
+    expect(json.error).toBe('policy_enforcement_change_requires_reapproval');
+    // The same `enforcement` object a refused promotion returns.
+    expect(json.enforcement).toEqual({ field: 'enforcement.start', reason: 'approved_level_change', allowedStarts: ['observe'] });
+    expect(String(json.nextAction)).toMatch(/approved level \(observe\)/);
+    const { verdict, rows } = await readState();
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(String(rows[0]?.enforcement_json))).toEqual(OBSERVE);
     expect(verdict).toEqual({ evaluable: true });
   });
 

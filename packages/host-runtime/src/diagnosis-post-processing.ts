@@ -6,6 +6,7 @@ import {
   type EffectivePdConfig,
   type SourceMaterialAuthorizationPort,
 } from '@principles/core/runtime';
+import { isAutomaticPainSubmissionAuthorized } from './auto-pain-authorization.js';
 import { resolveWorkspacePipelineHostDeps } from './workspace-pipeline-host-deps.js';
 
 const DEFAULT_POST_PROCESSING_LIMIT = 2;
@@ -47,13 +48,21 @@ export async function runSucceededDiagnosisPostProcessing(
   const { workspaceDir, owner, effectiveConfig, sourceMaterialAuthorization, emitEvent } = options;
   const handle = await createRuntimeStateHandle({ workspaceDir, readonly: false, bootstrapIfMissing: false });
   try {
-    const { eligible: backlog, corrupt } = await handle.stateManager.listDiagnosisPostProcessingBacklog({ limit: DEFAULT_POST_PROCESSING_LIMIT });
-    const { eligible: backlogAll, corrupt: corruptAll } = await handle.stateManager.listDiagnosisPostProcessingBacklog({ limit: BACKLOG_REPORT_LIMIT });
-    const oldestCreatedAt = backlogAll[0]?.createdAt;
-    const blocked = corruptAll.map(({ candidateId }) => ({
-      candidateId,
-      reason: 'admission_json_corrupt: repair or re-run the diagnosis (pd candidate show reports the unreadable disposition)',
-    }));
+    const { eligible, corrupt, pausedAutomatic = [] } = await handle.stateManager.listDiagnosisPostProcessingBacklog({
+      limit: BACKLOG_REPORT_LIMIT,
+      ...(!isAutomaticPainSubmissionAuthorized(workspaceDir)
+        ? { pausedAutomaticLimit: DEFAULT_POST_PROCESSING_LIMIT } : {}),
+    });
+    const backlog = eligible.slice(0, DEFAULT_POST_PROCESSING_LIMIT);
+    const [oldestCreatedAt] = [eligible[0]?.createdAt, pausedAutomatic[0]?.createdAt]
+      .filter((createdAt) => createdAt !== undefined).sort();
+    const blocked = [
+      ...corrupt.map(({ candidateId }) => ({
+        candidateId,
+        reason: 'admission_json_corrupt: repair or re-run the diagnosis (pd candidate show reports the unreadable disposition)',
+      })),
+      ...pausedAutomatic.map(({ candidateId }) => ({ candidateId, reason: 'auto_pain_unauthorized' })),
+    ];
     const resumedTaskIds = new Set<string>();
     if (backlog.length > 0) {
       const stateDir = path.join(workspaceDir, '.state');
@@ -98,14 +107,14 @@ export async function runSucceededDiagnosisPostProcessing(
     const report = {
       resumedTaskIds: [...resumedTaskIds],
       processedCount: backlog.length,
-      remainingCount: Math.max(0, backlogAll.length - backlog.length),
+      remainingCount: eligible.length - backlog.length,
       oldestAgeMs: oldestCreatedAt !== undefined ? Math.max(0, Date.now() - Date.parse(oldestCreatedAt)) : null,
       blocked,
     };
     if (corrupt.length > 0) {
-      emitEvent('ADMISSION_CORRUPT', JSON.stringify({ candidateIds: corruptAll.map((entry) => entry.candidateId) }));
+      emitEvent('ADMISSION_CORRUPT', JSON.stringify({ candidateIds: corrupt.map((entry) => entry.candidateId) }));
     }
-    if (backlog.length > 0) emitEvent('POST_PROCESSING', JSON.stringify(report));
+    if (backlog.length > 0 || pausedAutomatic.length > 0) emitEvent('POST_PROCESSING', JSON.stringify(report));
     return report;
   } finally {
     await handle.close().catch(() => undefined);

@@ -131,3 +131,56 @@ describe('RulePolicyConsoleModel task 28/29 evidence display reads', () => {
     expect(overview.factRequests[0]).toMatchObject({ observe: 'whether the host displayed the reminder', requestCount: 1, status: 'open' });
   });
 });
+
+// Real store + Owner-facing model; no host/model/provider involved.
+describe('RulePolicy block feedback targets', () => {
+  it('only offers and persists feedback on live tool-call block verdicts', () => {
+    const dir = workspace();
+    const rows = [
+      { key: 'not-triggered', conclusion: 'observe', exprResult: 'false', mode: 'live', notes: [], eligible: false },
+      { key: 'satisfied', conclusion: 'satisfied', exprResult: 'true', mode: 'live', notes: [], eligible: false },
+      { key: 'waived', conclusion: 'waived', exprResult: 'true', mode: 'live', notes: [], eligible: false },
+      { key: 'reminded', conclusion: 'remind', exprResult: 'true', mode: 'live', notes: [], eligible: false },
+      { key: 'unknown', conclusion: 'unknown', exprResult: 'unknown', mode: 'live', notes: [], eligible: false },
+      { key: 'pushback', conclusion: 'observe', exprResult: 'true', mode: 'live', notes: ['evaluation_point:turn_end', 'policy_conclusion:pushback', 'pushback_sent'], eligible: false },
+      { key: 'old-turn-note', conclusion: 'block', exprResult: 'true', mode: 'live', notes: ['evaluation_point:turn_end'], eligible: false },
+      { key: 'turn_end:truncated', conclusion: 'block', exprResult: 'true', mode: 'live', notes: [], eligible: false },
+      { key: 'shadow-block', conclusion: 'block', exprResult: 'true', mode: 'shadow', notes: [], eligible: false },
+      { key: 'normal-tool', conclusion: 'block', exprResult: 'true', mode: 'live', notes: [], eligible: true },
+      { key: 'scope-drift', conclusion: 'block', exprResult: 'false', mode: 'live', notes: ['policy_reason:scope_drift'], eligible: true },
+    ] as const;
+    const connection = new SqliteConnection(dir);
+    const ids: string[] = [];
+    try {
+      const ledger = new SqliteDecisionLedgerStore(connection);
+      for (const row of rows) {
+        const decision = ledger.recordDecision({
+          ruleId: 'rule-feedback', ruleLineageId: 'lineage-feedback', artifactId: 'artifact-feedback', activationId: 'activation-feedback',
+          mode: row.mode, hostKind: 'codex', projectWorkspacePath: dir, hostSessionId: 'session-feedback', toolCallId: row.key,
+          exprResult: row.exprResult, conclusion: row.conclusion, missing: { acts: [], customChecks: [] },
+          trace: { conditions: [], unknownFacts: [], notes: [...row.notes] },
+          facts: { 'action.tool': 'Write' }, advisoryDelivered: false,
+        }, new Date());
+        ids.push(decision.decisionId);
+      }
+    } finally { connection.close(); }
+
+    const model = new RulePolicyConsoleModel(dir, owner);
+    const judgments = model.getOverview().recentJudgments;
+    for (const [index, row] of rows.entries()) {
+      const decisionId = ids[index]!;
+      if (row.mode === 'live') expect(judgments.find(item => item.decisionId === decisionId)?.blockLabelEligible, row.key).toBe(row.eligible);
+      for (const label of ['correct_block', 'false_positive'] as const) {
+        expect(model.labelDecision({ decisionId, label }).ok, `${row.key} ${label}`).toBe(row.eligible);
+      }
+    }
+    const verify = new SqliteConnection(dir);
+    try {
+      const db = verify.getDb();
+      expect(db.prepare("SELECT COUNT(*) AS n FROM policy_labels").get()).toEqual({ n: 4 });
+      expect(db.prepare("SELECT COUNT(*) AS n FROM policy_label_cases").get()).toEqual({ n: 4 });
+      expect(db.prepare("SELECT COUNT(*) AS n FROM policy_label_cases WHERE expect='trigger'").get()).toEqual({ n: 2 });
+    } finally { verify.close(); }
+  });
+});
+

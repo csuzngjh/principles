@@ -17,10 +17,11 @@ export type { SituationGuidanceArgs } from './policy-messages.js';
 export {
   validateRulePolicyV2,
   validatePolicyEnforcement,
+  checkPolicyEnforcementCompatibility,
   referencedFactIds,
   effectiveExemptPrefixes,
 } from './rule-policy.js';
-export type { RulePolicyV2, PolicyEnforcement } from './rule-policy.js';
+export type { RulePolicyV2, PolicyEnforcement, PolicyEnforcementHost } from './rule-policy.js';
 export { RULE_HOST_ADVISORY_MAX } from '../rule-host-contracts.js';
 export { simulatePolicyReplay, reconstructSourcePolicyTestCase } from './policy-replay.js';
 export type { ReplayReport, ReplayTimelineCall, SessionTimeline } from './policy-replay.js';
@@ -35,8 +36,8 @@ export { renderRulePolicyCard, rulePolicyCardHostFromArtifact } from './rule-pol
 export type { RulePolicyCard, RulePolicyCardHost } from './rule-policy-card.js';
 export { summarizeRuleActivity } from './rule-activity-summary.js';
 export type { RuleActivityDecisionInput, RuleActivityDigest } from './rule-activity-summary.js';
-export { validateRulePolicyArtifactContent, isRulePolicyArtifactContent } from './policy-artifact.js';
-export type { RulePolicyArtifactContent, PolicyArtifactGenerationReport } from './policy-artifact.js';
+export { validateRulePolicyArtifactContent, isRulePolicyArtifactContent, policyEnforcementConstraintOf } from './policy-artifact.js';
+export type { RulePolicyArtifactContent, PolicyArtifactGenerationReport, PolicyEnforcementConstraint } from './policy-artifact.js';
 
 export type {
   PolicyGenerationEvidence,

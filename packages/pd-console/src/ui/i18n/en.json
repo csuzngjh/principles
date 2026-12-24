@@ -267,11 +267,16 @@
       "workbench": "Full workbench ›",
       "rules": {
         "partial": "Some rule states or activity are unavailable. The counts only cover rules that could be read.",
-        "glance": "In the past 7 days, {{rules}} rule(s) checked {{checked}} agent action(s): the agent said it had already done the required step {{followed}} time(s), was reminded {{reminded}} time(s) and was blocked {{blocked}} time(s).",
+        "glance": "In the past 7 days, {{rules}} rule(s) checked {{checked}} agent action(s): the agent said it had already done the required step {{followed}} time(s), was reminded {{reminded}} time(s), and got a block verdict {{blocked}} time(s) (whether the host stopped it is not confirmed).",
         "allZero": "{{rules}} rule(s) running; none has met an action to check in the past 7 days.",
         "notRunning": "{{count}} rule(s) are not running.",
         "unavailable": "Rule status can’t be read right now.",
-        "link": "See these rules ›"
+        "link": "See these rules ›",
+        "restricted": "{{count}} rule(s) cannot act the way you approved.",
+        "restrictedOthers": "{{count}} more rule(s) cannot act the way you approved.",
+        "reviewEnforcement": "Review the enforcement level",
+        "viewVerdicts": "See these {{count}} verdict(s)",
+        "unreadableItems": "Some rule activity could not be read and is not counted above."
       },
       "finished": {
         "title": "You reviewed all {{count}} items today.",
@@ -371,7 +376,7 @@
       },
       "channel": {
         "prompt": "Reply check",
-        "code": "Pre-edit check",
+        "code": "Automatic check",
         "archive": "Archive",
         "unknown": "Work check"
       },
@@ -507,6 +512,94 @@
         "consentFlagOnWithoutGrant": "Reading starts after a consent decision is made (setup flow or your explicit directive).",
         "consentUnreadable": "Check the workspace .pd directory's read permissions, then refresh this page."
       }
+    },
+    "principleUsage": {
+      "title": "Principle usage and collection breakpoints",
+      "description": "Per-host view of injections, self-reports, and verifiable behavior over the last 7 days. Internal-session traffic is listed separately and excluded from totals.",
+      "degraded": "Some data is unavailable; figures may be incomplete",
+      "note": {
+        "injectionIsNotBehaviorChange": "Injection means a principle entered the context — not that behavior changed. A self-report is a model claim, not runtime verification."
+      },
+      "state": {
+        "observed": "Observed",
+        "not_found": "Not found",
+        "not_collected": "Not collected",
+        "unreadable": "Unreadable",
+        "absent": "Not initialized"
+      },
+      "authorization": {
+        "granted": "Authorized",
+        "blocked": "Not authorized",
+        "consentDecision": {
+          "granted": "Granted",
+          "revoked": "Revoked",
+          "not_present": "Not set",
+          "unreadable": "Unreadable"
+        }
+      },
+      "traffic": {
+        "title": "Traffic (7 days)",
+        "nonInternal": "Other sessions",
+        "internal": "Internal sessions",
+        "probe": "Probe sessions",
+        "unknown": "Unclassifiable",
+        "summary": "{{events}} injections · {{sessions}} sessions"
+      },
+      "sections": {
+        "lastUserTurn": "Last user turn",
+        "lastReply": "Last reply",
+        "checkpoints": "Checkpoints",
+        "confirmationFailures": "Confirmation failures",
+        "pain": "Pain",
+        "approvals": "Approvals",
+        "injections": "Injections",
+        "selfReports": "Self-reports",
+        "verifiableBehavior": "Verifiable behavior"
+      },
+      "trafficClass": {
+        "internal": "internal session",
+        "probe": "probe session",
+        "non_internal": "other session",
+        "unknown": "unclassifiable"
+      },
+      "injections": {
+        "coverage": {
+          "ledger": "Ledger (7 days)",
+          "event_log": "Event log (7 days)"
+        },
+        "truncated": "Event log was truncated; figures are lower bounds"
+      },
+      "verifiableBehavior": {
+        "summary": "Runtime-verified {{runtimeVerified}} · episodes {{episodes}} · effects {{effects}} · outcomes {{outcomes}}",
+        "unprovenOpportunities": "{{count}} opportunities with unproven identity"
+      },
+      "confirmationFailures": {
+        "summary": "{{total}} abandoned",
+        "byReason": {
+          "classifier_unavailable": "Classifier unavailable",
+          "ttl_expired": "Confirmation expired",
+          "source_revoked": "Source revoked",
+          "attempts_exhausted": "Retries exhausted",
+          "other": "Other reason"
+        }
+      },
+      "approvals": {
+        "summary": "{{pending}} pending · {{decided}} decided (workspace-wide)"
+      },
+      "checkpoints": {
+        "summary": "{{count}} checkpoints"
+      },
+      "breakpoints": {
+        "title": "Collection breakpoints",
+        "checkpoint_not_wired": "Checkpoint ingestion is not wired for this host",
+        "confirmation_failures": "Abandoned confirmations recorded",
+        "observation_identity_unproven": "Observation opportunities have unproven identity",
+        "internal_delivery_evidence_gap": "Internal sessions have injection records but no delivery evidence"
+      },
+      "reason": "Reason code",
+      "nextAction": "Next action",
+      "unreachable": "Principle-usage data is temporarily unavailable. Please try again later.",
+      "loading": "Loading…"
     },
     "focus": {
       "loadingHint": "Reading what needs your attention, the evidence, and the governance state. This usually takes a few seconds.",
@@ -1962,8 +2055,8 @@
       "checkDetails": "View each check",
       "evidenceDetails": "View evidence data",
       "actions": {
-        "codeShadow": "Before code edits · shadow run",
-        "codeLive": "Before code edits · live",
+        "codeShadow": "Automatic check · shadow run",
+        "codeLive": "Automatic check · live",
         "promptLive": "Reply check · live",
         "promptShadow": "Reply check · shadow run",
         "archive": "Archive",
@@ -2059,15 +2152,32 @@
         "start": {
           "observe": "Observe only",
           "remind": "Remind",
-          "block": "Block"
+          "block": "Block",
+          "pushback": "Ask for a follow-up"
         },
-        "remindHosts": "Codex can receive a pre-tool reminder in context. OpenClaw and WorkBuddy only observe and accumulate no reminder escalations. Verify subsequent actions separately.",
+        "remindHosts": "Only Codex can deliver a reminder before a tool call; OpenClaw and WorkBuddy cannot choose this level. Whether the agent then follows the reminder is verified separately.",
         "escalateNever": "never escalate",
         "escalateCount": "escalate after {{count}}",
         "quotaCount": "{{count}}",
         "incomplete": "Choose the initial strength, escalation behavior when relevant, and waiver quota before confirming.",
         "applySuggestion": "Use suggestion",
-        "suggestionApplied": "Suggestion applied"
+        "suggestionApplied": "Suggestion applied",
+        "point": {
+          "tool_call": "This rule is checked before a tool call runs, so PD can act before the action happens.",
+          "turn_end": "This rule is checked after a reply has ended. A reply that was already sent cannot be taken back.",
+          "mixed": "This rule mixes checks after the reply and before tool calls. It cannot go live yet.",
+          "unknown": "Where this rule is checked could not be read."
+        },
+        "unavailable": {
+          "incompatible_enforcement": "cannot act at the point where the rule is judged",
+          "host_capability_unavailable": "this host has no channel for it",
+          "policy_kind_not_evaluable": "the rule mixes two check points",
+          "unknown": "not offered for this rule"
+        },
+        "configuredLabel": "Enforcement in effect",
+        "restartTitle": "Restart the observation with another level",
+        "restartHint": "This rule’s current level cannot act; right now it only checks and records. Choose a level and restart the observation: during the new observation the rule still only records and does nothing to the agent. Earlier records are kept and the new observation starts from zero.",
+        "restartButton": "Restart observation with this level"
       },
       "emergencyDeactivate": "Emergency deactivate",
       "recoverToShadow": "Recover to a new Shadow",
@@ -3563,9 +3673,9 @@
         "cohort": "Tasks created in window · succeeded / total / failed / awaiting review / retries / measured waits · mean wait / mean time to success (ms)",
         "inventory": "Pending candidates / approvals now · runs / labels in window",
         "queue": "Stage · status · tasks · attempts · oldest creation · last update",
-        "legend": "Host · rule · activation · mode · decisions / triggered / unknown / tool reminders delivered / block verdicts / waived / pushbacks accepted / pushbacks completed",
+        "legend": "Host · rule · activation · mode · decisions / triggered / unknown / tool reminders delivered / block verdicts / waived / pushbacks accepted / pushbacks completed / verdicts after the turn ended / verdicts that could not act · evaluation point",
         "empty": "No recorded decisions. Check hook coverage and applicable opportunities.",
-        "limit": "Block verdicts do not prove a host refusal. Verify native receipts and independent subsequent tasks."
+        "limit": "Block verdicts do not prove a host refusal; a verdict after the turn ended cannot stop a reply that was already sent, and a verdict that could not act did nothing to the agent. Verify native receipts and independent subsequent tasks."
       },
       "behaviorEvidence": {
         "title": "Review behavior examples",
@@ -3802,10 +3912,12 @@
         "badge": {
           "liveObserve": "Running · records only",
           "liveRemind": "Running · will remind",
-          "liveBlock": "Running · will block",
+          "liveBlock": "Running · will request a block",
           "shadow": "Observation period · the agent is not interrupted",
           "notRunning": "Not running",
-          "unknown": "Status unknown"
+          "unknown": "Status unknown",
+          "livePushback": "Running · will ask for a follow-up",
+          "liveRestricted": "Running · level restricted"
         },
         "enforcementLabel": "How it acts",
         "reasonLabel": "Why",
@@ -3840,10 +3952,15 @@
             "followed": "the agent said it had already done the required step {{count}} time(s)",
             "reminded": "reminded {{count}} time(s)",
             "remindedWithUndelivered": "reminded {{count}} time(s) ({{undelivered}} not delivered)",
-            "blocked": "blocked {{count}} time(s)",
+            "blocked": "{{count}} block verdict(s) (not confirmed as stopped)",
             "recordedOnly": "only recorded {{count}} time(s)",
             "waived": "let through after the agent explained {{count}} time(s)",
-            "undecidable": "could not be judged {{count}} time(s)"
+            "undecidable": "could not be judged {{count}} time(s)",
+            "unexecutable": "{{count}} verdict(s) that could not act (the reply was already sent)",
+            "notTriggered": "not triggered {{count}} time(s)",
+            "pushbackRequested": "asked for a follow-up {{count}} time(s)",
+            "pushbackUndelivered": "{{count}} follow-up request(s) not sent",
+            "pushbackWouldSend": "would have asked for a follow-up {{count}} time(s)"
           },
           "shadow": {
             "line": "In the past 7 days, the rule would have reminded {{reminded}} time(s) and would have blocked {{blocked}} time(s). Both were only recorded; the agent was not interrupted.",
@@ -3869,10 +3986,15 @@
               "followed": "The agent said it had already done the required step",
               "reminded": "The agent was reminded",
               "reminder_undelivered": "A reminder was due but was not delivered",
-              "blocked": "The action was blocked",
+              "blocked": "Block verdict; not confirmed as stopped",
               "recorded_only": "Recorded only; no reminder",
               "waived": "Let through after the agent explained",
-              "undecidable": "Could not be judged"
+              "undecidable": "Could not be judged",
+              "not_triggered": "The rule was not triggered",
+              "unexecutable": "Called for action, but the current level cannot act",
+              "pushback_would_send": "Would have asked for a follow-up turn",
+              "pushback_requested": "Asked the agent for a follow-up turn",
+              "pushback_undelivered": "Wanted to ask for a follow-up turn, but it was not sent"
             },
             "shadow": {
               "followed": "The agent said it had already done the required step",
@@ -3881,14 +4003,21 @@
               "blocked": "Would have blocked; the agent was not interrupted",
               "recorded_only": "Recorded only",
               "waived": "Let through after the agent explained",
-              "undecidable": "Could not be judged"
+              "undecidable": "Could not be judged",
+              "not_triggered": "The rule was not triggered",
+              "unexecutable": "Called for action, but the current level cannot act",
+              "pushback_would_send": "Would have asked for a follow-up turn",
+              "pushback_requested": "Would have asked for a follow-up turn; the agent was not disturbed",
+              "pushback_undelivered": "Would have asked for a follow-up turn; the agent was not disturbed"
             }
           }
         },
         "technical": {
           "summary": "Technical info",
           "ruleId": "Rule ID: {{id}}"
-        }
+        },
+        "unreadableItems": "Some rule activity could not be read; this list is incomplete.",
+        "dataTime": "Data as of {{time}}; covers everything since {{since}}."
       },
       "conclusion": {
         "unknown": "Could not be judged",
@@ -3896,7 +4025,7 @@
         "waived": "Let through after the agent explained",
         "observe": "Recorded only",
         "remind": "Reminder",
-        "block": "Blocked"
+        "block": "Block verdict"
       },
       "mode": {
         "live": "Running",
@@ -3906,8 +4035,9 @@
       "enforcementSentence": {
         "start": {
           "observe": "Only records the action, with no reminder or block",
-          "remind": "Reminds the agent first",
-          "block": "Blocks the action right away"
+          "remind": "Remind the agent first when the rule is not met",
+          "block": "Request a block when the rule is not met",
+          "pushback": "After the reply, ask the agent to do the missing step in a follow-up turn"
         },
         "escalation": {
           "never": "never gets stricter on its own",
@@ -3983,7 +4113,7 @@
       "labelSaved": "Label saved as a permanent test case",
       "sessionsTitle": "Sessions, declarations and appeals",
       "noSessions": "No policy sessions are currently retained.",
-      "sessionCounts": "{{decisions}} judgments · {{blocks}} blocks",
+      "sessionCounts": "{{decisions}} judgments · {{blocks}} block verdicts (including simulations; actual blocking unconfirmed)",
       "declarationsTitle": "Declarations and waivers",
       "noDeclarations": "No declaration or waiver is recorded for this session.",
       "toolCallId": "Trajectory row id",
@@ -4020,7 +4150,37 @@
       "crossCheckTitle": "Evidence cross-check",
       "crossCheckUnavailable": "Cross-check unavailable or nothing checkable; this is not a zero score.",
       "auditReason": "Audit reason",
-      "declarationRaw": "Raw declaration"
+      "declarationRaw": "Raw declaration",
+      "impact": {
+        "turnEndUnexecutable": "{{count}} verdict(s) after the reply ended called for a block. The reply was already out: the current level cannot stop it, and no follow-up was requested.",
+        "turnEnd": "Checked after the reply: in the past 7 days PD asked for a follow-up {{requested}} time(s). Whether the agent then did it, or will do it unprompted next time, is not known yet.",
+        "turnEndUndelivered": "Checked after the reply: in the past 7 days PD asked for a follow-up {{requested}} time(s); {{undelivered}} more request(s) were not sent. Whether the agent then did it, or will do it unprompted next time, is not known yet.",
+        "turnEndShadow": "Checked after the reply: {{count}} time(s) in the trial a follow-up would have been requested; the agent was not disturbed.",
+        "toolCall": "Checked before tool calls: {{count}} block verdict(s) in the past 7 days; whether the host stopped them is not confirmed.",
+        "toolCallShadow": "Checked before tool calls: {{count}} time(s) in the trial a block would have been requested; the agent was not disturbed.",
+        "restricted": {
+          "incompatible_enforcement": "This rule’s level cannot act at the point where the rule is judged.",
+          "host_capability_unavailable": "This host has no channel for this rule’s level.",
+          "policy_kind_not_evaluable": "This rule mixes checks after the reply and before tool calls, so no level can act on it yet.",
+          "unknown": "This rule’s level cannot act."
+        },
+        "restrictedTitle": "The enforcement level needs to be chosen again",
+        "stillRecording": "The rule still checks and records, but does nothing to the agent.",
+        "approvedLevel": "You approved: {{level}}",
+        "checkPoint": {
+          "turn_end": "After the reply",
+          "tool_call": "Before tool calls",
+          "mixed": "After the reply and before tool calls",
+          "unknown": "at an unknown point"
+        },
+        "behaviorUnknown": "Whether the agent’s later behaviour changed is not measured yet.",
+        "checkPointLabel": "Checked",
+        "distribution": {
+          "call": "{{evaluated}} tool-call check(s): {{decisions}} called for action, {{notTriggered}} not triggered, {{undecidable}} undecidable.",
+          "turn": "{{evaluated}} turn check(s): {{decisions}} called for action, {{notTriggered}} not triggered, {{undecidable}} undecidable.",
+          "unknown": "{{evaluated}} check(s): {{decisions}} called for action, {{notTriggered}} not triggered, {{undecidable}} undecidable."
+        }
+      }
     }
   },
   "components": {

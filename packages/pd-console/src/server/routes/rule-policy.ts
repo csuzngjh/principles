@@ -54,7 +54,7 @@ function nonEmpty(value: unknown): string | null {
 }
 
 function sendMutation(res: ServerResponse, result: Awaited<ReturnType<RulePolicyConsoleModel['approveChallenger']>>): void {
-  if (!result.ok) { sendError(res, result.statusCode, result.reason, result.nextAction, { nextAction: result.nextAction }); return; }
+  if (!result.ok) { sendError(res, result.statusCode, result.reason, result.nextAction, { nextAction: result.nextAction, ...(result.details ?? {}) }); return; }
   sendSuccess(res, result);
 }
 

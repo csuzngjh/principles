@@ -6,9 +6,13 @@
  * need to render, so the components carry no counting or branching logic.
  *
  * The UI never imports server code: the types below mirror the response shape
- * and are the only thing the components trust. Anything that fails a guard is
- * dropped (entries, moments, unavailable items) or reported as unavailable
- * (counts); a missing count is never defaulted to zero.
+ * and are the only thing the components trust. A moment that fails a guard is
+ * dropped; an entry or unavailable item that fails one becomes an "unreadable"
+ * item instead of vanishing; unreadable counts make the activity unavailable.
+ * A missing count is never defaulted to zero.
+ *
+ * What a verdict proves is the server's judgement (`impact`): this module picks
+ * the sentence and fills in numbers, and never calls a verdict "intercepted".
  */
 import { truncateByCodePoints } from '../../utils/reading-layout.js';
 
@@ -16,19 +20,31 @@ import { truncateByCodePoints } from '../../utils/reading-layout.js';
 
 export type UiOutcomeCategory =
   | 'followed'
+  | 'not_triggered'
+  | 'recorded_only'
   | 'reminded'
   | 'reminder_undelivered'
   | 'blocked'
-  | 'recorded_only'
+  | 'unexecutable'
+  | 'pushback_requested'
+  | 'pushback_undelivered'
+  | 'pushback_would_send'
   | 'waived'
   | 'undecidable';
 
 export interface UiOutcomeCounts {
   readonly followed: number;
+  readonly not_triggered: number;
+  readonly recorded_only: number;
   readonly reminded: number;
   readonly reminder_undelivered: number;
+  /** Verdicts of `block`. A verdict reached before a tool call; whether the host then stopped it is not recorded. */
   readonly blocked: number;
-  readonly recorded_only: number;
+  /** Verdicts whose level could not act: reached after the turn had ended, or with no branch there. Never "blocked". */
+  readonly unexecutable: number;
+  readonly pushback_requested: number;
+  readonly pushback_undelivered: number;
+  readonly pushback_would_send: number;
   readonly waived: number;
   readonly undecidable: number;
 }
@@ -41,12 +57,51 @@ export interface UiRuleActivityMoment {
   readonly missingSteps: readonly { readonly name: string; readonly recognized: boolean }[];
 }
 
-export type UiEnforcementStart = 'observe' | 'remind' | 'block';
+export type UiEnforcementStart = 'observe' | 'remind' | 'block' | 'pushback';
 
 export interface UiEnforcement {
   readonly start: UiEnforcementStart;
   readonly escalateAfterReminders: number | null;
   readonly waiverQuota: number;
+}
+
+export type UiEvaluationPoint = 'tool_call' | 'turn_end' | 'mixed' | 'unknown';
+
+/** Why the configured level does not act as configured. The server's judgement; the UI only picks the sentence. */
+export interface UiRestriction {
+  /** A short machine code, e.g. `incompatible_enforcement` or `host_capability_unavailable`. */
+  readonly reason: string;
+  /** The levels the server accepts for this rule instead. */
+  readonly allowedStarts: readonly UiEnforcementStart[];
+}
+
+/**
+ * What the rule's verdicts prove about its effect (SPEC-PD-RULE-POLICY-IMPACT-001 R2).
+ * Every number counts verdicts or recorded sends. None counts what the agent did
+ * afterwards: `behaviorChange` says so instead of a number.
+ */
+export interface UiRuleActivityImpact {
+  readonly hosts: readonly string[];
+  readonly evaluationPoint: UiEvaluationPoint;
+  readonly configuredStart: UiEnforcementStart;
+  /** What the configured level does to the agent; null when it cannot act where this rule is judged. */
+  readonly effectiveAction: UiEnforcementStart | null;
+  readonly restriction: UiRestriction | null;
+  /** What one verdict is about. */
+  readonly unit: 'call' | 'turn' | 'unknown';
+  readonly evaluated: number;
+  readonly notTriggered: number;
+  readonly undecidable: number;
+  /** Verdicts that concluded the call or turn should be blocked. Not proof that anything was stopped. */
+  readonly blockDecisions: number;
+  /** 0 for a rule judged after the turn (a sent reply cannot be intercepted); null when that is not what the rule is. */
+  readonly confirmedBlocks: 0 | null;
+  /** `unavailable` for a rule judged before a tool call: nothing records whether the host stopped it; null otherwise. */
+  readonly hostBlockConfirmation: 'unavailable' | null;
+  /** Live requests for a follow-up turn that PD tried to send. */
+  readonly pushbackAttempts: number;
+  readonly behaviorChange: 'unknown';
+  readonly nextAction: 'review_enforcement' | null;
 }
 
 export type UiRunningState =
@@ -61,6 +116,7 @@ export type UiRuleActivity =
       readonly counts: UiOutcomeCounts;
       readonly latestAt: string | null;
       readonly moments: readonly UiRuleActivityMoment[];
+      readonly impact: UiRuleActivityImpact;
     }
   | { readonly status: 'unavailable'; readonly reason: string };
 
@@ -82,12 +138,23 @@ export interface UiUnavailableItem {
   readonly nextAction: string;
   readonly activationId?: string;
   readonly notRunning?: boolean;
+  /** Set by the parser: an entry the response carried but could not be read. */
+  readonly malformed?: true;
+}
+
+export interface UiHostSummary {
+  readonly hostKind: string;
+  readonly ruleCount: number;
+  readonly restrictedCount: number;
 }
 
 export interface UiRuleActivitySummary {
   readonly generatedAt: string;
   readonly windowDays: number;
+  /** Start of the window; null when the server did not send it. */
+  readonly windowSince: string | null;
   readonly entries: readonly UiRuleActivityEntry[];
+  readonly hosts: readonly UiHostSummary[];
   readonly unavailable: readonly UiUnavailableItem[];
 }
 
@@ -103,18 +170,31 @@ export type TranslateFn = (key: string, params?: Record<string, string | number>
 
 const OUTCOME_CATEGORIES: readonly UiOutcomeCategory[] = [
   'followed',
+  'not_triggered',
+  'recorded_only',
   'reminded',
   'reminder_undelivered',
   'blocked',
-  'recorded_only',
+  'unexecutable',
+  'pushback_requested',
+  'pushback_undelivered',
+  'pushback_would_send',
   'waived',
   'undecidable',
 ];
+
+const ENFORCEMENT_STARTS: readonly UiEnforcementStart[] = ['observe', 'remind', 'block', 'pushback'];
+const EVALUATION_POINTS: readonly UiEvaluationPoint[] = ['tool_call', 'turn_end', 'mixed', 'unknown'];
+/** Host kinds are short machine names; anything else is not shown as a host. */
+const HOST_KIND_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 
 const MAX_MOMENTS = 3;
 /** The server caps target names at 60 code points; the card shows fewer. */
 const TARGET_NAME_DISPLAY_MAX = 40;
 const MALFORMED_ACTIVITY_REASON = 'malformed_activity';
+const MALFORMED_ITEM: UiUnavailableItem = { area: 'rule activity', reason: 'malformed_rule_activity_entry', nextAction: '', malformed: true };
+/** A short machine code; anything else (prose, paths, huge strings) is never shown to the Owner as a code. */
+const REASON_CODE_PATTERN = /^[a-z][a-z0-9_]{0,60}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -146,18 +226,104 @@ function isOutcomeCategory(value: unknown): value is UiOutcomeCategory {
 
 // ─── Parsing ────────────────────────────────────────────────────────────────
 
+function isEnforcementStart(value: unknown): value is UiEnforcementStart {
+  return ENFORCEMENT_STARTS.some((start) => start === value);
+}
+
+function isEvaluationPoint(value: unknown): value is UiEvaluationPoint {
+  return EVALUATION_POINTS.some((point) => point === value);
+}
+
 function parseEnforcement(raw: unknown): UiEnforcement | null {
   if (!isRecord(raw)) return null;
   const start = readOwn(raw, 'start');
   const escalate = readOwn(raw, 'escalateAfterReminders');
   const quota = readOwn(raw, 'waiverQuota');
-  if (start !== 'observe' && start !== 'remind' && start !== 'block') return null;
+  if (!isEnforcementStart(start)) return null;
   if (typeof quota !== 'number' || !Number.isInteger(quota) || quota < 0 || quota > 3) return null;
   if (escalate === null) return { start, escalateAfterReminders: null, waiverQuota: quota };
   if (typeof escalate !== 'number' || !Number.isInteger(escalate) || escalate < 1 || escalate > 5) return null;
   // A count only makes sense for a reminder start; anything else is an inconsistent payload.
   if (start !== 'remind') return null;
   return { start, escalateAfterReminders: escalate, waiverQuota: quota };
+}
+
+function parseStartList(raw: unknown): UiEnforcementStart[] | null {
+  if (!Array.isArray(raw)) return null;
+  const starts: UiEnforcementStart[] = [];
+  for (const item of raw) {
+    if (!isEnforcementStart(item) || starts.includes(item)) return null;
+    starts.push(item);
+  }
+  return starts;
+}
+
+function parseHosts(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  const hosts: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !HOST_KIND_PATTERN.test(item) || hosts.includes(item)) return null;
+    hosts.push(item);
+  }
+  return hosts.sort();
+}
+
+/** null = the level acts as configured; undefined = the restriction could not be read. */
+function parseRestriction(raw: unknown): UiRestriction | null | undefined {
+  if (raw === null) return null;
+  if (!isRecord(raw)) return undefined;
+  const reason = ownString(raw, 'reason');
+  const allowedStarts = parseStartList(readOwn(raw, 'allowedStarts'));
+  if (reason === null || !REASON_CODE_PATTERN.test(reason) || allowedStarts === null) return undefined;
+  return { reason, allowedStarts };
+}
+
+function parseImpact(raw: unknown): UiRuleActivityImpact | null {
+  if (!isRecord(raw)) return null;
+  const hosts = parseHosts(readOwn(raw, 'hosts'));
+  const evaluationPoint = readOwn(raw, 'evaluationPoint');
+  const configuredStart = readOwn(raw, 'configuredStart');
+  const effectiveAction = readOwn(raw, 'effectiveAction');
+  const restriction = parseRestriction(readOwn(raw, 'restriction'));
+  const unit = readOwn(raw, 'unit');
+  const evaluated = ownCount(raw, 'evaluated');
+  const notTriggered = ownCount(raw, 'notTriggered');
+  const undecidable = ownCount(raw, 'undecidable');
+  const blockDecisions = ownCount(raw, 'blockDecisions');
+  const pushbackAttempts = ownCount(raw, 'pushbackAttempts');
+  const behaviorChange = readOwn(raw, 'behaviorChange');
+  const nextAction = readOwn(raw, 'nextAction');
+  if (hosts === null || restriction === undefined || evaluated === null || notTriggered === null || undecidable === null || blockDecisions === null || pushbackAttempts === null) return null;
+  if (!isEvaluationPoint(evaluationPoint) || !isEnforcementStart(configuredStart)) return null;
+  if (effectiveAction !== null && !isEnforcementStart(effectiveAction)) return null;
+  // A restricted level has no effect; an unrestricted one is the configured level. Anything else contradicts itself.
+  if (restriction === null ? effectiveAction !== configuredStart : effectiveAction !== null) return null;
+  if (unit !== 'call' && unit !== 'turn' && unit !== 'unknown') return null;
+  if (behaviorChange !== 'unknown') return null;
+  if (nextAction !== null && nextAction !== 'review_enforcement') return null;
+  if ((restriction === null) !== (nextAction === null)) return null;
+  // The server omits each field where it does not apply; null is accepted as the same thing, any other value is not.
+  const confirmed = readOwn(raw, 'confirmedBlocks');
+  const hostConfirmation = readOwn(raw, 'hostBlockConfirmation');
+  if (confirmed !== undefined && confirmed !== null && confirmed !== 0) return null;
+  if (hostConfirmation !== undefined && hostConfirmation !== null && hostConfirmation !== 'unavailable') return null;
+  return {
+    hosts,
+    evaluationPoint,
+    configuredStart,
+    effectiveAction,
+    restriction,
+    unit,
+    evaluated,
+    notTriggered,
+    undecidable,
+    blockDecisions,
+    confirmedBlocks: confirmed === 0 ? 0 : null,
+    hostBlockConfirmation: hostConfirmation === 'unavailable' ? 'unavailable' : null,
+    pushbackAttempts,
+    behaviorChange: 'unknown',
+    nextAction,
+  };
 }
 
 function parseRunningState(raw: unknown): UiRunningState | null {
@@ -172,28 +338,23 @@ function parseRunningState(raw: unknown): UiRunningState | null {
 
 function parseCounts(raw: unknown): UiOutcomeCounts | null {
   if (!isRecord(raw)) return null;
-  const followed = ownCount(raw, 'followed');
-  const reminded = ownCount(raw, 'reminded');
-  const reminderUndelivered = ownCount(raw, 'reminder_undelivered');
-  const blocked = ownCount(raw, 'blocked');
-  const recordedOnly = ownCount(raw, 'recorded_only');
-  const waived = ownCount(raw, 'waived');
-  const undecidable = ownCount(raw, 'undecidable');
-  if (
-    followed === null || reminded === null || reminderUndelivered === null || blocked === null
-    || recordedOnly === null || waived === null || undecidable === null
-  ) {
-    return null;
-  }
-  return {
-    followed,
-    reminded,
-    reminder_undelivered: reminderUndelivered,
-    blocked,
-    recorded_only: recordedOnly,
-    waived,
-    undecidable,
+  const counts = {
+    followed: ownCount(raw, 'followed'),
+    not_triggered: ownCount(raw, 'not_triggered'),
+    recorded_only: ownCount(raw, 'recorded_only'),
+    reminded: ownCount(raw, 'reminded'),
+    reminder_undelivered: ownCount(raw, 'reminder_undelivered'),
+    blocked: ownCount(raw, 'blocked'),
+    unexecutable: ownCount(raw, 'unexecutable'),
+    pushback_requested: ownCount(raw, 'pushback_requested'),
+    pushback_undelivered: ownCount(raw, 'pushback_undelivered'),
+    pushback_would_send: ownCount(raw, 'pushback_would_send'),
+    waived: ownCount(raw, 'waived'),
+    undecidable: ownCount(raw, 'undecidable'),
   };
+  return OUTCOME_CATEGORIES.every((category) => counts[category] !== null)
+    ? counts as UiOutcomeCounts
+    : null;
 }
 
 function parseMoment(raw: unknown): UiRuleActivityMoment | null {
@@ -232,7 +393,8 @@ function parseActivity(raw: unknown): UiRuleActivity {
   if (status !== 'ok') return malformedActivity();
   const checkedCount = ownCount(raw, 'checkedCount');
   const digest = readOwn(raw, 'digest');
-  if (checkedCount === null || !isRecord(digest)) return malformedActivity();
+  const impact = parseImpact(readOwn(raw, 'impact'));
+  if (checkedCount === null || !isRecord(digest) || impact === null) return malformedActivity();
   const counts = parseCounts(readOwn(digest, 'counts'));
   const latestAt = readOwn(digest, 'latestAt');
   const rawMoments = readOwn(digest, 'moments');
@@ -243,7 +405,10 @@ function parseActivity(raw: unknown): UiRuleActivity {
     const moment = parseMoment(rawMoment);
     if (moment !== null) moments.push(moment);
   }
-  return { status: 'ok', checkedCount, counts, latestAt, moments: moments.slice(0, MAX_MOMENTS) };
+  // The verdict counts and what they prove come from the same rows; a digest that disagrees with its impact is not a reading.
+  const verdicts = OUTCOME_CATEGORIES.reduce((sum, category) => sum + counts[category], 0);
+  if (verdicts !== impact.evaluated) return malformedActivity();
+  return { status: 'ok', checkedCount, counts, latestAt, moments: moments.slice(0, MAX_MOMENTS), impact };
 }
 
 function parseEntry(raw: unknown): UiRuleActivityEntry | null {
@@ -259,6 +424,9 @@ function parseEntry(raw: unknown): UiRuleActivityEntry | null {
   if (activationId === null || ruleId === null || ruleLineageId === null) return null;
   if (mode !== 'live' && mode !== 'shadow') return null;
   if (title === null || summary === null || enforcement === null || runningState === null) return null;
+  const activity = parseActivity(readOwn(raw, 'activity'));
+  // The entry and its impact each state the configured level; when they disagree it is not a reading.
+  const inconsistent = activity.status === 'ok' && activity.impact.configuredStart !== enforcement.start;
   return {
     activationId,
     ruleId,
@@ -268,7 +436,7 @@ function parseEntry(raw: unknown): UiRuleActivityEntry | null {
     summary,
     enforcement,
     runningState,
-    activity: parseActivity(readOwn(raw, 'activity')),
+    activity: inconsistent ? malformedActivity() : activity,
   };
 }
 
@@ -291,31 +459,65 @@ function parseUnavailableItem(raw: unknown): UiUnavailableItem | null {
   };
 }
 
+function parseHostSummary(raw: unknown): UiHostSummary | null {
+  if (!isRecord(raw)) return null;
+  const hostKind = ownString(raw, 'hostKind');
+  const ruleCount = ownCount(raw, 'ruleCount');
+  const restrictedCount = ownCount(raw, 'restrictedCount');
+  if (hostKind === null || !HOST_KIND_PATTERN.test(hostKind) || ruleCount === null || restrictedCount === null) return null;
+  if (restrictedCount > ruleCount) return null;
+  return { hostKind, ruleCount, restrictedCount };
+}
+
 /**
  * Parse an activity-summary response. Returns null when the overall shape is
- * wrong (the caller treats that as a failed request); drops individual
- * malformed entries and unavailable items; downgrades malformed counts to an
- * unavailable activity instead of zero.
+ * wrong (the caller treats that as a failed request). An entry or unavailable
+ * item that cannot be read is not dropped: the entry becomes an unavailable
+ * item carrying its reason, so the Owner sees that something is missing.
+ * Malformed counts downgrade an entry's activity to unavailable, never to zero.
  */
 export function parseRuleActivitySummary(raw: unknown): UiRuleActivitySummary | null {
   if (!isRecord(raw)) return null;
   const generatedAt = ownNonEmptyString(raw, 'generatedAt');
   const windowDays = readOwn(raw, 'windowDays');
+  const windowSince = readOwn(raw, 'windowSince');
   const rawEntries = readOwn(raw, 'entries');
   const rawUnavailable = readOwn(raw, 'unavailable');
   if (generatedAt === null || typeof windowDays !== 'number' || !Number.isInteger(windowDays) || windowDays < 1) return null;
+  // The server always states the window; an absent or null value only means the date is not shown.
+  if (windowSince !== undefined && windowSince !== null && (typeof windowSince !== 'string' || windowSince === '')) return null;
   if (!Array.isArray(rawEntries) || !Array.isArray(rawUnavailable)) return null;
   const entries: UiRuleActivityEntry[] = [];
+  let unreadable = false;
   for (const rawEntry of rawEntries) {
     const entry = parseEntry(rawEntry);
     if (entry !== null) entries.push(entry);
+    else unreadable = true;
   }
   const unavailable: UiUnavailableItem[] = [];
   for (const rawItem of rawUnavailable) {
     const item = parseUnavailableItem(rawItem);
     if (item !== null) unavailable.push(item);
+    else unreadable = true;
   }
-  return { generatedAt, windowDays, entries, unavailable };
+  // One line for everything that could not be read; it must not read as "no such rule".
+  if (unreadable) unavailable.push(MALFORMED_ITEM);
+  const hosts: UiHostSummary[] = [];
+  const rawHosts = readOwn(raw, 'hosts');
+  if (rawHosts !== undefined) {
+    if (!Array.isArray(rawHosts)) return null;
+    for (const rawHost of rawHosts) {
+      const host = parseHostSummary(rawHost);
+      if (host === null) return null;
+      hosts.push(host);
+    }
+  }
+  return { generatedAt, windowDays, windowSince: typeof windowSince === 'string' ? windowSince : null, entries, hosts, unavailable };
+}
+
+/** True when the response carried something that could not be read; the Owner is told so. */
+export function hasUnreadableItems(summary: UiRuleActivitySummary): boolean {
+  return summary.unavailable.some((item) => item.malformed === true);
 }
 
 // ─── Glance ─────────────────────────────────────────────────────────────────
@@ -335,12 +537,24 @@ export interface GlanceTotals {
   readonly followed: number;
   /** Delivered reminders from live entries only. */
   readonly reminded: number;
-  /** Blocks from live entries only. */
+  /** Blocks from live entries only: verdicts of `block`. Whether the host stopped the call is not recorded. */
   readonly blocked: number;
+  /** Live verdicts whose level could not act (reached after the turn ended, or with no branch there). */
+  readonly unexecutable: number;
+  /** Live: requests for a follow-up turn that PD sent. */
+  readonly pushbackRequested: number;
+  /** Live: follow-up turns the rule asked for with no send recorded. */
+  readonly pushbackUndelivered: number;
   /** Shadow entries: reminders that would have been sent (reminded + undelivered). */
   readonly wouldRemind: number;
   /** Shadow entries: blocks that would have happened. */
   readonly wouldBlock: number;
+  /**
+   * Running rules whose configured level cannot act as configured, with readable
+   * verdicts. They come first on Today: a protection that does not run matters
+   * more than any count.
+   */
+  readonly restrictedRuleCount: number;
   /** `not_running` entries plus unavailable items marked `notRunning`. */
   readonly notRunning: number;
   readonly unknownCount: number;
@@ -351,16 +565,18 @@ export interface GlanceTotals {
 /**
  * Totals for the Rule_Glance sentence.
  *
- * `checked`, `followed`, `reminded`, `blocked`, `wouldRemind` and `wouldBlock`
- * sum only entries that are running AND whose counts could be read: the same
- * set as `runningRuleCount`. A `not_running` or `unknown` entry contributes
- * nothing to them, even when it has readable earlier counts.
+ * `checked`, `followed`, `reminded`, `blocked`, `unexecutable`, `pushbackRequested`,
+ * `pushbackUndelivered`, `wouldRemind` and `wouldBlock` sum only entries that are
+ * running AND whose counts could be read: the same set as `runningRuleCount`. A
+ * `not_running` or `unknown` entry contributes nothing to them, even when it has
+ * readable earlier counts.
  *
- * `reminded` and `blocked` count live entries only. A shadow rule never
- * interrupts the agent, so its reminders and blocks are reported separately as
- * `wouldRemind` and `wouldBlock`; adding them to the live totals would tell the
- * Owner something was delivered or stopped when it was not. `followed` and
- * `checked` count every such entry, live or shadow.
+ * `reminded`, `blocked`, `unexecutable`, `pushbackRequested` and `pushbackUndelivered`
+ * count live entries only. A shadow rule never interrupts the agent, so its
+ * reminders and blocks are reported separately as `wouldRemind` and `wouldBlock`;
+ * adding them to the live totals would tell the Owner something was delivered or
+ * stopped when it was not. `followed` and `checked` count every such entry, live
+ * or shadow.
  *
  * `availableRuleCount` is wider: every entry with readable counts regardless of
  * running state. It only feeds `allUnreadable`.
@@ -372,21 +588,27 @@ export function glanceTotals(summary: UiRuleActivitySummary): GlanceTotals {
   let followed = 0;
   let reminded = 0;
   let blocked = 0;
+  let unexecutable = 0;
+  let pushbackRequested = 0;
+  let pushbackUndelivered = 0;
   let wouldRemind = 0;
   let wouldBlock = 0;
+  let restrictedRuleCount = 0;
   let notRunningEntries = 0;
   let unknownCount = 0;
   for (const entry of summary.entries) {
     if (entry.runningState.state === 'not_running') notRunningEntries += 1;
     if (entry.runningState.state === 'unknown') unknownCount += 1;
     if (entry.activity.status !== 'ok') continue;
-    const { counts } = entry.activity;
+    const { counts, impact } = entry.activity;
     availableRuleCount += 1;
     // Earlier counts of a rule that is not running (or whose state is unknown) stay
     // readable on its card but must not join the sums, so "N rules checked X times"
     // has N and X over the same rules.
     if (entry.runningState.state !== 'running') continue;
     runningRuleCount += 1;
+    // A shadow rule does not act by design, so only a live rule whose level cannot act is a protection gap.
+    if (entry.mode === 'live' && impact.restriction !== null) restrictedRuleCount += 1;
     checked += entry.activity.checkedCount;
     followed += counts.followed;
     if (entry.mode === 'shadow') {
@@ -395,6 +617,9 @@ export function glanceTotals(summary: UiRuleActivitySummary): GlanceTotals {
     } else {
       reminded += counts.reminded;
       blocked += counts.blocked;
+      unexecutable += counts.unexecutable;
+      pushbackRequested += counts.pushback_requested;
+      pushbackUndelivered += counts.pushback_undelivered;
     }
   }
   const notRunningItems = summary.unavailable.filter((item) => item.notRunning === true).length;
@@ -406,21 +631,43 @@ export function glanceTotals(summary: UiRuleActivitySummary): GlanceTotals {
     followed,
     reminded,
     blocked,
+    unexecutable,
+    pushbackRequested,
+    pushbackUndelivered,
     wouldRemind,
     wouldBlock,
+    restrictedRuleCount,
     notRunning: notRunningEntries + notRunningItems,
     unknownCount,
     allUnreadable: (summary.entries.length > 0 || notRunningItems > 0) && availableRuleCount === 0,
   };
 }
 
-export type GlanceKind = 'hidden' | 'unreadable' | 'allZero' | 'normal';
+/** The time of the newest verdict of a readable entry; the empty string for any other entry, so it sorts last. */
+function latestVerdictAt(entry: UiRuleActivityEntry): string {
+  return entry.activity.status === 'ok' ? entry.activity.latestAt ?? '' : '';
+}
 
 /**
- * Which counts sentence of the Rule_Glance applies (Req 3.1-3.5). The
- * not-running count is shown by the component in addition to `normal` and
- * `allZero`, and on its own when the kind is `hidden` for a non-empty summary.
+ * The running live rules whose configured level cannot act as configured, verdicts
+ * readable, newest activity first. Today shows these before any count.
+ */
+export function restrictedEntries(summary: UiRuleActivitySummary): readonly UiRuleActivityEntry[] {
+  return summary.entries
+    .filter((entry) => entry.mode === 'live' && entry.runningState.state === 'running' && entry.activity.status === 'ok' && entry.activity.impact.restriction !== null)
+    .sort((left, right) => latestVerdictAt(right).localeCompare(latestVerdictAt(left)));
+}
+
+export type GlanceKind = 'hidden' | 'unreadable' | 'allZero' | 'attention' | 'normal';
+
+/**
+ * Which Rule_Glance block applies (Req 3.1-3.5, SPEC-PD-RULE-POLICY-IMPACT-001 §6.1).
+ * The not-running count is shown by the component in addition to `normal`,
+ * `allZero` and `attention`, and on its own when the kind is `hidden` for a
+ * non-empty summary.
  *
+ * - `attention`: at least one running rule cannot act as configured. First,
+ *   whatever else the numbers say.
  * - `normal` / `allZero`: at least one rule is running with readable counts
  *   (`runningRuleCount > 0`); the sentence speaks only about those rules.
  * - `unreadable`: no running rule has readable counts, yet something may be
@@ -434,21 +681,88 @@ export function glanceKind(summary: UiRuleActivitySummary | null): GlanceKind {
   if (summary === null) return 'unreadable';
   if (summary.entries.length === 0 && summary.unavailable.length === 0) return 'hidden';
   const totals = glanceTotals(summary);
+  if (totals.restrictedRuleCount > 0) return 'attention';
   if (totals.runningRuleCount > 0) return totals.checked === 0 ? 'allZero' : 'normal';
   const maybeRunningEntries = summary.entries.filter((entry) => entry.runningState.state !== 'not_running').length;
   const otherUnavailableItems = summary.unavailable.filter((item) => item.notRunning !== true).length;
   return maybeRunningEntries > 0 || otherUnavailableItems > 0 ? 'unreadable' : 'hidden';
 }
 
+// ─── What the verdicts prove ─────────────────────────────────────────────────
+
+const IMPACT = 'pages.rulePolicy.impact';
+
+export interface ImpactSentence {
+  readonly key: string;
+  readonly params: Readonly<Record<string, string | number>>;
+}
+
+/**
+ * One sentence stating what this rule's verdicts prove, and no more. The
+ * judgement is the server's (`impact`); this only picks the sentence and fills
+ * its numbers. Verdicts are never called "intercepted" and a settled follow-up
+ * turn is never called a correction.
+ */
+export function impactSentence(entry: UiRuleActivityEntry): ImpactSentence | null {
+  if (entry.activity.status !== 'ok') return null;
+  const { impact, counts } = entry.activity;
+  // A shadow rule does not act by design; only a live rule's level "cannot act".
+  if (entry.mode === 'live' && impact.restriction !== null) {
+    if (impact.unit === 'turn' && impact.blockDecisions > 0) {
+      return { key: `${IMPACT}.turnEndUnexecutable`, params: { count: impact.blockDecisions } };
+    }
+    const reason = impact.restriction.reason === 'incompatible_enforcement'
+      || impact.restriction.reason === 'host_capability_unavailable'
+      || impact.restriction.reason === 'policy_kind_not_evaluable'
+      ? impact.restriction.reason
+      : 'unknown';
+    return { key: `${IMPACT}.restricted.${reason}`, params: {} };
+  }
+  if (impact.unit === 'turn') {
+    if (entry.mode === 'shadow') return { key: `${IMPACT}.turnEndShadow`, params: { count: counts.pushback_would_send } };
+    // Only a rule with a request that has no recorded send says so; the others do not add "and 0 more".
+    return counts.pushback_undelivered > 0
+      ? { key: `${IMPACT}.turnEndUndelivered`, params: { requested: counts.pushback_requested, undelivered: counts.pushback_undelivered } }
+      : { key: `${IMPACT}.turnEnd`, params: { requested: counts.pushback_requested } };
+  }
+  return entry.mode === 'shadow'
+    ? { key: `${IMPACT}.toolCallShadow`, params: { count: counts.blocked } }
+    : { key: `${IMPACT}.toolCall`, params: { count: counts.blocked } };
+}
+
+/**
+ * How the verdicts split, when these three numbers are the whole split: a rule whose verdicts are
+ * block verdicts, non-triggers and undecidable ones. A rule that also reminded, asked for a
+ * follow-up or was already satisfied has more kinds of verdict than this sentence names, and the
+ * outcome line lists every one of them; there the sentence would not add up, so it is withheld.
+ */
+export function distributionRef(impact: UiRuleActivityImpact): I18nRef | null {
+  if (impact.blockDecisions + impact.notTriggered + impact.undecidable !== impact.evaluated) return null;
+  return {
+    key: `${IMPACT}.distribution.${impact.unit}`,
+    params: {
+      evaluated: impact.evaluated,
+      decisions: impact.blockDecisions,
+      notTriggered: impact.notTriggered,
+      undecidable: impact.undecidable,
+    },
+  };
+}
+
 // ─── Badge and enforcement ──────────────────────────────────────────────────
 
-export type BadgeKind = 'live_observe' | 'live_remind' | 'live_block' | 'shadow' | 'not_running' | 'unknown';
+/**
+ * `live_restricted`: running, but the configured level cannot act as configured.
+ * It wins over the per-level badges so "will block" is never shown for a level that does nothing.
+ */
+export type BadgeKind = 'live_observe' | 'live_remind' | 'live_block' | 'live_pushback' | 'live_restricted' | 'shadow' | 'not_running' | 'unknown';
 
 /** Running state decides first, so `unknown` can never read as a running badge. */
 export function badgeKind(entry: UiRuleActivityEntry): BadgeKind {
   if (entry.runningState.state === 'not_running') return 'not_running';
   if (entry.runningState.state === 'unknown') return 'unknown';
   if (entry.mode === 'shadow') return 'shadow';
+  if (entry.activity.status === 'ok' && entry.activity.impact.restriction !== null) return 'live_restricted';
   switch (entry.enforcement.start) {
     case 'observe':
       return 'live_observe';
@@ -456,6 +770,8 @@ export function badgeKind(entry: UiRuleActivityEntry): BadgeKind {
       return 'live_remind';
     case 'block':
       return 'live_block';
+    case 'pushback':
+      return 'live_pushback';
   }
 }
 
@@ -466,6 +782,8 @@ const BADGE_LABEL_KEYS: Readonly<Record<BadgeKind, string>> = {
   live_observe: `${OVERVIEW}.badge.liveObserve`,
   live_remind: `${OVERVIEW}.badge.liveRemind`,
   live_block: `${OVERVIEW}.badge.liveBlock`,
+  live_pushback: `${OVERVIEW}.badge.livePushback`,
+  live_restricted: `${OVERVIEW}.badge.liveRestricted`,
   shadow: `${OVERVIEW}.badge.shadow`,
   not_running: `${OVERVIEW}.badge.notRunning`,
   unknown: `${OVERVIEW}.badge.unknown`,
@@ -529,9 +847,6 @@ const KNOWN_NOT_RUNNING_REASONS: readonly string[] = [
 /** The loader's digest faults are `policy_digest_<outcome>`; every outcome shares one sentence. */
 const POLICY_DIGEST_FAMILY_PREFIX = 'policy_digest_';
 
-/** A short machine identifier; anything else (prose, paths, huge strings) is never shown to the Owner. */
-const REASON_CODE_PATTERN = /^[a-z][a-z0-9_]{0,60}$/;
-
 /** The code a loader reason starts with: the text before the first ':' (or all of it), when it looks like a code. */
 function leadingReasonCode(reason: string): string | null {
   const head = (reason.split(':', 1)[0] ?? '').trim();
@@ -560,7 +875,13 @@ export interface OutcomeNumbers {
   /** Reminders that were delivered (live). */
   readonly reminded: number;
   readonly undeliveredReminders: number;
+  /** Verdicts of `block`; not proof of a stopped call. */
   readonly blocked: number;
+  /** Verdicts whose level could not act. */
+  readonly unexecutable: number;
+  readonly notTriggered: number;
+  readonly pushbackRequested: number;
+  readonly pushbackUndelivered: number;
   readonly recordedOnly: number;
   readonly waived: number;
   readonly undecidable: number;
@@ -602,14 +923,17 @@ export function outcomeLineParts(entry: UiRuleActivityEntry): OutcomeLineParts {
     reminded: counts.reminded,
     undeliveredReminders: counts.reminder_undelivered,
     blocked: counts.blocked,
+    unexecutable: counts.unexecutable,
+    notTriggered: counts.not_triggered,
+    pushbackRequested: counts.pushback_requested,
+    pushbackUndelivered: counts.pushback_undelivered,
     recordedOnly: counts.recorded_only,
     waived: counts.waived,
     undecidable: counts.undecidable,
     wouldRemind: counts.reminded + counts.reminder_undelivered,
     wouldBlock: counts.blocked,
   };
-  const sumOfCounts = counts.followed + counts.reminded + counts.reminder_undelivered + counts.blocked
-    + counts.recorded_only + counts.waived + counts.undecidable;
+  const sumOfCounts = OUTCOME_CATEGORIES.reduce((sum, category) => sum + counts[category], 0);
   if (checkedCount === 0 && sumOfCounts === 0) {
     return { kind: 'sentence', message: { key: `${outcome}.noChecks`, params: {} }, extras: [], numbers };
   }
@@ -620,6 +944,9 @@ export function outcomeLineParts(entry: UiRuleActivityEntry): OutcomeLineParts {
       : { key: `${outcome}.shadow.none`, params: {} };
     const extras: I18nRef[] = [];
     pushCount(extras, `${outcome}.shadow.followed`, counts.followed);
+    pushCount(extras, `${outcome}.live.notTriggered`, counts.not_triggered);
+    pushCount(extras, `${outcome}.live.unexecutable`, counts.unexecutable);
+    pushCount(extras, `${outcome}.live.pushbackWouldSend`, counts.pushback_would_send);
     pushCount(extras, `${outcome}.live.recordedOnly`, counts.recorded_only);
     pushCount(extras, `${outcome}.live.waived`, counts.waived);
     pushCount(extras, `${outcome}.live.undecidable`, counts.undecidable);
@@ -637,7 +964,12 @@ export function outcomeLineParts(entry: UiRuleActivityEntry): OutcomeLineParts {
   } else {
     pushCount(parts, `${outcome}.live.reminded`, counts.reminded);
   }
+  // Order matters to the Owner: what could not act, then what was only a verdict, then what was asked for.
+  pushCount(parts, `${outcome}.live.unexecutable`, counts.unexecutable);
   pushCount(parts, `${outcome}.live.blocked`, counts.blocked);
+  pushCount(parts, `${outcome}.live.pushbackRequested`, counts.pushback_requested);
+  pushCount(parts, `${outcome}.live.pushbackUndelivered`, counts.pushback_undelivered);
+  pushCount(parts, `${outcome}.live.notTriggered`, counts.not_triggered);
   pushCount(parts, `${outcome}.live.recordedOnly`, counts.recorded_only);
   pushCount(parts, `${outcome}.live.waived`, counts.waived);
   pushCount(parts, `${outcome}.live.undecidable`, counts.undecidable);

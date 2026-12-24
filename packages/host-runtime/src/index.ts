@@ -31,6 +31,9 @@ export * from './prompt-injection-status.js';
 // SPEC PD_PROMPT_CAPACITY_V1 Phase C (AC-12): honest read-model over the
 // existing injection-event JSONL — unknown vs proven-zero never conflated.
 export * from './prompt-injection-event-evidence.js';
+// PRI-1371: fail-closed session traffic classification for the
+// per-host Principle Usage read model.
+export * from './session-traffic-class.js';
 // PRI-1017: runtime budget OBSERVATION read model over the SAME injection
 // events — console surfaces forecast under the budget the last real
 // injection used (SPEC §6.1), labelled with source + observation time.
@@ -714,6 +717,7 @@ export {
 export * from './rule-policy-active.js';
 export * from './turn-end-policy.js';
 export * from './rule-policy-challenger.js';
+export * from './rule-policy-enforcement-host.js';
 export { createWorkspaceFactRequestRecorder } from './fact-request-recorder.js';
 // Operator view of "would the production gate evaluate this activation?" —
 // shares the gate's own decision join and digest check (pd activation list).

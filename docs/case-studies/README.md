@@ -9,6 +9,7 @@
 | ID | 案例 | 宿主 / 场景 | 当前证据阶段 | 详情 |
 | --- | --- | --- | --- | --- |
 | CASE-001 | 一个通过大量测试的 Agent，为什么仍被 Owner 判定犯了严重错误？ | Codex / NextMe 设计授权边界 | 原则已激活；行为效果待验证 | [阅读案例](nextme-design-approval-boundary/STORY.md) |
+| CASE-002 | Owner 看不懂的技术汇报：一条纠正如何长成永久规则 | OpenClaw / Owner 汇报受众适配 | 原则已激活；效果待验证（部分证据） | [阅读案例](owner-report-audience-adaptation/README.md) |
 
 ## 案例入库标准
 

@@ -404,4 +404,68 @@ describe('evaluateTurnEndPolicies', () => {
       expect(String(rows[0].trace_json)).toContain('policy_conclusion:not_triggered');
     } finally { removeWorkspace(workspace); }
   });
+
+  // SPEC-PD-RULE-POLICY-IMPACT-001 D01/R1: the installed "交付前逐项核对" was a turn_end rule approved
+  // with `block`. Its ledger rows said "block" and the Console counted them as intercepted calls, but
+  // the hook runs after the reply is out: nothing was or could be intercepted. A level with no
+  // execution branch here is not recorded as if it had acted; the rule keeps observing so the Owner
+  // still sees the fact, and the row says which level was configured and that nothing was done.
+  describe.each(['block', 'remind'] as const)('a turn_end rule approved with %s', (start) => {
+    function seedIncompatible(workspace: Workspace) {
+      return seedPolicy(workspace.connection, {
+        ruleId: 'rule-turn-end', action: 'code_tool_hook_live_activate',
+        enforcement: { start, escalateAfterReminders: null, waiverQuota: 0 },
+        rewriteContent: rewrite,
+      });
+    }
+
+    it('records the triggered turn as observe, names the configured level, and sends nothing', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedIncompatible(workspace);
+        const fake = fakeRuntime();
+        const result = await evaluateAndSettle(inputFor(workspace, turn(`run-incompatible-${start}`), fake.runtime));
+        expect(result).toMatchObject({ status: 'evaluated', pushback: 'none' });
+        expect(fake.calls).toEqual([]);
+        expect(fake.events).toEqual([]);
+        const rows = decisions(workspace);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ rule_id: 'rule-turn-end', mode: 'live', conclusion: 'observe', expr_result: 'true', tool_call_id: `turn_end:run-incompatible-${start}` });
+        const notes: unknown = JSON.parse(String(rows[0].trace_json)).notes;
+        expect(notes).toEqual(expect.arrayContaining(['evaluation_point:turn_end', `enforcement_incompatible:${start}`, 'effective_action:none']));
+        expect(notes).not.toContain('policy_conclusion:pushback');
+        expect(String(rows[0].trace_json)).not.toContain('pushback_sent');
+      } finally { removeWorkspace(workspace); }
+    });
+
+    it('still records a turn that did not trigger, with the same marker', async () => {
+      const workspace = createWorkspace();
+      try {
+        await seedIncompatible(workspace);
+        const fake = fakeRuntime();
+        await evaluateAndSettle(inputFor(workspace, turn(`run-incompatible-read-${start}`, { write: false }), fake.runtime));
+        expect(fake.calls).toEqual([]);
+        const rows = decisions(workspace);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ conclusion: 'observe', expr_result: 'false' });
+        expect(String(rows[0].trace_json)).toContain(`enforcement_incompatible:${start}`);
+      } finally { removeWorkspace(workspace); }
+    });
+  });
+
+  it('keeps acting on a level that can act: pushback is still sent and recorded as before', async () => {
+    const workspace = createWorkspace();
+    try {
+      await seedTurnPolicy(workspace, 'code_tool_hook_live_activate');
+      const fake = fakeRuntime();
+      const result = await evaluateAndSettle(inputFor(workspace, turn('run-compatible'), fake.runtime));
+      expect(result).toMatchObject({ status: 'evaluated', pushback: 'sent' });
+      expect(fake.calls).toHaveLength(1);
+      const rows = decisions(workspace);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ conclusion: 'observe' });
+      expect(String(rows[0].trace_json)).not.toContain('enforcement_incompatible:');
+      expect(String(rows[0].trace_json)).toContain('pushback_sent');
+    } finally { removeWorkspace(workspace); }
+  });
 });

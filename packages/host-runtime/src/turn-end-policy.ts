@@ -10,6 +10,7 @@
 import { SqliteActivationSafetyStore, SqliteConnection, type GovernanceHostKind } from '@principles/core/runtime';
 import {
   analyzeTurnEndMessages,
+  checkPolicyEnforcementCompatibility,
   effectiveExemptPrefixes,
   evaluateTurnEndPolicy,
   referencedFactIds,
@@ -382,9 +383,14 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
         'turn.hasWrites': turnHasWritesFactValue(analysis),
         'session.lastWriteAt': analysis.latestWriteCompletedAt ?? { unknown: true, reason: 'write_completion_time_unavailable' },
       };
+      // A level with no execution branch once the turn has ended (block, remind) is refused
+      // instead of being recorded as if it had acted: the reply is already out and nothing can
+      // be intercepted. The rule keeps observing, so the Owner sees the fact and what to change.
+      const configuredStart = active.enforcement.start;
+      const incompatible = !checkPolicyEnforcementCompatibility(configuredStart, active.policy.appliesTo).ok;
       const evaluation = evaluateTurnEndPolicy({
         policy: active.policy,
-        enforcement: active.enforcement,
+        enforcement: incompatible ? { ...active.enforcement, start: 'observe', escalateAfterReminders: null } : active.enforcement,
         facts,
         modeState,
         env: {
@@ -405,6 +411,7 @@ export async function evaluateTurnEndPolicies(input: EvaluateTurnEndPoliciesInpu
         `policy_reason:${evaluation.reason}`,
         `pushback_key:pd-pushback:${input.sessionKey}:${runId}`,
         'pushback_sender:principles-disciple',
+        ...(incompatible ? [`enforcement_incompatible:${configuredStart}`, 'effective_action:none'] : []),
       ];
       if (evaluation.conclusion === 'pushback') notes.push('policy_conclusion:pushback');
       if (evaluation.conclusion === 'not_triggered') notes.push('policy_conclusion:not_triggered');

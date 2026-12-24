@@ -11,6 +11,7 @@ import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteConnection } from '../../store/sqlite-connection.js';
 import { SqliteActivationSafetyStore } from '../sqlite-activation-safety-store.js';
+import { PolicyEnforcementRefusedError } from '../policy-enforcement-binding.js';
 import { SqliteActivationStateStore } from '../sqlite-activation-state-store.js';
 import { insertShadowOwnerBindingRow } from '../owner-activation-decision-row.js';
 import type { ActivationDecisionRecord } from '../activation-control-types.js';
@@ -113,10 +114,13 @@ function snapshot(connection: SqliteConnection): string {
 }
 
 describe('continue_observing enforcement contract (task 2.3)', () => {
-  // 1.2 explicit valid enforcement is validated and written exactly.
-  it('writes an explicit valid enforcement exactly, even when it differs from the inherited one', async () => {
+  // SPEC-PD-RULE-POLICY-IMPACT-001 R1 changed 1.2 on purpose: a continuation keeps the approved
+  // level. Before, an explicit value replaced it, and the new row then became the level every
+  // later reader (gate, evaluability, promotion) treated as the Owner's choice.
+  // 1.2 explicit valid enforcement is validated and written exactly while nothing is approved.
+  it('writes an explicit valid enforcement exactly when no level is approved yet', async () => {
     const { connection, store } = seed();
-    await shadow(connection);
+    await shadow(connection, A1, null);
     await store.recordOwnerDecision(request('explicit-1', REMIND), 'k-explicit-1');
     expect(writtenEnforcement(connection, 'explicit-1')).toStrictEqual(REMIND);
     expect(connection.getDb().prepare("SELECT enforcement_json AS j FROM activation_decisions WHERE decision_id = 'explicit-1'").get())
@@ -124,18 +128,45 @@ describe('continue_observing enforcement contract (task 2.3)', () => {
     connection.close();
   });
 
-  // 1.1 + 1.3 inheritance follows the LATEST non-null Owner decision, over consecutive calls.
-  it('inherits the latest explicit enforcement, call after call, never the oldest', async () => {
+  it('refuses an explicit enforcement that differs from the approved one and writes nothing', async () => {
     const { connection, store } = seed();
-    await shadow(connection); // initial: OBSERVE
-    await store.recordOwnerDecision(request('x-explicit', REMIND), 'k-x-explicit');
+    await shadow(connection); // OBSERVE approved
+    const before = snapshot(connection);
+    const refusal = await store.recordOwnerDecision(request('explicit-1', REMIND), 'k-explicit-1').catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(PolicyEnforcementRefusedError);
+    expect((refusal as PolicyEnforcementRefusedError).code).toBe('policy_enforcement_change_requires_reapproval');
+    expect((refusal as PolicyEnforcementRefusedError).detail).toEqual({
+      reason: 'approved_level_change', allowedStarts: ['observe'], message: expect.any(String),
+    });
+    expect(snapshot(connection)).toBe(before);
+    expect(connection.getDb().inTransaction).toBe(false);
+    connection.close();
+  });
+
+  it('writes the approved level exactly when the request repeats it', async () => {
+    const { connection, store } = seed();
+    await shadow(connection); // OBSERVE approved
+    await store.recordOwnerDecision(request('repeat-1', OBSERVE), 'k-repeat-1');
+    expect(writtenEnforcement(connection, 'repeat-1')).toStrictEqual(OBSERVE);
+    connection.close();
+  });
+
+  // 1.1 + 1.3 inheritance follows the LATEST non-null Owner decision, over consecutive calls.
+  it('inherits the latest Owner enforcement, call after call, never the oldest', async () => {
+    const { connection, store } = seed();
+    await shadow(connection); // initial: OBSERVE at 00:01
+    // A later Owner decision (e.g. a recovery) bound a different level; rows are immutable, so it is inserted raw.
+    insertRaw(connection, { id: 'later-owner', decision: 'recover_to_shadow', enforcement: REMIND, decidedAt: '2026-08-21T02:00:00.000Z' });
     await store.recordOwnerDecision(request('inherit-1'), 'k-inherit-1');
     expect(writtenEnforcement(connection, 'inherit-1')).toStrictEqual(REMIND);
     await store.recordOwnerDecision(request('inherit-2'), 'k-inherit-2');
     expect(writtenEnforcement(connection, 'inherit-2')).toStrictEqual(REMIND);
-    await store.recordOwnerDecision(request('y-explicit', BLOCK), 'k-y-explicit');
+    await store.recordOwnerDecision(request('repeat-explicit', REMIND), 'k-repeat-explicit');
+    expect(writtenEnforcement(connection, 'repeat-explicit')).toStrictEqual(REMIND);
+    await expect(store.recordOwnerDecision(request('other-explicit', BLOCK), 'k-other-explicit'))
+      .rejects.toThrow(/^policy_enforcement_change_requires_reapproval/);
     await store.recordOwnerDecision(request('inherit-3'), 'k-inherit-3');
-    expect(writtenEnforcement(connection, 'inherit-3')).toStrictEqual(BLOCK);
+    expect(writtenEnforcement(connection, 'inherit-3')).toStrictEqual(REMIND);
     connection.close();
   });
 

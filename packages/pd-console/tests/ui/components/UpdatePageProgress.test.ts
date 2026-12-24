@@ -25,8 +25,8 @@
  *    of waiting forever.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, createElement } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createElement } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { UpdatePage } from '../../../src/ui/pages/settings/UpdatePage.js';
 import { reloadPage } from '../../../src/ui/utils/page-reload.js';
 
@@ -353,7 +353,7 @@ describe('UpdatePage — a long update is not a timeout', () => {
     expect(screen.queryByText('Progress cannot be read right now.')).toBeNull();
     expect(screen.queryByText(/Update transaction ended/)).toBeNull();
     expect(toasts.error).not.toHaveBeenCalled();
-  });
+  }, 20_000); // 205 real React render/settle cycles; keep the default deadline for other tests.
 
   it('after a long stretch of unreadable answers it says it lost contact — not that the update failed — and looks again on request', async () => {
     await startUpdate(async () => answer('planned', { serverPid: PREDECESSOR }));
@@ -380,7 +380,7 @@ describe('UpdatePage — a long update is not a timeout', () => {
     await settle();
     expect(api.fetchUpdateTransaction).toHaveBeenCalledTimes(pollsBefore + 1);
     expect(screen.queryByTestId('update-progress-unavailable')).toBeNull();
-  });
+  }, 20_000); // 200 real React render/settle cycles, with the same poll-count checks.
 
   it('a lost answer now and then reads as reconnecting, and recovers by itself', async () => {
     const script = [

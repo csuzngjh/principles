@@ -102,7 +102,9 @@ function parseEnforcement(opts: { enforcementStart?: string; escalateAfterRemind
   const escalateRaw = nonEmpty(opts.escalateAfterReminders);
   const quotaRaw = nonEmpty(opts.waiverQuota);
   if (start === null || escalateRaw === null || quotaRaw === null) return { ok: false, reason: 'enforcement_explicit_choice_required' };
-  if (!['observe', 'remind', 'block'].includes(start)) return { ok: false, reason: 'enforcement_start_invalid' };
+  // pushback is a legal Owner choice for an exact turn_end policy; the promotion service
+  // judges every level against the artifact and the workspace's proven host channels.
+  if (!['observe', 'remind', 'block', 'pushback'].includes(start)) return { ok: false, reason: 'enforcement_start_invalid' };
   const quota = Number.parseInt(quotaRaw, 10);
   const escalate = escalateRaw === 'never' ? null : Number.parseInt(escalateRaw, 10);
   const candidate = { start, escalateAfterReminders: escalate, waiverQuota: quota };
@@ -144,7 +146,7 @@ async function promotionService(input: {
 
 function promotionOutput(result: OwnerPromotionResult, json: boolean): void {
   if (!result.ok) {
-    emit(json, { status: 'refused', reason: result.reasonCode, nextAction: result.nextAction, failedChecks: result.failedChecks, criteria: result.criteria }, true);
+    emit(json, { status: 'refused', reason: result.reasonCode, nextAction: result.nextAction, failedChecks: result.failedChecks, criteria: result.criteria, ...(result.enforcement === undefined ? {} : { enforcement: result.enforcement }) }, true);
     return;
   }
   emit(json, {
@@ -365,7 +367,7 @@ export function registerRuleChallengerCommands(rule: Command): void {
     .description('Approve a completed challenger trial and atomically replace the current live version')
     .option('--activation-id <id>', 'Challenger activation id')
     .option('--note <text>', 'Owner decision note (1-500 chars)')
-    .option('--enforcement-start <mode>', 'observe|remind|block')
+    .option('--enforcement-start <mode>', 'observe|remind|block|pushback (pushback only for a rule checked after the turn)')
     .option('--escalate-after-reminders <n|never>', 'never or integer 1-5')
     .option('--waiver-quota <n>', 'integer 0-3')
     .option('--reason-code <code>', 'Owner decision reason code', 'challenger_trial_completed')
@@ -388,7 +390,7 @@ export function registerRuleChallengerCommands(rule: Command): void {
     .option('--target-artifact-id <id>', 'Previously approved artifact to restore')
     .option('--current-artifact-id <id>', 'Currently live artifact expected by the Owner')
     .option('--note <text>', 'Owner decision note (1-500 chars)')
-    .option('--enforcement-start <mode>', 'observe|remind|block')
+    .option('--enforcement-start <mode>', 'observe|remind|block|pushback (pushback only for a rule checked after the turn)')
     .option('--escalate-after-reminders <n|never>', 'never or integer 1-5')
     .option('--waiver-quota <n>', 'integer 0-3')
     .option('--reason-code <code>', 'Owner decision reason code', 'owner_rollback_to_approved_version')

@@ -50,6 +50,13 @@ name: Release Metadata
 on:
   workflow_dispatch:
     inputs:
+      skip_macos_assets:
+        description: >-
+          Emergency bypass: skip building darwin/arm64 release assets when
+          GitHub macOS runners are out of capacity (Windows + Linux assets still build and publish).
+        required: false
+        type: boolean
+        default: false
       ref:
         description: >-
           Git ref carrying the release tooling. Since PRI-1103 it does NOT
@@ -502,7 +509,7 @@ jobs:
     name: Build asset (${{ matrix.platform }}/${{ matrix.arch }} / node${{ matrix.node }})
     needs: resolve-inputs
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - platform: linux
@@ -541,12 +548,20 @@ jobs:
             arch: arm64
             node: '26'
             runs_on: macos-latest
-    runs-on: ${{ matrix.runs_on }}
+    # Respect repo var MACOS_RUNNER for instant pool switching, and waive
+    # darwin/arm64 on ubuntu-latest when skip_macos_assets or SKIP_MACOS_GATE=true.
+    runs-on: ${{ matrix.runs_on == 'macos-latest' && ((github.event.inputs.skip_macos_assets == 'true' || vars.SKIP_MACOS_GATE == 'true') && 'ubuntu-latest' || vars.MACOS_RUNNER || 'macos-latest') || matrix.runs_on }}
     timeout-minutes: 90
     defaults:
       run:
         shell: bash
     steps:
+      - name: Note waived darwin/arm64 release asset
+        if: ${{ matrix.platform == 'darwin' && (github.event.inputs.skip_macos_assets == 'true' || vars.SKIP_MACOS_GATE == 'true') }}
+        run: |
+          echo "::warning::darwin/arm64 node${{ matrix.node }} asset waived (skip_macos_assets / SKIP_MACOS_GATE=true)."
+          echo "### macOS Asset Waived (node${{ matrix.node }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "Skipped due to hosted macOS runner capacity constraints." >> "$GITHUB_STEP_SUMMARY"
       # Pin the EXACT commit `resolve-inputs` measured: its version gate and
       # source_epoch are only truthful for that SHA. Checking out a mutable ref
       # here could build bytes whose published metadata names a different
@@ -556,12 +571,14 @@ jobs:
       # zizmor's "artipacked" warning flags. assemble-publish keeps credentials
       # on purpose — it is the job that pushes gh-pages.
       - uses: actions/checkout@v7
+        if: ${{ !(matrix.platform == 'darwin' && (github.event.inputs.skip_macos_assets == 'true' || vars.SKIP_MACOS_GATE == 'true')) }}
         with:
           ref: ${{ needs.resolve-inputs.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Node.js
+        if: ${{ !(matrix.platform == 'darwin' && (github.event.inputs.skip_macos_assets == 'true' || vars.SKIP_MACOS_GATE == 'true')) }}
         uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
@@ -569,6 +586,7 @@ jobs:
           package-manager-cache: false
 
       - name: Install dependencies
+        if: ${{ !(matrix.platform == 'darwin' && (github.event.inputs.skip_macos_assets == 'true' || vars.SKIP_MACOS_GATE == 'true')) }}
         run: |
           # PRI-928: npm treats optionalDependencies as best-effort — a tarball it
           # cannot fetch is skipped silently and `npm ci` still exits 0. TypeScript 7
@@ -589,6 +607,7 @@ jobs:
       # ship inside the installer payload, so the release asset must be built
       # from the same tree shape a published installer bundle has).
       - name: Build release payload components
+        if: ${{ !(matrix.platform == 'darwin' && (github.event.inputs.skip_macos_assets == 'true' || vars.SKIP_MACOS_GATE == 'true')) }}
         run: |
           npm run build --workspace=@principles/core
           npm run build --workspace=@principles/install-layout
@@ -603,6 +622,7 @@ jobs:
           npm run build --workspace=@principles/pd-console
 
       - name: Build release asset
+        if: ${{ !(matrix.platform == 'darwin' && (github.event.inputs.skip_macos_assets == 'true' || vars.SKIP_MACOS_GATE == 'true')) }}
         env:
           # G3.2: the step above JUST ran the official console chain; bundle-plugin
           # reuses that dist instead of rebuilding it, after its freshness gate
@@ -626,6 +646,7 @@ jobs:
           ls -la "$RUNNER_TEMP/release-asset"
 
       - name: Stage platform asset for assembly
+        if: ${{ !(matrix.platform == 'darwin' && (github.event.inputs.skip_macos_assets == 'true' || vars.SKIP_MACOS_GATE == 'true')) }}
         run: |
           # PRI-850/ABI: the staging subdirectory includes the leg's Node ABI,
           # so two runtimes on one platform stage side by side and the
@@ -640,6 +661,7 @@ jobs:
           cat "$STAGE/${{ matrix.platform }}-${{ matrix.arch }}-abi$ABI/asset-meta.json"
 
       - name: Upload platform asset
+        if: ${{ !(matrix.platform == 'darwin' && (github.event.inputs.skip_macos_assets == 'true' || vars.SKIP_MACOS_GATE == 'true')) }}
         uses: actions/upload-artifact@v7
         with:
           name: release-asset-${{ matrix.platform }}-${{ matrix.arch }}-node${{ matrix.node }}

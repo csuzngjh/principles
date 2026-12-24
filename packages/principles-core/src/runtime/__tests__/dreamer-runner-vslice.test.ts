@@ -10,7 +10,7 @@ import { DefaultDreamerValidator } from '../internalization/dreamer-output.js';
 import type { TaskRecord } from '../task-status.js';
 import { createMinimalPITaskRecord } from '../internalization/peer-runner-contracts.js';
 import { serializePITaskMetadata } from '../internalization/pitask-metadata.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from './fixtures/fenced-state-manager.js';
 
 function makeTask(overrides: Partial<TaskRecord> = {}): TaskRecord {
   const base = createMinimalPITaskRecord('task-dreamer-001', 'dreamer', 'prompt');
@@ -86,6 +86,7 @@ function createMockDeps(artifactStore: PIArtifactStore): DreamerRunnerDeps {
     validate: vi.fn().mockResolvedValue({ valid: true, errors: [] }),
   };
 
+  installPIArtifactCommitMock(stateManager, artifactStore);
   return { stateManager, runtimeAdapter, eventEmitter, validator, artifactStore };
 }
 
@@ -309,6 +310,7 @@ describe('DreamerRunner vertical slice (PRI-85)', () => {
 
     expect(result.status).toBe('failed');
 
+    expect(failingStore.upsertArtifact).toHaveBeenCalledTimes(1);
     expect(failingDeps.stateManager.markTaskSucceeded).not.toHaveBeenCalled();
   });
 
@@ -443,6 +445,7 @@ describe('DreamerRunner with DefaultDreamerValidator (PRI-87)', () => {
 
     const validator = new DefaultDreamerValidator();
 
+    installPIArtifactCommitMock(stateManager, store);
     return { stateManager, runtimeAdapter, eventEmitter, validator, artifactStore: store };
   }
 

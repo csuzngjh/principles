@@ -27,7 +27,7 @@ import { PDRuntimeError } from '../error-categories.js';
 import { DreamerRunner } from '../internalization/dreamer-runner.js';
 import { createMinimalPITaskRecord } from '../internalization/peer-runner-contracts.js';
 import { MemoryPIArtifactStore } from '../internalization/pi-artifact-store.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from './fixtures/fenced-state-manager.js';
 
 // ── Test fixtures ──────────────────────────────────────────────────────────────
 
@@ -176,8 +176,11 @@ function createMocks() {
   // Bug-O L1 test: expose the artifact store so tests can assert what was written.
   const artifactStore = new MemoryPIArtifactStore();
 
+  const manager = fenced(mockStateManager as unknown as Record<string, unknown>);
+  installPIArtifactCommitMock(manager, artifactStore);
+
   return {
-    mockStateManager: fenced(mockStateManager as unknown as Record<string, unknown>),
+    mockStateManager: manager,
     mockRuntimeAdapter: mockRuntimeAdapter as unknown as PDRuntimeAdapter,
     mockValidator: mockValidator as unknown as DreamerValidator,
     mockEventEmitter: mockEventEmitter as unknown as StoreEventEmitter,
@@ -247,15 +250,21 @@ describe('DreamerRunner', () => {
       // heartbeat-sustained, so acquisition names its TTL explicitly.
       durationMs: 120_000,
     });
+    expect(mocks.mockStateManager.commitPIArtifactAndFinalize).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      runId: RUN_ID,
+      fence: { taskId: TASK_ID, owner: OWNER, leaseGeneration: 1 },
+      artifact: expect.objectContaining({ sourceTaskId: TASK_ID }),
+    }));
     expect(mocks._stateManager.markTaskSucceeded).toHaveBeenCalledWith(
       TASK_ID,
       expect.stringContaining('dreamer://'),
       expect.objectContaining({ taskId: TASK_ID, owner: OWNER, leaseGeneration: 1 }),
       RUN_ID,
     );
-    expect(mocks._stateManager.updateRunOutput).toHaveBeenCalledWith(
+    expect(mocks._stateManager.updateRunOutput).toHaveBeenCalledExactlyOnceWith(
       RUN_ID,
       expect.any(String),
+      { taskId: TASK_ID, owner: OWNER, leaseGeneration: 1 },
     );
 
     // Bug-O L1 (display half) + PRI-911A (identity half): the LLM's asserted

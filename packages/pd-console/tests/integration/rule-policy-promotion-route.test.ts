@@ -389,21 +389,42 @@ describe('RulePolicy first live promotion through the real Console HTTP route', 
       triggerRate: 0.4,
       unknownRate: 0.2,
     });
+    // What the Owner may choose comes from the server: this rule is judged before a tool call, and
+    // the host declared in this workspace (OpenClaw) has no advisory channel. The artifact's own
+    // snapshot claims one; the workspace is the better witness and wins.
+    expect(review.policyEnforcementOptions).toMatchObject({ evaluationPoint: 'tool_call', allowedStarts: ['observe', 'block'] });
+
+    const promotionBody = (idempotencyKey: string, enforcement: Record<string, unknown>) => JSON.stringify({
+      idempotencyKey,
+      reasonCode: 'controlled_rollout',
+      note: 'Controlled first-live rollout for a regression-tested RulePolicy.',
+      artifactId,
+      artifactDigest: artifact.digest,
+      controlVersion: controlState.version,
+      confirmed: true,
+      enforcement,
+    });
+    // SPEC-PD-RULE-POLICY-IMPACT-001 D05/R1: "remind" used to be accepted here and then degrade to
+    // observe at the gate, so the Owner approved a protection that never ran. It is refused with the
+    // levels this host can act on.
+    const remindResponse = await fetchJson(baseUrl, `/api/activations/${encodeURIComponent(activationId)}/promote`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: promotionBody('rule-policy-live-path-promote-remind', { start: 'remind', escalateAfterReminders: 2, waiverQuota: 1 }),
+    });
+    expect(remindResponse.status, remindResponse.text).toBe(409);
+    expect(JSON.parse(remindResponse.text)).toMatchObject({
+      success: false,
+      error: 'policy_enforcement_incompatible',
+      failedChecks: [],
+      enforcement: { field: 'enforcement.start', reason: 'host_capability_unavailable', allowedStarts: ['observe', 'block'] },
+    });
+    expect(String((JSON.parse(remindResponse.text) as { nextAction: string }).nextAction)).toMatch(/observe, block/);
 
     const promoteResponse = await fetchJson(baseUrl, `/api/activations/${encodeURIComponent(activationId)}/promote`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        idempotencyKey: 'rule-policy-live-path-promote',
-        reasonCode: 'controlled_rollout',
-        note: 'Controlled first-live rollout for a regression-tested RulePolicy.',
-        artifactId,
-        artifactDigest: artifact.digest,
-        controlVersion: controlState.version,
-        confirmed: true,
-        enforcement: { start: 'remind', escalateAfterReminders: 2, waiverQuota: 1 },
-      }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: promotionBody('rule-policy-live-path-promote', { start: 'block', escalateAfterReminders: null, waiverQuota: 1 }),
     });
+    // The refused attempt wrote nothing: the same control version and digest still commit.
     expect(promoteResponse.status, promoteResponse.text).toBe(200);
     expect(dataOf(promoteResponse.body)).toMatchObject({ decision: 'promoted', activationId });
 
@@ -413,6 +434,8 @@ describe('RulePolicy first live promotion through the real Console HTTP route', 
         .find(record => record.activationId === activationId);
       expect(activation).toMatchObject({ action: 'code_tool_hook_live_activate', deactivatedAt: null });
       expect(typeof activation?.promotedAt).toBe('string');
+      expect(verifyHandle.stateManager.connection.getDb()
+        .prepare('SELECT COUNT(*) AS n FROM activation_decisions WHERE activation_id = ?').get(activationId)).toEqual({ n: 2 });
       const snapshotRow: unknown = verifyHandle.stateManager.connection.getDb()
         .prepare('SELECT shadow_summary FROM activation_evidence_snapshots ORDER BY created_at DESC LIMIT 1').get();
       if (!isRecord(snapshotRow) || typeof snapshotRow.shadow_summary !== 'string') throw new Error('promotion evidence snapshot missing');
