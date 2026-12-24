@@ -57,6 +57,7 @@ function getOrCreateCoordinator(
   key: string,
   options: {
     readonly backend: 'decisions' | 'local_llm';
+    readonly scorerIdentity: string;
     readonly persistentCache: boolean;
     readonly backgroundWaveTimeoutMs?: number;
   },
@@ -70,6 +71,8 @@ function getOrCreateCoordinator(
   const coordinator = new SessionPrincipleSelectionCoordinator({
     persistentCache: options.persistentCache,
     scorerBackend: options.backend,
+    scorerIdentity: options.scorerIdentity,
+    topicShiftCooldownMs: 60_000,
     ...(options.backgroundWaveTimeoutMs !== undefined
       ? { backgroundWaveTimeoutMs: options.backgroundWaveTimeoutMs }
       : {}),
@@ -125,8 +128,10 @@ export function resolveSessionSelectionFromConfig(
     persistentCache,
     cfg?.backgroundWaveTimeoutMs ?? null,
   ]));
+  const scorerIdentity = JSON.stringify([backend, modelId, endpoint]);
   const coordinator = getOrCreateCoordinator(poolKey, {
     backend,
+    scorerIdentity,
     persistentCache,
     ...(cfg?.backgroundWaveTimeoutMs !== undefined
       ? { backgroundWaveTimeoutMs: cfg.backgroundWaveTimeoutMs }
