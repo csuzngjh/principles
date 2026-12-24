@@ -7,7 +7,13 @@ import { SqliteActivationSafetyStore } from '../sqlite-activation-safety-store.j
 import { SqliteActivationStateStore } from '../sqlite-activation-state-store.js';
 import { insertShadowOwnerBindingRow } from '../owner-activation-decision-row.js';
 import type { ActivationDecisionRecord } from '../activation-control-types.js';
-import type { PromotionCommitInput } from '../rulecode-owner-decision-service.js';
+import { RuleCodeOwnerDecisionService, type OwnerPromotionActor, type OwnerPromotionRequest, type OwnerPromotionResult, type RuleCodeOwnerDecisionServiceDeps, type PromotionCommitInput } from '../rulecode-owner-decision-service.js';
+import { PromotionReadinessReader } from '../promotion-readiness-reader.js';
+import { REQUIRED_PROMOTION_CHECK_IDS } from '../promotion-readiness-evaluator.js';
+import { buildPromotionEvidenceSnapshot, computeArtifactDigest } from '../promotion-evidence-snapshot.js';
+import { SqlitePIArtifactStore } from '../../store/artifact/sqlite-pi-artifact-store.js';
+import { RuleHostWriter } from '../writers/rule-host-writer.js';
+import { validPolicyArtifact } from '../../internalization/__tests__/policy-artifact-test-fixture.js';
 import type { ActivationStatusRecord } from '../activation-types.js';
 import { ensureSourceRulePrivateDraftSchema } from '../../store/candidate/sqlite-source-rule-private-draft.js';
 
@@ -199,6 +205,124 @@ describe('SqliteActivationSafetyStore', () => {
       .toEqual({ snapshot_digest: 'sha256:snapshot', artifact_digest: 'sha256:artifact' });
     await expect(new SqliteActivationSafetyStore(connection).listDecisions('activation-1')).resolves.toEqual([promotionCommit().decision]);
     connection.close();
+  });
+
+  it('recovers a lost promotion response from the exact durable receipt without re-evaluating shadow readiness', async () => {
+    const connection = new SqliteConnection(makeWorkspace());
+    try {
+      seedArtifact(connection);
+      const db = connection.getDb();
+      db.prepare("UPDATE pi_artifacts SET content_json = ?, lineage_artifact_ids = ?, validation_status = 'validated' WHERE artifact_id = 'artifact-1'")
+        .run(JSON.stringify(validPolicyArtifact()), JSON.stringify(['scribe-artifact-1']));
+      const artifacts = new SqlitePIArtifactStore(connection);
+      const artifact = await artifacts.getArtifactById('artifact-1');
+      if (!artifact) throw new Error('promotion fixture artifact missing');
+      const digest = computeArtifactDigest(artifact);
+      const states = new SqliteActivationStateStore(connection);
+      const store = new SqliteActivationSafetyStore(connection);
+      await states.recordActivation({ ...liveActivation(), action: 'code_tool_hook_shadow_activate', promotedAt: null });
+      const actor: OwnerPromotionActor = {
+        principal: { kind: 'configured_owner', ownerId: 'owner-1' },
+        authentication: { method: 'local_owner_session', credentialId: 'credential-1' },
+      };
+      const now = '2026-08-21T03:00:00.000Z';
+      const writer = new RuleHostWriter();
+      let evaluations = 0;
+      const commitInputs: PromotionCommitInput[] = [];
+      const reader = new PromotionReadinessReader({
+        listCodeToolHookActivations: () => states.listCodeToolHookActivations(false),
+        getArtifactById: id => artifacts.getArtifactById(id),
+        computeArtifactDigest,
+        validateProductionArtifact: value => writer.canActivate(value),
+        collectHostChecks: async () => REQUIRED_PROMOTION_CHECK_IDS
+          .filter(checkId => !['activation_eligibility', 'lineage_binding', 'production_compile_load', 'golden_trace'].includes(checkId))
+          .map(checkId => ({ checkId, status: 'passed' as const })),
+        buildEvidenceSnapshot: (checks, value, evaluationId) => buildPromotionEvidenceSnapshot({
+          activationId: 'activation-1', evaluationId, checks, artifact: value, expectedArtifactDigest: digest,
+          ownerIdentity: actor, hostRuntimeVersion: 'synthetic-host',
+          shadowSummary: promotionCommit().evidenceSnapshot.shadowSummary, now: () => now,
+          newSnapshotId: () => 'snapshot-' + evaluations,
+        }),
+        newEvaluationId: () => 'readiness-' + ++evaluations,
+      });
+      const serviceDeps: RuleCodeOwnerDecisionServiceDeps = {
+        ownerLiveDecisionEnabled: () => true, safetyControlsEnabled: () => true,
+        readPromotionReceipt: input => store.readPromotionReceipt(input),
+        evaluateReadiness: input => reader.evaluate(input),
+        commitPromotion: input => { commitInputs.push(input); return store.commitPromotion(input); },
+        newDecisionId: () => 'decision-promote-receipt', now: () => now,
+      };
+      const service = new RuleCodeOwnerDecisionService(serviceDeps);
+      const request: OwnerPromotionRequest = {
+        activationId: 'activation-1', expectedArtifactId: 'artifact-1', expectedArtifactDigest: digest,
+        expectedControlVersion: 1, idempotencyKey: 'promotion-replay', reasonCode: 'owner_accepts_shadow_evidence',
+        note: 'Reviewed shadow evidence.', confirmed: true,
+        enforcement: { start: 'remind', escalateAfterReminders: null, waiverQuota: 1 },
+      };
+
+      // Interleave two identical submissions: the second first reads no
+      // receipt, then the first commits before the second reads readiness.
+      const firstResults: OwnerPromotionResult[] = [];
+      const overlap = new RuleCodeOwnerDecisionService({
+        ...serviceDeps,
+        readPromotionReceipt: async query => {
+          const receipt = await store.readPromotionReceipt(query);
+          if (receipt.status === 'missing' && firstResults.length === 0) {
+            firstResults.push(await service.promote(request, actor));
+          }
+          return receipt;
+        },
+      });
+      const overlapping = await overlap.promote(request, actor);
+      const first = firstResults[0];
+      expect(first).toEqual({ ok: true, decision: 'promoted', activationId: 'activation-1', decisionId: 'decision-promote-receipt', promotedAt: now });
+      expect(overlapping).toEqual(first);
+      expect(evaluations).toBe(2);
+      // A subsequent lost-response retry reads the receipt before readiness.
+      expect(await service.promote(request, actor)).toEqual(first);
+      expect(evaluations).toBe(2);
+      expect(commitInputs).toHaveLength(1);
+      const commitInput = commitInputs[0];
+      if (!commitInput) throw new Error('promotion fixture did not commit');
+      expect(await store.commitPromotion(commitInput)).toMatchObject({ decisionId: 'decision-promote-receipt', promotedAt: now });
+      for (const changed of [
+        { reasonCode: 'changed_reason' }, { note: 'A different note.' },
+        { expectedArtifactDigest: 'sha256:other' }, { expectedArtifactId: 'other-artifact' },
+        { expectedControlVersion: 2 }, { enforcement: { start: 'observe', escalateAfterReminders: null, waiverQuota: 1 } },
+      ]) {
+        expect(await service.promote({ ...request, ...changed }, actor)).toMatchObject({ ok: false, reasonCode: 'promotion_receipt_conflict' });
+      }
+      await expect(store.commitPromotion({ ...commitInput, decision: { ...commitInput.decision, note: 'Different note.' } })).rejects.toThrow(/idempotency replay conflict/);
+      expect(await service.promote(request, { ...actor, principal: { kind: 'configured_owner', ownerId: 'other-owner' } }))
+        .toMatchObject({ ok: false, reasonCode: 'promotion_receipt_conflict' });
+      expect(await service.promote(request, { ...actor, authentication: { method: 'local_owner_session', credentialId: 'other-credential' } }))
+        .toMatchObject({ ok: false, reasonCode: 'promotion_receipt_conflict' });
+      expect(await service.promote({ ...request, confirmed: false }, actor)).toMatchObject({ ok: false, reasonCode: 'confirmation_required' });
+      expect(await service.promote({ ...request, idempotencyKey: 'different-key' }, actor))
+        .toMatchObject({ ok: false, reasonCode: 'promotion_safety_gate_blocked' });
+      expect(evaluations).toBe(3);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM activation_decisions WHERE decision = 'promote_live'").get()).toEqual({ n: 1 });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM activation_evidence_snapshots').get()).toEqual({ n: 1 });
+      expect(await store.getControlState('activation-1')).toMatchObject({ version: 2, enforcement: 'eligible' });
+
+      // A global pause is a separate execution latch; the original receipt
+      // is still true and must not release the pause or rerun the decision.
+      await store.pauseAllLive({
+        decisionId: 'decision-pause-receipt', subject: { kind: 'all_live_rulecode' },
+        decision: 'global_emergency_pause', principal: actor.principal, authentication: actor.authentication,
+        reasonCode: 'owner_pauses_rules', note: null, evidenceSnapshotId: null, decidedAt: now,
+      }, 'pause-receipt', 'pause-replay-key');
+      expect(await service.promote(request, actor)).toEqual(first);
+      expect(await store.getActiveGlobalPause()).toMatchObject({ status: 'paused', pauseId: 'pause-receipt' });
+
+      await store.deactivateWithDecision({
+        ...commitInput.decision, decisionId: 'decision-stop-receipt', decision: 'emergency_deactivate',
+        reasonCode: 'owner_stops_rule', evidenceSnapshotId: null, decidedAt: '2026-08-21T04:00:00.000Z',
+      }, 'stop-receipt');
+      expect(await service.promote(request, actor)).toMatchObject({ ok: false, reasonCode: 'promotion_receipt_conflict' });
+      await expect(store.commitPromotion(commitInput)).rejects.toThrow(/idempotency replay conflict/);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM activation_decisions WHERE decision = 'promote_live'").get()).toEqual({ n: 1 });
+    } finally { connection.close(); }
   });
 
   it('rolls back evidence and decision when promotion control version is stale', async () => {

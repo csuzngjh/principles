@@ -5,7 +5,7 @@ import { isPiArtifactRow, mapPiArtifactRow } from '../store/artifact/sqlite-pi-a
 import { hasMachineSourceIdentityReceipt, hasRecordedMachineSourceRuleReceipt, type MachineSourceRuleDecisionAuthority } from './ledger-identity.js';
 import { computeArtifactDigest, verifyPiArtifactRowDigest } from './promotion-evidence-snapshot.js';
 import type { ActivationControlState, ActivationDecisionKind, ActivationDecisionRecord, GlobalRuleCodePause } from './activation-control-types.js';
-import type { PromotionCommitInput } from './rulecode-owner-decision-service.js';
+import type { PromotionCommitInput, PromotionReceipt, PromotionReceiptQuery } from './rulecode-owner-decision-service.js';
 import { createHash } from 'node:crypto';
 import { insertOwnerActivationDecisionRow, selectInheritableEnforcementJson } from './owner-activation-decision-row.js';
 import { assertActivationDecisionAuthorized } from './activation-transitions.js';
@@ -730,6 +730,51 @@ export class SqliteActivationSafetyStore {
     }
   }
 
+  /** The original Owner receipt is not a new promotion. Read in one snapshot. */
+  async readPromotionReceipt(input: PromotionReceiptQuery): Promise<PromotionReceipt> {
+    const db = this.connection.getDb();
+    return db.transaction(() => this.readPromotionReceiptCurrent(input))();
+  }
+
+  private readPromotionReceiptCurrent(input: PromotionReceiptQuery): PromotionReceipt {
+    const { request, actor, enforcement } = input;
+    const db = this.connection.getDb();
+    const receipt: unknown = db.prepare(`
+      SELECT decision_id, activation_id, artifact_id, artifact_digest, subject_kind, decision,
+        principal_kind, owner_id, authentication_method, credential_id, operator_kind, operator_id,
+        reason_code, note, enforcement_json, decided_at
+      FROM activation_decisions WHERE idempotency_key = ?
+    `).get(request.idempotencyKey);
+    if (receipt === undefined) return { status: 'missing' };
+    if (!isRecord(receipt) || receipt.subject_kind !== 'activation' || receipt.decision !== 'promote_live'
+      || receipt.activation_id !== request.activationId || receipt.artifact_id !== request.expectedArtifactId
+      || receipt.artifact_digest !== request.expectedArtifactDigest
+      || receipt.principal_kind !== 'configured_owner' || actor.principal.kind !== 'configured_owner'
+      || receipt.owner_id !== actor.principal.ownerId || !hasCredential(actor.authentication)
+      || receipt.authentication_method !== actor.authentication.method || receipt.credential_id !== actor.authentication.credentialId
+      || receipt.operator_kind !== (actor.operator?.kind ?? null) || receipt.operator_id !== (actor.operator?.operatorId ?? null)
+      || receipt.reason_code !== request.reasonCode || receipt.note !== (request.note?.trim() || null)
+      || receipt.enforcement_json !== (enforcement === undefined ? null : JSON.stringify(enforcement))
+      || !Number.isSafeInteger(request.expectedControlVersion) || request.expectedControlVersion < 1) {
+      return { status: 'conflict' };
+    }
+    // The original control version is not stored separately: a normal
+    // promotion advances it exactly once. A later state change is not replay.
+    // A global pause is a separate latch, not a change to this historical receipt.
+    const live: unknown = db.prepare(`
+      SELECT COUNT(*) AS count FROM activations a JOIN activation_control_states c USING (activation_id)
+      WHERE a.activation_id = ? AND a.artifact_id = ? AND a.channel = 'code_tool_hook'
+        AND a.action = 'code_tool_hook_live_activate' AND a.deactivated_at IS NULL AND a.promoted_at = ?
+        AND c.enforcement = 'eligible' AND c.version = ?
+    `).get(request.activationId, request.expectedArtifactId, receipt.decided_at, request.expectedControlVersion + 1);
+    const artifact: unknown = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id = ?').get(request.expectedArtifactId);
+    if (!isRecord(live) || live.count !== 1 || !isRecord(artifact) || typeof artifact.content_json !== 'string'
+      || verifyPiArtifactRowDigest(artifact, artifact.content_json, request.expectedArtifactDigest).outcome !== 'verified') {
+      return { status: 'conflict' };
+    }
+    return { status: 'matched', activationId: request.activationId, decisionId: requiredString(receipt, 'decision_id'), promotedAt: requiredString(receipt, 'decided_at') };
+  }
+
   async commitPromotion(input: PromotionCommitInput): Promise<{ activationId: string; decisionId: string; promotedAt: string }> {
     const { decision, evidenceSnapshot } = input;
     if (decision.decision !== 'promote_live' || decision.subject.kind !== 'activation'
@@ -767,6 +812,22 @@ export class SqliteActivationSafetyStore {
         SELECT decision_id, activation_id, decided_at FROM activation_decisions WHERE idempotency_key = ?
       `).get(input.idempotencyKey);
       if (replay !== undefined) {
+        // A concurrent exact retry can reach here after an earlier read saw
+        // no receipt. For ordinary promotion use the same durable binding.
+        if (input.rollbackActivation === undefined) {
+          const receipt = this.readPromotionReceiptCurrent({
+            request: {
+              activationId: boundSubject.activationId, expectedArtifactId: boundSubject.artifactId,
+              expectedArtifactDigest: boundSubject.artifactDigest, expectedControlVersion: input.expectedControlVersion,
+              idempotencyKey: input.idempotencyKey, reasonCode: decision.reasonCode,
+              ...(decision.note === null ? {} : { note: decision.note }),
+            },
+            actor: { principal: boundPrincipal, authentication: boundAuthentication, ...(decision.operator === undefined ? {} : { operator: decision.operator }) },
+            enforcement: decision.enforcement,
+          });
+          if (receipt.status !== 'matched') throw new Error('Promotion idempotency replay conflict: the original decision or current activation no longer matches this request.');
+          return { activationId: receipt.activationId, decisionId: receipt.decisionId, promotedAt: receipt.promotedAt };
+        }
         if (!isRecord(replay)) throw new Error('Malformed promotion idempotency row');
         const activationId = requiredString(replay, 'activation_id');
         if (activationId !== boundSubject.activationId) throw new Error('Promotion idempotency key subject mismatch');

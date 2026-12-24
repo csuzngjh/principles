@@ -1136,39 +1136,43 @@ export class ActivationsConsoleModel {
   }
 
   async promoteRuleCode(activationId: string, expected: { artifactId: string; artifactDigest: string; controlVersion: number; confirmed: boolean }, input: OwnerMutationInput & { routeContext?: { servedThroughAuthenticatedConsoleRoute: boolean } }): Promise<OwnerPromotionResult> {
-    const review = await this.getOwnerReview(activationId, input.actor.principal.kind === 'configured_owner'
-      && (input.actor.authentication.method === 'console_token' || input.actor.authentication.method === 'local_owner_session'), { ownerActor: input.actor, routeContext: input.routeContext });
     const flags = computeFlagsFromLoadResult(loadPdConfig(this.workspaceDir));
-    const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: false });
-    try {
-      const store = this.createSourceBoundSafetyStore(conn);
-      const service = new RuleCodeOwnerDecisionService({
-        ownerLiveDecisionEnabled: () => isFeatureEnabled(flags, 'rulecode_owner_live_decision'),
-        safetyControlsEnabled: () => isFeatureEnabled(flags, 'rulecode_safety_controls'),
-        evaluateReadiness: async () => review.readiness,
-        commitPromotion: value => authorizeGovernanceAction(
-          path.join(this.workspaceDir, '.pd'),
-          {
-            action: 'promote',
-            activationId,
-            actor: 'owner',
-            reasonCode: input.reasonCode,
-            outcome: 'authorized',
-          },
-          () => store.commitPromotion(value),
-          this.governanceAuditWriter,
-        ),
-        newDecisionId: () => `decision-${randomUUID()}`,
-        now: () => new Date().toISOString(),
-      });
-      const result = await service.promote({
-        activationId, expectedArtifactId: expected.artifactId, expectedArtifactDigest: expected.artifactDigest,
-        expectedControlVersion: expected.controlVersion, idempotencyKey: input.idempotencyKey,
-        reasonCode: input.reasonCode, note: input.note, ...(input.enforcement !== undefined ? { enforcement: input.enforcement } : {}), confirmed: expected.confirmed,
-      }, input.actor);
-
-      return result;
-    } finally { try { conn.close(); } catch { /* best effort */ } }
+    const service = new RuleCodeOwnerDecisionService({
+      ownerLiveDecisionEnabled: () => isFeatureEnabled(flags, 'rulecode_owner_live_decision'),
+      safetyControlsEnabled: () => isFeatureEnabled(flags, 'rulecode_safety_controls'),
+      readPromotionReceipt: async value => {
+        const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: true, bootstrapIfMissing: false });
+        try { return await new SqliteActivationSafetyStore(conn).readPromotionReceipt(value); }
+        finally { conn.close(); }
+      },
+      evaluateReadiness: async () => (await this.getOwnerReview(activationId, input.actor.principal.kind === 'configured_owner'
+        && (input.actor.authentication.method === 'console_token' || input.actor.authentication.method === 'local_owner_session'), { ownerActor: input.actor, routeContext: input.routeContext })).readiness,
+      commitPromotion: async value => {
+        const conn = new SqliteConnection({ workspaceDir: this.workspaceDir, readonly: false, bootstrapIfMissing: false });
+        try {
+          const store = this.createSourceBoundSafetyStore(conn);
+          return await authorizeGovernanceAction(
+            path.join(this.workspaceDir, '.pd'),
+            {
+              action: 'promote',
+              activationId,
+              actor: 'owner',
+              reasonCode: input.reasonCode,
+              outcome: 'authorized',
+            },
+            () => store.commitPromotion(value),
+            this.governanceAuditWriter,
+          );
+        } finally { try { conn.close(); } catch { /* best effort */ } }
+      },
+      newDecisionId: () => `decision-${randomUUID()}`,
+      now: () => new Date().toISOString(),
+    });
+    return service.promote({
+      activationId, expectedArtifactId: expected.artifactId, expectedArtifactDigest: expected.artifactDigest,
+      expectedControlVersion: expected.controlVersion, idempotencyKey: input.idempotencyKey,
+      reasonCode: input.reasonCode, note: input.note, ...(input.enforcement !== undefined ? { enforcement: input.enforcement } : {}), confirmed: expected.confirmed,
+    }, input.actor);
   }
 
   /**

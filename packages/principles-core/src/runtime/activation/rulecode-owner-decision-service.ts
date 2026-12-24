@@ -140,10 +140,22 @@ export type OwnerPromotionResult =
   | { ok: true; decision: 'would_promote'; activationId: string; readinessEvaluationId: string; evidenceSnapshotDigest: string; criteria?: PromotionReadinessCriterion[] }
   | { ok: false; reasonCode: string; summary: string; failedChecks: PromotionFailedCheck[]; nextAction: string; criteria?: PromotionReadinessCriterion[]; enforcement?: PolicyEnforcementRefusalView };
 
+export interface PromotionReceiptQuery {
+  request: Pick<OwnerPromotionRequest, 'activationId' | 'expectedArtifactId' | 'expectedArtifactDigest' | 'expectedControlVersion' | 'idempotencyKey' | 'reasonCode' | 'note'>;
+  actor: OwnerPromotionActor;
+  enforcement: ActivationDecisionRecord['enforcement'];
+}
+
+export type PromotionReceipt =
+  | { status: 'missing' | 'conflict' }
+  | { status: 'matched'; activationId: string; decisionId: string; promotedAt: string };
+
 export interface RuleCodeOwnerDecisionServiceDeps {
   ownerLiveDecisionEnabled(): boolean;
   safetyControlsEnabled(): boolean;
   evaluateReadiness(input: OwnerPromotionRequest): Promise<PromotionReadinessResult>;
+  /** Read-only recovery of an exact, already-committed ordinary promotion. */
+  readPromotionReceipt?(input: PromotionReceiptQuery): Promise<PromotionReceipt>;
   commitPromotion(input: PromotionCommitInput): Promise<{ activationId: string; decisionId: string; promotedAt: string }>;
   newDecisionId(): string;
   now(): string;
@@ -160,6 +172,22 @@ function offeredStarts(constraint: PolicyEnforcementConstraint | undefined): str
 
 export class RuleCodeOwnerDecisionService {
   constructor(private readonly deps: RuleCodeOwnerDecisionServiceDeps) {}
+
+  private async recoverPromotionReceipt(query: PromotionReceiptQuery): Promise<OwnerPromotionResult | null> {
+    if (!this.deps.readPromotionReceipt) return null;
+    try {
+      const receipt = await this.deps.readPromotionReceipt(query);
+      if (receipt.status === 'matched') {
+        return { ok: true, decision: 'promoted', activationId: receipt.activationId, decisionId: receipt.decisionId, promotedAt: receipt.promotedAt };
+      }
+      if (receipt.status === 'conflict') {
+        return refused({ reasonCode: 'promotion_receipt_conflict', summary: 'The recorded promotion no longer matches this request and current activation.', nextAction: 'Refresh the Owner review to see the recorded decision and current activation state.' });
+      }
+      return null;
+    } catch (error) {
+      return refused({ reasonCode: 'promotion_receipt_unavailable', summary: `Could not read the recorded promotion: ${error instanceof Error ? error.message : String(error)}`, nextAction: 'Check the durable decision store, then retry the same request.' });
+    }
+  }
 
   async promote(request: OwnerPromotionRequest, actor: OwnerPromotionActor): Promise<OwnerPromotionResult> {
     if (!this.deps.ownerLiveDecisionEnabled()) {
@@ -197,7 +225,25 @@ export class RuleCodeOwnerDecisionService {
       ({ enforcement } = validated);
     }
 
+    // Recover the original response before readiness: an already-promoted
+    // activation is no longer shadow, so re-evaluating would falsely fail.
+    // Dry runs and rollback retain their existing readiness contract.
+    const recoverReceipt = request.dryRun !== true && request.rollbackActivation === undefined;
+    const receiptQuery = { request, actor, enforcement };
+    if (recoverReceipt) {
+      const receipt = await this.recoverPromotionReceipt(receiptQuery);
+      if (receipt !== null) return receipt;
+    }
     const readiness = await this.deps.evaluateReadiness(request);
+    // A concurrent identical request may commit after the first lookup
+    // missed but before readiness read the now-live activation. Only that
+    // exact structural refusal permits a second read of the durable receipt.
+    if (recoverReceipt && readiness.status === 'blocked' && readiness.failedChecks.length === 1
+      && readiness.failedChecks[0]?.checkId === 'activation_eligibility'
+      && readiness.failedChecks[0]?.reasonCode === 'active_shadow_activation_required') {
+      const receipt = await this.recoverPromotionReceipt(receiptQuery);
+      if (receipt !== null) return receipt;
+    }
     if (readiness.status === 'blocked' || readiness.status === 'unavailable') {
       return refused({
         reasonCode: readiness.status === 'blocked' ? 'promotion_safety_gate_blocked' : 'promotion_readiness_unavailable',

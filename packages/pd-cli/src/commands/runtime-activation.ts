@@ -734,6 +734,10 @@ export async function handleRuntimeActivationPromote(opts: ActivationPromoteOpti
     const service = new RuleCodeOwnerDecisionService({
       ownerLiveDecisionEnabled: () => isFeatureEnabled(flags, 'rulecode_owner_live_decision'),
       safetyControlsEnabled: () => isFeatureEnabled(flags, 'rulecode_safety_controls'),
+      readPromotionReceipt: async input => {
+        const manager = await getStateManager();
+        return new SqliteActivationSafetyStore(manager.connection).readPromotionReceipt(input);
+      },
       evaluateReadiness: async request => {
         const manager = await getStateManager();
         const activationStore = new SqliteActivationStateStore(manager.connection);
