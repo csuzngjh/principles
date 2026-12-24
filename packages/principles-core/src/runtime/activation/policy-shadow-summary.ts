@@ -66,17 +66,6 @@ export function readPolicyShadowSummary(input: {
       const retentionAccounting = db.prepare(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'policy_decision_retention'",
       ).get() !== undefined;
-      const accountedPriorDeletion = retentionAccounting ? `
-        AND NOT EXISTS (
-          SELECT 1 FROM policy_decision_retention p
-          WHERE p.rule_id = c.rule_id AND p.mode = c.mode AND p.host_session_id = c.host_session_id
-            AND p.uncertain = 0 AND p.deleted_count > 0
-            AND p.first_deleted_at <= p.last_deleted_at AND p.last_deleted_at < ?
-            AND c.applicable_count = p.deleted_count + (
-              SELECT COUNT(*) FROM policy_decisions d WHERE d.rule_id = c.rule_id
-                AND d.mode = c.mode AND d.host_session_id = c.host_session_id
-            )
-        )` : '';
       // Any missing per-event history in this activation precludes exact reconstruction,
       // while retention pruning of a prior shadow activation must not block a fresh one.
       // Counters cannot prove host ownership, so retain the conservative gap check.
@@ -84,8 +73,8 @@ export function readPolicyShadowSummary(input: {
       // has a detail row for THIS artifact, under any activation of it: a host that still holds the
       // pre-restart policy list can record one more decision against the activation that was just
       // closed, and that row is the session's latest decision, not a gap in the fresh window.
-      const gap = db.prepare(`
-        SELECT 1 FROM policy_session_counters c
+      const gapQuery = db.prepare(`
+        SELECT c.host_session_id, c.applicable_count FROM policy_session_counters c
         WHERE c.rule_id = ? AND c.mode = 'shadow' AND c.last_at >= ? AND c.first_at <= ?
           AND (
             (
@@ -104,15 +93,33 @@ export function readPolicyShadowSummary(input: {
                   AND d.decided_at = c.last_at
               )
             )
-          ) ${accountedPriorDeletion} LIMIT 1
-      `).get(
+          )
+      `);
+      const gapParameters = [
         ruleId, since, upper,
         since, hasPriorShadowActivation ? 1 : 0, since, since,
         since, hasPriorShadowActivation ? 1 : 0, upper,
         activation.artifact_id,
-        ...(retentionAccounting ? [since] : []),
-      );
-      if (gap !== undefined) return unavailable('policy_shadow_aggregate_only');
+      ];
+      if (retentionAccounting) {
+        const accountedPriorDeletion = db.prepare(`
+          SELECT 1 FROM policy_decision_retention p
+          WHERE p.rule_id = ? AND p.mode = 'shadow' AND p.host_session_id = ?
+            AND p.uncertain = 0 AND p.deleted_count > 0
+            AND p.first_deleted_at <= p.last_deleted_at AND p.last_deleted_at < ?
+            AND ? = p.deleted_count + (
+              SELECT COUNT(*) FROM policy_decisions d WHERE d.rule_id = p.rule_id
+                AND d.mode = p.mode AND d.host_session_id = p.host_session_id
+            )
+        `);
+        const unexplained = gapQuery.all(...gapParameters).some(gap =>
+          !isRecord(gap) || typeof gap.host_session_id !== 'string' || typeof gap.applicable_count !== 'number'
+          || accountedPriorDeletion.get(ruleId, gap.host_session_id, since, gap.applicable_count) === undefined,
+        );
+        if (unexplained) return unavailable('policy_shadow_aggregate_only');
+      } else if (gapQuery.get(...gapParameters) !== undefined) {
+        return unavailable('policy_shadow_aggregate_only');
+      }
       const row: unknown = db.prepare(`
         SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE expr_result = 'true') AS matched,
           COUNT(*) FILTER (WHERE expr_result = 'unknown') AS uncertain,
