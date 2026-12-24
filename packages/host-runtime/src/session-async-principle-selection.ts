@@ -1134,6 +1134,9 @@ export class SessionPrincipleSelectionCoordinator {
               ...(this.anchors.get(key) !== undefined ? { anchorInstruction: this.anchors.get(key) } : {}),
             },
             maxSessions: this.maxSessions,
+            // The host may be about to terminate its synchronous hook. A locked cache
+            // is best-effort: do not spend the remaining Native reserve on SQLite.
+            ...(input.outerDeadlineAt !== undefined ? { busyTimeoutMs: 0 } : {}),
           });
         } else {
           this.recordFailure(key, corpusFingerprint, finishedAt);

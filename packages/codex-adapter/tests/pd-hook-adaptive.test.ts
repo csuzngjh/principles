@@ -717,7 +717,8 @@ describe('PRI-1170/PRI-1182 Codex exec Adaptive wiring', () => {
       // This is the real executable, with its production config/decoder/dispatch/encoder.
       // Replace only the transport; the earlier wrapper timestamp also charges startup.
       childPrelude: `
-        process.env.PD_CODEX_HOOK_STARTED_AT_MS = String(Date.now() - 750);
+        const syntheticWrapperStartedAt = Date.now() - 1500;
+        process.env.PD_CODEX_HOOK_STARTED_AT_MS = String(syntheticWrapperStartedAt);
         globalThis.fetch = async (url, init) => {
           if (String(url) !== 'http://127.0.0.1:11434/v1/chat/completions') throw Error('unexpected endpoint');
           const request = JSON.parse(init.body);
@@ -727,7 +728,7 @@ describe('PRI-1170/PRI-1182 Codex exec Adaptive wiring', () => {
             const timer = setTimeout(resolve, 5500);
             init.signal.addEventListener('abort', () => {
               clearTimeout(timer);
-              console.error('synthetic-session-score-aborted');
+              console.error('synthetic-session-score-aborted:' + (Date.now() - syntheticWrapperStartedAt));
               reject(new Error('deadline'));
             }, { once: true });
           });
@@ -738,7 +739,11 @@ describe('PRI-1170/PRI-1182 Codex exec Adaptive wiring', () => {
     });
     expect(result.status).toBe(0);
     expect(result.stderr).toContain('synthetic-session-score-started');
-    expect(result.stderr).toContain('synthetic-session-score-aborted');
+    const abort = result.stderr.match(/synthetic-session-score-aborted:(\d+)/);
+    expect(abort).not.toBeNull();
+    // Ignoring the earlier wrapper start still exits under 5s, but aborts at
+    // ~5.7s from that start; this assertion distinguishes those implementations.
+    expect(Number(abort?.[1])).toBeLessThan(CODEX_ADAPTIVE_BUDGET_MS + 500);
     expect(additionalContext({ stdout: JSON.parse(result.stdout) })).toContain(TEXT.SCOPE);
   }, 15_000);
 

@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { createSqliteSessionSelectionCacheStore, resolveSessionSelectionCacheDbPath } from '../src/session-selection-cache-store.js';
 import {
   type ActivatedPrinciple,
 } from '@principles/core/runtime';
@@ -1889,6 +1894,52 @@ describe('CodeRabbit third round on #3107 (2026-12-18)', () => {
 });
 
 describe('synchronous host session-selection deadline', () => {
+  it('never waits for a contended SQLite cache write in a deadline-bound subprocess; an unlocked cache still persists', async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-session-cache-deadline-'));
+    const errors: string[] = [];
+    const cacheStore = createSqliteSessionSelectionCacheStore({ onError: (operation) => { errors.push(operation); } });
+    const coordinator = new SessionPrincipleSelectionCoordinator({ persistentCache: cacheStore });
+    const corpus = makePrinciples(2);
+    const { fetchImpl } = makeMockDecisionsFetch(() => 0.8);
+    const request = {
+      workspaceDir, turnId: 'turn-1', currentInstruction: 'Check database migration and recovery',
+      candidates: corpus, model: TEST_MODEL, fetchImpl,
+    };
+    let lock: Database.Database | undefined;
+    try {
+      // Establish the actual schema and prove an uncontended bounded cache is durable.
+      expect(coordinator.scheduleBackgroundRefresh({
+        ...request, sessionId: 'seed', outerDeadlineAt: Date.now() + 4200,
+      }).scheduled).toBe(true);
+      await coordinator.flush(workspaceDir, 'seed');
+      expect(cacheStore.read(workspaceDir, 'seed')?.status).toBe('ok');
+      lock = new Database(resolveSessionSelectionCacheDbPath(workspaceDir));
+      lock.exec('BEGIN IMMEDIATE');
+      const startedAt = performance.now();
+      expect(coordinator.scheduleBackgroundRefresh({
+        ...request, sessionId: 'locked', outerDeadlineAt: Date.now() + 4200,
+      }).scheduled).toBe(true);
+      await coordinator.flush(workspaceDir, 'locked');
+      // The previous default waits 1000ms on this real SQLite writer lock.
+      expect(performance.now() - startedAt).toBeLessThan(650);
+      expect(errors).toEqual(['write']);
+      expect(cacheStore.read(workspaceDir, 'locked')).toBeUndefined();
+      expect(coordinator.getCachedScoresForTurn({
+        workspaceDir, sessionId: 'locked', corpusFingerprint: computePrincipleCorpusFingerprint(corpus),
+      }).hit).toBe(true);
+      lock.exec('ROLLBACK');
+      expect(coordinator.scheduleBackgroundRefresh({
+        ...request, sessionId: 'unlocked', outerDeadlineAt: Date.now() + 4200,
+      }).scheduled).toBe(true);
+      await coordinator.flush(workspaceDir, 'unlocked');
+      expect(cacheStore.read(workspaceDir, 'unlocked')?.status).toBe('ok');
+    } finally {
+      coordinator.abortAll();
+      lock?.close();
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
   it('bounds both hierarchical stages by one host deadline and never caches only coarse scores', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-24T10:00:00Z'));
