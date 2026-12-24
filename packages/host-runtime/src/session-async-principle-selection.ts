@@ -228,7 +228,7 @@ export interface SessionSelectionCacheEntry {
 
 export type SessionRefreshDecision =
   | { readonly refresh: true; readonly reason: 'cold_start' | 'corpus_changed' | 'ttl_expired' | 'turn_cap_reached' | 'partial_retry' | 'topic_shift' }
-  | { readonly refresh: false; readonly reason: 'short_continuation' | 'same_topic_cached' | 'empty_prompt' };
+  | { readonly refresh: false; readonly reason: 'short_continuation' | 'same_topic_cached' | 'topic_shift_cooldown' | 'empty_prompt' };
 
 export function shouldRefreshSessionSelection(input: {
   readonly currentInstruction: string;
@@ -239,6 +239,7 @@ export function shouldRefreshSessionSelection(input: {
   readonly maxTurnsPerCache?: number;
   readonly partialRetryMs?: number;
   readonly minTopicShiftPromptChars?: number;
+  readonly topicShiftCooldownMs?: number;
 }): SessionRefreshDecision {
   const trimmed = input.currentInstruction.trim();
   if (!trimmed) {
@@ -277,6 +278,10 @@ export function shouldRefreshSessionSelection(input: {
   const currentDigest = hash(boundText(trimmed, ADAPTIVE_SELECTION_LIMITS.maxInputChars));
   if (currentDigest === cached.anchorInstructionDigest) {
     return { refresh: false, reason: 'same_topic_cached' };
+  }
+  const cooldownMs = input.topicShiftCooldownMs ?? 0;
+  if (cooldownMs > 0 && input.nowMs - cached.updatedAt < cooldownMs) {
+    return { refresh: false, reason: 'topic_shift_cooldown' };
   }
   return { refresh: true, reason: 'topic_shift' };
 }
@@ -662,6 +667,10 @@ export interface SessionCoordinatorOptions {
   readonly maxConcurrency?: number;
   readonly failureBackoffMs?: number;
   readonly partialRetryMs?: number;
+  /** Minimum elapsed ms before a distinct instruction triggers a topic_shift refresh (0 = disabled). */
+  readonly topicShiftCooldownMs?: number;
+  /** Opaque scorer identity (backend + model + endpoint) mixed into the cache corpus fingerprint. */
+  readonly scorerIdentity?: string;
   /**
    * Optional cross-process SQLite persistence for short-lived host hook
    * subprocesses (Codex, WorkBuddy). Pass `true` to use the canonical
@@ -727,6 +736,8 @@ export class SessionPrincipleSelectionCoordinator {
   private readonly maxConcurrency: number;
   private readonly failureBackoffMs: number;
   private readonly partialRetryMs: number;
+  private readonly topicShiftCooldownMs: number;
+  private readonly scorerIdentity?: string;
   private readonly cacheStore?: SessionSelectionCacheStore;
   private readonly routing?: HierarchicalRoutingOptions;
   private readonly onDiagnostic?: (diagnostic: SessionSelectionDiagnostic) => void;
@@ -741,6 +752,8 @@ export class SessionPrincipleSelectionCoordinator {
     this.maxConcurrency = options.maxConcurrency ?? SESSION_SELECTION_DEFAULTS.maxConcurrency;
     this.failureBackoffMs = options.failureBackoffMs ?? SESSION_SELECTION_DEFAULTS.failureBackoffMs;
     this.partialRetryMs = options.partialRetryMs ?? SESSION_SELECTION_DEFAULTS.partialRetryMs;
+    this.topicShiftCooldownMs = Math.max(0, options.topicShiftCooldownMs ?? 0);
+    this.scorerIdentity = options.scorerIdentity;
     this.cacheStore = options.persistentCache === true
       ? createSqliteSessionSelectionCacheStore()
       : options.persistentCache && typeof options.persistentCache === 'object'
@@ -755,6 +768,10 @@ export class SessionPrincipleSelectionCoordinator {
     // workspace path itself contains '::' (('/work::archive','s1') and
     // ('/work','archive::s1') would share one cache entry and leak scores).
     return JSON.stringify([workspaceDir, sessionId]);
+  }
+
+  private effectiveCorpusFingerprint(rawFingerprint: string): string {
+    return this.scorerIdentity ? hash(`${rawFingerprint}\0${this.scorerIdentity}`) : rawFingerprint;
   }
 
   private hydrateFromStore(workspaceDir: string, sessionId: string, key: string): SessionSelectionCacheEntry | undefined {
@@ -795,7 +812,7 @@ export class SessionPrincipleSelectionCoordinator {
     const key = SessionPrincipleSelectionCoordinator.makeSessionKey(input.workspaceDir, input.sessionId);
     const entry = this.hydrateFromStore(input.workspaceDir, input.sessionId, key);
     if (!entry) return { hit: false, reason: 'cold_start' };
-    if (entry.corpusFingerprint !== input.corpusFingerprint) {
+    if (entry.corpusFingerprint !== this.effectiveCorpusFingerprint(input.corpusFingerprint)) {
       this.cache.delete(key);
       this.cacheStore?.delete(input.workspaceDir, input.sessionId);
       return { hit: false, reason: 'corpus_changed' };
@@ -842,7 +859,7 @@ export class SessionPrincipleSelectionCoordinator {
   }): { readonly scheduled: boolean; readonly reason: string } {
     const key = SessionPrincipleSelectionCoordinator.makeSessionKey(input.workspaceDir, input.sessionId);
     const existing = this.hydrateFromStore(input.workspaceDir, input.sessionId, key);
-    const corpusFingerprint = computePrincipleCorpusFingerprint(input.candidates);
+    const corpusFingerprint = this.effectiveCorpusFingerprint(computePrincipleCorpusFingerprint(input.candidates));
     const isSubstantiveInstruction = !isShortContinuation(input.currentInstruction, this.minTopicShiftPromptChars);
     const rememberedBeforeSchedule = this.anchors.get(key);
     // Record the session's substantive task BEFORE any early return: a turn with nothing
@@ -869,6 +886,7 @@ export class SessionPrincipleSelectionCoordinator {
       maxTurnsPerCache: this.maxTurnsPerCache,
       partialRetryMs: this.partialRetryMs,
       minTopicShiftPromptChars: this.minTopicShiftPromptChars,
+      topicShiftCooldownMs: this.topicShiftCooldownMs,
     });
 
     // Scores are reused only while they COVER what this turn could select. A directive that
