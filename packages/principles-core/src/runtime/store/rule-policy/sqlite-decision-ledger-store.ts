@@ -1251,8 +1251,10 @@ export class SqliteDecisionLedgerStore {
           pushback_key, host_kind, project_workspace_path, host_session_id, day_start, rule_id, activation_id, status, detail, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', NULL, ?, ?)
         ON CONFLICT(pushback_key) DO UPDATE SET
-          status = 'reserved', detail = NULL, day_start = excluded.day_start,
-          rule_id = excluded.rule_id, activation_id = excluded.activation_id, updated_at = excluded.updated_at
+          host_kind = excluded.host_kind, project_workspace_path = excluded.project_workspace_path,
+          host_session_id = excluded.host_session_id, status = 'reserved', detail = NULL,
+          day_start = excluded.day_start, rule_id = excluded.rule_id,
+          activation_id = excluded.activation_id, created_at = excluded.created_at, updated_at = excluded.updated_at
       `).run(pushbackKey, hostKind, session.projectWorkspacePath, session.hostSessionId, input.dayStart, input.ruleId, input.activationId, at, at);
       return { ok: true };
     });
@@ -1271,9 +1273,12 @@ export class SqliteDecisionLedgerStore {
     // By code points, never UTF-16 units: a reason may carry text that a cut surrogate pair would corrupt.
     const detail = typeof outcome.detail === 'string' && outcome.detail.length > 0 ? Array.from(outcome.detail).slice(0, PUSHBACK_DETAIL_MAX_CHARS).join('') : null;
     const at = checkClock(now);
+    const guardSql = outcome.status === 'failed'
+      ? "UPDATE policy_pushback_sends SET status = ?, detail = ?, updated_at = ? WHERE pushback_key = ? AND status IN ('reserved', 'pending_verification')"
+      : "UPDATE policy_pushback_sends SET status = ?, detail = ?, updated_at = ? WHERE pushback_key = ? AND status <> 'settled'";
     return this.write(() => {
       const {changes} = this.connection.getDb()
-        .prepare("UPDATE policy_pushback_sends SET status = ?, detail = ?, updated_at = ? WHERE pushback_key = ? AND status <> 'settled'")
+        .prepare(guardSql)
         .run(outcome.status, detail, at, key);
       return changes > 0;
     });
