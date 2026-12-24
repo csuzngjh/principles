@@ -103,7 +103,10 @@ function parseLocalLlmResponse(
   }
   if (!isRecord(payload)) return { ok: false, code: 'SELECTION_OUTPUT_INVALID' };
 
-  const insufficientContext = payload.insufficient_context === true;
+  if (typeof payload.insufficient_context !== 'boolean') {
+    return { ok: false, code: 'SELECTION_OUTPUT_INVALID' };
+  }
+  const insufficientContext = payload.insufficient_context;
   if (insufficientContext) {
     return { ok: true, parsed: { insufficientContext: true, scoresByRef: new Map() } };
   }

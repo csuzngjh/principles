@@ -167,6 +167,26 @@ describe('scoreCandidatesWithLocalLlm (pure local OpenAI-compatible / Ollama sco
     }
   });
 
+  it.each([
+    { payload: { scores: { c1: 0.9 } }, status: 'degraded' },
+    { payload: { insufficient_context: 'true', scores: { c1: 0.9 } }, status: 'degraded' },
+    { payload: { insufficient_context: 'false', scores: { c1: 0.9 } }, status: 'degraded' },
+    { payload: { insufficient_context: false, scores: { c1: 0.9 } }, status: 'ok' },
+    { payload: { insufficient_context: true, scores: {} }, status: 'insufficient_context' },
+  ])('requires an explicit boolean insufficient_context: %o', async ({ payload, status }) => {
+    const fetchImpl: typeof fetch = async () => new Response(JSON.stringify({
+      message: { content: JSON.stringify(payload) },
+    }));
+    const outcome = await scoreCandidatesWithLocalLlm({
+      candidates: makePrinciples(1), currentInstruction: 'normal fixture',
+      model: LOCAL_MODEL, fetchImpl,
+    });
+    expect(outcome.status).toBe(status);
+    if (status === 'degraded') expect(outcome.failureCodes).toContain('SELECTION_OUTPUT_INVALID');
+    if (status === 'ok') expect(outcome.scores.get('act-0001')).toBe(0.9);
+    else expect(outcome.scores.size).toBe(0);
+  });
+
   it('rejects out-of-range scores and isolates partial HTTP failures honestly (EP-03 / rc-9)', async () => {
     const principles = makePrinciples(14); // 2 batches (12 + 2)
     const invalid = makeMockLocalLlmFetch(() => 0.5, { invalidScoreOnCall: 0 });
