@@ -154,6 +154,7 @@ export function getDefaultPdConfig(): PdConfig {
     // PRI-917 v0.3.2 §8: default ON (PRI-797 precedent); runtimeProfile
     // resolved against internalAgents.defaultRuntime by the effective layer.
     reuseEvaluation: { ...DEFAULT_REUSE_EVALUATION },
+    sessionSelection: { enabled: true, persistentCache: true },
     contextInjection: undefined,
   };
 }
