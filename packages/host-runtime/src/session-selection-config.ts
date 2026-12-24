@@ -120,6 +120,8 @@ export function resolveSessionSelectionFromConfig(
   const poolKey = hash(JSON.stringify([
     workspaceDir,
     backend,
+    modelId,
+    endpoint,
     persistentCache,
     cfg?.backgroundWaveTimeoutMs ?? null,
   ]));

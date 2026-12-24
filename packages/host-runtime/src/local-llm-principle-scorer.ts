@@ -249,9 +249,14 @@ export async function scoreCandidatesWithLocalLlm(
     };
   }
 
-  const rawTimeout = input.requestTimeoutMs ?? DEFAULT_LOCAL_LLM_REQUEST_TIMEOUT_MS;
+  const rawTimeout = typeof input.requestTimeoutMs === 'number' && Number.isFinite(input.requestTimeoutMs)
+    ? input.requestTimeoutMs
+    : DEFAULT_LOCAL_LLM_REQUEST_TIMEOUT_MS;
   const perRequestTimeoutMs = Math.max(100, Math.trunc(rawTimeout));
-  const concurrency = Math.max(1, Math.min(Math.trunc(input.maxConcurrency ?? 4), batches.length));
+  const rawConcurrency = typeof input.maxConcurrency === 'number' && Number.isFinite(input.maxConcurrency)
+    ? input.maxConcurrency
+    : 4;
+  const concurrency = Math.max(1, Math.min(Math.trunc(rawConcurrency), batches.length));
   const scores = new Map<string, number>();
   const failureCodes: AdaptiveFailureCode[] = [];
   let batchesSucceeded = 0;
