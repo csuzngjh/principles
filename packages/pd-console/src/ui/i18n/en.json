@@ -3937,7 +3937,7 @@
         "waived": "Let through after the agent explained",
         "observe": "Recorded only",
         "remind": "Reminder",
-        "block": "Blocked"
+        "block": "Block verdict"
       },
       "mode": {
         "live": "Running",
@@ -4025,7 +4025,7 @@
       "labelSaved": "Label saved as a permanent test case",
       "sessionsTitle": "Sessions, declarations and appeals",
       "noSessions": "No policy sessions are currently retained.",
-      "sessionCounts": "{{decisions}} judgments · {{blocks}} blocks",
+      "sessionCounts": "{{decisions}} judgments · {{blocks}} block verdicts (including simulations; actual blocking unconfirmed)",
       "declarationsTitle": "Declarations and waivers",
       "noDeclarations": "No declaration or waiver is recorded for this session.",
       "toolCallId": "Trajectory row id",

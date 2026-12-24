@@ -3937,7 +3937,7 @@
         "waived": "智能体申辩后放行",
         "observe": "只记录",
         "remind": "提醒",
-        "block": "拦下"
+        "block": "判定应拦截"
       },
       "mode": {
         "live": "正式运行",
@@ -4025,7 +4025,7 @@
       "labelSaved": "标注已保存为永久测试用例",
       "sessionsTitle": "会话、登记与申辩",
       "noSessions": "当前没有保留的规则会话。",
-      "sessionCounts": "{{decisions}} 次判断 · {{blocks}} 次拦截",
+      "sessionCounts": "{{decisions}} 次判断 · {{blocks}} 次判定应拦截（含观察模拟，实际拦下未确认）",
       "declarationsTitle": "登记与申辩",
       "noDeclarations": "这个会话没有登记或申辩记录。",
       "toolCallId": "轨迹行号",
