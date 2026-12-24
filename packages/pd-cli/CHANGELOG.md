@@ -1,5 +1,24 @@
 # @principles/pd-cli
 
+## 5.2.0
+
+### Minor Changes
+
+- ea26272: Add the read-only principle effectiveness report (PRI-1295). Core adds `readPrincipleEffectiveness` to the `./runtime` subpath; pd-cli adds `pd principles effectiveness --principle-id <id> [--json]`, which reports delivery, runtime-verified behavior evidence and same-anchor Pain recurrence for one principle without scoring, ranking or writing any state.
+
+### Patch Changes
+
+- Updated dependencies [dd294f7]
+- Updated dependencies [d0087de]
+- Updated dependencies [d0087de]
+- Updated dependencies [ea26272]
+- Updated dependencies [d0087de]
+- Updated dependencies [afbc79b]
+- Updated dependencies [2bb76b8]
+  - @principles/codex-adapter@0.18.1
+  - @principles/host-runtime@6.7.0
+  - @principles/core@14.6.0
+
 ## 5.1.1
 
 ### Patch Changes

@@ -1,5 +1,23 @@
 # @principles/pd-mcp-server
 
+## 0.7.0
+
+### Minor Changes
+
+- d0087de: Upgrade prompt budget policy to `model_aware_v3` (10K base / 16K single-turn ceiling, conservative multi-provider resolution), upgrade directive framing to the three-mode epistemic protocol with compact `when` scope summaries, enforce scale-aware tiered filtering above 15 principles, and upgrade `pd_recall_principle_pains` to `od-a-v2` with bounded principle contract and consent-gated incident context.
+
+### Patch Changes
+
+- Updated dependencies [dd294f7]
+- Updated dependencies [d0087de]
+- Updated dependencies [d0087de]
+- Updated dependencies [ea26272]
+- Updated dependencies [d0087de]
+- Updated dependencies [afbc79b]
+- Updated dependencies [2bb76b8]
+  - @principles/host-runtime@6.7.0
+  - @principles/core@14.6.0
+
 ## 0.6.8
 
 ### Patch Changes

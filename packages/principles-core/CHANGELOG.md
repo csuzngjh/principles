@@ -1,5 +1,19 @@
 # Changelog
 
+## 14.6.0
+
+### Minor Changes
+
+- d0087de: Add cross-process SQLite session selection cache (`.state/session-selection-cache.db`), remove bag-of-words `tokenJaccard` topic matching in favor of zero-keyword structural continuation + instruction digest identity, enforce canonical `principleId` directive ordering for KV-Cache stability, and add two-stage hierarchical domain routing for 500–1000+ principle corpora.
+- d0087de: Add opt-in `sessionSelection` configuration in `.pd/config.yaml`, a pure local OpenAI-compatible / Ollama small-LLM relevance scorer (`scoreCandidatesWithLocalLlm`) compatible with 2-stage hierarchical routing, and unified config-driven wiring inside `createProductionHostRuntime` across all hosts (OpenClaw, Codex, WorkBuddy).
+- ea26272: Add the read-only principle effectiveness report (PRI-1295). Core adds `readPrincipleEffectiveness` to the `./runtime` subpath; pd-cli adds `pd principles effectiveness --principle-id <id> [--json]`, which reports delivery, runtime-verified behavior evidence and same-anchor Pain recurrence for one principle without scoring, ranking or writing any state.
+- d0087de: Upgrade prompt budget policy to `model_aware_v3` (10K base / 16K single-turn ceiling, conservative multi-provider resolution), upgrade directive framing to the three-mode epistemic protocol with compact `when` scope summaries, enforce scale-aware tiered filtering above 15 principles, and upgrade `pd_recall_principle_pains` to `od-a-v2` with bounded principle contract and consent-gated incident context.
+- afbc79b: Reserve a turn-end pushback before sending it (SPEC-PD-RULE-POLICY-IMPACT-001 W1, T04). The turn-end hook counted the session's sent pushbacks and then sent, with an in-process counter for sends whose ledger row was not written yet, so several host processes deciding at the same time each saw a free day and each sent. A turn now takes a slot in a new `policy_pushback_sends` table of the workspace `state.db` first: the slot is what holds the five-per-session-day cap and the one-pushback-per-turn rule, across processes. `SqliteDecisionLedgerStore` gains `reserveTurnEndPushback`, `recordTurnEndPushbackOutcome`, `flagTurnEndPushbackUnverified` and `getTurnEndPushbackSend`; reservations are purged together with the decisions of their day. A replay of a turn never sends a second pushback. One whose sender went away without reporting is recorded as unverified (`pushback_send_unverified`) and still counts against the day. When the slot cannot be taken nothing is sent and the hook says why. The Console no longer calls a pushback without a recorded send "not sent".
+
+### Patch Changes
+
+- 2bb76b8: Restore the selected split diagnosis in the Owner evidence chain and bind valid recorded intent decisions to the actual candidate and namespaced internalization lineage without changing approval rules.
+
 ## 14.5.0
 
 ### Minor Changes

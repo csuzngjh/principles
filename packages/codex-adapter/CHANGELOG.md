@@ -1,5 +1,20 @@
 # @principles/codex-adapter
 
+## 0.18.1
+
+### Patch Changes
+
+- dd294f7: Bound Codex session-selection background scoring by the existing synchronous hook deadline, counting wrapper startup and preserving the Native response when a scoring wave cannot finish in time.
+- Updated dependencies [dd294f7]
+- Updated dependencies [d0087de]
+- Updated dependencies [d0087de]
+- Updated dependencies [ea26272]
+- Updated dependencies [d0087de]
+- Updated dependencies [afbc79b]
+- Updated dependencies [2bb76b8]
+  - @principles/host-runtime@6.7.0
+  - @principles/core@14.6.0
+
 ## 0.18.0
 
 ### Minor Changes
