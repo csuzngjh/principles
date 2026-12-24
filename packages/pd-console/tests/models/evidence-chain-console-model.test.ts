@@ -1927,6 +1927,57 @@ describe('PRI-406: Canonical pain identity linkage', () => {
 // ── PRI-469: Artifacts table → intentTension + rootCause surfacing ───────────
 
 describe('PRI-469: EvidenceChainConsoleModel — artifacts table reading', () => {
+  it.each([true, false])('reads the selected completed split router artifact (intent tension present: %s)', async (withTension) => {
+    const taskId = 'diagnosis_pain_1';
+    const routerId = `diag_router-${taskId}`;
+    const trajDb = createTrajectoryDb();
+    insertPainEvent(trajDb, { source: 'manual', canonicalPainId: 'pain_1', runtimeTaskId: taskId });
+    trajDb.close();
+    const db = createStateDb();
+    try {
+      insertTask(db, { taskId, status: 'succeeded', inputRef: 'pain_1' });
+      insertTask(db, { taskId: routerId, taskKind: 'diag_router', status: 'succeeded', inputRef: taskId });
+      // An old flat artifact and unrelated newer router run cannot replace the
+      // committed result the successful parent actually consumed.
+      insertDiagnosticianArtifact(db, {
+        artifactId: 'old-flat', taskId, createdAt: '2026-06-07T10:03:00.000Z',
+        contentJson: JSON.stringify({ rootCause: 'old flat root' }),
+      });
+      insertDiagnosticianArtifact(db, {
+        artifactId: 'selected-router', taskId: routerId, createdAt: '2026-06-07T10:01:00.000Z',
+        contentJson: JSON.stringify({
+          rootCause: 'selected split root',
+          ...(withTension ? { intentTension: {
+            source: 'action_drift', evidenceStrength: 'strong', relatedIntentFields: ['why'],
+            evidence: ['Owner intent and observed work differ'], explanation: 'Current intent tension',
+            suggestedOwnerAction: 'confirm_drift', intentDocHash: 'sha256:server',
+          } } : {}),
+        }),
+      });
+      insertDiagnosticianArtifact(db, {
+        artifactId: 'newer-router', taskId: routerId, createdAt: '2026-06-07T10:04:00.000Z',
+        contentJson: JSON.stringify({ rootCause: 'unselected newer root' }),
+      });
+      db.prepare("INSERT INTO commits (commit_id, task_id, run_id, artifact_id, idempotency_key, status, created_at) VALUES (?, ?, ?, ?, ?, 'committed', ?)").run(
+        'selected', routerId, 'run-selected-router', 'selected-router', 'idem-selected', '2026-06-07T10:01:00.000Z',
+      );
+      db.prepare('UPDATE tasks SET result_ref = ? WHERE task_id = ?').run('commit://selected', routerId);
+      db.prepare('UPDATE tasks SET result_ref = ? WHERE task_id = ?').run(
+        withTension ? 'commit://selected' : `split-pipeline://${taskId}`, taskId,
+      );
+      db.prepare("INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+        'cand-split', 'selected-router', routerId, 'run-selected-router', 'Candidate', 'Current recommendation', 'idem-cand-split', '2026-06-07T10:01:00.000Z',
+      );
+    } finally { db.close(); }
+
+    const result = await model.getEvidenceChain();
+    const record = result.records.find(item => item.linkedTaskId === taskId);
+    expect(record?.linkedCandidateId).toBe('cand-split');
+    expect(record?.rootCauseSummary).toBe('selected split root');
+    if (withTension) expect(record?.intentTension?.source).toBe('action_drift');
+    else expect(record?.intentTension).toBeUndefined();
+  });
+
   it('surfaces intentTension from artifacts.content_json (canonical source)', async () => {
     const taskId = 'diagnosis_pain_1';
 

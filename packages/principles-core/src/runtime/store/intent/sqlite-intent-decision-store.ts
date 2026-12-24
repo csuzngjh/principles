@@ -215,7 +215,13 @@ function collectLineageTaskIds(
         SELECT t.task_id FROM tasks t JOIN lineage l
          WHERE t.diagnostic_json IS NOT NULL
            AND EXISTS (
-             SELECT 1 FROM json_each(t.diagnostic_json, '$.dependencyTaskIds') je
+             SELECT 1 FROM json_each(
+               CASE WHEN json_type(t.diagnostic_json, '$.pi_metadata.dependencyTaskIds') = 'array'
+                      THEN json_extract(t.diagnostic_json, '$.pi_metadata.dependencyTaskIds')
+                    WHEN json_type(t.diagnostic_json, '$.pi_metadata') IS NULL
+                      AND json_type(t.diagnostic_json, '$.dependencyTaskIds') = 'array'
+                      THEN json_extract(t.diagnostic_json, '$.dependencyTaskIds')
+                    ELSE '[]' END) je
               WHERE je.value = l.task_id
            )
       )
@@ -259,7 +265,19 @@ function resolveLineageRoots(
       if (typeof diagnosisTaskId !== 'string' || diagnosisTaskId === '') return { verdict: 'mismatch' };
       if (input.painId !== undefined) {
         const link = db.prepare('SELECT 1 AS ok FROM pain_diagnoses WHERE pain_id = ? AND task_id = ? LIMIT 1').get(input.painId, diagnosisTaskId);
-        if (!isRecord(link)) return { verdict: 'mismatch' };
+        if (!isRecord(link)) {
+          // Current split diagnoses persist the pain attribution on the TOP task,
+          // while the router owns the candidate. Verify the real stored relation.
+          const splitLink = db.prepare(`
+            SELECT 1 AS ok FROM tasks router
+            JOIN tasks parent ON parent.task_id = router.input_ref
+            JOIN pain_diagnoses pd ON pd.task_id = parent.task_id
+            WHERE router.task_id = ? AND router.task_kind = 'diag_router'
+              AND parent.task_kind = 'diagnostician' AND parent.status = 'succeeded'
+              AND pd.pain_id = ? LIMIT 1
+          `).get(diagnosisTaskId, input.painId);
+          if (!isRecord(splitLink)) return { verdict: 'mismatch' };
+        }
       }
       return { verdict: 'ok', roots: [diagnosisTaskId], candidateId: input.candidateId };
     }
@@ -314,19 +332,10 @@ function resolveContractArtifact(
         });
       }
     } else if (lineageTasks !== null) {
+      // Use the same resolved lineage for an implicit and an explicit artifact.
       rows = db.prepare(`
-        WITH RECURSIVE lineage(task_id) AS (
-          SELECT value FROM json_each(?)
-          UNION
-          SELECT t.task_id FROM tasks t JOIN lineage l
-           WHERE t.diagnostic_json IS NOT NULL
-             AND EXISTS (
-               SELECT 1 FROM json_each(t.diagnostic_json, '$.dependencyTaskIds') je
-                WHERE je.value = l.task_id
-             )
-        )
-        SELECT p.* FROM pi_artifacts p JOIN lineage l ON p.source_task_id = l.task_id
-      `).all(JSON.stringify(roots));
+        SELECT p.* FROM pi_artifacts p JOIN json_each(?) l ON p.source_task_id = l.value
+      `).all(JSON.stringify([...lineageTasks]));
     } else {
       rows = [];
     }
