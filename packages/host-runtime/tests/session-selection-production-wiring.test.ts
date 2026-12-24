@@ -314,6 +314,28 @@ function captureInto(seen: ActivePrinciplePromptResult[]) {
   };
 }
 
+describe('synchronous host deadline wired into prompt dispatch', () => {
+  it('still emits the ordinary fallback and performs no transport after the host deadline', async () => {
+    const workspaceDir = makeTempWorkspace();
+    await seedActivations(workspaceDir, 8);
+    const fetchImpl = vi.fn(async () => new Response('unexpected request', { status: 500 }));
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const observed: ActivePrinciplePromptResult[] = [];
+    await createProductionHostRuntime({
+      hostKind: 'codex',
+      sessionSelection: { coordinator, model: TEST_MODEL, fetchImpl },
+      sessionSelectionDeadlineAt: Date.now() - 1,
+      beforePromptBuild: captureInto(observed),
+    }).dispatch(promptEvent(workspaceDir, 'sess-deadline', '请帮我核实数据库迁移以及恢复步骤'));
+    await coordinator.flush(workspaceDir, 'sess-deadline');
+    expect(observed[0]?.additionalContext).toContain('Directive #');
+    expect(observed[0]?.tieredSelection).toMatchObject({
+      mode: 'fallback_scan', refreshScheduled: false, refreshReason: 'host_deadline_exceeded',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
 describe('PR #3108 review fix 4 — a placeholder sessionId never keys the session selection cache', () => {
   const SKIP_WARNING = 'session_selection_skipped: session_id_unavailable; nextAction=pass_a_real_session_id';
 
@@ -751,6 +773,7 @@ describe('Step 2 production wiring — cross-process SQLite session cache + KV-C
     const observed1: ActivePrinciplePromptResult[] = [];
     const runtime1 = createProductionHostRuntime({
       hostKind: 'codex',
+      sessionSelectionDeadlineAt: Date.now() + 4200,
       sessionSelection: {
         coordinator: coordinator1,
         model: TEST_MODEL,

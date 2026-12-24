@@ -427,6 +427,8 @@ export function createProductionHostRuntime(
      * When absent, prompt assembly keeps existing fair_rotation_v1 / FIFO behavior.
      */
     sessionSelection?: Omit<SessionSelectionOptions, 'sessionId' | 'turnId' | 'currentInstruction'>;
+    /** Absolute remaining host deadline for short-lived synchronous hook processes. */
+    sessionSelectionDeadlineAt?: number;
     /**
      * PRI-750: optional event emission port. When present, the shared-path
      * handlers record injection/tool events carrying the host's natural
@@ -582,6 +584,7 @@ export function createProductionHostRuntime(
         ...(effectiveSessionSelection ? {
           sessionSelection: {
             ...effectiveSessionSelection,
+            ...(options.sessionSelectionDeadlineAt !== undefined ? { outerDeadlineAt: Math.min(options.sessionSelectionDeadlineAt, options.sessionSelection?.outerDeadlineAt ?? Infinity) } : {}),
             sessionId: event.context.sessionId,
             ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),
             ...(typeof event.context.promptContent === 'string' ? { currentInstruction: event.context.promptContent } : {}),

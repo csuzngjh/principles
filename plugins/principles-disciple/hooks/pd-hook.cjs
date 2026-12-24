@@ -271,6 +271,7 @@ function stdinDegradation(read) {
 }
 
 async function main() {
+  const hookStartedAt = Date.now() - Math.round(process.uptime() * 1000);
   const read = await readStdinBounded();
   if (read.status !== 'complete') {
     // Fail-open: skip the adapter rather than hand it a partial stream. Feeding
@@ -294,7 +295,7 @@ async function main() {
   }
 
   // The exact stdin bytes are forwarded (PRI-1053: no re-serialization).
-  const env = { ...process.env };
+  const env = { ...process.env, PD_CODEX_HOOK_STARTED_AT_MS: String(hookStartedAt) };
   delete env.PD_CODEX_NATIVE_PAIN_DELIVERY_ABI;
   delete env.PD_CODEX_NATIVE_PAIN_DELIVERY_WORKSPACE;
   if (resolved.runtimeDir) {

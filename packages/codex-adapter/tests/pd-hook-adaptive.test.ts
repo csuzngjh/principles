@@ -26,6 +26,7 @@ import {
   sharedDirectiveBaseChars,
 } from '@principles/core/runtime';
 import { escapeXml } from '@principles/core/prompt-builder';
+import { runHookExecutable } from './helpers/pd-hook-runner.js';
 import { readPromptActivationCandidates } from '@principles/host-runtime';
 import {
   CODEX_ADAPTIVE_BUDGET_MS,
@@ -68,6 +69,7 @@ interface FixtureOptions {
   /** Frozen exact response-model allowlist written into the manifest. */
   readonly responseModels?: readonly string[];
   readonly replaceableActivationIds?: readonly string[];
+  readonly sessionSelection?: ReturnType<typeof getDefaultPdConfig>['sessionSelection'];
 }
 
 async function fixture(options: FixtureOptions): Promise<string> {
@@ -123,6 +125,7 @@ async function fixture(options: FixtureOptions): Promise<string> {
     ...(options.replaceableActivationIds ? {replaceableActivationIds: [...options.replaceableActivationIds]} : {}),
   };
   config.promptBudget = { hosts: { codex: Math.max(1024, Math.round(options.budgetChars * CHARS_PER_TOKEN)) } };
+  if (options.sessionSelection !== undefined) config.sessionSelection = options.sessionSelection;
   fs.writeFileSync(path.join(root, '.pd', 'config.yaml'), yaml.dump(config), 'utf8');
   return root;
 }
@@ -700,6 +703,44 @@ describe('PRI-1170/PRI-1182 Codex exec Adaptive wiring', () => {
     // Adaptive step is cancelled; the reserve is what that budget protects.
     expect(CODEX_NATIVE_RESERVE_MS).toBeGreaterThanOrEqual(500);
   });
+
+  it('exits the real synchronous entry before the manifest timeout even with a pending session-selection wave', async () => {
+    const root = await fixture({
+      label: 'session-selection-process-deadline', adaptive: false, budgetChars: 4000,
+      sessionSelection: {
+        backend: 'local_llm', model: 'synthetic-local', endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
+        persistentCache: false, passthroughMaxItems: 0, requestTimeoutMs: 6000,
+      },
+    });
+    const result = await runHookExecutable(path.join(root, 'codex-home'), input(root), {
+      timeoutMs: CODEX_HOOK_TIMEOUT_MS,
+      // This is the real executable, with its production config/decoder/dispatch/encoder.
+      // Replace only the transport; the earlier wrapper timestamp also charges startup.
+      childPrelude: `
+        process.env.PD_CODEX_HOOK_STARTED_AT_MS = String(Date.now() - 750);
+        globalThis.fetch = async (url, init) => {
+          if (String(url) !== 'http://127.0.0.1:11434/v1/chat/completions') throw Error('unexpected endpoint');
+          const request = JSON.parse(init.body);
+          const { candidates } = JSON.parse(request.messages[1].content);
+          console.error('synthetic-session-score-started');
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, 5500);
+            init.signal.addEventListener('abort', () => {
+              clearTimeout(timer);
+              console.error('synthetic-session-score-aborted');
+              reject(new Error('deadline'));
+            }, { once: true });
+          });
+          const scores = Object.fromEntries(candidates.map(({ ref }) => [ref, 0.9]));
+          return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ insufficient_context: false, scores }) } }] }));
+        };
+      `,
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain('synthetic-session-score-started');
+    expect(result.stderr).toContain('synthetic-session-score-aborted');
+    expect(additionalContext({ stdout: JSON.parse(result.stdout) })).toContain(TEXT.SCOPE);
+  }, 15_000);
 
   it('an outer hook deadline cancels a response that already started and keeps Native', async () => {
     const budgetChars = await nativeMissesDelivery();

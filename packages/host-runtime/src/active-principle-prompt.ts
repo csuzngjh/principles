@@ -144,6 +144,8 @@ export interface SessionSelectionOptions {
   readonly passthroughMaxItems?: number;
   readonly requestTimeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
+  /** A synchronous host may end this wave sooner than the configured background budget. */
+  readonly outerDeadlineAt?: number;
 }
 
 export interface AdaptivePackingReport {
@@ -796,6 +798,7 @@ export async function buildActivePrinciplePromptContext(input: {
           scoringCandidates,
           model: ss.model,
           ...(ss.requestTimeoutMs !== undefined ? { requestTimeoutMs: ss.requestTimeoutMs } : {}),
+          ...(ss.outerDeadlineAt !== undefined ? { outerDeadlineAt: ss.outerDeadlineAt } : {}),
           ...(ss.fetchImpl !== undefined ? { fetchImpl: ss.fetchImpl } : {}),
         });
         refreshScheduled = scheduled.scheduled;
