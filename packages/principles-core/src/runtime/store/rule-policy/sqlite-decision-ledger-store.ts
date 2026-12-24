@@ -1245,7 +1245,21 @@ export class SqliteDecisionLedgerStore {
         SELECT COUNT(*) AS n FROM policy_pushback_sends
         WHERE host_kind = ? AND project_workspace_path = ? AND host_session_id = ? AND day_start = ? AND status <> 'failed'
       `).get(hostKind, session.projectWorkspacePath, session.hostSessionId, input.dayStart);
-      if (readCount(used, 'n') >= cap) return { ok: false, reason: 'cap_reached' };
+      // A workspace may already have sent pushbacks today before the reservation table existed.
+      // A matching non-failed durable slot is already counted above; do not count its verdict again.
+      const legacyUsed: unknown = db.prepare(`
+        SELECT COUNT(*) AS n FROM policy_decisions d
+        WHERE d.host_kind = ? AND d.project_workspace_path = ? AND d.host_session_id = ? AND d.mode = 'live'
+          AND d.decided_at >= ? AND d.decided_at < strftime('%Y-%m-%dT%H:%M:%fZ', ?, '+1 day')
+          AND EXISTS (SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value = 'pushback_sent')
+          AND NOT EXISTS (
+            SELECT 1 FROM policy_pushback_sends s
+            JOIN json_each(d.trace_json, '$.notes') note ON note.value = 'pushback_key:' || s.pushback_key
+            WHERE s.host_kind = d.host_kind AND s.project_workspace_path = d.project_workspace_path
+              AND s.host_session_id = d.host_session_id AND s.day_start = ? AND s.status <> 'failed'
+          )
+      `).get(hostKind, session.projectWorkspacePath, session.hostSessionId, input.dayStart, input.dayStart, input.dayStart);
+      if (readCount(used, 'n') + readCount(legacyUsed, 'n') >= cap) return { ok: false, reason: 'cap_reached' };
       db.prepare(`
         INSERT INTO policy_pushback_sends (
           pushback_key, host_kind, project_workspace_path, host_session_id, day_start, rule_id, activation_id, status, detail, created_at, updated_at

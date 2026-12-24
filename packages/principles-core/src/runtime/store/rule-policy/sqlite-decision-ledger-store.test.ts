@@ -732,6 +732,60 @@ describe('SqliteDecisionLedgerStore', () => {
       }
     }
 
+    function recordLegacySent(key: string | undefined, overrides: Partial<RecordDecisionInput> = {}, at = NOW, outcome = 'pushback_sent'): void {
+      const input = decisionInput({ hostKind: 'openclaw', trace: { ...EMPTY_TRACE,
+        notes: [...(key === undefined ? [] : [`pushback_key:${key}`]), outcome] }, ...overrides });
+      store.recordApplicable({ ...input, toolCallId: `turn_end:${input.toolCallId}` }, at);
+    }
+
+    it('keeps the five same-day legacy sends against the cap on upgrade', () => {
+      for (let i = 0; i < 5; i++) recordLegacySent(`pd-pushback:legacy-${i}`);
+      expect(store.reserveTurnEndPushback(reservation(), NOW)).toEqual({ ok: false, reason: 'cap_reached' });
+      expect(countRows('policy_pushback_sends')).toBe(0);
+    });
+
+    it('counts mixed legacy and durable sends once, not twice through their decision rows', () => {
+      for (let i = 0; i < 3; i++) recordLegacySent(`pd-pushback:legacy-${i}`);
+      const key = 'pd-pushback:matched';
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: key }), NOW)).toEqual({ ok: true });
+      expect(store.recordTurnEndPushbackOutcome(key, { status: 'accepted' }, NOW)).toBe(true);
+      recordLegacySent(key);
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:fifth' }), NOW)).toEqual({ ok: true });
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:sixth' }), NOW)).toEqual({ ok: false, reason: 'cap_reached' });
+    });
+
+    it('counts legacy sends only for the same host, project, session and UTC day', () => {
+      for (let i = 0; i < 5; i++) {
+        recordLegacySent(`pd-pushback:other-session-${i}`, { hostSessionId: 'other' });
+        recordLegacySent(`pd-pushback:other-host-${i}`, { hostKind: 'codex' });
+        recordLegacySent(`pd-pushback:other-project-${i}`, { projectWorkspacePath: path.join(workspaceDir, 'other') });
+        recordLegacySent(`pd-pushback:past-${i}`, {}, new Date(Date.parse(DAY) - 1));
+        recordLegacySent(`pd-pushback:future-${i}`, {}, new Date(Date.parse(DAY) + DAY_MS));
+      }
+      for (let i = 0; i < 4; i++) recordLegacySent(`pd-pushback:legacy-${i}`);
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:fifth' }), NOW)).toEqual({ ok: true });
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:sixth' }), NOW)).toEqual({ ok: false, reason: 'cap_reached' });
+    });
+
+    it('retains recorded send evidence when its slot failed, excluding refused and shadow verdicts', () => {
+      for (let i = 0; i < 3; i++) recordLegacySent(`pd-pushback:legacy-${i}`);
+      const key = 'pd-pushback:failed-linked';
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: key }), NOW)).toEqual({ ok: true });
+      expect(store.recordTurnEndPushbackOutcome(key, { status: 'failed' }, NOW)).toBe(true);
+      recordLegacySent(key);
+      recordLegacySent('pd-pushback:refused', {}, NOW, 'pushback_failed:admission refused');
+      recordLegacySent('pd-pushback:shadow', { mode: 'shadow', conclusion: 'observe', advisoryDelivered: false });
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:fifth' }), NOW)).toEqual({ ok: true });
+      expect(store.reserveTurnEndPushback(reservation({ pushbackKey: 'pd-pushback:sixth' }), NOW)).toEqual({ ok: false, reason: 'cap_reached' });
+    });
+
+    it('does not drop known legacy sends with absent or malformed key markers', () => {
+      for (let i = 0; i < 3; i++) recordLegacySent(`pd-pushback:legacy-${i}`);
+      recordLegacySent(undefined);
+      recordLegacySent('');
+      expect(store.reserveTurnEndPushback(reservation(), NOW)).toEqual({ ok: false, reason: 'cap_reached' });
+    });
+
     it('takes the slot of a turn once and refuses it again with the record that holds it', () => {
       expect(store.reserveTurnEndPushback(reservation(), NOW)).toEqual({ ok: true });
       const reserved = { pushbackKey: KEY, status: 'reserved', detail: null, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
