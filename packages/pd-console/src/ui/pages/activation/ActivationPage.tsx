@@ -306,7 +306,6 @@ function RuleCodeOwnerPanel({ record, onChanged, runtimeBasis, pageHandlesPause 
         : action);
     const body: Record<string, unknown> = { idempotencyKey: `${action}-${crypto.randomUUID()}`, reasonCode, note };
     if (action === 'promote') Object.assign(body, { confirmed: true, artifactId: review.artifact.artifactId, artifactDigest: review.artifact.digest, controlVersion: review.controlState?.version, ...(policyEnforcement === null ? {} : { enforcement: policyEnforcement }) });
-    if (action === 'continue-observing' && policyEnforcement !== null) Object.assign(body, { enforcement: policyEnforcement });
     // A restart with no level chosen keeps the level in effect (the server inherits it);
     // with one chosen, the new observation runs that level from its first verdict.
     if (action === 'recover-to-shadow') Object.assign(body, { controlVersion: review.controlState?.version, ...(policyEnforcement === null ? {} : { enforcement: policyEnforcement }) });

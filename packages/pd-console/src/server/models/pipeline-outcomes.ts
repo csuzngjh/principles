@@ -91,9 +91,10 @@ export function readPipelineOutcomes(connection: SqliteConnection, since: string
         COUNT(*) FILTER (WHERE (
           d.conclusion IN ('block','remind') AND EXISTS (
             SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value='evaluation_point:turn_end'
-          )) OR EXISTS (
+          )) OR (
+          d.conclusion='observe' AND d.expr_result='true' AND EXISTS (
             SELECT 1 FROM json_each(d.trace_json, '$.notes') WHERE value LIKE 'enforcement_incompatible:%'
-          )) AS unexecutable
+          ))) AS unexecutable
       FROM policy_decisions d LEFT JOIN activations a ON a.activation_id=d.activation_id
         AND a.artifact_id=d.artifact_id AND d.decided_at >= a.activated_at
         AND (a.deactivated_at IS NULL OR d.decided_at < a.deactivated_at)

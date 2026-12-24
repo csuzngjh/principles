@@ -84,6 +84,10 @@ export async function syncPolicyChallengerCandidates(workspaceDir: string, now =
           note: `RulePolicy challenger trial for ${source.artifactId}`,
         });
       } catch (error) {
+        if (error instanceof Error && error.name === 'PolicyEnforcementRefusedError') {
+          skipped.push({ artifactId, reason: 'policy_enforcement_incompatible' });
+          continue;
+        }
         if (!(error instanceof Error) || (error.message !== 'source_not_current_live' && error.message !== 'challenger_already_active')) throw error;
         skipped.push({ artifactId, reason: error.message });
         continue;
@@ -220,11 +224,19 @@ function artifactSnapshot(row: Record<string, unknown>) {
  * artifact's sealed snapshot only while no host has declared itself). Absent
  * when the artifact carries no readable policy.
  */
-function enforcementConstraintOf(content: unknown, workspaceDir: string): PolicyEnforcementConstraint | undefined {
+function enforcementConstraintOf(
+  content: unknown,
+  workspaceDir: string,
+  checks: { checkId: string; status: 'passed' | 'failed'; reasonCode?: string }[],
+): PolicyEnforcementConstraint | undefined {
   const sealed = policyEnforcementConstraintOf(content);
   if (sealed === null) return undefined;
   const host = policyEnforcementHostFor(workspaceDir, sealed.host);
-  return host.ok ? { ...sealed, host: host.host } : sealed;
+  if (!host.ok) {
+    checks.push({ checkId: 'host_capability_declaration_readable', status: 'failed', reasonCode: host.reason });
+    return undefined;
+  }
+  return { ...sealed, host: host.host };
 }
 
 function readinessResult(input: {
@@ -336,7 +348,7 @@ export async function evaluatePolicyChallengerPromotionReadiness(
     } else {
       pushCheck(checks, 'challenger_trial_complete', false, 'challenger_trial_incomplete');
     }
-    return readinessResult({ request, evaluationId, checks, artifact: snapshot, ownerIdentity: input.ownerIdentity, hostRuntimeVersion: 'rule-policy-challenger-trial-v1', policyEnforcement: enforcementConstraintOf(content, input.workspaceDir) });
+    return readinessResult({ request, evaluationId, checks, artifact: snapshot, ownerIdentity: input.ownerIdentity, hostRuntimeVersion: 'rule-policy-challenger-trial-v1', policyEnforcement: enforcementConstraintOf(content, input.workspaceDir, checks) });
   } finally { connection.close(); }
 }
 
@@ -406,6 +418,6 @@ export async function evaluatePolicyRollbackPromotionReadiness(
       pushCheck(checks, 'rollback_activation_identity', false, 'policy_artifact_invalid');
     }
     pushCheck(checks, 'rollback_seeded_control_version', request.expectedControlVersion === 1, 'rollback_control_version_must_be_one');
-    return readinessResult({ request, evaluationId, checks, artifact: snapshot, ownerIdentity: input.ownerIdentity, hostRuntimeVersion: 'rule-policy-rollback-v1', policyEnforcement: enforcementConstraintOf(targetContent, input.workspaceDir) });
+    return readinessResult({ request, evaluationId, checks, artifact: snapshot, ownerIdentity: input.ownerIdentity, hostRuntimeVersion: 'rule-policy-rollback-v1', policyEnforcement: enforcementConstraintOf(targetContent, input.workspaceDir, checks) });
   } finally { connection.close(); }
 }

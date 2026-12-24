@@ -99,6 +99,7 @@ function categoryOf(decision: RuleActivityDecisionInput): RuleOutcomeCategory {
     if (notes.includes(PUSHBACK_SENT_NOTE)) return 'pushback_requested';
     // The rule asked for a follow-up turn and no send is recorded: not sent, or the send is unknown.
     if (notes.includes(PUSHBACK_DECIDED_NOTE)) return 'pushback_undelivered';
+    if (notes.includes('policy_reason:scope_drift')) return 'recorded_only';
     return decision.exprResult === 'false' ? 'not_triggered' : 'recorded_only';
   }
   switch (conclusion) {
