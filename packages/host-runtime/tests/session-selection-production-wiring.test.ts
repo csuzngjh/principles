@@ -630,19 +630,20 @@ describe('PR #3108 review fix 7 — a refresh wave scores only what a score can 
 describe('PR #3108 review fix 8 — without the sessionSelection opt-in every injected byte is unchanged', () => {
   /**
    * sha256(additionalContext) + '|' + activationIds, updated for Three-Mode
-   * Epistemic Protocol header + compact `when="..."` attribute (all 9 selected
-   * activation-id tuples stay identical).
+   * Epistemic Protocol header + compact `when="..."` attribute, including the
+   * intentional conditional MCP tool-availability wording. All 9 selected
+   * activation-id tuples stay identical.
    */
   const EXPECTED_BYTES: Record<string, string> = {
-    fifo_default_budget: 'c5f99982796b2dc565e41255d5d91a141490b1504f518b5098c074ceb00b6ae2|act-1,act-2,act-3,act-4,act-5,act-6,act-7,act-8',
-    fifo: '488d53b88ae056b6925f10d54051cc978383ecbca10d16ed47eb01e8799815ac|act-1,act-2,act-3,act-4',
-    rotation_0: 'a76ff9c2ec8892385e55c134f3b94946aaf21ac15958c2e8db7b563bbb1121bb|act-1,act-2,act-3,act-4,act-6',
-    rotation_3: '8736197c77f741f899beae777ff889a63b13d2496070d2813cefc1618935405a|act-4,act-5,act-6',
-    rotation_7: 'df010eb5f1b41048ba60f49bb6afc9304f62e093d6144b91a1769dfc141b9a31|act-8,act-1,act-2,act-3,act-4',
-    adaptive_target_present: '488d53b88ae056b6925f10d54051cc978383ecbca10d16ed47eb01e8799815ac|act-1,act-2,act-3,act-4',
-    adaptive_prioritized: 'a4328180a10b67c078dc05eb8410b65d9dddaec43ad3ab68d8640c27ac72d80a|act-5,act-1,act-2',
-    adaptive_target_changed: '9b815e762f060da9f567e0b8bd2d6ac74c5ad7d0aa0b8ed52fb6778d55f15cac|act-2,act-3,act-4',
-    rotation_3_adaptive_target_changed: '8736197c77f741f899beae777ff889a63b13d2496070d2813cefc1618935405a|act-4,act-5,act-6',
+    fifo_default_budget: '79d23c005a6b359170ea1cfcdfe5e15ce3eaed500430575847092032de2f2668|act-1,act-2,act-3,act-4,act-5,act-6,act-7,act-8',
+    fifo: '7c2a90fb0cb6d4440973e7272b2a8a0407becb20d6b7ce68dc771b634c4925f7|act-1,act-2,act-3,act-4',
+    rotation_0: '438b09c6f807e9cd2fb8f37fcce95e84887a3ac34ec887ba911164e90c44f54a|act-1,act-2,act-3,act-4,act-6',
+    rotation_3: 'fc3b1b7731a5e5d087f21dfadc84aa811ea4a70523006c73bf8ed4d4ed8fcf3b|act-4,act-5,act-6',
+    rotation_7: 'bc75efa41d5c059053d9bdc9cdd7aaddcdb59ea73f46d63524b4edcabf4dfc78|act-8,act-1,act-2,act-3,act-4',
+    adaptive_target_present: '7c2a90fb0cb6d4440973e7272b2a8a0407becb20d6b7ce68dc771b634c4925f7|act-1,act-2,act-3,act-4',
+    adaptive_prioritized: '1ac155662f2e59adb4ef7a5b9d59fb79050b243f55de023349f5f7a32277db0d|act-5,act-1,act-2',
+    adaptive_target_changed: 'ab0578c03d35cb7f499222167804142c0563fd43e8bdc0ac9ba9d3e65a3b7605|act-2,act-3,act-4',
+    rotation_3_adaptive_target_changed: 'fc3b1b7731a5e5d087f21dfadc84aa811ea4a70523006c73bf8ed4d4ed8fcf3b|act-4,act-5,act-6',
   };
   const TIGHT_BUDGET = { ...resolvePromptBudget(), budgetChars: 2000 };
   const SEEDS: readonly ActivationSeed[] = [
