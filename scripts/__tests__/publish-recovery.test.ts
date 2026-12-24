@@ -193,6 +193,42 @@ describe('drills 1-2: propagation wait (fake clock, controlled registry)', () =>
     expect(result.failed?.message).toContain('NOT a dependency-range error');
     expect(result.failed?.message).not.toMatch(/range excludes/i);
   });
+
+  it.each([true, false])('[2c] asks for authoritative metadata on every dependency read (published=%s)', async (published) => {
+    const { waitForPackageDependencies } = (await loadModule('deps-preflight.mjs')) as {
+      waitForPackageDependencies: (o: Record<string, unknown>) => Promise<{ ok: boolean; failed?: { kind: string; lastAnswerKind: string }; checked: { attempts: number }[] }>;
+    };
+    const plan = [
+      { dir: 'principles-core', name: '@principles/core', version: '14.6.0', internalDeps: {} },
+      { dir: 'host-runtime', name: '@principles/host-runtime', version: '6.7.0', internalDeps: { '@principles/core': '^14.6.0' } },
+    ];
+    const calls: boolean[] = [];
+    const sleeps: number[] = [];
+    const fetchImpl = async (url: string, init: { headers: Record<string, string> }) => {
+      // A cached packument still misses 14.6.0. The authoritative read
+      // sees the upload only when it really exists.
+      const fresh = new URL(url).searchParams.get('write') === 'true'
+        && init.headers['cache-control'] === 'no-cache' && init.headers.pragma === 'no-cache';
+      calls.push(fresh);
+      return jsonResponse(200, packument('@principles/core', published && fresh ? ['14.5.0', '14.6.0'] : ['14.5.0']));
+    };
+    const result = await waitForPackageDependencies({
+      plan, packageDir: 'host-runtime', fetchImpl, sleepImpl: fakeClockSleep(sleeps),
+      backoffSchedule: [5, 10], maxBackoffMs: 20, totalWindowMs: 35, requestTimeoutMs: 1000,
+    });
+    if (published) {
+      expect(result.ok).toBe(true);
+      expect(result.checked[0]?.attempts).toBe(1);
+      expect(sleeps).toEqual([]);
+      expect(calls).toEqual([true]);
+    } else {
+      expect(result.ok).toBe(false);
+      expect(result.failed?.kind).toBe('NOT_VISIBLE_WITHIN_WINDOW');
+      expect(result.failed?.lastAnswerKind).toBe('NOT_YET_VISIBLE');
+      expect(sleeps).toEqual([5, 10, 20]);
+      expect(calls).toEqual([true, true, true, true]);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -373,8 +409,8 @@ describe('drill 4: static plan validation (no registry contact)', () => {
 // Drills 5-7: publish outcome decisions — recovery skip, lost ack, conflict.
 // ---------------------------------------------------------------------------
 
-async function cliWithServer(script: string, args: string[], serve: (url: string, res: import('node:http').ServerResponse) => void) {
-  const server = createServer((req, res) => serve(req.url ?? '', res));
+async function cliWithServer(script: string, args: string[], serve: (url: string, res: import('node:http').ServerResponse, headers: import('node:http').IncomingHttpHeaders) => void) {
+  const server = createServer((req, res) => serve(req.url ?? '', res, req.headers));
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const port = (server.address() as { port: number }).port;
   try {
@@ -411,6 +447,34 @@ describe('drills 5-7: exact-state and ambiguous publish outcome', () => {
     );
     expect(out.code).toBe(0);
     expect(out.stdout).toContain('PRESENT_MATCH');
+  });
+
+  it.each([
+    { gitHead: COHORT, expected: 'PRESENT_MATCH', code: 0 },
+    { gitHead: 'f'.repeat(40), expected: 'PRESENT_CONFLICT', code: 3 },
+    { gitHead: null, expected: 'ABSENT', code: 0 },
+  ])('exact recovery consults authoritative metadata: $expected', async ({ gitHead, expected, code }) => {
+    const calls: boolean[] = [];
+    const out = await cliWithServer(
+      'registry-exact.mjs',
+      ['@principles/core', '14.6.0', '--expect-git-head', COHORT, '--json'],
+      (url, res, headers) => {
+        const fresh = new URL(url, 'http://registry.invalid').searchParams.get('write') === 'true'
+          && headers['cache-control'] === 'no-cache' && headers.pragma === 'no-cache';
+        calls.push(fresh);
+        // The ordinary cached view omits the version, even after upload.
+        // The authoritative view still distinguishes genuine absence from
+        // a matching publication and a foreign-source publication.
+        const versions: Record<string, unknown> = { '14.5.0': { name: '@principles/core', version: '14.5.0' } };
+        const visible = fresh && gitHead !== null;
+        if (visible) versions['14.6.0'] = { name: '@principles/core', version: '14.6.0', gitHead };
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ versions, 'dist-tags': { latest: visible ? '14.6.0' : '14.5.0' } }));
+      },
+    );
+    expect(calls).toEqual([true]);
+    expect(out.code).toBe(code);
+    expect(JSON.parse(out.stdout)).toMatchObject({ status: expected, package: '@principles/core', version: '14.6.0' });
   });
 
   it('[6] npm publish "failed" but the registry proves the upload landed → continue (exit 0)', async () => {

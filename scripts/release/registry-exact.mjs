@@ -63,7 +63,7 @@ function semverCompare(a, b) {
 
 let packument;
 try {
-  packument = await fetchPackument(npmName);
+  packument = await fetchPackument(npmName, { fresh: true });
 } catch (err) {
   emit('REGISTRY_ERROR', { reason: err?.message ?? String(err) });
 }

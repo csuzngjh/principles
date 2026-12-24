@@ -261,6 +261,7 @@ async function waitOneDependency({
     try {
       const packument = await fetchPackument(depName, {
         fetchImpl,
+        fresh: true,
         timeoutMs: requestTimeoutMs,
         attempts: 1,
         delayMs: 0,
