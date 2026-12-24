@@ -64,6 +64,9 @@ vi.mock('@principles/core/runtime', async (importOriginal) => {
         },
         connection: {
           getDb: () => ({
+            // The read-only promotion receipt lookup uses a transaction;
+            // this fixture has no persisted receipt and reaches readiness.
+            transaction: (operation: () => unknown) => operation,
             prepare: () => ({
               get: () => undefined,
               all: () => [],

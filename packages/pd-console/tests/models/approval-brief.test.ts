@@ -140,7 +140,8 @@ describe('recordBrief', () => {
     if (!('receipt' in response)) throw new Error('expected a brief');
     const elsewhere = recordBrief(workspaceDir, response.receipt, { ...DECISION, approvalId: 'apr-2' });
     expect(elsewhere).toEqual({ briefAuditFailed: true });
-    const tampered = recordBrief(workspaceDir, response.receipt.slice(0, -2) + 'ff', DECISION);
+    const changedReceipt = response.receipt.slice(0, -1) + (response.receipt.endsWith('f') ? '0' : 'f');
+    const tampered = recordBrief(workspaceDir, changedReceipt, DECISION);
     expect(tampered).toEqual({ briefAuditFailed: true });
     expect(recordBrief(workspaceDir, 'not-a-receipt', DECISION)).toEqual({ briefAuditFailed: true });
     expect(auditLines()).toEqual([]);
