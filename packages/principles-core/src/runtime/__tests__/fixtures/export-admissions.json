@@ -2487,6 +2487,30 @@
       ],
       "whyNotInternal": "It is the return contract of policyEnforcementConstraintOf and the value the challenger evaluators return on the readiness result; the Console derives the offered levels from it and must name the exact shape.",
       "alternativeConsidered": "Inferring it with ReturnType was rejected because the readiness result field is declared explicitly in host-runtime and the Console option builder annotates its parameter."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "readPrincipleEffectiveness",
+      "kind": "value",
+      "addedIn": "PRI-1295",
+      "expiresAt": "2027-12-23",
+      "consumers": [
+        "packages/pd-cli/src/commands/principles-effectiveness.ts"
+      ],
+      "whyNotInternal": "The per-principle effectiveness read model joins the principle ledger, state.db and trajectory.db under WAL-safe read-only access; its evidence rules and verdict need one owner so the CLI and the later Console page cannot report the same principle differently.",
+      "alternativeConsidered": "Placing the read model inside pd-cli was rejected because the Console principle page needs the same report; a new narrow subpath was rejected because this belongs to the existing ./runtime read-model surface."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "PrincipleEffectivenessReport",
+      "kind": "type",
+      "addedIn": "PRI-1295",
+      "expiresAt": "2027-12-23",
+      "consumers": [
+        "packages/pd-cli/src/commands/principles-effectiveness.ts"
+      ],
+      "whyNotInternal": "It is the report contract returned by readPrincipleEffectiveness; the CLI prints it verbatim under --json, so a local copy could drift from the shape the read model produces.",
+      "alternativeConsidered": "Declaring a structural copy in pd-cli was rejected as a second source of truth; inferring it with ReturnType was rejected because the printed contract should name the type explicitly."
     }
   ],
   "removals": [

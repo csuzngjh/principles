@@ -624,6 +624,10 @@ export type { CandidateAuditResult } from './candidate-audit.js';
 export { OperatorHealthReadModel } from './operator-health-read-model.js';
 export type { OperatorHealthSnapshot, OperatorHealthReadModelOptions, OverallHealthStatus } from './operator-health-read-model.js';
 
+// Principle effectiveness read model (PRI-1295, SPEC-PD-PIPELINE-SPINE-001 §6 Phase 5)
+export { readPrincipleEffectiveness } from './principle-effectiveness-read-model.js';
+export type { PrincipleEffectivenessReport } from './principle-effectiveness-read-model.js';
+
 // Stalled diagnostician task read model (PRI-377)
 export { StalledDiagnosticianTaskReadModel, RECENT_ACTIVITY_WINDOW_MS } from './stalled-diagnostician-task-read-model.js';
 export type {

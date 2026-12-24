@@ -367,7 +367,7 @@
     {
       "entry": "./runtime",
       "source": "src/runtime/index.ts",
-      "count": 1980,
+      "count": 1982,
       "symbols": [
         "ADAPTIVE_DELIVERY_RECORD_ENUMS",
         "ADMISSION_CONFIDENCE_THRESHOLD",
@@ -1332,6 +1332,7 @@
         "PrincipleDeprecatedDataSchema",
         "PrincipleDetectorSpec",
         "PrincipleDetectorSpecSchema",
+        "PrincipleEffectivenessReport",
         "PrincipleEvaluability",
         "PrincipleEvaluabilitySchema",
         "PrincipleEvaluatorLevel",
@@ -2224,6 +2225,7 @@
         "readDiagnosticianOutputFromEnvelope",
         "readOwnerIdentityFile",
         "readPolicyShadowSummary",
+        "readPrincipleEffectiveness",
         "readStrategicConflictView",
         "recommendFloodNextIssue",
         "recommendLifecycleRoute",

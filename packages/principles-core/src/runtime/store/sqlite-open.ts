@@ -9,10 +9,47 @@
  * - Never mutates `journal_mode` on `readonly: true` connections.
  * - Guarantees half-opened handles are closed if any PRAGMA or `onOpen`
  *   callback throws.
+ * - Owns the strict read-only open plan (`planReadonlyOpen`): whether a
+ *   database may be opened in place or must be read through a staged snapshot.
  */
+import * as fs from 'fs';
 import Database from 'better-sqlite3';
 
 export const DEFAULT_CORE_SQLITE_BUSY_TIMEOUT_MS = 5000;
+
+/** How a database may be opened without violating the strict read-only contract. */
+export type ReadonlyOpenPlan = 'direct' | 'stage' | 'unverifiable';
+
+/**
+ * Decide how a database may be opened without violating the strict read-only
+ * contract. Classification is a plain 100-byte file-header read — no SQLite
+ * involvement, no side effects. Any WAL-mode header routes to 'stage': a
+ * readonly open of a WAL database can create or rewrite workspace sidecars
+ * (missing `-shm`, quiet `-wal`, WAL-index recovery), so the workspace
+ * original is never opened directly. A file whose header cannot be read is
+ * 'unverifiable' (fail closed); a non-SQLite file is 'direct' so the real
+ * open fails exactly as before.
+ */
+export function planReadonlyOpen(dbPath: string): ReadonlyOpenPlan {
+  let header: Buffer;
+  try {
+    const fd = fs.openSync(dbPath, 'r');
+    try {
+      header = Buffer.alloc(100);
+      if (fs.readSync(fd, header, 0, 100, 0) < 100) return 'unverifiable';
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return 'unverifiable';
+  }
+  if (header.subarray(0, 16).toString('latin1') !== 'SQLite format 3\u0000') {
+    return 'direct'; // not a SQLite file: let the real open fail exactly as before
+  }
+  // Header bytes 18/19 (file format write/read version): 2 = WAL, 1 = rollback journal.
+  const walMode = header[18] === 2 || header[19] === 2;
+  return walMode ? 'stage' : 'direct';
+}
 
 export interface OpenCoreSqliteDatabaseOptions {
   /** Open the database in read-only mode (never sets WAL). Defaults to false. */

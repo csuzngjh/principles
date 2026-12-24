@@ -10,6 +10,7 @@
  * starting point and no task data (rollback = restore the old key).
  */
 import { missingBehaviorProof } from './behavior-target-provenance.js';
+import { DIAGNOSIS_HELD_RECOVERY_STATES } from './pain-admission-disposition.js';
 import { isRetryWaitBackoffElapsed } from './internalization/internalization-task-guards.js';
 import type { TaskRecord } from './task-status.js';
 import type { RuntimeStateManager } from './store/runtime-state-manager.js';
@@ -54,7 +55,7 @@ export async function pickDiagnosticianCandidate(
       taskKind: 'diagnostician', status, orderBy: 'updated_at_asc', limit,
       ...(afterCursor ? { afterCursor } : {}),
       ...(status === 'retry_wait' ? { retryWaitBackoffElapsedAtMs: nowMs } : {}),
-      excludeRecoveryStates: ['waiting_for_receipt', 'waiting_for_target_evidence', 'blocked_by_source_material_consent'],
+      excludeRecoveryStates: DIAGNOSIS_HELD_RECOVERY_STATES,
     });
     const blocked = (task: TaskRecord) => missingBehaviorProof(task, stateManager.workspaceDir);
     const usable = (task: TaskRecord) => isRetryWaitBackoffElapsed(task.status, task.leaseExpiresAt, nowMs) && !blocked(task);
