@@ -528,6 +528,26 @@ export interface PdConfig {
   contextInjection?: PartialContextInjectionConfig;
   /** R5 Idle Turn Audit tuning — optional; absent fields use host-runtime defaults. */
   idleAudit?: IdleAuditConfig;
+  /**
+   * Session-level async principle selection (two-stage hierarchical routing +
+   * cross-process SQLite cache + Decisions or local small-LLM backend).
+   * Default ON whenever `model` (or `PD_SESSION_SELECTION_MODEL`) is configured;
+   * set `enabled: false` or leave `model` unset to preserve ordinary Native packing.
+   */
+  sessionSelection?: {
+    enabled?: boolean;
+    backend?: 'decisions' | 'local_llm';
+    endpoint?: string;
+    model?: string;
+    apiKeyEnv?: string;
+    provider?: string;
+    alwaysOnPrincipleIds?: string[];
+    relevanceThreshold?: number;
+    passthroughMaxItems?: number;
+    persistentCache?: boolean;
+    requestTimeoutMs?: number;
+    backgroundWaveTimeoutMs?: number;
+  };
 }
 
 // ── Validation Result ───────────────────────────────────────────────────────

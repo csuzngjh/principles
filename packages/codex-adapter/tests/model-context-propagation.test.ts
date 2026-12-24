@@ -45,18 +45,31 @@ describe('Codex decoder carries model identity for the model-aware budget', () =
     expect(() => decodeCodexInput(payload)).toThrow(/model/);
   });
 
-  it('the REAL Codex model id is catalog-ambiguous → honest fixed-budget fallback (AC-03)', () => {
+  it('v3 conservative derivation: multi-provider Codex model id uses min(contextWindowTokens) instead of degrading to fallback', () => {
     // gpt-6-astra exists under azure/openai (272000) AND cloudflare-ai-gateway/
-    // github-copilot/opencode (1050000) — provider-less lookup MUST refuse to
-    // pick a winner. Verified against the installed pi-ai 1.2.0 catalog.
+    // github-copilot/opencode (1050000) — conservative minimum (272000) guarantees
+    // we never over-allocate while avoiding the legacy fallback penalty.
     const event = decodeCodexInput(fixture('02-user-prompt-submit.json'));
+    const catalog = getPromptModelCatalog();
+    const minWindow = Math.min(...catalog.byModelId(event.context.modelContext!.modelId!).map((e) => e.contextWindowTokens));
     const resolution = resolvePromptBudget({
       modelIdentity: { modelId: event.context.modelContext?.modelId },
-      catalog: getPromptModelCatalog(),
+      catalog,
     });
-    expect(resolution.budgetChars).toBe(4000);
-    expect(resolution.capacitySource).toBe('legacy_fallback');
-    expect(resolution.fallbackReason).toBe('catalog_ambiguous_model_id');
+    expect(resolution.capacitySource).toBe('pi_catalog_model_id');
+    expect(resolution.capacityStatus).toBe('confirmed');
+    expect(resolution.contextWindowTokens).toBe(minWindow);
+    expect(resolution.budgetChars).toBe(promptBudgetCharsForContextWindow(minWindow));
+    expect(resolution.fallbackReason).toBeUndefined();
+
+    // Truly unknown model id still degrades honestly to fallback (10000).
+    const unknown = resolvePromptBudget({
+      modelIdentity: { modelId: 'no-such-codex-model' },
+      catalog,
+    });
+    expect(unknown.budgetChars).toBe(10_000);
+    expect(unknown.capacitySource).toBe('legacy_fallback');
+    expect(unknown.fallbackReason).toBe('catalog_no_match_for_model_id');
   });
 
   it('v0.3 derivation: a catalog-unanimous model id without a provider uses the derived window (own source label)', () => {

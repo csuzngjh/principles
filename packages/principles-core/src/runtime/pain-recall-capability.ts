@@ -47,17 +47,23 @@ import {
   type PainRecallStatus,
   type SourceAvailability,
 } from './pain-recall-read-model.js';
+import type { SourceMaterialAuthorizationPort } from './source-material-authorization.js';
 
 export const CAPABILITY_SCHEMA_VERSION = 'pd.capability.v1' as const;
-export const OD_A_DISCLOSURE_PROFILE = 'od-a-v1' as const;
+export const OD_A_DISCLOSURE_PROFILE = 'od-a-v2' as const;
 export const RECALL_PAIN_CAPABILITY_ID = 'pd_recall_principle_pains' as const;
 
-/** Trusted-context input. `workspaceDir` is injected by the Adapter (launch
- * configuration); it must NEVER be a model-supplied tool parameter. */
+/** Trusted-context input. `workspaceDir` and `sourceMaterialAuthorization` are
+ * injected by the Adapter (launch configuration); they must NEVER be
+ * model-supplied tool parameters. */
 export interface PainRecallCapabilityInput {
   readonly workspaceDir: string;
   readonly principleId: string;
   readonly limit?: number;
+  /** Optional current-task summary (1..500 chars) to rank recalled incidents. */
+  readonly context?: string;
+  /** Trusted consent-ledger authorization port injected by the server (never model-supplied). */
+  readonly sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 }
 
 export type PainRecallCapabilityStatus =
@@ -79,6 +85,45 @@ export interface PainRecallCapabilityQuery {
   readonly truncated: boolean;
 }
 
+interface PainRecallCapabilityIntentContract {
+  readonly ownerIntent: string;
+  readonly targetBehavior: string;
+  readonly forbiddenBehavior: string;
+  readonly validationExpectation: string;
+}
+
+interface PainRecallCapabilityPrincipleContract {
+  readonly title: string | null;
+  readonly statement: string | null;
+  readonly rationale: string | null;
+  readonly applicability: readonly string[];
+  readonly antiPatterns: readonly string[];
+  readonly intentContract: PainRecallCapabilityIntentContract | null;
+  readonly ownerRequirementGaps: readonly string[];
+}
+
+interface PainRecallCapabilityIncidentDiagnosis {
+  readonly category: string;
+  readonly rootCause: string;
+  readonly isOriginalOwnerStatement: false;
+}
+
+interface PainRecallCapabilityOwnerCorrection {
+  readonly text: string;
+  readonly classification: string | null;
+  readonly occurredAt: string | null;
+}
+
+interface PainRecallCapabilityIncident {
+  readonly occurredAt: string | null;
+  readonly source: string | null;
+  readonly host: string;
+  readonly painReason: string | null;
+  readonly painText: string | null;
+  readonly diagnoses: readonly PainRecallCapabilityIncidentDiagnosis[];
+  readonly ownerCorrection: PainRecallCapabilityOwnerCorrection | null;
+}
+
 export interface PainRecallCapabilityResultEntry {
   readonly association: { readonly type: AssociationType; readonly confidence: 'explicit' | 'lineage_verified' };
   readonly availability: {
@@ -86,10 +131,12 @@ export interface PainRecallCapabilityResultEntry {
     readonly diagnoses: ItemAvailability;
     readonly correctionEvidence: ItemAvailability;
   };
+  readonly incident: PainRecallCapabilityIncident;
 }
 
 export interface PainRecallCapabilityData {
   readonly principle: PainRecallCapabilityPrinciple;
+  readonly principleContract: PainRecallCapabilityPrincipleContract | null;
   readonly query: PainRecallCapabilityQuery;
   readonly results: readonly PainRecallCapabilityResultEntry[];
   readonly summary: { readonly returned: number; readonly availableCandidates: number; readonly truncated: boolean };
@@ -138,20 +185,45 @@ export interface PainRecallCapabilityResult {
 }
 
 /**
- * Frozen od-a-v1 allowed leaf-key paths (array indices normalized to `[]`).
- * Copied field-by-field from the hash-anchored Gate 2 executable projection
- * (`project.mjs` ALLOWED_PATHS) plus the single v0.5 addition
- * `disclosureProfile`. NOT exported: the contract is pinned behaviorally by
- * the capability tests; widening requires a new profile version + Owner
- * decision (v0.5 §7.4). Do not rebuild this list from documentation.
+ * Frozen od-a-v2 allowed leaf-key paths (array indices normalized to `[]`).
+ * Extends od-a-v1 with bounded, consent-gated `principleContract` (Scribe
+ * intent contract) and `results[].incident` (incident reason/text, sanitized
+ * diagnosis root causes, and consent-gated owner correction text), while
+ * keeping all raw internal IDs/paths (`canonicalId`, `painId`, `evidenceRefs`,
+ * `diagnosisId`, `taskId`, `sessionId`, `lineage`, `statusDetail`,
+ * `supportingEvidence`) structurally excluded.
  */
 const ALLOWED_PATHS: ReadonlySet<string> = new Set([
   'schemaVersion', 'capability', 'status', 'disclosureProfile',
   'data.principle.requestedId', 'data.principle.identityStatus',
+  'data.principleContract',
+  'data.principleContract.title',
+  'data.principleContract.statement',
+  'data.principleContract.rationale',
+  'data.principleContract.applicability[]',
+  'data.principleContract.antiPatterns[]',
+  'data.principleContract.intentContract',
+  'data.principleContract.intentContract.ownerIntent',
+  'data.principleContract.intentContract.targetBehavior',
+  'data.principleContract.intentContract.forbiddenBehavior',
+  'data.principleContract.intentContract.validationExpectation',
+  'data.principleContract.ownerRequirementGaps[]',
   'data.query.limit', 'data.query.contextUsedForRanking', 'data.query.truncated',
   'data.results[].association.type', 'data.results[].association.confidence',
   'data.results[].availability.painEvent', 'data.results[].availability.diagnoses',
   'data.results[].availability.correctionEvidence',
+  'data.results[].incident.occurredAt',
+  'data.results[].incident.source',
+  'data.results[].incident.host',
+  'data.results[].incident.painReason',
+  'data.results[].incident.painText',
+  'data.results[].incident.diagnoses[].category',
+  'data.results[].incident.diagnoses[].rootCause',
+  'data.results[].incident.diagnoses[].isOriginalOwnerStatement',
+  'data.results[].incident.ownerCorrection',
+  'data.results[].incident.ownerCorrection.text',
+  'data.results[].incident.ownerCorrection.classification',
+  'data.results[].incident.ownerCorrection.occurredAt',
   'data.summary.returned', 'data.summary.availableCandidates', 'data.summary.truncated',
   'data.sources.ledger', 'data.sources.trajectoryDb', 'data.sources.stateDb',
   'data.unresolvedAssociations[].reason',
@@ -264,10 +336,63 @@ function nextActionFor(result: PainRecallResult): PainRecallCapabilityNextAction
   };
 }
 
-/** OD-A projection of a full PainRecallResult into the envelope. Construction
+const MAX_CONTRACT_TITLE_CHARS = 100;
+const MAX_CONTRACT_STATEMENT_CHARS = 260;
+const MAX_CONTRACT_RATIONALE_CHARS = 200;
+const MAX_CONTRACT_INTENT_FIELD_CHARS = 160;
+const MAX_CONTRACT_LIST_ITEMS = 4;
+const MAX_CONTRACT_GAPS_ITEMS = 3;
+const MAX_CONTRACT_LIST_ITEM_CHARS = 100;
+const MAX_INCIDENT_REASON_CHARS = 120;
+const MAX_INCIDENT_TEXT_CHARS = 160;
+const MAX_INCIDENT_DIAGNOSES = 2;
+const MAX_INCIDENT_DIAGNOSIS_CHARS = 120;
+const MAX_INCIDENT_CORRECTION_CHARS = 160;
+
+function capText(value: string | null | undefined, maxChars: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  const codePoints = Array.from(trimmed);
+  return codePoints.length <= maxChars ? trimmed : `${codePoints.slice(0, maxChars - 1).join('').trimEnd()}…`;
+}
+
+function capStringList(items: readonly string[], maxItems: number, maxItemChars: number): string[] {
+  const out: string[] = [];
+  for (const item of items) {
+    if (out.length >= maxItems) break;
+    const capped = capText(item, maxItemChars);
+    if (capped !== null) out.push(capped);
+  }
+  return out;
+}
+
+function projectPrincipleContract(
+  contract: PainRecallResult['principleContract'],
+): PainRecallCapabilityPrincipleContract | null {
+  if (!contract) return null;
+  const intent = contract.intentContract === null
+    ? null
+    : {
+        ownerIntent: capText(contract.intentContract.ownerIntent, MAX_CONTRACT_INTENT_FIELD_CHARS) ?? '',
+        targetBehavior: capText(contract.intentContract.targetBehavior, MAX_CONTRACT_INTENT_FIELD_CHARS) ?? '',
+        forbiddenBehavior: capText(contract.intentContract.forbiddenBehavior, MAX_CONTRACT_INTENT_FIELD_CHARS) ?? '',
+        validationExpectation: capText(contract.intentContract.validationExpectation, MAX_CONTRACT_INTENT_FIELD_CHARS) ?? '',
+      };
+  return {
+    title: capText(contract.title, MAX_CONTRACT_TITLE_CHARS),
+    statement: capText(contract.statement, MAX_CONTRACT_STATEMENT_CHARS),
+    rationale: capText(contract.rationale, MAX_CONTRACT_RATIONALE_CHARS),
+    applicability: capStringList(contract.applicability, MAX_CONTRACT_LIST_ITEMS, MAX_CONTRACT_LIST_ITEM_CHARS),
+    antiPatterns: capStringList(contract.antiPatterns, MAX_CONTRACT_LIST_ITEMS, MAX_CONTRACT_LIST_ITEM_CHARS),
+    intentContract: intent,
+    ownerRequirementGaps: capStringList(contract.ownerRequirementGaps, MAX_CONTRACT_GAPS_ITEMS, MAX_CONTRACT_LIST_ITEM_CHARS),
+  };
+}
+
+/** OD-A v2 projection of a full PainRecallResult into the envelope. Construction
  * IS the whitelist: every field below is an ALLOWED_PATHS leaf; nothing else
- * from `result` is reachable. (Gate 2 projectEnvelope + disclosureProfile +
- * the v0.5 §7.2 data-null rule: an `unavailable` outcome discloses no data.) */
+ * from `result` is reachable. */
 function projectEnvelope(result: PainRecallResult): PainRecallCapabilityResult {
   const status = OUTER_STATUS[result.status] ?? 'unavailable';
   return {
@@ -283,6 +408,7 @@ function projectEnvelope(result: PainRecallResult): PainRecallCapabilityResult {
         requestedId: result.principle.requestedId,
         identityStatus: result.principle.identityStatus,
       },
+      principleContract: projectPrincipleContract(result.principleContract),
       query: {
         limit: result.query.limit,
         contextUsedForRanking: result.query.contextUsedForRanking,
@@ -294,6 +420,25 @@ function projectEnvelope(result: PainRecallResult): PainRecallCapabilityResult {
           painEvent: e.availability.painEvent,
           diagnoses: e.availability.diagnoses,
           correctionEvidence: e.availability.correctionEvidence,
+        },
+        incident: {
+          occurredAt: e.pain.occurredAt,
+          source: e.pain.source,
+          host: e.pain.host,
+          painReason: capText(e.pain.reason, MAX_INCIDENT_REASON_CHARS),
+          painText: capText(e.pain.text, MAX_INCIDENT_TEXT_CHARS),
+          diagnoses: e.diagnoses.slice(0, MAX_INCIDENT_DIAGNOSES).map((d) => ({
+            category: capText(d.category, 80) ?? 'unknown',
+            rootCause: capText(d.rootCause, MAX_INCIDENT_DIAGNOSIS_CHARS) ?? '',
+            isOriginalOwnerStatement: false as const,
+          })),
+          ownerCorrection: e.correctionEvidence === null
+            ? null
+            : {
+                text: capText(e.correctionEvidence.text, MAX_INCIDENT_CORRECTION_CHARS) ?? '',
+                classification: capText(e.correctionEvidence.classification, 80),
+                occurredAt: capText(e.correctionEvidence.occurredAt, 64),
+              },
         },
       })),
       summary: {
@@ -398,7 +543,14 @@ function collectDisclosureViolations(envelope: PainRecallCapabilityResult): stri
 // ── Input validation (rc-1/rc-2: unknown in, field-by-field guards) ─────────
 
 const PRINCIPLE_ID_MAX_LENGTH = 200;
-const INPUT_KEYS: ReadonlySet<string> = new Set(['workspaceDir', 'principleId', 'limit']);
+const CONTEXT_MAX_LENGTH = 500;
+const INPUT_KEYS: ReadonlySet<string> = new Set([
+  'workspaceDir',
+  'principleId',
+  'limit',
+  'context',
+  'sourceMaterialAuthorization',
+]);
 
 function truncateForMessage(value: string, max = 40): string {
   return value.length <= max ? value : `${value.slice(0, max)}…`;
@@ -409,6 +561,11 @@ function invalid(reason: string):
   return { ok: false, error: { code: 'invalid_input', message: `The request violates the tool input contract: ${reason}` } };
 }
 
+function isSourceMaterialAuthorizationPort(value: unknown): value is SourceMaterialAuthorizationPort {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  return typeof (value as { isHostSourceMaterialAuthorized?: unknown }).isHostSourceMaterialAuthorized === 'function';
+}
+
 /**
  * Validate the capability input field by field, rejecting every undeclared
  * property. Fail-closed: any violation prevents the read model from being
@@ -417,7 +574,16 @@ function invalid(reason: string):
  * deployment).
  */
 function validateCapabilityInput(input: unknown):
-  { ok: true; value: Required<Pick<PainRecallCapabilityInput, 'workspaceDir' | 'principleId'>> & { limit: number } }
+  {
+    ok: true;
+    value: {
+      workspaceDir: string;
+      principleId: string;
+      limit: number;
+      context?: string;
+      sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
+    };
+  }
   | { ok: false; error: PainRecallCapabilityError } {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) {
     return invalid('the input must be an object');
@@ -428,7 +594,7 @@ function validateCapabilityInput(input: unknown):
       return invalid(`unknown property "${truncateForMessage(key)}" is not allowed`);
     }
   }
-  const { workspaceDir, principleId, limit } = record;
+  const { workspaceDir, principleId, limit, context, sourceMaterialAuthorization } = record;
   if (typeof workspaceDir !== 'string' || workspaceDir.length === 0) {
     return invalid('workspaceDir must be a non-empty string (injected trusted context)');
   }
@@ -440,7 +606,30 @@ function validateCapabilityInput(input: unknown):
       return invalid(`limit must be an integer between ${PAIN_RECALL_MIN_LIMIT} and ${PAIN_RECALL_MAX_LIMIT}`);
     }
   }
-  return { ok: true, value: { workspaceDir, principleId, limit: limit ?? PAIN_RECALL_DEFAULT_LIMIT } };
+  let normalizedContext: string | undefined;
+  if (context !== undefined) {
+    if (typeof context !== 'string') {
+      return invalid(`context must be a string of 1..${CONTEXT_MAX_LENGTH} characters`);
+    }
+    const trimmed = context.trim();
+    if (trimmed.length === 0 || trimmed.length > CONTEXT_MAX_LENGTH) {
+      return invalid(`context must be a non-empty string of 1..${CONTEXT_MAX_LENGTH} characters`);
+    }
+    normalizedContext = trimmed;
+  }
+  if (sourceMaterialAuthorization !== undefined && !isSourceMaterialAuthorizationPort(sourceMaterialAuthorization)) {
+    return invalid('sourceMaterialAuthorization must implement isHostSourceMaterialAuthorized');
+  }
+  return {
+    ok: true,
+    value: {
+      workspaceDir,
+      principleId,
+      limit: limit ?? PAIN_RECALL_DEFAULT_LIMIT,
+      ...(normalizedContext !== undefined ? { context: normalizedContext } : {}),
+      ...(sourceMaterialAuthorization !== undefined ? { sourceMaterialAuthorization } : {}),
+    },
+  };
 }
 
 // ── Fail-closed envelopes ────────────────────────────────────────────────────
@@ -484,10 +673,20 @@ export async function recallPrinciplePainsCapability(
   if (!validated.ok) {
     return envelopeShell('invalid_input', validated.error);
   }
-  const raw = await recallPains(validated.value.workspaceDir, {
-    requestedPrincipleId: validated.value.principleId,
-    limit: validated.value.limit,
-  });
+  const raw = await recallPains(
+    validated.value.workspaceDir,
+    {
+      requestedPrincipleId: validated.value.principleId,
+      limit: validated.value.limit,
+      ...(validated.value.context !== undefined ? { context: validated.value.context } : {}),
+    },
+    {
+      includePrincipleContract: true,
+      ...(validated.value.sourceMaterialAuthorization !== undefined
+        ? { sourceMaterialAuthorization: validated.value.sourceMaterialAuthorization }
+        : {}),
+    },
+  );
   const envelope = projectEnvelope(raw);
   if (collectDisclosureViolations(envelope).length > 0) {
     // Disclosure assertion failed: the payload is withheld (never returned),

@@ -56,46 +56,41 @@ import { RUNTIME_PRINCIPLE_BUDGET } from './prompt-activation-reader-contract.js
 
 /**
  * The policy provenance id every current writer stamps into injection events
- * (`budgetPolicyVersion`). PRI-1139 (PR-6) renamed the id from the generational
- * `model_aware_v2` to the version-neutral `model_aware` — the FORMULA is
- * unchanged. Historical `model_aware_v2` events stay readable through the
- * observation whitelist (prompt-injection-budget-observation.ts), which also
- * keeps `model_aware` events readable if this cutover is ever reverted.
+ * (`budgetPolicyVersion`). v3 recalibration (2026-12) changed the formula to
+ * 10000 chars @ 200K reference window with a 16000-char single-turn cognitive
+ * ceiling, and resolved cross-provider ambiguous model IDs via conservative
+ * minimum instead of degrading to fallback. Historical `model_aware` /
+ * `model_aware_v2` events are cleanly skipped as foreign policy events.
  */
-export const PROMPT_BUDGET_POLICY_VERSION = 'model_aware' as const;
+export const PROMPT_BUDGET_POLICY_VERSION = 'model_aware_v3' as const;
 
 /**
  * Baseline budget at the reference context window (SPEC §4.1).
  *
- * v2 recalibration (PRI-1066, 2026-11-03): the Owner reported that activating
- * a handful of principles already filled the budget on every host. The v1
- * baseline was a conservative opening value, never a measured optimum; at
- * 2000 chars a 128K window fitted ~15 list entries or ~2 shared-route
- * directives. Doubling the baseline makes the same window fit twice as many
- * while staying a tiny fraction of the model's window (~1% of 128K tokens
- * for Chinese text). 128K remains the policy anchor: it is the smallest
- * common production window, and moving it down would SHRINK budgets on
- * 128K models.
+ * v3 recalibration (2026-12): modern 200K–1M hosts were frequently hitting the
+ * legacy 4000-char fallback cap whenever provider metadata was absent or
+ * disagreed across providers, while 1M windows scaled linearly to 31250 chars
+ * (encouraging cognitive overload). Raising the baseline to 10000 at a 200K
+ * reference window while capping the single-turn cognitive ceiling at 16000
+ * gives normal hosts comfortable room without stuffing 1M windows.
  */
-export const PROMPT_BUDGET_BASE_CHARS = 4000;
+export const PROMPT_BUDGET_BASE_CHARS = 10_000;
 /** Policy anchor: the context window that maps to the baseline budget. */
-export const PROMPT_BUDGET_REFERENCE_CONTEXT_WINDOW_TOKENS = 128000;
+export const PROMPT_BUDGET_REFERENCE_CONTEXT_WINDOW_TOKENS = 200_000;
 /**
  * Dynamic budget floor — measured, not assumed: the shared route bills the
  * FULL directive render, whose fixed wrapper + one minimum viable principle
- * costs 849 chars (self-report off) / 1204 chars (self-report on). Anything
- * below 1225 re-creates the audited 32K zero-injection defect.
+ * fits comfortably under 1250 chars with self-report on or off.
  */
 export const PROMPT_BUDGET_MIN_CHARS = 1250;
 /**
- * Dynamic budget hard ceiling — a POLICY ANCHOR (an upper bound for output
- * sanity), not a value the formula must reach: a 1M-token window maps to
- * floor(4000 × 1_000_000 / 128_000) = 31250; windows ≥ 1.024M tokens hit
- * 32000 (still ~3% of a 1M window, and the total ceiling stays below ~4%).
- * It exists so no malformed/huge window can ask the prompt builder for an
- * unbounded render; raising it is a deliberate policy change.
+ * Dynamic budget hard ceiling — decoupled single-turn cognitive attention
+ * ceiling (2026-12): windows ≥ 320K tokens cap at 16000 chars rather than
+ * scaling blindly with 1M physical context windows. Larger principle corpora
+ * rely on tiered task-relevant selection + on-demand recall (`od-a-v2`) instead
+ * of stuffing every directive into the system prompt.
  */
-export const PROMPT_BUDGET_MAX_CHARS = 32000;
+export const PROMPT_BUDGET_MAX_CHARS = 16_000;
 /**
  * Unknown/untrusted capacity: the policy baseline, NOT a second hard-coded
  * value. This is a deliberate fallback anchor (see SPEC §4.1 / §7): hosts
@@ -307,28 +302,31 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function resolveUnanimousByModelId(
+function resolveConservativeByModelId(
   catalog: PromptModelCatalog,
   modelId: string,
-): { ok: true; contextWindowTokens: number } | { ok: false; reason: PromptBudgetFallbackReason } {
+): { ok: true; contextWindowTokens: number; unanimous: boolean } | { ok: false; reason: PromptBudgetFallbackReason } {
   const matches = catalog.byModelId(modelId);
   if (matches.length === 0) {
     return { ok: false, reason: 'catalog_no_match_for_model_id' };
   }
   const [first] = matches;
   // Any invalid context window is a metadata defect regardless of ENTRY ORDER:
-  // "[valid, invalid]" must not be reported as `catalog_ambiguous_model_id`
-  // while "[invalid, valid]" reports `catalog_metadata_invalid` (rc-3 — never
-  // let a malformed fact survive as a weaker verdict just because a good
-  // entry happened to come first).
+  // "[valid, invalid]" must not be rescued or treated as ambiguous while
+  // "[invalid, valid]" reports `catalog_metadata_invalid` (rc-3).
   if (first === undefined || !matches.every((entry) => isValidContextWindowTokens(entry.contextWindowTokens))) {
     return { ok: false, reason: 'catalog_metadata_invalid' };
   }
   const unanimous = matches.every((entry) => entry.contextWindowTokens === first.contextWindowTokens);
-  if (!unanimous) {
-    return { ok: false, reason: 'catalog_ambiguous_model_id' };
-  }
-  return { ok: true, contextWindowTokens: first.contextWindowTokens };
+  // Conservative lower bound across valid providers for the same model id:
+  // guarantees we never over-allocate a proxy/provider with a smaller window
+  // while rescuing real provider-less hosts (Codex/WorkBuddy) from degrading
+  // to unknown fallback on multi-provider model IDs like `gpt-5.1`.
+  const minWindow = matches.reduce(
+    (min, entry) => Math.min(min, entry.contextWindowTokens),
+    first.contextWindowTokens,
+  );
+  return { ok: true, contextWindowTokens: minWindow, unanimous };
 }
 
 /**
@@ -387,8 +385,8 @@ function resolveFromCatalog(input: ResolvePromptBudgetInput | undefined, hostSta
         && hostSource === undefined
         && isValidContextWindowTokens(hostBudget)
       ) {
-        const corroborated = resolveUnanimousByModelId(catalog, modelId);
-        if (corroborated.ok && corroborated.contextWindowTokens === hostBudget) {
+        const corroborated = resolveConservativeByModelId(catalog, modelId);
+        if (corroborated.ok && corroborated.unanimous && corroborated.contextWindowTokens === hostBudget) {
           return {
             budgetChars: promptBudgetCharsForContextWindow(corroborated.contextWindowTokens),
             capacitySource: 'pi_catalog_model_id',
@@ -411,22 +409,21 @@ function resolveFromCatalog(input: ResolvePromptBudgetInput | undefined, hostSta
       policyVersion: PROMPT_BUDGET_POLICY_VERSION,
     };
   }
-  // No provider identity (v0.3): a name-only match may be used ONLY when the
-  // installed catalog gives exactly one answer for the window. Disagreeing
-  // entries stay ambiguous — never pick a provider by guess.
-  const unanimous = resolveUnanimousByModelId(catalog, modelId);
-  if (!unanimous.ok) {
-    return primary(unanimous.reason, modelId);
+  // No provider identity (v3): derive the conservative minimum context window
+  // across all valid catalog entries for this modelId so multi-provider models
+  // (e.g. gpt-5.1) never degrade to fallback while never over-allocating.
+  const conservative = resolveConservativeByModelId(catalog, modelId);
+  if (!conservative.ok) {
+    return primary(conservative.reason, modelId);
   }
-  // One catalog answer, but a weaker tier than `pi_catalog_exact`: the id is
-  // bound to the running model, while the provider (and any proxy rewrite)
-  // is not. The source label records the weaker basis; tier-0 declaration
-  // remains the Owner's override for an unusual deployment.
+  // Weaker tier than `pi_catalog_exact`: the id is bound to the running model,
+  // while the provider (and any proxy rewrite) is not. The source label records
+  // the weaker basis; tier-0 declaration remains the Owner's override.
   return {
-    budgetChars: promptBudgetCharsForContextWindow(unanimous.contextWindowTokens),
+    budgetChars: promptBudgetCharsForContextWindow(conservative.contextWindowTokens),
     capacitySource: 'pi_catalog_model_id',
     capacityStatus: 'confirmed',
-    contextWindowTokens: unanimous.contextWindowTokens,
+    contextWindowTokens: conservative.contextWindowTokens,
     policyVersion: PROMPT_BUDGET_POLICY_VERSION,
   };
 }

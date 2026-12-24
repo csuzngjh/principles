@@ -20,6 +20,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { recallPrinciplePainsCapability } from '@principles/core/runtime/pain-recall-capability';
+import { createConsentLedgerSourceMaterialAuthorization } from '@principles/host-runtime';
 import { createPdMcpServer } from './server.js';
 import { assembleSubmitCapability } from './submit-assembly.js';
 import { resolveWorkspaceBinding } from './workspace.js';
@@ -253,10 +255,19 @@ export async function main(env: Record<string, unknown> = process.env): Promise<
     });
   }
 
+  const sourceMaterialAuthorization = createConsentLedgerSourceMaterialAuthorization(
+    binding.binding.workspaceDir,
+  );
+
   const handle = createPdMcpServer({
     workspaceDir: binding.binding.workspaceDir,
     host: binding.binding.host,
     logSink: sink,
+    callCapability: (input) =>
+      recallPrinciplePainsCapability({
+        ...input,
+        sourceMaterialAuthorization,
+      }),
     ...(submitAssembly?.ok === true && submitAssembly.call !== undefined
       ? { enableSubmitTool: true, callSubmitCapability: submitAssembly.call,
         ...(submitAssembly.resolveNativeMcpDelivery === undefined ? {} : { resolveNativeMcpDelivery: submitAssembly.resolveNativeMcpDelivery }),

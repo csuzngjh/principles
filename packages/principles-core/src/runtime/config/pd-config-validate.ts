@@ -95,6 +95,22 @@ const IDLE_AUDIT_KEYS: ReadonlySet<string> = new Set([
   'maxSessionsPerCycle',
 ]);
 
+/** Opt-in session-level async principle selection — closed key set. */
+const SESSION_SELECTION_KEYS: ReadonlySet<string> = new Set([
+  'enabled',
+  'backend',
+  'endpoint',
+  'model',
+  'apiKeyEnv',
+  'provider',
+  'alwaysOnPrincipleIds',
+  'relevanceThreshold',
+  'passthroughMaxItems',
+  'persistentCache',
+  'requestTimeoutMs',
+  'backgroundWaveTimeoutMs',
+]);
+
 /**
  * Closed-world key set for `runtimeProfiles.*` pi-ai profiles.
  *
@@ -1342,6 +1358,105 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
     }
   }
 
+  // sessionSelection (optional — opt-in session-level async principle selection).
+  const sessionSelectionRaw = readOwn(raw, 'sessionSelection');
+  let sessionSelection: PdConfig['sessionSelection'];
+  if (sessionSelectionRaw !== undefined) {
+    if (!isRecord(sessionSelectionRaw)) {
+      errors.push(err('sessionSelection', `sessionSelection must be an object, got ${safePreview(sessionSelectionRaw)}`, 'Set sessionSelection to a configuration object, or remove it'));
+    } else {
+      for (const key of Object.keys(sessionSelectionRaw)) {
+        if (!SESSION_SELECTION_KEYS.has(key)) {
+          errors.push(err(`sessionSelection.${key}`, `unknown key '${key}' in sessionSelection`, `Remove '${key}'; only ${[...SESSION_SELECTION_KEYS].join(', ')} are supported`));
+        }
+      }
+      const next: NonNullable<PdConfig['sessionSelection']> = {};
+      const enabledVal = readOwn(sessionSelectionRaw, 'enabled');
+      if (enabledVal !== undefined) {
+        if (typeof enabledVal !== 'boolean') {
+          errors.push(err('sessionSelection.enabled', `enabled must be a boolean, got ${safePreview(enabledVal)}`, 'Set sessionSelection.enabled to true or false'));
+        } else {
+          next.enabled = enabledVal;
+        }
+      }
+      const backendVal = readOwn(sessionSelectionRaw, 'backend');
+      if (backendVal !== undefined) {
+        if (backendVal !== 'decisions' && backendVal !== 'local_llm') {
+          errors.push(err('sessionSelection.backend', `backend must be 'decisions' or 'local_llm', got ${safePreview(backendVal)}`, "Set sessionSelection.backend to 'decisions' or 'local_llm'"));
+        } else {
+          next.backend = backendVal;
+        }
+      }
+      for (const strField of ['endpoint', 'model', 'apiKeyEnv', 'provider'] as const) {
+        const val = readOwn(sessionSelectionRaw, strField);
+        if (val === undefined) continue;
+        if (typeof val !== 'string' || val.trim().length === 0) {
+          errors.push(err(`sessionSelection.${strField}`, `${strField} must be a non-empty string, got ${safePreview(val)}`, `Set sessionSelection.${strField} to a non-empty string, or remove it`));
+        } else if (strField === 'endpoint') {
+          const trimmed = val.trim();
+          let validHttpUrl: boolean;
+          try {
+            const parsed = new URL(trimmed);
+            validHttpUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+          } catch {
+            validHttpUrl = false;
+          }
+          if (!validHttpUrl) {
+            errors.push(err('sessionSelection.endpoint', `endpoint must be a valid http:// or https:// URL, got ${safePreview(val)}`, 'Set sessionSelection.endpoint to a valid http:// or https:// URL, or remove it'));
+          } else {
+            next.endpoint = trimmed;
+          }
+        } else {
+          next[strField] = val.trim();
+        }
+      }
+      const alwaysOnVal = readOwn(sessionSelectionRaw, 'alwaysOnPrincipleIds');
+      if (alwaysOnVal !== undefined) {
+        if (!Array.isArray(alwaysOnVal) || !alwaysOnVal.every((item) => typeof item === 'string' && item.trim().length > 0)) {
+          errors.push(err('sessionSelection.alwaysOnPrincipleIds', 'alwaysOnPrincipleIds must be an array of non-empty strings', 'Set sessionSelection.alwaysOnPrincipleIds to a list of principle IDs, or remove it'));
+        } else {
+          next.alwaysOnPrincipleIds = alwaysOnVal.map((item) => item.trim());
+        }
+      }
+      const thresholdVal = readOwn(sessionSelectionRaw, 'relevanceThreshold');
+      if (thresholdVal !== undefined) {
+        if (!isNumber(thresholdVal) || !Number.isFinite(thresholdVal) || thresholdVal < 0 || thresholdVal > 1) {
+          errors.push(err('sessionSelection.relevanceThreshold', `relevanceThreshold must be a number in [0, 1], got ${safePreview(thresholdVal)}`, 'Set sessionSelection.relevanceThreshold between 0 and 1'));
+        } else {
+          next.relevanceThreshold = thresholdVal;
+        }
+      }
+      const passthroughVal = readOwn(sessionSelectionRaw, 'passthroughMaxItems');
+      if (passthroughVal !== undefined) {
+        if (!isNumber(passthroughVal) || !Number.isInteger(passthroughVal) || passthroughVal < 0) {
+          errors.push(err('sessionSelection.passthroughMaxItems', `passthroughMaxItems must be a non-negative integer, got ${safePreview(passthroughVal)}`, 'Set sessionSelection.passthroughMaxItems to an integer >= 0'));
+        } else {
+          next.passthroughMaxItems = passthroughVal;
+        }
+      }
+      const persistentVal = readOwn(sessionSelectionRaw, 'persistentCache');
+      if (persistentVal !== undefined) {
+        if (typeof persistentVal !== 'boolean') {
+          errors.push(err('sessionSelection.persistentCache', `persistentCache must be a boolean, got ${safePreview(persistentVal)}`, 'Set sessionSelection.persistentCache to true or false'));
+        } else {
+          next.persistentCache = persistentVal;
+        }
+      }
+      for (const msField of ['requestTimeoutMs', 'backgroundWaveTimeoutMs'] as const) {
+        const val = readOwn(sessionSelectionRaw, msField);
+        if (val === undefined) continue;
+        if (!isNumber(val) || !Number.isInteger(val) || val < 100) {
+          errors.push(err(`sessionSelection.${msField}`, `${msField} must be an integer >= 100, got ${safePreview(val)}`, `Set sessionSelection.${msField} to an integer >= 100`));
+        } else {
+          next[msField] = val;
+        }
+      }
+      if (errors.every((e) => !e.path.startsWith('sessionSelection'))) {
+        sessionSelection = next;
+      }
+    }
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors };
   }
@@ -1365,6 +1480,7 @@ export function validatePdConfig(raw: unknown): PdConfigValidationResult {
     ...(profile ? { profile } : {}),
     ...(contextInjection ? { contextInjection } : {}),
     ...(idleAudit ? { idleAudit } : {}),
+    ...(sessionSelection ? { sessionSelection } : {}),
   };
 
   return { ok: true, value: config, warnings };

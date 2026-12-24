@@ -10,6 +10,7 @@ import { getPromptModelCatalog, operatorDeclaredContextWindow, resolvePromptBudg
 import { loadPdConfigForPlugin } from './pd-config.js';
 import type { AdaptivePriorityProvider } from './adaptive-priority-provider.js';
 import { buildActivePrinciplePromptContext, type SessionSelectionOptions } from './active-principle-prompt.js';
+import { resolveSessionSelectionFromConfig } from './session-selection-config.js';
 import { buildRuntimeActivationsInjectedEvent } from './prompt-activation-event.js';
 import { createProductionRuleHostGate, type ProductionRuleHostGateOptions, type RuleContextProvider, type RuleInputEnrichmentProvider } from './production-rulehost-gate.js';
 import { createProductionPainEvidenceHandler, type PainDatabaseFactory, type PainEnrichmentProvider } from './production-pain-evidence.js';
@@ -85,6 +86,10 @@ export * from './adaptive-priority-provider.js';
 // the same turn.
 export * from './adaptive-background-append.js';
 export * from './session-async-principle-selection.js';
+export * from './session-selection-cache-store.js';
+export * from './hierarchical-principle-routing.js';
+export * from './local-llm-principle-scorer.js';
+export * from './session-selection-config.js';
 export * from './stage2-context-hydrator.js';
 export * from './signal-stage2-cycle.js';
 export * from './pain-inbox.js';
@@ -531,9 +536,12 @@ export function createProductionHostRuntime(
       const promptBudgetHostKind = options.hostKind === 'openclaw' || options.hostKind === 'codex' || options.hostKind === 'workbuddy'
         ? options.hostKind
         : undefined;
+      const loadedPromptConfig = loadPdConfigForPlugin(event.context.workspaceDir);
       const declaredWindow = promptBudgetHostKind === undefined
         ? undefined
-        : operatorDeclaredContextWindow(loadPdConfigForPlugin(event.context.workspaceDir).effective.config.promptBudget, promptBudgetHostKind);
+        : operatorDeclaredContextWindow(loadedPromptConfig.effective.config.promptBudget, promptBudgetHostKind);
+      const effectiveSessionSelection = options.sessionSelection
+        ?? resolveSessionSelectionFromConfig(event.context.workspaceDir, loadedPromptConfig.effective.config);
       let adaptivePriority: Awaited<ReturnType<NonNullable<typeof options.adaptivePriorityProvider>>>;
       let skippedPriority: typeof adaptivePriority;
       if (options.adaptivePriorityProvider) {
@@ -571,9 +579,9 @@ export function createProductionHostRuntime(
           ...(adaptivePriority.deadlineAt !== undefined ? { deadlineAt: adaptivePriority.deadlineAt } : {}),
           ...(adaptivePriority.hookInvocationId ? { hookInvocationId: adaptivePriority.hookInvocationId } : {}),
         } : {}),
-        ...(options.sessionSelection ? {
+        ...(effectiveSessionSelection ? {
           sessionSelection: {
-            ...options.sessionSelection,
+            ...effectiveSessionSelection,
             sessionId: event.context.sessionId,
             ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),
             ...(typeof event.context.promptContent === 'string' ? { currentInstruction: event.context.promptContent } : {}),

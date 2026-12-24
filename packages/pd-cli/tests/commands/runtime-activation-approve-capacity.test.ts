@@ -123,7 +123,7 @@ describe('pd activation approve — prompt capacity write gate (B1/AC-07, real w
     expect(output.ok).toBe(false);
     expect(output.reason).toContain('prompt_capacity_refused');
     expect(output.reason).toContain('single_item_exceeds_budget');
-    expect(output.reason).toContain('32000-char maximum supported budget');
+    expect(output.reason).toContain('16000-char maximum supported budget');
     expect(output.nextAction).toContain('modify to injectable version');
     expect(process.exitCode).toBe(1);
 
@@ -159,7 +159,7 @@ describe('pd activation approve — prompt capacity write gate (B1/AC-07, real w
     expect(process.exitCode).toBe(0);
     const stderr = consoleErrorSpy.mock.calls.map((c) => String(c[0])).join('\n');
     expect(stderr).toContain('prompt_capacity_model_dependent');
-    expect(stderr).toContain('1250..32000');
+    expect(stderr).toContain('1250..16000');
     expect(stderr).toMatch(/serialized entry is \d+ chars/);
     // The approval was NOT refused by uncertainty.
     const approvalRow = sqliteConn.getDb()

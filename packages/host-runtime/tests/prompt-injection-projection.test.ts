@@ -68,16 +68,11 @@ async function seedPromptActivations(
  * projection (`buildActivePrinciplePromptContext`) instead.
  */
 
-// PRI-1137 characterization: under the shared directive render (fixed wrapper
-// 755 chars + 394 per 400-char entry), a 4000-char budget admits 5 of 11
-// entries (3444 chars). The old fixture assumed the deleted list route billed
-// ~413/entry and admitted 9.
-// PRI-1161: each entry is 86 chars cheaper and the wrapper is +53; the text is
-// scaled by the same 86 so the per-entry cost (and therefore the tuned
-// admitted count) is preserved exactly under the hoisted renderer.
+// Scaled to the v3 10000-char baseline: 5 of 11 entries fit (each ~1680c +
+// fixed wrapper ~900c ≈ 9300c ≤ 10000), and the 6th crosses the cap.
 const FIFO_11 = Array.from({ length: 11 }, (_, i) => ({
   principleId: `P_FIFO_${String(i + 1).padStart(2, '0')}`,
-  text: 'X'.repeat(486),
+  text: 'X'.repeat(1600),
 }));
 const FIFO_11_INJECTED = 5;
 

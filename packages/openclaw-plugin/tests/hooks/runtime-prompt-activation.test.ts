@@ -338,7 +338,7 @@ describe('Adaptive activation — actual local prompt entry', () => {
     // change the real final prompt, not merely report a successful selection.
     for (let i = 0; i < 20; i++) {
       const principleId = `AA-${String(i).padStart(2, '0')}`;
-      insertValidatedPrincipleArtifact({ artifactId: `art-${principleId}`, principleId, text: `${principleId}-body-${'Z'.repeat(300)}` });
+      insertValidatedPrincipleArtifact({ artifactId: `art-${principleId}`, principleId, text: `${principleId}-body-${'Z'.repeat(600)}` });
       await insertPromptActivation({ artifactId: `art-${principleId}`, principleId });
     }
   }
@@ -809,7 +809,7 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
       plan !== 'append' ? charsWithout('GAP3-TARGET') : 0) + 10;
     const config = getDefaultPdConfig();
     config.features['host.openclaw.adaptive_activation'].enabled = true;
-    config.promptBudget = {hosts: {openclaw: chars * 32}};
+    config.promptBudget = {hosts: {openclaw: chars * 20}};
     config.adaptiveActivation = {endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture-model', apiKeyEnv: 'PD_OC_ADAPTIVE_TEST',
       ...(plan === 'replace' ? {replaceableActivationIds: ['act_prompt_GAP2-BIG']} : {}),
     };
@@ -920,7 +920,7 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
     const chars = Math.max(charsWithout('GAP2-BIG'), charsWithout('GAP3-TARGET')) + 10;
     const config = getDefaultPdConfig();
     config.features['host.openclaw.adaptive_activation'].enabled = true;
-    config.promptBudget = {hosts: {openclaw: chars * 32}};
+    config.promptBudget = {hosts: {openclaw: chars * 20}};
     config.adaptiveActivation = {endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture-model', apiKeyEnv: 'PD_OC_ADAPTIVE_TEST'};
     fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
     const { resolveOpenClawNativeGap } = await import('../../src/index.js');
@@ -1234,7 +1234,7 @@ describe('Controlled admission — real local/shared entries', () => {
   async function seedTwenty() {
     for (let i = 0; i < 20; i++) {
       const principleId = `AA-${String(i).padStart(2, '0')}`;
-      insertValidatedPrincipleArtifact({ artifactId: `art-${principleId}`, principleId, text: `${principleId}-body-${'Z'.repeat(300)}` });
+      insertValidatedPrincipleArtifact({ artifactId: `art-${principleId}`, principleId, text: `${principleId}-body-${'Z'.repeat(600)}` });
       await insertPromptActivation({ artifactId: `art-${principleId}`, principleId });
     }
   }
@@ -1756,7 +1756,7 @@ describe('Runtime V2 prompt activation — additional guard tests', () => {
   });
 
   it('multiple or oversized Runtime V2 principles are trimmed to budget', async () => {
-    const longText = 'A'.repeat(800);
+    const longText = 'A'.repeat(2500);
     for (let i = 0; i < 5; i++) {
       const artifactId = `art-v2-budget-${i}`;
       const principleId = `princ-v2-budget-${i}`;
@@ -1957,11 +1957,11 @@ describe('Runtime V2 prompt activation observability events', () => {
 
     expect(spy).toHaveBeenCalled();
     const payload = spy.mock.calls[0][0];
-    expect(payload.budget).toBe(8000);
+    expect(payload.budget).toBe(12_800);
     expect(payload.budgetCapacitySource).toBe('host_effective_window');
     expect(payload.budgetCapacityStatus).toBe('confirmed');
     expect(payload.budgetContextWindowTokens).toBe(256_000);
-    expect(payload.budgetPolicyVersion).toBe('model_aware');
+    expect(payload.budgetPolicyVersion).toBe('model_aware_v3');
     expect(payload.budgetFallbackReason).toBeUndefined();
   });
 
@@ -1999,11 +1999,11 @@ describe('Runtime V2 prompt activation observability events', () => {
 
     expect(spy).toHaveBeenCalled();
     const payload = spy.mock.calls[0][0];
-    expect(payload.budget).toBe(12500); // 400000 tokens → floor(4000 × 400000 / 128000)
+    expect(payload.budget).toBe(16_000); // 400000 tokens → clamped to 16000 cognitive ceiling
     expect(payload.budgetCapacitySource).toBe('operator_declared');
     expect(payload.budgetCapacityStatus).toBe('confirmed');
     expect(payload.budgetContextWindowTokens).toBe(400_000);
-    expect(payload.budgetPolicyVersion).toBe('model_aware');
+    expect(payload.budgetPolicyVersion).toBe('model_aware_v3');
     expect(payload.budgetFallbackReason).toBeUndefined();
   });
 
@@ -2027,7 +2027,7 @@ describe('Runtime V2 prompt activation observability events', () => {
     expect(payload.budgetCapacitySource).toBe('legacy_fallback');
     expect(payload.budgetCapacityStatus).toBe('unknown');
     expect(payload.budgetContextWindowTokens).toBeUndefined();
-    expect(payload.budgetPolicyVersion).toBe('model_aware');
+    expect(payload.budgetPolicyVersion).toBe('model_aware_v3');
     expect(payload.budgetFallbackReason).toBe('host_capacity_absent');
   });
 
@@ -2180,16 +2180,11 @@ describe('Runtime V2 owner-approved behavior directives section', () => {
     const result = await handleBeforePromptBuild(makeMinimalEvent(),  makeCtx(), await buildSharedPrompt( makeCtx()));
 
     const ctx = result?.prependSystemContext ?? '';
-    expect(ctx).toContain('MANDATORY');
-    // P0-G: 中性标题 + authority 标注 (不再无条件声称 Owner-approved)
     expect(ctx).toContain('ACTIVE BEHAVIOR DIRECTIVES');
     expect(ctx).toContain('authority=');
-    // PRI-1161: the constraint framing lives once in the shared header
-    // ("mandatory active behavior constraints ... not background context");
-    // the per-block copy was removed.
-    expect(ctx).toContain('active behavior constraint');
-    expect(ctx).toContain('not background context');
-    expect(ctx.split('not background context').length - 1).toBe(1);
+    expect(ctx).toContain('Apply by mode:');
+    expect(ctx).toContain('pd_recall_principle_pains(principleId, context)');
+    expect(ctx.split('Apply by mode:').length - 1).toBe(1);
   });
 
   it('prependSystemContext includes safety boundary disclaimer', async () => {
@@ -2258,7 +2253,7 @@ describe('Runtime V2 owner-approved behavior directives section', () => {
 
     const ctx = result?.prependSystemContext ?? '';
     expect(ctx).toContain('<directive id="princ-mvp-acceptance-confirm-first" source="runtime_v2_activation"');
-    expect(ctx).toContain('MANDATORY: Before starting any coding task');
+    expect(ctx).toContain('Before starting any coding task, the agent must first confirm requirements');
   });
 
   it('no directive section when no activations exist', async () => {

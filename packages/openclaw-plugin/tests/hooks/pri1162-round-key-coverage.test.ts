@@ -130,8 +130,8 @@ const { default: plugin } = await import('../../src/index.js');
 
 const COVERAGE_COUNT = 6;
 /** Each body is long enough that ~3 blocks fill the no-model-facts default
- * 2000-char budget, so the rotation ring visibly changes the selected set. */
-const COVERAGE_FILL_CHARS = 480;
+ * 10000-char budget (model_aware_v3), so the rotation ring visibly changes the selected set. */
+const COVERAGE_FILL_CHARS = 2400;
 const principleText = (i: number): string => `PRI1162_COVERAGE_PRINCIPLE_${i}_${'x'.repeat(COVERAGE_FILL_CHARS)}`;
 
 let tempWorkspaceDir = '';

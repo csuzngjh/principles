@@ -39,9 +39,9 @@ function renderOne(input: ActivatedPrinciple, selfReportInstruction: boolean): s
 
 describe('PRI-1137 prompt capacity measurement — shared packer is the only oversized authority', () => {
   it('shows a candidate the retired list route accepts but the shared route rejects', () => {
-    // 3500 chars: legacy list cost ≈ text + short id header < 4000, while the
-    // shared full directive wrapper (755) + authority attribute pushes it over.
-    const candidate = principle('x'.repeat(3500));
+    // 9500 chars: legacy list cost ≈ text + short id header < 10000, while the
+    // shared full directive wrapper + authority attribute pushes it over 10000.
+    const candidate = principle('x'.repeat(9500));
 
     const legacyOversized = trimToBudget([candidate], RUNTIME_PRINCIPLE_BUDGET, escapeXml).oversizedActivationIds;
     expect(legacyOversized).not.toContain('act-boundary');
@@ -62,22 +62,21 @@ describe('PRI-1137 prompt capacity measurement — shared packer is the only ove
     const budget32k = resolvePromptBudget({
       hostCapacity: { contextTokenBudget: 32_000, contextWindowSource: 'model' },
     }).budgetChars;
-    expect(budget32k).toBe(1250);
+    expect(budget32k).toBe(1600);
 
     const longA = principle('l'.repeat(1200), 'act-long-a');
     const longB = principle('l'.repeat(1200), 'act-long-b');
 
     // The report must inspect the entire corpus independently, at the actual
-    // 32K tier budget (not the 4K fallback used by other scenarios). Each
-    // 1200-character body is oversized once the full directive wrapper is
-    // charged against the 1250-character 32K tier budget.
+    // 32K tier budget (1600c). Each 1200-char body is oversized once the full
+    // directive wrapper is charged against the 1600-char 32K tier budget.
     expect(script.countOversizedCandidates([longA, longB], false, budget32k)).toBe(2);
     expect(script.countOversizedCandidates([longA, longB], false)).toBe(0);
 
     // Exercise the exact tier-report call site with the real 16-candidate
     // workspace fixture, not only the counting helper in isolation.
     const scenario = await script.modelAwareTierScenario(32_000, false);
-    expect(scenario.budgetChars).toBe(1250);
+    expect(scenario.budgetChars).toBe(1600);
     expect(scenario.shared.oversized).toBe(2);
   });
 
