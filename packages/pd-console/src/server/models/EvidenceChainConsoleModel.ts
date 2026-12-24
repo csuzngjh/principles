@@ -378,16 +378,51 @@ export class EvidenceChainConsoleModel {
         }
 
         // PRI-469: Read diagnostician artifacts from the artifacts table.
-        // In production, DiagnosticianCommitter writes Stage C output (rootCause +
-        // intentTension) to artifacts.content_json with artifact_kind =
-        // 'diagnostician_output'. This is the canonical source for intentTension.
-        // The tasks.diagnostic_json column is kept as a fallback for test fixtures.
+        // Stage C commits on diag_router, while the Owner-facing card is keyed by
+        // the TOP diagnostician task. Project only the selected committed router
+        // artifact onto that parent via stored input_ref/result_ref; never choose
+        // a newer or older run merely by its timestamp. A recovered parent may
+        // use the split-pipeline result marker instead of copying the commit ref.
+        // Legacy flat artifacts retain their direct task identity.
         // Graceful degradation: if the artifacts table is missing (older workspace),
         // we simply skip it — assembleEvidenceChain falls back to diagnostic_json.
         try {
-          diagnosticArtifacts = db.prepare(
-            "SELECT task_id, content_json FROM artifacts WHERE artifact_kind = 'diagnostician_output' ORDER BY created_at DESC",
-          ).all();
+          try {
+            diagnosticArtifacts = db.prepare(`
+            WITH router_links AS (
+              SELECT parent.task_id AS parent_task_id, router.task_id AS router_task_id,
+                     router.result_ref AS router_result_ref, router.status AS router_status
+              FROM tasks parent JOIN tasks router ON router.input_ref = parent.task_id
+              WHERE parent.task_kind = 'diagnostician' AND parent.status = 'succeeded'
+                AND router.task_kind = 'diag_router'
+                AND (parent.result_ref = router.result_ref
+                     OR parent.result_ref = 'split-pipeline://' || parent.task_id)
+            ), router_artifacts AS (
+              SELECT link.parent_task_id AS task_id, a.content_json, a.created_at
+              FROM router_links link
+              JOIN commits c ON link.router_result_ref = 'commit://' || c.commit_id
+                AND c.task_id = link.router_task_id AND c.status = 'committed'
+              JOIN runs r ON r.run_id = c.run_id AND r.task_id = c.task_id
+                AND r.execution_status = 'succeeded'
+              JOIN artifacts a ON a.artifact_id = c.artifact_id AND a.run_id = r.run_id
+                AND a.task_id = c.task_id AND a.artifact_kind = 'diagnostician_output'
+              WHERE link.router_status = 'succeeded'
+            )
+            SELECT task_id, content_json, created_at FROM router_artifacts a
+              WHERE (SELECT COUNT(*) FROM router_artifacts b WHERE b.task_id = a.task_id) = 1
+            UNION ALL
+            SELECT a.task_id, a.content_json, a.created_at FROM artifacts a
+              WHERE a.artifact_kind = 'diagnostician_output'
+                AND NOT EXISTS (SELECT 1 FROM router_links l WHERE l.parent_task_id = a.task_id)
+            ORDER BY created_at DESC
+          `).all();
+          } catch (lineageErr) {
+            if (!isMissingTableError(lineageErr) && !isMissingColumnError(lineageErr)) throw lineageErr;
+            // Older state schemas may have flat artifacts but no commit lineage.
+            diagnosticArtifacts = db.prepare(
+              "SELECT task_id, content_json FROM artifacts WHERE artifact_kind = 'diagnostician_output' ORDER BY created_at DESC",
+            ).all();
+          }
         } catch (artifactsErr) {
           if (isMissingTableError(artifactsErr)) {
             // Artifacts table not present in older workspaces — not an error,

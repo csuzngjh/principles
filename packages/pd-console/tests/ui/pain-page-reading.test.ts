@@ -8,12 +8,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { render, screen, cleanup, fireEvent } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { PainPage } from '../../src/ui/pages/pain/PainPage.js';
 import type { EvidenceChainData, EvidenceChainRecordData } from '../../src/ui/api.js';
 
-const { tStub, i18nStub, mockFetchEvidenceChain } = vi.hoisted(() => {
+const { tStub, i18nStub, mockFetchEvidenceChain, mockRecordIntentDecision, mockListIntentDecisionsByPainId } = vi.hoisted(() => {
   const translations: Record<string, string> = {
     'pages.pain.title': 'Behavior Evidence',
     'pages.pain.description': 'Only behavior evidence worth governing enters review.',
@@ -31,14 +31,15 @@ const { tStub, i18nStub, mockFetchEvidenceChain } = vi.hoisted(() => {
     'pages.pain.copyDebugId': 'Copy debug id',
   };
   const t = (key: string) => translations[key] ?? key;
-  return { tStub: t, i18nStub: { language: 'en' }, mockFetchEvidenceChain: vi.fn() };
+  return { tStub: t, i18nStub: { language: 'en' }, mockFetchEvidenceChain: vi.fn(),
+    mockRecordIntentDecision: vi.fn(), mockListIntentDecisionsByPainId: vi.fn(async () => ({ success: true, data: [] })) };
 });
 
 vi.mock('../../src/ui/api.js', () => ({
   fetchEvidenceChain: () => mockFetchEvidenceChain(),
   fetchAssistantTurn: vi.fn(async () => ({ success: false, error: 'not used' })),
-  recordIntentDecision: vi.fn(),
-  listIntentDecisionsByPainId: vi.fn(async () => ({ success: true, data: [] })),
+  recordIntentDecision: mockRecordIntentDecision,
+  listIntentDecisionsByPainId: mockListIntentDecisionsByPainId,
   listIntentDecisionsByTaskId: vi.fn(async () => ({ success: true, data: [] })),
   dispatchFollowUp: vi.fn(),
   fetchIngestionFlowStatus: vi.fn(async () => ({ success: false, error: 'not used' })),
@@ -58,6 +59,8 @@ afterEach(cleanup);
 
 beforeEach(() => {
   mockFetchEvidenceChain.mockReset();
+  mockRecordIntentDecision.mockReset();
+  mockListIntentDecisionsByPainId.mockClear();
 });
 
 function evidenceRecord(overrides: Partial<EvidenceChainRecordData>): EvidenceChainRecordData {
@@ -133,5 +136,38 @@ describe('PainPage — 适用说明与置信度默认折叠', () => {
     await renderPage(chain([evidenceRecord({})]));
 
     expect(screen.queryByText('View applicability and confidence')).toBeNull();
+  });
+});
+
+describe('PainPage — Owner decision uses the persisted canonical pain identity', () => {
+  it.each([
+    { canonicalPainId: 'manual_123', expectedPainId: 'manual_123' },
+    { canonicalPainId: undefined, expectedPainId: 'pain_1' },
+  ])('keeps display record id while loading and submitting for $expectedPainId', async ({ canonicalPainId, expectedPainId }) => {
+    const taskId = `diagnosis_${expectedPainId}`;
+    mockRecordIntentDecision.mockResolvedValue({ success: true, data: {
+      created: true,
+      record: { id: 'decision-1', ownerAction: 'confirm_drift', source: 'action_drift', evidenceStrength: 'strong',
+        relatedIntentFields: ['why'], evidenceRefs: [], createdAt: '2026-11-14T02:05:00.000Z' },
+    } });
+    await renderPage(chain([
+      evidenceRecord({
+        id: 'pain_1', ...(canonicalPainId !== undefined ? { canonicalPainId } : {}), sourceKind: 'manual', state: 'owner-reviewable',
+        linkedTaskId: taskId, linkedCandidateId: 'cand-1',
+        intentTension: {
+          source: 'action_drift', evidenceStrength: 'strong', relatedIntentFields: ['why'],
+          evidence: ['Owner intent and observed work differ'], explanation: 'Current intent tension',
+          suggestedOwnerAction: 'confirm_drift', intentDocHash: 'sha256:server',
+        },
+      }),
+    ]));
+    expect(screen.getByTestId('pain-record-pain_1')).toBeTruthy();
+    const button = await screen.findByRole('button', { name: 'pages.pain.ownerDecisionSubmitConfirmDrift' });
+    expect(mockListIntentDecisionsByPainId).toHaveBeenCalledWith(expectedPainId);
+    fireEvent.click(button);
+    await waitFor(() => expect(mockRecordIntentDecision).toHaveBeenCalledWith(expect.objectContaining({
+      painId: expectedPainId, taskId, candidateId: 'cand-1', ownerAction: 'confirm_drift',
+    })));
+    expect(await screen.findByText('pages.pain.ownerDecisionRecorded')).toBeTruthy();
   });
 });

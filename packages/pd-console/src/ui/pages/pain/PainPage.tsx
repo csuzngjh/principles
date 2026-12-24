@@ -567,7 +567,7 @@ function EvidenceChainCard({ record, expanded, onToggle, t }: EvidenceChainCardP
         <IntentTensionPanel
           tension={layers.layer2.intentTension}
           recordId={record.id}
-          painId={record.id}
+          painId={record.canonicalPainId ?? record.id}
           taskId={record.linkedTaskId ?? undefined}
           linkedCandidateId={record.linkedCandidateId ?? undefined}
           t={t}

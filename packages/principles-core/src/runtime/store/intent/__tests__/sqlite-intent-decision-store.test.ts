@@ -15,6 +15,7 @@ import * as os from 'node:os';
 import * as fs from 'node:fs';
 import { SqliteConnection } from '../../sqlite-connection.js';
 import { SqliteIntentDecisionStore } from '../sqlite-intent-decision-store.js';
+import { serializePITaskMetadata } from '../../../internalization/pitask-metadata.js';
 import type { IntentDecisionInput } from '../../../intent/intent-decision-record.js';
 
 function createTestConnection(): SqliteConnection {
@@ -380,6 +381,74 @@ describe('SqliteIntentDecisionStore', () => {
       seedTask('philosopher-1', 'philosopher', { dependencyTaskIds: ['dreamer-1'] });
       seedTask('scribe-1', 'scribe', { dependencyTaskIds: ['philosopher-1'] });
       seedArtifact('pi-scribe-1', 'scribe-1', 'sha256:server');
+    });
+
+    function seedCurrentLineage(split: boolean, nested: boolean) {
+      const db = connection.getDb();
+      const painId = 'pain-current';
+      const parent = 'diagnosis_pain-current';
+      const ownerTask = split ? `diag_router-${parent}` : parent;
+      const candidateId = 'cand-current';
+      seedTask(parent, 'diagnostician');
+      if (split) {
+        seedTask(ownerTask, 'diag_router');
+        db.prepare('UPDATE tasks SET input_ref = ? WHERE task_id = ?').run(parent, ownerTask);
+      }
+      db.prepare("INSERT INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, created_at, updated_at) VALUES ('run-current', ?, 'internal', 'succeeded', ?, ?, ?)").run(ownerTask, NOW, NOW, NOW);
+      db.prepare("INSERT INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at) VALUES ('art-current', 'run-current', ?, 'diagnostician_output', '{}', ?)").run(ownerTask, NOW);
+      db.prepare("INSERT INTO principle_candidates (candidate_id, artifact_id, task_id, source_run_id, title, description, idempotency_key, created_at) VALUES (?, 'art-current', ?, 'run-current', 't', 'd', 'idem-current', ?)").run(candidateId, ownerTask, NOW);
+      db.prepare("INSERT INTO pain_diagnoses (id, pain_id, task_id, diagnosis_id, category, root_cause, artifact_id, created_at) VALUES ('pd-current', ?, ?, 'dx-current', 'Design', 'rc', 'art-current', ?)").run(painId, parent, NOW);
+      const chain = [
+        { task: 'dreamer-current', kind: 'dreamer', dependency: ownerTask },
+        { task: 'philosopher-current', kind: 'philosopher', dependency: 'dreamer-current' },
+        { task: 'scribe-current', kind: 'scribe', dependency: 'philosopher-current' },
+      ];
+      for (const { task, kind, dependency } of chain) {
+        seedTask(task, kind, { dependencyTaskIds: [dependency] });
+        if (nested) {
+          db.prepare('UPDATE tasks SET diagnostic_json = ? WHERE task_id = ?').run(serializePITaskMetadata({
+            dependencyTaskIds: [dependency], channel: 'prompt', pipelineMode: 'full_chain',
+            timeoutMs: 300_000, inputArtifactRefs: [], outputArtifactRefs: [],
+          }), task);
+        }
+      }
+      seedArtifact('pi-scribe-current', 'scribe-current', 'sha256:current-server');
+      return { painId, taskId: parent, candidateId };
+    }
+
+    it.each([
+      { split: true, nested: false },
+      { split: false, nested: true },
+      { split: true, nested: true },
+    ])('resolves actual stored lineage (split=$split, nested=$nested)', async ({ split, nested }) => {
+      const input = seedCurrentLineage(split, nested);
+      const result = await store.record(makeInput({ id: 'rec-current', ...input, intentDocHash: 'sha256:client-submitted' }));
+      expect(result.created).toBe(true);
+      expect(result.record.contractDigest).toBeTruthy();
+      expect(result.record.intentDocHash).toBe('sha256:current-server');
+      expect(result.record.resultingCandidateId).toBe(input.candidateId);
+    });
+
+    it('does not bind a split candidate when the stored parent belongs to another pain', async () => {
+      const input = seedCurrentLineage(true, true);
+      const result = await store.record(makeInput({ ...input, id: 'rec-wrong-parent', painId: 'pain-1' }));
+      expect(result.record.contractDigest).toBeUndefined();
+      expect(result.record.resultingCandidateId).toBeUndefined();
+    });
+
+    it('does not fall back to a legacy dependency array when canonical metadata exists but has no edge', async () => {
+      const input = seedCurrentLineage(true, true);
+      const db = connection.getDb();
+      const metadata = serializePITaskMetadata({
+        dependencyTaskIds: [], channel: 'prompt', pipelineMode: 'full_chain',
+        timeoutMs: 300_000, inputArtifactRefs: [], outputArtifactRefs: [],
+      });
+      db.prepare("UPDATE tasks SET diagnostic_json = ? WHERE task_id = 'dreamer-current'").run(
+        JSON.stringify({ ...JSON.parse(metadata), dependencyTaskIds: [`diag_router-${input.taskId}`] }),
+      );
+      const result = await store.record(makeInput({ ...input, id: 'rec-canonical-empty' }));
+      expect(result.record.contractDigest).toBeUndefined();
+      expect(result.record.resultingCandidateId).toBeUndefined();
     });
 
     it('resolves the artifact through candidate lineage and ignores the client hash', async () => {

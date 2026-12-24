@@ -9,6 +9,7 @@ import { computeArtifactDigest } from '../promotion-evidence-snapshot.js';
 import { readStrategicConflictGate } from '../sqlite-approval-store.js';
 import { evaluateStrategicConflictGate, STRATEGIC_CONFLICT_UNCONFIRMED } from '../../intent/strategic-conflict-gate.js';
 import { CORE_PRINCIPLE_IDS } from '../../core-principles/core-principle-registry.js';
+import { serializePITaskMetadata } from '../../internalization/pitask-metadata.js';
 import type { IntentRelatedField } from '../../diagnostician/diag-rootcause-output.js';
 
 /** A REAL registered Core Principle id — the gate resolves targets, so a fake id is unlocatable. */
@@ -186,6 +187,58 @@ describe('SIA v1.2 — server-side strategic conflict approval gate', () => {
     const status = Reflect.get(row, 'status');
     return typeof status === 'string' ? status : '';
   }
+
+  it('binds a normal Owner decision through the split router and namespaced task chain before approving the same contract', async () => {
+    const approvals = new SqliteApprovalQueueStore(connection);
+    const db = connection.getDb();
+    const at = '2026-01-01T00:00:00Z';
+    const painId = 'pain-split';
+    const parent = 'diagnosis_pain-split';
+    const router = `diag_router-${parent}`;
+    const candidateId = 'cand-split';
+    const dreamerTask = `dreamer-${candidateId}-prompt`;
+    const seed = seedApproval({ intentContract: v2Contract({
+      conflictStatus: 'confirmed', conflicts: [tradeoffConflict('why')],
+    }) }, [candidateId]);
+    // Materialize the current split writer's lineage rather than the legacy
+    // flat fixture: pain attribution is TOP, candidate is owned by router.
+    const taskInsert = db.prepare("INSERT INTO tasks (task_id, task_kind, status, input_ref, created_at, updated_at) VALUES (?, ?, 'succeeded', ?, ?, ?)");
+    taskInsert.run(parent, 'diagnostician', painId, at, at);
+    taskInsert.run(router, 'diag_router', parent, at, at);
+    taskInsert.run('philosopher-split', 'philosopher', candidateId, at, at);
+    db.prepare("INSERT INTO runs (run_id, task_id, runtime_kind, execution_status, started_at, created_at, updated_at) VALUES ('run-split', ?, 'internal', 'succeeded', ?, ?, ?)").run(router, at, at, at);
+    db.prepare("INSERT INTO artifacts (artifact_id, run_id, task_id, artifact_kind, content_json, created_at) VALUES ('art-split', 'run-split', ?, 'diagnostician_output', '{}', ?)").run(router, at);
+    db.prepare("UPDATE principle_candidates SET task_id = ?, source_run_id = 'run-split', artifact_id = 'art-split' WHERE candidate_id = ?").run(router, candidateId);
+    db.prepare("INSERT INTO pain_diagnoses (id, pain_id, task_id, diagnosis_id, category, root_cause, artifact_id, created_at) VALUES ('pd-split', ?, ?, 'dx-split', 'Design', 'cause', 'art-split', ?)").run(painId, parent, at);
+    const metadata = (dependency: string) => serializePITaskMetadata({
+      dependencyTaskIds: [dependency], channel: 'prompt', pipelineMode: 'full_chain',
+      timeoutMs: 300_000, inputArtifactRefs: [], outputArtifactRefs: [],
+    });
+    const setMetadata = db.prepare('UPDATE tasks SET diagnostic_json = ? WHERE task_id = ?');
+    setMetadata.run(JSON.stringify({ ...JSON.parse(metadata(router)), candidateId }), dreamerTask);
+    setMetadata.run(metadata(dreamerTask), 'philosopher-split');
+    setMetadata.run(metadata('philosopher-split'), TASK_ID);
+
+    const approvalId = await enqueue(seed, approvals);
+    const before = await approvals.approve(approvalId, 'owner', 'Before decision');
+    expect(before.ok).toBe(false);
+    expect(readApprovalStatus(approvalId)).toBe('pending');
+
+    const outcome = await new SqliteIntentDecisionStore(connection).record({
+      id: 'decision-split', painId, taskId: parent, candidateId,
+      intentDocHash: 'sha256:client-submitted', source: 'action_drift', evidenceStrength: 'strong',
+      relatedIntentFields: ['why'], ownerAction: 'confirm_drift', evidenceRefs: ['evidence-why'],
+    });
+    expect(outcome.created).toBe(true);
+    expect(outcome.record.resultingCandidateId).toBe(candidateId);
+    expect(outcome.record.contractDigest).toBe(seed.artifactDigest);
+    expect(outcome.record.intentDocHash).toBe('sha256:intent-a');
+    // Existing approval gate must discover the recorded Owner decision directly:
+    // no manual resultingCandidateId follow-up or gate bypass.
+    const after = await approvals.approve(approvalId, 'owner', 'Reviewed same contract');
+    expect(after.ok).toBe(true);
+    expect(readApprovalStatus(approvalId)).toBe('approved');
+  });
 
   it('does not gate a V1 artifact (historical approvals keep working)', async () => {
     const store = new SqliteApprovalQueueStore(connection);
