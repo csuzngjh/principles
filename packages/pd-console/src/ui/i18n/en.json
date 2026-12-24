@@ -3959,7 +3959,7 @@
             "unexecutable": "{{count}} verdict(s) that could not act (the reply was already sent)",
             "notTriggered": "not triggered {{count}} time(s)",
             "pushbackRequested": "asked for a follow-up {{count}} time(s)",
-            "pushbackUndelivered": "{{count}} follow-up request(s) not sent",
+            "pushbackUndelivered": "{{count}} follow-up request(s) with no recorded send",
             "pushbackWouldSend": "would have asked for a follow-up {{count}} time(s)"
           },
           "shadow": {
@@ -3994,7 +3994,7 @@
               "unexecutable": "Called for action, but the current level cannot act",
               "pushback_would_send": "Would have asked for a follow-up turn",
               "pushback_requested": "Asked the agent for a follow-up turn",
-              "pushback_undelivered": "Wanted to ask for a follow-up turn, but it was not sent"
+              "pushback_undelivered": "Wanted to ask for a follow-up turn, but no send is recorded"
             },
             "shadow": {
               "followed": "The agent said it had already done the required step",
@@ -4154,7 +4154,7 @@
       "impact": {
         "turnEndUnexecutable": "{{count}} verdict(s) after the reply ended called for a block. The reply was already out: the current level cannot stop it, and no follow-up was requested.",
         "turnEnd": "Checked after the reply: in the past 7 days PD asked for a follow-up {{requested}} time(s). Whether the agent then did it, or will do it unprompted next time, is not known yet.",
-        "turnEndUndelivered": "Checked after the reply: in the past 7 days PD asked for a follow-up {{requested}} time(s); {{undelivered}} more request(s) were not sent. Whether the agent then did it, or will do it unprompted next time, is not known yet.",
+        "turnEndUndelivered": "Checked after the reply: in the past 7 days PD asked for a follow-up {{requested}} time(s); no send is recorded for {{undelivered}} more request(s). Whether the agent then did it, or will do it unprompted next time, is not known yet.",
         "turnEndShadow": "Checked after the reply: {{count}} time(s) in the trial a follow-up would have been requested; the agent was not disturbed.",
         "toolCall": "Checked before tool calls: {{count}} block verdict(s) in the past 7 days; whether the host stopped them is not confirmed.",
         "toolCallShadow": "Checked before tool calls: {{count}} time(s) in the trial a block would have been requested; the agent was not disturbed.",
