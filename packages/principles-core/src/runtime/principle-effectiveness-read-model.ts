@@ -68,6 +68,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { readLedgerFileState } from '../principle-tree-ledger.js';
+import { resolvePrincipleFromArtifact } from './activation/prompt-activation-reader-contract.js';
 import { openTrajectoryDbReadonly } from '../trajectory-store.js';
 import { missingBehaviorProof } from './behavior-target-provenance.js';
 import { parsePainAnchor } from './context-payload.js';
@@ -393,11 +394,16 @@ interface ActivationsLane {
 
 function readActivations(db: StateDb, principleId: string): ActivationsLane {
   const rows: unknown[] = db.prepare(`
-    SELECT a.activation_id, a.channel, a.activated_at, a.deactivated_at
+    SELECT a.activation_id, a.channel, a.activated_at, a.deactivated_at,
+           a.idempotency_key, a.artifact_id, a.action, a.target_ref,
+           p.source_principle_id, p.artifact_kind, p.validation_status,
+           CASE WHEN p.source_principle_id IS NULL THEN p.content_json ELSE NULL END AS content_json
     FROM activations a JOIN pi_artifacts p ON a.artifact_id = p.artifact_id
     WHERE p.source_principle_id = ?
+       OR (p.source_principle_id IS NULL AND a.channel = 'prompt'
+           AND a.action = 'prompt_activate' AND a.target_ref = ?)
     ORDER BY a.activated_at ASC
-  `).all(principleId);
+  `).all(principleId, `ledger://${principleId}`);
   const lane: ActivationsLane = { windows: [], firstActivatedAt: null, firstActivatedAtMs: null };
   for (const row of rows) {
     if (!isRecord(row)) continue;
@@ -405,6 +411,19 @@ function readActivations(db: StateDb, principleId: string): ActivationsLane {
     const channel = ownString(row, 'channel');
     const activatedAt = ownString(row, 'activated_at');
     if (activationId === null || channel === null || activatedAt === null) continue;
+    // A legacy unstamped prompt may still resolve by exact formal content identity and target.
+    // The production reader, not this SQL query alone, decides whether those facts agree.
+    if (row.source_principle_id === null) {
+      const idempotencyKey = ownString(row, 'idempotency_key');
+      const artifactId = ownString(row, 'artifact_id');
+      const targetRef = ownString(row, 'target_ref');
+      if (channel !== 'prompt' || row.action !== 'prompt_activate' || idempotencyKey === null
+        || artifactId === null || targetRef === null) continue;
+      const resolved = resolvePrincipleFromArtifact(row, { activationId, idempotencyKey, artifactId,
+        channel: 'prompt', action: 'prompt_activate', targetRef, activatedAt,
+        deactivatedAt: ownString(row, 'deactivated_at') });
+      if (!resolved.ok || resolved.principle.identityKind !== 'ledger_uuid' || resolved.principle.principleId !== principleId) continue;
+    }
     lane.windows.push({
       activationId,
       channel,

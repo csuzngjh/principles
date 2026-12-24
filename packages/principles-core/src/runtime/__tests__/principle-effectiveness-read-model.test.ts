@@ -377,6 +377,38 @@ describe('readPrincipleEffectiveness', () => {
       expect(report.sameAnchorPainRecurrence.windowFrom).toBe(ACTIVATED_AT);
     });
 
+    it('includes verified unstamped prompt activation identity, never an ambiguous target', async () => {
+      const ws = makeWorkspace();
+      ws.seed((db) => {
+        const seedUnstamped = (id: string, content: object, targetRef: string, channel = 'prompt', action = 'prompt_activate') => {
+          db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, lineage_artifact_ids, validation_status, content_json, created_at, updated_at)
+            VALUES (?, 'principle', ?, NULL, '[]', 'validated', ?, ?, ?)`).run(`art-${id}`, `task-${id}`, JSON.stringify(content), ACTIVATED_AT, ACTIVATED_AT);
+          db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at, deactivated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`).run(`act-${id}`, `idem-${id}`, `art-${id}`, channel, action, targetRef, ACTIVATED_AT);
+        };
+        seedUnstamped('valid', { principleId: P1, text: 'verify first' }, `ledger://${P1}`);
+        seedUnstamped('mismatch', { principleId: P2, text: 'other principle' }, `ledger://${P1}`);
+        seedUnstamped('no-id', { principleDraft: { title: 'verify first', statement: 'verify first' } }, `ledger://${P1}`);
+        seedUnstamped('other-target', { principleId: P1, text: 'verify first' }, `ledger://${P2}`);
+        seedUnstamped('other-channel', { principleId: P1, text: 'verify first' }, `ledger://${P1}#archived`, 'defer_archive', 'defer_archive');
+        insertDiagnosisTask(db, 'pain-after-unstamped', { createdAt: PAIN_AFTER_ACTIVATION,
+          diagnostic: { ...establishedAnchor(P1), sourcePainId: 'pain-after-unstamped' } });
+      }, 'delete');
+      ws.seedTrajectory((db) => insertPainEvent(db, 'pain-after-unstamped', { createdAt: PAIN_AFTER_ACTIVATION }), 'delete');
+      const report = await readPrincipleEffectiveness(ws.dir, P1);
+      expect(report.activations).toMatchObject({ count: 1, anyCurrentlyActive: true, firstActivatedAt: ACTIVATED_AT,
+        windows: [{ activationId: 'act-valid', channel: 'prompt', activatedAt: ACTIVATED_AT, deactivatedAt: null }] });
+      expect(report.sameAnchorPainRecurrence).toMatchObject({ evaluated: true, count: 1, windowFrom: ACTIVATED_AT });
+      expect(report.verdict).toBe('observed_deviation');
+      // Another principle cannot inherit the malformed, mismatched or wrong-channel records.
+      expect((await readPrincipleEffectiveness(ws.dir, P2)).activations.count).toBe(0);
+      // Preserve the existing stamped history path; the same new row is still counted only once.
+      ws.seed((db) => seedActivation(db, P1), 'delete');
+      const mixed = await readPrincipleEffectiveness(ws.dir, P1);
+      expect(mixed.activations.count).toBe(2);
+      expect(mixed.sameAnchorPainRecurrence.count).toBe(1);
+    });
+
     it('runtime gate records without recurrence → enforcement_observed, lanes side by side and never summed', async () => {
       const ws = makeWorkspace();
       ws.seed((db) => {
