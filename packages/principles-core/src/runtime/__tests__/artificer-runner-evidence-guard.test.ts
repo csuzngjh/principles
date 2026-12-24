@@ -28,13 +28,22 @@
  * permissive (`shouldRetry: () => true`) on purpose: with the pre-fix code the
  * missing-pack path WAS retried, so these tests fail on the old behavior.
  */
+import { installArtificerPublicationDouble } from './fixtures/artificer-publication-double.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { RuntimeStateManager } from '../store/runtime-state-manager.js';
+import { TestDoubleRuntimeAdapter } from '../adapter/test-double-runtime-adapter.js';
+import { EvaluatorRunner } from '../internalization/evaluator-runner.js';
+import { DefaultEvaluatorValidator } from '../internalization/evaluator-output.js';
+import { validateRulePolicyArtifactContent } from '../internalization/rule-policy/policy-artifact.js';
 import { ArtificerRunner } from '../internalization/artificer-runner.js';
 import type { ArtificerRunnerDeps } from '../internalization/artificer-runner.js';
 import type { PIArtifactStore, PIArtifactRecord } from '../internalization/pi-artifact.js';
 import { MemoryPIArtifactStore } from '../internalization/pi-artifact-store.js';
 import type { PDRuntimeAdapter, RunHandle, RunStatus } from '../runtime-protocol.js';
-import type { StoreEventEmitter } from '../store/event-emitter.js';
+import { storeEmitter, type StoreEventEmitter } from '../store/event-emitter.js';
 import type { BehaviorExamplePack } from '../internalization/behavior-example-pack.js';
 import { createPITaskDiagnosticJson } from '../internalization/pitask-metadata.js';
 import type { TaskRecord } from '../task-status.js';
@@ -235,6 +244,7 @@ async function createHarness(depsOverrides: Partial<ArtificerRunnerDeps> = {}): 
   } as unknown as StoreEventEmitter;
 
   const artifactStore: PIArtifactStore = new MemoryPIArtifactStore();
+  installArtificerPublicationDouble(stateManager, artifactStore);
   await artifactStore.upsertArtifact(makeScribeArtifact());
   await artifactStore.upsertArtifact({
     artifactId: 'pi-art-philosopher-runner-001',
@@ -421,3 +431,170 @@ describe('ArtificerRunner defensive evidence guard (PRI-981 / SPEC-PD-IAER-001 F
     expectNoRetryPath(harness);
   });
 });
+
+function gate<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+async function awaitBoundary<T>(arrived: Promise<T>, name: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      arrived,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${name}`)), 6_000);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+it('rejects stale Artificer publication while a newer attempt owns the lease and preserves the cold Evaluator input', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-artificer-cold-artifact-'));
+  const opts = { owner: 'same-worker-role', runtimeKind: 'pi-ai', leaseTtlMs: 30_000,
+    heartbeatIntervalMs: 8_000, pollIntervalMs: 10, timeoutMs: 5_000 };
+  const older = 'Verify the older scheduling note before writing';
+  const newer = 'Verify the newly confirmed scheduling note before writing';
+  const open = async (readonly = false) => {
+    const manager = new RuntimeStateManager({ workspaceDir: temp, readonly,
+      retryPolicyConfig: { baseDelayMs: 20, maxDelayMs: 50, jitterFactor: 0 } });
+    try {
+      await manager.initialize();
+      return manager;
+    } catch (error) {
+      await manager.close().catch(() => undefined);
+      throw error;
+    }
+  };
+  let primary: RuntimeStateManager | undefined;
+  let b: RuntimeStateManager | undefined;
+  let cold: RuntimeStateManager | undefined;
+  const atA = gate<string>(), releaseA = gate<void>();
+  const atB = gate<void>(), releaseB = gate<void>();
+  let workA: ReturnType<ArtificerRunner['run']> | undefined;
+  let workB: ReturnType<ArtificerRunner['run']> | undefined;
+  const network = vi.fn(() => { throw new Error('No external provider in this fixture'); });
+  vi.stubGlobal('fetch', network);
+  try {
+    const a = await open();
+    primary = a;
+    await a.createTask(makePhilosopherTask());
+    await a.createTask(makeScribeTask());
+    await a.createTask(makeArtificerTask());
+    const evaluatorId = 'evaluator-artificer-publication-fixture';
+    await a.createTask({ taskId: evaluatorId, taskKind: 'evaluator', status: 'pending', attemptCount: 0, maxAttempts: 3,
+      diagnosticJson: createPITaskDiagnosticJson({ dependencyTaskIds: [ARTIFICER_TASK_ID], channel: 'code_tool_hook',
+        timeoutMs: 60_000, inputArtifactRefs: [], outputArtifactRefs: [] }) });
+    await a.piArtifactStore.upsertArtifact(makeScribeArtifact());
+    const time = new Date().toISOString();
+    await a.piArtifactStore.upsertArtifact({ artifactId: 'pi-art-philosopher-runner-001', artifactKind: 'principle',
+      sourceTaskId: PHILOSOPHER_TASK_ID, lineageArtifactIds: [], validationStatus: 'validated',
+      contentJson: JSON.stringify({ taskId: PHILOSOPHER_TASK_ID, analysis: PHILOSOPHER_ANALYSIS }), createdAt: time, updatedAt: time });
+    const events = vi.spyOn(storeEmitter, 'emitTelemetry');
+    const retryA = vi.spyOn(a, 'markTaskRetryWait');
+    const commit = a.commitPIArtifactAndFinalize.bind(a);
+    vi.spyOn(a, 'commitPIArtifactAndFinalize').mockImplementation(async input => {
+      atA.resolve(input.runId);
+      await releaseA.promise;
+      return commit(input);
+    });
+    // Same actual boundary on pre-fix main; never replace the writer with a mock result.
+    const upsert = a.piArtifactStore.upsertArtifact.bind(a.piArtifactStore);
+    vi.spyOn(a.piArtifactStore, 'upsertArtifact').mockImplementation(async artifact => {
+      const [run] = await a.getRunsByTask(ARTIFICER_TASK_ID);
+      if (!run) throw new Error('Artificer did not acquire a run');
+      atA.resolve(run.runId);
+      await releaseA.promise;
+      return upsert(artifact);
+    });
+    const adapter = (marker: string, pause = false) => new TestDoubleRuntimeAdapter({
+      onStartRun: async () => {
+        if (pause) { atB.resolve(undefined); await releaseB.promise; }
+        return { runId: pause ? 'fixture-artificer-B' : 'fixture-artificer-A', runtimeKind: 'test-double', startedAt: new Date().toISOString() };
+      },
+      onFetchOutput: runId => ({ runId, payload: fixturePolicyModelOutput({ messages: { why: marker } }) }),
+    });
+    const runner = (manager: RuntimeStateManager, runtimeAdapter: PDRuntimeAdapter) => new ArtificerRunner({
+      stateManager: manager, runtimeAdapter, eventEmitter: storeEmitter, artifactStore: manager.piArtifactStore,
+      behaviorExamplePack: V2_TEST_PACK, policyEvidence: fixturePolicyEvidenceProvider(),
+    }, opts);
+    workA = runner(a, adapter(older)).run(ARTIFICER_TASK_ID);
+    const runA = await awaitBoundary(Promise.race([atA.promise, workA.then(r => { throw new Error('A did not reach real publication: ' + JSON.stringify(r)); })]), 'A publication');
+    const leaseA = await a.getTask(ARTIFICER_TASK_ID);
+    expect(leaseA).toMatchObject({status:'leased',attemptCount:1});
+    expect(await a.piArtifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).toEqual([]);
+    const expiry = Date.parse(leaseA?.leaseExpiresAt ?? '');
+    expect(expiry).toBeGreaterThan(Date.now());
+    vi.useFakeTimers({toFake:['Date']});
+    vi.setSystemTime(expiry + 1);
+    b = await open();
+    expect(b.connection.getDb()).not.toBe(a.connection.getDb());
+    expect(await b.runRecoverySweep()).toEqual({recovered:1,errors:[]});
+    const waiting = await b.getTask(ARTIFICER_TASK_ID);
+    expect(waiting).toMatchObject({status:'retry_wait',attemptCount:1});
+    const due = Date.parse(waiting?.leaseExpiresAt ?? '');
+    expect(Number.isFinite(due)).toBe(true);
+    expect(due).toBeGreaterThan(Date.now());
+    vi.setSystemTime(due + 1);
+    workB = runner(b, adapter(newer,true)).run(ARTIFICER_TASK_ID);
+    await awaitBoundary(Promise.race([atB.promise, workB.then(r => { throw new Error('B did not reach real adapter: ' + JSON.stringify(r)); })]), 'B adapter');
+    const leaseB = await b.getTask(ARTIFICER_TASK_ID);
+    expect(leaseB).toMatchObject({status:'leased',attemptCount:2});
+    expect(leaseB?.leaseGeneration).toBeGreaterThan(leaseA?.leaseGeneration ?? 0);
+    const staleRunBefore = await b.runStore.getRun(runA);
+    expect(staleRunBefore).not.toBeNull();
+    const beforeLateEvents = events.mock.calls.length;
+    releaseA.resolve(undefined);
+    const abandoned = await workA;
+    const interimArtifacts = await b.piArtifactStore.listBySourceTaskId(ARTIFICER_TASK_ID);
+    const interimTask = await b.getTask(ARTIFICER_TASK_ID);
+    const staleRunAfter = await b.runStore.getRun(runA);
+    const lateEvents = events.mock.calls.slice(beforeLateEvents).map(([event]) => event.eventType);
+    vi.setSystemTime(Date.now()+1);
+    releaseB.resolve(undefined);
+    const winner = await workB;
+    expect(winner).toMatchObject({status:'succeeded',attemptCount:2});
+    if (!winner.artifactId) throw new Error('Winning execution did not publish artifact ID');
+    cold = await open(true);
+    const durable = await cold.piArtifactStore.getArtifactById(winner.artifactId);
+    if (!durable) throw new Error('Winning artifact not durable');
+    const checked = validateRulePolicyArtifactContent(JSON.parse(durable.contentJson));
+    if (!checked.ok) throw new Error('Winning policy artifact invalid: ' + JSON.stringify(checked.errors));
+    const observations: string[] = [];
+    const evaluator = new EvaluatorRunner({
+      stateManager:cold,artifactStore:cold.piArtifactStore,validator:new DefaultEvaluatorValidator(),eventEmitter:{emitTelemetry:vi.fn()},
+      runtimeAdapter:new TestDoubleRuntimeAdapter({onStartRun:input => {
+        if (typeof input.inputPayload !== 'string') throw new Error('Expected real Evaluator JSON message');
+        observations.push(input.inputPayload);
+        return {runId:'fixture-cold-evaluator',runtimeKind:'test-double',startedAt:new Date().toISOString()};
+      }})},opts);
+    const ctx = await evaluator.buildContext(evaluatorId);
+    await evaluator.invokeRuntime(evaluatorId,ctx);
+    expect({ interimArtifacts, interimTask, staleRunAfter, artifacts:(await cold.piArtifactStore.listBySourceTaskId(ARTIFICER_TASK_ID)).map(a => a.artifactId),
+      ctxSource:ctx.sourceArtificerArtifactId, ctxWinning:ctx.artificerArtifact?.includes(newer), ctxStale:ctx.artificerArtifact?.includes(older),
+      promptWinning:observations[0]?.includes(newer), promptStale:observations[0]?.includes(older), version:checked.content.meta.versionSequence, lineage:checked.content.ruleLineageId })
+      .toEqual({interimArtifacts:[],interimTask:leaseB,staleRunAfter:staleRunBefore,artifacts:[winner.artifactId],
+        ctxSource:winner.artifactId,ctxWinning:true,ctxStale:false,promptWinning:true,promptStale:false,version:1,lineage:winner.artifactId});
+    expect(abandoned).toMatchObject({status:'failed',errorCategory:'lease_conflict'});
+    expect(await cold.getTask(ARTIFICER_TASK_ID)).toMatchObject({status:'succeeded',resultRef:winner.resultRef});
+    expect(retryA).not.toHaveBeenCalled();
+    expect(lateEvents).not.toContain('task_succeeded');
+    expect(lateEvents).not.toContain('artificer_task_succeeded');
+    expect(network).not.toHaveBeenCalled();
+    const db = cold.connection.getDb();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM approvals').get()).toEqual({n:0});
+    expect(db.prepare('SELECT COUNT(*) AS n FROM activations').get()).toEqual({n:0});
+  } finally {
+    releaseA.resolve(undefined); releaseB.resolve(undefined);
+    await workA?.catch(() => undefined); await workB?.catch(() => undefined);
+    vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks();
+    try {
+      await Promise.all([cold?.close(), b?.close(), primary?.close()]);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  }
+}, 30_000);
