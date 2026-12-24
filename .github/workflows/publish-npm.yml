@@ -84,6 +84,11 @@ on:
         required: false
         type: boolean
         default: false
+      skip_macos_assets:
+        description: 'Skip darwin/arm64 assets in the automatically dispatched Release Metadata workflow (set false to include macOS). Does not waive npm reproducibility validation.'
+        required: false
+        type: boolean
+        default: true
       skip_macos_gate:
         description: 'Emergency release bypass: waive the hosted macOS reproducibility leg when GitHub macOS runners are out of capacity (Ubuntu x64/ARM64 + Windows gates still run).'
         required: false
@@ -662,6 +667,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COHORT_SHA: ${{ needs.resolve-cohort.outputs.cohort_sha }}
           FORWARD_FROM: ${{ steps.decide.outputs.forward_from }}
+          SKIP_MACOS_ASSETS: ${{ github.event.inputs.skip_macos_assets != 'false' || vars.SKIP_MACOS_GATE == 'true' }}
         run: |
           set -euo pipefail
-          gh workflow run release-metadata.yml --ref main -f channel=stable -f mode=publish -f product_version=auto -f cohort_sha="$COHORT_SHA" -f data_schema_forward_readable_from="$FORWARD_FROM"
+          gh workflow run release-metadata.yml --ref main -f channel=stable -f mode=publish -f product_version=auto -f cohort_sha="$COHORT_SHA" -f data_schema_forward_readable_from="$FORWARD_FROM" -f skip_macos_assets="$SKIP_MACOS_ASSETS"

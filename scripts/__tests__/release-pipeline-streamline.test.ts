@@ -261,7 +261,7 @@ describe('release pipeline streamline workflows', () => {
       needs?: string[];
       permissions?: Record<string, string>;
       if?: string;
-      steps?: Array<{ name?: string; run?: string; if?: string }>;
+      steps?: Array<{ name?: string; run?: string; if?: string; env?: Record<string, string> }>;
     };
     const doc = loadWorkflow('.github/workflows/publish-npm.yml') as {
       on?: Record<string, { inputs?: Record<string, { type?: string; default?: unknown; required?: boolean }> }>;
@@ -273,16 +273,45 @@ describe('release pipeline streamline workflows', () => {
     const skipInput = onBlock?.workflow_dispatch?.inputs?.skip_release_metadata;
     expect(skipInput).toMatchObject({ type: 'boolean', default: false, required: false });
 
+    expect(onBlock?.workflow_dispatch?.inputs?.skip_macos_assets).toMatchObject({ type: 'boolean', default: true, required: false });
+    expect(onBlock?.workflow_dispatch?.inputs?.skip_macos_gate).toMatchObject({ type: 'boolean', default: false, required: false });
+
     const job = doc.jobs?.['dispatch-release-metadata'];
     expect(job).toBeDefined();
     expect(job?.needs).toEqual(['resolve-cohort', 'publish-full-product', 'codex-plugin-delivery-verify']);
     expect(job?.permissions).toEqual({ contents: 'read', actions: 'write' });
+    const dispatch = job?.steps?.find(step => step.name === 'Dispatch release-metadata.yml (stable)');
+    expect(dispatch?.env?.SKIP_MACOS_ASSETS).toBe("${{ github.event.inputs.skip_macos_assets != 'false' || vars.SKIP_MACOS_GATE == 'true' }}");
 
     const raw = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/publish-npm.yml'), 'utf8');
     expect(raw).toContain('decide-auto-metadata-dispatch.mjs');
     expect(raw).toContain(
-      'gh workflow run release-metadata.yml --ref main -f channel=stable -f mode=publish -f product_version=auto -f cohort_sha="$COHORT_SHA" -f data_schema_forward_readable_from="$FORWARD_FROM"',
+      'gh workflow run release-metadata.yml --ref main -f channel=stable -f mode=publish -f product_version=auto -f cohort_sha="$COHORT_SHA" -f data_schema_forward_readable_from="$FORWARD_FROM" -f skip_macos_assets="$SKIP_MACOS_ASSETS"',
     );
+  });
+
+  it('release metadata waives macOS by default and on schedules, with explicit opt-in and emergency override', () => {
+    type Job = { 'runs-on'?: string; steps?: Array<{ name?: string; if?: string }> };
+    const doc = loadWorkflow('.github/workflows/release-metadata.yml') as {
+      on?: Record<string, { inputs?: Record<string, { type?: string; default?: unknown; required?: boolean }> }>;
+      jobs?: Record<string, Job>;
+    };
+    const onBlock = (doc.on ?? (doc as Record<string, unknown>)[String(true)]) as {
+      workflow_dispatch?: { inputs?: Record<string, { type?: string; default?: unknown; required?: boolean }> };
+    };
+    expect(onBlock?.workflow_dispatch?.inputs?.skip_macos_assets).toMatchObject({ type: 'boolean', default: true, required: false });
+    // Workflow-dispatch event inputs are strings; schedules have no inputs.
+    // Only an explicit false requests macOS, unless the existing emergency variable is true.
+    const waiver = "github.event.inputs.skip_macos_assets != 'false' || vars.SKIP_MACOS_GATE == 'true'";
+    const build = doc.jobs?.['build-asset'];
+    expect(build?.['runs-on']).toContain(`(${waiver}) && 'ubuntu-latest' || vars.MACOS_RUNNER || 'macos-latest'`);
+    const steps = build?.steps ?? [];
+    expect(steps.length).toBeGreaterThan(1);
+    expect(steps[0]?.name).toBe('Note waived darwin/arm64 release asset');
+    expect(steps[0]?.if).toContain(`matrix.platform == 'darwin' && (${waiver})`);
+    for (const step of steps.slice(1)) {
+      expect(step.if).toContain(`!(matrix.platform == 'darwin' && (${waiver}))`);
+    }
   });
 
   it('prepare-product-release.yml pins checkout/setup-node to ci.yml SHAs and never auto-merges', () => {
