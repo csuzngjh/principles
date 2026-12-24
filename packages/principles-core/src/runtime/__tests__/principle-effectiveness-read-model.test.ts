@@ -347,7 +347,9 @@ describe('readPrincipleEffectiveness', () => {
       ws.seed((db) => {
         seedActivation(db);
         insertPresence(db, 'sess-1');
+        insertPresence(db, 'sess-1');
         insertPresence(db, 'sess-2');
+        insertPresence(db, 'agent:subagent:7');
         insertPresence(db, 'agent:subagent:7');
       }, 'delete');
 

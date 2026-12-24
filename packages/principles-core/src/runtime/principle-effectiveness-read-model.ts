@@ -438,9 +438,9 @@ function readReceipts(db: StateDb, principleId: string): ReceiptLane {
   // OpenClaw prompt hook tests (prompt-helpers isAgentToAgent).
   const rows: unknown[] = db.prepare(`
     SELECT kind, level, COUNT(*) AS n,
-           SUM(CASE WHEN kind = 'prompt_injected' AND session_id IS NOT NULL THEN 1 ELSE 0 END) AS with_session,
+           COUNT(DISTINCT CASE WHEN kind = 'prompt_injected' AND session_id IS NOT NULL THEN session_id END) AS with_session,
            SUM(CASE WHEN kind = 'prompt_injected' AND session_id IS NULL THEN 1 ELSE 0 END) AS without_session,
-           SUM(CASE WHEN kind = 'prompt_injected' AND session_id LIKE '%:subagent:%' THEN 1 ELSE 0 END) AS subagent,
+           COUNT(DISTINCT CASE WHEN kind = 'prompt_injected' AND session_id LIKE '%:subagent:%' THEN session_id END) AS subagent,
            MIN(created_at) AS first_at, MAX(created_at) AS last_at
     FROM principle_applications
     WHERE principle_id = ?
