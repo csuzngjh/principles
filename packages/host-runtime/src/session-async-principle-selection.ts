@@ -865,6 +865,8 @@ export class SessionPrincipleSelectionCoordinator {
     readonly model: AdaptiveSelectionModel;
     readonly fetchImpl?: typeof fetch;
     readonly requestTimeoutMs?: number;
+    /** Absolute deadline supplied by a synchronous subprocess host, if any. */
+    readonly outerDeadlineAt?: number;
   }): { readonly scheduled: boolean; readonly reason: string } {
     const key = SessionPrincipleSelectionCoordinator.makeSessionKey(input.workspaceDir, input.sessionId);
     const existing = this.hydrateFromStore(input.workspaceDir, input.sessionId, key);
@@ -920,6 +922,13 @@ export class SessionPrincipleSelectionCoordinator {
         this.cancelDivergedInflight(key, corpusFingerprint, instructionDigest);
       }
       return { scheduled: false, reason };
+    }
+
+    // A short-lived host can already have spent its remaining budget on Native work.
+    // Keep existing scores, and never start a transport or cancel a running wave merely
+    // to register an already-expired replacement.
+    if (input.outerDeadlineAt !== undefined && input.outerDeadlineAt <= this.now()) {
+      return { scheduled: false, reason: 'host_deadline_exceeded' };
     }
 
     // A failed (or fully failed retry) wave left no cache entry behind, so the decision above is
@@ -993,7 +1002,7 @@ export class SessionPrincipleSelectionCoordinator {
       : new Set(snapshot.map((principle) => principle.activationId));
 
     const controller = new AbortController();
-    const outerDeadlineAt = startedAt + this.backgroundWaveTimeoutMs;
+    const outerDeadlineAt = Math.min(startedAt + this.backgroundWaveTimeoutMs, input.outerDeadlineAt ?? Infinity);
 
     // Register the wave BEFORE anything can run, and start it in a microtask.
     // scoreCandidatesInBatches works synchronously up to its first await (batch building, the
@@ -1125,6 +1134,9 @@ export class SessionPrincipleSelectionCoordinator {
               ...(this.anchors.get(key) !== undefined ? { anchorInstruction: this.anchors.get(key) } : {}),
             },
             maxSessions: this.maxSessions,
+            // The host may be about to terminate its synchronous hook. A locked cache
+            // is best-effort: do not spend the remaining Native reserve on SQLite.
+            ...(input.outerDeadlineAt !== undefined ? { busyTimeoutMs: 0 } : {}),
           });
         } else {
           this.recordFailure(key, corpusFingerprint, finishedAt);

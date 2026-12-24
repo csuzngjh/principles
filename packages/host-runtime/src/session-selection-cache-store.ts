@@ -61,6 +61,8 @@ export interface SessionSelectionCacheWriteInput {
   readonly sessionId: string;
   readonly record: PersistedSessionSelectionRecord;
   readonly maxSessions: number;
+  /** A deadline-bound subprocess can request a nonblocking cache write. */
+  readonly busyTimeoutMs?: number;
 }
 
 export interface SessionSelectionCacheStore {
@@ -226,7 +228,7 @@ export function createSqliteSessionSelectionCacheStore(
         fs.mkdirSync(path.dirname(dbPath), { recursive: true });
         const openedDb = openSqliteDatabase(dbPath, {
           readonly: false,
-          busyTimeoutMs: writeBusyTimeoutMs,
+          busyTimeoutMs: input.busyTimeoutMs ?? writeBusyTimeoutMs,
           onOpen: ensureSchema,
         });
         db = openedDb;

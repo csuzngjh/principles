@@ -1,4 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { createSqliteSessionSelectionCacheStore, resolveSessionSelectionCacheDbPath } from '../src/session-selection-cache-store.js';
 import {
   type ActivatedPrinciple,
 } from '@principles/core/runtime';
@@ -1885,5 +1890,138 @@ describe('CodeRabbit third round on #3107 (2026-12-18)', () => {
     const afterRetry = lookupFor(coordinator, corpus);
     expect(afterRetry.hit && afterRetry.status).toBe('ok');
     expect(afterRetry.hit && afterRetry.scores.has('act-13')).toBe(true);
+  });
+});
+
+describe('synchronous host session-selection deadline', () => {
+  it('never waits for a contended SQLite cache write in a deadline-bound subprocess; an unlocked cache still persists', async () => {
+    const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-session-cache-deadline-'));
+    const errors: string[] = [];
+    const cacheStore = createSqliteSessionSelectionCacheStore({ onError: (operation) => { errors.push(operation); } });
+    const coordinator = new SessionPrincipleSelectionCoordinator({ persistentCache: cacheStore });
+    const corpus = makePrinciples(2);
+    const { fetchImpl } = makeMockDecisionsFetch(() => 0.8);
+    const request = {
+      workspaceDir, turnId: 'turn-1', currentInstruction: 'Check database migration and recovery',
+      candidates: corpus, model: TEST_MODEL, fetchImpl,
+    };
+    let lock: Database.Database | undefined;
+    try {
+      // Establish the actual schema and prove an uncontended bounded cache is durable.
+      expect(coordinator.scheduleBackgroundRefresh({
+        ...request, sessionId: 'seed', outerDeadlineAt: Date.now() + 4200,
+      }).scheduled).toBe(true);
+      await coordinator.flush(workspaceDir, 'seed');
+      expect(cacheStore.read(workspaceDir, 'seed')?.status).toBe('ok');
+      lock = new Database(resolveSessionSelectionCacheDbPath(workspaceDir));
+      lock.exec('BEGIN IMMEDIATE');
+      const startedAt = performance.now();
+      expect(coordinator.scheduleBackgroundRefresh({
+        ...request, sessionId: 'locked', outerDeadlineAt: Date.now() + 4200,
+      }).scheduled).toBe(true);
+      await coordinator.flush(workspaceDir, 'locked');
+      // The previous default waits 1000ms on this real SQLite writer lock.
+      expect(performance.now() - startedAt).toBeLessThan(650);
+      expect(errors).toEqual(['write']);
+      expect(cacheStore.read(workspaceDir, 'locked')).toBeUndefined();
+      expect(coordinator.getCachedScoresForTurn({
+        workspaceDir, sessionId: 'locked', corpusFingerprint: computePrincipleCorpusFingerprint(corpus),
+      }).hit).toBe(true);
+      lock.exec('ROLLBACK');
+      expect(coordinator.scheduleBackgroundRefresh({
+        ...request, sessionId: 'unlocked', outerDeadlineAt: Date.now() + 4200,
+      }).scheduled).toBe(true);
+      await coordinator.flush(workspaceDir, 'unlocked');
+      expect(cacheStore.read(workspaceDir, 'unlocked')?.status).toBe('ok');
+    } finally {
+      coordinator.abortAll();
+      lock?.close();
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds both hierarchical stages by one host deadline and never caches only coarse scores', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-24T10:00:00Z'));
+    const corpus = makePrinciples(40);
+    const coordinator = new SessionPrincipleSelectionCoordinator({ scorerBackend: 'local_llm' });
+    const diagnostics: string[] = [];
+    let fineRequests = 0;
+    const fetchImpl: typeof fetch = vi.fn(async (_url, init) => {
+      const request = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
+      const requestPayload = JSON.parse(request.messages[1]!.content) as { candidates: { ref: string; text: string }[] };
+      if (requestPayload.candidates.some(c => c.text.startsWith('Principle #'))) fineRequests += 1;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 2900);
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          diagnostics.push('aborted');
+          reject(new Error('mock request deadline'));
+        }, { once: true });
+      });
+      const scores = Object.fromEntries(requestPayload.candidates.map(c => [c.ref, 0.9]));
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ insufficient_context: false, scores }) } }],
+      }));
+    });
+    const request = {
+      workspaceDir: '/deadline', sessionId: 'session-deadline', turnId: 'turn-1',
+      currentInstruction: 'Verify the database migration and recovery protocol',
+      candidates: corpus, model: { endpoint: 'http://127.0.0.1:11434/v1/chat/completions', model: 'synthetic', apiKeyEnv: '' },
+      fetchImpl,
+    };
+    let wave: Promise<void> | undefined;
+    try {
+      expect(coordinator.scheduleBackgroundRefresh({ ...request, outerDeadlineAt: Date.now() + 4200 }).scheduled).toBe(true);
+      let settled = false;
+      wave = coordinator.flush(request.workspaceDir, request.sessionId).then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(fineRequests).toBeGreaterThan(0);
+      expect(diagnostics).toHaveLength(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1300);
+      expect(settled).toBe(true);
+      expect(diagnostics.length).toBeGreaterThan(0);
+      expect(coordinator.getCachedScoresForTurn({
+        workspaceDir: request.workspaceDir, sessionId: request.sessionId,
+        corpusFingerprint: computePrincipleCorpusFingerprint(corpus),
+      }).hit).toBe(false);
+    } finally {
+      coordinator.abortAll();
+      await wave;
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not send expired refreshes and still accepts a later in-budget request', async () => {
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const corpus = makePrinciples(2);
+    const { fetchImpl, calls } = makeMockDecisionsFetch(() => 0.8);
+    const request = {
+      workspaceDir: '/deadline', sessionId: 'session-expired', turnId: 'turn-1',
+      currentInstruction: 'Check the migration and persisted data', candidates: corpus,
+      model: TEST_MODEL, fetchImpl,
+    };
+    expect(coordinator.scheduleBackgroundRefresh({ ...request, outerDeadlineAt: Date.now() - 1 }))
+      .toEqual({ scheduled: false, reason: 'host_deadline_exceeded' });
+    await coordinator.flush(request.workspaceDir, request.sessionId);
+    expect(calls).toHaveLength(0);
+    expect(coordinator.scheduleBackgroundRefresh({ ...request, outerDeadlineAt: Date.now() + 2000 }).scheduled).toBe(true);
+    await coordinator.flush(request.workspaceDir, request.sessionId);
+    expect(calls).toHaveLength(1);
+    expect(coordinator.getCachedScoresForTurn({
+      workspaceDir: request.workspaceDir, sessionId: request.sessionId,
+      corpusFingerprint: computePrincipleCorpusFingerprint(corpus),
+    })).toMatchObject({ hit: true, status: 'ok' });
+    expect(coordinator.scheduleBackgroundRefresh({
+      ...request, turnId: 'turn-2', currentInstruction: 'Write an independent customer-facing launch announcement',
+      outerDeadlineAt: Date.now() - 1,
+    })).toEqual({ scheduled: false, reason: 'host_deadline_exceeded' });
+    await coordinator.flush(request.workspaceDir, request.sessionId);
+    expect(calls).toHaveLength(1);
+    expect(coordinator.getCachedScoresForTurn({
+      workspaceDir: request.workspaceDir, sessionId: request.sessionId,
+      corpusFingerprint: computePrincipleCorpusFingerprint(corpus),
+    })).toMatchObject({ hit: true, status: 'ok' });
   });
 });

@@ -840,6 +840,7 @@ export async function processHookInvocation(rawStdin: string, _env: EnvMap = pro
     const result = await createProductionHostRuntime({
       projectDir: requestedCwd,
       hostKind: 'codex',
+      sessionSelectionDeadlineAt: adaptiveDeadlineAt,
       toolSemantics,
       afterToolCallEnvironment: () => ({
         hostVersion: codexSessionVersion(parsed, resolution.workspaceDir, _env),
@@ -1300,11 +1301,15 @@ async function main(): Promise<void> {
   }
   let result: PdHookResult;
   try {
-    // The host's 5 s window starts at process spawn, not at this call: node
-    // boot and module loading already consumed part of it. Anchor the deadline
-    // at process start so the measured reserve really reaches Native.
-    const elapsedSinceProcessStartMs = Math.round(process.uptime() * 1000);
-    const remainingBudgetMs = Math.max(1, CODEX_ADAPTIVE_BUDGET_MS - elapsedSinceProcessStartMs);
+    // The host's 5 s window starts at wrapper spawn, before stdin and runtime
+    // resolution. Older wrappers do not forward that start; use this process's
+    // own start as the compatible fallback (including module loading).
+    const adapterStartedAt = Date.now() - Math.round(process.uptime() * 1000);
+    const wrapperStartedAt = Number(process.env.PD_CODEX_HOOK_STARTED_AT_MS);
+    const hookStartedAt = Number.isSafeInteger(wrapperStartedAt) && wrapperStartedAt > 0
+      ? Math.min(wrapperStartedAt, adapterStartedAt)
+      : adapterStartedAt;
+    const remainingBudgetMs = Math.max(0, CODEX_ADAPTIVE_BUDGET_MS - (Date.now() - hookStartedAt));
     result = await processHookInvocation(raw, process.env, process.cwd(), { hookBudgetMs: remainingBudgetMs });
   } catch (error) {
     // Fail-open belt for an unexpected pre-dispatch throw (e.g. a workspace

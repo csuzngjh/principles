@@ -460,6 +460,23 @@ describe('wrapper (hooks/pd-hook.cjs) SessionStart runtime-pin self-check (PRI-1
     expect(result.stderr).toBe('');
   }, 60_000);
 
+  it('forwards the actual wrapper start time to the synchronous adapter, not an inherited value', () => {
+    const pluginData = seedRuntime(pins);
+    const adapterEntry = path.join(pluginData, 'runtime', 'node_modules', '@principles', 'codex-adapter', 'pd-hook.js');
+    fs.writeFileSync(adapterEntry, "console.log(JSON.stringify({ wrapper: Number(process.env.PD_CODEX_HOOK_STARTED_AT_MS), adapter: Date.now() - Math.round(process.uptime() * 1000) }));");
+    const before = Date.now();
+    const result = spawnSync(process.execPath, [wrapper], {
+      input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'deadline-test' }),
+      encoding: 'utf8',
+      env: { ...process.env, PLUGIN_ROOT: pluginDir, PLUGIN_DATA: pluginData, PD_CODEX_HOOK_STARTED_AT_MS: '1' },
+      timeout: 5000,
+    });
+    expect(result.status).toBe(0);
+    const received = JSON.parse(result.stdout) as { wrapper: number; adapter: number };
+    expect(received.wrapper).toBeGreaterThanOrEqual(before - 10);
+    expect(received.wrapper).toBeLessThanOrEqual(received.adapter + 10);
+  });
+
   it('never injects on non-SessionStart events (passthrough only)', () => {
     const pluginData = seedRuntime({ ...pins, core: '0.0.1' });
     const result = spawnSync(process.execPath, [wrapper], {
