@@ -523,7 +523,7 @@ describe('P0-B verdict drift — rule assembly 纳入 completion effect', () => 
     const store = new SqlitePIArtifactStore(conn);
     await store.upsertArtifact({
       artifactId: ARTIFICER_ART, artifactKind: 'principle', sourceTaskId: ARTIFICER_ID,
-      lineageArtifactIds: [], validationStatus: 'validated',
+      lineageArtifactIds: [SCRIBE_ART], validationStatus: 'validated',
       contentJson: JSON.stringify(validPolicyArtifact()),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
