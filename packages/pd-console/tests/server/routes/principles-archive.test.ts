@@ -5,6 +5,8 @@ import * as path from "path";
 import * as os from "os";
 import { handlePrinciplesRoute, disposePrinciplesModels } from "../../../src/server/routes/principles.js";
 import { PrinciplesConsoleModel } from "../../../src/server/models/PrinciplesConsoleModel.js";
+import { SqliteConnection } from '@principles/core/runtime';
+import { validateSubmissionAnchor } from '@principles/core/runtime/pain-submit-capability';
 
 // ── Test utilities ───────────────────────────────────────────────────────────
 
@@ -127,12 +129,12 @@ describe("Principles archive and unarchive routes", () => {
     expect(p.status).toBe("archived");
   });
 
-  it("POST /api/principles/:id/unarchive changes status to active", async () => {
+  it("POST /api/principles/:id/undo restores the just-archived active principle", async () => {
     writeLedger(tempDir, {
       principles: {
         p1: {
           id: "p1",
-          status: "archived",
+          status: "active",
           text: "Test Rule",
           triggerPattern: "t1",
           action: "a1",
@@ -146,6 +148,9 @@ describe("Principles archive and unarchive routes", () => {
       lastUpdated: "2026-05-01T00:00:00Z",
     });
 
+    const archived = createMockResponse();
+    await handlePrinciplesRoute({ req: createMockRequest("POST", { subPath: "/p1/archive" }), res: archived, workspaceDir: tempDir, subPath: "/p1/archive" });
+    expect(archived.statusCode).toBe(200);
     const req = createMockRequest("POST", { subPath: "/p1/unarchive" });
     const res = createMockResponse();
 
@@ -168,6 +173,73 @@ describe("Principles archive and unarchive routes", () => {
     const principles = asRecord(ledger.principles);
     const p = asRecord(principles.p1);
     expect(p.status).toBe("active");
+  });
+
+
+  it("refuses to archive or undo a pending candidate; the real SQLite approval and anchor remain unchanged", async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    writeLedger(tempDir, {
+      principles: { [id]: { id, version: 1, status: 'candidate', text: 'Finish the current task before switching.', triggerPattern: 'current task', action: 'finish', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' } },
+      rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-01-01T00:00:00Z',
+    });
+    const conn = new SqliteConnection({ workspaceDir: tempDir });
+    try {
+      const db = conn.getDb();
+      db.prepare("INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id, content_json, created_at, updated_at) VALUES ('a1','test','t1',?,'{}','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')").run(id);
+      db.prepare("INSERT INTO approvals (approval_id, artifact_id, channel, risk_level, status, requested_at) VALUES ('apr-1','a1','prompt','low','pending','2026-01-01T00:00:00Z')").run();
+      const before = fs.readFileSync(path.join(tempDir, '.state', 'principle_training_state.json'), 'utf8');
+      for (const op of ['archive', 'unarchive']) {
+        const subPath = `/${id}/${op}`;
+        const res = createMockResponse();
+        await handlePrinciplesRoute({ req: createMockRequest('POST', { subPath }), res, workspaceDir: tempDir, subPath });
+        expect(res.statusCode).toBe(409);
+      }
+      expect(fs.readFileSync(path.join(tempDir, '.state', 'principle_training_state.json'), 'utf8')).toBe(before);
+      expect(db.prepare("SELECT status FROM approvals WHERE approval_id = 'apr-1'").get()).toEqual({ status: 'pending' });
+      expect(db.prepare('SELECT COUNT(*) AS count FROM activations').get()).toEqual({ count: 0 });
+      expect(validateSubmissionAnchor({ stateDir: path.join(tempDir, '.state'), anchorType: 'established_principle', anchorRef: id + '@1' })).toMatchObject({ ok: false, code: 'anchor_not_currently_valid' });
+    } finally { conn.close(); }
+  });
+
+  it("refuses to guess the status of an already archived historical principle", async () => {
+    writeLedger(tempDir, {
+      principles: { p1: { id: 'p1', version: 1, status: 'archived', text: 'Historical principle', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z' } },
+      rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-01-02T00:00:00Z',
+    });
+    const file = path.join(tempDir, '.state', 'principle_training_state.json');
+    const before = fs.readFileSync(file, 'utf8');
+    const subPath = '/p1/unarchive';
+    const res = createMockResponse();
+    await handlePrinciplesRoute({ req: createMockRequest('POST', { subPath }), res, workspaceDir: tempDir, subPath });
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res._body).error).toBe('undo_not_available');
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it.each(['expired', 'changed'] as const)("refuses a %s undo without modifying the current ledger", async (kind) => {
+    writeLedger(tempDir, {
+      principles: { p1: { id: 'p1', version: 1, status: 'active', text: 'Current principle', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' } },
+      rules: {}, implementations: {}, metrics: {}, lastUpdated: '2026-01-01T00:00:00Z',
+    });
+    const file = path.join(tempDir, '.state', 'principle_training_state.json');
+    const archived = createMockResponse();
+    await handlePrinciplesRoute({ req: createMockRequest('POST', { subPath: '/p1/archive' }), res: archived, workspaceDir: tempDir, subPath: '/p1/archive' });
+    expect(archived.statusCode).toBe(200);
+    const now = Date.now();
+    const time = kind === 'expired' ? vi.spyOn(Date, 'now').mockReturnValue(now + 61_000) : undefined;
+    try {
+      if (kind === 'changed') {
+        const ledger = JSON.parse(fs.readFileSync(file, 'utf8'));
+        ledger._tree.principles.p1.updatedAt = '2026-01-02T00:00:00Z';
+        fs.writeFileSync(file, JSON.stringify(ledger), 'utf8');
+      }
+      const before = fs.readFileSync(file, 'utf8');
+      const subPath = '/p1/unarchive';
+      const res = createMockResponse();
+      await handlePrinciplesRoute({ req: createMockRequest('POST', { subPath }), res, workspaceDir: tempDir, subPath });
+      expect(res.statusCode).toBe(409);
+      expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    } finally { time?.mockRestore(); }
   });
 
   it("model archive/unarchive returns false when file system fails", async () => {

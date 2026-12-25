@@ -14,6 +14,7 @@ export interface StagnationSignalData {
   type: string;
   principleId: string;
   daysSince: number;
+  approvalId?: string;
 }
 
 function validateStagnationSignal(v: unknown): StagnationSignalData | null {
@@ -21,7 +22,12 @@ function validateStagnationSignal(v: unknown): StagnationSignalData | null {
   if (!Object.hasOwn(v, 'type') || !isString(v.type)) return null;
   if (!Object.hasOwn(v, 'principleId') || !isString(v.principleId)) return null;
   if (!Object.hasOwn(v, 'daysSince') || !isNumber(v.daysSince)) return null;
-  return { type: v.type, principleId: v.principleId, daysSince: v.daysSince };
+  const result: StagnationSignalData = { type: v.type, principleId: v.principleId, daysSince: v.daysSince };
+  if (Object.hasOwn(v, 'approvalId')) {
+    if (!isString(v.approvalId) || !v.approvalId.trim()) return null;
+    result.approvalId = v.approvalId;
+  }
+  return result;
 }
 
 const VALID_GOVERNANCE_STATES = new Set(['none', 'in_progress', 'owner_review_ready', 'degraded']);
@@ -73,6 +79,7 @@ export interface GovernanceQueueData {
   /** Governance Recovery Actions v1: needs_human_review internalization tasks (owner-attention items) */
   pendingHumanReviewCount?: number;
   stagnationSignals: StagnationSignalData[];
+  pendingPrincipleIds?: string[];
   governanceState: 'none' | 'in_progress' | 'owner_review_ready' | 'degraded';
   stateReasonCode: string;
   nextActionCode: string;
@@ -476,6 +483,10 @@ export function validateGovernanceQueue(v: unknown): GovernanceQueueData | null 
   };
 
   // Optional fields — fail loud when present but wrong type (ERR-009)
+  if (Object.hasOwn(v, 'pendingPrincipleIds')) {
+    if (!Array.isArray(v.pendingPrincipleIds) || !v.pendingPrincipleIds.every(isString)) return null;
+    result.pendingPrincipleIds = v.pendingPrincipleIds;
+  }
   if (Object.hasOwn(v, 'inProgressSummary')) {
     if (!isString(v.inProgressSummary)) return null;
     result.inProgressSummary = v.inProgressSummary;

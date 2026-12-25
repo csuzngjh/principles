@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { PageShell } from "../../components/layout/page-shell.js";
 import { PageLoading } from "../../components/layout/page-loading.js";
@@ -36,6 +37,7 @@ interface DebtItem {
   triggerPattern: string;
   type: "never_activated" | "stagnant";
   daysSince?: number; // Only for stagnant approvals
+  approvalId?: string; // Existing pending decision; never create a new one here
   status: string; // 'active' | 'candidate' | 'probation' | etc.
   activeActivationRecords?: ActivationRecordData[]; // List of active activations to disable
 }
@@ -153,7 +155,13 @@ function DebtCard({
 
         {/* Right Section: Actions */}
         <div className="flex flex-col gap-2 shrink-0 md:w-48">
-          {!confirmAction ? (
+          {isStagnant ? (
+            <Link to={item.approvalId ? "/workbench?review=" + encodeURIComponent("approval:" + item.approvalId) : "/workbench"}
+              className="w-full inline-flex items-center justify-center border border-gov bg-gov text-paper rounded-[3px] px-[14px] py-[6px] text-caption focus-visible:outline-2 focus-visible:outline-gov focus-visible:outline-offset-2"
+              data-testid={`review-btn-${item.id}`}>
+              {t("pages.debt.actionReview")}
+            </Link>
+          ) : !confirmAction ? (
             <>
               {/* Archive Action */}
               <button
@@ -285,34 +293,15 @@ export function DebtPage() {
 
       const items: DebtItem[] = [];
 
-      // 1. Identify "Never Activated" Principles
-      // An active principle with status === 'active' is never activated if it has no active activations.
-      const activePrinciples = allPrinciples.filter((p) => p.status === "active");
-      for (const p of activePrinciples) {
-        const principleActivations = allActivations.filter((a) => a.principleId === p.id);
-        const hasActiveActivation = principleActivations.some((a) => a.status === "active");
-
-        if (!hasActiveActivation) {
-          // It qualifies as never-activated debt
-          items.push({
-            id: p.id,
-            text: p.text,
-            triggerPattern: p.triggerPattern,
-            type: "never_activated",
-            status: p.status,
-            activeActivationRecords: principleActivations.filter((a) => a.status === "active"),
-          });
-        }
-      }
-
-      // 2. Identify "Stagnant" Principle Approvals (stagnant for > 7 days)
-      for (const signal of stagnationSignals) {
-        // Skip if we already added it (should not overlap, but to be safe)
-        if (items.some((item) => item.id === signal.principleId)) {
-          continue;
-        }
-
-        const p = allPrinciples.find((p) => p.id === signal.principleId);
+      // Pending approvals are decisions, not archiveable debt. Put the oldest
+      // decision first for each principle; the existing workbench owns the rest.
+      const pendingPrincipleIds = new Set([
+        ...(validatedGovQueue.pendingPrincipleIds ?? []),
+        ...stagnationSignals.map(signal => signal.principleId),
+      ]);
+      for (const signal of [...stagnationSignals].sort((a, b) => b.daysSince - a.daysSince)) {
+        if (items.some(item => item.id === signal.principleId)) continue;
+        const p = allPrinciples.find(principle => principle.id === signal.principleId);
         if (p) {
           items.push({
             id: p.id,
@@ -321,6 +310,25 @@ export function DebtPage() {
             type: "stagnant",
             daysSince: signal.daysSince,
             status: p.status,
+            approvalId: signal.approvalId,
+          });
+        }
+      }
+
+      // Only genuinely unactivated active principles with no pending decision
+      // are eligible for the reversible archive action.
+      const activePrinciples = allPrinciples.filter(p => p.status === "active" && !pendingPrincipleIds.has(p.id));
+      for (const p of activePrinciples) {
+        const principleActivations = allActivations.filter(a => a.principleId === p.id);
+        const hasActiveActivation = principleActivations.some(a => a.status === "active");
+        if (!hasActiveActivation) {
+          items.push({
+            id: p.id,
+            text: p.text,
+            triggerPattern: p.triggerPattern,
+            type: "never_activated",
+            status: p.status,
+            activeActivationRecords: principleActivations.filter(a => a.status === "active"),
           });
         }
       }
