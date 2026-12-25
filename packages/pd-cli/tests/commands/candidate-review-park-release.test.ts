@@ -52,6 +52,20 @@ let exitSpy: ReturnType<typeof vi.spyOn>;
 
 const CANDIDATE_TEXT = '任何结论必须由可观察证据背书，无查验则显式降级为推断。';
 
+async function resumeHostBacklog() {
+  const config = loadPdConfig(workspaceDir);
+  const effective = config.ok ? config.effective : config.defaults;
+  vi.stubEnv('PD_TAIL_TEST_KEY', 'not-a-real-key');
+  const effectiveConfig = { ...effective, config: { ...effective.config,
+    internalAgents: { ...effective.config.internalAgents,
+      agents: { ...effective.config.internalAgents.agents, diagnostician: { enabled: true, runtimeProfile: 'tail-test' } } },
+    runtimeProfiles: { ...effective.config.runtimeProfiles, 'tail-test': {
+      type: 'pi-ai' as const, provider: 'openai', model: 'stub', apiKeyEnv: 'PD_TAIL_TEST_KEY', baseUrl: 'http://127.0.0.1:1/v1' } } } };
+  return runSucceededDiagnosisPostProcessing({ workspaceDir,
+    effectiveConfig, owner: 'integration-worker',
+    sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(workspaceDir), emitEvent: () => {} });
+}
+
 function makePrinciple(overrides: Partial<LedgerPrinciple> = {}): LedgerPrinciple {
   return {
     id: randomUUID(),
@@ -586,17 +600,7 @@ describe('Phase 7.2 B2 — persisted reuse park: automatic replay + Owner releas
       const queued = await stateManager.listDiagnosisPostProcessingBacklog({ limit: 2 });
       expect(queued.eligible.map(row => row.candidateId)).toContain(candidateId);
       if (recovery === 'worker') {
-        const config = loadPdConfig(workspaceDir);
-        const effective = config.ok ? config.effective : config.defaults;
-        vi.stubEnv('PD_TAIL_TEST_KEY', 'not-a-real-key');
-        const effectiveConfig = { ...effective, config: { ...effective.config,
-          internalAgents: { ...effective.config.internalAgents,
-            agents: { ...effective.config.internalAgents.agents, diagnostician: { enabled: true, runtimeProfile: 'tail-test' } } },
-          runtimeProfiles: { ...effective.config.runtimeProfiles, 'tail-test': {
-            type: 'pi-ai' as const, provider: 'openai', model: 'stub', apiKeyEnv: 'PD_TAIL_TEST_KEY', baseUrl: 'http://127.0.0.1:1/v1' } } } };
-        const result = await runSucceededDiagnosisPostProcessing({ workspaceDir,
-          effectiveConfig, owner: 'integration-worker',
-          sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(workspaceDir), emitEvent: () => {} });
+        const result = await resumeHostBacklog();
         expect(result.resumedTaskIds).toContain(queued.eligible[0]!.taskId);
       } else {
         // Current authorization still matters, even though the original decision is durable.
@@ -616,6 +620,48 @@ describe('Phase 7.2 B2 — persisted reuse park: automatic replay + Owner releas
       expect((await admissionOf(candidateId))?.ownerDecisions).toHaveLength(1);
     } finally {
       intake.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('allows only the authenticated receipt to finish a create after the worker exhausts real transient failures', async () => {
+    const candidateId = await seedPrincipleCandidate();
+    await parkCandidate(candidateId);
+    const opts = { candidateId, workspace: workspaceDir, decide: 'create' as const, reason: 'owner decision', json: true };
+    const db = stateManager.connection.getDb();
+    const countSeeds = () => db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE task_kind='dreamer'").get();
+    const intake = vi.spyOn(CandidateIntakeService.prototype, 'intake');
+    db.exec("CREATE TRIGGER interrupt_seed BEFORE INSERT ON tasks WHEN NEW.task_kind='dreamer' BEGIN SELECT RAISE(ABORT, 'temporary sqlite failure'); END");
+    try {
+      exitSpy.mockImplementation((): never => { throw new Error('CLI stopped'); });
+      await expect(handleCandidateReview(opts)).rejects.toThrow();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await resumeHostBacklog();
+        const processing = (await admissionOf(candidateId))?.processing;
+        expect(processing?.attempts).toBe(attempt);
+        if (attempt < 3) {
+          expect(processing?.state).toBe('in_progress');
+          vi.setSystemTime(new Date(processing!.nextRetryAt!));
+        }
+      }
+      expect((await admissionOf(candidateId))?.processing?.state).toBe('exhausted');
+      expect((await stateManager.listDiagnosisPostProcessingBacklog({ limit: 2 })).eligible).toEqual([]);
+      db.exec('DROP TRIGGER interrupt_seed');
+      await resumeHostBacklog();
+      expect(countSeeds()).toEqual({ n: 0 });
+      mockResolveOwnerIdentity.mockReturnValueOnce({ source: 'none' });
+      await expect(handleCandidateReview(opts)).rejects.toThrow('CLI stopped');
+      expect(countSeeds()).toEqual({ n: 0 });
+      await handleCandidateReview(opts);
+      expect((await admissionOf(candidateId))?.processing?.state).toBe('complete');
+      await handleCandidateReview(opts);
+      expect(countSeeds()).toEqual({ n: 1 });
+      expect(intake).toHaveBeenCalledTimes(1);
+      expect((await admissionOf(candidateId))?.ownerDecisions).toHaveLength(1);
+    } finally {
+      intake.mockRestore();
+      vi.useRealTimers();
       vi.unstubAllEnvs();
     }
   });

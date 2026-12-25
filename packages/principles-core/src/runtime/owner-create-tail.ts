@@ -21,6 +21,8 @@ interface OwnerCreateTailOptions {
   candidateId: string;
   decisionId: string;
   pipelineMode?: 'full_chain';
+  /** Only the authenticated exact CLI receipt can retry after the automatic budget is spent. */
+  retryExhaustedAsOwner?: string;
   sourceMaterialAuthorization?: SourceMaterialAuthorizationPort;
 }
 
@@ -35,7 +37,6 @@ export async function finishOwnerCreateTail(opts: OwnerCreateTailOptions): Promi
     const {document} = read;
     const processing = document?.processing;
     if (processing?.ownerCreateTailDecisionId !== decisionId) return null;
-    if (processing.state !== 'in_progress') throw new Error(processing.blockedReason ?? 'owner_create_tail_not_runnable');
     if (isAdmissionProcessingRetryDeferred(processing)) throw new Error('owner_create_tail_retry_wait');
     const decision = document?.ownerDecisions?.find(d => d.decisionId === decisionId);
     if (!decision || decision.candidateId !== candidateId || decision.decision !== 'create'
@@ -43,6 +44,8 @@ export async function finishOwnerCreateTail(opts: OwnerCreateTailOptions): Promi
         || pendingOwnerDecision(document) || currentEvaluation(document)?.decision !== 'admitted') {
       throw new Error('owner_create_tail_receipt_invalid');
     }
+    const exhaustedOwnerRetry = processing.state === 'exhausted' && opts.retryExhaustedAsOwner === decision.ownerId;
+    if (processing.state !== 'in_progress' && !exhaustedOwnerRetry) throw new Error(processing.blockedReason ?? 'owner_create_tail_not_runnable');
     const candidate = await manager.getCandidate(candidateId);
     if (!candidate || candidate.rawRecommendationKind !== 'principle' || candidate.status === 'expired') {
       throw new Error('owner_create_tail_candidate_invalid');

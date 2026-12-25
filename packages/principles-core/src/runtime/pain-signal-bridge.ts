@@ -872,7 +872,9 @@ export class PainSignalBridge {
           state: 'exhausted',
           attempts,
           lastAttemptAt: nowIso,
-          lastFailure: { reason, nextAction: 'manual_action_required: post-processing retry budget exhausted; inspect state.db principle_candidates and telemetry, then use the supported recovery command', at: nowIso },
+          lastFailure: { reason, nextAction: current?.ownerCreateTailDecisionId
+            ? 'Correct the reported cause, then repeat the same pd candidate review --decide create command as the original Owner; the approved decision will not be repeated.'
+            : 'manual_action_required: post-processing retry budget exhausted; inspect state.db principle_candidates and telemetry, then use the supported recovery command', at: nowIso },
           blockedReason: `post_processing_attempts_exhausted:${rawReason.slice(0, 120)}`,
         }
         : {

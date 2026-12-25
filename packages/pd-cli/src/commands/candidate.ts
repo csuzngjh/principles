@@ -189,15 +189,15 @@ async function executeOwnerDecision(deps: {
     failCli(`Cannot record the ${opts.decide} decision: ${phaseA.reason}`, phaseA.nextAction);
     return;
   }
-  const finishCreate = (decisionId: string) => finishOwnerCreateTail({
-    stateManager, ledgerAdapter, candidateId: opts.candidateId, decisionId,
+  const finishCreate = (decisionId: string, retryExhaustedAsOwner?: string) => finishOwnerCreateTail({
+    stateManager, ledgerAdapter, candidateId: opts.candidateId, decisionId, retryExhaustedAsOwner,
     sourceMaterialAuthorization: deps.sourceMaterialAuthorization,
     pipelineMode: resolvePromptFullPipelineSeedMode(workspaceDir),
   });
   if (phaseA.status === 'already_applied') {
     // Crash window AFTER Phase C with the response lost — the decision is
     // durable and complete; report it without re-executing anything.
-    const recovered = opts.decide === 'create' ? await finishCreate(phaseA.decision.decisionId) : null;
+    const recovered = opts.decide === 'create' ? await finishCreate(phaseA.decision.decisionId, identity.ownerId) : null;
     const info = {
       candidateId: opts.candidateId,
       decision: opts.decide,
