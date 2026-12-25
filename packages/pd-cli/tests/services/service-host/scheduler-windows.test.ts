@@ -323,6 +323,19 @@ describe('createWindowsSchedulerAdapter', () => {
     }
   });
 
+  it('identical native refresh does not launch or compile anything again', async () => {
+    const registration = makeRegistration();
+    const current = buildWindowsTaskXml(registration).replace('<RegistrationInfo>', `<Principals><Principal><UserId>${TEST_CURRENT_USER_SID}</UserId></Principal></Principals><RegistrationInfo>`);
+    const { runner, calls } = sequentialRunner([psResult({ found: true, state: 'Ready', xml: current })]);
+    const fileIo = new FakeFileIo();
+    const executable = /<Command>([^<]+)<\/Command>/.exec(current)?.[1] ?? '';
+    fileIo.files.set(executable, 'compiled launcher');
+    const result = await createWindowsSchedulerAdapter({ runner, fileIo }).install(registration);
+    expect(result).toMatchObject({ ok: true, changed: false, facts: { enabled: true, triggerIntervalMs: registration.intervalMs } });
+    expect(calls).toHaveLength(1);
+    expect(fileIo.writeLog).toHaveLength(0);
+  });
+
   it('compiler/probe failure cannot alter the existing registration', async () => {
     const registration = makeRegistration();
     const { runner, calls } = sequentialRunner([
@@ -336,6 +349,8 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(mutation.indexOf('Add-Type')).toBeLessThan(mutation.indexOf('RegisterTask'));
     expect(mutation.indexOf('$probe.ExitCode')).toBeLessThan(mutation.indexOf('RegisterTask'));
     expect(mutation).not.toContain('Unregister-ScheduledTask');
+    expect(mutation).toContain('Start-Process -FilePath $stageExe');
+    expect(mutation).not.toContain('Start-Process -FilePath $launcher');
     expect(calls[1]?.extraEnv?.PD_TASK_LAUNCHER_SOURCE).toContain('CreateNoWindow');
     expect(calls[1]?.extraEnv?.PD_TASK_LAUNCHER_SOURCE).toContain('KillOnJobClose');
   });

@@ -138,7 +138,7 @@ describe('buildWindowsTaskXml', () => {
   it('uses a GUI launcher and round-trips the exact Node invocation with disabled-by-default settings', () => {
     const registration = makeRegistration();
     const xml = buildWindowsTaskXml(registration);
-    expect(xml).toMatch(/<Command>[^<]*\\service\\scheduler-launch-win-[a-f0-9]{16}\\pd-service-launch\.exe<\/Command>/i);
+    expect(xml).toMatch(/<Command>[^<]*\\service\\scheduler-launch-win-v1-[a-f0-9]{16}-[a-f0-9-]{36}\\pd-service-launch\.exe<\/Command>/i);
     // The Arguments element carries the CommandLineToArgvW-serialized
     // invocation (task §2): parse it back and compare argv, never strings.
     const argsMatch = /<Arguments>([^<]*)<\/Arguments>/.exec(xml);

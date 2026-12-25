@@ -66,7 +66,7 @@ pd service run-once   --dry-run [--json]                                        
 ### 4.3 升级（manifest 已存在）
 
 - 保留既有 `backgroundExecutions`、既有注册与 enabled 状态；**绝不**把 `legacy_owned` 静默翻转，**绝不**静默创建/启用调度器。
-- 已有注册 → refresh-if-registered（从实时状态读回 intervalMs，保留 enabled；不可读则 fail-closed 保留原注册）。Windows 在刷新时将直接 Node 入口替换为 由系统 Windows PowerShell 编译的轻量 GUI 启动器，以 CREATE_NO_WINDOW 创建子进程，将子进程原子纳入私有 Job Object（停止任务会终止整个子进程树）并等待实际退出；启动器探针或注册失败时保留原任务，不会静默扩大权限。
+- 已有注册 → refresh-if-registered（从实时状态读回 intervalMs，保留 enabled；不可读则 fail-closed 保留原注册）。Windows 在刷新时将直接 Node 入口替换为 由系统 Windows PowerShell 编译的轻量 GUI 启动器，以 CREATE_NO_WINDOW 创建子进程，将子进程原子纳入私有 Job Object（停止任务会终止整个子进程树）并等待实际退出；启动器探针或注册失败时保留原任务，不会静默扩大权限。相同 Native 版本、运行时和周期的任务不重复编译；实际迁移或更新在独立目录编译、验证并注册新的启动器（不执行缓存中的旧二进制）。每次旧版启动器源变更需保留已发布前代目录前缀的精确识别，用于安全升级和撤销。
 - 输出仍需迁移的 Workspace 列表。当前没有独立的 `handover` 子命令；Operator 明确停止/quiesce 旧宿主后台进程后，通过官方 installer 重跑 `npx create-principles-disciple install --enable-service-host --workspace <dir>` 完成同一条 provisioning/CAS 链。
 - 显式 `--enable-service-host` 是唯一允许在升级时启用调度器的来源。
 

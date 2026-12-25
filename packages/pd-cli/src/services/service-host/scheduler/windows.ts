@@ -20,7 +20,7 @@
  * complements the install-level run lock).
  */
 import * as path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { schedulerInvocationArgs } from './contract.js';
 import type {
   SchedulerAdapter,
@@ -293,11 +293,25 @@ internal static class PdServiceLauncher {
 }
 `;
 
-const LAUNCHER_DIRECTORY = 'scheduler-launch-win-' + createHash('sha256').update(WINDOWS_SCHEDULER_LAUNCHER).digest('hex').slice(0, 16);
+const LAUNCHER_DIRECTORY = 'scheduler-launch-win-v1-' + createHash('sha256').update(WINDOWS_SCHEDULER_LAUNCHER).digest('hex').slice(0, 16);
 const LAUNCHER_NAME = 'pd-service-launch.exe';
 
 function launcherPath(registration: SchedulerRegistration): string {
-  return path.win32.join(registration.pdHome, 'service', LAUNCHER_DIRECTORY, LAUNCHER_NAME);
+  return path.win32.join(registration.pdHome, 'service', LAUNCHER_DIRECTORY + '-' + randomUUID(), LAUNCHER_NAME);
+}
+
+/** Only our managed directory shape (source version + unique attempt) can own the native action. */
+// When updating the source in a future release, retain the exact predecessor
+// directory prefix here for safe upgrade/uninstall; never accept arbitrary
+// launchers. No predecessor exists for the first shipped native launcher.
+const KNOWN_LAUNCHER_DIRECTORIES = [LAUNCHER_DIRECTORY];
+
+function managedLauncherVersion(registration: SchedulerRegistration, command: string): string | undefined {
+  const directory = path.win32.dirname(command);
+  const relative = path.win32.relative(path.win32.join(registration.pdHome, 'service'), directory);
+  if (path.win32.basename(command).toLowerCase() !== LAUNCHER_NAME) return undefined;
+  return KNOWN_LAUNCHER_DIRECTORIES.find(prefix => relative.toLowerCase().startsWith(prefix + '-')
+    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(relative.slice(prefix.length + 1)));
 }
 
 function nodeInvocation(registration: SchedulerRegistration): readonly string[] {
@@ -311,6 +325,7 @@ function schedulerArgumentsString(registration: SchedulerRegistration): string {
 
 export function buildWindowsTaskXml(registration: SchedulerRegistration, now: Date = new Date(), enabled = false): string {
   const { pdHome, intervalMs } = registration;
+  const launcher = launcherPath(registration);
   const startBoundary = formatWindowsStartBoundary(now.getTime(), -now.getTimezoneOffset());
   const args = schedulerArgumentsString(registration);
   return [
@@ -356,7 +371,7 @@ export function buildWindowsTaskXml(registration: SchedulerRegistration, now: Da
     '  </Settings>',
     '  <Actions Context="Author">',
     '    <Exec>',
-    `      <Command>${escapeXml(launcherPath(registration))}</Command>`,
+    `      <Command>${escapeXml(launcher)}</Command>`,
     `      <Arguments>${escapeXml(args)}</Arguments>`,
     `      <WorkingDirectory>${escapeXml(pdHome)}</WorkingDirectory>`,
     '    </Exec>',
@@ -635,7 +650,7 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
    * definition cannot be parsed at all is foreign too — PD never modifies
    * or deletes what it cannot prove is its own.
    */
-  function ownershipVerdict(body: PowerShellQueryBody, registration: SchedulerRegistration): { ours: true } | { ours: false; conflict: 'external'; detail: string } {
+  function ownershipVerdict(body: PowerShellQueryBody, registration: SchedulerRegistration): { ours: true; currentLauncher: boolean } | { ours: false; conflict: 'external'; detail: string } {
     if (!body.found || typeof body.xml !== 'string') return { ours: false, conflict: 'external', detail: 'no_exported_xml' };
     const exec = taskActionsExec(body.xml);
     if (!exec.ok) {
@@ -654,10 +669,10 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
     const legacyArgv = [registration.nodePath, ...schedulerInvocationArgs(registration)];
     const argvMatches = (expected: readonly string[]) => execArgv.length === expected.length
       && execArgv.every((token, index) => token.toLowerCase() === expected[index]?.toLowerCase());
-    const wrapperPrefix = [launcherPath(registration)];
-    const payload = execArgv[wrapperPrefix.length];
-    const wrapperMatches = execArgv.length === wrapperPrefix.length + 1
-      && wrapperPrefix.every((token, index) => execArgv[index]?.toLowerCase() === token.toLowerCase())
+    const [, payload] = execArgv;
+    const launcherVersion = managedLauncherVersion(registration, command);
+    const wrapperMatches = execArgv.length === 2
+      && launcherVersion !== undefined
       && typeof payload === 'string' && /^(?:[0-9a-f]{4})+$/i.test(payload)
       && (() => {
         const decoded = windowsParseCommandLine(Buffer.from(payload, 'hex').toString('utf16le'));
@@ -678,7 +693,7 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
     const sid = typeof body.currentUserSid === 'string' && body.currentUserSid !== '' ? body.currentUserSid : null;
     const runAsMatches = runAs.length === 1 && (runAs[0] ?? '') !== ''
       && sid !== null && (runAs[0] ?? '').toLowerCase() === sid.toLowerCase();
-    if (execMatches && workDirMatches && principalMatches && runAsMatches) return { ours: true };
+    if (execMatches && workDirMatches && principalMatches && runAsMatches) return { ours: true, currentLauncher: wrapperMatches && launcherVersion === LAUNCHER_DIRECTORY && fileIo.exists(command) };
     const detail = [
       execMatches ? '' : `argv_mismatch(expected ${expectedArgv.length} got ${execArgv.length})`,
       workDirMatches ? '' : 'workdir_mismatch',
@@ -735,6 +750,10 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
     xml: string,
     mode: 'create' | 'update',
   ): Promise<SchedulerOperationResult> {
+    const launcher = xmlElement(xml, 'Command');
+    if (launcher === null || managedLauncherVersion(registration, launcher) !== LAUNCHER_DIRECTORY) {
+      return { ok: false, kind: 'command_failed', reason: 'scheduler_launcher_invalid', nextAction: 'The generated Windows launcher path is invalid; no registration was changed.' };
+    }
     const xmlDir = path.join(registration.pdHome, 'service');
     const xmlFile = path.join(xmlDir, 'scheduler-registration-win.xml');
     const mkdir = fileIo.mkdirs(xmlDir);
@@ -756,34 +775,24 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
   # -Encoding UTF8: the definition is written UTF-8 without BOM; Windows
   # PowerShell 5.1 would otherwise decode it with the ANSI codepage and
   # corrupt CJK/special characters in install paths (task §3.2).
-  # Windows PowerShell 5.1 includes the .NET Framework C# compiler; no
-  # external toolchain, network, elevation or downloaded executable. Compile
-  # into a private sibling, probe, then publish the complete directory at
-  # once. Running launchers never need to be replaced in place.
+  # Windows PowerShell 5.1 includes the .NET Framework C# compiler. Never
+  # launch a cached executable based on a writable sidecar or file name:
+  # every registration gets a freshly compiled, uniquely named executable.
+  # The previous registered action and its process are not overwritten.
   $launcher = $env:PD_TASK_LAUNCHER
   $launcherDir = Split-Path -Parent $launcher
-  $receipt = Join-Path $launcherDir 'sha256.txt'
-  if (-not (Test-Path -LiteralPath $launcherDir)) {
-    $stage = $launcherDir + '.tmp-' + [Guid]::NewGuid().ToString('N')
-    try {
-      [IO.Directory]::CreateDirectory($stage) | Out-Null
-      $stageExe = Join-Path $stage 'pd-service-launch.exe'
-      Add-Type -TypeDefinition $env:PD_TASK_LAUNCHER_SOURCE -Language CSharp -OutputAssembly $stageExe -OutputType WindowsApplication
-      $probe = Start-Process -FilePath $stageExe -ArgumentList '--probe' -WorkingDirectory $env:PD_TASK_HOME -WindowStyle Hidden -Wait -PassThru
-      if ($probe.ExitCode -ne 0) { throw "PD Windows quiet launcher unavailable (exit $($probe.ExitCode))" }
-      [IO.File]::WriteAllText((Join-Path $stage 'sha256.txt'), (Get-FileHash -LiteralPath $stageExe -Algorithm SHA256).Hash)
-      [IO.Directory]::Move($stage, $launcherDir)
-    } finally {
-      if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force -Recurse }
-    }
+  if (Test-Path -LiteralPath $launcherDir) { throw "PD quiet launcher path already exists" }
+  $stage = $launcherDir + '.tmp-' + [Guid]::NewGuid().ToString('N')
+  try {
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    $stageExe = Join-Path $stage 'pd-service-launch.exe'
+    Add-Type -TypeDefinition $env:PD_TASK_LAUNCHER_SOURCE -Language CSharp -OutputAssembly $stageExe -OutputType WindowsApplication
+    $probe = Start-Process -FilePath $stageExe -ArgumentList '--probe' -WorkingDirectory $env:PD_TASK_HOME -WindowStyle Hidden -Wait -PassThru
+    if ($probe.ExitCode -ne 0) { throw "PD Windows quiet launcher unavailable (exit $($probe.ExitCode))" }
+    [IO.Directory]::Move($stage, $launcherDir)
+  } finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force -Recurse }
   }
-  # Do not execute or overwrite an unexpected executable at the managed path.
-  if (-not (Test-Path -LiteralPath $launcher) -or -not (Test-Path -LiteralPath $receipt) -or
-      (Get-Content -LiteralPath $receipt -Raw).Trim() -ne (Get-FileHash -LiteralPath $launcher -Algorithm SHA256).Hash) {
-    throw "PD Windows quiet launcher integrity check failed"
-  }
-  $probe = Start-Process -FilePath $launcher -ArgumentList '--probe' -WorkingDirectory $env:PD_TASK_HOME -WindowStyle Hidden -Wait -PassThru
-  if ($probe.ExitCode -ne 0) { throw "PD Windows quiet launcher unavailable (exit $($probe.ExitCode))" }
   $xmlText = Get-Content -LiteralPath $env:PD_TASK_XML -Raw -Encoding UTF8
   $user = "$env:USERDOMAIN\\$env:USERNAME" -replace '&','&amp;'
   $xmlText = $xmlText.Replace('__PD_TASK_USER__', $user)
@@ -793,7 +802,7 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
   # user, matching the XML's LogonTrigger principal).
   $ts.GetFolder('\\').RegisterTask('${name}', $xmlText, ${taskFlags}, $null, $null, 3, $null) | Out-Null
   [PSCustomObject]@{ done = $true } | ConvertTo-Json -Compress`;
-    return runMutation(registration, body, { extraEnv: { PD_TASK_XML: xmlFile, PD_TASK_LAUNCHER: launcherPath(registration), PD_TASK_LAUNCHER_SOURCE: WINDOWS_SCHEDULER_LAUNCHER, PD_TASK_HOME: registration.pdHome } });
+    return runMutation(registration, body, { extraEnv: { PD_TASK_XML: xmlFile, PD_TASK_LAUNCHER: launcher, PD_TASK_LAUNCHER_SOURCE: WINDOWS_SCHEDULER_LAUNCHER, PD_TASK_HOME: registration.pdHome } });
   }
 
   return {
@@ -827,6 +836,13 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
           ? { ...registration, intervalMs: preservedInterval }
           : registration;
         const wasEnabled = query.body.state !== '' && query.body.state !== 'Disabled';
+        // An identical native registration already binds the current source and
+        // exact runtime invocation. Leave its trigger phase intact and do not
+        // compile another executable on each installer refresh.
+        if (ownership.currentLauncher && typeof query.body.xml === 'string'
+            && parseWindowsIntervalMs(query.body.xml) === effective.intervalMs) {
+          return { ok: true, changed: false, facts: factsFromQuery(registration.identity, query.body) };
+        }
         return writeAndRegisterXml(registration, buildWindowsTaskXml(effective, new Date(), wasEnabled), 'update');
       }
 
