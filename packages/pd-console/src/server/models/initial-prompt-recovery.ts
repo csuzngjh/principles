@@ -29,7 +29,7 @@ export function clearInitialPromptReceipt(workspace:string,record:ApprovalRecord
 export function listInitialPromptReceiptKeys(workspace:string):Set<string> {
   try {return new Set(fs.readdirSync(directory(workspace)));} catch {return new Set();}
 }
-export function readInitialPromptReceipt(workspace:string,connection:SqliteConnection,record:ApprovalRecord,keys?:Set<string>):InitialPromptReceipt|undefined {
+export function readInitialPromptReceipt({ workspace, keys }: { workspace: string; keys?: Set<string> }, connection: SqliteConnection, record: ApprovalRecord):InitialPromptReceipt|undefined {
   if (record.channel!=='prompt'||record.status!=='approved'||!record.artifactDigest||!record.decidedAt||!record.decidedBy) return;
   const filename=key(record);
   if (keys && !keys.has(filename)) return;

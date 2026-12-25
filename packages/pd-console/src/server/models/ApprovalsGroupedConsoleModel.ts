@@ -439,7 +439,7 @@ export class ApprovalsGroupedConsoleModel {
       const stateDir = path.join(this.workspaceDir, '.state');
       const outputLanguage = getPrinciplesOutputLanguage(this.workspaceDir);
       const keys = listInitialPromptReceiptKeys(this.workspaceDir);
-      const initialReceipts = new Map(allApprovals.map(item=>[item.approvalId, keys.size ? readInitialPromptReceipt(this.workspaceDir,conn,item,keys) : undefined]));
+      const initialReceipts = new Map(allApprovals.map(item=>[item.approvalId, keys.size ? readInitialPromptReceipt({workspace:this.workspaceDir,keys},conn,item) : undefined]));
       const recoveryArtifacts = new Set(allApprovals.filter(item => initialReceipts.get(item.approvalId)).map(item => item.artifactId));
       const recoveryDigests = new Map<string,string>();
       const resolutionDeps = createArtifactPrincipleResolutionDeps(conn, artifactStore, this.workspaceDir);

@@ -290,7 +290,7 @@ export class ApprovalsConsoleModel {
         && record.artifactDigest === expectedReview.artifactDigest && sourceRuleOwnerReview.isMachineArtifact(artifact.contentJson)
         && sourceRuleOwnerReview.preserveRecordedDecision(connection, record.artifactId)
         && db.prepare("SELECT 1 FROM activations WHERE artifact_id = ? AND channel = 'code_tool_hook' LIMIT 1").get(record.artifactId) === undefined;
-      const receipt = record.status === 'approved' && record.channel === 'prompt' ? readInitialPromptReceipt(this.workspaceDir,connection,record) : undefined;
+      const receipt = record.status === 'approved' && record.channel === 'prompt' ? readInitialPromptReceipt({workspace:this.workspaceDir},connection,record) : undefined;
       const identity = receipt && artifact && expectedReview.artifactState === 'present' && expectedReview.artifactDigest === record.artifactDigest
         ? await resolveLedgerPrincipleId(artifact,createArtifactPrincipleResolutionDeps(connection,new SqlitePIArtifactStore(connection),this.workspaceDir)) : undefined;
       const initialPromptPending = promptRecoveryEligible(this.workspaceDir,receipt,identity?.status === 'resolved' ? identity.principleId : undefined);
@@ -324,7 +324,7 @@ export class ApprovalsConsoleModel {
     let recovery: InitialPromptReceipt | undefined;
     if (existing.channel === 'prompt' && existing.status === 'approved' && options?.retryActivation && options.expectedReview) {
       const {connection} = this.createReadContext();
-      try { recovery=readInitialPromptReceipt(this.workspaceDir,connection,existing); }
+      try { recovery=readInitialPromptReceipt({workspace:this.workspaceDir},connection,existing); }
       finally { connection.close(); }
       if (!reviewed?.initialPromptPending || !recovery) return {ok:false,error:'stale_review',reason:'Initial activation is no longer pending.',nextAction:'Refresh to see the current state.'};
       targetHost = recovery.host;
@@ -1073,7 +1073,7 @@ export class ApprovalsConsoleModel {
       const recovery = replacement?.initialPrompt;
       const activationStateStore = new SqliteActivationStateStore(connection,machineProof?.machineSourceDecisionAuthority,
         recovery && existing.artifactDigest ? {artifactId:existing.artifactId,digest:existing.artifactDigest,
-          stillEligible:()=>promptRecoveryEligible(this.workspaceDir,readInitialPromptReceipt(this.workspaceDir,connection,existing),recovery.principleId)} : undefined);
+          stillEligible:()=>promptRecoveryEligible(this.workspaceDir,readInitialPromptReceipt({workspace:this.workspaceDir},connection,existing),recovery.principleId)} : undefined);
       const ledgerIdentity = sourceRuleOwnerReview.workspaceIdentity({
         workspaceDir: this.workspaceDir, connection,
         getArtifactById: artifactReadModel.getArtifactById,
