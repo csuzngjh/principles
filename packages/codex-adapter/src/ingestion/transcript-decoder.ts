@@ -36,6 +36,7 @@ import {
   CONVERSATION_INGESTION_MAX_BATCH_RECORDS,
   planJsonlWindow,
   type GovernanceObservationInput,
+  type GovernanceRollbackMarker,
   type TranscriptDecodeStop,
 } from '@principles/host-runtime';
 
@@ -65,6 +66,7 @@ export interface DecodedDelta {
   };
   readonly compactionTimestamp: string | null;
   readonly rollbackTurns: readonly number[];
+  readonly rollbackMarkers: readonly GovernanceRollbackMarker[];
   readonly stop: TranscriptDecodeStop;
   /** Checkpoint byte offset to commit: start of the first unconsumed byte. */
   readonly nextByteOffset: number;
@@ -122,7 +124,7 @@ interface DecodeContext {
    */
   currentTurnId: string | null;
   compactionTimestamp: string | null;
-  rollbackTurns: number[];
+  rollbackMarkers: GovernanceRollbackMarker[];
   warnings: string[];
 }
 
@@ -420,7 +422,7 @@ function projectRecord(context: DecodeContext, record: ProjectedRecord): void {
       // while effective logical history is truncated.
       const numTurns = own(payload, 'num_turns');
       if (typeof numTurns === 'number' && Number.isInteger(numTurns) && numTurns > 0) {
-        context.rollbackTurns.push(numTurns);
+        context.rollbackMarkers.push({ numTurns, recordByteStart });
       }
       return;
     }
@@ -483,7 +485,8 @@ function finish(context: DecodeContext, nextByteOffset: number, lastOrdinal: num
     observations: context.observations,
     rolloutMeta: context.meta,
     compactionTimestamp: context.compactionTimestamp,
-    rollbackTurns: context.rollbackTurns,
+    rollbackTurns: context.rollbackMarkers.map(marker => marker.numTurns),
+    rollbackMarkers: context.rollbackMarkers,
     nextByteOffset,
     lastOrdinal,
     warnings: context.warnings,
@@ -500,7 +503,7 @@ export function decodeTranscriptWindow(input: DecodeTranscriptWindowInput): Deco
     modelCallsByTurn: new Map(),
     currentTurnId: null,
     compactionTimestamp: null,
-    rollbackTurns: [],
+    rollbackMarkers: [],
     warnings: [],
   };
 

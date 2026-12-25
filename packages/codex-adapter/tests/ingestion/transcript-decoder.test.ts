@@ -144,7 +144,9 @@ describe('marker records (G1 §6)', () => {
 
   it('a ThreadRolledBack marker yields a rollback-turns signal', () => {
     const marker = JSON.stringify({ timestamp: '2026-08-28T14:10:00.000Z', ordinal: 30, type: 'event_msg', payload: { type: 'thread_rolled_back', num_turns: 3 } });
-    const decoded = decodeWindow(`${marker}\n`);
+    const prefix = JSON.stringify({ timestamp: '2026-08-28T14:09:00.000Z', ordinal: 29, type: 'event_msg', payload: { type: 'task_complete', message: '完成' } }) + '\n';
+    const decoded = decodeWindow(`${prefix}${marker}\n`, { fileOffset: 17 });
+    expect(decoded.rollbackMarkers).toEqual([{ numTurns: 3, recordByteStart: 17 + Buffer.byteLength(prefix) }]);
     expect(decoded.rollbackTurns).toEqual([3]);
     expect(decoded.observations).toHaveLength(0);
     expect(decoded.stop).toEqual({ kind: 'eof' });

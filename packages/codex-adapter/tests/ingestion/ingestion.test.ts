@@ -160,6 +160,41 @@ describe('Stop ingestion through the production orchestrator', () => {
     });
   });
 
+  it.each(['single', 'split'] as const)('applies interleaved rollback markers at the same turn in %s Stop reads', mode => {
+    // Keep a real, supported session_meta for location and version checks.
+    const meta = readFileSync(transcriptPath, 'utf8').split('\n')[0]!;
+    const timestamp = new Date().toISOString();
+    let ordinal = 0;
+    const record = (payload: Record<string, unknown>) => JSON.stringify({ timestamp, ordinal: ++ordinal, type: 'event_msg', payload }) + '\n';
+    const user = (turn: string) => record({ type: 'item_completed', turn_id: turn, item: {
+      type: 'UserMessage', content: [{ type: 'text', text: '测试 ' + turn }],
+    } });
+    const marker = () => record({ type: 'thread_rolled_back', num_turns: 1 });
+    const batches = [user('keep') + user('undo-a') + marker(), user('undo-b') + marker(), user('replacement')];
+    const stop = () => expect(ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } }).status).toBe('ok');
+    // UserPromptSubmit may run ahead of Stop catch-up. Its future turn has no
+    // transcript position until the replacement record is decoded.
+    expect(ingestCodexConversation(userPromptPayload({ turn_id: 'replacement', prompt: '测试 replacement' }),
+      'before_prompt_build', { workspaceDir, env: { CODEX_HOME: codexHome } }).status).toBe('ok');
+    fs.writeFileSync(transcriptPath, meta + '\n');
+    for (const chunk of mode === 'single' ? [batches.join('')] : batches) {
+      fs.appendFileSync(transcriptPath, chunk);
+      stop();
+    }
+    stop(); // ordinary repeated Stop at the committed checkpoint
+    expect(readGovernanceCheckpoint({ workspaceDir, hostKind: 'codex', rolloutIdentity: ROLLOUT_UUID })).toMatchObject({
+      byteOffset: fs.statSync(transcriptPath).size, lastOrdinal: ordinal,
+    });
+    const listed = listGovernanceObservations({ workspaceDir, rolloutIdentity: ROLLOUT_UUID });
+    if (!listed.ok) throw new Error('list failed');
+    expect(listed.observations).toHaveLength(4);
+    for (const row of listed.observations) {
+      const removed = row.hostTurnId.startsWith('undo-');
+      expect(row.retentionClass).toBe(removed ? 'rolled_back' : 'operational');
+      expect(row.visibleText).toBe(removed ? null : '测试 ' + row.hostTurnId);
+    }
+  });
+
   it('replaying the same Stop is idempotent: the checkpoint is at EOF, nothing re-reads or duplicates', () => {
     ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
     const replay = ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } });
