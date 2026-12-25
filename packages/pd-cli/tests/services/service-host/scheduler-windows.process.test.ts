@@ -43,8 +43,8 @@ const stopProbePid = path.join(pdHome, 'stop-probe.pid');
 function prepareFixture(): void {
   mkdirSync(path.dirname(registration.cliEntry), { recursive: true });
   // Query the Node process console from a hidden child on the real Windows CI
-  // runner. A terminal-hosted pseudoconsole is not proof of a person's desktop
-  // visibility, but a visible classic console handle is a concrete failure.
+  // runner. CREATE_NO_WINDOW must mean no attached console, not simply a
+  // hidden HWND. Capture GetLastWin32Error inside the same native call boundary.
   const consoleProbe = [
     "Add-Type -TypeDefinition @'",
     'using System; using System.Runtime.InteropServices;',
@@ -53,16 +53,15 @@ function prepareFixture(): void {
     ' [DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(uint pid);',
     ' [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();',
     ' [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);',
+    ' public static string Probe(uint pid) {',
+    '   FreeConsole();',
+    '   if (AttachConsole(pid)) return IsWindowVisible(GetConsoleWindow()) ? "visible" : "hidden";',
+    '   int error = Marshal.GetLastWin32Error();',
+    '   return error == 6 ? "none" : "error:" + error;',
+    ' }',
     '}',
     "'@",
-    '[PdConsoleProbe]::FreeConsole() | Out-Null',
-    'if ([PdConsoleProbe]::AttachConsole(PD_FIXTURE_PID)) {',
-    '  $hwnd = [PdConsoleProbe]::GetConsoleWindow()',
-    '  [PdConsoleProbe]::IsWindowVisible($hwnd)',
-    '} else {',
-    '  if ([Runtime.InteropServices.Marshal]::GetLastWin32Error() -ne 6) { exit 2 }',
-    '  Write-Output False',
-    '}',
+    '[PdConsoleProbe]::Probe(PD_FIXTURE_PID)',
   ].join('\r\n');
   writeFileSync(registration.cliEntry, [
     'const fs = require("node:fs");',
@@ -297,7 +296,7 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
       expect(JSON.parse(readFileSync(fixtureReceipt, 'utf8'))).toEqual({
         argv: schedulerInvocationArgs(registration, { schedulerQuiet: true }),
         cwd: registration.pdHome,
-        visibility: 'False',
+        visibility: 'none',
       });
     },
   );

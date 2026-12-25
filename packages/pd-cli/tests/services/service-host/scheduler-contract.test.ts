@@ -138,13 +138,13 @@ describe('buildWindowsTaskXml', () => {
   it('uses a GUI launcher and round-trips the exact Node invocation with disabled-by-default settings', () => {
     const registration = makeRegistration();
     const xml = buildWindowsTaskXml(registration);
-    expect(xml).toMatch(/<Command>[^<]*\\System32\\wscript\.exe<\/Command>/i);
+    expect(xml).toMatch(/<Command>[^<]*\\service\\scheduler-launch-win-[a-f0-9]{16}\\pd-service-launch\.exe<\/Command>/i);
     // The Arguments element carries the CommandLineToArgvW-serialized
     // invocation (task §2): parse it back and compare argv, never strings.
     const argsMatch = /<Arguments>([^<]*)<\/Arguments>/.exec(xml);
     expect(argsMatch).not.toBeNull();
     const args = windowsParseCommandLine(argsMatch?.[1] ?? '');
-    expect(args.slice(0, -1)).toEqual(['//B', '//NoLogo', '//E:JScript', 'service\\scheduler-launch-win-v1.js']);
+    expect(args).toHaveLength(1);
     const decoded = Buffer.from(args.at(-1)!, 'hex').toString('utf16le');
     expect(windowsParseCommandLine(decoded)).toEqual([registration.nodePath, ...schedulerInvocationArgs(registration, { schedulerQuiet: true })]);
     // Round-trip: the serializer's own output parses back identically.
