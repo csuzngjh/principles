@@ -4,7 +4,7 @@
  * Verifies the acceptance criteria from ADR-0019 §4 (MVP Three Questions):
  *   1. Rate-limit regex classifies error signatures correctly (rate_limit, not execution_failed)
  *   2. No effectiveConfig → rate_limit flows to max_attempts_exceeded
- *   3. effectiveConfig present → rate_limit degrades unconditionally with markTaskFailed('rate_limit') + diag_llm_rate_limit_degraded
+ *   3. effectiveConfig present → exhausted rate_limit degrades with markTaskFailed('rate_limit') + diag_llm_rate_limit_degraded
  *      telemetry carrying nextAction (rc-9: no silent fallback)
  *
  * Also verifies:
@@ -267,7 +267,7 @@ describe('ADR-0019: rate-limit graceful degradation — no effectiveConfig', () 
   });
 });
 
-describe('ADR-0019: rate-limit graceful degradation — effectiveConfig present (unconditional)', () => {
+describe('ADR-0019: rate-limit graceful degradation — effectiveConfig present (exhausted)', () => {
   let mockDeps: PeerRunnerDeps;
   let task: TaskRecord;
   let runner: DegradationTestRunner;

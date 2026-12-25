@@ -14,6 +14,7 @@ vi.mock('@earendil-works/pi-ai/compat', () => ({
 
 import { getModel, completeSimple } from '@earendil-works/pi-ai/compat';
 import { PiAiRuntimeAdapter } from '../../adapter/pi-ai-runtime-adapter.js';
+import { computeEffectivePdConfig } from '../../config/pd-config-effective.js';
 import { RuntimeStateManager } from '../../store/runtime-state-manager.js';
 import { SqliteDiagnosticianCommitter } from '../../store/commit/diagnostician-committer.js';
 import { SqliteContextAssembler } from '../../store/context/sqlite-context-assembler.js';
@@ -72,7 +73,8 @@ function makePrinciple(id: string): LedgerPrinciple {
   };
 }
 
-describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persisted Stage C retry: %s', (mode) => {
+describe.each(['healthy', 'root throttled', 'root exhausted', 'hard quota', 'unauthorized', 'warm retry', 'cold retry', 'budget'] as const)('persisted split diagnosis retry: %s', (mode) => {
+  const terminalRoot = mode === 'root exhausted' || mode === 'hard quota' || mode === 'unauthorized';
   let tmpDir = '';
   let receipt: RouterContextReceipt;
   let routerRunCount = 0;
@@ -94,10 +96,11 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
     addPrincipleToLedger(ledgerStateDir, makePrinciple(SEEDED_PRINCIPLE_ID));
 
     const cold = mode === 'cold retry';
+    const throttled = mode === 'root throttled';
     const budget = mode === 'budget';
     const stagedClockStart = performance.now();
     const open = async () => {
-      const manager = new RuntimeStateManager({ workspaceDir: tmpDir, retryPolicyConfig: { baseDelayMs: 650, maxDelayMs: 4000, jitterFactor: 0 } });
+      const manager = new RuntimeStateManager({ workspaceDir: tmpDir, retryPolicyConfig: { baseDelayMs: terminalRoot || throttled ? 30 : 650, maxDelayMs: 4000, jitterFactor: 0 } });
       await manager.initialize();
       return manager;
     };
@@ -131,7 +134,7 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
       // failing run and reshuffled the call-order script below. 900 ms is
       // strictly below the threshold, so the repair path is unreachable in
       // every mode. Do not raise these values back to >= 1000.
-      const options = { owner: OWNER, runtimeKind: RUNTIME_KIND, pollIntervalMs: 10, timeoutMs: 900 };
+      const options = { owner: OWNER, runtimeKind: RUNTIME_KIND, pollIntervalMs: 10, timeoutMs: 900, effectiveConfig: computeEffectivePdConfig(null) };
         const rootCauseRunner = new DiagRootCauseRunner(
           { stateManager, runtimeAdapter, eventEmitter, artifactStore: stateManager.piArtifactStore, validator: new DefaultDiagRootCauseValidator(), contextAssembler },
           options,
@@ -157,14 +160,23 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
     // like production.
     mockComplete.mockImplementation(async () => {
       providerCalls++;
-      if (providerCalls === 1) {
+      if (mode === 'hard quota' || mode === 'unauthorized') {
+        const errorMessage = mode === 'hard quota' ? '429: insufficient_quota' : '401: unauthorized';
+        return { ...makeAssistantMessage(''), stopReason: 'error', errorMessage };
+      }
+      if (mode === 'root exhausted' || (throttled && providerCalls === 1)) {
+        return { ...makeAssistantMessage(''), stopReason: 'error', errorMessage: '429: requests per minute quota exceeded' };
+      }
+      const stageCall = providerCalls - (throttled ? 1 : 0);
+      if (stageCall === 1) {
+        if (throttled) retryObservedAt = Date.now();
         return makeAssistantMessage(JSON.stringify({
           ...MOCK_ROOT_CAUSE_OUTPUTS.R6,
           diagnosisId: 'diag-restart-001',
           taskId: ROOTCAUSE_TASK_ID,
         }));
       }
-      if (providerCalls === 2) {
+      if (stageCall === 2) {
         const stageAArtifacts = await manager.piArtifactStore.listBySourceTaskId(ROOTCAUSE_TASK_ID);
         const stageAArtifactId = stageAArtifacts[0]?.artifactId;
         if (!stageAArtifactId) throw new Error('stage A artifact missing before stage B');
@@ -174,15 +186,15 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
           sourceRootCauseArtifactId: stageAArtifactId,
         }));
       }
-      if ((providerCalls === 3 && (mode !== 'healthy')) || (cold && providerCalls === 4)) {
+      if ((stageCall === 3 && mode !== 'healthy' && !throttled) || (cold && providerCalls === 4)) {
         return makeAssistantMessage(JSON.stringify({ invalidFixture: true }));
       }
-      if (providerCalls === (cold ? 5 : 4)) {
+      if (stageCall === (cold ? 5 : 4)) {
         retryObservedAt = Date.now();
         const [first] = await manager.getRunsByTask(ROUTER_TASK_ID);
         if (!first || first.executionStatus !== 'failed') throw new Error('no real failed Stage C run');
       }
-      if (providerCalls > (cold ? 5 : 4)) throw new Error('unexpected repeated model call');
+      if (stageCall > (cold ? 5 : 4)) throw new Error('unexpected repeated model call');
       return makeAssistantMessage(JSON.stringify({
         ...MOCK_ROUTER_OUTPUTS.R6,
         diagnosisId: 'diag-restart-001',
@@ -192,7 +204,7 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
     const writeRetryWait = manager.markTaskRetryWait.bind(manager);
     vi.spyOn(manager, 'markTaskRetryWait').mockImplementation(async (...args) => {
       const written = await writeRetryWait(...args);
-      if (args[0] === ROUTER_TASK_ID && typeof written.leaseExpiresAt === 'string') {
+      if (args[0] === (throttled ? ROOTCAUSE_TASK_ID : ROUTER_TASK_ID) && typeof written.leaseExpiresAt === 'string') {
         retryDueAt = Date.parse(written.leaseExpiresAt);
         // Budget arithmetic (deterministic, not timing luck): the child's
         // durable retry-after is backoff(attempt 2) = 1300 ms, while an
@@ -293,6 +305,10 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
       await send();
     }
 
+    if (terminalRoot) {
+      manager.close();
+      return;
+    }
     if (budget) {
       parentTerminal = (await manager.getTask(PARENT_TASK_ID))?.status ?? '';
       pendingRouter = (await manager.getTask(ROUTER_TASK_ID))?.status ?? '';
@@ -325,7 +341,7 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
   });
 
 
-  const testName = mode === 'budget'
+  const testName = terminalRoot ? 'stops at the allowed attempt without starting downstream work' : mode === 'budget'
     ? 'stops without a second request when the stored backoff cannot fit the parent budget'
     : 'preserves the retry deadline, a single commit, and the exact candidate identities on replay';
   it(testName, async () => {
@@ -340,15 +356,36 @@ describe.each(['healthy', 'warm retry', 'cold retry', 'budget'] as const)('persi
     const reopened = new RuntimeStateManager({ workspaceDir: tmpDir });
     await reopened.initialize();
     try {
+      if (terminalRoot) {
+        const root = await reopened.getTask(ROOTCAUSE_TASK_ID);
+        const expected = mode === 'root exhausted' ? root?.maxAttempts : 1;
+        expect(expected).toBe(mode === 'root exhausted' ? 3 : 1);
+        expect(root).toMatchObject({ status: 'failed', attemptCount: expected });
+        expect(providerCalls).toBe(expected);
+        const runs = await reopened.getRunsByTask(ROOTCAUSE_TASK_ID);
+        expect(runs.map((run) => [run.executionStatus, run.errorCategory])).toEqual(
+          Array.from({length: providerCalls}, () => ['failed', mode === 'root exhausted' ? 'rate_limit' : 'input_invalid']),
+        );
+        expect((await reopened.getTask(PARENT_TASK_ID))?.status).toBe('failed');
+        expect(await reopened.getRunsByTask(DISTILLER_TASK_ID)).toHaveLength(0);
+        expect(await reopened.getRunsByTask(ROUTER_TASK_ID)).toHaveLength(0);
+        expect(await reopened.getCandidatesByTaskId(PARENT_TASK_ID)).toHaveLength(0);
+        return;
+      }
       const expectedCalls = mode === 'healthy' ? 3 : mode === 'cold retry' ? 5 : 4;
       expect(providerCalls).toBe(expectedCalls);
       for (const id of [ROOTCAUSE_TASK_ID, DISTILLER_TASK_ID]) {
         const runs = await reopened.getRunsByTask(id);
-        expect(runs).toHaveLength(1);
-        expect(runs[0]?.executionStatus).toBe('succeeded');
+        if (mode === 'root throttled' && id === ROOTCAUSE_TASK_ID) {
+          expect(runs).toHaveLength(2);
+          expect(runs[0]).toMatchObject({ executionStatus: 'failed', errorCategory: 'rate_limit' });
+        } else {
+          expect(runs).toHaveLength(1);
+        }
+        expect(runs.at(-1)?.executionStatus).toBe('succeeded');
       }
       const routerRuns = await reopened.getRunsByTask(ROUTER_TASK_ID);
-      expect(routerRuns).toHaveLength(expectedCalls - 2);
+      expect(routerRuns).toHaveLength(mode === 'root throttled' ? 1 : expectedCalls - 2);
       expect(routerRuns.at(-1)).toMatchObject({ runId: receipt.runId, executionStatus: 'succeeded' });
       const db = reopened.connection.getDb();
       const commits = db.prepare('SELECT commit_id, run_id FROM commits WHERE task_id = ?').all(ROUTER_TASK_ID);

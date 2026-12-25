@@ -133,6 +133,14 @@ describe('PiAiRuntimeAdapter — S3 status-code error classification', () => {
     expect(wire.requests.length).toBe(1);
   }, 20_000);
 
+  it('does not retry explicit account exhaustion disguised as HTTP 429', async () => {
+    wire.plan = [errorEntry(429, 'You exceeded your current quota, please check your plan and billing details.')];
+    const caught = await startAndCatch(makeAdapter({ maxRetries: 0 }));
+    expect(caught.category).toBe('input_invalid');
+    expect(caught.details).toMatchObject({ httpStatus: 429, providerErrorClass: 'provider_quota' });
+    expect(wire.requests).toHaveLength(1);
+  });
+
   it('classifies a 5xx as an upstream execution failure even when the body says "quota exceeded"', async () => {
     wire.plan = [errorEntry(503, 'quota exceeded')];
 

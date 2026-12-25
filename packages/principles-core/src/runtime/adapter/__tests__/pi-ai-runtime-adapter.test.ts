@@ -552,6 +552,13 @@ describe('PiAiRuntimeAdapter', () => {
       }, { maxRetries: 1 });
     });
 
+    it('preserves explicit hard quota codes on a thrown SDK error with a generic message', async () => {
+      await expectStartRunError('input_invalid', () => {
+        mockComplete.mockReset();
+        mockComplete.mockRejectedValue(Object.assign(new Error('Too many requests'), { status: 429, code: 'insufficient_quota' }));
+      }, { maxRetries: 0 });
+    });
+
     it('throws PDRuntimeError("timeout") when complete resolves with stopReason:error + timeout message', async () => {
       await expectStartRunError('timeout', () => {
         mockComplete.mockReset();
