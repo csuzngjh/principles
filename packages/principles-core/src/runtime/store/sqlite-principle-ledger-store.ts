@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS principles (
   action TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL CHECK (status IN ('candidate','probation','active','deprecated','archived')),
   priority TEXT NOT NULL DEFAULT 'P1' CHECK (priority IN ('P0','P1','P2')),
-  scope TEXT NOT NULL DEFAULT 'general' CHECK (scope IN ('general','domain')),
+  scope TEXT NOT NULL DEFAULT 'general' CHECK (scope IN ('general','domain','scenario')),
   domain TEXT,
   evaluability TEXT NOT NULL DEFAULT 'manual_only' CHECK (evaluability IN ('deterministic','weak_heuristic','manual_only')),
   value_score REAL NOT NULL DEFAULT 0,

@@ -127,7 +127,7 @@ describe('sqlite-principle-ledger-store (PRI-1361 P4-3b)', () => {
       const got = loaded.tree.principles[p.id];
       expect(got).toBeDefined();
       if (!got) throw new Error('Expected principle to be persisted');
-      expect(got.customExtension).toBe('keep-me');
+      expect((got as LedgerPrinciple & { customExtension?: unknown }).customExtension).toBe('keep-me');
       expect(got.suggestedRules).toEqual(['r-a']);
       expect(got.lastTriggeredAt).toBe('2026-06-01T00:00:00.000Z');
       expect(Object.hasOwn(got, 'reuseEvidence')).toBe(false);
@@ -221,6 +221,24 @@ describe('sqlite-principle-ledger-store (PRI-1361 P4-3b)', () => {
         bindingRevisionsCount: 1,
       });
       expect(r2.status).toBe('already_migrated');
+    } finally {
+      conn.close();
+    }
+  });
+
+  it('accepts and round-trips scenario scope principles under CHECK constraint', () => {
+    const ws = makeWorkspace();
+    const conn = new SqliteConnection({ workspaceDir: ws });
+    try {
+      const p = makePrinciple({
+        id: '33333333-4444-4444-8444-444444444444',
+        scope: 'scenario',
+        domain: 'checkout',
+      });
+      addSqlitePrinciple(conn, p);
+      const reloaded = readSqlitePrincipleLedgerState(conn).ledger.tree.principles[p.id];
+      expect(reloaded?.scope).toBe('scenario');
+      expect(reloaded?.domain).toBe('checkout');
     } finally {
       conn.close();
     }
