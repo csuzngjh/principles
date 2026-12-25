@@ -676,6 +676,12 @@ export function completeOwnerDecision(
   if (decision.executionStatus !== 'pending') {
     return { status: 'refused', reason: `owner_decision_${decision.executionStatus}_not_completable` };
   }
+  // A reuse verdict resolves onto its selected principle only; letting a replayed
+  // or stale result complete the decision would mark an unapplied choice `complete`.
+  // (`create` decisions may still redirect to an exact-dedup survivor.)
+  if (decision.decision === 'reuse' && (decision.selectedPrincipleId === undefined || input.resultingPrincipleId !== decision.selectedPrincipleId)) {
+    return { status: 'refused', reason: 'owner_decision_resulting_principle_mismatch' };
+  }
   const executedAt = input.executedAt ?? new Date().toISOString();
   const applied: OwnerDecisionRecord = {
     ...decision,

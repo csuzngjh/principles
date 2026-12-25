@@ -294,6 +294,16 @@ describe('PrincipleTreeLedgerAdapter.readTrustedPrinciples', () => {
     }
   });
 
+  it('excludes non-UUID legacy core rows (T-01) from canonical trusted context', () => {
+    addPrincipleToLedger(stateDir, makePrinciple('T-01', 'active', { text: 'legacy non-uuid core seed' }));
+    addPrincipleToLedger(stateDir, makePrinciple('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'active', { text: 'canonical uuid principle' }));
+    const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
+    const result = adapter.readTrustedPrinciples();
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') return;
+    expect(result.principles.map((p) => p.principleId)).toEqual(['eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee']);
+  });
+
   it('returns typed unavailable for an unreadable ledger file', () => {
     // A raw JSON parse failure is 'unreadable' without the binding-corruption
     // flag, so the port maps it to ledger_unavailable — typed, never a guess.
@@ -309,6 +319,14 @@ describe('PrincipleTreeLedgerAdapter.readTrustedPrinciples', () => {
     expect(adapter.getCanonicalPrincipleEligibility('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')).toEqual({ eligible: true });
     expect(adapter.getCanonicalPrincipleEligibility('ffffffff-ffff-4fff-8fff-ffffffffffff')).toEqual({ eligible: false, reason: 'ineligible' });
     expect(adapter.getCanonicalPrincipleEligibility('00000000-0000-4000-8000-000000000000')).toEqual({ eligible: false, reason: 'missing' });
+  });
+
+  it('getCanonicalPrincipleEligibility rejects non-UUID core rows (T-01) as ineligible, matching readTrustedPrinciples', () => {
+    addPrincipleToLedger(stateDir, makePrinciple('T-01', 'active', { text: 'legacy non-uuid row' }));
+    addPrincipleToLedger(stateDir, makePrinciple('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'active', { text: 'uuid row' }));
+    const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
+    expect(adapter.getCanonicalPrincipleEligibility('T-01')).toEqual({ eligible: false, reason: 'ineligible' });
+    expect(adapter.getCanonicalPrincipleEligibility('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')).toEqual({ eligible: true });
   });
 
   it('getCanonicalPrincipleEligibility classifies an unreadable ledger as ledger_unavailable, never missing', () => {

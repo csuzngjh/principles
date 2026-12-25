@@ -16,6 +16,7 @@ import { isPrincipleLedgerEligibleKind } from '../store/candidate/recommendation
 import { PRINCIPLE_STATUSES } from '../types/principle-enums.js';
 import { isRecord } from '../candidate-intake.js';
 import { selectReuseShortlist } from './reuse-shortlist.js';
+import { isCanonicalBindingPrincipleId } from '../principle-tree/rule-candidate-binding.js';
 import type {
   ReuseCandidateInput,
   ReusablePrinciple,
@@ -96,7 +97,9 @@ export function readReusablePrinciples(stateDir: string): ReusablePrinciple[] {
   const reusable: ReusablePrinciple[] = [];
   for (const entry of entries) {
     const normalized = normalizeLedgerEntry(entry);
-    if (normalized && isReusablePrincipleStatus(normalized.status)) reusable.push(normalized);
+    // Reuse targets must satisfy the same canonical UUID gate as identity
+    // resolution; legacy T-NN / non-UUID rows would fail with target_ineligible.
+    if (normalized && isCanonicalBindingPrincipleId(normalized.id) && isReusablePrincipleStatus(normalized.status)) reusable.push(normalized);
   }
   return reusable;
 }

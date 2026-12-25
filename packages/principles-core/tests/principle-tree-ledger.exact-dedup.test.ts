@@ -30,6 +30,18 @@ import { normalizePrincipleText } from '../src/principle-text-normalization.js';
 import type { LedgerPrinciple } from '../src/runtime/types/ledger-store.js';
 import { PrincipleTreeLedgerAdapter } from '../src/runtime/adapter/principle-tree-ledger-adapter.js';
 
+const STATUS_IDS: Record<string, string> = {
+  candidate: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  probation: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+  active: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+};
+const CHILD_IDS = [
+  'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1',
+  'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee2',
+  'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee3',
+  'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee4',
+];
+
 function makePrinciple(id: string, overrides: Partial<LedgerPrinciple> = {}): LedgerPrinciple {
   return {
     id,
@@ -126,37 +138,37 @@ describe('Phase 7.2 B1 — addPrincipleToLedger exact-duplicate guard', () => {
   }
 
   it('an exact duplicate registers nothing and returns the surviving principle', () => {
-    const first = makePrinciple('p1', { text: 'Always verify the backup before deleting files.' });
+    const first = makePrinciple('11111111-1111-4111-8111-111111111111', { text: 'Always verify the backup before deleting files.' });
     const added = addPrincipleToLedger(stateDir, first);
-    expect(added.id).toBe('p1');
+    expect(added.id).toBe('11111111-1111-4111-8111-111111111111');
 
-    const duplicate = makePrinciple('p2', { text: 'Always verify the backup before deleting files.' });
+    const duplicate = makePrinciple('22222222-2222-4222-8222-222222222222', { text: 'Always verify the backup before deleting files.' });
     const survivor = addPrincipleToLedger(stateDir, duplicate);
 
-    expect(survivor.id).toBe('p1');
+    expect(survivor.id).toBe('11111111-1111-4111-8111-111111111111');
     expect(principleCount()).toBe(1);
-    expect(loadLedger(stateDir).tree.principles['p2']).toBeUndefined();
+    expect(loadLedger(stateDir).tree.principles['22222222-2222-4222-8222-222222222222']).toBeUndefined();
   });
 
   it('whitespace-level differences are deduplicated (N8 through the write path)', () => {
-    addPrincipleToLedger(stateDir, makePrinciple('p1', { text: 'Verify  the\nbackup\tfirst.' }));
-    const survivor = addPrincipleToLedger(stateDir, makePrinciple('p2', { text: ' Verify the backup first. ' }));
-    expect(survivor.id).toBe('p1');
+    addPrincipleToLedger(stateDir, makePrinciple('11111111-1111-4111-8111-111111111111', { text: 'Verify  the\nbackup\tfirst.' }));
+    const survivor = addPrincipleToLedger(stateDir, makePrinciple('22222222-2222-4222-8222-222222222222', { text: ' Verify the backup first. ' }));
+    expect(survivor.id).toBe('11111111-1111-4111-8111-111111111111');
     expect(principleCount()).toBe(1);
   });
 
   it('fullwidth/halfwidth equivalents are deduplicated (N7 through the write path)', () => {
-    addPrincipleToLedger(stateDir, makePrinciple('p1', { text: 'Ｄｅｌｅｔｅ only after Ｂａｃｋｕｐ.' }));
-    const survivor = addPrincipleToLedger(stateDir, makePrinciple('p2', { text: 'Delete only after Backup.' }));
-    expect(survivor.id).toBe('p1');
+    addPrincipleToLedger(stateDir, makePrinciple('11111111-1111-4111-8111-111111111111', { text: 'Ｄｅｌｅｔｅ only after Ｂａｃｋｕｐ.' }));
+    const survivor = addPrincipleToLedger(stateDir, makePrinciple('22222222-2222-4222-8222-222222222222', { text: 'Delete only after Backup.' }));
+    expect(survivor.id).toBe('11111111-1111-4111-8111-111111111111');
     expect(principleCount()).toBe(1);
   });
 
   it('archived and deprecated principles are excluded from comparison', () => {
-    addPrincipleToLedger(stateDir, makePrinciple('archived-1', { text: 'Same statement.', status: 'archived' }));
-    addPrincipleToLedger(stateDir, makePrinciple('deprecated-1', { text: 'Same statement.', status: 'deprecated' }));
-    const survivor = addPrincipleToLedger(stateDir, makePrinciple('fresh-1', { text: 'Same statement.' }));
-    expect(survivor.id).toBe('fresh-1');
+    addPrincipleToLedger(stateDir, makePrinciple('77777777-7777-4777-8777-777777777777', { text: 'Same statement.', status: 'archived' }));
+    addPrincipleToLedger(stateDir, makePrinciple('88888888-8888-4888-8888-888888888888', { text: 'Same statement.', status: 'deprecated' }));
+    const survivor = addPrincipleToLedger(stateDir, makePrinciple('99999999-9999-4999-8999-999999999999', { text: 'Same statement.' }));
+    expect(survivor.id).toBe('99999999-9999-4999-8999-999999999999');
     expect(principleCount()).toBe(3);
   });
 
@@ -164,9 +176,9 @@ describe('Phase 7.2 B1 — addPrincipleToLedger exact-duplicate guard', () => {
     for (const status of ['candidate', 'probation', 'active'] as const) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ledger-exact-dedup-status-'));
       try {
-        addPrincipleToLedger(dir, makePrinciple(`p-${status}`, { text: 'Eligible statement.', status }));
-        const survivor = addPrincipleToLedger(dir, makePrinciple('p-new', { text: 'Eligible statement.' }));
-        expect(survivor.id).toBe(`p-${status}`);
+        addPrincipleToLedger(dir, makePrinciple(STATUS_IDS[status], { text: 'Eligible statement.', status }));
+        const survivor = addPrincipleToLedger(dir, makePrinciple('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', { text: 'Eligible statement.' }));
+        expect(survivor.id).toBe(STATUS_IDS[status]);
         expect(Object.keys(loadLedger(dir).tree.principles)).toHaveLength(1);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -183,27 +195,27 @@ describe('Phase 7.2 B1 — addPrincipleToLedger exact-duplicate guard', () => {
     ['logical operators', 'run lint && tests', 'run lint || tests'],
     ['case (code identifiers)', 'useMockHandler in tests', 'usemockhandler in tests'],
   ])('negative control — %s stays a separate entry', (_label, first, second) => {
-    addPrincipleToLedger(stateDir, makePrinciple('p1', { text: first }));
-    const survivor = addPrincipleToLedger(stateDir, makePrinciple('p2', { text: second }));
-    expect(survivor.id).toBe('p2');
+    addPrincipleToLedger(stateDir, makePrinciple('11111111-1111-4111-8111-111111111111', { text: first }));
+    const survivor = addPrincipleToLedger(stateDir, makePrinciple('22222222-2222-4222-8222-222222222222', { text: second }));
+    expect(survivor.id).toBe('22222222-2222-4222-8222-222222222222');
     expect(principleCount()).toBe(2);
   });
 
   it('a dedup no-op refreshes only lastUpdated — the surviving entry is untouched', () => {
-    addPrincipleToLedger(stateDir, makePrinciple('p1', { text: 'Stable statement.' }));
-    const before = loadLedger(stateDir).tree.principles['p1'];
-    addPrincipleToLedger(stateDir, makePrinciple('p2', { text: 'Stable statement.' }));
-    const after = loadLedger(stateDir).tree.principles['p1'];
+    addPrincipleToLedger(stateDir, makePrinciple('11111111-1111-4111-8111-111111111111', { text: 'Stable statement.' }));
+    const before = loadLedger(stateDir).tree.principles['11111111-1111-4111-8111-111111111111'];
+    addPrincipleToLedger(stateDir, makePrinciple('22222222-2222-4222-8222-222222222222', { text: 'Stable statement.' }));
+    const after = loadLedger(stateDir).tree.principles['11111111-1111-4111-8111-111111111111'];
     expect(after).toEqual(before);
   });
 
   it('composes with appendReuseEvidence sequentially — no nested-lock self-deadlock, idempotent audit', () => {
-    addPrincipleToLedger(stateDir, makePrinciple('p1', { text: 'Audited statement.' }));
+    addPrincipleToLedger(stateDir, makePrinciple('11111111-1111-4111-8111-111111111111', { text: 'Audited statement.' }));
     // Simulate the adapter/service sequence: dedup write (lock 1 released),
     // then the audit append (lock 2) — same process, same stateDir.
-    const duplicate = makePrinciple('p2', { text: 'Audited statement.' });
+    const duplicate = makePrinciple('22222222-2222-4222-8222-222222222222', { text: 'Audited statement.' });
     const survivor = addPrincipleToLedger(stateDir, duplicate);
-    expect(survivor.id).toBe('p1');
+    expect(survivor.id).toBe('11111111-1111-4111-8111-111111111111');
 
     const entry = {
       painId: 'pain-1',
@@ -218,7 +230,41 @@ describe('Phase 7.2 B1 — addPrincipleToLedger exact-duplicate guard', () => {
     // INV-R07: the retry (same candidate) must not double-audit.
     const retry = appendReuseEvidence(stateDir, survivor.id, { ...entry, decidedAt: '2026-11-16T00:01:00.000Z' });
     expect(retry.appended).toBe(false);
-    expect(loadLedger(stateDir).tree.principles['p1']?.reuseEvidence).toHaveLength(1);
+    expect(loadLedger(stateDir).tree.principles['11111111-1111-4111-8111-111111111111']?.reuseEvidence).toHaveLength(1);
+  });
+
+  it('never chooses a non-UUID legacy core row (T-01) as an exact-dedup survivor', () => {
+    // Seed a historical bootstrap-shaped row directly (non-UUID key, bypassing dedup on write).
+    const legacyRow = makePrinciple('T-01', {
+      status: 'active',
+      text: 'Legacy core statement identical across seed and candidate.',
+      derivedFromPainIds: [],
+    });
+    fs.writeFileSync(
+      path.join(stateDir, 'principle_training_state.json'),
+      JSON.stringify({
+        _tree: {
+          principles: { 'T-01': legacyRow },
+          rules: {},
+          implementations: {},
+          metrics: {},
+          lastUpdated: new Date().toISOString(),
+        },
+      }, null, 2),
+      'utf8',
+    );
+
+    const incomingId = 'abcdef12-3456-4789-8abc-def012345678';
+    const survivor = addPrincipleToLedger(
+      stateDir,
+      makePrinciple(incomingId, { text: '  Legacy core statement identical across seed and candidate. ' }),
+    );
+
+    expect(survivor.id).toBe(incomingId);
+    expect(survivor.id).not.toBe('T-01');
+    const after = loadLedger(stateDir).tree.principles;
+    expect(Object.keys(after).sort()).toEqual([incomingId, 'T-01'].sort());
+    expect(after['T-01'].reuseEvidence).toBeUndefined();
   });
 });
 
@@ -247,11 +293,11 @@ describe('Phase 7.2 B1 — PrincipleTreeLedgerAdapter.writeProbationEntry dedup 
 
   it('returns the existing principle view (different id) on an exact-duplicate hit', () => {
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
-    const first = adapter.writeProbationEntry(probationEntry('p-one', 'c-one', 'Shared principle text.'));
-    expect(first.id).toBe('p-one');
+    const first = adapter.writeProbationEntry(probationEntry('33333333-3333-4333-8333-333333333333', 'c-one', 'Shared principle text.'));
+    expect(first.id).toBe('33333333-3333-4333-8333-333333333333');
 
-    const second = adapter.writeProbationEntry(probationEntry('p-two', 'c-two', 'Shared principle text.'));
-    expect(second.id).toBe('p-one');
+    const second = adapter.writeProbationEntry(probationEntry('44444444-4444-4444-8444-444444444444', 'c-two', 'Shared principle text.'));
+    expect(second.id).toBe('33333333-3333-4333-8333-333333333333');
     expect(second.text).toBe('Shared principle text.');
     expect(Object.keys(loadLedger(stateDir).tree.principles)).toHaveLength(1);
 
@@ -260,10 +306,10 @@ describe('Phase 7.2 B1 — PrincipleTreeLedgerAdapter.writeProbationEntry dedup 
     // re-runs write → dedup → audit), and the durable short-circuit appears
     // only via findReuseResolutionForCandidate once evidence is appended.
     expect(adapter.existsForCandidate('c-two')).toBeNull();
-    expect(adapter.existsForCandidate('c-one')?.id).toBe('p-one');
+    expect(adapter.existsForCandidate('c-one')?.id).toBe('33333333-3333-4333-8333-333333333333');
     expect(adapter.findReuseResolutionForCandidate('c-two')).toBeNull();
 
-    adapter.appendReuseEvidence('p-one', {
+    adapter.appendReuseEvidence('33333333-3333-4333-8333-333333333333', {
       painId: 'pain-c-two',
       candidateId: 'c-two',
       decision: 'reuse',
@@ -271,15 +317,15 @@ describe('Phase 7.2 B1 — PrincipleTreeLedgerAdapter.writeProbationEntry dedup 
       reason: 'audit lands after the dedup write',
       decidedAt: '2026-11-16T00:00:00.000Z',
     });
-    expect(adapter.findReuseResolutionForCandidate('c-two')?.principleId).toBe('p-one');
+    expect(adapter.findReuseResolutionForCandidate('c-two')?.principleId).toBe('33333333-3333-4333-8333-333333333333');
   });
 
   it('distinct texts register distinct entries (passthrough unchanged)', () => {
     const adapter = new PrincipleTreeLedgerAdapter({ stateDir });
-    const a = adapter.writeProbationEntry(probationEntry('p-a', 'c-a', 'First principle.'));
-    const b = adapter.writeProbationEntry(probationEntry('p-b', 'c-b', 'Second principle.'));
-    expect(a.id).toBe('p-a');
-    expect(b.id).toBe('p-b');
+    const a = adapter.writeProbationEntry(probationEntry('55555555-5555-4555-8555-555555555555', 'c-a', 'First principle.'));
+    const b = adapter.writeProbationEntry(probationEntry('66666666-6666-4666-8666-666666666666', 'c-b', 'Second principle.'));
+    expect(a.id).toBe('55555555-5555-4555-8555-555555555555');
+    expect(b.id).toBe('66666666-6666-4666-8666-666666666666');
     expect(Object.keys(loadLedger(stateDir).tree.principles)).toHaveLength(2);
   });
 });
@@ -316,7 +362,7 @@ describe('Phase 7.2 B1 — cross-process exact-duplicate registration', () => {
             env: {
               ...process.env,
               PD_DEDUP_STATE_DIR: stateDir,
-              PD_DEDUP_CHILD_ID: `p-child-${index}`,
+              PD_DEDUP_CHILD_ID: CHILD_IDS[index],
               PD_DEDUP_TEXT: text,
               PD_DEDUP_BARRIER: barrier,
             },
