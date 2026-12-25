@@ -3835,6 +3835,90 @@
       "symbol": "HIGH_ENTROPY_KEYWORDS",
       "removedIn": "PRI-1361",
       "changeset": ".changeset/r5-3-remove-unused-prompt-builder-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "createRule",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "createImplementation",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "updateRule",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "deleteRule",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "updateImplementation",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "deleteImplementation",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "listImplementationsForRule",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "isValidLifecycleTransition",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "getAllowedTransitions",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "transitionImplementationState",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "listRuleImplementationsByState",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "findActiveImplementation",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "saveLedgerAsync",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
+    },
+    {
+      "entry": "./principle-tree-ledger",
+      "symbol": "updateTrainingStore",
+      "removedIn": "PRI-1361",
+      "changeset": ".changeset/prune-dead-principle-tree-ledger-exports.md"
     }
   ]
 }

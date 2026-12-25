@@ -27,13 +27,10 @@ import * as path from 'path';
 import {
   loadLedger,
   saveLedger,
-  saveLedgerAsync,
   updatePrinciple,
-  updateTrainingStore,
 } from '../src/principle-tree-ledger.js';
 import type {
   LedgerPrinciple,
-  LegacyPrincipleTrainingState,
   HybridLedgerStore,
 } from '../src/runtime/types/ledger-store.js';
 
@@ -127,56 +124,6 @@ describe('PRI-459 Stage 1.4 — round-trip + async + trainingStore', () => {
       const reloaded = loadLedger(stateDir).tree.principles['p3']!;
       expect(reloaded.ruleIds).toEqual(['r1', 'r2']); // uniqueStrings applied
       expect(reloaded.derivedFromPainIds).toEqual(['pain-1', 'pain-2']);
-    });
-  });
-
-  describe('saveLedgerAsync (async locked path)', () => {
-    it('writes through the async mutator and is readable synchronously', async () => {
-      const store = emptyStore();
-      store.tree.principles['pAsync'] = makePrinciple('pAsync');
-      await saveLedgerAsync(stateDir, store);
-
-      const reloaded = loadLedger(stateDir);
-      expect(reloaded.tree.principles['pAsync']).toBeDefined();
-    });
-
-    it('an async save followed by a sync save both persist (no lost update across paths)', async () => {
-      const asyncStore = emptyStore();
-      asyncStore.tree.principles['pAsync'] = makePrinciple('pAsync');
-      await saveLedgerAsync(stateDir, asyncStore);
-
-      const syncStore = loadLedger(stateDir);
-      syncStore.tree.principles['pSync'] = makePrinciple('pSync');
-      saveLedger(stateDir, syncStore);
-
-      const final = loadLedger(stateDir);
-      expect(Object.keys(final.tree.principles).sort()).toEqual(['pAsync', 'pSync']);
-    });
-  });
-
-  describe('updateTrainingStore', () => {
-    it('mutates a top-level training record and persists it', () => {
-      saveLedger(stateDir, emptyStore());
-      const record: LegacyPrincipleTrainingState = {
-        principleId: 'p1',
-        evaluability: 'weak_heuristic',
-        applicableOpportunityCount: 5,
-        observedViolationCount: 1,
-        complianceRate: 0.8,
-        violationTrend: 0,
-        generatedSampleCount: 0,
-        approvedSampleCount: 0,
-        includedTrainRunIds: [],
-        deployedCheckpointIds: [],
-        internalizationStatus: 'needs_training',
-      };
-      updateTrainingStore(stateDir, (store) => {
-        store['p1'] = record;
-      });
-
-      const reloaded = loadLedger(stateDir).trainingStore['p1']!;
-      expect(reloaded.internalizationStatus).toBe('needs_training');
-      expect(reloaded.applicableOpportunityCount).toBe(5);
     });
   });
 });

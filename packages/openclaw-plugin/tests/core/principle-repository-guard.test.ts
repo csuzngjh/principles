@@ -17,7 +17,7 @@ import * as path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import { CORE_PRINCIPLES, CORE_PRINCIPLE_IDS } from '@principles/core/runtime';
-import { loadLedger, updatePrinciple, updateTrainingStore } from '../../src/core/principle-tree-ledger.js';
+import { loadLedger, saveLedger, updatePrinciple } from '../../src/core/principle-tree-ledger.js';
 import { ensureCorePrinciples } from '../../src/core/init.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -75,13 +75,16 @@ describe('AC-03: ensureCorePrinciples initializes all 10 from empty state', () =
   it('leaves existing legacy-only training records byte-for-byte unchanged', () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pd-ac03-legacy-'));
     try {
-      updateTrainingStore(stateDir, (store) => {
-        store['P-001'] = {
-          principleId: 'P-001', evaluability: 'manual_only', internalizationStatus: 'prompt_only',
-          applicableOpportunityCount: 0, observedViolationCount: 0, complianceRate: 0,
-          violationTrend: 0, generatedSampleCount: 0, approvedSampleCount: 0,
-          includedTrainRunIds: [], deployedCheckpointIds: [],
-        };
+      saveLedger(stateDir, {
+        trainingStore: {
+          'P-001': {
+            principleId: 'P-001', evaluability: 'manual_only', internalizationStatus: 'prompt_only',
+            applicableOpportunityCount: 0, observedViolationCount: 0, complianceRate: 0,
+            violationTrend: 0, generatedSampleCount: 0, approvedSampleCount: 0,
+            includedTrainRunIds: [], deployedCheckpointIds: [],
+          },
+        },
+        tree: loadLedger(stateDir).tree,
       });
       const storePath = path.join(stateDir, 'principle_training_state.json');
       const persisted = fs.readFileSync(storePath, 'utf8');
