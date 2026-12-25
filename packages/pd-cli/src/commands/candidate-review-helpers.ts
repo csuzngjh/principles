@@ -3,7 +3,7 @@
  * `pd candidate review` extracted from `candidate.ts` (PRI-1359 P2-4).
  */
 import {
-  type DreamerSeedReport,
+  type finishOwnerCreateTail,
   ReuseEvaluationRunner,
   ReuseEvaluationError,
 } from '@principles/core/runtime';
@@ -106,6 +106,8 @@ export async function evaluateReuseProposal(
     return { status: 'unavailable', reason };
   }
 }
+
+type DreamerSeedReport = NonNullable<Awaited<ReturnType<typeof finishOwnerCreateTail>>>['dreamer'];
 
 export function dreamerReport(report: DreamerSeedReport): Record<string, unknown> {
   return {

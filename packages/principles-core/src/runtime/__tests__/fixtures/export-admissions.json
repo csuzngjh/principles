@@ -3,6 +3,30 @@
   "_comment": "Export admissions for packages/principles-core. Schema and rules: scripts/check-core-export-surface.mjs. Every record needs expiresAt; consumers are parsed and must import AND use the symbol.",
   "admissions": [
     {
+      "entry": "./runtime",
+      "symbol": "finishOwnerCreateTail",
+      "kind": "value",
+      "addedIn": "SPEC-CODEX-PAIN-CLOSURE-001",
+      "expiresAt": "2027-06-25",
+      "consumers": [
+        "packages/pd-cli/src/commands/candidate.ts"
+      ],
+      "whyNotInternal": "The separately published CLI must resume the same approved create receipt as the core worker; both need one coordinated implementation with the same authority checks.",
+      "alternativeConsidered": "Neither copying the worker in CLI nor importing private core dist files from the CLI preserves a stable single implementation. A new package subpath for one continuation would expand the surface further."
+    },
+    {
+      "entry": "./runtime",
+      "symbol": "resolveSourcePainIdFromDiagnostician",
+      "kind": "value",
+      "addedIn": "SPEC-CODEX-PAIN-CLOSURE-001",
+      "expiresAt": "2027-06-25",
+      "consumers": [
+        "packages/pd-cli/src/commands/candidate-shared.ts"
+      ],
+      "whyNotInternal": "The published CLI internalize, diagnose and candidate commands and the core continuation must resolve exactly the same source run and parent task lineage.",
+      "alternativeConsidered": "Keeping the former CLI-only helper would require duplicating its source lineage rules in the core worker; a new package entry point for one reader adds a permanent compatibility promise."
+    },
+    {
       "entry": "./runtime/request-budget",
       "symbol": "./runtime/request-budget",
       "kind": "subpath",
@@ -237,8 +261,7 @@
       "expiresAt": "2027-11-24",
       "consumers": [
         "packages/pd-cli/src/commands/diagnose.ts",
-        "packages/pd-cli/src/commands/candidate-internalize.ts",
-        "packages/pd-cli/src/commands/candidate-review-helpers.ts"
+        "packages/pd-cli/src/commands/candidate-internalize.ts"
       ],
       "whyNotInternal": "The D4 seed gates in pd-cli must validate the RAW persisted recommendation_kind through the same fail-closed authority the intake write boundary uses; isPrincipleLedgerEligibleKind only answers the principle question and cannot distinguish legal rule/prompt kinds from invalid values.",
       "alternativeConsidered": "Copying VALID_RECOMMENDATION_KINDS into pd-cli was rejected (two lists drift); deep-importing core internals was rejected (bypasses the package contract the surface gate freezes)."
@@ -251,8 +274,7 @@
       "expiresAt": "2027-11-16",
       "consumers": [
         "packages/pd-cli/src/commands/diagnose.ts",
-        "packages/pd-cli/src/commands/candidate.ts",
-        "packages/pd-cli/src/commands/candidate-review-helpers.ts"
+        "packages/pd-cli/src/commands/candidate.ts"
       ],
       "whyNotInternal": "The suppression verdict crosses the package boundary with the function, so its result shape must too; a pd-cli-local structural copy would keep compiling after the guard adds a suppression reason.",
       "alternativeConsidered": "Returning a bare boolean was rejected: the CLI must report WHICH durable fact suppressed the seed (resolved onto principle X vs park pending), and a boolean erases that observability."
@@ -462,8 +484,7 @@
       "consumers": [
         "packages/pd-cli/src/commands/diagnose.ts",
         "packages/pd-cli/src/commands/candidate.ts",
-        "packages/pd-cli/src/commands/candidate-internalize.ts",
-        "packages/pd-cli/src/commands/candidate-review-helpers.ts"
+        "packages/pd-cli/src/commands/candidate-internalize.ts"
       ],
       "whyNotInternal": "Both Dreamer seeding entry points live in pd-cli (the diagnose seed loop and the review-create/backfill seed paths) while the bridge seeds from core; a resolved-to-existing or reuse-parked candidate must get the SAME suppression verdict in every entry point, and that verdict must derive from persistent ledger identity + admission processing, not a transient intake result \u2014 so the guard has to be one shared function crossing the package boundary.",
       "alternativeConsidered": "Re-implementing the two-fact check inline in each pd-cli entry point was rejected: four copies (diagnose, review-create, backfill, bridge) would drift, and the 19aa989d production anomaly (consumed AND parked AND seeded) came exactly from seeding decisions that did not consult persistent identity."
@@ -558,8 +579,7 @@
       "consumers": [
         "packages/pd-cli/src/commands/diagnose.ts",
         "packages/pd-cli/src/services/reuse-park-release.ts",
-        "packages/pd-cli/src/commands/candidate-internalize.ts",
-        "packages/pd-cli/src/commands/candidate-review-helpers.ts"
+        "packages/pd-cli/src/commands/candidate-internalize.ts"
       ],
       "whyNotInternal": "Every Dreamer seeding entry point and the review service must read the SAME pending-decision verdict from the admission document as the intake service does in core; a core-internal-only helper would force each caller to re-implement the scan.",
       "alternativeConsidered": "Rejected: exposing the raw ownerDecisions array type alone and letting each caller scan it \u2014 four callers would re-implement the same newest-pending scan."
