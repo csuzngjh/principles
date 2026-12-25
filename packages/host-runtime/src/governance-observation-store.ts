@@ -875,10 +875,11 @@ export function ingestGovernanceObservations(
           const boundary = typeof marker === 'number' ? undefined : marker.recordByteStart;
           if (boundary !== undefined && typeof priorByteOffset === 'number' && boundary < priorByteOffset) continue;
           if (typeof markerTurns !== 'number' || markerTurns <= 0) continue;
-          // The LAST N logical turns in canonical source order (live-only
-          // turns are the newest; replayed turns order by transcript bytes).
+          // A positioned marker can retract only turns known to precede it.
+          // A live-only turn may be the replacement following this marker;
+          // the legacy count-only API retains its original live-last order.
           const turns = listTurnsInSourceOrder(db, rolloutRowId)
-            .filter(turn => boundary === undefined || turn.turnOrder === null || turn.turnOrder < boundary)
+            .filter(turn => boundary === undefined || (turn.turnOrder !== null && turn.turnOrder < boundary))
             .slice(-markerTurns);
           const ids: number[] = [];
           for (const turn of turns) {

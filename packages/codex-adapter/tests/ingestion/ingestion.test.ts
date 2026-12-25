@@ -172,6 +172,10 @@ describe('Stop ingestion through the production orchestrator', () => {
     const marker = () => record({ type: 'thread_rolled_back', num_turns: 1 });
     const batches = [user('keep') + user('undo-a') + marker(), user('undo-b') + marker(), user('replacement')];
     const stop = () => expect(ingestCodexConversation(stopPayload(), 'turn_complete', { workspaceDir, env: { CODEX_HOME: codexHome } }).status).toBe('ok');
+    // UserPromptSubmit may run ahead of Stop catch-up. Its future turn has no
+    // transcript position until the replacement record is decoded.
+    expect(ingestCodexConversation(userPromptPayload({ turn_id: 'replacement', prompt: '测试 replacement' }),
+      'before_prompt_build', { workspaceDir, env: { CODEX_HOME: codexHome } }).status).toBe('ok');
     fs.writeFileSync(transcriptPath, meta + '\n');
     for (const chunk of mode === 'single' ? [batches.join('')] : batches) {
       fs.appendFileSync(transcriptPath, chunk);
