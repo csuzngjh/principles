@@ -9,6 +9,7 @@ let dbFileExists = true;
 
 vi.mock('fs', () => ({
   existsSync: vi.fn(() => dbFileExists),
+  mkdirSync: vi.fn(),
 }));
 
 vi.mock('better-sqlite3', () => {

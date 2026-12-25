@@ -17,8 +17,8 @@
  * - Preserves injectable `factory` support for deterministic unit tests.
  * - Owns the strict read-only open plan (`planReadonlyOpen`, internal only).
  */
-import * as fs from 'fs';
-import * as path from 'path';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import Database from 'better-sqlite3';
 import { convergeTrajectorySchemaVersion } from '../trajectory-schema.js';
 import { guardWorkspaceLeak } from './workspace-leak-guard.js';
