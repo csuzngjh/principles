@@ -72,7 +72,7 @@ describe('pd principles effectiveness — registration and flag wiring (CLI gate
   it('keeps the sibling stats subcommand intact', () => {
     const program = freshProgram();
     const principles = registerPrinciplesCommand(program);
-    expect(principles.commands.map((c) => c.name())).toEqual(['stats', 'effectiveness']);
+    expect(principles.commands.map((c) => c.name())).toEqual(['stats', 'effectiveness', 'list', 'show']);
   });
 
   it('exposes exactly --principle-id, -w/--workspace and --json — no other option', () => {
