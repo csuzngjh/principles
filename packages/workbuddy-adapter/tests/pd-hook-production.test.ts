@@ -74,7 +74,7 @@ describe('three MVP paths through the real production runtime', () => {
     });
   });
 
-  it.each(['append', 'replace'] as const)('scores the Native gap only for a WorkBuddy generation bound to this prompt (%s)', async (plan) => {
+  it.each(['append', 'replace'] as const)('scores the Native gap for a WorkBuddy raw prompt, with or without generation identity (%s)', async (plan) => {
     const { home, governance } = productionHome();
     for (const [id, text] of [
       ['WB_SCOPE', plan === 'replace' ? 'WB_NATIVE_SCOPE'.repeat(45) : 'WB_NATIVE_SCOPE'],
@@ -146,10 +146,10 @@ describe('three MVP paths through the real production runtime', () => {
     expect(present.stdout).not.toContain('WB_DRAFT_ONLY');
     delete payload.generation_id;
     const absent = runEntry(home, JSON.stringify(payload), 'UserPromptSubmit', options);
-    expect(absent.stderr).not.toContain('fixture-fetch-called');
-    expect(absent.stdout).not.toContain('WB_GAP_DELIVERY');
+    expect(absent.stderr).toContain('fixture-fetch-called');
+    expect(absent.stdout).toContain('WB_GAP_DELIVERY');
     expect(absent.stdout).toContain('WB_NATIVE_SCOPE');
-    if (plan === 'replace') expect(absent.stdout).toContain('WB_DRAFT_ONLY');
+    expect(absent.stdout).not.toContain('WB_DRAFT_ONLY');
   }, 30000);
 
   it('denies a protected live-rule tool call and leaves the target file unwritten; safe control stays neutral', async () => {

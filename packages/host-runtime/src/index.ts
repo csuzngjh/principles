@@ -586,8 +586,12 @@ export function createProductionHostRuntime(
             ...effectiveSessionSelection,
             ...(options.sessionSelectionDeadlineAt !== undefined ? { outerDeadlineAt: Math.min(options.sessionSelectionDeadlineAt, options.sessionSelection?.outerDeadlineAt ?? Infinity) } : {}),
             sessionId: event.context.sessionId,
-            ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),
-            ...(typeof event.context.promptContent === 'string' ? { currentInstruction: event.context.promptContent } : {}),
+            ...(event.context.transientPromptInput === true || (options.hostKind === 'workbuddy' && !event.context.turnId)
+              ? { transientInput: true as const }
+              : {
+                ...(event.context.turnId !== undefined ? { turnId: event.context.turnId } : {}),
+                ...(typeof event.context.promptContent === 'string' ? { currentInstruction: event.context.promptContent } : {}),
+              }),
           },
         } : {}),
         promptBudget: resolvePromptBudget({

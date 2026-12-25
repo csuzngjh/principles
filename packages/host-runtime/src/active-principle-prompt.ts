@@ -125,7 +125,7 @@ export interface ActivePrinciplePromptResult {
 
 export interface TieredSelectionReceipt {
   readonly mode: TieredSelectionMode;
-  readonly cacheLookup: 'hit_ok' | 'hit_partial' | 'cold_start' | 'corpus_changed' | 'expired';
+  readonly cacheLookup: 'hit_ok' | 'hit_partial' | 'cold_start' | 'corpus_changed' | 'expired' | 'transient_input';
   readonly refreshScheduled: boolean;
   readonly refreshReason: string;
   readonly alwaysOnIncludedIds: readonly string[];
@@ -137,6 +137,8 @@ export interface SessionSelectionOptions {
   readonly coordinator: SessionPrincipleSelectionCoordinator;
   readonly sessionId: string;
   readonly turnId?: string;
+  /** Keep Always-On and Native tiers, but never reuse/write a session score without a bound instruction. */
+  readonly transientInput?: true;
   readonly currentInstruction?: string;
   readonly model?: AdaptiveSelectionModel;
   readonly alwaysOnPrincipleIds?: ReadonlySet<string>;
@@ -743,7 +745,7 @@ export async function buildActivePrinciplePromptContext(input: {
       ] as const),
     );
     const corpusFingerprint = computePrincipleCorpusFingerprint(principles);
-    const lookup = ss.coordinator.getCachedScoresForTurn({
+    const lookup = ss.transientInput === true ? { hit: false as const, reason: 'transient_input' as const } : ss.coordinator.getCachedScoresForTurn({
       workspaceDir: input.workspaceDir,
       sessionId: ss.sessionId,
       corpusFingerprint,
@@ -773,7 +775,9 @@ export async function buildActivePrinciplePromptContext(input: {
     let refreshScheduled = false;
     let refreshReason = 'under_budget_passthrough';
     if (tieredPlan.mode !== 'under_budget_passthrough' || fitEligibleCount > passthroughMaxItems) {
-      if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
+      if (ss.transientInput === true) {
+        refreshReason = 'transient_input';
+      } else if (ss.model && typeof ss.currentInstruction === 'string' && ss.currentInstruction.trim().length > 0) {
         // Only what a score can change leaves the machine. An Always-On principle is packed by
         // tier and never reads a score; an oversized / unmeasured directive can never be
         // included. Every other directive of a non-passthrough plan IS score-dependent — it is

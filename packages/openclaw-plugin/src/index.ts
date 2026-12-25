@@ -29,6 +29,7 @@ export type { ConversationAccessCheckResult } from './core/config-health.js';
 // here, so it is re-exported rather than reimplemented (no second truth).
 export { assertExperimentPathInsideRoot } from './core/experiment-workspace-guard.js';
 import { beginAdaptiveTurn, clearAdaptiveTurn } from './hooks/adaptive-continuation.js';
+import { classifyAdaptivePromptInput, selectContextRelevantGap } from './hooks/adaptive-prompt-input.js';
 import { WorkspaceContext } from './core/workspace-context.js';
 import { ensureOpenClawLearningAuthorization } from './core/learning-authorization.js';
 import { handleBeforePromptBuild, beginAdaptivePromptInvocation, prepareOpenClawPromptRound } from './hooks/prompt.js';
@@ -170,7 +171,7 @@ export function syncMcpBindingFromExplicitWorkspace(options: {
   };
 }
 
-/** Native-gap scoring only on host-admitted user messages. */
+/** Advisory Native-gap scoring: bound instruction, unbound instruction, or local-only prepared context. */
 export async function resolveOpenClawNativeGap(
   event: PluginHookBeforePromptBuildEvent,
   context: PluginHookAgentContext,
@@ -184,21 +185,31 @@ export async function resolveOpenClawNativeGap(
   if (!sessionId?.trim() || !context.workspaceDir || !isUserInteractionTrigger(context.trigger)
     || isMinimalTrigger(context.trigger, sessionId)
     || readAdaptiveActivationConfig(api.pluginConfig, context.workspaceDir, Date.now())) return undefined;
-  const text = Object.getOwnPropertyDescriptor(event, 'currentUserMessage')?.value;
-  const id = Object.getOwnPropertyDescriptor(event, 'currentUserMessageId')?.value;
-  if (typeof text !== 'string' || !text.trim() || typeof id !== 'string' || !id.trim()
-    || resolveCurrentUserMessage(event, sessionId).isAgentToAgent) return undefined;
+  const input = classifyAdaptivePromptInput(event, context);
   const config = loadPdConfigForPlugin(context.workspaceDir);
   const key = JSON.stringify([context.workspaceDir, context.agentId, context.sessionKey, sessionId]);
   if (!config.ok || config.effective.config.features['host.openclaw.adaptive_activation']?.enabled !== true) {
     clearAdaptiveTurn(key);
     return undefined;
   }
-  const task = ['unknown', 'openclaw:session-unavailable'].includes(sessionId.trim()) ? undefined
-    : beginAdaptiveTurn(key, id, JSON.stringify(config.effective.config.adaptiveActivation ?? null), text);
+  if (input.kind !== 'identified_instruction') clearAdaptiveTurn(key);
+  if (input.kind === 'unavailable' || ['unknown', 'openclaw:session-unavailable'].includes(sessionId.trim())) return undefined;
+  if (input.kind === 'prepared_context') {
+    const deadlineAt = Date.now() + 2300; // same 2500ms host window minus 200ms output reserve
+    const result = selectContextRelevantGap(input.text, candidates, gapOptions);
+    api.logger.info(`[PD:AA] Native gap local_context:${result.reason} sends=0 offered=${candidates.length}`);
+    return result.target ? {
+      artifactId: result.target.artifactId, activationId: result.target.activationId, additiveOnly: true as const,
+      deadlineAt, signal: AbortSignal.timeout(Math.max(1, deadlineAt - Date.now())),
+    } : undefined;
+  }
+  const id = input.kind === 'identified_instruction' ? input.id : undefined;
+  const task = id === undefined ? undefined
+    : beginAdaptiveTurn(key, id, JSON.stringify(config.effective.config.adaptiveActivation ?? null), input.text);
   const adaptive = createAdaptivePriorityProviderForConfig(config.effective.config, context.workspaceDir, {
     flag: 'host.openclaw.adaptive_activation',
     outerDeadlineAt: Date.now() + 2500,
+    ...(id === undefined ? {allowUnidentifiedInstruction: true} : {}),
     ...(task?.prior ? {previousUserTask: task.prior} : {}),
     onDiagnostic: (line) => {
       if (line.sends === 1 && line.validatedAt !== null) task?.validated();
@@ -211,7 +222,7 @@ export async function resolveOpenClawNativeGap(
   }
   return adaptive.provider({
     ...hostEvent,
-    context: { ...hostEvent.context, sessionId, turnId: id, promptContent: text },
+    context: { ...hostEvent.context, sessionId, turnId: id, promptContent: input.text },
   }, candidates, gapOptions);
 }
 

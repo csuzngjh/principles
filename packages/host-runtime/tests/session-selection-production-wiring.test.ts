@@ -131,6 +131,41 @@ afterEach(() => {
 });
 
 describe('createProductionHostRuntime session-level async Decisions wiring (Phase 3)', () => {
+  it('keeps Always-On tiers but neither consults nor updates the session scorer on unbound OpenClaw input', async () => {
+    const workspaceDir = makeTempWorkspace();
+    const pids = await seedActivations(workspaceDir, 8);
+    const coordinator = new SessionPrincipleSelectionCoordinator();
+    const lookup = vi.spyOn(coordinator, 'getCachedScoresForTurn');
+    const schedule = vi.spyOn(coordinator, 'scheduleBackgroundRefresh');
+    const fetchImpl = vi.fn(async () => new Response('', {status: 503}));
+    const observed: ActivePrinciplePromptResult[] = [];
+    const runtime = createProductionHostRuntime({
+      hostKind: 'openclaw',
+      sessionSelection: { coordinator, model: TEST_MODEL, alwaysOnPrincipleIds: new Set([pids[7]!]), fetchImpl },
+      async beforePromptBuild(event, prompt) {
+        observed.push(prompt);
+        return { decision: 'modify', source: event.source, additionalContext: prompt.additionalContext };
+      },
+    });
+    const context = {
+      workspaceDir, sessionId: 'sess-transient', turnId: 'run-only',
+      promptContent: 'private prepared context',
+      modelContext: { contextTokenBudget: 40_000, contextWindowSource: 'model' as const },
+    };
+    const event = {kind: 'before_prompt_build' as const, source: 'test', rawPayload: {}};
+    await runtime.dispatch({...event, context: {...context, transientPromptInput: true}});
+    expect(observed[0]?.tieredSelection).toMatchObject({cacheLookup: 'transient_input', refreshScheduled: false});
+    expect(observed[0]?.principleIds).toContain(pids[7]);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(schedule).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    // A separate, genuinely identified current instruction still takes the
+    // existing remote scoring path. No prepared context becomes its anchor.
+    await runtime.dispatch({...event, context: {...context, turnId: 'admitted-1', promptContent: 'check relevant invariants'}});
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(schedule).toHaveBeenCalledWith(expect.objectContaining({currentInstruction: 'check relevant invariants', turnId: 'admitted-1'}));
+  });
+
   it('runs cold-start fallback on turn 1, populates cache asynchronously, and serves Always-On + scored match on turn 2 continuation', async () => {
     const workspaceDir = makeTempWorkspace();
     const pids = await seedActivations(workspaceDir, 8);
