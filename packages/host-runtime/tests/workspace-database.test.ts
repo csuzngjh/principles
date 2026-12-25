@@ -125,13 +125,11 @@ describe('workspace-database unified SQLite factory (PRI-1360)', () => {
     }
   });
 
-  it('architecture guard: enforces zero raw new Database() or runtime better-sqlite3 imports outside workspace-database.ts', () => {
+  it('architecture guard: enforces zero raw new Database() or runtime better-sqlite3 imports across host-runtime/src', () => {
     const srcDir = fileURLToPath(new URL('../src', import.meta.url));
-    const allowedBoundary = path.resolve(srcDir, 'workspace-database.ts');
     const violations: string[] = [];
 
     for (const filePath of collectTsFiles(srcDir)) {
-      if (path.resolve(filePath) === allowedBoundary) continue;
       const rel = path.relative(srcDir, filePath).replace(/\\/g, '/');
       const raw = fs.readFileSync(filePath, 'utf8');
       // Strip block and line comments so JSDoc mentions never cause false positives.

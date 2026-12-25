@@ -31,6 +31,7 @@
     "./runtime/receipt-coverage",
     "./runtime/request-budget",
     "./runtime/research-send-gate",
+    "./runtime/sqlite-open",
     "./runtime/storage-paths",
     "./runtime/store/workspace-leak-guard",
     "./runtime/trajectory-schema",
@@ -2865,6 +2866,17 @@
       "count": 1,
       "symbols": [
         "createResearchSendGateFetch"
+      ]
+    },
+    {
+      "entry": "./runtime/sqlite-open",
+      "source": "src/runtime/sqlite-open-public.ts",
+      "count": 4,
+      "symbols": [
+        "DEFAULT_CORE_SQLITE_BUSY_TIMEOUT_MS",
+        "OpenCoreSqliteDatabaseOptions",
+        "openCoreSqliteDatabase",
+        "safeCloseCoreSqliteDatabase"
       ]
     },
     {

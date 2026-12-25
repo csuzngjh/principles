@@ -3,6 +3,66 @@
   "_comment": "Export admissions for packages/principles-core. Schema and rules: scripts/check-core-export-surface.mjs. Every record needs expiresAt; consumers are parsed and must import AND use the symbol.",
   "admissions": [
     {
+      "entry": "./runtime/sqlite-open",
+      "symbol": "./runtime/sqlite-open",
+      "kind": "subpath",
+      "addedIn": "PRI-1360",
+      "expiresAt": "2027-12-25",
+      "consumers": [
+        "packages/host-runtime/src/workspace-database.ts"
+      ],
+      "whyNotInternal": "host-runtime must delegate workspace SQLite opening to the single canonical primitive in principles-core rather than maintaining a duplicate better-sqlite3 open implementation.",
+      "alternativeConsidered": "Keeping a duplicate openSqliteDatabase in host-runtime violated single-authority consolidation; adding a new storage package adds unnecessary workspace overhead."
+    },
+    {
+      "entry": "./runtime/sqlite-open",
+      "symbol": "DEFAULT_CORE_SQLITE_BUSY_TIMEOUT_MS",
+      "kind": "value",
+      "addedIn": "PRI-1360",
+      "expiresAt": "2027-12-25",
+      "consumers": [
+        "packages/host-runtime/src/workspace-database.ts"
+      ],
+      "whyNotInternal": "host-runtime re-exports the canonical default busy_timeout constant from principles-core so both packages share one authoritative timeout value.",
+      "alternativeConsidered": "Duplicating the 5000ms literal in host-runtime risks silent drift between core and host-runtime SQLite connections."
+    },
+    {
+      "entry": "./runtime/sqlite-open",
+      "symbol": "openCoreSqliteDatabase",
+      "kind": "value",
+      "addedIn": "PRI-1360",
+      "expiresAt": "2027-12-25",
+      "consumers": [
+        "packages/host-runtime/src/workspace-database.ts"
+      ],
+      "whyNotInternal": "host-runtime delegates openSqliteDatabase and openWorkspaceTrajectoryDatabase directly to openCoreSqliteDatabase so all SQLite handles share one boundary.",
+      "alternativeConsidered": "Re-implementing openSqliteDatabase inside host-runtime caused duplicated PRAGMA, schema-convergence, and cleanup logic."
+    },
+    {
+      "entry": "./runtime/sqlite-open",
+      "symbol": "safeCloseCoreSqliteDatabase",
+      "kind": "value",
+      "addedIn": "PRI-1360",
+      "expiresAt": "2027-12-25",
+      "consumers": [
+        "packages/host-runtime/src/workspace-database.ts"
+      ],
+      "whyNotInternal": "host-runtime delegates safeCloseSqliteDatabase directly to the canonical exception-safe handle close helper in principles-core.",
+      "alternativeConsidered": "Keeping a second try/catch close wrapper in host-runtime duplicates the exact cleanup helper maintained by core."
+    },
+    {
+      "entry": "./runtime/sqlite-open",
+      "symbol": "OpenCoreSqliteDatabaseOptions",
+      "kind": "type",
+      "addedIn": "PRI-1360",
+      "expiresAt": "2027-12-25",
+      "consumers": [
+        "packages/host-runtime/src/workspace-database.ts"
+      ],
+      "whyNotInternal": "host-runtime aliases OpenSqliteDatabaseOptions to OpenCoreSqliteDatabaseOptions so callers remain strictly typed against the canonical primitive options.",
+      "alternativeConsidered": "Declaring a parallel structural options interface in host-runtime would silently drift when core updates connection options."
+    },
+    {
       "entry": "./runtime",
       "symbol": "finishOwnerCreateTail",
       "kind": "value",
