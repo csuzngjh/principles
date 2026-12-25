@@ -527,7 +527,7 @@ describe('worker cycle — Reuse Review Gate park reporting (PRI-917 v0.3.3 revi
     process.env.PD_WORKER_REUSE_TEST_KEY = 'test-key';
     try {
       addPrincipleToLedger(path.join(ws.root, '.state'), {
-        id: 'p-dup-target',
+        id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
         version: 1,
         text: '修改前先调查已有实现',
         triggerPattern: '修改前',
@@ -550,7 +550,7 @@ describe('worker cycle — Reuse Review Gate park reporting (PRI-917 v0.3.3 revi
       // principle. Everything around it is the production path.
       vi.spyOn(ReuseEvaluationRunner.prototype, 'recommend').mockResolvedValue({
         recommendation: 'reuse',
-        selectedPrincipleId: 'p-dup-target',
+        selectedPrincipleId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
         confidence: 0.9,
         rationale: 'same experience',
       });
