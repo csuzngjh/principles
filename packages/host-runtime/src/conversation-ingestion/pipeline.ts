@@ -443,7 +443,8 @@ function runIngestion(args: RunIngestionArgs, consentGeneration?: string): Conve
             : delta.compactionTimestamp,
         };
       })()),
-      ...(delta.rollbackTurns.length > 0 ? { rollbackTurns: delta.rollbackTurns } : {}),
+      ...(delta.rollbackMarkers !== undefined ? { rollbackMarkers: delta.rollbackMarkers }
+        : delta.rollbackTurns.length > 0 ? { rollbackTurns: delta.rollbackTurns } : {}),
       now,
     }, assessWithinTransaction);
   };

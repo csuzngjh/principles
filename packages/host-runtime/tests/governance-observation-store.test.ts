@@ -406,6 +406,28 @@ describe('compaction and rollback markers (G1 §6)', () => {
   });
 });
 
+describe('overlapping transcript reads', () => {
+  it('does not reapply a rollback already covered by the durable checkpoint', () => {
+    const rollout = { hostKind: 'codex' as const, rolloutIdentity: 'rollout-uuid-1', rootSessionId: 'root-session-1' };
+    const obs = ['keep', 'undo', 'next'].map((turn, index) => observation({
+      kind: 'user_turn', hostTurnId: turn, logicalObservationKey: 'local-' + turn,
+      recordByteStart: 100 * index, visibleText: turn,
+    }));
+    const rollbackMarkers = [{ recordByteStart: 150, numTurns: 1 }];
+    const checkpoint = { ...rollout, byteOffset: 180, lastOrdinal: 3, incompleteTail: false };
+    expect(ingest({ rollout, observations: obs.slice(0, 2), checkpoint, rollbackMarkers }).ok).toBe(true);
+    // The slower reader started from zero and includes both the old marker and a new turn.
+    const overlap = ingest({ rollout, observations: obs, rollbackMarkers, checkpoint: { ...checkpoint, byteOffset: 250, lastOrdinal: 4 } });
+    expect(overlap.ok).toBe(true);
+    expect(overlap.warnings).not.toContain('rollback_marker_applied:1');
+    const listed = listGovernanceObservations({ workspaceDir });
+    if (!listed.ok) throw new Error('list failed');
+    expect(Object.fromEntries(listed.observations.map(row => [row.hostTurnId, row.visibleText]))).toEqual({
+      keep: 'keep', undo: null, next: 'next',
+    });
+  });
+});
+
 describe('checkpoint durability', () => {
   it('lists all codex checkpoints oldest-updated-first for worker catch-up (PRI-624)', () => {
     expect(ingest({

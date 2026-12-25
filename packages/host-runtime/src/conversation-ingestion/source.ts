@@ -20,7 +20,7 @@
  *     and the checkpoint does not advance past it.
  */
 import fs from 'node:fs';
-import type { GovernanceCheckpointRecord, GovernanceObservationHostKind, GovernanceObservationInput } from '../governance-observation-store.js';
+import type { GovernanceCheckpointRecord, GovernanceObservationHostKind, GovernanceObservationInput, GovernanceRollbackMarker } from '../governance-observation-store.js';
 
 /** Bounded single-window read: 1 MiB per invocation (hosts loop from checkpoints). */
 export const CONVERSATION_INGESTION_MAX_BATCH_BYTES = 1024 * 1024;
@@ -184,6 +184,8 @@ export interface TranscriptDelta {
   /** Compaction marker timestamp (Codex); hosts without the concept pass null. NEVER passed as a store tombstone speculatively. */
   readonly compactionTimestamp: string | null;
   readonly rollbackTurns: readonly number[];
+  /** Exact transcript positions when supplied by a position-aware adapter. */
+  readonly rollbackMarkers?: readonly GovernanceRollbackMarker[];
   readonly stop: TranscriptDecodeStop;
   /** Checkpoint byte offset to commit: start of the first unconsumed byte. */
   readonly nextByteOffset: number;

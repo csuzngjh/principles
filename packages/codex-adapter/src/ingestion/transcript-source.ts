@@ -102,6 +102,7 @@ export function createCodexTranscriptSource(context: CodexTranscriptSourceContex
         guard,
         compactionTimestamp: decoded.compactionTimestamp,
         rollbackTurns: decoded.rollbackTurns,
+        rollbackMarkers: decoded.rollbackMarkers,
         stop: decoded.stop,
         nextByteOffset: decoded.nextByteOffset,
         lastOrdinal: decoded.lastOrdinal,

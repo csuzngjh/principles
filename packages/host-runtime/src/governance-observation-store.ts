@@ -724,6 +724,11 @@ export interface GovernanceRolloutDescriptor {
   readonly agentDepth?: number;
 }
 
+export interface GovernanceRollbackMarker {
+  readonly numTurns: number;
+  readonly recordByteStart: number;
+}
+
 export interface IngestGovernanceObservationsInput {
   readonly workspaceDir: string;
   /** Rollout lineage, established even when a delta contains no projected observations (markers/skips only). */
@@ -734,6 +739,8 @@ export interface IngestGovernanceObservationsInput {
   readonly compactionTimestamp?: string;
   /** Sequential rollback markers (num_turns each) decoded from the transcript delta. */
   readonly rollbackTurns?: readonly number[];
+  /** When present, supersedes the legacy unpositioned counts. */
+  readonly rollbackMarkers?: readonly GovernanceRollbackMarker[];
   /**
    * PRI-1179: content bound for every stored `visible_text`, forwarded from the
    * conversation-ingestion text policy (bounded 200 / full 20,000). Absent =
@@ -807,6 +814,13 @@ export function ingestGovernanceObservations(
         }
       }
 
+      // Read under the same IMMEDIATE lock and before the watermark advances.
+      // A stale catch-up can overlap a newer commit without replaying its markers.
+      const priorByteOffset = input.rollbackMarkers?.length && input.checkpoint
+        ? rowField(db.prepare('SELECT byte_offset FROM governance_transcript_checkpoints WHERE host_kind = ? AND rollout_identity = ?')
+          .get(input.checkpoint.hostKind, input.checkpoint.rolloutIdentity), 'byte_offset')
+        : undefined;
+
       // Durable checkpoint: advances only in the transaction that commits its
       // decoded observations (SPEC §8) — including deltas that contained only
       // skipped or unknown records. A conflict or malformed record stops the
@@ -853,13 +867,19 @@ export function ingestGovernanceObservations(
         expireRows(db, stale.map((row) => Number(rowField(row, 'id'))).filter((id) => Number.isInteger(id)), { now, klass: 'rolled_back' });
         warnings.push('compaction_marker_applied');
       }
-      if (Array.isArray(input.rollbackTurns) && input.rollbackTurns.length > 0 && rolloutRowId !== null) {
+      const markers = input.rollbackMarkers ?? input.rollbackTurns;
+      if (markers?.length && rolloutRowId !== null) {
         let rolledBackTurns = 0;
-        for (const markerTurns of input.rollbackTurns) {
+        for (const marker of markers) {
+          const markerTurns = typeof marker === 'number' ? marker : marker.numTurns;
+          const boundary = typeof marker === 'number' ? undefined : marker.recordByteStart;
+          if (boundary !== undefined && typeof priorByteOffset === 'number' && boundary < priorByteOffset) continue;
           if (typeof markerTurns !== 'number' || markerTurns <= 0) continue;
           // The LAST N logical turns in canonical source order (live-only
           // turns are the newest; replayed turns order by transcript bytes).
-          const turns = listTurnsInSourceOrder(db, rolloutRowId).slice(-markerTurns);
+          const turns = listTurnsInSourceOrder(db, rolloutRowId)
+            .filter(turn => boundary === undefined || turn.turnOrder === null || turn.turnOrder < boundary)
+            .slice(-markerTurns);
           const ids: number[] = [];
           for (const turn of turns) {
             ids.push(...turnObservationIds(db, rolloutRowId, turn.hostTurnId));
@@ -867,7 +887,7 @@ export function ingestGovernanceObservations(
           expireRows(db, ids, { now, klass: 'rolled_back' });
           rolledBackTurns += markerTurns;
         }
-        warnings.push(`rollback_marker_applied:${rolledBackTurns}`);
+        if (rolledBackTurns > 0) warnings.push(`rollback_marker_applied:${rolledBackTurns}`);
       }
 
       if (rolloutRowId !== null) completePendingTails(db, rolloutRowId, now);
