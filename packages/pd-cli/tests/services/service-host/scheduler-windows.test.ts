@@ -346,7 +346,7 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(result).toMatchObject({ ok: false, kind: 'command_failed' });
     expect(calls).toHaveLength(2);
     const mutation = scriptAt(calls, 1);
-    expect(mutation.indexOf('Add-Type')).toBeLessThan(mutation.indexOf('RegisterTask'));
+    expect(mutation.indexOf('& $compiler')).toBeLessThan(mutation.indexOf('RegisterTask'));
     expect(mutation.indexOf('$probe.ExitCode')).toBeLessThan(mutation.indexOf('RegisterTask'));
     expect(mutation).not.toContain('Unregister-ScheduledTask');
     expect(mutation).toContain('Start-Process -FilePath $stageExe');

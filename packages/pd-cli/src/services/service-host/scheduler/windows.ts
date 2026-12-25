@@ -782,11 +782,28 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
   $launcher = $env:PD_TASK_LAUNCHER
   $launcherDir = Split-Path -Parent $launcher
   if (Test-Path -LiteralPath $launcherDir) { throw "PD quiet launcher path already exists" }
-  $stage = $launcherDir + '.tmp-' + [Guid]::NewGuid().ToString('N')
+  $stage = Join-Path (Split-Path -Parent $launcherDir) ('compile-' + [Guid]::NewGuid().ToString('N'))
   try {
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     $stageExe = Join-Path $stage 'pd-service-launch.exe'
-    Add-Type -TypeDefinition $env:PD_TASK_LAUNCHER_SOURCE -Language CSharp -OutputAssembly $stageExe -OutputType WindowsApplication
+    # Windows legacy CodeDom can fail on long nested temporary paths. Use
+    # the compiler bundled with this PowerShell runtime and explicit short
+    # source/output paths in this same unique stage, rather than Add-Type's
+    # implicit temporary files or any compiler discovered on PATH.
+    $compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    $sourceFile = Join-Path $stage 'launcher.cs'
+    [IO.File]::WriteAllText($sourceFile, $env:PD_TASK_LAUNCHER_SOURCE, [Text.Encoding]::UTF8)
+    $oldTemp = $env:TEMP
+    $oldTmp = $env:TMP
+    try {
+      $env:TEMP = $stage
+      $env:TMP = $stage
+      $compilerOutput = & $compiler /nologo /noconfig /target:winexe "/out:$stageExe" $sourceFile 2>&1
+      if ($LASTEXITCODE -ne 0) { throw ("PD Windows quiet launcher compilation failed: " + ($compilerOutput -join ' ')) }
+    } finally {
+      $env:TEMP = $oldTemp
+      $env:TMP = $oldTmp
+    }
     $probe = Start-Process -FilePath $stageExe -ArgumentList '--probe' -WorkingDirectory $env:PD_TASK_HOME -WindowStyle Hidden -Wait -PassThru
     if ($probe.ExitCode -ne 0) { throw "PD Windows quiet launcher unavailable (exit $($probe.ExitCode))" }
     [IO.Directory]::Move($stage, $launcherDir)
