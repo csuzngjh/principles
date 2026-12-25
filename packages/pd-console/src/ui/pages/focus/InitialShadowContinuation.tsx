@@ -24,8 +24,12 @@ export function InitialShadowContinuation({ approvalId, locked, initialReview }:
     return () => { active = false; };
   }, [approvalId, initialReview]);
 
+  const canContinue = review?.initialShadowPending === true || review?.initialPromptPending === true;
+  const [startedPrompt, setStartedPrompt] = useState(false);
+  const prompt = review?.initialPromptPending === true || startedPrompt;
+
   async function start() {
-    if (locked || working.current || review?.initialShadowPending !== true
+    if (locked || working.current || !canContinue || !review
       || review.expectedReview.approvalId !== approvalId) return;
     working.current = true;
     setBusy(true);
@@ -35,7 +39,7 @@ export function InitialShadowContinuation({ approvalId, locked, initialReview }:
       // original held-out host, approved artifact and current Owner.
       const result = await approveApproval(approvalId, undefined, { expectedReview: review.expectedReview, retryActivation: true });
       setMessage(result.success ? 'started' : 'failed');
-      if (result.success) setReview(null);
+      if (result.success) { setStartedPrompt(prompt); setReview(null); }
       else {
         const latest = await fetchApprovalReview(approvalId);
         setReview(latest.success ? latest.data : null);
@@ -48,16 +52,17 @@ export function InitialShadowContinuation({ approvalId, locked, initialReview }:
     }
   }
 
-  if (review?.initialShadowPending !== true && message === undefined) {
+  if (!canContinue && message === undefined) {
     return initialReview === undefined ? <p role="status">{t(loading ? 'pages.focus.workbench.loading' : 'pages.focus.workbench.notCurrentBody')}</p> : null;
   }
   return <section className="judgment-panel">
-    {review?.initialShadowPending === true && message === undefined
-      && <p role="status">{t('pages.focus.workbench.initialShadowPending')}</p>}
+    {canContinue && message === undefined
+      && <p role="status">{t(prompt ? 'pages.focus.workbench.initialPromptPending' : 'pages.focus.workbench.initialShadowPending')}</p>}
     {message !== undefined && <p role={message === 'failed' ? 'alert' : 'status'}>
-      {t(message === 'started' ? 'pages.focus.workbench.initialShadowStarted' : 'pages.focus.workbench.initialShadowFailed')}
+      {t(prompt ? message === 'started' ? 'pages.focus.workbench.initialPromptStarted' : 'pages.focus.workbench.initialPromptFailed'
+        : message === 'started' ? 'pages.focus.workbench.initialShadowStarted' : 'pages.focus.workbench.initialShadowFailed')}
     </p>}
-    {review?.initialShadowPending === true && !locked && <button type="button" className="reflection-link"
-      disabled={busy} onClick={() => { void start(); }}>{t('pages.focus.workbench.initialShadowContinue')}</button>}
+    {canContinue && !locked && <button type="button" className="reflection-link"
+      disabled={busy} onClick={() => { void start(); }}>{t(prompt ? 'pages.focus.workbench.initialPromptContinue' : 'pages.focus.workbench.initialShadowContinue')}</button>}
   </section>;
 }

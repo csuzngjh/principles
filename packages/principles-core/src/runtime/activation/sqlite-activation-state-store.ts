@@ -78,7 +78,20 @@ function mapRowToRecord(row: unknown): ActivationStatusRecord | null {
 
 export class SqliteActivationStateStore implements ActivationStateReadModel {
   constructor(private readonly connection: SqliteConnection,
-    private readonly machineSourceDecisionAuthority?:MachineSourceRuleDecisionAuthority) {}
+    private readonly machineSourceDecisionAuthority?:MachineSourceRuleDecisionAuthority,
+    private readonly initialPrompt?: { artifactId:string; digest:string; stillEligible:()=>boolean }) {}
+
+  /** A continuation is never a request to reactivate a deliberately stopped prompt. Inside BEGIN IMMEDIATE. */
+  private assertInitialPrompt(record: ActivationStatusRecord):void {
+    const guard = this.initialPrompt;
+    if (!guard) return;
+    const db = this.connection.getDb();
+    const artifact = db.prepare('SELECT * FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId);
+    if (record.channel !== 'prompt' || record.artifactId !== guard.artifactId || !isPiArtifactRow(artifact)
+      || computeArtifactDigest(mapPiArtifactRow(artifact)) !== guard.digest || !guard.stillEligible()) {
+      throw new Error('initial_prompt_recovery_no_longer_current');
+    }
+  }
 
   private isMachineSource(artifactId:string,raw:unknown):boolean {
     return (isRecord(raw)&&typeof raw.content_json==='string'&&hasMachineSourceIdentityReceipt(raw.content_json))
@@ -125,6 +138,7 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     }
     db.exec('BEGIN IMMEDIATE');
     try {
+      this.assertInitialPrompt(record);
       if (this.isMachineSource(record.artifactId, db.prepare('SELECT content_json FROM pi_artifacts WHERE artifact_id=?').get(record.artifactId))) {
         throw new Error('machine_source_rule_requires_verified_shadow_decision');
       }
@@ -411,6 +425,7 @@ export class SqliteActivationStateStore implements ActivationStateReadModel {
     const supersedeKey = `supersede-${cfg.channel}:${newRecord.activationId}:${input.supersededActivationId}`;
     db.exec('BEGIN IMMEDIATE');
     try {
+      this.assertInitialPrompt(newRecord);
       const oldRows = db.prepare('SELECT * FROM activations WHERE activation_id = ? AND artifact_id = ?').all(input.supersededActivationId, input.supersededArtifactId);
       const [oldRaw] = oldRows;
       const old = mapRowToRecord(oldRaw);

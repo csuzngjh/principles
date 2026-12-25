@@ -1,3 +1,5 @@
+import { updatePrinciple } from '@principles/core/principle-tree-ledger';
+import { SqliteActivationStateStore } from '@principles/core/runtime';
 /**
  * Governance Approve → Activation Cross-Table Integration Tests
  *
@@ -23,7 +25,7 @@
  *   - ERR-026/037 (EP-09): fixtures match production schema (pi_artifacts +
  *     approvals tables created by real SqliteConnection)
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1538,4 +1540,64 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
       .prepare('UPDATE activations SET deactivated_at = ? WHERE artifact_id = ?')
       .run(new Date().toISOString(), fillerArtifact);
   });
+  it.each(['temporary','persistent'] as const)('recovers an approved first prompt after a %s write failure without a second decision', async kind => {
+    const pid=newPrincipleId(), aid='artifact-'+pid, id='approval-'+pid;
+    const db=sqliteConn.getDb();
+    seedLedgerPrinciple(pid);
+    await seedPrincipleArtifact(aid,{sourcePrincipleId:pid,contentJson:{principleId:pid,text:'First prompt '+pid}});
+    await seedPendingApproval(id,aid,'prompt');
+    const detail=async()=>getDataObject((await fetchJson('/api/approvals/'+id)).body);
+    const review=(await detail())?.review;
+    if (!isRecord(review)) throw Error('missing approval guard');
+    const post=(retry:boolean)=>fetchJson('/api/approvals/'+id+'/approve',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({expectedReview:review.expectedReview,...(retry?{retryActivation:true}:{note:'original approval'})})});
+    const decision=()=>db.prepare('SELECT status,decided_by,decided_at,decision_note,artifact_digest FROM approvals WHERE approval_id=?').get(id);
+    const count=()=>db.prepare('SELECT count(*) AS n FROM activations WHERE artifact_id=?').get(aid);
+    const spy=kind==='temporary'?vi.spyOn(SqliteActivationStateStore.prototype,'recordActivation').mockRejectedValueOnce(new Error('database is locked')):undefined;
+    if(kind==='persistent') db.exec("CREATE TRIGGER fixture_fail_prompt BEFORE INSERT ON activations WHEN NEW.channel='prompt' BEGIN SELECT RAISE(ABORT,'fixture persistent write failure'); END");
+    try {
+      const result=await post(false);
+      if(kind==='temporary') {
+        expect(result.status).toBe(200); expect(spy).toHaveBeenCalledTimes(2);
+      } else {
+        expect(result.status).toBe(500);
+        expect(await detail()).toMatchObject({status:'approved',initialPromptPending:true});
+        const original=decision();
+        expect(original).toMatchObject({status:'approved',decision_note:'original approval'});
+        expect(count()).toEqual({n:0});
+        expect(JSON.stringify((await fetchJson('/api/approvals/grouped')).body)).toContain('"initialPromptPending":true');
+        expect((await post(true)).status).toBe(500);
+        expect(decision()).toEqual(original);
+        db.exec('DROP TRIGGER fixture_fail_prompt');
+        expect((await post(true)).status).toBe(200); expect(decision()).toEqual(original);
+      }
+      expect(count()).toEqual({n:1}); expect((await detail())?.initialPromptPending).toBeUndefined();
+      db.prepare("UPDATE activations SET deactivated_at=? WHERE artifact_id=?").run(new Date().toISOString(),aid);
+      expect((await post(true)).status).toBe(409);
+      expect(db.prepare("SELECT 1 FROM activations WHERE artifact_id=? AND deactivated_at IS NULL").get(aid)).toBeUndefined();
+    } finally { spy?.mockRestore(); db.exec('DROP TRIGGER IF EXISTS fixture_fail_prompt'); }
+  });
+  it.each(['archived','rejected','drift','unproven'] as const)('does not continue %s input on an old approval', async mode=>{
+    const pid=newPrincipleId(), aid='ar-'+pid, id='apr-'+pid;
+    seedLedgerPrinciple(pid);
+    await seedPrincipleArtifact(aid,{sourcePrincipleId:pid,contentJson:{principleId:pid,text:'Keep '+pid}});
+    await seedPendingApproval(id,aid,'prompt');
+    const read=async()=>getDataObject((await fetchJson('/api/approvals/'+id)).body);
+    const guard=(await read())?.review;
+    if (!isRecord(guard)) throw Error('missing review');
+    const submit=(retry:boolean)=>fetchJson('/api/approvals/'+id+'/approve',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({expectedReview:guard.expectedReview,...(retry?{retryActivation:true}:{})})});
+    const db=sqliteConn.getDb();
+    const spy=vi.spyOn(SqliteActivationStateStore.prototype,'recordActivation').mockRejectedValueOnce(new Error('temporary refusal for test'));
+    try {
+      expect((await submit(false)).status).toBe(500); expect((await read())?.initialPromptPending).toBe(true);
+      if(mode==='archived') updatePrinciple(path.join(tmpDir,'.state'),pid,{status:'archived'});
+      if(mode==='rejected') db.prepare("UPDATE approvals SET status='rejected' WHERE approval_id=?").run(id);
+      if(mode==='drift') db.prepare("UPDATE pi_artifacts SET content_json=? WHERE artifact_id=?").run(JSON.stringify({principleId:pid,text:'Changed material.'}),aid);
+      if(mode==='unproven') db.prepare("DELETE FROM console_initial_prompt_failures WHERE approval_id=?").run(id);
+      expect((await read())?.initialPromptPending).toBeUndefined(); expect((await submit(true)).status).toBe(409);
+      expect(db.prepare('SELECT 1 FROM activations WHERE artifact_id=?').get(aid)).toBeUndefined();
+    } finally { spy.mockRestore(); }
+  });
+
 });

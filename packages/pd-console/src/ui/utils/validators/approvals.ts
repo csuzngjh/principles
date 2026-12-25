@@ -176,6 +176,7 @@ export interface ApprovalGroupRecordData {
   createdAt: string;
   status: string;
   /** Server-proven reason THIS record cannot be approved right now. */
+  initialPromptPending?: true;
   approveBlock?: ApprovalApproveBlockData;
   /** This record's own revision review is incomplete; absent = no such defect. */
   revisionReviewUnavailable?: boolean;
@@ -196,6 +197,7 @@ function validateApprovalGroupRecord(v: unknown): ApprovalGroupRecordData | null
   const record: ApprovalGroupRecordData = { id: v.id, artifactId: v.artifactId, channel: v.channel, createdAt: v.createdAt, status: v.status };
   // The fence is per record: a malformed value is dropped (the card then keeps
   // its previous approve-enabled behavior), never trusted via `as` (rc-1/rc-2).
+  if (v.initialPromptPending === true && record.status === 'approved' && record.channel === 'prompt') record.initialPromptPending=true;
   if (Object.hasOwn(v, 'approveBlock')) {
     const block = validateApproveBlock(v.approveBlock);
     if (block !== undefined) record.approveBlock = block;

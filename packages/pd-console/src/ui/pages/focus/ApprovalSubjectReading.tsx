@@ -228,7 +228,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
         if (trackDay && ownOutcome) rememberReviewAction(action, dailyId, [dailyId]);
         if (result.success && result.data.briefAuditFailed) message += ' ' + t('pages.brief.auditFailed');
         setResultText(message);
-        if (fresh.initialShadowPending !== true) onResolved?.(message);
+        if (fresh.initialShadowPending !== true && fresh.initialPromptPending !== true) onResolved?.(message);
         return;
       }
       if (!result.success) setError(t(result.status === undefined ? 'pages.focus.workbench.resultUnknown' : 'pages.focus.workbench.notRecorded') + ' ' + [result.error, result.nextAction].filter(Boolean).join(' '));
@@ -264,7 +264,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
     if (resultText) return <section className="judgment-panel" data-testid="judgment-outcome">
       <h2>{t('pages.judgment.receipt')}</h2>
       <p role="status" className="mt-3 text-reading text-gov" data-testid="reflection-receipt">{resultText}</p>
-      {review.initialShadowPending === true
+      {(review.initialShadowPending === true || review.initialPromptPending === true)
         ? <InitialShadowContinuation key={approvalId} approvalId={approvalId} initialReview={review} locked={Boolean(lockedReason)} />
         : review.approval.status === 'approved' && <ActivationReceipt principleId={principleId} artifactId={artifactId} />}
     </section>;
@@ -487,7 +487,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
       {lockedReason && <p role="alert" className="mb-3 text-body leading-relaxed text-amber">{lockedReason}</p>}
       {error && <p role="alert" className="mb-3 text-body leading-relaxed text-amber">{error}</p>}
       {resultText && <p role="status" className="mb-3 text-sm leading-relaxed text-ink">{resultText}</p>}
-      {review?.initialShadowPending === true && <InitialShadowContinuation key={approvalId} approvalId={approvalId}
+      {(review?.initialShadowPending === true || review?.initialPromptPending === true) && <InitialShadowContinuation key={approvalId} approvalId={approvalId}
         initialReview={review} locked={Boolean(lockedReason)} />}
       {!review && !loading && <button type="button" className="text-sm text-gov underline" onClick={() => { void read(); }}>{t('pages.focus.workbench.retry')}</button>}
       {review?.approval.status === 'pending' && <>
