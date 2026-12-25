@@ -42,9 +42,12 @@ const stopProbePid = path.join(pdHome, 'stop-probe.pid');
 
 function prepareFixture(): void {
   mkdirSync(path.dirname(registration.cliEntry), { recursive: true });
-  // Query the Node process console from a hidden child on the real Windows CI
-  // runner. CREATE_NO_WINDOW must mean no attached console, not simply a
-  // hidden HWND. Capture GetLastWin32Error inside the same native call boundary.
+  // Sample the Node process console from a hidden child on the real Windows
+  // CI runner. CREATE_NO_WINDOW promises no console window, not necessarily
+  // no attachable console session; an invisible console is not a popup.
+  // https://learn.microsoft.com/windows/win32/procthread/process-creation-flags
+  // Capture GetLastWin32Error in the native call boundary; do not turn a probe
+  // failure into invisible. This cannot observe a user's Windows Terminal UI.
   const consoleProbe = [
     "Add-Type -TypeDefinition @'",
     'using System; using System.Runtime.InteropServices;',
@@ -54,10 +57,20 @@ function prepareFixture(): void {
     ' [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();',
     ' [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);',
     ' public static string Probe(uint pid) {',
-    '   FreeConsole();',
-    '   if (AttachConsole(pid)) return IsWindowVisible(GetConsoleWindow()) ? "visible" : "hidden";',
-    '   int error = Marshal.GetLastWin32Error();',
-    '   return error == 6 ? "none" : "error:" + error;',
+    '   bool attached = false;',
+    '   for (int sample = 0; sample < 10; sample++) {',
+    '     if (!attached) {',
+    '       FreeConsole();',
+    '       attached = AttachConsole(pid);',
+    '       if (!attached) {',
+    '         int error = Marshal.GetLastWin32Error();',
+    '         if (error != 6) return "error:" + error;',
+    '       }',
+    '     }',
+    '     if (attached && IsWindowVisible(GetConsoleWindow())) return "visible";',
+    '     System.Threading.Thread.Sleep(50);',
+    '   }',
+    '   return attached ? "hidden" : "none";',
     ' }',
     '}',
     "'@",
@@ -295,10 +308,11 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
       if (!status.ok) return;
       expect(status.facts.lastRunAt).not.toBeNull();
       expect(status.facts.lastResult).toBe('23');
-      expect(JSON.parse(readFileSync(fixtureReceipt, 'utf8'))).toEqual({
+      const receipt = JSON.parse(readFileSync(fixtureReceipt, 'utf8'));
+      expect(receipt).toEqual({
         argv: schedulerInvocationArgs(registration, { schedulerQuiet: true }),
         cwd: registration.pdHome,
-        visibility: 'none',
+        visibility: expect.stringMatching(/^(?:none|hidden)$/),
       });
     },
   );

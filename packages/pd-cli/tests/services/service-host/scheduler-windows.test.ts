@@ -351,7 +351,8 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(mutation).not.toContain('Unregister-ScheduledTask');
     expect(mutation).toContain('Start-Process -FilePath $stageExe');
     expect(mutation).not.toContain('Start-Process -FilePath $launcher');
-    expect(calls[1]?.extraEnv?.PD_TASK_LAUNCHER_SOURCE).toContain('CreateNoWindow');
+    expect(calls[1]?.extraEnv?.PD_TASK_LAUNCHER_SOURCE).toContain('CreateNoWindow = 0x08000000');
+    expect(calls[1]?.extraEnv?.PD_TASK_LAUNCHER_SOURCE).toContain('CreateNoWindow | ExtendedStartupInfoPresent');
     expect(calls[1]?.extraEnv?.PD_TASK_LAUNCHER_SOURCE).toContain('KillOnJobClose');
   });
 
