@@ -1,5 +1,18 @@
 # Changelog
 
+## 14.6.1
+
+### Patch Changes
+
+- 41f8a92: Assemble a validated RulePolicy when an eligible Owner accepts the current evaluator result, preserving the original machine verdict and the separate rollout approval gate.
+- 6f7c878: Reuse the Artificer input already matched to a durable evaluator completion intent or Owner resolution, so a redundant failed lookup cannot erase a valid RulePolicy and falsely complete the task without its rule artifact.
+- da80fd8: Retry a failed evaluator RulePolicy artifact commit from the persisted completion intent instead of marking the task successful without a rule. Recovery preserves the verdict and deterministic rule ID and allows rollout to continue to the existing Owner approval queue.
+- b101210: Enforce canonical UUID targets across principle resolution and reuse evidence handling: exclude non-UUID rows from dedup/reuse/trusted target pools, ignore legacy non-UUID evidence on replay, identity resolution and applied-decision conflict vetoes so explicit Owner decisions can recover stale target_ineligible or conflicting-applied state, reject non-UUID targets in appendReuseEvidence, require UUID consistency for getCanonicalPrincipleEligibility, and forbid completing a reuse decision with a different resulting principle.
+- b2005d1: Resume an approved candidate creation interrupted before consumption or its first Dreamer task, without repeating the Owner decision.
+- e45acc7: Recover the original durable promotion receipt when an Owner retries the same decision after a lost response, without re-running promotion readiness or recording another decision. Conflicting requests and activation state changes still require a fresh review.
+- 270e4fc: Preserve complete fresh RulePolicy shadow evidence after live activation recovery when durable retention accounting proves that the historical counter gap comes only from earlier pruned decisions.
+- 8c76b4d: Resume temporarily rate-limited diagnostic stages within their existing retry budget instead of requiring an immediate manual retry. Explicit hard quota and billing refusals remain terminal.
+
 ## 14.6.0
 
 ### Minor Changes

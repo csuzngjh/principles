@@ -1,5 +1,27 @@
 # @principles/pd-cli
 
+## 5.2.1
+
+### Patch Changes
+
+- b2005d1: Resume an approved candidate creation interrupted before consumption or its first Dreamer task, without repeating the Owner decision.
+- e45acc7: Recover the original durable promotion receipt when an Owner retries the same decision after a lost response, without re-running promotion readiness or recording another decision. Conflicting requests and activation state changes still require a fresh review.
+- de04442: Launch Windows scheduled PD service runs through a console-free Windows GUI launcher with a kill-on-close process job so the periodic task does not open a console window; retain task identity, cadence and exit status on refresh.
+- Updated dependencies [09a2528]
+- Updated dependencies [41f8a92]
+- Updated dependencies [6f7c878]
+- Updated dependencies [da80fd8]
+- Updated dependencies [b101210]
+- Updated dependencies [b2961cc]
+- Updated dependencies [b2005d1]
+- Updated dependencies [e45acc7]
+- Updated dependencies [270e4fc]
+- Updated dependencies [8c76b4d]
+  - @principles/codex-adapter@0.18.2
+  - @principles/host-runtime@6.7.1
+  - @principles/core@14.6.1
+  - principles-disciple@8.3.1
+
 ## 5.2.0
 
 ### Minor Changes

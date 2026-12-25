@@ -1,5 +1,11 @@
 # principles-disciple
 
+## 8.3.1
+
+### Patch Changes
+
+- b2961cc: Do not attribute OpenClaw gate effects to a particular tool call when the host supplies only a run ID. Gate decisions and their ordinary receipts are unchanged.
+
 ## 8.3.0
 
 ### Minor Changes

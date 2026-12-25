@@ -1,5 +1,20 @@
 # @principles/host-runtime
 
+## 6.7.1
+
+### Patch Changes
+
+- 09a2528: Apply Codex conversation rollbacks at the recorded transcript position so catching up or retrying a read preserves replacement turns.
+- Updated dependencies [41f8a92]
+- Updated dependencies [6f7c878]
+- Updated dependencies [da80fd8]
+- Updated dependencies [b101210]
+- Updated dependencies [b2005d1]
+- Updated dependencies [e45acc7]
+- Updated dependencies [270e4fc]
+- Updated dependencies [8c76b4d]
+  - @principles/core@14.6.1
+
 ## 6.7.0
 
 ### Minor Changes

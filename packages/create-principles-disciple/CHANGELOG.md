@@ -1,5 +1,12 @@
 # create-principles-disciple
 
+## 1.161.3
+
+### Patch Changes
+
+- b2961cc: Do not attribute OpenClaw gate effects to a particular tool call when the host supplies only a run ID. Gate decisions and their ordinary receipts are unchanged.
+- e45acc7: Recover the original durable promotion receipt when an Owner retries the same decision after a lost response, without re-running promotion readiness or recording another decision. Conflicting requests and activation state changes still require a fresh review.
+
 ## 1.161.2
 
 ### Patch Changes
