@@ -399,7 +399,7 @@ function isCancelledSignal(signal?: AbortSignal): boolean {
 interface ProviderStatusClassification {
   category: 'input_invalid' | 'rate_limit' | 'timeout' | 'execution_failed';
   /** Machine-readable sub-class recorded in error details. */
-  label: 'provider_auth' | 'provider_request' | 'provider_rate_limit' | 'provider_timeout' | 'provider_upstream';
+  label: 'provider_auth' | 'provider_request' | 'provider_quota' | 'provider_rate_limit' | 'provider_timeout' | 'provider_upstream';
 }
 
 /**
@@ -427,25 +427,40 @@ export function extractProviderHttpStatus(rawMessage: string): number | undefine
  * specific meaning for (404, 409, …) so the caller keeps the text fallback and
  * can mark the evidence `status_unknown`/`text_fallback` instead of guessing.
  */
-function classifyProviderHttpStatus(status: number): ProviderStatusClassification | undefined {
+function observedHttpStatus(rawMessage: string, sdkError?: unknown): number | undefined {
+  const status = isObjectWithKey(sdkError, 'status') ? sdkError.status : undefined;
+  return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599
+    ? status : extractProviderHttpStatus(rawMessage);
+}
+
+function classifyProviderFailure(rawMessage: string, sdkError?: unknown): ProviderStatusClassification | undefined {
+  const status = observedHttpStatus(rawMessage, sdkError);
+  // An explicit billing/account refusal cannot recover during the task's backoff.
+  // A bare "quota exceeded" may mean a per-minute limit: do not guess.
+  if (status === undefined || status === 429) {
+    const code = isObjectWithKey(sdkError, 'code') && typeof sdkError.code === 'string' ? sdkError.code : '';
+    if (/\b(?:insufficient_quota|billing_hard_limit_reached|insufficient balance|check your plan and billing details)\b/i.test(rawMessage + ' ' + code)) {
+      return { category: 'input_invalid', label: 'provider_quota' };
+    }
+  }
   if (status === 401 || status === 403) return { category: 'input_invalid', label: 'provider_auth' };
   if (status === 400 || status === 422) return { category: 'input_invalid', label: 'provider_request' };
   if (status === 408) return { category: 'timeout', label: 'provider_timeout' };
   if (status === 429) return { category: 'rate_limit', label: 'provider_rate_limit' };
-  if (status >= 500 && status <= 599) return { category: 'execution_failed', label: 'provider_upstream' };
+  if (status !== undefined && status >= 500 && status <= 599) return { category: 'execution_failed', label: 'provider_upstream' };
   return undefined;
 }
 
 /** S3: evidence attached to every provider failure so the classification is auditable. */
-function providerStatusEvidence(rawMessage: string): Record<string, unknown> {
-  const httpStatus = extractProviderHttpStatus(rawMessage);
-  const classification = httpStatus === undefined ? undefined : classifyProviderHttpStatus(httpStatus);
+function providerStatusEvidence(rawMessage: string, sdkError?: unknown): Record<string, unknown> {
+  const httpStatus = observedHttpStatus(rawMessage, sdkError);
+  const classification = classifyProviderFailure(rawMessage, sdkError);
   if (httpStatus === undefined) {
-    return { errorClassificationSource: 'text_fallback', statusUnknown: true };
+    return { errorClassificationSource: 'text_fallback', statusUnknown: true, ...(classification ? { providerErrorClass: classification.label } : {}) };
   }
   return {
     httpStatus,
-    errorClassificationSource: classification ? 'status_code' : 'text_fallback',
+    errorClassificationSource: classification?.label === 'provider_quota' ? 'provider_evidence' : classification ? 'status_code' : 'text_fallback',
     ...(classification ? { providerErrorClass: classification.label } : {}),
   };
 }
@@ -539,9 +554,7 @@ function extractAssistantTextOrThrow(
     const boundedMessage = rawMessage.length > 300 ? rawMessage.substring(0, 300) + '...' : rawMessage;
 
     // S3: status code first; text heuristics only when no status is recoverable.
-    const statusClassification = classifyProviderHttpStatus(
-      extractProviderHttpStatus(rawMessage) ?? -1,
-    );
+    const statusClassification = classifyProviderFailure(rawMessage);
     const isTimeout = statusClassification
       ? statusClassification.category === 'timeout'
       : response.stopReason === 'aborted'
@@ -2008,9 +2021,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
           const elapsedMsAfter = Date.now() - overallStartTime;
           // S3: a recovered HTTP status is authoritative; only the codes PD has
           // no specific meaning for fall back to the legacy text heuristics.
-          const statusClassification = classifyProviderHttpStatus(
-            extractProviderHttpStatus(rawMessage) ?? -1,
-          );
+          const statusClassification = classifyProviderFailure(rawMessage);
           const statusEvidence = providerStatusEvidence(rawMessage);
 
           const isTimeout = statusClassification
@@ -2075,7 +2086,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
           // PRI-1011: a rejected output budget is a parameter problem, not a
           // transport one — resending the identical rejected value can only fail
           // the same way, so the next attempt goes out with a smaller budget.
-          const isBudgetRejection = !isRateLimit && MAX_TOKENS_REJECTED_PATTERN.test(rawMessage);
+          const isBudgetRejection = statusClassification?.label !== 'provider_quota' && !isRateLimit && MAX_TOKENS_REJECTED_PATTERN.test(rawMessage);
 
           if (isBudgetRejection) {
             const next = this.downshiftMaxTokensBudget({
@@ -2141,10 +2152,8 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
         }
         // S3: a recovered HTTP status is authoritative; text heuristics only
         // apply when the status is absent or has no PD-specific meaning.
-        const statusClassification = classifyProviderHttpStatus(
-          extractProviderHttpStatus(errMsg) ?? -1,
-        );
-        const statusEvidence = providerStatusEvidence(errMsg);
+        const statusClassification = classifyProviderFailure(errMsg, err);
+        const statusEvidence = providerStatusEvidence(errMsg, err);
         let classificationResult = classifyFailure(err, options.signal);
 
         if (statusClassification?.category === 'timeout') {
@@ -2173,7 +2182,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
           });
         }
 
-        if (classificationResult.category === 'timeout') {
+        if (classificationResult.category === 'timeout' && statusClassification?.label !== 'provider_quota') {
           // S2: a transient provider timeout is no longer retried here — pi-ai
           // already spent its retry budget before surfacing it.
           throw new PDRuntimeError('timeout', `LLM request timed out after ${effectiveTimeoutMs}ms`, {
@@ -2195,7 +2204,7 @@ export class PiAiRuntimeAdapter implements PDRuntimeAdapter {
           ? statusClassification.category === 'rate_limit'
           : /rate.?limit|429|quota|too many requests/i.test(errMsg);
         // PRI-1011: SDKs may throw the budget rejection instead of resolving it.
-        const isBudgetRejectionCatch = !isRateLimitCatch && MAX_TOKENS_REJECTED_PATTERN.test(errMsg);
+        const isBudgetRejectionCatch = statusClassification?.label !== 'provider_quota' && !isRateLimitCatch && MAX_TOKENS_REJECTED_PATTERN.test(errMsg);
 
         if (isBudgetRejectionCatch) {
           const next = this.downshiftMaxTokensBudget({

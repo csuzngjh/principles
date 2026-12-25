@@ -1,9 +1,15 @@
 # ADR-0019: Diagnostician LLM Rate-Limit Graceful Degradation
 
-> **Status**: Proposed
+> **Status**: Amended (2026-12-25). The current decision below supersedes the original MVP proposal.
 > **Date**: 2026-07-03
 > **Decider**: Owner
 > **Context**: MVP-First (ADR-0014), seed-customer readiness, PRI-442 internal acceptance test finding
+
+## Current decision: bounded task retry
+
+Temporary provider throttling uses the existing durable task retry policy, even when the host supplies effective configuration. While attempts remain, transition to `retry_wait` and respect its stored deadline; do not start a second queue, a transport retry loop or a new parent time budget. pi-ai owns transport retries and provider retry hints. Success continues the same diagnosis. At exhaustion the configured runner reports `rate_limit` and the existing terminal event with a manual next action. Explicit hard account quota or billing refusal and invalid credentials are not temporary throttles. No feature flag, schema change or replay of historical failures.
+
+### Original MVP rationale (historical; not current configuration)
 
 ## 1. Context
 

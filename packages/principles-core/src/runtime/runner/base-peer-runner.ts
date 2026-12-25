@@ -1195,36 +1195,6 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
       };
     }
 
-    // ADR-0019: Rate-limit graceful degradation. When effectiveConfig is
-    // provided AND the error is rate_limit, mark the task as failed with
-    // `rate_limit` errorCategory (not max_attempts_exceeded) + emit observable
-    // telemetry. rc-9 (no silent fallback): telemetry event carries nextAction.
-    if (ctx.errorCategory === 'rate_limit' && this.isDegradationEnabled()) {
-      try {
-        await this.markFailedFenced({
-          taskId: ctx.taskId,
-          errorCategory: 'rate_limit',
-          failureReason: `LLM rate limit degraded: ${ctx.failureReason}`,
-        });
-      } catch (stateErr) {
-        return this.terminalWriteFailureResult(ctx, stateErr, { phase: 'terminal failure write' });
-      }
-      this.emitEvent('diag_llm_rate_limit_degraded', ctx.taskId, {
-        errorCategory: 'rate_limit',
-        attemptCount: ctx.task.attemptCount,
-        failureReason: ctx.failureReason,
-        nextAction: 'Retry diagnosis manually with `pd pain retry` when rate limit clears, or enable fallback provider.',
-      });
-      this.phase = RunnerPhase.Failed;
-      return {
-        status: 'failed',
-        taskId: ctx.taskId,
-        errorCategory: 'rate_limit',
-        failureReason: `LLM rate limit degraded: ${ctx.failureReason}`,
-        attemptCount: ctx.task.attemptCount,
-      };
-    }
-
     // Retry policy check
     const shouldRetry = this.stateManager.getRetryPolicy().shouldRetry(ctx.task);
     if (shouldRetry) {
@@ -1249,6 +1219,33 @@ export abstract class BasePeerRunner<TContext extends { contextHash: string }, T
         taskId: ctx.taskId,
         errorCategory: ctx.errorCategory,
         failureReason: ctx.failureReason,
+        attemptCount: ctx.task.attemptCount,
+      };
+    }
+
+    // ADR-0019: only degrade once the existing task retry budget is exhausted.
+    if (ctx.errorCategory === 'rate_limit' && this.isDegradationEnabled()) {
+      try {
+        await this.markFailedFenced({
+          taskId: ctx.taskId,
+          errorCategory: 'rate_limit',
+          failureReason: `LLM rate limit degraded: ${ctx.failureReason}`,
+        });
+      } catch (stateErr) {
+        return this.terminalWriteFailureResult(ctx, stateErr, { phase: 'terminal failure write' });
+      }
+      this.emitEvent('diag_llm_rate_limit_degraded', ctx.taskId, {
+        errorCategory: 'rate_limit',
+        attemptCount: ctx.task.attemptCount,
+        failureReason: ctx.failureReason,
+        nextAction: 'Retry diagnosis manually with `pd pain retry` when rate limit clears, or enable fallback provider.',
+      });
+      this.phase = RunnerPhase.Failed;
+      return {
+        status: 'failed',
+        taskId: ctx.taskId,
+        errorCategory: 'rate_limit',
+        failureReason: `LLM rate limit degraded: ${ctx.failureReason}`,
         attemptCount: ctx.task.attemptCount,
       };
     }
