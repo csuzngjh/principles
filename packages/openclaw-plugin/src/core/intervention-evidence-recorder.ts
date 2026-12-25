@@ -183,11 +183,8 @@ export interface GateEnforcementEvidenceInput {
  * delivery (runtime_loaded), runtime_verified application, behavior episode
  * and effect — one atomic batch with exact cross-references.
  *
- * Episode identity requires a per-call native event key (toolCallId, else
- * runId). Without either the chain is skipped with a warn: a hash fallback
- * would mint an episode with NO native event key, which the normalizer
- * rejects (episode_requires_native_event_key) and drops the WHOLE batch —
- * exactly the silent-chain-loss the fallback pretends to avoid.
+ * One run can contain many tool calls. Without the host's per-call ID the
+ * intervention still takes effect, but no exact evidence chain can be asserted.
  */
 export function recordGateEnforcementEvidence(input: GateEnforcementEvidenceInput): void {
   if (!input.activationId || !input.principleId) {
@@ -196,14 +193,14 @@ export function recordGateEnforcementEvidence(input: GateEnforcementEvidenceInpu
     input.logger?.info?.('[PD:Evidence] gate enforcement skipped: decision carries no activation/principle attribution');
     return;
   }
-  if (!input.toolCallId && !input.runId) {
-    input.logger?.warn?.('[PD:Evidence] gate enforcement skipped: no toolCallId/runId — episode identity would lack a native event key');
+  const toolKey = input.toolCallId;
+  if (!toolKey?.trim()) {
+    input.logger?.warn?.('[PD:Evidence] gate evidence skipped: missing per-call native ID; runId alone cannot identify a tool call');
     return;
   }
   const ingress = getInterventionEvidenceIngress();
   // Replays reuse the refs stored under the native event key. This keeps a
   // successful first mirror idempotent after deactivation or artifact edits.
-  const toolKey = input.toolCallId ?? input.runId!;
   const sessionPart = input.sessionId ?? '-';
   const deliveryKey = `openclaw|delivery|enforcement|${sessionPart}|${toolKey}|${input.activationId}`;
   const sourceLocator = `openclaw-plugin-event-log:${sessionPart}`;
@@ -216,8 +213,6 @@ export function recordGateEnforcementEvidence(input: GateEnforcementEvidenceInpu
     input.logger?.warn?.(`[PD:Evidence] gate enforcement skipped for activation ${input.activationId}: occurrence snapshot unresolvable`);
     return;
   }
-  // toolCallId preferred, runId fallback — both are real native event keys
-  // accepted by the normalizer (toolCallId/turnId/runId/rolloutIdentity).
   const episodeKey = `openclaw|episode|${sessionPart}|${toolKey}`;
   const summaryPath = input.filePath ?? '(no-path)';
   const content = existing?.contentRef ?? ingress.resolveInterventionContentRef(input.workspaceDir, activationRef, input.principleId);
@@ -238,7 +233,7 @@ export function recordGateEnforcementEvidence(input: GateEnforcementEvidenceInpu
         hostKind: 'openclaw',
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         ...(input.runId ? { runId: input.runId } : {}),
-        ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
+        toolCallId: toolKey,
         toolName: input.toolName,
       },
       principleId: input.principleId,
@@ -254,7 +249,7 @@ export function recordGateEnforcementEvidence(input: GateEnforcementEvidenceInpu
         hostKind: 'openclaw',
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         ...(input.runId ? { runId: input.runId } : {}),
-        ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
+        toolCallId: toolKey,
         toolName: input.toolName,
       },
       principleId: input.principleId,
@@ -272,7 +267,7 @@ export function recordGateEnforcementEvidence(input: GateEnforcementEvidenceInpu
         hostKind: 'openclaw',
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
         ...(input.runId ? { runId: input.runId } : {}),
-        ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
+        toolCallId: toolKey,
         toolName: input.toolName,
       },
       payload: {
@@ -290,7 +285,7 @@ export function recordGateEnforcementEvidence(input: GateEnforcementEvidenceInpu
       nativeRefs: {
         hostKind: 'openclaw',
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-        ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
+        toolCallId: toolKey,
         toolName: input.toolName,
       },
       principleId: input.principleId,

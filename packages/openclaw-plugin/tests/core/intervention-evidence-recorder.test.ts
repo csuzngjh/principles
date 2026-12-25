@@ -306,11 +306,37 @@ describe('intervention evidence recorder (openclaw adapter)', () => {
     expect(enforcement?.status).toBe('supported');
   });
 
-  it('skips the enforcement chain without toolCallId/runId — no hash fallback, no partial batch', () => {
-    // Without a native event key the episode would be rejected by the
-    // normalizer (episode_requires_native_event_key) and drop the WHOLE
-    // batch — skipping with a warn preserves the other three chain links'
-    // silence contract instead of losing everything.
+  it.each([false, true])('does not attribute different calls to the same run-only episode (shared activation: %s)', (shared) => {
+    seedActivation('act-read', 'art-read');
+    if (!shared) seedActivation('act-write', 'art-write');
+    const warnings: string[] = [];
+    const common = {
+      workspaceDir, sessionId: 's', runId: 'r', principleId: 'T-01',
+      decision: 'block' as const, logger: { warn: (m: string) => warnings.push(m) },
+    };
+    const read = { ...common, activationId: 'act-read', toolName: 'Read' };
+    const write = { ...common, activationId: shared ? 'act-read' : 'act-write', toolName: 'Write' };
+    recordGateEnforcementEvidence(read);
+    recordGateEnforcementEvidence(write);
+    expect(warnings).toHaveLength(2);
+    expect(warnings.every((w) => w.includes('missing per-call native ID'))).toBe(true);
+    expect(evidenceRows()).toHaveLength(0);
+
+    // Genuine IDs identify separate calls even within the same run; replay is idempotent.
+    for (const call of [{ ...read, toolCallId: 'read-id' }, { ...write, toolCallId: 'write-id' }]) {
+      recordGateEnforcementEvidence(call);
+      recordGateEnforcementEvidence(call);
+    }
+    expect(warnings).toHaveLength(2);
+    expect(evidenceRows()).toHaveLength(8);
+    const effects = conn.getDb().prepare(`SELECT json_extract(f.native_refs_json, '$.toolName') AS effect_tool,
+      json_extract(e.native_refs_json, '$.toolName') AS episode_tool FROM intervention_evidence_records f
+      JOIN intervention_evidence_records e ON e.observation_key = f.episode_key AND e.record_kind = 'behavior_episode'
+      WHERE f.record_kind = 'effect' ORDER BY effect_tool`).all();
+    expect(effects).toEqual([{ effect_tool: 'Read', episode_tool: 'Read' }, { effect_tool: 'Write', episode_tool: 'Write' }]);
+  });
+
+  it('skips the enforcement chain without host identity — no hash fallback, no partial batch', () => {
     seedActivation('act-nk', 'art-nk');
     const warn: string[] = [];
     recordGateEnforcementEvidence({
@@ -324,6 +350,6 @@ describe('intervention evidence recorder (openclaw adapter)', () => {
       logger: { warn: (m: string) => warn.push(m) },
     });
     expect(evidenceRows()).toHaveLength(0);
-    expect(warn.join(' ')).toContain('toolCallId/runId');
+    expect(warn.join(' ')).toContain('missing per-call native ID');
   });
 });
