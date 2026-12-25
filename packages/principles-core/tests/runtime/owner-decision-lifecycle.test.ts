@@ -268,6 +268,74 @@ describe('Phase 7.2 P1-01 — Owner decision lifecycle on the real stores + serv
     expect(doc.ok && doc.document?.processing?.state).not.toBe('complete');
   });
 
+  async function seedAppliedLegacyT01Reuse(): Promise<string> {
+    addPrincipleToLedger(stateDir, makePrinciple({
+      id: 'T-01',
+      status: 'active',
+      derivedFromPainIds: [],
+      reuseEvidence: [{
+        painId: 'pain-applied-t01',
+        candidateId,
+        decision: 'reuse',
+        actor: { kind: 'ai_owner', id: 'legacy' },
+        reason: 'legacy applied onto non-UUID T-01',
+        decidedAt: '2026-10-01T00:00:00.000Z',
+      }],
+    }));
+    const legacyRec = await stateManager.recordOwnerDecision(candidateId, reuseIntent(candidateId, 'T-01', 'legacy applied T-01 reuse'));
+    expect(legacyRec.status).toBe('appended');
+    const legacyDecisionId = legacyRec.status === 'appended' ? legacyRec.decision.decisionId : '';
+    const applied = await stateManager.completeOwnerDecision(candidateId, legacyDecisionId, { resultingPrincipleId: 'T-01' });
+    expect(applied.status).toBe('completed');
+    return legacyDecisionId;
+  }
+
+  it('an already-APPLIED legacy T-NN reuse decision does NOT veto Owner switching to a canonical UUID reuse (CodeRabbit review)', async () => {
+    const legacyDecisionId = await seedAppliedLegacyT01Reuse();
+
+    const next = await stateManager.recordOwnerDecision(candidateId, reuseIntent(candidateId, existing.id, 'Owner switches to valid UUID principle'));
+    expect(next.status).toBe('appended');
+    const newDecisionId = next.status === 'appended' ? next.decision.decisionId : '';
+
+    // Pre-fix Phase B refused with owner_decision_conflicts_applied here.
+    const result = await ownerExecutionService().intake(candidateId, { ownerDecision: { decisionId: newDecisionId } });
+    expect(result.outcome).toBe('refused');
+    if (result.outcome !== 'refused') return;
+    expect(result.reason).toBe('reuse_selected');
+    expect(result.selectedPrincipleId).toBe(existing.id);
+
+    const completed = await stateManager.completeOwnerDecision(candidateId, newDecisionId, { resultingPrincipleId: existing.id });
+    expect(completed.status).toBe('completed');
+    expect(adapter.resolveCandidatePrincipleIdentity(candidateId, 'principle')).toMatchObject({
+      status: 'resolved', principleId: existing.id,
+    });
+    // Append-only history preserved: legacy applied decision record untouched.
+    const doc = await stateManager.getAdmissionDocument(candidateId);
+    const legacyRecord = doc.ok ? doc.document?.ownerDecisions?.find((d) => d.decisionId === legacyDecisionId) : undefined;
+    expect(legacyRecord?.executionStatus).toBe('applied');
+    expect(legacyRecord?.resultingPrincipleId).toBe('T-01');
+  });
+
+  it('an already-APPLIED legacy T-NN reuse decision does NOT veto Owner switching to --decide create', async () => {
+    await seedAppliedLegacyT01Reuse();
+    const next = await stateManager.recordOwnerDecision(candidateId, buildOwnerDecisionIntent({
+      candidateId, decision: 'create', ownerId: 'owner-lifecycle', identitySource: 'env', reason: 'Owner switches to create instead',
+    }));
+    expect(next.status).toBe('appended');
+    const newDecisionId = next.status === 'appended' ? next.decision.decisionId : '';
+
+    const result = await ownerExecutionService().intake(candidateId, { ownerDecision: { decisionId: newDecisionId } });
+    expect(result.outcome).toBe('ledger_entry');
+    const entryId = result.outcome === 'ledger_entry' ? result.entry.id : '';
+    expect(entryId).not.toBe('T-01');
+
+    const completed = await stateManager.completeOwnerDecision(candidateId, newDecisionId, { resultingPrincipleId: entryId });
+    expect(completed.status).toBe('completed');
+    expect(adapter.resolveCandidatePrincipleIdentity(candidateId, 'principle')).toMatchObject({
+      status: 'resolved', principleId: entryId,
+    });
+  });
+
   it('P1-T05: legal Owner reuse — evidence written exactly once, park survives Phase B, Phase C clears it atomically', async () => {
     await parkTheCandidate();
     const recorded = await stateManager.recordOwnerDecision(candidateId, reuseIntent(candidateId, existing.id));

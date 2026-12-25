@@ -46,6 +46,7 @@ import { randomUUID } from 'crypto';
 import { Value } from '@sinclair/typebox/value';
 import type { LedgerAdapter, LedgerPrincipleEntry, Recommendation } from './candidate-intake.js';
 import { CandidateIntakeError, INTAKE_ERROR_CODES, isRecord, validateRecommendation } from './candidate-intake.js';
+import { isCanonicalBindingPrincipleId } from './principle-tree/rule-candidate-binding.js';
 import type { RuntimeStateManager } from './store/runtime-state-manager.js';
 import type { CandidateRecord } from './store/candidate/candidate-store.js';
 import type { ArtifactRecord } from './store/artifact/artifact-store.js';
@@ -623,8 +624,17 @@ export class CandidateIntakeService {
     // executing this presented intent would create conflicting authorities
     // on the candidate. Fail closed; the applied decision and its effect
     // remain the governing state (scenario-D stress finding, PRI-1243).
-    const appliedOther = decisions.find((d) => d.executionStatus === 'applied'
-      && (d.decision !== record.decision || d.selectedPrincipleId !== record.selectedPrincipleId));
+    // Only applied decisions whose durable target is a canonical UUID principle
+    // hold governing authority here. Historical applied decisions that landed
+    // on non-UUID rows (legacy T-NN seeds / pre-guard dedup onto T-NN) never yield
+    // a valid canonical identity either; they remain in append-only history but
+    // must not veto a later Owner decision onto a canonical UUID target.
+    const appliedOther = decisions.find((d) => {
+      if (d.executionStatus !== 'applied') return false;
+      const durableTarget = d.resultingPrincipleId ?? d.selectedPrincipleId;
+      if (durableTarget !== undefined && !isCanonicalBindingPrincipleId(durableTarget)) return false;
+      return d.decision !== record.decision || d.selectedPrincipleId !== record.selectedPrincipleId;
+    });
     if (appliedOther !== undefined) {
       throw refuse(
         'owner_decision_conflicts_applied',
