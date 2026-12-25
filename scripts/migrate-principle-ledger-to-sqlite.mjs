@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 /**
- * One-time offline importer for migrating `.state/principle_training_state.json`
+ * Read-only preflight for the planned offline migration of `.state/principle_training_state.json`
  * into `.pd/state.db` additive `004` tables (`principles`, `rule_candidate_bindings`,
  * `principle_ledger_meta`) — PLAN-PD-ARCH-SLIMDOWN-001 P4-3b (Clean-Slate §2A).
  *
+ * JSON remains authoritative until P4-3c switches every active reader/writer.
+ * --confirm is deliberately refused until that cutover is ready.
+ *
  * Usage:
- *   node scripts/migrate-principle-ledger-to-sqlite.mjs --workspace <dir> (--dry-run | --confirm) [--json]
+ *   node scripts/migrate-principle-ledger-to-sqlite.mjs --workspace <dir> --dry-run [--json]
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -37,7 +40,7 @@ function parseArgs(argv) {
     throw new Error('Missing required flag: --workspace <dir>');
   }
   if (dryRun === confirm) {
-    throw new Error('Specify exactly one of --dry-run or --confirm.');
+    throw new Error('Specify --dry-run. --confirm is reserved for the P4-3c cutover.');
   }
   return { workspaceDir: path.resolve(workspaceDir), dryRun, confirm, json };
 }
@@ -61,13 +64,18 @@ async function main() {
     return;
   }
 
+  if (opts.confirm) {
+    process.stderr.write(`${JSON.stringify({
+      ok: false,
+      status: 'cutover_not_ready',
+      nextAction: 'JSON remains authoritative. Use --dry-run; wait for the P4-3c SQLite reader/writer cutover before migrating.',
+    })}\n`);
+    process.exitCode = 1;
+    return;
+  }
+
   const coreDist = path.resolve(import.meta.dirname, '..', 'packages', 'principles-core', 'dist');
   const { readLedgerFileState } = await import(pathToFileURL(path.join(coreDist, 'principle-tree-ledger.js')).href);
-  const { SqliteConnection } = await import(pathToFileURL(path.join(coreDist, 'runtime', 'store', 'sqlite-connection.js')).href);
-  const {
-    ensurePrincipleLedgerSchema,
-    importHybridLedgerIntoSqlite,
-  } = await import(pathToFileURL(path.join(coreDist, 'runtime', 'store', 'sqlite-principle-ledger-store.js')).href);
 
   const stateDir = path.join(opts.workspaceDir, '.state');
   const jsonPath = path.join(stateDir, 'principle_training_state.json');
@@ -98,50 +106,7 @@ async function main() {
     bindingRevisionsCount: Object.values(bindings).reduce((acc, b) => acc + b.revisions.length, 0),
   };
 
-  if (opts.dryRun) {
-    output({ ok: true, status: 'dry_run', workspaceDir: opts.workspaceDir, jsonPath, stateDbPath, ...counts }, opts.json);
-    return;
-  }
-
-  if (!fs.existsSync(stateDbPath)) {
-    process.stderr.write(`${JSON.stringify({
-      ok: false,
-      status: 'state_db_missing',
-      stateDbPath,
-      nextAction: 'Initialize workspace state.db via `pd runtime init` before running migration.',
-    })}\n`);
-    process.exitCode = 1;
-    return;
-  }
-
-  const conn = new SqliteConnection({ workspaceDir: opts.workspaceDir });
-  let importResult;
-  try {
-    ensurePrincipleLedgerSchema(conn);
-    importResult = importHybridLedgerIntoSqlite(conn, state.ledger);
-  } finally {
-    conn.close();
-  }
-
-  if (importResult.status === 'already_migrated') {
-    output({ ok: true, status: 'already_migrated', workspaceDir: opts.workspaceDir, stateDbPath }, opts.json);
-    return;
-  }
-
-  const defaultBackup = `${jsonPath}.migrated.bak`;
-  const backupPath = fs.existsSync(defaultBackup)
-    ? `${jsonPath}.migrated.${Date.now()}.bak`
-    : defaultBackup;
-  fs.renameSync(jsonPath, backupPath);
-
-  output({
-    ok: true,
-    status: 'imported',
-    workspaceDir: opts.workspaceDir,
-    stateDbPath,
-    backupPath,
-    ...importResult,
-  }, opts.json);
+  output({ ok: true, status: 'dry_run', workspaceDir: opts.workspaceDir, jsonPath, stateDbPath, ...counts }, opts.json);
 }
 
 main().catch((err) => {

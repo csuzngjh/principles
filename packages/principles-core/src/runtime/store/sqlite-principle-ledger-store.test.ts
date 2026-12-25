@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -13,6 +15,7 @@ import {
   updateSqlitePrinciple,
   writeSqlitePrincipleLedger,
 } from './sqlite-principle-ledger-store.js';
+import { serializeLedger } from '../principle-tree/ledger-codec.js';
 import type { HybridLedgerStore, LedgerPrinciple } from '../types/ledger-store.js';
 import type { RuleCandidateBindingRevision } from '../types/rule-candidate-binding.js';
 
@@ -223,6 +226,67 @@ describe('sqlite-principle-ledger-store (PRI-1361 P4-3b)', () => {
       expect(r2.status).toBe('already_migrated');
     } finally {
       conn.close();
+    }
+  });
+
+
+  it('refuses the maintenance script confirm before JSON authority is switched; dry-run keeps both stores unchanged', () => {
+    const ws = makeWorkspace();
+    const stateDir = path.join(ws, '.state');
+    const jsonPath = path.join(stateDir, 'principle_training_state.json');
+    const dbPath = path.join(ws, '.pd', 'state.db');
+    const p = makePrinciple();
+    const source: HybridLedgerStore = {
+      trainingStore: {},
+      tree: {
+        principles: { [p.id]: p },
+        rules: {},
+        implementations: {},
+        metrics: { [p.id]: { principleId: p.id, painPreventedCount: 5 } },
+        lastUpdated: '2026-06-03T00:00:00.000Z',
+      },
+    };
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(jsonPath, serializeLedger(source));
+
+    const conn = new SqliteConnection({ workspaceDir: ws });
+    const existing = makePrinciple({ id: '33333333-4444-4444-8444-444444444444' });
+    try {
+      addSqlitePrinciple(conn, existing);
+    } finally {
+      conn.close();
+    }
+
+    const jsonBefore = fs.readFileSync(jsonPath);
+    const dbBefore = fs.readFileSync(dbPath);
+    const script = fileURLToPath(new URL('../../../../../scripts/migrate-principle-ledger-to-sqlite.mjs', import.meta.url));
+    const run = (mode: '--confirm' | '--dry-run') =>
+      spawnSync(process.execPath, [script, '--workspace', ws, mode, '--json'], { encoding: 'utf8' });
+
+    const confirmed = run('--confirm');
+    expect(confirmed.error).toBeUndefined();
+    expect(confirmed.status).toBe(1);
+    expect(JSON.parse(confirmed.stderr)).toMatchObject({ ok: false, status: 'cutover_not_ready' });
+    expect(confirmed.stdout).toBe('');
+
+    const preview = run('--dry-run');
+    expect(preview.error).toBeUndefined();
+    expect(preview.status).toBe(0);
+    expect(preview.stderr).toBe('');
+    expect(JSON.parse(preview.stdout)).toMatchObject({
+      ok: true, status: 'dry_run', principlesCount: 1, metricsCount: 1,
+      bindingsCount: 0, bindingRevisionsCount: 0,
+    });
+    expect(fs.readdirSync(stateDir)).toEqual(['principle_training_state.json']);
+    expect(fs.readFileSync(jsonPath)).toEqual(jsonBefore);
+    expect(fs.readFileSync(dbPath)).toEqual(dbBefore);
+
+    const ro = new SqliteConnection({ workspaceDir: ws, readonly: true });
+    try {
+      expect(ro.getDb().prepare("SELECT value FROM principle_ledger_meta WHERE key = 'json_migrated_at'").get()).toBeUndefined();
+      expect(Object.keys(readSqlitePrincipleLedgerState(ro).ledger.tree.principles)).toEqual([existing.id]);
+    } finally {
+      ro.close();
     }
   });
 
