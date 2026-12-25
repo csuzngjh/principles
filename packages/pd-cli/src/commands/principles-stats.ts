@@ -45,6 +45,7 @@ import { SqliteConnection } from '@principles/core';
 import { resolveWorkspaceDir } from '../resolve-workspace.js';
 import { resolveStateDbPath } from '@principles/core/runtime/storage-paths';
 import { registerPrinciplesEffectivenessCommand } from './principles-effectiveness.js';
+import { registerPrinciplesQueryCommands } from './principles-query.js';
 
 const EVENT_TYPE = 'runtime_v2_prompt_activations_injected';
 const DEFAULT_DAYS = 14;
@@ -684,6 +685,7 @@ export function registerPrinciplesCommand(program: Command): Command {
     });
 
   registerPrinciplesEffectivenessCommand(principlesCmd);
+  registerPrinciplesQueryCommands(principlesCmd);
 
   return principlesCmd;
 }
