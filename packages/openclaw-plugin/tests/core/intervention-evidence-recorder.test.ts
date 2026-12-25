@@ -26,8 +26,8 @@ function seedActivation(activationId: string, artifactId: string): void {
   const db = conn.getDb();
   db.prepare(`INSERT INTO pi_artifacts (artifact_id, artifact_kind, source_task_id, source_principle_id,
               content_json, created_at, updated_at)
-              VALUES (?, 'principle', 'task-1', 'T-01', ?, ?, ?)`)
-    .run(artifactId, JSON.stringify({ principleId: 'T-01', text: '删除类操作必须先确认目标' }), now, now);
+              VALUES (?, 'principle', ?, 'T-01', ?, ?, ?)`)
+    .run(artifactId, `task-${artifactId}`, JSON.stringify({ principleId: 'T-01', text: '删除类操作必须先确认目标' }), now, now);
   db.prepare(`INSERT INTO activations (activation_id, idempotency_key, artifact_id, channel, action, target_ref, activated_at)
               VALUES (?, ?, ?, 'code_tool_hook', 'code_tool_hook_live_activate', 'ref', ?)`)
     .run(activationId, `idem-${activationId}`, artifactId, now);
