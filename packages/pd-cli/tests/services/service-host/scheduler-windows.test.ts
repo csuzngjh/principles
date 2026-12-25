@@ -487,10 +487,11 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(mutation).toContain('Unregister-ScheduledTask');
   });
 
-  it('rollback-order rehearsal: the quiet registration is still owned and uninstallable by the new CLI before any binary rollback', async () => {
+  it.each(['wrapper', 'quiet', 'pre-quiet'] as const)('rollback-order rehearsal: current CLI uninstalls %s before a binary rollback', async (shape) => {
     const registration = makeRegistration();
-    const quietXml = oursXml(registration);
-    expect(quietXml).toContain('--scheduler-quiet');
+    const quietXml = shape === 'wrapper'
+      ? buildWindowsTaskXml(registration).replace('<RegistrationInfo>', `<Principals><Principal><UserId>${TEST_CURRENT_USER_SID}</UserId></Principal></Principals><RegistrationInfo>`)
+      : oursXml(registration, '', schedulerInvocationArgs(registration, { schedulerQuiet: shape === 'quiet' }));
     const { runner, calls } = sequentialRunner([
       psResult({ found: true, state: 'Ready', xml: quietXml, lastResult: 0 }),
       psResult({ done: true }),

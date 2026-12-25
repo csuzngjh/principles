@@ -66,7 +66,7 @@ pd service run-once   --dry-run [--json]                                        
 ### 4.3 升级（manifest 已存在）
 
 - 保留既有 `backgroundExecutions`、既有注册与 enabled 状态；**绝不**把 `legacy_owned` 静默翻转，**绝不**静默创建/启用调度器。
-- 已有注册 → refresh-if-registered（从实时状态读回 intervalMs，保留 enabled；不可读则 fail-closed 保留原注册）。
+- 已有注册 → refresh-if-registered（从实时状态读回 intervalMs，保留 enabled；不可读则 fail-closed 保留原注册）。Windows 在刷新时将直接 Node 入口替换为 WScript GUI 启动器，隐藏子进程窗口并等待实际退出；启动器探针或注册失败时保留原任务，不会静默扩大权限。
 - 输出仍需迁移的 Workspace 列表。当前没有独立的 `handover` 子命令；Operator 明确停止/quiesce 旧宿主后台进程后，通过官方 installer 重跑 `npx create-principles-disciple install --enable-service-host --workspace <dir>` 完成同一条 provisioning/CAS 链。
 - 显式 `--enable-service-host` 是唯一允许在升级时启用调度器的来源。
 
@@ -86,26 +86,26 @@ pd service run-once   --dry-run [--json]                                        
 - 仅当共享 Runtime 将被移除时，先于 Runtime 移除撤销调度器注册；host-scoped 卸载（其他 Host 仍用共享 Runtime）**保留**注册。
 - 撤销失败 → 告警 + 手工移除指引（`schtasks /Delete` / `launchctl bootout` + 删 plist / `systemctl --user disable --now` + 删 unit）。
 
-### 4.6 回退到 pre-`--scheduler-quiet` CLI 的强制顺序
+### 4.6 回退到旧 Windows 调度入口的强制顺序
 
-Windows Scheduled Task 是**独立于 CLI 版本持久化**的 OS 对象。只替换/回退 CLI 或 runtime 不会改写既有任务参数；pre-`--scheduler-quiet` 的旧 CLI 既不认识该参数，也不能把带该参数的任务当成自己的注册。因此回退顺序不可逆：
+Windows Scheduled Task 是**独立于 CLI 版本持久化**的 OS 对象。只替换/回退 CLI 或 runtime 不会改写既有任务参数；旧 Windows CLI 只能识别其版本支持的任务形态：直接 Node 的旧版不认识新的 WScript 隐藏窗口启动器；更旧的 pre-`--scheduler-quiet` CLI 又不认识 quiet 参数。因此任何跨这两条兼容边界的回退，都需要先撤销新形态注册。顺序不可逆：
 
-1. **先撤销新形态注册**：在包含 `--scheduler-quiet` 的新 CLI 仍安装时，执行
+1. **先撤销新形态注册**：在能够识别当前注册形态的新 CLI 仍安装时，执行
    ```text
    pd service uninstall --pd-home <trusted-home-root> --json
    ```
-   这里的 `--pd-home` 是可信 home root，不是 `<home>/.pd`。新 CLI 同时识别 quiet 与 pre-quiet 两种本安装注册，因此这是最后一次能用 PD 所有权校验安全撤销 quiet task 的机会。
-2. **确认撤销结果**：`pd service status --pd-home <trusted-home-root> --json` 应显示未注册；若撤销失败或被 Windows 权限拒绝，**停止回滚**，先按 `schtasks /Delete /TN <taskName>` 手工移除或由有权限的当前用户上下文处理。不要带着 quiet task 回退二进制。
+   这里的 `--pd-home` 是可信 home root，不是 `<home>/.pd`。新 CLI 同时识别 WScript、直接 Node quiet 与 pre-quiet 三种本安装注册，因此这是最后一次能用 PD 所有权校验安全撤销新任务的机会。
+2. **确认撤销结果**：`pd service status --pd-home <trusted-home-root> --json` 应显示未注册；若撤销失败或被 Windows 权限拒绝，**停止回滚**，先按 `schtasks /Delete /TN <taskName>` 手工移除或由有权限的当前用户上下文处理。不要带着旧版不认识的任务回退二进制。
 3. **再回退 CLI/runtime** 到目标旧版本。
 4. **用旧 CLI 重建旧形态注册并启用**：
    ```text
    pd service install --pd-home <trusted-home-root> --json
    pd service enable --pd-home <trusted-home-root> --json
    ```
-   旧 CLI 会重新创建不含 `--scheduler-quiet` 的注册。
+   目标旧 CLI 会重新创建该版本支持的直接 Node 注册（是否带 `--scheduler-quiet` 视版本而定）。如果回退前任务处于禁用状态，只 install，不 enable；需要恢复原周期时明确传入原 interval。
 5. **复核**：`pd service status --pd-home <trusted-home-root> --json` 确认 registered/enabled 与下一次 OS 触发结果。
 
-若回滚目标是**永久停止后台调度**而不是恢复旧版调度，则第 1–2 步完成后即可停止；不要执行第 4 步。任何时候都不要先替换二进制再试图清理 quiet task：那会把一个本可由新 CLI 安全识别/撤销的注册变成旧 CLI 的外部任务。
+若回滚目标是**永久停止后台调度**而不是恢复旧版调度，则第 1–2 步完成后即可停止；不要执行第 4 步。任何时候都不要先替换二进制再试图清理新版任务：那会把一个本可由新 CLI 安全识别/撤销的注册变成旧 CLI 的外部任务。
 
 ## 5. 状态契约与读取（Companion / Console / CLI 同源）
 

@@ -14,7 +14,7 @@
  *    PowerShell bridge (silent-elevation host) for the rest of the
  *    lifecycle. On standard machines the bridge is never used.
  */
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -37,6 +37,8 @@ const registration: SchedulerRegistration = {
   identity: schedulerIdentityFor(pdHome),
 };
 const fixtureReceipt = path.join(pdHome, 'fixture-receipt.json');
+const stopProbeFlag = path.join(pdHome, 'stop-probe.flag');
+const stopProbePid = path.join(pdHome, 'stop-probe.pid');
 
 function prepareFixture(): void {
   mkdirSync(path.dirname(registration.cliEntry), { recursive: true });
@@ -65,10 +67,15 @@ function prepareFixture(): void {
   writeFileSync(registration.cliEntry, [
     'const fs = require("node:fs");',
     'const child = require("node:child_process");',
+    `if (fs.existsSync(${JSON.stringify(stopProbeFlag)})) {`,
+    `  fs.writeFileSync(${JSON.stringify(stopProbePid)}, String(process.pid));`,
+    '  setTimeout(() => process.exit(0), 60000);',
+    '} else {',
     `const ps = ${JSON.stringify(consoleProbe)}.replace("PD_FIXTURE_PID", String(process.pid));`,
     'const visibility = child.execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { encoding: "utf8", windowsHide: true, timeout: 15000 }).trim();',
     `fs.writeFileSync(${JSON.stringify(fixtureReceipt)}, JSON.stringify({ argv: process.argv.slice(1), cwd: process.cwd(), visibility }));`,
     'setTimeout(() => process.exit(23), 500);',
+    '}',
   ].join('\n'), 'utf8');
 }
 
@@ -294,6 +301,48 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
       });
     },
   );
+
+  it('stopping the exact isolated scheduled task also stops the waiting Node child', { timeout: 180_000 }, async (ctx) => {
+    if (elevationUnavailableReason !== null) {
+      ctx.skip({ reason: elevationUnavailableReason });
+      return;
+    }
+    writeFileSync(stopProbeFlag, '');
+    const run = async (command: string) => {
+      const result = await createSpawnSchedulerRunner().run('powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', command]);
+      expect(result.code, result.stderr).toBe(0);
+    };
+    const name = registration.identity.windowsTaskName;
+    let pid: number | undefined;
+    const alive = (p: number) => {
+      try { process.kill(p, 0); return true; } catch { return false; }
+    };
+    try {
+      await run(`Start-ScheduledTask -TaskName '${name}'`);
+      for (let attempt = 0; attempt < 30 && !existsSync(stopProbePid); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      pid = Number(readFileSync(stopProbePid, 'utf8'));
+      expect(Number.isSafeInteger(pid) && pid > 0 && alive(pid)).toBe(true);
+      // Disable future triggers; the current action and Node deliberately
+      // remain running until the real Task Scheduler stop operation below.
+      const disabled = await lifecycleAdapter.disable(registration);
+      expect(disabled.ok, explain(disabled)).toBe(true);
+      expect(alive(pid)).toBe(true);
+      await run(`Stop-ScheduledTask -TaskName '${name}'`);
+      for (let attempt = 0; attempt < 10 && alive(pid); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+      expect(alive(pid), 'the scheduled child must not outlive the stopped wrapper').toBe(false);
+    } finally {
+      // The only PID from this private fixture is its own harmless sleeper.
+      // A failing stop contract must not leak the test process.
+      if (pid !== undefined && Number.isSafeInteger(pid) && pid > 0 && alive(pid)) {
+        try { process.kill(pid); } catch { /* exited concurrently */ }
+      }
+    }
+  });
 
   it(
     'disable → disabled; uninstall → registration gone; re-uninstall is a no-op',
