@@ -14,29 +14,63 @@
  *    PowerShell bridge (silent-elevation host) for the rest of the
  *    lifecycle. On standard machines the bridge is never used.
  */
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
-import { schedulerIdentityFor, type SchedulerAdapter, type SchedulerCommandResult, type SchedulerCommandRunner, type SchedulerRegistration } from '../../../src/services/service-host/scheduler/contract.js';
+import { schedulerInvocationArgs, schedulerIdentityFor, type SchedulerAdapter, type SchedulerCommandResult, type SchedulerCommandRunner, type SchedulerRegistration } from '../../../src/services/service-host/scheduler/contract.js';
 import { createWindowsSchedulerAdapter } from '../../../src/services/service-host/scheduler/windows.js';
 import { createSpawnSchedulerRunner, nodeSchedulerFileIo } from '../../../src/services/service-host/scheduler/runtime-io.js';
 
 const home = mkdtempSync(path.join(os.tmpdir(), 'pd-scheduler-win-real-'));
 const pdHome = path.join(home, '.pd');
-// A deliberately missing CLI entry: the OS-side trigger machinery is under
-// test, not a real PD run (the real install acceptance does that).
+// A harmless isolated Node script stands in for the CLI, proving argument,
+// working-directory, console visibility and nonzero exit-code transport.
 const registration: SchedulerRegistration = {
   pdHome,
   homeDir: path.dirname(pdHome),
-  cliEntry: path.join(pdHome, 'runtime', 'pd-cli', 'dist', 'index.js'),
+  cliEntry: path.join(pdHome, 'runtime', '%WINDIR% & 中文', 'index.js'),
   nodePath: process.execPath,
   intervalMs: 60_000,
   identity: schedulerIdentityFor(pdHome),
 };
+const fixtureReceipt = path.join(pdHome, 'fixture-receipt.json');
 
+function prepareFixture(): void {
+  mkdirSync(path.dirname(registration.cliEntry), { recursive: true });
+  // Query the Node process console from a hidden child on the real Windows CI
+  // runner. A terminal-hosted pseudoconsole is not proof of a person's desktop
+  // visibility, but a visible classic console handle is a concrete failure.
+  const consoleProbe = [
+    "Add-Type -TypeDefinition @'",
+    'using System; using System.Runtime.InteropServices;',
+    'public static class PdConsoleProbe {',
+    ' [DllImport("kernel32.dll")] public static extern bool FreeConsole();',
+    ' [DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(uint pid);',
+    ' [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();',
+    ' [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);',
+    '}',
+    "'@",
+    '[PdConsoleProbe]::FreeConsole() | Out-Null',
+    'if ([PdConsoleProbe]::AttachConsole(PD_FIXTURE_PID)) {',
+    '  $hwnd = [PdConsoleProbe]::GetConsoleWindow()',
+    '  [PdConsoleProbe]::IsWindowVisible($hwnd)',
+    '} else {',
+    '  if ([Runtime.InteropServices.Marshal]::GetLastWin32Error() -ne 6) { exit 2 }',
+    '  Write-Output False',
+    '}',
+  ].join('\r\n');
+  writeFileSync(registration.cliEntry, [
+    'const fs = require("node:fs");',
+    'const child = require("node:child_process");',
+    `const ps = ${JSON.stringify(consoleProbe)}.replace("PD_FIXTURE_PID", String(process.pid));`,
+    'const visibility = child.execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { encoding: "utf8", windowsHide: true, timeout: 15000 }).trim();',
+    `fs.writeFileSync(${JSON.stringify(fixtureReceipt)}, JSON.stringify({ argv: process.argv.slice(1), cwd: process.cwd(), visibility }));`,
+    'setTimeout(() => process.exit(23), 500);',
+  ].join('\n'), 'utf8');
+}
 
 /** Render a failed adapter result for assertion messages (real-OS diagnostics). */
 function explain(result: { ok: boolean; kind?: string; reason?: string; nextAction?: string }): string {
@@ -129,6 +163,7 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
         ctx.skip({ reason: elevationUnavailableReason });
         return;
       }
+      prepareFixture();
       const result = await unelevatedAdapter.install(registration);
       if (result.ok) {
         // Standard host: the unelevated production path registered the task.
@@ -233,26 +268,30 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
         ctx.skip({ reason: elevationUnavailableReason });
         return;
       }
-      // Drive the OS-side start exactly like a trigger would — unelevated
-      // works for OUR own task on both regimes.
+      // Drive the exact OS registration. Nothing calls an actual PD runtime.
       await new Promise<void>((resolve, reject) => {
         const child = spawn('powershell.exe', [
           '-NoProfile', '-NonInteractive', '-Command',
-          `Start-ScheduledTask -TaskName '${registration.identity.windowsTaskName}'; Start-Sleep -Seconds 3`,
+          `Start-ScheduledTask -TaskName '${registration.identity.windowsTaskName}'`,
         ], { stdio: 'ignore', windowsHide: true });
         child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`Start-ScheduledTask exited ${code ?? 'null'}`))));
         child.on('error', (error) => reject(error));
       });
-      const status = await lifecycleAdapter.status(registration);
+      let status = await lifecycleAdapter.status(registration);
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (status.ok && status.facts.lastResult === '23' && status.facts.active !== true) break;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        status = await lifecycleAdapter.status(registration);
+      }
       expect(status.ok, explain(status)).toBe(true);
       if (!status.ok) return;
-      // LastRunTime left the sentinel and LastTaskResult is a real exit
-      // code — the missing CLI entry makes it non-zero (node could not load
-      // the module), which is exactly the honest evidence that the OS ran
-      // OUR command line.
       expect(status.facts.lastRunAt).not.toBeNull();
-      expect(status.facts.lastResult).not.toBeNull();
-      expect(Number(status.facts.lastResult)).not.toBe(0);
+      expect(status.facts.lastResult).toBe('23');
+      expect(JSON.parse(readFileSync(fixtureReceipt, 'utf8'))).toEqual({
+        argv: schedulerInvocationArgs(registration, { schedulerQuiet: true }),
+        cwd: registration.pdHome,
+        visibility: 'False',
+      });
     },
   );
 

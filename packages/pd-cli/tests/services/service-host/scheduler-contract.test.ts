@@ -135,15 +135,18 @@ describe('schedulerInvocationArgs', () => {
 });
 
 describe('buildWindowsTaskXml', () => {
-  it('embeds the node command, quoted entry arguments, pdHome and the disabled-by-default settings', () => {
+  it('uses a GUI launcher and round-trips the exact Node invocation with disabled-by-default settings', () => {
     const registration = makeRegistration();
     const xml = buildWindowsTaskXml(registration);
-    expect(xml).toContain(`<Command>${registration.nodePath}</Command>`);
+    expect(xml).toMatch(/<Command>[^<]*\\System32\\wscript\.exe<\/Command>/i);
     // The Arguments element carries the CommandLineToArgvW-serialized
     // invocation (task §2): parse it back and compare argv, never strings.
     const argsMatch = /<Arguments>([^<]*)<\/Arguments>/.exec(xml);
     expect(argsMatch).not.toBeNull();
-    expect(windowsParseCommandLine(argsMatch?.[1] ?? '')).toEqual(schedulerInvocationArgs(registration, { schedulerQuiet: true }));
+    const args = windowsParseCommandLine(argsMatch?.[1] ?? '');
+    expect(args.slice(0, -1)).toEqual(['//B', '//NoLogo', '//E:JScript', 'service\\scheduler-launch-win-v1.js']);
+    const decoded = Buffer.from(args.at(-1)!, 'hex').toString('utf16le');
+    expect(windowsParseCommandLine(decoded)).toEqual([registration.nodePath, ...schedulerInvocationArgs(registration, { schedulerQuiet: true })]);
     // Round-trip: the serializer's own output parses back identically.
     expect(windowsParseCommandLine(windowsSerializeCommandLine(schedulerInvocationArgs(registration, { schedulerQuiet: true })))).toEqual(
       schedulerInvocationArgs(registration, { schedulerQuiet: true }),
@@ -163,12 +166,13 @@ describe('buildWindowsTaskXml', () => {
   });
 
   it('XML-escapes paths with spaces and CJK characters (no raw & anywhere)', () => {
-    const pdHome = 'D:\\PD Home 项目\\pd-test\\.pd';
+    const pdHome = 'D:\\PD Home 项目 & %WINDIR%\\pd-test\\.pd';
     const registration = makeRegistration({ pdHome, cliEntry: 'D:\\PD Home 项目\\pd-test\\tools\\cli.js' });
     const xml = buildWindowsTaskXml(registration);
-    expect(xml).toContain(`<WorkingDirectory>${pdHome}</WorkingDirectory>`);
-    expect(xml).toContain(`&quot;${registration.cliEntry}&quot;`);
-    expect(xml).toContain(`<Description>PD Service Host managed run-once trigger for pdHome ${pdHome}.`);
+    expect(xml).toContain(`<WorkingDirectory>${pdHome.replace('&', '&amp;')}</WorkingDirectory>`);
+    const payload = /<Arguments>([^<]*)<\/Arguments>/.exec(xml)?.[1] ?? '';
+    expect(windowsParseCommandLine(Buffer.from(windowsParseCommandLine(payload).at(-1)!, 'hex').toString('utf16le')))
+      .toEqual([registration.nodePath, ...schedulerInvocationArgs(registration, { schedulerQuiet: true })]);
     expect(xml.match(/&(?!amp;|lt;|gt;|quot;|apos;|#)/)).toBeNull();
   });
 });

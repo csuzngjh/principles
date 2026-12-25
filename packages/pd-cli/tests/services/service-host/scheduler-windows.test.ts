@@ -25,6 +25,7 @@ import {
   formatWindowsStartBoundary,
   windowsParseCommandLine,
   windowsSerializeCommandLine,
+  WINDOWS_SCHEDULER_LAUNCHER,
 } from '../../../src/services/service-host/scheduler/windows.js';
 
 interface RecordedCall {
@@ -239,11 +240,12 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(scriptAt(calls, 2)).toContain('Get-ScheduledTask');
 
     const xmlFile = path.join(registration.pdHome, 'service', 'scheduler-registration-win.xml');
-    expect(fileIo.writeLog.length).toBe(1);
-    expect(fileIo.writeLog[0]?.file).toBe(xmlFile);
-    expect(fileIo.writeLog[0]?.content).toContain('__PD_TASK_USER__');
-    expect(fileIo.writeLog[0]?.content).toContain(registration.cliEntry);
-    expect(fileIo.writeLog[0]?.content).toContain('<Enabled>false</Enabled>');
+    expect(fileIo.writeLog.length).toBe(2);
+    expect(fileIo.writeLog[0]?.content).toBe(WINDOWS_SCHEDULER_LAUNCHER);
+    expect(fileIo.writeLog[1]?.file).toBe(xmlFile);
+    expect(fileIo.writeLog[1]?.content).toContain('__PD_TASK_USER__');
+    expect(fileIo.writeLog[1]?.content).toContain('wscript.exe');
+    expect(fileIo.writeLog[1]?.content).toContain('<Enabled>false</Enabled>');
     expect(calls[1]?.extraEnv?.PD_TASK_XML).toBe(xmlFile);
   });
 
@@ -275,10 +277,11 @@ describe('createWindowsSchedulerAdapter', () => {
     // flag position: RegisterTask(name, xml, flags, userId, password, logonType, sddl)
     expect(scriptAt(calls, 1)).toMatch(/RegisterTask\('[^']+',\s*\$xmlText,\s*4,/);
     // The refreshed definition keeps the enabled flag ON (not the fresh-install false).
-    expect(fileIo.writeLog.length).toBe(1);
-    expect(fileIo.writeLog[0]?.content).toContain('<Enabled>true</Enabled>');
+    expect(fileIo.writeLog.length).toBe(2);
+    expect(fileIo.writeLog[0]?.content).toBe(WINDOWS_SCHEDULER_LAUNCHER);
+    expect(fileIo.writeLog[1]?.content).toContain('<Enabled>true</Enabled>');
     // …and the PT2M interval parsed from the existing task, not the caller default.
-    expect(fileIo.writeLog[0]?.content).toContain('<Interval>PT2M</Interval>');
+    expect(fileIo.writeLog[1]?.content).toContain('<Interval>PT2M</Interval>');
   });
 
   it('install refreshes a pre-scheduler-quiet PD registration instead of classifying it as foreign', async () => {
@@ -304,10 +307,35 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(result.changed).toBe(true);
     expect(calls.length).toBe(3);
     expect(scriptAt(calls, 1)).toMatch(/RegisterTask\('[^']+',\s*\$xmlText,\s*4,/);
-    expect(fileIo.writeLog.length).toBe(1);
-    expect(fileIo.writeLog[0]?.content).toContain('--scheduler-quiet');
-    expect(fileIo.writeLog[0]?.content).toContain('<Enabled>true</Enabled>');
-    expect(fileIo.writeLog[0]?.content).toContain('<Interval>PT2M</Interval>');
+    expect(fileIo.writeLog.length).toBe(2);
+    expect(fileIo.writeLog[0]?.content).toBe(WINDOWS_SCHEDULER_LAUNCHER);
+    expect(fileIo.writeLog[1]?.content).toContain('wscript.exe');
+    expect(fileIo.writeLog[1]?.content).toContain('<Enabled>true</Enabled>');
+    expect(fileIo.writeLog[1]?.content).toContain('<Interval>PT2M</Interval>');
+  });
+
+  it('recognizes the new exact launcher shape, but not a changed payload or launcher', async () => {
+    const registration = makeRegistration();
+    const xml = buildWindowsTaskXml(registration).replace('<RegistrationInfo>', `<Principals><Principal><UserId>${TEST_CURRENT_USER_SID}</UserId></Principal></Principals><RegistrationInfo>`);
+    const variants = [xml, xml.replace('wscript.exe', 'cscript.exe'),
+      xml.replace(/([0-9a-f]+)<\/Arguments>/, (_, payload: string) => (payload[0] === '0' ? '1' : '0') + payload.slice(1) + '</Arguments>')];
+    for (const [index, candidateXml] of variants.entries()) {
+      const { runner } = sequentialRunner([psResult({ found: true, state: 'Disabled', xml: candidateXml })]);
+      const adapter = createWindowsSchedulerAdapter({ runner, fileIo: new FakeFileIo() });
+      const result = await adapter.disable(registration);
+      expect(result.ok).toBe(index === 0);
+    }
+  });
+
+  it('refuses to overwrite unexpected launcher content before changing a registered task', async () => {
+    const registration = makeRegistration();
+    const { runner, calls } = sequentialRunner([psResult({ found: true, state: 'Ready', xml: oursXml(registration) })]);
+    const fileIo = new FakeFileIo();
+    fileIo.files.set(path.join(registration.pdHome, 'service', 'scheduler-launch-win-v1.js'), 'unexpected');
+    const result = await createWindowsSchedulerAdapter({ runner, fileIo }).install(registration);
+    expect(result).toMatchObject({ ok: false, reason: 'scheduler_launcher_conflict' });
+    expect(calls).toHaveLength(1);
+    expect(fileIo.writeLog).toHaveLength(0);
   });
 
   it('install refuses a foreign task occupying our name (external_conflict)', async () => {

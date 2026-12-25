@@ -177,13 +177,47 @@ export function formatWindowsStartBoundary(epochMs: number, offsetMinutesEast: n
   );
 }
 
-/** The Arguments element: EVERY argument is serialized independently per the Win32 argv rules. */
+// WScript is a GUI-subsystem executable; unlike node.exe or powershell.exe it
+// does not start a console of its own. Run(..., 0, true) requests a hidden
+// child window and retains the child exit code and scheduler action lifetime.
+const LAUNCHER_NAME = 'scheduler-launch-win-v1.js';
+const LAUNCHER_ARG = 'service\\' + LAUNCHER_NAME;
+const LAUNCHER_FLAGS = ['//B', '//NoLogo', '//E:JScript'] as const;
+const SCRIPT_HOST = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wscript.exe');
+
+// Windows Script Host's built-in JScript engine (ES3). No user-supplied
+// executable script and no cmd.exe. The Win32 command line is transported as
+// UTF-16 hex; Run expands environment variables, so expand exactly one
+// dedicated process-local variable instead of passing a decoded literal
+// containing %NAME% directly. WScript's batch mode suppresses error dialogs.
+export const WINDOWS_SCHEDULER_LAUNCHER = [
+  'try {',
+  '  var shell = new ActiveXObject("WScript.Shell");',
+  '  if (WScript.Arguments.length !== 1) WScript.Quit(1);',
+  '  var encoded = WScript.Arguments.Item(0);',
+  '  if (encoded === "--probe") WScript.Quit(0);',
+  '  if (!/^(?:[0-9a-f]{4})+$/i.test(encoded)) WScript.Quit(1);',
+  '  var command = "";',
+  '  for (var i = 0; i < encoded.length; i += 4) {',
+  '    command += String.fromCharCode(parseInt(encoded.substr(i, 2), 16) + 256 * parseInt(encoded.substr(i + 2, 2), 16));',
+  '  }',
+  '  shell.Environment("Process").Item("PD_SERVICE_HOST_COMMAND") = command;',
+  '  WScript.Quit(shell.Run("%PD_SERVICE_HOST_COMMAND%", 0, true));',
+  '} catch (error) { WScript.Quit(1); }',
+  '',
+].join('\r\n');
+
+function nodeInvocation(registration: SchedulerRegistration): readonly string[] {
+  return [registration.nodePath, ...schedulerInvocationArgs(registration, { schedulerQuiet: true })];
+}
+
 function schedulerArgumentsString(registration: SchedulerRegistration): string {
-  return windowsSerializeCommandLine(schedulerInvocationArgs(registration, { schedulerQuiet: true }));
+  const payload = Buffer.from(windowsSerializeCommandLine(nodeInvocation(registration)), 'utf16le').toString('hex');
+  return windowsSerializeCommandLine([...LAUNCHER_FLAGS, LAUNCHER_ARG, payload]);
 }
 
 export function buildWindowsTaskXml(registration: SchedulerRegistration, now: Date = new Date(), enabled = false): string {
-  const { nodePath, pdHome, intervalMs } = registration;
+  const { pdHome, intervalMs } = registration;
   const startBoundary = formatWindowsStartBoundary(now.getTime(), -now.getTimezoneOffset());
   const args = schedulerArgumentsString(registration);
   return [
@@ -229,7 +263,7 @@ export function buildWindowsTaskXml(registration: SchedulerRegistration, now: Da
     '  </Settings>',
     '  <Actions Context="Author">',
     '    <Exec>',
-    `      <Command>${escapeXml(nodePath)}</Command>`,
+    `      <Command>${escapeXml(SCRIPT_HOST)}</Command>`,
     `      <Arguments>${escapeXml(args)}</Arguments>`,
     `      <WorkingDirectory>${escapeXml(pdHome)}</WorkingDirectory>`,
     '    </Exec>',
@@ -523,11 +557,21 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
       return { ours: false, conflict: 'external', detail: `unparsable_exec:${missing}` };
     }
     const execArgv = [command, ...windowsParseCommandLine(argsText)];
-    const expectedArgv = [registration.nodePath, ...schedulerInvocationArgs(registration, { schedulerQuiet: true })];
+    const expectedArgv = nodeInvocation(registration);
     const legacyArgv = [registration.nodePath, ...schedulerInvocationArgs(registration)];
     const argvMatches = (expected: readonly string[]) => execArgv.length === expected.length
       && execArgv.every((token, index) => token.toLowerCase() === expected[index]?.toLowerCase());
-    const execMatches = argvMatches(expectedArgv) || argvMatches(legacyArgv);
+    const wrapperPrefix = [SCRIPT_HOST, ...LAUNCHER_FLAGS, LAUNCHER_ARG];
+    const payload = execArgv[wrapperPrefix.length];
+    const wrapperMatches = execArgv.length === wrapperPrefix.length + 1
+      && wrapperPrefix.every((token, index) => execArgv[index]?.toLowerCase() === token.toLowerCase())
+      && typeof payload === 'string' && /^(?:[0-9a-f]{4})+$/i.test(payload)
+      && (() => {
+        const decoded = windowsParseCommandLine(Buffer.from(payload, 'hex').toString('utf16le'));
+        return decoded.length === expectedArgv.length
+          && decoded.every((token, index) => token.toLowerCase() === expectedArgv[index]?.toLowerCase());
+      })();
+    const execMatches = wrapperMatches || argvMatches(expectedArgv) || argvMatches(legacyArgv);
     const workDirMatches = workDir.toLowerCase() === registration.pdHome.toLowerCase();
     // The task must declare exactly ONE non-empty interactive user
     // principal on its logon trigger — zero or several inside the
@@ -604,6 +648,16 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
     if (!mkdir.ok) {
       return { ok: false, kind: 'command_failed', reason: `scheduler_xml_dir_unwritable:${mkdir.reason.slice(0, 80)}`, nextAction: `Could not prepare ${xmlDir}; check permissions and retry pd service install.` };
     }
+    const launcherFile = path.join(xmlDir, LAUNCHER_NAME);
+    if (fileIo.exists(launcherFile)) {
+      const existing = fileIo.readIfExists(launcherFile);
+      if (!existing.ok || existing.content !== WINDOWS_SCHEDULER_LAUNCHER) {
+        return { ok: false, kind: 'command_failed', reason: 'scheduler_launcher_conflict', nextAction: `Inspect the unexpected launcher at ${launcherFile}; PD will not overwrite it.` };
+      }
+    } else {
+      const launcher = fileIo.writeAtomic(launcherFile, WINDOWS_SCHEDULER_LAUNCHER);
+      if (!launcher.ok) return { ok: false, kind: 'command_failed', reason: 'scheduler_launcher_write_failed', nextAction: `Could not prepare ${launcherFile}; check permissions and retry pd service install.` };
+    }
     const written = fileIo.writeAtomic(xmlFile, xml);
     if (!written.ok) {
       return { ok: false, kind: 'command_failed', reason: `scheduler_xml_write_failed:${written.reason.slice(0, 80)}`, nextAction: `Could not write the task definition to ${xmlFile}; retry pd service install after fixing the filesystem issue.` };
@@ -619,6 +673,10 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
   # -Encoding UTF8: the definition is written UTF-8 without BOM; Windows
   # PowerShell 5.1 would otherwise decode it with the ANSI codepage and
   # corrupt CJK/special characters in install paths (task §3.2).
+  # Probe the exact GUI launcher before creating/replacing a task. If WSH
+  # is disabled by policy or unavailable, leave the old registration intact.
+  $probe = Start-Process -FilePath $env:PD_TASK_SCRIPT_HOST -ArgumentList '${LAUNCHER_FLAGS.join(' ')} ${LAUNCHER_ARG} --probe' -WorkingDirectory $env:PD_TASK_HOME -WindowStyle Hidden -Wait -PassThru
+  if ($probe.ExitCode -ne 0) { throw "PD Windows quiet launcher unavailable (exit $($probe.ExitCode))" }
   $xmlText = Get-Content -LiteralPath $env:PD_TASK_XML -Raw -Encoding UTF8
   $user = "$env:USERDOMAIN\\$env:USERNAME" -replace '&','&amp;'
   $xmlText = $xmlText.Replace('__PD_TASK_USER__', $user)
@@ -628,7 +686,7 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
   # user, matching the XML's LogonTrigger principal).
   $ts.GetFolder('\\').RegisterTask('${name}', $xmlText, ${taskFlags}, $null, $null, 3, $null) | Out-Null
   [PSCustomObject]@{ done = $true } | ConvertTo-Json -Compress`;
-    return runMutation(registration, body, { extraEnv: { PD_TASK_XML: xmlFile } });
+    return runMutation(registration, body, { extraEnv: { PD_TASK_XML: xmlFile, PD_TASK_SCRIPT_HOST: SCRIPT_HOST, PD_TASK_HOME: registration.pdHome } });
   }
 
   return {
