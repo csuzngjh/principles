@@ -33,45 +33,47 @@ export function classifyAdaptivePromptInput(event: PluginHookBeforePromptBuildEv
 // Explicit applicability phrases are local, bounded positive evidence. This is
 // not semantic inference or a Decisions score. Do not search messages history,
 // extract an alleged current task, tokenize generic fragments or use text as ID.
-function applicabilityPhrases(principle: ActivatedPrinciple): string[] {
-  return (principle.applicability ?? []).slice(0, 32).map(normalize).filter((phrase) =>
-    phrase.length <= 160 && (/[\p{Script=Han}]{4,}/u.test(phrase) ||
-      /[a-z0-9]{3,}\s+[a-z0-9]{3,}/u.test(phrase)));
-}
 function normalize(text: string): string {
   return text.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
 }
+function specific(phrase: string): boolean {
+  return phrase.length <= 160 && (/[\p{Script=Han}]{4,}/u.test(phrase) ||
+    /[a-z0-9]{3,}\s+[a-z0-9]{3,}/u.test(phrase));
+}
 function containsPhrase(text: string, phrase: string): boolean {
-  const index = text.indexOf(phrase);
-  if (index < 0) return false;
-  if (/[\p{Script=Han}]/u.test(phrase)) return true;
-  // A Latin phrase may not match part of a longer word.
-  return !/[a-z0-9]/.test(text[index - 1] ?? '') &&
-    !/[a-z0-9]/.test(text[index + phrase.length] ?? '');
+  for (let index = text.indexOf(phrase); index >= 0; index = text.indexOf(phrase, index + 1)) {
+    if (/[\p{Script=Han}]/u.test(phrase)) return true;
+    // A Latin phrase may not match part of a longer word.
+    if (!/[a-z0-9]/.test(text[index - 1] ?? '') && !/[a-z0-9]/.test(text[index + phrase.length] ?? '')) return true;
+  }
+  return false;
+}
+function contextMatches(text: string, principle: ActivatedPrinciple): boolean {
+  return (principle.applicability ?? []).slice(0, 32).some((raw) => {
+    const phrase = normalize(raw);
+    if (specific(phrase) && containsPhrase(text, phrase)) return true;
+    // An applicability sentence is often long. Two DISTINCT explicit clauses
+    // from the same scenario may support an advisory context hint. A single
+    // generic fragment or token overlap is insufficient.
+    const clauses = [...new Set(phrase.split(/[，,；;。.!?！？：:、]+/u).map(normalize).filter(specific))];
+    const distinct = clauses.filter((clause) => !clauses.some((other) => other !== clause && other.includes(clause)));
+    return distinct.filter((clause) => containsPhrase(text, clause)).length >= 2;
+  });
 }
 
-/** Local-only context hint, using the same authorized feasible plans as the Decisions path. */
+/** A prepared context hint may append, never displace a Native directive. */
 export function selectContextRelevantGap(
   prompt: string,
   candidates: Parameters<AdaptivePriorityProvider>[1],
   options: Parameters<AdaptivePriorityProvider>[2],
-): { target?: ActivatedPrinciple; reason: 'matched_context' | 'ambiguous_context' | 'no_context_match' } {
-  // Bound work without turning a truncated partial phrase into a match.
+): { target?: ActivatedPrinciple; reason: 'matched_context' | 'ambiguous_context' | 'no_context_match' | 'no_appendable_gap' } {
   if (prompt.length > 60_000) return { reason: 'no_context_match' };
   const normalized = normalize(prompt);
-  const matches = candidates.filter((candidate) => applicabilityPhrases(candidate).some((phrase) => containsPhrase(normalized, phrase)));
+  const matches = candidates.filter((candidate) => contextMatches(normalized, candidate));
   if (matches.length !== 1) return { reason: matches.length ? 'ambiguous_context' : 'no_context_match' };
   const target = matches[0]!;
-  const outgoing = options.replacementByActivationId.get(target.activationId);
-  if (outgoing) {
-    // Only a concrete already-authorized ordinary replacement from the packer
-    // is considered. Require a different explicit applicability; missing or
-    // matching applicability cannot support a local swap. Shared final
-    // revalidation still enforces all authority, risk and budget constraints.
-    const outgoingPhrases = applicabilityPhrases(outgoing);
-    if (outgoingPhrases.length === 0 || outgoingPhrases.some((phrase) => containsPhrase(normalized, phrase))) {
-      return { reason: 'ambiguous_context' };
-    }
-  }
+  // Context can mention past work, negations or unrelated user speech. A
+  // lexical match does NOT establish the omission safety required for a swap.
+  if (options.replacementByActivationId.has(target.activationId)) return { reason: 'no_appendable_gap' };
   return { target, reason: 'matched_context' };
 }

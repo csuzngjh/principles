@@ -507,10 +507,8 @@ export function adaptiveReplacementPermission(
 ): AdaptivePackingReport['replacementPermission'] {
   if (!config.ok) return undefined;
   const {features, adaptiveActivation} = config.effective.config;
-  // The existing enabled flag grants low-risk fair rotation even when a model
-  // section is omitted (auto-discovery or local context path). An explicit
-  // replacement list continues to restrict the grant.
-  const list = adaptiveActivation?.replaceableActivationIds;
+  if (!adaptiveActivation) return undefined;
+  const list = adaptiveActivation.replaceableActivationIds;
   if (list !== undefined) return list.includes(activationId) ? 'listed' : undefined;
   return selectionPolicy === 'fair_rotation_v1' && features['host.openclaw.adaptive_activation']?.enabled === true
     ? 'openclaw_rotation' : undefined;

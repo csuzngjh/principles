@@ -904,10 +904,10 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
     }
   });
 
-  it('uses prepared OpenClaw context locally for one authorized full-budget rotation and never sends messages history', async () => {
+  it.each(['append', 'full'] as const)('uses prepared OpenClaw context only for a safe append, never displacing Native (%s)', async (plan) => {
     for (const [id, text, applicability] of [
-      ['LOCAL1-SCOPE', 'OC_NATIVE_SCOPE'.repeat(45), 'account permission checks'],
-      ['LOCAL2-OUT', 'OC_DRAFT_ONLY'.repeat(5), 'write documentation'],
+      ['LOCAL1-SCOPE', plan === 'full' ? 'OC_NATIVE_SCOPE'.repeat(45) : 'OC_NATIVE_SCOPE', 'account permission checks'],
+      ['LOCAL2-OUT', plan === 'full' ? 'OC_DRAFT_ONLY'.repeat(5) : 'Oversized context '.repeat(240), 'write documentation'],
       ['LOCAL3-TARGET', 'OC_GAP_DELIVERY', 'verify delivery'],
     ] as const) {
       insertValidatedPrincipleArtifact({artifactId: `art-${id}`, principleId: id, contentJson: JSON.stringify({
@@ -927,15 +927,17 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
     };
     const config = getDefaultPdConfig();
     config.features['host.openclaw.adaptive_activation'].enabled = true;
-    config.promptBudget = {hosts: {openclaw: (Math.max(charsWithout('LOCAL2-OUT'), charsWithout('LOCAL3-TARGET')) + 10) * 20}};
-    // No local model or external credential is required for the local hint.
+    config.promptBudget = {hosts: {openclaw: (Math.max(charsWithout('LOCAL2-OUT'), plan === 'full' ? charsWithout('LOCAL3-TARGET') : 0) + 10) * 20}};
+    // Use a fixture config for full capacity so there is a genuinely feasible
+    // replacement under the original policy; local context must never select it.
+    if (plan === 'full') config.adaptiveActivation = {endpoint: 'https://decisions.test/alpha/decisions', model: 'fixture-model', apiKeyEnv: 'PD_OC_ADAPTIVE_TEST'};
     fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
     const { resolveOpenClawNativeGap } = await import('../../src/index.js');
     const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
     const { createOpenClawHostRuntime } = await import('../../src/host-runtime/openclaw-host-runtime.js');
     const ctx = makeCtx();
     const runtime = createOpenClawHostRuntime({
-      roundKeyProvider: () => 3,
+      ...(plan === 'full' ? {roundKeyProvider: () => 3} : {}),
       adaptiveGapProvider: (...args) => resolveOpenClawNativeGap(...args, ctx.api),
       beforePromptBuild: (event, _context, prompt) => handleBeforePromptBuild(event, ctx, prompt),
     });
@@ -947,18 +949,17 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
         messages: [{role: 'user', content: 'Previously verify delivery'}],
       }, ctx);
       expect(historyOnly?.prependSystemContext).not.toContain('OC_GAP_DELIVERY');
-      expect(historyOnly?.prependSystemContext).toContain('OC_DRAFT_ONLY');
+      if (plan === 'full') expect(historyOnly?.prependSystemContext).toContain('OC_DRAFT_ONLY');
       const local = await runtime.dispatchBeforePromptBuild({
         ...makeMinimalEvent(), prompt: 'Please verify delivery',
       }, ctx);
-      expect(local?.prependSystemContext).toContain('OC_GAP_DELIVERY');
       expect(local?.prependSystemContext).toContain('OC_NATIVE_SCOPE');
-      expect(local?.prependSystemContext).not.toContain('OC_DRAFT_ONLY');
-      const uncertain = await runtime.dispatchBeforePromptBuild({
-        ...makeMinimalEvent(), prompt: 'Please verify delivery and write documentation',
-      }, ctx);
-      expect(uncertain?.prependSystemContext).toContain('OC_DRAFT_ONLY');
-      expect(uncertain?.prependSystemContext).not.toContain('OC_GAP_DELIVERY');
+      if (plan === 'append') expect(local?.prependSystemContext).toContain('OC_GAP_DELIVERY');
+      else {
+        expect(local?.prependSystemContext).not.toContain('OC_GAP_DELIVERY');
+        expect(local?.prependSystemContext).toContain('OC_DRAFT_ONLY');
+        expect(ctx.api?.logger?.info).toHaveBeenCalledWith(expect.stringContaining('local_context:no_appendable_gap'));
+      }
       const explicitBlank = await runtime.dispatchBeforePromptBuild({
         ...makeMinimalEvent(), prompt: 'Please verify delivery', currentUserMessage: '',
       }, ctx);
