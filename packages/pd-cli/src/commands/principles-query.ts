@@ -12,6 +12,7 @@ import {
   readLedgerFileState,
   type LedgerPrinciple,
 } from '@principles/core/principle-tree-ledger';
+import { resolveWorkspaceDir } from '../resolve-workspace.js';
 
 const VALID_STATUSES: ReadonlySet<string> = new Set<LedgerPrinciple['status']>([
   'candidate',
@@ -21,8 +22,26 @@ const VALID_STATUSES: ReadonlySet<string> = new Set<LedgerPrinciple['status']>([
   'archived',
 ]);
 
-function resolveWorkspaceDir(workspace?: string): string {
-  return path.resolve(workspace ?? process.cwd());
+function writeJson(stream: { write(chunk: string): unknown }, payload: unknown): void {
+  stream.write(`${JSON.stringify(payload)}\n`);
+}
+
+function resolveTargetWorkspace(workspace: string | undefined, jsonMode: boolean): string | null {
+  try {
+    return path.resolve(resolveWorkspaceDir(workspace));
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    const errPayload = {
+      ok: false,
+      code: 'workspace_unresolvable',
+      message,
+      nextAction: 'Pass --workspace <path>, set PD_WORKSPACE_DIR, or run inside a configured workspace.',
+    };
+    if (jsonMode) writeJson(process.stdout, errPayload);
+    else process.stderr.write(`${errPayload.message}\n${errPayload.nextAction}\n`);
+    process.exitCode = 1;
+    return null;
+  }
 }
 
 function parseAnchorRef(rawRef: string): { id: string; version: number | null } | null {
@@ -55,17 +74,15 @@ function summarizePrinciple(p: LedgerPrinciple) {
   };
 }
 
-function writeJson(stream: { write(chunk: string): unknown }, payload: unknown): void {
-  stream.write(`${JSON.stringify(payload)}\n`);
-}
 
 export function handlePrinciplesList(opts: {
   readonly workspace?: string;
   readonly status?: string;
   readonly json?: boolean;
 }): void {
-  const workspaceDir = resolveWorkspaceDir(opts.workspace);
   const jsonMode = opts.json === true;
+  const workspaceDir = resolveTargetWorkspace(opts.workspace, jsonMode);
+  if (!workspaceDir) return;
 
   if (opts.status !== undefined && !VALID_STATUSES.has(opts.status)) {
     const errPayload = {
@@ -127,8 +144,9 @@ export function handlePrinciplesShow(
     readonly json?: boolean;
   },
 ): void {
-  const workspaceDir = resolveWorkspaceDir(opts.workspace);
   const jsonMode = opts.json === true;
+  const workspaceDir = resolveTargetWorkspace(opts.workspace, jsonMode);
+  if (!workspaceDir) return;
   const parsed = parseAnchorRef(rawRef);
 
   if (!parsed) {
