@@ -242,7 +242,7 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(fileIo.writeLog.length).toBe(1);
     expect(fileIo.writeLog[0]?.file).toBe(xmlFile);
     expect(fileIo.writeLog[0]?.content).toContain('__PD_TASK_USER__');
-    expect(fileIo.writeLog[0]?.content).toContain(registration.cliEntry);
+    expect(fileIo.writeLog[0]?.content).toContain('pd-service-launch.exe');
     expect(fileIo.writeLog[0]?.content).toContain('<Enabled>false</Enabled>');
     expect(calls[1]?.extraEnv?.PD_TASK_XML).toBe(xmlFile);
   });
@@ -305,9 +305,55 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(calls.length).toBe(3);
     expect(scriptAt(calls, 1)).toMatch(/RegisterTask\('[^']+',\s*\$xmlText,\s*4,/);
     expect(fileIo.writeLog.length).toBe(1);
-    expect(fileIo.writeLog[0]?.content).toContain('--scheduler-quiet');
+    expect(fileIo.writeLog[0]?.content).toContain('pd-service-launch.exe');
     expect(fileIo.writeLog[0]?.content).toContain('<Enabled>true</Enabled>');
     expect(fileIo.writeLog[0]?.content).toContain('<Interval>PT2M</Interval>');
+  });
+
+  it('recognizes the new exact launcher shape, but not a changed payload or launcher', async () => {
+    const registration = makeRegistration();
+    const xml = buildWindowsTaskXml(registration).replace('<RegistrationInfo>', `<Principals><Principal><UserId>${TEST_CURRENT_USER_SID}</UserId></Principal></Principals><RegistrationInfo>`);
+    const variants = [xml, xml.replace('pd-service-launch.exe', 'foreign.exe'),
+      xml.replace(/([0-9a-f]+)<\/Arguments>/, (_, payload: string) => (payload[0] === '0' ? '1' : '0') + payload.slice(1) + '</Arguments>')];
+    for (const [index, candidateXml] of variants.entries()) {
+      const { runner } = sequentialRunner([psResult({ found: true, state: 'Disabled', xml: candidateXml })]);
+      const adapter = createWindowsSchedulerAdapter({ runner, fileIo: new FakeFileIo() });
+      const result = await adapter.disable(registration);
+      expect(result.ok).toBe(index === 0);
+    }
+  });
+
+  it('identical native refresh does not launch or compile anything again', async () => {
+    const registration = makeRegistration();
+    const current = buildWindowsTaskXml(registration).replace('<RegistrationInfo>', `<Principals><Principal><UserId>${TEST_CURRENT_USER_SID}</UserId></Principal></Principals><RegistrationInfo>`);
+    const { runner, calls } = sequentialRunner([psResult({ found: true, state: 'Ready', xml: current })]);
+    const fileIo = new FakeFileIo();
+    const executable = /<Command>([^<]+)<\/Command>/.exec(current)?.[1] ?? '';
+    fileIo.files.set(executable, 'compiled launcher');
+    const result = await createWindowsSchedulerAdapter({ runner, fileIo }).install(registration);
+    expect(result).toMatchObject({ ok: true, changed: false, facts: { enabled: true, triggerIntervalMs: registration.intervalMs } });
+    expect(calls).toHaveLength(1);
+    expect(fileIo.writeLog).toHaveLength(0);
+  });
+
+  it('compiler/probe failure cannot alter the existing registration', async () => {
+    const registration = makeRegistration();
+    const { runner, calls } = sequentialRunner([
+      psResult({ found: true, state: 'Ready', xml: oursXml(registration) }),
+      psResult({ ok: false, errorId: 'LauncherCompileFailed', message: 'compiler unavailable' }),
+    ]);
+    const result = await createWindowsSchedulerAdapter({ runner, fileIo: new FakeFileIo() }).install(registration);
+    expect(result).toMatchObject({ ok: false, kind: 'command_failed' });
+    expect(calls).toHaveLength(2);
+    const mutation = scriptAt(calls, 1);
+    expect(mutation.indexOf('& $compiler')).toBeLessThan(mutation.indexOf('RegisterTask'));
+    expect(mutation.indexOf('$probe.ExitCode')).toBeLessThan(mutation.indexOf('RegisterTask'));
+    expect(mutation).not.toContain('Unregister-ScheduledTask');
+    expect(mutation).toContain('Start-Process -FilePath $stageExe');
+    expect(mutation).not.toContain('Start-Process -FilePath $launcher');
+    expect(calls[1]?.extraEnv?.PD_TASK_LAUNCHER_SOURCE).toContain('CreateNoWindow = 0x08000000');
+    expect(calls[1]?.extraEnv?.PD_TASK_LAUNCHER_SOURCE).toContain('CreateNoWindow | ExtendedStartupInfoPresent');
+    expect(calls[1]?.extraEnv?.PD_TASK_LAUNCHER_SOURCE).toContain('KillOnJobClose');
   });
 
   it('install refuses a foreign task occupying our name (external_conflict)', async () => {
@@ -459,10 +505,11 @@ describe('createWindowsSchedulerAdapter', () => {
     expect(mutation).toContain('Unregister-ScheduledTask');
   });
 
-  it('rollback-order rehearsal: the quiet registration is still owned and uninstallable by the new CLI before any binary rollback', async () => {
+  it.each(['wrapper', 'quiet', 'pre-quiet'] as const)('rollback-order rehearsal: current CLI uninstalls %s before a binary rollback', async (shape) => {
     const registration = makeRegistration();
-    const quietXml = oursXml(registration);
-    expect(quietXml).toContain('--scheduler-quiet');
+    const quietXml = shape === 'wrapper'
+      ? buildWindowsTaskXml(registration).replace('<RegistrationInfo>', `<Principals><Principal><UserId>${TEST_CURRENT_USER_SID}</UserId></Principal></Principals><RegistrationInfo>`)
+      : oursXml(registration, '', schedulerInvocationArgs(registration, { schedulerQuiet: shape === 'quiet' }));
     const { runner, calls } = sequentialRunner([
       psResult({ found: true, state: 'Ready', xml: quietXml, lastResult: 0 }),
       psResult({ done: true }),

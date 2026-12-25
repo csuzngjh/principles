@@ -14,29 +14,82 @@
  *    PowerShell bridge (silent-elevation host) for the rest of the
  *    lifecycle. On standard machines the bridge is never used.
  */
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
-import { schedulerIdentityFor, type SchedulerAdapter, type SchedulerCommandResult, type SchedulerCommandRunner, type SchedulerRegistration } from '../../../src/services/service-host/scheduler/contract.js';
+import { schedulerInvocationArgs, schedulerIdentityFor, type SchedulerAdapter, type SchedulerCommandResult, type SchedulerCommandRunner, type SchedulerRegistration } from '../../../src/services/service-host/scheduler/contract.js';
 import { createWindowsSchedulerAdapter } from '../../../src/services/service-host/scheduler/windows.js';
 import { createSpawnSchedulerRunner, nodeSchedulerFileIo } from '../../../src/services/service-host/scheduler/runtime-io.js';
 
 const home = mkdtempSync(path.join(os.tmpdir(), 'pd-scheduler-win-real-'));
 const pdHome = path.join(home, '.pd');
-// A deliberately missing CLI entry: the OS-side trigger machinery is under
-// test, not a real PD run (the real install acceptance does that).
+// A harmless isolated Node script stands in for the CLI, proving argument,
+// working-directory, console visibility and nonzero exit-code transport.
 const registration: SchedulerRegistration = {
   pdHome,
   homeDir: path.dirname(pdHome),
-  cliEntry: path.join(pdHome, 'runtime', 'pd-cli', 'dist', 'index.js'),
+  cliEntry: path.join(pdHome, 'runtime', '%WINDIR% & 中文', 'index.js'),
   nodePath: process.execPath,
   intervalMs: 60_000,
   identity: schedulerIdentityFor(pdHome),
 };
+const fixtureReceipt = path.join(pdHome, 'fixture-receipt.json');
+const stopProbeFlag = path.join(pdHome, 'stop-probe.flag');
+const stopProbePid = path.join(pdHome, 'stop-probe.pid');
 
+function prepareFixture(): void {
+  mkdirSync(path.dirname(registration.cliEntry), { recursive: true });
+  // Sample the Node process console from a hidden child on the real Windows
+  // CI runner. CREATE_NO_WINDOW promises no console window, not necessarily
+  // no attachable console session; an invisible console is not a popup.
+  // https://learn.microsoft.com/windows/win32/procthread/process-creation-flags
+  // Capture GetLastWin32Error in the native call boundary; do not turn a probe
+  // failure into invisible. This cannot observe a user's Windows Terminal UI.
+  const consoleProbe = [
+    "Add-Type -TypeDefinition @'",
+    'using System; using System.Runtime.InteropServices;',
+    'public static class PdConsoleProbe {',
+    ' [DllImport("kernel32.dll")] public static extern bool FreeConsole();',
+    ' [DllImport("kernel32.dll", SetLastError=true)] public static extern bool AttachConsole(uint pid);',
+    ' [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();',
+    ' [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);',
+    ' public static string Probe(uint pid) {',
+    '   bool attached = false;',
+    '   for (int sample = 0; sample < 10; sample++) {',
+    '     if (!attached) {',
+    '       FreeConsole();',
+    '       attached = AttachConsole(pid);',
+    '       if (!attached) {',
+    '         int error = Marshal.GetLastWin32Error();',
+    '         if (error != 6) return "error:" + error;',
+    '       }',
+    '     }',
+    '     if (attached && IsWindowVisible(GetConsoleWindow())) return "visible";',
+    '     System.Threading.Thread.Sleep(50);',
+    '   }',
+    '   return attached ? "hidden" : "none";',
+    ' }',
+    '}',
+    "'@",
+    '[PdConsoleProbe]::Probe(PD_FIXTURE_PID)',
+  ].join('\r\n');
+  writeFileSync(registration.cliEntry, [
+    'const fs = require("node:fs");',
+    'const child = require("node:child_process");',
+    `if (fs.existsSync(${JSON.stringify(stopProbeFlag)})) {`,
+    `  fs.writeFileSync(${JSON.stringify(stopProbePid)}, String(process.pid));`,
+    '  setTimeout(() => process.exit(0), 60000);',
+    '} else {',
+    `const ps = ${JSON.stringify(consoleProbe)}.replace("PD_FIXTURE_PID", String(process.pid));`,
+    'const visibility = child.execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], { encoding: "utf8", windowsHide: true, timeout: 15000 }).trim();',
+    `fs.writeFileSync(${JSON.stringify(fixtureReceipt)}, JSON.stringify({ argv: process.argv.slice(1), cwd: process.cwd(), visibility }));`,
+    'setTimeout(() => process.exit(23), 500);',
+    '}',
+  ].join('\n'), 'utf8');
+}
 
 /** Render a failed adapter result for assertion messages (real-OS diagnostics). */
 function explain(result: { ok: boolean; kind?: string; reason?: string; nextAction?: string }): string {
@@ -129,6 +182,7 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
         ctx.skip({ reason: elevationUnavailableReason });
         return;
       }
+      prepareFixture();
       const result = await unelevatedAdapter.install(registration);
       if (result.ok) {
         // Standard host: the unelevated production path registered the task.
@@ -137,6 +191,9 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
         expect(result.facts.enabled).toBe(false);
         return;
       }
+      // A hosted Windows runner must execute the real lifecycle, not turn a
+      // compiler/probe regression into a false green via the local UAC escape.
+      if (process.env.GITHUB_ACTIONS === 'true') throw new Error(explain(result));
       // Hardened host: the denial must be a structured command failure
       // carrying the failure identity — registered is never "false, all good".
       expect(result.kind).toBe('command_failed');
@@ -177,7 +234,7 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
       // refresh rewrite (changed=true, definition re-registered preserving
       // OS state). Hardened host: the elevated bridge does the real first
       // registration here.
-      expect(result.changed).toBe(true);
+      expect(result.changed).toBe(lifecycleAdapter === elevatedAdapter);
       expect(result.facts.registered).toBe(true);
       expect(result.facts.enabled).toBe(false);
       expect(result.facts.platform).toBe('win32');
@@ -195,10 +252,9 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
       const result = await lifecycleAdapter.install(registration);
       expect(result.ok, explain(result)).toBe(true);
       if (!result.ok) return;
-      // Refresh semantics: the definition is re-registered in place
-      // (ITaskFolder::RegisterTask TASK_UPDATE) preserving interval and the
-      // DISABLED state — a converged rewrite, not a skipped no-op.
-      expect(result.changed).toBe(true);
+      // An exact current launcher registration is a true no-op, keeping the
+      // disabled state and avoiding repeated compilation.
+      expect(result.changed).toBe(false);
       expect(result.facts.enabled).toBe(false);
     },
   );
@@ -233,28 +289,75 @@ describe.runIf(process.platform === 'win32')('real Windows Task Scheduler lifecy
         ctx.skip({ reason: elevationUnavailableReason });
         return;
       }
-      // Drive the OS-side start exactly like a trigger would — unelevated
-      // works for OUR own task on both regimes.
+      // Drive the exact OS registration. Nothing calls an actual PD runtime.
       await new Promise<void>((resolve, reject) => {
         const child = spawn('powershell.exe', [
           '-NoProfile', '-NonInteractive', '-Command',
-          `Start-ScheduledTask -TaskName '${registration.identity.windowsTaskName}'; Start-Sleep -Seconds 3`,
+          `Start-ScheduledTask -TaskName '${registration.identity.windowsTaskName}'`,
         ], { stdio: 'ignore', windowsHide: true });
         child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`Start-ScheduledTask exited ${code ?? 'null'}`))));
         child.on('error', (error) => reject(error));
       });
-      const status = await lifecycleAdapter.status(registration);
+      let status = await lifecycleAdapter.status(registration);
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (status.ok && status.facts.lastResult === '23' && status.facts.active !== true) break;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        status = await lifecycleAdapter.status(registration);
+      }
       expect(status.ok, explain(status)).toBe(true);
       if (!status.ok) return;
-      // LastRunTime left the sentinel and LastTaskResult is a real exit
-      // code — the missing CLI entry makes it non-zero (node could not load
-      // the module), which is exactly the honest evidence that the OS ran
-      // OUR command line.
       expect(status.facts.lastRunAt).not.toBeNull();
-      expect(status.facts.lastResult).not.toBeNull();
-      expect(Number(status.facts.lastResult)).not.toBe(0);
+      expect(status.facts.lastResult).toBe('23');
+      const receipt = JSON.parse(readFileSync(fixtureReceipt, 'utf8'));
+      expect(receipt).toEqual({
+        argv: schedulerInvocationArgs(registration, { schedulerQuiet: true }),
+        cwd: registration.pdHome,
+        visibility: expect.stringMatching(/^(?:none|hidden)$/),
+      });
     },
   );
+
+  it('stopping the exact isolated scheduled task also stops the waiting Node child', { timeout: 180_000 }, async (ctx) => {
+    if (elevationUnavailableReason !== null) {
+      ctx.skip({ reason: elevationUnavailableReason });
+      return;
+    }
+    writeFileSync(stopProbeFlag, '');
+    const run = async (command: string) => {
+      const result = await createSpawnSchedulerRunner().run('powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', command]);
+      expect(result.code, result.stderr).toBe(0);
+    };
+    const name = registration.identity.windowsTaskName;
+    let pid: number | undefined;
+    const alive = (p: number) => {
+      try { process.kill(p, 0); return true; } catch { return false; }
+    };
+    try {
+      await run(`Start-ScheduledTask -TaskName '${name}'`);
+      for (let attempt = 0; attempt < 30 && !existsSync(stopProbePid); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+      pid = Number(readFileSync(stopProbePid, 'utf8'));
+      expect(Number.isSafeInteger(pid) && pid > 0 && alive(pid)).toBe(true);
+      // Disable future triggers; the current action and Node deliberately
+      // remain running until the real Task Scheduler stop operation below.
+      const disabled = await lifecycleAdapter.disable(registration);
+      expect(disabled.ok, explain(disabled)).toBe(true);
+      expect(alive(pid)).toBe(true);
+      await run(`Stop-ScheduledTask -TaskName '${name}'`);
+      for (let attempt = 0; attempt < 10 && alive(pid); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+      expect(alive(pid), 'the scheduled child must not outlive the stopped wrapper').toBe(false);
+    } finally {
+      // The only PID from this private fixture is its own harmless sleeper.
+      // A failing stop contract must not leak the test process.
+      if (pid !== undefined && Number.isSafeInteger(pid) && pid > 0 && alive(pid)) {
+        try { process.kill(pid); } catch { /* exited concurrently */ }
+      }
+    }
+  });
 
   it(
     'disable → disabled; uninstall → registration gone; re-uninstall is a no-op',

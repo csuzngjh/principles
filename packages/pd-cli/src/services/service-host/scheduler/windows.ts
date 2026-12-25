@@ -20,6 +20,7 @@
  * complements the install-level run lock).
  */
 import * as path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { schedulerInvocationArgs } from './contract.js';
 import type {
   SchedulerAdapter,
@@ -177,13 +178,154 @@ export function formatWindowsStartBoundary(epochMs: number, offsetMinutesEast: n
   );
 }
 
-/** The Arguments element: EVERY argument is serialized independently per the Win32 argv rules. */
+// Windows 10+ provides atomic job assignment at process creation. A GUI
+// launcher requests CREATE_NO_WINDOW and owns the sole handle to a kill-on-
+// close job; even a hard Task Scheduler stop terminates the whole child tree.
+// A WScript.Run(hidden, wait) prototype passed argv/window/exit tests but
+// left the live Node child behind when Task Scheduler stopped the parent.
+const WINDOWS_SCHEDULER_LAUNCHER = String.raw`
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+internal static class PdServiceLauncher {
+    const uint CreateNoWindow = 0x08000000;
+    const uint ExtendedStartupInfoPresent = 0x00080000;
+    const uint KillOnJobClose = 0x2000;
+    const int JobObjectExtendedLimitInformation = 9;
+    static readonly IntPtr JobListAttribute = new IntPtr(0x0002000D);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicLimits {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ExtendedLimits {
+        public BasicLimits Basic;
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+        public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct StartupInfo {
+        public int cb;
+        public IntPtr reserved, desktop, title;
+        public uint x, y, xSize, ySize, xChars, yChars, fill, flags;
+        public ushort showWindow, reserved2Size;
+        public IntPtr reserved2, stdin, stdout, stderr;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct StartupInfoEx { public StartupInfo Startup; public IntPtr Attributes; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo { public IntPtr Process, Thread; public uint ProcessId, ThreadId; }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr job, int kind, ref ExtendedLimits limits, int size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref IntPtr size);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returned);
+    [DllImport("kernel32.dll")]
+    static extern void DeleteProcThreadAttributeList(IntPtr list);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    static extern bool CreateProcessW(string application, StringBuilder command, IntPtr processAttributes,
+        IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment, string directory,
+        ref StartupInfoEx startup, out ProcessInfo info);
+    [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+
+    static int Main(string[] args) {
+        if (args.Length != 1) return 1;
+        IntPtr job = IntPtr.Zero, list = IntPtr.Zero, jobPtr = IntPtr.Zero;
+        bool initialized = false;
+        ProcessInfo process = new ProcessInfo();
+        try {
+            job = CreateJobObject(IntPtr.Zero, null);
+            if (job == IntPtr.Zero) return 1;
+            var limits = new ExtendedLimits();
+            limits.Basic.LimitFlags = KillOnJobClose;
+            if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits, Marshal.SizeOf(typeof(ExtendedLimits)))) return 1;
+            IntPtr size = IntPtr.Zero;
+            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            if (size == IntPtr.Zero) return 1;
+            list = Marshal.AllocHGlobal(size);
+            if (!InitializeProcThreadAttributeList(list, 1, 0, ref size)) return 1;
+            initialized = true;
+            jobPtr = Marshal.AllocHGlobal(IntPtr.Size);
+            Marshal.WriteIntPtr(jobPtr, job);
+            if (!UpdateProcThreadAttribute(list, 0, JobListAttribute, jobPtr, new IntPtr(IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) return 1;
+            if (args[0] == "--probe") return 0;
+            if (args[0].Length == 0 || args[0].Length % 4 != 0) return 1;
+            var command = new StringBuilder(args[0].Length / 4);
+            for (int i = 0; i < args[0].Length; i += 4) {
+                int lo = Convert.ToInt32(args[0].Substring(i, 2), 16);
+                int hi = Convert.ToInt32(args[0].Substring(i + 2, 2), 16);
+                command.Append((char)(lo | hi << 8));
+            }
+            var startup = new StartupInfoEx();
+            startup.Startup.cb = Marshal.SizeOf(typeof(StartupInfoEx));
+            startup.Attributes = list;
+            // No shell interpolation, no inherited Job handle and no detached process.
+            // Inherit the Scheduled Task's current directory and environment.
+            if (!CreateProcessW(null, command, IntPtr.Zero, IntPtr.Zero, false,
+                CreateNoWindow | ExtendedStartupInfoPresent, IntPtr.Zero, null, ref startup, out process)) return 1;
+            if (WaitForSingleObject(process.Process, 0xffffffff) != 0) return 1;
+            uint exitCode;
+            return GetExitCodeProcess(process.Process, out exitCode) ? unchecked((int)exitCode) : 1;
+        } catch { return 1; }
+        finally {
+            if (process.Thread != IntPtr.Zero) CloseHandle(process.Thread);
+            if (process.Process != IntPtr.Zero) CloseHandle(process.Process);
+            if (initialized) DeleteProcThreadAttributeList(list);
+            if (list != IntPtr.Zero) Marshal.FreeHGlobal(list);
+            if (jobPtr != IntPtr.Zero) Marshal.FreeHGlobal(jobPtr);
+            if (job != IntPtr.Zero) CloseHandle(job);
+        }
+    }
+}
+`;
+
+const LAUNCHER_DIRECTORY = 'scheduler-launch-win-v1-' + createHash('sha256').update(WINDOWS_SCHEDULER_LAUNCHER).digest('hex').slice(0, 16);
+const LAUNCHER_NAME = 'pd-service-launch.exe';
+
+function launcherPath(registration: SchedulerRegistration): string {
+  return path.win32.join(registration.pdHome, 'service', LAUNCHER_DIRECTORY + '-' + randomUUID(), LAUNCHER_NAME);
+}
+
+/** Only our managed directory shape (source version + unique attempt) can own the native action. */
+// When updating the source in a future release, retain the exact predecessor
+// directory prefix here for safe upgrade/uninstall; never accept arbitrary
+// launchers. No predecessor exists for the first shipped native launcher.
+const KNOWN_LAUNCHER_DIRECTORIES = [LAUNCHER_DIRECTORY];
+
+function managedLauncherVersion(registration: SchedulerRegistration, command: string): string | undefined {
+  const directory = path.win32.dirname(command);
+  const relative = path.win32.relative(path.win32.join(registration.pdHome, 'service'), directory);
+  if (path.win32.basename(command).toLowerCase() !== LAUNCHER_NAME) return undefined;
+  return KNOWN_LAUNCHER_DIRECTORIES.find(prefix => relative.toLowerCase().startsWith(prefix + '-')
+    && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(relative.slice(prefix.length + 1)));
+}
+
+function nodeInvocation(registration: SchedulerRegistration): readonly string[] {
+  return [registration.nodePath, ...schedulerInvocationArgs(registration, { schedulerQuiet: true })];
+}
+
 function schedulerArgumentsString(registration: SchedulerRegistration): string {
-  return windowsSerializeCommandLine(schedulerInvocationArgs(registration, { schedulerQuiet: true }));
+  const payload = Buffer.from(windowsSerializeCommandLine(nodeInvocation(registration)), 'utf16le').toString('hex');
+  return payload;
 }
 
 export function buildWindowsTaskXml(registration: SchedulerRegistration, now: Date = new Date(), enabled = false): string {
-  const { nodePath, pdHome, intervalMs } = registration;
+  const { pdHome, intervalMs } = registration;
+  const launcher = launcherPath(registration);
   const startBoundary = formatWindowsStartBoundary(now.getTime(), -now.getTimezoneOffset());
   const args = schedulerArgumentsString(registration);
   return [
@@ -229,7 +371,7 @@ export function buildWindowsTaskXml(registration: SchedulerRegistration, now: Da
     '  </Settings>',
     '  <Actions Context="Author">',
     '    <Exec>',
-    `      <Command>${escapeXml(nodePath)}</Command>`,
+    `      <Command>${escapeXml(launcher)}</Command>`,
     `      <Arguments>${escapeXml(args)}</Arguments>`,
     `      <WorkingDirectory>${escapeXml(pdHome)}</WorkingDirectory>`,
     '    </Exec>',
@@ -508,7 +650,7 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
    * definition cannot be parsed at all is foreign too — PD never modifies
    * or deletes what it cannot prove is its own.
    */
-  function ownershipVerdict(body: PowerShellQueryBody, registration: SchedulerRegistration): { ours: true } | { ours: false; conflict: 'external'; detail: string } {
+  function ownershipVerdict(body: PowerShellQueryBody, registration: SchedulerRegistration): { ours: true; currentLauncher: boolean } | { ours: false; conflict: 'external'; detail: string } {
     if (!body.found || typeof body.xml !== 'string') return { ours: false, conflict: 'external', detail: 'no_exported_xml' };
     const exec = taskActionsExec(body.xml);
     if (!exec.ok) {
@@ -523,11 +665,21 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
       return { ours: false, conflict: 'external', detail: `unparsable_exec:${missing}` };
     }
     const execArgv = [command, ...windowsParseCommandLine(argsText)];
-    const expectedArgv = [registration.nodePath, ...schedulerInvocationArgs(registration, { schedulerQuiet: true })];
+    const expectedArgv = nodeInvocation(registration);
     const legacyArgv = [registration.nodePath, ...schedulerInvocationArgs(registration)];
     const argvMatches = (expected: readonly string[]) => execArgv.length === expected.length
       && execArgv.every((token, index) => token.toLowerCase() === expected[index]?.toLowerCase());
-    const execMatches = argvMatches(expectedArgv) || argvMatches(legacyArgv);
+    const [, payload] = execArgv;
+    const launcherVersion = managedLauncherVersion(registration, command);
+    const wrapperMatches = execArgv.length === 2
+      && launcherVersion !== undefined
+      && typeof payload === 'string' && /^(?:[0-9a-f]{4})+$/i.test(payload)
+      && (() => {
+        const decoded = windowsParseCommandLine(Buffer.from(payload, 'hex').toString('utf16le'));
+        return decoded.length === expectedArgv.length
+          && decoded.every((token, index) => token.toLowerCase() === expectedArgv[index]?.toLowerCase());
+      })();
+    const execMatches = wrapperMatches || argvMatches(expectedArgv) || argvMatches(legacyArgv);
     const workDirMatches = workDir.toLowerCase() === registration.pdHome.toLowerCase();
     // The task must declare exactly ONE non-empty interactive user
     // principal on its logon trigger — zero or several inside the
@@ -541,7 +693,7 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
     const sid = typeof body.currentUserSid === 'string' && body.currentUserSid !== '' ? body.currentUserSid : null;
     const runAsMatches = runAs.length === 1 && (runAs[0] ?? '') !== ''
       && sid !== null && (runAs[0] ?? '').toLowerCase() === sid.toLowerCase();
-    if (execMatches && workDirMatches && principalMatches && runAsMatches) return { ours: true };
+    if (execMatches && workDirMatches && principalMatches && runAsMatches) return { ours: true, currentLauncher: wrapperMatches && launcherVersion === LAUNCHER_DIRECTORY && fileIo.exists(command) };
     const detail = [
       execMatches ? '' : `argv_mismatch(expected ${expectedArgv.length} got ${execArgv.length})`,
       workDirMatches ? '' : 'workdir_mismatch',
@@ -598,6 +750,10 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
     xml: string,
     mode: 'create' | 'update',
   ): Promise<SchedulerOperationResult> {
+    const launcher = xmlElement(xml, 'Command');
+    if (launcher === null || managedLauncherVersion(registration, launcher) !== LAUNCHER_DIRECTORY) {
+      return { ok: false, kind: 'command_failed', reason: 'scheduler_launcher_invalid', nextAction: 'The generated Windows launcher path is invalid; no registration was changed.' };
+    }
     const xmlDir = path.join(registration.pdHome, 'service');
     const xmlFile = path.join(xmlDir, 'scheduler-registration-win.xml');
     const mkdir = fileIo.mkdirs(xmlDir);
@@ -619,6 +775,41 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
   # -Encoding UTF8: the definition is written UTF-8 without BOM; Windows
   # PowerShell 5.1 would otherwise decode it with the ANSI codepage and
   # corrupt CJK/special characters in install paths (task §3.2).
+  # Windows PowerShell 5.1 includes the .NET Framework C# compiler. Never
+  # launch a cached executable based on a writable sidecar or file name:
+  # every registration gets a freshly compiled, uniquely named executable.
+  # The previous registered action and its process are not overwritten.
+  $launcher = $env:PD_TASK_LAUNCHER
+  $launcherDir = Split-Path -Parent $launcher
+  if (Test-Path -LiteralPath $launcherDir) { throw "PD quiet launcher path already exists" }
+  $stage = Join-Path (Split-Path -Parent $launcherDir) ('compile-' + [Guid]::NewGuid().ToString('N'))
+  try {
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    $stageExe = Join-Path $stage 'pd-service-launch.exe'
+    # Windows legacy CodeDom can fail on long nested temporary paths. Use
+    # the compiler bundled with this PowerShell runtime and explicit short
+    # source/output paths in this same unique stage, rather than Add-Type's
+    # implicit temporary files or any compiler discovered on PATH.
+    $compiler = Join-Path ([Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()) 'csc.exe'
+    $sourceFile = Join-Path $stage 'launcher.cs'
+    [IO.File]::WriteAllText($sourceFile, $env:PD_TASK_LAUNCHER_SOURCE, [Text.Encoding]::UTF8)
+    $oldTemp = $env:TEMP
+    $oldTmp = $env:TMP
+    try {
+      $env:TEMP = $stage
+      $env:TMP = $stage
+      $compilerOutput = & $compiler /nologo /noconfig /target:winexe "/out:$stageExe" $sourceFile 2>&1
+      if ($LASTEXITCODE -ne 0) { throw ("PD Windows quiet launcher compilation failed: " + ($compilerOutput -join ' ')) }
+    } finally {
+      $env:TEMP = $oldTemp
+      $env:TMP = $oldTmp
+    }
+    $probe = Start-Process -FilePath $stageExe -ArgumentList '--probe' -WorkingDirectory $env:PD_TASK_HOME -WindowStyle Hidden -Wait -PassThru
+    if ($probe.ExitCode -ne 0) { throw "PD Windows quiet launcher unavailable (exit $($probe.ExitCode))" }
+    [IO.Directory]::Move($stage, $launcherDir)
+  } finally {
+    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Force -Recurse }
+  }
   $xmlText = Get-Content -LiteralPath $env:PD_TASK_XML -Raw -Encoding UTF8
   $user = "$env:USERDOMAIN\\$env:USERNAME" -replace '&','&amp;'
   $xmlText = $xmlText.Replace('__PD_TASK_USER__', $user)
@@ -628,7 +819,7 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
   # user, matching the XML's LogonTrigger principal).
   $ts.GetFolder('\\').RegisterTask('${name}', $xmlText, ${taskFlags}, $null, $null, 3, $null) | Out-Null
   [PSCustomObject]@{ done = $true } | ConvertTo-Json -Compress`;
-    return runMutation(registration, body, { extraEnv: { PD_TASK_XML: xmlFile } });
+    return runMutation(registration, body, { extraEnv: { PD_TASK_XML: xmlFile, PD_TASK_LAUNCHER: launcher, PD_TASK_LAUNCHER_SOURCE: WINDOWS_SCHEDULER_LAUNCHER, PD_TASK_HOME: registration.pdHome } });
   }
 
   return {
@@ -662,6 +853,13 @@ export function createWindowsSchedulerAdapter(deps: WindowsSchedulerDeps): Sched
           ? { ...registration, intervalMs: preservedInterval }
           : registration;
         const wasEnabled = query.body.state !== '' && query.body.state !== 'Disabled';
+        // An identical native registration already binds the current source and
+        // exact runtime invocation. Leave its trigger phase intact and do not
+        // compile another executable on each installer refresh.
+        if (ownership.currentLauncher && typeof query.body.xml === 'string'
+            && parseWindowsIntervalMs(query.body.xml) === effective.intervalMs) {
+          return { ok: true, changed: false, facts: factsFromQuery(registration.identity, query.body) };
+        }
         return writeAndRegisterXml(registration, buildWindowsTaskXml(effective, new Date(), wasEnabled), 'update');
       }
 
