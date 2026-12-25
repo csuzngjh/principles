@@ -116,6 +116,7 @@ export class MemoryCandidateStore implements CandidateStore {
 
   async completeOwnerDecision(candidateId: string, decisionId: string, input: {
     resultingPrincipleId: string;
+    queueCreateTail?: boolean;
     executedAt?: string;
     releaseEvaluation?: AdmissionEvaluationRecord;
   }): Promise<

@@ -351,6 +351,7 @@ async function completeOwnerDecisionSection(args: {
 
   const completed = await stateManager.completeOwnerDecision(candidateId, decision.decisionId, {
     resultingPrincipleId: args.resultingPrincipleId,
+    ...(decision.decision === 'create' ? { queueCreateTail: true } : {}),
     ...(releaseEvaluation !== undefined ? { releaseEvaluation } : {}),
   });
   if (completed.status === 'refused') {

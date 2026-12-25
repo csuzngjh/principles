@@ -1,3 +1,4 @@
+import { finishOwnerCreateTail } from './owner-create-tail.js';
 import { missingBehaviorProof, resolvePersistedBehaviorTarget } from './behavior-target-provenance.js';
 import type { RuntimeStateManager, CandidateRecord } from './store/runtime-state-manager.js';
 import type { CandidateIntakeService, ReuseRecommendationOutcome } from './candidate-intake-service.js';
@@ -296,6 +297,7 @@ export class PainSignalBridge {
     // blocked-with-budget-spent; they stay visible in `skipped`.
     const skipped: { candidateId: string; reason: string }[] = [];
     const eligible: typeof candidates = [];
+    const finishedCreates: string[] = [];
     for (const candidate of candidates) {
       const admission = await this.stateManager.getAdmissionDocument(candidate.candidateId);
       if (!admission.ok) {
@@ -314,9 +316,24 @@ export class PainSignalBridge {
         skipped.push({ candidateId: candidate.candidateId, reason: 'processing_retry_wait' });
         continue;
       }
+      const decisionId = admission.document?.processing?.ownerCreateTailDecisionId;
+      if (decisionId !== undefined) {
+        try {
+          const finished = await finishOwnerCreateTail({ stateManager: this.stateManager, ledgerAdapter: this.ledgerAdapter,
+            candidateId: candidate.candidateId, decisionId, sourceMaterialAuthorization: this.sourceMaterialAuthorization,
+            pipelineMode: this.fullPipelinePromptSeeds ? 'full_chain' : undefined });
+          if (finished) finishedCreates.push(candidate.candidateId);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          await this.recordPostProcessingFailure(candidate.candidateId, reason);
+          skipped.push({ candidateId: candidate.candidateId, reason });
+        }
+        continue; // Never re-admit or re-run the Owner verdict.
+      }
       eligible.push(candidate);
     }
     if (eligible.length === 0) {
+      if (finishedCreates.length) return { status: 'resumed', processedCandidateIds: finishedCreates, skipped, remainingCount: 0 };
       return { status: 'not_applicable', reason: 'no_eligible_candidates', skipped, remainingCount: 0 };
     }
 
@@ -332,7 +349,7 @@ export class PainSignalBridge {
     return {
       status: 'resumed',
       result,
-      processedCandidateIds: result.candidateIds,
+      processedCandidateIds: [...finishedCreates, ...result.candidateIds],
       skipped,
       remainingCount: 0,
     };
@@ -795,7 +812,7 @@ export class PainSignalBridge {
     if (!read.ok) return true;
     const processing = read.document?.processing;
     const blocker = processing?.blockedReason ?? '';
-    return pendingOwnerDecision(read.document ?? null) !== null
+    return processing?.ownerCreateTailDecisionId !== undefined || pendingOwnerDecision(read.document ?? null) !== null
       || processing?.state === 'complete'
       || processing?.state === 'exhausted'
       || (options.finishingOwnSeedFailure !== true && isAdmissionProcessingRetryDeferred(processing))
@@ -855,7 +872,9 @@ export class PainSignalBridge {
           state: 'exhausted',
           attempts,
           lastAttemptAt: nowIso,
-          lastFailure: { reason, nextAction: 'manual_action_required: post-processing retry budget exhausted; inspect state.db principle_candidates and telemetry, then use the supported recovery command', at: nowIso },
+          lastFailure: { reason, nextAction: current?.ownerCreateTailDecisionId
+            ? 'Correct the reported cause, then repeat the same pd candidate review --decide create command as the original Owner; the approved decision will not be repeated.'
+            : 'manual_action_required: post-processing retry budget exhausted; inspect state.db principle_candidates and telemetry, then use the supported recovery command', at: nowIso },
           blockedReason: `post_processing_attempts_exhausted:${rawReason.slice(0, 120)}`,
         }
         : {
@@ -865,7 +884,7 @@ export class PainSignalBridge {
           lastFailure: { reason, nextAction: 'the workspace worker continuation retries this candidate automatically', at: nowIso },
           nextRetryAt: new Date(Date.now() + Math.min(60_000 * 2 ** attempts, 15 * 60_000)).toISOString(),
         };
-      await this.stateManager.updateAdmissionProcessing(candidateId, processing);
+      await this.stateManager.updateAdmissionProcessing(candidateId, { ...processing, ...(current?.ownerCreateTailDecisionId ? { ownerCreateTailDecisionId: current.ownerCreateTailDecisionId } : {}) });
     } catch {
       // telemetry for the failure itself was already emitted by the caller;
       // this bookkeeping must never mask the original processing result.
@@ -1291,6 +1310,10 @@ export class PainSignalBridge {
             return;
           }
           const processing = admissionDoc.document?.processing;
+          if (processing?.ownerCreateTailDecisionId !== undefined) {
+            ownerDecisionPendingByCandidate.add(candidate.candidateId);
+            return;
+          }
           if (opts.candidateIds !== undefined && isAdmissionProcessingRetryDeferred(processing)) {
             admissionPersistBlocked.add(candidate.candidateId);
             return;

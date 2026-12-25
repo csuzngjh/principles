@@ -80,6 +80,8 @@ export type AdmissionProcessingState = 'not_started' | 'in_progress' | 'awaiting
 
 export interface AdmissionProcessingRecord {
   state: AdmissionProcessingState;
+  /** New create receipts only: the authorized ledger write is done, consumption / initial task may not be. */
+  ownerCreateTailDecisionId?: string;
   attempts: number;
   lastAttemptAt?: string;
   lastFailure?: { reason: string; nextAction: string; at: string };
@@ -656,6 +658,7 @@ export function completeOwnerDecision(
   decisionId: string,
   input: {
     resultingPrincipleId: string;
+    queueCreateTail?: boolean;
     executedAt?: string;
     /** The reuse-park release audit (reuse-park-release@1) when the decision lifted a park. */
     releaseEvaluation?: AdmissionEvaluationRecord;
@@ -692,7 +695,9 @@ export function completeOwnerDecision(
     }
     ({ document } = appended);
   }
-  document = withProcessing(document, {
+  document = withProcessing(document, decision.decision === 'create' && input.queueCreateTail === true
+    ? { state: 'in_progress', attempts: 0, ownerCreateTailDecisionId: decisionId }
+    : {
     state: 'complete',
     attempts: 0,
     completedAt: executedAt,

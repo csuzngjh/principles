@@ -882,6 +882,8 @@ export {
 
 // Internalization route model (PRI-43)
 export type { InternalizationRouteKind, InternalizationRouteDecision } from './internalization/internalization-route.js';
+export { resolveSourcePainIdFromDiagnostician } from './owner-create-material.js';
+export { finishOwnerCreateTail } from './owner-create-tail.js';
 export { decideInternalizationRoute } from './internalization/internalization-route.js';
 
 // Principle compiler core contracts (PRI-44)

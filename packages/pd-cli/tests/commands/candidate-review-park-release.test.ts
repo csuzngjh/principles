@@ -36,8 +36,10 @@ vi.mock('@principles/core/runtime', async (importOriginal) => ({
 }));
 
 import { handleCandidateReview, handleCandidateIntake } from '../../src/commands/candidate.js';
-import { RuntimeStateManager, ADMISSION_POLICY_VERSION, fingerprintAdmissionMaterial } from '@principles/core/runtime';
+import { RuntimeStateManager, CandidateIntakeService, ADMISSION_POLICY_VERSION, fingerprintAdmissionMaterial } from '@principles/core/runtime';
 import type { AdmissionEvaluationRecord } from '@principles/core/runtime';
+import { runSucceededDiagnosisPostProcessing, createConsentLedgerSourceMaterialAuthorization } from '@principles/host-runtime';
+import { loadPdConfig } from '../../src/services/pd-config-loader.js';
 import { addPrincipleToLedger, loadLedger, updatePrinciple } from '@principles/core/principle-tree-ledger';
 import type { LedgerPrinciple } from '@principles/core/principle-tree-ledger';
 import { REUSE_PARK_RELEASE_POLICY_VERSION } from '../../src/services/reuse-park-release.js';
@@ -49,6 +51,20 @@ let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 let exitSpy: ReturnType<typeof vi.spyOn>;
 
 const CANDIDATE_TEXT = '任何结论必须由可观察证据背书，无查验则显式降级为推断。';
+
+async function resumeHostBacklog() {
+  const config = loadPdConfig(workspaceDir);
+  const effective = config.ok ? config.effective : config.defaults;
+  vi.stubEnv('PD_TAIL_TEST_KEY', 'not-a-real-key');
+  const effectiveConfig = { ...effective, config: { ...effective.config,
+    internalAgents: { ...effective.config.internalAgents,
+      agents: { ...effective.config.internalAgents.agents, diagnostician: { enabled: true, runtimeProfile: 'tail-test' } } },
+    runtimeProfiles: { ...effective.config.runtimeProfiles, 'tail-test': {
+      type: 'pi-ai' as const, provider: 'openai', model: 'stub', apiKeyEnv: 'PD_TAIL_TEST_KEY', baseUrl: 'http://127.0.0.1:1/v1' } } } };
+  return runSucceededDiagnosisPostProcessing({ workspaceDir,
+    effectiveConfig, owner: 'integration-worker',
+    sourceMaterialAuthorization: createConsentLedgerSourceMaterialAuthorization(workspaceDir), emitEvent: () => {} });
+}
 
 function makePrinciple(overrides: Partial<LedgerPrinciple> = {}): LedgerPrinciple {
   return {
@@ -554,6 +570,99 @@ describe('Phase 7.2 B2 — persisted reuse park: automatic replay + Owner releas
       expect(dreamerCount.n).toBe(0);
     } finally {
       db.close();
+    }
+  });
+
+  it.each([
+    ['after_decision', 'worker'], ['after_consumption', 'worker'],
+    ['after_decision', 'cli'], ['after_consumption', 'cli'],
+  ] as const)('recovers create interrupted %s through %s without another intake', async (boundary, recovery) => {
+    const candidateId = await seedPrincipleCandidate();
+    await parkCandidate(candidateId);
+    const opts = { candidateId, workspace: workspaceDir, decide: 'create' as const, reason: 'owner decision', json: true };
+    const intake = vi.spyOn(CandidateIntakeService.prototype, 'intake');
+    // SQLite interrupts the actual production write: no fabricated admission JSON or synthetic backlog item.
+    const db = stateManager.connection.getDb();
+    const before = boundary === 'after_decision'
+      ? "UPDATE OF status ON principle_candidates WHEN NEW.status = 'consumed'"
+      : "INSERT ON tasks WHEN NEW.task_kind = 'dreamer'";
+    db.exec(`CREATE TRIGGER interrupt_owner_create BEFORE ${before} BEGIN SELECT RAISE(ABORT, 'injected interruption'); END`);
+    try {
+      exitSpy.mockImplementation((): never => { throw new Error('CLI stopped'); });
+      await expect(handleCandidateReview(opts)).rejects.toThrow();
+      expect((await admissionOf(candidateId))?.ownerDecisions?.[0]?.executionStatus).toBe('applied');
+      expect(candidateStatus(candidateId)).toBe(boundary === 'after_decision' ? 'pending' : 'consumed');
+      expect(db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE task_kind='dreamer'").get()).toEqual({ n: 0 });
+      db.exec('DROP TRIGGER interrupt_owner_create');
+      await stateManager.close();
+      stateManager = new RuntimeStateManager({ workspaceDir, bootstrapIfMissing: false });
+      await stateManager.initialize();
+      const queued = await stateManager.listDiagnosisPostProcessingBacklog({ limit: 2 });
+      expect(queued.eligible.map(row => row.candidateId)).toContain(candidateId);
+      if (recovery === 'worker') {
+        const result = await resumeHostBacklog();
+        expect(result.resumedTaskIds).toContain(queued.eligible[0]!.taskId);
+      } else {
+        // Current authorization still matters, even though the original decision is durable.
+        mockResolveOwnerIdentity.mockReturnValueOnce({ source: 'none' });
+        await expect(handleCandidateReview(opts)).rejects.toThrow('CLI stopped');
+        expect(stateManager.connection.getDb().prepare("SELECT COUNT(*) AS n FROM tasks WHERE task_kind='dreamer'").get()).toEqual({ n: 0 });
+        await handleCandidateReview(opts);
+      }
+      expect(candidateStatus(candidateId)).toBe('consumed');
+      expect((await admissionOf(candidateId))?.processing?.state).toBe('complete');
+      expect((await stateManager.listDiagnosisPostProcessingBacklog({ limit: 2 })).eligible).toEqual([]);
+      consoleLogSpy.mockClear();
+      await handleCandidateReview(opts);
+      expect(printedJson()).toMatchObject({ status: 'already_applied' });
+      expect(intake).toHaveBeenCalledTimes(1);
+      expect(stateManager.connection.getDb().prepare("SELECT COUNT(*) AS n FROM tasks WHERE task_kind='dreamer'").get()).toEqual({ n: 1 });
+      expect((await admissionOf(candidateId))?.ownerDecisions).toHaveLength(1);
+    } finally {
+      intake.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('allows only the authenticated receipt to finish a create after the worker exhausts real transient failures', async () => {
+    const candidateId = await seedPrincipleCandidate();
+    await parkCandidate(candidateId);
+    const opts = { candidateId, workspace: workspaceDir, decide: 'create' as const, reason: 'owner decision', json: true };
+    const db = stateManager.connection.getDb();
+    const countSeeds = () => db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE task_kind='dreamer'").get();
+    const intake = vi.spyOn(CandidateIntakeService.prototype, 'intake');
+    db.exec("CREATE TRIGGER interrupt_seed BEFORE INSERT ON tasks WHEN NEW.task_kind='dreamer' BEGIN SELECT RAISE(ABORT, 'temporary sqlite failure'); END");
+    try {
+      exitSpy.mockImplementation((): never => { throw new Error('CLI stopped'); });
+      await expect(handleCandidateReview(opts)).rejects.toThrow();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        await resumeHostBacklog();
+        const processing = (await admissionOf(candidateId))?.processing;
+        expect(processing?.attempts).toBe(attempt);
+        if (attempt < 3) {
+          expect(processing?.state).toBe('in_progress');
+          vi.setSystemTime(new Date(processing!.nextRetryAt!));
+        }
+      }
+      expect((await admissionOf(candidateId))?.processing?.state).toBe('exhausted');
+      expect((await stateManager.listDiagnosisPostProcessingBacklog({ limit: 2 })).eligible).toEqual([]);
+      db.exec('DROP TRIGGER interrupt_seed');
+      await resumeHostBacklog();
+      expect(countSeeds()).toEqual({ n: 0 });
+      mockResolveOwnerIdentity.mockReturnValueOnce({ source: 'none' });
+      await expect(handleCandidateReview(opts)).rejects.toThrow('CLI stopped');
+      expect(countSeeds()).toEqual({ n: 0 });
+      await handleCandidateReview(opts);
+      expect((await admissionOf(candidateId))?.processing?.state).toBe('complete');
+      await handleCandidateReview(opts);
+      expect(countSeeds()).toEqual({ n: 1 });
+      expect(intake).toHaveBeenCalledTimes(1);
+      expect((await admissionOf(candidateId))?.ownerDecisions).toHaveLength(1);
+    } finally {
+      intake.mockRestore();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
     }
   });
 
