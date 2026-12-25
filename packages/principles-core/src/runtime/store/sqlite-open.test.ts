@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_CORE_SQLITE_BUSY_TIMEOUT_MS,
   openCoreSqliteDatabase,
@@ -46,7 +46,7 @@ afterEach(() => {
   }
 });
 
-describe('sqlite-open internal SQLite factory & monorepo guard (PRI-1360 P3-3)', () => {
+describe('sqlite-open canonical SQLite factory & monorepo guard (PRI-1360 P3-1)', () => {
   it('opens read-write databases with WAL and default busy_timeout', () => {
     const dir = makeTempDir();
     const dbPath = path.join(dir, 'rw.db');
@@ -90,7 +90,61 @@ describe('sqlite-open internal SQLite factory & monorepo guard (PRI-1360 P3-3)',
     expect(captured?.open).toBe(false);
   });
 
-  it('architecture guard: enforces zero raw new Database() or runtime better-sqlite3 imports across principles-core, pd-cli, pd-console, and openclaw-plugin', () => {
+  it('supports injectable factory and sets busy_timeout even when factory + readonly', () => {
+    const dir = makeTempDir();
+    const dbPath = path.join(dir, 'factory.db');
+    const inner = new Database(dbPath);
+    const closeSpy = vi.spyOn(inner, 'close');
+    const pragmaSpy = vi.spyOn(inner, 'pragma');
+
+    const db = openCoreSqliteDatabase(dbPath, {
+      readonly: true,
+      factory: () => inner,
+    });
+    try {
+      expect(db).toBe(inner);
+      expect(pragmaSpy).toHaveBeenCalledWith(`busy_timeout = ${String(DEFAULT_CORE_SQLITE_BUSY_TIMEOUT_MS)}`);
+      expect(pragmaSpy).not.toHaveBeenCalledWith('journal_mode = WAL');
+    } finally {
+      safeCloseCoreSqliteDatabase(db);
+    }
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the handle before setting WAL when convergeTrajectorySchema fails on a corrupt file', () => {
+    const dir = makeTempDir();
+    const corruptPath = path.join(dir, 'corrupt.db');
+    fs.writeFileSync(corruptPath, 'this is not a valid sqlite database file', 'utf8');
+
+    expect(() =>
+      openCoreSqliteDatabase(corruptPath, { convergeTrajectorySchema: true }),
+    ).toThrow();
+    expect(fs.existsSync(`${corruptPath}-wal`)).toBe(false);
+  });
+
+  it('supports :memory: and redirects fake test workspace paths via guardWorkspaceLeak', () => {
+    const mem = openCoreSqliteDatabase(':memory:');
+    try {
+      mem.exec('CREATE TABLE t (id INTEGER PRIMARY KEY)');
+      expect(mem.prepare('SELECT count(*) AS c FROM t').get()).toEqual({ c: 0 });
+    } finally {
+      safeCloseCoreSqliteDatabase(mem);
+    }
+
+    const fakeReadWrite = '/fake/workspace/.state/trajectory.db';
+    const rw = openCoreSqliteDatabase(fakeReadWrite);
+    try {
+      expect(rw.open).toBe(true);
+    } finally {
+      safeCloseCoreSqliteDatabase(rw);
+    }
+
+    expect(() =>
+      openCoreSqliteDatabase('/fake/workspace/missing-ro/test.db', { readonly: true }),
+    ).toThrow();
+  });
+
+  it('architecture guard: enforces zero raw new Database() or runtime better-sqlite3 imports across principles-core, host-runtime, pd-cli, pd-console, and openclaw-plugin', () => {
     const packagesDir = fileURLToPath(new URL('../../../../', import.meta.url));
     const allowedBoundaries = new Set([
       path.resolve(packagesDir, 'principles-core/src/runtime/store/sqlite-connection.ts'),
@@ -98,6 +152,7 @@ describe('sqlite-open internal SQLite factory & monorepo guard (PRI-1360 P3-3)',
     ]);
     const auditedPackages = [
       'principles-core',
+      'host-runtime',
       'pd-cli',
       'pd-console',
       'openclaw-plugin',

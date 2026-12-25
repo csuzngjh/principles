@@ -1,19 +1,27 @@
 /**
- * Internal unified SQLite connection helper for @principles/core (PRI-1360).
+ * Canonical unified SQLite connection helper for @principles/core and
+ * `@principles/host-runtime` (PRI-1360 P3-1).
  *
  * Keeps direct `new Database(...)` calls inside the canonical store boundary
- * (`sqlite-connection.ts` and `sqlite-open.ts`) without expanding the frozen
- * public export surface of `@principles/core`:
+ * (`sqlite-connection.ts` and `sqlite-open.ts`):
+ * - Enforces `guardWorkspaceLeak` on test workspace paths without mutating
+ *   `:memory:`, `file:` URIs, or normal production / `os.tmpdir()` paths.
  * - Enforces uniform `busy_timeout` (default 5000ms) on both read-write and
  *   read-only opens to prevent transient `SQLITE_BUSY` under WAL contention.
+ * - Runs `convergeTrajectorySchemaVersion` BEFORE `busy_timeout` PRAGMA and
+ *   `journal_mode = WAL` so Clean-Slate baseline validation executes before
+ *   any file mutation.
  * - Never mutates `journal_mode` on `readonly: true` connections.
- * - Guarantees half-opened handles are closed if any PRAGMA or `onOpen`
- *   callback throws.
- * - Owns the strict read-only open plan (`planReadonlyOpen`): whether a
- *   database may be opened in place or must be read through a staged snapshot.
+ * - Guarantees half-opened handles are closed if any schema check, PRAGMA, or
+ *   `onOpen` callback throws.
+ * - Preserves injectable `factory` support for deterministic unit tests.
+ * - Owns the strict read-only open plan (`planReadonlyOpen`, internal only).
  */
-import * as fs from 'fs';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import Database from 'better-sqlite3';
+import { convergeTrajectorySchemaVersion } from '../trajectory-schema.js';
+import { guardWorkspaceLeak } from './workspace-leak-guard.js';
 
 export const DEFAULT_CORE_SQLITE_BUSY_TIMEOUT_MS = 5000;
 
@@ -67,6 +75,13 @@ export interface OpenCoreSqliteDatabaseOptions {
    */
   readonly wal?: boolean;
   /**
+   * Run `convergeTrajectorySchemaVersion(db)` BEFORE WAL/DDL so Clean-Slate
+   * baseline validation executes before any file mutation. Defaults to false.
+   */
+  readonly convergeTrajectorySchema?: boolean;
+  /** Optional test/override factory (e.g. ObservationDatabaseFactory / PainDatabaseFactory). */
+  readonly factory?: (dbPath: string) => Database.Database;
+  /**
    * Optional callback executed immediately after PRAGMAs.
    * If `onOpen` throws, the opened handle is closed automatically before rethrowing.
    */
@@ -80,6 +95,25 @@ export function safeCloseCoreSqliteDatabase(db: Database.Database | undefined): 
   } catch {
     /* best-effort cleanup of a SQLite handle */
   }
+}
+
+function resolveGuardedSqlitePath(
+  dbPath: string,
+  options: { readonly: boolean; fileMustExist: boolean },
+): string {
+  if (dbPath === '' || dbPath === ':memory:' || dbPath.startsWith('file:')) {
+    return dbPath;
+  }
+  const dir = path.dirname(dbPath);
+  const base = path.basename(dbPath);
+  const guardedDir = guardWorkspaceLeak(dir);
+  if (guardedDir === dir) {
+    return dbPath;
+  }
+  if (!options.readonly && !options.fileMustExist) {
+    fs.mkdirSync(guardedDir, { recursive: true });
+  }
+  return path.join(guardedDir, base);
 }
 
 export function openCoreSqliteDatabase(
@@ -97,23 +131,32 @@ export function openCoreSqliteDatabase(
       ? Math.max(0, Math.trunc(rawTimeout))
       : DEFAULT_CORE_SQLITE_BUSY_TIMEOUT_MS;
   const enableWal = !readonly && (options.wal ?? true);
+  const effectiveDbPath = resolveGuardedSqlitePath(dbPath, { readonly, fileMustExist });
 
   let db: Database.Database | undefined;
   try {
-    if (readonly) {
-      db = new Database(dbPath, {
+    if (options.factory) {
+      db = options.factory(effectiveDbPath);
+    } else if (readonly) {
+      db = new Database(effectiveDbPath, {
         readonly: true,
         fileMustExist,
         ...(busyTimeoutMs !== null ? { timeout: busyTimeoutMs } : {}),
       });
     } else {
-      db = new Database(dbPath, {
+      db = new Database(effectiveDbPath, {
         ...(fileMustExist ? { fileMustExist: true } : {}),
         ...(busyTimeoutMs !== null ? { timeout: busyTimeoutMs } : {}),
       });
     }
 
-    if (busyTimeoutMs !== null && !readonly) {
+    // Clean-Slate discipline: prove the trajectory schema baseline BEFORE
+    // WAL or DDL can mutate the database file.
+    if (options.convergeTrajectorySchema === true && !readonly) {
+      convergeTrajectorySchemaVersion(db);
+    }
+
+    if (busyTimeoutMs !== null && (!readonly || options.factory !== undefined)) {
       db.pragma(`busy_timeout = ${String(busyTimeoutMs)}`);
     }
     if (enableWal) {

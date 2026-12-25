@@ -96,6 +96,10 @@
       "types": "./dist/runtime/storage-paths.d.ts",
       "default": "./dist/runtime/storage-paths.js"
     },
+    "./runtime/sqlite-open": {
+      "types": "./dist/runtime/sqlite-open-public.d.ts",
+      "default": "./dist/runtime/sqlite-open-public.js"
+    },
     "./runtime/internalization/rule-host-input-builder": {
       "types": "./dist/runtime/internalization/rule-host-input-builder.d.ts",
       "default": "./dist/runtime/internalization/rule-host-input-builder.js"
