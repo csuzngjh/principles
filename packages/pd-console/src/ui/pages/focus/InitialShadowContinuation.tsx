@@ -8,7 +8,7 @@ export function InitialShadowContinuation({ approvalId, locked, initialReview, o
   approvalId: string;
   locked: boolean;
   initialReview?: ApprovalReviewData;
-  onResolved?:()=>void;
+  onResolved?: (message: string) => void;
 }) {
   const { t } = useTranslation();
   const [review, setReview] = useState(initialReview ?? null);
@@ -40,7 +40,7 @@ export function InitialShadowContinuation({ approvalId, locked, initialReview, o
       // original held-out host, approved artifact and current Owner.
       const result = await approveApproval(approvalId, undefined, { expectedReview: review.expectedReview, retryActivation: true });
       setMessage(result.success ? 'started' : 'failed');
-      if (result.success) { setStartedPrompt(prompt); setReview(null); onResolved?.(); }
+      if (result.success) { setStartedPrompt(prompt); setReview(null); onResolved?.(t(prompt ? 'pages.focus.workbench.initialPromptStarted' : 'pages.focus.workbench.initialShadowStarted')); }
       else {
         const latest = await fetchApprovalReview(approvalId);
         setReview(latest.success ? latest.data : null);

@@ -119,9 +119,11 @@ it('restores a failed prompt on refresh, and clicking continues the saved approv
     if(options?.method==='POST') posts.push(JSON.parse(String(options.body)));
     return new Response(JSON.stringify({success:true,data:receipt}),{status:200});
   });
-  const open=()=>render(createElement(InitialShadowContinuation,{approvalId,locked:false}));
+  const onResolved=vi.fn();
+  const open=()=>render(createElement(InitialShadowContinuation,{approvalId,locked:false,onResolved}));
   const first=open(); await screen.findByText(prefix+'initialPromptPending'); first.unmount(); open();
   const button=await screen.findByRole('button',{name:prefix+'initialPromptContinue'}); expect(posts).toEqual([]);
   fireEvent.click(button); await screen.findByText(prefix+'initialPromptStarted');
+  expect(onResolved).toHaveBeenCalledExactlyOnceWith(prefix+'initialPromptStarted');
   expect(posts).toEqual([{expectedReview:receipt.review.expectedReview,retryActivation:true}]);
 });

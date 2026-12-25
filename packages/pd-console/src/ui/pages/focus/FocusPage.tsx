@@ -377,7 +377,7 @@ export function FocusPage(_props: FocusPageProps) {
 function WorkbenchJudgment({ item, approval, grouped, selected, ready, completed, next, error, initialShadow }: {
   item?: OwnerWorkItem; approval?: ReviewItem; grouped?: ApprovalsGroupedData; selected: string; ready: boolean;
   completed?: string; next?: string; error?: boolean;
-  initialShadow?: { approvalId: string; locked: boolean };
+  initialShadow?: { approvalId: string; locked: boolean; onResolved: (message: string) => void };
 }) {
   const { t } = useTranslation();
   const location = useLocation();
@@ -706,7 +706,9 @@ function FullWorkbench() {
       .filter(record => record.status === 'approved' && (record.channel === 'code_tool_hook' || record.initialPromptPending === true) && `approval:${record.id}` === selectedKey)) : [];
     const [initial] = historical;
     const initialShadow = initial && historical.length === 1
-      ? { approvalId: initial.id, locked: ownerActionsLockedReason !== null } : undefined;
+      ? { approvalId: initial.id, locked: ownerActionsLockedReason !== null, onResolved: (message: string) => {
+        setCompletedMessage({ key: selectedKey, message }); void loadData();
+      } } : undefined;
     return <WorkbenchJudgment key={location.key} item={item} approval={approval && matched.length === 1 ? {
       id, kind: 'approval', title: approval.group.principleTitle, createdAt: approval.record.createdAt, approval,
     } : undefined}

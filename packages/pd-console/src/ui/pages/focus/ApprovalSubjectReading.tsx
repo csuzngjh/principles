@@ -235,6 +235,10 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
       else if (action === 'edit') { setResultText(t('pages.focus.workbench.replaced')); setMode(null); setReason(''); setNewArtifact(''); setApproveNote(''); }
     } finally { submitting.current = false; }
   }
+  function continuationResolved(message: string) {
+    setResultText(message);
+    onResolved?.(message);
+  }
   const body = review?.material.exactBody;
   const bodyText = body?.text ?? review?.material.statement ?? '';
   // The revision writer includes its own bookkeeping among the risk notes.
@@ -265,7 +269,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
       <h2>{t('pages.judgment.receipt')}</h2>
       <p role="status" className="mt-3 text-reading text-gov" data-testid="reflection-receipt">{resultText}</p>
       {(review.initialShadowPending === true || review.initialPromptPending === true)
-        ? <InitialShadowContinuation key={approvalId} approvalId={approvalId} initialReview={review} locked={Boolean(lockedReason)} />
+        ? <InitialShadowContinuation key={approvalId} approvalId={approvalId} initialReview={review} locked={Boolean(lockedReason)} onResolved={continuationResolved} />
         : review.approval.status === 'approved' && <ActivationReceipt principleId={principleId} artifactId={artifactId} />}
     </section>;
     if (reflecting && (!exactPrompt(review, { id: approvalId, artifactId }) || !revisionMatches)) return <p role="alert">{t('pages.reflection.changedReview')}</p>;
@@ -488,7 +492,7 @@ export function ApprovalSubjectReading({ principleId, approvalId, artifactId, ch
       {error && <p role="alert" className="mb-3 text-body leading-relaxed text-amber">{error}</p>}
       {resultText && <p role="status" className="mb-3 text-sm leading-relaxed text-ink">{resultText}</p>}
       {(review?.initialShadowPending === true || review?.initialPromptPending === true) && <InitialShadowContinuation key={approvalId} approvalId={approvalId}
-        initialReview={review} locked={Boolean(lockedReason)} />}
+        initialReview={review} locked={Boolean(lockedReason)} onResolved={continuationResolved} />}
       {!review && !loading && <button type="button" className="text-sm text-gov underline" onClick={() => { void read(); }}>{t('pages.focus.workbench.retry')}</button>}
       {review?.approval.status === 'pending' && <>
         {revisionReview && <label className="mb-2 block text-sm text-ink-2"><input type="checkbox" checked={intentReviewed} onChange={event => setIntentReviewed(event.target.checked)} className="mr-2" />{t('pages.focus.workbench.intentReviewed')}</label>}
