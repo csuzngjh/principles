@@ -665,6 +665,8 @@ describe('GovernanceConsoleModel — data computation', () => {
     const tenDaySignal = result.stagnationSignals.find(s => s.principleId === 'principle-10d');
     expect(tenDaySignal).toBeDefined();
     expect(tenDaySignal?.type).toBe('never_activated');
+    expect(tenDaySignal?.approvalId).toBe('apr_prompt_artifact-10d');
+    expect(result.pendingPrincipleIds?.sort()).toEqual(['principle-10d', 'principle-30d', 'principle-recent']);
     expect(tenDaySignal?.daysSince).toBeGreaterThanOrEqual(10);
   });
 });

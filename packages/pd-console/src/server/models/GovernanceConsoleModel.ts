@@ -15,6 +15,8 @@ export interface StagnationSignal {
   type: 'no_pain' | 'never_activated';
   principleId: string;
   daysSince: number;
+  /** Exact pending decision for the existing review workbench. */
+  approvalId?: string;
 }
 
 /**
@@ -153,6 +155,8 @@ export interface GovernanceQueueResponse {
   behaviorDeviationCount: number;
   /** Stagnation signals for approvals older than 7 days */
   stagnationSignals: StagnationSignal[];
+  /** Prevent a principle awaiting a decision from being presented as inactive debt. */
+  pendingPrincipleIds?: string[];
   /** Overall governance state */
   governanceState: GovernanceState;
   /** Machine-readable code for i18n mapping */
@@ -287,6 +291,7 @@ export class GovernanceConsoleModel {
             type: 'never_activated' as const,
             principleId,
             daysSince,
+            approvalId: a.approvalId,
           };
         });
 
@@ -505,6 +510,7 @@ export class GovernanceConsoleModel {
         pendingReviewCount,
         behaviorDeviationCount,
         stagnationSignals,
+        pendingPrincipleIds: [...new Set([...artifactPrincipleMap.values()].filter((id): id is string => id !== null))],
         governanceState,
         stateReasonCode,
         nextActionCode,

@@ -41,6 +41,9 @@ export class CorePrincipleNotGovernedError extends Error {
   }
 }
 
+/** Debt archive is a reversible active-only action, not an approval decision. */
+export class PrincipleArchiveStateError extends Error {}
+
 export type PrinciplePriority = 'P0' | 'P1' | 'P2';
 export type PrincipleScope = 'general' | 'domain';
 export type PrincipleEvaluability = 'manual_only' | 'deterministic' | 'weak_heuristic';
@@ -299,11 +302,15 @@ function safeCastEnum<T extends string>(value: string | undefined, valid: readon
 }
 
 const CACHE_TTL_MS = 5_000;
+// The Debt page offers Undo for five seconds. Allow a little transport latency,
+// without guessing an archived principle's status from a historical file.
+const ARCHIVE_UNDO_WINDOW_MS = 60_000;
 
 export class PrinciplesConsoleModel {
   private readonly workspaceDir: string;
   private cachedLedger: HybridLedgerStore | null = null;
   private cacheTimestamp = 0;
+  private readonly recentArchives = new Map<string, string>();
 
   constructor(workspaceDir: string) {
     this.workspaceDir = workspaceDir;
@@ -488,12 +495,20 @@ export class PrinciplesConsoleModel {
     if (isCorePrincipleId(principleId)) {
       throw new ImmutableCorePrincipleError(principleId);
     }
+    const current = readLedgerFromFile(this.getLedgerPath()).tree.principles[principleId];
+    if (!current) return false;
+    if (current.status !== 'active') throw new PrincipleArchiveStateError('Only an active principle can be archived here. Review any pending approval instead.');
     try {
       const stateDir = path.join(this.workspaceDir, '.state');
+      const archivedAt = new Date().toISOString();
       updatePrinciple(stateDir, principleId, {
         status: 'archived',
-        updatedAt: new Date().toISOString(),
-      });
+        updatedAt: archivedAt,
+      }, { onlyFromStatus: ['active'] });
+      for (const [id, timestamp] of this.recentArchives) {
+        if (Date.now() - Date.parse(timestamp) > ARCHIVE_UNDO_WINDOW_MS) this.recentArchives.delete(id);
+      }
+      this.recentArchives.set(principleId, archivedAt);
       // Clear cache to force reload
       this.cachedLedger = null;
       this.cacheTimestamp = 0;
@@ -509,12 +524,21 @@ export class PrinciplesConsoleModel {
     if (isCorePrincipleId(principleId)) {
       throw new ImmutableCorePrincipleError(principleId);
     }
+    const current = readLedgerFromFile(this.getLedgerPath()).tree.principles[principleId];
+    if (!current) return false;
+    const archivedAt = this.recentArchives.get(principleId);
+    if (archivedAt === undefined || Date.now() - Date.parse(archivedAt) > ARCHIVE_UNDO_WINDOW_MS
+      || current.status !== 'archived' || current.updatedAt !== archivedAt) {
+      this.recentArchives.delete(principleId);
+      throw new PrincipleArchiveStateError('This archive can no longer be undone. Refresh the principle list.');
+    }
     try {
       const stateDir = path.join(this.workspaceDir, '.state');
       updatePrinciple(stateDir, principleId, {
         status: 'active',
         updatedAt: new Date().toISOString(),
-      });
+      }, { onlyFromStatus: ['archived'] });
+      this.recentArchives.delete(principleId);
       // Clear cache to force reload
       this.cachedLedger = null;
       this.cacheTimestamp = 0;

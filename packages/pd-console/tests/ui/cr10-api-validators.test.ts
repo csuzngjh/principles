@@ -374,6 +374,9 @@ describe('validateGovernanceQueue', () => {
     expect(result).not.toBeNull();
     expect(result!.pendingReviewCount).toBe(2);
     expect(result!.stagnationSignals.length).toBe(1);
+    expect(validateGovernanceQueue({ ...validQueue, pendingPrincipleIds: ['p1'], stagnationSignals: [{ type: 'never_activated', principleId: 'p1', daysSince: 30, approvalId: 'apr-1' }] })).toMatchObject({ pendingPrincipleIds: ['p1'], stagnationSignals: [{ principleId: 'p1', approvalId: 'apr-1' }] });
+    expect(validateGovernanceQueue({ ...validQueue, pendingPrincipleIds: [123] })).toBeNull();
+    expect(validateGovernanceQueue({ ...validQueue, stagnationSignals: [{ type: 'never_activated', principleId: 'p1', daysSince: 30, approvalId: 5 }] })).toBeNull();
     expect(result!.stateReasonCode).toBe('pending_approvals');
     expect(result!.nextActionCode).toBe('review_approvals');
   });

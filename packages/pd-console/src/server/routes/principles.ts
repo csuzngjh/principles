@@ -4,6 +4,7 @@ import {
   PrinciplesConsoleModel,
   ImmutableCorePrincipleError,
   CorePrincipleNotGovernedError,
+  PrincipleArchiveStateError,
   type PrincipleFilter,
 } from '../models/PrinciplesConsoleModel.js';
 import { PrincipleTrajectoryModel } from '../models/PrincipleTrajectoryModel.js';
@@ -270,6 +271,10 @@ export async function handlePrinciplesRoute({
           });
           return;
         }
+        if (err instanceof PrincipleArchiveStateError) {
+          sendError(res, 409, 'archive_not_available', err.message);
+          return;
+        }
         sendError(res, 500, 'archive_failed', errorMessage(err));
       }
       return;
@@ -302,6 +307,10 @@ export async function handlePrinciplesRoute({
           sendError(res, 403, 'immutable_core_principle', err.message, {
             nextAction: 'View this principle under PD Core Principles.',
           });
+          return;
+        }
+        if (err instanceof PrincipleArchiveStateError) {
+          sendError(res, 409, 'undo_not_available', err.message);
           return;
         }
         sendError(res, 500, 'unarchive_failed', errorMessage(err));
