@@ -216,6 +216,34 @@ function parseStringArray(raw: unknown): string[] {
   return parsed.filter((item): item is string => typeof item === 'string');
 }
 
+function isReuseEvidenceEntry(value: unknown): value is ReuseEvidenceEntry {
+  return isPlainRecord(value) && typeof value.candidateId === 'string';
+}
+
+function parseReuseEvidenceArray(raw: unknown): ReuseEvidenceEntry[] | undefined {
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  const parsed = JSON.parse(raw) as unknown;
+  if (!Array.isArray(parsed)) return undefined;
+  return parsed.filter(isReuseEvidenceEntry);
+}
+
+function parsePrincipleValueMetrics(raw: unknown): PrincipleValueMetrics | undefined {
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  const parsed = JSON.parse(raw) as unknown;
+  if (!isPlainRecord(parsed) || typeof parsed.principleId !== 'string') return undefined;
+  const metrics: PrincipleValueMetrics = { principleId: parsed.principleId };
+  if (typeof parsed.painPreventedCount === 'number') metrics.painPreventedCount = parsed.painPreventedCount;
+  if (typeof parsed.lastPainPreventedAt === 'string') metrics.lastPainPreventedAt = parsed.lastPainPreventedAt;
+  if (typeof parsed.avgPainSeverityPrevented === 'number') metrics.avgPainSeverityPrevented = parsed.avgPainSeverityPrevented;
+  if (typeof parsed.totalOpportunities === 'number') metrics.totalOpportunities = parsed.totalOpportunities;
+  if (typeof parsed.adheredCount === 'number') metrics.adheredCount = parsed.adheredCount;
+  if (typeof parsed.violatedCount === 'number') metrics.violatedCount = parsed.violatedCount;
+  if (typeof parsed.implementationCost === 'number') metrics.implementationCost = parsed.implementationCost;
+  if (typeof parsed.benefitScore === 'number') metrics.benefitScore = parsed.benefitScore;
+  if (typeof parsed.calculatedAt === 'string') metrics.calculatedAt = parsed.calculatedAt;
+  return metrics;
+}
+
 function createEmptyTree(lastUpdated = new Date(0).toISOString()): LedgerTreeStore {
   return {
     principles: {},
@@ -322,9 +350,9 @@ function deserializePrincipleRow(row: Record<string, unknown>): {
   if (typeof row.deprecated_reason === 'string') principle.deprecatedReason = row.deprecated_reason;
   if (typeof row.compilation_retry_count === 'number') principle.compilationRetryCount = row.compilation_retry_count;
   // Crucial invariant: omit `reuseEvidence` key when column is NULL.
-  if (typeof row.reuse_evidence_json === 'string') {
-    const parsed = JSON.parse(row.reuse_evidence_json) as unknown;
-    if (Array.isArray(parsed)) principle.reuseEvidence = parsed as ReuseEvidenceEntry[];
+  const reuseEvidence = parseReuseEvidenceArray(row.reuse_evidence_json);
+  if (reuseEvidence !== undefined) {
+    principle.reuseEvidence = reuseEvidence;
   }
   if (typeof row.suggested_rules_json === 'string') {
     principle.suggestedRules = parseStringArray(row.suggested_rules_json);
@@ -334,13 +362,7 @@ function deserializePrincipleRow(row: Record<string, unknown>): {
     principle.detectorMetadata = JSON.parse(row.detector_metadata_json) as unknown;
   }
 
-  let metrics: PrincipleValueMetrics | undefined;
-  if (typeof row.metrics_json === 'string') {
-    const parsed = JSON.parse(row.metrics_json) as unknown;
-    if (isPlainRecord(parsed)) {
-      metrics = parsed as unknown as PrincipleValueMetrics;
-    }
-  }
+  const metrics = parsePrincipleValueMetrics(row.metrics_json);
   return { principle, metrics };
 }
 
@@ -403,11 +425,12 @@ export function readSqlitePrincipleLedgerState(connection: SqliteConnection): {
       return { ledger: { trainingStore: {}, tree: createEmptyTree() }, availability: { status: 'empty' } };
     }
     const db = connection.getDb();
-    const principleRows = db.prepare('SELECT * FROM principles ORDER BY id ASC').all() as Record<string, unknown>[];
+    const principleRows: unknown[] = db.prepare('SELECT * FROM principles ORDER BY id ASC').all();
 
     const principles: Record<string, LedgerPrinciple> = {};
     const metrics: Record<string, PrincipleValueMetrics> = {};
     for (const row of principleRows) {
+      if (!isPlainRecord(row)) continue;
       const id = String(row.id);
       if (RESERVED_KEYS.has(id)) continue;
       const decoded = deserializePrincipleRow(row);
@@ -419,10 +442,11 @@ export function readSqlitePrincipleLedgerState(connection: SqliteConnection): {
 
     const ruleCandidateBindings: Record<string, RuleCandidateBinding> = {};
     if (hasTable(connection, 'rule_candidate_bindings')) {
-      const bindingRows = db
+      const bindingRows: unknown[] = db
         .prepare('SELECT * FROM rule_candidate_bindings ORDER BY candidate_id ASC, revision ASC')
-        .all() as Record<string, unknown>[];
+        .all();
       for (const row of bindingRows) {
+        if (!isPlainRecord(row)) continue;
         const candidateId = String(row.candidate_id);
         if (RESERVED_KEYS.has(candidateId)) continue;
         const existing = ruleCandidateBindings[candidateId] ?? { candidateId, revisions: [] };
@@ -433,20 +457,21 @@ export function readSqlitePrincipleLedgerState(connection: SqliteConnection): {
 
     let lastUpdated = new Date(0).toISOString();
     if (hasTable(connection, 'principle_ledger_meta')) {
-      const metaRow = db
+      const metaRow: unknown = db
         .prepare("SELECT value FROM principle_ledger_meta WHERE key = 'last_updated' LIMIT 1")
-        .get() as { value?: unknown } | undefined;
-      if (typeof metaRow?.value === 'string') {
+        .get();
+      if (isPlainRecord(metaRow) && typeof metaRow.value === 'string') {
         lastUpdated = metaRow.value;
       }
-      const orphanRows = db
+      const orphanRows: unknown[] = db
         .prepare("SELECT key, value FROM principle_ledger_meta WHERE key LIKE 'orphan_metrics:%'")
-        .all() as { key: string; value: string }[];
+        .all();
       for (const orphan of orphanRows) {
+        if (!isPlainRecord(orphan) || typeof orphan.key !== 'string') continue;
         const pid = orphan.key.slice('orphan_metrics:'.length);
         if (!pid || RESERVED_KEYS.has(pid) || Object.hasOwn(metrics, pid)) continue;
-        const parsed = JSON.parse(orphan.value) as unknown;
-        if (isPlainRecord(parsed)) metrics[pid] = parsed as unknown as PrincipleValueMetrics;
+        const parsedMetrics = parsePrincipleValueMetrics(orphan.value);
+        if (parsedMetrics !== undefined) metrics[pid] = parsedMetrics;
       }
     }
 
@@ -554,8 +579,8 @@ export function updateSqlitePrinciple(
   const upsertMeta = db.prepare(UPSERT_META_SQL);
 
   const tx = db.transaction(() => {
-    const raw = selectRow.get(principleId) as Record<string, unknown> | undefined;
-    if (!raw) {
+    const raw: unknown = selectRow.get(principleId);
+    if (!isPlainRecord(raw)) {
       throw new Error(`Cannot update missing principle "${principleId}".`);
     }
     const { principle: existing, metrics } = deserializePrincipleRow(raw);
@@ -603,13 +628,11 @@ export function appendSqliteReuseEvidence(
   const updateCol = db.prepare('UPDATE principles SET reuse_evidence_json = ? WHERE id = ?');
 
   const tx = db.transaction(() => {
-    const row = selectRow.get(principleId) as { reuse_evidence_json: string | null } | undefined;
-    if (!row) {
+    const row: unknown = selectRow.get(principleId);
+    if (!isPlainRecord(row)) {
       throw new Error(`Cannot append reuse evidence to missing principle "${principleId}".`);
     }
-    const current: ReuseEvidenceEntry[] = typeof row.reuse_evidence_json === 'string'
-      ? (JSON.parse(row.reuse_evidence_json) as ReuseEvidenceEntry[])
-      : [];
+    const current: ReuseEvidenceEntry[] = parseReuseEvidenceArray(row.reuse_evidence_json) ?? [];
     if (current.some((existing) => existing.candidateId === entry.candidateId)) {
       return { principleId, reuseEvidence: current, appended: false };
     }
