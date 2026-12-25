@@ -4,10 +4,11 @@ import { approveApproval, fetchApprovalReview } from '../../api.js';
 import type { ApprovalReviewData } from '../../utils/approval-review.js';
 
 /** Reconstruct the one action from the saved receipt after a full reload. */
-export function InitialShadowContinuation({ approvalId, locked, initialReview }: {
+export function InitialShadowContinuation({ approvalId, locked, initialReview, onResolved }: {
   approvalId: string;
   locked: boolean;
   initialReview?: ApprovalReviewData;
+  onResolved?:()=>void;
 }) {
   const { t } = useTranslation();
   const [review, setReview] = useState(initialReview ?? null);
@@ -39,7 +40,7 @@ export function InitialShadowContinuation({ approvalId, locked, initialReview }:
       // original held-out host, approved artifact and current Owner.
       const result = await approveApproval(approvalId, undefined, { expectedReview: review.expectedReview, retryActivation: true });
       setMessage(result.success ? 'started' : 'failed');
-      if (result.success) { setStartedPrompt(prompt); setReview(null); }
+      if (result.success) { setStartedPrompt(prompt); setReview(null); onResolved?.(); }
       else {
         const latest = await fetchApprovalReview(approvalId);
         setReview(latest.success ? latest.data : null);

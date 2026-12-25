@@ -1594,10 +1594,42 @@ describe('Governance Approve → Activation Cross-Table Consistency', () => {
       if(mode==='archived') updatePrinciple(path.join(tmpDir,'.state'),pid,{status:'archived'});
       if(mode==='rejected') db.prepare("UPDATE approvals SET status='rejected' WHERE approval_id=?").run(id);
       if(mode==='drift') db.prepare("UPDATE pi_artifacts SET content_json=? WHERE artifact_id=?").run(JSON.stringify({principleId:pid,text:'Changed material.'}),aid);
-      if(mode==='unproven') db.prepare("DELETE FROM console_initial_prompt_failures WHERE approval_id=?").run(id);
+      if(mode==='unproven') db.prepare("UPDATE approvals SET decided_at=? WHERE approval_id=?").run('2000-01-01T00:00:00.000Z',id);
       expect((await read())?.initialPromptPending).toBeUndefined(); expect((await submit(true)).status).toBe(409);
       expect(db.prepare('SELECT 1 FROM activations WHERE artifact_id=?').get(aid)).toBeUndefined();
     } finally { spy.mockRestore(); }
   });
+
+  it('survives a genuine second-connection SQLite write lock until after the failure receipt and HTTP response',async()=>{
+    const pid=newPrincipleId(),aid='busy-'+pid,id='first-'+pid;
+    seedLedgerPrinciple(pid); await seedPrincipleArtifact(aid,{sourcePrincipleId:pid,contentJson:{principleId:pid,text:'Busy '+pid}});
+    await seedPendingApproval(id,aid,'prompt');
+    const detail=async()=>getDataObject((await fetchJson('/api/approvals/'+id)).body);
+    const guard=(await detail())?.review;
+    if(!isRecord(guard)) throw Error('missing review');
+    const submit=(retry:boolean)=>fetchJson('/api/approvals/'+id+'/approve',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({expectedReview:guard.expectedReview,...(retry?{retryActivation:true}:{})})});
+    const locker=sqliteConn.getDb();
+    const get=SqliteConnection.prototype.getDb;
+    const shortWait=vi.spyOn(SqliteConnection.prototype,'getDb').mockImplementation(function(this:SqliteConnection){
+      const db=get.call(this); db.pragma('busy_timeout=35'); return db;
+    });
+    const real=SqliteActivationStateStore.prototype.recordActivation;
+    const hold=vi.spyOn(SqliteActivationStateStore.prototype,'recordActivation').mockImplementationOnce(function(this:SqliteActivationStateStore,record){
+      locker.exec('BEGIN IMMEDIATE'); return real.call(this,record);
+    });
+    try {
+      const failed=await submit(false);
+      expect(locker.inTransaction).toBe(true);
+      expect(failed.status).toBe(500);
+      expect(locker.prepare("SELECT status FROM approvals WHERE approval_id=?").get(id)).toEqual({status:'approved'});
+      expect(locker.prepare('SELECT 1 FROM activations WHERE artifact_id=?').get(aid)).toBeUndefined();
+      locker.exec('ROLLBACK');
+      expect((await detail())?.initialPromptPending).toBe(true);
+      expect((await submit(true)).status).toBe(200);
+      expect(locker.prepare('SELECT count(*) n FROM activations WHERE artifact_id=?').get(aid)).toEqual({n:1});
+      expect((await detail())?.initialPromptPending).toBeUndefined();
+    } finally { if(locker.inTransaction) locker.exec('ROLLBACK'); hold.mockRestore(); shortWait.mockRestore(); }
+  },30000);
 
 });

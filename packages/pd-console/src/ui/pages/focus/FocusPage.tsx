@@ -645,7 +645,8 @@ function FullWorkbench() {
     .filter(record => record.initialPromptPending === true && record.status === 'approved' && record.channel === 'prompt')
     .map(record => ({key:'prompt-recovery:'+record.id, title:splitReadingTitleBody(selectApprovalGroupDisplayTitle(group) ?? t('pages.focus.untitledCandidate')).title,
       kind:approvalWorkKind('prompt'), summary:t('pages.focus.workbench.initialPromptPending'),
-      content:<InitialShadowContinuation key={record.id} approvalId={record.id} locked={ownerActionsLockedReason !== null} />})));
+      content:<InitialShadowContinuation key={record.id} approvalId={record.id} locked={ownerActionsLockedReason !== null}
+        onResolved={()=>{setCompletedMessage({key:'prompt-recovery:'+record.id,message:t('pages.focus.workbench.initialPromptStarted')});void loadData();}} />})));
   const workItems: OwnerWorkItem[] = [
     ...recoveryItems,
     ...ruleCodePending.filter(item => !decisionItems.some(decision => decision.kind === 'rulecode_decision' && decision.taskId === item.activationId)).map(item => ({ key: `activation:${item.activationId}`, title: splitReadingTitleBody(t('pages.focus.workbench.rulePromotion')).title,

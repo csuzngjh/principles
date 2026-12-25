@@ -1,4 +1,4 @@
-import { readInitialPromptReceipts, promptRecoveryEligible } from './initial-prompt-recovery.js';
+import { listInitialPromptReceiptKeys, readInitialPromptReceipt, promptRecoveryEligible } from './initial-prompt-recovery.js';
 import {
   SqliteConnection,
   SqliteApprovalQueueStore,
@@ -438,8 +438,9 @@ export class ApprovalsGroupedConsoleModel {
       const artifactStrategicMap = new Map<string, StrategicConflictView>();
       const stateDir = path.join(this.workspaceDir, '.state');
       const outputLanguage = getPrinciplesOutputLanguage(this.workspaceDir);
-      const initialReceipts = readInitialPromptReceipts(conn);
-      const recoveryArtifacts = new Set(allApprovals.filter(item => initialReceipts.has(item.approvalId)).map(item => item.artifactId));
+      const keys = listInitialPromptReceiptKeys(this.workspaceDir);
+      const initialReceipts = new Map(allApprovals.map(item=>[item.approvalId, keys.size ? readInitialPromptReceipt(this.workspaceDir,conn,item,keys) : undefined]));
+      const recoveryArtifacts = new Set(allApprovals.filter(item => initialReceipts.get(item.approvalId)).map(item => item.artifactId));
       const recoveryDigests = new Map<string,string>();
       const resolutionDeps = createArtifactPrincipleResolutionDeps(conn, artifactStore, this.workspaceDir);
       for (const approval of allApprovals) {
