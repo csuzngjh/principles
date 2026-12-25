@@ -30,6 +30,14 @@ describe('decideAdaptiveSkip', () => {
     expect(decideAdaptiveSkip({ ...base, kind: 'before_tool_call' })).toEqual({ skip: true, reason: 'missing_identity' });
   });
 
+  it('allows unbound advisory scoring only when the caller explicitly supplies a real instruction', () => {
+    const transient = { ...base, turnId: undefined, allowUnidentifiedInstruction: true };
+    expect(decideAdaptiveSkip(transient)).toEqual({ skip: false });
+    expect(decideAdaptiveSkip({ ...transient, sessionId: '' })).toEqual({ skip: true, reason: 'missing_identity' });
+    expect(decideAdaptiveSkip({ ...transient, prompt: '  ' })).toEqual({ skip: true, reason: 'empty_prompt' });
+    expect(decideAdaptiveSkip({ ...transient, remainingBudgetMs: 0 })).toEqual({ skip: true, reason: 'budget_insufficient' });
+  });
+
   it('skips a blank prompt', () => {
     expect(decideAdaptiveSkip({ ...base, prompt: '   \n\t ' })).toEqual({ skip: true, reason: 'empty_prompt' });
   });

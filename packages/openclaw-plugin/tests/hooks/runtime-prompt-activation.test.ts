@@ -849,10 +849,21 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
       expect(native?.prependSystemContext).not.toContain('OC_GAP_DELIVERY');
       expect(native?.prependSystemContext).toContain('OC_NATIVE_SCOPE');
       if (plan !== 'append') expect(native?.prependSystemContext).toContain('OC_DRAFT_ONLY');
+      // An explicit current instruction is sufficient for this advisory callback,
+      // but has no reusable task anchor or fabricated admission identity.
+      for (let i = 0; i < 2; i++) {
+        const transient = await runtime.dispatchBeforePromptBuild({
+          ...makeMinimalEvent(), currentUserMessage: 'Please verify delivery',
+        }, ctx);
+        expect(transient?.prependSystemContext).toContain('OC_GAP_DELIVERY');
+        const state = JSON.parse(JSON.parse(String(fetchFixture.mock.calls[i]?.[1]?.body)).state);
+        expect(state.priorMessages).toEqual([]);
+      }
+      expect(fetchFixture).toHaveBeenCalledTimes(2);
       const admitted = await runtime.dispatchBeforePromptBuild({
         ...makeMinimalEvent(), currentUserMessage: 'Please verify delivery', currentUserMessageId: 'host-admission-gap',
       }, ctx);
-      expect(fetchFixture).toHaveBeenCalledTimes(1);
+      expect(fetchFixture).toHaveBeenCalledTimes(3);
       expect(admitted?.prependSystemContext).toContain('OC_GAP_DELIVERY');
       expect(admitted?.prependSystemContext).toContain('OC_NATIVE_SCOPE');
       expect(admitted?.prependSystemContext).not.toContain('OC_DRAFT_ONLY');
@@ -890,6 +901,71 @@ describe('PRI-1140 principle-identity mapping — real production chain', () => 
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
+    }
+  });
+
+  it('uses prepared OpenClaw context locally for one authorized full-budget rotation and never sends messages history', async () => {
+    for (const [id, text, applicability] of [
+      ['LOCAL1-SCOPE', 'OC_NATIVE_SCOPE'.repeat(45), 'account permission checks'],
+      ['LOCAL2-OUT', 'OC_DRAFT_ONLY'.repeat(5), 'write documentation'],
+      ['LOCAL3-TARGET', 'OC_GAP_DELIVERY', 'verify delivery'],
+    ] as const) {
+      insertValidatedPrincipleArtifact({artifactId: `art-${id}`, principleId: id, contentJson: JSON.stringify({
+        principleId: id, text, principleDraft: {applicability: [applicability]},
+      })});
+      await insertPromptActivation({artifactId: `art-${id}`, principleId: id});
+      await approve(`art-${id}`);
+    }
+    const { renderPrinciplesToDirectives } = await import('@principles/core/runtime');
+    const { escapeXml } = await import('@principles/core/prompt-builder');
+    const snapshot = await readPromptActivationCandidates({workspaceDir: tempWorkspaceDir, includeAuthority: true});
+    const charsWithout = (id: string) => {
+      const wanted = snapshot.principles.filter(({principleId}) => principleId !== id);
+      return renderPrinciplesToDirectives(wanted, new Set(wanted.map((p) => p.principleId)), {
+        escapeFn: escapeXml, selfReportInstruction: snapshot.selfReportEnabled,
+      }).length;
+    };
+    const config = getDefaultPdConfig();
+    config.features['host.openclaw.adaptive_activation'].enabled = true;
+    config.promptBudget = {hosts: {openclaw: (Math.max(charsWithout('LOCAL2-OUT'), charsWithout('LOCAL3-TARGET')) + 10) * 20}};
+    // No local model or external credential is required for the local hint.
+    fs.writeFileSync(path.join(tempWorkspaceDir, '.pd', 'config.yaml'), JSON.stringify(config));
+    const { resolveOpenClawNativeGap } = await import('../../src/index.js');
+    const { handleBeforePromptBuild } = await import('../../src/hooks/prompt.js');
+    const { createOpenClawHostRuntime } = await import('../../src/host-runtime/openclaw-host-runtime.js');
+    const ctx = makeCtx();
+    const runtime = createOpenClawHostRuntime({
+      roundKeyProvider: () => 3,
+      adaptiveGapProvider: (...args) => resolveOpenClawNativeGap(...args, ctx.api),
+      beforePromptBuild: (event, _context, prompt) => handleBeforePromptBuild(event, ctx, prompt),
+    });
+    const fetchFixture = vi.fn(async () => { throw new Error('local context must not reach a transport'); });
+    vi.stubGlobal('fetch', fetchFixture);
+    try {
+      const historyOnly = await runtime.dispatchBeforePromptBuild({
+        ...makeMinimalEvent(), prompt: 'Please continue the unrelated task',
+        messages: [{role: 'user', content: 'Previously verify delivery'}],
+      }, ctx);
+      expect(historyOnly?.prependSystemContext).not.toContain('OC_GAP_DELIVERY');
+      expect(historyOnly?.prependSystemContext).toContain('OC_DRAFT_ONLY');
+      const local = await runtime.dispatchBeforePromptBuild({
+        ...makeMinimalEvent(), prompt: 'Please verify delivery',
+      }, ctx);
+      expect(local?.prependSystemContext).toContain('OC_GAP_DELIVERY');
+      expect(local?.prependSystemContext).toContain('OC_NATIVE_SCOPE');
+      expect(local?.prependSystemContext).not.toContain('OC_DRAFT_ONLY');
+      const uncertain = await runtime.dispatchBeforePromptBuild({
+        ...makeMinimalEvent(), prompt: 'Please verify delivery and write documentation',
+      }, ctx);
+      expect(uncertain?.prependSystemContext).toContain('OC_DRAFT_ONLY');
+      expect(uncertain?.prependSystemContext).not.toContain('OC_GAP_DELIVERY');
+      const explicitBlank = await runtime.dispatchBeforePromptBuild({
+        ...makeMinimalEvent(), prompt: 'Please verify delivery', currentUserMessage: '',
+      }, ctx);
+      expect(explicitBlank?.prependSystemContext).not.toContain('OC_GAP_DELIVERY');
+      expect(fetchFixture).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

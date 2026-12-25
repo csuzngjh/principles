@@ -5,6 +5,7 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
   it('forwards admitted currentUserMessage and currentUserMessageId into HostEvent.context', async () => {
     let seenPromptContent: string | undefined;
     let seenTurnId: string | undefined;
+    let transient: true | undefined;
 
     const hostRuntime = createOpenClawHostRuntime({
       async beforePromptBuild(_event, _ctx, _prompt) {
@@ -20,6 +21,7 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
     (hostRuntime.runtime as { dispatch: typeof originalDispatch }).dispatch = async (event) => {
       seenPromptContent = event.context.promptContent;
       seenTurnId = event.context.turnId;
+      transient = event.context.transientPromptInput;
       return originalDispatch(event);
     };
 
@@ -39,11 +41,13 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
 
     expect(seenPromptContent).toBe('admitted owner instruction');
     expect(seenTurnId).toBe('msg-admitted-42');
+    expect(transient).toBeUndefined();
   });
 
   it('falls back to prompt and context.runId when admitted fields are absent', async () => {
     let seenPromptContent: string | undefined;
     let seenTurnId: string | undefined;
+    let transient: true | undefined;
 
     const hostRuntime = createOpenClawHostRuntime({
       async beforePromptBuild() {
@@ -54,6 +58,7 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
     (hostRuntime.runtime as { dispatch: typeof originalDispatch }).dispatch = async (event) => {
       seenPromptContent = event.context.promptContent;
       seenTurnId = event.context.turnId;
+      transient = event.context.transientPromptInput;
       return originalDispatch(event);
     };
 
@@ -71,6 +76,7 @@ describe('OpenClawHostRuntime before_prompt_build promptContent/turnId forwardin
 
     expect(seenPromptContent).toBe('plain user prompt');
     expect(seenTurnId).toBe('run-99');
+    expect(transient).toBe(true);
   });
 
   it('degrades a payload whose accessors throw to "absent" forwarding instead of failing the prompt build (PRI-1137 P1-3)', async () => {

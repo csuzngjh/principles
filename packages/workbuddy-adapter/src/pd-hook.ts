@@ -562,6 +562,8 @@ export async function processWorkbuddyHookInvocation(rawStdin: string, channelEv
     const adaptive = event.kind === 'before_prompt_build' && flags['host.workbuddy.adaptive_activation']?.enabled === true
       ? createAdaptivePriorityProviderForConfig(config.effective.config, resolution.workspaceDir, {
           flag: 'host.workbuddy.adaptive_activation',
+          // UserPromptSubmit supplies the raw instruction; generation_id is optional.
+          allowUnidentifiedInstruction: true,
           env: _env,
           // The declared UserPromptSubmit timeout is 15 s. Bound the optional
           // work well inside that budget, including this process's startup.

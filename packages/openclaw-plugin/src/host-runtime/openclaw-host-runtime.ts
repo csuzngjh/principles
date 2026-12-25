@@ -2,6 +2,7 @@ import { inspectForwardObservationAuthorization } from '@principles/core/runtime
 import { createProductionHostRuntime, environmentFactDigestOrNull, loadPdConfigForPlugin, type ActivePrinciplePromptResult, type AfterToolCallEnvironmentFacts, type HostRuntime, type ProductionRuleContextRequest, type ProductionRuleHostGateOptions, type ProductionPainEnrichment } from '@principles/host-runtime';
 import { computeFeatureFlagsFromConfig } from '@principles/core/runtime';
 import type { HostEvent, HostEventContext, HostEventResult, HostModelContext } from '@principles/core/host';
+import { classifyAdaptivePromptInput } from '../hooks/adaptive-prompt-input.js';
 import { OPENCLAW_TOOL_SEMANTICS } from '../constants/tool-semantics.js';
 import type {
   PluginHookAgentContext,
@@ -351,6 +352,8 @@ export function createOpenClawHostRuntime(options: OpenClawHostRuntimeOptions): 
         ...contextFor(workspaceDir, sessionId, payload.kind === 'before_prompt_build' ? undefined : payload.event.toolName),
         ...(openClawPre ? {openClawPre,turnId:openClawPre.runId} : {}),
         ...(promptContent !== undefined ? { promptContent } : {}),
+        ...(payload.kind === 'before_prompt_build' && classifyAdaptivePromptInput(payload.event, payload.context).kind !== 'identified_instruction'
+          ? { transientPromptInput: true as const } : {}),
         ...(promptTurnId !== undefined ? { turnId: promptTurnId } : {}),
         ...(payload.kind === 'before_tool_call' ? {
           ...(typeof payload.event.toolCallId === 'string' && payload.event.toolCallId.trim().length > 0

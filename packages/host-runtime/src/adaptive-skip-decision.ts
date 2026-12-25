@@ -108,6 +108,8 @@ export interface AdaptiveSkipInput {
   readonly kind: string;
   readonly sessionId?: string | undefined;
   readonly turnId?: string | undefined;
+  /** Advisory scoring only: the host supplied an explicit current instruction, but no stable turn identity. */
+  readonly allowUnidentifiedInstruction?: boolean;
   readonly prompt: string;
   /** Undefined = no outer host deadline (direct/lab calls): never budget-skip. */
   readonly remainingBudgetMs?: number | undefined;
@@ -124,7 +126,7 @@ export type AdaptiveSkipDecision =
  */
 export function decideAdaptiveSkip(input: AdaptiveSkipInput): AdaptiveSkipDecision {
   if (input.kind !== 'before_prompt_build') return {skip: true, reason: 'missing_identity'};
-  if (!input.sessionId || !input.turnId) return {skip: true, reason: 'missing_identity'};
+  if (!input.sessionId || (!input.turnId && input.allowUnidentifiedInstruction !== true)) return {skip: true, reason: 'missing_identity'};
   if (!input.prompt.trim()) return {skip: true, reason: 'empty_prompt'};
   const minimum = input.minExecutableBudgetMs ?? ADAPTIVE_SKIP_LIMITS.minExecutableBudgetMs;
   if (input.remainingBudgetMs !== undefined && input.remainingBudgetMs < minimum) {
