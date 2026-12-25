@@ -27,7 +27,7 @@ import { MemoryPIArtifactStore } from '../pi-artifact-store.js';
 import { createMinimalPITaskRecord } from '../peer-runner-contracts.js';
 import { serializePITaskMetadata } from '../pitask-metadata.js';
 import { resolveFormationContext } from '../formation-context.js';
-import { fencedStateManager as fenced } from '../../__tests__/fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from '../../__tests__/fixtures/fenced-state-manager.js';
 
 const DIAG_TASK = 'diag-p12';
 const DREAMER_TASK = 'dreamer-p12';
@@ -340,6 +340,7 @@ function buildChain(options: ChainOptions = {}): Chain {
   } as unknown as PDRuntimeAdapter;
   const emitTelemetry = vi.fn().mockReturnValue(true);
 
+  installPIArtifactCommitMock(stateManager, store);
   const runner = new ScribeRunner(
     {
       stateManager,
