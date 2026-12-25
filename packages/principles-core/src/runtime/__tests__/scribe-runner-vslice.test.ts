@@ -12,7 +12,7 @@ import type { TaskRecord } from '../task-status.js';
 import { RunnerPhase } from '../runner/runner-phase.js';
 
 import { PDRuntimeError } from '../error-categories.js';
-import { fencedStateManager as fenced } from './fixtures/fenced-state-manager.js';
+import { fencedStateManager as fenced, installPIArtifactCommitMock } from './fixtures/fenced-state-manager.js';
 import { checkValidatorCategory } from './fixtures/validator-category.js';
 
 const PHILOSOPHER_TASK_ID = 'philosopher-001';
@@ -237,7 +237,7 @@ describe('ScribeRunner (migrated to BasePeerRunner)', () => {
 
     const validator = new DefaultScribeValidator();
 
-    return {
+    const deps = {
       stateManager,
       runtimeAdapter,
       eventEmitter,
@@ -245,6 +245,8 @@ describe('ScribeRunner (migrated to BasePeerRunner)', () => {
       ...overrides,
       artifactStore: withLawfulDreamerUpstream(overrides.artifactStore ?? artifactStore),
     };
+    installPIArtifactCommitMock(deps.stateManager, deps.artifactStore);
+    return deps;
   }
 
   // ── Existing behavior: task kind validation ────────────────────────────────
@@ -1354,6 +1356,7 @@ describe('PRI-838: ScribeRunner resolves formation evidence into the prompt', ()
     } as unknown as PDRuntimeAdapter;
 
     const emitTelemetry = vi.fn();
+    installPIArtifactCommitMock(stateManager, artifactStore);
     const deps: ScribeRunnerDeps = {
       stateManager,
       runtimeAdapter,
@@ -1595,6 +1598,7 @@ describe('I2: ScribeRunner ledger identity chain stamping', () => {
     } as unknown as PDRuntimeAdapter;
 
     const emitTelemetry = vi.fn();
+    installPIArtifactCommitMock(stateManager, artifactStore);
     const deps: ScribeRunnerDeps = {
       stateManager,
       runtimeAdapter,

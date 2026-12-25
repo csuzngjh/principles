@@ -843,6 +843,7 @@ describe('Step 3B — Deterministic decision-time visibility & two-column prompt
       markTaskRetryWait: vi.fn().mockResolvedValue(undefined),
       getRetryPolicy: vi.fn().mockReturnValue({ shouldRetry: () => false }),
     });
+    installPIArtifactCommitMock(scribeState, artifactStore);
     const scribeCaptured: StartRunInput[] = [];
     const scribeAdapter = makeAdapterCapturing(scribeCaptured, (id) =>
       makeScribeOutput(id, philoRes.artifactId ?? '', dreamerRes.artifactId ?? ''),

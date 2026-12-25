@@ -20,8 +20,8 @@ import { CORE_DISPLAY } from '../core-principles/core-display-policy.js';
  *   4. startRun with outputSchemaRef: 'scribe-output'
  *   5. pollUntilTerminal
  *   6. fetchOutput → validate as unknown → cast to ScribeOutputV1
- *   7. updateRunOutput → persist serialized output
- *   8. write PIArtifact → markTaskSucceeded with scribe:// resultRef
+ *   7. fenced updateRunOutput → persist serialized output
+ *   8. atomically commit PIArtifact and task/run success with scribe:// resultRef
  *
  * @see docs/adr/0003-peer-agent-state-machine-orchestration.md
  * @see BasePeerRunner in runner/base-peer-runner.ts
@@ -1121,10 +1121,14 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
       ? this.assembleStrategicContract(taskId, output, context)
       : output;
 
-    // Store output before marking succeeded
+    // Capture diagnostic output only while this acquisition owns the task.
+    const fence = this.requireLeaseFence();
     try {
-      await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput));
+      await this.stateManager.updateRunOutput(runId, JSON.stringify(finalOutput), fence);
     } catch (updateErr) {
+      if (updateErr instanceof PDRuntimeError && updateErr.category === 'lease_conflict') {
+        return this.stalePublicationResult(task, runId, 'output capture');
+      }
       this.emitEvent('update_output_failed', taskId, {
         runId,
         errorMessage: updateErr instanceof Error ? updateErr.message : String(updateErr),
@@ -1211,22 +1215,32 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
     const principleVersion = version !== undefined && Number.isSafeInteger(version) && version >= 0
       ? version : undefined;
 
-    // Write PIArtifact via artifactStore (idempotent upsert)
+    // Publish the artifact and task/run success in the existing fenced SQLite
+    // unit. A superseded writer must never overwrite the winning artifact.
     const artifactId = `pi-art-${taskId}-${runId}`;
     const now = new Date().toISOString();
+    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
     try {
-      await this.artifactStore.upsertArtifact({
-        artifactId,
-        artifactKind: 'principle',
-        sourceTaskId: taskId,
-        lineageArtifactIds,
-        validationStatus: 'pending',
-        ...(stampedPrincipleId !== null ? { sourcePrincipleId: stampedPrincipleId } : {}),
-        contentJson: JSON.stringify({ ...finalOutput, principleVersion, ...(receipt ? { identityResolution: receipt } : {}) }),
-        createdAt: now,
-        updatedAt: now,
+      await this.stateManager.commitPIArtifactAndFinalize({
+        fence,
+        runId,
+        resultRef,
+        artifact: {
+          artifactId,
+          artifactKind: 'principle',
+          sourceTaskId: taskId,
+          lineageArtifactIds,
+          validationStatus: 'pending',
+          ...(stampedPrincipleId !== null ? { sourcePrincipleId: stampedPrincipleId } : {}),
+          contentJson: JSON.stringify({ ...finalOutput, principleVersion, ...(receipt ? { identityResolution: receipt } : {}) }),
+          createdAt: now,
+          updatedAt: now,
+        },
       });
     } catch (artifactErr) {
+      if (artifactErr instanceof PDRuntimeError && artifactErr.category === 'lease_conflict') {
+        return this.stalePublicationResult(task, runId, 'artifact commit');
+      }
       this.emitEvent('artifact_write_failed', taskId, {
         runId,
         errorMessage: artifactErr instanceof Error ? artifactErr.message : String(artifactErr),
@@ -1235,21 +1249,8 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
         taskId,
         task,
         errorCategory: 'artifact_commit_failed',
-        failureReason: `PIArtifact write failed: ${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
+        failureReason: `PIArtifact atomic commit failed: ${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
       });
-    }
-
-    // Mark task succeeded
-    const resultRef = `${this.config.resultRefPrefix}://${runId}`;
-    try {
-      await this.markSucceededFenced(taskId, resultRef);
-    } catch (stateErr) {
-      this.emitEvent('mark_succeeded_failed', taskId, {
-        taskId,
-        runId,
-        errorMessage: stateErr instanceof Error ? stateErr.message : String(stateErr),
-      });
-      throw stateErr;
     }
 
     this.emitEvent('task_succeeded', taskId, {
@@ -1267,6 +1268,18 @@ export class ScribeRunner extends BasePeerRunner<ScribeContext, ScribeOutputV1, 
       resultRef,
       contextHash,
       output: finalOutput,
+      attemptCount: task.attemptCount,
+    };
+  }
+
+  private stalePublicationResult(task: TaskRecord, runId: string, phase: string): PeerRunnerResult<ScribeOutputV1, 'waiting'> {
+    this.emitStaleCommitRejected(task.taskId, phase);
+    return {
+      status: 'failed',
+      taskId: task.taskId,
+      runId,
+      errorCategory: 'lease_conflict',
+      failureReason: `Lease lost during Scribe ${phase}; stale writes were rejected`,
       attemptCount: task.attemptCount,
     };
   }
