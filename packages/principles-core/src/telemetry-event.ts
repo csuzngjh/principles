@@ -283,7 +283,6 @@ export const TelemetryEventType = Type.Union([
   // before validation (glm-5.3-flash structured-output path evidence).
   Type.Literal('scribe_intent_contract_string_normalized'),
   Type.Literal('scribe_cancel_run_failed'),
-  Type.Literal('scribe_mark_succeeded_failed'),
   Type.Literal('scribe_update_output_failed'),
   Type.Literal('scribe_raw_output_snapshot_failed'),
   // SPEC-PRI-1047: scribe consumed (or suppressed) the previous attempt's
